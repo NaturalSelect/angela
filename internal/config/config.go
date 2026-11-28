@@ -590,6 +590,15 @@ type Options struct {
 	EnableImageTools          *bool        `json:"enable_image_tools,omitempty" jsonschema:"description=Built-in ImageGenerate/ImageEdit tools. Unset enables them only when the terminal supports Kitty graphics Unicode placeholders (inline previews); true enables them in any terminal (no preview where unsupported\\, images can still be saved with Export Image); false disables them"`
 	CommitDiffRunes           *int         `json:"commit_diff_runes,omitempty" jsonschema:"description=Maximum number of characters (runes) of the staged diff sent to the model when generating a commit message. The same budget caps what angela describe sends when it describes a branch. A longer input is cut off and marked as truncated. Raising it costs more input tokens per run.,minimum=1,default=48000,example=100000"`
 	VSCodeContext             *bool        `json:"vscode_context,omitempty" jsonschema:"description=Share the active file\\, the selected lines and the recently active files of a VS Code window with the model. Only takes effect when Angela runs in VS Code's integrated terminal and the Copilot Chat extension is active. The selection is sent with your messages and costs tokens\\, and it may come from a file outside the project.,default=true"`
+	ImageToolContext          *bool        `json:"image_tool_context,omitempty" jsonschema:"description=Send the preview image that ImageGenerate and ImageEdit return to the model. Off by default\\, so the model only gets the text caption (image id\\, size and model)\\, which lets it pass the id to ImageEdit without seeing the pixels. Set true to also send the image. It costs tokens on every later request\\, and a text-only model cannot read it. The inline preview in the terminal and Export Image are unaffected.,default=false"`
+}
+
+// NOTE: A nil receiver or unset field defaults to false.
+func (o *Options) ImageToolContextEnabled() bool {
+	if o == nil {
+		return false
+	}
+	return ptrValOr(o.ImageToolContext, false)
 }
 
 // VSCodeContextEnabled reports whether the VS Code editor context may be

@@ -798,6 +798,11 @@
           "type": "boolean",
           "description": "Share the active file, the selected lines and the recently active files of a VS Code window with the model. Only takes effect when Angela runs in VS Code's integrated terminal and the Copilot Chat extension is active. The selection is sent with your messages and costs tokens, and it may come from a file outside the project.",
           "default": true
+        },
+        "image_tool_context": {
+          "type": "boolean",
+          "description": "Send the preview image that ImageGenerate and ImageEdit return to the model. Off by default, so the model only gets the text caption (image id, size and model), which lets it pass the id to ImageEdit without seeing the pixels. Set true to also send the image. It costs tokens on every later request, and a text-only model cannot read it. The inline preview in the terminal and Export Image are unaffected.",
+          "default": false
         }
       },
       "additionalProperties": false,

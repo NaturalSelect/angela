@@ -126,11 +126,14 @@ func withMCPInstructions(systemPrompt string) string {
 }
 
 // finalizeStepMessages turns the messages of one step into what goes
-// on the wire: media workarounds, cache breakpoints and the provider's
-// system prompt prefix. Summarization goes through it too, so a summary
-// request lays its cache breakpoints out exactly like the turn it
-// summarizes.
+// on the wire: image tool previews, media workarounds, cache breakpoints
+// and the provider's system prompt prefix. Summarization goes through it
+// too, so a summary request lays its cache breakpoints out exactly like
+// the turn it summarizes.
 func (a *sessionAgent) finalizeStepMessages(msgs []fantasy.Message, model Model, promptPrefix string) []fantasy.Message {
+	if a.imageToolContext != nil && !a.imageToolContext() {
+		msgs = dropImageToolMedia(msgs)
+	}
 	msgs = a.workaroundProviderMediaLimitations(msgs, model)
 
 	for _, idx := range cacheBreakpointIndices(msgs) {
@@ -361,6 +364,9 @@ type sessionAgent struct {
 	// when no window is connected. Nil means the feature is off.
 	editorContext func() (reminder.EditorContext, bool)
 
+	// NOTE: Read per request so a config change lands on the next one; nil allows the image.
+	imageToolContext func() bool
+
 	// notices holds background-agent notices not yet shown to a model.
 	// May be nil.
 	notices *noticeInbox
@@ -400,6 +406,9 @@ type SessionAgentOptions struct {
 	// false when no window is connected. Nil means the feature is off.
 	EditorContext func() (reminder.EditorContext, bool)
 
+	// NOTE: Nil means the preview image of an image tool result may go to the model.
+	ImageToolContext func() bool
+
 	// Notices holds the background-agent notices awaiting delivery. It is
 	// shared by every executor of a coordinator. Nil means the feature is
 	// off and no notice is ever delivered.
@@ -416,20 +425,21 @@ func NewSessionAgent(
 	opts SessionAgentOptions,
 ) SessionAgent {
 	return &sessionAgent{
-		isSubAgent:     opts.IsSubAgent,
-		agentID:        opts.AgentID,
-		sessions:       opts.Sessions,
-		messages:       opts.Messages,
-		compaction:     opts.Compaction,
-		isYolo:         opts.IsYolo,
-		notify:         opts.Notify,
-		runComplete:    opts.RunComplete,
-		generateTitle:  opts.GenerateTitle,
-		skillTracker:   opts.SkillTracker,
-		reminders:      opts.Reminders,
-		editorContext:  opts.EditorContext,
-		notices:        opts.Notices,
-		wakeForNotices: opts.WakeForNotices,
+		isSubAgent:       opts.IsSubAgent,
+		agentID:          opts.AgentID,
+		sessions:         opts.Sessions,
+		messages:         opts.Messages,
+		compaction:       opts.Compaction,
+		isYolo:           opts.IsYolo,
+		notify:           opts.Notify,
+		runComplete:      opts.RunComplete,
+		generateTitle:    opts.GenerateTitle,
+		skillTracker:     opts.SkillTracker,
+		reminders:        opts.Reminders,
+		editorContext:    opts.EditorContext,
+		imageToolContext: opts.ImageToolContext,
+		notices:          opts.Notices,
+		wakeForNotices:   opts.WakeForNotices,
 
 		runningBackgroundAgents: opts.RunningBackgroundAgents,
 

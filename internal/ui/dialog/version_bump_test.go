@@ -186,6 +186,7 @@ func TestVariantItem_MutatorsBumpVersion(t *testing.T) {
 	item := &VariantItem{
 		Versioned: list.NewVersioned(),
 		variant:   "medium",
+		title:     "Medium",
 		t:         &sty,
 	}
 
@@ -215,5 +216,33 @@ func TestVariantItem_MutatorsBumpVersion(t *testing.T) {
 			Score:          5,
 			MatchedIndexes: []int{2, 3},
 		})
+	})
+}
+
+// TestStackVariantItem_MutatorsBumpVersion covers F6 §4.5 for the rows of
+// the variant stacking dialog.
+func TestStackVariantItem_MutatorsBumpVersion(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := &StackVariantItem{
+		Versioned: list.NewVersioned(),
+		variant:   "deep",
+		t:         &sty,
+	}
+
+	requireBump(t, "SetFocused[true]", item, func() {
+		item.SetFocused(true)
+	})
+	requireNoBump(t, "SetFocused[true again]", item, func() {
+		item.SetFocused(true)
+	})
+
+	match := fuzzy.Match{Str: "deep", Index: 0, Score: 5, MatchedIndexes: []int{0, 1}}
+	requireBump(t, "SetMatch[new]", item, func() {
+		item.SetMatch(match)
+	})
+	requireNoBump(t, "SetMatch[same]", item, func() {
+		item.SetMatch(equivMatch(match))
 	})
 }

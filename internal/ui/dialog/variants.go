@@ -3,8 +3,6 @@ package dialog
 import (
 	"errors"
 	"slices"
-	"strconv"
-	"strings"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -16,7 +14,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/list"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/sahilm/fuzzy"
 )
 
@@ -32,12 +29,9 @@ const (
 	// a label a user can read and select.
 	baselineVariantTitle = "Baseline"
 
-	// variantNameMaxWidth caps the name column so a long variant name
-	// truncates instead of squeezing out what the variant sets.
-	variantNameMaxWidth = 20
-
-	variantEffectSeparator = " · "
-	variantMarkerOff       = "·"
+	// stackVariantsTitle names the entry that opens the stacking dialog,
+	// and is that dialog's title.
+	stackVariantsTitle = "Stack Variants…"
 )
 
 // agentModelVariantTarget names the agent+model a variant pick in the
@@ -47,11 +41,10 @@ type agentModelVariantTarget struct {
 	model   config.SelectedModel
 }
 
-// Variants is a dialog for composing the variant stack of the model the
+// Variants is a dialog for switching the variants of the model the
 // session already runs on. It changes no identity: same agent, same
-// model, different request parameters. Toggling and reordering only
-// edit a staged copy of the stack; nothing leaves the dialog until the
-// user applies it.
+// model, different request parameters. A pick selects one variant;
+// combining several is left to the stacking dialog its last row opens.
 type Variants struct {
 	com   *common.Common
 	help  help.Model
@@ -61,56 +54,40 @@ type Variants struct {
 	frame   *Frame
 	metrics FrameMetrics
 
+	// model is the catalog entry the variants belong to, and current the
+	// stack in effect; the stacking dialog opens on both.
+	model   config.ProviderModel
+	current config.VariantStack
+
 	// forAgent is set by ForAgentModel to switch the dialog into the
-	// "Switch Agent Model" flow: applying reports
+	// "Switch Agent Model" flow: a pick reports
 	// ActionSelectAgentModelVariant for this agent+model instead of
 	// adjusting the stack of whatever the session already runs.
 	forAgent *agentModelVariantTarget
 
-	// model is the catalog entry the variants belong to, before any
-	// variant was folded into it.
-	model config.ProviderModel
-	// staged is the stack as the screen shows it; the row order is the
-	// order the variants apply in.
-	staged config.VariantStack
-
 	keyMap struct {
-		Select      key.Binding
-		Toggle      key.Binding
-		Reorder     key.Binding
-		ReorderUp   key.Binding
-		ReorderDown key.Binding
-		Next        key.Binding
-		Previous    key.Binding
-		UpDown      key.Binding
-		Close       key.Binding
+		Select   key.Binding
+		Next     key.Binding
+		Previous key.Binding
+		UpDown   key.Binding
+		Close    key.Binding
 	}
 }
 
-// variantEffect is one setting a row shows, already formatted.
-type variantEffect struct {
-	text       string
-	overridden bool
-}
-
-// VariantItem represents one row: the baseline, a staged variant or a
-// variant that is not in the stack.
+// VariantItem represents one row: the baseline, one variant, or the
+// entry that opens the stacking dialog.
 type VariantItem struct {
 	*list.Versioned
-	// variant is empty for the baseline row.
-	variant string
-	// ordinal is the 1-based place in the stack, or 0 when not staged.
-	ordinal int
-	// stackEmpty marks the baseline row as the active choice.
-	stackEmpty bool
-	effects    []variantEffect
-	// badgeWidth and nameWidth keep the columns of all rows aligned.
-	badgeWidth int
-	nameWidth  int
-	t          *styles.Styles
-	m          fuzzy.Match
-	cache      map[int]string
-	focused    bool
+	variant   string
+	title     string
+	info      string
+	isCurrent bool
+	// stack marks the row that opens the stacking dialog.
+	stack   bool
+	t       *styles.Styles
+	m       fuzzy.Match
+	cache   map[int]string
+	focused bool
 }
 
 // Finished implements list.Item. Variant items are render-stable
@@ -124,27 +101,29 @@ var (
 	_ ListItem = (*VariantItem)(nil)
 )
 
-// NewVariants creates the variant dialog for a model. current is the
-// stack the session runs with; names the model no longer offers are
-// dropped, since the dialog could neither show nor keep them.
-func NewVariants(com *common.Common, model config.ProviderModel, current config.VariantStack) (*Variants, error) {
+// offeredVariants is the stack without the names the model no longer
+// offers, since a dialog could neither show nor keep them.
+func offeredVariants(model config.ProviderModel, stack config.VariantStack) config.VariantStack {
 	known := model.VariantNames()
-	if len(known) == 0 {
-		return nil, errors.New("this model offers no variants")
-	}
-
-	v := &Variants{com: com, model: model}
-	v.staged = slices.DeleteFunc(current.Clone().Normalize(), func(name string) bool {
+	return slices.DeleteFunc(stack.Clone().Normalize(), func(name string) bool {
 		return !slices.Contains(known, name)
 	})
+}
+
+// NewVariants creates the variant selection dialog. The caller resolves
+// which model it is for and which stack is in effect, because that
+// answer comes from the session record rather than config.
+func NewVariants(com *common.Common, model config.ProviderModel, current config.VariantStack) (*Variants, error) {
+	if len(model.VariantNames()) == 0 {
+		return nil, errors.New("this model offers no variants")
+	}
+	v := &Variants{com: com, model: model, current: offeredVariants(model, current)}
 
 	v.frame = NewFrame(com.Styles, FrameSpec{
-		Title:      "Variants",
-		TitleInfo:  model.Name,
-		MaxWidth:   72,
-		MinHeight:  8,
-		MaxHeight:  16,
-		FooterRows: 1,
+		Title:     "Select Variant",
+		MaxWidth:  50,
+		MinHeight: 8,
+		MaxHeight: 16,
 	})
 
 	h := help.New()
@@ -162,23 +141,7 @@ func NewVariants(com *common.Common, model config.ProviderModel, current config.
 
 	v.keyMap.Select = key.NewBinding(
 		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", "apply"),
-	)
-	v.keyMap.Toggle = key.NewBinding(
-		key.WithKeys("space"),
-		key.WithHelp("space", "toggle"),
-	)
-	v.keyMap.ReorderUp = key.NewBinding(
-		key.WithKeys("shift+up"),
-		key.WithHelp("shift+↑", "move up"),
-	)
-	v.keyMap.ReorderDown = key.NewBinding(
-		key.WithKeys("shift+down"),
-		key.WithHelp("shift+↓", "move down"),
-	)
-	v.keyMap.Reorder = key.NewBinding(
-		key.WithKeys("shift+up", "shift+down"),
-		key.WithHelp("shift+↑↓", "reorder"),
+		key.WithHelp("enter", "confirm"),
 	)
 	v.keyMap.Next = key.NewBinding(
 		key.WithKeys("down", "ctrl+n"),
@@ -190,15 +153,11 @@ func NewVariants(com *common.Common, model config.ProviderModel, current config.
 	)
 	v.keyMap.UpDown = key.NewBinding(
 		key.WithKeys("up", "down"),
-		key.WithHelp("↑↓", "move"),
+		key.WithHelp("↑/↓", "choose"),
 	)
 	v.keyMap.Close = CloseKey
 
-	focus := ""
-	if len(v.staged) > 0 {
-		focus = v.staged[0]
-	}
-	v.rebuild(focus)
+	v.setVariantItems()
 
 	return v, nil
 }
@@ -212,9 +171,9 @@ func (v *Variants) ID() string {
 }
 
 // ForAgentModel switches the dialog into the "Switch Agent Model"
-// flow: applying reports ActionSelectAgentModelVariant for
-// agentID+model instead of adjusting the stack of whatever the session
-// already runs.
+// flow: a pick reports ActionSelectAgentModelVariant for agentID+model
+// instead of adjusting the stack of whatever the session already
+// runs.
 func (v *Variants) ForAgentModel(agentID string, model config.SelectedModel) {
 	v.forAgent = &agentModelVariantTarget{agentID: agentID, model: model}
 }
@@ -244,14 +203,19 @@ func (v *Variants) HandleMsg(msg tea.Msg) Action {
 			}
 			v.list.SelectNext()
 			v.list.ScrollToSelected()
-		case key.Matches(msg, v.keyMap.Toggle):
-			v.toggleSelected()
-		case key.Matches(msg, v.keyMap.ReorderUp):
-			v.moveSelected(-1)
-		case key.Matches(msg, v.keyMap.ReorderDown):
-			v.moveSelected(1)
 		case key.Matches(msg, v.keyMap.Select):
-			return v.apply()
+			selectedItem := v.list.SelectedItem()
+			if selectedItem == nil {
+				break
+			}
+			variantItem, ok := selectedItem.(*VariantItem)
+			if !ok {
+				break
+			}
+			if variantItem.stack {
+				return v.openStackVariants()
+			}
+			return v.pick(config.VariantStack{variantItem.variant}.Normalize())
 		default:
 			var cmd tea.Cmd
 			v.input, cmd = v.input.Update(msg)
@@ -264,9 +228,8 @@ func (v *Variants) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
-// apply reports the staged stack as the one to run with.
-func (v *Variants) apply() Action {
-	stack := v.staged.Clone()
+// pick reports the stack the user chose.
+func (v *Variants) pick(stack config.VariantStack) Action {
 	if v.forAgent != nil {
 		return ActionSelectAgentModelVariant{
 			AgentID:  v.forAgent.agentID,
@@ -277,134 +240,14 @@ func (v *Variants) apply() Action {
 	return ActionSelectVariants{Variants: stack}
 }
 
-// selectedVariant returns the focused row, or nil when the filter
-// matches nothing.
-func (v *Variants) selectedVariant() *VariantItem {
-	item, _ := v.list.SelectedItem().(*VariantItem)
-	return item
-}
-
-// toggleSelected adds the focused variant to the end of the stack, or
-// removes it when it is already there. On the baseline row it empties
-// the stack.
-func (v *Variants) toggleSelected() {
-	item := v.selectedVariant()
-	if item == nil {
-		return
+// openStackVariants hands over a stacking dialog for the same model,
+// opened on the stack in effect and bound to the same target.
+func (v *Variants) openStackVariants() Action {
+	stack := NewStackVariants(v.com, v.model, v.current)
+	if v.forAgent != nil {
+		stack.ForAgentModel(v.forAgent.agentID, v.forAgent.model)
 	}
-	switch {
-	case item.variant == "":
-		v.staged = nil
-	case slices.Contains(v.staged, item.variant):
-		v.staged = slices.DeleteFunc(slices.Clone(v.staged), func(name string) bool {
-			return name == item.variant
-		})
-	default:
-		v.staged = append(slices.Clone(v.staged), item.variant)
-	}
-	v.rebuild(item.variant)
-}
-
-// moveSelected shifts the focused staged variant by delta places in the
-// stack. A row that is not staged, or already at the end, stays put.
-func (v *Variants) moveSelected(delta int) {
-	item := v.selectedVariant()
-	if item == nil || item.ordinal == 0 {
-		return
-	}
-	from := item.ordinal - 1
-	to := from + delta
-	if to < 0 || to >= len(v.staged) {
-		return
-	}
-	staged := slices.Clone(v.staged)
-	staged[from], staged[to] = staged[to], staged[from]
-	v.staged = staged
-	v.rebuild(item.variant)
-}
-
-// rebuild lays the rows out again from the staged stack and focuses
-// the row of the named variant, or the baseline when name is empty.
-// Any filter is dropped: a row that moved or changed state could
-// otherwise vanish from under the cursor.
-func (v *Variants) rebuild(focus string) {
-	v.input.SetValue("")
-	v.list.SetFilter("")
-
-	layers := v.model.ExplainVariants(v.staged)
-	badgeWidth := max(1, len(strconv.Itoa(len(layers))))
-
-	nameWidth := lipgloss.Width(baselineVariantTitle)
-	for _, name := range v.model.VariantNames() {
-		nameWidth = max(nameWidth, lipgloss.Width(name))
-	}
-	nameWidth = min(nameWidth, variantNameMaxWidth)
-
-	newItem := func(variant string) *VariantItem {
-		return &VariantItem{
-			Versioned:  list.NewVersioned(),
-			variant:    variant,
-			badgeWidth: badgeWidth,
-			nameWidth:  nameWidth,
-			t:          v.com.Styles,
-		}
-	}
-
-	items := make([]list.FilterableItem, 0, len(v.model.VariantNames())+1)
-	baseline := newItem("")
-	baseline.stackEmpty = len(layers) == 0
-	items = append(items, baseline)
-
-	for i, layer := range layers {
-		item := newItem(layer.Name)
-		item.ordinal = i + 1
-		for _, setting := range layer.Settings {
-			item.effects = append(item.effects, variantEffect{
-				text:       common.FormatVariantSetting(setting),
-				overridden: setting.OverriddenBy != "",
-			})
-		}
-		items = append(items, item)
-	}
-	for _, name := range v.model.VariantNames() {
-		if slices.Contains(v.staged, name) {
-			continue
-		}
-		item := newItem(name)
-		for _, setting := range v.model.DescribeVariant(name) {
-			item.effects = append(item.effects, variantEffect{text: common.FormatVariantSetting(setting)})
-		}
-		items = append(items, item)
-	}
-
-	v.list.SetItems(items...)
-	for i, item := range items {
-		if item.(*VariantItem).variant == focus {
-			v.list.SetSelected(i)
-			break
-		}
-	}
-	v.list.ScrollToSelected()
-}
-
-// resultLine says what the staged stack comes to once overrides are
-// settled.
-func (v *Variants) resultLine() string {
-	if len(v.staged) == 0 {
-		return "= baseline"
-	}
-	var effective []string
-	for _, layer := range v.model.ExplainVariants(v.staged) {
-		for _, setting := range layer.Settings {
-			if setting.OverriddenBy == "" {
-				effective = append(effective, common.FormatVariantSetting(setting))
-			}
-		}
-	}
-	if len(effective) == 0 {
-		return "= no changes"
-	}
-	return "= " + strings.Join(effective, variantEffectSeparator)
+	return ActionOpenStackVariants{Dialog: stack}
 }
 
 // Cursor returns the cursor position relative to the dialog.
@@ -438,14 +281,9 @@ func (v *Variants) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	listView := t.Dialog.List.Height(v.list.Height()).Render(v.list.Render())
 	listView = v.frame.JoinScrollbar(listView, listHeight, listTotalHeight, listHeight, v.list.Offset())
 
-	resultStyle := t.Dialog.Variants.Result
-	result := resultStyle.Width(v.metrics.ContentWidth).Render(
-		ansi.Truncate(v.resultLine(), max(0, v.metrics.ContentWidth-resultStyle.GetHorizontalFrameSize()), "…"),
-	)
-
 	view := v.frame.Render(
 		v.metrics,
-		[]string{t.Dialog.InputPrompt.Render(v.input.View()), listView, result},
+		[]string{t.Dialog.InputPrompt.Render(v.input.View()), listView},
 		v.frame.RenderHelp(&v.help, v, v.metrics.ContentWidth),
 	)
 
@@ -457,38 +295,91 @@ func (v *Variants) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 func (v *Variants) ShortHelp() []key.Binding {
 	return []key.Binding{
 		v.keyMap.UpDown,
-		v.keyMap.Toggle,
 		v.keyMap.Select,
 		v.keyMap.Close,
-		v.keyMap.Reorder,
 	}
 }
 
 // FullHelp implements [help.KeyMap].
 func (v *Variants) FullHelp() [][]key.Binding {
-	return [][]key.Binding{
-		{v.keyMap.Select, v.keyMap.Toggle, v.keyMap.ReorderUp, v.keyMap.ReorderDown},
-		{v.keyMap.Next, v.keyMap.Previous, v.keyMap.Close},
+	m := [][]key.Binding{}
+	slice := []key.Binding{
+		v.keyMap.Select,
+		v.keyMap.Next,
+		v.keyMap.Previous,
+		v.keyMap.Close,
 	}
+	for i := 0; i < len(slice); i += 4 {
+		end := min(i+4, len(slice))
+		m = append(m, slice[i:end])
+	}
+	return m
+}
+
+// setVariantItems lists the baseline, every variant and the stacking
+// entry, and focuses what is in effect. A stack of several variants
+// matches no single row, so it focuses the stacking entry and shows
+// its names there.
+func (v *Variants) setVariantItems() {
+	names := v.model.VariantNames()
+
+	items := make([]list.FilterableItem, 0, len(names)+2)
+	items = append(items, &VariantItem{
+		Versioned: list.NewVersioned(),
+		variant:   "",
+		title:     baselineVariantTitle,
+		info:      v.model.Name,
+		isCurrent: len(v.current) == 0,
+		t:         v.com.Styles,
+	})
+	selectedIndex := 0
+	for i, name := range names {
+		isCurrent := len(v.current) == 1 && v.current[0] == name
+		items = append(items, &VariantItem{
+			Versioned: list.NewVersioned(),
+			variant:   name,
+			title:     name,
+			isCurrent: isCurrent,
+			t:         v.com.Styles,
+		})
+		if isCurrent {
+			selectedIndex = i + 1
+		}
+	}
+
+	stackItem := &VariantItem{
+		Versioned: list.NewVersioned(),
+		title:     stackVariantsTitle,
+		stack:     true,
+		t:         v.com.Styles,
+	}
+	if len(v.current) > 1 {
+		stackItem.info = v.current.String()
+		selectedIndex = len(items)
+	}
+	items = append(items, stackItem)
+
+	v.list.SetItems(items...)
+	v.list.SetSelected(selectedIndex)
+	v.list.ScrollToSelected()
 }
 
 // Filter returns the filter value for the variant item.
 func (v *VariantItem) Filter() string {
-	return v.title()
+	return v.title
 }
 
-// title is the name shown in the row.
-func (v *VariantItem) title() string {
-	if v.variant == "" {
+// ID returns the unique identifier for the row. The baseline and the
+// stacking entry have no variant name of their own, so they borrow
+// their titles to stay distinct in the list.
+func (v *VariantItem) ID() string {
+	switch {
+	case v.stack:
+		return stackVariantsTitle
+	case v.variant == "":
 		return baselineVariantTitle
 	}
 	return v.variant
-}
-
-// ID returns the unique identifier for the variant. The baseline has no
-// name of its own, so it borrows its title to stay distinct in the list.
-func (v *VariantItem) ID() string {
-	return v.title()
 }
 
 // SetFocused sets the focus state of the variant item.
@@ -517,110 +408,15 @@ func (v *VariantItem) SetMatch(m fuzzy.Match) {
 
 // Render returns the string representation of the variant item.
 func (v *VariantItem) Render(width int) string {
-	if row, ok := v.cache[width]; ok {
-		return row
+	info := v.info
+	if v.isCurrent {
+		info = "current"
 	}
-	row := v.renderRow(width)
-	if v.cache == nil {
-		v.cache = make(map[int]string)
+	itemStyles := ListItemStyles{
+		ItemBlurred:     v.t.Dialog.NormalItem,
+		ItemFocused:     v.t.Dialog.SelectedItem,
+		InfoTextBlurred: v.t.Dialog.ListItem.InfoBlurred,
+		InfoTextFocused: v.t.Dialog.ListItem.InfoFocused,
 	}
-	v.cache[width] = row
-	return row
-}
-
-// renderRow draws the row piece by piece. Every piece carries the row's
-// background itself: a nested styled segment ends with a full reset, which
-// would clear the focused row's background for everything after it.
-func (v *VariantItem) renderRow(width int) string {
-	t := v.t
-	surface := t.Dialog.NormalItem
-	if v.focused {
-		surface = t.Dialog.SelectedItem
-	}
-	body := surface.UnsetPadding()
-	onSurface := func(s lipgloss.Style) lipgloss.Style {
-		return s.Background(surface.GetBackground())
-	}
-	blank := func(n int) string {
-		if n <= 0 {
-			return ""
-		}
-		return body.Render(strings.Repeat(" ", n))
-	}
-
-	const columnGap = 2
-	inner := max(0, width-surface.GetHorizontalFrameSize())
-	nameWidth := min(v.nameWidth, max(0, inner-v.badgeWidth-1))
-	spare := max(0, inner-v.badgeWidth-1-nameWidth)
-	gapWidth := min(columnGap, spare)
-	effectWidth := spare - gapWidth
-
-	badge := onSurface(t.Dialog.Variants.BadgeOff)
-	badgeText := variantMarkerOff
-	switch {
-	case v.variant == "" && v.stackEmpty:
-		badge, badgeText = onSurface(t.Dialog.Variants.Badge), styles.RadioOn
-	case v.variant == "":
-		badgeText = styles.RadioOff
-	case v.ordinal > 0:
-		badge, badgeText = onSurface(t.Dialog.Variants.Badge), strconv.Itoa(v.ordinal)
-	}
-
-	name := ansi.Truncate(v.title(), nameWidth, "…")
-	effects := v.renderEffects(onSurface)
-
-	var row strings.Builder
-	row.WriteString(blank(surface.GetPaddingLeft()))
-	row.WriteString(badge.Render(badgeText))
-	row.WriteString(blank(v.badgeWidth - lipgloss.Width(badgeText) + 1))
-	row.WriteString(v.renderName(body, name))
-	row.WriteString(blank(nameWidth - lipgloss.Width(name) + gapWidth))
-	effects = ansi.Truncate(effects, effectWidth, "…")
-	row.WriteString(effects)
-	row.WriteString(blank(effectWidth - lipgloss.Width(effects)))
-	row.WriteString(blank(surface.GetPaddingRight()))
-	return row.String()
-}
-
-// renderName underlines the runes the filter matched.
-func (v *VariantItem) renderName(body lipgloss.Style, name string) string {
-	if len(v.m.MatchedIndexes) == 0 {
-		return body.Render(name)
-	}
-	var out strings.Builder
-	for i, r := range name {
-		style := body
-		if slices.Contains(v.m.MatchedIndexes, i) {
-			style = body.Underline(true)
-		}
-		out.WriteString(style.Render(string(r)))
-	}
-	return out.String()
-}
-
-// renderEffects joins what the variant sets; a setting a later variant
-// overrides is struck through.
-func (v *VariantItem) renderEffects(onSurface func(lipgloss.Style) lipgloss.Style) string {
-	t := v.t
-	plain := t.Dialog.Variants.Effect
-	if v.focused {
-		plain = t.Dialog.ListItem.InfoFocused
-	}
-	plain = onSurface(plain)
-
-	if v.variant == "" {
-		return plain.Render("model defaults")
-	}
-	if len(v.effects) == 0 {
-		return plain.Render("no settings")
-	}
-	parts := make([]string, len(v.effects))
-	for i, effect := range v.effects {
-		style := plain
-		if effect.overridden {
-			style = onSurface(t.Dialog.Variants.Overridden)
-		}
-		parts[i] = style.Render(effect.text)
-	}
-	return strings.Join(parts, plain.Render(variantEffectSeparator))
+	return renderItem(itemStyles, v.title, info, v.focused, width, v.cache, &v.m)
 }

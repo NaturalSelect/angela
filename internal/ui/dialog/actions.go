@@ -305,6 +305,11 @@ type (
 	ActionSelectVariants struct {
 		Variants config.VariantStack
 	}
+	// ActionOpenStackVariants asks the UI to open the stacking dialog the
+	// variant picker built, on top of that picker.
+	ActionOpenStackVariants struct {
+		Dialog *StackVariants
+	}
 	ActionPermissionResponse struct {
 		Permission permission.PermissionRequest
 		Action     PermissionAction

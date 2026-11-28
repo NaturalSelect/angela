@@ -106,6 +106,7 @@ func agentSetMessage(cfg *config.Config, agentID string) string {
 // the stack lives on that instance and takes effect from the next
 // turn, never touching the global config.
 func (m *UI) handleSelectVariants(variants config.VariantStack) tea.Cmd {
+	m.dialog.CloseDialog(dialog.StackVariantsID)
 	m.dialog.CloseDialog(dialog.VariantsID)
 	active := m.activeAgent()
 	if active != nil && active.Variants.Equal(variants) {

@@ -31,9 +31,14 @@ type YesNo struct {
 	keyYes       key.Binding
 	keyNo        key.Binding
 	keyClose     key.Binding
+	keyUp        key.Binding
+	keyDown      key.Binding
 
 	lastResponse question.Answer
 	lastWidth    int
+
+	scrollOffset int  // description rows scrolled past the top of its window
+	canScroll    bool // the description did not fit its window on the last draw
 }
 
 // NewYesNo creates a new inline yes/no question component.
@@ -47,6 +52,8 @@ func NewYesNo(sty *styles.Styles, req question.Question) *YesNo {
 		keyYes:         key.NewBinding(key.WithKeys("y", "Y"), key.WithHelp("y", "yes")),
 		keyNo:          key.NewBinding(key.WithKeys("n", "N"), key.WithHelp("n", "no")),
 		keyClose:       CloseKey,
+		keyUp:          key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/↓", "scroll")),
+		keyDown:        key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↑/↓", "scroll")),
 	}
 }
 
@@ -65,6 +72,12 @@ func (d *YesNo) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	case key.Matches(msg, CloseKey):
 		d.answer(question.Answer{QuestionID: d.Request.ID})
 		return true, nil
+	case key.Matches(msg, d.keyUp):
+		d.scrollOffset = max(0, d.scrollOffset-1)
+		return false, nil
+	case key.Matches(msg, d.keyDown):
+		d.scrollOffset++
+		return false, nil
 	case key.Matches(msg, d.keyLeftRight):
 		d.selectedNo = !d.selectedNo
 		return false, nil
@@ -101,7 +114,11 @@ func (d *YesNo) ShortHelp() []key.Binding {
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
 		return []key.Binding{d.keyClose, key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "save note"))}
 	}
-	return []key.Binding{d.keyLeftRight, d.keyEnter, d.keyYes, d.keyNo, d.keyNote}
+	help := []key.Binding{d.keyLeftRight, d.keyEnter, d.keyYes, d.keyNo, d.keyNote}
+	if d.canScroll {
+		help = append([]key.Binding{d.keyUp}, help...)
+	}
+	return help
 }
 
 func (d *YesNo) respond(yes bool) question.Answer {
@@ -130,30 +147,38 @@ func (d *YesNo) Height(width int) int {
 	h := sectionHeight(d.Request.Text, w-lipgloss.Width(iconPrompt)) // question
 	h++                                                              // blank
 	if d.Request.Description != "" {
-		r := common.MarkdownRenderer(d.Styles, w)
-		mu := common.LockMarkdownRenderer(r)
-		mu.Lock()
-		out, err := r.Render(d.Request.Description)
-		mu.Unlock()
-		if err == nil {
-			out = strings.TrimSuffix(out, "\n")
-			h += strings.Count(out, "\n") + 1
-		} else {
-			h += sectionHeight(d.Request.Description, w)
-		}
+		h += len(d.descriptionLines(w))
 		h++ // blank
 	}
 	h++ // buttons
-	// Note height if present.
-	if d.activeNoteKey != "" && d.noteEditor.Focused() {
-		h++ // blank separator before note editor
-		h += d.noteEditor.Height()
-	} else if len(d.notes) > 0 {
-		h++ // blank separator
-		h++ // saved note text (single line)
-	}
+	h += d.noteRows()
 	h++ // trailing blank for bottom padding
 	return h
+}
+
+// noteRows is the height of the note area under the buttons, including
+// the blank separator above it.
+func (d *YesNo) noteRows() int {
+	switch {
+	case d.activeNoteKey != "" && d.noteEditor.Focused():
+		return 1 + d.noteEditor.Height()
+	case len(d.notes) > 0:
+		return 2 // blank separator and the saved note's single line
+	}
+	return 0
+}
+
+// descriptionLines renders the description at width, one element per row.
+func (d *YesNo) descriptionLines(width int) []string {
+	r := common.MarkdownRenderer(d.Styles, width)
+	mu := common.LockMarkdownRenderer(r)
+	mu.Lock()
+	out, err := r.Render(d.Request.Description)
+	mu.Unlock()
+	if err != nil {
+		out = ansi.Wrap(d.Request.Description, width, "")
+	}
+	return strings.Split(strings.TrimSuffix(out, "\n"), "\n")
 }
 
 // Draw renders the yes/no question directly to screen.
@@ -172,17 +197,7 @@ func (d *YesNo) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	// Draw optional description.
 	if d.Request.Description != "" {
-		r := common.MarkdownRenderer(d.Styles, area.Dx())
-		mu := common.LockMarkdownRenderer(r)
-		mu.Lock()
-		desc, err := r.Render(d.Request.Description)
-		mu.Unlock()
-		if err == nil {
-			desc = strings.TrimSuffix(desc, "\n")
-			y += drawStyledText(scr, image.Rect(area.Min.X, y, area.Max.X, area.Max.Y), desc)
-		} else {
-			y += drawStyledText(scr, image.Rect(area.Min.X, y, area.Max.X, area.Max.Y), d.Request.Description)
-		}
+		y += d.drawDescription(scr, area, y)
 		y++ // blank
 	}
 
@@ -201,6 +216,39 @@ func (d *YesNo) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// Draw note editor or saved note.
 	cur, _ := d.drawStandaloneNote(scr, area, y, "_question")
 	return cur
+}
+
+// drawDescription draws the description at row top and returns the rows it
+// used. NOTE: Only the description scrolls, so the buttons and note below it
+// stay on screen however long it is.
+func (d *YesNo) drawDescription(scr uv.Screen, area uv.Rectangle, top int) int {
+	const rowsBelow = 3 // blank after the description, buttons, trailing blank
+	viewport := max(1, area.Max.Y-top-rowsBelow-d.noteRows())
+
+	width := area.Dx()
+	lines := d.descriptionLines(width)
+	d.canScroll = len(lines) > viewport
+	if d.canScroll {
+		// NOTE: Rendering narrower only adds rows, so the overflow still holds.
+		width--
+		lines = d.descriptionLines(width)
+	}
+	d.scrollOffset = min(max(0, d.scrollOffset), len(lines)-min(len(lines), viewport))
+	visible := lines[d.scrollOffset:min(len(lines), d.scrollOffset+viewport)]
+
+	bottom := min(top+len(visible), area.Max.Y)
+	drawStyledText(scr, image.Rect(area.Min.X, top, area.Min.X+width, bottom), strings.Join(visible, "\n"))
+	if d.canScroll {
+		sb := common.Scrollbar(d.Styles, viewport, len(lines), viewport, d.scrollOffset)
+		x := area.Max.X - 1
+		uv.NewStyledString(sb).Draw(scr, image.Rect(x, top, x+1, bottom))
+	}
+	return len(visible)
+}
+
+// HandleWheel scrolls the description.
+func (d *YesNo) HandleWheel(_, deltaY float64) {
+	d.scrollOffset += int(deltaY)
 }
 
 // HeightChanged always returns false — Height is now pure.

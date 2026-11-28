@@ -1,7 +1,9 @@
 package dialog
 
 import (
+	"fmt"
 	"image"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -201,4 +203,108 @@ func TestYesNo_NoteSurvivesIntoResponse(t *testing.T) {
 
 	resp := d.respond(true)
 	require.Equal(t, "please double check", resp.Notes["_question"])
+}
+
+func newLongDescriptionYesNo(rows int) *YesNo {
+	var desc strings.Builder
+	for i := 1; i <= rows; i++ {
+		fmt.Fprintf(&desc, "- entry %02d\n", i)
+	}
+	return NewYesNo(testStyles(), question.Question{ID: "q1", Text: "Proceed?", Description: desc.String()})
+}
+
+func drawYesNo(d *YesNo, w, h int) string {
+	scr := uv.NewScreenBuffer(w, h)
+	d.Draw(scr, image.Rect(0, 0, w, h))
+	return ansi.Strip(scr.Render())
+}
+
+// TestYesNo_LongDescriptionScrollsAndKeepsButtonsOnScreen verifies a
+// description taller than the area scrolls instead of being cut off, and
+// that the buttons stay on screen and clickable while it does.
+func TestYesNo_LongDescriptionScrollsAndKeepsButtonsOnScreen(t *testing.T) {
+	t.Parallel()
+
+	const w, h = 60, 12
+	d := newLongDescriptionYesNo(30)
+
+	view := drawYesNo(d, w, h)
+	require.Contains(t, view, "entry 01")
+	require.NotContains(t, view, "entry 30", "the end of the description is below the window")
+	require.Contains(t, view, "Yes")
+	require.True(t, d.canScroll)
+
+	d.HandleWheel(0, 100)
+	view = drawYesNo(d, w, h)
+	require.NotContains(t, view, "entry 01")
+	require.Contains(t, view, "entry 30", "scrolling reaches the end of the description")
+	require.Contains(t, view, "Yes", "the buttons stay on screen while scrolled")
+
+	scr := uv.NewScreenBuffer(w, h)
+	d.Draw(scr, image.Rect(0, 0, w, h))
+	x, y := hitButtonPos(t, d.compositor, 0, w, h)
+	done, handled := d.HandleMouseClick(x, y)
+	require.True(t, done)
+	require.True(t, handled)
+
+	d.HandleWheel(0, -100)
+	require.Contains(t, drawYesNo(d, w, h), "entry 01", "scrolling back up returns to the start")
+}
+
+func TestYesNo_ScrollKeys(t *testing.T) {
+	t.Parallel()
+
+	const w, h = 60, 12
+	d := newLongDescriptionYesNo(30)
+	drawYesNo(d, w, h)
+
+	for _, code := range []rune{tea.KeyDown, 'j'} {
+		done, _ := d.HandleKey(tea.KeyPressMsg{Code: code})
+		require.False(t, done)
+	}
+	require.Equal(t, 2, d.scrollOffset)
+	require.True(t, d.selectedNo, "scrolling leaves the selection alone")
+
+	for _, code := range []rune{tea.KeyUp, 'k', tea.KeyUp} {
+		d.HandleKey(tea.KeyPressMsg{Code: code})
+	}
+	require.Zero(t, d.scrollOffset, "scrolling up stops at the top")
+}
+
+// TestYesNo_DescriptionThatFitsDoesNotScroll verifies a description that
+// fits its window shows no scroll hint and ignores scrolling.
+func TestYesNo_DescriptionThatFitsDoesNotScroll(t *testing.T) {
+	t.Parallel()
+
+	d := newLongDescriptionYesNo(3)
+	view := drawYesNo(d, 60, 20)
+	require.Contains(t, view, "entry 03")
+	require.False(t, d.canScroll)
+	require.Len(t, d.ShortHelp(), 5, "no scroll hint when nothing can scroll")
+
+	d.HandleWheel(0, 5)
+	drawYesNo(d, 60, 20)
+	require.Zero(t, d.scrollOffset, "the offset is clamped to the content")
+}
+
+func TestYesNo_ShortHelpOffersScrollWhenDescriptionOverflows(t *testing.T) {
+	t.Parallel()
+
+	d := newLongDescriptionYesNo(30)
+	drawYesNo(d, 60, 12)
+	help := d.ShortHelp()
+	require.Len(t, help, 6)
+	require.Equal(t, d.keyUp, help[0])
+}
+
+// TestYesNo_HeightMatchesWhatDrawNeeds verifies an area as tall as Height
+// reports shows the whole description with no scrolling.
+func TestYesNo_HeightMatchesWhatDrawNeeds(t *testing.T) {
+	t.Parallel()
+
+	const w = 60
+	d := newLongDescriptionYesNo(8)
+	view := drawYesNo(d, w, d.Height(w))
+	require.Contains(t, view, "entry 08")
+	require.False(t, d.canScroll)
 }

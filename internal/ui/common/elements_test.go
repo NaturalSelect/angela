@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"charm.land/lipgloss/v2"
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -78,6 +79,37 @@ func TestFormatReasoningEffort(t *testing.T) {
 	}
 }
 
+func TestFormatVariantSetting(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		key, value, want string
+	}{
+		{config.VariantKeyReasoningEffort, "high", "effort high"},
+		{config.VariantKeyThink, "true", "think on"},
+		{config.VariantKeyThink, "false", "think off"},
+		{config.VariantKeyMaxTokens, "32000", "max 32k"},
+		{config.VariantKeyMaxTokens, "32768", "max 32768"},
+		{config.VariantKeyTemperature, "0", "temp 0"},
+		{config.VariantKeyTopP, "0.9", "top_p 0.9"},
+		{config.VariantKeyTopK, "40", "top_k 40"},
+		{config.VariantKeyFrequencyPenalty, "0.5", "freq 0.5"},
+		{config.VariantKeyPresencePenalty, "0.5", "presence 0.5"},
+		{config.VariantKeyProviderOptionsPrefix + "seed", "7", "opts seed"},
+		{config.VariantKeyAnthropicBetaPrefix + "context-1m", "+", "beta +context-1m"},
+		{config.VariantKeyAnthropicBetaPrefix + "context-1m", "-", "beta -context-1m"},
+		{"something_new", "x", "something_new x"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			t.Parallel()
+			got := FormatVariantSetting(config.VariantSetting{Key: tt.key, Value: tt.value})
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestModelInfo(t *testing.T) {
 	t.Parallel()
 
@@ -85,7 +117,7 @@ func TestModelInfo(t *testing.T) {
 
 	t.Run("the provider fits on the first line", func(t *testing.T) {
 		t.Parallel()
-		out := ModelInfo(&sty, "GPT-5", "openai", "", nil, 80)
+		out := ModelInfo(&sty, "GPT-5", "openai", "", "", nil, 80)
 		stripped := ansi.Strip(out)
 		require.Contains(t, stripped, "GPT-5")
 		require.Contains(t, stripped, "via openai")
@@ -93,7 +125,7 @@ func TestModelInfo(t *testing.T) {
 
 	t.Run("the provider wraps to a second line when too narrow", func(t *testing.T) {
 		t.Parallel()
-		out := ModelInfo(&sty, "GPT-5", "a-very-long-provider-name-indeed", "", nil, 10)
+		out := ModelInfo(&sty, "GPT-5", "a-very-long-provider-name-indeed", "", "", nil, 10)
 		stripped := ansi.Strip(out)
 		require.Contains(t, stripped, "GPT-5")
 		require.Contains(t, stripped, "via")
@@ -102,19 +134,26 @@ func TestModelInfo(t *testing.T) {
 
 	t.Run("no provider omits the via line", func(t *testing.T) {
 		t.Parallel()
-		out := ModelInfo(&sty, "GPT-5", "", "", nil, 80)
+		out := ModelInfo(&sty, "GPT-5", "", "", "", nil, 80)
 		require.NotContains(t, ansi.Strip(out), "via")
 	})
 
 	t.Run("reasoning info is appended", func(t *testing.T) {
 		t.Parallel()
-		out := ModelInfo(&sty, "GPT-5", "", "High effort", nil, 80)
+		out := ModelInfo(&sty, "GPT-5", "", "High effort", "", nil, 80)
 		require.Contains(t, ansi.Strip(out), "High effort")
+	})
+
+	t.Run("the variant stack follows the reasoning line", func(t *testing.T) {
+		t.Parallel()
+		out := ansi.Strip(ModelInfo(&sty, "GPT-5", "", "Reasoning High", "Variants high → deep", nil, 80))
+		require.Contains(t, out, "Variants high → deep")
+		require.Less(t, strings.Index(out, "Reasoning High"), strings.Index(out, "Variants"))
 	})
 
 	t.Run("context info appends token and cost usage", func(t *testing.T) {
 		t.Parallel()
-		out := ModelInfo(&sty, "GPT-5", "", "", &ModelContextInfo{
+		out := ModelInfo(&sty, "GPT-5", "", "", "", &ModelContextInfo{
 			ContextUsed:  1200,
 			ModelContext: 10000,
 			Cost:         0.42,

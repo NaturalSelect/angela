@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -37,6 +38,9 @@ type fakeEnv struct {
 	history     history.Service
 	filetracker *filetracker.Service
 	lspClients  *csync.Map[string, *lsp.Client]
+	// conn is the database the services above run on, for the tests that
+	// write a column value the services themselves would never produce.
+	conn *sql.DB
 }
 
 type builderFunc func(t *testing.T, r *vcr.Recorder) (fantasy.LanguageModel, error)
@@ -93,6 +97,7 @@ func testEnv(t *testing.T) fakeEnv {
 		history,
 		&filetrackerService,
 		lspClients,
+		conn,
 	}
 }
 

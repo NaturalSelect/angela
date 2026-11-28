@@ -102,14 +102,14 @@ func TestVariantLayersAnthropicBetaOverModel(t *testing.T) {
 		},
 	}
 
-	got, ok := base.WithVariant("quiet")
-	require.True(t, ok)
+	got, applied := base.WithVariants(VariantStack{"quiet"})
+	require.Equal(t, VariantStack{"quiet"}, applied)
 	require.Equal(t, &AnthropicBeta{Enable: []string{"b", "c"}, Disable: []string{"a"}}, got.AnthropicBeta)
 	require.Equal(t, &AnthropicBeta{Enable: []string{"a", "b"}}, base.AnthropicBeta,
 		"the baseline must stay untouched")
 
-	got, ok = base.WithVariant("plain")
-	require.True(t, ok)
+	got, applied = base.WithVariants(VariantStack{"plain"})
+	require.Equal(t, VariantStack{"plain"}, applied)
 	require.Equal(t, base.AnthropicBeta, got.AnthropicBeta,
 		"a variant that does not name anthropic_beta keeps the model's")
 }

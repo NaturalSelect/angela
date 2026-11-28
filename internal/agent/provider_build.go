@@ -174,13 +174,15 @@ func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent,
 
 	// The variant overlay lands before the provider is built so that
 	// provider options a variant sets reach buildProvider too. The
-	// agent's own preset always wins; the slot's is only a fallback
-	// for whichever agent runs there and never names one of its own.
-	variant := active.EffectiveVariant()
-	resolvedCatwalk, variantApplied := catwalkModel.WithVariant(variant)
-	if variant != "" && !variantApplied {
-		slog.Warn("Unknown model variant; falling back to the model baseline",
-			"agent", agent.ID, "model", active.Slot, "variant", variant)
+	// agent's own presets always win; the slot's are only a fallback
+	// for whichever agent runs there and never names any of its own.
+	variants := active.EffectiveVariants()
+	resolvedCatwalk, variantsApplied := catwalkModel.WithVariants(variants)
+	for _, name := range variants {
+		if !slices.Contains(variantsApplied, name) {
+			slog.Warn("Unknown model variant; skipping it",
+				"agent", agent.ID, "model", active.Slot, "variant", name)
+		}
 	}
 
 	think := active.Think
@@ -206,9 +208,7 @@ func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent,
 		ModelCfg:   modelCfg,
 		FlatRate:   providerCfg.FlatRate,
 		Think:      think,
-	}
-	if variantApplied {
-		resolved.Variant = variant
+		Variants:   variantsApplied,
 	}
 
 	// Baking the agent's temperature into the model's catalog options lets

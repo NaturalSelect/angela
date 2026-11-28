@@ -358,9 +358,11 @@ func TestVariantsDialog_BaselineIsFirstAndSelectable(t *testing.T) {
 	m := newDialogUI(t, ws) // ReasoningLevels: ["low", "high"], current == ""
 	require.Nil(t, m.openVariantsDialog())
 
-	// No navigation: baseline is first because current variant is "".
+	// No navigation: the baseline is first because no variant is staged.
 	action := m.dialog.Update(keyMsg("enter"))
-	require.Equal(t, dialog.ActionSelectVariant{Variant: ""}, action)
+	picked, ok := action.(dialog.ActionSelectVariants)
+	require.True(t, ok)
+	require.Empty(t, picked.Variants)
 }
 
 func TestVariantsDialog_NavigationWrapsAcrossBaselineAndLevels(t *testing.T) {
@@ -372,10 +374,13 @@ func TestVariantsDialog_NavigationWrapsAcrossBaselineAndLevels(t *testing.T) {
 	require.Nil(t, m.openVariantsDialog())
 
 	m.dialog.Update(keyMsg("up")) // Baseline (first) -> wraps to "high" (last)
+	m.dialog.Update(keyMsg("space"))
 	action := m.dialog.Update(keyMsg("enter"))
-	require.Equal(t, dialog.ActionSelectVariant{Variant: "high"}, action)
+	require.Equal(t, dialog.ActionSelectVariants{Variants: config.VariantStack{"high"}}, action)
 }
 
+// Enter applies the staged stack whatever the filter shows, so a filter
+// that matches nothing cannot change the pick.
 func TestVariantsDialog_FilterToNoMatchThenEnterIsSafe(t *testing.T) {
 	t.Parallel()
 
@@ -385,13 +390,15 @@ func TestVariantsDialog_FilterToNoMatchThenEnterIsSafe(t *testing.T) {
 	require.Nil(t, m.openVariantsDialog())
 
 	m.dialog.Update(keyMsg(noMatchFilter))
+	m.dialog.Update(keyMsg("space"))
 
 	var action dialog.Action
 	require.NotPanics(t, func() {
 		action = m.dialog.Update(keyMsg("enter"))
 	})
-	_, isSelect := action.(dialog.ActionSelectVariant)
-	require.False(t, isSelect)
+	picked, ok := action.(dialog.ActionSelectVariants)
+	require.True(t, ok)
+	require.Empty(t, picked.Variants)
 }
 
 func TestVariantsDialog_FilterAdversarialInputDoesNotPanic(t *testing.T) {

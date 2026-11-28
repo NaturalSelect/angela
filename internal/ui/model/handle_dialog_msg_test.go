@@ -1271,7 +1271,7 @@ func TestHandleDialogMsg_ActionSelectAgent(t *testing.T) {
 	})
 }
 
-func TestHandleDialogMsg_ActionSelectVariant(t *testing.T) {
+func TestHandleDialogMsg_ActionSelectVariants(t *testing.T) {
 	t.Parallel()
 
 	t.Run("without a session it warns", func(t *testing.T) {
@@ -1280,14 +1280,14 @@ func TestHandleDialogMsg_ActionSelectVariant(t *testing.T) {
 		m := newHandleDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
 		m.dialog = dialog.NewOverlay(idOnlyDialog{id: dialog.VariantsID})
 
-		cmd := m.handleDialogMsg(dialog.ActionSelectVariant{Variant: "fast"})
+		cmd := m.handleDialogMsg(dialog.ActionSelectVariants{Variants: config.VariantStack{"fast"}})
 		require.NotNil(t, cmd)
 		msg := cmd().(util.InfoMsg)
 		require.Equal(t, util.InfoTypeWarn, msg.Type)
 		require.False(t, m.dialog.ContainsDialog(dialog.VariantsID))
 	})
 
-	t.Run("selecting the already-active variant is a no-op", func(t *testing.T) {
+	t.Run("selecting the already-active stack is a no-op", func(t *testing.T) {
 		t.Parallel()
 
 		m := newHandleDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
@@ -1295,10 +1295,24 @@ func TestHandleDialogMsg_ActionSelectVariant(t *testing.T) {
 		m.agentReady = true
 		m.agentActiveKnown = true
 		m.agentActiveSession = "s1"
-		m.agentActive.Variant = "fast"
+		m.agentActive.Variants = config.VariantStack{"deep", "fast"}
 
-		cmd := m.handleDialogMsg(dialog.ActionSelectVariant{Variant: "fast"})
+		cmd := m.handleDialogMsg(dialog.ActionSelectVariants{Variants: config.VariantStack{"deep", "fast"}})
 		require.Nil(t, cmd)
+	})
+
+	t.Run("the same names in another order are a change", func(t *testing.T) {
+		t.Parallel()
+
+		m := newHandleDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
+		m.session = &session.Session{ID: "s1"}
+		m.agentReady = true
+		m.agentActiveKnown = true
+		m.agentActiveSession = "s1"
+		m.agentActive.Variants = config.VariantStack{"deep", "fast"}
+
+		cmd := m.handleDialogMsg(dialog.ActionSelectVariants{Variants: config.VariantStack{"fast", "deep"}})
+		require.NotNil(t, cmd)
 	})
 
 	t.Run("switching variant dispatches a refresh", func(t *testing.T) {
@@ -1309,11 +1323,19 @@ func TestHandleDialogMsg_ActionSelectVariant(t *testing.T) {
 		m.agentReady = true
 		m.agentActiveKnown = true
 		m.agentActiveSession = "s1"
-		m.agentActive.Variant = "fast"
+		m.agentActive.Variants = config.VariantStack{"fast"}
 
-		cmd := m.handleDialogMsg(dialog.ActionSelectVariant{Variant: "careful"})
+		cmd := m.handleDialogMsg(dialog.ActionSelectVariants{Variants: config.VariantStack{"careful"}})
 		require.NotNil(t, cmd)
 	})
+}
+
+func TestVariantSetMessage(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, "Using the model's baseline parameters", variantSetMessage(nil))
+	require.Equal(t, "Variant set to fast", variantSetMessage(config.VariantStack{"fast"}))
+	require.Equal(t, "Variants set to deep + fast", variantSetMessage(config.VariantStack{"deep", "fast"}))
 }
 
 // agentModelTestConfig builds a config with a "reviewer" primary agent
@@ -1424,10 +1446,10 @@ func TestHandleDialogMsg_ActionSelectAgentModel(t *testing.T) {
 		ws := NewMockWorkspace(ctrl)
 		ws.EXPECT().Config().Return(agentModelTestConfig()).AnyTimes()
 		model := config.SelectedModel{Provider: "acme", Model: "plain"}
-		emptyVariant := ""
+		var emptyVariants config.VariantStack
 		ws.EXPECT().RecordRecentModel(config.ScopeGlobal, config.SlotMain, model).Return(nil)
 		ws.EXPECT().AgentEditActive(gomock.Any(), "s1", config.ActiveAgentEdit{
-			ForAgent: "reviewer", Model: &model, Variant: &emptyVariant,
+			ForAgent: "reviewer", Model: &model, Variant: &emptyVariants,
 		}).Return(workspace.ActiveAgent{}, nil)
 
 		m := newHandleDialogUI(t, ws)
@@ -1455,12 +1477,12 @@ func TestHandleDialogMsg_ActionSelectAgentModel(t *testing.T) {
 		ws := NewMockWorkspace(ctrl)
 		ws.EXPECT().Config().Return(agentModelTestConfig()).AnyTimes()
 		model := config.SelectedModel{Provider: "acme", Model: "plain"}
-		emptyVariant := ""
+		var emptyVariants config.VariantStack
 		ws.EXPECT().RecordRecentModel(config.ScopeGlobal, config.SlotMain, model).Return(nil)
 		// The session keeps its own model, so the agent it runs did not
 		// move to the one just picked for the tree.
 		ws.EXPECT().AgentEditActive(gomock.Any(), "s1", config.ActiveAgentEdit{
-			ForAgent: "reviewer", Model: &model, Variant: &emptyVariant,
+			ForAgent: "reviewer", Model: &model, Variant: &emptyVariants,
 		}).Return(workspace.ActiveAgent{
 			AgentID:      "reviewer",
 			ModelCfg:     config.SelectedModel{Provider: "acme", Model: "fancy"},
@@ -1512,10 +1534,10 @@ func TestHandleDialogMsg_ActionSelectAgentModelVariant(t *testing.T) {
 	ws := NewMockWorkspace(ctrl)
 	ws.EXPECT().Config().Return(agentModelTestConfig()).AnyTimes()
 	model := config.SelectedModel{Provider: "acme", Model: "fancy"}
-	variant := "careful"
+	variants := config.VariantStack{"careful", "fast"}
 	ws.EXPECT().RecordRecentModel(config.ScopeGlobal, config.SlotMain, model).Return(nil)
 	ws.EXPECT().AgentEditActive(gomock.Any(), "s1", config.ActiveAgentEdit{
-		ForAgent: "reviewer", Model: &model, Variant: &variant,
+		ForAgent: "reviewer", Model: &model, Variant: &variants,
 	}).Return(workspace.ActiveAgent{}, nil)
 
 	m := newHandleDialogUI(t, ws)
@@ -1523,13 +1545,13 @@ func TestHandleDialogMsg_ActionSelectAgentModelVariant(t *testing.T) {
 	m.session = &session.Session{ID: "s1"}
 
 	cmd := m.handleDialogMsg(dialog.ActionSelectAgentModelVariant{
-		AgentID: "reviewer",
-		Model:   model,
-		Variant: variant,
+		AgentID:  "reviewer",
+		Model:    model,
+		Variants: variants,
 	})
 	require.False(t, m.dialog.ContainsDialog(dialog.AgentModelVariantsID))
 	require.NotNil(t, cmd)
-	require.Equal(t, "Reviewer now runs Fancy Model (careful) in this session tree", agentModelInfoText(t, cmd()))
+	require.Equal(t, "Reviewer now runs Fancy Model (careful + fast) in this session tree", agentModelInfoText(t, cmd()))
 }
 
 func TestHandleDialogMsg_ActionClearSessionModel(t *testing.T) {

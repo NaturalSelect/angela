@@ -36,8 +36,8 @@ func TestVariantOverridesOnlyTheKeysItNames(t *testing.T) {
 		},
 	}
 
-	got, ok := base.WithVariant("deep")
-	require.True(t, ok)
+	got, applied := base.WithVariants(VariantStack{"deep"})
+	require.Equal(t, VariantStack{"deep"}, applied)
 
 	// Named keys are overridden.
 	require.Equal(t, "high", got.DefaultReasoningEffort)
@@ -74,8 +74,8 @@ func TestVariantCanTurnOffWhatTheBaselineTurnedOn(t *testing.T) {
 		},
 	}
 
-	got, ok := base.WithVariant("quick")
-	require.True(t, ok)
+	got, applied := base.WithVariants(VariantStack{"quick"})
+	require.Equal(t, VariantStack{"quick"}, applied)
 	require.False(t, got.Think)
 	require.Equal(t, int64(8000), got.DefaultMaxTokens, "max tokens was not named")
 }
@@ -88,9 +88,9 @@ func TestUnknownVariantDegradesToTheBaseline(t *testing.T) {
 
 	base := ProviderModel{Model: catwalk.Model{DefaultReasoningEffort: "medium"}}
 
-	for _, name := range []string{"", "nonexistent"} {
-		got, ok := base.WithVariant(name)
-		require.False(t, ok, "no overlay applies for %q", name)
+	for _, stack := range []VariantStack{nil, {"nonexistent"}} {
+		got, applied := base.WithVariants(stack)
+		require.Empty(t, applied, "no overlay applies for %v", stack)
 		require.Equal(t, base, got)
 	}
 }
@@ -110,8 +110,8 @@ func TestReasoningLevelsSeedVariants(t *testing.T) {
 		Think: true,
 	}
 
-	got, ok := base.WithVariant("high")
-	require.True(t, ok)
+	got, applied := base.WithVariants(VariantStack{"high"})
+	require.Equal(t, VariantStack{"high"}, applied)
 	require.Equal(t, "high", got.DefaultReasoningEffort)
 	require.True(t, got.Think, "seeding touches reasoning effort only")
 
@@ -132,8 +132,8 @@ func TestUserVariantShadowsASeededLevel(t *testing.T) {
 		},
 	}
 
-	got, ok := base.WithVariant("high")
-	require.True(t, ok)
+	got, applied := base.WithVariants(VariantStack{"high"})
+	require.Equal(t, VariantStack{"high"}, applied)
 	require.Equal(t, int64(64000), got.DefaultMaxTokens,
 		"the user definition won, not the seeded one")
 

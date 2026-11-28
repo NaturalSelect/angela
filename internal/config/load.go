@@ -828,7 +828,7 @@ func applyModelOverride(cfg *Config, slot SlotName, fallback, override SelectedM
 	if override.Provider != "" {
 		resolved.Provider = override.Provider
 	}
-	if override.Variant != "" {
+	if len(override.Variant) > 0 {
 		resolved.Variant = override.Variant
 	}
 
@@ -889,7 +889,7 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 			chore = main
 			// NOTE: The variant is main's own default, not part of
 			// the model chore reuses.
-			chore.Variant = ""
+			chore.Variant = nil
 		}
 	}
 
@@ -1082,14 +1082,19 @@ func loadFromBytes(configs [][]byte) (*Config, error) {
 		return &Config{}, nil
 	}
 
-	// The agent permission fields do not take part in the generic
-	// merge: it concatenates arrays, and it fails outright when one
-	// layer gives a list where another gives "inherited". Take their
-	// values straight from the layers and strip them before merging.
-	permissions := lastAgentPermissionLayer(configs)
-	stripped, err := stripAgentPermissions(configs)
-	if err != nil {
-		return nil, err
+	// The whole-field replacement fields do not take part in the
+	// generic merge: it concatenates arrays, and it fails outright
+	// when one layer gives a list where another gives a string. Take
+	// their values straight from the layers and strip them before
+	// merging.
+	winners := make(map[string]map[string]map[string]json.RawMessage, len(wholeFieldSections))
+	stripped := configs
+	for _, section := range wholeFieldSections {
+		winners[section.name] = lastFieldLayer(configs, section)
+		var err error
+		if stripped, err = stripFields(stripped, section); err != nil {
+			return nil, err
+		}
 	}
 
 	data, err := jsons.Merge(stripped)
@@ -1101,7 +1106,10 @@ func loadFromBytes(configs [][]byte) (*Config, error) {
 		return nil, err
 	}
 	dropAgentsWithUnknownFields(&config, data)
-	if err := applyAgentPermissions(&config, permissions); err != nil {
+	if err := applyAgentFields(&config, winners[agentsSection]); err != nil {
+		return nil, err
+	}
+	if err := applySlotFields(&config, winners[slotsSection]); err != nil {
 		return nil, err
 	}
 	return &config, nil
@@ -1133,15 +1141,32 @@ func dropAgentsWithUnknownFields(cfg *Config, merged []byte) {
 	}
 }
 
-// agentPermissionFields are the agent fields whose contract is whole
-// field replacement by the highest-priority layer that names them.
-var agentPermissionFields = []string{"allowed_tools", "disabled_tools", "allowed_mcp", "allowed_agents"}
+const (
+	agentsSection = "agents"
+	slotsSection  = "slots"
+)
 
-// applyAgentPermissions writes the per-layer winners onto the merged
+// wholeFieldSection names an object in the config whose entries carry
+// fields that the highest-priority layer naming them replaces whole.
+type wholeFieldSection struct {
+	name   string
+	fields []string
+}
+
+// wholeFieldSections lists those fields. The permission fields must not
+// be unioned with the broader list beneath them. A variant stack is an
+// ordered list, so concatenating two layers' stacks would run one that
+// no layer wrote.
+var wholeFieldSections = []wholeFieldSection{
+	{name: agentsSection, fields: []string{"allowed_tools", "disabled_tools", "allowed_mcp", "allowed_agents", "variant"}},
+	{name: slotsSection, fields: []string{"variant"}},
+}
+
+// applyAgentFields writes the per-layer winners onto the merged
 // config. Without this a layer narrowing allowed_tools would be
 // unioned with the broader list beneath it, silently granting back the
 // tools it meant to remove.
-func applyAgentPermissions(cfg *Config, winners map[string]map[string]json.RawMessage) error {
+func applyAgentFields(cfg *Config, winners map[string]map[string]json.RawMessage) error {
 	for id, fields := range winners {
 		agent, ok := cfg.AgentConfigs[id]
 		if !ok {
@@ -1162,6 +1187,9 @@ func applyAgentPermissions(cfg *Config, winners map[string]map[string]json.RawMe
 			case "allowed_agents":
 				agent.AllowedAgents = nil
 				err = json.Unmarshal(raw, &agent.AllowedAgents)
+			case "variant":
+				agent.Variant = nil
+				err = json.Unmarshal(raw, &agent.Variant)
 			}
 			if err != nil {
 				return fmt.Errorf("agent %q: invalid %s: %w", id, field, err)
@@ -1172,15 +1200,31 @@ func applyAgentPermissions(cfg *Config, winners map[string]map[string]json.RawMe
 	return nil
 }
 
-// lastAgentPermissionLayer collects, per agent and per permission
-// field, the raw JSON from the last layer that set it. Layers are
-// ordered lowest to highest priority.
-func lastAgentPermissionLayer(layers [][]byte) map[string]map[string]json.RawMessage {
+func applySlotFields(cfg *Config, winners map[string]map[string]json.RawMessage) error {
+	for id, fields := range winners {
+		slot, ok := cfg.Slots[SlotName(id)]
+		raw, named := fields["variant"]
+		if !ok || !named {
+			continue
+		}
+		slot.Variant = nil
+		if err := json.Unmarshal(raw, &slot.Variant); err != nil {
+			return fmt.Errorf("slot %q: invalid variant: %w", id, err)
+		}
+		cfg.Slots[SlotName(id)] = slot
+	}
+	return nil
+}
+
+// lastFieldLayer collects, per entry of the section and per field, the
+// raw JSON from the last layer that set it. Layers are ordered lowest
+// to highest priority.
+func lastFieldLayer(layers [][]byte, section wholeFieldSection) map[string]map[string]json.RawMessage {
 	winners := make(map[string]map[string]json.RawMessage)
 	for _, layer := range layers {
-		gjson.GetBytes(layer, "agents").ForEach(func(id, agent gjson.Result) bool {
-			for _, field := range agentPermissionFields {
-				value := agent.Get(field)
+		gjson.GetBytes(layer, section.name).ForEach(func(id, entry gjson.Result) bool {
+			for _, field := range section.fields {
+				value := entry.Get(field)
 				if !value.Exists() {
 					continue
 				}
@@ -1197,16 +1241,16 @@ func lastAgentPermissionLayer(layers [][]byte) map[string]map[string]json.RawMes
 	return winners
 }
 
-// stripAgentPermissions removes the permission fields from every layer
-// so the generic merge never sees them.
-func stripAgentPermissions(layers [][]byte) ([][]byte, error) {
+// stripFields removes the section's whole-replacement fields from every
+// layer so the generic merge never sees them.
+func stripFields(layers [][]byte, section wholeFieldSection) ([][]byte, error) {
 	stripped := make([][]byte, len(layers))
 	for i, layer := range layers {
 		out := layer
 		var delErr error
-		gjson.GetBytes(layer, "agents").ForEach(func(id, _ gjson.Result) bool {
-			for _, field := range agentPermissionFields {
-				out, delErr = sjson.DeleteBytes(out, "agents."+escapePathKey(id.String())+"."+field)
+		gjson.GetBytes(layer, section.name).ForEach(func(id, _ gjson.Result) bool {
+			for _, field := range section.fields {
+				out, delErr = sjson.DeleteBytes(out, section.name+"."+escapePathKey(id.String())+"."+field)
 				if delErr != nil {
 					return false
 				}
@@ -1214,7 +1258,7 @@ func stripAgentPermissions(layers [][]byte) ([][]byte, error) {
 			return true
 		})
 		if delErr != nil {
-			return nil, fmt.Errorf("failed to isolate agent permissions: %w", delErr)
+			return nil, fmt.Errorf("failed to isolate %s fields: %w", section.name, delErr)
 		}
 		stripped[i] = out
 	}

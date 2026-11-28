@@ -3,9 +3,11 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"sort"
+	"strconv"
 )
 
 // SelectedModelOverride is a named parameter preset layered over a
@@ -167,21 +169,142 @@ func (m ProviderModel) VariantNames() []string {
 	return append(names, custom...)
 }
 
-// WithVariant overlays the named variant and reports whether one
-// applied. An empty name means the baseline, and an unknown name
-// degrades to the baseline rather than failing: a variant that
-// disappeared from a provider's catalog must not brick a turn. Callers
-// that switch variants on a user's behalf check the name against
-// VariantNames first, where an unknown name is an error worth showing.
-func (m ProviderModel) WithVariant(name string) (ProviderModel, bool) {
-	if name == "" {
-		return m, false
-	}
+// VariantOverride resolves a variant name to its override: a
+// user-defined variant first, then a seeded reasoning level.
+func (m ProviderModel) VariantOverride(name string) (SelectedModelOverride, bool) {
 	if override, ok := m.Variants[name]; ok {
-		return override.apply(m), true
+		return override, true
 	}
 	if slices.Contains(m.ReasoningLevels, name) {
-		return reasoningVariant(name).apply(m), true
+		return reasoningVariant(name), true
 	}
-	return m, false
+	return SelectedModelOverride{}, false
+}
+
+// WithVariants overlays the stack bottom to top and returns the names
+// that applied. An empty stack means the baseline, and an unknown name
+// is skipped rather than failing: a variant that disappeared from a
+// provider's catalog must not brick a turn. Callers that switch
+// variants on a user's behalf check the names against VariantNames
+// first, where an unknown name is an error worth showing.
+func (m ProviderModel) WithVariants(stack VariantStack) (ProviderModel, VariantStack) {
+	var applied VariantStack
+	for _, name := range stack {
+		override, ok := m.VariantOverride(name)
+		if !ok {
+			continue
+		}
+		m = override.apply(m)
+		applied = append(applied, name)
+	}
+	return m, applied
+}
+
+// Keys of VariantSetting. The provider options and the anthropic-beta
+// values are open-ended, so their keys carry the option name after the
+// prefix.
+const (
+	VariantKeyReasoningEffort       = "reasoning_effort"
+	VariantKeyThink                 = "think"
+	VariantKeyMaxTokens             = "max_tokens"
+	VariantKeyTemperature           = "temperature"
+	VariantKeyTopP                  = "top_p"
+	VariantKeyTopK                  = "top_k"
+	VariantKeyFrequencyPenalty      = "frequency_penalty"
+	VariantKeyPresencePenalty       = "presence_penalty"
+	VariantKeyProviderOptionsPrefix = "provider_options."
+	VariantKeyAnthropicBetaPrefix   = "anthropic_beta."
+)
+
+// VariantSetting is one key a variant writes. Value is the raw value as
+// compact text; an anthropic-beta value is "+" when forced on and "-"
+// when forced off.
+type VariantSetting struct {
+	Key   string
+	Value string
+	// OverriddenBy names the later variant in the stack that wins this
+	// key, and is empty for a setting that takes effect.
+	OverriddenBy string
+}
+
+// VariantLayer is the settings one variant of a stack contributes.
+type VariantLayer struct {
+	Name     string
+	Settings []VariantSetting
+}
+
+func (o SelectedModelOverride) settings() []VariantSetting {
+	var out []VariantSetting
+	add := func(key, value string) {
+		out = append(out, VariantSetting{Key: key, Value: value})
+	}
+	addFloat := func(key string, v *float64) {
+		if v != nil {
+			add(key, strconv.FormatFloat(*v, 'g', -1, 64))
+		}
+	}
+	if o.ReasoningEffort != nil {
+		add(VariantKeyReasoningEffort, *o.ReasoningEffort)
+	}
+	if o.Think != nil {
+		add(VariantKeyThink, strconv.FormatBool(*o.Think))
+	}
+	if o.MaxTokens != nil {
+		add(VariantKeyMaxTokens, strconv.FormatInt(*o.MaxTokens, 10))
+	}
+	addFloat(VariantKeyTemperature, o.Temperature)
+	addFloat(VariantKeyTopP, o.TopP)
+	if o.TopK != nil {
+		add(VariantKeyTopK, strconv.FormatInt(*o.TopK, 10))
+	}
+	addFloat(VariantKeyFrequencyPenalty, o.FrequencyPenalty)
+	addFloat(VariantKeyPresencePenalty, o.PresencePenalty)
+	for _, key := range slices.Sorted(maps.Keys(o.ProviderOptions)) {
+		add(VariantKeyProviderOptionsPrefix+key, fmt.Sprint(o.ProviderOptions[key]))
+	}
+	if o.AnthropicBeta != nil {
+		disable := normalizeBetas(o.AnthropicBeta.Disable)
+		for _, value := range normalizeBetas(o.AnthropicBeta.Enable) {
+			if !slices.Contains(disable, value) {
+				add(VariantKeyAnthropicBetaPrefix+value, "+")
+			}
+		}
+		for _, value := range disable {
+			add(VariantKeyAnthropicBetaPrefix+value, "-")
+		}
+	}
+	return out
+}
+
+// DescribeVariant lists the keys the named variant writes, or nil when
+// the name is unknown.
+func (m ProviderModel) DescribeVariant(name string) []VariantSetting {
+	override, ok := m.VariantOverride(name)
+	if !ok {
+		return nil
+	}
+	return override.settings()
+}
+
+// ExplainVariants describes each known variant of the stack in order
+// and marks the settings a later variant overrides.
+func (m ProviderModel) ExplainVariants(stack VariantStack) []VariantLayer {
+	var layers []VariantLayer
+	for _, name := range stack {
+		if _, ok := m.VariantOverride(name); !ok {
+			continue
+		}
+		layers = append(layers, VariantLayer{Name: name, Settings: m.DescribeVariant(name)})
+	}
+	for i := range layers {
+		for j := range layers[i].Settings {
+			setting := &layers[i].Settings[j]
+			for _, later := range layers[i+1:] {
+				if slices.ContainsFunc(later.Settings, func(s VariantSetting) bool { return s.Key == setting.Key }) {
+					setting.OverriddenBy = later.Name
+				}
+			}
+		}
+	}
+	return layers
 }

@@ -11,7 +11,7 @@ func TestValidateAgentModelOverrideAcceptsKnownAgentModelAndVariant(t *testing.T
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	err := cfg.ValidateAgentModelOverride("coder", SelectedModel{Provider: "anthropic", Model: "claude", Variant: "careful"})
+	err := cfg.ValidateAgentModelOverride("coder", SelectedModel{Provider: "anthropic", Model: "claude", Variant: VariantStack{"careful"}})
 	require.NoError(t, err)
 }
 
@@ -55,11 +55,20 @@ func TestValidateAgentModelOverrideRejectsDisabledProvider(t *testing.T) {
 	require.ErrorIs(t, err, ErrAgentOverrideUnknownModel)
 }
 
+func TestValidateAgentModelOverrideRejectsAnyUnknownNameInTheStack(t *testing.T) {
+	t.Parallel()
+
+	cfg := activeTestConfig()
+	err := cfg.ValidateAgentModelOverride("coder", SelectedModel{Provider: "anthropic", Model: "claude", Variant: VariantStack{"careful", "ghost"}})
+	require.ErrorIs(t, err, ErrAgentOverrideUnknownVariant)
+	require.ErrorContains(t, err, "ghost")
+}
+
 func TestValidateAgentModelOverrideRejectsUnknownVariant(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	err := cfg.ValidateAgentModelOverride("coder", SelectedModel{Provider: "anthropic", Model: "claude", Variant: "ghost"})
+	err := cfg.ValidateAgentModelOverride("coder", SelectedModel{Provider: "anthropic", Model: "claude", Variant: VariantStack{"ghost"}})
 	require.ErrorIs(t, err, ErrAgentOverrideUnknownVariant)
 }
 
@@ -72,9 +81,8 @@ func TestInstantiateLayeredSkipsAPickThatNoLongerResolves(t *testing.T) {
 
 	cfg := activeTestConfig()
 
-	variant := "careful"
 	picks := map[string]AgentModelPick{
-		"coder": {Model: SelectedModel{Provider: "ghost", Model: "gone"}, Variant: &variant},
+		"coder": {Model: SelectedModel{Provider: "ghost", Model: "gone"}, Variant: variantPick("careful")},
 	}
 	applied, ok := cfg.InstantiateLayered("coder", AgentModelPick{}, picks, ActiveAgent{})
 	require.True(t, ok)
@@ -93,13 +101,12 @@ func TestInstantiateLayeredAppliesAPresetOnlyPick(t *testing.T) {
 
 	cfg := activeTestConfig()
 
-	variant := "careful"
-	applied, ok := cfg.InstantiateLayered("coder", AgentModelPick{}, map[string]AgentModelPick{"coder": {Variant: &variant}}, ActiveAgent{})
+	applied, ok := cfg.InstantiateLayered("coder", AgentModelPick{}, map[string]AgentModelPick{"coder": {Variant: variantPick("careful")}}, ActiveAgent{})
 	require.True(t, ok)
 
 	require.Equal(t, "claude", applied.Model.Model)
 	require.Nil(t, applied.ModelPick)
-	require.Equal(t, "careful", applied.EffectiveVariant())
+	require.Equal(t, VariantStack{"careful"}, applied.EffectiveVariants())
 }
 
 // TestRowsFromBeforeTheModelStackDecodeToNoPicks pins the upgrade rule:
@@ -142,10 +149,9 @@ func TestRowsFromBeforeTheModelStackDecodeToNoPicks(t *testing.T) {
 func TestActiveAgentStateWritesBothPickLayersUnderTheirOwnKeys(t *testing.T) {
 	t.Parallel()
 
-	variant := "careful"
 	written, err := json.Marshal(ActiveAgentState{
 		Agent:        "reviewer",
-		SessionModel: AgentModelPick{Model: SelectedModel{Provider: "anthropic", Model: "claude"}, Variant: &variant},
+		SessionModel: AgentModelPick{Model: SelectedModel{Provider: "anthropic", Model: "claude"}, Variant: variantPick("careful")},
 		AgentPicks: map[string]AgentModelPick{
 			"scout": {Model: SelectedModel{Provider: "groq", Model: "llama"}},
 		},

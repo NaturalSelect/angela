@@ -16,11 +16,11 @@ import (
 func TestDraftEditRecordsVariantWithoutTouchingTheDatabase(t *testing.T) {
 	coord := newVariantTestCoordinator(t)
 
-	require.NoError(t, editActive(t, coord, draftSessionID, config.ActiveAgentEdit{Variant: ptrTo("deep")}))
+	require.NoError(t, editActive(t, coord, draftSessionID, config.ActiveAgentEdit{Variant: variantPick("deep")}))
 
 	active, _, err := coord.ActiveAgent(t.Context(), draftSessionID)
 	require.NoError(t, err)
-	require.Equal(t, "deep", active.EffectiveVariant())
+	require.Equal(t, config.VariantStack{"deep"}, active.EffectiveVariants())
 
 	_, err = coord.sessions.Get(t.Context(), draftSessionID)
 	require.Error(t, err, "the draft must never become a row in the session table")
@@ -33,7 +33,7 @@ func TestDraftEditRecordsVariantWithoutTouchingTheDatabase(t *testing.T) {
 func TestDraftModelSwitchDropsStaleVariantPick(t *testing.T) {
 	coord := newVariantTestCoordinator(t)
 
-	require.NoError(t, editActive(t, coord, draftSessionID, config.ActiveAgentEdit{Variant: ptrTo("deep")}))
+	require.NoError(t, editActive(t, coord, draftSessionID, config.ActiveAgentEdit{Variant: variantPick("deep")}))
 
 	_, err := coord.EditActiveAgent(t.Context(), draftSessionID, switchModelEdit("large-model"))
 	require.NoError(t, err,
@@ -41,7 +41,7 @@ func TestDraftModelSwitchDropsStaleVariantPick(t *testing.T) {
 
 	active, _, err := coord.ActiveAgent(t.Context(), draftSessionID)
 	require.NoError(t, err)
-	require.Empty(t, active.EffectiveVariant(),
+	require.Empty(t, active.EffectiveVariants(),
 		"switching the draft's model must drop a preset the new model never offered")
 }
 
@@ -67,7 +67,7 @@ func TestDraftEditRejectsSubagents(t *testing.T) {
 func TestAdoptDraftCopiesThePickOntoANewSession(t *testing.T) {
 	coord := newVariantTestCoordinator(t)
 
-	require.NoError(t, editActive(t, coord, draftSessionID, config.ActiveAgentEdit{Variant: ptrTo("deep")}))
+	require.NoError(t, editActive(t, coord, draftSessionID, config.ActiveAgentEdit{Variant: variantPick("deep")}))
 
 	sess, err := coord.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
@@ -75,7 +75,7 @@ func TestAdoptDraftCopiesThePickOntoANewSession(t *testing.T) {
 
 	active, _, err := coord.ActiveAgent(t.Context(), sess.ID)
 	require.NoError(t, err)
-	require.Equal(t, "deep", active.EffectiveVariant(),
+	require.Equal(t, config.VariantStack{"deep"}, active.EffectiveVariants(),
 		"a session created after a draft preset pick must start on that preset")
 
 	record, err := coord.sessions.Get(t.Context(), sess.ID)
@@ -83,7 +83,7 @@ func TestAdoptDraftCopiesThePickOntoANewSession(t *testing.T) {
 	adopted := record.ActiveAgent.SessionModel.Variant
 	require.NotNil(t, adopted,
 		"the adoption must be durable, not merely land in the in-memory cache")
-	require.Equal(t, "deep", *adopted)
+	require.Equal(t, config.VariantStack{"deep"}, *adopted)
 }
 
 // TestAdoptDraftIsANoOpWhenTheDraftWasNeverTouched pins the other
@@ -113,7 +113,7 @@ func TestAdoptDraftIsANoOpWhenTheDraftWasNeverTouched(t *testing.T) {
 func TestAdoptDraftConsumesThePick(t *testing.T) {
 	coord := newVariantTestCoordinator(t)
 
-	require.NoError(t, editActive(t, coord, draftSessionID, config.ActiveAgentEdit{Variant: ptrTo("deep")}))
+	require.NoError(t, editActive(t, coord, draftSessionID, config.ActiveAgentEdit{Variant: variantPick("deep")}))
 
 	sess, err := coord.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
@@ -121,7 +121,7 @@ func TestAdoptDraftConsumesThePick(t *testing.T) {
 
 	active, _, err := coord.ActiveAgent(t.Context(), draftSessionID)
 	require.NoError(t, err)
-	require.Empty(t, active.EffectiveVariant(),
+	require.Empty(t, active.EffectiveVariants(),
 		"the draft must forget its pick once a session has adopted it")
 }
 
@@ -133,7 +133,7 @@ func TestAdoptDraftConsumesThePick(t *testing.T) {
 func TestAdoptDraftDoesNotReapplyToASecondSession(t *testing.T) {
 	coord := newVariantTestCoordinator(t)
 
-	require.NoError(t, editActive(t, coord, draftSessionID, config.ActiveAgentEdit{Variant: ptrTo("deep")}))
+	require.NoError(t, editActive(t, coord, draftSessionID, config.ActiveAgentEdit{Variant: variantPick("deep")}))
 
 	first, err := coord.sessions.Create(t.Context(), "first")
 	require.NoError(t, err)
@@ -153,7 +153,7 @@ func TestAdoptDraftDoesNotReapplyToASecondSession(t *testing.T) {
 
 	active, _, err := coord.ActiveAgent(t.Context(), second.ID)
 	require.NoError(t, err)
-	require.Empty(t, active.EffectiveVariant(),
+	require.Empty(t, active.EffectiveVariants(),
 		"the second session must follow the config default, not the already-consumed draft pick")
 }
 
@@ -178,7 +178,7 @@ func TestAdoptDraftLinearizesAgainstConcurrentDraftEdits(t *testing.T) {
 
 	const rounds = 50
 	for range rounds {
-		require.NoError(t, editActive(t, coord, draftSessionID, config.ActiveAgentEdit{Variant: ptrTo("deep")}))
+		require.NoError(t, editActive(t, coord, draftSessionID, config.ActiveAgentEdit{Variant: variantPick("deep")}))
 
 		sess, err := coord.sessions.Create(t.Context(), "session")
 		require.NoError(t, err)
@@ -193,7 +193,7 @@ func TestAdoptDraftLinearizesAgainstConcurrentDraftEdits(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			editErr = editActive(t, coord, draftSessionID, config.ActiveAgentEdit{Variant: ptrTo("high")})
+			editErr = editActive(t, coord, draftSessionID, config.ActiveAgentEdit{Variant: variantPick("high")})
 		}()
 		go func() {
 			defer wg.Done()
@@ -211,9 +211,10 @@ func TestAdoptDraftLinearizesAgainstConcurrentDraftEdits(t *testing.T) {
 		draft, _, err := coord.ActiveAgent(t.Context(), draftSessionID)
 		require.NoError(t, err)
 		require.True(t,
-			adopted.EffectiveVariant() == "high" || draft.EffectiveVariant() == "high",
+			adopted.EffectiveVariants().Equal(config.VariantStack{"high"}) ||
+				draft.EffectiveVariants().Equal(config.VariantStack{"high"}),
 			"the draft edit was lost: session ended on %q and the draft on %q",
-			adopted.EffectiveVariant(), draft.EffectiveVariant())
+			adopted.EffectiveVariants(), draft.EffectiveVariants())
 	}
 }
 
@@ -235,7 +236,7 @@ func TestDraftKeepsFollowingTheConfigAfterAChange(t *testing.T) {
 
 	active, _, err := coord.ActiveAgent(t.Context(), draftSessionID)
 	require.NoError(t, err)
-	require.Equal(t, "high", active.EffectiveVariant())
+	require.Equal(t, config.VariantStack{"high"}, active.EffectiveVariants())
 
 	// The user now changes the configured default without touching
 	// the landing page.
@@ -243,6 +244,6 @@ func TestDraftKeepsFollowingTheConfigAfterAChange(t *testing.T) {
 
 	active, _, err = coord.ActiveAgent(t.Context(), draftSessionID)
 	require.NoError(t, err)
-	require.Equal(t, "deep", active.EffectiveVariant(),
+	require.Equal(t, config.VariantStack{"deep"}, active.EffectiveVariants(),
 		"a preset the draft never picked must keep following the config")
 }

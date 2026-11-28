@@ -106,7 +106,7 @@ func variantOption(active workspace.ActiveAgent) (protocol.ConfigOption, bool) {
 	for _, name := range names {
 		values = append(values, protocol.ConfigValue{Value: name, Name: name})
 	}
-	current := cmp.Or(active.Variant, baselineVariant)
+	current := cmp.Or(active.Variants.String(), baselineVariant)
 
 	return protocol.ConfigOption{
 		ID:           optVariant,
@@ -208,11 +208,15 @@ func parseConfigChange(current []protocol.ConfigOption, id, value string) (confi
 		}
 		return configChange{edit: config.ActiveAgentEdit{Model: &config.SelectedModel{Provider: provider, Model: model}}}, nil
 	case optVariant:
-		variant := value
-		if value == baselineVariant {
-			variant = ""
+		var stack config.VariantStack
+		switch {
+		case value == baselineVariant:
+		case value == opt.CurrentValue:
+			stack = config.ParseVariantStack(value)
+		default:
+			stack = config.VariantStack{value}
 		}
-		return configChange{edit: config.ActiveAgentEdit{Variant: &variant}}, nil
+		return configChange{edit: config.ActiveAgentEdit{Variant: &stack}}, nil
 	case optThinking:
 		think := value == thinkingOn
 		return configChange{edit: config.ActiveAgentEdit{Think: &think}}, nil

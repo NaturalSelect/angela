@@ -118,13 +118,13 @@ type ActionSelectAgentModel struct {
 	Model    config.SelectedModel
 }
 
-// ActionSelectAgentModelVariant is emitted when the user picks a
-// parameter preset for the agent+model chosen in the "Switch Agent
-// Model" flow.
+// ActionSelectAgentModelVariant is emitted when the user confirms the
+// parameter presets for the agent+model chosen in the "Switch Agent
+// Model" flow. An empty stack selects the model's baseline.
 type ActionSelectAgentModelVariant struct {
-	AgentID string
-	Model   config.SelectedModel
-	Variant string
+	AgentID  string
+	Model    config.SelectedModel
+	Variants config.VariantStack
 }
 
 // ActionClearSessionModel drops the current session's own model, preset
@@ -299,10 +299,11 @@ type (
 	// ActionScrollToLatestUser scrolls the chat view to the most recent
 	// user message.
 	ActionScrollToLatestUser struct{}
-	// ActionSelectVariant is a message indicating a model variant has
-	// been selected. An empty Variant selects the model's baseline.
-	ActionSelectVariant struct {
-		Variant string
+	// ActionSelectVariants is a message indicating the user confirmed a
+	// stack of model variants, bottom first. An empty stack selects the
+	// model's baseline.
+	ActionSelectVariants struct {
+		Variants config.VariantStack
 	}
 	ActionPermissionResponse struct {
 		Permission permission.PermissionRequest

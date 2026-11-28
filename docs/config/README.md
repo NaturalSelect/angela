@@ -220,6 +220,13 @@ selects one via its `variant` field. A model's own `reasoning_levels` are
 seeded as variants automatically; a user-defined variant that reuses one of
 those names replaces its behavior instead of adding a duplicate.
 
+`variant` takes one name or an ordered list of names, for example
+`"variant": ["high", "mcp"]`. The variants apply in list order, and a later one
+overrides an earlier one on every key both set, so `["high", "fast"]` and
+`["fast", "high"]` can resolve differently. A name the model does not offer is
+skipped. An agent's `variant` replaces its slot's list instead of extending
+it, and a variant stack picked in the TUI replaces both for that session.
+
 ### Anthropic beta features
 
 For `type: "anthropic"` providers, Angela sends the `anthropic-beta` header
@@ -280,13 +287,13 @@ Features that are generally available need no beta, and neither does the
 Slots are `provider` + `model` references, plus an optional default `variant`.
 Thinking mode, sampling parameters, and the variant presets themselves still
 live on the model's catalog entry under `providers` (see above), not on the
-slot — `variant` here only names one of those presets.
+slot — `variant` here only names one or more of those presets.
 
-| Field      | Type   | Notes                                                              |
-| ---------- | ------ | -------------------------------------------------------------------- |
-| `provider` | string | **Required**; a key in `providers`                                   |
-| `model`    | string | **Required**; the provider's model ID                                |
-| `variant`  | string | Default variant for this slot; an agent's own `variant` always wins  |
+| Field      | Type                    | Notes                                                              |
+| ---------- | ----------------------- | -------------------------------------------------------------------- |
+| `provider` | string                  | **Required**; a key in `providers`                                   |
+| `model`    | string                  | **Required**; the provider's model ID                                |
+| `variant`  | string or list of strings | Default variants for this slot, applied in order; an agent's own `variant` always wins |
 
 A slot's `variant` only takes effect when an agent pointed at that slot names
 none of its own; an agent's `variant` field always takes priority (see the

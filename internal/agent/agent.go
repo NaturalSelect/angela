@@ -293,10 +293,11 @@ type Model struct {
 	// variant default, overridden by any explicit session pick.
 	Think bool
 
-	// Variant is the name of the parameter preset already folded into
-	// CatwalkCfg, kept so the session record can name what ran. It is
-	// empty when the model ran on its baseline parameters.
-	Variant string
+	// Variants names the parameter presets already folded into
+	// CatwalkCfg, in the order they were applied, kept so the session
+	// record can name what ran. It is empty when the model ran on its
+	// baseline parameters.
+	Variants config.VariantStack
 }
 
 // activeCancel wraps a context.CancelFunc with a unique pointer identity.

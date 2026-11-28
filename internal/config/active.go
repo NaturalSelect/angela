@@ -62,13 +62,13 @@ type ActiveAgent struct {
 	// Mirrors VariantPick's reasoning.
 	ThinkPick *bool
 
-	// VariantPick is the preset a pick layer supplied for this
-	// instance, or nil when none did, in which case EffectiveVariant
+	// VariantPick is the presets a pick layer supplied for this
+	// instance, or nil when none did, in which case EffectiveVariants
 	// falls back to Agent.Variant and then the model's own default.
 	// Like ModelPick it is a derived view. Only a pick is worth
 	// persisting: a session that never touched the preset has to keep
 	// following the config, the same way its prompt and tools do.
-	VariantPick *string
+	VariantPick *VariantStack
 }
 
 // AgentModelPick is what a session chose for one agent: the model it
@@ -80,22 +80,22 @@ type AgentModelPick struct {
 	// agent whose model the user never overrode.
 	Model SelectedModel `json:"model,omitzero"`
 
-	// Variant is the preset the user picked, and is absent when they
-	// never picked one. The distinction matters: Agent.Variant also
+	// Variant is the presets the user picked, and is absent when they
+	// never picked any. The distinction matters: Agent.Variant also
 	// holds config-derived defaults, and persisting one of those
-	// would freeze it. A pointer to the empty string is a real pick,
-	// namely backing out of a preset.
-	Variant *string `json:"variant,omitempty"`
+	// would freeze it. A pointer to an empty stack is a real pick,
+	// namely backing out of every preset.
+	Variant *VariantStack `json:"variant,omitempty"`
 }
 
 // IsZero reports whether the pick chooses nothing.
 func (p AgentModelPick) IsZero() bool {
-	return p.Model == (SelectedModel{}) && p.Variant == nil
+	return p.Model.IsZero() && p.Variant == nil
 }
 
 func (p AgentModelPick) clone() AgentModelPick {
 	p.Model = p.Model.clone()
-	p.Variant = clonePtr(p.Variant)
+	p.Variant = cloneVariantPick(p.Variant)
 	return p
 }
 
@@ -188,7 +188,7 @@ func (c *Config) InstantiateAgent(agentID string) (ActiveAgent, bool) {
 	}
 
 	active := ActiveAgent{Agent: agent, Slot: name, Model: model}
-	active.Think = c.EffectiveThink(model, active.EffectiveVariant())
+	active.Think = c.EffectiveThink(model, active.EffectiveVariants())
 	return active.Clone(), true
 }
 
@@ -262,7 +262,7 @@ func (c *Config) layPicks(active ActiveAgent, local AgentModelPick, picks map[st
 		}
 	}
 	if pinned && active.ThinkPick == nil {
-		active.Think = c.EffectiveThink(active.Model, active.EffectiveVariant())
+		active.Think = c.EffectiveThink(active.Model, active.EffectiveVariants())
 	}
 	return active, pinned
 }
@@ -274,7 +274,7 @@ func (c *Config) layPicks(active ActiveAgent, local AgentModelPick, picks map[st
 func (c *Config) layPick(active ActiveAgent, pick AgentModelPick) (ActiveAgent, bool) {
 	if pick.Model.Provider == "" || pick.Model.Model == "" {
 		if pick.Variant != nil {
-			active.VariantPick = clonePtr(pick.Variant)
+			active.VariantPick = cloneVariantPick(pick.Variant)
 		}
 		return active, false
 	}
@@ -286,7 +286,7 @@ func (c *Config) layPick(active ActiveAgent, pick AgentModelPick) (ActiveAgent, 
 	picked := pick.Model.clone()
 	active.Model = picked.clone()
 	active.ModelPick = &picked
-	active.VariantPick = clonePtr(pick.Variant)
+	active.VariantPick = cloneVariantPick(pick.Variant)
 	return active, true
 }
 
@@ -312,23 +312,23 @@ func (c *Config) coderSlot() SlotName {
 // inherited value is never a user's own pick and must not be
 // persisted as one.
 //
-// Variant follows EffectiveVariant's usual precedence: active's own
+// Variant follows EffectiveVariants' usual precedence: active's own
 // Agent.Variant, when set, still outranks whatever parent is
 // currently running, exactly as it would against a named slot's own
 // default. Think mirrors that split — it is copied straight from
 // parent when parent's Think was itself an explicit pick (ThinkPick)
 // or when active has no variant of its own to reconsider it against,
-// and is otherwise recomputed against active's own effective variant.
+// and is otherwise recomputed against active's own effective variants.
 func (c *Config) inheritFrom(active, parent ActiveAgent) ActiveAgent {
 	active.Slot = parent.Slot
 	active.Model = parent.Model
-	active.Model.Variant = parent.EffectiveVariant()
+	active.Model.Variant = parent.EffectiveVariants()
 	active.ModelPick = nil
 
-	if parent.ThinkPick != nil || active.Agent.Variant == "" {
+	if parent.ThinkPick != nil || len(active.Agent.Variant) == 0 {
 		active.Think = parent.Think
 	} else {
-		active.Think = c.EffectiveThink(active.Model, active.EffectiveVariant())
+		active.Think = c.EffectiveThink(active.Model, active.EffectiveVariants())
 	}
 
 	return active.Clone()
@@ -352,16 +352,16 @@ func (c *Config) InstantiateUnder(agentID string, parent ActiveAgent) (ActiveAge
 }
 
 // EffectiveThink resolves the thinking-mode default for model, as
-// adjusted by the named variant, falling back to false when the
+// adjusted by the variant stack, falling back to false when the
 // model is not in the catalog. It is how a session's Think starts,
 // and how it re-derives after the model or variant changes, until
 // the user picks a value of their own.
-func (c *Config) EffectiveThink(model SelectedModel, variant string) bool {
+func (c *Config) EffectiveThink(model SelectedModel, variants VariantStack) bool {
 	catalog := c.GetModel(model.Provider, model.Model)
 	if catalog == nil {
 		return false
 	}
-	effective, _ := catalog.WithVariant(variant)
+	effective, _ := catalog.WithVariants(variants)
 	return effective.Think
 }
 
@@ -377,10 +377,10 @@ type ActiveAgentEdit struct {
 	// Model, when non-nil, replaces the session's model outright.
 	Model *SelectedModel `json:"model,omitempty"`
 
-	// Variant, when non-nil, sets the parameter preset. The empty
-	// string selects the model's baseline, which is how a user backs
-	// out of a preset.
-	Variant *string `json:"variant,omitempty"`
+	// Variant, when non-nil, sets the parameter presets. An empty
+	// stack selects the model's baseline, which is how a user backs
+	// out of every preset.
+	Variant *VariantStack `json:"variant,omitempty"`
 
 	// Think, when non-nil, sets the thinking flag to an absolute
 	// value. Callers that mean "flip it" must use ToggleThink: reading
@@ -502,26 +502,28 @@ func (a ActiveAgent) Clone() ActiveAgent {
 	a.SessionModel = a.SessionModel.clone()
 	a.ModelPick = clonePtr(a.ModelPick)
 	a.ThinkPick = clonePtr(a.ThinkPick)
-	a.VariantPick = clonePtr(a.VariantPick)
+	a.VariantPick = cloneVariantPick(a.VariantPick)
 	return a
 }
 
-// EffectiveVariant resolves the parameter preset that actually
-// governs this instance: the user's own pick when there is one,
+// EffectiveVariants resolves the parameter presets that actually
+// govern this instance: the user's own pick when there is one,
 // otherwise the agent's configured Variant, otherwise the slot's, so
 // a slot can carry a sensible default that an agent leaves unset
-// while an agent naming one of its own always wins.
+// while an agent naming some of its own always wins. The layers
+// replace each other whole and never concatenate, so which stack
+// runs never depends on how many layers happen to name one.
 //
 // An explicit pick of the baseline — VariantPick set to a pointer to
-// the empty string — is a deliberate opt-out and does not fall
-// through to the agent or the slot either: a user backing out of a
-// preset means to run with none, not with whatever those would have
+// an empty stack — is a deliberate opt-out and does not fall through
+// to the agent or the slot either: a user backing out of the presets
+// means to run with none, not with whatever those would have
 // supplied.
-func (a ActiveAgent) EffectiveVariant() string {
+func (a ActiveAgent) EffectiveVariants() VariantStack {
 	if a.VariantPick != nil {
 		return *a.VariantPick
 	}
-	if a.Agent.Variant != "" {
+	if len(a.Agent.Variant) > 0 {
 		return a.Agent.Variant
 	}
 	return a.Model.Variant

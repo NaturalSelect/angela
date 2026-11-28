@@ -1001,6 +1001,13 @@ func quickStyle(o quickStyleOpts) Styles {
 	// Dialog.Models
 	s.Dialog.Models.ConfiguredText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 
+	// Dialog.Variants
+	s.Dialog.Variants.Badge = lipgloss.NewStyle().Foreground(o.fgSubtle).Bold(true)
+	s.Dialog.Variants.BadgeOff = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	s.Dialog.Variants.Effect = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	s.Dialog.Variants.Overridden = lipgloss.NewStyle().Foreground(o.fgMostSubtle).Strikethrough(true).Faint(true)
+	s.Dialog.Variants.Result = lipgloss.NewStyle().Foreground(o.fgSubtle).Padding(0, 1)
+
 	// Dialog.Permissions
 	s.Dialog.Permissions.KeyText = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Dialog.Permissions.ValueText = lipgloss.NewStyle().Foreground(o.fgBase)

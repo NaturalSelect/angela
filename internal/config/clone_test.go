@@ -60,7 +60,7 @@ func TestActiveAgentCloneSharesNothing(t *testing.T) {
 	// wrong path.
 	agentDisabled, agentHidden := true, true
 	agentTokens, agentTemp := int64(100), 0.5
-	pick := "low"
+	pick := VariantStack{"low"}
 
 	orig := ActiveAgent{
 		Agent: Agent{
@@ -98,11 +98,11 @@ func TestActiveAgentCloneSharesNothing(t *testing.T) {
 	clone.Agent.AllowedMCP.Servers["github"][0] = "delete_repo"
 	clone.Agent.AllowedMCP.Servers["gitlab"] = []string{"anything"}
 
-	*clone.VariantPick = "high"
+	(*clone.VariantPick)[0] = "high"
 
 	clone.AgentPicks["explore"] = AgentModelPick{Model: SelectedModel{Provider: "groq", Model: "llama"}}
-	*clone.AgentPicks["coder"].Variant = "high"
-	*clone.SessionModel.Variant = "high"
+	(*clone.AgentPicks["coder"].Variant)[0] = "high"
+	(*clone.SessionModel.Variant)[0] = "high"
 
 	// Nothing above may be visible through the original.
 	require.True(t, *orig.Agent.Disabled, "Agent.Disabled leaked")
@@ -115,10 +115,10 @@ func TestActiveAgentCloneSharesNothing(t *testing.T) {
 	require.Equal(t, []string{"create_issue"}, orig.Agent.AllowedMCP.Servers["github"], "AllowedMCP tool list leaked")
 	require.NotContains(t, orig.Agent.AllowedMCP.Servers, "gitlab", "AllowedMCP.Servers leaked")
 
-	require.Equal(t, "low", *orig.VariantPick, "VariantPick leaked")
+	require.Equal(t, VariantStack{"low"}, *orig.VariantPick, "VariantPick leaked")
 	require.NotContains(t, orig.AgentPicks, "explore", "AgentPicks leaked")
-	require.Equal(t, "low", *orig.AgentPicks["coder"].Variant, "AgentPicks variant leaked")
-	require.Equal(t, "low", *orig.SessionModel.Variant, "SessionModel variant leaked")
+	require.Equal(t, VariantStack{"low"}, *orig.AgentPicks["coder"].Variant, "AgentPicks variant leaked")
+	require.Equal(t, VariantStack{"low"}, *orig.SessionModel.Variant, "SessionModel variant leaked")
 }
 
 // TestProviderModelCloneSharesNothing pins the same isolation contract

@@ -18,6 +18,15 @@ import (
 // given temperature override.
 func newModelPrefTestCoordinator(t *testing.T, temperature *float64) *coordinator {
 	t.Helper()
+	coord, _ := newModelPrefTestCoordinatorEnv(t, temperature)
+	return coord
+}
+
+// newModelPrefTestCoordinatorEnv is newModelPrefTestCoordinator that also
+// hands back the environment the coordinator runs on, for the tests that
+// reach the database directly.
+func newModelPrefTestCoordinatorEnv(t *testing.T, temperature *float64) (*coordinator, fakeEnv) {
+	t.Helper()
 
 	env := testEnv(t)
 
@@ -55,7 +64,7 @@ func newModelPrefTestCoordinator(t *testing.T, temperature *float64) *coordinato
 	coord.reconcileSubagents()
 	coord.rootExecutor = coord.buildAgent(agentCfg.ID, false)
 
-	return coord
+	return coord, env
 }
 
 // resolveCoder resolves the coder agent the way a turn does.
@@ -225,7 +234,7 @@ func TestPickMadeInABranchReachesItsNextTurn(t *testing.T) {
 func TestASubAgentCannotEditItsOwnModel(t *testing.T) {
 	for name, edit := range map[string]config.ActiveAgentEdit{
 		"switch model":    switchModelEdit("small-model"),
-		"select preset":   {Variant: ptrTo("deep")},
+		"select preset":   {Variant: variantPick("deep")},
 		"toggle thinking": {ToggleThink: true},
 		"set thinking":    {Think: ptrTo(true)},
 		"reset own model": {ClearSessionModel: true},

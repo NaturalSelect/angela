@@ -186,7 +186,6 @@ func TestVariantItem_MutatorsBumpVersion(t *testing.T) {
 	item := &VariantItem{
 		Versioned: list.NewVersioned(),
 		variant:   "medium",
-		title:     "Medium",
 		t:         &sty,
 	}
 

@@ -99,8 +99,7 @@ func TestConcurrentActiveAgentEditsDoNotLoseUpdates(t *testing.T) {
 			_ = coord.editActiveAgent(t.Context(), sess.ID,
 				func(current config.ActiveAgent) (config.ActiveAgent, bool, error) {
 					next := current.Clone()
-					pick := "deep"
-					next.SessionModel = config.AgentModelPick{Variant: &pick}
+					next.SessionModel = config.AgentModelPick{Variant: variantPick("deep")}
 					return next, true, nil
 				})
 		}()
@@ -109,7 +108,7 @@ func TestConcurrentActiveAgentEditsDoNotLoseUpdates(t *testing.T) {
 
 	active, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
-	require.Equal(t, "deep", active.EffectiveVariant())
+	require.Equal(t, config.VariantStack{"deep"}, active.EffectiveVariants())
 }
 
 // TestEditActiveAgentKeepsInstanceOnFailure pins that a rejected edit
@@ -128,14 +127,14 @@ func TestEditActiveAgentKeepsInstanceOnFailure(t *testing.T) {
 	err = coord.editActiveAgent(t.Context(), sess.ID,
 		func(current config.ActiveAgent) (config.ActiveAgent, bool, error) {
 			next := current
-			next.VariantPick = ptrTo("half-applied")
+			next.VariantPick = variantPick("half-applied")
 			return next, true, boom
 		})
 	require.ErrorIs(t, err, boom)
 
 	after, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
-	require.Equal(t, before.EffectiveVariant(), after.EffectiveVariant(),
+	require.Equal(t, before.EffectiveVariants(), after.EffectiveVariants(),
 		"a failed edit must not land")
 }
 

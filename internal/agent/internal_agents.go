@@ -83,7 +83,7 @@ func (c *coordinator) buildCompactAgent(ctx context.Context, host config.ActiveA
 func sameRequestModel(a, b Model) bool {
 	return a.ModelCfg.Provider == b.ModelCfg.Provider &&
 		a.ModelCfg.Model == b.ModelCfg.Model &&
-		a.Variant == b.Variant &&
+		a.Variants.Equal(b.Variants) &&
 		a.Think == b.Think
 }
 

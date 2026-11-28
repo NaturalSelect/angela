@@ -37,6 +37,9 @@ type FrameSpec struct {
 	// HeightRatio, when positive, takes that share of the screen height,
 	// still capped by MaxHeight.
 	HeightRatio float64
+	// FooterRows is the height of fixed content the dialog draws between
+	// its list and the help line, which the list must leave room for.
+	FooterRows int
 
 	// Gap is the blank line count between rendered parts.
 	Gap int
@@ -153,20 +156,21 @@ func clampSpan(v, lo, hi int) int {
 }
 
 // ListHeightOffset is the vertical room the chrome takes from a dialog whose
-// body is a filterable list: title, input, help, and the view frame. The
-// remainder is the list viewport.
+// body is a filterable list: title, input, help, the view frame and any
+// footer rows. The remainder is the list viewport.
 func (f *Frame) ListHeightOffset() int {
 	t := f.t
 	return t.Dialog.Title.GetVerticalFrameSize() + titleContentHeight +
 		t.Dialog.InputPrompt.GetVerticalFrameSize() + inputContentHeight +
 		t.Dialog.HelpView.GetVerticalFrameSize() +
-		t.Dialog.View.GetVerticalFrameSize()
+		t.Dialog.View.GetVerticalFrameSize() +
+		f.spec.FooterRows
 }
 
 // SizeList sizes a list to the frame and reports the dimensions the caller
 // needs for the scrollbar and for hiding info columns.
 func (f *Frame) SizeList(l sizer, m FrameMetrics) (listHeight, listTotalHeight, listWidth int) {
-	return sizeDialogList(f.t, l, m.ContentWidth, m.Height)
+	return sizeDialogList(f.t, l, m.ContentWidth, m.Height-f.spec.FooterRows)
 }
 
 // JoinScrollbar puts a scrollbar beside view when the content overflows.

@@ -78,7 +78,7 @@ type ActiveAgent struct {
 	CatwalkCfg   config.ProviderModel
 	ModelCfg     config.SelectedModel
 	Think        bool
-	Variant      string
+	Variants     config.VariantStack
 	SessionModel config.AgentModelPick
 	AgentPicks   map[string]config.AgentModelPick
 }

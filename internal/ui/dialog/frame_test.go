@@ -173,3 +173,27 @@ func TestListHeightOffsetLeavesRoomForChrome(t *testing.T) {
 	require.Greater(t, offset, 0)
 	require.Less(t, offset, m.Height, "chrome must not consume the whole dialog")
 }
+
+type fakeSizedList struct{ total, width, height int }
+
+func (l *fakeSizedList) TotalHeight() int          { return l.total }
+func (l *fakeSizedList) SetSize(width, height int) { l.width, l.height = width, height }
+
+// A dialog that draws its own rows below the list must see a shorter
+// viewport, or the list pushes the help line past the border.
+func TestFooterRowsShrinkTheListViewport(t *testing.T) {
+	t.Parallel()
+	sty := testStyles()
+	area := testArea(200, 60)
+
+	plain := NewFrame(sty, FrameSpec{MaxWidth: 70, MaxHeight: 20})
+	footed := NewFrame(sty, FrameSpec{MaxWidth: 70, MaxHeight: 20, FooterRows: 2})
+	require.Equal(t, plain.ListHeightOffset()+2, footed.ListHeightOffset())
+
+	plainList, footedList := &fakeSizedList{total: 50}, &fakeSizedList{total: 50}
+	plainHeight, _, _ := plain.SizeList(plainList, plain.Measure(area))
+	footedHeight, _, _ := footed.SizeList(footedList, footed.Measure(area))
+
+	require.Equal(t, plainHeight-2, footedHeight)
+	require.Equal(t, footedHeight, footedList.height)
+}

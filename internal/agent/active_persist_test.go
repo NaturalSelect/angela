@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
@@ -80,7 +81,105 @@ func TestVariantSurvivesARestart(t *testing.T) {
 
 	restored, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
-	require.Equal(t, "deep", restored.EffectiveVariant())
+	require.Equal(t, config.VariantStack{"deep"}, restored.EffectiveVariants())
+}
+
+// storedActiveAgent reads the raw column a session's pick is persisted in.
+func storedActiveAgent(t *testing.T, env fakeEnv, sessionID string) string {
+	t.Helper()
+	var raw sql.NullString
+	require.NoError(t, env.conn.QueryRowContext(t.Context(),
+		"SELECT active_agent FROM sessions WHERE id = ?", sessionID).Scan(&raw))
+	return raw.String
+}
+
+// TestVariantStackSurvivesARestart is the multi-name half of
+// TestVariantSurvivesARestart: the order of a picked stack is part of what
+// is persisted, since a later name wins every key it shares with an earlier
+// one.
+func TestVariantStackSurvivesARestart(t *testing.T) {
+	coord, env := newModelPrefTestCoordinatorEnv(t, nil)
+	setChoreVariants(t, coord, map[string]config.SelectedModelOverride{
+		"deep": {MaxTokens: ptrTo(int64(32000))},
+		"high": {MaxTokens: ptrTo(int64(16000))},
+	})
+
+	sess, err := coord.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		stack     []string
+		stored    string
+		maxTokens int64
+	}{
+		{[]string{"deep", "high"}, `"variant":["deep","high"]`, 16000},
+		{[]string{"high", "deep"}, `"variant":["high","deep"]`, 32000},
+		{[]string{"deep"}, `"variant":"deep"`, 32000},
+	} {
+		_, err := coord.EditActiveAgent(t.Context(), sess.ID,
+			config.ActiveAgentEdit{Variant: variantPick(tt.stack...)})
+		require.NoError(t, err)
+		require.Contains(t, storedActiveAgent(t, env, sess.ID), tt.stored,
+			"several names are written as an array and one name as a bare string")
+
+		coord.active.forget(sess.ID)
+
+		restored, err := coord.activeAgentFor(t.Context(), sess.ID)
+		require.NoError(t, err)
+		require.Equal(t, config.VariantStack(tt.stack), restored.EffectiveVariants())
+
+		model, err := coord.models().buildModel(t.Context(), restored, false)
+		require.NoError(t, err)
+		require.Equal(t, config.VariantStack(tt.stack), model.Variants)
+		require.Equal(t, tt.maxTokens, model.CatwalkCfg.DefaultMaxTokens,
+			"the restored stack must still resolve in the order it was picked")
+	}
+}
+
+// TestPersistedSingleVariantFromBeforeStacksStillReadsBack pins that a row
+// written when a pick was one string reads back as a stack, and that the
+// empty string is still the explicit baseline rather than an absent pick.
+func TestPersistedSingleVariantFromBeforeStacksStillReadsBack(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		raw  string
+		want config.VariantStack
+	}{
+		{"a name", `{"agent":"coder","session_model":{"variant":"high"}}`, config.VariantStack{"high"}},
+		{"the baseline", `{"agent":"coder","session_model":{"variant":""}}`, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			coord, env := newModelPrefTestCoordinatorEnv(t, nil)
+			setChoreVariants(t, coord, map[string]config.SelectedModelOverride{
+				"deep": {MaxTokens: ptrTo(int64(32000))},
+				"high": {MaxTokens: ptrTo(int64(16000))},
+			})
+			// The config's own default must lose to the stored pick, and
+			// to the stored baseline.
+			setCoderVariant(t, coord, "deep")
+
+			sess, err := coord.sessions.Create(t.Context(), "session")
+			require.NoError(t, err)
+			_, err = env.conn.ExecContext(t.Context(),
+				"UPDATE sessions SET active_agent = ? WHERE id = ?", tt.raw, sess.ID)
+			require.NoError(t, err)
+			coord.active.forget(sess.ID)
+
+			record, err := coord.sessions.Get(t.Context(), sess.ID)
+			require.NoError(t, err)
+			require.NotNil(t, record.ActiveAgent.SessionModel.Variant,
+				"an old pick, even the baseline, must read back as a pick")
+
+			restored, err := coord.activeAgentFor(t.Context(), sess.ID)
+			require.NoError(t, err)
+			require.NotNil(t, restored.VariantPick)
+			if tt.want == nil {
+				require.Empty(t, restored.EffectiveVariants())
+			} else {
+				require.Equal(t, tt.want, restored.EffectiveVariants())
+			}
+		})
+	}
 }
 
 // TestClearingTheVariantSurvivesARestart is the other half: backing out
@@ -97,7 +196,7 @@ func TestClearingTheVariantSurvivesARestart(t *testing.T) {
 
 	restored, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
-	require.Empty(t, restored.EffectiveVariant())
+	require.Empty(t, restored.EffectiveVariants())
 }
 
 // TestAnUnpickedVariantKeepsFollowingTheConfig is the A1 regression.
@@ -132,7 +231,7 @@ func TestAnUnpickedVariantKeepsFollowingTheConfig(t *testing.T) {
 
 	restored, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
-	require.Equal(t, "deep", restored.EffectiveVariant(),
+	require.Equal(t, config.VariantStack{"deep"}, restored.EffectiveVariants(),
 		"a preset the user never picked must follow the config")
 }
 
@@ -154,7 +253,7 @@ func TestAPickedVariantOutranksTheConfig(t *testing.T) {
 
 	restored, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
-	require.Equal(t, "deep", restored.EffectiveVariant(),
+	require.Equal(t, config.VariantStack{"deep"}, restored.EffectiveVariants(),
 		"a preset the user picked must survive a config change")
 }
 

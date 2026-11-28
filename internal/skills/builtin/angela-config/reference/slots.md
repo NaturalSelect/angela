@@ -23,13 +23,13 @@ Any other slot name may be defined; it takes effect only when an agent's
 sampling parameters, and the variant presets themselves all live on the
 model's catalog entry under `providers.<id>.models[]` (see
 `reference/providers.md`), not on the slot. The one exception is `variant`,
-which only *names* one of those presets as this slot's own default.
+which only *names* those presets as this slot's own default.
 
-| Field      | Type   | Notes                                                                |
-| ---------- | ------ | ----------------------------------------------------------------------- |
-| `provider` | string | **Required**; a key in `providers`                                      |
-| `model`    | string | **Required**; the provider's model ID                                   |
-| `variant`  | string | Default variant for this slot; an agent's own `variant` always wins     |
+| Field      | Type                      | Notes                                                                |
+| ---------- | ------------------------- | ----------------------------------------------------------------------- |
+| `provider` | string                    | **Required**; a key in `providers`                                      |
+| `model`    | string                    | **Required**; the provider's model ID                                   |
+| `variant`  | string or list of strings | Default variants for this slot, applied in order (later wins); an agent's own `variant` always wins |
 
 A slot that no agent's `slot` field ever names still loads fine, but logs a
 startup warning since it has no effect (`main` and `chore` are exempt).

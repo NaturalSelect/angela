@@ -82,6 +82,13 @@ func requireCurrentValuesListed(t *testing.T, opts []protocol.ConfigOption) {
 	}
 }
 
+// variantPick builds the pointer an explicit variant pick carries. With no
+// names it points at an empty stack, which is the explicit baseline.
+func variantPick(names ...string) *config.VariantStack {
+	stack := config.VariantStack(names)
+	return &stack
+}
+
 func TestBuildConfigOptions(t *testing.T) {
 	t.Parallel()
 
@@ -156,7 +163,7 @@ func TestBuildConfigOptions(t *testing.T) {
 	t.Run("reasoning levels become a thought level option", func(t *testing.T) {
 		t.Parallel()
 		active := activeOn("openai", "gpt-5", reasoning)
-		active.Variant = "high"
+		active.Variants = config.VariantStack{"high"}
 
 		opts := buildConfigOptions(twoProviders(), active, permission.ModeManual)
 
@@ -174,6 +181,24 @@ func TestBuildConfigOptions(t *testing.T) {
 		require.Equal(t, baselineVariant, requireOption(t, opts, optVariant).CurrentValue)
 	})
 
+	t.Run("a stack of several variants shows its joined label", func(t *testing.T) {
+		t.Parallel()
+		active := activeOn("openai", "gpt-5", reasoning)
+		active.Variants = config.VariantStack{"low", "high"}
+
+		opts := buildConfigOptions(twoProviders(), active, permission.ModeManual)
+
+		variant := requireOption(t, opts, optVariant)
+		require.Equal(t, "low + high", variant.CurrentValue)
+		require.Equal(t, []string{baselineVariant, "low", "high", "low + high"}, valueIDs(variant),
+			"the stack's label is listed after the single names")
+		requireCurrentValuesListed(t, opts)
+
+		active.Variants = config.VariantStack{"high", "low"}
+		swapped := requireOption(t, buildConfigOptions(twoProviders(), active, permission.ModeManual), optVariant)
+		require.Equal(t, "high + low", swapped.CurrentValue, "the order is part of the label")
+	})
+
 	t.Run("custom variants are model config", func(t *testing.T) {
 		t.Parallel()
 		opts := buildConfigOptions(twoProviders(), activeOn("openai", "gpt-5", custom), permission.ModeManual)
@@ -186,7 +211,7 @@ func TestBuildConfigOptions(t *testing.T) {
 	t.Run("a variant no longer offered is still listed as current", func(t *testing.T) {
 		t.Parallel()
 		active := activeOn("openai", "gpt-5", custom)
-		active.Variant = "retired"
+		active.Variants = config.VariantStack{"retired"}
 
 		opts := buildConfigOptions(twoProviders(), active, permission.ModeManual)
 
@@ -270,15 +295,46 @@ func TestParseConfigChange(t *testing.T) {
 		t.Parallel()
 		change, err := parseConfigChange(current, optVariant, "high")
 		require.NoError(t, err)
-		require.Equal(t, config.ActiveAgentEdit{Variant: new("high")}, change.edit)
+		require.Equal(t, config.ActiveAgentEdit{Variant: variantPick("high")}, change.edit)
 	})
 
 	t.Run("baseline variant clears the preset", func(t *testing.T) {
 		t.Parallel()
 		change, err := parseConfigChange(current, optVariant, baselineVariant)
 		require.NoError(t, err)
-		require.Equal(t, config.ActiveAgentEdit{Variant: new("")}, change.edit)
+		require.NotNil(t, change.edit.Variant, "the baseline is an explicit pick, not an absent one")
+		require.Empty(t, *change.edit.Variant)
 		require.False(t, change.edit.IsZero())
+	})
+
+	t.Run("a stack of several variants", func(t *testing.T) {
+		t.Parallel()
+		active := activeOn("openai", "gpt-5", toggle)
+		active.Variants = config.VariantStack{"low", "high"}
+		stacked := buildConfigOptions(cfg, active, permission.ModeManual)
+		require.Equal(t, "low + high", requireOption(t, stacked, optVariant).CurrentValue)
+
+		// Setting the label the session already shows keeps the whole stack.
+		same, err := parseConfigChange(stacked, optVariant, "low + high")
+		require.NoError(t, err)
+		require.Equal(t, config.ActiveAgentEdit{Variant: variantPick("low", "high")}, same.edit)
+
+		// The baseline is an explicit pick of no variant at all.
+		baseline, err := parseConfigChange(stacked, optVariant, baselineVariant)
+		require.NoError(t, err)
+		require.NotNil(t, baseline.edit.Variant)
+		require.Empty(t, *baseline.edit.Variant)
+		require.False(t, baseline.edit.IsZero())
+
+		// Any other offered name replaces the stack with that one name.
+		single, err := parseConfigChange(stacked, optVariant, "high")
+		require.NoError(t, err)
+		require.NotNil(t, single.edit.Variant)
+		require.Equal(t, config.VariantStack{"high"}, *single.edit.Variant)
+
+		// A label of the same names in another order is not on offer.
+		_, err = parseConfigChange(stacked, optVariant, "high + low")
+		require.ErrorAs(t, err, new(protocol.Error))
 	})
 
 	t.Run("agent", func(t *testing.T) {

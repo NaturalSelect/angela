@@ -1479,6 +1479,8 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		if cmd := m.handleSelectVariants(msg.Variants); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case dialog.ActionOpenStackVariants:
+		m.dialog.OpenDialog(msg.Dialog)
 	case dialog.ActionSelectAgentModelTarget:
 		if cmd := m.handleSelectAgentModelTarget(msg); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -1488,6 +1490,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 			cmds = append(cmds, cmd)
 		}
 	case dialog.ActionSelectAgentModelVariant:
+		m.dialog.CloseDialog(dialog.AgentModelStackVariantsID)
 		m.dialog.CloseDialog(dialog.AgentModelVariantsID)
 		cmds = append(cmds, m.applyAgentModelCmd(msg.AgentID, msg.Model, msg.Variants))
 	case dialog.ActionClearSessionModel:

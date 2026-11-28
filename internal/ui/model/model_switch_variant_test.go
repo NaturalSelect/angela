@@ -39,6 +39,10 @@ func TestModelSwitchOpensVariantsDialogWhenTheNewModelOffersPresets(t *testing.T
 
 	require.True(t, m.dialog.ContainsDialog(dialog.VariantsID),
 		"switching to a model with presets must open the picker")
+
+	m.dialog.Update(keyMsg("stack"))
+	_, ok := m.dialog.Update(keyMsg("enter")).(dialog.ActionOpenStackVariants)
+	require.True(t, ok, "the picker opened by a switch must offer stacking")
 }
 
 // TestModelSwitchDoesNotOpenVariantsDialogWhenTheNewModelHasNone pins

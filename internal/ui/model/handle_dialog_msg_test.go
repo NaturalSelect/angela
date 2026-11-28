@@ -1287,6 +1287,20 @@ func TestHandleDialogMsg_ActionSelectVariants(t *testing.T) {
 		require.False(t, m.dialog.ContainsDialog(dialog.VariantsID))
 	})
 
+	t.Run("it closes the picker and the stack dialog above it", func(t *testing.T) {
+		t.Parallel()
+
+		m := newHandleDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
+		m.dialog = dialog.NewOverlay(
+			idOnlyDialog{id: dialog.VariantsID},
+			idOnlyDialog{id: dialog.StackVariantsID},
+		)
+
+		m.handleDialogMsg(dialog.ActionSelectVariants{Variants: config.VariantStack{"fast"}})
+		require.False(t, m.dialog.ContainsDialog(dialog.VariantsID))
+		require.False(t, m.dialog.ContainsDialog(dialog.StackVariantsID))
+	})
+
 	t.Run("selecting the already-active stack is a no-op", func(t *testing.T) {
 		t.Parallel()
 
@@ -1525,6 +1539,33 @@ func TestHandleDialogMsg_ActionSelectAgentModel(t *testing.T) {
 		require.True(t, m.dialog.ContainsDialog(dialog.AgentModelVariantsID))
 		require.False(t, m.dialog.ContainsDialog(dialog.AgentModelModelsID))
 	})
+
+	t.Run("the picker's Stack row stacks variants for the same agent and model", func(t *testing.T) {
+		t.Parallel()
+
+		ctrl := gomock.NewController(t)
+		ws := NewMockWorkspace(ctrl)
+		ws.EXPECT().Config().Return(agentModelTestConfig()).AnyTimes()
+		m := newHandleDialogUI(t, ws)
+		m.dialog = dialog.NewOverlay(idOnlyDialog{id: dialog.AgentModelModelsID})
+		model := config.SelectedModel{Provider: "acme", Model: "fancy"}
+
+		m.handleDialogMsg(dialog.ActionSelectAgentModel{
+			AgentID:  "reviewer",
+			Provider: catwalk.Provider{ID: "acme"},
+			Model:    model,
+		})
+		m.dialog.Update(keyMsg("stack"))
+		m.handleDialogMsg(keyMsg("enter"))
+
+		require.True(t, m.dialog.ContainsDialog(dialog.AgentModelVariantsID))
+		require.Equal(t, dialog.AgentModelStackVariantsID, m.dialog.DialogLast().ID())
+
+		picked, ok := m.dialog.Update(keyMsg("enter")).(dialog.ActionSelectAgentModelVariant)
+		require.True(t, ok)
+		require.Equal(t, "reviewer", picked.AgentID)
+		require.Equal(t, model, picked.Model)
+	})
 }
 
 func TestHandleDialogMsg_ActionSelectAgentModelVariant(t *testing.T) {
@@ -1541,7 +1582,10 @@ func TestHandleDialogMsg_ActionSelectAgentModelVariant(t *testing.T) {
 	}).Return(workspace.ActiveAgent{}, nil)
 
 	m := newHandleDialogUI(t, ws)
-	m.dialog = dialog.NewOverlay(idOnlyDialog{id: dialog.AgentModelVariantsID})
+	m.dialog = dialog.NewOverlay(
+		idOnlyDialog{id: dialog.AgentModelVariantsID},
+		idOnlyDialog{id: dialog.AgentModelStackVariantsID},
+	)
 	m.session = &session.Session{ID: "s1"}
 
 	cmd := m.handleDialogMsg(dialog.ActionSelectAgentModelVariant{
@@ -1550,6 +1594,7 @@ func TestHandleDialogMsg_ActionSelectAgentModelVariant(t *testing.T) {
 		Variants: variants,
 	})
 	require.False(t, m.dialog.ContainsDialog(dialog.AgentModelVariantsID))
+	require.False(t, m.dialog.ContainsDialog(dialog.AgentModelStackVariantsID))
 	require.NotNil(t, cmd)
 	require.Equal(t, "Reviewer now runs Fancy Model (careful + fast) in this session tree", agentModelInfoText(t, cmd()))
 }

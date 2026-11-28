@@ -370,17 +370,69 @@ func TestVariantsDialog_NavigationWrapsAcrossBaselineAndLevels(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	m := newDialogUI(t, ws) // items: [Baseline, low, high]
+	m := newDialogUI(t, ws) // items: [Baseline, low, high, Stack Variants…]
 	require.Nil(t, m.openVariantsDialog())
 
-	m.dialog.Update(keyMsg("up")) // Baseline (first) -> wraps to "high" (last)
-	m.dialog.Update(keyMsg("space"))
+	m.dialog.Update(keyMsg("up")) // Baseline (first) -> wraps to the Stack row (last)
+	m.dialog.Update(keyMsg("up"))
 	action := m.dialog.Update(keyMsg("enter"))
 	require.Equal(t, dialog.ActionSelectVariants{Variants: config.VariantStack{"high"}}, action)
 }
 
-// Enter applies the staged stack whatever the filter shows, so a filter
-// that matches nothing cannot change the pick.
+func TestVariantsDialog_StackRowOpensStackDialog(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	ws := NewMockWorkspace(ctrl)
+	m := newDialogUI(t, ws)
+	require.Nil(t, m.openVariantsDialog())
+
+	m.dialog.Update(keyMsg("up")) // Baseline -> Stack row
+	action := m.dialog.Update(keyMsg("enter"))
+	open, ok := action.(dialog.ActionOpenStackVariants)
+	require.True(t, ok)
+	require.NotNil(t, open.Dialog)
+	require.Equal(t, dialog.StackVariantsID, open.Dialog.ID())
+}
+
+func TestVariantsDialog_StackDialogOpensOnPickerAndEscReturnsToIt(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	ws := NewMockWorkspace(ctrl)
+	m := newDialogUI(t, ws)
+	// NOTE: The zero state is onboarding, which closes dialogs differently.
+	m.state = uiChat
+	require.Nil(t, m.openVariantsDialog())
+
+	m.dialog.Update(keyMsg("up")) // Baseline -> Stack row
+	m.handleDialogMsg(keyMsg("enter"))
+	require.True(t, m.dialog.ContainsDialog(dialog.VariantsID))
+	require.Equal(t, dialog.StackVariantsID, m.dialog.DialogLast().ID())
+
+	m.handleDialogMsg(keyMsg("esc"))
+	require.False(t, m.dialog.ContainsDialog(dialog.StackVariantsID))
+	require.Equal(t, dialog.VariantsID, m.dialog.DialogLast().ID())
+}
+
+func TestVariantsDialog_ApplyingStackClosesPickerToo(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	ws := NewMockWorkspace(ctrl)
+	m := newDialogUI(t, ws)
+	require.Nil(t, m.openVariantsDialog())
+
+	m.dialog.Update(keyMsg("up")) // Baseline -> Stack row
+	m.handleDialogMsg(keyMsg("enter"))
+	require.Equal(t, dialog.StackVariantsID, m.dialog.DialogLast().ID())
+
+	m.handleDialogMsg(keyMsg("enter"))
+	require.False(t, m.dialog.HasDialogs())
+}
+
+// With a filter that matches nothing there is no row to pick, so enter must
+// do nothing.
 func TestVariantsDialog_FilterToNoMatchThenEnterIsSafe(t *testing.T) {
 	t.Parallel()
 
@@ -390,15 +442,12 @@ func TestVariantsDialog_FilterToNoMatchThenEnterIsSafe(t *testing.T) {
 	require.Nil(t, m.openVariantsDialog())
 
 	m.dialog.Update(keyMsg(noMatchFilter))
-	m.dialog.Update(keyMsg("space"))
 
 	var action dialog.Action
 	require.NotPanics(t, func() {
 		action = m.dialog.Update(keyMsg("enter"))
 	})
-	picked, ok := action.(dialog.ActionSelectVariants)
-	require.True(t, ok)
-	require.Empty(t, picked.Variants)
+	require.Nil(t, action)
 }
 
 func TestVariantsDialog_FilterAdversarialInputDoesNotPanic(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -52,22 +53,20 @@ func (h *harness) publishMessage(m message.Message) {
 	h.ws.publish(pubsub.Event[message.Message]{Type: pubsub.UpdatedEvent, Payload: m})
 }
 
-// finishRun reports the end of a run the way the coordinator does: it flags
-// the context marker and publishes the terminal event.
-func (h *harness) finishRun(ctx context.Context, sessionID string, rc notify.RunComplete) {
-	rc.SessionID = sessionID
-	if rc.RunID == "" {
-		rc.RunID = agent.RunIDFromContext(ctx)
+func (h *harness) submissions() <-chan submittedRun {
+	runs := make(chan submittedRun, 2)
+	h.ws.submit = func(r submittedRun) error {
+		runs <- r
+		return nil
 	}
-	agent.MarkRunCompletePublished(ctx)
-	h.ws.publish(pubsub.Event[notify.RunComplete]{Type: pubsub.UpdatedEvent, Payload: rc})
+	return runs
 }
 
 type runFunc = func(ctx context.Context, sessionID, prompt string, atts []message.Attachment) error
 
-func (h *harness) completeWith(rc notify.RunComplete) runFunc {
-	return func(ctx context.Context, sessionID, _ string, _ []message.Attachment) error {
-		h.finishRun(ctx, sessionID, rc)
+func (h *harness) completeWith(rc notify.RunComplete) {
+	h.ws.submit = func(r submittedRun) error {
+		r.finish(rc)
 		return nil
 	}
 }
@@ -78,7 +77,6 @@ func (h *harness) answerWith(text string) runFunc {
 		m.SessionID = sessionID
 		h.ws.setMessages(sessionID, m)
 		h.publishMessage(m)
-		h.finishRun(ctx, sessionID, notify.RunComplete{MessageID: m.ID})
 		return nil
 	}
 }
@@ -98,14 +96,15 @@ func (h *harness) promptAsync(t *testing.T, sessionID string) <-chan promptResul
 	return ch
 }
 
-func await(t *testing.T, ch <-chan promptResult) promptResult {
+func await[T any](t *testing.T, ch <-chan T) T {
 	t.Helper()
 	select {
 	case r := <-ch:
 		return r
 	case <-time.After(5 * time.Second):
-		t.Fatal("prompt did not return")
-		return promptResult{}
+		t.Fatal("timed out waiting for response")
+		var zero T
+		return zero
 	}
 }
 
@@ -349,7 +348,7 @@ func TestResumeSession(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
 		h.ws.addSession(session.Session{ID: "old", Title: "Fix bug"})
-		h.ws.run = h.completeWith(notify.RunComplete{})
+		h.completeWith(notify.RunComplete{})
 
 		_, err := h.agent.ResumeSession(t.Context(), protocol.ResumeSessionRequest{SessionID: "old", Cwd: testCwd})
 		require.NoError(t, err)
@@ -661,6 +660,37 @@ func TestSetConfigOption(t *testing.T) {
 	})
 }
 
+func TestQueuedPromptCompletesWithoutBroadcast(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	sid := h.newSession(t)
+	runs := h.submissions()
+	first := h.promptAsync(t, sid)
+	running := await(t, runs)
+	second := h.promptAsync(t, sid)
+	queued := await(t, runs)
+	require.NotEmpty(t, running.runID)
+	require.NotEqual(t, running.runID, queued.runID)
+
+	running.finish(notify.RunComplete{Truncated: true})
+	r := await(t, first)
+	require.NoError(t, r.err)
+	require.Equal(t, protocol.StopReasonMaxTokens, r.resp.StopReason)
+
+	m := assistantMsg("queued-answer", message.TextContent{Text: "filtered"}, message.Finish{Reason: message.FinishReasonContentFilter})
+	m.SessionID = sid
+	h.ws.setMessages(sid, m)
+	queued.result <- agent.RunResult{
+		RunComplete:  notify.RunComplete{SessionID: sid, RunID: queued.runID, MessageID: m.ID},
+		FinishReason: m.FinishReason(),
+	}
+	close(queued.result)
+	r = await(t, second)
+	require.NoError(t, r.err)
+	require.Equal(t, protocol.StopReasonRefusal, r.resp.StopReason)
+	require.Equal(t, []protocol.SessionUpdate{answer("queued-answer", "filtered")}, h.client.updates(sid))
+}
+
 func TestPrompt(t *testing.T) {
 	t.Parallel()
 
@@ -684,7 +714,6 @@ func TestPrompt(t *testing.T) {
 			m := assistantMsg("a1", message.TextContent{Text: "recovered"}, message.Finish{Reason: message.FinishReasonEndTurn})
 			m.SessionID = sessionID
 			h.ws.setMessages(sessionID, m)
-			h.finishRun(ctx, sessionID, notify.RunComplete{MessageID: m.ID})
 			return nil
 		}
 
@@ -692,20 +721,37 @@ func TestPrompt(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, protocol.StopReasonEndTurn, resp.StopReason)
 		require.Equal(t, []protocol.SessionUpdate{answer("a1", "recovered")}, h.client.updates(sid))
+
+		for _, text := range []string{"rec", "recov"} {
+			late := assistantMsg("a1", message.TextContent{Text: text})
+			late.SessionID = sid
+			h.publishMessage(late)
+		}
+		barrier := assistantMsg("a2", message.TextContent{Text: "next"})
+		barrier.SessionID = sid
+		h.publishMessage(barrier)
+		eventually(t, func() bool {
+			return slices.Contains(h.client.updates(sid), answer("a2", "next"))
+		})
+		require.Equal(t, []protocol.SessionUpdate{answer("a1", "recovered"), answer("a2", "next")}, h.client.updates(sid))
 	})
 
-	t.Run("the completion of another run is ignored", func(t *testing.T) {
+	t.Run("a completion broadcast cannot end the submitting prompt", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
 		sid := h.newSession(t)
-		h.ws.run = func(ctx context.Context, sessionID, _ string, _ []message.Attachment) error {
-			h.finishRun(ctx, sessionID, notify.RunComplete{RunID: "someone-else", Cancelled: true})
-			h.finishRun(ctx, sessionID, notify.RunComplete{})
-			return nil
-		}
-		resp, err := h.agent.Prompt(t.Context(), textPrompt(sid, "hi"))
-		require.NoError(t, err)
-		require.Equal(t, protocol.StopReasonEndTurn, resp.StopReason)
+		runs := h.submissions()
+		response := h.promptAsync(t, sid)
+		r := await(t, runs)
+		h.ws.publish(pubsub.Event[notify.RunComplete]{Payload: notify.RunComplete{SessionID: sid, RunID: r.runID, Cancelled: true}})
+		m := assistantMsg("barrier", message.TextContent{Text: "received"})
+		m.SessionID = sid
+		h.publishMessage(m)
+		eventually(t, func() bool { return len(h.client.updates(sid)) == 1 })
+		r.finish(notify.RunComplete{})
+		got := await(t, response)
+		require.NoError(t, got.err)
+		require.Equal(t, protocol.StopReasonEndTurn, got.resp.StopReason)
 	})
 
 	t.Run("run outcomes map to stop reasons", func(t *testing.T) {
@@ -725,7 +771,7 @@ func TestPrompt(t *testing.T) {
 				t.Parallel()
 				h := newHarness(t)
 				sid := h.newSession(t)
-				h.ws.run = h.completeWith(tt.rc)
+				h.completeWith(tt.rc)
 				resp, err := h.agent.Prompt(t.Context(), textPrompt(sid, "hi"))
 
 				// NOTE: Only a failed run leaves its queue behind. A cancel
@@ -752,36 +798,13 @@ func TestPrompt(t *testing.T) {
 		h := newHarness(t)
 		sid := h.newSession(t)
 
-		var calls atomic.Int32
-		firstStarted := make(chan struct{})
-		releaseFirst := make(chan struct{})
-		queuedRunID := make(chan string, 1)
-		h.ws.run = func(ctx context.Context, sessionID, _ string, _ []message.Attachment) error {
-			if calls.Add(1) == 1 {
-				close(firstStarted)
-				<-releaseFirst
-				h.finishRun(ctx, sessionID, notify.RunComplete{Error: "provider exploded"})
-				return nil
-			}
-			// NOTE: A busy session queues the prompt and returns at once,
-			// with no result and no completion event of its own.
-			queuedRunID <- agent.RunIDFromContext(ctx)
-			return nil
-		}
-		// NOTE: The agent reports every prompt it drops as cancelled.
-		h.ws.onClearQueue = func(sessionID string) {
-			h.ws.publish(pubsub.Event[notify.RunComplete]{
-				Type:    pubsub.UpdatedEvent,
-				Payload: notify.RunComplete{SessionID: sessionID, RunID: <-queuedRunID, Cancelled: true},
-			})
-		}
-
+		runs := h.submissions()
 		first := h.promptAsync(t, sid)
-		<-firstStarted
+		running := await(t, runs)
 		second := h.promptAsync(t, sid)
-		// The queued prompt has reached the agent once its run id is known.
-		eventually(t, func() bool { return len(queuedRunID) == 1 })
-		close(releaseFirst)
+		pending := await(t, runs)
+		h.ws.onClearQueue = func(string) { pending.finish(notify.RunComplete{Cancelled: true}) }
+		running.finish(notify.RunComplete{Error: "provider exploded"})
 
 		failed := await(t, first)
 		requireCode(t, failed.err, protocol.CodeInternal)
@@ -801,34 +824,34 @@ func TestPrompt(t *testing.T) {
 		_, err := h.agent.Prompt(t.Context(), textPrompt(sid, "hi"))
 		requireCode(t, err, protocol.CodeInternal)
 		require.ErrorContains(t, err, "no model")
+		h.ws.snapshot(func() { require.Empty(t, h.ws.queueCleared) })
 	})
 
-	t.Run("a missing completion event ends the turn after the grace period", func(t *testing.T) {
+	t.Run("a blocked editor cannot hold a completed turn past the grace period", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
 		h.agent.completionGrace = 20 * time.Millisecond
 		sid := h.newSession(t)
-		h.ws.run = func(ctx context.Context, _ string, _ string, _ []message.Attachment) error {
-			agent.MarkRunCompletePublished(ctx)
-			return nil
-		}
-		resp, err := h.agent.Prompt(t.Context(), textPrompt(sid, "hi"))
-		require.NoError(t, err)
-		require.Equal(t, protocol.StopReasonEndTurn, resp.StopReason)
+		m := assistantMsg("a1", message.TextContent{Text: "partial"})
+		m.SessionID = sid
+		h.ws.setMessages(sid, m)
+		h.completeWith(notify.RunComplete{MessageID: m.ID, Truncated: true})
+		h.client.mu.Lock()
+		defer h.client.mu.Unlock()
+		got := await(t, h.promptAsync(t, sid))
+		require.NoError(t, got.err)
+		require.Equal(t, protocol.StopReasonMaxTokens, got.resp.StopReason)
 	})
 
-	t.Run("a cancelled run without a completion event is still cancelled", func(t *testing.T) {
+	t.Run("a rejected submission leaves the queue untouched", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
-		h.agent.completionGrace = 20 * time.Millisecond
 		sid := h.newSession(t)
-		h.ws.run = func(ctx context.Context, _ string, _ string, _ []message.Attachment) error {
-			agent.MarkRunCompletePublished(ctx)
-			return context.Canceled
-		}
-		resp, err := h.agent.Prompt(t.Context(), textPrompt(sid, "hi"))
-		require.NoError(t, err)
-		require.Equal(t, protocol.StopReasonCancelled, resp.StopReason)
+		h.ws.submit = func(submittedRun) error { return errors.New("not accepted") }
+		_, err := h.agent.Prompt(t.Context(), textPrompt(sid, "hi"))
+		requireCode(t, err, protocol.CodeInternal)
+		require.ErrorContains(t, err, "not accepted")
+		h.ws.snapshot(func() { require.Empty(t, h.ws.queueCleared) })
 	})
 
 	t.Run("unknown session", func(t *testing.T) {
@@ -887,23 +910,15 @@ func TestCancel(t *testing.T) {
 		h := newHarness(t)
 		sid := h.newSession(t)
 
-		started := make(chan struct{})
-		release := make(chan struct{})
-		h.ws.run = func(ctx context.Context, sessionID, _ string, _ []message.Attachment) error {
-			close(started)
-			<-release
-			h.finishRun(ctx, sessionID, notify.RunComplete{Cancelled: true})
-			return context.Canceled
-		}
-
+		runs := h.submissions()
 		result := h.promptAsync(t, sid)
-		<-started
+		r := await(t, runs)
 		require.NoError(t, h.agent.Cancel(t.Context(), protocol.CancelRequest{SessionID: sid}))
-		close(release)
+		r.finish(notify.RunComplete{Truncated: true})
 
 		got := await(t, result)
 		require.NoError(t, got.err)
-		require.Equal(t, protocol.StopReasonCancelled, got.resp.StopReason)
+		require.Equal(t, protocol.StopReasonMaxTokens, got.resp.StopReason)
 	})
 
 	t.Run("unknown session is not an error", func(t *testing.T) {
@@ -956,7 +971,7 @@ func TestCancel(t *testing.T) {
 				})
 			}
 		})
-		h.ws.run = h.completeWith(notify.RunComplete{Cancelled: true})
+		h.completeWith(notify.RunComplete{Cancelled: true})
 
 		result := h.promptAsync(t, sid)
 		<-inSetup

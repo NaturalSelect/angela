@@ -132,11 +132,9 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	}
 	store.knownProviders = providers
 
-	env := env.New()
-	// Configure providers
-	valueResolver := NewShellVariableResolver(env)
-	store.resolver = valueResolver
-	store.envOnlyResolver = NewEnvOnlyVariableResolver(env)
+	liveEnv := env.New()
+	store.resolver = NewShellVariableResolver(liveEnv)
+	store.envOnlyResolver = NewEnvOnlyVariableResolver(liveEnv)
 	dataTrust := computeDataFieldTrust(store.loadedPaths, layers, func(path string) bool {
 		return trustedConfigLayer(path) || path == store.workspacePath
 	})
@@ -147,11 +145,8 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	store.writeMu.Lock()
 	defer store.writeMu.Unlock()
 
-	// Apply top-level env vars before configuring providers so variables
-	// like AWS_PROFILE are visible to the AWS SDK credential chain.
-	cfg.applyEnv(valueResolver)
-
-	if err := cfg.configureProviders(context.Background(), store, env, valueResolver, store.knownProviders, withDataTrust(dataTrust)); err != nil {
+	candidate, updates := cfg.stageEnv()
+	if err := cfg.configureProviders(context.Background(), store, candidate, NewShellVariableResolver(candidate), store.knownProviders, withDataTrust(dataTrust)); err != nil {
 		return nil, fmt.Errorf("failed to configure providers: %w", err)
 	}
 
@@ -165,6 +160,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 
 	if !cfg.IsConfigured() {
 		slog.Warn("No providers configured")
+		applyEnv(updates)
 		return store, nil
 	}
 
@@ -192,6 +188,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	// is detected as a change.
 	store.captureStalenessSnapshot(append(slices.Clone(configPaths), loadedPaths...))
 
+	applyEnv(updates)
 	return store, nil
 }
 
@@ -506,23 +503,54 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 	return nil
 }
 
-// applyEnv sets top-level env vars from the config. Keys are sorted for
-// deterministic ordering so that vars referencing other vars via the
-// value resolver produce consistent results.
-func (c *Config) applyEnv(resolver VariableResolver) {
-	keys := make([]string, 0, len(c.Env))
-	for k := range c.Env {
-		keys = append(keys, k)
+type envSnapshot map[string]string
+
+func envKey(key string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToUpper(key)
 	}
-	slices.Sort(keys)
-	for _, k := range keys {
+	return key
+}
+
+func (s envSnapshot) Get(key string) string { return env.NewFromMap(s).Get(envKey(key)) }
+func (s envSnapshot) Env() []string         { return env.NewFromMap(s).Env() }
+
+type envUpdate struct{ key, value string }
+
+func applyEnv(updates []envUpdate) {
+	for _, u := range updates {
+		if err := os.Setenv(u.key, u.value); err != nil {
+			slog.Warn("Failed to set env var", "key", u.key, "error", err)
+		}
+	}
+}
+
+func (c *Config) stageEnv() (env.Env, []envUpdate) {
+	if len(c.Env) == 0 {
+		return env.New(), nil
+	}
+	snapshot := envSnapshot{}
+	for _, pair := range os.Environ() {
+		if k, v, ok := strings.Cut(pair, "="); ok && k != "" {
+			snapshot[envKey(k)] = v
+		}
+	}
+	updates := make([]envUpdate, 0, len(c.Env))
+	resolver := NewShellVariableResolver(snapshot)
+	for _, k := range slices.Sorted(maps.Keys(c.Env)) {
 		resolved, err := resolver.ResolveValue(c.Env[k])
 		if err != nil {
 			slog.Warn("Skipping env var due to resolution failure.", "key", k, "value", c.Env[k], "error", err)
 			continue
 		}
-		os.Setenv(k, resolved)
+		if k == "" || strings.ContainsAny(k, "=\x00") || strings.IndexByte(resolved, 0) >= 0 {
+			slog.Warn("Skipping invalid env var", "key", k)
+			continue
+		}
+		snapshot[envKey(k)] = resolved
+		updates = append(updates, envUpdate{k, resolved})
 	}
+	return snapshot, updates
 }
 
 func (c *Config) setDefaults(workingDir, dataDir string) {

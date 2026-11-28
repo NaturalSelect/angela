@@ -1138,31 +1138,31 @@ func (mr *MockWorkspaceMockRecorder) PruneRecentModels(scope, name, stale any) *
 }
 
 // QuestionAnswer mocks base method.
-func (m *MockWorkspace) QuestionAnswer(responses []question.Answer) bool {
+func (m *MockWorkspace) QuestionAnswer(batchID string, responses []question.Answer) bool {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "QuestionAnswer", responses)
+	ret := m.ctrl.Call(m, "QuestionAnswer", batchID, responses)
 	ret0, _ := ret[0].(bool)
 	return ret0
 }
 
 // QuestionAnswer indicates an expected call of QuestionAnswer.
-func (mr *MockWorkspaceMockRecorder) QuestionAnswer(responses any) *gomock.Call {
+func (mr *MockWorkspaceMockRecorder) QuestionAnswer(batchID, responses any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QuestionAnswer", reflect.TypeOf((*MockWorkspace)(nil).QuestionAnswer), responses)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QuestionAnswer", reflect.TypeOf((*MockWorkspace)(nil).QuestionAnswer), batchID, responses)
 }
 
 // QuestionCancel mocks base method.
-func (m *MockWorkspace) QuestionCancel() bool {
+func (m *MockWorkspace) QuestionCancel(batchID string) bool {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "QuestionCancel")
+	ret := m.ctrl.Call(m, "QuestionCancel", batchID)
 	ret0, _ := ret[0].(bool)
 	return ret0
 }
 
 // QuestionCancel indicates an expected call of QuestionCancel.
-func (mr *MockWorkspaceMockRecorder) QuestionCancel() *gomock.Call {
+func (mr *MockWorkspaceMockRecorder) QuestionCancel(batchID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QuestionCancel", reflect.TypeOf((*MockWorkspace)(nil).QuestionCancel))
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QuestionCancel", reflect.TypeOf((*MockWorkspace)(nil).QuestionCancel), batchID)
 }
 
 // ReadMCPResource mocks base method.

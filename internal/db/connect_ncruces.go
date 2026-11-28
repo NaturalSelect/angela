@@ -4,11 +4,16 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/ncruces/go-sqlite3"
 	"github.com/ncruces/go-sqlite3/driver"
 )
+
+func IsForeignKeyViolation(err error) bool {
+	return errors.Is(err, sqlite3.CONSTRAINT_FOREIGNKEY)
+}
 
 func openDBReadOnly(dbPath string) (*sql.DB, error) {
 	dsn := fmt.Sprintf("file:%s?mode=ro&_txlock=immediate", dbPath)

@@ -10,15 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSessionAgentRun_QueueStripsOnComplete verifies that when a Run
-// call is enqueued (because the session is already busy), the
-// OnComplete hook is NOT propagated onto the queued copy. The hook
-// belongs to the caller's retry/coalesce scope (typically
-// coordinator.Run) which has already returned by the time the queue
-// drains; carrying it forward would silently funnel the terminal
-// event into a closure nobody reads, and subscribers (`angela run`)
-// would hang waiting for a RunComplete that never publishes.
-func TestSessionAgentRun_QueueStripsOnComplete(t *testing.T) {
+func TestSessionAgentRun_QueuePreservesCompletion(t *testing.T) {
 	t.Parallel()
 
 	env := testEnv(t)
@@ -33,24 +25,22 @@ func TestSessionAgentRun_QueueStripsOnComplete(t *testing.T) {
 	a.activeRequests.Set(sessionID, &activeCancel{cancel: func() {}})
 
 	var called bool
-	hook := func(notify.RunComplete) { called = true }
+	hook := func(RunResult) { called = true }
 
 	res, err := a.Run(t.Context(), SessionAgentCall{
 		SessionID:  sessionID,
 		RunID:      "run-xyz",
 		Prompt:     "queued prompt",
-		OnComplete: hook,
+		onComplete: hook,
 	})
 	require.NoError(t, err)
 	require.Nil(t, res, "queued Run must return (nil, nil)")
-	require.False(t, called,
-		"OnComplete must not fire on the enqueue path; the caller's scope is still live")
+	require.False(t, called, "enqueued is not completed")
 
 	queued, ok := a.messageQueue.Get(sessionID)
 	require.True(t, ok)
 	require.Len(t, queued, 1)
-	require.Nil(t, queued[0].OnComplete,
-		"queued SessionAgentCall must have OnComplete stripped so the drain falls back to the default broker publish")
+	require.NotNil(t, queued[0].onComplete)
 	require.Equal(t, "queued prompt", queued[0].Prompt,
 		"all other fields must be preserved on the queued copy")
 	require.Equal(t, "run-xyz", queued[0].RunID,

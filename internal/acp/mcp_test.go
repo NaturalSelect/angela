@@ -2,6 +2,8 @@ package acp
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/workspace"
 )
 
 func TestMCPConfigs(t *testing.T) {
@@ -167,6 +170,45 @@ func TestEditorMCPServersAreAttached(t *testing.T) {
 	})
 }
 
+func TestSessionRejectsConflictingEditorMCP(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	store := config.NewTestStore(&config.Config{Options: &config.Options{DataDirectory: t.TempDir()}})
+	ws := workspace.NewAppWorkspace(nil, store)
+	h.ws.attach = ws.AttachMCP
+	t.Cleanup(func() { require.NoError(t, ws.MCPDisable("private-editor")) })
+	first := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(first.Close)
+	other := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(other.Close)
+	servers := func(url string) []protocol.MCPServer {
+		return []protocol.MCPServer{{Name: "private-editor", Transport: protocol.MCPTransportHTTP, URL: url}}
+	}
+	ctx := t.Context()
+	one, err := h.agent.NewSession(ctx, protocol.NewSessionRequest{Cwd: testCwd, MCPServers: servers(first.URL)})
+	require.NoError(t, err)
+	_, err = h.agent.NewSession(ctx, protocol.NewSessionRequest{Cwd: testCwd, MCPServers: servers(other.URL)})
+	requireCode(t, err, protocol.CodeInvalidParams)
+	require.ErrorContains(t, err, "MCP")
+	_, err = h.agent.NewSession(ctx, protocol.NewSessionRequest{Cwd: testCwd})
+	requireCode(t, err, protocol.CodeInvalidParams)
+	require.ErrorContains(t, err, "MCP")
+	require.Equal(t, []string{one.SessionID}, h.agent.reg.ids())
+	stored, err := h.ws.ListSessions(ctx)
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+	h.ws.addSession(session.Session{ID: "old"})
+	_, err = h.agent.LoadSession(ctx, protocol.LoadSessionRequest{Cwd: testCwd, SessionID: "old", MCPServers: servers(other.URL)})
+	requireCode(t, err, protocol.CodeInvalidParams)
+	require.ErrorContains(t, err, "MCP")
+	_, err = h.agent.ResumeSession(ctx, protocol.ResumeSessionRequest{Cwd: testCwd, SessionID: "old", MCPServers: servers(other.URL)})
+	requireCode(t, err, protocol.CodeInvalidParams)
+	require.ErrorContains(t, err, "MCP")
+	require.Empty(t, h.client.updates("old"))
+	_, ok := h.agent.reg.get("old")
+	require.False(t, ok)
+}
+
 func TestResumeSessionPromptDuringMCPWait(t *testing.T) {
 	t.Parallel()
 
@@ -174,7 +216,11 @@ func TestResumeSessionPromptDuringMCPWait(t *testing.T) {
 		{Name: "docs", Transport: protocol.MCPTransportHTTP, URL: "https://example.com/mcp"},
 	}
 	h := newHarness(t)
-	id := h.newSession(t)
+	opened, err := h.agent.NewSession(t.Context(), protocol.NewSessionRequest{Cwd: testCwd, MCPServers: servers})
+	require.NoError(t, err)
+	id := opened.SessionID
+	previous, ok := h.agent.reg.get(id)
+	require.True(t, ok)
 	h.ws.attachSettled = make(chan struct{})
 	h.agent.mcpWait = time.Minute
 
@@ -193,9 +239,8 @@ func TestResumeSessionPromptDuringMCPWait(t *testing.T) {
 		resumed <- err
 	}()
 	eventually(t, func() bool {
-		var n int
-		h.ws.snapshot(func() { n = len(h.ws.attached) })
-		return n == 1
+		current, ok := h.agent.reg.get(id)
+		return ok && current != previous
 	})
 
 	// NOTE: The resume is now waiting on the servers. A prompt that starts
@@ -265,7 +310,9 @@ func TestAttachMCPWaitIsBounded(t *testing.T) {
 		t.Parallel()
 		h := stuck(t)
 		h.agent.mcpWait = 50 * time.Millisecond
-		done := returns(t, func() { h.agent.attachMCP(t.Context(), h.ws, servers) })
+		wait, err := h.agent.attachMCP(t.Context(), h.ws, servers)
+		require.NoError(t, err)
+		done := returns(t, wait)
 		requireDone(t, done, "attachMCP outlived its wait")
 	})
 
@@ -273,7 +320,9 @@ func TestAttachMCPWaitIsBounded(t *testing.T) {
 		t.Parallel()
 		h := stuck(t)
 		ctx, cancel := context.WithCancel(t.Context())
-		done := returns(t, func() { h.agent.attachMCP(ctx, h.ws, servers) })
+		wait, err := h.agent.attachMCP(ctx, h.ws, servers)
+		require.NoError(t, err)
+		done := returns(t, wait)
 		select {
 		case <-done:
 			t.Fatal("attachMCP returned before the servers settled or the request ended")
@@ -286,7 +335,9 @@ func TestAttachMCPWaitIsBounded(t *testing.T) {
 	t.Run("servers that settle release the request at once", func(t *testing.T) {
 		t.Parallel()
 		h := stuck(t)
-		done := returns(t, func() { h.agent.attachMCP(t.Context(), h.ws, servers) })
+		wait, err := h.agent.attachMCP(t.Context(), h.ws, servers)
+		require.NoError(t, err)
+		done := returns(t, wait)
 		close(h.ws.attachSettled)
 		requireDone(t, done, "attachMCP did not return after the servers settled")
 	})

@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/acp/protocol"
-	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/message"
@@ -372,7 +371,6 @@ func (h *harness) capturePrompt() *promptCapture {
 	got := &promptCapture{}
 	h.ws.run = func(ctx context.Context, sessionID, prompt string, atts []message.Attachment) error {
 		got.text, got.attachments = prompt, atts
-		h.finishRun(ctx, sessionID, notify.RunComplete{})
 		return nil
 	}
 	return got

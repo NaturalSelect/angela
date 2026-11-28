@@ -43,17 +43,17 @@ func (m *MockQuestionService) EXPECT() *MockQuestionServiceMockRecorder {
 }
 
 // Answer mocks base method.
-func (m *MockQuestionService) Answer(answers []question.Answer) bool {
+func (m *MockQuestionService) Answer(batchID string, answers []question.Answer) bool {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Answer", answers)
+	ret := m.ctrl.Call(m, "Answer", batchID, answers)
 	ret0, _ := ret[0].(bool)
 	return ret0
 }
 
 // Answer indicates an expected call of Answer.
-func (mr *MockQuestionServiceMockRecorder) Answer(answers any) *gomock.Call {
+func (mr *MockQuestionServiceMockRecorder) Answer(batchID, answers any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Answer", reflect.TypeOf((*MockQuestionService)(nil).Answer), answers)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Answer", reflect.TypeOf((*MockQuestionService)(nil).Answer), batchID, answers)
 }
 
 // Ask mocks base method.
@@ -72,17 +72,17 @@ func (mr *MockQuestionServiceMockRecorder) Ask(ctx, req any) *gomock.Call {
 }
 
 // Cancel mocks base method.
-func (m *MockQuestionService) Cancel() bool {
+func (m *MockQuestionService) Cancel(batchID string) bool {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Cancel")
+	ret := m.ctrl.Call(m, "Cancel", batchID)
 	ret0, _ := ret[0].(bool)
 	return ret0
 }
 
 // Cancel indicates an expected call of Cancel.
-func (mr *MockQuestionServiceMockRecorder) Cancel() *gomock.Call {
+func (mr *MockQuestionServiceMockRecorder) Cancel(batchID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Cancel", reflect.TypeOf((*MockQuestionService)(nil).Cancel))
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Cancel", reflect.TypeOf((*MockQuestionService)(nil).Cancel), batchID)
 }
 
 // Subscribe mocks base method.

@@ -544,6 +544,81 @@ func TestUndoRevertsSubagentFilesAndDeletesTheChildSession(t *testing.T) {
 	require.Error(t, err, "the subagent session must not outlive the turn that created it")
 }
 
+func TestUndoPreservesEarlierEditToSameFile(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		branch bool
+	}{
+		{name: "ordinary turn"},
+		{name: "branch opening turn", branch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			ctx := t.Context()
+			parent := f.newSession(t)
+			path := filepath.Join(f.workingDir, "shared.txt")
+			f.userMessage(t, parent, "first turn")
+			f.editCall(t, parent, path, "A", "B", false)
+			f.userMessage(t, parent, "second turn")
+
+			if tc.branch {
+				f.agentCall(t, parent, func(child string) {
+					forkCall, err := f.messages.GetLastAssistantMessage(ctx, parent)
+					require.NoError(t, err)
+					_, err = f.messages.ForkSession(ctx, parent, child, "", forkCall.ID)
+					require.NoError(t, err)
+					copied, err := f.messages.List(ctx, child)
+					require.NoError(t, err)
+					require.NotEmpty(t, copied)
+					sess, err := f.sessions.Get(ctx, child)
+					require.NoError(t, err)
+					sess.BaseMessageID = copied[len(copied)-1].ID
+					_, err = f.sessions.Save(ctx, sess)
+					require.NoError(t, err)
+
+					f.userMessage(t, child, "fork prompt")
+					f.editCall(t, child, path, "B", "C", false)
+				})
+			} else {
+				f.editCall(t, parent, path, "B", "C", false)
+			}
+
+			preview, err := f.svc.Preview(ctx, parent)
+			require.NoError(t, err)
+			require.Equal(t, "second turn", preview.PoppedText)
+			require.Equal(t, []string{path}, preview.Revert)
+			result, err := f.svc.Undo(ctx, parent, preview.CutMessageID)
+			require.NoError(t, err)
+			require.Equal(t, []string{path}, result.Reverted)
+			content, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, "B", string(content))
+		})
+	}
+}
+
+func TestUndoRefusesMissingBranchBase(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := t.Context()
+	parent := f.newSession(t)
+	f.userMessage(t, parent, "start a branch")
+	f.agentCall(t, parent, func(child string) {
+		sess, err := f.sessions.Get(ctx, child)
+		require.NoError(t, err)
+		sess.BaseMessageID = "missing"
+		_, err = f.sessions.Save(ctx, sess)
+		require.NoError(t, err)
+		f.userMessage(t, child, "fork prompt")
+	})
+
+	_, err := f.svc.Preview(ctx, parent)
+	require.ErrorIs(t, err, message.ErrCursorNotFound)
+}
+
 func TestUndoRejectsAStaleCutMessageID(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

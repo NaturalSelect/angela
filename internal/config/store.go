@@ -896,16 +896,9 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	maps.Copy(cfg.Slots, overrides.Slots)
 
 	// Reconfigure providers
-	env := env.New()
-	resolver := NewShellVariableResolver(env)
-	envOnlyResolver := NewEnvOnlyVariableResolver(env)
 	dataTrust := computeDataFieldTrust(loadedPaths, layers, func(path string) bool {
 		return trustedConfigLayer(path) || path == workspacePath
 	})
-
-	// Apply top-level env vars before configuring providers so variables
-	// like AWS_PROFILE are visible to the AWS SDK credential chain.
-	cfg.applyEnv(resolver)
 
 	providers, err := Providers(cfg)
 	if err != nil {
@@ -915,7 +908,8 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		slog.Warn("Reload continuing with the previously known providers", "error", err)
 	}
 
-	if err := cfg.configureProviders(ctx, s, env, resolver, providers, withDataTrust(dataTrust)); err != nil {
+	candidate, updates := cfg.stageEnv()
+	if err := cfg.configureProviders(ctx, s, candidate, NewShellVariableResolver(candidate), providers, withDataTrust(dataTrust)); err != nil {
 		return fmt.Errorf("failed to configure providers during reload: %w", err)
 	}
 
@@ -941,10 +935,12 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	prepareResolvedConfig(cfg)
 
 	s.reapplyRuntimeMCP(cfg)
+	applyEnv(updates)
 	s.setConfig(cfg)
 	s.loadedPaths = loadedPaths
-	s.resolver = resolver
-	s.envOnlyResolver = envOnlyResolver
+	liveEnv := env.New()
+	s.resolver = NewShellVariableResolver(liveEnv)
+	s.envOnlyResolver = NewEnvOnlyVariableResolver(liveEnv)
 	s.dataTrust = dataTrust
 	s.knownProviders = providers
 	s.overrides = overrides

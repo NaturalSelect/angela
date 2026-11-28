@@ -4,9 +4,13 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
+	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/fantasy"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 // TestTurnKeepsItsModelWhenConfigChangesMidRun pins the invariant that
@@ -114,4 +118,75 @@ func TestConcurrentResolutionIsRacefree(t *testing.T) {
 
 	require.Equal(t, "small-model", models[0])
 	require.Equal(t, "large-model", models[1])
+}
+
+func TestQueuedTurnRefreshesProviderSettingsAfterModelSwitch(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	coord := newModelPrefTestCoordinator(t, nil)
+	coord.interactive = true
+	cfg := coord.cfg.Config()
+	compact := cfg.Agents[config.AgentCompact]
+	compact.Slot = config.SlotInherited
+	cfg.Agents[config.AgentCompact] = compact
+
+	model := config.ProviderModel{Model: catwalk.Model{ID: "next-model", ContextWindow: 200_000, DefaultMaxTokens: 512}}
+	model.Options.Temperature = ptrTo(0.75)
+	cfg.Providers.Set("next", config.ProviderConfig{
+		ID: "next", Type: catwalk.TypeAnthropic, BaseURL: "http://127.0.0.1:9", APIKey: "test-key",
+		APIKeyTemplate: "$NEXT_KEY", Models: []config.ProviderModel{model},
+	})
+
+	sessionID := newVariantSession(t, coord)
+	sa := coord.rootExecutor.(*sessionAgent)
+	sa.activeRequests.Set(sessionID, &activeCancel{cancel: func() {}})
+	sa.generateTitle = nil
+	done := coord.Submit(WithRunID(ctx, "follow-up"), nil, sessionID, "queued prompt")
+	require.Eventually(t, func() bool { return sa.QueuedPrompts(sessionID) == 1 }, 5*time.Second, time.Millisecond)
+
+	_, err := coord.EditActiveAgent(ctx, sessionID, config.ActiveAgentEdit{Model: &config.SelectedModel{Provider: "next", Model: model.ID}})
+	require.NoError(t, err)
+	sa.activeRequests.Del(sessionID)
+	handoff := sa.dequeueNext(SessionAgentCall{SessionID: sessionID})
+	require.NotNil(t, handoff)
+	queued := handoff.next
+	defer queued.Accepted.Close()
+	require.Equal(t, "small-model", queued.Agent.Model.ModelCfg.Model)
+	require.NotEqual(t, model.DefaultMaxTokens, queued.MaxOutputTokens)
+	require.Contains(t, queued.ProviderOptions, "openai")
+	require.Nil(t, queued.OnAuthRefresh)
+	require.Equal(t, "small-model", queued.Compact.Model.ModelCfg.Model)
+	require.Nil(t, queued.SummarizeOnAuthRefresh)
+
+	transport := newMockLanguageModel(t)
+	transport.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+		require.Equal(t, &model.DefaultMaxTokens, call.MaxOutputTokens)
+		require.Equal(t, model.Options.Temperature, call.Temperature)
+		require.Contains(t, call.ProviderOptions, "anthropic")
+		require.NotContains(t, call.ProviderOptions, "openai")
+		return streamOf([]string{"new provider"}, fantasy.FinishReasonStop), nil
+	})
+	resolve := queued.Resolve
+	queued.Resolve = func(ctx context.Context, call SessionAgentCall) (SessionAgentCall, error) {
+		got, err := resolve(ctx, call)
+		require.NoError(t, err)
+		require.Equal(t, model.ID, got.Agent.Model.ModelCfg.Model)
+		require.NotNil(t, got.OnAuthRefresh)
+		require.Equal(t, model.ID, got.Compact.Model.ModelCfg.Model)
+		require.Contains(t, got.SummarizeProviderOptions, "anthropic")
+		require.NotNil(t, got.SummarizeOnAuthRefresh)
+		got.Agent.Model.Model = transport
+		return got, nil
+	}
+	_, err = sa.runDequeued(ctx, queued)
+	require.NoError(t, err)
+	select {
+	case result := <-done:
+		require.NoError(t, result.Err)
+		require.Equal(t, "follow-up", result.RunID)
+		require.Equal(t, "new provider", result.Result.Response.Content.Text())
+	default:
+		t.Fatal("dequeued turn did not complete its submission")
+	}
 }

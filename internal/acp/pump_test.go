@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -252,7 +253,6 @@ func TestPumpNotices(t *testing.T) {
 			Payload: notify.Notification{Type: notify.TypeReAuthenticate, ProviderID: "copilot"},
 		})
 		eventually(t, func() bool { return len(h.client.updates(sessionID)) == 1 })
-		h.finishRun(ctx, sessionID, notify.RunComplete{})
 		return nil
 	}
 
@@ -589,8 +589,8 @@ func TestQuestionRoundTrip(t *testing.T) {
 			return len(h.ws.answers) == 1
 		})
 		h.ws.snapshot(func() {
-			require.Len(t, h.ws.answers[0], 4)
-			require.Equal(t, []string{"pg"}, h.ws.answers[0][0].SelectedIDs)
+			require.Len(t, h.ws.answers[req.ID], 4)
+			require.Equal(t, []string{"pg"}, h.ws.answers[req.ID][0].SelectedIDs)
 			require.Zero(t, h.ws.questionCancels)
 		})
 	})
@@ -610,7 +610,7 @@ func TestQuestionRoundTrip(t *testing.T) {
 			eventually(t, func() bool {
 				h.ws.mu.Lock()
 				defer h.ws.mu.Unlock()
-				return h.ws.questionCancels == 1
+				return slices.Equal(h.ws.questionCancels, []string{req.ID})
 			})
 			h.ws.snapshot(func() { require.Empty(t, h.ws.answers) })
 		})
@@ -627,7 +627,7 @@ func TestQuestionRoundTrip(t *testing.T) {
 		eventually(t, func() bool {
 			h.ws.mu.Lock()
 			defer h.ws.mu.Unlock()
-			return h.ws.questionCancels == 1
+			return slices.Equal(h.ws.questionCancels, []string{req.ID})
 		})
 		require.Empty(t, h.client.entries(), "the editor is never asked")
 	})
@@ -643,7 +643,7 @@ func TestQuestionRoundTrip(t *testing.T) {
 		eventually(t, func() bool {
 			h.ws.mu.Lock()
 			defer h.ws.mu.Unlock()
-			return h.ws.questionCancels == 1
+			return slices.Equal(h.ws.questionCancels, []string{req.ID})
 		})
 	})
 }
@@ -651,14 +651,14 @@ func TestQuestionRoundTrip(t *testing.T) {
 func TestQuestionGuard(t *testing.T) {
 	t.Parallel()
 
-	t.Run("a replaced batch loses its answer", func(t *testing.T) {
+	t.Run("concurrent batches can both answer", func(t *testing.T) {
 		t.Parallel()
 		var g questionGuard
 		first := g.open(t.Context(), "one")
 		g.open(t.Context(), "two")
 
-		require.Error(t, first.Err(), "the replaced batch's prompt is withdrawn")
-		require.False(t, g.claim("one"))
+		require.NoError(t, first.Err())
+		require.True(t, g.claim("one"))
 		require.True(t, g.claim("two"))
 	})
 

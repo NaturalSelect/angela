@@ -38,7 +38,7 @@ type pump struct {
 }
 
 // startPump returns a channel that closes once the event stream has ended.
-func startPump(ctx context.Context, ws Workspace, c protocol.Client, reg *registry, cwd string, elicitForm, compaction bool) <-chan struct{} {
+func startPump(ctx context.Context, ws Workspace, c protocol.Client, reg *registry, completions <-chan turnEnd, cwd string, elicitForm, compaction bool) <-chan struct{} {
 	p := &pump{
 		ws:         ws,
 		client:     c,
@@ -52,8 +52,18 @@ func startPump(ctx context.Context, ws Workspace, c protocol.Client, reg *regist
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for ev := range events {
-			p.handle(ctx, ev.Payload)
+		for {
+			select {
+			case ev, ok := <-events:
+				if !ok {
+					return
+				}
+				p.handle(ctx, ev.Payload)
+			case end := <-completions:
+				p.onRunComplete(ctx, end)
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
 	return done
@@ -67,8 +77,6 @@ func (p *pump) handle(ctx context.Context, payload any) {
 		p.onMessage(ctx, e)
 	case pubsub.Event[session.Session]:
 		p.onSession(ctx, e)
-	case pubsub.Event[notify.RunComplete]:
-		p.onRunComplete(ctx, e.Payload)
 	case pubsub.Event[permission.PermissionRequest]:
 		p.onPermission(ctx, e.Payload)
 	case pubsub.Event[question.Request]:
@@ -128,6 +136,9 @@ func (p *pump) onMessage(ctx context.Context, e pubsub.Event[message.Message]) {
 	}
 	s, ok := p.route(ctx, m.SessionID)
 	if !ok {
+		return
+	}
+	if previous := s.sent[m.ID]; previous.IsFinished() && !m.IsFinished() {
 		return
 	}
 	p.emit(ctx, s, m)
@@ -217,12 +228,12 @@ func (p *pump) reconcile(ctx context.Context, s *liveSession, sessionID string) 
 
 // onRunComplete sends whatever the editor missed and only then wakes the
 // waiting prompt, so every update precedes its prompt response.
-func (p *pump) onRunComplete(ctx context.Context, rc notify.RunComplete) {
-	s, ok := p.reg.get(rc.SessionID)
+func (p *pump) onRunComplete(ctx context.Context, end turnEnd) {
+	s, ok := p.reg.get(end.rc.SessionID)
 	if !ok {
 		return
 	}
-	t, ok := s.waiter(rc.RunID)
+	t, ok := s.waiter(end.rc.RunID)
 	if !ok {
 		return
 	}
@@ -230,8 +241,7 @@ func (p *pump) onRunComplete(ctx context.Context, rc notify.RunComplete) {
 	for _, child := range p.childrenOf(s.id) {
 		p.reconcile(ctx, s, child)
 	}
-	final := s.sent[rc.MessageID]
-	t.deliver(turnEnd{rc: rc, finish: final.FinishReason()})
+	t.deliver(end)
 }
 
 func (p *pump) childrenOf(rootID string) []string {

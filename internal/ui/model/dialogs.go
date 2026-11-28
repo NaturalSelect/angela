@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"slices"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
@@ -355,17 +356,17 @@ func (m *UI) nextPermissionRequest() tea.Cmd {
 // openBatchFormDialog activates a tabbed multi-question form in
 // the editor area. Single questions render without tabs or confirm.
 func (m *UI) openBatchFormDialog(batch question.Request) {
-	// Close any existing question form first to prevent stacking.
-	if qf, ok := m.activeInline.(*dialog.QuestionForm); ok && qf != nil {
-		m.activeInline = nil
+	if m.activeInline != nil {
+		m.pendingQuestions = append(m.pendingQuestions, batch)
+		return
 	}
 
 	form := dialog.NewQuestionForm(m.com.Styles, batch)
 	form.OnAnswer = func(responses []question.Answer) {
-		m.com.Workspace.QuestionAnswer(responses)
+		m.com.Workspace.QuestionAnswer(batch.ID, responses)
 	}
 	form.OnCancel = func() {
-		m.com.Workspace.QuestionCancel()
+		m.com.Workspace.QuestionCancel(batch.ID)
 	}
 	m.activeInline = form
 	m.textarea.Blur()
@@ -374,16 +375,25 @@ func (m *UI) openBatchFormDialog(batch question.Request) {
 	m.updateLayoutAndSize()
 }
 
-// handleQuestionNotification dismisses an open question form when
-// any client resolved the pending batch. Only one question can be
-// pending at a time, so any notification means the current form
-// is stale regardless of BatchID.
-func (m *UI) handleQuestionNotification(_ question.Notification) {
-	if _, ok := m.activeInline.(*dialog.QuestionForm); ok {
-		m.activeInline = nil
-		m.textarea.Focus()
-		m.updateLayoutAndSize()
+func (m *UI) handleQuestionNotification(n question.Notification) {
+	m.pendingQuestions = slices.DeleteFunc(m.pendingQuestions, func(r question.Request) bool { return r.ID == n.BatchID })
+	if form, ok := m.activeInline.(*dialog.QuestionForm); ok && form.BatchID == n.BatchID {
+		m.finishInlineEditor()
 	}
+}
+
+func (m *UI) finishInlineEditor() {
+	m.activeInline = nil
+	for len(m.pendingQuestions) > 0 {
+		next := m.pendingQuestions[0]
+		m.pendingQuestions = slices.Delete(m.pendingQuestions, 0, 1)
+		if !next.Resolved() {
+			m.openBatchFormDialog(next)
+			return
+		}
+	}
+	m.textarea.Focus()
+	m.updateLayoutAndSize()
 }
 
 // editorContentWidth returns the content width available to the

@@ -66,11 +66,12 @@ func internalError(format string, args ...any) protocol.Error {
 // MCP state and the sandbox are process-wide, so one process cannot serve
 // two projects.
 type Agent struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	client protocol.Client
-	open   OpenWorkspace
-	reg    *registry
+	ctx         context.Context
+	cancel      context.CancelFunc
+	client      protocol.Client
+	open        OpenWorkspace
+	reg         *registry
+	completions chan turnEnd
 
 	elicitForm      atomic.Bool
 	compaction      atomic.Bool
@@ -95,6 +96,7 @@ func NewAgent(ctx context.Context, c protocol.Client, open OpenWorkspace) *Agent
 		client:          c,
 		open:            open,
 		reg:             newRegistry(),
+		completions:     make(chan turnEnd),
 		completionGrace: defaultCompletionGrace,
 		mcpWait:         defaultMCPWait,
 	}
@@ -139,7 +141,7 @@ func (a *Agent) workspaceFor(cwd string) (Workspace, error) {
 		return nil, internalError("open workspace: %v", err)
 	}
 	a.ws, a.cwd = ws, cwd
-	a.pumpDone = startPump(a.ctx, ws, a.client, a.reg, cwd, elicitation, a.compaction.Load())
+	a.pumpDone = startPump(a.ctx, ws, a.client, a.reg, a.completions, cwd, elicitation, a.compaction.Load())
 	return ws, nil
 }
 
@@ -181,11 +183,15 @@ func (a *Agent) NewSession(ctx context.Context, req protocol.NewSessionRequest) 
 	if err != nil {
 		return protocol.NewSessionResponse{}, err
 	}
+	wait, err := a.attachMCP(ctx, ws, req.MCPServers)
+	if err != nil {
+		return protocol.NewSessionResponse{}, err
+	}
 	sess, err := ws.CreateSession(ctx, defaultTitle)
 	if err != nil {
 		return protocol.NewSessionResponse{}, internalError("create session: %v", err)
 	}
-	a.attachMCP(ctx, ws, req.MCPServers)
+	wait()
 	s := a.reg.add(sess.ID)
 	return protocol.NewSessionResponse{
 		SessionID:     sess.ID,
@@ -243,6 +249,14 @@ func (a *Agent) restoreSession(ctx context.Context, sessionID, cwd string, serve
 		return nil, invalidParams("session %s is running", sess.ID)
 	}
 
+	wait, err := a.attachMCP(ctx, ws, servers)
+	if err != nil {
+		return nil, err
+	}
+	// NOTE: Another prompt may have started during MCP admission.
+	if ws.AgentIsSessionBusy(sess.ID) {
+		return nil, invalidParams("session %s is running", sess.ID)
+	}
 	a.reg.remove(sess.ID)
 	msgs, err := ws.ListMessages(ctx, sess.ID)
 	if err != nil {
@@ -277,7 +291,7 @@ func (a *Agent) restoreSession(ctx context.Context, sessionID, cwd string, serve
 	// start, so nothing that follows the busy check may block before the
 	// registry is rebuilt. Prompts of servers that connect later reach the
 	// editor through the command refresh.
-	a.attachMCP(ctx, ws, servers)
+	wait()
 	return a.configOptions(ctx, ws, sess.ID), nil
 }
 

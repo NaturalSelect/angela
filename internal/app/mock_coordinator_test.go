@@ -374,26 +374,6 @@ func (mr *MockCoordinatorMockRecorder) Run(ctx, sessionID, prompt any, attachmen
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Run", reflect.TypeOf((*MockCoordinator)(nil).Run), varargs...)
 }
 
-// RunAccepted mocks base method.
-func (m *MockCoordinator) RunAccepted(ctx context.Context, accept *agent.AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
-	m.ctrl.T.Helper()
-	varargs := []any{ctx, accept, sessionID, prompt}
-	for _, a := range attachments {
-		varargs = append(varargs, a)
-	}
-	ret := m.ctrl.Call(m, "RunAccepted", varargs...)
-	ret0, _ := ret[0].(*fantasy.AgentResult)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// RunAccepted indicates an expected call of RunAccepted.
-func (mr *MockCoordinatorMockRecorder) RunAccepted(ctx, accept, sessionID, prompt any, attachments ...any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	varargs := append([]any{ctx, accept, sessionID, prompt}, attachments...)
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RunAccepted", reflect.TypeOf((*MockCoordinator)(nil).RunAccepted), varargs...)
-}
-
 // SeedDraft mocks base method.
 func (m *MockCoordinator) SeedDraft(ctx context.Context, fromSessionID string) error {
 	m.ctrl.T.Helper()
@@ -421,6 +401,25 @@ func (m *MockCoordinator) SubSessions(ctx context.Context, parentSessionID strin
 func (mr *MockCoordinatorMockRecorder) SubSessions(ctx, parentSessionID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubSessions", reflect.TypeOf((*MockCoordinator)(nil).SubSessions), ctx, parentSessionID)
+}
+
+// Submit mocks base method.
+func (m *MockCoordinator) Submit(ctx context.Context, accept *agent.AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) <-chan agent.RunResult {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, accept, sessionID, prompt}
+	for _, a := range attachments {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "Submit", varargs...)
+	ret0, _ := ret[0].(<-chan agent.RunResult)
+	return ret0
+}
+
+// Submit indicates an expected call of Submit.
+func (mr *MockCoordinatorMockRecorder) Submit(ctx, accept, sessionID, prompt any, attachments ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, accept, sessionID, prompt}, attachments...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Submit", reflect.TypeOf((*MockCoordinator)(nil).Submit), varargs...)
 }
 
 // Summarize mocks base method.

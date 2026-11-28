@@ -98,7 +98,9 @@ func TestAppWorkspace_AgentAcceptedRun(t *testing.T) {
 		fx.app.AgentCoordinator = nil
 
 		require.Nil(t, fx.ws.AgentBeginAccepted(t.Context(), "sess-1"))
-		require.Error(t, fx.ws.AgentRunAccepted(t.Context(), nil, "sess-1", "hi"))
+		results, err := fx.ws.AgentSubmit(t.Context(), nil, "sess-1", "hi")
+		require.Error(t, err)
+		require.Nil(t, results)
 	})
 
 	t.Run("reserves through the coordinator", func(t *testing.T) {
@@ -110,22 +112,22 @@ func TestAppWorkspace_AgentAcceptedRun(t *testing.T) {
 		require.Same(t, want, fx.ws.AgentBeginAccepted(t.Context(), "sess-1"))
 	})
 
-	t.Run("runs under the reservation it was given", func(t *testing.T) {
+	t.Run("submits under the reservation and returns its result channel", func(t *testing.T) {
 		t.Parallel()
 		fx := newAWFixture(t)
+		ctx := t.Context()
 		accept := &agent.AcceptedRun{}
-		fx.coord.EXPECT().RunAccepted(gomock.Any(), accept, "sess-1", "hello").Return(&fantasy.AgentResult{}, nil)
+		attachment := message.Attachment{FileName: "x.txt"}
+		results := make(chan agent.RunResult, 1)
+		want := (<-chan agent.RunResult)(results)
+		fx.coord.EXPECT().Submit(ctx, accept, "sess-1", "hello", attachment).Return(want)
 
-		require.NoError(t, fx.ws.AgentRunAccepted(t.Context(), accept, "sess-1", "hello"))
-	})
-
-	t.Run("propagates the coordinator error", func(t *testing.T) {
-		t.Parallel()
-		fx := newAWFixture(t)
+		got, err := fx.ws.AgentSubmit(ctx, accept, "sess-1", "hello", attachment)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
 		boom := errors.New("run failed")
-		fx.coord.EXPECT().RunAccepted(gomock.Any(), gomock.Any(), "sess-1", "hello").Return(nil, boom)
-
-		require.ErrorIs(t, fx.ws.AgentRunAccepted(t.Context(), nil, "sess-1", "hello"), boom)
+		results <- agent.RunResult{Err: boom}
+		require.ErrorIs(t, (<-got).Err, boom)
 	})
 }
 
@@ -434,12 +436,7 @@ func TestAppWorkspace_UpdateAgentModel(t *testing.T) {
 	})
 }
 
-// TestAppWorkspace_AgentRunShellCommand exercises the real
-// mvdan.cc/sh interpreter through shell.RunAndPersist /
-// RunAndCaptureStream, so subtests share one fixture and one real
-// config store (newTestConfigStore calls t.Setenv) and must run
-// sequentially: no t.Parallel, since concurrent subtests would race
-// both the shared gomock controller and HOME/XDG env vars.
+// NOTE: Subtests share a config store that uses t.Setenv.
 func TestAppWorkspace_AgentRunShellCommand(t *testing.T) {
 	fx := newAWFixture(t)
 	fx.ws.store = newTestConfigStore(t)
@@ -480,9 +477,13 @@ func TestAppWorkspace_AgentRunShellCommand(t *testing.T) {
 		require.Contains(t, resp.Output, "streamed")
 	})
 
-	// shell.RunAndPersist reports command failures as a non-zero exit
-	// code rather than a Go error, so a malformed command must not
-	// surface as an AgentRunShellCommand error either.
+	t.Run("storage errors do not discard the command result", func(t *testing.T) {
+		fx.messages.EXPECT().Create(gomock.Any(), "sess-3", gomock.Any()).Return(message.Message{}, errors.New("disk full"))
+		resp, err := fx.ws.AgentRunShellCommand(t.Context(), "sess-3", "exit 7", 80, nil, false)
+		require.NoError(t, err)
+		require.Equal(t, 7, resp.ExitCode)
+	})
+
 	t.Run("malformed command surfaces as a non-zero exit code, not a Go error", func(t *testing.T) {
 		resp, err := fx.ws.AgentRunShellCommand(t.Context(), "", "echo 'unterminated", 80, nil, false)
 		require.NoError(t, err)

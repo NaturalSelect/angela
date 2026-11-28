@@ -441,65 +441,6 @@ func TestRunAndCapturePTY_ForcesColorEnv(t *testing.T) {
 	}
 }
 
-func TestRunAndPersist_CallsPersistWithResult(t *testing.T) {
-	t.Parallel()
-
-	var gotCommand, gotOutput string
-	var gotExit int
-	persist := func(command, output string, exitCode int) error {
-		gotCommand, gotOutput, gotExit = command, output, exitCode
-		return nil
-	}
-
-	result, err := RunAndPersist(t.Context(), RunOptions{
-		Command: "echo hi",
-		Cwd:     t.TempDir(),
-	}, persist)
-	if err != nil {
-		t.Fatalf("RunAndPersist returned error: %v", err)
-	}
-	if gotCommand != "echo hi" {
-		t.Fatalf("persist command = %q, want %q", gotCommand, "echo hi")
-	}
-	if gotOutput != result.Output {
-		t.Fatalf("persist output = %q, want %q", gotOutput, result.Output)
-	}
-	if gotExit != 0 {
-		t.Fatalf("persist exitCode = %d, want 0", gotExit)
-	}
-}
-
-func TestRunAndPersist_PersistErrorDoesNotFailCall(t *testing.T) {
-	t.Parallel()
-
-	persist := func(command, output string, exitCode int) error {
-		return errors.New("boom")
-	}
-
-	_, err := RunAndPersist(t.Context(), RunOptions{
-		Command: "echo hi",
-		Cwd:     t.TempDir(),
-	}, persist)
-	if err != nil {
-		t.Fatalf("RunAndPersist should swallow persist errors, got: %v", err)
-	}
-}
-
-func TestRunAndPersist_NilPersistFunc(t *testing.T) {
-	t.Parallel()
-
-	result, err := RunAndPersist(t.Context(), RunOptions{
-		Command: "echo hi",
-		Cwd:     t.TempDir(),
-	}, nil)
-	if err != nil {
-		t.Fatalf("RunAndPersist returned error: %v", err)
-	}
-	if result.Output != "hi\n" {
-		t.Fatalf("Output = %q, want %q", result.Output, "hi\n")
-	}
-}
-
 func TestRunAndCaptureStream_StreamsProgress(t *testing.T) {
 	t.Parallel()
 

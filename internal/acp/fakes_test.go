@@ -14,6 +14,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/acp/protocol"
 	"github.com/NaturalSelect/angela/internal/agent"
+	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
@@ -46,7 +47,8 @@ type fakeWorkspace struct {
 
 	events chan pubsub.Event[tea.Msg]
 
-	run func(ctx context.Context, sessionID, prompt string, atts []message.Attachment) error
+	run    func(ctx context.Context, sessionID, prompt string, atts []message.Attachment) error
+	submit func(submittedRun) error
 	// onActive runs inside AgentActive, outside the lock, so a test can hold
 	// a prompt in its setup.
 	onActive func()
@@ -79,10 +81,11 @@ type fakeWorkspace struct {
 	grantedAlways   []permission.PermissionRequest
 	denied          []permission.PermissionRequest
 	deniedAlways    []permission.PermissionRequest
-	answers         [][]question.Answer
-	questionCancels int
+	answers         map[string][]question.Answer
+	questionCancels []string
 	shutdowns       int
 	attached        []map[string]config.MCPConfig
+	attach          func(context.Context, map[string]config.MCPConfig) (<-chan struct{}, error)
 	// attachSettled is what AttachMCP returns. Nil means already settled.
 	attachSettled chan struct{}
 }
@@ -203,11 +206,37 @@ func (f *fakeWorkspace) AgentBeginAccepted(context.Context, string) *agent.Accep
 	return nil
 }
 
-func (f *fakeWorkspace) AgentRunAccepted(ctx context.Context, _ *agent.AcceptedRun, sessionID, prompt string, atts ...message.Attachment) error {
+type submittedRun struct {
+	sessionID, runID string
+	result           chan agent.RunResult
+}
+
+func (r submittedRun) finish(rc notify.RunComplete) {
+	rc.SessionID, rc.RunID = r.sessionID, r.runID
+	r.result <- agent.RunResult{RunComplete: rc}
+	close(r.result)
+}
+
+func (f *fakeWorkspace) AgentSubmit(ctx context.Context, _ *agent.AcceptedRun, sessionID, prompt string, atts ...message.Attachment) (<-chan agent.RunResult, error) {
 	f.mu.Lock()
 	f.trace = append(f.trace, "run")
 	f.mu.Unlock()
-	return f.AgentRun(ctx, sessionID, prompt, atts...)
+	r := submittedRun{sessionID: sessionID, runID: agent.RunIDFromContext(ctx), result: make(chan agent.RunResult, 1)}
+	if f.submit != nil {
+		if err := f.submit(r); err != nil {
+			return nil, err
+		}
+	} else {
+		go func() {
+			if err := f.AgentRun(ctx, sessionID, prompt, atts...); err != nil {
+				r.result <- agent.RunResult{Err: err}
+				close(r.result)
+				return
+			}
+			r.finish(notify.RunComplete{})
+		}()
+	}
+	return r.result, nil
 }
 
 func (f *fakeWorkspace) AgentCancel(sessionID string) {
@@ -267,17 +296,20 @@ func (f *fakeWorkspace) PermissionDenyPersistent(req permission.PermissionReques
 	return true
 }
 
-func (f *fakeWorkspace) QuestionAnswer(answers []question.Answer) bool {
+func (f *fakeWorkspace) QuestionAnswer(batchID string, answers []question.Answer) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.answers = append(f.answers, answers)
+	if f.answers == nil {
+		f.answers = make(map[string][]question.Answer)
+	}
+	f.answers[batchID] = answers
 	return true
 }
 
-func (f *fakeWorkspace) QuestionCancel() bool {
+func (f *fakeWorkspace) QuestionCancel(batchID string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.questionCancels++
+	f.questionCancels = append(f.questionCancels, batchID)
 	return true
 }
 
@@ -392,16 +424,21 @@ func (f *fakeWorkspace) MarkProjectInitialized() error {
 
 func (f *fakeWorkspace) WorkingDir() string { return f.cwd }
 
-func (f *fakeWorkspace) AttachMCP(_ context.Context, servers map[string]config.MCPConfig) <-chan struct{} {
+func (f *fakeWorkspace) AttachMCP(ctx context.Context, servers map[string]config.MCPConfig) (<-chan struct{}, error) {
+	if f.attach != nil {
+		return f.attach(ctx, servers)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.attached = append(f.attached, servers)
-	if f.attachSettled != nil {
-		return f.attachSettled
+	if len(servers) != 0 {
+		f.attached = append(f.attached, servers)
+		if f.attachSettled != nil {
+			return f.attachSettled, nil
+		}
 	}
 	done := make(chan struct{})
 	close(done)
-	return done
+	return done, nil
 }
 
 func (f *fakeWorkspace) Shutdown() {

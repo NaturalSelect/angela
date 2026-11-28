@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"charm.land/fantasy"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
@@ -31,6 +32,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/toolnames"
+	"github.com/google/uuid"
 )
 
 // Coordinator errors.
@@ -65,13 +67,8 @@ type Coordinator interface {
 	// INFO: (kujtim) this is not used yet we will use this when we have multiple agents
 	// SetMainAgent(string)
 	Run(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error)
-	// RunAccepted runs a call that was already accepted via
-	// BeginAccepted. The handle is the only carrier of accept-state
-	// across the Coordinator / sessionAgent.Run layers: it reaches
-	// sessionAgent.Run as SessionAgentCall.Accepted, where it is
-	// consumed under dispatchMu once the accepted -> (cancel-on-entry |
-	// queued | active) transition is chosen.
-	RunAccepted(ctx context.Context, accept *AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error)
+	// NOTE: Submit owns the reservation and returns one terminal result even if the prompt queues.
+	Submit(ctx context.Context, accept *AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) <-chan RunResult
 	// BeginAccepted reserves the accept slot the handle above carries.
 	// For a child session this process has not dispatched itself it
 	// also rebuilds the session's route, which costs one database read
@@ -388,19 +385,47 @@ func (c *coordinator) forgetDeletedSessions(ctx context.Context, events <-chan p
 
 // Run implements Coordinator.
 func (c *coordinator) Run(ctx context.Context, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
-	return c.run(ctx, nil, sessionID, prompt, attachments...)
+	return c.run(ctx, SessionAgentCall{
+		SessionID:   sessionID,
+		RunID:       RunIDFromContext(ctx),
+		Prompt:      prompt,
+		Attachments: attachments,
+		noticeWake:  noticeWakeFromContext(ctx),
+	})
 }
 
-// RunAccepted implements Coordinator.
-func (c *coordinator) RunAccepted(ctx context.Context, accept *AcceptedRun, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
-	return c.run(ctx, accept, sessionID, prompt, attachments...)
+func (c *coordinator) Submit(ctx context.Context, accept *AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) <-chan RunResult {
+	done := make(chan RunResult, 1)
+	var once sync.Once
+	finish := func(result RunResult) {
+		once.Do(func() {
+			done <- result
+			close(done)
+		})
+	}
+	runID := RunIDFromContext(ctx)
+	if runID == "" {
+		runID = uuid.NewString()
+	}
+	go func() {
+		defer accept.Close()
+		_, err := c.run(ctx, SessionAgentCall{
+			SessionID:   sessionID,
+			Prompt:      prompt,
+			Attachments: attachments,
+			Accepted:    accept,
+			RunID:       runID,
+			onComplete:  finish,
+		})
+		if err != nil {
+			finish(RunResult{Err: err})
+		}
+	}()
+	return done
 }
 
-// run is the shared implementation behind Run and RunAccepted. When
-// accept is non-nil it is threaded onto the SessionAgentCall as
-// Accepted so sessionAgent.Run can consume the accept reservation under
-// dispatchMu; when nil no accept tracking applies.
-func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+func (c *coordinator) run(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+	sessionID := call.SessionID
 	// MCP servers connect asynchronously (see mcp.Initialize).
 	//
 	// Interactive runs never wait for that to finish: the tool list below
@@ -431,88 +456,43 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, sessionID st
 	if err != nil {
 		return nil, err
 	}
-	resolved := target.resolved
-
-	model := resolved.Model
-	maxTokens := resolved.MaxTokens
-
-	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
-	if !ok {
-		return nil, errModelProviderNotConfigured
+	call.Resolve = func(ctx context.Context, queued SessionAgentCall) (SessionAgentCall, error) {
+		resolved, err := target.resolve(ctx)
+		if err != nil {
+			return queued, err
+		}
+		return c.configureCall(ctx, queued, resolved)
+	}
+	call, err = c.configureCall(ctx, call, target.resolved)
+	if err != nil {
+		return nil, err
 	}
 
-	mergedOptions, temp, topP, topK, freqPenalty, presPenalty := mergeCallOptions(model, providerCfg, buildPromptCacheKey(sessionID, resolved.ID))
-	compact := c.compactFor(ctx, sessionID, resolved)
-
-	if err := c.refreshTokenIfExpired(ctx, providerCfg); err != nil {
-		// NOTE(@andreynering): We don't return here because the event handling to ask the user to reauthenticate
-		// depends on the flow below. If refresh fails, proceed with the token we have.
-		slog.Error("Failed to refresh OAuth2 token. Proceeding with existing token.", "error", err)
-	}
-
-	// Coalesce per-attempt RunComplete payloads so only the final
-	// outcome reaches subscribers. Without this, the first attempt's
-	// failed RunComplete (unauthorized) would race ahead of the
-	// retry's success, and `angela run` would exit on the stale error
-	// before ever seeing the retry result. Each attempt's
-	// SessionAgentCall.OnComplete hook overwrites latest; we publish
-	// exactly once after retries resolve, via PublishMustDeliver, so
-	// a momentarily-full subscriber buffer can't silently drop the
-	// terminal event.
-	var (
-		latest    notify.RunComplete
-		hasLatest bool
-	)
-	onComplete := func(rc notify.RunComplete) {
-		latest = rc
-		hasLatest = true
-	}
-	// Propagate the caller-supplied RunID (set via agent.WithRunID on
-	// ctx) onto the SessionAgentCall so the terminal RunComplete event
-	// echoes it back. Both attempts in the retry chain reuse the same
-	// RunID; the coalesce closure publishes the final outcome under that
-	// same correlator.
-	runID := RunIDFromContext(ctx)
-	run := func() (*fantasy.AgentResult, error) {
-		return target.executor.Run(ctx, SessionAgentCall{
-			SessionID:                sessionID,
-			Agent:                    resolved,
-			RunID:                    runID,
-			Prompt:                   prompt,
-			Attachments:              attachments,
-			MaxOutputTokens:          maxTokens,
-			ProviderOptions:          mergedOptions,
-			SummarizeProviderOptions: compact.options,
-			Compact:                  compact.agent,
-			SummarizeOnAuthRefresh:   compact.onAuthRefresh,
-			Temperature:              temp,
-			TopP:                     topP,
-			TopK:                     topK,
-			FrequencyPenalty:         freqPenalty,
-			PresencePenalty:          presPenalty,
-			OnComplete:               onComplete,
-			Accepted:                 accept,
-			OnAuthRefresh:            c.makeAuthRefreshCallback(providerCfg),
-			Resolve:                  target.resolve,
-			noticeWake:               noticeWakeFromContext(ctx),
-		})
-	}
+	run := func() (*fantasy.AgentResult, error) { return target.executor.Run(ctx, call) }
 	if target.child {
 		run = c.rollingUpCost(ctx, sessionID, run)
 	}
 	beforeLoaded := c.skillTracker.LoadedNames()
 	result, originalErr := run()
-	logTurnSkillUsage(sessionID, prompt, c.activeSkills(), c.skillTracker, beforeLoaded)
-
-	if hasLatest && c.runComplete != nil {
-		c.runComplete.PublishMustDeliver(ctx, pubsub.UpdatedEvent, latest)
-		// Mark the run as having published its authoritative terminal
-		// RunComplete (see RunCompletePublished), so a caller does not
-		// publish a duplicate fallback for the error it is about to
-		// receive.
-		MarkRunCompletePublished(ctx)
-	}
+	logTurnSkillUsage(sessionID, call.Prompt, c.activeSkills(), c.skillTracker, beforeLoaded)
 	return result, originalErr
+}
+
+func (c *coordinator) configureCall(ctx context.Context, call SessionAgentCall, resolved resolvedAgent) (SessionAgentCall, error) {
+	provider, ok := c.cfg.Config().Providers.Get(resolved.Model.ModelCfg.Provider)
+	if !ok {
+		return call, errModelProviderNotConfigured
+	}
+	if err := c.refreshTokenIfExpired(ctx, provider); err != nil {
+		slog.Error("Failed to refresh OAuth2 token. Proceeding with existing token.", "error", err)
+	}
+	call.Agent = resolved
+	call.MaxOutputTokens = resolved.MaxTokens
+	call.ProviderOptions, call.Temperature, call.TopP, call.TopK, call.FrequencyPenalty, call.PresencePenalty = mergeCallOptions(resolved.Model, provider, buildPromptCacheKey(call.SessionID, resolved.ID))
+	call.OnAuthRefresh = c.makeAuthRefreshCallback(provider)
+	compact := c.compactFor(ctx, call.SessionID, resolved)
+	call.Compact, call.SummarizeProviderOptions, call.SummarizeOnAuthRefresh = compact.agent, compact.options, compact.onAuthRefresh
+	return call, nil
 }
 
 // compactCall bundles the compact agent with everything its own

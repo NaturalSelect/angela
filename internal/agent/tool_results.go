@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/stringext"
+	"github.com/NaturalSelect/angela/internal/toolnames"
 )
 
 // convertToToolResult converts a fantasy tool result to a message tool result.
@@ -53,6 +55,44 @@ func (a *sessionAgent) convertToToolResult(result fantasy.ToolResultContent) mes
 	}
 
 	return baseResult
+}
+
+// NOTE: The caption keeps the image id; the stored result keeps its image for the terminal preview.
+func dropImageToolMedia(messages []fantasy.Message) []fantasy.Message {
+	imageToolCalls := make(map[string]bool)
+	dropped := make([]fantasy.Message, len(messages))
+	for i, msg := range messages {
+		dropped[i] = msg
+		switch msg.Role {
+		case fantasy.MessageRoleAssistant:
+			for _, part := range msg.Content {
+				call, ok := fantasy.AsMessagePart[fantasy.ToolCallPart](part)
+				if ok && (call.ToolName == toolnames.ImageGenerate || call.ToolName == toolnames.ImageEdit) {
+					imageToolCalls[call.ToolCallID] = true
+				}
+			}
+		case fantasy.MessageRoleTool:
+			dropped[i].Content = captionImageToolResults(msg.Content, imageToolCalls)
+		}
+	}
+	return dropped
+}
+
+func captionImageToolResults(parts []fantasy.MessagePart, imageToolCalls map[string]bool) []fantasy.MessagePart {
+	captioned := slices.Clone(parts)
+	for i, part := range parts {
+		result, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part)
+		if !ok || !imageToolCalls[result.ToolCallID] {
+			continue
+		}
+		media, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentMedia](result.Output)
+		if !ok {
+			continue
+		}
+		result.Output = fantasy.ToolResultOutputContentText{Text: media.Text}
+		captioned[i] = result
+	}
+	return captioned
 }
 
 // workaroundProviderMediaLimitations converts media content in tool results to

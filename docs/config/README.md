@@ -317,7 +317,11 @@ launch) or `options.tui.kitty_placeholders` (persistent). Set
 register the tools in any terminal; where inline previews are unsupported no
 image is shown, and the original can be saved with the "Export Image"
 command. Set it to `false` (or pass `--enable-image-tools=false`) to turn the
-tools off. See
+tools off. Each result also carries a downscaled preview image, which Angela
+does not send to the model by default: the model gets only the text caption
+(image ID, size and model) and can still pass the ID to `ImageEdit`. Set
+`options.image_tool_context` to `true` to send the preview image as well. The
+terminal preview and "Export Image" work either way. See
 [Internal Agents](../agents/#internal-agents) for how hidden agents work.
 
 ```jsonc
@@ -599,6 +603,7 @@ A rule's `mode` chooses how `pattern` is compared:
     "disable_provider_auto_update": false,
     "disable_default_providers": false,
     "enable_image_tools": true,         // unset = only with Kitty previews; true = any terminal; false = off
+    "image_tool_context": false,        // true = also send the preview image of ImageGenerate/ImageEdit results to the model; default false = text caption only
     "notifications": "auto",          // auto, native, osc, bell, or disabled
     "subagent_depth": 2,              // max nesting for agent tool dispatches
     "commit_diff_runes": 48000,       // characters of the staged diff `angela commit` and /commit send to the model; `angela describe` and /describe apply it to the branch comparison

@@ -498,6 +498,12 @@ image in the terminal and instead prints the image ID and size; save the
 original with the "Export Image" command. Turn the tools off entirely with
 `--enable-image-tools=false` or `options.enable_image_tools: false`.
 
+Each `ImageGenerate`/`ImageEdit` result also carries a downscaled preview
+image, which Angela does not send to the model by default. The model gets the
+text caption instead, with the image ID, so it can still edit the image but
+never sees the pixels. Set `options.image_tool_context` to `true` to send the
+preview image as well. The terminal preview and "Export Image" work either way.
+
 ## Skills
 
 Angela discovers Agent Skills (folders containing a `SKILL.md`) from these

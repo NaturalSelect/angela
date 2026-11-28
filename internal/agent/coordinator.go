@@ -589,6 +589,9 @@ func (c *coordinator) buildAgent(agentID string, isSubAgent bool) SessionAgent {
 		SkillTracker:  c.skillTracker,
 		Reminders:     c.cfg.Config().Options.Reminders,
 		EditorContext: editorContext,
+		ImageToolContext: func() bool {
+			return c.cfg.Config().Options.ImageToolContextEnabled()
+		},
 
 		Notices:        c.notices,
 		WakeForNotices: c.wakeForNotices,

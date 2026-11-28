@@ -99,6 +99,16 @@ func TestConfigStore_ImageToolsEnabled(t *testing.T) {
 	})
 }
 
+func TestOptions_ImageToolContextEnabled(t *testing.T) {
+	t.Parallel()
+
+	var unset *Options
+	require.False(t, unset.ImageToolContextEnabled(), "nil Options defaults to false")
+	require.False(t, (&Options{}).ImageToolContextEnabled(), "unset field defaults to false")
+	require.True(t, (&Options{ImageToolContext: new(true)}).ImageToolContextEnabled())
+	require.False(t, (&Options{ImageToolContext: new(false)}).ImageToolContextEnabled())
+}
+
 // TestToolImage_GetTimeout covers the default (10 minutes) applied
 // when options.tools.image.timeout is unset, and that a configured
 // value overrides it.

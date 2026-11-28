@@ -202,8 +202,12 @@ func (c *coordinator) EditActiveAgent(ctx context.Context, sessionID string, edi
 		// defaults fall through leniently at turn time, so rejecting
 		// them here would block a model switch merely because the
 		// agent's configured default is absent from the new model.
-		if v := next.VariantPick; v != nil && *v != "" && !slices.Contains(model.CatwalkCfg.VariantNames(), *v) {
-			return config.ActiveAgentState{}, false, fmt.Errorf("%w: %q on %q", ErrVariantNotAvailable, *v, model.ModelCfg.Model)
+		if v := next.VariantPick; v != nil {
+			for _, name := range *v {
+				if !slices.Contains(model.CatwalkCfg.VariantNames(), name) {
+					return config.ActiveAgentState{}, false, fmt.Errorf("%w: %q on %q", ErrVariantNotAvailable, name, model.ModelCfg.Model)
+				}
+			}
 		}
 		change, switched, agentID, result = moved, model, next.Agent.ID, next
 		return nextRecord, true, nil
@@ -369,7 +373,8 @@ func (c *coordinator) SwitchAgent(ctx context.Context, sessionID, agentID string
 // same agent, same model, different request parameters. The empty name
 // selects the model's baseline, which is how a user backs out.
 func (c *coordinator) SwitchVariant(ctx context.Context, sessionID, variant string) error {
-	_, err := c.EditActiveAgent(ctx, sessionID, config.ActiveAgentEdit{Variant: &variant})
+	stack := config.VariantStack{variant}.Normalize()
+	_, err := c.EditActiveAgent(ctx, sessionID, config.ActiveAgentEdit{Variant: &stack})
 	return err
 }
 
@@ -394,8 +399,8 @@ type activeAgentChange struct {
 	agentFrom    string
 	agentTo      config.Agent
 	agentMoved   bool
-	variantFrom  string
-	variantTo    string
+	variantFrom  config.VariantStack
+	variantTo    config.VariantStack
 	variantMoved bool
 	picksMoved   bool
 	thinkMoved   bool
@@ -534,10 +539,10 @@ func applySessionPickEdit(cfg *config.Config, scope sessionScope, state config.A
 		// field: a slot can be supplying one while the field reads
 		// empty, and picking that same name (including the baseline)
 		// must still count as a move so the pick gets recorded.
-		effective := running.EffectiveVariant()
-		variant := *edit.Variant
-		if variant != effective {
-			change.variantFrom, change.variantTo, change.variantMoved = effective, variant, true
+		effective := running.EffectiveVariants()
+		variants := edit.Variant.Normalize()
+		if !variants.Equal(effective) {
+			change.variantFrom, change.variantTo, change.variantMoved = effective, variants, true
 		}
 
 		// The preset is validated by the caller against the model it
@@ -546,7 +551,7 @@ func applySessionPickEdit(cfg *config.Config, scope sessionScope, state config.A
 		// Recorded even when it matches what the config says today:
 		// the user picked this preset, so later editing the config's
 		// default must not move them off it.
-		pick.Variant = &variant
+		pick.Variant = &variants
 	}
 
 	return pick, nil
@@ -593,21 +598,21 @@ func applyAgentPickEdit(cfg *config.Config, picks map[string]config.AgentModelPi
 	if edit.Variant != nil {
 		picks = withPick(picks, targetID, pick)
 		target, _ := cfg.InstantiateWith(targetID, picks)
-		variant := *edit.Variant
-		if variant != target.EffectiveVariant() {
+		variants := edit.Variant.Normalize()
+		if !variants.Equal(target.EffectiveVariants()) {
 			moved = true
 		}
 
 		// The agent is never built here, so its preset is checked
 		// against its model now, while the user is watching.
-		if variant != "" {
+		if len(variants) > 0 {
 			candidate := target.Model
-			candidate.Variant = variant
+			candidate.Variant = variants
 			if err := cfg.ValidateAgentModelOverride(targetID, candidate); err != nil {
 				return nil, false, err
 			}
 		}
-		pick.Variant = &variant
+		pick.Variant = &variants
 	}
 
 	return withPick(picks, targetID, pick), moved, nil
@@ -672,13 +677,20 @@ func modelDisplayName(model Model) string {
 }
 
 // variantSwitchedText renders the transcript line for a preset change.
-func variantSwitchedText(from, to, modelName string) string {
+func variantSwitchedText(from, to config.VariantStack, modelName string) string {
 	switch {
-	case to == "":
+	case len(to) == 0:
 		return fmt.Sprintf("Switched %s back to its baseline parameters.", modelName)
-	case from == "":
-		return fmt.Sprintf("Switched %s to the %s preset.", modelName, to)
+	case len(from) == 0:
+		return fmt.Sprintf("Switched %s to the %s %s.", modelName, to, presetNoun(to))
 	default:
-		return fmt.Sprintf("Switched %s from the %s preset to %s.", modelName, from, to)
+		return fmt.Sprintf("Switched %s from the %s %s to %s.", modelName, from, presetNoun(from), to)
 	}
+}
+
+func presetNoun(stack config.VariantStack) string {
+	if len(stack) > 1 {
+		return "presets"
+	}
+	return "preset"
 }

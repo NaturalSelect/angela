@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"fmt"
 	"image/color"
+	"strconv"
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/home"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
@@ -29,6 +31,49 @@ func FormatReasoningEffort(effort string) string {
 	return cases.Title(language.English).String(effort)
 }
 
+// FormatVariantSetting renders one setting a variant writes as a short
+// phrase such as "effort high" or "max 32k".
+func FormatVariantSetting(s config.VariantSetting) string {
+	switch s.Key {
+	case config.VariantKeyReasoningEffort:
+		return "effort " + s.Value
+	case config.VariantKeyThink:
+		if s.Value == "true" {
+			return "think on"
+		}
+		return "think off"
+	case config.VariantKeyMaxTokens:
+		return "max " + formatTokenLimit(s.Value)
+	case config.VariantKeyTemperature:
+		return "temp " + s.Value
+	case config.VariantKeyTopP:
+		return "top_p " + s.Value
+	case config.VariantKeyTopK:
+		return "top_k " + s.Value
+	case config.VariantKeyFrequencyPenalty:
+		return "freq " + s.Value
+	case config.VariantKeyPresencePenalty:
+		return "presence " + s.Value
+	}
+	if option, ok := strings.CutPrefix(s.Key, config.VariantKeyProviderOptionsPrefix); ok {
+		return "opts " + option
+	}
+	if beta, ok := strings.CutPrefix(s.Key, config.VariantKeyAnthropicBetaPrefix); ok {
+		return "beta " + s.Value + beta
+	}
+	return s.Key + " " + s.Value
+}
+
+// formatTokenLimit shortens a whole number of thousands, so 32768 stays
+// exact while 32000 reads as "32k".
+func formatTokenLimit(value string) string {
+	n, err := strconv.Atoi(value)
+	if err != nil || n <= 0 || n%1000 != 0 {
+		return value
+	}
+	return strconv.Itoa(n/1000) + "k"
+}
+
 // ModelContextInfo contains token usage and cost information for a model.
 type ModelContextInfo struct {
 	ContextUsed    int64
@@ -38,8 +83,8 @@ type ModelContextInfo struct {
 }
 
 // ModelInfo renders model information including name, provider, reasoning
-// settings, and optional context usage/cost.
-func ModelInfo(t *styles.Styles, modelName, providerName, reasoningInfo string, context *ModelContextInfo, width int) string {
+// settings, the variant stack and optional context usage/cost.
+func ModelInfo(t *styles.Styles, modelName, providerName, reasoningInfo, variantInfo string, context *ModelContextInfo, width int) string {
 	modelIcon := t.ModelInfo.Icon.Render(styles.ModelIcon)
 	modelName = t.ModelInfo.Name.Render(modelName)
 
@@ -70,6 +115,10 @@ func ModelInfo(t *styles.Styles, modelName, providerName, reasoningInfo string, 
 
 	if reasoningInfo != "" {
 		parts = append(parts, t.ModelInfo.Reasoning.Render(reasoningInfo))
+	}
+
+	if variantInfo != "" {
+		parts = append(parts, t.ModelInfo.Reasoning.Render(variantInfo))
 	}
 
 	if context != nil {

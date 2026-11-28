@@ -152,12 +152,19 @@ type SelectedModel struct {
 	// Required.
 	Provider string `json:"provider" jsonschema:"required,description=The model provider ID that matches a key in the providers config,example=openai"`
 
-	// Variant names the parameter preset this slot defaults to. It
-	// only applies when the agent pointed at this slot does not name
-	// a variant of its own — Agent.Variant always wins when both are
-	// set. Unknown names degrade to the model's baseline parameters,
-	// the same way an unknown Agent.Variant does.
-	Variant string `json:"variant,omitempty" jsonschema:"description=Default variant for this slot\\, overridden by an agent's own variant"`
+	// Variant names the parameter presets this slot defaults to, bottom
+	// first: a later one overrides an earlier one on every key both
+	// set. It only applies when the agent pointed at this slot does not
+	// name a variant of its own — Agent.Variant always wins when both
+	// are set, as a whole stack rather than name by name. Unknown names
+	// are skipped, the same way they are in Agent.Variant.
+	Variant VariantStack `json:"variant,omitempty" jsonschema:"description=Default variant name or ordered list of names for this slot\\, overridden by an agent's own variant"`
+}
+
+// IsZero reports whether m names nothing. It also makes omitzero see an
+// explicitly empty variant stack as unset.
+func (m SelectedModel) IsZero() bool {
+	return m.Model == "" && m.Provider == "" && len(m.Variant) == 0
 }
 
 type ProviderConfig struct {
@@ -871,11 +878,11 @@ type Agent struct {
 
 	Slot SlotName `json:"slot,omitempty" jsonschema:"description=Name of the model config to use\\, or \"inherited\" to run on whatever model dispatched this agent,default=main"`
 
-	// Variant names a parameter preset on the model config above.
-	// Unknown names degrade to the model's baseline parameters. Always
-	// takes priority over the slot's own default Variant when both
-	// are set.
-	Variant string `json:"variant,omitempty" jsonschema:"description=Name of a variant on the model config; takes priority over the slot's own default variant"`
+	// Variant names parameter presets on the model config above, bottom
+	// first: a later one overrides an earlier one on every key both
+	// set. Unknown names are skipped. Always takes priority over the
+	// slot's own default Variant when both are set, as a whole stack.
+	Variant VariantStack `json:"variant,omitempty" jsonschema:"description=Variant name or ordered list of names on the model config; takes priority over the slot's own default variant"`
 
 	// MaxTokens caps the agent's output tokens. Zero means the model
 	// default applies.
@@ -1632,7 +1639,7 @@ func mergeAgent(base, override Agent) Agent {
 	if override.Slot != "" {
 		base.Slot = override.Slot
 	}
-	if override.Variant != "" {
+	if len(override.Variant) > 0 {
 		base.Variant = override.Variant
 	}
 	if override.Prompt != "" {

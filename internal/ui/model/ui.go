@@ -1093,8 +1093,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.handleInfoMsg(msg)...)
 	case modelSwitchedMsg:
 		cmds = append(cmds, util.CmdHandler(msg.toast))
-		if len(msg.variants) > 0 {
-			variantsDialog, err := dialog.NewVariants(m.com, msg.modelName, msg.variants, msg.current)
+		if len(msg.model.VariantNames()) > 0 {
+			variantsDialog, err := dialog.NewVariants(m.com, msg.model, msg.current)
 			if err != nil {
 				cmds = append(cmds, util.ReportError(err))
 				break
@@ -1475,8 +1475,8 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		if cmd := m.handleSelectAgent(msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
-	case dialog.ActionSelectVariant:
-		if cmd := m.handleSelectVariant(msg.Variant); cmd != nil {
+	case dialog.ActionSelectVariants:
+		if cmd := m.handleSelectVariants(msg.Variants); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	case dialog.ActionSelectAgentModelTarget:
@@ -1489,7 +1489,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		}
 	case dialog.ActionSelectAgentModelVariant:
 		m.dialog.CloseDialog(dialog.AgentModelVariantsID)
-		cmds = append(cmds, m.applyAgentModelCmd(msg.AgentID, msg.Model, msg.Variant))
+		cmds = append(cmds, m.applyAgentModelCmd(msg.AgentID, msg.Model, msg.Variants))
 	case dialog.ActionClearSessionModel:
 		m.dialog.CloseDialog(dialog.CommandsID)
 		cmds = append(cmds, m.clearSessionModelCmd())

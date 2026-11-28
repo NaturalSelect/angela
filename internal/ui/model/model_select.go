@@ -100,15 +100,15 @@ func agentSetMessage(cfg *config.Config, agentID string) string {
 	return "Agent set to " + name
 }
 
-// handleSelectVariant points the active agent's model at a preset: the
-// session's instance, or — with no session yet — the landing screen's
-// draft, which the first message turns into the session's. Either way
-// the preset lives on that instance and takes effect from the next
+// handleSelectVariants points the active agent's model at a variant
+// stack: the session's instance, or — with no session yet — the landing
+// screen's draft, which the first message turns into the session's. Either way
+// the stack lives on that instance and takes effect from the next
 // turn, never touching the global config.
-func (m *UI) handleSelectVariant(variant string) tea.Cmd {
+func (m *UI) handleSelectVariants(variants config.VariantStack) tea.Cmd {
 	m.dialog.CloseDialog(dialog.VariantsID)
 	active := m.activeAgent()
-	if active != nil && active.Variant == variant {
+	if active != nil && active.Variants.Equal(variants) {
 		return nil
 	}
 	if active == nil {
@@ -117,45 +117,74 @@ func (m *UI) handleSelectVariant(variant string) tea.Cmd {
 
 	sessionID := m.currentSessionID()
 	return m.refreshActiveAgentCmd(func() tea.Msg {
-		edit := config.ActiveAgentEdit{Variant: &variant}
+		edit := config.ActiveAgentEdit{Variant: &variants}
 		if _, err := m.com.Workspace.AgentEditActive(context.Background(), sessionID, edit); err != nil {
 			return util.ReportError(err)()
 		}
-		return util.NewInfoMsg(variantSetMessage(variant))
+		return util.NewInfoMsg(variantSetMessage(variants))
 	})
 }
 
 // variantSetMessage names what the user just selected. The baseline has
 // no name of its own, so it is described rather than quoted.
-func variantSetMessage(variant string) string {
-	if variant == "" {
+func variantSetMessage(variants config.VariantStack) string {
+	switch len(variants) {
+	case 0:
 		return "Using the model's baseline parameters"
+	case 1:
+		return "Variant set to " + variants[0]
 	}
-	return "Variant set to " + variant
+	return "Variants set to " + variants.String()
 }
 
-// cycleVariant steps to the preset after the one in effect, wrapping
-// through the baseline. Cycling is what makes a variant cheap to reach
+// cycleVariant steps the reasoning level of the stack in effect,
+// wrapping through none. Cycling is what makes a variant cheap to reach
 // mid-task, so it deliberately skips the dialog.
 func (m *UI) cycleVariant() tea.Cmd {
 	active := m.activeAgent()
 	if active == nil {
 		return util.ReportWarn("The agent is still starting up.")
 	}
-	choices := append([]string{""}, active.CatwalkCfg.VariantNames()...)
-	if len(choices) < 2 {
+	if len(active.CatwalkCfg.VariantNames()) == 0 {
 		return util.ReportWarn("This model offers no variants.")
 	}
-	current := slices.Index(choices, active.Variant)
-	if current < 0 {
-		current = 0
-	}
-	return m.handleSelectVariant(choices[(current+1)%len(choices)])
+	return m.handleSelectVariants(nextVariantStack(active.CatwalkCfg, active.Variants))
 }
 
-// openVariantsDialog opens the preset picker for the active agent's
+// nextVariantStack is the stack ctrl+e moves to. On a model with
+// reasoning levels only the level rotates, so the other variants of
+// the stack survive the keypress. Without levels there is nothing to
+// separate, and the keypress steps through the single variants.
+func nextVariantStack(model config.ProviderModel, stack config.VariantStack) config.VariantStack {
+	levels := model.ReasoningLevels
+	if len(levels) == 0 {
+		choices := append([]string{""}, model.VariantNames()...)
+		current := max(0, slices.Index(choices, stack.String()))
+		return config.VariantStack{choices[(current+1)%len(choices)]}.Normalize()
+	}
+
+	isLevel := func(name string) bool { return slices.Contains(levels, name) }
+	current := ""
+	for _, name := range stack {
+		if isLevel(name) {
+			current = name
+		}
+	}
+	choices := append([]string{""}, levels...)
+	next := choices[(slices.Index(choices, current)+1)%len(choices)]
+
+	// NOTE: The new level goes last so it outranks every other variant
+	// of the stack and the keypress always shows an effect.
+	out := slices.DeleteFunc(slices.Clone(stack), isLevel)
+	if next != "" {
+		out = append(out, next)
+	}
+	return out
+}
+
+// openVariantsDialog opens the variant picker for the active agent's
 // model: the session's, or — with no session yet — the landing
-// screen's draft, the same instance handleSelectVariant applies the
+// screen's draft, the same instance handleSelectVariants applies the
 // pick through.
 func (m *UI) openVariantsDialog() tea.Cmd {
 	if m.dialog.ContainsDialog(dialog.VariantsID) {
@@ -166,13 +195,11 @@ func (m *UI) openVariantsDialog() tea.Cmd {
 	if active == nil {
 		return util.ReportWarn("The agent is still starting up.")
 	}
-	variants := active.CatwalkCfg.VariantNames()
-	if len(variants) == 0 {
+	if len(active.CatwalkCfg.VariantNames()) == 0 {
 		return util.ReportWarn("This model offers no variants.")
 	}
 
-	variantsDialog, err := dialog.NewVariants(m.com,
-		active.CatwalkCfg.Name, variants, active.Variant)
+	variantsDialog, err := dialog.NewVariants(m.com, active.CatwalkCfg, active.Variants)
 	if err != nil {
 		return util.ReportError(err)
 	}
@@ -189,10 +216,9 @@ func (m *UI) openVariantsDialog() tea.Cmd {
 // by the edit's own arrival, since a real model move always drops
 // whatever preset was picked before it.
 type modelSwitchedMsg struct {
-	toast     tea.Msg
-	modelName string
-	variants  []string
-	current   string
+	toast   tea.Msg
+	model   config.ProviderModel
+	current config.VariantStack
 }
 
 // handleSelectModel performs the model selection after any provider
@@ -282,10 +308,9 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 				return util.ReportError(err)()
 			}
 			return modelSwitchedMsg{
-				toast:     modelChangedMsg(),
-				modelName: active.CatwalkCfg.Name,
-				variants:  active.CatwalkCfg.VariantNames(),
-				current:   active.Variant,
+				toast:   modelChangedMsg(),
+				model:   active.CatwalkCfg,
+				current: active.Variants,
 			}
 		}
 		cmds = append(cmds, m.refreshActiveAgentCmd(tea.Sequence(
@@ -403,7 +428,7 @@ func agentModelDialogTarget(cfg *config.Config, agentID string, picks map[string
 		ModelCfg:   active.Model,
 		CatwalkCfg: catwalkCfg,
 		Think:      active.Think,
-		Variant:    active.EffectiveVariant(),
+		Variants:   active.EffectiveVariants(),
 	}, true
 }
 
@@ -434,7 +459,7 @@ func (m *UI) handleSelectAgentModelTarget(msg dialog.ActionSelectAgentModelTarge
 // ordinary Switch Model flow instead of routed into onboarding's
 // authentication dialogs here, which report a plain ActionSelectModel
 // on success and would lose the agent this pick is for. A model that
-// offers presets opens the variant dialog next; one that doesn't
+// offers variants opens the variant dialog next; one that doesn't
 // applies the override immediately on the baseline.
 func (m *UI) handleSelectAgentModel(msg dialog.ActionSelectAgentModel) tea.Cmd {
 	m.dialog.CloseDialog(dialog.AgentModelModelsID)
@@ -448,25 +473,21 @@ func (m *UI) handleSelectAgentModel(msg dialog.ActionSelectAgentModel) tea.Cmd {
 	}
 
 	catwalkModel := cfg.GetModel(msg.Model.Provider, msg.Model.Model)
-	var variants []string
-	if catwalkModel != nil {
-		variants = catwalkModel.VariantNames()
-	}
-	if len(variants) == 0 {
-		return m.applyAgentModelCmd(msg.AgentID, msg.Model, "")
+	if catwalkModel == nil || len(catwalkModel.VariantNames()) == 0 {
+		return m.applyAgentModelCmd(msg.AgentID, msg.Model, nil)
 	}
 
-	// The agent's current preset only survives the picker opening on
+	// The agent's current stack only survives the picker opening on
 	// it when the pick did not also change the model: moving to a
-	// different model always drops whatever preset was in effect
+	// different model always drops whatever stack was in effect
 	// before, the same rule a session's own pick follows.
-	var current string
+	var current config.VariantStack
 	if target, ok := agentModelDialogTarget(cfg, msg.AgentID, m.sessionAgentPicks()); ok &&
 		target.ModelCfg.Provider == msg.Model.Provider && target.ModelCfg.Model == msg.Model.Model {
-		current = target.Variant
+		current = target.Variants
 	}
 
-	variantsDialog, err := dialog.NewVariants(m.com, catwalkModel.Name, variants, current)
+	variantsDialog, err := dialog.NewVariants(m.com, *catwalkModel, current)
 	if err != nil {
 		return util.ReportError(err)
 	}
@@ -489,7 +510,7 @@ func (m *UI) sessionAgentPicks() map[string]config.AgentModelPick {
 	return nil
 }
 
-// applyAgentModelCmd picks model+variant for agentID in the current
+// applyAgentModelCmd picks model+variants for agentID in the current
 // session tree: every session under the same root, the subagents it
 // dispatches and the internal calls it hosts resolve that agent to it
 // from the next turn on. The pick is written into the root session's
@@ -497,7 +518,7 @@ func (m *UI) sessionAgentPicks() map[string]config.AgentModelPick {
 // config file or any other session tree. A turn already streaming keeps
 // the instance it started on. A session's own model, set by Switch
 // Model, still outranks it.
-func (m *UI) applyAgentModelCmd(agentID string, model config.SelectedModel, variant string) tea.Cmd {
+func (m *UI) applyAgentModelCmd(agentID string, model config.SelectedModel, variants config.VariantStack) tea.Cmd {
 	sessionID := m.currentSessionID()
 
 	cfg := m.com.Config()
@@ -512,12 +533,12 @@ func (m *UI) applyAgentModelCmd(agentID string, model config.SelectedModel, vari
 		}
 	}
 	variantSuffix := ""
-	if variant != "" {
-		variantSuffix = " (" + variant + ")"
+	if len(variants) > 0 {
+		variantSuffix = " (" + variants.String() + ")"
 	}
 
 	applyCmd := func() tea.Msg {
-		edit := config.ActiveAgentEdit{ForAgent: agentID, Model: &model, Variant: &variant}
+		edit := config.ActiveAgentEdit{ForAgent: agentID, Model: &model, Variant: &variants}
 		after, err := m.com.Workspace.AgentEditActive(context.Background(), sessionID, edit)
 		if err != nil {
 			return util.ReportError(err)()

@@ -41,8 +41,8 @@
           "default": "main"
         },
         "variant": {
-          "type": "string",
-          "description": "Name of a variant on the model config; takes priority over the slot's own default variant"
+          "$ref": "#/$defs/VariantStack",
+          "description": "Variant name or ordered list of names on the model config; takes priority over the slot's own default variant"
         },
         "max_tokens": {
           "type": "integer",
@@ -1083,8 +1083,8 @@
           ]
         },
         "variant": {
-          "type": "string",
-          "description": "Default variant for this slot, overridden by an agent's own variant"
+          "$ref": "#/$defs/VariantStack",
+          "description": "Default variant name or ordered list of names for this slot, overridden by an agent's own variant"
         }
       },
       "additionalProperties": false,
@@ -1347,6 +1347,19 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "VariantStack": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ]
     }
   }
 }

@@ -102,12 +102,12 @@ func TestValidVariantsSurviveConfigPreparation(t *testing.T) {
 	require.Equal(t, []string{"careful"}, model.VariantNames())
 
 	// The surviving variant still applies its parameters.
-	applied, ok := model.WithVariant("careful")
-	require.True(t, ok)
+	applied, names := model.WithVariants(VariantStack{"careful"})
+	require.Equal(t, VariantStack{"careful"}, names)
 	require.InDelta(t, 0.4, *applied.Options.Temperature, 0.0001)
 
 	// The dropped one degrades to the baseline instead of poisoning it.
-	baseline, ok := model.WithVariant("broken")
-	require.False(t, ok)
+	baseline, names := model.WithVariants(VariantStack{"broken"})
+	require.Empty(t, names)
 	require.Nil(t, baseline.Options.Temperature)
 }

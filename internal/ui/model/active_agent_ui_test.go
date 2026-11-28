@@ -95,19 +95,27 @@ func TestRuntimeEditsGoToTheSessionNotTheConfig(t *testing.T) {
 	}{
 		{
 			name: "variant",
-			act:  func(m *UI) { runCmds(m, m.handleSelectVariant("fast")) },
+			act:  func(m *UI) { runCmds(m, m.handleSelectVariants(config.VariantStack{"fast"})) },
 			want: func(t *testing.T, edit config.ActiveAgentEdit) {
 				require.NotNil(t, edit.Variant)
-				require.Equal(t, "fast", *edit.Variant)
+				require.Equal(t, config.VariantStack{"fast"}, *edit.Variant)
+			},
+		},
+		{
+			name: "a stack of several variants",
+			act:  func(m *UI) { runCmds(m, m.handleSelectVariants(config.VariantStack{"deep", "fast"})) },
+			want: func(t *testing.T, edit config.ActiveAgentEdit) {
+				require.NotNil(t, edit.Variant)
+				require.Equal(t, config.VariantStack{"deep", "fast"}, *edit.Variant, "the whole stack travels in one edit")
 			},
 		},
 		{
 			name:   "clearing the variant back to the baseline",
-			active: workspace.ActiveAgent{Variant: "fast"},
-			act:    func(m *UI) { runCmds(m, m.handleSelectVariant("")) },
+			active: workspace.ActiveAgent{Variants: config.VariantStack{"fast"}},
+			act:    func(m *UI) { runCmds(m, m.handleSelectVariants(nil)) },
 			want: func(t *testing.T, edit config.ActiveAgentEdit) {
 				require.NotNil(t, edit.Variant, "the baseline is a value, not an absent field")
-				require.Equal(t, "", *edit.Variant)
+				require.Empty(t, *edit.Variant)
 			},
 		},
 		{
@@ -228,7 +236,7 @@ func TestVariantPickBeforeSessionEditsTheDraft(t *testing.T) {
 	var edits []recordedEdit
 	stubAgentEditActive(ws, &active, &edits)
 
-	msg := m.handleSelectVariant("fast")()
+	msg := m.handleSelectVariants(config.VariantStack{"fast"})()
 	// The edit is sequenced ahead of the cache re-probe (see infoText),
 	// so the side effect only happens once the first element runs.
 	text := infoText(t, msg)
@@ -236,7 +244,7 @@ func TestVariantPickBeforeSessionEditsTheDraft(t *testing.T) {
 	require.Len(t, edits, 1)
 	require.Equal(t, "", edits[0].sessionID, "a pre-session pick lands on the draft, not a session")
 	require.NotNil(t, edits[0].edit.Variant)
-	require.Equal(t, "fast", *edits[0].edit.Variant)
+	require.Equal(t, config.VariantStack{"fast"}, *edits[0].edit.Variant)
 	require.Contains(t, text, "fast")
 }
 
@@ -256,7 +264,7 @@ func TestVariantPickBeforeSessionReportsTheDraftEditError(t *testing.T) {
 	ws.EXPECT().AgentEditActive(gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(workspace.ActiveAgent{}, wantErr)
 
-	msg := m.handleSelectVariant("fast")()
+	msg := m.handleSelectVariants(config.VariantStack{"fast"})()
 	text := infoText(t, msg)
 
 	require.Contains(t, text, wantErr.Error())
@@ -338,7 +346,7 @@ func TestCycleVariantWorksBeforeSession(t *testing.T) {
 	require.Len(t, edits, 1)
 	require.Equal(t, "", edits[0].sessionID, "a pre-session cycle lands on the draft, not a session")
 	require.NotNil(t, edits[0].edit.Variant)
-	require.Equal(t, "low", *edits[0].edit.Variant, "cycling from the baseline lands on the first preset")
+	require.Equal(t, config.VariantStack{"low"}, *edits[0].edit.Variant, "cycling from the baseline lands on the first preset")
 }
 
 // TestReAuthArrivingBeforeTheProbeIsNotDropped pins B3: a provider

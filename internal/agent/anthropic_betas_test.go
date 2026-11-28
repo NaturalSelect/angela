@@ -223,8 +223,8 @@ func TestApplyAnthropicBetasVariantBeatsProvider(t *testing.T) {
 	applyAnthropicBetas(plain, providerCfg, model, false)
 	require.Empty(t, plain)
 
-	withVariant, ok := model.WithVariant("mcp")
-	require.True(t, ok)
+	withVariant, applied := model.WithVariants(config.VariantStack{"mcp"})
+	require.Equal(t, config.VariantStack{"mcp"}, applied)
 	got := map[string]string{}
 	applyAnthropicBetas(got, providerCfg, withVariant, false)
 	require.Equal(t, map[string]string{"anthropic-beta": "mcp-client-2026-09-15"}, got)

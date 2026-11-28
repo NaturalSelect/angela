@@ -311,13 +311,13 @@ func TestInstantiateAgentFallsBackToSlotVariant(t *testing.T) {
 
 	cfg := activeTestConfig()
 	slot := cfg.Slots[SlotMain]
-	slot.Variant = "careful"
+	slot.Variant = VariantStack{"careful"}
 	cfg.Slots[SlotMain] = slot
 
 	active, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
 	require.Empty(t, active.Agent.Variant, "the agent config itself still names nothing")
-	require.Equal(t, "careful", active.EffectiveVariant())
+	require.Equal(t, VariantStack{"careful"}, active.EffectiveVariants())
 }
 
 // TestInstantiateAgentVariantOutranksSlotVariant pins the priority
@@ -328,15 +328,15 @@ func TestInstantiateAgentVariantOutranksSlotVariant(t *testing.T) {
 
 	cfg := activeTestConfig()
 	slot := cfg.Slots[SlotMain]
-	slot.Variant = "careful"
+	slot.Variant = VariantStack{"careful"}
 	cfg.Slots[SlotMain] = slot
 	agent := cfg.Agents["coder"]
-	agent.Variant = "custom"
+	agent.Variant = VariantStack{"custom"}
 	cfg.Agents["coder"] = agent
 
 	active, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
-	require.Equal(t, "custom", active.EffectiveVariant())
+	require.Equal(t, VariantStack{"custom"}, active.EffectiveVariants())
 }
 
 // TestRestoreExplicitBaselinePickOutranksSlotVariant pins that backing
@@ -348,16 +348,15 @@ func TestRestoreExplicitBaselinePickOutranksSlotVariant(t *testing.T) {
 
 	cfg := activeTestConfig()
 	slot := cfg.Slots[SlotMain]
-	slot.Variant = "careful"
+	slot.Variant = VariantStack{"careful"}
 	cfg.Slots[SlotMain] = slot
 
-	pick := ""
 	active, ok := cfg.Restore(ActiveAgentState{
 		Agent:        "coder",
-		SessionModel: AgentModelPick{Variant: &pick},
+		SessionModel: AgentModelPick{Variant: variantPick()},
 	})
 	require.True(t, ok)
-	require.Empty(t, active.EffectiveVariant(),
+	require.Empty(t, active.EffectiveVariants(),
 		"an explicit baseline pick must not fall back to the slot's variant")
 }
 
@@ -372,17 +371,16 @@ func TestAgentModelPickOutranksConfig(t *testing.T) {
 
 	cfg := activeTestConfig()
 	agent := cfg.Agents["scout"]
-	agent.Variant = "custom"
+	agent.Variant = VariantStack{"custom"}
 	cfg.Agents["scout"] = agent
-	variant := "careful"
 
 	active, ok := cfg.InstantiateWith("scout", map[string]AgentModelPick{
-		"scout": {Model: SelectedModel{Provider: "anthropic", Model: "claude"}, Variant: &variant},
+		"scout": {Model: SelectedModel{Provider: "anthropic", Model: "claude"}, Variant: variantPick("careful")},
 	})
 	require.True(t, ok)
 	require.Equal(t, "anthropic", active.Model.Provider)
 	require.Equal(t, "claude", active.Model.Model)
-	require.Equal(t, "careful", active.EffectiveVariant(),
+	require.Equal(t, VariantStack{"careful"}, active.EffectiveVariants(),
 		"the pick's variant must outrank the agent's own configured variant")
 	require.Equal(t, SlotName("fast"), active.Slot,
 		"the slot label stays the agent's own, not the pick's origin")
@@ -491,12 +489,11 @@ func TestInstantiateUnderVariantFollowsParentsEffectiveVariant(t *testing.T) {
 
 	parent, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
-	pick := "careful"
-	parent.VariantPick = &pick
+	parent.VariantPick = variantPick("careful")
 
 	active, ok := cfg.InstantiateUnder("inherits", parent)
 	require.True(t, ok)
-	require.Equal(t, "careful", active.EffectiveVariant(),
+	require.Equal(t, VariantStack{"careful"}, active.EffectiveVariants(),
 		"a plain inherited agent must follow the parent's own picked preset")
 }
 
@@ -507,16 +504,15 @@ func TestInstantiateUnderOwnVariantOutranksParents(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited, Variant: "custom"}
+	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited, Variant: VariantStack{"custom"}}
 
 	parent, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
-	pick := "careful"
-	parent.VariantPick = &pick
+	parent.VariantPick = variantPick("careful")
 
 	active, ok := cfg.InstantiateUnder("inherits", parent)
 	require.True(t, ok)
-	require.Equal(t, "custom", active.EffectiveVariant(),
+	require.Equal(t, VariantStack{"custom"}, active.EffectiveVariants(),
 		"the child's own configured variant must outrank the parent's")
 }
 
@@ -529,18 +525,17 @@ func TestInstantiateUnderParentsExplicitBaselineOverridesSlotDefault(t *testing.
 
 	cfg := activeTestConfig()
 	slot := cfg.Slots[SlotMain]
-	slot.Variant = "careful"
+	slot.Variant = VariantStack{"careful"}
 	cfg.Slots[SlotMain] = slot
 	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited}
 
 	parent, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
-	baseline := ""
-	parent.VariantPick = &baseline
+	parent.VariantPick = variantPick()
 
 	active, ok := cfg.InstantiateUnder("inherits", parent)
 	require.True(t, ok)
-	require.Empty(t, active.EffectiveVariant(),
+	require.Empty(t, active.EffectiveVariants(),
 		"the parent's explicit baseline pick must not fall back to a slot default")
 }
 
@@ -719,13 +714,12 @@ func TestAPresetOnlySessionPickKeepsTheTreesModel(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	variant := "careful"
 	tree := map[string]AgentModelPick{"scout": {Model: SelectedModel{Provider: "anthropic", Model: "claude"}}}
 
-	active, ok := cfg.InstantiateLayered("scout", AgentModelPick{Variant: &variant}, tree, ActiveAgent{})
+	active, ok := cfg.InstantiateLayered("scout", AgentModelPick{Variant: variantPick("careful")}, tree, ActiveAgent{})
 	require.True(t, ok)
 	require.Equal(t, "claude", active.Model.Model, "the model must come from the tree's pick")
-	require.Equal(t, "careful", active.EffectiveVariant())
+	require.Equal(t, VariantStack{"careful"}, active.EffectiveVariants())
 }
 
 // TestAModelSessionPickDropsTheTreesPreset pins the other half: a layer
@@ -735,10 +729,9 @@ func TestAModelSessionPickDropsTheTreesPreset(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	variant := "careful"
 	tree := map[string]AgentModelPick{"coder": {
 		Model:   SelectedModel{Provider: "anthropic", Model: "claude"},
-		Variant: &variant,
+		Variant: variantPick("careful"),
 	}}
 
 	active, ok := cfg.InstantiateLayered("coder", AgentModelPick{Model: SelectedModel{Provider: "groq", Model: "llama"}}, tree, ActiveAgent{})

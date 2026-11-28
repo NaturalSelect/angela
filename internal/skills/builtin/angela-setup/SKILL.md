@@ -111,8 +111,9 @@ offer fails config loading with `slot model not offered by its provider`
 If the user wants different parameter presets for the same model (e.g. a
 "deep thinking" mode), set up variants under that model's catalog entry in
 `providers`, not under `slots`. A slot is a `provider` + `model` reference
-with an optional `variant` naming one of those variants as its default
-(`"variant": "deep"`); an agent's own `variant` wins over the slot's.
+with an optional `variant` naming one or more of those variants as its default
+(`"variant": "deep"`, or `"variant": ["deep", "mcp"]` to stack them in order,
+the later one winning); an agent's own `variant` replaces the slot's.
 Overriding a known provider's model by `id` replaces its whole
 catalog entry, so copy the model's other fields (context window, costs,
 capabilities — see `angela://skills/angela-config/reference/providers.md`)

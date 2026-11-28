@@ -26,7 +26,7 @@ type AgentFrontmatter struct {
 	Description   string           `yaml:"description,omitempty"`
 	Mode          string           `yaml:"mode,omitempty"`
 	Slot          string           `yaml:"slot,omitempty"`
-	Variant       string           `yaml:"variant,omitempty"`
+	Variant       VariantStack     `yaml:"variant,omitempty"`
 	Temperature   *float64         `yaml:"temperature,omitempty"`
 	AllowedTools  *AllowedToolSet  `yaml:"allowed_tools,omitempty"`
 	DisabledTools []string         `yaml:"disabled_tools,omitempty"`

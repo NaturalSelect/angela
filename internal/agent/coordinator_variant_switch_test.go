@@ -41,7 +41,7 @@ func TestSwitchVariantRecordsItAndLeavesTrail(t *testing.T) {
 	require.NoError(t, err)
 	picked := sess.ActiveAgent.SessionModel.Variant
 	require.NotNil(t, picked, "an explicit switch must record a pick")
-	require.Equal(t, "deep", *picked)
+	require.Equal(t, config.VariantStack{"deep"}, *picked)
 
 	agentCfg, err := coord.activeAgentFor(t.Context(), sessionID)
 	require.NoError(t, err)
@@ -66,13 +66,13 @@ func TestSwitchVariantDrivesLaterTurns(t *testing.T) {
 	// Before switching, the agent's configured variant applies.
 	agentCfg, err := coord.activeAgentFor(t.Context(), sessionID)
 	require.NoError(t, err)
-	require.Equal(t, "high", agentCfg.EffectiveVariant())
+	require.Equal(t, config.VariantStack{"high"}, agentCfg.EffectiveVariants())
 
 	require.NoError(t, coord.SwitchVariant(t.Context(), sessionID, "deep"))
 
 	agentCfg, err = coord.activeAgentFor(t.Context(), sessionID)
 	require.NoError(t, err)
-	require.Equal(t, "deep", agentCfg.EffectiveVariant(),
+	require.Equal(t, config.VariantStack{"deep"}, agentCfg.EffectiveVariants(),
 		"the session's choice outranks the configured default")
 
 	model, err := coord.models().buildModel(context.Background(), agentCfg, false)
@@ -123,6 +123,155 @@ func TestSwitchVariantRejectsUnknownNames(t *testing.T) {
 	msgs, err := coord.messages.List(t.Context(), sessionID)
 	require.NoError(t, err)
 	require.Empty(t, msgs, "a rejected switch leaves no trail")
+}
+
+// TestEditWithAnUnknownNameInTheStackIsRejected pins the strict half for
+// stacks: one unknown name fails the whole edit, wherever it sits in the
+// stack, and nothing of it lands, not even the names that do exist.
+func TestEditWithAnUnknownNameInTheStackIsRejected(t *testing.T) {
+	coord := newVariantTestCoordinator(t)
+	sessionID := newVariantSession(t, coord)
+
+	stacks := [][]string{{"deep", "nonexistent"}, {"nonexistent", "deep"}}
+
+	// Nothing was picked yet: the rejection leaves no pick behind.
+	for _, names := range stacks {
+		require.ErrorIs(t, editActive(t, coord, sessionID, config.ActiveAgentEdit{Variant: variantPick(names...)}),
+			ErrVariantNotAvailable, "stack %v", names)
+	}
+	sess, err := coord.sessions.Get(t.Context(), sessionID)
+	require.NoError(t, err)
+	require.Nil(t, sess.ActiveAgent.SessionModel.Variant, "a rejected edit records no pick")
+	msgs, err := coord.messages.List(t.Context(), sessionID)
+	require.NoError(t, err)
+	require.Empty(t, msgs, "a rejected edit leaves no trail")
+
+	// A pick already in place survives the rejected edit untouched.
+	require.NoError(t, coord.SwitchVariant(t.Context(), sessionID, "deep"))
+	before, err := coord.sessions.Get(t.Context(), sessionID)
+	require.NoError(t, err)
+
+	for _, names := range stacks {
+		require.ErrorIs(t, editActive(t, coord, sessionID, config.ActiveAgentEdit{Variant: variantPick(names...)}),
+			ErrVariantNotAvailable, "stack %v", names)
+	}
+
+	after, err := coord.sessions.Get(t.Context(), sessionID)
+	require.NoError(t, err)
+	require.Equal(t, before.ActiveAgent, after.ActiveAgent, "a rejected edit changes nothing")
+
+	active, err := coord.activeAgentFor(t.Context(), sessionID)
+	require.NoError(t, err)
+	require.Equal(t, config.VariantStack{"deep"}, active.EffectiveVariants(),
+		"the live instance must keep the pick it had")
+
+	msgs, err = coord.messages.List(t.Context(), sessionID)
+	require.NoError(t, err)
+	require.Len(t, msgs, 1, "only the first, accepted switch left a trail")
+}
+
+// TestPickedVariantStackLaterVariantWins pins that a stack picked through
+// EditActiveAgent reaches the resolved model in order, the same way one
+// set on the agent's config does.
+func TestPickedVariantStackLaterVariantWins(t *testing.T) {
+	coord := newVariantStackTestCoordinator(t)
+	sessionID := newVariantSession(t, coord)
+
+	for _, tt := range []struct {
+		name      string
+		stack     []string
+		maxTokens int64
+	}{
+		{"later variant wins", []string{"wide", "tight"}, 4000},
+		{"swapping the order flips the winner", []string{"tight", "wide"}, 32000},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := coord.EditActiveAgent(t.Context(), sessionID,
+				config.ActiveAgentEdit{Variant: variantPick(tt.stack...)})
+			require.NoError(t, err)
+
+			active, err := coord.activeAgentFor(t.Context(), sessionID)
+			require.NoError(t, err)
+			resolved, err := coord.resolveAgent(t.Context(), active, 0)
+			require.NoError(t, err)
+
+			require.Equal(t, config.VariantStack(tt.stack), resolved.Model.Variants,
+				"the model reports the names in the order they were picked")
+			require.Equal(t, tt.maxTokens, resolved.Model.CatwalkCfg.DefaultMaxTokens)
+			require.Equal(t, "high", resolved.Model.CatwalkCfg.DefaultReasoningEffort,
+				"a key only the stack's \"wide\" sets survives either order")
+		})
+	}
+}
+
+// trailTexts returns the text of every transcript line of a session, oldest
+// first.
+func trailTexts(t *testing.T, coord *coordinator, sessionID string) []string {
+	t.Helper()
+	msgs, err := coord.messages.List(t.Context(), sessionID)
+	require.NoError(t, err)
+	texts := make([]string, len(msgs))
+	for i, msg := range msgs {
+		texts[i] = msg.Content().Text
+	}
+	return texts
+}
+
+// TestVariantSwitchTrailWording pins the transcript line of a switch: a
+// single name keeps the wording it always had, several names switch to the
+// plural form and are joined with " + ".
+func TestVariantSwitchTrailWording(t *testing.T) {
+	coord := newModelPrefTestCoordinator(t, nil)
+	setChoreVariants(t, coord, map[string]config.SelectedModelOverride{
+		"deep": {MaxTokens: ptrTo(int64(32000))},
+		"high": {MaxTokens: ptrTo(int64(16000))},
+	})
+	sessionID := newVariantSession(t, coord)
+
+	steps := []struct {
+		stack []string
+		want  string
+	}{
+		{[]string{"deep"}, "Switched Small to the deep preset."},
+		{[]string{"deep", "high"}, "Switched Small from the deep preset to deep + high."},
+		{[]string{"high"}, "Switched Small from the deep + high presets to high."},
+		{nil, "Switched Small back to its baseline parameters."},
+		{[]string{"high", "deep"}, "Switched Small to the high + deep presets."},
+	}
+	var want []string
+	for _, step := range steps {
+		_, err := coord.EditActiveAgent(t.Context(), sessionID,
+			config.ActiveAgentEdit{Variant: variantPick(step.stack...)})
+		require.NoError(t, err)
+		want = append(want, step.want)
+		require.Equal(t, want, trailTexts(t, coord, sessionID))
+	}
+}
+
+// TestVariantSwitchedText pins the wording of the trail line itself, so a
+// change to the single-name form cannot hide behind the coordinator wiring.
+func TestVariantSwitchedText(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name     string
+		from, to config.VariantStack
+		want     string
+	}{
+		{"single name from baseline", nil, config.VariantStack{"deep"}, "Switched Small to the deep preset."},
+		{"single name to another", config.VariantStack{"deep"}, config.VariantStack{"high"}, "Switched Small from the deep preset to high."},
+		{"back to baseline", config.VariantStack{"deep"}, nil, "Switched Small back to its baseline parameters."},
+		{"stack from baseline", nil, config.VariantStack{"deep", "high"}, "Switched Small to the deep + high presets."},
+		{"stack replacing a single name", config.VariantStack{"deep"}, config.VariantStack{"deep", "high"}, "Switched Small from the deep preset to deep + high."},
+		{"single name replacing a stack", config.VariantStack{"deep", "high"}, config.VariantStack{"high"}, "Switched Small from the deep + high presets to high."},
+		{"stack replacing a stack", config.VariantStack{"deep", "high"}, config.VariantStack{"high", "deep"}, "Switched Small from the deep + high presets to high + deep."},
+		{"stack back to baseline", config.VariantStack{"deep", "high"}, nil, "Switched Small back to its baseline parameters."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, variantSwitchedText(tt.from, tt.to, "Small"))
+		})
+	}
 }
 
 // TestSwitchVariantAcceptsSeededReasoningLevels pins that a level the
@@ -232,7 +381,7 @@ func TestModelSwitchDropsStaleVariantPick(t *testing.T) {
 
 	agentCfg, err := coord.activeAgentFor(t.Context(), sessionID)
 	require.NoError(t, err)
-	require.Empty(t, agentCfg.EffectiveVariant(),
+	require.Empty(t, agentCfg.EffectiveVariants(),
 		"with no agent-level default, the session must fall back to the baseline")
 }
 
@@ -264,7 +413,7 @@ func TestModelSwitchDropsStaleVariantPickEvenWhenNameCoincides(t *testing.T) {
 
 	agentCfg, err := coord.activeAgentFor(t.Context(), sessionID)
 	require.NoError(t, err)
-	require.Empty(t, agentCfg.EffectiveVariant(),
+	require.Empty(t, agentCfg.EffectiveVariants(),
 		"a same-named preset on the new model must not be silently inherited from the old pick")
 }
 
@@ -299,6 +448,6 @@ func TestModelSwitchFallsBackToTheAgentsCurrentConfiguredVariant(t *testing.T) {
 
 	agentCfg, err := coord.activeAgentFor(t.Context(), sessionID)
 	require.NoError(t, err)
-	require.Equal(t, "high", agentCfg.EffectiveVariant(),
+	require.Equal(t, config.VariantStack{"high"}, agentCfg.EffectiveVariants(),
 		"dropping a stale pick must restore the agent's own configured default, not the baseline")
 }

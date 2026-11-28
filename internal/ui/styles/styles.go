@@ -524,6 +524,17 @@ type Styles struct {
 			ConfiguredText lipgloss.Style // "Configured" badge shown on the ModelGroup header
 		}
 
+		// Variants styles the stackable variant picker. Row pieces are
+		// rendered one by one, so each style here carries no padding and
+		// takes its background from the row it sits on.
+		Variants struct {
+			Badge      lipgloss.Style // Ordinal of a staged variant, or the selected baseline radio
+			BadgeOff   lipgloss.Style // Marker of an unstaged variant, or the unselected baseline radio
+			Effect     lipgloss.Style // What a variant sets, on a row that is not focused
+			Overridden lipgloss.Style // A setting a later variant overrides
+			Result     lipgloss.Style // The combined result line below the list
+		}
+
 		Permissions struct {
 			KeyText   lipgloss.Style // Left key cell of a key/value row
 			ValueText lipgloss.Style // Right value cell of a key/value row

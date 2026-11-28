@@ -2077,25 +2077,25 @@ func TestConfig_resolveSelectedModels_KeepsTheSlotVariant(t *testing.T) {
 
 	t.Run("main and chore keep their own variants", func(t *testing.T) {
 		resolved := resolve(t, map[SlotName]SelectedModel{
-			SlotMain:  {Provider: "openai", Model: "large-model", Variant: "deep"},
-			SlotChore: {Provider: "openai", Model: "small-model", Variant: "quick"},
+			SlotMain:  {Provider: "openai", Model: "large-model", Variant: VariantStack{"deep", "quick"}},
+			SlotChore: {Provider: "openai", Model: "small-model", Variant: VariantStack{"quick"}},
 		})
 		require.False(t, resolved.MainFallback)
-		require.Equal(t, "deep", resolved.Main.Variant)
-		require.Equal(t, "quick", resolved.Chore.Variant)
+		require.Equal(t, VariantStack{"deep", "quick"}, resolved.Main.Variant)
+		require.Equal(t, VariantStack{"quick"}, resolved.Chore.Variant)
 	})
 
 	t.Run("a variant alone keeps the default model", func(t *testing.T) {
 		resolved := resolve(t, map[SlotName]SelectedModel{
-			SlotMain: {Variant: "deep"},
+			SlotMain: {Variant: VariantStack{"deep"}},
 		})
 		require.Equal(t, "large-model", resolved.Main.Model)
-		require.Equal(t, "deep", resolved.Main.Variant)
+		require.Equal(t, VariantStack{"deep"}, resolved.Main.Variant)
 	})
 
 	t.Run("an unconfigured chore does not borrow the main variant", func(t *testing.T) {
 		resolved := resolve(t, map[SlotName]SelectedModel{
-			SlotMain: {Provider: "openai", Model: "large-model", Variant: "deep"},
+			SlotMain: {Provider: "openai", Model: "large-model", Variant: VariantStack{"deep"}},
 		})
 		require.Empty(t, resolved.Chore.Variant,
 			"the variant is the main slot's own default, not part of the model chore falls back to")
@@ -2103,7 +2103,7 @@ func TestConfig_resolveSelectedModels_KeepsTheSlotVariant(t *testing.T) {
 
 	t.Run("a chore that reuses main for an unknown provider does not take its variant", func(t *testing.T) {
 		cfg := &Config{Slots: map[SlotName]SelectedModel{
-			SlotMain: {Provider: "openai", Model: "large-model", Variant: "deep"},
+			SlotMain: {Provider: "openai", Model: "large-model", Variant: VariantStack{"deep"}},
 		}}
 		cfg.setDefaults(t.TempDir(), "")
 		e := env.NewFromMap(map[string]string{})
@@ -2116,14 +2116,14 @@ func TestConfig_resolveSelectedModels_KeepsTheSlotVariant(t *testing.T) {
 		resolved, err := resolveSelectedModels(cfg, nil)
 		require.NoError(t, err)
 		require.Equal(t, resolved.Main.Model, resolved.Chore.Model, "chore must reuse the main model here")
-		require.Equal(t, "deep", resolved.Main.Variant)
+		require.Equal(t, VariantStack{"deep"}, resolved.Main.Variant)
 		require.Empty(t, resolved.Chore.Variant,
 			"the variant is main's own default; chore's quick jobs must not inherit it")
 	})
 
 	t.Run("a variant of a model that fell back is dropped", func(t *testing.T) {
 		resolved := resolve(t, map[SlotName]SelectedModel{
-			SlotMain: {Provider: "ghost", Model: "missing", Variant: "deep"},
+			SlotMain: {Provider: "ghost", Model: "missing", Variant: VariantStack{"deep"}},
 		})
 		require.True(t, resolved.MainFallback)
 		require.Equal(t, "large-model", resolved.Main.Model)

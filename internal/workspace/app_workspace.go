@@ -333,7 +333,7 @@ func (w *AppWorkspace) AgentActive(ctx context.Context, sessionID string) (Activ
 		ModelCfg:     model.ModelCfg,
 		CatwalkCfg:   model.CatwalkCfg,
 		Think:        model.Think,
-		Variant:      model.Variant,
+		Variants:     model.Variants,
 		SessionModel: active.SessionModel,
 		AgentPicks:   active.AgentPicks,
 	}, nil

@@ -32,10 +32,12 @@ func (c *Config) ValidateAgentModelOverride(agentID string, model SelectedModel)
 	if !c.IsModelAvailable(model.Provider, model.Model) {
 		return fmt.Errorf("%w: %s/%s", ErrAgentOverrideUnknownModel, model.Provider, model.Model)
 	}
-	if model.Variant != "" {
+	if len(model.Variant) > 0 {
 		catalog := c.GetModel(model.Provider, model.Model)
-		if catalog == nil || !slices.Contains(catalog.VariantNames(), model.Variant) {
-			return fmt.Errorf("%w: %s", ErrAgentOverrideUnknownVariant, model.Variant)
+		for _, name := range model.Variant {
+			if catalog == nil || !slices.Contains(catalog.VariantNames(), name) {
+				return fmt.Errorf("%w: %s", ErrAgentOverrideUnknownVariant, name)
+			}
 		}
 	}
 	return nil

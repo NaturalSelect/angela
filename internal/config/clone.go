@@ -58,12 +58,20 @@ func (o SelectedModelOverride) clone() SelectedModelOverride {
 	return o
 }
 
-// clone returns a model config that shares nothing with m. Every
-// field on SelectedModel (model, provider, variant) is a plain value,
-// so there is nothing mutable to copy; the method exists so callers
-// do not need to special-case it.
+// clone returns a model config that shares nothing with m.
 func (m SelectedModel) clone() SelectedModel {
+	m.Variant = m.Variant.Clone()
 	return m
+}
+
+// cloneVariantPick copies a variant pick down to its names. A pointer to
+// an empty stack stays a pointer: it is the pick of the baseline.
+func cloneVariantPick(p *VariantStack) *VariantStack {
+	if p == nil {
+		return nil
+	}
+	stack := p.Clone()
+	return &stack
 }
 
 // clone returns a catalog model entry that shares nothing with m.
@@ -130,6 +138,7 @@ func (a Agent) clone() Agent {
 	a.Hidden = clonePtr(a.Hidden)
 	a.MaxTokens = clonePtr(a.MaxTokens)
 	a.Temperature = clonePtr(a.Temperature)
+	a.Variant = a.Variant.Clone()
 	a.DisabledTools = cloneSlice(a.DisabledTools)
 	a.ContextPaths = cloneSlice(a.ContextPaths)
 	a.AllowedAgents = a.AllowedAgents.clone()

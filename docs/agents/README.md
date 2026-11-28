@@ -627,7 +627,7 @@ gets the `general` agent's prompt, or the summarizer prompt if its mode is
 | `description`   | string     | What the agent does              |
 | `mode`          | string     | `primary`, `subagent`, `branch`, or `compact` (see Agent Modes) |
 | `slot`          | string     | A key in `slots` (`main`, `chore`, `image`, or a custom name), or `inherited` (see Slot Inheritance) |
-| `variant`       | string     | Name of a variant on the slot's model config; takes priority over the slot's own default variant |
+| `variant`       | string or list of strings | Variant names on the slot's model config, applied in order with the later one winning; replaces the slot's own default variants |
 | `max_tokens`    | integer    | Cap on the agent's output tokens; zero means the model default |
 | `temperature`   | float      | Sampling temperature (0-1)       |
 | `allowed_tools` | []string, `"all"`, or `"inherited"` | Tool whitelist (see Permission Inheritance) |
@@ -697,7 +697,7 @@ The generated agent always has mode `subagent`; edit the file to change that.
 | `allowed_mcp`   | object, `"all"`, or `"inherited"` | `"inherited"` | MCP server access. `{}` denies every MCP tool; a server mapped to `[]` grants all of that server's tools. |
 | `allowed_agents`| []string, or `"all"` | nil (unrestricted) | Agent IDs this agent may reach through the `agent` tool. Unset or `"all"` means every dispatchable agent is available; a list — including an empty one — narrows the tool's description and its dispatch to exactly those IDs. |
 | `compact_agent` | string          | ""           | ID of the compact-mode agent that summarizes this agent's sessions. Unset, unknown, or non-`compact`-mode IDs fall back to the built-in `compact` agent. |
-| `variant`       | string          | ""           | Name of a variant on the slot's model config; takes priority over the slot's own default variant |
+| `variant`       | VariantStack    | nil          | Variant names on the slot's model config, applied in order with the later one winning; replaces the slot's own default variants. Written as a string or a list. |
 | `max_tokens`    | *int64          | nil          | Cap on the agent's output tokens; zero means the model default |
 | `hidden`        | *bool           | unset        | Keep the agent out of the `agent` tool's dispatch list and UI completion, while leaving it resolvable by ID. `false` shows a built-in hidden agent. |
 | `allow_yolo_merge` | *bool        | true         | Whether yolo mode may auto-approve `Merge` for this agent. `false` makes it always prompt. JSON only. |

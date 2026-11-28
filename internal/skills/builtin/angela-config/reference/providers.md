@@ -90,6 +90,11 @@ degrades to the baseline. A model's own `reasoning_levels` are seeded as
 variants automatically, named after each level; a user-defined variant that
 reuses one of those names replaces its behavior instead of adding a duplicate.
 
+Variants stack. `variant` takes one name or an ordered list, such as
+`["high", "mcp"]`. They apply in list order and a later one overrides an
+earlier one on every key both set; there is no exclusivity. An agent's list
+replaces its slot's list, it does not extend it.
+
 Variant fields: `think`, `reasoning_effort`, `max_tokens`, `temperature`,
 `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `provider_options`,
 `anthropic_beta`.

@@ -305,7 +305,7 @@ func TestAppWorkspace_AgentActive(t *testing.T) {
 			"explore": {Model: config.SelectedModel{Provider: "anthropic", Model: "haiku"}},
 		}
 		active := config.ActiveAgent{
-			Agent:        config.Agent{ID: "coder", Name: "Coder", Variant: "default"},
+			Agent:        config.Agent{ID: "coder", Name: "Coder", Variant: config.VariantStack{"default"}},
 			Slot:         "main",
 			SessionModel: sessionPick,
 			AgentPicks:   treePicks,
@@ -313,7 +313,7 @@ func TestAppWorkspace_AgentActive(t *testing.T) {
 		model := agent.Model{
 			ModelCfg:   config.SelectedModel{Provider: "anthropic", Model: "claude"},
 			CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ID: "claude"}},
-			Variant:    "default",
+			Variants:   config.VariantStack{"default", "fast"},
 		}
 		fx.coord.EXPECT().ActiveAgent(gomock.Any(), "sess-1").Return(active, model, nil)
 
@@ -325,7 +325,7 @@ func TestAppWorkspace_AgentActive(t *testing.T) {
 			Slot:         "main",
 			ModelCfg:     model.ModelCfg,
 			CatwalkCfg:   model.CatwalkCfg,
-			Variant:      "default",
+			Variants:     config.VariantStack{"default", "fast"},
 			SessionModel: sessionPick,
 			AgentPicks:   treePicks,
 		}, got)
@@ -378,13 +378,13 @@ func TestAppWorkspace_AgentEditActive(t *testing.T) {
 		fx := newAWFixture(t)
 		edit := config.ActiveAgentEdit{Agent: "task"}
 		active := config.ActiveAgent{
-			Agent: config.Agent{ID: "task", Name: "Task", Variant: "v1"},
+			Agent: config.Agent{ID: "task", Name: "Task", Variant: config.VariantStack{"v1"}},
 			Slot:  "main",
 		}
 		model := agent.Model{
 			ModelCfg:   config.SelectedModel{Provider: "anthropic", Model: "claude"},
 			CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ID: "claude"}},
-			Variant:    "v1",
+			Variants:   config.VariantStack{"v1"},
 		}
 		fx.coord.EXPECT().EditActiveAgent(gomock.Any(), "sess-1", edit).Return(config.ActiveAgent{}, nil)
 		fx.coord.EXPECT().ActiveAgent(gomock.Any(), "sess-1").Return(active, model, nil)
@@ -397,7 +397,7 @@ func TestAppWorkspace_AgentEditActive(t *testing.T) {
 			Slot:       "main",
 			ModelCfg:   model.ModelCfg,
 			CatwalkCfg: model.CatwalkCfg,
-			Variant:    "v1",
+			Variants:   config.VariantStack{"v1"},
 		}, got)
 	})
 

@@ -3,10 +3,12 @@ package model
 import (
 	"context"
 	"image"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/ui/common"
@@ -53,6 +55,11 @@ func (m *UI) editorCaption(width int) string {
 		if active.CatwalkCfg.CanReason && len(active.CatwalkCfg.ReasoningLevels) > 0 {
 			effort = common.FormatReasoningEffort(active.CatwalkCfg.DefaultReasoningEffort)
 		}
+		// A stack with more than reasoning levels says more than the
+		// resulting effort does, so the names stand in for it.
+		if stacked := variantStackCaption(active.CatwalkCfg, active.Variants); stacked != "" {
+			effort = stacked
+		}
 	}
 
 	var mode string
@@ -82,6 +89,17 @@ func (m *UI) editorCaption(width int) string {
 		return ""
 	}
 	return ansi.Truncate(strings.Join(parts, " · "), width, "…")
+}
+
+// variantStackCaption names a stack that holds a variant other than a
+// reasoning level, and is empty for any other stack.
+func variantStackCaption(model config.ProviderModel, stack config.VariantStack) string {
+	if !slices.ContainsFunc(stack, func(name string) bool {
+		return !slices.Contains(model.ReasoningLevels, name)
+	}) {
+		return ""
+	}
+	return strings.Join(stack, "+")
 }
 
 // editorBorderStyle is the box border color. It carries the input mode, which

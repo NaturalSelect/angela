@@ -59,8 +59,7 @@ func TestImageSelectionSkipsAPickThatNoLongerResolves(t *testing.T) {
 // preset leaves the model to the configuration.
 func TestImageSelectionIgnoresPresetOnlyPick(t *testing.T) {
 	coord := newImagePickCoordinator(t)
-	variant := "high"
-	picks := map[string]config.AgentModelPick{config.AgentImage: {Variant: &variant}}
+	picks := map[string]config.AgentModelPick{config.AgentImage: {Variant: variantPick("high")}}
 
 	model, _, err := coord.imageSelection(coord.cfg.Config(), picks)
 	require.NoError(t, err)

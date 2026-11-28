@@ -231,6 +231,58 @@ func TestEditorCaptionShowsReasoningEffort(t *testing.T) {
 		"a think-only model has no effort level to show")
 }
 
+// A stack that holds more than reasoning levels is named in the caption,
+// in apply order, in place of the effort it resolves to. A stack of
+// levels alone still reads as the effort.
+func TestEditorCaptionNamesAStackedVariantCombination(t *testing.T) {
+	pinTTLs(t)
+
+	ws, _ := detailsMockWorkspace(t)
+	m := newBusyUIWithWorkspace(ws)
+	m.session = &session.Session{ID: "s1", Title: "a session"}
+	m.agentReady = true
+	m.agentActiveKnown = true
+	m.agentActiveSession = m.currentSessionID()
+	m.agentActive = workspace.ActiveAgent{
+		AgentID:   "coder",
+		AgentName: "coder",
+		CatwalkCfg: config.ProviderModel{Model: catwalk.Model{
+			Name:                   "claude-opus-5-5",
+			CanReason:              true,
+			ReasoningLevels:        []string{"high", "xhigh"},
+			DefaultReasoningEffort: "xhigh",
+		}},
+		Variants: config.VariantStack{"deep", "xhigh"},
+	}
+
+	m.width = 200
+	wide := m.editorCaption(200)
+	require.Contains(t, wide, "deep+xhigh")
+	require.NotContains(t, wide, "X-High")
+
+	m.width = 60
+	require.NotContains(t, m.editorCaption(60), "deep+xhigh", "narrow captions keep only the model")
+
+	m.agentActive.Variants = config.VariantStack{"xhigh"}
+	m.width = 200
+	require.Contains(t, m.editorCaption(200), "X-High")
+
+	m.agentActive.CatwalkCfg.ReasoningLevels = nil
+	m.agentActive.Variants = config.VariantStack{"fast"}
+	require.Contains(t, m.editorCaption(200), "fast", "a model without levels still shows its variant")
+}
+
+func TestVariantStackInfo(t *testing.T) {
+	t.Parallel()
+
+	model := config.ProviderModel{Model: catwalk.Model{ReasoningLevels: []string{"high"}}}
+
+	require.Empty(t, variantStackInfo(model, nil))
+	require.Empty(t, variantStackInfo(model, config.VariantStack{"high"}), "the reasoning line already shows a lone level")
+	require.Equal(t, "Variant deep", variantStackInfo(model, config.VariantStack{"deep"}))
+	require.Equal(t, "Variants high → deep → fast", variantStackInfo(model, config.VariantStack{"high", "deep", "fast"}))
+}
+
 // TestEditorPlaceholderHasNoPersonality pins the fixed placeholder: it must
 // tell the user what to do rather than emit a random mood word.
 func TestEditorPlaceholderHasNoPersonality(t *testing.T) {

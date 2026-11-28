@@ -87,6 +87,7 @@ func TestCreateMessage_RejectsUnknownSession(t *testing.T) {
 		ID: "msg-orphan", SessionID: "does-not-exist", Role: "user", Parts: "[]",
 	})
 	require.Error(t, err, "foreign key constraint must reject an unknown session_id")
+	require.True(t, IsForeignKeyViolation(err))
 }
 
 func TestGetMessage(t *testing.T) {

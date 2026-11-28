@@ -1,7 +1,9 @@
 package model
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/question"
@@ -57,7 +59,7 @@ func TestOpenBatchFormDialog_InstallsFormAndBlursTextarea(t *testing.T) {
 	require.Equal(t, uiFocusEditor, u.focus)
 }
 
-func TestOpenBatchFormDialog_ReplacesExistingFormWithoutStacking(t *testing.T) {
+func TestOpenBatchFormDialog_QueuesConcurrentForms(t *testing.T) {
 	t.Parallel()
 
 	u, _ := questionFormTestUI(t)
@@ -67,11 +69,53 @@ func TestOpenBatchFormDialog_ReplacesExistingFormWithoutStacking(t *testing.T) {
 	require.True(t, ok)
 
 	u.openBatchFormDialog(freeTextRequest("batch-b"))
-	second, ok := u.activeInline.(*dialog.QuestionForm)
-	require.True(t, ok)
+	u.openBatchFormDialog(freeTextRequest("batch-c"))
+	require.Same(t, first, u.activeInline)
 
-	require.Equal(t, "batch-b", second.BatchID)
-	require.NotSame(t, first, second, "opening a new batch must install a fresh form, not mutate the old one")
+	u.handleQuestionNotification(question.Notification{BatchID: "batch-b"})
+	require.Same(t, first, u.activeInline)
+	u.handleQuestionNotification(question.Notification{BatchID: "batch-a"})
+	require.Equal(t, "batch-c", u.activeInline.(*dialog.QuestionForm).BatchID)
+	u.handleQuestionNotification(question.Notification{BatchID: "batch-a"})
+	require.Equal(t, "batch-c", u.activeInline.(*dialog.QuestionForm).BatchID)
+}
+
+func TestQuestionForms_LocalAnswerAdvancesWithoutLosingDraft(t *testing.T) {
+	t.Parallel()
+
+	u, ws := questionFormTestUI(t)
+	u.openBatchFormDialog(freeTextRequest("first"))
+	u.handleKeyPressMsg(keyMsg("x"))
+	u.openBatchFormDialog(freeTextRequest("second"))
+	u.openBatchFormDialog(freeTextRequest("third"))
+
+	ws.EXPECT().QuestionAnswer("first", []question.Answer{{QuestionID: "q1", FillInText: "x"}}).Return(true)
+	u.handleKeyPressMsg(keyMsg("enter"))
+	require.Equal(t, "second", u.activeInline.(*dialog.QuestionForm).BatchID)
+	ws.EXPECT().QuestionCancel("second").Return(true)
+	u.handleKeyPressMsg(keyMsg("esc"))
+	require.Equal(t, "third", u.activeInline.(*dialog.QuestionForm).BatchID)
+}
+
+func TestQuestionForms_ResolvedBeforeDelivery(t *testing.T) {
+	t.Parallel()
+
+	u, _ := questionFormTestUI(t)
+	s := question.NewService()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	events := s.Subscribe(ctx)
+	notifications := s.SubscribeNotifications(ctx)
+	req := freeTextRequest("late")
+	req.Questions[0].Description = "Choose a color."
+	go func() { _, _ = s.Ask(ctx, req) }()
+	ev := <-events
+	require.True(t, s.Cancel(ev.Payload.ID))
+	n := <-notifications
+	require.Equal(t, ev.Payload.ID, n.Payload.BatchID)
+	u.Update(n)
+	u.Update(ev)
+	require.Nil(t, u.activeInline)
 }
 
 func TestOpenBatchFormDialog_EmptyQuestionsSliceDoesNotPanic(t *testing.T) {
@@ -90,27 +134,22 @@ func TestOpenBatchFormDialog_OnAnswerReachesWorkspace(t *testing.T) {
 	t.Parallel()
 
 	u, ws := questionFormTestUI(t)
-	var got []question.Answer
-	ws.EXPECT().QuestionAnswer(gomock.Any()).DoAndReturn(func(responses []question.Answer) bool {
-		got = responses
-		return true
-	})
+	want := []question.Answer{{QuestionID: "q1", FillInText: "blue"}}
+	ws.EXPECT().QuestionAnswer("batch-1", want).Return(true)
 
 	u.openBatchFormDialog(freeTextRequest("batch-1"))
 	form, ok := u.activeInline.(*dialog.QuestionForm)
 	require.True(t, ok)
 	require.NotNil(t, form.OnAnswer, "openBatchFormDialog must wire OnAnswer")
 
-	want := []question.Answer{{QuestionID: "q1", FillInText: "blue"}}
 	form.OnAnswer(want)
-	require.Equal(t, want, got)
 }
 
 func TestOpenBatchFormDialog_OnCancelReachesWorkspace(t *testing.T) {
 	t.Parallel()
 
 	u, ws := questionFormTestUI(t)
-	ws.EXPECT().QuestionCancel().Return(true)
+	ws.EXPECT().QuestionCancel("batch-1").Return(true)
 
 	u.openBatchFormDialog(freeTextRequest("batch-1"))
 	form, ok := u.activeInline.(*dialog.QuestionForm)
@@ -134,20 +173,16 @@ func TestHandleQuestionNotification_DismissesActiveFormAndRefocusesTextarea(t *t
 	require.True(t, u.textarea.Focused())
 }
 
-func TestHandleQuestionNotification_MismatchedBatchIDStillDismisses(t *testing.T) {
+func TestHandleQuestionNotification_MismatchedBatchIDKeepsForm(t *testing.T) {
 	t.Parallel()
 
-	// handleQuestionNotification's doc comment states any notification
-	// dismisses the active form regardless of BatchID, since only one
-	// question can be pending at a time. Attack that claim directly
-	// with a notification carrying an unrelated batch ID.
 	u, _ := questionFormTestUI(t)
 	u.openBatchFormDialog(freeTextRequest("batch-1"))
 
 	u.handleQuestionNotification(question.Notification{BatchID: "some-other-batch"})
 
-	require.Nil(t, u.activeInline)
-	require.True(t, u.textarea.Focused())
+	require.Equal(t, "batch-1", u.activeInline.(*dialog.QuestionForm).BatchID)
+	require.False(t, u.textarea.Focused())
 }
 
 func TestHandleQuestionNotification_NoActiveFormIsNoOp(t *testing.T) {

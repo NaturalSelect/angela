@@ -80,20 +80,17 @@ func nameValues(pairs []protocol.NameValue) map[string]string {
 	return out
 }
 
-// attachMCP starts the servers an editor passed with a session request and
-// waits for them, so the first prompt can see their tools. The wait is cut
-// short when the request ends or after mcpWait. A server that is not ready by
-// then keeps connecting, and its tools reach later runs.
-//
-// NOTE: The servers are started on the connection context, not the request
-// context, because their sessions must outlive the request.
-func (a *Agent) attachMCP(ctx context.Context, ws Workspace, servers []protocol.MCPServer) {
+// NOTE: Check admission before replay; wait after the session is registered.
+func (a *Agent) attachMCP(ctx context.Context, ws Workspace, servers []protocol.MCPServer) (func(), error) {
 	configs := mcpConfigs(servers)
-	if len(configs) == 0 {
-		return
+	settled, err := ws.AttachMCP(a.ctx, configs)
+	if err != nil {
+		return nil, invalidParams("%v", err)
 	}
-	settled := ws.AttachMCP(a.ctx, configs)
+	return func() { a.waitMCP(ctx, settled, configs) }, nil
+}
 
+func (a *Agent) waitMCP(ctx context.Context, settled <-chan struct{}, configs map[string]config.MCPConfig) {
 	timer := time.NewTimer(a.mcpWait)
 	defer timer.Stop()
 	select {

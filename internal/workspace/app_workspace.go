@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
@@ -42,6 +43,7 @@ type AppWorkspace struct {
 	envOverrides env.Overrides
 
 	attachMCPMu sync.Mutex
+	editorMCP   config.MCPs
 }
 
 // NewAppWorkspace creates a new AppWorkspace wrapping the given app
@@ -178,22 +180,14 @@ func (w *AppWorkspace) AgentBeginAccepted(ctx context.Context, sessionID string)
 	return w.app.AgentCoordinator.BeginAccepted(ctx, sessionID)
 }
 
-func (w *AppWorkspace) AgentRunAccepted(ctx context.Context, accept *agent.AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) error {
+func (w *AppWorkspace) AgentSubmit(ctx context.Context, accept *agent.AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (<-chan agent.RunResult, error) {
 	if w.app.AgentCoordinator == nil {
-		return errors.New("agent coordinator not initialized")
+		return nil, errors.New("agent coordinator not initialized")
 	}
-	_, err := w.app.AgentCoordinator.RunAccepted(ctx, accept, sessionID, prompt, attachments...)
-	return err
+	return w.app.AgentCoordinator.Submit(ctx, accept, sessionID, prompt, attachments...), nil
 }
 
 func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (ShellCommandResponse, error) {
-	var persist shell.PersistFunc
-	if sessionID != "" {
-		persist = func(cmd, output string, exitCode int) error {
-			return shell.PersistOutput(ctx, w.app.Messages, sessionID, cmd, output, exitCode)
-		}
-	}
-
 	opts := shell.RunOptions{
 		Command:   command,
 		Cwd:       w.store.WorkingDir(),
@@ -206,18 +200,15 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 	if onProgress != nil {
 		result, err = shell.RunAndCaptureStream(ctx, opts, onProgress)
 	} else {
-		result, err = shell.RunAndPersist(ctx, opts, persist)
+		result, err = shell.RunAndCapturePTY(ctx, opts)
 	}
 
 	if err != nil && onProgress == nil {
 		return ShellCommandResponse{}, err
 	}
 
-	// Persist if we used the streaming path (persist wasn't called by RunAndPersist).
-	if onProgress != nil && persist != nil {
-		if persistErr := persist(command, result.Output, result.ExitCode); persistErr != nil {
-			slog.Error("Failed to persist shell command output", "error", persistErr, "command", command)
-		}
+	if err := w.persistShellOutput(ctx, sessionID, command, result); err != nil {
+		slog.Error("Failed to persist shell command output", "error", err, "command", command)
 	}
 
 	// Generate a title from the shell command if it was the first message.
@@ -230,6 +221,23 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 		Output:   result.Output,
 		ExitCode: result.ExitCode,
 	}, nil
+}
+
+func (w *AppWorkspace) persistShellOutput(ctx context.Context, sessionID, command string, result shell.CaptureResult) error {
+	if sessionID == "" {
+		return nil
+	}
+	_, err := w.app.Messages.Create(ctx, sessionID, message.CreateMessageParams{
+		Role: message.User,
+		Parts: []message.ContentPart{message.ShellCommand{
+			Command: command, Output: result.Output, ExitCode: result.ExitCode,
+		}},
+	})
+	if errors.Is(err, session.ErrSessionNotFound) {
+		slog.Debug("Skipping shell command persistence: session no longer exists", "session_id", sessionID)
+		return nil
+	}
+	return err
 }
 
 func (w *AppWorkspace) AgentCancel(sessionID string) {
@@ -449,12 +457,12 @@ func (w *AppWorkspace) PermissionSetYoloSkipMerge(enabled bool) {
 
 // -- Questions --
 
-func (w *AppWorkspace) QuestionAnswer(responses []question.Answer) bool {
-	return w.app.Questions.Answer(responses)
+func (w *AppWorkspace) QuestionAnswer(batchID string, responses []question.Answer) bool {
+	return w.app.Questions.Answer(batchID, responses)
 }
 
-func (w *AppWorkspace) QuestionCancel() bool {
-	return w.app.Questions.Cancel()
+func (w *AppWorkspace) QuestionCancel(batchID string) bool {
+	return w.app.Questions.Cancel(batchID)
 }
 
 // -- FileTracker --
@@ -762,36 +770,33 @@ func (w *AppWorkspace) Events(ctx context.Context) <-chan pubsub.Event[tea.Msg] 
 	return w.app.Events(ctx)
 }
 
-// NOTE: Servers a config file already defines are skipped, so an editor
-// cannot replace what the user wrote. The rest are merged into the config for
-// this process and never persisted. The returned channel closes when their
-// connect attempts have settled; the caller bounds how long it waits.
-//
-// A name an earlier session registered keeps its running server when a later
-// session passes a different config for it. Replacing it would close the
-// connection the earlier session is using.
-//
-// NOTE: Concurrent calls run one at a time up to the point where the servers
-// are starting, so a later call sees the pending config of an earlier one.
-func (w *AppWorkspace) AttachMCP(ctx context.Context, servers map[string]config.MCPConfig) <-chan struct{} {
+// NOTE: Even an empty set binds the workspace because tools are shared.
+func (w *AppWorkspace) AttachMCP(ctx context.Context, servers map[string]config.MCPConfig) (<-chan struct{}, error) {
 	w.attachMCPMu.Lock()
 	defer w.attachMCPMu.Unlock()
 
-	usable := make(map[string]config.MCPConfig, len(servers))
+	if w.editorMCP != nil && !maps.EqualFunc(w.editorMCP, servers, mcptools.ConfigEqual) {
+		return nil, fmt.Errorf("editor MCP servers differ from this workspace's session configuration; use a separate ACP connection")
+	}
 	for name, m := range servers {
-		if w.store.IsRuntimeMCP(name) && mcptools.RunningWithDifferentConfig(name, m) {
-			slog.Warn("Editor MCP server ignored: a server with this name is already running with a different config", "name", name)
-			continue
+		if existing, ok := w.store.Config().MCP[name]; ok && !mcptools.ConfigEqual(existing, m) {
+			return nil, fmt.Errorf("editor MCP server %q conflicts with the workspace configuration", name)
 		}
-		usable[name] = m
+		if w.store.IsRuntimeMCP(name) && mcptools.RunningWithDifferentConfig(name, m) {
+			return nil, fmt.Errorf("editor MCP server %q is running with a different configuration", name)
+		}
 	}
-	added := w.store.AddRuntimeMCP(usable)
-	if len(added) == 0 {
-		done := make(chan struct{})
-		close(done)
-		return done
+	if w.editorMCP == nil {
+		w.editorMCP = make(config.MCPs, len(servers))
+		maps.Copy(w.editorMCP, servers)
 	}
-	return mcptools.Attach(ctx, w.store, added)
+	if len(servers) != 0 {
+		added := w.store.AddRuntimeMCP(servers)
+		return mcptools.Attach(ctx, w.store, added), nil
+	}
+	done := make(chan struct{})
+	close(done)
+	return done, nil
 }
 
 func (w *AppWorkspace) ListCustomCommands(context.Context) ([]commands.CustomCommand, error) {

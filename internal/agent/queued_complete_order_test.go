@@ -79,13 +79,6 @@ func (m *stagedStreamModel) StreamObject(context.Context, fantasy.ObjectCall) (f
 	return nil, errors.New("not implemented")
 }
 
-// TestRun_FinishedTurnPublishesBeforeTheQueuedPromptRuns pins that a turn
-// whose queue hands off to another prompt reports its own completion before
-// that prompt runs. The coordinator gives every turn a hook that holds the
-// completion until its Run returns, and the handed-off prompt runs inside
-// that same Run. Going through the hook made the first prompt's caller wait
-// for all of the second prompt's work, so the responses came back in the
-// wrong order.
 func TestRun_FinishedTurnPublishesBeforeTheQueuedPromptRuns(t *testing.T) {
 	t.Parallel()
 
@@ -115,9 +108,7 @@ func TestRun_FinishedTurnPublishesBeforeTheQueuedPromptRuns(t *testing.T) {
 	defer subCancel()
 	ch := broker.Subscribe(subCtx)
 
-	// NOTE: This is the coordinator's hook: it keeps the last completion
-	// and publishes it only after Run returns.
-	var held atomic.Bool
+	var delivered atomic.Bool
 	firstDone := make(chan error, 1)
 	go func() {
 		_, runErr := sa.Run(t.Context(), SessionAgentCall{
@@ -125,7 +116,7 @@ func TestRun_FinishedTurnPublishesBeforeTheQueuedPromptRuns(t *testing.T) {
 			SessionID:  sess.ID,
 			RunID:      "run-first",
 			Prompt:     "first",
-			OnComplete: func(notify.RunComplete) { held.Store(true) },
+			onComplete: func(RunResult) { delivered.Store(true) },
 		})
 		firstDone <- runErr
 	}()
@@ -167,7 +158,7 @@ func TestRun_FinishedTurnPublishesBeforeTheQueuedPromptRuns(t *testing.T) {
 		t.Fatal("Run returned while the queued prompt was still running")
 	default:
 	}
-	require.False(t, held.Load(), "the completion must not go through the coordinator's hook")
+	require.True(t, delivered.Load(), "the first submitter must not wait for the queued prompt")
 
 	close(model.gates[1])
 	require.NoError(t, <-firstDone)

@@ -11,8 +11,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/acp/protocol"
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
-	"github.com/NaturalSelect/angela/internal/message"
-	"github.com/NaturalSelect/angela/internal/pubsub"
 )
 
 func (h *harness) traceHas(step string) bool {
@@ -274,20 +272,7 @@ func TestFailedBuiltinCommandAndTheQueueBehindIt(t *testing.T) {
 			<-releaseCompact
 			return errors.New("summarization hit the output token limit")
 		}
-		// NOTE: A busy session queues the prompt and returns at once, with
-		// no result and no completion event of its own.
-		queuedRunID := make(chan string, 1)
-		h.ws.run = func(ctx context.Context, _, _ string, _ []message.Attachment) error {
-			queuedRunID <- agent.RunIDFromContext(ctx)
-			return nil
-		}
-		// NOTE: The agent reports every prompt it drops as cancelled.
-		h.ws.onClearQueue = func(id string) {
-			h.ws.publish(pubsub.Event[notify.RunComplete]{
-				Type:    pubsub.UpdatedEvent,
-				Payload: notify.RunComplete{SessionID: id, RunID: <-queuedRunID, Cancelled: true},
-			})
-		}
+		runs := h.submissions()
 
 		compact := make(chan promptResult, 1)
 		go func() {
@@ -296,7 +281,8 @@ func TestFailedBuiltinCommandAndTheQueueBehindIt(t *testing.T) {
 		}()
 		eventually(t, func() bool { return h.traceHas("summarize") })
 		queued := h.promptAsync(t, sessionID)
-		eventually(t, func() bool { return len(queuedRunID) == 1 })
+		pending := await(t, runs)
+		h.ws.onClearQueue = func(string) { pending.finish(notify.RunComplete{Cancelled: true}) }
 		close(releaseCompact)
 
 		failed := await(t, compact)

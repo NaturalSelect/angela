@@ -258,6 +258,10 @@ func (s *service) insert(ctx context.Context, sessionID string, params CreateMes
 		IsSummaryMessage: isSummary,
 	})
 	if err != nil {
+		// NOTE: A message's only foreign key is its session.
+		if db.IsForeignKeyViolation(err) {
+			return Message{}, fmt.Errorf("%w: %s: %w", db.ErrSessionNotFound, sessionID, err)
+		}
 		return Message{}, err
 	}
 	return s.fromDBItem(dbMessage)

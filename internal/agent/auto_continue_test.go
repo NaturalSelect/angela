@@ -88,7 +88,7 @@ func TestRun_TruncatedTurnPublishesTruncatedRunComplete(t *testing.T) {
 		SessionID:  sess.ID,
 		RunID:      "run-1",
 		Prompt:     "hello",
-		OnComplete: func(rc notify.RunComplete) { events = append(events, rc) },
+		onComplete: func(result RunResult) { events = append(events, result.RunComplete) },
 	})
 	require.NoError(t, err)
 
@@ -118,7 +118,7 @@ func TestRun_CompleteTurnIsNotTruncated(t *testing.T) {
 		SessionID:  sess.ID,
 		RunID:      "run-1",
 		Prompt:     "hello",
-		OnComplete: func(rc notify.RunComplete) { events = append(events, rc) },
+		onComplete: func(result RunResult) { events = append(events, result.RunComplete) },
 	})
 	require.NoError(t, err)
 
@@ -455,7 +455,7 @@ func TestRun_ResumeAfterCompactionPublishesOneRunComplete(t *testing.T) {
 		SessionID:  sess.ID,
 		RunID:      "run-1",
 		Prompt:     "do the thing",
-		OnComplete: func(rc notify.RunComplete) { events = append(events, rc) },
+		onComplete: func(result RunResult) { events = append(events, result.RunComplete) },
 	})
 	require.NoError(t, err)
 

@@ -129,7 +129,7 @@ func TestAppWorkspace_QuestionAnswer(t *testing.T) {
 
 	yes := true
 	want := []question.Answer{{QuestionID: "q1", Yes: &yes}}
-	require.True(t, fx.ws.QuestionAnswer(want), "first answer should resolve the pending question")
+	require.True(t, fx.ws.QuestionAnswer("q1", want), "first answer should resolve the pending question")
 
 	select {
 	case got := <-result:
@@ -139,9 +139,7 @@ func TestAppWorkspace_QuestionAnswer(t *testing.T) {
 		t.Fatal("Ask never returned")
 	}
 
-	// Ask returning guarantees its deferred cleanup already ran, so
-	// this second call deterministically has nothing left to resolve.
-	require.False(t, fx.ws.QuestionAnswer(want), "nothing left to resolve")
+	require.False(t, fx.ws.QuestionAnswer("q1", want), "nothing left to resolve")
 }
 
 // TestAppWorkspace_QuestionCancel pins that Cancel unblocks a pending
@@ -169,7 +167,7 @@ func TestAppWorkspace_QuestionCancel(t *testing.T) {
 		t.Fatal("question was never published")
 	}
 
-	require.True(t, fx.ws.QuestionCancel(), "first cancel should resolve the pending question")
+	require.True(t, fx.ws.QuestionCancel("q2"), "first cancel should resolve the pending question")
 
 	select {
 	case err := <-errCh:
@@ -178,9 +176,7 @@ func TestAppWorkspace_QuestionCancel(t *testing.T) {
 		t.Fatal("Ask never returned")
 	}
 
-	// Ask returning guarantees its deferred cleanup already ran, so
-	// this second call deterministically has nothing left to cancel.
-	require.False(t, fx.ws.QuestionCancel(), "nothing left to cancel")
+	require.False(t, fx.ws.QuestionCancel("q2"), "nothing left to cancel")
 }
 
 func TestAppWorkspace_FileTrackerRecordRead(t *testing.T) {

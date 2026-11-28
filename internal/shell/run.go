@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -96,28 +95,6 @@ func Run(ctx context.Context, opts RunOptions) (err error) {
 type CaptureResult struct {
 	Output   string
 	ExitCode int
-}
-
-// PersistFunc is a callback that persists a shell command result.
-// Used by RunAndPersist to decouple execution from storage.
-type PersistFunc func(command, output string, exitCode int) error
-
-// RunAndPersist executes a shell command via PTY and optionally
-// persists the result through the provided callback. This unifies
-// the run-and-save pattern used by both AppWorkspace and Backend.
-func RunAndPersist(ctx context.Context, opts RunOptions, persist PersistFunc) (CaptureResult, error) {
-	result, err := RunAndCapturePTY(ctx, opts)
-	if err != nil {
-		return CaptureResult{}, err
-	}
-
-	if persist != nil {
-		if persistErr := persist(opts.Command, result.Output, result.ExitCode); persistErr != nil {
-			slog.Error("Failed to persist shell command output", "error", persistErr, "command", opts.Command)
-		}
-	}
-
-	return result, nil
 }
 
 // RunAndCapture executes a shell command and returns its combined

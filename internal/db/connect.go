@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/pressly/goose/v3"
 )
+
+var ErrSessionNotFound = errors.New("session not found")
 
 var (
 	pragmas = map[string]string{

@@ -153,11 +153,12 @@ func TestQueuedPromptReresolvesOnDequeue(t *testing.T) {
 	queued := SessionAgentCall{
 		SessionID: "session",
 		Agent:     resolvedAgent{ID: "before-the-switch"},
-		Resolve: func(context.Context) (resolvedAgent, error) {
+		Resolve: func(_ context.Context, call SessionAgentCall) (SessionAgentCall, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			calls++
-			return wanted, nil
+			call.Agent = wanted
+			return call, nil
 		},
 	}
 
@@ -175,8 +176,8 @@ func TestQueuedPromptKeepsItsAgentWhenReresolutionFails(t *testing.T) {
 	queued := SessionAgentCall{
 		SessionID: "session",
 		Agent:     resolvedAgent{ID: "queued-with"},
-		Resolve: func(context.Context) (resolvedAgent, error) {
-			return resolvedAgent{}, errors.New("provider is down")
+		Resolve: func(_ context.Context, call SessionAgentCall) (SessionAgentCall, error) {
+			return call, errors.New("provider is down")
 		},
 	}
 

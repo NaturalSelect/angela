@@ -295,7 +295,7 @@ func TestQuestionService_AskAnswerFlow(t *testing.T) {
 
 	yes := true
 	answers := []Answer{{QuestionID: published.Questions[0].ID, Yes: &yes}}
-	require.True(t, s.Answer(answers))
+	require.True(t, s.Answer(published.ID, answers))
 
 	select {
 	case res := <-resultCh:
@@ -313,6 +313,63 @@ func TestQuestionService_AskAnswerFlow(t *testing.T) {
 	}
 }
 
+func TestQuestionService_ConcurrentRequests(t *testing.T) {
+	t.Parallel()
+
+	for _, action := range []string{"answer", "cancel", "cancel context"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			s := NewService()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			sub := s.Subscribe(ctx)
+			type result struct {
+				answers []Answer
+				err     error
+			}
+			ask := func(ctx context.Context, id string) <-chan result {
+				t.Helper()
+				ch := make(chan result, 1)
+				go func() {
+					answers, err := s.Ask(ctx, Request{ID: id, Questions: []Question{validQuestion()}})
+					ch <- result{answers, err}
+				}()
+				require.Equal(t, id, (<-sub).Payload.ID)
+				return ch
+			}
+			firstCtx, cancelFirst := context.WithCancel(ctx)
+			defer cancelFirst()
+			first := ask(firstCtx, "first")
+			second := ask(ctx, "second")
+			_, err := s.Ask(ctx, Request{ID: "first", Questions: []Question{validQuestion()}})
+			require.ErrorContains(t, err, "already pending")
+			firstAnswers := []Answer{{FillInText: "first answer"}}
+			secondAnswers := []Answer{{FillInText: "second answer"}}
+			var wantErr error
+			switch action {
+			case "answer":
+				require.True(t, s.Answer("first", firstAnswers))
+			case "cancel":
+				require.True(t, s.Cancel("first"))
+				wantErr = ErrCancelled
+			case "cancel context":
+				cancelFirst()
+				wantErr = context.Canceled
+			}
+			got := <-first
+			require.ErrorIs(t, got.err, wantErr)
+			if wantErr == nil {
+				require.Equal(t, firstAnswers, got.answers)
+			}
+			require.False(t, s.Answer("first", firstAnswers))
+			require.True(t, s.Answer("second", secondAnswers))
+			got = <-second
+			require.NoError(t, got.err)
+			require.Equal(t, secondAnswers, got.answers)
+		})
+	}
+}
+
 func TestQuestionService_AskCancelledByUser(t *testing.T) {
 	t.Parallel()
 
@@ -326,9 +383,7 @@ func TestQuestionService_AskCancelledByUser(t *testing.T) {
 		resultCh <- err
 	}()
 
-	<-sub // Wait until the question is published (and thus pending).
-
-	require.True(t, s.Cancel())
+	require.True(t, s.Cancel((<-sub).Payload.ID))
 
 	select {
 	case err := <-resultCh:
@@ -407,23 +462,22 @@ func TestQuestionService_AskAppliesConfirmDefaults(t *testing.T) {
 	case ev := <-sub:
 		require.Equal(t, "Ready to go?", ev.Payload.ConfirmTitle)
 		require.Equal(t, "Review your answers above and confirm.", ev.Payload.ConfirmDescription)
+		require.True(t, s.Cancel(ev.Payload.ID))
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for published request")
 	}
-
-	s.Cancel() // Unblock the pending Ask goroutine.
 }
 
 func TestQuestionService_CancelNoPending(t *testing.T) {
 	t.Parallel()
 
 	s := NewService()
-	require.False(t, s.Cancel())
+	require.False(t, s.Cancel("missing"))
 }
 
 func TestQuestionService_AnswerNoPending(t *testing.T) {
 	t.Parallel()
 
 	s := NewService()
-	require.False(t, s.Answer(nil))
+	require.False(t, s.Answer("missing", nil))
 }

@@ -27,7 +27,7 @@ const summaryToolsDisabledNote = "Output only the summary: do not call any tool 
 const summaryMaxSteps = 3
 
 func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, compact resolvedAgent, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) error {
-	_, err := a.summarizeAndResume(ctx, sessionID, compact, opts, onAuthRefresh)
+	_, err := a.summarizeAndResume(ctx, sessionID, compact, opts, onAuthRefresh, false)
 	return err
 }
 
@@ -36,7 +36,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, compact 
 // when nothing was queued. That run belongs to its own caller unless it
 // is the resume of the turn that asked for the compaction, so a caller
 // adopts the result only when it queued that resume itself.
-func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string, compact resolvedAgent, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) (*fantasy.AgentResult, error) {
+func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string, compact resolvedAgent, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error, resumeOnly bool) (*fantasy.AgentResult, error) {
 	if !compact.Available() {
 		if compact.Err != nil {
 			return nil, fmt.Errorf("compact agent unavailable: %w", compact.Err)
@@ -61,7 +61,7 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	a.activeRequests.Set(sessionID, ac)
 	sessMu.Unlock()
 
-	defer a.activeRequests.CompareAndDelete(sessionID, ac)
+	defer a.releaseWithoutHandoff(sessionID, ac)
 	defer a.endThinking(ctx, sessionID, ac)
 	defer cancel()
 	a.setThinkingStart(ctx, sessionID, time.Now())
@@ -322,14 +322,15 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	mu := a.sessionMu(sessionID)
 	mu.Lock()
 	queuedMessages, ok := a.messageQueue.Get(sessionID)
-	if !ok || len(queuedMessages) == 0 {
+	if !ok || len(queuedMessages) == 0 || (resumeOnly && !queuedMessages[0].internal) {
 		mu.Unlock()
 		return nil, nil
 	}
 	firstQueuedMessage := queuedMessages[0]
+	firstQueuedMessage.Accepted = a.BeginAccepted(sessionID)
 	a.messageQueue.Set(sessionID, queuedMessages[1:])
 	mu.Unlock()
-	return a.Run(ctx, reresolve(ctx, firstQueuedMessage))
+	return a.runDequeued(ctx, firstQueuedMessage)
 }
 
 // buildSummaryPrompt constructs the prompt text for session summarization.

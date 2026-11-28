@@ -483,26 +483,8 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	// Report session identity to herdr.
 	app.ReportCurrentSession(sess.ID)
 
-	type response struct {
-		result *fantasy.AgentResult
-		err    error
-	}
-	done := make(chan response, 1)
-
-	go func(ctx context.Context, sessionID, prompt string) {
-		result, err := app.AgentCoordinator.Run(ctx, sess.ID, prompt)
-		if err != nil {
-			done <- response{
-				err: fmt.Errorf("failed to start agent processing stream: %w", err),
-			}
-			return
-		}
-		done <- response{
-			result: result,
-		}
-	}(ctx, sess.ID, prompt)
-
 	messageEvents := app.Messages.Subscribe(ctx)
+	done := app.AgentCoordinator.Submit(ctx, nil, sess.ID, prompt)
 	messageReadBytes := make(map[string]int)
 	var printed bool
 
@@ -526,10 +508,14 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 		select {
 		case result := <-done:
 			stopSpinner()
-			if errors.Is(result.err, context.Canceled) || errors.Is(result.err, agent.ErrRequestCancelled) {
+			if result.Cancelled || errors.Is(result.Err, context.Canceled) || errors.Is(result.Err, agent.ErrRequestCancelled) {
 				slog.Debug("Non-interactive: agent processing cancelled", "session_id", sess.ID)
+				return "", agent.ErrRequestCancelled
 			}
-			return finalResponseText(result.result, result.err)
+			if result.Truncated && result.Err == nil {
+				return "", agent.ErrOutputTruncated
+			}
+			return finalResponseText(result.Result, result.Err)
 
 		case event := <-messageEvents:
 			msg := event.Payload
@@ -576,8 +562,6 @@ func finalResponseText(result *fantasy.AgentResult, err error) (string, error) {
 		}
 		return "", fmt.Errorf("agent processing failed: %w", err)
 	}
-	// NOTE: The coordinator returns a nil result without an error when the
-	// run was cancelled before it started or queued behind another turn.
 	if result == nil {
 		return "", errors.New("agent run ended without a result")
 	}

@@ -2,15 +2,13 @@
 // via the TUI and blocking until an answer is received. It mirrors
 // the permission service pattern: publish a request over pubsub,
 // block on a channel, and resolve when the UI sends back answers.
-//
-// Only one question can be pending at a time (the tool blocks until
-// answered), so no correlation IDs are needed in the domain model.
 package question
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"unicode/utf8"
 
@@ -70,6 +68,16 @@ type Request struct {
 	Questions          []Question `json:"questions"`
 	ConfirmTitle       string     `json:"confirm_title,omitempty"`
 	ConfirmDescription string     `json:"confirm_description,omitempty"`
+	done               <-chan struct{}
+}
+
+func (r Request) Resolved() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
 }
 
 // Validate checks that a Request has valid fields. For multiple
@@ -174,8 +182,7 @@ type Notification struct {
 	BatchID string `json:"batch_id"`
 }
 
-// Service manages the lifecycle of question requests. Only one
-// question can be pending at a time.
+// Service manages the lifecycle of question requests.
 type Service interface {
 	pubsub.Subscriber[Request]
 
@@ -187,21 +194,21 @@ type Service interface {
 	// or the context is cancelled.
 	Ask(ctx context.Context, req Request) ([]Answer, error)
 
-	// Answer resolves the pending question with the given answers.
-	Answer(answers []Answer) bool
-
-	// Cancel cancels the pending question. Returns false if no
-	// question is pending.
-	Cancel() bool
+	Answer(batchID string, answers []Answer) bool
+	Cancel(batchID string) bool
 }
 
 type questionService struct {
 	broker             *pubsub.Broker[Request]
 	notificationBroker *pubsub.Broker[Notification]
 	mu                 sync.Mutex
-	pending            chan []Answer
-	cancelled          chan struct{}
-	pendingID          string
+	pending            map[string]*pendingRequest
+}
+
+type pendingRequest struct {
+	done    chan struct{}
+	answers []Answer
+	err     error
 }
 
 // NewService creates a new question service.
@@ -209,6 +216,7 @@ func NewService() *questionService {
 	return &questionService{
 		broker:             pubsub.NewBroker[Request](),
 		notificationBroker: pubsub.NewBroker[Notification](),
+		pending:            make(map[string]*pendingRequest),
 	}
 }
 
@@ -228,6 +236,7 @@ func (s *questionService) Ask(ctx context.Context, req Request) ([]Answer, error
 	if req.ID == "" {
 		req.ID = uuid.New().String()
 	}
+	req.Questions = slices.Clone(req.Questions)
 	for i := range req.Questions {
 		if req.Questions[i].ID == "" {
 			req.Questions[i].ID = uuid.New().String()
@@ -248,101 +257,48 @@ func (s *questionService) Ask(ctx context.Context, req Request) ([]Answer, error
 		return nil, err
 	}
 
-	// pendingCh/cancelCh are local so the select below always blocks
-	// on the channel this call created, never on a shared field that
-	// Answer/Cancel may concurrently clear to nil.
-	pendingCh := make(chan []Answer, 1)
-	cancelCh := make(chan struct{})
-
+	p := &pendingRequest{done: make(chan struct{})}
+	req.done = p.done
 	s.mu.Lock()
-	s.pending = pendingCh
-	s.cancelled = cancelCh
-	s.pendingID = req.ID
+	if _, exists := s.pending[req.ID]; exists {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("question batch %q is already pending", req.ID)
+	}
+	s.pending[req.ID] = p
 	s.mu.Unlock()
 
-	// Only clears the shared state if it still points at this call's
-	// channels, i.e. Answer/Cancel haven't already claimed and cleared
-	// it. Acts as the safety net for the ctx.Done() path, where nobody
-	// else resolves the request.
-	defer func() {
-		s.mu.Lock()
-		if s.pending == pendingCh {
-			s.pending = nil
-			s.cancelled = nil
-			s.pendingID = ""
-		}
-		s.mu.Unlock()
-	}()
-
-	s.broker.Publish(pubsub.CreatedEvent, req)
+	s.broker.PublishMustDeliver(ctx, pubsub.CreatedEvent, req)
 
 	select {
 	case <-ctx.Done():
-		// The agent turn was cancelled out from under this question
-		// (e.g. the user cancelled the run) rather than through
-		// Answer/Cancel, so nobody else will publish a notification.
-		// Publish one here so open forms still get dismissed.
-		s.notificationBroker.Publish(pubsub.CreatedEvent, Notification{
-			BatchID: req.ID,
-		})
-		return nil, ctx.Err()
-	case <-cancelCh:
-		return nil, ErrCancelled
-	case answers := <-pendingCh:
-		return answers, nil
+		s.resolve(req.ID, nil, ctx.Err())
+	case <-p.done:
 	}
+	s.notificationBroker.PublishMustDeliver(context.WithoutCancel(ctx), pubsub.CreatedEvent, Notification{BatchID: req.ID})
+	s.mu.Lock()
+	delete(s.pending, req.ID)
+	s.mu.Unlock()
+	return p.answers, p.err
 }
 
-// Answer resolves the pending question. Returns false if no
-// question is pending (already answered or cancelled).
-func (s *questionService) Answer(answers []Answer) bool {
-	s.mu.Lock()
-	ch := s.pending
-	if ch == nil {
-		s.mu.Unlock()
-		return false
-	}
-	batchID := s.pendingID
-	s.pending, s.cancelled, s.pendingID = nil, nil, ""
-	s.mu.Unlock()
-
-	// ch is buffered (cap 1) and was claimed above under the lock, so
-	// at most one caller ever reaches this send; it never blocks.
-	ch <- answers
-
-	// Publish a notification so non-answering clients can dismiss
-	// their open question forms.
-	if batchID != "" {
-		s.notificationBroker.Publish(pubsub.CreatedEvent, Notification{
-			BatchID: batchID,
-		})
-	}
-	return true
+func (s *questionService) Answer(batchID string, answers []Answer) bool {
+	return s.resolve(batchID, answers, nil)
 }
 
-// Cancel cancels the pending question. Returns false if no
-// question is pending.
-func (s *questionService) Cancel() bool {
+func (s *questionService) Cancel(batchID string) bool {
+	return s.resolve(batchID, nil, ErrCancelled)
+}
+
+func (s *questionService) resolve(batchID string, answers []Answer, err error) bool {
 	s.mu.Lock()
-	cancelCh := s.cancelled
-	if cancelCh == nil {
-		s.mu.Unlock()
+	defer s.mu.Unlock()
+	p := s.pending[batchID]
+	if p == nil {
 		return false
 	}
-	batchID := s.pendingID
-	s.pending, s.cancelled, s.pendingID = nil, nil, ""
-	s.mu.Unlock()
-
-	// cancelCh was claimed above under the lock, so at most one
-	// caller ever reaches this close; it never double-closes.
-	close(cancelCh)
-
-	// Publish a notification so non-answering clients can dismiss
-	// their open question forms.
-	if batchID != "" {
-		s.notificationBroker.Publish(pubsub.CreatedEvent, Notification{
-			BatchID: batchID,
-		})
-	}
+	// NOTE: Keep the ID reserved until Ask has published its dismissal.
+	s.pending[batchID] = nil
+	p.answers, p.err = answers, err
+	close(p.done)
 	return true
 }

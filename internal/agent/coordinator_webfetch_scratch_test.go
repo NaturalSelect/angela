@@ -34,7 +34,7 @@ func TestRunKeepsWebFetchPagesAcrossTurns(t *testing.T) {
 	defer cancel()
 	// The turn itself fails (the provider port is closed); only what it
 	// leaves behind matters here.
-	_, _ = coord.run(ctx, nil, sess.ID, "hello")
+	_, _ = coord.Run(ctx, sess.ID, "hello")
 
 	require.FileExists(t, page)
 }

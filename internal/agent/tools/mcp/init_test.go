@@ -728,14 +728,14 @@ func TestMCPConfigEqual(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tc.want, mcpConfigEqual(tc.a, tc.b))
+			require.Equal(t, tc.want, ConfigEqual(tc.a, tc.b))
 		})
 	}
 }
 
-// TestMCPConfigEqualExhaustive guards mcpConfigEqual against drift. It
+// TestMCPConfigEqualExhaustive guards ConfigEqual against drift. It
 // enumerates every field of config.MCPConfig via reflection and fails if a
-// field is neither compared by mcpConfigEqual nor explicitly excluded here.
+// field is neither compared by ConfigEqual nor explicitly excluded here.
 // Adding a field to MCPConfig now forces a conscious decision about whether
 // it should trigger a server restart, rather than being silently ignored.
 func TestMCPConfigEqualExhaustive(t *testing.T) {
@@ -757,8 +757,8 @@ func TestMCPConfigEqualExhaustive(t *testing.T) {
 		a := config.MCPConfig{}
 		b := config.MCPConfig{}
 		setDistinct(typ.Field(i).Type, reflect.ValueOf(&a).Elem().Field(i))
-		require.False(t, mcpConfigEqual(a, b),
-			"mcpConfigEqual ignores field %q; add it to the comparison or to the excluded set", name)
+		require.False(t, ConfigEqual(a, b),
+			"ConfigEqual ignores field %q; add it to the comparison or to the excluded set", name)
 	}
 }
 

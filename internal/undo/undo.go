@@ -583,9 +583,15 @@ func (s *service) walkMessages(ctx context.Context, ownerSessionID string, msgs 
 			if err := s.checkChildBusy(child.ID); err != nil {
 				return err
 			}
-			childMsgs, err := s.messages.List(ctx, child.ID)
+			childMsgs, err := s.messages.ListSince(ctx, child.ID, child.BaseMessageID)
 			if err != nil {
 				return fmt.Errorf("listing subagent session %s: %w", child.ID, err)
+			}
+			if child.BaseMessageID != "" {
+				if len(childMsgs) == 0 || childMsgs[0].ID != child.BaseMessageID {
+					return fmt.Errorf("locating base message %s in subagent session %s: %w", child.BaseMessageID, child.ID, message.ErrCursorNotFound)
+				}
+				childMsgs = childMsgs[1:]
 			}
 			out.childSessions = append(out.childSessions, child.ID)
 			if err := s.walkMessages(ctx, child.ID, childMsgs, reserve, out); err != nil {

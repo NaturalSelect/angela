@@ -135,13 +135,6 @@ func (s *runState) LockSession(sessionID string) func() {
 	return mu.Unlock
 }
 
-// enqueueCall appends call to the session's message queue. The
-// OnComplete hook is stripped: the caller that supplied it (typically
-// coordinator.Run) has its own retry/coalesce scope that ends when it
-// returns, so by the time the queue drains nobody is left to consume the
-// buffered terminal event. The recursive Run falls back to the default
-// broker publish, which is what existing subscribers expect for queued
-// turns.
 func (s *runState) enqueueCall(call SessionAgentCall) {
 	existing, ok := s.messageQueue.Get(call.SessionID)
 	if !ok {
@@ -154,7 +147,6 @@ func (s *runState) enqueueCall(call SessionAgentCall) {
 		// cancel (covered by the mark) from one queued after it.
 		queued.acceptSeq = call.Accepted.seq
 	}
-	queued.OnComplete = nil
 	queued.Accepted = nil
 	existing = append(existing, queued)
 	s.messageQueue.Set(call.SessionID, existing)
@@ -228,16 +220,20 @@ func (s *runState) popResumeOnSummarizeFailure(sessionID string) {
 // must hold the session's dispatch mutex (s.sessionMu(sessionID)) so
 // this is atomic against a concurrent enqueue or drain.
 func (s *runState) takeUserQueue(sessionID string) []SessionAgentCall {
+	return s.takeQueuedCalls(sessionID, func(call SessionAgentCall) bool { return !call.internal })
+}
+
+func (s *runState) takeQueuedCalls(sessionID string, take func(SessionAgentCall) bool) []SessionAgentCall {
 	existing, ok := s.messageQueue.Get(sessionID)
 	if !ok || len(existing) == 0 {
 		return nil
 	}
 	var taken, kept []SessionAgentCall
 	for _, call := range existing {
-		if call.internal {
-			kept = append(kept, call)
-		} else {
+		if take(call) {
 			taken = append(taken, call)
+		} else {
+			kept = append(kept, call)
 		}
 	}
 	if len(kept) == 0 {

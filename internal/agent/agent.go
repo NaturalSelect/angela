@@ -152,20 +152,21 @@ var (
 	orphanThinkTagRegex = regexp.MustCompile(`</?think>`)
 )
 
+// NOTE: An empty SessionID marks a submission rejected before it owned a turn.
+type RunResult struct {
+	notify.RunComplete
+	FinishReason message.FinishReason
+	Result       *fantasy.AgentResult
+	Err          error
+}
+
 type SessionAgentCall struct {
 	SessionID string
 	// Agent is the immutable agent this turn runs on, resolved by the
 	// coordinator when the turn was dispatched. Nothing may mutate it
 	// mid-turn; a config change lands on the next turn's resolution.
 	Agent resolvedAgent
-	// RunID, when non-empty, is the caller-supplied correlator that
-	// gets echoed back on the notify.RunComplete event emitted for
-	// this turn. It is preserved when the call is enqueued behind a
-	// busy session so the queued turn's terminal event is still
-	// recognisable to the original caller. Callers that need a
-	// reliable completion contract (e.g. `angela run` against a
-	// session that may be busy) MUST set it; SessionID alone is
-	// ambiguous when concurrent turns share the same session.
+	// NOTE: Identified calls run as separate turns instead of folding into an active turn.
 	RunID                    string
 	Prompt                   string
 	ProviderOptions          fantasy.ProviderOptions
@@ -188,22 +189,8 @@ type SessionAgentCall struct {
 	FrequencyPenalty       *float64
 	PresencePenalty        *float64
 	NonInteractive         bool
-	// OnComplete, when non-nil, replaces the default RunComplete
-	// publish path: the inner Run hands the terminal payload to this
-	// callback instead of emitting it on the RunComplete broker. The
-	// coordinator uses this hook to coalesce the unauthorized →
-	// re-auth → retry chain into a single user-visible terminal
-	// event, so non-interactive clients (e.g. `angela run`) don't
-	// exit on a stale failed-attempt RunComplete before the
-	// successful retry. It is intentionally stripped when queueing
-	// a busy-session call (see Run): the originating
-	// coordinator.Run has long returned by the time the queued
-	// recursion drains, so falling back to the default broker
-	// publish keeps the event visible to subscribers. A turn that
-	// hands off to a queued prompt is the exception: that prompt runs
-	// inside this same call, so the turn's completion goes straight to
-	// the broker instead (see runQueued).
-	OnComplete func(notify.RunComplete)
+	onComplete             func(RunResult)
+	queuedCtx              context.Context
 	// Accepted, when non-nil, is the accept reservation taken by
 	// BeginAccepted before the call was dispatched onto a goroutine.
 	// Run consumes it under dispatchMu[SessionID] once the accepted ->
@@ -217,7 +204,7 @@ type SessionAgentCall struct {
 	// agent the user changed while the prompt waited takes effect on
 	// it. Prompts folded into the turn already running never come
 	// through here: they belong to that turn and keep its agent.
-	Resolve func(context.Context) (resolvedAgent, error)
+	Resolve func(context.Context, SessionAgentCall) (SessionAgentCall, error)
 	// acceptSeq carries the accept sequence of the handle that produced
 	// this call after it has been enqueued and its Accepted handle
 	// stripped. The queue-drain paths compare it against a session's
@@ -449,7 +436,7 @@ func NewSessionAgent(
 
 // AcceptedRun owns exactly one accept reservation taken by
 // BeginAccepted. It is the only carrier of accept-state across the
-// Coordinator.RunAccepted / sessionAgent.Run layers: a
+// Coordinator.Submit / sessionAgent.Run layers: a
 // counter > 0 means a dispatched prompt is in flight and has not yet
 // completed the dispatch handoff in Run. Close is the only way to
 // release the reservation and is idempotent.
@@ -485,23 +472,7 @@ func (r *AcceptedRun) SessionID() string {
 	return r.sessionID
 }
 
-// publishCanceledQueueDrops emits a terminal cancelled RunComplete for
-// every dropped queued call that carries a RunID. A queued prompt removed
-// from the queue without ever running — covered by a pending cancel, or
-// cleared by Cancel/ClearQueue — would otherwise leave a caller blocked on
-// that RunID: `angela run` ignores live message events and exits only on a
-// RunComplete whose RunID matches. Calls without a RunID had no such waiter
-// and are dropped silently as before. A detached, bounded context keeps the
-// must-deliver publish alive even when the run context that triggered the
-// drop is already canceled.
-//
-// Internal entries (see SessionAgentCall.internal) are always skipped
-// here, even though Cancel/cancelAndTakeQueue take them out of the
-// queue alongside user prompts: an internal resume call shares its
-// RunID with the turn that is still on the call stack inside Summarize,
-// so that turn's own Run defer will publish the terminal event for that
-// RunID once Summarize returns. Publishing here too would deliver two
-// terminal events for the same RunID.
+// NOTE: Internal continuations share the active turn's completion and must not finish it twice.
 func (a *sessionAgent) publishCanceledQueueDrops(drops []SessionAgentCall) {
 	var hasRunID bool
 	for _, d := range drops {
@@ -519,11 +490,11 @@ func (a *sessionAgent) publishCanceledQueueDrops(drops []SessionAgentCall) {
 		if d.RunID == "" || d.internal {
 			continue
 		}
-		a.publishRunComplete(ctx, d, notify.RunComplete{
+		a.publishRunComplete(ctx, d, RunResult{RunComplete: notify.RunComplete{
 			SessionID: d.SessionID,
 			RunID:     d.RunID,
 			Cancelled: true,
-		})
+		}, Err: context.Canceled})
 	}
 }
 
@@ -588,6 +559,17 @@ func compactAuthRefreshRebuilding(
 	}
 }
 
+func (a *sessionAgent) releaseWithoutHandoff(sessionID string, owner *activeCancel) {
+	unlock := a.LockSession(sessionID)
+	var dropped []SessionAgentCall
+	if a.activeRequests.CompareAndDelete(sessionID, owner) {
+		// NOTE: Leave TUI prompts available to restore to the editor.
+		dropped = a.takeQueuedCalls(sessionID, func(call SessionAgentCall) bool { return !call.internal && call.onComplete != nil })
+	}
+	unlock()
+	a.publishCanceledQueueDrops(dropped)
+}
+
 // takeQueue removes the session's queued prompts and returns them. The
 // removal has to be one operation: a Get followed by a Del lets a
 // prompt enqueued in between vanish without the cancelled RunComplete
@@ -635,24 +617,37 @@ func (a *sessionAgent) persistCanceledTurn(ctx context.Context, call SessionAgen
 	return a.messages.Update(writeCtx, assistant)
 }
 
-// publishRunComplete emits the authoritative terminal event for a turn.
-// It honors the per-call OnComplete hook when set (so the coordinator can
-// coalesce retries) and otherwise falls back to the RunComplete broker.
-// ctx is used only for the bounded-blocking must-deliver publish; the
-// terminal payload is supplied by the caller. This is the single emit path
-// shared by the streaming defer and the cancel-on-entry early return so a
-// caller waiting on RunComplete (e.g. `angela run` with a RunID) always
-// observes exactly one terminal event regardless of which Run branch ends
-// the turn.
-func (a *sessionAgent) publishRunComplete(ctx context.Context, call SessionAgentCall, complete notify.RunComplete) {
-	if call.OnComplete != nil {
-		call.OnComplete(complete)
-		return
+func (a *sessionAgent) completeTurn(ctx context.Context, call SessionAgentCall, assistant *message.Message, result *fantasy.AgentResult, err error) {
+	end := RunResult{
+		RunComplete: notify.RunComplete{SessionID: call.SessionID, RunID: call.RunID},
+		Result:      result,
+		Err:         err,
+	}
+	if assistant != nil {
+		end.MessageID = assistant.ID
+		end.Text = assistant.Content().String()
+		end.FinishReason = assistant.FinishReason()
+	}
+	switch {
+	case err != nil:
+		end.Error = err.Error()
+		end.Cancelled = errors.Is(err, context.Canceled)
+	case ctx.Err() != nil:
+		end.Cancelled = true
+	default:
+		end.Truncated = OutputTruncated(result)
+	}
+	a.publishRunComplete(ctx, call, end)
+}
+
+func (a *sessionAgent) publishRunComplete(ctx context.Context, call SessionAgentCall, complete RunResult) {
+	if call.onComplete != nil {
+		call.onComplete(complete)
 	}
 	if a.runComplete == nil {
 		return
 	}
-	a.runComplete.PublishMustDeliver(ctx, pubsub.UpdatedEvent, complete)
+	a.runComplete.PublishMustDeliver(ctx, pubsub.UpdatedEvent, complete.RunComplete)
 }
 
 // ValidateCall performs the cheap structural validation that
@@ -703,12 +698,6 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		// place so sibling handles it also covers observe the same cancel;
 		// release the accept reservation, drop the lock, and persist a
 		// canceled turn without entering Stream.
-		//
-		// This path returns before the streaming defer that publishes
-		// RunComplete is installed, so emit the terminal event explicitly.
-		// Without it, a caller waiting on RunComplete for this RunID (e.g.
-		// `angela run`, which ignores message events and blocks on
-		// RunComplete) would hang on an immediately-canceled accepted run.
 		call.Accepted.Close()
 		sessMu.Unlock()
 		complete := notify.RunComplete{
@@ -718,10 +707,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		}
 		if err := a.persistCanceledTurn(ctx, call, false); err != nil {
 			complete.Error = err.Error()
-			a.publishRunComplete(ctx, call, complete)
+			a.publishRunComplete(ctx, call, RunResult{RunComplete: complete, Err: err})
 			return nil, err
 		}
-		a.publishRunComplete(ctx, call, complete)
+		a.publishRunComplete(ctx, call, RunResult{RunComplete: complete, Err: context.Canceled})
 		return nil, nil
 	}
 
@@ -738,13 +727,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		// folded into (or sequenced after) the active turn, and release any
 		// accept reservation. A Cancel arriving after this point sees the
 		// active entry and clears the queue.
-		//
-		// enqueueCall strips OnComplete: the caller that supplied the hook
-		// (typically coordinator.Run) has its own retry/coalesce scope that
-		// ends when it returns, so by the time the queue drains nobody is
-		// left to consume the buffered terminal event. The queued turn falls
-		// back to the default broker publish, which is what existing
-		// subscribers expect.
+		if call.onComplete != nil {
+			call.queuedCtx = ctx
+		}
 		a.enqueueCall(call)
 		if call.Accepted != nil {
 			call.Accepted.Close()
@@ -795,7 +780,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// by a newer run. Without this guard, the deferred Del fires after a
 	// concurrent run registers in the completion window, silently wiping
 	// the new run's cancel and breaking cancellation.
-	defer a.activeRequests.CompareAndDelete(call.SessionID, ac)
+	defer a.releaseWithoutHandoff(call.SessionID, ac)
 	defer a.endThinking(ctx, call.SessionID, ac)
 	// A wake that fails before its prompt is stored must not swallow the
 	// results it was sent to deliver.
@@ -821,26 +806,6 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		fantasy.WithTools(agentTools...),
 		fantasy.WithUserAgent(userAgent),
 	)
-
-	sessionLock := sync.Mutex{}
-	currentSession, err := a.sessions.Get(ctx, call.SessionID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get session: %w", err)
-	}
-
-	msgs, err := a.getSessionMessages(ctx, currentSession)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get session messages: %w", err)
-	}
-
-	// Generate title from the first real (non-shell) user prompt.
-	// can take tens of seconds. Blocking Run on it delays the
-	// response to the caller. Use a detached context so the title
-	// goroutine survives Run's cancel.
-	if !hasUserTextMessage(msgs) && a.generateTitle != nil {
-		titleCtx := context.WithoutCancel(ctx)
-		go a.generateTitle(titleCtx, call.SessionID, callTitlePrompt(call))
-	}
 
 	// Add the session to the context. The run context (genCtx) and its
 	// cancel func were already created and registered under the dispatch
@@ -885,28 +850,22 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		if skipRunComplete {
 			return
 		}
-		complete := notify.RunComplete{SessionID: call.SessionID, RunID: call.RunID}
-		if currentAssistant != nil {
-			complete.MessageID = currentAssistant.ID
-			complete.Text = currentAssistant.Content().String()
-		}
-		if retErr != nil {
-			complete.Error = retErr.Error()
-			complete.Cancelled = errors.Is(retErr, context.Canceled)
-		} else if ctx.Err() != nil {
-			complete.Cancelled = true
-		} else {
-			complete.Truncated = OutputTruncated(result)
-		}
-		// Prefer the per-call hook when supplied so the coordinator
-		// can coalesce retries (e.g. unauthorized → re-auth → retry)
-		// into a single user-visible terminal event. The fallback
-		// must-deliver publish applies bounded-blocking semantics to
-		// the authoritative terminal event so a momentarily-full
-		// subscriber channel can't silently drop it and hang
-		// non-interactive clients waiting on RunComplete.
-		a.publishRunComplete(ctx, call, complete)
+		a.completeTurn(ctx, call, currentAssistant, result, retErr)
 	}()
+
+	sessionLock := sync.Mutex{}
+	currentSession, err := a.sessions.Get(ctx, call.SessionID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get session: %w", err)
+	}
+	msgs, err := a.getSessionMessages(ctx, currentSession)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get session messages: %w", err)
+	}
+	if !hasUserTextMessage(msgs) && a.generateTitle != nil {
+		titleCtx := context.WithoutCancel(ctx)
+		go a.generateTitle(titleCtx, call.SessionID, callTitlePrompt(call))
+	}
 
 	history, files := a.preparePrompt(msgs, runModel.CatwalkCfg.SupportsImages, call.Attachments...)
 	failedMCP, pendingMCP := unavailableMCPServers()
@@ -1427,7 +1386,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				return res, err
 			}
 			skipRunComplete = true
-			if _, runErr := a.runQueued(ctx, call, currentAssistant, res, err, handoff); runErr != nil {
+			if _, runErr := a.runQueued(ctx, call, currentAssistant, res, err, handoff); runErr != nil && handoff.next.onComplete == nil {
 				return nil, runErr
 			}
 			return res, err
@@ -1599,7 +1558,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			call.Attachments = resumeAttachments
 			a.enqueueResumeBeforeSummarize(call)
 		}
-		resumed, summarizeErr := a.summarizeAndResume(genCtx, call.SessionID, call.Compact, call.SummarizeProviderOptions, call.SummarizeOnAuthRefresh)
+		resumed, summarizeErr := a.summarizeAndResume(genCtx, call.SessionID, call.Compact, call.SummarizeProviderOptions, call.SummarizeOnAuthRefresh, true)
 		if summarizeErr != nil {
 			// Summarize failed before reaching its own queue drain, so
 			// the resume call just prepended above would otherwise be
@@ -1614,8 +1573,6 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		// The resume shares this run's RunID and completion hook, so it
 		// published the terminal event and the finished notification; a
 		// second of either would carry the stale message and title.
-		// Without a queued resume the drain ran an unrelated prompt, which
-		// has its own result and RunID, so this run keeps its own.
 		if queuedResume && resumed != nil {
 			result = resumed
 			skipRunComplete = true
@@ -1662,11 +1619,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// (named-return clobbering through the return below) against this
 	// turn's MessageID/Text and publish a mixed, racing event.
 	skipRunComplete = true
-	// NOTE: The caller of an unrelated queued prompt has no use for this
-	// turn's answer, and this turn's caller has none for that prompt's. A
-	// failure still travels up, since nobody else would report a failed
-	// queued prompt.
-	if _, runErr := a.runQueued(ctx, call, currentAssistant, result, nil, handoff); runErr != nil {
+	// NOTE: Only fire-and-forget prompts need their errors relayed to the dispatcher.
+	if _, runErr := a.runQueued(ctx, call, currentAssistant, result, nil, handoff); runErr != nil && handoff.next.onComplete == nil {
 		return nil, runErr
 	}
 	return result, nil
@@ -1751,7 +1705,7 @@ func (a *sessionAgent) dequeueNext(call SessionAgentCall) *queuedHandoff {
 	ownerOwesRunComplete := call.RunID != ""
 	if ownerOwesRunComplete {
 		for _, q := range queuedMessages {
-			if q.RunID == call.RunID {
+			if q.internal && q.RunID == call.RunID {
 				ownerOwesRunComplete = false
 				break
 			}
@@ -1772,39 +1726,11 @@ func (a *sessionAgent) dequeueNext(call SessionAgentCall) *queuedHandoff {
 // runQueued publishes the terminal RunComplete call's own turn still owes,
 // then runs the handed-off prompt as its own turn. turnErr is how call's
 // turn ended, nil for a normal finish, and turnResult is what it produced.
-//
-// NOTE: The event goes straight to the broker, not through call.OnComplete.
-// The hook holds it until the coordinator's Run returns, which is after the
-// handed-off prompt has run to the end, so the finished turn's caller would
-// wait on the next prompt's work. The turn is over, so there is no later
-// attempt for the hook to merge it with.
 func (a *sessionAgent) runQueued(ctx context.Context, call SessionAgentCall, currentAssistant *message.Message, turnResult *fantasy.AgentResult, turnErr error, handoff *queuedHandoff) (*fantasy.AgentResult, error) {
 	if handoff.ownerOwesRunComplete {
-		complete := notify.RunComplete{SessionID: call.SessionID, RunID: call.RunID}
-		if currentAssistant != nil {
-			complete.MessageID = currentAssistant.ID
-			complete.Text = currentAssistant.Content().String()
-		}
-		switch {
-		case turnErr != nil:
-			complete.Error = turnErr.Error()
-			complete.Cancelled = errors.Is(turnErr, context.Canceled)
-		case ctx.Err() != nil:
-			complete.Cancelled = true
-		default:
-			complete.Truncated = OutputTruncated(turnResult)
-		}
-		if a.runComplete != nil {
-			a.runComplete.PublishMustDeliver(ctx, pubsub.UpdatedEvent, complete)
-			// Flag it as the coordinator would, so a caller that gets the
-			// next prompt's failure back does not publish a second
-			// terminal event for this turn's RunID.
-			MarkRunCompletePublished(ctx)
-		} else {
-			a.publishRunComplete(ctx, call, complete)
-		}
+		a.completeTurn(ctx, call, currentAssistant, turnResult, turnErr)
 	}
-	return a.Run(ctx, reresolve(ctx, handoff.next))
+	return a.runDequeued(ctx, handoff.next)
 }
 
 // wrapInterruptedPrompt marks prompt as belonging to a turn that got
@@ -1883,14 +1809,21 @@ func reresolve(ctx context.Context, call SessionAgentCall) SessionAgentCall {
 	if call.Resolve == nil {
 		return call
 	}
-	resolved, err := call.Resolve(ctx)
+	resolved, err := call.Resolve(ctx, call)
 	if err != nil {
 		slog.Warn("Failed to re-resolve the agent for a queued prompt; keeping the one it was queued with",
 			"error", err, "sessionID", call.SessionID)
 		return call
 	}
-	call.Agent = resolved
-	return call
+	return resolved
+}
+
+func (a *sessionAgent) runDequeued(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+	if call.queuedCtx != nil {
+		ctx = call.queuedCtx
+		call.queuedCtx = nil
+	}
+	return a.Run(ctx, reresolve(ctx, call))
 }
 
 func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentCall) (message.Message, error) {

@@ -18,7 +18,7 @@ import (
 )
 
 // NewCoordinator builds a real agent.Coordinator through the production
-// agent.NewCoordinator constructor so the RunAccepted / BeginAccepted /
+// agent.NewCoordinator constructor so the Submit / BeginAccepted /
 // run path (including UpdateModels) is the actual code under test.
 //
 // It installs a minimal config with a single openai-compatible provider

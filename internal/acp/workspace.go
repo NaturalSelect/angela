@@ -25,17 +25,14 @@ type Workspace interface {
 	Events(ctx context.Context) <-chan pubsub.Event[tea.Msg]
 	// ListCustomCommands reads the user's and the project's command files.
 	ListCustomCommands(ctx context.Context) ([]commands.CustomCommand, error)
-	// AgentBeginAccepted reserves a run on the session. The caller must
-	// close the handle, and may get nil when the session has no executor.
 	AgentBeginAccepted(ctx context.Context, sessionID string) *agent.AcceptedRun
-	// AgentRunAccepted runs a prompt under a reservation taken by
-	// AgentBeginAccepted.
-	AgentRunAccepted(ctx context.Context, accept *agent.AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) error
+	// NOTE: Only a successful submission takes ownership of the reservation.
+	AgentSubmit(ctx context.Context, accept *agent.AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (<-chan agent.RunResult, error)
 	// AttachMCP registers servers for this process only and starts
 	// connecting them. It does not wait: the returned channel closes once
 	// every attempt has settled, and the caller decides how long to wait on
 	// it. ctx is the lifetime of their sessions.
-	AttachMCP(ctx context.Context, servers map[string]config.MCPConfig) <-chan struct{}
+	AttachMCP(ctx context.Context, servers map[string]config.MCPConfig) (<-chan struct{}, error)
 }
 
 var _ Workspace = (*workspace.AppWorkspace)(nil)

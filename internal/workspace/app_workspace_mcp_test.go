@@ -33,6 +33,13 @@ func httpMCPServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
+func attachAndWait(t *testing.T, ws *AppWorkspace, servers map[string]config.MCPConfig) {
+	t.Helper()
+	ch, err := ws.AttachMCP(t.Context(), servers)
+	require.NoError(t, err)
+	requireSettled(t, ch)
+}
+
 func requireSettled(t *testing.T, ch <-chan struct{}) {
 	t.Helper()
 	select {
@@ -51,10 +58,9 @@ func TestAppWorkspace_AttachMCP_ConnectsAnHTTPServer(t *testing.T) {
 
 	srv := httpMCPServer(t)
 	t.Cleanup(func() { _ = mcptools.DisableSingle(store, name) })
-	settled := ws.AttachMCP(t.Context(), map[string]config.MCPConfig{
+	attachAndWait(t, ws, map[string]config.MCPConfig{
 		name: {Type: config.MCPHttp, URL: srv.URL},
 	})
-	requireSettled(t, settled)
 
 	info, ok := mcptools.GetState(name)
 	require.True(t, ok)
@@ -74,16 +80,21 @@ func TestAppWorkspace_AttachMCP_KeepsARunningServerWhenAnotherConfigArrives(t *t
 	other := httpMCPServer(t)
 	t.Cleanup(func() { _ = mcptools.DisableSingle(store, name) })
 
-	requireSettled(t, ws.AttachMCP(t.Context(), map[string]config.MCPConfig{
+	attachAndWait(t, ws, map[string]config.MCPConfig{
 		name: {Type: config.MCPHttp, URL: first.URL},
-	}))
+	})
 	before, ok := mcptools.GetState(name)
 	require.True(t, ok)
 	require.Equal(t, mcptools.StateConnected, before.State, "error: %v", before.Error)
 
-	requireSettled(t, ws.AttachMCP(t.Context(), map[string]config.MCPConfig{
-		name: {Type: config.MCPHttp, URL: other.URL},
-	}))
+	for _, cfg := range []config.MCPConfig{
+		{Type: config.MCPHttp, URL: other.URL},
+		{Type: config.MCPHttp, URL: first.URL, Headers: map[string]string{"Authorization": "private"}},
+	} {
+		_, err := ws.AttachMCP(t.Context(), map[string]config.MCPConfig{name: cfg})
+		require.ErrorContains(t, err, "MCP")
+		require.NotContains(t, err.Error(), "private")
+	}
 
 	after, ok := mcptools.GetState(name)
 	require.True(t, ok)
@@ -91,6 +102,17 @@ func TestAppWorkspace_AttachMCP_KeepsARunningServerWhenAnotherConfigArrives(t *t
 	require.Equal(t, first.URL, after.Config.URL, "the running server keeps its config")
 	require.Equal(t, first.URL, store.Config().MCP[name].URL)
 	require.True(t, after.ConnectedAt.Equal(before.ConnectedAt), "the connection was not restarted")
+}
+
+func TestAppWorkspace_AttachMCP_EmptyFirstSessionCannotGainEditorTools(t *testing.T) {
+	t.Parallel()
+	ws := NewAppWorkspace(nil, config.NewTestStore(&config.Config{}))
+	attachAndWait(t, ws, nil)
+	_, err := ws.AttachMCP(t.Context(), map[string]config.MCPConfig{
+		"late": {Type: config.MCPHttp, URL: "http://example.invalid/mcp"},
+	})
+	require.ErrorContains(t, err, "MCP")
+	require.Empty(t, ws.store.Config().MCP)
 }
 
 func TestAppWorkspace_AttachMCP_SameConfigAgainIsHarmless(t *testing.T) {
@@ -102,9 +124,9 @@ func TestAppWorkspace_AttachMCP_SameConfigAgainIsHarmless(t *testing.T) {
 	t.Cleanup(func() { _ = mcptools.DisableSingle(store, name) })
 	servers := map[string]config.MCPConfig{name: {Type: config.MCPHttp, URL: srv.URL}}
 
-	requireSettled(t, ws.AttachMCP(t.Context(), servers))
+	attachAndWait(t, ws, servers)
 	before, _ := mcptools.GetState(name)
-	requireSettled(t, ws.AttachMCP(t.Context(), servers))
+	attachAndWait(t, ws, servers)
 	after, _ := mcptools.GetState(name)
 
 	require.Equal(t, mcptools.StateConnected, after.State)
@@ -151,22 +173,30 @@ func TestAppWorkspace_AttachMCP_ConcurrentConfigsStartOneServer(t *testing.T) {
 
 	start := make(chan struct{})
 	settled := make([]<-chan struct{}, sessions)
+	errs := make([]error, sessions)
 	var wg sync.WaitGroup
 	for i := range sessions {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			<-start
-			settled[i] = ws.AttachMCP(t.Context(), map[string]config.MCPConfig{
+			settled[i], errs[i] = ws.AttachMCP(t.Context(), map[string]config.MCPConfig{
 				name: {Type: config.MCPHttp, URL: urls[i]},
 			})
 		}()
 	}
 	close(start)
 	wg.Wait()
-	for _, ch := range settled {
+	accepted := 0
+	for i, ch := range settled {
+		if errs[i] != nil {
+			require.ErrorContains(t, errs[i], "MCP")
+			continue
+		}
+		accepted++
 		requireSettled(t, ch)
 	}
+	require.Equal(t, 1, accepted)
 
 	info, ok := mcptools.GetState(name)
 	require.True(t, ok)

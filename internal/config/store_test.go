@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +17,64 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestReloadFromDisk_EnvPublishedOnlyOnSuccess(t *testing.T) {
+	workDir, globalDir := t.TempDir(), t.TempDir()
+	t.Setenv("ANGELA_GLOBAL_CONFIG", globalDir)
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	resetProviderState()
+	t.Cleanup(resetProviderState)
+
+	const value, derived, removed = "CONFIG_TEST_VALUE", "CONFIG_TEST_X", "CONFIG_TEST_REMOVED"
+	t.Setenv(value, "before")
+	t.Setenv(removed, "before")
+	t.Setenv(derived, "")
+	require.NoError(t, os.Unsetenv(derived))
+	global := `{"providers":{"local":{
+		"base_url":"http://localhost",
+		"models":[{"id":"test"}],
+		"extra_headers":{"X-Value":"$CONFIG_TEST_X"}
+	}}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
+	project := filepath.Join(workDir, "angela.json")
+	require.NoError(t, os.WriteFile(project, []byte(`{"env":{"CONFIG_TEST_VALUE":"old", "CONFIG_TEST_REMOVED":"keep"}}`), 0o600))
+	store, err := Load(workDir, t.TempDir(), false)
+	require.NoError(t, err)
+	old := store.Config()
+	before := os.Environ()
+
+	writeCandidate := func(model string) {
+		t.Helper()
+		body := fmt.Sprintf(`{
+			"env":{"CONFIG_TEST_VALUE":"new", "CONFIG_TEST_X":"${CONFIG_TEST_VALUE}-derived"},
+			"slots":{"main":{"provider":"local", "model":%q}}
+		}`, model)
+		require.NoError(t, os.WriteFile(project, []byte(body), 0o600))
+	}
+	writeCandidate("missing")
+	require.ErrorIs(t, store.ReloadFromDisk(t.Context()), ErrSlotModelNotFound)
+	require.Same(t, old, store.Config())
+	require.Equal(t, "old", store.Config().Env[value])
+	require.True(t, slices.Equal(before, os.Environ()), "a rejected reload changed the process environment")
+	_, err = Load(workDir, t.TempDir(), false)
+	require.ErrorIs(t, err, ErrSlotModelNotFound)
+	require.True(t, slices.Equal(before, os.Environ()), "a rejected initial load changed the process environment")
+
+	writeCandidate("test")
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.Equal(t, "new", os.Getenv(value))
+	require.Equal(t, "new-derived", os.Getenv(derived))
+	require.Equal(t, "keep", os.Getenv(removed))
+	require.NotContains(t, store.Config().Env, removed)
+	provider, ok := store.Config().Providers.Get("local")
+	require.True(t, ok)
+	require.Equal(t, "new-derived", provider.ExtraHeaders["X-Value"])
+
+	t.Setenv(derived, "runtime")
+	resolved, err := store.Resolve("$" + derived)
+	require.NoError(t, err)
+	require.Equal(t, "runtime", resolved)
+}
 
 func TestConfigStore_ConfigPath_GlobalAlwaysWorks(t *testing.T) {
 	t.Parallel()

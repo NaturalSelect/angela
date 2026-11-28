@@ -212,6 +212,7 @@ type UI struct {
 	// permission dialog was already open, in FIFO order, so a sibling
 	// sub-agent's request is queued instead of silently discarded.
 	pendingPermissions []permission.PermissionRequest
+	pendingQuestions   []question.Request
 	status             *Status
 
 	// turnState holds what the turn status line reports; see turnstatus.go.
@@ -949,6 +950,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 	case pubsub.Event[question.Request]:
+		if msg.Payload.Resolved() {
+			break
+		}
 		m.openBatchFormDialog(msg.Payload)
 		if cmd := m.chat.ScrollToBottomAndAnimate(); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -1578,9 +1582,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	// Route keys to active inline editor if one is showing.
 	if m.activeInline != nil && m.focus == uiFocusEditor {
 		if done, cmd := m.activeInline.HandleKey(msg); done {
-			m.activeInline = nil
-			m.textarea.Focus()
-			m.updateLayoutAndSize()
+			m.finishInlineEditor()
 		} else {
 			if cmd != nil {
 				cmds = append(cmds, cmd)

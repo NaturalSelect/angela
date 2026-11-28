@@ -15,6 +15,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/acp/protocol"
 	"github.com/NaturalSelect/angela/internal/agent"
+	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/message"
 )
 
@@ -29,7 +30,7 @@ func (a *Agent) Prompt(ctx context.Context, req protocol.PromptRequest) (protoco
 		return protocol.PromptResponse{}, notFound("session %s not found", req.SessionID)
 	}
 	ws, _ := a.current()
-	return runTurn(ctx, ws, a.client, s, req, a.completionGrace)
+	return a.runTurn(ctx, ws, s, req)
 }
 
 func (a *Agent) Cancel(_ context.Context, req protocol.CancelRequest) error {
@@ -45,23 +46,7 @@ func cancelTurn(ws Workspace, s *liveSession) {
 	ws.AgentCancel(s.id)
 }
 
-// runTurn starts one run and waits for its RunComplete event.
-//
-// NOTE: ctx ends only when the connection closes. If the run's completion
-// event never arrives, the turn still returns: shortly after the run
-// reports back, or shortly after a cancel. A queued turn behind a busy
-// session has no such signal of its own. It ends when the running turn
-// finishes and hands off to it, when it is cancelled, or when the running
-// turn reports a failure, which clears the queue.
-//
-// NOTE: A failed turn never hands off to its queue, and the prompts in it
-// carry no completion hook, so each one would wait until the editor cancels
-// it. Clearing reports every dropped prompt as cancelled, which ends those
-// waits. It is done only for a run that reported its own failure. A run that
-// failed before it became active may have prompts queued behind another run,
-// and that run still hands off to them. A built-in command that fails, such
-// as a compaction, is treated the same way once the session is idle again.
-func runTurn(ctx context.Context, ws Workspace, c protocol.Client, s *liveSession, req protocol.PromptRequest, grace time.Duration) (protocol.PromptResponse, error) {
+func (a *Agent) runTurn(ctx context.Context, ws Workspace, s *liveSession, req protocol.PromptRequest) (protocol.PromptResponse, error) {
 	// NOTE: The reservation comes first, so a cancel that lands while the
 	// turn is still being set up, or while the run waits on MCP servers, is
 	// recorded against it instead of being dropped.
@@ -81,7 +66,7 @@ func runTurn(ctx context.Context, ws Workspace, c protocol.Client, s *liveSessio
 	}
 	if exp.act != nil {
 		accept.Close()
-		resp, err := runAction(ctx, c, s, exp, cancelsBefore)
+		resp, err := runAction(ctx, a.client, s, exp, cancelsBefore)
 		// NOTE: A failed action never hands off to its queue. If the
 		// session is still busy the action did not own it, so the run that
 		// does will hand off to those prompts and they must stay.
@@ -97,53 +82,47 @@ func runTurn(ctx context.Context, ws Workspace, c protocol.Client, s *liveSessio
 	t := s.expect(runID)
 	defer s.forget(runID)
 
-	runCtx := agent.WithRunCompleteMarker(agent.WithRunID(ctx, runID))
-	runDone := make(chan error, 1)
-	go func() {
-		defer accept.Close()
-		runDone <- ws.AgentRunAccepted(runCtx, accept, s.id, text, attachments...)
-	}()
+	results, err := ws.AgentSubmit(agent.WithRunID(ctx, runID), accept, s.id, text, attachments...)
+	if err != nil {
+		accept.Close()
+		return resultOf(err)
+	}
 
-	var (
-		fallback  func() (protocol.PromptResponse, error)
-		graceDone <-chan time.Time
-		cancelled = t.cancelled
-	)
+	var reconcile chan<- turnEnd
+	var graceDone <-chan time.Time
+	cancelled := t.cancelled
+	terminal := turnEnd{rc: notify.RunComplete{Cancelled: true}}
 	for {
 		select {
 		case end := <-t.done:
-			resp, err := stopReasonOf(end)
-			if err != nil {
+			return stopReasonOf(end)
+		case result, ok := <-results:
+			if !ok {
+				return protocol.PromptResponse{}, internalError("run ended without a result")
+			}
+			if result.SessionID == "" {
+				return resultOf(result.Err)
+			}
+			results = nil
+			terminal = turnEnd{rc: result.RunComplete, finish: result.FinishReason}
+			if terminal.rc.Error != "" && !terminal.rc.Cancelled {
 				ws.AgentClearQueue(s.id)
 			}
-			return resp, err
-		case err := <-runDone:
-			runDone = nil
-			if !agent.RunCompletePublished(runCtx) {
-				if err != nil {
-					return protocol.PromptResponse{}, runError(err)
-				}
-				continue
-			}
-			fallback = func() (protocol.PromptResponse, error) { return resultOf(err) }
-			graceDone = time.After(grace)
+			reconcile = a.completions
+		case reconcile <- terminal:
+			reconcile = nil
 		case <-cancelled:
 			cancelled = nil
-			fallback = func() (protocol.PromptResponse, error) {
-				return protocol.PromptResponse{StopReason: protocol.StopReasonCancelled}, nil
-			}
-			if graceDone == nil {
-				graceDone = time.After(grace)
-			}
 		case <-graceDone:
-			slog.Warn("Run completion not received in time", "session_id", s.id, "run_id", runID)
-			resp, err := fallback()
-			if err != nil {
-				ws.AgentClearQueue(s.id)
-			}
-			return resp, err
+			slog.Warn("Run completion timed out", "session_id", s.id, "run_id", runID)
+			return stopReasonOf(terminal)
 		case <-ctx.Done():
 			return protocol.PromptResponse{}, ctx.Err()
+		case <-a.ctx.Done():
+			return protocol.PromptResponse{}, a.ctx.Err()
+		}
+		if graceDone == nil {
+			graceDone = time.After(a.completionGrace)
 		}
 	}
 }

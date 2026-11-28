@@ -25,7 +25,7 @@ import (
 // that matches no row is this rather than a bare driver error — callers
 // above this package answer 404 on it and must not have to know that
 // the storage underneath is SQL.
-var ErrSessionNotFound = errors.New("session not found")
+var ErrSessionNotFound = db.ErrSessionNotFound
 
 type TodoStatus string
 

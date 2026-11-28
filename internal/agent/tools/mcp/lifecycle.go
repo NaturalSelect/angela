@@ -67,11 +67,11 @@ func reconcile(current config.MCPs, running map[string]ClientInfo) map[string]re
 				// Restart only if the config changed since this attempt
 				// started; otherwise let the in-flight attempt settle so
 				// rapid writes don't pile up overlapping init goroutines.
-				if info.PendingConfig != nil && mcpConfigEqual(*info.PendingConfig, m) {
+				if info.PendingConfig != nil && ConfigEqual(*info.PendingConfig, m) {
 					continue
 				}
 			case StateConnected:
-				if mcpConfigEqual(info.Config, m) {
+				if ConfigEqual(info.Config, m) {
 					continue
 				}
 			}
@@ -134,9 +134,9 @@ func RunningWithDifferentConfig(name string, m config.MCPConfig) bool {
 	}
 	switch info.State {
 	case StateConnected:
-		return !mcpConfigEqual(info.Config, m)
+		return !ConfigEqual(info.Config, m)
 	case StateStarting:
-		return info.PendingConfig != nil && !mcpConfigEqual(*info.PendingConfig, m)
+		return info.PendingConfig != nil && !ConfigEqual(*info.PendingConfig, m)
 	}
 	return false
 }
@@ -246,13 +246,13 @@ func removeServer(name string) {
 	states.Del(name)
 }
 
-// mcpConfigEqual reports whether two MCPConfig values are equal, ignoring
+// ConfigEqual reports whether two MCPConfig values are equal, ignoring
 // the internally-managed OAuthToken field. Field-by-field rather than
 // reflect.DeepEqual so the comparison is explicit about what matters.
 // TestMCPConfigEqualExhaustive guards against drift: it fails at test
 // time if a new field is added to MCPConfig without a decision about
 // whether it participates here.
-func mcpConfigEqual(a, b config.MCPConfig) bool {
+func ConfigEqual(a, b config.MCPConfig) bool {
 	return a.Command == b.Command &&
 		maps.Equal(a.Env, b.Env) &&
 		slices.Equal(a.Args, b.Args) &&

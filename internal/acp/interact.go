@@ -83,7 +83,8 @@ func permissionRequestFor(sessionID, toolCallID string, req permission.Permissio
 			ID: permAllowAlways, Name: "Always allow (this session)", Kind: protocol.PermissionKindAllowAlways,
 		})
 	}
-	options = append(options,
+	options = append(
+		options,
 		protocol.PermissionOption{ID: permReject, Name: "Deny", Kind: protocol.PermissionKindRejectOnce},
 		protocol.PermissionOption{ID: permRejectAlways, Name: "Always deny (this session)", Kind: protocol.PermissionKindRejectAlways},
 	)
@@ -95,9 +96,12 @@ func permissionRequestFor(sessionID, toolCallID string, req permission.Permissio
 }
 
 func (p *pump) onQuestion(ctx context.Context, req question.Request) {
+	if req.Resolved() {
+		return
+	}
 	s, ok := p.route(ctx, req.SessionID)
 	if !ok || !p.elicitForm {
-		p.ws.QuestionCancel()
+		p.ws.QuestionCancel(req.ID)
 		return
 	}
 
@@ -108,57 +112,43 @@ func (p *pump) onQuestion(ctx context.Context, req question.Request) {
 			return
 		}
 		if err == nil && resp.Action == protocol.ElicitActionAccept {
-			p.ws.QuestionAnswer(answersFrom(req.Questions, resp.Values))
+			p.ws.QuestionAnswer(req.ID, answersFrom(req.Questions, resp.Values))
 			return
 		}
-		p.ws.QuestionCancel()
+		p.ws.QuestionCancel(req.ID)
 	}()
 }
 
-// questionGuard tracks the one batch of questions that can be open. The
-// question service lets a new batch replace the old one, and answers carry
-// no batch ID, so an answer to a replaced batch must be discarded.
 type questionGuard struct {
-	mu      sync.Mutex
-	current string
-	cancel  context.CancelFunc
+	mu          sync.Mutex
+	openBatches map[string]context.CancelFunc
 }
 
-// open makes id the current batch and returns a context that ends when the
-// batch is dismissed or replaced.
 func (g *questionGuard) open(parent context.Context, id string) context.Context {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.release()
+	if g.openBatches == nil {
+		g.openBatches = make(map[string]context.CancelFunc)
+	}
 	ctx, cancel := context.WithCancel(parent)
-	g.current, g.cancel = id, cancel
+	g.openBatches[id] = cancel
 	return ctx
 }
 
 func (g *questionGuard) dismissed(id string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.current == id {
-		g.release()
-	}
+	g.claim(id)
 }
 
-// claim reports whether id is still the open batch, and closes it.
 func (g *questionGuard) claim(id string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.current != id {
+	cancel := g.openBatches[id]
+	if cancel == nil {
 		return false
 	}
-	g.release()
+	delete(g.openBatches, id)
+	cancel()
 	return true
-}
-
-func (g *questionGuard) release() {
-	if g.cancel != nil {
-		g.cancel()
-	}
-	g.current, g.cancel = "", nil
 }
 
 // NOTE: Choice questions get a free-text field beside them, which keeps

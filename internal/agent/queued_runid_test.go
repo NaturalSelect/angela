@@ -17,6 +17,64 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestQueuedCompletionSurvivesDroppedBroadcast(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"run", "cancel", "clear", "take", "deleted"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			sa, resolved := testSessionAgent(env, newStagedStreamModel(0), nil, "")
+			a := sa.(*sessionAgent)
+			broker := pubsub.NewBrokerWithOptions[notify.RunComplete](0)
+			t.Cleanup(broker.Shutdown)
+			broker.SetMustDeliverTimeout(time.Millisecond)
+			_ = broker.Subscribe(t.Context())
+			a.runComplete = broker
+			sess, err := env.sessions.Create(t.Context(), "queue")
+			require.NoError(t, err)
+			a.activeRequests.Set(sess.ID, &activeCancel{cancel: func() {}})
+			done := make(chan notify.RunComplete, 1)
+			_, err = a.Run(t.Context(), SessionAgentCall{
+				SessionID:  sess.ID,
+				Agent:      resolved,
+				RunID:      "queued",
+				Prompt:     "queued",
+				onComplete: func(result RunResult) { done <- result.RunComplete },
+			})
+			require.NoError(t, err)
+			require.Empty(t, done)
+			switch action {
+			case "cancel":
+				a.Cancel(sess.ID)
+			case "clear":
+				a.ClearQueue(sess.ID)
+			case "take":
+				require.Len(t, a.TakeQueuedPrompts(sess.ID), 1)
+			case "deleted":
+				require.NoError(t, env.sessions.Delete(t.Context(), sess.ID))
+				a.activeRequests.Del(sess.ID)
+				_, err := a.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "go", Agent: resolved})
+				require.ErrorContains(t, err, "failed to get session")
+			case "run":
+				a.activeRequests.Del(sess.ID)
+				_, err := a.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "go", RunID: "first", Agent: resolved})
+				require.NoError(t, err)
+			}
+			require.Positive(t, broker.MustDeliverDropCount())
+			select {
+			case rc := <-done:
+				require.Equal(t, "queued", rc.RunID)
+				require.Equal(t, action != "run", rc.Cancelled)
+				if action == "run" {
+					require.Equal(t, "done", rc.Text)
+				}
+			default:
+				t.Fatal("queued submission did not receive its own completion")
+			}
+		})
+	}
+}
+
 // gatedStreamModel streams a single text part followed by a clean finish,
 // but blocks the very first Stream call until its gate is released. That
 // lets a test hold a run "active" (past PrepareStep, inside Stream) just

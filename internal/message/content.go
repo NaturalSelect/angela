@@ -328,6 +328,16 @@ func (m *Message) BinaryContent() []BinaryContent {
 	return binaryContents
 }
 
+func (m *Message) HasToolParts() bool {
+	for _, part := range m.Parts {
+		switch part.(type) {
+		case ToolCall, ToolResult:
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Message) ToolCalls() []ToolCall {
 	toolCalls := make([]ToolCall, 0)
 	for _, part := range m.Parts {

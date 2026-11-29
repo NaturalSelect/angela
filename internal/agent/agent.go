@@ -990,6 +990,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	var stepStart time.Time
 	var stepGenDuration time.Duration
 	sanitizedToolCalls := make(map[string]bool)
+	var toolResultWriteErr error
 	// Don't send MaxOutputTokens if 0 — some providers (e.g. LM Studio) reject it
 	var maxOutputTokens *int64
 	if call.MaxOutputTokens > 0 {
@@ -1099,6 +1100,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			callContext = context.WithValue(callContext, tools.MessageIDContextKey, assistantMsg.ID)
 			callContext = context.WithValue(callContext, tools.SupportsImagesContextKey, runModel.CatwalkCfg.SupportsImages)
 			callContext = context.WithValue(callContext, tools.ModelNameContextKey, runModel.CatwalkCfg.Name)
+			clear(sanitizedToolCalls)
 			currentAssistant = &assistantMsg
 			slog.Info(
 				"Model request starting",
@@ -1223,20 +1225,29 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return a.messages.Update(ctx, *currentAssistant)
 		},
 		OnToolResult: func(result fantasy.ToolResultContent) error {
+			if toolResultWriteErr != nil {
+				return toolResultWriteErr
+			}
 			toolResult := a.convertToToolResult(result)
 			if sanitizedToolCalls[result.ToolCallID] {
 				toolResult.Content = "Tool call failed: arguments were not valid JSON. Please check your tool call format and try again."
 				toolResult.IsError = true
 			}
-			// Use parent ctx instead of genCtx to ensure the message is created
-			// even if the request is canceled mid-stream
-			_, createMsgErr := a.messages.Create(ctx, currentAssistant.SessionID, message.CreateMessageParams{
+			// NOTE: Cancellation can precede delivery of a completed batch member.
+			writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancelWrite()
+			_, createMsgErr := a.messages.Create(writeCtx, currentAssistant.SessionID, message.CreateMessageParams{
 				Role: message.Tool,
 				Parts: []message.ContentPart{
 					toolResult,
 				},
 			})
-			return createMsgErr
+			if createMsgErr != nil {
+				// NOTE: Fantasy ignores local result callback errors; stop before the next step.
+				toolResultWriteErr = fmt.Errorf("persisting tool result %q: %w", result.ToolCallID, createMsgErr)
+				cancel()
+			}
+			return toolResultWriteErr
 		},
 		OnStreamFinish: func(usage fantasy.Usage, _ fantasy.FinishReason, _ fantasy.ProviderMetadata) error {
 			if !stepStart.IsZero() {
@@ -1362,6 +1373,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		},
 	})
 
+	if toolResultWriteErr != nil {
+		err = toolResultWriteErr
+	}
 	a.eventPromptResponded(call.SessionID, runModel, time.Since(startTime).Truncate(time.Second))
 
 	if err != nil {
@@ -1421,10 +1435,16 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		// Ensure we finish thinking on error to close the reasoning state.
 		currentAssistant.FinishThinking()
 		toolCalls := currentAssistant.ToolCalls()
-		// INFO: we use the cleanup context here because the genCtx has been cancelled.
-		msgs, createErr := a.messages.List(cleanupCtx, currentAssistant.SessionID)
+		// NOTE: Earlier steps can reuse the same provider call IDs.
+		msgs, createErr := a.messages.ListSince(cleanupCtx, currentAssistant.SessionID, currentAssistant.ID)
 		if createErr != nil {
 			return nil, createErr
+		}
+		persisted := make(map[string]bool)
+		for _, msg := range msgs {
+			for _, tr := range msg.ToolResults() {
+				persisted[tr.ToolCallID] = true
+			}
 		}
 		for _, tc := range toolCalls {
 			if !tc.Finished {
@@ -1437,21 +1457,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				}
 			}
 
-			found := false
-			for _, msg := range msgs {
-				if msg.Role == message.Tool {
-					for _, tr := range msg.ToolResults() {
-						if tr.ToolCallID == tc.ID {
-							found = true
-							break
-						}
-					}
-				}
-				if found {
-					break
-				}
-			}
-			if found {
+			if persisted[tc.ID] {
 				continue
 			}
 			content := "There was an error while executing the tool"

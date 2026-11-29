@@ -30,6 +30,9 @@ type diffPreviewer interface {
 }
 
 func (p *pump) onPermission(ctx context.Context, req permission.PermissionRequest) {
+	if req.Resolved() {
+		return
+	}
 	s, ok := p.route(ctx, req.SessionID)
 	if !ok {
 		p.ws.PermissionDeny(req)
@@ -45,7 +48,19 @@ func (p *pump) onPermission(ctx context.Context, req permission.PermissionReques
 	}
 
 	go func() {
-		resp, err := p.client.RequestPermission(ctx, permissionRequestFor(s.id, toolCallID, req, p.cwd))
+		askCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go func() {
+			select {
+			case <-req.Done:
+				cancel()
+			case <-askCtx.Done():
+			}
+		}()
+		resp, err := p.client.RequestPermission(askCtx, permissionRequestFor(s.id, toolCallID, req, p.cwd))
+		if req.Resolved() {
+			return
+		}
 		switch {
 		case err != nil || resp.Cancelled:
 			p.ws.PermissionDeny(req)

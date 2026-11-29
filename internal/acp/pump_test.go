@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 
@@ -37,6 +38,43 @@ func (h *harness) publishPermission(req permission.PermissionRequest) {
 
 func (h *harness) publishQuestion(req question.Request) {
 	h.ws.publish(pubsub.Event[question.Request]{Type: pubsub.CreatedEvent, Payload: req})
+}
+
+type waitingPermissionClient struct {
+	protocol.Client
+	started  chan string
+	finished chan string
+}
+
+func (c waitingPermissionClient) RequestPermission(ctx context.Context, r protocol.PermissionRequest) (protocol.PermissionResponse, error) {
+	c.started <- r.ToolCall.ID
+	<-ctx.Done()
+	c.finished <- r.ToolCall.ID
+	return protocol.PermissionResponse{}, ctx.Err()
+}
+
+func TestPumpSkipsResolvedPermission(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		client := waitingPermissionClient{Client: &fakeClient{}, started: make(chan string, 2), finished: make(chan string, 2)}
+		ws := newFakeWorkspace()
+		p := pump{ws: ws, reg: newRegistry(), client: client}
+		p.reg.add("s")
+		closed := make(chan struct{})
+		close(closed)
+		done := make(chan struct{})
+		p.onPermission(t.Context(), permission.PermissionRequest{ID: "retired", SessionID: "s", ToolCallID: "first", Done: closed})
+		p.onPermission(t.Context(), permission.PermissionRequest{ID: "pending", SessionID: "s", ToolCallID: "second", Done: done})
+		synctest.Wait()
+		require.Len(t, client.started, 1)
+		require.Equal(t, "second", <-client.started)
+		require.Empty(t, client.finished)
+		close(done)
+		synctest.Wait()
+		require.Len(t, client.finished, 1)
+		require.Equal(t, "second", <-client.finished)
+		require.Empty(t, ws.denied, "a retired prompt must not be denied again by the editor")
+	})
 }
 
 func TestPumpMessages(t *testing.T) {

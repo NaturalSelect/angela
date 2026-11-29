@@ -345,12 +345,14 @@ func (m *UI) queuePermissionRequest(perm permission.PermissionRequest) tea.Cmd {
 // nextPermissionRequest opens the next queued permission request, if
 // any, once the current one has been answered or otherwise dismissed.
 func (m *UI) nextPermissionRequest() tea.Cmd {
-	if len(m.pendingPermissions) == 0 {
-		return nil
+	for len(m.pendingPermissions) > 0 {
+		next := m.pendingPermissions[0]
+		m.pendingPermissions = slices.Delete(m.pendingPermissions, 0, 1)
+		if !next.Resolved() {
+			return m.openPermissionsDialog(next)
+		}
 	}
-	next := m.pendingPermissions[0]
-	m.pendingPermissions = m.pendingPermissions[1:]
-	return m.openPermissionsDialog(next)
+	return nil
 }
 
 // openBatchFormDialog activates a tabbed multi-question form in

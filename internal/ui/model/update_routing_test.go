@@ -675,7 +675,7 @@ func TestUpdate_PermissionNotificationEvent_ClosesMatchingDialog(t *testing.T) {
 	require.True(t, m.dialog.ContainsDialog(dialog.PermissionsID))
 
 	m.Update(pubsub.Event[permission.PermissionNotification]{
-		Payload: permission.PermissionNotification{ToolCallID: "t1", Granted: true},
+		Payload: permission.PermissionNotification{RequestID: perm.ID, ToolCallID: "t1", Granted: true},
 	})
 
 	require.False(t, m.dialog.ContainsDialog(dialog.PermissionsID))

@@ -58,6 +58,20 @@ func (mr *MockSessionServiceMockRecorder) AddCost(ctx, sessionID, delta any) *go
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddCost", reflect.TypeOf((*MockSessionService)(nil).AddCost), ctx, sessionID, delta)
 }
 
+// ClearSummaryIfMatches mocks base method.
+func (m *MockSessionService) ClearSummaryIfMatches(ctx context.Context, id, summaryMessageID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClearSummaryIfMatches", ctx, id, summaryMessageID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ClearSummaryIfMatches indicates an expected call of ClearSummaryIfMatches.
+func (mr *MockSessionServiceMockRecorder) ClearSummaryIfMatches(ctx, id, summaryMessageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearSummaryIfMatches", reflect.TypeOf((*MockSessionService)(nil).ClearSummaryIfMatches), ctx, id, summaryMessageID)
+}
+
 // Create mocks base method.
 func (m *MockSessionService) Create(ctx context.Context, title string) (session.Session, error) {
 	m.ctrl.T.Helper()
@@ -289,4 +303,18 @@ func (m *MockSessionService) UpdateTitleAndUsage(ctx context.Context, sessionID,
 func (mr *MockSessionServiceMockRecorder) UpdateTitleAndUsage(ctx, sessionID, title, promptTokens, completionTokens, cost any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateTitleAndUsage", reflect.TypeOf((*MockSessionService)(nil).UpdateTitleAndUsage), ctx, sessionID, title, promptTokens, completionTokens, cost)
+}
+
+// UpdateTodos mocks base method.
+func (m *MockSessionService) UpdateTodos(ctx context.Context, id string, todos []session.Todo) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateTodos", ctx, id, todos)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpdateTodos indicates an expected call of UpdateTodos.
+func (mr *MockSessionServiceMockRecorder) UpdateTodos(ctx, id, todos any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateTodos", reflect.TypeOf((*MockSessionService)(nil).UpdateTodos), ctx, id, todos)
 }

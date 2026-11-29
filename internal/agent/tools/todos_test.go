@@ -12,6 +12,41 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
+type todoSessionReader struct {
+	session.Service
+	afterRead func(session.Session)
+}
+
+func (s todoSessionReader) Get(ctx context.Context, id string) (session.Session, error) {
+	snapshot, err := s.Service.Get(ctx, id)
+	if err == nil {
+		s.afterRead(snapshot)
+	}
+	return snapshot, err
+}
+
+func TestTodosToolPreservesBackgroundUpdates(t *testing.T) {
+	t.Parallel()
+	env := newReportEnv(t)
+	id := env.newSession(t, "test")
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, id)
+	tool := NewTodosTool(todoSessionReader{env.sessions, func(sess session.Session) {
+		sess.SummaryMessageID = "background-summary"
+		_, err := env.sessions.Save(ctx, sess)
+		require.NoError(t, err)
+		require.NoError(t, env.sessions.AddCost(ctx, id, 0.75))
+	}})
+
+	resp, err := tool.Run(ctx, fantasy.ToolCall{Input: `{"todos":[{"content":"new task","status":"pending"}]}`})
+	require.NoError(t, err)
+	require.False(t, resp.IsError)
+	after, err := env.sessions.Get(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, []session.Todo{{Content: "new task", Status: session.TodoStatusPending}}, after.Todos)
+	require.Equal(t, 0.75, after.Cost)
+	require.Equal(t, "background-summary", after.SummaryMessageID)
+}
+
 // TestTodosTool_RequiresSession pins that a call outside a session
 // fails fast with a tool-error result rather than reaching the
 // session store at all.
@@ -51,7 +86,6 @@ func TestTodosTool_InvalidStatus(t *testing.T) {
 
 	sessions := NewMockSessionService(gomock.NewController(t))
 	sessions.EXPECT().Get(gomock.Any(), "session-1").Return(session.Session{ID: "session-1"}, nil)
-	// No Save expectation: it must not be called.
 
 	tool := NewTodosTool(sessions)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session-1")
@@ -72,7 +106,7 @@ func TestTodosTool_SaveError(t *testing.T) {
 
 	sessions := NewMockSessionService(gomock.NewController(t))
 	sessions.EXPECT().Get(gomock.Any(), "session-1").Return(session.Session{ID: "session-1"}, nil)
-	sessions.EXPECT().Save(gomock.Any(), gomock.Any()).Return(session.Session{}, errors.New("disk full"))
+	sessions.EXPECT().UpdateTodos(gomock.Any(), "session-1", gomock.Any()).Return(errors.New("disk full"))
 
 	tool := NewTodosTool(sessions)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session-1")
@@ -94,9 +128,7 @@ func TestTodosTool_CreateNewList(t *testing.T) {
 
 	sessions := NewMockSessionService(gomock.NewController(t))
 	sessions.EXPECT().Get(gomock.Any(), "session-1").Return(session.Session{ID: "session-1"}, nil)
-	sessions.EXPECT().Save(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, s session.Session) (session.Session, error) { return s, nil },
-	)
+	sessions.EXPECT().UpdateTodos(gomock.Any(), "session-1", gomock.Any()).Return(nil)
 
 	tool := NewTodosTool(sessions)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session-1")
@@ -131,9 +163,7 @@ func TestTodosTool_JustCompletedTransition(t *testing.T) {
 		ID:    "session-1",
 		Todos: []session.Todo{{Content: "write tests", Status: session.TodoStatusInProgress}},
 	}, nil)
-	sessions.EXPECT().Save(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, s session.Session) (session.Session, error) { return s, nil },
-	)
+	sessions.EXPECT().UpdateTodos(gomock.Any(), "session-1", gomock.Any()).Return(nil)
 
 	tool := NewTodosTool(sessions)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session-1")
@@ -166,9 +196,7 @@ func TestTodosTool_JustStartedOnlyOnTransition(t *testing.T) {
 		ID:    "session-1",
 		Todos: []session.Todo{{Content: "write tests", Status: session.TodoStatusInProgress}},
 	}, nil)
-	sessions.EXPECT().Save(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, s session.Session) (session.Session, error) { return s, nil },
-	)
+	sessions.EXPECT().UpdateTodos(gomock.Any(), "session-1", gomock.Any()).Return(nil)
 
 	tool := NewTodosTool(sessions)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session-1")

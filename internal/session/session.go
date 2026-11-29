@@ -135,6 +135,8 @@ type Service interface {
 	// creation order.
 	ListChildren(ctx context.Context, parentSessionID string) ([]Session, error)
 	Save(ctx context.Context, session Session) (Session, error)
+	UpdateTodos(ctx context.Context, id string, todos []Todo) error
+	ClearSummaryIfMatches(ctx context.Context, id, summaryMessageID string) error
 	UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error
 	AddCost(ctx context.Context, sessionID string, delta float64) error
 	UpdateActiveAgent(ctx context.Context, id string, state config.ActiveAgentState) error
@@ -344,6 +346,39 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 	return session, nil
 }
 
+func (s *service) UpdateTodos(ctx context.Context, id string, todos []Todo) error {
+	data, err := marshalTodos(todos)
+	if err != nil {
+		return fmt.Errorf("marshal session todos: %w", err)
+	}
+	rows, err := s.q.UpdateSessionTodos(ctx, db.UpdateSessionTodosParams{
+		ID:    id,
+		Todos: sql.NullString{String: data, Valid: data != ""},
+	})
+	if err != nil {
+		return fmt.Errorf("update session todos: %w", err)
+	}
+	if rows == 0 {
+		return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+	}
+	s.publishSessionUpdate(ctx, id)
+	return nil
+}
+
+func (s *service) ClearSummaryIfMatches(ctx context.Context, id, summaryMessageID string) error {
+	rows, err := s.q.ClearSessionSummaryIfMatches(ctx, db.ClearSessionSummaryIfMatchesParams{
+		ID:               id,
+		SummaryMessageID: sql.NullString{String: summaryMessageID, Valid: true},
+	})
+	if err != nil {
+		return fmt.Errorf("clear session summary: %w", err)
+	}
+	if rows > 0 {
+		s.publishSessionUpdate(ctx, id)
+	}
+	return nil
+}
+
 // UpdateTitleAndUsage updates only the title and usage fields atomically.
 // This is safer than fetching, modifying, and saving the entire session.
 func (s *service) UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error {
@@ -425,14 +460,13 @@ func (s *service) SetThinkingStartedAt(ctx context.Context, id string, at time.T
 	return nil
 }
 
-// Rename updates only the title of a session without touching updated_at or
-// usage fields.
 func (s *service) Rename(ctx context.Context, id string, title string) error {
-	if err := s.q.RenameSession(ctx, db.RenameSessionParams{
-		ID:    id,
-		Title: title,
-	}); err != nil {
-		return err
+	rows, err := s.q.RenameSession(ctx, db.RenameSessionParams{ID: id, Title: title})
+	if err != nil {
+		return fmt.Errorf("rename session: %w", err)
+	}
+	if rows == 0 {
+		return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
 	}
 	s.publishSessionUpdate(ctx, id)
 	return nil

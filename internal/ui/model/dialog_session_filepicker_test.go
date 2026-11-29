@@ -1,7 +1,6 @@
 package model
 
 import (
-	"context"
 	"errors"
 	"os"
 	"testing"
@@ -232,8 +231,6 @@ func TestSessionsDialog_RenameEmptyTitleIsNoOp(t *testing.T) {
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
 	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1", Title: "One"}}, nil)
-	// No SaveSession expectation: the rename input starts empty, and
-	// confirming with nothing typed must be a silent no-op.
 
 	openSessions(t, m)
 	m.dialog.Update(ctrlKey('r'))
@@ -247,7 +244,6 @@ func TestSessionsDialog_RenameWhitespaceOnlyIsNoOp(t *testing.T) {
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
 	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1", Title: "One"}}, nil)
-	// No SaveSession expectation: TrimSpace must reduce this to empty.
 
 	openSessions(t, m)
 	m.dialog.Update(ctrlKey('r'))
@@ -262,12 +258,7 @@ func TestSessionsDialog_RenameConfirmSavesTrimmedTitle(t *testing.T) {
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
 	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1", Title: "Old"}}, nil)
-	ws.EXPECT().SaveSession(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, sess session.Session) (session.Session, error) {
-			require.Equal(t, "s1", sess.ID)
-			require.Equal(t, "New Title", sess.Title)
-			return sess, nil
-		})
+	ws.EXPECT().RenameSession(gomock.Any(), "s1", "New Title").Return(nil)
 
 	openSessions(t, m)
 	m.dialog.Update(ctrlKey('r'))
@@ -286,7 +277,7 @@ func TestSessionsDialog_RenameConfirmWorkspaceErrorSurfaces(t *testing.T) {
 	m := newDialogUI(t, ws)
 	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1", Title: "Old"}}, nil)
 	boom := errors.New("rename failed: conflict")
-	ws.EXPECT().SaveSession(gomock.Any(), gomock.Any()).Return(session.Session{}, boom)
+	ws.EXPECT().RenameSession(gomock.Any(), "s1", "Renamed").Return(boom)
 
 	openSessions(t, m)
 	m.dialog.Update(ctrlKey('r'))
@@ -307,7 +298,6 @@ func TestSessionsDialog_RenameCancelDiscardsInput(t *testing.T) {
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
 	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1", Title: "One"}}, nil)
-	// No SaveSession expectation: cancelling must never save.
 
 	openSessions(t, m)
 	m.dialog.Update(ctrlKey('r'))

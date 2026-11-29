@@ -94,9 +94,7 @@ func NewTodosTool(sessions session.Service) fantasy.AgentTool {
 				}
 			}
 
-			currentSession.Todos = todos
-			_, err = sessions.Save(ctx, currentSession)
-			if err != nil {
+			if err := sessions.UpdateTodos(ctx, sessionID, todos); err != nil {
 				return FailErr("failed to save todos", err)
 			}
 

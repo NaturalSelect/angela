@@ -240,7 +240,9 @@ func TestRenameSession(t *testing.T) {
 	created, err := q.CreateSession(t.Context(), CreateSessionParams{ID: "sess-rename", Title: "before", Cost: 2})
 	require.NoError(t, err)
 
-	require.NoError(t, q.RenameSession(t.Context(), RenameSessionParams{ID: created.ID, Title: "after"}))
+	rows, err := q.RenameSession(t.Context(), RenameSessionParams{ID: created.ID, Title: "after"})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, rows)
 
 	got, err := q.GetSessionByID(t.Context(), created.ID)
 	require.NoError(t, err)

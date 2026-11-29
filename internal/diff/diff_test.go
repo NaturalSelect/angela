@@ -23,6 +23,13 @@ func TestGenerateDiff(t *testing.T) {
 		require.Equal(t, 1, removals)  // "line2"
 	})
 
+	t.Run("counts content that resembles file headers", func(t *testing.T) {
+		t.Parallel()
+		_, additions, removals := GenerateDiff("--old\n", "++new\n", "f.txt")
+		require.Equal(t, 1, additions)
+		require.Equal(t, 1, removals)
+	})
+
 	t.Run("strips leading slash from filename", func(t *testing.T) {
 		t.Parallel()
 		unified, _, _ := GenerateDiff("a\n", "b\n", "/abs/path.txt")

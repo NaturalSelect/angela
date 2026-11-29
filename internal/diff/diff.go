@@ -17,10 +17,15 @@ func GenerateDiff(beforeContent, afterContent, fileName string) (string, int, in
 	)
 
 	lines := strings.SplitSeq(unified, "\n")
+	inHunk := false
 	for line := range lines {
-		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+		if !inHunk {
+			inHunk = strings.HasPrefix(line, "@@")
+			continue
+		}
+		if strings.HasPrefix(line, "+") {
 			additions++
-		} else if strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---") {
+		} else if strings.HasPrefix(line, "-") {
 			removals++
 		}
 	}

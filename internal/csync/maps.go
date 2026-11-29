@@ -94,15 +94,21 @@ func (m *Map[K, V]) Len() int {
 	return len(m.inner)
 }
 
-// GetOrSet gets and returns the key if it exists, otherwise, it executes the
-// given function, set its return value for the given key, and returns it.
+// GetOrSet returns the stored value, computing a candidate outside the lock
+// on a miss. Concurrent callers may run fn more than once; candidates that
+// lose to an already stored value are discarded.
 func (m *Map[K, V]) GetOrSet(key K, fn func() V) V {
 	got, ok := m.Get(key)
 	if ok {
 		return got
 	}
 	value := fn()
-	m.Set(key, value)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if got, ok := m.inner[key]; ok {
+		return got
+	}
+	m.inner[key] = value
 	return value
 }
 

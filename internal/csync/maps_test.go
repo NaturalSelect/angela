@@ -117,6 +117,35 @@ func TestMap_GetOrSet(t *testing.T) {
 	require.Equal(t, 1, m.Len())
 }
 
+func TestMap_GetOrSetConcurrentMiss(t *testing.T) {
+	t.Parallel()
+
+	const workers = 8
+	m := NewMap[string, *int]()
+	var entered sync.WaitGroup
+	entered.Add(workers)
+	release := make(chan struct{})
+	results := make(chan *int, workers)
+	for range workers {
+		go func() {
+			results <- m.GetOrSet("key", func() *int {
+				entered.Done()
+				<-release
+				return new(int)
+			})
+		}()
+	}
+	entered.Wait()
+	close(release)
+	first := <-results
+	for range workers - 1 {
+		require.Same(t, first, <-results)
+	}
+	stored, ok := m.Get("key")
+	require.True(t, ok)
+	require.Same(t, first, stored)
+}
+
 func TestMap_Get(t *testing.T) {
 	t.Parallel()
 

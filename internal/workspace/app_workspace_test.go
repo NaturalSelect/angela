@@ -289,28 +289,23 @@ func TestAppWorkspace_ListSessions(t *testing.T) {
 	})
 }
 
-func TestAppWorkspace_SaveSession(t *testing.T) {
+func TestAppWorkspace_RenameSession(t *testing.T) {
 	t.Parallel()
 
 	t.Run("success", func(t *testing.T) {
 		t.Parallel()
 		fx := newAWFixture(t)
-		in := session.Session{ID: "s1", Title: "old"}
-		want := session.Session{ID: "s1", Title: "new"}
-		fx.sessions.EXPECT().Save(gomock.Any(), in).Return(want, nil)
-
-		got, err := fx.ws.SaveSession(t.Context(), in)
-		require.NoError(t, err)
-		require.Equal(t, want, got)
+		fx.sessions.EXPECT().Rename(gomock.Any(), "s1", "new").Return(nil)
+		require.NoError(t, fx.ws.RenameSession(t.Context(), "s1", "new"))
 	})
 
 	t.Run("propagates service error", func(t *testing.T) {
 		t.Parallel()
 		fx := newAWFixture(t)
-		boom := errors.New("save failed")
-		fx.sessions.EXPECT().Save(gomock.Any(), gomock.Any()).Return(session.Session{}, boom)
+		boom := errors.New("rename failed")
+		fx.sessions.EXPECT().Rename(gomock.Any(), "s1", "new").Return(boom)
 
-		_, err := fx.ws.SaveSession(t.Context(), session.Session{ID: "s1"})
+		err := fx.ws.RenameSession(t.Context(), "s1", "new")
 		require.ErrorIs(t, err, boom)
 	})
 }

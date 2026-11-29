@@ -52,6 +52,18 @@ func TestEstimatedUsageStateSurvivesFetchModifySave(t *testing.T) {
 	require.True(t, refetched.EstimatedUsage)
 }
 
+func TestPartialUpdatesReportMissingSession(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := t.TempDir()
+	conn, err := db.Connect(ctx, dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Release(dir)) })
+	sessions := NewService(db.New(conn), conn)
+	require.ErrorIs(t, sessions.Rename(ctx, "missing", "title"), ErrSessionNotFound)
+	require.ErrorIs(t, sessions.UpdateTodos(ctx, "missing", nil), ErrSessionNotFound)
+}
+
 func TestEstimatedUsageStateCanBeClearedByExplicitSave(t *testing.T) {
 	dataDir := t.TempDir()
 	t.Cleanup(func() {

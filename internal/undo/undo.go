@@ -340,9 +340,7 @@ func (s *service) clearDanglingSummary(ctx context.Context, sessionID string, p 
 	if sess.SummaryMessageID == "" || !p.deletedMessageIDs[sess.SummaryMessageID] {
 		return nil
 	}
-	sess.SummaryMessageID = ""
-	_, err = s.sessions.Save(ctx, sess)
-	return err
+	return s.sessions.ClearSummaryIfMatches(ctx, sessionID, sess.SummaryMessageID)
 }
 
 // resolve computes the turn plan for sessionID and checks every file

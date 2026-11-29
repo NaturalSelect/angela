@@ -376,24 +376,19 @@ func (s *Session) confirmRenameSession() Action {
 	if newTitle == "" {
 		return nil
 	}
-	session := sessionItem.Session
-	session.Title = newTitle
-	s.updateSession(session)
-	return ActionCmd{s.updateSessionCmd(session)}
-}
-
-func (s *Session) updateSession(session session.Session) {
-	for existingID, sess := range s.sessions {
-		if sess.ID == session.ID {
-			s.sessions[existingID] = session
+	id := sessionItem.ID()
+	for i, sess := range s.sessions {
+		if sess.ID == id {
+			s.sessions[i].Title = newTitle
 			break
 		}
 	}
+	return ActionCmd{s.renameSessionCmd(id, newTitle)}
 }
 
-func (s *Session) updateSessionCmd(session session.Session) tea.Cmd {
+func (s *Session) renameSessionCmd(id, title string) tea.Cmd {
 	return func() tea.Msg {
-		_, err := s.com.Workspace.SaveSession(context.TODO(), session)
+		err := s.com.Workspace.RenameSession(context.TODO(), id, title)
 		if err != nil {
 			return util.NewErrorMsg(err)
 		}

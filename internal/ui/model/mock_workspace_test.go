@@ -1265,6 +1265,20 @@ func (mr *MockWorkspaceMockRecorder) RemoveConfigField(scope, key any) *gomock.C
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RemoveConfigField", reflect.TypeOf((*MockWorkspace)(nil).RemoveConfigField), scope, key)
 }
 
+// RenameSession mocks base method.
+func (m *MockWorkspace) RenameSession(ctx context.Context, sessionID, title string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RenameSession", ctx, sessionID, title)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RenameSession indicates an expected call of RenameSession.
+func (mr *MockWorkspaceMockRecorder) RenameSession(ctx, sessionID, title any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RenameSession", reflect.TypeOf((*MockWorkspace)(nil).RenameSession), ctx, sessionID, title)
+}
+
 // Resolver mocks base method.
 func (m *MockWorkspace) Resolver() config.VariableResolver {
 	m.ctrl.T.Helper()
@@ -1291,21 +1305,6 @@ func (m *MockWorkspace) SandboxContainerGrants() sandbox.ContainerGrants {
 func (mr *MockWorkspaceMockRecorder) SandboxContainerGrants() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SandboxContainerGrants", reflect.TypeOf((*MockWorkspace)(nil).SandboxContainerGrants))
-}
-
-// SaveSession mocks base method.
-func (m *MockWorkspace) SaveSession(ctx context.Context, sess session.Session) (session.Session, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "SaveSession", ctx, sess)
-	ret0, _ := ret[0].(session.Session)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// SaveSession indicates an expected call of SaveSession.
-func (mr *MockWorkspaceMockRecorder) SaveSession(ctx, sess any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SaveSession", reflect.TypeOf((*MockWorkspace)(nil).SaveSession), ctx, sess)
 }
 
 // SessionEnvNames mocks base method.

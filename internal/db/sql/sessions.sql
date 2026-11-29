@@ -99,7 +99,17 @@ SET
 WHERE id = ?;
 
 
--- name: RenameSession :exec
+-- name: UpdateSessionTodos :execrows
+UPDATE sessions
+SET todos = ?
+WHERE id = ?;
+
+-- name: ClearSessionSummaryIfMatches :execrows
+UPDATE sessions
+SET summary_message_id = NULL
+WHERE id = ? AND summary_message_id = ?;
+
+-- name: RenameSession :execrows
 UPDATE sessions
 SET
     title = ?

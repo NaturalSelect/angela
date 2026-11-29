@@ -619,6 +619,47 @@ func TestUndoRefusesMissingBranchBase(t *testing.T) {
 	require.ErrorIs(t, err, message.ErrCursorNotFound)
 }
 
+type undoSummarySnapshot struct {
+	session.Service
+	snapshot session.Session
+}
+
+func (s undoSummarySnapshot) Get(context.Context, string) (session.Session, error) {
+	return s.snapshot, nil
+}
+
+func TestClearDanglingSummaryPreservesBackgroundUpdates(t *testing.T) {
+	t.Parallel()
+	for _, currentSummary := range []string{"deleted", "replacement"} {
+		t.Run(currentSummary, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			ctx := t.Context()
+			id := f.newSession(t)
+			sess, err := f.sessions.Get(ctx, id)
+			require.NoError(t, err)
+			sess.SummaryMessageID = "deleted"
+			snapshot, err := f.sessions.Save(ctx, sess)
+			require.NoError(t, err)
+			sess.SummaryMessageID = currentSummary
+			_, err = f.sessions.Save(ctx, sess)
+			require.NoError(t, err)
+			require.NoError(t, f.sessions.AddCost(ctx, id, 0.75))
+
+			s := &service{sessions: undoSummarySnapshot{f.sessions, snapshot}}
+			require.NoError(t, s.clearDanglingSummary(ctx, id, turnPlan{deletedMessageIDs: map[string]bool{"deleted": true}}))
+			after, err := f.sessions.Get(ctx, id)
+			require.NoError(t, err)
+			if currentSummary == "deleted" {
+				require.Empty(t, after.SummaryMessageID)
+			} else {
+				require.Equal(t, currentSummary, after.SummaryMessageID)
+			}
+			require.Equal(t, 0.75, after.Cost)
+		})
+	}
+}
+
 func TestUndoRejectsAStaleCutMessageID(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

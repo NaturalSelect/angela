@@ -27,6 +27,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.addSessionCostStmt, err = db.PrepareContext(ctx, addSessionCost); err != nil {
 		return nil, fmt.Errorf("error preparing query AddSessionCost: %w", err)
 	}
+	if q.clearSessionSummaryIfMatchesStmt, err = db.PrepareContext(ctx, clearSessionSummaryIfMatches); err != nil {
+		return nil, fmt.Errorf("error preparing query ClearSessionSummaryIfMatches: %w", err)
+	}
 	if q.createFileStmt, err = db.PrepareContext(ctx, createFile); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateFile: %w", err)
 	}
@@ -174,6 +177,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.updateSessionTitleAndUsageStmt, err = db.PrepareContext(ctx, updateSessionTitleAndUsage); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateSessionTitleAndUsage: %w", err)
 	}
+	if q.updateSessionTodosStmt, err = db.PrepareContext(ctx, updateSessionTodos); err != nil {
+		return nil, fmt.Errorf("error preparing query UpdateSessionTodos: %w", err)
+	}
 	return &q, nil
 }
 
@@ -182,6 +188,11 @@ func (q *Queries) Close() error {
 	if q.addSessionCostStmt != nil {
 		if cerr := q.addSessionCostStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing addSessionCostStmt: %w", cerr)
+		}
+	}
+	if q.clearSessionSummaryIfMatchesStmt != nil {
+		if cerr := q.clearSessionSummaryIfMatchesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing clearSessionSummaryIfMatchesStmt: %w", cerr)
 		}
 	}
 	if q.createFileStmt != nil {
@@ -429,6 +440,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing updateSessionTitleAndUsageStmt: %w", cerr)
 		}
 	}
+	if q.updateSessionTodosStmt != nil {
+		if cerr := q.updateSessionTodosStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing updateSessionTodosStmt: %w", cerr)
+		}
+	}
 	return err
 }
 
@@ -469,6 +485,7 @@ type Queries struct {
 	db                                   DBTX
 	tx                                   *sql.Tx
 	addSessionCostStmt                   *sql.Stmt
+	clearSessionSummaryIfMatchesStmt     *sql.Stmt
 	createFileStmt                       *sql.Stmt
 	createGeneratedImageStmt             *sql.Stmt
 	createMessageStmt                    *sql.Stmt
@@ -518,6 +535,7 @@ type Queries struct {
 	updateSessionStmt                    *sql.Stmt
 	updateSessionActiveAgentStmt         *sql.Stmt
 	updateSessionTitleAndUsageStmt       *sql.Stmt
+	updateSessionTodosStmt               *sql.Stmt
 }
 
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
@@ -525,6 +543,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		db:                                   tx,
 		tx:                                   tx,
 		addSessionCostStmt:                   q.addSessionCostStmt,
+		clearSessionSummaryIfMatchesStmt:     q.clearSessionSummaryIfMatchesStmt,
 		createFileStmt:                       q.createFileStmt,
 		createGeneratedImageStmt:             q.createGeneratedImageStmt,
 		createMessageStmt:                    q.createMessageStmt,
@@ -574,5 +593,6 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		updateSessionStmt:                    q.updateSessionStmt,
 		updateSessionActiveAgentStmt:         q.updateSessionActiveAgentStmt,
 		updateSessionTitleAndUsageStmt:       q.updateSessionTitleAndUsageStmt,
+		updateSessionTodosStmt:               q.updateSessionTodosStmt,
 	}
 }

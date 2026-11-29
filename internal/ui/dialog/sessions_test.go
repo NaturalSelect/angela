@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NaturalSelect/angela/internal/app"
+	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
@@ -23,8 +25,7 @@ type sessionsWorkspace struct {
 
 	deleteErr     error
 	deletedIDs    []string
-	saveErr       error
-	saved         []session.Session
+	renamed       map[string]string
 	agentReady    bool
 	busySessionID string
 }
@@ -34,9 +35,9 @@ func (w *sessionsWorkspace) DeleteSession(_ context.Context, id string) error {
 	return w.deleteErr
 }
 
-func (w *sessionsWorkspace) SaveSession(_ context.Context, sess session.Session) (session.Session, error) {
-	w.saved = append(w.saved, sess)
-	return sess, w.saveErr
+func (w *sessionsWorkspace) RenameSession(_ context.Context, id, title string) error {
+	w.renamed[id] = title
+	return nil
 }
 
 func (w *sessionsWorkspace) AgentIsReady() bool { return w.agentReady }
@@ -48,7 +49,7 @@ func (w *sessionsWorkspace) AgentIsSessionBusy(id string) bool { return id == w.
 func newTestSessions(t *testing.T, sessions []session.Session, selectedID string) (*Session, *sessionsWorkspace) {
 	t.Helper()
 	s := styles.CharmtonePantera()
-	ws := &sessionsWorkspace{agentReady: true}
+	ws := &sessionsWorkspace{agentReady: true, renamed: make(map[string]string)}
 	com := &common.Common{Styles: &s, Workspace: ws}
 	return NewSessions(com, selectedID, sessions), ws
 }
@@ -234,9 +235,7 @@ func TestSessions_HandleMsg_RenameFlow(t *testing.T) {
 		require.True(t, ok)
 		resp.Cmd()
 		require.Equal(t, sessionsModeNormal, d.sessionsMode)
-		require.Len(t, ws.saved, 1)
-		require.Equal(t, "s1", ws.saved[0].ID)
-		require.Equal(t, "Renamed", ws.saved[0].Title)
+		require.Equal(t, map[string]string{"s1": "Renamed"}, ws.renamed)
 	})
 
 	t.Run("confirming a blank title saves nothing", func(t *testing.T) {
@@ -246,7 +245,7 @@ func TestSessions_HandleMsg_RenameFlow(t *testing.T) {
 
 		action := d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
 		require.Nil(t, action)
-		require.Empty(t, ws.saved)
+		require.Empty(t, ws.renamed)
 		require.Equal(t, sessionsModeNormal, d.sessionsMode)
 	})
 
@@ -259,8 +258,40 @@ func TestSessions_HandleMsg_RenameFlow(t *testing.T) {
 		action := d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEscape})
 		require.Nil(t, action)
 		require.Equal(t, sessionsModeNormal, d.sessionsMode)
-		require.Empty(t, ws.saved)
+		require.Empty(t, ws.renamed)
 	})
+}
+
+func TestSessionsRenamePreservesBackgroundUpdates(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := t.TempDir()
+	conn, err := db.Connect(ctx, dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Release(dir)) })
+	sessions := session.NewService(db.New(conn), conn)
+	before, err := sessions.Create(ctx, "old title")
+	require.NoError(t, err)
+	sty := styles.CharmtonePantera()
+	ws := workspace.NewAppWorkspace(&app.App{Sessions: sessions}, nil)
+	d := NewSessions(&common.Common{Styles: &sty, Workspace: ws}, before.ID, []session.Session{before})
+	d.HandleMsg(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	d.HandleMsg(tea.KeyPressMsg{Code: 'N', Text: "New title"})
+
+	before.SummaryMessageID = "background-summary"
+	before.Todos = []session.Todo{{Content: "keep me", Status: session.TodoStatusPending}}
+	_, err = sessions.Save(ctx, before)
+	require.NoError(t, err)
+	require.NoError(t, sessions.AddCost(ctx, before.ID, 0.75))
+
+	action := d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}).(ActionCmd)
+	require.Nil(t, action.Cmd())
+	after, err := sessions.Get(ctx, before.ID)
+	require.NoError(t, err)
+	require.Equal(t, "New title", after.Title)
+	require.Equal(t, 0.75, after.Cost)
+	require.Equal(t, before.SummaryMessageID, after.SummaryMessageID)
+	require.Equal(t, before.Todos, after.Todos)
 }
 
 // TestSessions_Draw covers the visible content in every mode: normal,

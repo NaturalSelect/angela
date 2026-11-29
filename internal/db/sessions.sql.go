@@ -30,6 +30,25 @@ func (q *Queries) AddSessionCost(ctx context.Context, arg AddSessionCostParams) 
 	return result.RowsAffected()
 }
 
+const clearSessionSummaryIfMatches = `-- name: ClearSessionSummaryIfMatches :execrows
+UPDATE sessions
+SET summary_message_id = NULL
+WHERE id = ? AND summary_message_id = ?
+`
+
+type ClearSessionSummaryIfMatchesParams struct {
+	ID               string         `json:"id"`
+	SummaryMessageID sql.NullString `json:"summary_message_id"`
+}
+
+func (q *Queries) ClearSessionSummaryIfMatches(ctx context.Context, arg ClearSessionSummaryIfMatchesParams) (int64, error) {
+	result, err := q.exec(ctx, q.clearSessionSummaryIfMatchesStmt, clearSessionSummaryIfMatches, arg.ID, arg.SummaryMessageID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const createSession = `-- name: CreateSession :one
 INSERT INTO sessions (
     id,
@@ -320,7 +339,7 @@ func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
 	return items, nil
 }
 
-const renameSession = `-- name: RenameSession :exec
+const renameSession = `-- name: RenameSession :execrows
 UPDATE sessions
 SET
     title = ?
@@ -332,9 +351,12 @@ type RenameSessionParams struct {
 	ID    string `json:"id"`
 }
 
-func (q *Queries) RenameSession(ctx context.Context, arg RenameSessionParams) error {
-	_, err := q.exec(ctx, q.renameSessionStmt, renameSession, arg.Title, arg.ID)
-	return err
+func (q *Queries) RenameSession(ctx context.Context, arg RenameSessionParams) (int64, error) {
+	result, err := q.exec(ctx, q.renameSessionStmt, renameSession, arg.Title, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateSession = `-- name: UpdateSession :one
@@ -464,4 +486,23 @@ func (q *Queries) UpdateSessionTitleAndUsage(ctx context.Context, arg UpdateSess
 		arg.ID,
 	)
 	return err
+}
+
+const updateSessionTodos = `-- name: UpdateSessionTodos :execrows
+UPDATE sessions
+SET todos = ?
+WHERE id = ?
+`
+
+type UpdateSessionTodosParams struct {
+	Todos sql.NullString `json:"todos"`
+	ID    string         `json:"id"`
+}
+
+func (q *Queries) UpdateSessionTodos(ctx context.Context, arg UpdateSessionTodosParams) (int64, error) {
+	result, err := q.exec(ctx, q.updateSessionTodosStmt, updateSessionTodos, arg.Todos, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

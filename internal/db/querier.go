@@ -11,6 +11,7 @@ import (
 
 type Querier interface {
 	AddSessionCost(ctx context.Context, arg AddSessionCostParams) (int64, error)
+	ClearSessionSummaryIfMatches(ctx context.Context, arg ClearSessionSummaryIfMatchesParams) (int64, error)
 	CreateFile(ctx context.Context, arg CreateFileParams) (File, error)
 	CreateGeneratedImage(ctx context.Context, arg CreateGeneratedImageParams) (GeneratedImage, error)
 	CreateMessage(ctx context.Context, arg CreateMessageParams) (Message, error)
@@ -55,11 +56,12 @@ type Querier interface {
 	ListUserMessagesBySessionBefore(ctx context.Context, arg ListUserMessagesBySessionBeforeParams) ([]Message, error)
 	MaxFileVersionByPath(ctx context.Context, path string) (int64, error)
 	RecordFileRead(ctx context.Context, arg RecordFileReadParams) error
-	RenameSession(ctx context.Context, arg RenameSessionParams) error
+	RenameSession(ctx context.Context, arg RenameSessionParams) (int64, error)
 	UpdateMessage(ctx context.Context, arg UpdateMessageParams) error
 	UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error)
 	UpdateSessionActiveAgent(ctx context.Context, arg UpdateSessionActiveAgentParams) (int64, error)
 	UpdateSessionTitleAndUsage(ctx context.Context, arg UpdateSessionTitleAndUsageParams) error
+	UpdateSessionTodos(ctx context.Context, arg UpdateSessionTodosParams) (int64, error)
 }
 
 var _ Querier = (*Queries)(nil)

@@ -4,13 +4,25 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/stretchr/testify/require"
 )
 
 func validQuestion() Question {
 	return Question{Type: TypeYesNo, Text: "Proceed?", Description: "Should we proceed?"}
+}
+
+// newCongestedService returns a service whose subscribers each buffer a
+// single event, so one unread event saturates them.
+func newCongestedService() *questionService {
+	return &questionService{
+		broker:             pubsub.NewBrokerWithOptions[Request](1),
+		notificationBroker: pubsub.NewBrokerWithOptions[Notification](1),
+		pending:            make(map[string]*pendingRequest),
+	}
 }
 
 func TestRequest_Validate(t *testing.T) {
@@ -311,6 +323,63 @@ func TestQuestionService_AskAnswerFlow(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for notification")
 	}
+}
+
+func TestQuestionService_RequestSurvivesSaturatedSubscriber(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		s := newCongestedService()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		sub := s.Subscribe(ctx)
+		s.broker.Publish(pubsub.CreatedEvent, Request{ID: "filler"})
+
+		go func() {
+			_, _ = s.Ask(ctx, Request{ID: "batch", Questions: []Question{validQuestion()}})
+		}()
+		// Wait far longer than the bounded delivery timeout.
+		time.Sleep(time.Second)
+
+		require.Equal(t, "filler", (<-sub).Payload.ID)
+		synctest.Wait()
+		select {
+		case ev := <-sub:
+			require.Equal(t, "batch", ev.Payload.ID)
+		default:
+			t.Fatal("the question was dropped while its subscriber was busy")
+		}
+	})
+}
+
+func TestQuestionService_DismissalSurvivesSaturatedSubscriber(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		s := newCongestedService()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		sub := s.Subscribe(ctx)
+		notifications := s.SubscribeNotifications(ctx)
+		s.notificationBroker.Publish(pubsub.CreatedEvent, Notification{BatchID: "filler"})
+
+		go func() {
+			_, _ = s.Ask(ctx, Request{ID: "batch", Questions: []Question{validQuestion()}})
+		}()
+		require.Equal(t, "batch", (<-sub).Payload.ID)
+		require.True(t, s.Cancel("batch"))
+		// Wait far longer than the bounded delivery timeout.
+		time.Sleep(time.Second)
+
+		require.Equal(t, "filler", (<-notifications).Payload.BatchID)
+		synctest.Wait()
+		select {
+		case ev := <-notifications:
+			require.Equal(t, "batch", ev.Payload.BatchID)
+		default:
+			t.Fatal("the dismissal was dropped while its subscriber was busy")
+		}
+	})
 }
 
 func TestQuestionService_ConcurrentRequests(t *testing.T) {

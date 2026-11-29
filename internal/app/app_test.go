@@ -22,6 +22,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
+	"github.com/NaturalSelect/angela/internal/question"
 	"github.com/NaturalSelect/angela/internal/update"
 	"github.com/NaturalSelect/angela/internal/version"
 	"github.com/stretchr/testify/require"
@@ -176,26 +177,46 @@ func TestForwardCongestedToolMessages(t *testing.T) {
 func TestForwardCongestedPermission(t *testing.T) {
 	t.Parallel()
 
+	requireCongestedForward(t, "permissions", permission.PermissionRequest{ID: "pending"})
+}
+
+func TestForwardCongestedQuestion(t *testing.T) {
+	t.Parallel()
+
+	t.Run("request", func(t *testing.T) {
+		t.Parallel()
+		requireCongestedForward(t, "question-batches", question.Request{ID: "pending"})
+	})
+	t.Run("notification", func(t *testing.T) {
+		t.Parallel()
+		requireCongestedForward(t, "question-notifications", question.Notification{BatchID: "pending"})
+	})
+}
+
+// requireCongestedForward publishes payload while the shared event bus
+// subscriber is busy, and expects the bridge to deliver it afterwards.
+func requireCongestedForward[T any](t *testing.T, name string, payload T) {
+	t.Helper()
+
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		src := pubsub.NewBroker[permission.PermissionRequest]()
+		src := pubsub.NewBroker[T]()
 		out := pubsub.NewBrokerWithOptions[tea.Msg](1)
 		sub := out.Subscribe(ctx)
 		out.Publish(pubsub.UpdatedEvent, "previous")
 
 		var wg sync.WaitGroup
-		setupSubscriberMustDeliver(ctx, &wg, "permissions", src.Subscribe, out)
-		req := permission.PermissionRequest{ID: "pending"}
-		src.Publish(pubsub.CreatedEvent, req)
+		setupSubscriberMustDeliver(ctx, &wg, name, src.Subscribe, out)
+		src.Publish(pubsub.CreatedEvent, payload)
 		time.Sleep(time.Second)
 		require.Equal(t, "previous", (<-sub).Payload)
 		synctest.Wait()
 		select {
 		case ev := <-sub:
-			require.Equal(t, pubsub.Event[permission.PermissionRequest]{Type: pubsub.CreatedEvent, Payload: req}, ev.Payload)
+			require.Equal(t, pubsub.Event[T]{Type: pubsub.CreatedEvent, Payload: payload}, ev.Payload)
 		default:
-			t.Fatal("the shared event bus lost the approval while its subscriber was busy")
+			t.Fatalf("the shared event bus lost %s while its subscriber was busy", name)
 		}
 		cancel()
 		wg.Wait()

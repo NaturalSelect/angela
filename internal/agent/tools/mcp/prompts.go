@@ -85,15 +85,3 @@ func (clients *ClientSet) updatePrompts(mcpName string, prompts []*Prompt) {
 	}
 	clients.allPrompts.Set(mcpName, prompts)
 }
-
-func Prompts() iter.Seq2[string, []*Prompt] {
-	return defaultClients.Prompts()
-}
-
-func GetPromptMessages(ctx context.Context, cfg *config.ConfigStore, clientName, promptName string, args map[string]string) ([]string, error) {
-	return defaultClients.GetPromptMessages(ctx, cfg, clientName, promptName, args)
-}
-
-func RefreshPrompts(ctx context.Context, name string) {
-	defaultClients.RefreshPrompts(ctx, name)
-}

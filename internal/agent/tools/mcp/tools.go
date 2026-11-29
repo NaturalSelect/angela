@@ -219,15 +219,3 @@ func decodeBase64(data []byte) ([]byte, bool) {
 	}
 	return nil, false
 }
-
-func Tools() iter.Seq2[string, []*Tool] {
-	return defaultClients.Tools()
-}
-
-func RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string, input string) (ToolResult, error) {
-	return defaultClients.RunTool(ctx, cfg, name, toolName, input)
-}
-
-func RefreshTools(ctx context.Context, cfg *config.ConfigStore, name string) {
-	defaultClients.RefreshTools(ctx, cfg, name)
-}

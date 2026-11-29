@@ -260,15 +260,3 @@ func ConfigEqual(a, b config.MCPConfig) bool {
 		a.Network == b.Network &&
 		a.Workdir == b.Workdir
 }
-
-func Reinitialize(ctx context.Context, cfg *config.ConfigStore) {
-	defaultClients.Reinitialize(ctx, cfg)
-}
-
-func RunningWithDifferentConfig(name string, m config.MCPConfig) bool {
-	return defaultClients.RunningWithDifferentConfig(name, m)
-}
-
-func Attach(ctx context.Context, cfg *config.ConfigStore, names []string) <-chan struct{} {
-	return defaultClients.Attach(ctx, cfg, names)
-}

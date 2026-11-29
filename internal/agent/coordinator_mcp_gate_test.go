@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/stretchr/testify/require"
@@ -68,6 +67,7 @@ func newHermeticTestCoordinator(t *testing.T, interactive, trusted bool) *coordi
 	cfg.SetupAgents()
 
 	coord := &coordinator{
+		mcpClients:     env.mcpClients,
 		cfg:            cfg,
 		sessions:       env.sessions,
 		messages:       env.messages,
@@ -104,8 +104,8 @@ func TestRunWaitsForMCPOnlyWhenNonInteractive(t *testing.T) {
 
 		// Arm the gate and never complete initialization, standing in for an
 		// MCP server that is still connecting.
-		mcp.ArmInit()
-		t.Cleanup(mcp.DisarmInit)
+		coord.mcpClients.ArmInit()
+		t.Cleanup(coord.mcpClients.DisarmInit)
 
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
@@ -118,8 +118,8 @@ func TestRunWaitsForMCPOnlyWhenNonInteractive(t *testing.T) {
 	t.Run("interactive does not wait", func(t *testing.T) {
 		coord := newGateTestCoordinator(t, true)
 
-		mcp.ArmInit()
-		t.Cleanup(mcp.DisarmInit)
+		coord.mcpClients.ArmInit()
+		t.Cleanup(coord.mcpClients.DisarmInit)
 
 		done := make(chan error, 1)
 		go func() {

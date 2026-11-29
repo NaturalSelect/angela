@@ -51,6 +51,7 @@ func newModelPrefTestCoordinatorEnv(t *testing.T, temperature *float64) (*coordi
 	cfg.Config().Agents[config.AgentCoder] = agentCfg
 
 	coord := &coordinator{
+		mcpClients:     env.mcpClients,
 		cfg:            cfg,
 		sessions:       env.sessions,
 		messages:       env.messages,

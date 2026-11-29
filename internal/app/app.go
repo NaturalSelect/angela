@@ -831,6 +831,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		History:       app.History,
 		FileTracker:   app.FileTracker,
 		LSPManager:    app.LSPManager,
+		MCPClients:    app.MCPClients,
 		Notify:        app.agentNotifications,
 		RunComplete:   app.runCompletions,
 		Skills:        app.Skills,

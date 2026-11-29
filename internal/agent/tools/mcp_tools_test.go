@@ -20,7 +20,7 @@ func TestGetMCPTools_NoServersConfigured(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.NewTestStore(&config.Config{})
-	require.Empty(t, GetMCPTools(cfg, t.TempDir()))
+	require.Empty(t, GetMCPTools(cfg, t.TempDir(), mcp.NewClientSet()))
 }
 
 func TestTool_ProviderOptions(t *testing.T) {
@@ -99,7 +99,7 @@ func TestTool_Info(t *testing.T) {
 func TestTool_Run_RequiresSession(t *testing.T) {
 	t.Parallel()
 
-	tool := &Tool{mcpName: "git", tool: &mcp.Tool{Name: "commit"}}
+	tool := &Tool{mcpName: "git", tool: &mcp.Tool{Name: "commit"}, clients: mcp.NewClientSet()}
 
 	resp, err := tool.Run(t.Context(), fantasy.ToolCall{Input: `{}`})
 	require.NoError(t, err)
@@ -114,7 +114,7 @@ func TestTool_Run_InvalidJSONInput(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.NewTestStore(&config.Config{})
-	tool := &Tool{mcpName: "git", tool: &mcp.Tool{Name: "commit"}, cfg: cfg}
+	tool := &Tool{mcpName: "git", tool: &mcp.Tool{Name: "commit"}, cfg: cfg, clients: mcp.NewClientSet()}
 
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session-1")
 	resp, err := tool.Run(ctx, fantasy.ToolCall{Input: `{not valid json`})
@@ -131,7 +131,7 @@ func TestTool_Run_MCPNotConfigured(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.NewTestStore(&config.Config{})
-	tool := &Tool{mcpName: "nonexistent-mcp-zzz-testonly", tool: &mcp.Tool{Name: "commit"}, cfg: cfg}
+	tool := &Tool{mcpName: "nonexistent-mcp-zzz-testonly", tool: &mcp.Tool{Name: "commit"}, cfg: cfg, clients: mcp.NewClientSet()}
 
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session-1")
 	resp, err := tool.Run(ctx, fantasy.ToolCall{Input: `{}`})

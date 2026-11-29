@@ -25,7 +25,7 @@ type ListMCPResourcesPermissionsParams struct {
 //go:embed list_mcp_resources.md
 var listMCPResourcesDescription string
 
-func NewListMCPResourcesTool(cfg *config.ConfigStore) fantasy.AgentTool {
+func NewListMCPResourcesTool(cfg *config.ConfigStore, clients *mcp.ClientSet) fantasy.AgentTool {
 	return NewParallelTool(
 		toolnames.ListMCPResources,
 		listMCPResourcesDescription,
@@ -40,7 +40,7 @@ func NewListMCPResourcesTool(cfg *config.ConfigStore) fantasy.AgentTool {
 				return Fail("session ID is required for listing MCP resources")
 			}
 
-			resources, err := mcp.ListResources(ctx, cfg, params.MCPName)
+			resources, err := clients.ListResources(ctx, cfg, params.MCPName)
 			if err != nil {
 				return Fail(err.Error())
 			}

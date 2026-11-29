@@ -48,6 +48,7 @@ func TestNewCoordinatorBuildsAReadyCoordinator(t *testing.T) {
 
 	coord, err := NewCoordinator(t.Context(), CoordinatorOptions{
 		Config:      cfg,
+		MCPClients:  env.mcpClients,
 		Sessions:    env.sessions,
 		Messages:    env.messages,
 		Permissions: env.permissions,

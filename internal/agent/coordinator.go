@@ -191,6 +191,7 @@ type coordinator struct {
 	history     history.Service
 	filetracker filetracker.Service
 	lspManager  *lsp.Manager
+	mcpClients  *mcp.ClientSet
 	notify      pubsub.Publisher[notify.Notification]
 	runComplete pubsub.Publisher[notify.RunComplete]
 	interactive bool
@@ -276,6 +277,7 @@ type CoordinatorOptions struct {
 	History      history.Service
 	FileTracker  filetracker.Service
 	LSPManager   *lsp.Manager
+	MCPClients   *mcp.ClientSet
 	Notify       pubsub.Publisher[notify.Notification]
 	RunComplete  pubsub.Publisher[notify.RunComplete]
 	Skills       *skills.Manager
@@ -312,6 +314,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		history:        opts.History,
 		filetracker:    opts.FileTracker,
 		lspManager:     opts.LSPManager,
+		mcpClients:     opts.MCPClients,
 		notify:         opts.Notify,
 		runComplete:    opts.RunComplete,
 		subagents:      newSubagentRegistry(),
@@ -426,7 +429,7 @@ func (c *coordinator) Submit(ctx context.Context, accept *AcceptedRun, sessionID
 
 func (c *coordinator) run(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
 	sessionID := call.SessionID
-	// MCP servers connect asynchronously (see mcp.Initialize).
+	// MCP servers connect asynchronously.
 	//
 	// Interactive runs never wait for that to finish: the tool list below
 	// is built from whatever is registered right now, servers still
@@ -441,7 +444,7 @@ func (c *coordinator) run(ctx context.Context, call SessionAgentCall) (*fantasy.
 	// server's own connect timeout, so a hung server cannot stall the run
 	// indefinitely.
 	if !c.interactive {
-		if err := mcp.WaitForInit(ctx); err != nil {
+		if err := c.mcpClients.WaitForInit(ctx); err != nil {
 			return nil, fmt.Errorf("failed to wait for MCP initialization: %w", err)
 		}
 	}
@@ -558,6 +561,7 @@ func (c *coordinator) buildAgent(agentID string, isSubAgent bool) SessionAgent {
 	}
 	return NewSessionAgent(SessionAgentOptions{
 		IsSubAgent:    isSubAgent,
+		MCPClients:    c.mcpClients,
 		AgentID:       agentID,
 		Compaction:    c.cfg.Config().Options.Compaction,
 		IsYolo:        c.permissions.Mode() == permission.ModeYolo,
@@ -642,7 +646,7 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		allTools,
 		tools.NewBashTool(c.cfg.WorkingDir(), c.cfg.Config().Options.Attribution, modelName),
 		tools.NewGitTool(c.cfg.WorkingDir()),
-		tools.NewAngelaInfoTool(c.cfg, c.lspManager, c.skills, c.skillTracker),
+		tools.NewAngelaInfoTool(c.cfg, c.lspManager, c.skills, c.skillTracker, c.mcpClients),
 		tools.NewAngelaLogsTool(logFile),
 		tools.NewJobOutputTool(),
 		tools.NewJobKillTool(),
@@ -688,8 +692,8 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 	if len(c.cfg.Config().MCP) > 0 {
 		allTools = append(
 			allTools,
-			tools.NewListMCPResourcesTool(c.cfg),
-			tools.NewReadMCPResourceTool(c.cfg),
+			tools.NewListMCPResourcesTool(c.cfg, c.mcpClients),
+			tools.NewReadMCPResourceTool(c.cfg, c.mcpClients),
 		)
 	}
 
@@ -740,7 +744,7 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		)
 	}
 
-	for _, tool := range tools.GetMCPTools(c.cfg, c.cfg.WorkingDir()) {
+	for _, tool := range tools.GetMCPTools(c.cfg, c.cfg.WorkingDir(), c.mcpClients) {
 		if agent.AllowedMCP.Allows(tool.MCP(), tool.MCPToolName()) {
 			filteredTools = append(filteredTools, tool)
 			continue

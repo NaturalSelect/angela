@@ -15,6 +15,7 @@ import (
 	"charm.land/x/vcr"
 	"github.com/NaturalSelect/angela/internal/agent/prompt"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/db"
@@ -38,6 +39,7 @@ type fakeEnv struct {
 	history     history.Service
 	filetracker *filetracker.Service
 	lspClients  *csync.Map[string, *lsp.Client]
+	mcpClients  *mcp.ClientSet
 	// conn is the database the services above run on, for the tests that
 	// write a column value the services themselves would never produce.
 	conn *sql.DB
@@ -97,6 +99,7 @@ func testEnv(t *testing.T) fakeEnv {
 		history,
 		&filetrackerService,
 		lspClients,
+		mcp.NewClientSet(),
 		conn,
 	}
 }
@@ -121,6 +124,7 @@ func testSessionAgent(env fakeEnv, large, small fantasy.LanguageModel, systemPro
 	})}
 	agent := NewSessionAgent(SessionAgentOptions{
 		IsYolo:        true,
+		MCPClients:    env.mcpClients,
 		Sessions:      env.sessions,
 		Messages:      env.messages,
 		GenerateTitle: titles.generateSessionTitle,

@@ -26,7 +26,7 @@ func TestAngelaInfo_MinimalConfig(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.NotContains(t, output, "[providers]")
 	require.NotContains(t, output, "[lsp]")
 	require.NotContains(t, output, "[mcp]")
@@ -42,7 +42,7 @@ func TestAngelaInfo_ConfigFiles(t *testing.T) {
 		"/home/user/.config/angela/angela.json",
 		"/project/.angela/angela.json",
 	)
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[config_files]")
 	require.Contains(t, output, "/home/user/.config/angela/angela.json")
 	require.Contains(t, output, "/project/.angela/angela.json")
@@ -58,7 +58,7 @@ func TestAngelaInfo_Models(t *testing.T) {
 		},
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[model]")
 	require.Contains(t, output, "main = claude-sonnet-4-20250514 (anthropic)")
 	require.Contains(t, output, "chore = claude-haiku-3-20250307 (anthropic)")
@@ -72,7 +72,7 @@ func TestAngelaInfo_Providers(t *testing.T) {
 	providers.Set("anthropic", config.ProviderConfig{Models: make([]config.ProviderModel, 12)})
 
 	cfg := config.NewTestStore(&config.Config{Providers: providers})
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[providers]")
 	anthropicIdx := strings.Index(output, "anthropic = enabled")
 	openaiIdx := strings.Index(output, "openai = enabled")
@@ -91,7 +91,7 @@ func TestAngelaInfo_DisabledProvidersOmitted(t *testing.T) {
 	providers.Set("anthropic", config.ProviderConfig{Models: make([]config.ProviderModel, 12)})
 
 	cfg := config.NewTestStore(&config.Config{Providers: providers})
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "anthropic = enabled")
 	require.NotContains(t, output, "openai")
 }
@@ -111,7 +111,7 @@ func TestAngelaInfo_LSPStates(t *testing.T) {
 	mgr.Clients().Set("pyright", errorClient)
 
 	cfg := config.NewTestStore(&config.Config{Providers: csync.NewMap[string, config.ProviderConfig]()})
-	output := buildAngelaInfo(cfg, mgr, nil, nil, nil)
+	output := buildAngelaInfo(cfg, mgr, nil, nil, nil, nil)
 	require.Contains(t, output, "[lsp]")
 	require.Contains(t, output, "gopls = ready")
 	require.Contains(t, output, "pyright = error")
@@ -162,7 +162,7 @@ func TestAngelaInfo_YoloMode(t *testing.T) {
 	})
 	cfg.Overrides().PermissionMode = permission.ModeYolo
 
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[permissions]")
 	require.Contains(t, output, "mode = yolo")
 }
@@ -176,7 +176,7 @@ func TestAngelaInfo_AutoAcceptEditsMode(t *testing.T) {
 	})
 	cfg.Overrides().PermissionMode = permission.ModeAutoAcceptEdits
 
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[permissions]")
 	require.Contains(t, output, "mode = auto_accept_edits")
 }
@@ -189,7 +189,7 @@ func TestAngelaInfo_AllowedTools(t *testing.T) {
 		Permissions: &config.Permissions{AllowedTools: []string{toolnames.Edit + ":write", toolnames.Bash}},
 	})
 
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[permissions]")
 	require.Contains(t, output, "allowed_tools = "+toolnames.Bash+", "+toolnames.Edit+":write")
 }
@@ -202,7 +202,7 @@ func TestAngelaInfo_DisabledTools(t *testing.T) {
 		Options:   &config.Options{DisabledTools: []string{toolnames.Sourcegraph, toolnames.WebFetch}},
 	})
 
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[tools]")
 	require.Contains(t, output, "disabled = "+toolnames.Sourcegraph+", "+toolnames.WebFetch)
 }
@@ -224,7 +224,7 @@ func TestAngelaInfo_Options(t *testing.T) {
 		},
 	})
 
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[options]")
 	require.Contains(t, output, "auto_lsp = false")
 	require.Contains(t, output, "auto_summarize = false")
@@ -240,7 +240,7 @@ func TestAngelaInfo_AutoLSPOptIn(t *testing.T) {
 		Options:   &config.Options{AutoLSP: &autoOn},
 	})
 
-	require.Contains(t, buildAngelaInfo(cfg, nil, nil, nil, nil), "auto_lsp = true")
+	require.Contains(t, buildAngelaInfo(cfg, nil, nil, nil, nil, nil), "auto_lsp = true")
 }
 
 func TestAngelaInfo_AutoSummarizeInversion(t *testing.T) {
@@ -250,14 +250,14 @@ func TestAngelaInfo_AutoSummarizeInversion(t *testing.T) {
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options:   &config.Options{Compaction: &config.CompactionOptions{Auto: &autoOff}},
 	})
-	outputFalse := buildAngelaInfo(cfgFalse, nil, nil, nil, nil)
+	outputFalse := buildAngelaInfo(cfgFalse, nil, nil, nil, nil, nil)
 	require.Contains(t, outputFalse, "auto_summarize = false")
 
 	cfgTrue := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options:   &config.Options{Compaction: &config.CompactionOptions{Auto: &autoOn}},
 	})
-	outputTrue := buildAngelaInfo(cfgTrue, nil, nil, nil, nil)
+	outputTrue := buildAngelaInfo(cfgTrue, nil, nil, nil, nil, nil)
 	require.Contains(t, outputTrue, "auto_summarize = true")
 }
 
@@ -271,7 +271,7 @@ func TestAngelaInfo_NoSecrets(t *testing.T) {
 	})
 
 	cfg := config.NewTestStore(&config.Config{Providers: providers})
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.NotContains(t, output, "sk-super-secret-key-12345")
 	require.NotContains(t, output, "secret")
 	require.Contains(t, output, "openai = enabled (8 models)")
@@ -307,7 +307,7 @@ func TestAngelaInfo_DeterministicOrdering(t *testing.T) {
 	zMcpIdx := strings.Index(mcpOutput, "z-mcp = connected")
 	require.Less(t, aMcpIdx, zMcpIdx)
 
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 
 	alphaIdx := strings.Index(output, "alpha = enabled")
 	middleIdx := strings.Index(output, "middle = enabled")
@@ -328,7 +328,7 @@ func TestAngelaInfo_EmptySectionsOmitted(t *testing.T) {
 		Options:     &config.Options{},
 	})
 
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.NotContains(t, output, "[tools]")
 	require.NotContains(t, output, "[permissions]")
 	require.NotContains(t, output, "[lsp]")
@@ -350,7 +350,7 @@ func TestAngelaInfo_ConfigStaleness_Clean(t *testing.T) {
 	// Capture snapshot (normally done in Load)
 	store.CaptureStalenessSnapshot([]string{configPath})
 
-	output := buildAngelaInfo(store, nil, nil, nil, nil)
+	output := buildAngelaInfo(store, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[config]")
 	require.Contains(t, output, "dirty = false")
 	require.NotContains(t, output, "changed_paths")
@@ -375,7 +375,7 @@ func TestAngelaInfo_ConfigStaleness_Dirty(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	require.NoError(t, os.WriteFile(configPath, []byte(`{"debug": true}`), 0o600))
 
-	output := buildAngelaInfo(store, nil, nil, nil, nil)
+	output := buildAngelaInfo(store, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[config]")
 	require.Contains(t, output, "dirty = true")
 	require.Contains(t, output, "changed_paths")
@@ -399,7 +399,7 @@ func TestAngelaInfo_ConfigStaleness_MissingPath(t *testing.T) {
 	// Delete file to trigger missing state
 	require.NoError(t, os.Remove(configPath))
 
-	output := buildAngelaInfo(store, nil, nil, nil, nil)
+	output := buildAngelaInfo(store, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[config]")
 	require.Contains(t, output, "dirty = true")
 	require.Contains(t, output, "missing_paths")
@@ -412,7 +412,7 @@ func TestAngelaInfo_Skills_NoSkills(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.NotContains(t, output, "[skills]")
 }
 
@@ -433,7 +433,7 @@ func TestAngelaInfo_Skills_MixedLoadedUnloaded(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, tracker)
+	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, tracker, nil)
 	require.Contains(t, output, "[skills]")
 	require.Contains(t, output, "bash = user, loaded")
 	require.Contains(t, output, "angela-config = builtin, loaded")
@@ -459,7 +459,7 @@ func TestAngelaInfo_Skills_DisabledSkills(t *testing.T) {
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options:   &config.Options{DisabledSkills: []string{"image-convert"}},
 	})
-	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, tracker)
+	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, tracker, nil)
 	require.Contains(t, output, "[skills]")
 	require.Contains(t, output, "bash = user, unloaded")
 	require.Contains(t, output, "angela-config = builtin, unloaded")
@@ -483,7 +483,7 @@ func TestAngelaInfo_Skills_LoadedCountIgnoresSkillsRemovedByReload(t *testing.T)
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options:   &config.Options{DisabledSkills: []string{"x-skill"}},
 	})
-	output := buildAngelaInfo(cfg, nil, []*skills.Skill{x, y}, active, tracker)
+	output := buildAngelaInfo(cfg, nil, []*skills.Skill{x, y}, active, tracker, nil)
 
 	require.Contains(t, output, "loaded_this_session = 0/1")
 	require.Contains(t, output, "y-skill = user, unloaded")
@@ -504,7 +504,7 @@ func TestAngelaInfo_Skills_Ordering(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, tracker)
+	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, tracker, nil)
 
 	aIdx := strings.Index(output, "a-skill")
 	mIdx := strings.Index(output, "m-skill")
@@ -526,7 +526,7 @@ func TestAngelaInfo_Skills_BuiltinOrigin(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, tracker)
+	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, tracker, nil)
 	require.Contains(t, output, "angela-config = builtin, unloaded")
 	require.Contains(t, output, "my-skill = user, unloaded")
 }
@@ -544,7 +544,7 @@ func TestAngelaInfo_Hooks(t *testing.T) {
 		},
 	})
 
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[hooks]")
 	require.Contains(t, output, "PreToolUse (matcher: edit|write) = check-privates.sh")
 	require.Contains(t, output, "PreToolUse = audit.sh")
@@ -557,7 +557,7 @@ func TestAngelaInfo_Hooks_NoHooks(t *testing.T) {
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
 
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.NotContains(t, output, "[hooks]")
 }
 
@@ -568,7 +568,7 @@ func TestAngelaInfo_SectionPresent(t *testing.T) {
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
 
-	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
+	output := buildAngelaInfo(cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[sandbox]\nbackend = ")
 	require.Contains(t, output, "active = ")
 }
@@ -676,7 +676,7 @@ func TestAngelaInfoTool_ReflectsSkillsReload(t *testing.T) {
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
 	tracker := skills.NewTracker(mgr.ActiveSkills())
-	tool := NewAngelaInfoTool(cfg, nil, mgr, tracker)
+	tool := NewAngelaInfoTool(cfg, nil, mgr, tracker, mcp.NewClientSet())
 
 	resp, err := tool.Run(t.Context(), fantasy.ToolCall{Input: `{}`})
 	require.NoError(t, err)

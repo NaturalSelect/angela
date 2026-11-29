@@ -29,6 +29,7 @@ func NewAngelaInfoTool(
 	lspManager *lsp.Manager,
 	skillsMgr *skills.Manager,
 	skillTracker *skills.Tracker,
+	clients *mcp.ClientSet,
 ) fantasy.AgentTool {
 	return NewTool(
 		toolnames.AngelaInfo,
@@ -39,12 +40,12 @@ func NewAngelaInfoTool(
 				allSkills = skillsMgr.AllSkills()
 				activeSkills = skillsMgr.ActiveSkills()
 			}
-			return Ok(buildAngelaInfo(cfg, lspManager, allSkills, activeSkills, skillTracker))
+			return Ok(buildAngelaInfo(cfg, lspManager, allSkills, activeSkills, skillTracker, clients.GetStates()))
 		},
 	)
 }
 
-func buildAngelaInfo(cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker) string {
+func buildAngelaInfo(cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker, mcpStates map[string]mcp.ClientInfo) string {
 	var b strings.Builder
 
 	writeConfigFiles(&b, cfg)
@@ -52,7 +53,7 @@ func buildAngelaInfo(cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills
 	writeModels(&b, cfg)
 	writeProviders(&b, cfg)
 	writeLSP(&b, lspManager, cfg)
-	writeMCP(&b, mcp.GetStates(), cfg)
+	writeMCP(&b, mcpStates, cfg)
 	writeSkills(&b, allSkills, activeSkills, skillTracker, cfg)
 	writeHooks(&b, cfg)
 	writePermissions(&b, cfg)

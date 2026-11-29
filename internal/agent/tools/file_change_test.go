@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,13 +14,28 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
+// requireStalePlan changes the file between preview and approval and checks
+// that applying the plan leaves the intervening change alone.
+func requireStalePlan(t *testing.T, ctx context.Context, plan Plan, path, changed string) {
+	t.Helper()
+	require.Nil(t, plan.Response)
+	require.NotNil(t, plan.Apply)
+	require.NoError(t, os.WriteFile(path, []byte(changed), 0o644))
+	resp := plan.Apply(ctx).Response()
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, errFileChangedSincePlan.Error())
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, changed, string(content))
+}
+
 func TestFileCommitterStartsHistoryWithoutDuplicate(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(path, []byte("old"), 0o644))
 	files, versions := newRecordingHistoryService(t, "", true)
 	c := fileCommitter{files: files}
-	require.NoError(t, c.commit(t.Context(), "session", path, "old", "new"))
+	require.NoError(t, c.commit(t.Context(), "session", path, diskState{exists: true, content: []byte("old")}, "old", "new"))
 	require.Equal(t, []string{"old", "new"}, *versions)
 }
 
@@ -27,7 +43,8 @@ func TestFileCommitterDoesNotRecordFailedWrite(t *testing.T) {
 	t.Parallel()
 	ctrl := gomock.NewController(t)
 	c := fileCommitter{NewMockHistoryService(ctrl), NewMockFileTracker(ctrl)}
-	require.Error(t, c.commit(t.Context(), "session", t.TempDir(), "", "new"))
+	path := filepath.Join(t.TempDir(), "directory") + string(filepath.Separator)
+	require.ErrorContains(t, c.commit(t.Context(), "session", path, diskState{}, "", "new"), "failed to write file")
 }
 
 func TestFileCommitterKeepsWriteOnHistoryError(t *testing.T) {
@@ -38,11 +55,20 @@ func TestFileCommitterKeepsWriteOnHistoryError(t *testing.T) {
 	files.EXPECT().Create(t.Context(), "session", path, "").Return(history.File{}, errors.New("history unavailable"))
 	tracker, reads := newRecordingFileTracker(t, time.Time{})
 	c := fileCommitter{files, tracker}
-	require.NoError(t, c.commit(t.Context(), "session", path, "", "new"))
+	require.NoError(t, c.commit(t.Context(), "session", path, diskState{}, "", "new"))
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, "new", string(content))
 	require.Equal(t, []string{path}, *reads)
+}
+
+func TestFileCommitterDoesNotRecreateDeletedFile(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "deleted")
+	planned := diskState{exists: true, content: []byte{}}
+	c := fileCommitter{}
+	require.ErrorIs(t, c.commit(t.Context(), "session", path, planned, "", "new"), errFileChangedSincePlan)
+	require.NoFileExists(t, path)
 }
 
 func TestDecodeFileChanges(t *testing.T) {

@@ -13,6 +13,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestReplaceSymbolRejectsChangedFileAfterPreview(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "file.go")
+	require.NoError(t, os.WriteFile(path, []byte("func Foo() {}\n"), 0o644))
+	tool := NewReplaceSymbolTool(nil, nil, nil).(*replaceSymbolTool)
+	params := ReplaceSymbolParams{FilePath: path, Symbol: "Foo", Replacement: "func Bar() {}"}
+	plan := tool.planRange(t.Context(), params, "replace", protocol.Range{})
+	requireStalePlan(t, t.Context(), plan, path, "func Updated() {}\n")
+}
+
 // TestReplaceSymbolRecordsBothSides pins that applying a symbol
 // replacement leaves both the old and the new content in history.
 // Recording only the old side means the timeline can say what a file
@@ -33,7 +43,7 @@ func TestReplaceSymbolRecordsBothSides(t *testing.T) {
 
 	resp := tool.apply(t.Context(),
 		ReplaceSymbolParams{Symbol: "Foo", FilePath: path},
-		"replace", "s1", "old\n", "new\n", 0, 0).Response()
+		"replace", "s1", diskState{exists: true, content: []byte("old\n")}, "new\n", 0, 0).Response()
 	require.False(t, resp.IsError)
 
 	require.Equal(t, []string{"old\n", "new\n"}, *recorded,
@@ -59,7 +69,7 @@ func TestReplaceSymbolRecordsAdditionsAndRemovals(t *testing.T) {
 
 	resp := tool.apply(t.Context(),
 		ReplaceSymbolParams{Symbol: "Foo", FilePath: path},
-		"replace", "s1", "old\n", "new\n", 0, 0).Response()
+		"replace", "s1", diskState{exists: true, content: []byte("old\n")}, "new\n", 0, 0).Response()
 	require.False(t, resp.IsError)
 
 	var meta ReplaceSymbolResponseMetadata
@@ -76,14 +86,15 @@ func TestReplaceSymbolKeepsContentChangedOutsideTheSession(t *testing.T) {
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "a.go")
-	require.NoError(t, os.WriteFile(path, []byte("x"), 0o644))
+	const before = "what is on disk now"
+	require.NoError(t, os.WriteFile(path, []byte(before), 0o644))
 
 	files, recorded := newRecordingHistoryService(t, "what history last saw", false)
 	tool := NewReplaceSymbolTool(nil, files, newFileTracker(t, time.Now())).(*replaceSymbolTool)
 
 	tool.apply(t.Context(),
 		ReplaceSymbolParams{Symbol: "Foo", FilePath: path},
-		"replace", "s1", "what is on disk now", "new", 0, 0)
+		"replace", "s1", diskState{exists: true, content: []byte(before)}, "new", 0, 0)
 
 	require.Equal(t, []string{"what is on disk now", "new"}, *recorded)
 }

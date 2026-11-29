@@ -177,7 +177,7 @@ func (t *editTool) planCreateNewFile(edit editContext, filePath, content string)
 		},
 		Refusal: metadata,
 		Apply: func(ctx context.Context) Result {
-			if err := edit.commit(ctx, sessionID, filePath, "", content); err != nil {
+			if err := edit.commit(ctx, sessionID, filePath, diskState{}, "", content); err != nil {
 				return Fail(err.Error())
 			}
 
@@ -204,7 +204,7 @@ type rewrite struct {
 }
 
 func (t *editTool) planRewrite(edit editContext, r rewrite) Plan {
-	sessionID, oldContent, isCrlf, result, ok := loadExistingFile(edit, r.filePath, r.sessionErr)
+	sessionID, oldContent, isCrlf, planned, result, ok := loadExistingFile(edit, r.filePath, r.sessionErr)
 	if !ok {
 		return settled(result)
 	}
@@ -244,7 +244,7 @@ func (t *editTool) planRewrite(edit editContext, r rewrite) Plan {
 			Removals:   removals,
 		},
 		Apply: func(ctx context.Context) Result {
-			if err := edit.commit(ctx, sessionID, r.filePath, oldContent, writeContent); err != nil {
+			if err := edit.commit(ctx, sessionID, r.filePath, planned, oldContent, writeContent); err != nil {
 				return Fail(err.Error())
 			}
 			return FromResponse(t.finish(
@@ -321,32 +321,32 @@ func notFoundError(content, old string) error {
 // loadExistingFile reads a file for an in-place edit. ok is false when
 // the caller should return result immediately instead of proceeding; the
 // other return values are only meaningful when ok is true.
-func loadExistingFile(edit editContext, filePath, sessionError string) (sessionID, oldContent string, isCrlf bool, result Result, ok bool) {
+func loadExistingFile(edit editContext, filePath, sessionError string) (sessionID, oldContent string, isCrlf bool, planned diskState, result Result, ok bool) {
 	fileInfo, err := os.Stat(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", "", false, Fail(fmt.Sprintf("file not found: %s", filePath)), false
+			return "", "", false, diskState{}, Fail(fmt.Sprintf("file not found: %s", filePath)), false
 		}
-		return "", "", false, FailErr("failed to access file", err), false
+		return "", "", false, diskState{}, FailErr("failed to access file", err), false
 	}
 
 	if fileInfo.IsDir() {
-		return "", "", false, Fail(fmt.Sprintf("path is a directory, not a file: %s", filePath)), false
+		return "", "", false, diskState{}, Fail(fmt.Sprintf("path is a directory, not a file: %s", filePath)), false
 	}
 
 	sessionID = GetSessionFromContext(edit.ctx)
 	if sessionID == "" {
-		return "", "", false, Fail(sessionError), false
+		return "", "", false, diskState{}, Fail(sessionError), false
 	}
 
 	lastRead := edit.filetracker.LastReadTime(edit.ctx, sessionID, filePath)
 	if lastRead.IsZero() {
-		return "", "", false, Fail("you must read the file before editing it. Use the Read tool first"), false
+		return "", "", false, diskState{}, Fail("you must read the file before editing it. Use the Read tool first"), false
 	}
 
 	modTime := fileInfo.ModTime().Truncate(time.Second)
 	if modTime.After(lastRead) {
-		return "", "", false, Fail(
+		return "", "", false, diskState{}, Fail(
 			fmt.Sprintf(
 				"file %s has been modified since it was last read (mod time: %s, last read: %s)",
 				filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339),
@@ -356,9 +356,9 @@ func loadExistingFile(edit editContext, filePath, sessionError string) (sessionI
 
 	content, err := os.ReadFile(filePath)
 	if err != nil {
-		return "", "", false, FailErr("failed to read file", err), false
+		return "", "", false, diskState{}, FailErr("failed to read file", err), false
 	}
 
 	oldContent, isCrlf = fsext.ToUnixLineEndings(string(content))
-	return sessionID, oldContent, isCrlf, Result{}, true
+	return sessionID, oldContent, isCrlf, diskState{exists: true, content: content}, Result{}, true
 }

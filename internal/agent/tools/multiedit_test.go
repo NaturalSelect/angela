@@ -187,6 +187,17 @@ func multiEditPlan(t *testing.T, dir string, tracker filetracker.Service, files 
 	return tool.plan(ctx, params), ctx
 }
 
+func TestMultiEditRejectsChangedFileAfterPreview(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(path, []byte("old"), 0o644))
+	plan, ctx := multiEditPlan(t, dir, newFileTracker(t, time.Now()), nil, MultiEditParams{
+		FilePath: path, Edits: []MultiEditOperation{{OldString: "old", NewString: "new"}},
+	})
+	requireStalePlan(t, ctx, plan, path, "external")
+}
+
 func TestProcessMultiEditExistingFilePartialFailure(t *testing.T) {
 	t.Parallel()
 

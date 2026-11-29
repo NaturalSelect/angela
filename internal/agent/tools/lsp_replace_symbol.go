@@ -129,14 +129,19 @@ func (t *replaceSymbolTool) plan(ctx context.Context, params ReplaceSymbolParams
 		return settled(Failf("symbol '%s' not found in %s", params.Symbol, params.FilePath))
 	}
 
-	rng := target.GetRange()
+	return t.planRange(ctx, params, action, target.GetRange())
+}
 
+// planRange previews the replacement once the language server has located it.
+func (t *replaceSymbolTool) planRange(ctx context.Context, params ReplaceSymbolParams, action string, rng protocol.Range) Plan {
 	content, err := os.ReadFile(params.FilePath)
 	if err != nil {
 		return settled(FailErr("failed to read file", err))
 	}
 
-	lines := strings.Split(string(content), "\n")
+	planned := diskState{exists: true, content: content}
+	oldContent := string(content)
+	lines := strings.Split(oldContent, "\n")
 	startLine := int(rng.Start.Line)
 	endLine := int(rng.End.Line)
 	if startLine >= len(lines) || endLine >= len(lines) {
@@ -144,7 +149,6 @@ func (t *replaceSymbolTool) plan(ctx context.Context, params ReplaceSymbolParams
 	}
 
 	newContent := spliceSymbol(lines, action, params.Replacement, startLine, endLine)
-	oldContent := string(content)
 	sessionID := GetSessionFromContext(ctx)
 
 	return Plan{
@@ -157,7 +161,7 @@ func (t *replaceSymbolTool) plan(ctx context.Context, params ReplaceSymbolParams
 			},
 		},
 		Apply: func(ctx context.Context) Result {
-			return t.apply(ctx, params, action, sessionID, oldContent, newContent, startLine, endLine)
+			return t.apply(ctx, params, action, sessionID, planned, newContent, startLine, endLine)
 		},
 	}
 }
@@ -195,11 +199,14 @@ func spliceSymbol(lines []string, action, replacement string, startLine, endLine
 func (t *replaceSymbolTool) apply(
 	ctx context.Context,
 	params ReplaceSymbolParams,
-	action, sessionID, oldContent, newContent string,
+	action, sessionID string,
+	planned diskState,
+	newContent string,
 	startLine, endLine int,
 ) Result {
+	oldContent := string(planned.content)
 	c := fileCommitter{t.files, t.filetracker}
-	if err := c.commit(ctx, sessionID, params.FilePath, oldContent, newContent); err != nil {
+	if err := c.commit(ctx, sessionID, params.FilePath, planned, oldContent, newContent); err != nil {
 		return Fail(err.Error())
 	}
 

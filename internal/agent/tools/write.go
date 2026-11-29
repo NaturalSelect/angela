@@ -106,9 +106,9 @@ func (t *writeTool) plan(ctx context.Context, params WriteParams) Plan {
 
 	filePath := filepathext.SmartJoin(t.workingDir, params.FilePath)
 
+	var planned diskState
 	oldContent := ""
 	fileInfo, err := os.Stat(filePath)
-	created := os.IsNotExist(err)
 	switch {
 	case err == nil:
 		if fileInfo.IsDir() {
@@ -122,11 +122,14 @@ func (t *writeTool) plan(ctx context.Context, params WriteParams) Plan {
 				filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339))))
 		}
 
-		if oldBytes, readErr := os.ReadFile(filePath); readErr == nil {
-			oldContent = string(oldBytes)
-			if oldContent == params.Content {
-				return settled(Fail(fmt.Sprintf("File %s already contains the exact content. No changes made.", filePath)))
-			}
+		oldBytes, err := os.ReadFile(filePath)
+		if err != nil {
+			return settled(FailErr("failed to read file", err))
+		}
+		planned = diskState{exists: true, content: oldBytes}
+		oldContent = string(oldBytes)
+		if oldContent == params.Content {
+			return settled(Fail(fmt.Sprintf("File %s already contains the exact content. No changes made.", filePath)))
 		}
 	case !os.IsNotExist(err):
 		return settled(FailErr("error checking file", err))
@@ -142,7 +145,7 @@ func (t *writeTool) plan(ctx context.Context, params WriteParams) Plan {
 		Additions:  additions,
 		Removals:   removals,
 		OldContent: oldContent,
-		Created:    created,
+		Created:    !planned.exists,
 	}
 
 	return Plan{
@@ -156,7 +159,7 @@ func (t *writeTool) plan(ctx context.Context, params WriteParams) Plan {
 		},
 		Refusal: metadata,
 		Apply: func(ctx context.Context) Result {
-			return t.apply(ctx, params, filePath, sessionID, oldContent, metadata)
+			return t.apply(ctx, params, filePath, sessionID, planned, metadata)
 		},
 	}
 }
@@ -164,11 +167,12 @@ func (t *writeTool) plan(ctx context.Context, params WriteParams) Plan {
 func (t *writeTool) apply(
 	ctx context.Context,
 	params WriteParams,
-	filePath, sessionID, oldContent string,
+	filePath, sessionID string,
+	planned diskState,
 	metadata WriteResponseMetadata,
 ) Result {
 	c := fileCommitter{t.files, t.filetracker}
-	if err := c.commit(ctx, sessionID, filePath, oldContent, params.Content); err != nil {
+	if err := c.commit(ctx, sessionID, filePath, planned, metadata.OldContent, params.Content); err != nil {
 		return Fail(err.Error())
 	}
 

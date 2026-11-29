@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/acp/protocol"
+	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
+	"github.com/NaturalSelect/angela/internal/app"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
@@ -174,7 +176,7 @@ func TestSessionRejectsConflictingEditorMCP(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	store := config.NewTestStore(&config.Config{Options: &config.Options{DataDirectory: t.TempDir()}})
-	ws := workspace.NewAppWorkspace(nil, store)
+	ws := workspace.NewAppWorkspace(&app.App{MCPClients: mcp.NewClientSet()}, store)
 	h.ws.attach = ws.AttachMCP
 	t.Cleanup(func() { require.NoError(t, ws.MCPDisable("private-editor")) })
 	first := httptest.NewServer(http.NotFoundHandler())

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/skills"
 )
 
@@ -82,7 +81,7 @@ func (app *App) Reload(ctx context.Context) (ReloadReport, error) {
 
 	// NOTE: MCP sessions live as long as the context they are started with,
 	// so this must be the app context and not the caller's.
-	mcp.Reinitialize(app.globalCtx, app.config)
+	app.MCPClients.Reinitialize(app.globalCtx, app.config)
 
 	return report, nil
 }

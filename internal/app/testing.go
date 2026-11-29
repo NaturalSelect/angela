@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/NaturalSelect/angela/internal/agent/notify"
+	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
@@ -29,6 +30,7 @@ import (
 // tear down the fan-in goroutines and the events broker.
 func NewForTest(ctx context.Context) *App {
 	app := &App{
+		MCPClients:         mcp.NewClientSet(),
 		Permissions:        permission.NewPermissionService("", permission.ModeManual, nil),
 		Questions:          question.NewService(),
 		globalCtx:          ctx,

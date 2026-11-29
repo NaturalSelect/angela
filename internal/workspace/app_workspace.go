@@ -630,11 +630,11 @@ func (w *AppWorkspace) ReadSkill(_ context.Context, skillID string) ([]byte, ski
 // -- MCP operations --
 
 func (w *AppWorkspace) MCPGetStates() map[string]mcptools.ClientInfo {
-	return mcptools.GetStates()
+	return w.app.MCPClients.GetStates()
 }
 
 func (w *AppWorkspace) ReadMCPResource(ctx context.Context, name, uri string) ([]MCPResourceContents, error) {
-	contents, err := mcptools.ReadResource(ctx, w.store, name, uri)
+	contents, err := w.app.MCPClients.ReadResource(ctx, w.store, name, uri)
 	if err != nil {
 		return nil, err
 	}
@@ -664,14 +664,14 @@ func (w *AppWorkspace) EnableDockerMCP(ctx context.Context) error {
 		return err
 	}
 
-	if err := mcptools.InitializeSingle(ctx, config.DockerMCPName, w.store); err != nil {
-		disableErr := mcptools.DisableSingle(w.store, config.DockerMCPName)
+	if err := w.app.MCPClients.InitializeSingle(ctx, config.DockerMCPName, w.store); err != nil {
+		disableErr := w.app.MCPClients.DisableSingle(w.store, config.DockerMCPName)
 		w.store.RemoveDockerMCPInMemory()
 		return fmt.Errorf("failed to start docker MCP: %w", errors.Join(err, disableErr))
 	}
 
 	if err := w.store.PersistDockerMCPConfig(mcpConfig); err != nil {
-		disableErr := mcptools.DisableSingle(w.store, config.DockerMCPName)
+		disableErr := w.app.MCPClients.DisableSingle(w.store, config.DockerMCPName)
 		w.store.RemoveDockerMCPInMemory()
 		return fmt.Errorf("docker MCP started but failed to persist configuration: %w", errors.Join(err, disableErr))
 	}
@@ -680,30 +680,30 @@ func (w *AppWorkspace) EnableDockerMCP(ctx context.Context) error {
 }
 
 func (w *AppWorkspace) DisableDockerMCP() error {
-	if err := mcptools.DisableSingle(w.store, config.DockerMCPName); err != nil {
+	if err := w.app.MCPClients.DisableSingle(w.store, config.DockerMCPName); err != nil {
 		return fmt.Errorf("failed to disable docker MCP: %w", err)
 	}
 	return w.store.DisableDockerMCP()
 }
 
 func (w *AppWorkspace) MCPAuthenticate(ctx context.Context, name string) error {
-	return mcptools.AuthenticateMCP(ctx, w.store, name)
+	return w.app.MCPClients.AuthenticateMCP(ctx, w.store, name)
 }
 
 func (w *AppWorkspace) MCPPendingAuth() []mcptools.PendingAuthServer {
-	return mcptools.PendingAuthMCPs(w.store)
+	return w.app.MCPClients.PendingAuthMCPs(w.store)
 }
 
 func (w *AppWorkspace) MCPAuthURL(name string) string {
-	return mcptools.MCPAuthURL(name)
+	return w.app.MCPClients.MCPAuthURL(name)
 }
 
 func (w *AppWorkspace) MCPEnable(ctx context.Context, name string) error {
-	return mcptools.InitializeSingle(ctx, name, w.store)
+	return w.app.MCPClients.InitializeSingle(ctx, name, w.store)
 }
 
 func (w *AppWorkspace) MCPDisable(name string) error {
-	return mcptools.DisableSingle(w.store, name)
+	return w.app.MCPClients.DisableSingle(w.store, name)
 }
 
 // -- Sandbox --
@@ -721,14 +721,16 @@ func (w *AppWorkspace) EnterSandbox(ctx context.Context, cfg sandbox.Config) err
 		return enter()
 	}
 	return sandboxEntry{
-		blocker:  containermcp.SandboxBlocker(cfg),
-		hold:     func() func() { return containermcp.HoldSandbox(cfg) },
-		stop:     func(reason func(string) error) []string { return mcptools.StopContainerServers(w.store, reason) },
+		blocker: containermcp.SandboxBlocker(cfg),
+		hold:    func() func() { return containermcp.HoldSandbox(cfg) },
+		stop: func(reason func(string) error) []string {
+			return w.app.MCPClients.StopContainerServers(w.store, reason)
+		},
 		waitIdle: containermcp.WaitIdle,
 		restart: func(servers []string) {
 			if len(servers) > 0 {
 				// NOTE: The restarted sessions must outlive this call, which Attach documents.
-				mcptools.Attach(context.WithoutCancel(ctx), w.store, servers)
+				w.app.MCPClients.Attach(context.WithoutCancel(ctx), w.store, servers)
 			}
 		},
 		enter: enter,
@@ -777,7 +779,7 @@ func (w *AppWorkspace) AttachMCP(ctx context.Context, servers map[string]config.
 		if existing, ok := w.store.Config().MCP[name]; ok && !mcptools.ConfigEqual(existing, m) {
 			return nil, fmt.Errorf("editor MCP server %q conflicts with the workspace configuration", name)
 		}
-		if w.store.IsRuntimeMCP(name) && mcptools.RunningWithDifferentConfig(name, m) {
+		if w.store.IsRuntimeMCP(name) && w.app.MCPClients.RunningWithDifferentConfig(name, m) {
 			return nil, fmt.Errorf("editor MCP server %q is running with a different configuration", name)
 		}
 	}
@@ -787,7 +789,7 @@ func (w *AppWorkspace) AttachMCP(ctx context.Context, servers map[string]config.
 	}
 	if len(servers) != 0 {
 		added := w.store.AddRuntimeMCP(servers)
-		return mcptools.Attach(ctx, w.store, added), nil
+		return w.app.MCPClients.Attach(ctx, w.store, added), nil
 	}
 	done := make(chan struct{})
 	close(done)

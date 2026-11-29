@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -20,10 +21,13 @@ import (
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/openaicompat"
 	"github.com/NaturalSelect/angela/internal/agent"
+	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/db"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/update"
@@ -303,6 +307,96 @@ func TestApp_RunNonInteractive_ReturnsTheFinalResponse(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "the final answer", final)
 	require.Contains(t, streamed.String(), "the final answer", "the conversation still streams to the output writer")
+}
+
+type gatedOutput struct {
+	writer io.Writer
+	ready  <-chan struct{}
+}
+
+func (w gatedOutput) Write(p []byte) (int, error) {
+	<-w.ready
+	return w.writer.Write(p)
+}
+
+func completedReply(text string) agent.RunResult {
+	return agent.RunResult{
+		RunComplete: notify.RunComplete{SessionID: "session", MessageID: "reply", Text: text},
+		Result: &fantasy.AgentResult{Response: fantasy.Response{
+			Content: fantasy.ResponseContent{fantasy.TextContent{Text: text}},
+		}},
+	}
+}
+
+func TestStreamRunOutput(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name      string
+		snapshots []string
+		final     string
+		stdout    string
+		slow      bool
+	}{
+		{"completion while writing prefix", []string{"OLD"}, "OLDTAIL", "OLDTAIL\n", true},
+		{"short retry", []string{"OLD", "", "XY"}, "XY", "OLD\nXY\n", false},
+		{"long retry with explicit reset", []string{"OLD", "", "OLDTAIL"}, "OLDTAIL", "OLD\nOLDTAIL\n", false},
+		{"long retry without common prefix", []string{"OLD", "ABCDE"}, "ABCDE", "OLD\nABCDE\n", false},
+		{"reset only seen at completion", []string{"OLD"}, "NEW", "OLD\nNEW\n", false},
+		{"ordinary deltas", []string{"OLD", "OLDTAIL", "OLDTAIL"}, "OLDTAIL", "OLDTAIL\n", false},
+		{"ordinary leading whitespace", []string{"\n", "\nanswer"}, "\nanswer", "answer\n", false},
+		{"no snapshots", nil, "answer", "answer\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			events := make(chan pubsub.Event[message.Message])
+			done := make(chan agent.RunResult, 1)
+			ready := make(chan struct{})
+			go func() {
+				for _, text := range tc.snapshots {
+					msg := message.Message{ID: "reply", SessionID: "session", Role: message.Assistant}
+					if text != "" {
+						msg.AppendContent(text)
+					}
+					select {
+					case events <- pubsub.Event[message.Message]{Type: pubsub.UpdatedEvent, Payload: msg}:
+					case <-t.Context().Done():
+						return
+					}
+				}
+				done <- completedReply(tc.final)
+				close(ready)
+			}()
+
+			file, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+			require.NoError(t, err)
+			defer file.Close()
+			var output io.Writer = file
+			if tc.slow {
+				output = gatedOutput{writer: file, ready: ready}
+			}
+			final, err := streamRunOutput(t.Context(), output, "session", events, done, func() {}, false)
+			require.NoError(t, err)
+			require.Equal(t, tc.final, final)
+			stdout, err := os.ReadFile(file.Name())
+			require.NoError(t, err)
+			require.Equal(t, tc.stdout, string(stdout))
+		})
+	}
+}
+
+func TestStreamRunOutput_FinalWriteError(t *testing.T) {
+	t.Parallel()
+
+	done := make(chan agent.RunResult, 1)
+	done <- completedReply("answer")
+	reader, writer := io.Pipe()
+	require.NoError(t, reader.Close())
+	defer writer.Close()
+	final, err := streamRunOutput(t.Context(), writer, "session", nil, done, func() {}, false)
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	require.Empty(t, final)
 }
 
 // TestApp_RunNonInteractive_CancelledRunIsAnError pins that a run cut short

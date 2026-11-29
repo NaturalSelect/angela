@@ -387,6 +387,14 @@ func (w *AppWorkspace) AgentAskSideQuestion(ctx context.Context, sessionID, ques
 	return w.app.AgentCoordinator.AskSideQuestion(ctx, sessionID, question)
 }
 
+// GenerateAgent creates an agent definition from a description.
+func (w *AppWorkspace) GenerateAgent(ctx context.Context, description string) (config.Agent, string, error) {
+	if w.app.AgentCoordinator == nil {
+		return config.Agent{}, "", errors.New("agent coordinator not initialized")
+	}
+	return w.app.AgentCoordinator.GenerateAgent(ctx, description)
+}
+
 func (w *AppWorkspace) AgentGenerateCommitMessage(ctx context.Context, sessionID, diff string) (string, error) {
 	if w.app.AgentCoordinator == nil {
 		return "", errors.New("agent coordinator not initialized")

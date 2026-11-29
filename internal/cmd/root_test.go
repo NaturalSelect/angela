@@ -14,7 +14,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/session"
-	"github.com/NaturalSelect/angela/internal/workspace"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -226,9 +225,7 @@ func TestSetupLocalWorkspace_EnableImageToolsFlagSetsOverride(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
 
-	appWs, ok := ws.(*workspace.AppWorkspace)
-	require.True(t, ok, "setupLocalWorkspace must return an *workspace.AppWorkspace in local mode")
-	got := appWs.Store().Overrides().EnableImageTools
+	got := ws.Store().Overrides().EnableImageTools
 	require.NotNil(t, got)
 	require.True(t, *got)
 }
@@ -251,12 +248,10 @@ func TestSetupLocalWorkspace_CommitDiffRunesFlagSetsOverride(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
 
-	appWs, ok := ws.(*workspace.AppWorkspace)
-	require.True(t, ok, "setupLocalWorkspace must return an *workspace.AppWorkspace in local mode")
-	got := appWs.Store().Overrides().CommitDiffRunes
+	got := ws.Store().Overrides().CommitDiffRunes
 	require.NotNil(t, got)
 	require.Equal(t, 777, *got)
-	require.Equal(t, 777, appWs.Store().CommitDiffRunes())
+	require.Equal(t, 777, ws.Store().CommitDiffRunes())
 }
 
 // TestRandomExitMessage pins the two invariants callers rely on: every
@@ -318,10 +313,7 @@ func swapStdinPipe(t *testing.T, content string) {
 	t.Cleanup(func() { os.Stdin = orig })
 }
 
-// fakeSessionListWorkspace stubs workspace.Workspace with GetSession and
-// ListSessions overridden, mirroring fakeConfigWorkspace in login_test.go.
 type fakeSessionListWorkspace struct {
-	workspace.Workspace
 	sessions map[string]session.Session
 	listErr  error
 }
@@ -701,9 +693,7 @@ func TestSetupLocalWorkspace_AllowDockerSocketFlagSetsOverride(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(cleanup)
 
-			appWs, ok := ws.(*workspace.AppWorkspace)
-			require.True(t, ok)
-			require.Equal(t, set, appWs.Store().Overrides().SandboxAllowDockerSocket)
+			require.Equal(t, set, ws.Store().Overrides().SandboxAllowDockerSocket)
 		})
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/oauth"
-	"github.com/NaturalSelect/angela/internal/workspace"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,12 +40,8 @@ func TestLogoutCmd_ValidArgs(t *testing.T) {
 	require.True(t, validPlatforms["github-copilot"])
 }
 
-// removeRecorder is a Workspace that only records RemoveConfigField calls.
-// Any other method panics through the nil embedded interface, which keeps
-// the test honest about what logout is allowed to touch.
+// removeRecorder records the fields logout removes.
 type removeRecorder struct {
-	workspace.Workspace
-
 	mu   sync.Mutex
 	keys []string
 	err  error

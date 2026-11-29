@@ -6,7 +6,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/oauth"
-	"github.com/NaturalSelect/angela/internal/workspace"
 	"github.com/stretchr/testify/require"
 )
 
@@ -39,15 +38,15 @@ func TestWaitEnter_ReturnsOnNewline(t *testing.T) {
 	waitEnter()
 }
 
-// fakeConfigWorkspace stubs workspace.Workspace with only Config()
-// overridden. Every other method panics if called, which is fine: the
-// loginCopilot branch under test never reaches them.
 type fakeConfigWorkspace struct {
-	workspace.Workspace
 	cfg *config.Config
 }
 
 func (f *fakeConfigWorkspace) Config() *config.Config { return f.cfg }
+
+func (*fakeConfigWorkspace) SetProviderAPIKey(config.Scope, string, any) error {
+	panic("unexpected credential write")
+}
 
 // TestLoginCopilot_AlreadyLoggedInSkipsReauth covers the only branch of
 // loginCopilot reachable without a real GitHub device-code network flow:

@@ -9,7 +9,6 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/NaturalSelect/angela/internal/config"
-	"github.com/NaturalSelect/angela/internal/workspace"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
 )
@@ -86,7 +85,11 @@ angela logout copilot
 	},
 }
 
-func logoutCopilot(ws workspace.Workspace) error {
+type copilotLogoutStore interface {
+	RemoveConfigField(scope config.Scope, key string) error
+}
+
+func logoutCopilot(ws copilotLogoutStore) error {
 	if err := cmp.Or(
 		ws.RemoveConfigField(config.ScopeGlobal, "providers.copilot.api_key"),
 		ws.RemoveConfigField(config.ScopeGlobal, "providers.copilot.oauth"),

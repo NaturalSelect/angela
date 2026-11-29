@@ -352,7 +352,7 @@ func supportsProgressBar() bool {
 
 // setupWorkspaceWithProgressBar wraps setupLocalWorkspace with an optional
 // terminal progress bar shown during initialization.
-func setupWorkspaceWithProgressBar(cmd *cobra.Command) (workspace.Workspace, func(), error) {
+func setupWorkspaceWithProgressBar(cmd *cobra.Command) (*workspace.AppWorkspace, func(), error) {
 	showProgress := supportsProgressBar()
 	if showProgress {
 		_, _ = fmt.Fprintf(os.Stderr, ansi.SetIndeterminateProgressBar)
@@ -447,7 +447,7 @@ func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspa
 
 // setupLocalWorkspace creates an in-process app.App and wraps it in an
 // AppWorkspace.
-func setupLocalWorkspace(cmd *cobra.Command) (workspace.Workspace, func(), error) {
+func setupLocalWorkspace(cmd *cobra.Command) (*workspace.AppWorkspace, func(), error) {
 	cwd, err := ResolveCwd(cmd)
 	if err != nil {
 		return nil, nil, err
@@ -625,10 +625,13 @@ func MaybePrependStdin(prompt string) (string, error) {
 	return string(bts) + "\n\n" + prompt, nil
 }
 
-// resolveWorkspaceSessionID resolves a session ID that may be a full
-// UUID, full hash, or hash prefix. Works against the Workspace
-// interface.
-func resolveWorkspaceSessionID(ctx context.Context, ws workspace.Workspace, id string) (session.Session, error) {
+type sessionLookup interface {
+	GetSession(ctx context.Context, sessionID string) (session.Session, error)
+	ListSessions(ctx context.Context) ([]session.Session, error)
+}
+
+// resolveWorkspaceSessionID resolves a full UUID, full hash, or hash prefix.
+func resolveWorkspaceSessionID(ctx context.Context, ws sessionLookup, id string) (session.Session, error) {
 	if sess, err := ws.GetSession(ctx, id); err == nil {
 		return sess, nil
 	}

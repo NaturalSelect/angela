@@ -11,7 +11,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/oauth/copilot"
-	"github.com/NaturalSelect/angela/internal/workspace"
 	"github.com/pkg/browser"
 	"github.com/spf13/cobra"
 )
@@ -61,7 +60,12 @@ func init() {
 	loginCmd.Flags().BoolP("force", "f", false, "Force re-authentication even if already logged in")
 }
 
-func loginCopilot(ws workspace.Workspace, force bool) error {
+type copilotLoginStore interface {
+	Config() *config.Config
+	SetProviderAPIKey(scope config.Scope, providerID string, apiKey any) error
+}
+
+func loginCopilot(ws copilotLoginStore, force bool) error {
 	loginCtx := getLoginContext()
 
 	if !force {

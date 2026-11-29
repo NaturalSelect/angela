@@ -180,50 +180,16 @@ func toolResultContent(r message.ToolResult, call message.ToolCall, found bool, 
 	return []protocol.ToolCallContent{protocol.ToolContent{Block: protocol.TextBlock{Text: r.Content}}}
 }
 
-// NOTE: Edit, MultiEdit and Write metadata carry no file path, and Write
-// metadata carries no new content. Both come from the call input.
 func resultDiffs(r message.ToolResult, call message.ToolCall, found bool, cwd string) []protocol.ToolCallContent {
-	switch r.Name {
-	case toolnames.Edit:
-		meta, metaOK := decodeJSON[tools.EditResponseMetadata](r.Metadata)
-		in, inOK := decodeJSON[tools.EditParams](call.Input)
-		if !found || !metaOK || !inOK {
-			return nil
-		}
-		return fileDiff(cwd, in.FilePath, meta.Created, meta.OldContent, meta.NewContent)
-	case toolnames.MultiEdit:
-		meta, metaOK := decodeJSON[tools.MultiEditResponseMetadata](r.Metadata)
-		in, inOK := decodeJSON[tools.MultiEditParams](call.Input)
-		if !found || !metaOK || !inOK {
-			return nil
-		}
-		return fileDiff(cwd, in.FilePath, meta.Created, meta.OldContent, meta.NewContent)
-	case toolnames.Write:
-		meta, metaOK := decodeJSON[tools.WriteResponseMetadata](r.Metadata)
-		in, inOK := decodeJSON[tools.WriteParams](call.Input)
-		if !found || !metaOK || !inOK {
-			return nil
-		}
-		return fileDiff(cwd, in.FilePath, meta.Created, meta.OldContent, in.Content)
-	case toolnames.LSPReplaceSymbol:
-		meta, ok := decodeJSON[tools.ReplaceSymbolResponseMetadata](r.Metadata)
-		if !ok {
-			return nil
-		}
-		return fileDiff(cwd, meta.FilePath, false, meta.OldContent, meta.NewContent)
-	case toolnames.LSPRename:
-		meta, ok := decodeJSON[tools.RenameResponseMetadata](r.Metadata)
-		if !ok {
-			return nil
-		}
-		var diffs []protocol.ToolCallContent
-		for _, f := range meta.Files {
-			diffs = append(diffs, fileDiff(cwd, f.Path, false, f.OldContent, f.NewContent)...)
-		}
-		return diffs
-	default:
-		return nil
+	input := call.Input
+	if !found {
+		input = ""
 	}
+	var diffs []protocol.ToolCallContent
+	for _, c := range tools.DecodeFileChanges(r.Name, input, r.Metadata) {
+		diffs = append(diffs, fileDiff(cwd, c.Path, c.Created, c.OldContent, c.NewContent)...)
+	}
+	return diffs
 }
 
 func fileDiff(cwd, path string, created bool, oldContent, newContent string) []protocol.ToolCallContent {

@@ -6,7 +6,6 @@ package undo
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -607,80 +606,17 @@ type fileTouch struct {
 	created bool
 }
 
-// decodeToolResult reports what a tool result did to which file(s),
-// or nil if tr is not one of the tools undo can reason about, or its
-// metadata failed to decode. Edit, MultiEdit and Write do not record
-// their own path in the response metadata, so their path comes from
-// re-decoding the matching call's input instead.
+// decodeToolResult resolves a tool's recorded paths for undo.
 func (s *service) decodeToolResult(tr message.ToolResult, call message.ToolCall) []fileTouch {
-	switch tr.Name {
-	case toolnames.Edit:
-		var meta tools.EditResponseMetadata
-		if json.Unmarshal([]byte(tr.Metadata), &meta) != nil {
-			return nil
-		}
-		if p := s.callFilePath(call); p != "" {
-			return []fileTouch{{path: p, target: meta.OldContent, created: meta.Created}}
-		}
-
-	case toolnames.MultiEdit:
-		var meta tools.MultiEditResponseMetadata
-		if json.Unmarshal([]byte(tr.Metadata), &meta) != nil {
-			return nil
-		}
-		if p := s.callFilePath(call); p != "" {
-			return []fileTouch{{path: p, target: meta.OldContent, created: meta.Created}}
-		}
-
-	case toolnames.Write:
-		var meta tools.WriteResponseMetadata
-		if json.Unmarshal([]byte(tr.Metadata), &meta) != nil {
-			return nil
-		}
-		if p := s.callFilePath(call); p != "" {
-			return []fileTouch{{path: p, target: meta.OldContent, created: meta.Created}}
-		}
-
-	case toolnames.LSPReplaceSymbol:
-		var meta tools.ReplaceSymbolResponseMetadata
-		if json.Unmarshal([]byte(tr.Metadata), &meta) != nil || meta.FilePath == "" {
-			return nil
-		}
-		// ReplaceSymbol cannot create a file: it operates on a symbol
-		// an LSP already resolved, which requires the file to exist.
-		return []fileTouch{{path: filepathext.SmartJoin(s.workingDir, meta.FilePath), target: meta.OldContent}}
-
-	case toolnames.LSPRename:
-		var meta tools.RenameResponseMetadata
-		if json.Unmarshal([]byte(tr.Metadata), &meta) != nil {
-			return nil
-		}
-		touches := make([]fileTouch, 0, len(meta.Files))
-		for _, f := range meta.Files {
-			if f.Path == "" {
-				continue
-			}
-			// Rename only ever rewrites files a symbol search already
-			// found, so it cannot create one either.
-			touches = append(touches, fileTouch{path: filepathext.SmartJoin(s.workingDir, f.Path), target: f.OldContent})
-		}
-		return touches
+	input := call.Input
+	if call.ID == "" {
+		input = ""
 	}
-	return nil
-}
-
-// callFilePath decodes the file_path argument a model passed to an
-// Edit, MultiEdit, or Write call, resolved against the working
-// directory the same way the tool itself resolved it before touching
-// disk or recording history, so the two name the same file.
-func (s *service) callFilePath(call message.ToolCall) string {
-	var params struct {
-		FilePath string `json:"file_path"`
+	var touches []fileTouch
+	for _, c := range tools.DecodeFileChanges(tr.Name, input, tr.Metadata) {
+		touches = append(touches, fileTouch{path: filepathext.SmartJoin(s.workingDir, c.Path), target: c.OldContent, created: c.Created})
 	}
-	if call.ID == "" || json.Unmarshal([]byte(call.Input), &params) != nil || params.FilePath == "" {
-		return ""
-	}
-	return filepathext.SmartJoin(s.workingDir, params.FilePath)
+	return touches
 }
 
 // resolvedFile is a file action checked against the current state of

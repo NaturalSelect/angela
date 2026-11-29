@@ -1207,11 +1207,8 @@ func TestAgentModelChangedRefreshesModel(t *testing.T) {
 		"the refreshed model must land in the cache")
 }
 
-// TestMCPStateChangedRefreshesModel pins the remaining UpdateAgentModel
-// call site: an MCP state change rebuilds the agent, which can change the
-// effective model, so the memoized ready/active state must be re-fetched
-// off-thread afterwards — the edge the refreshActiveAgentCmd helper exists
-// to make unforgettable.
+// An MCP state event arrives after the backend refreshes the agent. The UI
+// must re-fetch the effective model off-thread rather than rebuild it.
 func TestMCPStateChangedRefreshesModel(t *testing.T) {
 	pinTTLs(t)
 
@@ -1219,26 +1216,12 @@ func TestMCPStateChangedRefreshesModel(t *testing.T) {
 	warmCaches(m, false)
 	m.agentActive = workspace.ActiveAgent{ModelCfg: config.SelectedModel{Model: "pre-mcp-model"}}
 
-	// active is shared between UpdateAgentModel (which rewrites it, the
-	// way a rebuild changes the effective model) and AgentActive (which
-	// reads whatever it currently holds). Only the rebuild makes the new
-	// model observable, so a probe that runs before it — or a rebuild
-	// that never runs — would read the old value; the assertion below
-	// is only satisfiable if the refresh actually runs after the
-	// rebuild.
-	active := workspace.ActiveAgent{ModelCfg: config.SelectedModel{Model: "pre-mcp-model"}}
-	var updateAgentModelCalls int
-	ws.EXPECT().UpdateAgentModel(gomock.Any()).DoAndReturn(func(context.Context) error {
-		updateAgentModelCalls++
-		active = workspace.ActiveAgent{ModelCfg: config.SelectedModel{Model: "post-mcp-model"}}
-		return nil
-	})
+	active := workspace.ActiveAgent{ModelCfg: config.SelectedModel{Model: "post-mcp-model"}}
 	ws.EXPECT().MCPGetStates().Return(nil).AnyTimes()
 	stubBusyProbe(ws, true, false, permission.ModeManual, &active)
 
 	runCmds(m, m.handleStateChanged())
 
-	require.Equal(t, 1, updateAgentModelCalls, "an MCP state change must rebuild the agent")
 	require.True(t, m.agentReady)
 	require.Equal(t, "post-mcp-model", m.agentActive.ModelCfg.Model,
 		"the refresh must run after the rebuild, or it memoizes the pre-rebuild model")

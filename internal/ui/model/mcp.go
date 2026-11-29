@@ -142,12 +142,9 @@ func (m *UI) handleMCPEvent(msg pubsub.Event[mcp.Event]) (cmd tea.Cmd, handled b
 			m.handleStateChanged(),
 			m.loadMCPrompts,
 		), true
-	case mcp.EventPromptsListChanged:
-		return handleMCPPromptsEvent(m.com.Workspace, msg.Payload.Name), true
-	case mcp.EventToolsListChanged:
-		return handleMCPToolsEvent(m.com.Workspace, msg.Payload.Name), true
-	case mcp.EventResourcesListChanged:
-		return handleMCPResourcesEvent(m.com.Workspace, msg.Payload.Name), true
+	case mcp.EventPromptsListChanged, mcp.EventToolsListChanged, mcp.EventResourcesListChanged:
+		// The backend already refreshed these lists before forwarding the event.
+		return nil, true
 	}
 	return nil, false
 }

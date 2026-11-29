@@ -66,6 +66,8 @@ type App struct {
 	Undo        undo.Service
 	Sandbox     sandbox.Sandbox
 
+	// MCP events can refresh models while the coordinator is being installed.
+	coordinatorMu    sync.Mutex
 	AgentCoordinator agent.Coordinator
 
 	LSPManager *lsp.Manager
@@ -599,10 +601,13 @@ func finalResponseText(result *fantasy.AgentResult, err error) (string, error) {
 }
 
 func (app *App) UpdateAgentModel(ctx context.Context) error {
-	if app.AgentCoordinator == nil {
+	app.coordinatorMu.Lock()
+	coord := app.AgentCoordinator
+	app.coordinatorMu.Unlock()
+	if coord == nil {
 		return fmt.Errorf("agent configuration is missing")
 	}
-	return app.AgentCoordinator.UpdateModels(ctx)
+	return coord.UpdateModels(ctx)
 }
 
 // applyModelOverrides resolves the --model / --small-model flags and
@@ -669,7 +674,14 @@ func (app *App) setupEvents() {
 	setupSubscriber(ctx, app.serviceEventsWG, "history", app.History.Subscribe, app.events)
 	setupSubscriber(ctx, app.serviceEventsWG, "agent-notifications", app.agentNotifications.Subscribe, app.events)
 	setupSubscriberMustDeliver(ctx, app.serviceEventsWG, "run-completions", app.runCompletions.Subscribe, app.events)
-	setupSubscriber(ctx, app.serviceEventsWG, "mcp", mcp.SubscribeEvents, app.events)
+	// Subscribe before starting the loop, as in setupSubscriber.
+	mcpEvents := mcp.SubscribeEvents(ctx)
+	app.serviceEventsWG.Go(func() {
+		for event := range mcpEvents {
+			app.refreshForMCPEvent(ctx, event.Payload)
+			app.events.Publish(pubsub.UpdatedEvent, event)
+		}
+	})
 	setupSubscriber(ctx, app.serviceEventsWG, "lsp", SubscribeLSPEvents, app.events)
 	if app.Skills != nil {
 		setupSubscriber(ctx, app.serviceEventsWG, "skills", app.Skills.SubscribeEvents, app.events)
@@ -684,6 +696,21 @@ func (app *App) setupEvents() {
 		return nil
 	}
 	app.cleanupFuncs = append(app.cleanupFuncs, cleanupFunc)
+}
+
+func (app *App) refreshForMCPEvent(ctx context.Context, event mcp.Event) {
+	switch event.Type {
+	case mcp.EventStateChanged:
+		if err := app.UpdateAgentModel(ctx); err != nil {
+			slog.Warn("Failed to refresh agent model after MCP state change", "name", event.Name, "error", err)
+		}
+	case mcp.EventPromptsListChanged:
+		mcp.RefreshPrompts(ctx, event.Name)
+	case mcp.EventToolsListChanged:
+		mcp.RefreshTools(ctx, app.config, event.Name)
+	case mcp.EventResourcesListChanged:
+		mcp.RefreshResources(ctx, event.Name)
+	}
 }
 
 func setupSubscriber[T any](
@@ -793,8 +820,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 	if coderAgentCfg.ID == "" {
 		return fmt.Errorf("coder agent configuration is missing")
 	}
-	var err error
-	app.AgentCoordinator, err = agent.NewCoordinator(ctx, agent.CoordinatorOptions{
+	coord, err := agent.NewCoordinator(ctx, agent.CoordinatorOptions{
 		Config:        app.config,
 		Sessions:      app.Sessions,
 		Messages:      app.Messages,
@@ -814,6 +840,9 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 
 		NoBranchAgents: app.config.Overrides().NoBranchAgents,
 	})
+	app.coordinatorMu.Lock()
+	app.AgentCoordinator = coord
+	app.coordinatorMu.Unlock()
 	if err != nil {
 		slog.Error("Failed to create coder agent", "err", err)
 		return err

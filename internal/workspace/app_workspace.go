@@ -633,18 +633,6 @@ func (w *AppWorkspace) MCPGetStates() map[string]mcptools.ClientInfo {
 	return mcptools.GetStates()
 }
 
-func (w *AppWorkspace) MCPRefreshPrompts(ctx context.Context, name string) {
-	mcptools.RefreshPrompts(ctx, name)
-}
-
-func (w *AppWorkspace) MCPRefreshResources(ctx context.Context, name string) {
-	mcptools.RefreshResources(ctx, name)
-}
-
-func (w *AppWorkspace) RefreshMCPTools(ctx context.Context, name string) {
-	mcptools.RefreshTools(ctx, w.store, name)
-}
-
 func (w *AppWorkspace) ReadMCPResource(ctx context.Context, name, uri string) ([]MCPResourceContents, error) {
 	contents, err := mcptools.ReadResource(ctx, w.store, name, uri)
 	if err != nil {

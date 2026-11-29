@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/mod/semver"
-
 	"github.com/NaturalSelect/angela/internal/env"
 )
 
@@ -60,7 +58,7 @@ func (i Info) Available() bool {
 	if lpr && !cpr {
 		return false
 	}
-	return semver.Compare("v"+i.Latest, "v"+i.Current) > 0
+	return compareVersions(i.Latest, i.Current) > 0
 }
 
 // Check checks if a new version is available.

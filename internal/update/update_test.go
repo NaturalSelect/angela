@@ -63,6 +63,13 @@ func newClient(t *testing.T, tag string) *MockClient {
 	return m
 }
 
+func TestInfo_AvailableNumericPrerelease(t *testing.T) {
+	t.Parallel()
+
+	info := Info{Current: "1.0.0-rc9", Latest: "1.0.0-rc10"}
+	require.True(t, info.Available())
+}
+
 func TestInfo_IsDevelopment(t *testing.T) {
 	t.Parallel()
 

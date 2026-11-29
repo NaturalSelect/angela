@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/NaturalSelect/angela/internal/config"
-	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -26,21 +25,19 @@ type ToolResult struct {
 	IsError   bool
 }
 
-var allTools = csync.NewMap[string, []*Tool]()
-
 // Tools returns all available MCP tools.
-func Tools() iter.Seq2[string, []*Tool] {
-	return allTools.Seq2()
+func (clients *ClientSet) Tools() iter.Seq2[string, []*Tool] {
+	return clients.allTools.Seq2()
 }
 
 // RunTool runs an MCP tool with the given input parameters.
-func RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string, input string) (ToolResult, error) {
+func (clients *ClientSet) RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string, input string) (ToolResult, error) {
 	var args map[string]any
 	if err := json.Unmarshal([]byte(input), &args); err != nil {
 		return ToolResult{}, fmt.Errorf("error parsing parameters: %s", err)
 	}
 
-	c, err := getOrRenewClient(ctx, cfg, name)
+	c, err := clients.getOrRenewClient(ctx, cfg, name)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -93,14 +90,13 @@ func RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string
 	return out, nil
 }
 
-// RefreshTools gets the updated list of tools from the MCP and updates the
-// global state.
-func RefreshTools(ctx context.Context, cfg *config.ConfigStore, name string) {
+// RefreshTools updates the tools advertised by a server.
+func (clients *ClientSet) RefreshTools(ctx context.Context, cfg *config.ConfigStore, name string) {
 	// NOTE: The generation is read before the session so a teardown at any
 	// later point reads as stale, instead of this refresh recreating the
 	// state entry of a server that was just removed.
-	gen := currentGen(name)
-	session, ok := sessions.Get(name)
+	gen := clients.currentGen(name)
+	session, ok := clients.sessions.Get(name)
 	if !ok {
 		slog.Warn("Refresh tools: no session", "name", name)
 		return
@@ -108,16 +104,16 @@ func RefreshTools(ctx context.Context, cfg *config.ConfigStore, name string) {
 
 	tools, err := getTools(ctx, session)
 	if err != nil {
-		failIfCurrent(name, gen, err)
+		clients.failIfCurrent(name, gen, err)
 		return
 	}
 
-	commitIfCurrent(name, gen, func() {
-		toolCount := updateTools(cfg, name, tools)
+	clients.commitIfCurrent(name, gen, func() {
+		toolCount := clients.updateTools(cfg, name, tools)
 
-		prev, _ := states.Get(name)
+		prev, _ := clients.states.Get(name)
 		prev.Counts.Tools = toolCount
-		updateState(name, StateConnected, nil, session, prev.Counts)
+		clients.updateState(name, StateConnected, nil, session, prev.Counts)
 	})
 }
 
@@ -132,16 +128,16 @@ func getTools(ctx context.Context, session *ClientSession) ([]*Tool, error) {
 	return result.Tools, nil
 }
 
-func updateTools(cfg *config.ConfigStore, name string, tools []*Tool) int {
+func (clients *ClientSet) updateTools(cfg *config.ConfigStore, name string, tools []*Tool) int {
 	mcpCfg, ok := cfg.Config().MCP[name]
 	if ok {
 		tools = filterTools(mcpCfg, tools)
 	}
 	if len(tools) == 0 {
-		allTools.Del(name)
+		clients.allTools.Del(name)
 		return 0
 	}
-	allTools.Set(name, tools)
+	clients.allTools.Set(name, tools)
 	return len(tools)
 }
 
@@ -222,4 +218,16 @@ func decodeBase64(data []byte) ([]byte, bool) {
 		return decoded, true
 	}
 	return nil, false
+}
+
+func Tools() iter.Seq2[string, []*Tool] {
+	return defaultClients.Tools()
+}
+
+func RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string, input string) (ToolResult, error) {
+	return defaultClients.RunTool(ctx, cfg, name, toolName, input)
+}
+
+func RefreshTools(ctx context.Context, cfg *config.ConfigStore, name string) {
+	defaultClients.RefreshTools(ctx, cfg, name)
 }

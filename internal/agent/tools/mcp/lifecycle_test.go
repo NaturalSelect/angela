@@ -130,36 +130,32 @@ func liveSessionWithHandler(t *testing.T, toolName string, handler mcp.ToolHandl
 // angela_info kept reading "connected, N tools" while the LLM's tool list and
 // the live session had diverged.
 func TestUpdateState_ErrorClosesSessionAndClearsTools(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-error-cleanup"
-	t.Cleanup(func() {
-		sessions.Del(name)
-		allTools.Del(name)
-		states.Del(name)
-	})
 
 	sess, sessCtx := liveSession(t, "do_thing")
-	sessions.Set(name, sess)
-	allTools.Set(name, []*Tool{{Name: "do_thing"}})
+	clients.sessions.Set(name, sess)
+	clients.allTools.Set(name, []*Tool{{Name: "do_thing"}})
 
 	// Preconditions: tool registered and session live.
-	_, ok := allTools.Get(name)
+	_, ok := clients.allTools.Get(name)
 	require.True(t, ok)
 	require.NoError(t, sessCtx.Err(), "session context must be live before the error")
 
-	updateState(name, StateError, errors.New("stdio pipe broke"), nil, Counts{Tools: 1})
+	clients.updateState(name, StateError, errors.New("stdio pipe broke"), nil, Counts{Tools: 1})
 
 	// The dead session is removed from the map...
-	_, ok = sessions.Get(name)
+	_, ok = clients.sessions.Get(name)
 	require.False(t, ok, "errored session must be removed from the sessions map")
 
 	// ...actually closed (its context is cancelled, not merely dropped)...
 	require.ErrorIs(t, sessCtx.Err(), context.Canceled, "errored session must be closed, not just dropped from the map")
 
 	// ...and its tools cleared from the registry the agent sends to the LLM.
-	_, ok = allTools.Get(name)
+	_, ok = clients.allTools.Get(name)
 	require.False(t, ok, "errored session's tools must be cleared from the registry")
 
-	info, ok := GetState(name)
+	info, ok := clients.GetState(name)
 	require.True(t, ok)
 	require.Equal(t, StateError, info.State)
 }
@@ -170,38 +166,36 @@ func TestUpdateState_ErrorClosesSessionAndClearsTools(t *testing.T) {
 // StateDisabled clears the recorded config so a re-enable restarts, and every
 // other transition preserves what was there.
 func TestUpdateState_ConfigBookkeeping(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-config-bookkeeping"
-	t.Cleanup(func() {
-		states.Del(name)
-	})
 
 	base := config.MCPConfig{Type: config.MCPHttp, URL: "https://example.com/mcp"}
 	changed := base
 	changed.URL = "https://other.com/mcp"
 
 	// Connecting records the config and clears any pending attempt.
-	updateState(name, StateStarting, nil, nil, Counts{}, withPending(base))
-	updateState(name, StateConnected, nil, nil, Counts{}, withConfig(base))
-	info, _ := GetState(name)
+	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(base))
+	clients.updateState(name, StateConnected, nil, nil, Counts{}, withConfig(base))
+	info, _ := clients.GetState(name)
 	require.Equal(t, base, info.Config, "connected state must record its config")
 	require.Nil(t, info.PendingConfig, "connected state must clear the pending config")
 
 	// Starting records the config the attempt is connecting with.
-	updateState(name, StateStarting, nil, nil, Counts{}, withPending(changed))
-	info, _ = GetState(name)
+	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(changed))
+	info, _ = clients.GetState(name)
 	require.NotNil(t, info.PendingConfig, "starting state must record the pending config")
 	require.Equal(t, changed, *info.PendingConfig)
 	require.Equal(t, base, info.Config, "starting must not disturb the last connected config")
 
 	// An error preserves both so reconcile can still reason about the server.
-	updateState(name, StateError, errors.New("boom"), nil, Counts{})
-	info, _ = GetState(name)
+	clients.updateState(name, StateError, errors.New("boom"), nil, Counts{})
+	info, _ = clients.GetState(name)
 	require.Equal(t, base, info.Config, "error must preserve the connected config")
 	require.NotNil(t, info.PendingConfig, "error must preserve the pending config")
 
 	// Disabling clears both so a re-enable with an unchanged config restarts.
-	updateState(name, StateDisabled, nil, nil, Counts{})
-	info, _ = GetState(name)
+	clients.updateState(name, StateDisabled, nil, nil, Counts{})
+	info, _ = clients.GetState(name)
 	require.Equal(t, config.MCPConfig{}, info.Config, "disabled must clear the connected config")
 	require.Nil(t, info.PendingConfig, "disabled must clear the pending config")
 }
@@ -212,26 +206,20 @@ func TestUpdateState_ConfigBookkeeping(t *testing.T) {
 // capabilities the agent can no longer fulfil — the same state/registry
 // divergence the tool clear exists to prevent.
 func TestUpdateState_ErrorClearsPromptsAndResources(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-error-clears-all"
-	t.Cleanup(func() {
-		sessions.Del(name)
-		allTools.Del(name)
-		allPrompts.Del(name)
-		allResources.Del(name)
-		states.Del(name)
-	})
 
-	allTools.Set(name, []*Tool{{Name: "do_thing"}})
-	allPrompts.Set(name, []*Prompt{{Name: "a_prompt"}})
-	allResources.Set(name, []*Resource{{Name: "a_resource"}})
+	clients.allTools.Set(name, []*Tool{{Name: "do_thing"}})
+	clients.allPrompts.Set(name, []*Prompt{{Name: "a_prompt"}})
+	clients.allResources.Set(name, []*Resource{{Name: "a_resource"}})
 
-	updateState(name, StateError, errors.New("pipe broke"), nil, Counts{})
+	clients.updateState(name, StateError, errors.New("pipe broke"), nil, Counts{})
 
-	_, ok := allTools.Get(name)
+	_, ok := clients.allTools.Get(name)
 	require.False(t, ok, "errored session's tools must be cleared")
-	_, ok = allPrompts.Get(name)
+	_, ok = clients.allPrompts.Get(name)
 	require.False(t, ok, "errored session's prompts must be cleared")
-	_, ok = allResources.Get(name)
+	_, ok = clients.allResources.Get(name)
 	require.False(t, ok, "errored session's resources must be cleared")
 }
 
@@ -243,16 +231,11 @@ func TestUpdateState_ErrorClearsPromptsAndResources(t *testing.T) {
 // lock only the first arrival rebuilds; the rest re-check and reuse the
 // healthy session, so exactly one new session is created.
 func TestGetOrRenewClient_SerializesConcurrentRenewals(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-renew-concurrency"
 	const workers = 8
 
-	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
-			_ = s.Close()
-		}
-		allTools.Del(name)
-		states.Del(name)
-	})
+	clients.cleanupServer(t, name)
 
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 
@@ -260,7 +243,7 @@ func TestGetOrRenewClient_SerializesConcurrentRenewals(t *testing.T) {
 	// renewal.
 	dead, _ := liveSession(t, "send_message")
 	require.NoError(t, dead.Close())
-	sessions.Set(name, dead)
+	clients.sessions.Set(name, dead)
 
 	// Pre-build enough live replacements that the buggy (unserialized) path
 	// could consume more than one; the fix must consume exactly one.
@@ -277,12 +260,10 @@ func TestGetOrRenewClient_SerializesConcurrentRenewals(t *testing.T) {
 	})
 
 	var created atomic.Int32
-	origNewSession := newSession
-	newSession = func(context.Context, *config.ConfigStore, string, config.MCPConfig, uint64, config.VariableResolver, bool) (*ClientSession, error) {
+	clients.stubNewSession(t, func() (*ClientSession, error) {
 		created.Add(1)
 		return <-replacements, nil
-	}
-	t.Cleanup(func() { newSession = origNewSession })
+	})
 
 	var wg sync.WaitGroup
 	results := make([]*ClientSession, workers)
@@ -291,7 +272,7 @@ func TestGetOrRenewClient_SerializesConcurrentRenewals(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			results[i], errs[i] = getOrRenewClient(context.Background(), cfg, name)
+			results[i], errs[i] = clients.getOrRenewClient(context.Background(), cfg, name)
 		}(i)
 	}
 	wg.Wait()
@@ -299,7 +280,7 @@ func TestGetOrRenewClient_SerializesConcurrentRenewals(t *testing.T) {
 	require.Equal(t, int32(1), created.Load(),
 		"exactly one renewal must occur; concurrent callers must reuse the renewed session")
 
-	final, ok := sessions.Get(name)
+	final, ok := clients.sessions.Get(name)
 	require.True(t, ok, "a live session must remain registered after concurrent renewals")
 	for i := range workers {
 		require.NoError(t, errs[i])
@@ -310,27 +291,27 @@ func TestGetOrRenewClient_SerializesConcurrentRenewals(t *testing.T) {
 // registerTools lists a live session's tools and publishes them, the same two
 // steps connectAndRegister and getOrRenewClient perform once their generation
 // check passes.
-func registerTools(t *testing.T, cfg *config.ConfigStore, name string, sess *ClientSession) int {
+func (clients *ClientSet) registerTools(t *testing.T, cfg *config.ConfigStore, name string, sess *ClientSession) int {
 	t.Helper()
 	tools, err := getTools(context.Background(), sess)
 	require.NoError(t, err)
-	return updateTools(cfg, name, tools)
+	return clients.updateTools(cfg, name, tools)
 }
 
 // TestUpdateTools_PopulatesRegistry pins that a live session's listed tools
 // are written to allTools.
 func TestUpdateTools_PopulatesRegistry(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-register-tools"
-	t.Cleanup(func() { allTools.Del(name) })
 
 	sess, _ := liveSession(t, "send_message")
 	t.Cleanup(func() { _ = sess.Close() })
 
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 
-	require.Equal(t, 1, registerTools(t, cfg, name, sess))
+	require.Equal(t, 1, clients.registerTools(t, cfg, name, sess))
 
-	got, ok := allTools.Get(name)
+	got, ok := clients.allTools.Get(name)
 	require.True(t, ok, "a live session's tools must be registered")
 	require.Len(t, got, 1)
 	require.Equal(t, "send_message", got[0].Name)
@@ -344,41 +325,36 @@ func TestUpdateTools_PopulatesRegistry(t *testing.T) {
 // lazy renew re-registers them — so a regression in any leg (tools left stale
 // on error, or tools never restored on renew) fails here.
 func TestSessionErrorThenRenew_RestoresTools(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-error-then-renew"
-	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
-			_ = s.Close()
-		}
-		allTools.Del(name)
-		states.Del(name)
-	})
+	clients.cleanupServer(t, name)
 
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 
 	// 1. Initial connect registers the tool (mirrors initClient).
 	sess1, _ := liveSession(t, "send_message")
-	sessions.Set(name, sess1)
-	registerTools(t, cfg, name, sess1)
-	_, ok := allTools.Get(name)
+	clients.sessions.Set(name, sess1)
+	clients.registerTools(t, cfg, name, sess1)
+	_, ok := clients.allTools.Get(name)
 	require.True(t, ok, "tool should be registered after the initial connect")
 
 	// 2. The session drops mid-conversation -> StateError. Post-fix this clears
 	//    the tools and closes the dead session.
-	updateState(name, StateError, errors.New("pipe broke"), nil, Counts{Tools: 1})
-	_, ok = allTools.Get(name)
+	clients.updateState(name, StateError, errors.New("pipe broke"), nil, Counts{Tools: 1})
+	_, ok = clients.allTools.Get(name)
 	require.False(t, ok, "tools must be cleared when the session errors")
-	_, ok = sessions.Get(name)
+	_, ok = clients.sessions.Get(name)
 	require.False(t, ok, "errored session must be removed from the map")
 
 	// 3. The lazy renew path creates a fresh session and MUST re-register the
 	//    tools. The bug was that it never did: the LLM's tool list stayed empty
 	//    and every subsequent call returned "tool not found".
 	sess2, _ := liveSession(t, "send_message")
-	count := registerTools(t, cfg, name, sess2)
-	sessions.Set(name, sess2)
+	count := clients.registerTools(t, cfg, name, sess2)
+	clients.sessions.Set(name, sess2)
 	require.Equal(t, 1, count)
 
-	got, ok := allTools.Get(name)
+	got, ok := clients.allTools.Get(name)
 	require.True(t, ok, "tools must be restored after the session is renewed")
 	require.Len(t, got, 1)
 	require.Equal(t, "send_message", got[0].Name)
@@ -390,50 +366,41 @@ func TestSessionErrorThenRenew_RestoresTools(t *testing.T) {
 // the old prompt/resource counts, GetState would again advertise capabilities
 // absent from the registries.
 func TestGetOrRenewClient_RestoresPromptsAndResources(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-renew-prompts-resources"
-	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
-			_ = s.Close()
-		}
-		allTools.Del(name)
-		allPrompts.Del(name)
-		allResources.Del(name)
-		states.Del(name)
-	})
+	clients.cleanupServer(t, name)
 
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 
 	// Seed a dead session so the renewal path runs.
 	dead, _ := liveSession(t, "send_message")
 	require.NoError(t, dead.Close())
-	sessions.Set(name, dead)
+	clients.sessions.Set(name, dead)
 	// Stale counts that must be recomputed, not preserved.
-	updateState(name, StateConnected, nil, dead, Counts{Tools: 1, Prompts: 1, Resources: 1})
+	clients.updateState(name, StateConnected, nil, dead, Counts{Tools: 1, Prompts: 1, Resources: 1})
 
 	replacement := liveSessionWithCapabilities(t, "send_message", "a_prompt", "res://thing")
-	origNewSession := newSession
-	newSession = func(context.Context, *config.ConfigStore, string, config.MCPConfig, uint64, config.VariableResolver, bool) (*ClientSession, error) {
+	clients.stubNewSession(t, func() (*ClientSession, error) {
 		return replacement, nil
-	}
-	t.Cleanup(func() { newSession = origNewSession })
+	})
 
-	sess, err := getOrRenewClient(context.Background(), cfg, name)
+	sess, err := clients.getOrRenewClient(context.Background(), cfg, name)
 	require.NoError(t, err)
 	require.Same(t, replacement, sess)
 
-	tools, ok := allTools.Get(name)
+	tools, ok := clients.allTools.Get(name)
 	require.True(t, ok, "tools must be restored on renewal")
 	require.Len(t, tools, 1)
 
-	prompts, ok := allPrompts.Get(name)
+	prompts, ok := clients.allPrompts.Get(name)
 	require.True(t, ok, "prompts must be restored on renewal")
 	require.Len(t, prompts, 1)
 
-	resources, ok := allResources.Get(name)
+	resources, ok := clients.allResources.Get(name)
 	require.True(t, ok, "resources must be restored on renewal")
 	require.Len(t, resources, 1)
 
-	info, ok := GetState(name)
+	info, ok := clients.GetState(name)
 	require.True(t, ok)
 	require.Equal(t, StateConnected, info.State)
 	require.Equal(t, Counts{Tools: 1, Prompts: 1, Resources: 1}, info.Counts,

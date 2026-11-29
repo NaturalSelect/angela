@@ -6,22 +6,19 @@ import (
 	"log/slog"
 
 	"github.com/NaturalSelect/angela/internal/config"
-	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type Prompt = mcp.Prompt
 
-var allPrompts = csync.NewMap[string, []*Prompt]()
-
 // Prompts returns all available MCP prompts.
-func Prompts() iter.Seq2[string, []*Prompt] {
-	return allPrompts.Seq2()
+func (clients *ClientSet) Prompts() iter.Seq2[string, []*Prompt] {
+	return clients.allPrompts.Seq2()
 }
 
 // GetPromptMessages retrieves the content of an MCP prompt with the given arguments.
-func GetPromptMessages(ctx context.Context, cfg *config.ConfigStore, clientName, promptName string, args map[string]string) ([]string, error) {
-	c, err := getOrRenewClient(ctx, cfg, clientName)
+func (clients *ClientSet) GetPromptMessages(ctx context.Context, cfg *config.ConfigStore, clientName, promptName string, args map[string]string) ([]string, error) {
+	c, err := clients.getOrRenewClient(ctx, cfg, clientName)
 	if err != nil {
 		return nil, err
 	}
@@ -45,12 +42,11 @@ func GetPromptMessages(ctx context.Context, cfg *config.ConfigStore, clientName,
 	return messages, nil
 }
 
-// RefreshPrompts gets the updated list of prompts from the MCP and updates the
-// global state.
-func RefreshPrompts(ctx context.Context, name string) {
+// RefreshPrompts updates the prompts advertised by a server.
+func (clients *ClientSet) RefreshPrompts(ctx context.Context, name string) {
 	// NOTE: Read before the session; see RefreshTools.
-	gen := currentGen(name)
-	session, ok := sessions.Get(name)
+	gen := clients.currentGen(name)
+	session, ok := clients.sessions.Get(name)
 	if !ok {
 		slog.Warn("Refresh prompts: no session", "name", name)
 		return
@@ -58,16 +54,16 @@ func RefreshPrompts(ctx context.Context, name string) {
 
 	prompts, err := getPrompts(ctx, session)
 	if err != nil {
-		failIfCurrent(name, gen, err)
+		clients.failIfCurrent(name, gen, err)
 		return
 	}
 
-	commitIfCurrent(name, gen, func() {
-		updatePrompts(name, prompts)
+	clients.commitIfCurrent(name, gen, func() {
+		clients.updatePrompts(name, prompts)
 
-		prev, _ := states.Get(name)
+		prev, _ := clients.states.Get(name)
 		prev.Counts.Prompts = len(prompts)
-		updateState(name, StateConnected, nil, session, prev.Counts)
+		clients.updateState(name, StateConnected, nil, session, prev.Counts)
 	})
 }
 
@@ -82,11 +78,22 @@ func getPrompts(ctx context.Context, c *ClientSession) ([]*Prompt, error) {
 	return result.Prompts, nil
 }
 
-// updatePrompts updates the global mcpPrompts and mcpClient2Prompts maps
-func updatePrompts(mcpName string, prompts []*Prompt) {
+func (clients *ClientSet) updatePrompts(mcpName string, prompts []*Prompt) {
 	if len(prompts) == 0 {
-		allPrompts.Del(mcpName)
+		clients.allPrompts.Del(mcpName)
 		return
 	}
-	allPrompts.Set(mcpName, prompts)
+	clients.allPrompts.Set(mcpName, prompts)
+}
+
+func Prompts() iter.Seq2[string, []*Prompt] {
+	return defaultClients.Prompts()
+}
+
+func GetPromptMessages(ctx context.Context, cfg *config.ConfigStore, clientName, promptName string, args map[string]string) ([]string, error) {
+	return defaultClients.GetPromptMessages(ctx, cfg, clientName, promptName, args)
+}
+
+func RefreshPrompts(ctx context.Context, name string) {
+	defaultClients.RefreshPrompts(ctx, name)
 }

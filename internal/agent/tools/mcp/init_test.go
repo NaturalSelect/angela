@@ -21,7 +21,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/env"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	mcpoauth "github.com/NaturalSelect/angela/internal/oauth/mcp"
-	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
@@ -86,7 +85,8 @@ func TestCreateTransport_URLResolution(t *testing.T) {
 			Type: config.MCPHttp,
 			URL:  "https://$MCP_HOST/api",
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, shell)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, shell)
 		require.NoError(t, err)
 		require.NotNil(t, tr)
 		sct, ok := tr.(*mcp.StreamableClientTransport)
@@ -100,7 +100,8 @@ func TestCreateTransport_URLResolution(t *testing.T) {
 			Type: config.MCPSSE,
 			URL:  "https://$(echo mcp.example.com)/events",
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, shell)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, shell)
 		require.NoError(t, err)
 		sse, ok := tr.(*mcp.SSEClientTransport)
 		require.True(t, ok, "expected SSEClientTransport, got %T", tr)
@@ -117,7 +118,8 @@ func TestCreateTransport_URLResolution(t *testing.T) {
 			Type: config.MCPHttp,
 			URL:  "https://$(false)/api",
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, shellResolverWithPath(t, nil))
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, shellResolverWithPath(t, nil))
 		require.Error(t, err)
 		require.Nil(t, tr)
 		require.Contains(t, err.Error(), "url:")
@@ -136,7 +138,8 @@ func TestCreateTransport_URLResolution(t *testing.T) {
 			Type: config.MCPHttp,
 			URL:  "https://$MCP_MISSING_HOST/api",
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, shell)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, shell)
 		require.NoError(t, err)
 		sct, ok := tr.(*mcp.StreamableClientTransport)
 		require.True(t, ok)
@@ -149,7 +152,8 @@ func TestCreateTransport_URLResolution(t *testing.T) {
 			Type: config.MCPSSE,
 			URL:  "https://$(false)/events",
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, shell)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, shell)
 		require.Error(t, err)
 		require.Nil(t, tr)
 		require.Contains(t, err.Error(), "url:")
@@ -165,7 +169,8 @@ func TestCreateTransport_URLResolution(t *testing.T) {
 			Type: config.MCPHttp,
 			URL:  "${MCP_EMPTY:-}",
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, shell)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, shell)
 		require.Error(t, err)
 		require.Nil(t, tr)
 		require.Contains(t, err.Error(), "non-empty 'url'")
@@ -176,7 +181,8 @@ func TestCreateTransport_URLResolution(t *testing.T) {
 		// No local expansion, no error on unset vars.
 		tmpl := "https://$MCP_MISSING_HOST/api"
 		m := config.MCPConfig{Type: config.MCPHttp, URL: tmpl}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, config.IdentityResolver())
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, config.IdentityResolver())
 		require.NoError(t, err)
 		sct, ok := tr.(*mcp.StreamableClientTransport)
 		require.True(t, ok)
@@ -207,7 +213,8 @@ func TestCreateTransport_StdioResolution(t *testing.T) {
 				"REFERENCE": "$MY_TOKEN",
 			},
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, r)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, r)
 		require.NoError(t, err)
 		require.NotNil(t, tr)
 
@@ -233,7 +240,8 @@ func TestCreateTransport_StdioResolution(t *testing.T) {
 			Command: "forgejo-mcp",
 			Env:     map[string]string{"TOKEN": "$(false)"},
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, r)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, r)
 		require.Error(t, err)
 		require.Nil(t, tr)
 		require.Contains(t, err.Error(), "env TOKEN")
@@ -252,7 +260,8 @@ func TestCreateTransport_StdioResolution(t *testing.T) {
 			Command: "forgejo-mcp",
 			Env:     map[string]string{"FORGEJO_ACCESS_TOKEN": "$(exit 5)"},
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, r)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, r)
 		require.Error(t, err)
 		require.Nil(t, tr)
 		require.Contains(t, err.Error(), "env FORGEJO_ACCESS_TOKEN")
@@ -273,7 +282,8 @@ func TestCreateTransport_StdioResolution(t *testing.T) {
 			Command: "forgejo-mcp",
 			Env:     map[string]string{"FORGEJO_ACCESS_TOKEN": "$FORGEJO_TOKEN_UNSET"},
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, r)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, r)
 		require.NoError(t, err)
 		ct, ok := tr.(*mcp.CommandTransport)
 		require.True(t, ok)
@@ -288,7 +298,8 @@ func TestCreateTransport_StdioResolution(t *testing.T) {
 			Command: "forgejo-mcp",
 			Args:    []string{"--token", "$(false)"},
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, r)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, r)
 		require.Error(t, err)
 		require.Nil(t, tr)
 		require.Contains(t, err.Error(), "arg 1")
@@ -301,7 +312,8 @@ func TestCreateTransport_StdioResolution(t *testing.T) {
 			Type:    config.MCPStdio,
 			Command: "$(false)",
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, r)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, r)
 		require.Error(t, err)
 		require.Nil(t, tr)
 		require.Contains(t, err.Error(), "invalid mcp command")
@@ -316,7 +328,8 @@ func TestCreateTransport_StdioResolution(t *testing.T) {
 			Args:    []string{"--token", "$MCP_MISSING"},
 			Env:     map[string]string{"TOKEN": "$(vault read -f token)"},
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, config.IdentityResolver())
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, config.IdentityResolver())
 		require.NoError(t, err)
 		ct, ok := tr.(*mcp.CommandTransport)
 		require.True(t, ok)
@@ -344,7 +357,8 @@ func TestCreateTransport_HeadersResolution(t *testing.T) {
 				"X-Static":      "kept",
 			},
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, r)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, r)
 		require.NoError(t, err)
 
 		sct, ok := tr.(*mcp.StreamableClientTransport)
@@ -365,7 +379,8 @@ func TestCreateTransport_HeadersResolution(t *testing.T) {
 			URL:     "https://mcp.example.com/api",
 			Headers: map[string]string{"Authorization": "$(false)"},
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, r)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, r)
 		require.Error(t, err)
 		require.Nil(t, tr)
 		require.Contains(t, err.Error(), "header Authorization")
@@ -383,7 +398,8 @@ func TestCreateTransport_HeadersResolution(t *testing.T) {
 			URL:     "https://mcp.example.com/events",
 			Headers: map[string]string{"Authorization": "$(false)"},
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, r)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, r)
 		require.Error(t, err)
 		require.Nil(t, tr)
 		require.Contains(t, err.Error(), "header Authorization")
@@ -403,7 +419,8 @@ func TestCreateTransport_HeadersResolution(t *testing.T) {
 			URL:     "https://mcp.example.com/events",
 			Headers: map[string]string{"Authorization": "$MISSING_TOKEN"},
 		}
-		tr, _, err := createTransport(t.Context(), nil, "test", m, r)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), nil, "test", m, r)
 		require.NoError(t, err)
 		sse, ok := tr.(*mcp.SSEClientTransport)
 		require.True(t, ok)
@@ -419,11 +436,6 @@ func TestCreateTransport_HeadersResolution(t *testing.T) {
 // map so angela_info and the TUI's MCP status card can render a real
 // error instead of the MCP silently sitting in "starting" or being
 // spawned with an empty credential.
-//
-// These subtests cannot run in parallel: `states` is a package-level
-// csync.Map and each assertion reads the entry written by the call
-// under test. They do use unique MCP names per subtest to keep them
-// independent regardless of ordering.
 func TestCreateSession_ResolutionFailureUpdatesState(t *testing.T) {
 	r := shellResolverWithPath(t, nil)
 
@@ -519,18 +531,14 @@ func TestCreateSession_ResolutionFailureUpdatesState(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Guarantee a clean slate on the shared state map so a
-			// stale entry from another test can't satisfy the
-			// assertion.
-			states.Del(tc.mcpName)
-			t.Cleanup(func() { states.Del(tc.mcpName) })
+			clients := NewClientSet()
 
-			sess, err := createSession(t.Context(), nil, tc.mcpName, tc.cfg, currentGen(tc.mcpName), r, false)
+			sess, err := clients.createSession(t.Context(), nil, tc.mcpName, tc.cfg, clients.currentGen(tc.mcpName), r, false)
 			require.Error(t, err)
 			require.Nil(t, sess)
 			require.Contains(t, err.Error(), tc.wantErrContains)
 
-			info, ok := GetState(tc.mcpName)
+			info, ok := clients.GetState(tc.mcpName)
 			require.True(t, ok, "state entry must be written for %q", tc.mcpName)
 			require.Equal(t, StateError, info.State, "expected StateError, got %s", info.State)
 			require.Error(t, info.Error, "state must carry the failure error")
@@ -794,13 +802,13 @@ func TestFailIfCurrent(t *testing.T) {
 	t.Run("current attempt records the error", func(t *testing.T) {
 		t.Parallel()
 
+		clients := NewClientSet()
 		const name = "test-fail-if-current-live"
-		t.Cleanup(func() { states.Del(name); gens.Del(name) })
-		gens.Set(name, 4)
+		clients.gens.Set(name, 4)
 
-		failIfCurrent(name, 4, errors.New("boom"))
+		clients.failIfCurrent(name, 4, errors.New("boom"))
 
-		info, ok := states.Get(name)
+		info, ok := clients.states.Get(name)
 		require.True(t, ok)
 		require.Equal(t, StateError, info.State)
 	})
@@ -808,14 +816,14 @@ func TestFailIfCurrent(t *testing.T) {
 	t.Run("stale attempt leaves a removed server removed", func(t *testing.T) {
 		t.Parallel()
 
+		clients := NewClientSet()
 		const name = "test-fail-if-current-stale"
-		t.Cleanup(func() { states.Del(name); gens.Del(name) })
-		gens.Set(name, 4)
-		removeServer(name)
+		clients.gens.Set(name, 4)
+		clients.removeServer(name)
 
-		failIfCurrent(name, 4, errors.New("boom"))
+		clients.failIfCurrent(name, 4, errors.New("boom"))
 
-		_, ok := states.Get(name)
+		_, ok := clients.states.Get(name)
 		require.False(t, ok, "a stale failure must not resurrect the removed server")
 	})
 }
@@ -831,44 +839,28 @@ func awaitSignal(t *testing.T, ch <-chan struct{}) {
 	}
 }
 
-// stubNewSession swaps the session constructor for the test's duration.
-func stubNewSession(t *testing.T, fn func() (*ClientSession, error)) {
+// stubNewSession replaces the session constructor for this client set.
+func (clients *ClientSet) stubNewSession(t *testing.T, fn func() (*ClientSession, error)) {
 	t.Helper()
-	orig := newSession
-	newSession = func(context.Context, *config.ConfigStore, string, config.MCPConfig, uint64, config.VariableResolver, bool) (*ClientSession, error) {
+	clients.newSession = func(context.Context, *config.ConfigStore, string, config.MCPConfig, uint64, config.VariableResolver, bool) (*ClientSession, error) {
 		return fn()
 	}
-	t.Cleanup(func() { newSession = orig })
 }
 
 // requireNothingRegistered asserts that no trace of the server is left in any
 // shared registry, which is what a removed server must look like.
-func requireNothingRegistered(t *testing.T, name string) {
+func (clients *ClientSet) requireNothingRegistered(t *testing.T, name string) {
 	t.Helper()
-	_, ok := allTools.Get(name)
+	_, ok := clients.allTools.Get(name)
 	require.False(t, ok, "tools of a removed server must not be registered")
-	_, ok = allPrompts.Get(name)
+	_, ok = clients.allPrompts.Get(name)
 	require.False(t, ok, "prompts of a removed server must not be registered")
-	_, ok = allResources.Get(name)
+	_, ok = clients.allResources.Get(name)
 	require.False(t, ok, "resources of a removed server must not be registered")
-	_, ok = sessions.Get(name)
+	_, ok = clients.sessions.Get(name)
 	require.False(t, ok, "a removed server must have no session")
-	_, ok = states.Get(name)
+	_, ok = clients.states.Get(name)
 	require.False(t, ok, "a removed server must have no state entry")
-}
-
-func cleanupServerGlobals(t *testing.T, name string) {
-	t.Helper()
-	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
-			_ = s.Close()
-		}
-		allTools.Del(name)
-		allPrompts.Del(name)
-		allResources.Del(name)
-		states.Del(name)
-		gens.Del(name)
-	})
 }
 
 // TestInitClient_SupersededMidConnectSkipsOAuthRecovery pins that an attempt
@@ -877,8 +869,9 @@ func cleanupServerGlobals(t *testing.T, name string) {
 // server would conjure a phantom entry and for a restarted one would wipe
 // the token the newer attempt is relying on.
 func TestInitClient_SupersededMidConnectSkipsOAuthRecovery(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-init-client-stale-oauth"
-	cleanupServerGlobals(t, name)
+	clients.cleanupServer(t, name)
 
 	m := config.MCPConfig{
 		Type:       config.MCPHttp,
@@ -888,16 +881,16 @@ func TestInitClient_SupersededMidConnectSkipsOAuthRecovery(t *testing.T) {
 	}
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: m}})
 
-	stubNewSession(t, func() (*ClientSession, error) {
-		removeServer(name)
+	clients.stubNewSession(t, func() (*ClientSession, error) {
+		clients.removeServer(name)
 		return nil, errors.New("invalid_grant")
 	})
 
-	err := initClient(t.Context(), cfg, name, m, currentGen(name), cfg.Resolver())
+	err := clients.initClient(t.Context(), cfg, name, m, clients.currentGen(name), cfg.Resolver())
 	require.Error(t, err, "a stale attempt reports its failure instead of swallowing it")
 	require.True(t, isOAuthInitErr(err), "the failure must look like an OAuth error for this test to mean anything: %v", err)
 
-	_, ok := states.Get(name)
+	_, ok := clients.states.Get(name)
 	require.False(t, ok, "a stale attempt must not write state for a removed server")
 }
 
@@ -906,23 +899,24 @@ func TestInitClient_SupersededMidConnectSkipsOAuthRecovery(t *testing.T) {
 // must not be undone by the attempt's opening StateStarting write, which
 // nothing would ever clear.
 func TestInitClient_StaleOnEntryLeavesNoState(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-init-client-stale-entry"
-	cleanupServerGlobals(t, name)
+	clients.cleanupServer(t, name)
 
 	m := config.MCPConfig{Type: config.MCPStdio}
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: m}})
 
-	launchedGen := currentGen(name)
-	removeServer(name)
+	launchedGen := clients.currentGen(name)
+	clients.removeServer(name)
 
-	stubNewSession(t, func() (*ClientSession, error) {
+	clients.stubNewSession(t, func() (*ClientSession, error) {
 		t.Error("a stale attempt must not build a session")
 		return nil, errors.New("unexpected")
 	})
 
-	err := initClient(t.Context(), cfg, name, m, launchedGen, cfg.Resolver())
+	err := clients.initClient(t.Context(), cfg, name, m, launchedGen, cfg.Resolver())
 	require.ErrorIs(t, err, context.Canceled)
-	requireNothingRegistered(t, name)
+	clients.requireNothingRegistered(t, name)
 }
 
 // TestConnectAndRegister_RemovedWhileListing holds the server inside its
@@ -939,8 +933,9 @@ func TestConnectAndRegister_RemovedWhileListing(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			clients := NewClientSet()
 			const name = "test-connect-removed-listing"
-			cleanupServerGlobals(t, name)
+			clients.cleanupServer(t, name)
 
 			listing, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
@@ -956,34 +951,34 @@ func TestConnectAndRegister_RemovedWhileListing(t *testing.T) {
 					}
 					return nil
 				})
-			stubNewSession(t, func() (*ClientSession, error) { return sess, nil })
+			clients.stubNewSession(t, func() (*ClientSession, error) { return sess, nil })
 
 			m := config.MCPConfig{Type: config.MCPStdio}
 			cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: m}})
 
-			gen := currentGen(name)
+			gen := clients.currentGen(name)
 			done := make(chan error, 1)
 			go func() {
-				_, err := connectAndRegister(t.Context(), cfg, name, m, gen, cfg.Resolver(), false)
+				_, err := clients.connectAndRegister(t.Context(), cfg, name, m, gen, cfg.Resolver(), false)
 				done <- err
 			}()
 
 			awaitSignal(t, listing)
 			if tc.removeDuring {
-				removeServer(name)
+				clients.removeServer(name)
 			}
 			close(release)
 			err := <-done
 
 			if !tc.removeDuring {
 				require.NoError(t, err)
-				tools, ok := allTools.Get(name)
+				tools, ok := clients.allTools.Get(name)
 				require.True(t, ok)
 				require.Len(t, tools, 1)
 				return
 			}
 			require.ErrorIs(t, err, context.Canceled)
-			requireNothingRegistered(t, name)
+			clients.requireNothingRegistered(t, name)
 		})
 	}
 }
@@ -1002,8 +997,9 @@ func TestConnectAndRegister_ListTimeoutAppliesToEditorServersOnly(t *testing.T) 
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			clients := NewClientSet()
 			const name = "test-connect-list-timeout"
-			cleanupServerGlobals(t, name)
+			clients.cleanupServer(t, name)
 
 			m := config.MCPConfig{Type: config.MCPStdio, Timeout: 1}
 			cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{}})
@@ -1027,11 +1023,11 @@ func TestConnectAndRegister_ListTimeoutAppliesToEditorServersOnly(t *testing.T) 
 					}
 					return nil
 				})
-			stubNewSession(t, func() (*ClientSession, error) { return sess, nil })
+			clients.stubNewSession(t, func() (*ClientSession, error) { return sess, nil })
 
 			done := make(chan error, 1)
 			go func() {
-				_, err := connectAndRegister(t.Context(), cfg, name, m, currentGen(name), cfg.Resolver(), false)
+				_, err := clients.connectAndRegister(t.Context(), cfg, name, m, clients.currentGen(name), cfg.Resolver(), false)
 				done <- err
 			}()
 
@@ -1045,7 +1041,7 @@ func TestConnectAndRegister_ListTimeoutAppliesToEditorServersOnly(t *testing.T) 
 				return
 			}
 			require.NoError(t, err)
-			tools, ok := allTools.Get(name)
+			tools, ok := clients.allTools.Get(name)
 			require.True(t, ok)
 			require.Len(t, tools, 1)
 		})
@@ -1056,16 +1052,17 @@ func TestConnectAndRegister_ListTimeoutAppliesToEditorServersOnly(t *testing.T) 
 // the rebuilt session lists tools, prompts, and resources while the server is
 // removed, and none of those replies may reach the registries.
 func TestGetOrRenewClient_RemovedWhileListing(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-renew-removed-listing"
-	cleanupServerGlobals(t, name)
+	clients.cleanupServer(t, name)
 
 	m := config.MCPConfig{Type: config.MCPStdio}
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: m}})
 
 	dead, _ := liveSession(t, "send_message")
 	require.NoError(t, dead.Close())
-	sessions.Set(name, dead)
-	updateState(name, StateConnected, nil, dead, Counts{})
+	clients.sessions.Set(name, dead)
+	clients.updateState(name, StateConnected, nil, dead, Counts{})
 
 	listing, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -1081,20 +1078,20 @@ func TestGetOrRenewClient_RemovedWhileListing(t *testing.T) {
 			}
 			return nil
 		})
-	stubNewSession(t, func() (*ClientSession, error) { return replacement, nil })
+	clients.stubNewSession(t, func() (*ClientSession, error) { return replacement, nil })
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := getOrRenewClient(t.Context(), cfg, name)
+		_, err := clients.getOrRenewClient(t.Context(), cfg, name)
 		done <- err
 	}()
 
 	awaitSignal(t, listing)
-	removeServer(name)
+	clients.removeServer(name)
 	close(release)
 
 	require.ErrorIs(t, <-done, context.Canceled)
-	requireNothingRegistered(t, name)
+	clients.requireNothingRegistered(t, name)
 }
 
 // TestGetOrRenewClient_RemovedDuringPing removes the server while the
@@ -1102,8 +1099,9 @@ func TestGetOrRenewClient_RemovedWhileListing(t *testing.T) {
 // StateError, which would recreate the entry removeServer just deleted, and
 // the renewal must not then rebuild a session from the removed config.
 func TestGetOrRenewClient_RemovedDuringPing(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-renew-removed-ping"
-	cleanupServerGlobals(t, name)
+	clients.cleanupServer(t, name)
 
 	m := config.MCPConfig{Type: config.MCPStdio}
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: m}})
@@ -1127,38 +1125,38 @@ func TestGetOrRenewClient_RemovedDuringPing(t *testing.T) {
 			}
 			return errors.New("ping failed")
 		})
-	sessions.Set(name, sick)
-	updateState(name, StateConnected, nil, sick, Counts{})
+	clients.sessions.Set(name, sick)
+	clients.updateState(name, StateConnected, nil, sick, Counts{})
 
 	var rebuilt atomic.Bool
-	stubNewSession(t, func() (*ClientSession, error) {
+	clients.stubNewSession(t, func() (*ClientSession, error) {
 		rebuilt.Store(true)
 		return nil, errors.New("must not rebuild a removed server")
 	})
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := getOrRenewClient(t.Context(), cfg, name)
+		_, err := clients.getOrRenewClient(t.Context(), cfg, name)
 		done <- err
 	}()
 
 	awaitSignal(t, inPing)
-	gen := currentGen(name)
+	gen := clients.currentGen(name)
 	removed := make(chan struct{})
 	go func() {
-		removeServer(name)
+		clients.removeServer(name)
 		close(removed)
 	}()
 	// NOTE: Removal closes the session, and closing waits for the held
 	// ping. Release it only once the generation has moved.
-	require.Eventually(t, func() bool { return currentGen(name) != gen },
+	require.Eventually(t, func() bool { return clients.currentGen(name) != gen },
 		5*time.Second, time.Millisecond)
 	close(release)
 	awaitSignal(t, removed)
 
 	require.Error(t, <-done)
 	require.False(t, rebuilt.Load(), "a removed server must not be rebuilt")
-	requireNothingRegistered(t, name)
+	clients.requireNothingRegistered(t, name)
 }
 
 // TestTeardown_WaitsForInFlightPublish pins that a publish is atomic with
@@ -1166,8 +1164,9 @@ func TestGetOrRenewClient_RemovedDuringPing(t *testing.T) {
 // check and its writes, it would find nothing to clear and the writes would
 // then resurrect the removed server for good.
 func TestTeardown_WaitsForInFlightPublish(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-teardown-vs-publish"
-	cleanupServerGlobals(t, name)
+	clients.cleanupServer(t, name)
 
 	publishing, release := make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() {
@@ -1178,12 +1177,12 @@ func TestTeardown_WaitsForInFlightPublish(t *testing.T) {
 		}
 	})
 
-	gen := currentGen(name)
+	gen := clients.currentGen(name)
 	committed := make(chan bool, 1)
 	go func() {
-		committed <- commitIfCurrent(name, gen, func() {
-			allTools.Set(name, []*Tool{{Name: "t"}})
-			states.Set(name, ClientInfo{Name: name, State: StateConnected})
+		committed <- clients.commitIfCurrent(name, gen, func() {
+			clients.allTools.Set(name, []*Tool{{Name: "t"}})
+			clients.states.Set(name, ClientInfo{Name: name, State: StateConnected})
 			close(publishing)
 			<-release
 		})
@@ -1192,7 +1191,7 @@ func TestTeardown_WaitsForInFlightPublish(t *testing.T) {
 
 	removed := make(chan struct{})
 	go func() {
-		removeServer(name)
+		clients.removeServer(name)
 		close(removed)
 	}()
 
@@ -1205,23 +1204,24 @@ func TestTeardown_WaitsForInFlightPublish(t *testing.T) {
 	close(release)
 	awaitSignal(t, removed)
 	require.True(t, <-committed)
-	requireNothingRegistered(t, name)
+	clients.requireNothingRegistered(t, name)
 }
 
 // TestCommitIfCurrent_RejectsStaleGeneration covers the other side of the
 // ordering: a publish that starts after the teardown must not run at all.
 func TestCommitIfCurrent_RejectsStaleGeneration(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-commit-stale"
-	cleanupServerGlobals(t, name)
+	clients.cleanupServer(t, name)
 
-	gen := currentGen(name)
-	removeServer(name)
+	gen := clients.currentGen(name)
+	clients.removeServer(name)
 
-	ran := commitIfCurrent(name, gen, func() {
+	ran := clients.commitIfCurrent(name, gen, func() {
 		t.Error("a stale publish must not run")
 	})
 	require.False(t, ran)
-	requireNothingRegistered(t, name)
+	clients.requireNothingRegistered(t, name)
 }
 
 // TestTeardown_ConcurrentBumpsAreNotLost pins that every teardown advances
@@ -1229,19 +1229,20 @@ func TestCommitIfCurrent_RejectsStaleGeneration(t *testing.T) {
 // a read-modify-write race would let an attempt that should read as stale
 // pass.
 func TestTeardown_ConcurrentBumpsAreNotLost(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-teardown-concurrent"
-	cleanupServerGlobals(t, name)
+	clients.cleanupServer(t, name)
 
 	const teardowns = 64
-	start := currentGen(name)
+	start := clients.currentGen(name)
 
 	var wg sync.WaitGroup
 	for range teardowns {
-		wg.Go(func() { teardown(name) })
+		wg.Go(func() { clients.teardown(name) })
 	}
 	wg.Wait()
 
-	require.Equal(t, start+teardowns, currentGen(name))
+	require.Equal(t, start+teardowns, clients.currentGen(name))
 }
 
 // TestRefresh_RemovedWhileListing holds the refreshed list in flight while
@@ -1251,25 +1252,26 @@ func TestRefresh_RemovedWhileListing(t *testing.T) {
 	tests := []struct {
 		label   string
 		method  string
-		refresh func(ctx context.Context, cfg *config.ConfigStore, name string)
+		refresh func(ctx context.Context, clients *ClientSet, cfg *config.ConfigStore, name string)
 	}{
-		{"tools", "tools/list", func(ctx context.Context, cfg *config.ConfigStore, name string) {
-			RefreshTools(ctx, cfg, name)
+		{"tools", "tools/list", func(ctx context.Context, clients *ClientSet, cfg *config.ConfigStore, name string) {
+			clients.RefreshTools(ctx, cfg, name)
 		}},
-		{"prompts", "prompts/list", func(ctx context.Context, _ *config.ConfigStore, name string) {
-			RefreshPrompts(ctx, name)
+		{"prompts", "prompts/list", func(ctx context.Context, clients *ClientSet, _ *config.ConfigStore, name string) {
+			clients.RefreshPrompts(ctx, name)
 		}},
-		{"resources", "resources/list", func(ctx context.Context, _ *config.ConfigStore, name string) {
-			RefreshResources(ctx, name)
+		{"resources", "resources/list", func(ctx context.Context, clients *ClientSet, _ *config.ConfigStore, name string) {
+			clients.RefreshResources(ctx, name)
 		}},
-		{"list-resources", "resources/list", func(ctx context.Context, cfg *config.ConfigStore, name string) {
-			_, _ = ListResources(ctx, cfg, name)
+		{"list-resources", "resources/list", func(ctx context.Context, clients *ClientSet, cfg *config.ConfigStore, name string) {
+			_, _ = clients.ListResources(ctx, cfg, name)
 		}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.label, func(t *testing.T) {
+			clients := NewClientSet()
 			name := "test-refresh-removed-" + tc.label
-			cleanupServerGlobals(t, name)
+			clients.cleanupServer(t, name)
 
 			listing, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
@@ -1286,32 +1288,32 @@ func TestRefresh_RemovedWhileListing(t *testing.T) {
 					return nil
 				})
 			cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
-			sessions.Set(name, sess)
-			updateState(name, StateConnected, nil, sess, Counts{})
+			clients.sessions.Set(name, sess)
+			clients.updateState(name, StateConnected, nil, sess, Counts{})
 
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				tc.refresh(t.Context(), cfg, name)
+				tc.refresh(t.Context(), clients, cfg, name)
 			}()
 
 			awaitSignal(t, listing)
-			gen := currentGen(name)
+			gen := clients.currentGen(name)
 			removed := make(chan struct{})
 			go func() {
-				removeServer(name)
+				clients.removeServer(name)
 				close(removed)
 			}()
 			// NOTE: The session is registered here, so removal closes it,
 			// and closing waits for the held reply. Release only once the
 			// generation has moved, so the reply still lands after removal.
-			require.Eventually(t, func() bool { return currentGen(name) != gen },
+			require.Eventually(t, func() bool { return clients.currentGen(name) != gen },
 				5*time.Second, time.Millisecond)
 			close(release)
 			awaitSignal(t, removed)
 			awaitSignal(t, done)
 
-			requireNothingRegistered(t, name)
+			clients.requireNothingRegistered(t, name)
 		})
 	}
 }
@@ -1320,14 +1322,9 @@ func TestRefresh_RemovedWhileListing(t *testing.T) {
 // counterpart: a rebuild that fails after the server was removed must not
 // write a needs-auth entry for it.
 func TestGetOrRenewClient_StaleRebuildSkipsOAuthRecovery(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-renew-stale-oauth"
-	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
-			_ = s.Close()
-		}
-		states.Del(name)
-		gens.Del(name)
-	})
+	clients.cleanupServer(t, name)
 
 	m := config.MCPConfig{
 		Type:       config.MCPHttp,
@@ -1339,20 +1336,18 @@ func TestGetOrRenewClient_StaleRebuildSkipsOAuthRecovery(t *testing.T) {
 
 	dead, _ := liveSession(t, "send_message")
 	require.NoError(t, dead.Close())
-	sessions.Set(name, dead)
-	updateState(name, StateConnected, nil, dead, Counts{})
+	clients.sessions.Set(name, dead)
+	clients.updateState(name, StateConnected, nil, dead, Counts{})
 
-	origNewSession := newSession
-	newSession = func(context.Context, *config.ConfigStore, string, config.MCPConfig, uint64, config.VariableResolver, bool) (*ClientSession, error) {
-		removeServer(name)
+	clients.stubNewSession(t, func() (*ClientSession, error) {
+		clients.removeServer(name)
 		return nil, errors.New("invalid_grant")
-	}
-	t.Cleanup(func() { newSession = origNewSession })
+	})
 
-	_, err := getOrRenewClient(t.Context(), cfg, name)
+	_, err := clients.getOrRenewClient(t.Context(), cfg, name)
 	require.Error(t, err)
 
-	_, ok := states.Get(name)
+	_, ok := clients.states.Get(name)
 	require.False(t, ok, "a stale rebuild must not write state for a removed server")
 }
 
@@ -1363,28 +1358,23 @@ func TestGetOrRenewClient_StaleRebuildSkipsOAuthRecovery(t *testing.T) {
 func TestRemoveServer(t *testing.T) {
 	t.Parallel()
 
+	clients := NewClientSet()
 	const name = "test-remove-server"
-	t.Cleanup(func() {
-		states.Del(name)
-		gens.Del(name)
-		if s, ok := sessions.Take(name); ok {
-			_ = s.Close()
-		}
-	})
+	clients.cleanupServer(t, name)
 
 	sess, sessCtx := liveSession(t, "send_message")
-	sessions.Set(name, sess)
-	states.Set(name, ClientInfo{Name: name, State: StateConnected})
-	gens.Set(name, 2)
+	clients.sessions.Set(name, sess)
+	clients.states.Set(name, ClientInfo{Name: name, State: StateConnected})
+	clients.gens.Set(name, 2)
 
-	removeServer(name)
+	clients.removeServer(name)
 
 	require.ErrorIs(t, sessCtx.Err(), context.Canceled, "removeServer must close the live session")
-	_, ok := sessions.Get(name)
+	_, ok := clients.sessions.Get(name)
 	require.False(t, ok)
-	_, ok = states.Get(name)
+	_, ok = clients.states.Get(name)
 	require.False(t, ok, "removeServer must delete the state entry entirely")
-	gen, ok := gens.Get(name)
+	gen, ok := clients.gens.Get(name)
 	require.True(t, ok, "removeServer must keep the generation entry")
 	require.Equal(t, uint64(3), gen, "removeServer must bump the generation")
 }
@@ -1392,59 +1382,43 @@ func TestRemoveServer(t *testing.T) {
 // TestReconcileOnce_RemovesServerGoneFromConfig exercises reconcileOnce's
 // reinitRemove branch: a server tracked in states but absent from the
 // current config must be fully torn down via removeServer.
-//
-// Not parallel: reconcileOnce reconciles the whole package-global states
-// map against cfg, so a concurrently-running test's own entry (absent from
-// this test's cfg) would be torn down as if it were removed from config.
 func TestReconcileOnce_RemovesServerGoneFromConfig(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-reconcile-once-remove"
-	t.Cleanup(func() {
-		states.Del(name)
-		gens.Del(name)
-		if s, ok := sessions.Take(name); ok {
-			_ = s.Close()
-		}
-	})
+	clients.cleanupServer(t, name)
 
 	sess, sessCtx := liveSession(t, "send_message")
-	sessions.Set(name, sess)
-	states.Set(name, ClientInfo{Name: name, State: StateConnected})
+	clients.sessions.Set(name, sess)
+	clients.states.Set(name, ClientInfo{Name: name, State: StateConnected})
 
 	cfg := config.NewTestStore(&config.Config{}) // no MCP servers configured
 
-	reconcileOnce(context.Background(), cfg)
+	clients.reconcileOnce(context.Background(), cfg)
 
 	require.ErrorIs(t, sessCtx.Err(), context.Canceled)
-	_, ok := states.Get(name)
+	_, ok := clients.states.Get(name)
 	require.False(t, ok, "a server removed from config must have its state entry deleted")
 }
 
 // TestReconcileOnce_DisablesServerMarkedDisabledInConfig exercises
 // reconcileOnce's reinitDisable branch: a connected server whose config now
 // sets Disabled must transition to StateDisabled via DisableSingle.
-//
-// Not parallel: reconcileOnce reconciles the whole package-global states
-// map against cfg, so a concurrently-running test's own entry (absent from
-// this test's cfg) would be torn down as if it were removed from config.
 func TestReconcileOnce_DisablesServerMarkedDisabledInConfig(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-reconcile-once-disable"
-	t.Cleanup(func() {
-		states.Del(name)
-		gens.Del(name)
-	})
 
 	sess, sessCtx := liveSession(t, "send_message")
-	sessions.Set(name, sess)
-	states.Set(name, ClientInfo{Name: name, State: StateConnected, Config: config.MCPConfig{Type: config.MCPStdio}})
+	clients.sessions.Set(name, sess)
+	clients.states.Set(name, ClientInfo{Name: name, State: StateConnected, Config: config.MCPConfig{Type: config.MCPStdio}})
 
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{
 		name: {Type: config.MCPStdio, Disabled: true},
 	}})
 
-	reconcileOnce(context.Background(), cfg)
+	clients.reconcileOnce(context.Background(), cfg)
 
 	require.ErrorIs(t, sessCtx.Err(), context.Canceled, "disabling must close the live session")
-	info, ok := states.Get(name)
+	info, ok := clients.states.Get(name)
 	require.True(t, ok, "a disabled server keeps its state entry, unlike a removed one")
 	require.Equal(t, StateDisabled, info.State)
 }
@@ -1452,42 +1426,38 @@ func TestReconcileOnce_DisablesServerMarkedDisabledInConfig(t *testing.T) {
 // TestReinitialize_RemovesServerGoneFromConfig exercises the public entry
 // point for the deterministic (non-goroutine-spawning) remove path, proving
 // Reinitialize actually invokes reconcileOnce rather than only managing the
-// single-flight bookkeeping. Not parallel: Reinitialize coordinates through
-// process-global single-flight state shared by every caller.
+// single-flight bookkeeping.
 func TestReinitialize_RemovesServerGoneFromConfig(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-reinitialize-remove"
-	t.Cleanup(func() {
-		states.Del(name)
-		gens.Del(name)
-		if s, ok := sessions.Take(name); ok {
-			_ = s.Close()
-		}
-	})
+	clients.cleanupServer(t, name)
 
 	sess, sessCtx := liveSession(t, "send_message")
-	sessions.Set(name, sess)
-	states.Set(name, ClientInfo{Name: name, State: StateConnected})
+	clients.sessions.Set(name, sess)
+	clients.states.Set(name, ClientInfo{Name: name, State: StateConnected})
 
 	cfg := config.NewTestStore(&config.Config{})
 
-	Reinitialize(context.Background(), cfg)
+	clients.Reinitialize(context.Background(), cfg)
 
 	require.ErrorIs(t, sessCtx.Err(), context.Canceled)
-	_, ok := states.Get(name)
+	_, ok := clients.states.Get(name)
 	require.False(t, ok)
 }
 
 // TestBeginAuth_UnknownServer proves BeginAuth rejects a server that is not
 // present in the configuration.
 func TestBeginAuth_UnknownServer(t *testing.T) {
+	clients := NewClientSet()
 	cfg := config.NewTestStore(&config.Config{})
-	_, _, err := BeginAuth(cfg, "missing")
+	_, _, err := clients.BeginAuth(cfg, "missing")
 	require.ErrorContains(t, err, "not found")
 }
 
 // TestBeginAuth_NonOAuth proves BeginAuth rejects a server that does not use
 // OAuth over HTTP.
 func TestBeginAuth_NonOAuth(t *testing.T) {
+	clients := NewClientSet()
 	cfg := config.NewTestStore(&config.Config{
 		MCP: config.MCPs{
 			"stdio": {Type: config.MCPStdio},
@@ -1495,7 +1465,7 @@ func TestBeginAuth_NonOAuth(t *testing.T) {
 		},
 	})
 	for _, name := range []string{"stdio", "plain"} {
-		_, _, err := BeginAuth(cfg, name)
+		_, _, err := clients.BeginAuth(cfg, name)
 		require.ErrorContains(t, err, "does not use OAuth", "name %q", name)
 	}
 }
@@ -1504,18 +1474,19 @@ func TestBeginAuth_NonOAuth(t *testing.T) {
 // server may be in progress at a time; a second BeginAuth fails fast while
 // the first is outstanding, and succeeds once the first has finished.
 func TestBeginAuth_Concurrent(t *testing.T) {
+	clients := NewClientSet()
 	const name = "oauth-http"
 	cfg := config.NewTestStore(&config.Config{
 		MCP: config.MCPs{name: {Type: config.MCPHttp, URL: "https://example.com/mcp", OAuth: true}},
 	})
 
-	finish, cancel, err := BeginAuth(cfg, name)
+	finish, cancel, err := clients.BeginAuth(cfg, name)
 	require.NoError(t, err)
 	t.Cleanup(cancel)
 
 	// A second flow for the same server must fail fast while the first is
 	// still outstanding.
-	_, _, err = BeginAuth(cfg, name)
+	_, _, err = clients.BeginAuth(cfg, name)
 	require.ErrorContains(t, err, "already has an authentication in progress")
 
 	// Finishing the first flow frees the slot for the next caller. Cancel
@@ -1524,7 +1495,7 @@ func TestBeginAuth_Concurrent(t *testing.T) {
 	cancelCtx()
 	_ = finish(ctx)
 
-	_, cancel2, err := BeginAuth(cfg, name)
+	_, cancel2, err := clients.BeginAuth(cfg, name)
 	require.NoError(t, err)
 	cancel2()
 }
@@ -1576,40 +1547,34 @@ func TestState_String(t *testing.T) {
 func TestGetStates(t *testing.T) {
 	t.Parallel()
 
+	clients := NewClientSet()
 	const name = "test-getstates"
-	t.Cleanup(func() { states.Del(name) })
 
-	updateState(name, StateConnected, nil, nil, Counts{Tools: 2})
+	clients.updateState(name, StateConnected, nil, nil, Counts{Tools: 2})
 
-	all := GetStates()
+	all := clients.GetStates()
 	info, ok := all[name]
 	require.True(t, ok)
 	require.Equal(t, StateConnected, info.State)
 	require.Equal(t, Counts{Tools: 2}, info.Counts)
 }
 
-// TestArmInitDisarmInit pins ArmInit/DisarmInit's effect on WaitForInit
-// directly, rather than only through the initStarted/initMu internals other
-// tests in this package poke at.
+// TestArmInitDisarmInit pins ArmInit/DisarmInit's effect on WaitForInit.
 func TestArmInitDisarmInit(t *testing.T) {
-	// Not parallel: mutates the package-global init gate.
-	origDone := initDone
-	initDone = make(chan struct{})
-	t.Cleanup(func() { initDone = origDone })
+	clients := NewClientSet()
 
-	DisarmInit()
+	clients.DisarmInit()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	require.NoError(t, WaitForInit(ctx), "disarmed WaitForInit must return immediately")
+	require.NoError(t, clients.WaitForInit(ctx), "disarmed WaitForInit must return immediately")
 
-	ArmInit()
-	t.Cleanup(DisarmInit)
+	clients.ArmInit()
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel2()
-	require.ErrorIs(t, WaitForInit(ctx2), context.DeadlineExceeded, "armed WaitForInit must block until initDone closes")
+	require.ErrorIs(t, clients.WaitForInit(ctx2), context.DeadlineExceeded, "armed WaitForInit must block until initDone closes")
 
-	DisarmInit()
-	require.NoError(t, WaitForInit(context.Background()), "disarming again must unblock WaitForInit immediately")
+	clients.DisarmInit()
+	require.NoError(t, clients.WaitForInit(context.Background()), "disarming again must unblock WaitForInit immediately")
 }
 
 func TestHasUsableToken(t *testing.T) {
@@ -1825,7 +1790,8 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 func TestCreateTransport_UnsupportedType(t *testing.T) {
 	t.Parallel()
 
-	tr, oh, err := createTransport(t.Context(), nil, "test", config.MCPConfig{Type: "bogus"}, config.IdentityResolver())
+	clients := NewClientSet()
+	tr, oh, err := clients.createTransport(t.Context(), nil, "test", config.MCPConfig{Type: "bogus"}, config.IdentityResolver())
 	require.Error(t, err)
 	require.Nil(t, tr)
 	require.Nil(t, oh)
@@ -1901,28 +1867,23 @@ func TestMaybeStdioErr(t *testing.T) {
 
 func TestMCPAuthURL_NoHandler(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, "", MCPAuthURL("test-mcpauthurl-does-not-exist"))
+	clients := NewClientSet()
+	require.Equal(t, "", clients.MCPAuthURL("test-mcpauthurl-does-not-exist"))
 }
 
-// TestPendingAuthMCPs is not parallel: it asserts an exact slice length over
-// the whole package-global states map, which would be flaky if another test
-// concurrently registered a StateNeedsAuth entry of its own.
 func TestPendingAuthMCPs(t *testing.T) {
+	clients := NewClientSet()
 	const nameA = "test-pending-a"
 	const nameB = "test-pending-b"
-	t.Cleanup(func() {
-		states.Del(nameA)
-		states.Del(nameB)
-	})
 
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{
 		nameA: {Type: config.MCPHttp, URL: "https://a.example.com/mcp"},
 		nameB: {Type: config.MCPHttp, URL: "https://b.example.com/mcp"},
 	}})
-	updateState(nameB, StateNeedsAuth, nil, nil, Counts{})
-	updateState(nameA, StateNeedsAuth, nil, nil, Counts{})
+	clients.updateState(nameB, StateNeedsAuth, nil, nil, Counts{})
+	clients.updateState(nameA, StateNeedsAuth, nil, nil, Counts{})
 
-	got := PendingAuthMCPs(cfg)
+	got := clients.PendingAuthMCPs(cfg)
 	require.Equal(t, []PendingAuthServer{
 		{Name: nameA, URL: "https://a.example.com/mcp"},
 		{Name: nameB, URL: "https://b.example.com/mcp"},
@@ -1932,6 +1893,8 @@ func TestPendingAuthMCPs(t *testing.T) {
 func TestAuthenticateMCP_GuardClauses(t *testing.T) {
 	t.Parallel()
 
+	clients := NewClientSet()
+
 	cfg := config.NewTestStore(&config.Config{
 		MCP: config.MCPs{
 			"stdio": {Type: config.MCPStdio},
@@ -1939,32 +1902,24 @@ func TestAuthenticateMCP_GuardClauses(t *testing.T) {
 		},
 	})
 
-	err := AuthenticateMCP(context.Background(), cfg, "missing")
+	err := clients.AuthenticateMCP(context.Background(), cfg, "missing")
 	require.ErrorContains(t, err, "not found")
 
 	for _, name := range []string{"stdio", "plain"} {
-		err := AuthenticateMCP(context.Background(), cfg, name)
+		err := clients.AuthenticateMCP(context.Background(), cfg, name)
 		require.ErrorContains(t, err, "does not use OAuth", "name %q", name)
 	}
 }
 
-// TestClose_ClosesSessionsAndShutsDownBroker swaps the package-global broker
-// for a private one so shutting it down (a documented, one-way effect of
-// Close) does not break every other test in this package that subscribes to
-// the real broker.
 func TestClose_ClosesSessionsAndShutsDownBroker(t *testing.T) {
-	small := pubsub.NewBroker[Event]()
-	prevBroker := broker
-	broker = small
-	t.Cleanup(func() { broker = prevBroker })
+	clients := NewClientSet()
 
 	const name = "test-close-session"
 	sess, sessCtx := liveSession(t, "do_thing")
-	sessions.Set(name, sess)
-	t.Cleanup(func() { sessions.Del(name) })
+	clients.sessions.Set(name, sess)
 
 	require.NoError(t, sessCtx.Err())
-	require.NoError(t, Close(context.Background()))
+	require.NoError(t, clients.Close(context.Background()))
 	require.ErrorIs(t, sessCtx.Err(), context.Canceled, "Close must actually close registered sessions, not just drop them")
 }
 
@@ -1975,16 +1930,14 @@ func TestClose_ClosesSessionsAndShutsDownBroker(t *testing.T) {
 func TestMCPAuthURL_HandlerPresent(t *testing.T) {
 	t.Parallel()
 
+	clients := NewClientSet()
 	const name = "test-mcpauthurl-handler-present"
 	handler, err := mcpoauth.NewHandler(name, "https://example.com/mcp", nil, nil, func(*oauth.Token) {}, false, 0)
 	require.NoError(t, err)
-	t.Cleanup(func() {
-		handler.Close()
-		authURLs.Del(name)
-	})
-	authURLs.Set(name, handler)
+	t.Cleanup(func() { handler.Close() })
+	clients.authURLs.Set(name, handler)
 
-	require.Equal(t, "", MCPAuthURL(name))
+	require.Equal(t, "", clients.MCPAuthURL(name))
 }
 
 // TestClearMCPData proves clearMCPData drops every registry entry for a
@@ -1993,31 +1946,26 @@ func TestMCPAuthURL_HandlerPresent(t *testing.T) {
 func TestClearMCPData(t *testing.T) {
 	t.Parallel()
 
+	clients := NewClientSet()
 	const name = "test-clear-mcp-data"
-	t.Cleanup(func() {
-		allTools.Del(name)
-		allPrompts.Del(name)
-		allResources.Del(name)
-		authURLs.Del(name)
-	})
 
-	allTools.Set(name, []*Tool{{Name: "t"}})
-	allPrompts.Set(name, []*Prompt{{Name: "p"}})
-	allResources.Set(name, []*Resource{{Name: "r", URI: "res://r"}})
+	clients.allTools.Set(name, []*Tool{{Name: "t"}})
+	clients.allPrompts.Set(name, []*Prompt{{Name: "p"}})
+	clients.allResources.Set(name, []*Resource{{Name: "r", URI: "res://r"}})
 
 	handler, err := mcpoauth.NewHandler(name, "https://example.com/mcp", nil, nil, func(*oauth.Token) {}, false, 0)
 	require.NoError(t, err)
-	authURLs.Set(name, handler)
+	clients.authURLs.Set(name, handler)
 
-	clearMCPData(name)
+	clients.clearMCPData(name)
 
-	_, ok := allTools.Get(name)
+	_, ok := clients.allTools.Get(name)
 	require.False(t, ok, "tools must be cleared")
-	_, ok = allPrompts.Get(name)
+	_, ok = clients.allPrompts.Get(name)
 	require.False(t, ok, "prompts must be cleared")
-	_, ok = allResources.Get(name)
+	_, ok = clients.allResources.Get(name)
 	require.False(t, ok, "resources must be cleared")
-	_, ok = authURLs.Get(name)
+	_, ok = clients.authURLs.Get(name)
 	require.False(t, ok, "the pending OAuth handler must be closed and removed")
 }
 
@@ -2031,25 +1979,22 @@ func TestTeardown(t *testing.T) {
 	t.Run("closes session, clears data, bumps generation", func(t *testing.T) {
 		t.Parallel()
 
+		clients := NewClientSet()
 		const name = "test-teardown-with-session"
-		t.Cleanup(func() {
-			gens.Del(name)
-			allTools.Del(name)
-		})
 
 		sess, sessCtx := liveSession(t, "send_message")
-		sessions.Set(name, sess)
-		allTools.Set(name, []*Tool{{Name: "send_message"}})
-		gens.Set(name, 5)
+		clients.sessions.Set(name, sess)
+		clients.allTools.Set(name, []*Tool{{Name: "send_message"}})
+		clients.gens.Set(name, 5)
 
-		teardown(name)
+		clients.teardown(name)
 
-		_, ok := sessions.Get(name)
+		_, ok := clients.sessions.Get(name)
 		require.False(t, ok, "session must be removed")
 		require.ErrorIs(t, sessCtx.Err(), context.Canceled, "session must be closed")
-		_, ok = allTools.Get(name)
+		_, ok = clients.allTools.Get(name)
 		require.False(t, ok, "tools must be cleared")
-		gen, ok := gens.Get(name)
+		gen, ok := clients.gens.Get(name)
 		require.True(t, ok)
 		require.Equal(t, uint64(6), gen, "generation must be bumped")
 	})
@@ -2057,17 +2002,17 @@ func TestTeardown(t *testing.T) {
 	t.Run("without a session still clears data and bumps generation", func(t *testing.T) {
 		t.Parallel()
 
+		clients := NewClientSet()
 		const name = "test-teardown-no-session"
-		t.Cleanup(func() { gens.Del(name) })
 
-		allPrompts.Set(name, []*Prompt{{Name: "p"}})
+		clients.allPrompts.Set(name, []*Prompt{{Name: "p"}})
 
-		teardown(name)
+		clients.teardown(name)
 
-		gen, ok := gens.Get(name)
+		gen, ok := clients.gens.Get(name)
 		require.True(t, ok)
 		require.Equal(t, uint64(1), gen)
-		_, ok = allPrompts.Get(name)
+		_, ok = clients.allPrompts.Get(name)
 		require.False(t, ok)
 	})
 }
@@ -2078,25 +2023,22 @@ func TestTeardown(t *testing.T) {
 func TestDisableSingle(t *testing.T) {
 	t.Parallel()
 
+	clients := NewClientSet()
 	const name = "test-disable-single"
-	t.Cleanup(func() {
-		states.Del(name)
-		gens.Del(name)
-	})
 
 	sess, sessCtx := liveSession(t, "send_message")
-	sessions.Set(name, sess)
-	allTools.Set(name, []*Tool{{Name: "send_message"}})
-	states.Set(name, ClientInfo{Name: name, State: StateConnected})
+	clients.sessions.Set(name, sess)
+	clients.allTools.Set(name, []*Tool{{Name: "send_message"}})
+	clients.states.Set(name, ClientInfo{Name: name, State: StateConnected})
 
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
-	require.NoError(t, DisableSingle(cfg, name))
+	require.NoError(t, clients.DisableSingle(cfg, name))
 
 	require.ErrorIs(t, sessCtx.Err(), context.Canceled, "disabling must close the live session")
-	_, ok := sessions.Get(name)
+	_, ok := clients.sessions.Get(name)
 	require.False(t, ok)
 
-	info, ok := GetState(name)
+	info, ok := clients.GetState(name)
 	require.True(t, ok)
 	require.Equal(t, StateDisabled, info.State)
 }
@@ -2104,34 +2046,24 @@ func TestDisableSingle(t *testing.T) {
 // TestInitialize_DisabledServerSkipsConnectionAttempt exercises Initialize's
 // arm/dispatch/close bookkeeping without spawning a real connection: a
 // disabled server takes the updateState(StateDisabled) branch instead of
-// goInitClient, so the whole run completes synchronously. Not parallel: it
-// swaps the process-wide, one-shot initOnce/initDone pair that Initialize and
-// WaitForInit's tests also depend on.
+// goInitClient, so the whole run completes synchronously.
 func TestInitialize_DisabledServerSkipsConnectionAttempt(t *testing.T) {
-	origDone := initDone
-	initDone = make(chan struct{})
-	// A fresh zero value, not a copy of the existing initOnce: Initialize's
-	// initOnce.Do must fire again for this test's swapped initDone rather
-	// than being a no-op left over from an earlier call.
-	initOnce = sync.Once{}
-	t.Cleanup(func() { initDone = origDone })
-	t.Cleanup(DisarmInit)
+	clients := NewClientSet()
 
 	const name = "test-initialize-disabled"
-	t.Cleanup(func() { states.Del(name) })
 
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{
 		name: {Type: config.MCPStdio, Disabled: true},
 	}})
 
-	Initialize(context.Background(), cfg)
+	clients.Initialize(context.Background(), cfg)
 
-	info, ok := GetState(name)
+	info, ok := clients.GetState(name)
 	require.True(t, ok)
 	require.Equal(t, StateDisabled, info.State)
 
 	select {
-	case <-initDone:
+	case <-clients.initDone:
 	default:
 		t.Fatal("Initialize must close initDone once every configured server has been dispatched")
 	}
@@ -2146,15 +2078,16 @@ func TestInitializeSingle(t *testing.T) {
 	t.Parallel()
 	t.Run("unknown server", func(t *testing.T) {
 		t.Parallel()
+		clients := NewClientSet()
 		cfg := config.NewTestStore(&config.Config{})
-		err := InitializeSingle(context.Background(), "missing", cfg)
+		err := clients.InitializeSingle(context.Background(), "missing", cfg)
 		require.ErrorContains(t, err, "not found")
 	})
 
 	t.Run("disabled server is still attempted, not skipped", func(t *testing.T) {
 		t.Parallel()
+		clients := NewClientSet()
 		const name = "test-init-single-disabled"
-		t.Cleanup(func() { states.Del(name) })
 		cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {
 			Type:     config.MCPStdio,
 			Command:  "echo",
@@ -2162,10 +2095,10 @@ func TestInitializeSingle(t *testing.T) {
 			Disabled: true,
 		}}})
 
-		err := InitializeSingle(context.Background(), name, cfg)
+		err := clients.InitializeSingle(context.Background(), name, cfg)
 		require.ErrorContains(t, err, "env TOKEN")
 
-		info, ok := GetState(name)
+		info, ok := clients.GetState(name)
 		require.True(t, ok)
 		require.Equal(t, StateError, info.State, "a Disabled entry must still be attempted, not short-circuited to StateDisabled")
 	})

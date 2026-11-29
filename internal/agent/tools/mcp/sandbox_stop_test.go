@@ -3,7 +3,6 @@ package mcp
 import (
 	"errors"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -13,8 +12,8 @@ import (
 	"github.com/NaturalSelect/angela/internal/containermcp"
 )
 
-// NOTE: Connects name to an in-memory container server and registers it as running. Swaps a package variable, so callers must not run in parallel.
-func connectContainerServer(t *testing.T, name string) (*fakeContainerSession, config.MCPConfig) {
+// Connects name to an in-memory container server and registers it as running.
+func (clients *ClientSet) connectContainerServer(t *testing.T, name string) (*fakeContainerSession, config.MCPConfig) {
 	t.Helper()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	server := mcp.NewServer(&mcp.Implementation{Name: "in-container"}, nil)
@@ -23,18 +22,18 @@ func connectContainerServer(t *testing.T, name string) (*fakeContainerSession, c
 	t.Cleanup(func() { _ = serverSession.Close() })
 
 	fake := newFakeContainerSession(clientTransport, nil)
-	stubOpenContainer(t, func(containermcp.Endpoint, containermcp.Group) (containerSession, error) {
+	clients.stubOpenContainer(func(containermcp.Endpoint, containermcp.Group) (containerSession, error) {
 		return fake, nil
 	})
-	cleanupServer(t, name)
+	clients.cleanupServer(t, name)
 
 	sock := filepath.Join(t.TempDir(), "test-engine.sock")
 	t.Setenv("DOCKER_HOST", "unix://"+sock)
 	m := config.MCPConfig{Type: config.MCPContainer, Image: "img"}
-	sess, err := createSession(t.Context(), nil, name, m, currentGen(name), shellResolverWithPath(t, nil), false)
+	sess, err := clients.createSession(t.Context(), nil, name, m, clients.currentGen(name), shellResolverWithPath(t, nil), false)
 	require.NoError(t, err)
-	sessions.Set(name, sess)
-	updateState(name, StateConnected, nil, sess, Counts{}, withConfig(m))
+	clients.sessions.Set(name, sess)
+	clients.updateState(name, StateConnected, nil, sess, Counts{}, withConfig(m))
 	return fake, m
 }
 
@@ -48,90 +47,85 @@ func onlyFor(name string, err error) func(string) error {
 }
 
 func TestStopContainerServers_StopsAConnectedServerAndKeepsTheReason(t *testing.T) {
+	clients := NewClientSet()
 	const name = "box-stop-connected"
-	fake, _ := connectContainerServer(t, name)
+	fake, _ := clients.connectContainerServer(t, name)
 	reason := errors.New("needs the container engine socket")
-	genBefore := currentGen(name)
+	genBefore := clients.currentGen(name)
 
-	stopped := StopContainerServers(config.NewTestStore(&config.Config{}), onlyFor(name, reason))
+	stopped := clients.StopContainerServers(config.NewTestStore(&config.Config{}), onlyFor(name, reason))
 
 	require.Equal(t, []string{name}, stopped)
 	fake.waitClosed(t)
-	info, ok := GetState(name)
+	info, ok := clients.GetState(name)
 	require.True(t, ok)
 	require.Equal(t, StateError, info.State)
 	require.Equal(t, reason, info.Error)
-	require.Greater(t, currentGen(name), genBefore, "an attempt still in flight reads as stale")
-	_, running := sessions.Get(name)
+	require.Greater(t, clients.currentGen(name), genBefore, "an attempt still in flight reads as stale")
+	_, running := clients.sessions.Get(name)
 	require.False(t, running)
 }
 
 func TestStopContainerServers_LeavesAServerTheSandboxDoesNotBlock(t *testing.T) {
+	clients := NewClientSet()
 	const name = "box-stop-allowed"
-	fake, _ := connectContainerServer(t, name)
+	fake, _ := clients.connectContainerServer(t, name)
 
-	stopped := StopContainerServers(config.NewTestStore(&config.Config{}), onlyFor("another", errors.New("blocked")))
+	stopped := clients.StopContainerServers(config.NewTestStore(&config.Config{}), onlyFor("another", errors.New("blocked")))
 
 	require.Empty(t, stopped)
 	require.False(t, fake.isClosed())
-	info, _ := GetState(name)
+	info, _ := clients.GetState(name)
 	require.Equal(t, StateConnected, info.State)
 }
 
 func TestStopContainerServers_StopsAServerThatIsStillStarting(t *testing.T) {
+	clients := NewClientSet()
 	const name = "box-stop-starting"
-	cleanupServer(t, name)
 	m := config.MCPConfig{Type: config.MCPContainer, Image: "img"}
-	updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
-	genBefore := currentGen(name)
+	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
+	genBefore := clients.currentGen(name)
 
 	reason := errors.New("blocked")
-	stopped := StopContainerServers(config.NewTestStore(&config.Config{}), onlyFor(name, reason))
+	stopped := clients.StopContainerServers(config.NewTestStore(&config.Config{}), onlyFor(name, reason))
 
 	require.Equal(t, []string{name}, stopped)
-	info, _ := GetState(name)
+	info, _ := clients.GetState(name)
 	require.Equal(t, StateError, info.State)
 	require.Equal(t, reason, info.Error)
-	require.Greater(t, currentGen(name), genBefore)
+	require.Greater(t, clients.currentGen(name), genBefore)
 }
 
 func TestStopContainerServers_IgnoresOtherTypesAndStates(t *testing.T) {
+	clients := NewClientSet()
 	blocked := errors.New("blocked")
-	// NOTE: Limited to this test's servers, because the state maps are shared with other tests.
-	always := func(name string) error {
-		if strings.HasPrefix(name, "box-stop-") {
-			return blocked
-		}
-		return nil
-	}
+	always := func(string) error { return blocked }
 
 	const stdio = "box-stop-stdio"
-	cleanupServer(t, stdio)
-	updateState(stdio, StateConnected, nil, nil, Counts{}, withConfig(config.MCPConfig{Type: config.MCPStdio, Command: "x"}))
+	clients.updateState(stdio, StateConnected, nil, nil, Counts{}, withConfig(config.MCPConfig{Type: config.MCPStdio, Command: "x"}))
 
 	const disabled = "box-stop-disabled"
-	cleanupServer(t, disabled)
-	updateState(disabled, StateDisabled, nil, nil, Counts{})
+	clients.updateState(disabled, StateDisabled, nil, nil, Counts{})
 
 	const failed = "box-stop-failed"
-	cleanupServer(t, failed)
-	updateState(failed, StateError, errors.New("earlier failure"), nil, Counts{}, withConfig(config.MCPConfig{Type: config.MCPContainer, Image: "img"}))
+	clients.updateState(failed, StateError, errors.New("earlier failure"), nil, Counts{}, withConfig(config.MCPConfig{Type: config.MCPContainer, Image: "img"}))
 
-	stopped := StopContainerServers(config.NewTestStore(&config.Config{}), always)
+	stopped := clients.StopContainerServers(config.NewTestStore(&config.Config{}), always)
 
 	require.NotContains(t, stopped, stdio)
 	require.NotContains(t, stopped, disabled)
 	require.NotContains(t, stopped, failed)
-	info, _ := GetState(stdio)
+	info, _ := clients.GetState(stdio)
 	require.Equal(t, StateConnected, info.State)
-	info, _ = GetState(failed)
+	info, _ = clients.GetState(failed)
 	require.ErrorContains(t, info.Error, "earlier failure")
 }
 
 func TestStopContainerServers_NoReasonStopsNothing(t *testing.T) {
+	clients := NewClientSet()
 	const name = "box-stop-no-reason"
-	fake, _ := connectContainerServer(t, name)
+	fake, _ := clients.connectContainerServer(t, name)
 
-	require.Empty(t, StopContainerServers(config.NewTestStore(&config.Config{}), nil))
+	require.Empty(t, clients.StopContainerServers(config.NewTestStore(&config.Config{}), nil))
 	require.False(t, fake.isClosed())
 }

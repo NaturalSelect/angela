@@ -31,15 +31,10 @@ func requirePending(t *testing.T, ch <-chan struct{}, msg string) {
 	}
 }
 
-func cleanupServer(t *testing.T, name string) {
+func (clients *ClientSet) cleanupServer(t *testing.T, name string) {
 	t.Helper()
 	t.Cleanup(func() {
-		states.Del(name)
-		gens.Del(name)
-		attemptsMu.Lock()
-		delete(attempts, name)
-		attemptsMu.Unlock()
-		if s, ok := sessions.Take(name); ok {
+		if s, ok := clients.sessions.Take(name); ok {
 			_ = s.Close()
 		}
 	})
@@ -60,7 +55,8 @@ func TestCreateTransport_RuntimeMCPIsLiteral(t *testing.T) {
 		m := config.MCPConfig{Type: config.MCPStdio, Command: "server", Args: []string{arg}}
 		store.AddRuntimeMCP(map[string]config.MCPConfig{"editor-stdio": m})
 
-		tr, _, err := createTransport(t.Context(), store, "editor-stdio", m, shell)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), store, "editor-stdio", m, shell)
 		require.NoError(t, err)
 		ct, ok := tr.(*mcp.CommandTransport)
 		require.True(t, ok, "expected CommandTransport, got %T", tr)
@@ -73,7 +69,8 @@ func TestCreateTransport_RuntimeMCPIsLiteral(t *testing.T) {
 		m := config.MCPConfig{Type: config.MCPHttp, URL: "https://example.com/$(false)"}
 		store.AddRuntimeMCP(map[string]config.MCPConfig{"editor-http": m})
 
-		tr, _, err := createTransport(t.Context(), store, "editor-http", m, shell)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), store, "editor-http", m, shell)
 		require.NoError(t, err, "the literal URL is used as sent")
 		sct, ok := tr.(*mcp.StreamableClientTransport)
 		require.True(t, ok, "expected StreamableClientTransport, got %T", tr)
@@ -85,7 +82,8 @@ func TestCreateTransport_RuntimeMCPIsLiteral(t *testing.T) {
 		m := config.MCPConfig{Type: config.MCPStdio, Command: "server", Args: []string{arg}}
 		store := config.NewTestStore(&config.Config{MCP: config.MCPs{"from-file": m}})
 
-		tr, _, err := createTransport(t.Context(), store, "from-file", m, shell)
+		clients := NewClientSet()
+		tr, _, err := clients.createTransport(t.Context(), store, "from-file", m, shell)
 		require.NoError(t, err)
 		ct, ok := tr.(*mcp.CommandTransport)
 		require.True(t, ok, "expected CommandTransport, got %T", tr)
@@ -93,10 +91,10 @@ func TestCreateTransport_RuntimeMCPIsLiteral(t *testing.T) {
 	})
 }
 
-// Not parallel: Attach reads and writes the package-global state maps.
 func TestAttach_ReturnsAtOnceAndSettlesWhenTheAttemptFails(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-attach-fails"
-	cleanupServer(t, name)
+	clients.cleanupServer(t, name)
 
 	store := config.NewTestStore(&config.Config{})
 	added := store.AddRuntimeMCP(map[string]config.MCPConfig{
@@ -104,19 +102,19 @@ func TestAttach_ReturnsAtOnceAndSettlesWhenTheAttemptFails(t *testing.T) {
 	})
 	require.Equal(t, []string{name}, added)
 
-	settled := Attach(t.Context(), store, added)
+	settled := clients.Attach(t.Context(), store, added)
 	requireSettled(t, settled)
 
-	info, ok := states.Get(name)
+	info, ok := clients.states.Get(name)
 	require.True(t, ok)
 	require.Equal(t, StateError, info.State)
 	require.Error(t, info.Error)
 }
 
-// Not parallel: see above.
 func TestAttach_WaitsForAnAttemptAlreadyInFlight(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-attach-in-flight"
-	cleanupServer(t, name)
+	clients.cleanupServer(t, name)
 
 	m := config.MCPConfig{Type: config.MCPStdio, Command: "angela-test-no-such-mcp-binary"}
 	store := config.NewTestStore(&config.Config{})
@@ -125,100 +123,99 @@ func TestAttach_WaitsForAnAttemptAlreadyInFlight(t *testing.T) {
 	// NOTE: This is the state the first of two back-to-back session
 	// requests leaves behind: connecting with the same config. The second
 	// must not restart it, and must still wait for it.
-	states.Set(name, ClientInfo{Name: name, State: StateStarting, PendingConfig: &m})
-	settle := trackAttempt(name)
+	clients.states.Set(name, ClientInfo{Name: name, State: StateStarting, PendingConfig: &m})
+	settle := clients.trackAttempt(name)
 
-	settled := Attach(t.Context(), store, added)
+	settled := clients.Attach(t.Context(), store, added)
 	requirePending(t, settled, "Attach must wait for the attempt that is already running")
 
-	info, _ := states.Get(name)
+	info, _ := clients.states.Get(name)
 	require.Equal(t, StateStarting, info.State, "the running attempt must not be restarted")
 
 	settle()
 	requireSettled(t, settled)
 }
 
-// Not parallel: see above.
 func TestAttach_StopsWaitingWhenItsContextEnds(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-attach-ctx"
-	cleanupServer(t, name)
+	clients.cleanupServer(t, name)
 
 	m := config.MCPConfig{Type: config.MCPStdio, Command: "angela-test-no-such-mcp-binary"}
 	store := config.NewTestStore(&config.Config{})
 	added := store.AddRuntimeMCP(map[string]config.MCPConfig{name: m})
-	states.Set(name, ClientInfo{Name: name, State: StateStarting, PendingConfig: &m})
-	settle := trackAttempt(name)
+	clients.states.Set(name, ClientInfo{Name: name, State: StateStarting, PendingConfig: &m})
+	settle := clients.trackAttempt(name)
 	t.Cleanup(settle)
 
 	ctx, cancel := context.WithCancel(t.Context())
-	settled := Attach(ctx, store, added)
+	settled := clients.Attach(ctx, store, added)
 	requirePending(t, settled, "the attempt is still running")
 
 	cancel()
 	requireSettled(t, settled)
 }
 
-// Not parallel: see above.
 func TestAttach_LeavesConnectedServerWithSameConfigAlone(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-attach-unchanged"
-	cleanupServer(t, name)
+	clients.cleanupServer(t, name)
 
 	m := config.MCPConfig{Type: config.MCPStdio, Command: "angela-test-no-such-mcp-binary"}
 	store := config.NewTestStore(&config.Config{})
 	added := store.AddRuntimeMCP(map[string]config.MCPConfig{name: m})
 
 	sess, sessCtx := liveSession(t, "send_message")
-	sessions.Set(name, sess)
-	states.Set(name, ClientInfo{Name: name, State: StateConnected, Config: m})
+	clients.sessions.Set(name, sess)
+	clients.states.Set(name, ClientInfo{Name: name, State: StateConnected, Config: m})
 
-	requireSettled(t, Attach(t.Context(), store, added))
+	requireSettled(t, clients.Attach(t.Context(), store, added))
 
 	require.NoError(t, sessCtx.Err(), "a second editor session must not restart a healthy server")
-	info, ok := states.Get(name)
+	info, ok := clients.states.Get(name)
 	require.True(t, ok)
 	require.Equal(t, StateConnected, info.State)
 }
 
-// Not parallel: see above.
 func TestAttach_IgnoresServersOutsideTheNames(t *testing.T) {
+	clients := NewClientSet()
 	const other = "test-attach-bystander"
-	cleanupServer(t, other)
+	clients.cleanupServer(t, other)
 
 	sess, sessCtx := liveSession(t, "send_message")
-	sessions.Set(other, sess)
-	states.Set(other, ClientInfo{Name: other, State: StateConnected})
+	clients.sessions.Set(other, sess)
+	clients.states.Set(other, ClientInfo{Name: other, State: StateConnected})
 
 	// NOTE: The store does not list the bystander. A full reconcile would
 	// remove it as gone from config; Attach must touch only what it was
 	// asked to connect.
 	store := config.NewTestStore(&config.Config{})
-	requireSettled(t, Attach(t.Context(), store, nil))
+	requireSettled(t, clients.Attach(t.Context(), store, nil))
 
 	require.NoError(t, sessCtx.Err())
-	_, ok := states.Get(other)
+	_, ok := clients.states.Get(other)
 	require.True(t, ok)
 }
 
-// Not parallel: see above.
 func TestRunningWithDifferentConfig(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-running-different"
-	cleanupServer(t, name)
 
 	a := config.MCPConfig{Type: config.MCPHttp, URL: "https://one.example"}
 	b := config.MCPConfig{Type: config.MCPHttp, URL: "https://two.example"}
 
-	require.False(t, RunningWithDifferentConfig(name, a), "an unknown server is free to start")
+	require.False(t, clients.RunningWithDifferentConfig(name, a), "an unknown server is free to start")
 
-	states.Set(name, ClientInfo{Name: name, State: StateConnected, Config: a})
-	require.False(t, RunningWithDifferentConfig(name, a))
-	require.True(t, RunningWithDifferentConfig(name, b))
+	clients.states.Set(name, ClientInfo{Name: name, State: StateConnected, Config: a})
+	require.False(t, clients.RunningWithDifferentConfig(name, a))
+	require.True(t, clients.RunningWithDifferentConfig(name, b))
 
-	states.Set(name, ClientInfo{Name: name, State: StateStarting, PendingConfig: &a})
-	require.False(t, RunningWithDifferentConfig(name, a))
-	require.True(t, RunningWithDifferentConfig(name, b))
+	clients.states.Set(name, ClientInfo{Name: name, State: StateStarting, PendingConfig: &a})
+	require.False(t, clients.RunningWithDifferentConfig(name, a))
+	require.True(t, clients.RunningWithDifferentConfig(name, b))
 
-	states.Set(name, ClientInfo{Name: name, State: StateError})
-	require.False(t, RunningWithDifferentConfig(name, b), "a failed server holds nothing worth keeping")
+	clients.states.Set(name, ClientInfo{Name: name, State: StateError})
+	require.False(t, clients.RunningWithDifferentConfig(name, b), "a failed server holds nothing worth keeping")
 }
 
 func TestListBounded(t *testing.T) {

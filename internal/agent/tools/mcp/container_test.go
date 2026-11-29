@@ -53,14 +53,10 @@ func (f *fakeContainerSession) isClosed() bool {
 	}
 }
 
-// NOTE: Swaps a package variable, so callers must not run in parallel.
-func stubOpenContainer(t *testing.T, fn func(containermcp.Endpoint, containermcp.Group) (containerSession, error)) {
-	t.Helper()
-	old := openContainer
-	openContainer = func(_ context.Context, ep containermcp.Endpoint, g containermcp.Group) (containerSession, error) {
+func (clients *ClientSet) stubOpenContainer(fn func(containermcp.Endpoint, containermcp.Group) (containerSession, error)) {
+	clients.openContainer = func(_ context.Context, ep containermcp.Endpoint, g containermcp.Group) (containerSession, error) {
 		return fn(ep, g)
 	}
-	t.Cleanup(func() { openContainer = old })
 }
 
 type discardCloser struct{}
@@ -69,10 +65,11 @@ func (discardCloser) Write(p []byte) (int, error) { return len(p), nil }
 func (discardCloser) Close() error                { return nil }
 
 func TestCreateTransport_Container(t *testing.T) {
+	clients := NewClientSet()
 	var gotEP containermcp.Endpoint
 	var gotGroup containermcp.Group
 	fake := newFakeContainerSession(&mcp.IOTransport{}, nil)
-	stubOpenContainer(t, func(ep containermcp.Endpoint, g containermcp.Group) (containerSession, error) {
+	clients.stubOpenContainer(func(ep containermcp.Endpoint, g containermcp.Group) (containerSession, error) {
 		gotEP, gotGroup = ep, g
 		return fake, nil
 	})
@@ -90,7 +87,7 @@ func TestCreateTransport_Container(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	tr, oauth, err := createTransport(ctx, nil, "box", m, r)
+	tr, oauth, err := clients.createTransport(ctx, nil, "box", m, r)
 	require.NoError(t, err)
 	require.Nil(t, oauth)
 
@@ -112,37 +109,50 @@ func TestCreateTransport_Container(t *testing.T) {
 
 func TestCreateTransport_ContainerErrors(t *testing.T) {
 	r := shellResolverWithPath(t, nil)
-	opened := false
-	stubOpenContainer(t, func(containermcp.Endpoint, containermcp.Group) (containerSession, error) {
-		opened = true
-		return nil, errors.New("boom")
-	})
+	expectNoOpen := func(t *testing.T, clients *ClientSet) {
+		t.Helper()
+		clients.stubOpenContainer(func(containermcp.Endpoint, containermcp.Group) (containerSession, error) {
+			t.Error("openContainer called for a rejected config")
+			return nil, errors.New("unexpected container start")
+		})
+	}
 
 	t.Run("foreign field", func(t *testing.T) {
+		clients := NewClientSet()
+		expectNoOpen(t, clients)
 		m := config.MCPConfig{Type: config.MCPContainer, Image: "img", Command: "docker"}
-		tr, _, err := createTransport(t.Context(), nil, "box", m, r)
+		tr, _, err := clients.createTransport(t.Context(), nil, "box", m, r)
 		require.ErrorContains(t, err, "invalid container mcp config")
 		require.ErrorContains(t, err, "'command'")
 		require.Nil(t, tr)
 	})
 	t.Run("missing image", func(t *testing.T) {
-		tr, _, err := createTransport(t.Context(), nil, "box", config.MCPConfig{Type: config.MCPContainer}, r)
+		clients := NewClientSet()
+		expectNoOpen(t, clients)
+		tr, _, err := clients.createTransport(t.Context(), nil, "box", config.MCPConfig{Type: config.MCPContainer}, r)
 		require.ErrorContains(t, err, "has no image")
 		require.Nil(t, tr)
 	})
 	t.Run("bad engine address", func(t *testing.T) {
+		clients := NewClientSet()
+		expectNoOpen(t, clients)
 		t.Setenv("DOCKER_HOST", "ftp://x")
 		m := config.MCPConfig{Type: config.MCPContainer, Image: "img"}
-		tr, _, err := createTransport(t.Context(), nil, "box", m, r)
+		tr, _, err := clients.createTransport(t.Context(), nil, "box", m, r)
 		require.ErrorContains(t, err, "must start with unix://")
 		require.Nil(t, tr)
 	})
-	require.False(t, opened, "no container starts when the config is rejected")
 
 	t.Run("engine failure", func(t *testing.T) {
+		clients := NewClientSet()
+		opened := false
+		clients.stubOpenContainer(func(containermcp.Endpoint, containermcp.Group) (containerSession, error) {
+			opened = true
+			return nil, errors.New("boom")
+		})
 		t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(t.TempDir(), "test-engine.sock"))
 		m := config.MCPConfig{Type: config.MCPContainer, Image: "img"}
-		tr, _, err := createTransport(t.Context(), nil, "box", m, r)
+		tr, _, err := clients.createTransport(t.Context(), nil, "box", m, r)
 		require.ErrorContains(t, err, `start container mcp "box": boom`)
 		require.Nil(t, tr)
 		require.True(t, opened)
@@ -150,6 +160,7 @@ func TestCreateTransport_ContainerErrors(t *testing.T) {
 }
 
 func TestCreateSession_ContainerEndToEnd(t *testing.T) {
+	clients := NewClientSet()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	server := mcp.NewServer(&mcp.Implementation{Name: "in-container"}, nil)
 	serverSession, err := server.Connect(t.Context(), serverTransport, nil)
@@ -157,17 +168,15 @@ func TestCreateSession_ContainerEndToEnd(t *testing.T) {
 	defer serverSession.Close()
 
 	fake := newFakeContainerSession(clientTransport, nil)
-	stubOpenContainer(t, func(containermcp.Endpoint, containermcp.Group) (containerSession, error) {
+	clients.stubOpenContainer(func(containermcp.Endpoint, containermcp.Group) (containerSession, error) {
 		return fake, nil
 	})
 
 	const name = "box-e2e"
-	states.Del(name)
-	t.Cleanup(func() { states.Del(name) })
 
 	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(t.TempDir(), "test-engine.sock"))
 	m := config.MCPConfig{Type: config.MCPContainer, Image: "img"}
-	sess, err := createSession(t.Context(), nil, name, m, currentGen(name), shellResolverWithPath(t, nil), false)
+	sess, err := clients.createSession(t.Context(), nil, name, m, clients.currentGen(name), shellResolverWithPath(t, nil), false)
 	require.NoError(t, err)
 	require.Equal(t, "in-container", sess.InitializeResult().ServerInfo.Name)
 
@@ -177,28 +186,27 @@ func TestCreateSession_ContainerEndToEnd(t *testing.T) {
 }
 
 func TestCreateSession_ContainerThatExitsEarlyReportsWhy(t *testing.T) {
+	clients := NewClientSet()
 	fake := newFakeContainerSession(&mcp.IOTransport{
 		Reader: io.NopCloser(strings.NewReader("")),
 		Writer: discardCloser{},
 	}, errors.New("container exited with code 9: bad config"))
-	stubOpenContainer(t, func(containermcp.Endpoint, containermcp.Group) (containerSession, error) {
+	clients.stubOpenContainer(func(containermcp.Endpoint, containermcp.Group) (containerSession, error) {
 		return fake, nil
 	})
 
 	const name = "box-early-exit"
-	states.Del(name)
-	t.Cleanup(func() { states.Del(name) })
 
 	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(t.TempDir(), "test-engine.sock"))
 	m := config.MCPConfig{Type: config.MCPContainer, Image: "img"}
-	sess, err := createSession(t.Context(), nil, name, m, currentGen(name), shellResolverWithPath(t, nil), false)
+	sess, err := clients.createSession(t.Context(), nil, name, m, clients.currentGen(name), shellResolverWithPath(t, nil), false)
 	require.Error(t, err)
 	require.Nil(t, sess)
 	require.ErrorContains(t, err, "code 9")
 	require.ErrorContains(t, err, "bad config")
 	fake.waitClosed(t)
 
-	info, ok := GetState(name)
+	info, ok := clients.GetState(name)
 	require.True(t, ok)
 	require.Equal(t, StateError, info.State)
 	require.ErrorContains(t, info.Error, "code 9")

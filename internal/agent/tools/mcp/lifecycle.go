@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"sync"
 
 	"github.com/NaturalSelect/angela/internal/config"
 )
@@ -82,53 +81,45 @@ func reconcile(current config.MCPs, running map[string]ClientInfo) map[string]re
 	return actions
 }
 
-// reinitMu guards reinitRunning and reinitDirty.
-var (
-	reinitMu      sync.Mutex
-	reinitRunning bool
-	reinitDirty   bool
-)
-
 // Reinitialize reconciles running MCP servers against the current config.
 // Servers added since the last call are started, servers removed are torn
 // down, and servers whose config changed are restarted. Unchanged servers
 // keep their existing sessions.
 //
-// MCP state is process-global, so reconciliation is single-flighted: at
-// most one runs at a time. A config write that arrives mid-run just sets a
+// At most one reconciliation runs per set. A config write mid-run sets a
 // dirty flag and returns; the running reconciliation loops once more to
 // pick up the newer state. This coalesces a burst of rapid writes into at
 // most two reconciles instead of queueing a redundant no-op pass per write,
 // while still guaranteeing the final state reflects the latest config.
-func Reinitialize(ctx context.Context, cfg *config.ConfigStore) {
-	reinitMu.Lock()
-	if reinitRunning {
-		reinitDirty = true
-		reinitMu.Unlock()
+func (clients *ClientSet) Reinitialize(ctx context.Context, cfg *config.ConfigStore) {
+	clients.reinitMu.Lock()
+	if clients.reinitRunning {
+		clients.reinitDirty = true
+		clients.reinitMu.Unlock()
 		return
 	}
-	reinitRunning = true
-	reinitMu.Unlock()
+	clients.reinitRunning = true
+	clients.reinitMu.Unlock()
 
 	for {
-		reconcileOnce(ctx, cfg)
+		clients.reconcileOnce(ctx, cfg)
 
-		reinitMu.Lock()
-		if !reinitDirty {
-			reinitRunning = false
-			reinitMu.Unlock()
+		clients.reinitMu.Lock()
+		if !clients.reinitDirty {
+			clients.reinitRunning = false
+			clients.reinitMu.Unlock()
 			return
 		}
-		reinitDirty = false
-		reinitMu.Unlock()
+		clients.reinitDirty = false
+		clients.reinitMu.Unlock()
 	}
 }
 
 // RunningWithDifferentConfig reports whether name is connected, or connecting,
 // with a config other than m. Restarting it would close a session something
 // else may be using.
-func RunningWithDifferentConfig(name string, m config.MCPConfig) bool {
-	info, ok := states.Get(name)
+func (clients *ClientSet) RunningWithDifferentConfig(name string, m config.MCPConfig) bool {
+	info, ok := clients.states.Get(name)
 	if !ok {
 		return false
 	}
@@ -141,11 +132,6 @@ func RunningWithDifferentConfig(name string, m config.MCPConfig) bool {
 	return false
 }
 
-// attachMu orders concurrent Attach calls. Without it, a second caller can
-// see a server marked as starting before its attempt is registered, and so
-// find nothing to wait for.
-var attachMu sync.Mutex
-
 // Attach starts connecting the named servers, which must already be in the
 // config, and returns a channel that closes once every attempt for them has
 // settled. A server that is already connected with the same config is left
@@ -155,10 +141,10 @@ var attachMu sync.Mutex
 // NOTE: Attach never blocks. The caller decides how long to wait, so a server
 // that is slow or stuck cannot hold up a request. ctx is the lifetime of the
 // sessions it starts, so it must outlive the request that asked for them.
-func Attach(ctx context.Context, cfg *config.ConfigStore, names []string) <-chan struct{} {
-	attachMu.Lock()
+func (clients *ClientSet) Attach(ctx context.Context, cfg *config.ConfigStore, names []string) <-chan struct{} {
+	clients.attachMu.Lock()
 	current := cfg.Config().MCP
-	running := states.Copy()
+	running := clients.states.Copy()
 	wanted := make(config.MCPs, len(names))
 	runningWanted := make(map[string]ClientInfo, len(names))
 	for _, name := range names {
@@ -173,22 +159,22 @@ func Attach(ctx context.Context, cfg *config.ConfigStore, names []string) <-chan
 	for name, action := range reconcile(wanted, runningWanted) {
 		switch action {
 		case reinitDisable:
-			DisableSingle(cfg, name)
+			clients.DisableSingle(cfg, name)
 		case reinitStart:
 			m := wanted[name]
 			slog.Info("Connecting MCP server", "name", name)
-			teardown(name)
-			updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
-			goInitClient(ctx, cfg, name, m, nil)
+			clients.teardown(name)
+			clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
+			clients.goInitClient(ctx, cfg, name, m, nil)
 		}
 	}
 	var pending []<-chan struct{}
 	for _, name := range names {
-		if done := attemptDone(name); done != nil {
+		if done := clients.attemptDone(name); done != nil {
 			pending = append(pending, done)
 		}
 	}
-	attachMu.Unlock()
+	clients.attachMu.Unlock()
 
 	settled := make(chan struct{})
 	go func() {
@@ -205,20 +191,20 @@ func Attach(ctx context.Context, cfg *config.ConfigStore, names []string) <-chan
 }
 
 // reconcileOnce applies one reconciliation pass against the current config.
-func reconcileOnce(ctx context.Context, cfg *config.ConfigStore) {
+func (clients *ClientSet) reconcileOnce(ctx context.Context, cfg *config.ConfigStore) {
 	current := cfg.Config().MCP
-	actions := reconcile(current, states.Copy())
+	actions := reconcile(current, clients.states.Copy())
 	for name, action := range actions {
 		switch action {
 		case reinitRemove:
 			slog.Info("Removing MCP server no longer in config", "name", name)
-			removeServer(name)
+			clients.removeServer(name)
 		case reinitDisable:
 			slog.Info("Disabling MCP server", "name", name)
-			DisableSingle(cfg, name)
+			clients.DisableSingle(cfg, name)
 		case reinitStart:
 			m := current[name]
-			if _, exists := states.Get(name); exists {
+			if _, exists := clients.states.Get(name); exists {
 				slog.Info("Re-initializing MCP server after config change", "name", name)
 			} else {
 				slog.Info("Initializing new MCP server after config change", "name", name)
@@ -227,9 +213,9 @@ func reconcileOnce(ctx context.Context, cfg *config.ConfigStore) {
 			// attempt for this server. The StateStarting transition records
 			// m as PendingConfig so a subsequent reconcile can tell whether
 			// the attempt now in flight matches the latest config.
-			teardown(name)
-			updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
-			goInitClient(ctx, cfg, name, m, nil)
+			clients.teardown(name)
+			clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
+			clients.goInitClient(ctx, cfg, name, m, nil)
 		}
 	}
 }
@@ -241,9 +227,9 @@ func reconcileOnce(ctx context.Context, cfg *config.ConfigStore) {
 // NOTE: The generation is kept so it stays monotonic. Deleting it resets it
 // to 0, and a stale in-flight attempt that captured 0 would then pass the
 // currentGen check and resurrect the removed server.
-func removeServer(name string) {
-	teardown(name)
-	states.Del(name)
+func (clients *ClientSet) removeServer(name string) {
+	clients.teardown(name)
+	clients.states.Del(name)
 }
 
 // ConfigEqual reports whether two MCPConfig values are equal, ignoring
@@ -273,4 +259,16 @@ func ConfigEqual(a, b config.MCPConfig) bool {
 		slices.Equal(a.Volumes, b.Volumes) &&
 		a.Network == b.Network &&
 		a.Workdir == b.Workdir
+}
+
+func Reinitialize(ctx context.Context, cfg *config.ConfigStore) {
+	defaultClients.Reinitialize(ctx, cfg)
+}
+
+func RunningWithDifferentConfig(name string, m config.MCPConfig) bool {
+	return defaultClients.RunningWithDifferentConfig(name, m)
+}
+
+func Attach(ctx context.Context, cfg *config.ConfigStore, names []string) <-chan struct{} {
+	return defaultClients.Attach(ctx, cfg, names)
 }

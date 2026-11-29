@@ -23,6 +23,7 @@ type ToolResult struct {
 	Content   string
 	Data      []byte
 	MediaType string
+	IsError   bool
 }
 
 var allTools = csync.NewMap[string, []*Tool]()
@@ -51,10 +52,6 @@ func RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string
 		return ToolResult{}, err
 	}
 
-	if len(result.Content) == 0 {
-		return ToolResult{Type: "text", Content: ""}, nil
-	}
-
 	var textParts []string
 	var imageData []byte
 	var imageMimeType string
@@ -80,32 +77,20 @@ func RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string
 		}
 	}
 
-	textContent := strings.Join(textParts, "\n")
+	out := ToolResult{Type: "text", Content: strings.Join(textParts, "\n"), IsError: result.IsError}
 
 	// We need to make sure the data is base64
 	// when using something like docker + playwright the data was not returned correctly.
 	if imageData != nil {
-		return ToolResult{
-			Type:      "image",
-			Content:   textContent,
-			Data:      ensureRawBytes(imageData),
-			MediaType: imageMimeType,
-		}, nil
+		out.Type = "image"
+		out.Data = ensureRawBytes(imageData)
+		out.MediaType = imageMimeType
+	} else if audioData != nil {
+		out.Type = "media"
+		out.Data = ensureRawBytes(audioData)
+		out.MediaType = audioMimeType
 	}
-
-	if audioData != nil {
-		return ToolResult{
-			Type:      "media",
-			Content:   textContent,
-			Data:      ensureRawBytes(audioData),
-			MediaType: audioMimeType,
-		}, nil
-	}
-
-	return ToolResult{
-		Type:    "text",
-		Content: textContent,
-	}, nil
+	return out, nil
 }
 
 // RefreshTools gets the updated list of tools from the MCP and updates the

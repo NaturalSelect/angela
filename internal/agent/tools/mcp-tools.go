@@ -101,14 +101,17 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
 
+	var response fantasy.ToolResponse
 	switch result.Type {
 	case "image", "media":
 		if !GetSupportsImagesFromContext(ctx) {
+			if result.IsError && result.Content != "" {
+				return fantasy.NewTextErrorResponse(result.Content), nil
+			}
 			modelName := GetModelNameFromContext(ctx)
 			return fantasy.NewTextErrorResponse(fmt.Sprintf("This model (%s) does not support image data.", modelName)), nil
 		}
 
-		var response fantasy.ToolResponse
 		if result.Type == "image" {
 			response = fantasy.NewImageResponse(result.Data, result.MediaType)
 		} else {
@@ -121,10 +124,11 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 		} else {
 			response.Content = mediaSavedNote(result.Content, savedPath)
 		}
-		return response, nil
 	default:
-		return fantasy.NewTextResponse(result.Content), nil
+		response = fantasy.NewTextResponse(result.Content)
 	}
+	response.IsError = result.IsError
+	return response, nil
 }
 
 // mcpMediaDirName is the subdirectory of the data directory that holds

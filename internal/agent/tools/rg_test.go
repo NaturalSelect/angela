@@ -6,6 +6,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGrepPassesPatternsAndPathsAsOperands(t *testing.T) {
+	original := getRg
+	t.Cleanup(func() { getRg = original })
+	getRg = func() string { return "rg" }
+	cmd := getRgSearchCmd(t.Context(), "-literal", "-directory", "*.txt")
+	require.Equal(t, []string{"rg", "--json", "-H", "-n", "-0", "-e", "-literal", "--glob", "*.txt", "--", "-directory"}, cmd.Args)
+}
+
 // TestGetRgIsDisabledUnderTest pins the guard that keeps rg.go from ever
 // shelling out to a real ripgrep binary while running under `go test`
 // (see the testing.Testing() check in getRg). Every other test in this

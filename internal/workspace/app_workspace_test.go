@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/app"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/db"
@@ -510,14 +509,14 @@ func TestAppWorkspace_Events(t *testing.T) {
 		t.Cleanup(a.ShutdownForTest)
 		return NewAppWorkspace(a, nil), a
 	}
-	next := func(t *testing.T, ch <-chan pubsub.Event[tea.Msg]) (pubsub.Event[tea.Msg], bool) {
+	next := func(t *testing.T, ch <-chan pubsub.Event[any]) (pubsub.Event[any], bool) {
 		t.Helper()
 		select {
 		case ev, ok := <-ch:
 			return ev, ok
 		case <-time.After(5 * time.Second):
 			require.FailNow(t, "timed out waiting for an event")
-			return pubsub.Event[tea.Msg]{}, false
+			return pubsub.Event[any]{}, false
 		}
 	}
 
@@ -529,7 +528,7 @@ func TestAppWorkspace_Events(t *testing.T) {
 
 		a.SendEvent(eventsProbe{name: "one"})
 
-		for _, ch := range []<-chan pubsub.Event[tea.Msg]{first, second} {
+		for _, ch := range []<-chan pubsub.Event[any]{first, second} {
 			ev, ok := next(t, ch)
 			require.True(t, ok)
 			require.Equal(t, pubsub.UpdatedEvent, ev.Type)

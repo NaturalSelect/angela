@@ -5,8 +5,6 @@ package acp
 import (
 	"context"
 
-	tea "charm.land/bubbletea/v2"
-
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/config"
@@ -22,7 +20,7 @@ import (
 // a run registers be recorded against it instead of being dropped.
 type Workspace interface {
 	workspace.Workspace
-	Events(ctx context.Context) <-chan pubsub.Event[tea.Msg]
+	Events(ctx context.Context) <-chan pubsub.Event[any]
 	// ListCustomCommands reads the user's and the project's command files.
 	ListCustomCommands(ctx context.Context) ([]commands.CustomCommand, error)
 	AgentBeginAccepted(ctx context.Context, sessionID string) *agent.AcceptedRun

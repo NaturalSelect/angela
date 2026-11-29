@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/acp/protocol"
@@ -45,7 +44,7 @@ type fakeWorkspace struct {
 	busy     map[string]bool
 	nextID   int
 
-	events chan pubsub.Event[tea.Msg]
+	events chan pubsub.Event[any]
 
 	run    func(ctx context.Context, sessionID, prompt string, atts []message.Attachment) error
 	submit func(submittedRun) error
@@ -447,8 +446,8 @@ func (f *fakeWorkspace) Shutdown() {
 	f.shutdowns++
 }
 
-func (f *fakeWorkspace) Events(ctx context.Context) <-chan pubsub.Event[tea.Msg] {
-	ch := make(chan pubsub.Event[tea.Msg], 64)
+func (f *fakeWorkspace) Events(ctx context.Context) <-chan pubsub.Event[any] {
+	ch := make(chan pubsub.Event[any], 64)
 	f.mu.Lock()
 	f.events = ch
 	f.mu.Unlock()
@@ -460,11 +459,11 @@ func (f *fakeWorkspace) Events(ctx context.Context) <-chan pubsub.Event[tea.Msg]
 }
 
 // publish sends a service event the way the app wraps it.
-func (f *fakeWorkspace) publish(payload tea.Msg) {
+func (f *fakeWorkspace) publish(payload any) {
 	f.mu.Lock()
 	ch := f.events
 	f.mu.Unlock()
-	ch <- pubsub.Event[tea.Msg]{Type: pubsub.UpdatedEvent, Payload: payload}
+	ch <- pubsub.Event[any]{Type: pubsub.UpdatedEvent, Payload: payload}
 }
 
 func (f *fakeWorkspace) snapshot(read func()) {

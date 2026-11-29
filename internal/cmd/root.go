@@ -210,7 +210,7 @@ angela --continue
 			tea.WithContext(cmd.Context()),
 			tea.WithFilter(inputFilter.Filter),
 		)
-		go ws.Subscribe(program)
+		go ws.ForwardEvents(func(event any) { program.Send(event) }, program.Quit)
 
 		if _, err := program.Run(); err != nil {
 			event.Error(err)

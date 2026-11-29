@@ -39,7 +39,7 @@ func TestSetupSubscriber_NormalFlow(t *testing.T) {
 
 	src := pubsub.NewBroker[string]()
 	defer src.Shutdown()
-	out := pubsub.NewBroker[tea.Msg]()
+	out := pubsub.NewBroker[any]()
 	defer out.Shutdown()
 
 	ch := out.Subscribe(ctx)
@@ -74,7 +74,7 @@ func TestSetupSubscriber_ContextCancellation(t *testing.T) {
 
 	src := pubsub.NewBroker[string]()
 	defer src.Shutdown()
-	out := pubsub.NewBroker[tea.Msg]()
+	out := pubsub.NewBroker[any]()
 	defer out.Shutdown()
 
 	var wg sync.WaitGroup
@@ -104,7 +104,7 @@ func TestSetupSubscriberMustDeliver_NormalFlow(t *testing.T) {
 
 	src := pubsub.NewBroker[string]()
 	defer src.Shutdown()
-	out := pubsub.NewBroker[tea.Msg]()
+	out := pubsub.NewBroker[any]()
 	defer out.Shutdown()
 
 	ch := out.Subscribe(ctx)
@@ -138,7 +138,7 @@ func TestForwardCongestedToolMessages(t *testing.T) {
 		var wg sync.WaitGroup
 		defer func() { cancel(); wg.Wait() }()
 		src := pubsub.NewBroker[message.Message]()
-		out := pubsub.NewBrokerWithOptions[tea.Msg](1)
+		out := pubsub.NewBrokerWithOptions[any](1)
 		sub := out.Subscribe(ctx)
 		out.Publish(pubsub.UpdatedEvent, "previous")
 		setupSubscriber(ctx, &wg, "messages", src.Subscribe, out)
@@ -202,7 +202,7 @@ func requireCongestedForward[T any](t *testing.T, name string, payload T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		src := pubsub.NewBroker[T]()
-		out := pubsub.NewBrokerWithOptions[tea.Msg](1)
+		out := pubsub.NewBrokerWithOptions[any](1)
 		sub := out.Subscribe(ctx)
 		out.Publish(pubsub.UpdatedEvent, "previous")
 
@@ -234,7 +234,7 @@ func TestSetupSubscriberMustDeliver_ContextCancellation(t *testing.T) {
 
 	src := pubsub.NewBroker[string]()
 	defer src.Shutdown()
-	out := pubsub.NewBroker[tea.Msg]()
+	out := pubsub.NewBroker[any]()
 	defer out.Shutdown()
 
 	var wg sync.WaitGroup
@@ -257,7 +257,7 @@ func TestSetupSubscriberMustDeliver_ContextCancellation(t *testing.T) {
 func TestEvents_ZeroConsumers(t *testing.T) {
 	t.Parallel()
 
-	broker := pubsub.NewBroker[tea.Msg]()
+	broker := pubsub.NewBroker[any]()
 	defer broker.Shutdown()
 
 	require.Equal(t, 0, broker.GetSubscriberCount())
@@ -265,8 +265,8 @@ func TestEvents_ZeroConsumers(t *testing.T) {
 	// Must not block.
 	done := make(chan struct{})
 	go func() {
-		broker.Publish(pubsub.UpdatedEvent, tea.Msg("msg1"))
-		broker.Publish(pubsub.UpdatedEvent, tea.Msg("msg2"))
+		broker.Publish(pubsub.UpdatedEvent, "msg1")
+		broker.Publish(pubsub.UpdatedEvent, "msg2")
 		close(done)
 	}()
 
@@ -285,20 +285,20 @@ func TestEvents_OneConsumer(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	broker := pubsub.NewBroker[tea.Msg]()
+	broker := pubsub.NewBroker[any]()
 	defer broker.Shutdown()
 
 	ch := broker.Subscribe(ctx)
 
 	const n = 10
 	for i := range n {
-		broker.Publish(pubsub.UpdatedEvent, tea.Msg(i))
+		broker.Publish(pubsub.UpdatedEvent, i)
 	}
 
 	for i := range n {
 		select {
 		case ev := <-ch:
-			require.Equal(t, tea.Msg(i), ev.Payload)
+			require.Equal(t, i, ev.Payload)
 		case <-time.After(5 * time.Second):
 			t.Fatalf("timed out waiting for event %d", i)
 		}
@@ -324,11 +324,11 @@ func testNConsumers(t *testing.T, n int) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	broker := pubsub.NewBroker[tea.Msg]()
+	broker := pubsub.NewBroker[any]()
 	defer broker.Shutdown()
 
 	// Subscribe all N consumers before publishing.
-	channels := make([]<-chan pubsub.Event[tea.Msg], n)
+	channels := make([]<-chan pubsub.Event[any], n)
 	for i := range n {
 		channels[i] = broker.Subscribe(ctx)
 	}
@@ -336,7 +336,7 @@ func testNConsumers(t *testing.T, n int) {
 
 	const numEvents = 20
 	for i := range numEvents {
-		broker.Publish(pubsub.UpdatedEvent, tea.Msg(i))
+		broker.Publish(pubsub.UpdatedEvent, i)
 	}
 
 	// Each consumer must receive all numEvents messages.
@@ -346,7 +346,7 @@ func testNConsumers(t *testing.T, n int) {
 			for j := range numEvents {
 				select {
 				case ev := <-ch:
-					require.Equal(t, tea.Msg(j), ev.Payload,
+					require.Equal(t, j, ev.Payload,
 						"consumer %d: wrong payload for event %d", i, j)
 				case <-time.After(5 * time.Second):
 					t.Errorf("consumer %d: timed out waiting for event %d", i, j)
@@ -418,11 +418,11 @@ func TestApp_SendEvent_DeliversToSubscriber(t *testing.T) {
 	app.ReportCurrentSession("session-1")
 
 	ch := app.Events(t.Context())
-	app.SendEvent(tea.Msg("hello"))
+	app.SendEvent("hello")
 
 	select {
 	case ev := <-ch:
-		require.Equal(t, tea.Msg("hello"), ev.Payload)
+		require.Equal(t, "hello", ev.Payload)
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for SendEvent to be delivered")
 	}
@@ -884,9 +884,7 @@ func TestApp_CheckForUpdates(t *testing.T) {
 	}
 }
 
-// subscribeTestModel is a minimal headless tea.Model that records every
-// message it receives, so TestApp_Subscribe_ForwardsEventsToProgram can
-// assert Subscribe actually delivers app events to a running program.
+// subscribeTestModel records the messages delivered to a headless program.
 type subscribeTestModel struct {
 	received chan tea.Msg
 }
@@ -903,10 +901,9 @@ func (m subscribeTestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m subscribeTestModel) View() tea.View { return tea.View{} }
 
-// TestApp_Subscribe_ForwardsEventsToProgram drives a real, headless
-// tea.Program through app.Subscribe and verifies that an event published
-// via SendEvent reaches the program's Update loop.
-func TestApp_Subscribe_ForwardsEventsToProgram(t *testing.T) {
+// TestApp_ForwardEvents_ToProgram verifies that a published event reaches
+// the headless program's Update loop.
+func TestApp_ForwardEvents_ToProgram(t *testing.T) {
 	t.Parallel()
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -927,25 +924,25 @@ func TestApp_Subscribe_ForwardsEventsToProgram(t *testing.T) {
 		runDone <- err
 	}()
 
-	go app.Subscribe(program)
+	go app.ForwardEvents(func(event any) { program.Send(event) }, program.Quit)
 
-	// Yield so Subscribe's goroutine subscribes to app.events before we publish.
+	// Yield so the forwarding goroutine subscribes before we publish.
 	time.Sleep(20 * time.Millisecond)
 
-	app.SendEvent(tea.Msg("hello-subscribe"))
+	app.SendEvent("hello-subscribe")
 
 	// Drain framework-internal startup messages (e.g. ColorProfileMsg)
-	// until the message Subscribe forwarded from SendEvent arrives.
+	// until the forwarded message arrives.
 	found := false
 	deadline := time.After(5 * time.Second)
 	for !found {
 		select {
 		case msg := <-received:
-			if msg == tea.Msg("hello-subscribe") {
+			if msg == "hello-subscribe" {
 				found = true
 			}
 		case <-deadline:
-			t.Fatal("timed out waiting for Subscribe to forward an event to the program")
+			t.Fatal("timed out waiting for an event to be forwarded to the program")
 		}
 	}
 

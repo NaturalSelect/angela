@@ -8,7 +8,6 @@ import (
 	"errors"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	agenttools "github.com/NaturalSelect/angela/internal/agent/tools"
 	mcptools "github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/commands"
@@ -360,8 +359,6 @@ type Workspace interface {
 	// SessionEnvNames returns the names set with SetEnv, sorted.
 	SessionEnvNames() []string
 
-	// Events
-	Subscribe(program *tea.Program)
 	Shutdown()
 }
 

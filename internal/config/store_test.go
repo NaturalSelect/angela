@@ -77,6 +77,30 @@ func TestReloadFromDisk_EnvPublishedOnlyOnSuccess(t *testing.T) {
 	require.Equal(t, "runtime", resolved)
 }
 
+func TestReloadFromDisk_PreservesStartupDefaults(t *testing.T) {
+	workDir := t.TempDir()
+	t.Chdir(workDir)
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(workDir))
+	t.Setenv("TERM_PROGRAM", "Apple_Terminal")
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	global := `{"providers":{"local":{"base_url":"http://localhost","models":[{"id":"test"}]}}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
+
+	store, err := Load(workDir, t.TempDir(), true)
+	require.NoError(t, err)
+	check := func() {
+		t.Helper()
+		cfg := store.Config()
+		require.Equal(t, new(2), cfg.Tools.Ls.MaxDepth)
+		require.Equal(t, new(true), cfg.Options.TUI.Transparent)
+		require.True(t, cfg.Options.Debug)
+	}
+	check()
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	check()
+}
+
 func TestWorkspaceConfigTypeErrorWarnsAndSkipsLayer(t *testing.T) {
 	workDir, dataDir := t.TempDir(), t.TempDir()
 	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())

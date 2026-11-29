@@ -36,17 +36,25 @@ import (
 
 const defaultCatwalkURL = "https://catwalk.charm.land"
 
-// Load loads the configuration from the default paths and returns a
-// ConfigStore that owns both the pure-data Config and all runtime state.
-func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
+// configLayers holds the validated config before provider setup, along with
+// the paths and layer contents needed for staleness and trust checks.
+type configLayers struct {
+	cfg           *Config
+	configPaths   []string
+	loadedPaths   []string
+	layers        [][]byte
+	workspacePath string
+}
+
+func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath string, debug bool) (configLayers, error) {
 	// Migrate deprecated disable_notifications before loading config.
 	migrateDisableNotifications()
 
 	configPaths := lookupConfigs(workingDir)
 
-	cfg, loadedPaths, layers, err := loadFromConfigPaths(context.Background(), configPaths)
+	cfg, loadedPaths, layers, err := loadFromConfigPaths(ctx, configPaths)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load config: %w", err)
+		return configLayers{}, fmt.Errorf("failed to load config: %w", err)
 	}
 
 	cfg.setDefaults(workingDir, dataDir)
@@ -56,33 +64,26 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	// file seeds the sidecar the first time it is read.
 	legacyRecentModels := cfg.RecentModels
 
-	store := &ConfigStore{
-		config:         cfg,
-		workingDir:     workingDir,
-		globalDataPath: GlobalConfig(),
-		workspacePath:  filepath.Join(cfg.Options.DataDirectory, fmt.Sprintf("%s.json", appName)),
-		loadedPaths:    loadedPaths,
-	}
+	workspacePath := filepath.Join(cfg.Options.DataDirectory, fmt.Sprintf("%s.json", appName))
 
 	if debug {
 		cfg.Options.Debug = true
 	}
 
 	// Load workspace config last so it has highest priority.
-	if wsData, err := os.ReadFile(store.workspacePath); err == nil && len(wsData) > 0 {
+	if wsData, err := os.ReadFile(workspacePath); err == nil && len(wsData) > 0 {
 		if !json.Valid(wsData) {
-			return nil, fmt.Errorf("invalid JSON in config file %s", store.workspacePath)
+			return configLayers{}, fmt.Errorf("invalid JSON in config file %s", workspacePath)
 		}
 		merged, mergeErr := loadFromBytes(append([][]byte{mustMarshalConfig(cfg)}, wsData))
 		if mergeErr != nil {
-			slog.Warn("Skipping workspace config", "path", store.workspacePath, "error", mergeErr)
+			slog.Warn("Skipping workspace config", "path", workspacePath, "error", mergeErr)
 		} else {
 			// Preserve defaults that setDefaults already applied.
 			dataDir := cfg.Options.DataDirectory
-			*cfg = *merged
+			cfg = merged
 			cfg.setDefaults(workingDir, dataDir)
-			store.config = cfg
-			store.loadedPaths = append(store.loadedPaths, store.workspacePath)
+			loadedPaths = append(loadedPaths, workspacePath)
 			layers = append(layers, wsData)
 		}
 	}
@@ -91,19 +92,19 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	// file (see recent_models.go) rather than in the config JSON itself;
 	// load it last so it always wins over any legacy recent_models key
 	// a config file still carries.
-	cfg.RecentModels = loadRecentModels(store.globalDataPath, store.workspacePath, legacyRecentModels)
+	cfg.RecentModels = loadRecentModels(globalDataPath, workspacePath, legacyRecentModels)
 
 	// Settings only the system and global config may change, applied
 	// before applyEnv so a project env cannot set them first.
-	applyGlobalOnly(cfg, store.loadedPaths, layers)
+	applyGlobalOnly(cfg, loadedPaths, layers)
 
 	// Validate hooks after all config merging is complete so workspace
 	// hooks also get their matcher regexes compiled.
 	if err := cfg.ValidateHooks(); err != nil {
-		return nil, fmt.Errorf("invalid hook configuration: %w", err)
+		return configLayers{}, fmt.Errorf("invalid hook configuration: %w", err)
 	}
 	if err := cfg.ValidateOptions(); err != nil {
-		return nil, fmt.Errorf("invalid options: %w", err)
+		return configLayers{}, fmt.Errorf("invalid options: %w", err)
 	}
 
 	if !isInsideWorktree() {
@@ -119,6 +120,34 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	if isAppleTerminal() {
 		slog.Warn("Detected Apple Terminal, enabling transparent mode")
 		assignIfNil(&cfg.Options.TUI.Transparent, true)
+	}
+
+	return configLayers{
+		cfg:           cfg,
+		configPaths:   configPaths,
+		loadedPaths:   loadedPaths,
+		layers:        layers,
+		workspacePath: workspacePath,
+	}, nil
+}
+
+// Load loads the configuration from the default paths and returns a
+// ConfigStore that owns both the pure-data Config and all runtime state.
+func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
+	ctx := context.Background()
+	globalDataPath := GlobalConfig()
+	loaded, err := loadConfigLayers(ctx, workingDir, dataDir, globalDataPath, debug)
+	if err != nil {
+		return nil, err
+	}
+	cfg := loaded.cfg
+	store := &ConfigStore{
+		config:         cfg,
+		workingDir:     workingDir,
+		debug:          debug,
+		globalDataPath: globalDataPath,
+		workspacePath:  loaded.workspacePath,
+		loadedPaths:    loaded.loadedPaths,
 	}
 
 	// Load known providers, this loads the config from catwalk. A failed
@@ -137,7 +166,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	liveEnv := env.New()
 	store.resolver = NewShellVariableResolver(liveEnv)
 	store.envOnlyResolver = NewEnvOnlyVariableResolver(liveEnv)
-	dataTrust := computeDataFieldTrust(store.loadedPaths, layers, func(path string) bool {
+	dataTrust := computeDataFieldTrust(loaded.loadedPaths, loaded.layers, func(path string) bool {
 		return trustedConfigLayer(path) || path == store.workspacePath
 	})
 	store.dataTrust = dataTrust
@@ -148,7 +177,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	defer store.writeMu.Unlock()
 
 	candidate, updates := cfg.stageEnv()
-	if err := cfg.configureProviders(context.Background(), store, candidate, NewShellVariableResolver(candidate), store.knownProviders, withDataTrust(dataTrust)); err != nil {
+	if err := cfg.configureProviders(ctx, store, candidate, NewShellVariableResolver(candidate), store.knownProviders, withDataTrust(dataTrust)); err != nil {
 		return nil, fmt.Errorf("failed to configure providers: %w", err)
 	}
 
@@ -188,7 +217,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	// Capture initial staleness snapshot. Track every discovered config path,
 	// not just the ones that loaded, so a config file created after startup
 	// is detected as a change.
-	store.captureStalenessSnapshot(append(slices.Clone(configPaths), loadedPaths...))
+	store.captureStalenessSnapshot(append(slices.Clone(loaded.configPaths), loaded.loadedPaths...))
 
 	applyEnv(updates)
 	return store, nil

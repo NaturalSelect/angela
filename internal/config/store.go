@@ -133,6 +133,7 @@ type RuntimeOverrides struct {
 type ConfigStore struct {
 	config             *Config
 	workingDir         string
+	debug              bool // Debug flag passed to Load, reapplied on reload.
 	resolver           VariableResolver
 	envOnlyResolver    VariableResolver // env-var-only fallback for untrusted provider/MCP data fields; see dataFieldTrust
 	dataTrust          *dataFieldTrust
@@ -830,62 +831,15 @@ func (s *ConfigStore) ReloadFromDisk(ctx context.Context) error {
 
 // reloadFromDiskLocked performs the actual reload. Caller must hold writeMu.
 func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
-	// Migrate deprecated disable_notifications before reloading config.
-	migrateDisableNotifications()
-
-	configPaths := lookupConfigs(s.workingDir)
-	cfg, loadedPaths, layers, err := loadFromConfigPaths(ctx, configPaths)
-	if err != nil {
-		return fmt.Errorf("failed to reload config: %w", err)
-	}
-
-	// Apply defaults (using existing data directory if set)
 	var dataDir string
 	if cur := s.Config(); cur != nil && cur.Options != nil {
 		dataDir = cur.Options.DataDirectory
 	}
-	cfg.setDefaults(s.workingDir, dataDir)
-
-	// Captured before the recent-models sidecar takes over below, so a
-	// pre-migration recent_models key still embedded in an old config
-	// file seeds the sidecar the first time it is read.
-	legacyRecentModels := cfg.RecentModels
-
-	// Merge workspace config if present
-	workspacePath := filepath.Join(cfg.Options.DataDirectory, fmt.Sprintf("%s.json", appName))
-	if wsData, err := os.ReadFile(workspacePath); err == nil && len(wsData) > 0 {
-		if !json.Valid(wsData) {
-			return fmt.Errorf("invalid JSON in config file %s", workspacePath)
-		}
-		merged, mergeErr := loadFromBytes(append([][]byte{mustMarshalConfig(cfg)}, wsData))
-		if mergeErr != nil {
-			slog.Warn("Skipping workspace config", "path", workspacePath, "error", mergeErr)
-		} else {
-			dataDir := cfg.Options.DataDirectory
-			*cfg = *merged
-			cfg.setDefaults(s.workingDir, dataDir)
-			loadedPaths = append(loadedPaths, workspacePath)
-			layers = append(layers, wsData)
-		}
+	loaded, err := loadConfigLayers(ctx, s.workingDir, dataDir, s.globalDataPath, s.debug)
+	if err != nil {
+		return fmt.Errorf("failed to reload config: %w", err)
 	}
-
-	// Recent models live in a sidecar file next to each scope's config
-	// file (see recent_models.go); load it last so it always wins over
-	// any legacy recent_models key a config file still carries.
-	cfg.RecentModels = loadRecentModels(s.globalDataPath, workspacePath, legacyRecentModels)
-
-	// Settings only the system and global config may change, applied
-	// before applyEnv so a project env cannot set them first.
-	applyGlobalOnly(cfg, loadedPaths, layers)
-
-	// Validate hooks after all config merging is complete so matcher
-	// regexes are recompiled on the reloaded config (mirrors Load).
-	if err := cfg.ValidateHooks(); err != nil {
-		return fmt.Errorf("invalid hook configuration on reload: %w", err)
-	}
-	if err := cfg.ValidateOptions(); err != nil {
-		return fmt.Errorf("invalid options on reload: %w", err)
-	}
+	cfg := loaded.cfg
 
 	// Preserve runtime overrides
 	overrides := s.overrides
@@ -898,8 +852,8 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	maps.Copy(cfg.Slots, overrides.Slots)
 
 	// Reconfigure providers
-	dataTrust := computeDataFieldTrust(loadedPaths, layers, func(path string) bool {
-		return trustedConfigLayer(path) || path == workspacePath
+	dataTrust := computeDataFieldTrust(loaded.loadedPaths, loaded.layers, func(path string) bool {
+		return trustedConfigLayer(path) || path == loaded.workspacePath
 	})
 
 	providers, err := Providers(cfg)
@@ -939,19 +893,19 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	s.reapplyRuntimeMCP(cfg)
 	applyEnv(updates)
 	s.setConfig(cfg)
-	s.loadedPaths = loadedPaths
+	s.loadedPaths = loaded.loadedPaths
 	liveEnv := env.New()
 	s.resolver = NewShellVariableResolver(liveEnv)
 	s.envOnlyResolver = NewEnvOnlyVariableResolver(liveEnv)
 	s.dataTrust = dataTrust
 	s.knownProviders = providers
 	s.overrides = overrides
-	s.workspacePath = workspacePath
+	s.workspacePath = loaded.workspacePath
 
 	// Rebuild staleness tracking. Track every discovered config path, not
 	// just the ones that loaded, so a config file created after this reload
 	// is detected as a change on the next staleness check.
-	s.captureStalenessSnapshot(append(slices.Clone(configPaths), loadedPaths...))
+	s.captureStalenessSnapshot(append(slices.Clone(loaded.configPaths), loaded.loadedPaths...))
 
 	return nil
 }

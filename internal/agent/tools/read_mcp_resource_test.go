@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/stretchr/testify/require"
 )
@@ -15,7 +16,7 @@ import (
 func TestReadMCPResourceTool_RequiresMCPName(t *testing.T) {
 	t.Parallel()
 
-	tool := NewReadMCPResourceTool(nil)
+	tool := NewReadMCPResourceTool(nil, mcp.NewClientSet())
 	resp, err := tool.Run(t.Context(), fantasy.ToolCall{Input: `{"uri":"file:///a.txt"}`})
 	require.NoError(t, err)
 	require.True(t, resp.IsError)
@@ -27,7 +28,7 @@ func TestReadMCPResourceTool_RequiresMCPName(t *testing.T) {
 func TestReadMCPResourceTool_RequiresURI(t *testing.T) {
 	t.Parallel()
 
-	tool := NewReadMCPResourceTool(nil)
+	tool := NewReadMCPResourceTool(nil, mcp.NewClientSet())
 	input, err := json.Marshal(ReadMCPResourceParams{MCPName: "git"})
 	require.NoError(t, err)
 
@@ -43,7 +44,7 @@ func TestReadMCPResourceTool_RequiresURI(t *testing.T) {
 func TestReadMCPResourceTool_RequiresSession(t *testing.T) {
 	t.Parallel()
 
-	tool := NewReadMCPResourceTool(nil)
+	tool := NewReadMCPResourceTool(nil, mcp.NewClientSet())
 	input, err := json.Marshal(ReadMCPResourceParams{MCPName: "git", URI: "file:///a.txt"})
 	require.NoError(t, err)
 
@@ -60,7 +61,7 @@ func TestReadMCPResourceTool_MCPNotConfigured(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.NewTestStore(&config.Config{})
-	tool := NewReadMCPResourceTool(cfg)
+	tool := NewReadMCPResourceTool(cfg, mcp.NewClientSet())
 
 	input, err := json.Marshal(ReadMCPResourceParams{MCPName: "nonexistent-mcp-zzz-testonly", URI: "file:///a.txt"})
 	require.NoError(t, err)

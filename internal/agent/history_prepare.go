@@ -32,8 +32,8 @@ func assistantTurns(msgs []message.Message) int {
 
 // unavailableMCPServers splits the servers whose tools are missing from this
 // turn into the ones that failed and the ones still starting.
-func unavailableMCPServers() (failed, pending []string) {
-	return splitUnavailableMCP(slices.Collect(maps.Values(mcp.GetStates())))
+func (a *sessionAgent) unavailableMCPServers() (failed, pending []string) {
+	return splitUnavailableMCP(slices.Collect(maps.Values(a.mcpStates())))
 }
 
 // splitUnavailableMCP formats the servers the model should know about.

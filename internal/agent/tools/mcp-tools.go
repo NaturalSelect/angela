@@ -17,15 +17,16 @@ import (
 )
 
 // GetMCPTools gets all the currently available MCP tools.
-func GetMCPTools(cfg *config.ConfigStore, wd string) []*Tool {
+func GetMCPTools(cfg *config.ConfigStore, wd string, clients *mcp.ClientSet) []*Tool {
 	var result []*Tool
-	for mcpName, tools := range mcp.Tools() {
+	for mcpName, tools := range clients.Tools() {
 		for _, tool := range tools {
 			result = append(result, &Tool{
 				mcpName:    mcpName,
 				tool:       tool,
 				workingDir: wd,
 				cfg:        cfg,
+				clients:    clients,
 			})
 		}
 	}
@@ -37,6 +38,7 @@ type Tool struct {
 	mcpName         string
 	tool            *mcp.Tool
 	cfg             *config.ConfigStore
+	clients         *mcp.ClientSet
 	workingDir      string
 	providerOptions fantasy.ProviderOptions
 }
@@ -96,7 +98,7 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 		return fantasy.NewTextErrorResponse("session ID is required for creating a new file"), nil
 	}
 
-	result, err := mcp.RunTool(ctx, m.cfg, m.mcpName, m.tool.Name, params.Input)
+	result, err := m.clients.RunTool(ctx, m.cfg, m.mcpName, m.tool.Name, params.Input)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}

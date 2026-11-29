@@ -60,6 +60,7 @@ func newSplitProviderCoordinator(t *testing.T) *coordinator {
 	cfg.Config().Providers.Set("other", other)
 
 	coord := &coordinator{
+		mcpClients:     env.mcpClients,
 		cfg:            cfg,
 		sessions:       env.sessions,
 		messages:       env.messages,

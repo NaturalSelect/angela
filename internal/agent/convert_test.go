@@ -53,8 +53,9 @@ func TestMCPToolResultHistory(t *testing.T) {
 		Options: &config.Options{DataDirectory: t.TempDir()},
 		MCP:     config.MCPs{name: {Type: config.MCPHttp, URL: httpServer.URL}},
 	})
-	t.Cleanup(func() { require.NoError(t, mcptools.DisableSingle(cfg, name)) })
-	require.NoError(t, mcptools.InitializeSingle(t.Context(), name, cfg))
+	clients := mcptools.NewClientSet()
+	t.Cleanup(func() { require.NoError(t, clients.DisableSingle(cfg, name)) })
+	require.NoError(t, clients.InitializeSingle(t.Context(), name, cfg))
 
 	for _, tc := range []struct {
 		name           string
@@ -70,7 +71,8 @@ func TestMCPToolResultHistory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			env := testEnv(t)
-			registered := tools.GetMCPTools(cfg, env.workingDir)
+			env.mcpClients = clients
+			registered := tools.GetMCPTools(cfg, env.workingDir, clients)
 			require.Len(t, registered, 1)
 			tool := &recordingMCPTool{Tool: registered[0]}
 			input, err := json.Marshal(tc.args)

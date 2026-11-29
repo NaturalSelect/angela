@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/stretchr/testify/require"
@@ -42,6 +41,7 @@ func TestCallerCancellationDoesNotBreakLaterTurns(t *testing.T) {
 	cfg.SetupAgents()
 
 	coord := &coordinator{
+		mcpClients:     env.mcpClients,
 		cfg:            cfg,
 		sessions:       env.sessions,
 		messages:       env.messages,
@@ -56,8 +56,8 @@ func TestCallerCancellationDoesNotBreakLaterTurns(t *testing.T) {
 
 	// Arm the MCP init gate and never complete it. Resolution builds the
 	// tool list from the registry as it stands, so it must not wait.
-	mcp.ArmInit()
-	t.Cleanup(mcp.DisarmInit)
+	coord.mcpClients.ArmInit()
+	t.Cleanup(coord.mcpClients.DisarmInit)
 
 	agentCfg := cfg.Config().Agents[config.AgentCoder]
 

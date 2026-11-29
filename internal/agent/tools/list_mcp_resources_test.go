@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/stretchr/testify/require"
 )
@@ -15,7 +16,7 @@ import (
 func TestListMCPResourcesTool_RequiresMCPName(t *testing.T) {
 	t.Parallel()
 
-	tool := NewListMCPResourcesTool(nil)
+	tool := NewListMCPResourcesTool(nil, mcp.NewClientSet())
 	resp, err := tool.Run(t.Context(), fantasy.ToolCall{Input: `{}`})
 	require.NoError(t, err)
 	require.True(t, resp.IsError)
@@ -28,7 +29,7 @@ func TestListMCPResourcesTool_RequiresMCPName(t *testing.T) {
 func TestListMCPResourcesTool_RequiresSession(t *testing.T) {
 	t.Parallel()
 
-	tool := NewListMCPResourcesTool(nil)
+	tool := NewListMCPResourcesTool(nil, mcp.NewClientSet())
 	input, err := json.Marshal(ListMCPResourcesParams{MCPName: "git"})
 	require.NoError(t, err)
 
@@ -45,7 +46,7 @@ func TestListMCPResourcesTool_MCPNotConfigured(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.NewTestStore(&config.Config{})
-	tool := NewListMCPResourcesTool(cfg)
+	tool := NewListMCPResourcesTool(cfg, mcp.NewClientSet())
 
 	input, err := json.Marshal(ListMCPResourcesParams{MCPName: "nonexistent-mcp-zzz-testonly"})
 	require.NoError(t, err)
@@ -64,7 +65,7 @@ func TestListMCPResourcesTool_TrimsMCPName(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.NewTestStore(&config.Config{})
-	tool := NewListMCPResourcesTool(cfg)
+	tool := NewListMCPResourcesTool(cfg, mcp.NewClientSet())
 
 	input, err := json.Marshal(ListMCPResourcesParams{MCPName: "  nonexistent-mcp-zzz-testonly  "})
 	require.NoError(t, err)

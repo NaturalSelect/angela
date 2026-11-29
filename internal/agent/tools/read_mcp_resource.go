@@ -25,7 +25,7 @@ type ReadMCPResourcePermissionsParams struct {
 //go:embed read_mcp_resource.md
 var readMCPResourceDescription string
 
-func NewReadMCPResourceTool(cfg *config.ConfigStore) fantasy.AgentTool {
+func NewReadMCPResourceTool(cfg *config.ConfigStore, clients *mcp.ClientSet) fantasy.AgentTool {
 	return NewParallelTool(
 		toolnames.ReadMCPResource,
 		readMCPResourceDescription,
@@ -44,7 +44,7 @@ func NewReadMCPResourceTool(cfg *config.ConfigStore) fantasy.AgentTool {
 				return Fail("session ID is required for reading MCP resources")
 			}
 
-			contents, err := mcp.ReadResource(ctx, cfg, params.MCPName, params.URI)
+			contents, err := clients.ReadResource(ctx, cfg, params.MCPName, params.URI)
 			if err != nil {
 				return Fail(err.Error())
 			}

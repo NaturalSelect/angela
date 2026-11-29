@@ -96,7 +96,7 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 
 	systemPrompt := compact.SystemPrompt + compactSummaryFormatInstruction
 	if compact.SharesHostPrefix {
-		systemPrompt = withMCPInstructions(compact.SystemPrompt)
+		systemPrompt = a.withMCPInstructions(compact.SystemPrompt)
 	}
 	agentOpts := []fantasy.AgentOption{
 		fantasy.WithSystemPrompt(systemPrompt),

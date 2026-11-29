@@ -106,11 +106,18 @@ const (
 
 var userAgent = fmt.Sprintf("Angela/%s (https://github.com/NaturalSelect/angela)", version.Version)
 
+func (a *sessionAgent) mcpStates() map[string]mcp.ClientInfo {
+	if a.mcpClients == nil {
+		return nil
+	}
+	return a.mcpClients.GetStates()
+}
+
 // withMCPInstructions appends the instructions every connected MCP
 // server advertises to a system prompt.
-func withMCPInstructions(systemPrompt string) string {
+func (a *sessionAgent) withMCPInstructions(systemPrompt string) string {
 	var instructions strings.Builder
-	for _, server := range mcp.GetStates() {
+	for _, server := range a.mcpStates() {
 		if server.State != mcp.StateConnected {
 			continue
 		}
@@ -324,6 +331,7 @@ func (a *sessionAgent) endThinking(ctx context.Context, sessionID string, ac *ac
 }
 
 type sessionAgent struct {
+	mcpClients  *mcp.ClientSet
 	isSubAgent  bool
 	agentID     string
 	sessions    session.Service
@@ -370,6 +378,7 @@ type sessionAgent struct {
 }
 
 type SessionAgentOptions struct {
+	MCPClients  *mcp.ClientSet
 	IsSubAgent  bool
 	AgentID     string
 	Compaction  *config.CompactionOptions
@@ -413,6 +422,7 @@ func NewSessionAgent(
 ) SessionAgent {
 	return &sessionAgent{
 		isSubAgent:       opts.IsSubAgent,
+		mcpClients:       opts.MCPClients,
 		agentID:          opts.AgentID,
 		sessions:         opts.Sessions,
 		messages:         opts.Messages,
@@ -805,7 +815,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		return tc
 	}
 	runModel := call.Agent.Model
-	systemPrompt := withMCPInstructions(call.Agent.SystemPrompt)
+	systemPrompt := a.withMCPInstructions(call.Agent.SystemPrompt)
 	promptPrefix := call.Agent.SystemPromptPrefix
 
 	if len(agentTools) > 0 {
@@ -882,7 +892,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}
 
 	history, files := a.preparePrompt(msgs, runModel.CatwalkCfg.SupportsImages, call.Attachments...)
-	failedMCP, pendingMCP := unavailableMCPServers()
+	failedMCP, pendingMCP := a.unavailableMCPServers()
 	var runningBackground []string
 	if a.runningBackgroundAgents != nil {
 		runningBackground = describeRunningBackgroundAgents(a.runningBackgroundAgents(call.SessionID))

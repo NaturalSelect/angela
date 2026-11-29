@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/filetracker"
@@ -99,7 +100,7 @@ func TestSideEffectingToolsAreSchedulingBarriers(t *testing.T) {
 		NewLSPRestartTool(nil),
 		NewRenameTool(nil, nil, nil),
 		NewReplaceSymbolTool(nil, nil, nil),
-		NewAngelaInfoTool(nil, nil, nil, nil),
+		NewAngelaInfoTool(nil, nil, nil, nil, mcp.NewClientSet()),
 		NewAngelaReloadTool(nil),
 		NewQuestionTool(nil),
 		NewTodosTool(nil),

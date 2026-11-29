@@ -936,6 +936,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 	case pubsub.Event[permission.PermissionRequest]:
+		if msg.Payload.Resolved() {
+			break
+		}
 		if cmd := m.queuePermissionRequest(msg.Payload); cmd != nil {
 			cmds = append(cmds, cmd)
 		}

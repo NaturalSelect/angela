@@ -18,41 +18,31 @@ import (
 
 // handlePermissionNotification updates tool items when permission state changes.
 func (m *UI) handlePermissionNotification(notification permission.PermissionNotification) tea.Cmd {
-	if toolItem := m.chat.MessageItem(notification.ToolCallID); toolItem != nil {
+	if m.hasSession() && m.session.ID == notification.SessionID {
+		toolItem := m.chat.MessageItem(notification.ToolCallID)
 		if permItem, ok := toolItem.(chat.ToolMessageItem); ok {
 			if notification.Granted {
 				permItem.SetStatus(chat.ToolStatusRunning)
+			} else if notification.Denied {
+				permItem.SetStatus(chat.ToolStatusError)
 			} else {
 				permItem.SetStatus(chat.ToolStatusAwaitingPermission)
 			}
 		}
 	}
 
-	// If this notification reflects a final resolution (granted or denied),
-	// dismiss any open permissions dialog whose tool call ID matches. This
-	// covers the case where another client resolved the request remotely,
-	// and also drops it from the pending queue if it was still sitting
-	// there unseen (e.g. a sibling sub-agent swept by GrantPersistent) so
-	// it never surfaces later as a stale, already-resolved prompt.
-	if !notification.Granted && !notification.Denied {
+	// NOTE: Provider call IDs can repeat across sessions; dismiss by prompt ID.
+	if notification.RequestID == "" {
 		return nil
 	}
-	m.removeQueuedPermission(notification.ToolCallID)
+	m.pendingPermissions = slices.DeleteFunc(m.pendingPermissions, func(p permission.PermissionRequest) bool { return p.ID == notification.RequestID })
 	if d := m.dialog.Dialog(dialog.PermissionsID); d != nil {
-		if perm, ok := d.(*dialog.Permissions); ok && perm.ToolCallID() == notification.ToolCallID {
+		if perm, ok := d.(*dialog.Permissions); ok && perm.RequestID() == notification.RequestID {
 			m.dialog.CloseDialog(dialog.PermissionsID)
 			return m.nextPermissionRequest()
 		}
 	}
 	return nil
-}
-
-// removeQueuedPermission drops a request from the pending queue by tool
-// call ID without ever displaying it.
-func (m *UI) removeQueuedPermission(toolCallID string) {
-	m.pendingPermissions = slices.DeleteFunc(m.pendingPermissions, func(p permission.PermissionRequest) bool {
-		return p.ToolCallID == toolCallID
-	})
 }
 
 // handleAgentNotification translates domain agent events into desktop

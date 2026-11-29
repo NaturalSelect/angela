@@ -6,6 +6,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stretchr/testify/require"
@@ -33,8 +34,8 @@ func TestHandlePermissionNotification_RemoteGrantClosesDialog(t *testing.T) {
 	require.True(t, u.dialog.ContainsDialog(dialog.PermissionsID))
 
 	u.handlePermissionNotification(permission.PermissionNotification{
-		ToolCallID: "tool-call-X",
-		Granted:    true,
+		RequestID: perm.ID, ToolCallID: "tool-call-X",
+		Granted: true,
 	})
 
 	require.False(t, u.dialog.ContainsDialog(dialog.PermissionsID),
@@ -52,8 +53,8 @@ func TestHandlePermissionNotification_RemoteDenyClosesDialog(t *testing.T) {
 	u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, perm))
 
 	u.handlePermissionNotification(permission.PermissionNotification{
-		ToolCallID: "tool-call-Y",
-		Denied:     true,
+		RequestID: perm.ID, ToolCallID: "tool-call-Y",
+		Denied: true,
 	})
 
 	require.False(t, u.dialog.ContainsDialog(dialog.PermissionsID),
@@ -91,8 +92,8 @@ func TestHandlePermissionNotification_DifferentToolCallIDDoesNotClose(t *testing
 	u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, perm))
 
 	u.handlePermissionNotification(permission.PermissionNotification{
-		ToolCallID: "tool-call-B",
-		Granted:    true,
+		RequestID: "perm-other", ToolCallID: "tool-call-B",
+		Granted: true,
 	})
 
 	require.True(t, u.dialog.ContainsDialog(dialog.PermissionsID),
@@ -116,6 +117,16 @@ func newTestUIForPermissionQueue(t *testing.T) *UI {
 	}).AnyTimes()
 	u.com.Workspace = ws
 	return u
+}
+
+func TestLateResolvedPermissionNeverOpens(t *testing.T) {
+	t.Parallel()
+	u := newTestUIForPermissionQueue(t)
+	done := make(chan struct{})
+	close(done)
+	u.Update(pubsub.Event[permission.PermissionRequest]{Payload: permission.PermissionRequest{ID: "stale", Done: done}})
+	require.False(t, u.dialog.ContainsDialog(dialog.PermissionsID))
+	require.Empty(t, u.pendingPermissions)
 }
 
 func TestQueuePermissionRequest_QueuesWhileDialogIsOpen(t *testing.T) {
@@ -193,8 +204,8 @@ func TestHandlePermissionNotification_RemoteResolutionOpensNextQueuedRequest(t *
 	require.Len(t, u.pendingPermissions, 1)
 
 	u.handlePermissionNotification(permission.PermissionNotification{
-		ToolCallID: first.ToolCallID,
-		Granted:    true,
+		RequestID: first.ID, ToolCallID: first.ToolCallID,
+		Granted: true,
 	})
 
 	require.True(t, u.dialog.ContainsDialog(dialog.PermissionsID),
@@ -217,15 +228,15 @@ func TestHandlePermissionNotification_RemoteResolutionPrunesQueuedSibling(t *tes
 
 	u := newTestUIForPermissionQueue(t)
 	shown := permission.PermissionRequest{ID: "perm-1", ToolCallID: "tool-call-1"}
-	queued := permission.PermissionRequest{ID: "perm-2", ToolCallID: "tool-call-2"}
+	queued := permission.PermissionRequest{ID: "perm-2", ToolCallID: shown.ToolCallID, SessionID: "other-session"}
 
 	require.Nil(t, u.queuePermissionRequest(shown))
 	require.Nil(t, u.queuePermissionRequest(queued))
 	require.Len(t, u.pendingPermissions, 1)
 
 	u.handlePermissionNotification(permission.PermissionNotification{
-		ToolCallID: queued.ToolCallID,
-		Granted:    true,
+		RequestID: queued.ID, ToolCallID: queued.ToolCallID,
+		Granted: true,
 	})
 
 	require.Empty(t, u.pendingPermissions,

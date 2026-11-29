@@ -264,6 +264,10 @@ func (p *Permissions) ToolCallID() string {
 	return p.permission.ToolCallID
 }
 
+func (p *Permissions) RequestID() string {
+	return p.permission.ID
+}
+
 // HandleMsg implements [Dialog].
 func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 	if p.denyReasonMode {

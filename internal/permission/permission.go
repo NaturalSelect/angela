@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/NaturalSelect/angela/internal/csync"
@@ -170,6 +171,8 @@ type CreatePermissionRequest struct {
 }
 
 type PermissionNotification struct {
+	SessionID  string `json:"session_id"`
+	RequestID  string `json:"request_id,omitempty"`
 	ToolCallID string `json:"tool_call_id"`
 	Granted    bool   `json:"granted"`
 	Denied     bool   `json:"denied"`
@@ -193,7 +196,17 @@ type PermissionRequest struct {
 	// Forced reports that the gate never stores a session grant for this
 	// request, so an "always allow" choice would promise a skip that
 	// never happens. Refusing for the session still works.
-	Forced bool `json:"forced,omitempty"`
+	Forced bool            `json:"forced,omitempty"`
+	Done   <-chan struct{} `json:"-"`
+}
+
+func (r PermissionRequest) Resolved() bool {
+	select {
+	case <-r.Done:
+		return true
+	default:
+		return false
+	}
 }
 
 // EditorReviewer is the one call prompt makes on an external code
@@ -270,12 +283,11 @@ type Service interface {
 	SubscribeNotifications(ctx context.Context) <-chan pubsub.Event[PermissionNotification]
 }
 
-// resolution is what a pending prompt receives once Grant,
-// GrantPersistent, or Deny settles it. reason carries the user's
-// explanation for a denial and is empty otherwise.
-type resolution struct {
-	granted bool
-	reason  string
+type pendingPrompt struct {
+	ticket Ticket
+	ctx    context.Context
+	reply  chan Decision
+	done   chan struct{}
 }
 
 type permissionService struct {
@@ -292,8 +304,8 @@ type permissionService struct {
 	// sessionDenials holds what the user refused for the rest of the
 	// session. It is checked before any form of approval.
 	sessionDenials  *csync.Map[GrantKey, bool]
-	pendingRequests *csync.Map[string, chan resolution]
-	pendingGrants   *csync.Map[string, Ticket]
+	mu              sync.Mutex
+	pendingRequests map[string]*pendingPrompt
 	// sessionParents maps a derived session (sub-agent, branch) to
 	// whichever session spawned it, so attendedness and grants can be
 	// resolved by walking up to the root rather than copied at spawn
@@ -303,7 +315,7 @@ type permissionService struct {
 	sessionUnattended *csync.Map[string, bool]
 	// sessionGates serialises prompts per session, so one session
 	// waiting on the user never blocks another.
-	sessionGates *csync.Map[string, chan struct{}]
+	sessionGates map[string]chan struct{}
 	mode         atomic.Uint32
 	// yoloSkipMerge controls whether ModeYolo's blanket skip reaches
 	// the merge tool. Defaults to true, matching the historical
@@ -337,11 +349,10 @@ func NewPermissionService(workingDir string, initialMode PermissionMode, policy 
 		policy:             policy,
 		sessionPermissions: csync.NewMap[GrantKey, bool](),
 		sessionDenials:     csync.NewMap[GrantKey, bool](),
-		pendingRequests:    csync.NewMap[string, chan resolution](),
-		pendingGrants:      csync.NewMap[string, Ticket](),
+		pendingRequests:    make(map[string]*pendingPrompt),
 		sessionParents:     csync.NewMap[string, string](),
 		sessionUnattended:  csync.NewMap[string, bool](),
-		sessionGates:       csync.NewMap[string, chan struct{}](),
+		sessionGates:       make(map[string]chan struct{}),
 	}
 	svc.mode.Store(uint32(initialMode))
 	svc.yoloSkipMerge.Store(true)
@@ -396,7 +407,7 @@ func (s *permissionService) Gate(ctx context.Context, req GateRequest) Decision 
 	}
 
 	if !forced && hookApproved(ctx, req.ToolCallID) {
-		s.notify(req.ToolCallID, true, false)
+		s.notify(req.SessionID, req.ToolCallID, "", true, false)
 		return Decision{Outcome: OutcomeAllow, Reason: "approved by a PreToolUse hook"}
 	}
 
@@ -405,7 +416,7 @@ func (s *permissionService) Gate(ctx context.Context, req GateRequest) Decision 
 			return Decision{Outcome: OutcomeAllow, Reason: "auto-accepting edits"}
 		}
 		if _, ok := s.sessionPermissions.Get(grant); ok {
-			s.notify(req.ToolCallID, true, false)
+			s.notify(req.SessionID, req.ToolCallID, "", true, false)
 			return Decision{Outcome: OutcomeAllow, Reason: "granted earlier in this session"}
 		}
 		if verdict.Matched && verdict.Action == RuleAllow {
@@ -471,26 +482,14 @@ func (s *permissionService) promptRefusal(sessionID, forcedReason string) (Decis
 func (s *permissionService) prompt(ctx context.Context, ticket *Ticket, preview Preview) Decision {
 	// Announce the request before queueing behind other prompts, so a
 	// waiting call shows as pending rather than silently stalling.
-	s.notify(ticket.toolCallID, false, false)
+	s.notify(ticket.sessionID, ticket.toolCallID, "", false, false)
 
 	release, ok := s.acquireSession(ctx, ticket.sessionID)
 	if !ok {
+		s.notify(ticket.sessionID, ticket.toolCallID, "", false, true)
 		return Decision{Outcome: OutcomeCancelled, Reason: "cancelled while waiting to prompt"}
 	}
 	defer release()
-
-	// A grant or a refusal may have arrived while this request waited
-	// its turn.
-	if _, ok := s.sessionDenials.Get(ticket.grant); ok {
-		s.notify(ticket.toolCallID, false, true)
-		return sessionDenial()
-	}
-	if !ticket.forced {
-		if _, ok := s.sessionPermissions.Get(ticket.grant); ok {
-			s.notify(ticket.toolCallID, true, false)
-			return Decision{Outcome: OutcomeAllow, Reason: "granted earlier in this session"}
-		}
-	}
 
 	description := preview.Description
 	if description == "" {
@@ -510,13 +509,12 @@ func (s *permissionService) prompt(ctx context.Context, ticket *Ticket, preview 
 		Forced:      ticket.forced,
 	}
 
-	respCh := make(chan resolution, 1)
-	s.pendingRequests.Set(request.ID, respCh)
-	defer s.pendingRequests.Del(request.ID)
-	s.pendingGrants.Set(request.ID, *ticket)
-	defer s.pendingGrants.Del(request.ID)
-
-	s.PublishReliable(ctx, pubsub.CreatedEvent, request)
+	prompt := &pendingPrompt{ticket: *ticket, ctx: ctx, reply: make(chan Decision, 1), done: make(chan struct{})}
+	request.Done = prompt.done
+	if decision, settled := s.registerPrompt(request, prompt); settled {
+		s.notify(ticket.sessionID, ticket.toolCallID, "", decision.Allowed(), !decision.Allowed())
+		return decision
+	}
 
 	if reviewer := s.editorReviewer(); reviewer != nil && reviewer.Available() {
 		if edReq, ok := editorRequest(preview); ok {
@@ -528,13 +526,40 @@ func (s *permissionService) prompt(ctx context.Context, ticket *Ticket, preview 
 
 	select {
 	case <-ctx.Done():
-		return Decision{Outcome: OutcomeCancelled, Reason: "cancelled while waiting for approval"}
-	case res := <-respCh:
-		if res.granted {
-			return Decision{Outcome: OutcomeAllow, Reason: "approved by the user"}
+		s.mu.Lock()
+		if _, ok := s.pendingRequests[request.ID]; ok {
+			s.finishPrompt(request.ID, prompt, cancelledPrompt())
 		}
-		return Decision{Outcome: OutcomeUserDeny, Reason: res.reason}
+		s.mu.Unlock()
+		return <-prompt.reply
+	case decision := <-prompt.reply:
+		return decision
 	}
+}
+
+func cancelledPrompt() Decision {
+	return Decision{Outcome: OutcomeCancelled, Reason: "cancelled while waiting for approval"}
+}
+
+func (s *permissionService) registerPrompt(request PermissionRequest, prompt *pendingPrompt) (Decision, bool) {
+	// NOTE: Register or reuse a sibling decision without a lost-wakeup gap.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ticket := prompt.ticket
+	if prompt.ctx.Err() != nil {
+		return cancelledPrompt(), true
+	}
+	if _, ok := s.sessionDenials.Get(ticket.grant); ok {
+		return sessionDenial(), true
+	}
+	if !ticket.forced {
+		if _, ok := s.sessionPermissions.Get(ticket.grant); ok {
+			return Decision{Outcome: OutcomeAllow, Reason: "granted earlier in this session"}, true
+		}
+	}
+	s.pendingRequests[request.ID] = prompt
+	s.PublishReliable(prompt.ctx, pubsub.CreatedEvent, request)
+	return Decision{}, false
 }
 
 // diffPreview is implemented by the Params of edit-shaped requests
@@ -710,9 +735,13 @@ func (s *permissionService) commandGrantScope(command string) string {
 // the caller's context ends first. Waiting in a select rather than on a
 // mutex is what lets a cancelled call give up its place in the queue.
 func (s *permissionService) acquireSession(ctx context.Context, sessionID string) (func(), bool) {
-	gate := s.sessionGates.GetOrSet(sessionID, func() chan struct{} {
-		return make(chan struct{}, 1)
-	})
+	s.mu.Lock()
+	gate := s.sessionGates[sessionID]
+	if gate == nil {
+		gate = make(chan struct{}, 1)
+		s.sessionGates[sessionID] = gate
+	}
+	s.mu.Unlock()
 	select {
 	case gate <- struct{}{}:
 		return func() { <-gate }, true
@@ -782,112 +811,77 @@ func (s *permissionService) SessionUnattended(sessionID string) bool {
 	return false
 }
 
-func (s *permissionService) notify(toolCallID string, granted, denied bool) {
+func (s *permissionService) notify(sessionID, toolCallID, requestID string, granted, denied bool) {
 	s.notificationBroker.PublishReliable(context.Background(), pubsub.CreatedEvent, PermissionNotification{
-		ToolCallID: toolCallID,
-		Granted:    granted,
-		Denied:     denied,
+		SessionID: sessionID, RequestID: requestID, ToolCallID: toolCallID,
+		Granted: granted,
+		Denied:  denied,
 	})
 }
 
-// resolve atomically removes the pending request entry for the given
-// permission and, if it was still pending, publishes exactly one
-// PermissionNotification and forwards the outcome to the waiter on
-// respCh. It returns true if this call resolved the request, false if
-// it had already been resolved (e.g., by another concurrent caller) or
-// the request ID is unknown.
-//
-// If onResolve is non-nil it runs after the pending entry has been
-// taken but before the notification is published or the waiter is
-// unblocked. This lets GrantPersistent record the session permission
-// only when it actually wins the race, so a losing GrantPersistent
-// that lost to a Deny does not leak an auto-approve entry.
-//
-// All three public resolution methods (Grant, GrantPersistent, Deny)
-// route through this helper so multi-subscriber UIs can race safely:
-// the first caller wins, the rest become no-ops.
-func (s *permissionService) resolve(permission PermissionRequest, granted, denied bool, onResolve func()) bool {
-	respCh, ok := s.pendingRequests.Take(permission.ID)
-	if !ok {
+func (s *permissionService) resolve(request PermissionRequest, granted, persistent bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prompt := s.pendingRequests[request.ID]
+	if prompt == nil {
 		return false
 	}
-
-	if onResolve != nil {
-		onResolve()
+	if prompt.ctx.Err() != nil {
+		s.finishPrompt(request.ID, prompt, cancelledPrompt())
+		return false
 	}
-
-	s.notify(permission.ToolCallID, granted, denied)
-
-	// respCh is buffered (cap 1) and only ever has at most one sender
-	// per request because Take removes the entry under the map lock,
-	// so this send never blocks.
-	respCh <- resolution{granted: granted, reason: permission.DenyReason}
+	decision := Decision{Outcome: OutcomeUserDeny, Reason: request.DenyReason}
+	if granted {
+		decision = Decision{Outcome: OutcomeAllow, Reason: "approved by the user"}
+	}
+	defer s.finishPrompt(request.ID, prompt, decision)
+	if !persistent || (granted && prompt.ticket.forced) {
+		return true
+	}
+	grant := prompt.ticket.grant
+	if granted {
+		s.sessionPermissions.Set(grant, true)
+	} else {
+		s.sessionDenials.Set(grant, true)
+	}
+	for id, sibling := range s.pendingRequests {
+		if sibling == prompt || sibling.ticket.grant != grant || (granted && sibling.ticket.forced) {
+			continue
+		}
+		siblingDecision := decision
+		if !granted {
+			siblingDecision.Reason = ""
+		}
+		if sibling.ctx.Err() != nil {
+			siblingDecision = cancelledPrompt()
+		}
+		s.finishPrompt(id, sibling, siblingDecision)
+	}
 	return true
 }
 
-func (s *permissionService) GrantPersistent(permission PermissionRequest) bool {
-	// Record the persistent grant only if this call wins the
-	// pending-request race. Otherwise a losing GrantPersistent that
-	// lost to a Deny would still leave an auto-approve entry behind,
-	// silently flipping later denied calls to allowed.
-	return s.resolve(permission, true, false, func() {
-		ticket, ok := s.pendingGrants.Get(permission.ID)
-		// A forced request is one the user must see every time, so it
-		// never mints a grant that would skip the next prompt.
-		if !ok || ticket.forced {
-			return
-		}
-		s.sessionPermissions.Set(ticket.grant, true)
-		s.releasePendingSiblings(permission.ID, ticket.grant)
-	})
+// NOTE: The caller holds mu; closing done also retires late UI requests.
+func (s *permissionService) finishPrompt(id string, prompt *pendingPrompt, decision Decision) {
+	delete(s.pendingRequests, id)
+	close(prompt.done)
+	s.notify(prompt.ticket.sessionID, prompt.ticket.toolCallID, id, decision.Allowed(), !decision.Allowed())
+	prompt.reply <- decision
 }
 
-// releasePendingSiblings grants every other still-pending request that
-// shares grant's key. Without this, a sibling sub-agent whose identical
-// access was already parked in prompt() before this session-wide grant
-// landed would stay blocked forever, even though the exact same access
-// would now auto-allow on a fresh Gate call.
-func (s *permissionService) releasePendingSiblings(exclude string, grant GrantKey) {
-	for id, ticket := range s.pendingGrants.Seq2() {
-		if id == exclude || ticket.forced || ticket.grant != grant {
-			continue
-		}
-		s.resolve(PermissionRequest{ID: id, ToolCallID: ticket.toolCallID}, true, false, nil)
-	}
+func (s *permissionService) Grant(request PermissionRequest) bool {
+	return s.resolve(request, true, false)
 }
 
-func (s *permissionService) Grant(permission PermissionRequest) bool {
-	return s.resolve(permission, true, false, nil)
+func (s *permissionService) GrantPersistent(request PermissionRequest) bool {
+	return s.resolve(request, true, true)
 }
 
-func (s *permissionService) Deny(permission PermissionRequest) bool {
-	return s.resolve(permission, false, true, nil)
+func (s *permissionService) Deny(request PermissionRequest) bool {
+	return s.resolve(request, false, false)
 }
 
-// DenyPersistent records the refusal only if this call wins the
-// pending-request race, for the same reason GrantPersistent does: a
-// losing call must not leave a rule behind that the user never chose.
-func (s *permissionService) DenyPersistent(permission PermissionRequest) bool {
-	return s.resolve(permission, false, true, func() {
-		ticket, ok := s.pendingGrants.Get(permission.ID)
-		if !ok {
-			return
-		}
-		s.sessionDenials.Set(ticket.grant, true)
-		s.denyPendingSiblings(permission.ID, ticket.grant)
-	})
-}
-
-// denyPendingSiblings refuses every other still-pending request that
-// shares grant's key, so a sibling sub-agent parked in prompt() is not
-// left waiting on a question whose answer is already known.
-func (s *permissionService) denyPendingSiblings(exclude string, grant GrantKey) {
-	for id, ticket := range s.pendingGrants.Seq2() {
-		if id == exclude || ticket.grant != grant {
-			continue
-		}
-		s.resolve(PermissionRequest{ID: id, ToolCallID: ticket.toolCallID}, false, true, nil)
-	}
+func (s *permissionService) DenyPersistent(request PermissionRequest) bool {
+	return s.resolve(request, false, true)
 }
 
 func (s *permissionService) SubscribeNotifications(ctx context.Context) <-chan pubsub.Event[PermissionNotification] {

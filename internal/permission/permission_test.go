@@ -614,6 +614,78 @@ func TestPermissionService_CancelledWhileQueued(t *testing.T) {
 	assert.True(t, holder().Allowed())
 }
 
+func TestConcurrentReadPromptResponsesStayWithTheirCall(t *testing.T) {
+	t.Parallel()
+	work, outside := t.TempDir(), t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		svc := NewPermissionService(work, ModeManual, nil)
+		requests := svc.Subscribe(t.Context())
+		calls := map[string]func() Decision{}
+		for _, id := range []string{"allow", "deny"} {
+			calls[id] = gateAsync(t.Context(), svc, "s", id, Access{Tool: toolnames.Read, Action: ActionRead, Path: filepath.Join(outside, id)})
+		}
+		ids := map[string]bool{}
+		for range calls {
+			synctest.Wait()
+			require.Len(t, requests, 1)
+			req := (<-requests).Payload
+			require.False(t, ids[req.ID])
+			ids[req.ID] = true
+			require.Equal(t, filepath.Join(outside, req.ToolCallID), req.Path)
+			if req.ToolCallID == "allow" {
+				require.True(t, svc.Grant(req))
+			} else {
+				require.Equal(t, "deny", req.ToolCallID)
+				req.DenyReason = "not this file"
+				require.True(t, svc.Deny(req))
+			}
+			require.True(t, req.Resolved())
+			require.False(t, svc.GrantPersistent(req))
+		}
+		require.True(t, calls["allow"]().Allowed())
+		require.Equal(t, Decision{Outcome: OutcomeUserDeny, Reason: "not this file"}, calls["deny"]())
+		require.Len(t, ids, 2)
+	})
+}
+
+func TestConcurrentReadPromptCancellation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	paths := []string{filepath.Join(t.TempDir(), "a"), filepath.Join(t.TempDir(), "b")}
+	synctest.Test(t, func(t *testing.T) {
+		svc := NewPermissionService(dir, ModeManual, nil)
+		requests := svc.Subscribe(t.Context())
+		notes := svc.SubscribeNotifications(t.Context())
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		wait := make([]func() Decision, len(paths))
+		for i, path := range paths {
+			wait[i] = gateAsync(ctx, svc, "session", path, Access{Tool: toolnames.Read, Action: ActionRead, Path: path})
+		}
+		synctest.Wait()
+		require.Len(t, requests, 1, "one prompt at a time in a session")
+		req := (<-requests).Payload
+		require.Len(t, notes, 2)
+		<-notes
+		<-notes
+		cancel()
+		for _, done := range wait {
+			require.Equal(t, OutcomeCancelled, done().Outcome)
+		}
+		synctest.Wait()
+		require.Len(t, notes, 2, "cancelled active and queued calls must leave the pending state")
+		var closed []string
+		for range 2 {
+			n := (<-notes).Payload
+			require.True(t, n.Denied)
+			closed = append(closed, n.ToolCallID)
+		}
+		require.ElementsMatch(t, paths, closed)
+		require.False(t, svc.GrantPersistent(req))
+		require.Empty(t, requests)
+	})
+}
+
 func TestPermissionService_HookApproval(t *testing.T) {
 	t.Parallel()
 
@@ -800,7 +872,7 @@ func TestPermissionService_ResolveIdempotency(t *testing.T) {
 		}
 
 		ps := service.(*permissionService)
-		assert.Equal(t, 0, ps.pendingRequests.Len(),
+		assert.Equal(t, 0, len(ps.pendingRequests),
 			"pendingRequests must be empty after resolution")
 
 		assert.False(t, service.Grant(pending),

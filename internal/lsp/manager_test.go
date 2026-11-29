@@ -377,7 +377,7 @@ func TestHandles(t *testing.T) {
 func TestStartServer_ExistingReadyClient(t *testing.T) {
 	t.Parallel()
 
-	cfg := config.NewTestStore(&config.Config{Options: &config.Options{}})
+	cfg := config.NewTestStore(&config.Config{Options: &config.Options{AutoLSP: new(true)}})
 	existing := newTestClient()
 	existing.SetServerState(StateReady)
 
@@ -427,20 +427,31 @@ func TestStartServer_UserConfiguredButDoesNotHandleFile(t *testing.T) {
 func TestStartServer_AutoLSPDisabled(t *testing.T) {
 	t.Parallel()
 
-	autoLSP := false
-	cfg := config.NewTestStore(&config.Config{
-		Options: &config.Options{AutoLSP: &autoLSP},
-	})
-	mgr := &Manager{
-		clients:  csync.NewMap[string, *Client](),
-		cfg:      cfg,
-		callback: func(string, *Client) {},
+	for name, autoLSP := range map[string]*bool{"unset": nil, "false": new(false)} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := config.NewTestStore(&config.Config{
+				Options: &config.Options{AutoLSP: autoLSP},
+			})
+			mgr := &Manager{
+				clients:     csync.NewMap[string, *Client](),
+				unavailable: csync.NewMap[string, time.Time](),
+				cfg:         cfg,
+				callback:    func(string, *Client) {},
+				now:         time.Now,
+				lookPath: func(string) (string, error) {
+					t.Fatal("a server that is not listed under lsp must not be searched for")
+					return "", errors.New("unreachable")
+				},
+			}
+
+			server := &powernapconfig.ServerConfig{Command: "gopls", FileTypes: []string{"go"}}
+			mgr.startServer("gopls", "main.go", server)
+
+			require.Equal(t, 0, mgr.clients.Len())
+		})
 	}
-
-	server := &powernapconfig.ServerConfig{Command: "gopls", FileTypes: []string{"go"}}
-	mgr.startServer("gopls", "main.go", server)
-
-	require.Equal(t, 0, mgr.clients.Len())
 }
 
 // TestStartServer_FullFlow_InitializeFailsFast drives startServer all the

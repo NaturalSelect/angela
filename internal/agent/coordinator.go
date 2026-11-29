@@ -631,6 +631,13 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		return nil, fmt.Errorf("build web search router: %w", err)
 	}
 
+	lspEnabled := len(c.cfg.Config().LSP) > 0 || c.cfg.Config().Options.AutoLSPEnabled()
+	// NOTE: Without any LSP, read touches no shared state, so it may run in parallel.
+	readLSPManager := c.lspManager
+	if !lspEnabled {
+		readLSPManager = nil
+	}
+
 	allTools = append(
 		allTools,
 		tools.NewBashTool(c.cfg.WorkingDir(), c.cfg.Config().Options.Attribution, modelName),
@@ -651,7 +658,7 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		tools.NewLsTool(c.cfg.WorkingDir(), c.cfg.Config().Tools.Ls),
 		tools.NewSourcegraphTool(pageClient),
 		tools.NewTodosTool(c.sessions),
-		tools.NewReadTool(c.lspManager, c.filetracker, c.skillTracker, c.cfg.WorkingDir(), c.cfg.Config().Tools.Read, c.cfg.Config().Options.SkillsPaths...),
+		tools.NewReadTool(readLSPManager, c.filetracker, c.skillTracker, c.cfg.WorkingDir(), c.cfg.Config().Tools.Read, c.cfg.Config().Options.SkillsPaths...),
 		tools.NewWriteTool(c.lspManager, c.history, c.filetracker, c.cfg.WorkingDir()),
 	)
 
@@ -663,8 +670,8 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		allTools = append(allTools, tools.NewAngelaReloadTool(c.reload))
 	}
 
-	// Add LSP tools if user has configured LSPs or auto_lsp is enabled (nil or true).
-	if len(c.cfg.Config().LSP) > 0 || c.cfg.Config().Options.AutoLSP == nil || *c.cfg.Config().Options.AutoLSP {
+	// Add LSP tools only when an LSP is configured or auto_lsp is on.
+	if lspEnabled {
 		allTools = append(
 			allTools,
 			tools.NewDiagnosticsTool(c.lspManager),

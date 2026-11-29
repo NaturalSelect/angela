@@ -129,8 +129,9 @@ name with a one-line built-in config. `oauth: true` only works over `http`.
 ```json
 { "lsp": { "gopls": {} } }
 ```
-**Watch out:** only needed when `options.auto_lsp` (on by default) doesn't
-already find the server from root markers, or to override its defaults.
+**Watch out:** `options.auto_lsp` is off by default, so a server only starts
+when listed here. Set `options.auto_lsp` to `true` to discover servers from
+root markers instead.
 **Reference:** `reference/lsp.md`
 
 ### Tune permissions

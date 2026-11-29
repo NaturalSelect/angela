@@ -33,6 +33,7 @@ func TestBranchAgentsNeverWrite(t *testing.T) {
 	for _, id := range builtinBranches {
 		t.Run(id, func(t *testing.T) {
 			coord := newGateTestCoordinator(t, true)
+			coord.cfg.Config().Options.AutoLSP = new(true)
 			names := toolNamesFor(t, coord, id, 1)
 
 			for _, tool := range []string{toolnames.Read, toolnames.Grep, toolnames.Glob, toolnames.LS, toolnames.LSPDefinition, toolnames.LSPReferences} {

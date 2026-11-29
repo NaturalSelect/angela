@@ -737,8 +737,8 @@
         },
         "auto_lsp": {
           "type": "boolean",
-          "description": "Automatically setup LSPs based on root markers",
-          "default": true
+          "description": "Automatically setup LSPs based on root markers. Off by default so no language server starts unless it is listed under lsp.",
+          "default": false
         },
         "progress": {
           "type": "boolean",

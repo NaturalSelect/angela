@@ -2,10 +2,10 @@ Field reference. The procedure lives in `angela://skills/angela-config/SKILL.md`
 
 # lsp
 
-`lsp` maps a language-server name to its config. With `options.auto_lsp` on
-(the default), Angela also discovers servers from root markers, so most
-projects need no `lsp` block at all. Setting `auto_lsp` to `false` only stops
-that discovery; servers you list under `lsp` (unless `disabled`) still start.
+`lsp` maps a language-server name to its config. LSP is off by default, so a
+server starts only when you list it here (unless `disabled`). Setting
+`options.auto_lsp` to `true` makes Angela also discover servers from root
+markers, so a project then needs no `lsp` block at all.
 
 For a name Angela recognizes (e.g. `gopls`, `typescript-language-server`), or
 failing that a `command` that matches a recognized server name, it fills in any

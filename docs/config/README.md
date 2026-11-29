@@ -598,7 +598,7 @@ A rule's `mode` chooses how `pattern` is compared:
     "max_parallel_tool_calls": 0,
     "debug": false,
     "debug_lsp": false,
-    "auto_lsp": true,
+    "auto_lsp": false,
     "progress": true,
     "disable_metrics": false,
     "disable_provider_auto_update": false,

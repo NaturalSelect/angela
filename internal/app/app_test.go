@@ -129,6 +129,50 @@ func TestSetupSubscriberMustDeliver_NormalFlow(t *testing.T) {
 	wg.Wait()
 }
 
+func TestForwardCongestedToolMessages(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		defer func() { cancel(); wg.Wait() }()
+		src := pubsub.NewBroker[message.Message]()
+		out := pubsub.NewBrokerWithOptions[tea.Msg](1)
+		sub := out.Subscribe(ctx)
+		out.Publish(pubsub.UpdatedEvent, "previous")
+		setupSubscriber(ctx, &wg, "messages", src.Subscribe, out)
+
+		call := message.Message{ID: "assistant", Role: message.Assistant}
+		var want []pubsub.Event[message.Message]
+		ids := []string{"first", "second"}
+		for _, id := range ids {
+			call.AddToolCall(message.ToolCall{ID: id, Finished: true})
+			want = append(want, pubsub.Event[message.Message]{Type: pubsub.UpdatedEvent, Payload: call.Clone()})
+		}
+		for _, id := range ids {
+			result := message.Message{Role: message.Tool, Parts: []message.ContentPart{message.ToolResult{ToolCallID: id}}}
+			want = append(want, pubsub.Event[message.Message]{Type: pubsub.CreatedEvent, Payload: result})
+		}
+		for _, ev := range want {
+			src.Publish(ev.Type, ev.Payload)
+		}
+		src.Publish(pubsub.UpdatedEvent, message.Message{Role: message.Assistant, Parts: []message.ContentPart{message.TextContent{Text: "delta"}}})
+		synctest.Wait()
+
+		require.Equal(t, "previous", (<-sub).Payload)
+		for _, ev := range want {
+			synctest.Wait()
+			select {
+			case got := <-sub:
+				require.Equal(t, ev, got.Payload)
+			default:
+				t.Fatal("the app bridge lost a tool event while its subscriber was busy")
+			}
+		}
+		require.EqualValues(t, 1, out.DropCount(), "only the text delta is lossy")
+	})
+}
+
 func TestForwardCongestedPermission(t *testing.T) {
 	t.Parallel()
 

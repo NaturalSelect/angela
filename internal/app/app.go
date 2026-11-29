@@ -712,7 +712,12 @@ func setupSubscriber[T any](
 					slog.Debug("Subscription channel closed", "name", name)
 					return
 				}
-				broker.Publish(pubsub.UpdatedEvent, tea.Msg(event))
+				// NOTE: Keep tool announcements and results in the same FIFO at both hops.
+				if m, ok := any(event.Payload).(message.Message); ok && event.Type != pubsub.DeletedEvent && m.HasToolParts() {
+					broker.PublishReliable(ctx, pubsub.UpdatedEvent, tea.Msg(event))
+				} else {
+					broker.Publish(pubsub.UpdatedEvent, tea.Msg(event))
+				}
 			case <-ctx.Done():
 				slog.Debug("Subscription cancelled", "name", name)
 				return

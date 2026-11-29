@@ -292,6 +292,61 @@ func TestUpdate_ToolCallStructuralChangeFlushes(t *testing.T) {
 	require.True(t, got.ToolCalls()[0].Finished)
 }
 
+func TestToolCallSnapshotsPrecedeOrderedResultsUnderBackpressure(t *testing.T) {
+	t.Parallel()
+
+	svc, sessionID := newTestService(t, WithDebounce(time.Hour), func(s *service) {
+		s.Broker = pubsub.NewBrokerWithOptions[Message](1)
+		s.SetMustDeliverTimeout(time.Millisecond)
+	})
+	sub := svc.Subscribe(t.Context())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	msg, err := svc.Create(ctx, sessionID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err) // Fills the subscriber's only slot.
+	msg.AppendContent("checking")
+	require.NoError(t, svc.Update(ctx, msg))
+
+	ids := []string{"first", "second"}
+	for _, id := range ids {
+		msg.AddToolCall(ToolCall{ID: id, Name: "read", Finished: true})
+		require.NoError(t, svc.Update(ctx, msg))
+	}
+	stored, err := svc.Get(ctx, msg.ID)
+	require.NoError(t, err)
+	require.Equal(t, msg.ToolCalls(), stored.ToolCalls(), "calls must be persisted before results")
+	for _, id := range ids {
+		_, err := svc.Create(ctx, sessionID, CreateMessageParams{Role: Tool, Parts: []ContentPart{ToolResult{ToolCallID: id}}})
+		require.NoError(t, err)
+	}
+	// Committed events outlive the run that produced them.
+	cancel()
+
+	require.Equal(t, pubsub.CreatedEvent, (<-sub).Type)
+	next := func() pubsub.Event[Message] {
+		t.Helper()
+		select {
+		case ev := <-sub:
+			return ev
+		case <-time.After(time.Second):
+			t.Fatal("lost a persisted tool event while the subscriber was busy")
+			return pubsub.Event[Message]{}
+		}
+	}
+	for i, id := range ids {
+		ev := next()
+		require.Equal(t, pubsub.UpdatedEvent, ev.Type)
+		calls := ev.Payload.ToolCalls()
+		require.Len(t, calls, i+1)
+		require.Equal(t, id, calls[i].ID)
+	}
+	for _, id := range ids {
+		ev := next()
+		require.Equal(t, pubsub.CreatedEvent, ev.Type)
+		require.Equal(t, id, ev.Payload.ToolResults()[0].ToolCallID)
+	}
+}
+
 func TestUpdate_ReasoningEndFlushes(t *testing.T) {
 	t.Parallel()
 
@@ -691,96 +746,20 @@ func TestFlushAll_WaitsForInFlightWrite(t *testing.T) {
 	require.Equal(t, "payload", got.Content().Text)
 }
 
-// TestUpdate_StructuralFlushUsesMustDeliver covers the second review
-// finding: structural terminal events (tool-call add, tool-call
-// finish, reasoning end) must publish via the must-deliver path even
-// when the message itself is not yet IsFinished.
-//
-// We detect which path was taken by saturating a subscriber's channel
-// buffer with no reader. With a short must-deliver timeout, the
-// must-deliver path increments [pubsub.Broker.MustDeliverDropCount]
-// after the timeout expires; the lossy path increments
-// [pubsub.Broker.DropCount] immediately. The two counters are
-// disjoint, so they precisely identify which call site published the
-// event.
-func TestUpdate_StructuralFlushUsesMustDeliver(t *testing.T) {
+func TestUpdate_ReasoningEndUsesBoundedDelivery(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		name string
-		mut  func(*Message)
-	}{
-		{
-			name: "tool call add",
-			mut: func(m *Message) {
-				m.AddToolCall(ToolCall{ID: "tc1", Name: "read"})
-			},
-		},
-		{
-			name: "tool call finish",
-			mut: func(m *Message) {
-				m.AddToolCall(ToolCall{ID: "tc1", Name: "read", Input: "{}", Finished: true})
-			},
-		},
-		{
-			name: "reasoning end",
-			mut: func(m *Message) {
-				m.AppendReasoningContent("hmm")
-				m.FinishThinking()
-			},
-		},
-	}
+	svc, sessionID := newTestService(t, WithDebounce(time.Hour), func(s *service) {
+		s.Broker = pubsub.NewBrokerWithOptions[Message](1)
+		s.SetMustDeliverTimeout(time.Millisecond)
+	})
+	_ = svc.Subscribe(t.Context())
+	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			conn, err := db.Connect(t.Context(), t.TempDir())
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = conn.Close() })
-
-			q := db.New(conn)
-			sess := newTestSession(t, q)
-
-			// Replace the default broker with a tiny buffer + short
-			// must-deliver timeout so we can fully saturate from a
-			// single sender and observe drops without long waits.
-			svc := NewService(q, WithDebounce(time.Hour))
-			impl := svc.(*service)
-			impl.Shutdown()
-			impl.Broker = pubsub.NewBrokerWithOptions[Message](1)
-			impl.SetMustDeliverTimeout(40 * time.Millisecond)
-
-			subCtx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			sub := svc.Subscribe(subCtx)
-
-			msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
-			require.NoError(t, err)
-
-			// Saturate the subscriber's buffer (capacity 1). The
-			// CreatedEvent from Create above already left one event
-			// in the buffer; we never read sub, so the next publish
-			// has nowhere to go.
-			_ = sub // intentionally not drained.
-
-			// Drive the structural change. With debounce=1h, Update
-			// flushes synchronously and routes through whichever
-			// publish path the service chose for structural events.
-			tc.mut(&msg)
-			require.NoError(t, svc.Update(t.Context(), msg))
-
-			// Must-deliver timeout (40ms) should have expired with
-			// no drain. If structural events are routed through
-			// must-deliver: MustDeliverDropCount > 0, DropCount
-			// unchanged. If routed through lossy Publish:
-			// DropCount > 0, MustDeliverDropCount == 0.
-			require.Eventually(t, func() bool {
-				return impl.MustDeliverDropCount() >= 1
-			}, time.Second, 5*time.Millisecond,
-				"structural terminal event should publish via must-deliver, not lossy Publish")
-			require.Zero(t, impl.DropCount(),
-				"structural terminal event must not be silently dropped via lossy Publish")
-		})
-	}
+	msg.AppendReasoningContent("hmm")
+	msg.FinishThinking()
+	require.NoError(t, svc.Update(t.Context(), msg))
+	require.EqualValues(t, 1, svc.(*service).MustDeliverDropCount())
+	require.Zero(t, svc.(*service).DropCount())
 }

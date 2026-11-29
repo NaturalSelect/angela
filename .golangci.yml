@@ -41,6 +41,16 @@ linters:
           deny:
             - pkg: github.com/caelis-labs/acp-go-sdk
               desc: only internal/acp/caelis may import the ACP SDK
+        tea-boundary:
+          list-mode: lax
+          files:
+            - "**/internal/app/**"
+            - "**/internal/workspace/**"
+            - "**/internal/acp/**"
+            - "!$test"
+          deny:
+            - pkg: charm.land/bubbletea/v2
+              desc: app, workspace and acp pass events as plain values without Bubble Tea
         ui-boundary:
           list-mode: lax
           files:

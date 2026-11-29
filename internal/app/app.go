@@ -485,21 +485,55 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 
 	messageEvents := app.Messages.Subscribe(ctx)
 	done := app.AgentCoordinator.Submit(ctx, nil, sess.ID, prompt)
-	messageReadBytes := make(map[string]int)
+	return streamRunOutput(ctx, output, sess.ID, messageEvents, done, stopSpinner, progress && stderrTTY)
+}
+
+func streamRunOutput(ctx context.Context, output io.Writer, sessionID string, messageEvents <-chan pubsub.Event[message.Message], done <-chan agent.RunResult, stopSpinner func(), progress bool) (final string, err error) {
+	write := func(text string) error {
+		n, err := fmt.Fprint(output, text)
+		if err == nil && n != len(text) {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			return fmt.Errorf("failed to write run output: %w", err)
+		}
+		return nil
+	}
+
+	previous := make(map[string]string)
 	var printed bool
+	writeSnapshot := func(id, content string) error {
+		prefix := previous[id]
+		part, extends := strings.CutPrefix(content, prefix)
+		previous[id] = content
+		if prefix == "" || !extends {
+			part = strings.TrimLeft(part, " \t")
+		}
+		// NOTE: Stdout cannot retract text, so separate a replacement attempt.
+		if !extends && printed && !strings.HasSuffix(prefix, "\n") {
+			part = "\n" + part
+		}
+		if part == "" || (!printed && strings.TrimSpace(part) == "") {
+			return nil
+		}
+		printed = true
+		return write(part)
+	}
 
 	defer func() {
-		if progress && stderrTTY {
+		if progress {
 			_, _ = fmt.Fprintf(os.Stderr, ansi.ResetProgressBar)
 		}
 
 		// Always print a newline at the end. If output is a TTY this will
 		// prevent the prompt from overwriting the last line of output.
-		_, _ = fmt.Fprintln(output)
+		if writeErr := write("\n"); err == nil && writeErr != nil {
+			final, err = "", writeErr
+		}
 	}()
 
 	for {
-		if progress && stderrTTY {
+		if progress {
 			// HACK: Reinitialize the terminal progress bar on every iteration
 			// so it doesn't get hidden by the terminal due to inactivity.
 			_, _ = fmt.Fprintf(os.Stderr, ansi.SetIndeterminateProgressBar)
@@ -509,39 +543,31 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 		case result := <-done:
 			stopSpinner()
 			if result.Cancelled || errors.Is(result.Err, context.Canceled) || errors.Is(result.Err, agent.ErrRequestCancelled) {
-				slog.Debug("Non-interactive: agent processing cancelled", "session_id", sess.ID)
+				slog.Debug("Non-interactive: agent processing cancelled", "session_id", sessionID)
 				return "", agent.ErrRequestCancelled
 			}
 			if result.Truncated && result.Err == nil {
 				return "", agent.ErrOutputTruncated
 			}
-			return finalResponseText(result.Result, result.Err)
+			final, err := finalResponseText(result.Result, result.Err)
+			if err != nil {
+				return "", err
+			}
+			if err := writeSnapshot(result.MessageID, result.Text); err != nil {
+				return "", err
+			}
+			return final, nil
 
 		case event := <-messageEvents:
 			msg := event.Payload
-			if msg.SessionID == sess.ID && msg.Role == message.Assistant && len(msg.Parts) > 0 {
+			if msg.SessionID != sessionID || msg.Role != message.Assistant {
+				continue
+			}
+			if len(msg.Parts) > 0 {
 				stopSpinner()
-
-				content := msg.Content().String()
-				readBytes := messageReadBytes[msg.ID]
-
-				if len(content) < readBytes {
-					slog.Error("Non-interactive: message content is shorter than read bytes", "message_length", len(content), "read_bytes", readBytes)
-					return "", fmt.Errorf("message content is shorter than read bytes: %d < %d", len(content), readBytes)
-				}
-
-				part := content[readBytes:]
-				// Trim leading whitespace. Sometimes the LLM includes leading
-				// formatting and intentation, which we don't want here.
-				if readBytes == 0 {
-					part = strings.TrimLeft(part, " \t")
-				}
-				// Ignore initial whitespace-only messages.
-				if printed || strings.TrimSpace(part) != "" {
-					printed = true
-					fmt.Fprint(output, part)
-				}
-				messageReadBytes[msg.ID] = len(content)
+			}
+			if err := writeSnapshot(msg.ID, msg.Content().String()); err != nil {
+				return "", err
 			}
 
 		case <-ctx.Done():

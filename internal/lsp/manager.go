@@ -151,11 +151,8 @@ var skipAutoStartCommands = map[string]bool{
 }
 
 func (s *Manager) startServer(name, filepath string, server *powernapconfig.ServerConfig) {
-	var (
-		isUserConfigured = s.isUserConfigured(name)
-		autoLSP          = s.cfg.Config().Options.AutoLSP
-	)
-	if !isUserConfigured && autoLSP != nil && !*autoLSP {
+	isUserConfigured := s.isUserConfigured(name)
+	if !isUserConfigured && !s.cfg.Config().Options.AutoLSPEnabled() {
 		slog.Debug("Auto-start LSP disabled", "name", name)
 		return
 	}

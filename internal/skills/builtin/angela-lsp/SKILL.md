@@ -6,8 +6,8 @@ description: Use when the user wants to add, configure, disable, or debug an LSP
 # Angela LSP
 
 Angela integrates with language servers to provide code intelligence tools.
-LSP clients start lazily on demand and are configured under the `"lsp"` key
-in `angela.json`. For config edits, follow the `angela-config` skill
+LSP is off by default: only servers listed under the `"lsp"` key in
+`angela.json` start, lazily on demand. For config edits, follow the `angela-config` skill
 procedure: read the file, make the minimal edit, run `angela config validate`,
 report whether a restart is needed.
 
@@ -25,7 +25,7 @@ report whether a restart is needed.
 | `LSPRestart` | Restart one or all LSP clients by name. |
 
 These tools are only offered to the agent when at least one server is
-configured under `lsp` or `options.auto_lsp` is not `false`.
+configured under `lsp` or `options.auto_lsp` is `true`.
 
 ## Config Structure
 
@@ -59,16 +59,16 @@ configured under `lsp` or `options.auto_lsp` is not `false`.
 
 | Key | Type | Notes |
 |---|---|---|
-| `options.auto_lsp` | bool | Default `true`. Auto-configure well-known LSPs by root markers (e.g. `go.mod` → gopls). Set `false` to manage all LSPs manually. |
+| `options.auto_lsp` | bool | Default `false`. Set `true` to auto-configure well-known LSPs by root markers (e.g. `go.mod` → gopls). While it is off, only servers listed under `lsp` start. |
 | `options.debug_lsp` | bool | Default `false`. Turns on extra LSP client logging (e.g. messages the server sends via `window/showMessage`). These entries are debug level, so they only appear in the logs when Angela is run with `--debug`. |
 
 ```json
-{ "options": { "auto_lsp": false, "debug_lsp": true } }
+{ "options": { "auto_lsp": true, "debug_lsp": true } }
 ```
 
 ## Auto-Discovery
 
-When `auto_lsp` is `true` (the default), Angela uses
+When `auto_lsp` is `true` (it is `false` by default), Angela uses
 [powernap](https://github.com/charmbracelet/x) defaults to detect installed
 language servers by root markers. If you configure an LSP with the same name
 as an auto-discovered one, your config merges over the defaults. Setting
@@ -159,11 +159,16 @@ explicitly.
 }
 ```
 
-### Disable auto-LSP and configure manually
+### Turn on auto-discovery
+
+```json
+{ "options": { "auto_lsp": true } }
+```
+
+### Configure one server manually (no auto-discovery)
 
 ```json
 {
-  "options": { "auto_lsp": false },
   "lsp": {
     "gopls": {
       "command": "gopls",
@@ -189,6 +194,6 @@ Angela from the project root or adjust `root_markers`.
 **Server not starting at all** — set `options.debug_lsp: true`, run Angela with
 `--debug`, and check `angela logs` for LSP errors.
 
-**Conflicting auto-LSP default** — if auto-discovery sets options you want
+**Conflicting auto-LSP default** — if auto-discovery (`auto_lsp: true`) sets options you want
 to override, add an explicit entry for the same server name; your config
 merges over the default, field by field.

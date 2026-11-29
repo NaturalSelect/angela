@@ -575,7 +575,7 @@ type Options struct {
 	Attribution               *Attribution `json:"attribution,omitempty" jsonschema:"description=Attribution settings for generated content"`
 	DisableMetrics            bool         `json:"disable_metrics,omitempty" jsonschema:"description=Disable sending metrics,default=false"`
 	InitializeAs              string       `json:"initialize_as,omitempty" jsonschema:"description=Name of the context file to create/update during project initialization,default=AGENTS.md,example=AGENTS.md,example=ANGELA.md,example=CLAUDE.md,example=docs/LLMs.md"`
-	AutoLSP                   *bool        `json:"auto_lsp,omitempty" jsonschema:"description=Automatically setup LSPs based on root markers,default=true"`
+	AutoLSP                   *bool        `json:"auto_lsp,omitempty" jsonschema:"description=Automatically setup LSPs based on root markers. Off by default so no language server starts unless it is listed under lsp.,default=false"`
 	Progress                  *bool        `json:"progress,omitempty" jsonschema:"description=Show indeterminate progress updates during long operations,default=true"`
 	Notifications             string       `json:"notifications,omitempty" jsonschema:"description=Notification style to use. Options: auto (default)\\, native\\, osc\\, bell\\, disabled. Auto selects based on environment: native for local sessions\\, osc for SSH (with automatic OSC 99/777 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
 	DisabledSkills            []string     `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=angela-config"`
@@ -585,6 +585,16 @@ type Options struct {
 	CommitDiffRunes           *int         `json:"commit_diff_runes,omitempty" jsonschema:"description=Maximum number of characters (runes) of the staged diff sent to the model when generating a commit message. The same budget caps what angela describe sends when it describes a branch. A longer input is cut off and marked as truncated. Raising it costs more input tokens per run.,minimum=1,default=48000,example=100000"`
 	VSCodeContext             *bool        `json:"vscode_context,omitempty" jsonschema:"description=Share the active file\\, the selected lines and the recently active files of a VS Code window with the model. Only takes effect when Angela runs in VS Code's integrated terminal and the Copilot Chat extension is active. The selection is sent with your messages and costs tokens\\, and it may come from a file outside the project.,default=true"`
 	ImageToolContext          *bool        `json:"image_tool_context,omitempty" jsonschema:"description=Send the preview image that ImageGenerate and ImageEdit return to the model. Off by default\\, so the model only gets the text caption (image id\\, size and model)\\, which lets it pass the id to ImageEdit without seeing the pixels. Set true to also send the image. It costs tokens on every later request\\, and a text-only model cannot read it. The inline preview in the terminal and Export Image are unaffected.,default=false"`
+}
+
+// AutoLSPEnabled reports whether well-known language servers may start
+// without an entry under lsp. A nil receiver or unset field defaults to
+// false.
+func (o *Options) AutoLSPEnabled() bool {
+	if o == nil {
+		return false
+	}
+	return ptrValOr(o.AutoLSP, false)
 }
 
 // NOTE: A nil receiver or unset field defaults to false.

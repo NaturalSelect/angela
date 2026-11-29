@@ -464,8 +464,7 @@ func writeOptions(b *strings.Builder, cfg *config.ConfigStore) {
 
 	opts = append(opts, kv{"data_directory", c.Options.DataDirectory})
 	opts = append(opts, kv{"debug", fmt.Sprintf("%v", c.Options.Debug)})
-	autoLSP := c.Options.AutoLSP == nil || *c.Options.AutoLSP
-	opts = append(opts, kv{"auto_lsp", fmt.Sprintf("%v", autoLSP)})
+	opts = append(opts, kv{"auto_lsp", fmt.Sprintf("%v", c.Options.AutoLSPEnabled())})
 	autoSummarize := c.Options.Compaction.AutoCompact()
 	opts = append(opts, kv{"auto_summarize", fmt.Sprintf("%v", autoSummarize)})
 

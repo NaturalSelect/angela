@@ -226,10 +226,21 @@ func TestAngelaInfo_Options(t *testing.T) {
 
 	output := buildAngelaInfo(cfg, nil, nil, nil, nil)
 	require.Contains(t, output, "[options]")
-	require.Contains(t, output, "auto_lsp = true")
+	require.Contains(t, output, "auto_lsp = false")
 	require.Contains(t, output, "auto_summarize = false")
 	require.Contains(t, output, "data_directory = /Users/user/project/.angela")
 	require.Contains(t, output, "debug = true")
+}
+
+func TestAngelaInfo_AutoLSPOptIn(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.NewTestStore(&config.Config{
+		Providers: csync.NewMap[string, config.ProviderConfig](),
+		Options:   &config.Options{AutoLSP: &autoOn},
+	})
+
+	require.Contains(t, buildAngelaInfo(cfg, nil, nil, nil, nil), "auto_lsp = true")
 }
 
 func TestAngelaInfo_AutoSummarizeInversion(t *testing.T) {

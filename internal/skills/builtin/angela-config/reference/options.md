@@ -16,7 +16,7 @@ Field reference. The procedure lives in `angela://skills/angela-config/SKILL.md`
 | `initialize_as`                | string | `AGENTS.md`        | Context file created/updated by project initialization          |
 | `debug`                        | bool   | `false`            | Debug logging                                                   |
 | `debug_lsp`                    | bool   | `false`            | Debug logging for LSP servers                                   |
-| `auto_lsp`                     | bool   | `true`             | Auto-configure LSPs from root markers                           |
+| `auto_lsp`                     | bool   | `false`            | Auto-configure LSPs from root markers; off means only servers under `lsp` start |
 | `progress`                     | bool   | `true`             | Indeterminate progress updates during long operations           |
 | `notifications`                | string | `auto`             | `auto` (native locally, an OSC escape sequence over SSH), `native`, `osc`, `bell`, `disabled` |
 | `subagent_depth`               | int    | `2`                | Levels of subagent nesting via the Agent tool, counting a branch hop the same as a subagent hop. `0` disables delegation; must be non-negative. Raising it multiplies token and time cost per dispatch chain |

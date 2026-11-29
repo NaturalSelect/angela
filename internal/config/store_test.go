@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -74,6 +75,45 @@ func TestReloadFromDisk_EnvPublishedOnlyOnSuccess(t *testing.T) {
 	resolved, err := store.Resolve("$" + derived)
 	require.NoError(t, err)
 	require.Equal(t, "runtime", resolved)
+}
+
+func TestWorkspaceConfigTypeErrorWarnsAndSkipsLayer(t *testing.T) {
+	workDir, dataDir := t.TempDir(), t.TempDir()
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	resetProviderState()
+	t.Cleanup(resetProviderState)
+
+	global := `{"options":{"disable_metrics":true},"providers":{"local":{"base_url":"http://localhost","models":[{"id":"test"}]}}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
+	workspace := filepath.Join(dataDir, "angela.json")
+	require.NoError(t, os.WriteFile(workspace, []byte(`{"options":{"disable_metrics":false,"debug":"yes"}}`), 0o600))
+
+	logs := captureWarnings(t)
+	store, err := Load(workDir, dataDir, false)
+	require.NoError(t, err)
+	check := func(t *testing.T, logs *safeBuffer) {
+		t.Helper()
+		require.True(t, store.Config().Options.DisableMetrics)
+		require.NotContains(t, store.LoadedPaths(), workspace)
+		for line := range strings.Lines(logs.String()) {
+			record := gjson.Parse(line)
+			if record.Get("level").String() == "WARN" && record.Get("path").String() == workspace {
+				require.Contains(t, record.Get("error").String(), "cannot unmarshal string")
+				require.Contains(t, record.Get("error").String(), "debug")
+				return
+			}
+		}
+		t.Fatalf("missing warning for %s in %s", workspace, logs.String())
+	}
+	t.Run("load", func(t *testing.T) {
+		check(t, logs)
+	})
+	t.Run("reload", func(t *testing.T) {
+		logs := captureWarnings(t)
+		require.NoError(t, store.ReloadFromDisk(t.Context()))
+		check(t, logs)
+	})
 }
 
 func TestConfigStore_ConfigPath_GlobalAlwaysWorks(t *testing.T) {

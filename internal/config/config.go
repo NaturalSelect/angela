@@ -274,10 +274,7 @@ func providerModelsToCatwalk(models []ProviderModel) []catwalk.Model {
 	return out
 }
 
-// wrapCatwalkModels re-attaches Angela's own presets to freshly
-// discovered or registry catalog entries, carrying Think, AnthropicBeta
-// and Variants over from any existing entry with the same ID so a
-// rediscovery never wipes out presets the user configured.
+// NOTE: Only the embedded model is catalog data; keep Angela's fields by ID.
 func wrapCatwalkModels(models []catwalk.Model, existing []ProviderModel) []ProviderModel {
 	byID := make(map[string]ProviderModel, len(existing))
 	for _, m := range existing {
@@ -285,12 +282,8 @@ func wrapCatwalkModels(models []catwalk.Model, existing []ProviderModel) []Provi
 	}
 	out := make([]ProviderModel, len(models))
 	for i, m := range models {
-		out[i] = ProviderModel{Model: m}
-		if prev, ok := byID[m.ID]; ok {
-			out[i].Think = prev.Think
-			out[i].AnthropicBeta = prev.AnthropicBeta
-			out[i].Variants = prev.Variants
-		}
+		out[i] = byID[m.ID]
+		out[i].Model = m
 	}
 	return out
 }

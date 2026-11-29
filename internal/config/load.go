@@ -46,7 +46,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 
 	cfg, loadedPaths, layers, err := loadFromConfigPaths(context.Background(), configPaths)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load config from paths %v: %w", configPaths, err)
+		return nil, fmt.Errorf("failed to load config: %w", err)
 	}
 
 	cfg.setDefaults(workingDir, dataDir)
@@ -74,7 +74,9 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 			return nil, fmt.Errorf("invalid JSON in config file %s", store.workspacePath)
 		}
 		merged, mergeErr := loadFromBytes(append([][]byte{mustMarshalConfig(cfg)}, wsData))
-		if mergeErr == nil {
+		if mergeErr != nil {
+			slog.Warn("Skipping workspace config", "path", store.workspacePath, "error", mergeErr)
+		} else {
 			// Preserve defaults that setDefaults already applied.
 			dataDir := cfg.Options.DataDirectory
 			*cfg = *merged
@@ -1039,7 +1041,7 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 
 	cfg, err := loadFromBytes(configs)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, fmt.Errorf("merging config files %s: %w", strings.Join(loaded, ", "), err)
 	}
 	return cfg, loaded, configs, nil
 }

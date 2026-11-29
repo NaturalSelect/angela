@@ -678,7 +678,12 @@ func TestRunnerAbandonRaceSafety(t *testing.T) {
 
 	// Synchronize shutdown with the abandoned goroutine so the test
 	// exits cleanly even under -race.
+	//
+	// NOTE: Add runs here, not in the stub. The stub runs on the abandoned
+	// goroutine, which has no happens-before edge to the cleanup's Wait,
+	// and WaitGroup requires a first Add to be ordered before Wait.
 	var wg sync.WaitGroup
+	wg.Add(1)
 	release := make(chan struct{})
 	t.Cleanup(func() {
 		close(release)
@@ -686,7 +691,6 @@ func TestRunnerAbandonRaceSafety(t *testing.T) {
 	})
 
 	runShell = func(_ context.Context, opts shell.RunOptions) error {
-		wg.Add(1)
 		defer wg.Done()
 		// Write before the caller observes ctx.Done(); the caller will
 		// not read the buffer while we still own it.

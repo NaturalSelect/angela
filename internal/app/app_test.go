@@ -23,6 +23,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/question"
+	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/update"
 	"github.com/NaturalSelect/angela/internal/version"
 	"github.com/stretchr/testify/require"
@@ -900,6 +901,25 @@ func (m subscribeTestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m subscribeTestModel) View() tea.View { return tea.View{} }
+
+func TestApp_ForwardEvents_InitialSkillStates(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	app := NewForTest(ctx)
+	t.Cleanup(app.ShutdownForTest)
+	want := []*skills.SkillState{{Name: "workspace-skill"}}
+	app.Skills = skills.NewManager(nil, nil, want)
+	t.Cleanup(app.Skills.Shutdown)
+
+	var got any
+	app.ForwardEvents(func(event any) {
+		got = event
+		cancel()
+	}, func() { t.Error("unexpected abort") })
+	require.Equal(t, pubsub.Event[skills.Event]{Type: pubsub.UpdatedEvent, Payload: skills.Event{States: want}}, got)
+}
 
 // TestApp_ForwardEvents_ToProgram verifies that a published event reaches
 // the headless program's Update loop.

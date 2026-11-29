@@ -160,28 +160,25 @@ func TestManager_ConcurrentReloadAndReads(t *testing.T) {
 	wg.Wait()
 }
 
-func TestManager_ReloadMirrorsGlobalStates(t *testing.T) {
-	// Not parallel - touches package-level cache.
-	prev := GetLatestStates()
-	t.Cleanup(func() { SetLatestStates(prev) })
-	SetLatestStates(nil)
+func TestManager_ReloadUpdatesStates(t *testing.T) {
+	t.Parallel()
 
 	root := t.TempDir()
 	writeTestSkill(t, root, "alpha")
 	source := func() DiscoveryConfig {
 		return DiscoveryConfig{SkillsPaths: []string{root}}
 	}
-	mgr := NewManager(nil, nil, nil, WithGlobalMirror(), WithDiscoverySource(source))
+	mgr := NewManager(nil, nil, nil, WithDiscoverySource(source))
 	t.Cleanup(mgr.Shutdown)
 
 	_, err := mgr.Reload()
 	require.NoError(t, err)
 
 	var found bool
-	for _, st := range GetLatestStates() {
+	for _, st := range mgr.States() {
 		found = found || st.Name == "alpha"
 	}
-	require.True(t, found, "reload must refresh the package-level cache")
+	require.True(t, found, "reload must refresh the workspace snapshot")
 }
 
 func TestDiffActive(t *testing.T) {

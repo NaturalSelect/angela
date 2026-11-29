@@ -1,9 +1,14 @@
 package agent
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"testing"
 
 	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/azure"
 	"charm.land/fantasy/providers/bedrock"
@@ -164,6 +169,42 @@ func TestBuildProviderConstructsEveryKnownTypeWithDebug(t *testing.T) {
 			provider, err := coord.models().buildProvider(tt.providerCfg, config.ProviderModel{Model: catwalk.Model{ID: "m"}}, false, false)
 			require.NoError(t, err)
 			require.NotNil(t, provider)
+		})
+	}
+}
+
+func TestAnthropicBearerAuthIsClientLocal(t *testing.T) {
+	const envKey = "environment-key"
+	t.Setenv("ANTHROPIC_API_KEY", envKey)
+	factory := newModelPrefTestCoordinator(t, nil).models()
+	for _, tc := range []struct{ id, key, authorization string }{
+		{"explicit", "Bearer explicit-key", "Bearer explicit-key"},
+		{string(catwalk.InferenceProviderMiniMax), "minimax-key", "Bearer minimax-key"},
+		{string(catwalk.InferenceProviderMiniMaxChina), "china-key", "Bearer china-key"},
+		{"ordinary", "", ""},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			headers := make(chan http.Header, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				headers <- r.Header.Clone()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
+			}))
+			t.Cleanup(srv.Close)
+			p, err := factory.buildAnthropicProvider(srv.URL, tc.key, map[string]string{}, tc.id)
+			require.NoError(t, err)
+			model, err := p.LanguageModel(t.Context(), "test-model")
+			require.NoError(t, err)
+			_, err = model.Generate(t.Context(), fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")}})
+			require.NoError(t, err)
+			got := <-headers
+			require.Equal(t, tc.authorization, got.Get("Authorization"))
+			if tc.authorization != "" {
+				require.NotContains(t, got, "X-Api-Key")
+			} else {
+				require.Equal(t, envKey, got.Get("X-Api-Key"))
+			}
+			require.Equal(t, envKey, os.Getenv("ANTHROPIC_API_KEY"))
 		})
 	}
 }

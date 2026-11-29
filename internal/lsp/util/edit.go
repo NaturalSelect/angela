@@ -98,26 +98,6 @@ func applyTextEdit(lines []string, edit protocol.TextEdit, encoding powernap.Off
 		endLine = len(lines) - 1
 	}
 
-	var startChar, endChar int
-	switch encoding {
-	case powernap.UTF8:
-		// UTF-8: Character offset is already a byte offset
-		startChar = int(edit.Range.Start.Character)
-		endChar = int(edit.Range.End.Character)
-	case powernap.UTF16:
-		// UTF-16 (default): Convert to byte offset
-		startLineContent := lines[startLine]
-		endLineContent := lines[endLine]
-		startChar = powernap.PositionToByteOffset(startLineContent, edit.Range.Start.Character)
-		endChar = powernap.PositionToByteOffset(endLineContent, edit.Range.End.Character)
-	default:
-		// UTF-32: Character offset is codepoint count, convert to byte offset
-		startLineContent := lines[startLine]
-		endLineContent := lines[endLine]
-		startChar = utf32ToByteOffset(startLineContent, edit.Range.Start.Character)
-		endChar = utf32ToByteOffset(endLineContent, edit.Range.End.Character)
-	}
-
 	// Create result slice with initial capacity
 	result := make([]string, 0, len(lines))
 
@@ -126,16 +106,12 @@ func applyTextEdit(lines []string, edit protocol.TextEdit, encoding powernap.Off
 
 	// Get the prefix of the start line
 	startLineContent := lines[startLine]
-	if startChar < 0 || startChar > len(startLineContent) {
-		startChar = len(startLineContent)
-	}
+	startChar := CharacterToByteOffset(startLineContent, edit.Range.Start.Character, encoding)
 	prefix := startLineContent[:startChar]
 
 	// Get the suffix of the end line
 	endLineContent := lines[endLine]
-	if endChar < 0 || endChar > len(endLineContent) {
-		endChar = len(endLineContent)
-	}
+	endChar := CharacterToByteOffset(endLineContent, edit.Range.End.Character, encoding)
 	suffix := endLineContent[endChar:]
 
 	// Handle the edit
@@ -245,6 +221,19 @@ func applyDocumentChange(change protocol.DocumentChange, encoding powernap.Offse
 	}
 
 	return nil
+}
+
+// CharacterToByteOffset converts an LSP character position to a byte offset
+// in line. Positions beyond the end of the line map to its length.
+func CharacterToByteOffset(line string, character uint32, encoding powernap.OffsetEncoding) int {
+	switch encoding {
+	case powernap.UTF8:
+		return int(min(uint64(character), uint64(len(line))))
+	case powernap.UTF16:
+		return powernap.PositionToByteOffset(line, character)
+	default:
+		return utf32ToByteOffset(line, character)
+	}
 }
 
 // utf32ToByteOffset converts a UTF-32 codepoint offset to a byte offset.

@@ -10,14 +10,19 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-// requireGolden compares a rendered reminder against its committed golden
-// file. Line endings are normalized first: the templates are checked out
+// normalizeLineEndings turns CRLF into LF. The templates are checked out
 // with the platform's endings, so on Windows they render CRLF while the
-// golden files stay LF. That difference is a checkout artifact and says
+// expected text stays LF. That difference is a checkout artifact and says
 // nothing about what the reminder tells the model.
+func normalizeLineEndings(text string) string {
+	return strings.ReplaceAll(text, "\r\n", "\n")
+}
+
+// requireGolden compares a rendered reminder against its committed golden
+// file after normalizing line endings.
 func requireGolden(t *testing.T, got string) {
 	t.Helper()
-	golden.RequireEqual(t, []byte(strings.ReplaceAll(got, "\r\n", "\n")))
+	golden.RequireEqual(t, []byte(normalizeLineEndings(got)))
 }
 
 // TestTodoRecencyRendered pins the text the model receives. These bytes
@@ -437,7 +442,7 @@ func TestUserRemindersDropBlanksButKeepTheRest(t *testing.T) {
 	got := user{}.Collect(State{UserReminders: []string{"", "keep me", "  "}})
 
 	require.Contains(t, got, "keep me")
-	require.NotContains(t, got, "\n\n\n", "a dropped entry must not leave a gap behind")
+	require.NotContains(t, normalizeLineEndings(got), "\n\n\n", "a dropped entry must not leave a gap behind")
 }
 
 func TestUserRemindersFireForSubagentsToo(t *testing.T) {
@@ -656,7 +661,7 @@ func TestEditorContextFenceOutgrowsTheSelection(t *testing.T) {
 		Selection:  &EditorSelection{StartLine: 1, EndLine: 3, Text: "```go\nrun()\n```"},
 	}, "")
 
-	require.Contains(t, got, "````\n```go\nrun()\n```\n````")
+	require.Contains(t, normalizeLineEndings(got), "````\n```go\nrun()\n```\n````")
 }
 
 func TestPersistedEditorNotice(t *testing.T) {

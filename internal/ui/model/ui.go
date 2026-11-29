@@ -764,7 +764,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.dialog.ContainsDialog(dialog.SessionsID) {
 			break
 		}
-		m.dialog.OpenDialog(dialog.NewSessions(m.com, m.currentSessionID(), msg.sessions))
+		m.dialog.OpenDialog(dialog.NewSessions(m.com, m.com.Workspace, m.currentSessionID(), msg.sessions))
 	case subSessionsLoadedMsg:
 		m.clearPending(subSessionsListingInfo)
 		// Drop a result for a session the user has already navigated

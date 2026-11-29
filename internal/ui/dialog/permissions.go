@@ -62,6 +62,7 @@ const (
 // Permissions represents a dialog for permission requests.
 type Permissions struct {
 	com          *common.Common
+	workingDir   WorkingDirSource
 	windowWidth  int // Terminal window dimensions.
 	windowHeight int
 	fullscreen   bool // true when dialog is fullscreen
@@ -198,7 +199,7 @@ func WithDiffMode(split bool) PermissionsOption {
 }
 
 // NewPermissions creates a new permissions dialog.
-func NewPermissions(com *common.Common, perm permission.PermissionRequest, opts ...PermissionsOption) *Permissions {
+func NewPermissions(com *common.Common, workingDir WorkingDirSource, perm permission.PermissionRequest, opts ...PermissionsOption) *Permissions {
 	h := help.New()
 	h.Styles = com.Styles.DialogHelpStyles()
 
@@ -226,6 +227,7 @@ func NewPermissions(com *common.Common, perm permission.PermissionRequest, opts 
 
 	p := &Permissions{
 		com:             com,
+		workingDir:      workingDir,
 		permission:      perm,
 		selectedOption:  0,
 		viewport:        vp,
@@ -847,7 +849,7 @@ func (p *Permissions) renderBashContent(width int) string {
 		return ""
 	}
 
-	cmd := common.StripBashDisplayPrefix(params.Command, p.com.Workspace.WorkingDir())
+	cmd := common.StripBashDisplayPrefix(params.Command, p.workingDir.WorkingDir())
 	// Chroma resets the style after every token; without an explicit
 	// background each reset also clears renderContentPanel's fill, so the
 	// panel's own background must be threaded through here too (as

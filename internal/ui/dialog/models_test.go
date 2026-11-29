@@ -87,7 +87,7 @@ func modelsConfig(t *testing.T, recents ...config.SelectedModel) *config.Config 
 func newModelsDialog(t *testing.T, ws *configWorkspace, active *workspace.ActiveAgent) *Models {
 	t.Helper()
 	s := styles.CharmtonePantera()
-	return NewModels(&common.Common{Workspace: ws, Styles: &s}, false, active)
+	return NewModels(&common.Common{Workspace: ws, Styles: &s}, ws, false, active)
 }
 
 // newOnboardingModelsDialog builds the dialog as the third onboarding
@@ -95,7 +95,7 @@ func newModelsDialog(t *testing.T, ws *configWorkspace, active *workspace.Active
 func newOnboardingModelsDialog(t *testing.T, ws *configWorkspace) *Models {
 	t.Helper()
 	s := styles.CharmtonePantera()
-	m := NewModels(&common.Common{Workspace: ws, Styles: &s}, true, nil)
+	m := NewModels(&common.Common{Workspace: ws, Styles: &s}, ws, true, nil)
 	m.SetProviders(catalogFor())
 	m.RestrictToProvider(testProviderID)
 	return m
@@ -554,7 +554,7 @@ func TestTheCatalogLandingRetiresACustomEntry(t *testing.T) {
 
 	ws := &configWorkspace{cfg: modelsConfig(t)}
 	s := styles.CharmtonePantera()
-	m := NewModels(&common.Common{Workspace: ws, Styles: &s}, true, nil)
+	m := NewModels(&common.Common{Workspace: ws, Styles: &s}, ws, true, nil)
 	m.RestrictToProvider(testProviderID)
 
 	typeQuery(m, "Late Model")

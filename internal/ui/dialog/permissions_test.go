@@ -26,7 +26,7 @@ func newTestPermissions(t *testing.T) *Permissions {
 		ToolCallID: "tool-call-test",
 		ToolName:   "bash",
 	}
-	return NewPermissions(com, perm)
+	return NewPermissions(com, testWorkingDir(""), perm)
 }
 
 func TestPermissionsMCPIdentity(t *testing.T) {
@@ -270,7 +270,7 @@ func TestPermissions_RenameShowsSymbolChange(t *testing.T) {
 
 	s := styles.CharmtonePantera()
 	com := &common.Common{Styles: &s}
-	p := NewPermissions(com, permission.PermissionRequest{
+	p := NewPermissions(com, testWorkingDir(""), permission.PermissionRequest{
 		ID:         "perm-test",
 		ToolCallID: "tool-call-test",
 		ToolName:   toolnames.LSPRename,
@@ -289,7 +289,7 @@ func TestPermissions_RenameShowsSymbolChange(t *testing.T) {
 func newMergePermissions(doc string) *Permissions {
 	s := styles.CharmtonePantera()
 	com := &common.Common{Styles: &s}
-	p := NewPermissions(com, permission.PermissionRequest{
+	p := NewPermissions(com, testWorkingDir(""), permission.PermissionRequest{
 		ID:         "perm-test",
 		ToolCallID: "tool-call-test",
 		ToolName:   toolnames.Merge,
@@ -307,7 +307,7 @@ func newMergePermissions(doc string) *Permissions {
 func newWritePermissions(filePath, oldContent, newContent string) *Permissions {
 	s := styles.CharmtonePantera()
 	com := &common.Common{Styles: &s}
-	p := NewPermissions(com, permission.PermissionRequest{
+	p := NewPermissions(com, testWorkingDir(""), permission.PermissionRequest{
 		ID:         "perm-test",
 		ToolCallID: "tool-call-test",
 		ToolName:   toolnames.Write,
@@ -427,7 +427,7 @@ func TestPermissions_ForcedRequestOffersNoAllowForSession(t *testing.T) {
 
 	s := styles.CharmtonePantera()
 	com := &common.Common{Styles: &s}
-	p := NewPermissions(com, permission.PermissionRequest{
+	p := NewPermissions(com, testWorkingDir(""), permission.PermissionRequest{
 		ID:         "perm-reload",
 		ToolCallID: "tool-call-reload",
 		ToolName:   toolnames.AngelaReload,
@@ -502,7 +502,7 @@ func TestPermissions_MergeWithOldContentRendersAsDiff(t *testing.T) {
 
 	s := styles.CharmtonePantera()
 	com := &common.Common{Styles: &s}
-	p := NewPermissions(com, permission.PermissionRequest{
+	p := NewPermissions(com, testWorkingDir(""), permission.PermissionRequest{
 		ID:         "perm-test",
 		ToolCallID: "tool-call-test",
 		ToolName:   toolnames.Merge,

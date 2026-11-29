@@ -28,9 +28,18 @@ const (
 	sessionsModeUpdating
 )
 
+// SessionEditor edits sessions and reports whether an agent is using them.
+type SessionEditor interface {
+	DeleteSession(ctx context.Context, sessionID string) error
+	RenameSession(ctx context.Context, sessionID, title string) error
+	AgentIsReady() bool
+	AgentIsSessionBusy(sessionID string) bool
+}
+
 // Session is a session selector dialog.
 type Session struct {
 	com                *common.Common
+	editor             SessionEditor
 	help               help.Model
 	list               *list.FilterableList
 	input              textinput.Model
@@ -62,10 +71,11 @@ var _ Dialog = (*Session)(nil)
 // NewSessions creates a new Session dialog listing sessions, opened on the
 // one matching selectedSessionID. The caller reads the list so that
 // construction never touches the database.
-func NewSessions(com *common.Common, selectedSessionID string, sessions []session.Session) *Session {
+func NewSessions(com *common.Common, editor SessionEditor, selectedSessionID string, sessions []session.Session) *Session {
 	s := new(Session)
 	s.sessionsMode = sessionsModeNormal
 	s.com = com
+	s.editor = editor
 	s.frame = NewFrame(com.Styles, FrameSpec{
 		Title:     "Sessions",
 		MaxWidth:  defaultDialogMaxWidth,
@@ -357,7 +367,7 @@ func (s *Session) removeSession(id string) {
 
 func (s *Session) deleteSessionCmd(id string) tea.Cmd {
 	return func() tea.Msg {
-		err := s.com.Workspace.DeleteSession(context.TODO(), id)
+		err := s.editor.DeleteSession(context.TODO(), id)
 		if err != nil {
 			return util.NewErrorMsg(err)
 		}
@@ -388,7 +398,7 @@ func (s *Session) confirmRenameSession() Action {
 
 func (s *Session) renameSessionCmd(id, title string) tea.Cmd {
 	return func() tea.Msg {
-		err := s.com.Workspace.RenameSession(context.TODO(), id, title)
+		err := s.editor.RenameSession(context.TODO(), id, title)
 		if err != nil {
 			return util.NewErrorMsg(err)
 		}
@@ -402,11 +412,11 @@ func (s *Session) isCurrentSessionBusy() bool {
 		return false
 	}
 
-	if !s.com.Workspace.AgentIsReady() {
+	if !s.editor.AgentIsReady() {
 		return false
 	}
 
-	return s.com.Workspace.AgentIsSessionBusy(sessionItem.ID())
+	return s.editor.AgentIsSessionBusy(sessionItem.ID())
 }
 
 // ShortHelp implements [help.KeyMap].

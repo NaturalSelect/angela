@@ -50,6 +50,13 @@ const (
 	setEnvModeForm
 )
 
+// SessionEnv lists and changes environment overrides for this session.
+type SessionEnv interface {
+	SessionEnvNames() []string
+	SetEnv(name, value string) error
+	UnsetEnv(name string) error
+}
+
 // SetEnv is the dialog for setting environment variables on the running
 // process. It lists the variables set this session; picking one replaces its
 // value and the first row adds another. The value is entered masked and
@@ -57,6 +64,7 @@ const (
 // in the config.
 type SetEnv struct {
 	com *common.Common
+	env SessionEnv
 
 	frame   *Frame
 	metrics FrameMetrics
@@ -87,9 +95,9 @@ type SetEnv struct {
 var _ Dialog = (*SetEnv)(nil)
 
 // NewSetEnv creates the set environment variable dialog.
-func NewSetEnv(com *common.Common) *SetEnv {
+func NewSetEnv(com *common.Common, sessionEnv SessionEnv) *SetEnv {
 	t := com.Styles
-	m := &SetEnv{com: com}
+	m := &SetEnv{com: com, env: sessionEnv}
 	m.frame = NewFrame(t, FrameSpec{Title: setEnvListTitle, MaxWidth: 60})
 
 	for i := range m.inputs {
@@ -136,7 +144,7 @@ func (m *SetEnv) ID() string {
 // the row that adds a variable first.
 func (m *SetEnv) rows() []list.FilterableItem {
 	t := m.com.Styles
-	names := m.com.Workspace.SessionEnvNames()
+	names := m.env.SessionEnvNames()
 	items := make([]list.FilterableItem, 0, len(names)+1)
 	items = append(items, NewEnvVarItem(t, ""))
 	for _, name := range names {
@@ -312,7 +320,7 @@ func (m *SetEnv) submit() {
 		m.fail(errors.New("value is empty"))
 		return
 	}
-	if err := m.com.Workspace.SetEnv(name, value); err != nil {
+	if err := m.env.SetEnv(name, value); err != nil {
 		m.fail(err)
 		return
 	}
@@ -331,7 +339,7 @@ func (m *SetEnv) unset() {
 	}
 
 	name, index := item.Name(), m.list.Selected()
-	if err := m.com.Workspace.UnsetEnv(name); err != nil {
+	if err := m.env.UnsetEnv(name); err != nil {
 		if errors.Is(err, env.ErrNotOverridden) {
 			err = fmt.Errorf("%s was not set here", name)
 		}

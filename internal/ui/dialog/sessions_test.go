@@ -21,8 +21,6 @@ import (
 // record of every mutation so a test can assert on what the dialog asked
 // for.
 type sessionsWorkspace struct {
-	workspace.Workspace
-
 	deleteErr     error
 	deletedIDs    []string
 	renamed       map[string]string
@@ -50,8 +48,8 @@ func newTestSessions(t *testing.T, sessions []session.Session, selectedID string
 	t.Helper()
 	s := styles.CharmtonePantera()
 	ws := &sessionsWorkspace{agentReady: true, renamed: make(map[string]string)}
-	com := &common.Common{Styles: &s, Workspace: ws}
-	return NewSessions(com, selectedID, sessions), ws
+	com := &common.Common{Styles: &s}
+	return NewSessions(com, ws, selectedID, sessions), ws
 }
 
 func twoTestSessions() []session.Session {
@@ -274,7 +272,7 @@ func TestSessionsRenamePreservesBackgroundUpdates(t *testing.T) {
 	require.NoError(t, err)
 	sty := styles.CharmtonePantera()
 	ws := workspace.NewAppWorkspace(&app.App{Sessions: sessions}, nil)
-	d := NewSessions(&common.Common{Styles: &sty, Workspace: ws}, before.ID, []session.Session{before})
+	d := NewSessions(&common.Common{Styles: &sty}, ws, before.ID, []session.Session{before})
 	d.HandleMsg(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
 	d.HandleMsg(tea.KeyPressMsg{Code: 'N', Text: "New title"})
 

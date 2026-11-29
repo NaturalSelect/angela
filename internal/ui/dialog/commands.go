@@ -35,14 +35,21 @@ const (
 	MCPPrompts
 )
 
-// Commands represents a dialog that shows available commands.
+// SandboxPermissionState reports which sandbox and permission commands apply.
+type SandboxPermissionState interface {
+	IsInSandbox() bool
+	PermissionYoloSkipMerge() bool
+}
+
 type dockerMCPAvailabilityCheckedMsg struct {
 	available bool
 }
 
+// Commands represents a dialog that shows available commands.
 type Commands struct {
-	com    *common.Common
-	keyMap struct {
+	com          *common.Common
+	sandboxState SandboxPermissionState
+	keyMap       struct {
 		Select,
 		UpDown,
 		Next,
@@ -112,9 +119,10 @@ type CommandsSpec struct {
 }
 
 // NewCommands creates a new commands dialog.
-func NewCommands(com *common.Common, spec CommandsSpec) (*Commands, error) {
+func NewCommands(com *common.Common, sandboxState SandboxPermissionState, spec CommandsSpec) (*Commands, error) {
 	c := &Commands{
 		com:            com,
+		sandboxState:   sandboxState,
 		selected:       SystemCommands,
 		sessionID:      spec.SessionID,
 		hasSession:     spec.HasSession,
@@ -683,7 +691,7 @@ func (c *Commands) defaultCommands() []*CommandItem {
 
 	// Sandbox restriction is irreversible for the life of the process, so
 	// once it is active there is nothing left for the command to do.
-	if !c.com.Workspace.IsInSandbox() {
+	if !c.sandboxState.IsInSandbox() {
 		commands = append(commands, NewCommandItem(c.com.Styles, "sandbox", "Enter Sandbox", "", ActionOpenDialog{DialogID: SandboxID}))
 	}
 
@@ -711,7 +719,7 @@ func (c *Commands) defaultCommands() []*CommandItem {
 
 	// Add a runtime toggle for whether yolo mode skips the merge tool's
 	// approval prompt (see --yolo-merge).
-	if c.com.Workspace.PermissionYoloSkipMerge() {
+	if c.sandboxState.PermissionYoloSkipMerge() {
 		commands = append(commands, NewCommandItem(c.com.Styles, "disable_yolo_skip_merge", "Disable Yolo Skip Merge", "", ActionDisableYoloSkipMerge{}))
 	} else {
 		commands = append(commands, NewCommandItem(c.com.Styles, "enable_yolo_skip_merge", "Enable Yolo Skip Merge", "", ActionEnableYoloSkipMerge{}))

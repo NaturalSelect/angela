@@ -84,6 +84,7 @@ func newAPIKeyDialogIn(t *testing.T, ws *apiKeyWorkspace, onboarding bool) *APIK
 	}
 	d, _ := NewAPIKeyInput(
 		&common.Common{Workspace: ws, Styles: &s},
+		ws,
 		onboarding,
 		provider,
 		config.SelectedModel{},

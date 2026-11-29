@@ -44,9 +44,15 @@ const AgentModelModelsID = "agent-model-models"
 
 const defaultModelsDialogMaxWidth = 73
 
+// RecentModelPruner removes recent models that no longer appear in the catalog.
+type RecentModelPruner interface {
+	PruneRecentModels(scope config.Scope, name config.SlotName, stale []config.SelectedModel) error
+}
+
 // Models represents a model selection dialog.
 type Models struct {
 	com          *common.Common
+	pruner       RecentModelPruner
 	isOnboarding bool
 
 	// modelName is the model config the dialog writes to. Model config
@@ -110,10 +116,11 @@ var _ Dialog = (*Models)(nil)
 // NewModels creates a new Models dialog. active is the agent the
 // current session runs, or nil when that is not known yet. The provider
 // catalog is not loaded here — see InitialCmd.
-func NewModels(com *common.Common, isOnboarding bool, active *workspace.ActiveAgent) *Models {
+func NewModels(com *common.Common, pruner RecentModelPruner, isOnboarding bool, active *workspace.ActiveAgent) *Models {
 	t := com.Styles
 	m := &Models{}
 	m.com = com
+	m.pruner = pruner
 	m.isOnboarding = isOnboarding
 	m.modelName = config.SlotMain
 	m.active = active
@@ -218,7 +225,7 @@ func (m *Models) pruneRecentsCmd() tea.Cmd {
 	}
 	stale := m.staleRecents
 	return func() tea.Msg {
-		if err := m.com.Workspace.PruneRecentModels(config.ScopeGlobal, m.modelName, stale); err != nil {
+		if err := m.pruner.PruneRecentModels(config.ScopeGlobal, m.modelName, stale); err != nil {
 			return util.ReportError(fmt.Errorf("failed to update recent models: %w", err))()
 		}
 		return nil

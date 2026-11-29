@@ -30,7 +30,7 @@ func TestHandlePermissionNotification_RemoteGrantClosesDialog(t *testing.T) {
 		ToolCallID: "tool-call-X",
 		ToolName:   "bash",
 	}
-	u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, perm))
+	u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, u.com.Workspace, perm))
 	require.True(t, u.dialog.ContainsDialog(dialog.PermissionsID))
 
 	u.handlePermissionNotification(permission.PermissionNotification{
@@ -50,7 +50,7 @@ func TestHandlePermissionNotification_RemoteDenyClosesDialog(t *testing.T) {
 		ID:         "perm-2",
 		ToolCallID: "tool-call-Y",
 	}
-	u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, perm))
+	u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, u.com.Workspace, perm))
 
 	u.handlePermissionNotification(permission.PermissionNotification{
 		RequestID: perm.ID, ToolCallID: "tool-call-Y",
@@ -69,7 +69,7 @@ func TestHandlePermissionNotification_InitialPendingDoesNotClose(t *testing.T) {
 		ID:         "perm-3",
 		ToolCallID: "tool-call-Z",
 	}
-	u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, perm))
+	u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, u.com.Workspace, perm))
 
 	// The initial notification published by permission.Request is
 	// neither granted nor denied; it must not dismiss the dialog.
@@ -89,7 +89,7 @@ func TestHandlePermissionNotification_DifferentToolCallIDDoesNotClose(t *testing
 		ID:         "perm-4",
 		ToolCallID: "tool-call-A",
 	}
-	u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, perm))
+	u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, u.com.Workspace, perm))
 
 	u.handlePermissionNotification(permission.PermissionNotification{
 		RequestID: "perm-other", ToolCallID: "tool-call-B",
@@ -136,7 +136,7 @@ func TestQueuePermissionRequest_QueuesWhileDialogIsOpen(t *testing.T) {
 	first := permission.PermissionRequest{ID: "perm-1", ToolCallID: "tool-call-1", ToolName: "bash"}
 	second := permission.PermissionRequest{ID: "perm-2", ToolCallID: "tool-call-2", ToolName: "edit"}
 
-	u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, first))
+	u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, u.com.Workspace, first))
 	require.True(t, u.dialog.ContainsDialog(dialog.PermissionsID))
 
 	require.Nil(t, u.queuePermissionRequest(second))

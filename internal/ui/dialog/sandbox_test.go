@@ -48,7 +48,7 @@ func newTestSandbox(t *testing.T) *Sandbox {
 		Styles:    &s,
 		Workspace: &sandboxTestWorkspace{dir: t.TempDir()},
 	}
-	return NewSandbox(com)
+	return NewSandbox(com, com.Workspace)
 }
 
 // drawSandbox draws m at a fixed size, populating m.hitTargets and
@@ -312,7 +312,7 @@ func TestSandbox_DefaultConfigIncludesConfiguredDataDirectory(t *testing.T) {
 		Styles:    &s,
 		Workspace: &sandboxDataDirWorkspace{dir: t.TempDir(), dataDir: dataDir},
 	}
-	m := NewSandbox(com)
+	m := NewSandbox(com, com.Workspace)
 
 	require.Contains(t, m.config().ReadWrite, dataDir)
 }
@@ -355,7 +355,7 @@ func TestSandbox_DefaultConfigIncludesPermissionRulePaths(t *testing.T) {
 			},
 		},
 	}
-	m := NewSandbox(com)
+	m := NewSandbox(com, com.Workspace)
 
 	require.Contains(t, m.config().ReadWrite, filepath.Join(dir, "external"))
 }
@@ -666,7 +666,7 @@ func TestSandbox_DrawFormHoverRerendersRowButtonStyle(t *testing.T) {
 		Styles:    &s,
 		Workspace: &sandboxTestWorkspace{dir: "/tmp/short"},
 	}
-	m := NewSandbox(com)
+	m := NewSandbox(com, com.Workspace)
 
 	scr1 := uv.NewScreenBuffer(sandboxTestW, sandboxTestH)
 	m.Draw(scr1, image.Rect(0, 0, sandboxTestW, sandboxTestH))
@@ -708,7 +708,7 @@ func TestSandbox_DrawFormHoverRerendersContinueButtonStyle(t *testing.T) {
 		Styles:    &s,
 		Workspace: &sandboxTestWorkspace{dir: "/tmp/short"},
 	}
-	m := NewSandbox(com)
+	m := NewSandbox(com, com.Workspace)
 	scr1 := uv.NewScreenBuffer(sandboxTestW, sandboxTestH)
 	m.Draw(scr1, image.Rect(0, 0, sandboxTestW, sandboxTestH))
 	var rect image.Rectangle
@@ -1077,7 +1077,7 @@ func TestSandbox_DefaultConfigIncludesContainerGrants(t *testing.T) {
 			grants: sandbox.ContainerGrants{UnixSockets: []string{"/var/run/docker.sock"}},
 		},
 	}
-	m := NewSandbox(com)
+	m := NewSandbox(com, com.Workspace)
 
 	require.Equal(t, []string{"/var/run/docker.sock"}, m.config().UnixSockets)
 }
@@ -1105,7 +1105,7 @@ func TestSandbox_ConfirmStageListsUnixSockets(t *testing.T) {
 			grants: sandbox.ContainerGrants{UnixSockets: []string{"/var/run/docker.sock"}},
 		},
 	}
-	m := NewSandbox(com)
+	m := NewSandbox(com, com.Workspace)
 	m.submit()
 
 	scr := uv.NewScreenBuffer(sandboxTestW, sandboxTestH)
@@ -1134,7 +1134,7 @@ func newSandboxWithOptionalSockets(t *testing.T) *Sandbox {
 			},
 		},
 	}
-	return NewSandbox(com)
+	return NewSandbox(com, com.Workspace)
 }
 
 // TestSandbox_OptionalSocketsStartBlocked verifies a detected socket
@@ -1165,7 +1165,7 @@ func TestSandbox_PreselectedSocketStartsAllowed(t *testing.T) {
 			},
 		},
 	}
-	m := NewSandbox(com)
+	m := NewSandbox(com, com.Workspace)
 
 	require.Len(t, m.sockets, 2)
 	require.False(t, m.sockets[0].allowed)
@@ -1194,7 +1194,7 @@ func TestSandbox_GrantedSocketsStartAllowed(t *testing.T) {
 			},
 		},
 	}
-	m := NewSandbox(com)
+	m := NewSandbox(com, com.Workspace)
 
 	require.Len(t, m.sockets, 1)
 	require.Equal(t, []string{"/var/run/docker.sock"}, m.config().UnixSockets)

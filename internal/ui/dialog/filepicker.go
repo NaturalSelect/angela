@@ -23,9 +23,15 @@ import (
 // FilePickerID is the identifier for the FilePicker dialog.
 const FilePickerID = "filepicker"
 
+// WorkingDirSource supplies the working directory used by dialogs.
+type WorkingDirSource interface {
+	WorkingDir() string
+}
+
 // FilePicker is a dialog that allows users to select files or directories.
 type FilePicker struct {
-	com *common.Common
+	com        *common.Common
+	workingDir WorkingDirSource
 
 	imgEnc                      fimage.Encoding
 	imgPrevWidth, imgPrevHeight int
@@ -59,9 +65,10 @@ func (f *FilePicker) CellSize() fimage.CellSize {
 var _ Dialog = (*FilePicker)(nil)
 
 // NewFilePicker creates a new [FilePicker] dialog.
-func NewFilePicker(com *common.Common) (*FilePicker, tea.Cmd) {
+func NewFilePicker(com *common.Common, workingDir WorkingDirSource) (*FilePicker, tea.Cmd) {
 	f := new(FilePicker)
 	f.com = com
+	f.workingDir = workingDir
 
 	f.frame = NewFrame(com.Styles, FrameSpec{
 		Title:     "Add Image",
@@ -131,7 +138,7 @@ func (f *FilePicker) SetImageCapabilities(caps *common.Capabilities) {
 
 // WorkingDir returns the current working directory of the [FilePicker].
 func (f *FilePicker) WorkingDir() string {
-	wd := f.com.Workspace.WorkingDir()
+	wd := f.workingDir.WorkingDir()
 	if len(wd) > 0 {
 		return wd
 	}

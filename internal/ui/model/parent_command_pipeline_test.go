@@ -31,7 +31,7 @@ func newParentPaletteUI(t *testing.T, ws *MockWorkspace) *UI {
 	m.sessionIsBranch = true
 	m.sessionStack = nil
 
-	cmdsDialog, err := dialog.NewCommands(m.com, dialog.CommandsSpec{
+	cmdsDialog, err := dialog.NewCommands(m.com, m.com.Workspace, dialog.CommandsSpec{
 		SessionID:  m.session.ID,
 		HasSession: true,
 		InBranch:   m.viewingBranch(),

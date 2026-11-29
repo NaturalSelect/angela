@@ -45,9 +45,18 @@ var apiKeyFieldLabels = [apiKeyFieldCount]string{
 	apiKeyFieldBaseURL: "Base URL",
 }
 
+// APIKeyStore resolves provider variables and saves API keys and endpoints.
+type APIKeyStore interface {
+	Resolver() config.VariableResolver
+	SetConfigField(scope config.Scope, key string, value any) error
+	RemoveConfigField(scope config.Scope, key string) error
+	SetProviderAPIKey(scope config.Scope, providerID string, apiKey any) error
+}
+
 // APIKeyInput represents a model selection dialog.
 type APIKeyInput struct {
 	com          *common.Common
+	store        APIKeyStore
 	isOnboarding bool
 
 	provider  catwalk.Provider
@@ -76,6 +85,7 @@ var _ Dialog = (*APIKeyInput)(nil)
 // NewAPIKeyInput creates a new Models dialog.
 func NewAPIKeyInput(
 	com *common.Common,
+	store APIKeyStore,
 	isOnboarding bool,
 	provider catwalk.Provider,
 	model config.SelectedModel,
@@ -85,6 +95,7 @@ func NewAPIKeyInput(
 
 	m := APIKeyInput{}
 	m.com = com
+	m.store = store
 	m.isOnboarding = isOnboarding
 	m.provider = provider
 	m.model = model
@@ -426,7 +437,7 @@ func (m *APIKeyInput) verifyAPIKey() tea.Msg {
 		Type:    m.provider.Type,
 		BaseURL: m.baseURL(),
 	}
-	err := providerConfig.TestConnection(m.com.Workspace.Resolver())
+	err := providerConfig.TestConnection(m.store.Resolver())
 
 	// intentionally wait for at least 750ms to make sure the user sees the spinner
 	elapsed := time.Since(start)
@@ -449,7 +460,7 @@ func (m *APIKeyInput) saveBaseURL() error {
 	field := fmt.Sprintf("providers.%s.base_url", m.provider.ID)
 
 	if value := strings.TrimSpace(m.inputs[apiKeyFieldBaseURL].Value()); value != "" {
-		if err := m.com.Workspace.SetConfigField(config.ScopeGlobal, field, value); err != nil {
+		if err := m.store.SetConfigField(config.ScopeGlobal, field, value); err != nil {
 			return fmt.Errorf("failed to save base URL: %w", err)
 		}
 		return nil
@@ -457,7 +468,7 @@ func (m *APIKeyInput) saveBaseURL() error {
 	if m.customBaseURL() == "" {
 		return nil
 	}
-	if err := m.com.Workspace.RemoveConfigField(config.ScopeGlobal, field); err != nil {
+	if err := m.store.RemoveConfigField(config.ScopeGlobal, field); err != nil {
 		return fmt.Errorf("failed to clear base URL: %w", err)
 	}
 	return nil
@@ -468,7 +479,7 @@ func (m *APIKeyInput) saveKeyAndContinue() Action {
 	// failure-prone of the two writes. Saving the base URL second means
 	// a keyring error never leaves a half-configured provider whose URL
 	// was already reloaded into the running config.
-	err := m.com.Workspace.SetProviderAPIKey(config.ScopeGlobal, string(m.provider.ID), m.inputs[apiKeyFieldKey].Value())
+	err := m.store.SetProviderAPIKey(config.ScopeGlobal, string(m.provider.ID), m.inputs[apiKeyFieldKey].Value())
 	if err != nil {
 		return ActionCmd{util.ReportError(fmt.Errorf("failed to save API key: %w", err))}
 	}

@@ -28,7 +28,7 @@ func newTestCommands(t *testing.T, cfg *config.Config, sessionID string, hasSess
 		Styles:    &s,
 		Workspace: &configWorkspace{cfg: cfg},
 	}
-	c, err := NewCommands(com, CommandsSpec{
+	c, err := NewCommands(com, com.Workspace, CommandsSpec{
 		SessionID:      sessionID,
 		HasSession:     hasSession,
 		Active:         active,
@@ -49,11 +49,13 @@ func newCommandsForDefaults(t *testing.T, cfg *config.Config, hasSession bool, a
 		cfg = &config.Config{}
 	}
 	s := styles.CharmtonePantera()
+	ws := &configWorkspace{cfg: cfg}
 	return &Commands{
 		com: &common.Common{
 			Styles:    &s,
-			Workspace: &configWorkspace{cfg: cfg},
+			Workspace: ws,
 		},
+		sandboxState:       ws,
 		hasSession:         hasSession,
 		active:             active,
 		dockerMCPAvailable: dockerAvailable,
@@ -320,7 +322,7 @@ func TestDefaultCommands_YoloSkipMergeGating(t *testing.T) {
 	t.Run("currently skipping merge approval shows only disable", func(t *testing.T) {
 		t.Parallel()
 		c := newCommandsForDefaults(t, nil, false, nil, nil)
-		c.com.Workspace.(*configWorkspace).yoloSkipMerge = true
+		c.sandboxState = &configWorkspace{yoloSkipMerge: true}
 		ids := commandIDs(c.defaultCommands())
 		require.Contains(t, ids, "disable_yolo_skip_merge")
 		require.NotContains(t, ids, "enable_yolo_skip_merge")
@@ -329,7 +331,6 @@ func TestDefaultCommands_YoloSkipMergeGating(t *testing.T) {
 	t.Run("currently requiring approval shows only enable", func(t *testing.T) {
 		t.Parallel()
 		c := newCommandsForDefaults(t, nil, false, nil, nil)
-		c.com.Workspace.(*configWorkspace).yoloSkipMerge = false
 		ids := commandIDs(c.defaultCommands())
 		require.Contains(t, ids, "enable_yolo_skip_merge")
 		require.NotContains(t, ids, "disable_yolo_skip_merge")

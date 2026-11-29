@@ -12,7 +12,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/env"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
-	"github.com/NaturalSelect/angela/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -21,8 +20,6 @@ import (
 // setEnvTestWorkspace keeps the variables in a map, so the dialog tests
 // never touch the real process environment.
 type setEnvTestWorkspace struct {
-	workspace.Workspace
-
 	vars   map[string]string
 	setErr error
 }
@@ -53,7 +50,7 @@ func (w *setEnvTestWorkspace) SessionEnvNames() []string {
 func newTestSetEnv(t *testing.T, ws *setEnvTestWorkspace) *SetEnv {
 	t.Helper()
 	s := styles.CharmtonePantera()
-	return NewSetEnv(&common.Common{Styles: &s, Workspace: ws})
+	return NewSetEnv(&common.Common{Styles: &s}, ws)
 }
 
 func typeInto(d *SetEnv, text string) {

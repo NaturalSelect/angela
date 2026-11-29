@@ -40,9 +40,15 @@ const (
 // OAuthID is the identifier for the model selection dialog.
 const OAuthID = "oauth"
 
+// OAuthTokenStore saves a provider's OAuth credential.
+type OAuthTokenStore interface {
+	SetProviderAPIKey(scope config.Scope, providerID string, apiKey any) error
+}
+
 // OAuth handles the OAuth flow authentication.
 type OAuth struct {
 	com          *common.Common
+	store        OAuthTokenStore
 	isOnboarding bool
 
 	provider      catwalk.Provider
@@ -77,6 +83,7 @@ var _ Dialog = (*OAuth)(nil)
 // newOAuth creates a new device flow component.
 func newOAuth(
 	com *common.Common,
+	store OAuthTokenStore,
 	isOnboarding bool,
 	provider catwalk.Provider,
 	model config.SelectedModel,
@@ -87,6 +94,7 @@ func newOAuth(
 
 	m := OAuth{}
 	m.com = com
+	m.store = store
 	m.isOnboarding = isOnboarding
 	m.provider = provider
 	m.model = model
@@ -448,12 +456,12 @@ func (m *OAuth) saveCredential() tea.Cmd {
 	// Capture the fields the command needs so it does not race with
 	// dialog state.
 	var (
-		com      = m.com
+		store    = m.store
 		provider = m.provider
 		token    = m.token
 	)
 	return func() tea.Msg {
-		if err := com.Workspace.SetProviderAPIKey(config.ScopeGlobal, string(provider.ID), token); err != nil {
+		if err := store.SetProviderAPIKey(config.ScopeGlobal, string(provider.ID), token); err != nil {
 			return oauthSaveErrMsg{err: fmt.Errorf("failed to save API key: %w", err)}
 		}
 		return oauthSaveDoneMsg{}

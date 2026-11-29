@@ -5,9 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -57,10 +55,8 @@ type EditResponseMetadata struct {
 var editDescription string
 
 type editContext struct {
-	ctx         context.Context
-	files       history.Service
-	filetracker filetracker.Service
-	workingDir  string
+	ctx context.Context
+	fileCommitter
 }
 
 type editTool struct {
@@ -113,7 +109,7 @@ func (t *editTool) plan(ctx context.Context, params EditParams) Plan {
 	}
 
 	filePath := filepathext.SmartJoin(t.workingDir, params.FilePath)
-	edit := editContext{ctx, t.files, t.filetracker, t.workingDir}
+	edit := editContext{ctx, fileCommitter{t.files, t.filetracker}}
 
 	switch {
 	case params.OldString == "":
@@ -181,22 +177,9 @@ func (t *editTool) planCreateNewFile(edit editContext, filePath, content string)
 		},
 		Refusal: metadata,
 		Apply: func(ctx context.Context) Result {
-			// Creating the parent directories belongs here rather than
-			// in planning: a refused edit must leave no trace.
-			if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
-				return FailErr("failed to create parent directories", err)
+			if err := edit.commit(ctx, sessionID, filePath, "", content); err != nil {
+				return Fail(err.Error())
 			}
-			if err := os.WriteFile(filePath, []byte(content), 0o644); err != nil {
-				return FailErr("failed to write file", err)
-			}
-
-			if _, err := t.files.Create(ctx, sessionID, filePath, ""); err != nil {
-				return FailErr("error creating file history", err)
-			}
-			if _, err := t.files.CreateVersion(ctx, sessionID, filePath, content); err != nil {
-				slog.Error("Error creating file history version", "error", err)
-			}
-			t.filetracker.RecordRead(ctx, sessionID, filePath)
 
 			return FromResponse(t.finish(ctx, filePath, "File created: "+filePath, metadata))
 		},
@@ -261,9 +244,7 @@ func (t *editTool) planRewrite(edit editContext, r rewrite) Plan {
 			Removals:   removals,
 		},
 		Apply: func(ctx context.Context) Result {
-			applyCtx := edit
-			applyCtx.ctx = ctx
-			if err := commitFileChange(applyCtx, sessionID, r.filePath, oldContent, writeContent); err != nil {
+			if err := edit.commit(ctx, sessionID, r.filePath, oldContent, writeContent); err != nil {
 				return Fail(err.Error())
 			}
 			return FromResponse(t.finish(
@@ -335,35 +316,6 @@ func notFoundError(content, old string) error {
 		msg += "\n\n" + hint
 	}
 	return errors.New(msg)
-}
-
-// commitFileChange writes newContent to filePath, updates the file history,
-// and records the read in the file tracker. Callers must convert line endings
-// before calling this function.
-func commitFileChange(edit editContext, sessionID, filePath, oldContent, newContent string) error {
-	if err := os.WriteFile(filePath, []byte(newContent), 0o644); err != nil {
-		return fmt.Errorf("failed to write file: %w", err)
-	}
-
-	file, err := edit.files.GetByPathAndSession(edit.ctx, filePath, sessionID)
-	if err != nil {
-		_, err = edit.files.Create(edit.ctx, sessionID, filePath, oldContent)
-		if err != nil {
-			return fmt.Errorf("error creating file history: %w", err)
-		}
-	}
-	if file.Content != oldContent {
-		// User manually changed the content; store an intermediate version.
-		if _, err := edit.files.CreateVersion(edit.ctx, sessionID, filePath, oldContent); err != nil {
-			slog.Error("Error creating file history version", "error", err)
-		}
-	}
-	if _, err := edit.files.CreateVersion(edit.ctx, sessionID, filePath, newContent); err != nil {
-		slog.Error("Error creating file history version", "error", err)
-	}
-
-	edit.filetracker.RecordRead(edit.ctx, sessionID, filePath)
-	return nil
 }
 
 // loadExistingFile reads a file for an in-place edit. ok is false when

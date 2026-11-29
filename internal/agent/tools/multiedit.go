@@ -4,9 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"charm.land/fantasy"
@@ -123,7 +121,7 @@ func (t *multiEditTool) plan(ctx context.Context, params MultiEditParams) Plan {
 		return settled(Fail(err.Error()))
 	}
 
-	edit := editContext{ctx, t.files, t.filetracker, t.workingDir}
+	edit := editContext{ctx, fileCommitter{t.files, t.filetracker}}
 	if params.Edits[0].OldString == "" {
 		return t.planWithCreation(edit, params)
 	}
@@ -206,22 +204,9 @@ func (t *multiEditTool) planWithCreation(edit editContext, params MultiEditParam
 		},
 		Refusal: metadata,
 		Apply: func(ctx context.Context) Result {
-			// Creating the parent directories belongs here rather than
-			// in planning: a refused edit must leave no trace.
-			if err := os.MkdirAll(filepath.Dir(params.FilePath), 0o755); err != nil {
-				return FailErr("failed to create parent directories", err)
+			if err := edit.commit(ctx, sessionID, params.FilePath, "", currentContent); err != nil {
+				return Fail(err.Error())
 			}
-			if err := os.WriteFile(params.FilePath, []byte(currentContent), 0o644); err != nil {
-				return FailErr("failed to write file", err)
-			}
-
-			if _, err := t.files.Create(ctx, sessionID, params.FilePath, ""); err != nil {
-				return FailErr("error creating file history", err)
-			}
-			if _, err := t.files.CreateVersion(ctx, sessionID, params.FilePath, currentContent); err != nil {
-				slog.Error("Error creating file history version", "error", err)
-			}
-			t.filetracker.RecordRead(ctx, sessionID, params.FilePath)
 
 			message := fmt.Sprintf("File created with %d edits: %s", len(params.Edits), params.FilePath)
 			if len(failedEdits) > 0 {
@@ -285,9 +270,7 @@ func (t *multiEditTool) planExistingFile(edit editContext, params MultiEditParam
 		},
 		Refusal: metadata,
 		Apply: func(ctx context.Context) Result {
-			applyCtx := edit
-			applyCtx.ctx = ctx
-			if err := commitFileChange(applyCtx, sessionID, params.FilePath, oldContent, writeContent); err != nil {
+			if err := edit.commit(ctx, sessionID, params.FilePath, oldContent, writeContent); err != nil {
 				return Fail(err.Error())
 			}
 

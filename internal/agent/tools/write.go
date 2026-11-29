@@ -4,9 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -169,31 +167,10 @@ func (t *writeTool) apply(
 	filePath, sessionID, oldContent string,
 	metadata WriteResponseMetadata,
 ) Result {
-	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
-		return FailErr("error creating directory", err)
+	c := fileCommitter{t.files, t.filetracker}
+	if err := c.commit(ctx, sessionID, filePath, oldContent, params.Content); err != nil {
+		return Fail(err.Error())
 	}
-
-	if err := os.WriteFile(filePath, []byte(params.Content), 0o644); err != nil {
-		return FailErr("error writing file", err)
-	}
-
-	file, err := t.files.GetByPathAndSession(ctx, filePath, sessionID)
-	if err != nil {
-		if _, err := t.files.Create(ctx, sessionID, filePath, oldContent); err != nil {
-			return FailErr("error creating file history", err)
-		}
-	}
-	if file.Content != oldContent {
-		// The user changed the file behind us; keep what they had.
-		if _, err := t.files.CreateVersion(ctx, sessionID, filePath, oldContent); err != nil {
-			slog.Error("Error creating file history version", "error", err)
-		}
-	}
-	if _, err := t.files.CreateVersion(ctx, sessionID, filePath, params.Content); err != nil {
-		slog.Error("Error creating file history version", "error", err)
-	}
-
-	t.filetracker.RecordRead(ctx, sessionID, filePath)
 
 	notifyLSPs(ctx, t.lspManager, params.FilePath)
 

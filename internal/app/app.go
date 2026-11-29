@@ -16,7 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"charm.land/fantasy"
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
@@ -79,7 +78,7 @@ type App struct {
 	reloadMu        sync.Mutex
 	serviceEventsWG *sync.WaitGroup
 	eventsCtx       context.Context
-	events          *pubsub.Broker[tea.Msg]
+	events          *pubsub.Broker[any]
 	tuiWG           *sync.WaitGroup
 
 	// global context and cleanup functions
@@ -206,7 +205,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 
 		config: store,
 
-		events:             pubsub.NewBroker[tea.Msg](),
+		events:             pubsub.NewBroker[any](),
 		serviceEventsWG:    &sync.WaitGroup{},
 		tuiWG:              &sync.WaitGroup{},
 		agentNotifications: pubsub.NewBroker[notify.Notification](),
@@ -321,13 +320,13 @@ func (app *App) Store() *config.ConfigStore {
 
 // Events returns a per-caller subscription channel for application events.
 // Each caller receives its own channel; all callers receive every event.
-func (app *App) Events(ctx context.Context) <-chan pubsub.Event[tea.Msg] {
+func (app *App) Events(ctx context.Context) <-chan pubsub.Event[any] {
 	return app.events.Subscribe(ctx)
 }
 
 // SendEvent publishes a message to all event subscribers.
-func (app *App) SendEvent(msg tea.Msg) {
-	app.events.Publish(pubsub.UpdatedEvent, msg)
+func (app *App) SendEvent(event any) {
+	app.events.Publish(pubsub.UpdatedEvent, event)
 }
 
 // AgentNotifications returns the broker for agent notification events.
@@ -692,7 +691,7 @@ func setupSubscriber[T any](
 	wg *sync.WaitGroup,
 	name string,
 	subscriber func(context.Context) <-chan pubsub.Event[T],
-	broker *pubsub.Broker[tea.Msg],
+	broker *pubsub.Broker[any],
 ) {
 	// Subscribe synchronously, before the forwarding loop starts on
 	// its own goroutine. If Subscribe ran inside that goroutine
@@ -714,9 +713,9 @@ func setupSubscriber[T any](
 				}
 				// NOTE: Keep tool announcements and results in the same FIFO at both hops.
 				if m, ok := any(event.Payload).(message.Message); ok && event.Type != pubsub.DeletedEvent && m.HasToolParts() {
-					broker.PublishReliable(ctx, pubsub.UpdatedEvent, tea.Msg(event))
+					broker.PublishReliable(ctx, pubsub.UpdatedEvent, event)
 				} else {
-					broker.Publish(pubsub.UpdatedEvent, tea.Msg(event))
+					broker.Publish(pubsub.UpdatedEvent, event)
 				}
 			case <-ctx.Done():
 				slog.Debug("Subscription cancelled", "name", name)
@@ -732,7 +731,7 @@ func setupSubscriberMustDeliver[T any](
 	wg *sync.WaitGroup,
 	name string,
 	subscriber func(context.Context) <-chan pubsub.Event[T],
-	broker *pubsub.Broker[tea.Msg],
+	broker *pubsub.Broker[any],
 ) {
 	// Subscribe synchronously; see setupSubscriber for why this must
 	// not happen inside the goroutine below.
@@ -748,9 +747,9 @@ func setupSubscriberMustDeliver[T any](
 				switch any(event.Payload).(type) {
 				case permission.PermissionRequest, permission.PermissionNotification,
 					question.Request, question.Notification:
-					broker.PublishReliable(ctx, pubsub.UpdatedEvent, tea.Msg(event))
+					broker.PublishReliable(ctx, pubsub.UpdatedEvent, event)
 				default:
-					broker.PublishMustDeliver(ctx, pubsub.UpdatedEvent, tea.Msg(event))
+					broker.PublishMustDeliver(ctx, pubsub.UpdatedEvent, event)
 				}
 			case <-ctx.Done():
 				slog.Debug("Subscription cancelled", "name", name)
@@ -822,11 +821,11 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 	return nil
 }
 
-// Subscribe sends events to the TUI as tea.Msgs.
-func (app *App) Subscribe(program *tea.Program) {
-	defer log.RecoverPanic("app.Subscribe", func() {
+// ForwardEvents delivers events until shutdown and calls abort on panic.
+func (app *App) ForwardEvents(deliver func(event any), abort func()) {
+	defer log.RecoverPanic("app.ForwardEvents", func() {
 		slog.Info("TUI subscription panic: attempting graceful shutdown")
-		program.Quit()
+		abort()
 	})
 
 	app.tuiWG.Add(1)
@@ -844,7 +843,7 @@ func (app *App) Subscribe(program *tea.Program) {
 	// event nobody subscribed to is gone, so the header would stay blank
 	// until the selection next moved.
 	if app.editorContext != nil {
-		program.Send(pubsub.Event[editorcontext.Snapshot]{Type: pubsub.UpdatedEvent, Payload: app.editorContext.Snapshot()})
+		deliver(pubsub.Event[editorcontext.Snapshot]{Type: pubsub.UpdatedEvent, Payload: app.editorContext.Snapshot()})
 	}
 	for {
 		select {
@@ -856,7 +855,7 @@ func (app *App) Subscribe(program *tea.Program) {
 				slog.Debug("TUI message channel closed")
 				return
 			}
-			program.Send(ev.Payload)
+			deliver(ev.Payload)
 		}
 	}
 }

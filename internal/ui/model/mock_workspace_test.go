@@ -14,7 +14,6 @@ import (
 	reflect "reflect"
 	time "time"
 
-	tea "charm.land/bubbletea/v2"
 	tools "github.com/NaturalSelect/angela/internal/agent/tools"
 	mcp "github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	commands "github.com/NaturalSelect/angela/internal/commands"
@@ -1415,18 +1414,6 @@ func (m *MockWorkspace) Shutdown() {
 func (mr *MockWorkspaceMockRecorder) Shutdown() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Shutdown", reflect.TypeOf((*MockWorkspace)(nil).Shutdown))
-}
-
-// Subscribe mocks base method.
-func (m *MockWorkspace) Subscribe(program *tea.Program) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "Subscribe", program)
-}
-
-// Subscribe indicates an expected call of Subscribe.
-func (mr *MockWorkspaceMockRecorder) Subscribe(program any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Subscribe", reflect.TypeOf((*MockWorkspace)(nil).Subscribe), program)
 }
 
 // Undo mocks base method.

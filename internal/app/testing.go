@@ -4,7 +4,6 @@ import (
 	"context"
 	"sync"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/permission"
@@ -33,7 +32,7 @@ func NewForTest(ctx context.Context) *App {
 		Permissions:        permission.NewPermissionService("", permission.ModeManual, nil),
 		Questions:          question.NewService(),
 		globalCtx:          ctx,
-		events:             pubsub.NewBroker[tea.Msg](),
+		events:             pubsub.NewBroker[any](),
 		serviceEventsWG:    &sync.WaitGroup{},
 		tuiWG:              &sync.WaitGroup{},
 		agentNotifications: pubsub.NewBroker[notify.Notification](),

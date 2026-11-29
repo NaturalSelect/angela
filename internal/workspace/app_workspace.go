@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/agent"
 	agenttools "github.com/NaturalSelect/angela/internal/agent/tools"
 	mcptools "github.com/NaturalSelect/angela/internal/agent/tools/mcp"
@@ -768,13 +767,13 @@ func (w *AppWorkspace) SessionEnvNames() []string {
 
 // -- Lifecycle --
 
-func (w *AppWorkspace) Subscribe(program *tea.Program) {
-	w.app.Subscribe(program)
+func (w *AppWorkspace) ForwardEvents(deliver func(event any), abort func()) {
+	w.app.ForwardEvents(deliver, abort)
 }
 
 // NOTE: Each call gets its own subscription, and the channel closes when ctx
 // ends.
-func (w *AppWorkspace) Events(ctx context.Context) <-chan pubsub.Event[tea.Msg] {
+func (w *AppWorkspace) Events(ctx context.Context) <-chan pubsub.Event[any] {
 	return w.app.Events(ctx)
 }
 

@@ -101,9 +101,9 @@ func TestNew_FollowsTheVSCodeWindowOnlyWhenAsked(t *testing.T) {
 	}
 }
 
-// TestApp_Subscribe_SendsTheCurrentEditorFirst pins that a TUI that starts
-// listening after the tracker connected still learns what the window shows.
-func TestApp_Subscribe_SendsTheCurrentEditorFirst(t *testing.T) {
+// A TUI that starts listening after the tracker connected still learns
+// what the window shows.
+func TestApp_ForwardEvents_SendsTheCurrentEditorFirst(t *testing.T) {
 	t.Parallel()
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -123,7 +123,7 @@ func TestApp_Subscribe_SendsTheCurrentEditorFirst(t *testing.T) {
 		_, err := program.Run()
 		runDone <- err
 	}()
-	go app.Subscribe(program)
+	go app.ForwardEvents(func(event any) { program.Send(event) }, program.Quit)
 
 	require.Eventually(t, func() bool {
 		for {

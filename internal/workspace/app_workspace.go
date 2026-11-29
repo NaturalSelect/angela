@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"maps"
 	"sync"
@@ -631,6 +632,14 @@ func (w *AppWorkspace) ReadSkill(_ context.Context, skillID string) ([]byte, ski
 
 func (w *AppWorkspace) MCPGetStates() map[string]mcptools.ClientInfo {
 	return w.app.MCPClients.GetStates()
+}
+
+func (w *AppWorkspace) MCPWaitForInit(ctx context.Context) error {
+	return w.app.MCPClients.WaitForInit(ctx)
+}
+
+func (w *AppWorkspace) MCPListResources() iter.Seq2[string, []*mcptools.Resource] {
+	return w.app.MCPClients.Resources()
 }
 
 func (w *AppWorkspace) ReadMCPResource(ctx context.Context, name, uri string) ([]MCPResourceContents, error) {

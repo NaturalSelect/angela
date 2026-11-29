@@ -11,6 +11,7 @@ package model
 
 import (
 	context "context"
+	iter "iter"
 	reflect "reflect"
 	time "time"
 
@@ -888,6 +889,20 @@ func (mr *MockWorkspaceMockRecorder) MCPGetStates() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MCPGetStates", reflect.TypeOf((*MockWorkspace)(nil).MCPGetStates))
 }
 
+// MCPListResources mocks base method.
+func (m *MockWorkspace) MCPListResources() iter.Seq2[string, []*mcp.Resource] {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MCPListResources")
+	ret0, _ := ret[0].(iter.Seq2[string, []*mcp.Resource])
+	return ret0
+}
+
+// MCPListResources indicates an expected call of MCPListResources.
+func (mr *MockWorkspaceMockRecorder) MCPListResources() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MCPListResources", reflect.TypeOf((*MockWorkspace)(nil).MCPListResources))
+}
+
 // MCPPendingAuth mocks base method.
 func (m *MockWorkspace) MCPPendingAuth() []mcp.PendingAuthServer {
 	m.ctrl.T.Helper()
@@ -900,6 +915,20 @@ func (m *MockWorkspace) MCPPendingAuth() []mcp.PendingAuthServer {
 func (mr *MockWorkspaceMockRecorder) MCPPendingAuth() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MCPPendingAuth", reflect.TypeOf((*MockWorkspace)(nil).MCPPendingAuth))
+}
+
+// MCPWaitForInit mocks base method.
+func (m *MockWorkspace) MCPWaitForInit(ctx context.Context) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MCPWaitForInit", ctx)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MCPWaitForInit indicates an expected call of MCPWaitForInit.
+func (mr *MockWorkspaceMockRecorder) MCPWaitForInit(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MCPWaitForInit", reflect.TypeOf((*MockWorkspace)(nil).MCPWaitForInit), ctx)
 }
 
 // MarkProjectInitialized mocks base method.

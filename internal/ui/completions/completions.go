@@ -2,6 +2,7 @@ package completions
 
 import (
 	"cmp"
+	"iter"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -77,6 +78,8 @@ type Completions struct {
 	focusedStyle lipgloss.Style
 	matchStyle   lipgloss.Style
 
+	listResources func() iter.Seq2[string, []*mcp.Resource]
+
 	allItems []list.FilterableItem
 	filtered []list.FilterableItem
 }
@@ -108,17 +111,18 @@ var namePriorityRules = []namePriorityRule{
 }
 
 // New creates a new completions component.
-func New(normalStyle, focusedStyle, matchStyle lipgloss.Style) *Completions {
+func New(normalStyle, focusedStyle, matchStyle lipgloss.Style, listResources func() iter.Seq2[string, []*mcp.Resource]) *Completions {
 	l := list.NewFilterableList()
 	l.SetGap(0)
 	l.SetReverse(true)
 
 	return &Completions{
-		keyMap:       DefaultKeyMap(),
-		list:         l,
-		normalStyle:  normalStyle,
-		focusedStyle: focusedStyle,
-		matchStyle:   matchStyle,
+		listResources: listResources,
+		keyMap:        DefaultKeyMap(),
+		list:          l,
+		normalStyle:   normalStyle,
+		focusedStyle:  focusedStyle,
+		matchStyle:    matchStyle,
 	}
 }
 
@@ -161,7 +165,7 @@ func (c *Completions) Open(depth, limit int) tea.Cmd {
 			msg.Files = loadFiles(depth, limit)
 		})
 		wg.Go(func() {
-			msg.Resources = loadMCPResources()
+			msg.Resources = loadMCPResources(c.listResources())
 		})
 		wg.Wait()
 		return msg
@@ -504,9 +508,9 @@ func loadFiles(depth, limit int) []FileCompletionValue {
 	return result
 }
 
-func loadMCPResources() []ResourceCompletionValue {
+func loadMCPResources(listed iter.Seq2[string, []*mcp.Resource]) []ResourceCompletionValue {
 	var resources []ResourceCompletionValue
-	for mcpName, mcpResources := range mcp.Resources() {
+	for mcpName, mcpResources := range listed {
 		for _, r := range mcpResources {
 			resources = append(resources, ResourceCompletionValue{
 				MCPName:  mcpName,

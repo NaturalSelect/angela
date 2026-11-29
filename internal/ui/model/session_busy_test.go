@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/NaturalSelect/angela/internal/agent/notify"
+	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/lsp"
 	"github.com/NaturalSelect/angela/internal/message"
@@ -40,7 +42,7 @@ func newBusyUIWithWorkspace(ws workspace.Workspace) *UI {
 		status: NewStatus(com, nil),
 		header: newHeader(com),
 		completionPopup: completionPopup{
-			completions: completions.New(t.Completions.Normal, t.Completions.Focused, t.Completions.Match),
+			completions: completions.New(t.Completions.Normal, t.Completions.Focused, t.Completions.Match, ws.MCPListResources),
 		},
 		chat:     NewChat(com, config.ScrollbarDefault),
 		textarea: textarea.New(),
@@ -66,7 +68,8 @@ func newBusyUIWithWorkspace(ws workspace.Workspace) *UI {
 // session "s1", enough state for Update to run end to end. Config()
 // defaults to nil — reaching for config is usually the bug a test pins —
 // and WorkingDir() to "", since the render path reads it incidentally
-// (header.go, ui.go) in tests that have nothing to do with it. Every
+// (header.go, ui.go) in tests that have nothing to do with it. MCP is
+// initialized with no resources, as in a workspace without servers. Every
 // other method is left for each test to expect, since which calls
 // happen and how many times is exactly what these tests check: a call
 // this test never stubs fails immediately and names the method, which is
@@ -78,6 +81,8 @@ func newMockBusyUI(t *testing.T) (*UI, *MockWorkspace) {
 	ws := NewMockWorkspace(ctrl)
 	ws.EXPECT().Config().Return((*config.Config)(nil)).AnyTimes()
 	ws.EXPECT().WorkingDir().Return("").AnyTimes()
+	ws.EXPECT().MCPWaitForInit(gomock.Any()).Return(nil).AnyTimes()
+	ws.EXPECT().MCPListResources().Return(maps.All(map[string][]*mcp.Resource(nil))).AnyTimes()
 
 	return newBusyUIWithWorkspace(ws), ws
 }

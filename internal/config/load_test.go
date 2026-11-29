@@ -227,6 +227,15 @@ func TestLoadFromConfigPaths_InvalidJSON(t *testing.T) {
 		require.Contains(t, err.Error(), "bad.json")
 	})
 
+	t.Run("type error includes the loaded path", func(t *testing.T) {
+		t.Parallel()
+		bad := filepath.Join(t.TempDir(), "bad.json")
+		require.NoError(t, os.WriteFile(bad, []byte(`{"options":{"debug":"yes"}}`), 0o600))
+		_, _, _, err := loadFromConfigPaths(t.Context(), []string{bad})
+		require.ErrorContains(t, err, bad)
+		require.ErrorContains(t, err, "debug")
+	})
+
 	t.Run("skips missing and empty files", func(t *testing.T) {
 		t.Parallel()
 		tmpDir := t.TempDir()
@@ -1009,8 +1018,13 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 	t.Run("custom provider with models and discover_models:true merges discovered models", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/model/info" {
+				_, _ = io.WriteString(w, `{"data":[{"model_name":"chat","model_info":{"max_input_tokens":8192,"input_cost_per_token":0.000002}}]}`)
+				return
+			}
 			_, _ = w.Write([]byte(`{"data": [
 				{"id": "existing-model", "object": "model"},
+				{"id": "chat", "object": "model"},
 				{"id": "discovered-model", "object": "model"}
 			]}`))
 		}))
@@ -1022,8 +1036,10 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				"custom": {
 					APIKey:  "test-key",
 					BaseURL: server.URL + "/v1",
+					Type:    "litellm",
 					Models: []ProviderModel{
-						{Model: catwalk.Model{ID: "existing-model", Name: "My Custom Name", ContextWindow: 200000}},
+						{Model: catwalk.Model{ID: "existing-model", Name: "My Custom Name", ContextWindow: 200000}, UseResponses: new(true)},
+						{Model: catwalk.Model{ID: "chat"}, UseResponses: new(false)},
 					},
 					AutoDiscoverModels: &discoverTrue,
 				},
@@ -1039,15 +1055,20 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		require.Equal(t, 1, cfg.Providers.Len())
 		p, exists := cfg.Providers.Get("custom")
 		require.True(t, exists)
-		require.Len(t, p.Models, 2)
+		require.Len(t, p.Models, 3)
 
 		// User-specified model keeps its custom fields.
 		require.Equal(t, "existing-model", p.Models[0].ID)
 		require.Equal(t, "My Custom Name", p.Models[0].Name)
 		require.Equal(t, int64(200000), p.Models[0].ContextWindow)
+		assert.Equal(t, new(true), p.Models[0].UseResponses)
+		assert.Equal(t, new(false), p.Models[1].UseResponses)
+		require.Equal(t, int64(8192), p.Models[1].ContextWindow)
+		require.Equal(t, 2.0, p.Models[1].CostPer1MIn)
 
 		// Discovered model is appended.
-		require.Equal(t, "discovered-model", p.Models[1].ID)
+		require.Equal(t, "discovered-model", p.Models[2].ID)
+		require.Nil(t, p.Models[2].UseResponses)
 	})
 
 	t.Run("custom provider with models and no discover_models uses only listed models", func(t *testing.T) {

@@ -858,7 +858,9 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 			return fmt.Errorf("invalid JSON in config file %s", workspacePath)
 		}
 		merged, mergeErr := loadFromBytes(append([][]byte{mustMarshalConfig(cfg)}, wsData))
-		if mergeErr == nil {
+		if mergeErr != nil {
+			slog.Warn("Skipping workspace config", "path", workspacePath, "error", mergeErr)
+		} else {
 			dataDir := cfg.Options.DataDirectory
 			*cfg = *merged
 			cfg.setDefaults(s.workingDir, dataDir)

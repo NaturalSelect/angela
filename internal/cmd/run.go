@@ -16,7 +16,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/anim"
 	"github.com/NaturalSelect/angela/internal/ui/spinner"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
-	"github.com/NaturalSelect/angela/internal/workspace"
 	"github.com/spf13/cobra"
 )
 
@@ -135,10 +134,8 @@ angela run --continue "Follow up on your last response"
 			logToStderr(debug)
 		}
 
-		appWs := ws.(*workspace.AppWorkspace)
-
 		if sessionID != "" {
-			sess, err := resolveSessionID(ctx, appWs.App().Sessions, sessionID)
+			sess, err := resolveSessionID(ctx, ws.App().Sessions, sessionID)
 			if err != nil {
 				return err
 			}
@@ -159,7 +156,7 @@ angela run --continue "Follow up on your last response"
 			}
 		}
 
-		final, err := appWs.App().RunNonInteractive(ctx, os.Stdout, prompt, largeModel, smallModel, newSpinner, sessionID, useLast)
+		final, err := ws.App().RunNonInteractive(ctx, os.Stdout, prompt, largeModel, smallModel, newSpinner, sessionID, useLast)
 		return saveRunResult(resultFile, final, err, cmd.ErrOrStderr())
 	},
 }

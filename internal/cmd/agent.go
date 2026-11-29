@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/NaturalSelect/angela/internal/config"
-	"github.com/NaturalSelect/angela/internal/workspace"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
 )
@@ -105,9 +104,7 @@ angela agent create --sandbox "Reviews Go code for concurrency bugs"`,
 		}
 		defer cleanup()
 
-		appWs := ws.(*workspace.AppWorkspace)
-
-		agent, path, err := appWs.App().AgentCoordinator.GenerateAgent(cmd.Context(), args[0])
+		agent, path, err := ws.GenerateAgent(cmd.Context(), args[0])
 		if err != nil {
 			return err
 		}

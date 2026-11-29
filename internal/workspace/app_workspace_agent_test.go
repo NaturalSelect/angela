@@ -46,6 +46,9 @@ func TestAppWorkspace_Agent_NilCoordinator(t *testing.T) {
 	_, err = fx.ws.AgentAskSideQuestion(t.Context(), "sess-1", "hi")
 	require.Error(t, err)
 
+	_, _, err = fx.ws.GenerateAgent(t.Context(), "generate an agent")
+	require.EqualError(t, err, "agent coordinator not initialized")
+
 	_, err = fx.ws.AgentGenerateCommitMessage(t.Context(), "sess-1", "diff --git a/x b/x")
 	require.Error(t, err)
 

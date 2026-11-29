@@ -14,6 +14,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/acp"
 	"github.com/NaturalSelect/angela/internal/acp/caelis"
 	"github.com/NaturalSelect/angela/internal/acp/protocol"
+	"github.com/NaturalSelect/angela/internal/workspace"
 )
 
 var acpCmd = &cobra.Command{
@@ -75,7 +76,11 @@ func init() {
 // runACP serves one editor connection until the editor closes its end.
 func runACP(ctx context.Context, in io.Reader, out io.Writer, base localWorkspaceOptions) error {
 	open := func(ctx context.Context, cwd string, caps acp.ClientCaps) (acp.Workspace, error) {
-		return openACPWorkspace(ctx, base, cwd, caps)
+		ws, err := openACPWorkspace(ctx, base, cwd, caps)
+		if err != nil {
+			return nil, err
+		}
+		return ws, nil
 	}
 
 	var served *acp.Agent
@@ -99,7 +104,7 @@ func runACP(ctx context.Context, in io.Reader, out io.Writer, base localWorkspac
 // remember one. A failure must therefore leave nothing behind that the retry
 // would trip over: a missing provider fails before anything starts, and a
 // failed build gives its database connection back to the pool.
-func openACPWorkspace(ctx context.Context, base localWorkspaceOptions, cwd string, caps acp.ClientCaps) (acp.Workspace, error) {
+func openACPWorkspace(ctx context.Context, base localWorkspaceOptions, cwd string, caps acp.ClientCaps) (*workspace.AppWorkspace, error) {
 	if err := os.Chdir(cwd); err != nil {
 		return nil, err
 	}
@@ -115,8 +120,5 @@ func openACPWorkspace(ctx context.Context, base localWorkspaceOptions, cwd strin
 	o.NoVSCodeDiff = true
 
 	ws, _, err := openLocalWorkspace(ctx, o)
-	if err != nil {
-		return nil, err
-	}
-	return ws, nil
+	return ws, err
 }

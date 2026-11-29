@@ -197,6 +197,27 @@ func TestProviders_HonorsDisableDefaultProviders(t *testing.T) {
 	require.Empty(t, providers)
 }
 
+func TestProviders_ToggleDefaultCatalog(t *testing.T) {
+	t.Setenv("ANGELA_CACHE_DIR", t.TempDir())
+	resetProviderState()
+	t.Cleanup(resetProviderState)
+
+	cfg := &Config{Options: &Options{DisableDefaultProviders: true, DisableProviderAutoUpdate: true}}
+	providers, err := Providers(cfg)
+	require.NoError(t, err)
+	require.Empty(t, providers)
+
+	cfg.Options.DisableDefaultProviders = false
+	providers, err = Providers(cfg)
+	require.NoError(t, err)
+	require.NotEmpty(t, providers)
+
+	cfg.Options.DisableDefaultProviders = true
+	providers, err = Providers(cfg)
+	require.NoError(t, err)
+	require.Empty(t, providers)
+}
+
 // TestCacheStore_ReplacesFileInsteadOfRewritingIt guards the property that
 // several Angela instances depend on: the provider cache is swapped into place
 // as a finished file, never truncated and refilled underneath a reader that is

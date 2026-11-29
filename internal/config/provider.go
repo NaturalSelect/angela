@@ -108,12 +108,13 @@ var catwalkSyncer = &catwalkSync{}
 // is not an error at all: the cached or embedded catalog is a sound answer, so
 // those are logged and the fallback is returned.
 func Providers(cfg *Config) ([]catwalk.Provider, error) {
+	if cfg.Options.DisableDefaultProviders {
+		return nil, nil
+	}
+
 	providerOnce.Do(func() {
+		// The first call that needs the catalog decides whether to refresh it.
 		autoupdate := !cfg.Options.DisableProviderAutoUpdate
-		customProvidersOnly := cfg.Options.DisableDefaultProviders
-		if customProvidersOnly {
-			return
-		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()

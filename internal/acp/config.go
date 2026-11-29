@@ -209,9 +209,9 @@ func parseConfigChange(current []protocol.ConfigOption, id, value string) (confi
 		return configChange{edit: config.ActiveAgentEdit{Model: &config.SelectedModel{Provider: provider, Model: model}}}, nil
 	case optVariant:
 		var stack config.VariantStack
-		switch {
-		case value == baselineVariant:
-		case value == opt.CurrentValue:
+		switch value {
+		case baselineVariant:
+		case opt.CurrentValue:
 			stack = config.ParseVariantStack(value)
 		default:
 			stack = config.VariantStack{value}

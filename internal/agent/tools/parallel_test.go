@@ -17,7 +17,6 @@ import (
 )
 
 func TestParallelToolCallsKeepResultsSeparate(t *testing.T) {
-	t.Parallel()
 	dir := t.TempDir()
 	const sessionID = "shared-session"
 	conn, err := db.Connect(t.Context(), t.TempDir())

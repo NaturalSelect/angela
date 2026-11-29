@@ -31,6 +31,7 @@ func (m *recordingMCPTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 }
 
 func TestMCPToolResultHistory(t *testing.T) {
+	t.Parallel()
 	const name = "history"
 	const text = "first line\nsecond line"
 	image := []byte{0x89, 0x50, 0x4e, 0x47}

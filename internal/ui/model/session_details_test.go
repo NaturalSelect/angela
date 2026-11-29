@@ -25,11 +25,11 @@ import (
 // are deliberately excluded: they are cheap local reads, not HTTP
 // round-trips, and were never part of the original sum either.
 type detailsSyncProbeCounts struct {
-	ready, agentBusy, queued, queueList, perm, active, lspState, lspDiag int
+	ready, agentBusy, queueList, perm, active, lspState, lspDiag int
 }
 
 func (c *detailsSyncProbeCounts) sum() int {
-	return c.ready + c.agentBusy + c.queued + c.queueList + c.perm + c.active + c.lspState + c.lspDiag
+	return c.ready + c.agentBusy + c.queueList + c.perm + c.active + c.lspState + c.lspDiag
 }
 
 // detailsMockWorkspace is the gomock twin of the old detailsWorkspace: enough
@@ -55,7 +55,6 @@ func detailsMockWorkspace(t *testing.T) (*MockWorkspace, *detailsSyncProbeCounts
 	ws.EXPECT().AgentIsBusy().DoAndReturn(func() bool { counts.agentBusy++; return false }).AnyTimes()
 	ws.EXPECT().AgentIsSessionBusy(gomock.Any()).Return(false).AnyTimes()
 	ws.EXPECT().AgentSessionStatus(gomock.Any()).Return(false, 0).AnyTimes()
-	ws.EXPECT().AgentQueuedPrompts(gomock.Any()).DoAndReturn(func(string) int { counts.queued++; return 0 }).AnyTimes()
 	ws.EXPECT().AgentQueuedPromptsList(gomock.Any()).DoAndReturn(func(string) []string { counts.queueList++; return nil }).AnyTimes()
 	ws.EXPECT().PermissionMode().DoAndReturn(func() permission.PermissionMode { counts.perm++; return permission.ModeManual }).AnyTimes()
 	ws.EXPECT().AgentActive(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, string) (workspace.ActiveAgent, error) {

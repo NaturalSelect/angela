@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
 
 	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openaicompat"
@@ -132,7 +131,7 @@ func (c *coordinator) imageSelection(cfg *config.Config, picks map[string]config
 // picks is fixed when the turn's tools are built, so a pick made while
 // the turn streams applies from the next turn, like any other agent's.
 func (c *coordinator) newImageClient(picks map[string]config.AgentModelPick) tools.ImageClientFactory {
-	return func(context.Context) (imagegen.Client, error) {
+	return func(ctx context.Context) (imagegen.Client, error) {
 		model, providerCfg, err := c.imageSelection(c.cfg.Config(), picks)
 		if err != nil {
 			return nil, err
@@ -141,14 +140,14 @@ func (c *coordinator) newImageClient(picks map[string]config.AgentModelPick) too
 		apiKey, _ := c.cfg.ProviderFieldResolver(providerCfg.ID, "api_key").ResolveValue(providerCfg.APIKey)
 		baseURL, _ := c.cfg.ProviderFieldResolver(providerCfg.ID, "base_url").ResolveValue(providerCfg.BaseURL)
 
-		return imagegen.New(imagegen.Endpoint{
+		return imagegen.New(ctx, imagegen.Endpoint{
 			ProviderID: providerCfg.ID,
 			Model:      model.Model,
 			BaseURL:    baseURL,
 			APIKey:     apiKey,
 			UserAgent:  userAgent,
-			Headers:    maps.Clone(providerCfg.ExtraHeaders),
+			Headers:    providerCfg.ExtraHeaders,
 			Timeout:    c.cfg.Config().Tools.Image.GetTimeout(),
-		}), nil
+		})
 	}
 }

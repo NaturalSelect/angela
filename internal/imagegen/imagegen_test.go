@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,6 +25,13 @@ func testEndpoint(model string, srv *httptest.Server, headers map[string]string)
 		APIKey:     "test-api-key",
 		Headers:    headers,
 	}
+}
+
+func newTestClient(t *testing.T, ep Endpoint) Client {
+	t.Helper()
+	client, err := New(t.Context(), ep)
+	require.NoError(t, err)
+	return client
 }
 
 // writeJSON writes v to w as a JSON body, mimicking the Images API.
@@ -45,24 +54,42 @@ func writeImageResponse(t *testing.T, w http.ResponseWriter, outputFormat, b64 s
 	})
 }
 
+func TestImageEmptyKeyDoesNotUseAmbientCredentials(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "unrelated-key")
+	_, err := New(t.Context(), Endpoint{})
+	require.EqualError(t, err, "imagegen: missing API key")
+}
+
+func TestImageBaseURLFromEnvironment(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeImageResponse(t, w, "png", "eA==")
+	}))
+	defer srv.Close()
+	t.Setenv("OPENAI_BASE_URL", srv.URL)
+	client := newTestClient(t, Endpoint{APIKey: "key"})
+	out, err := client.Generate(t.Context(), Request{Prompt: "x"})
+	require.NoError(t, err)
+	require.Equal(t, []byte("x"), out.Data)
+}
+
 func TestNew_DefaultsModelWhenEmpty(t *testing.T) {
 	t.Parallel()
 
-	client := New(Endpoint{APIKey: "key"})
+	client := newTestClient(t, Endpoint{APIKey: "key"})
 	require.Equal(t, DefaultModel, client.Model())
 }
 
 func TestNew_KeepsExplicitModel(t *testing.T) {
 	t.Parallel()
 
-	client := New(Endpoint{APIKey: "key", Model: "dall-e-3"})
+	client := newTestClient(t, Endpoint{APIKey: "key", Model: "dall-e-3"})
 	require.Equal(t, "dall-e-3", client.Model())
 }
 
 func TestNew_DefaultsTimeoutWhenUnset(t *testing.T) {
 	t.Parallel()
 
-	client := New(Endpoint{APIKey: "key"})
+	client := newTestClient(t, Endpoint{APIKey: "key"})
 	oc, ok := client.(*openaiClient)
 	require.True(t, ok)
 	require.Equal(t, DefaultRequestTimeout, oc.timeout)
@@ -71,7 +98,7 @@ func TestNew_DefaultsTimeoutWhenUnset(t *testing.T) {
 func TestNew_KeepsExplicitTimeout(t *testing.T) {
 	t.Parallel()
 
-	client := New(Endpoint{APIKey: "key", Timeout: 90 * time.Second})
+	client := newTestClient(t, Endpoint{APIKey: "key", Timeout: 90 * time.Second})
 	oc, ok := client.(*openaiClient)
 	require.True(t, ok)
 	require.Equal(t, 90*time.Second, oc.timeout)
@@ -104,12 +131,13 @@ func TestGenerate_HitsGenerationsEndpointWithAuthHeadersAndBody(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := New(testEndpoint("gpt-image-1", srv, map[string]string{"X-Custom-Header": "custom-value"}))
+	client := newTestClient(t, testEndpoint("gpt-image-1", srv, map[string]string{"X-Custom-Header": "custom-value"}))
 	out, err := client.Generate(t.Context(), Request{
 		Prompt:     "a cat wearing a hat",
 		Size:       "1024x1024",
 		Quality:    "high",
 		Background: "opaque",
+		Sources:    []Source{{Name: "ignored.png"}},
 	})
 	require.NoError(t, err)
 
@@ -147,15 +175,15 @@ func TestUserAgent(t *testing.T) {
 			},
 		},
 		{
-			name: "unset keeps the SDK default",
+			name: "unset uses the fantasy default",
 			want: func(t *testing.T, got string) {
-				require.Contains(t, got, "OpenAI/Go")
+				require.Contains(t, got, "Charm-Fantasy/")
 			},
 		},
 		{
 			name:      "configured header wins over the endpoint user agent",
 			userAgent: "Angela/test",
-			headers:   map[string]string{"User-Agent": "custom-agent"},
+			headers:   map[string]string{"user-agent": "custom-agent"},
 			want: func(t *testing.T, got string) {
 				require.Equal(t, "custom-agent", got)
 			},
@@ -174,7 +202,7 @@ func TestUserAgent(t *testing.T) {
 
 			ep := testEndpoint("gpt-image-1", srv, tt.headers)
 			ep.UserAgent = tt.userAgent
-			_, err := New(ep).Generate(t.Context(), Request{Prompt: "a cat"})
+			_, err := newTestClient(t, ep).Generate(t.Context(), Request{Prompt: "a cat"})
 			require.NoError(t, err)
 
 			tt.want(t, gotUA)
@@ -193,6 +221,7 @@ func TestGenerate_ResponseFormatOnlySetForDallE(t *testing.T) {
 		{"gpt-image-1", false},
 		{"gpt-image-1-mini", false},
 		{"gpt-image-1.5", false},
+		{"", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.model, func(t *testing.T) {
@@ -207,7 +236,7 @@ func TestGenerate_ResponseFormatOnlySetForDallE(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			client := New(testEndpoint(tt.model, srv, nil))
+			client := newTestClient(t, testEndpoint(tt.model, srv, nil))
 			_, err := client.Generate(t.Context(), Request{Prompt: "x"})
 			require.NoError(t, err)
 
@@ -235,10 +264,11 @@ func TestGenerate_MIMETypeFallsBackToSniffingWhenOutputFormatMissing(t *testing.
 	}))
 	defer srv.Close()
 
-	client := New(testEndpoint("gpt-image-1", srv, nil))
+	client := newTestClient(t, testEndpoint("gpt-image-1", srv, nil))
 	out, err := client.Generate(t.Context(), Request{Prompt: "x"})
 	require.NoError(t, err)
 	require.Equal(t, "image/png", out.MIMEType)
+	require.Empty(t, out.RevisedPrompt)
 }
 
 func TestGenerate_EmptyDataProducesError(t *testing.T) {
@@ -249,9 +279,10 @@ func TestGenerate_EmptyDataProducesError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := New(testEndpoint("gpt-image-1", srv, nil))
+	client := newTestClient(t, testEndpoint("gpt-image-1", srv, nil))
 	_, err := client.Generate(t.Context(), Request{Prompt: "x"})
-	require.Error(t, err)
+	require.ErrorContains(t, err, "imagegen: generate image:")
+	require.ErrorContains(t, err, "no image data")
 }
 
 func TestGenerate_EmptyB64JSONProducesError(t *testing.T) {
@@ -265,9 +296,9 @@ func TestGenerate_EmptyB64JSONProducesError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := New(testEndpoint("gpt-image-1", srv, nil))
+	client := newTestClient(t, testEndpoint("gpt-image-1", srv, nil))
 	_, err := client.Generate(t.Context(), Request{Prompt: "x"})
-	require.Error(t, err)
+	require.ErrorContains(t, err, "no image data")
 }
 
 func TestGenerate_InvalidBase64ProducesError(t *testing.T) {
@@ -281,9 +312,9 @@ func TestGenerate_InvalidBase64ProducesError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := New(testEndpoint("gpt-image-1", srv, nil))
+	client := newTestClient(t, testEndpoint("gpt-image-1", srv, nil))
 	_, err := client.Generate(t.Context(), Request{Prompt: "x"})
-	require.Error(t, err)
+	require.ErrorContains(t, err, "not valid base64")
 }
 
 func TestGenerate_RespectsCanceledContext(t *testing.T) {
@@ -294,12 +325,12 @@ func TestGenerate_RespectsCanceledContext(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := New(testEndpoint("gpt-image-1", srv, nil))
+	client := newTestClient(t, testEndpoint("gpt-image-1", srv, nil))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	_, err := client.Generate(ctx, Request{Prompt: "x"})
-	require.Error(t, err)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 func TestEdit_SingleSourceMultipartRequest(t *testing.T) {
@@ -329,6 +360,11 @@ func TestEdit_SingleSourceMultipartRequest(t *testing.T) {
 		require.NoError(t, r.ParseMultipartForm(10<<20))
 		gotPrompt = r.FormValue("prompt")
 		gotModel = r.FormValue("model")
+		require.Equal(t, "1024x1024", r.FormValue("size"))
+		require.Equal(t, "high", r.FormValue("quality"))
+		require.Equal(t, "transparent", r.FormValue("background"))
+		require.Equal(t, "1", r.FormValue("n"))
+		require.Equal(t, "v", r.Header.Get("X-Custom-Header"))
 
 		files := r.MultipartForm.File["image"]
 		require.Len(t, files, 1)
@@ -346,9 +382,12 @@ func TestEdit_SingleSourceMultipartRequest(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := New(testEndpoint("gpt-image-1", srv, map[string]string{"X-Custom-Header": "v"}))
+	client := newTestClient(t, testEndpoint("gpt-image-1", srv, map[string]string{"X-Custom-Header": "v"}))
 	out, err := client.Edit(t.Context(), Request{
-		Prompt: "add a hat",
+		Prompt:     "add a hat",
+		Size:       "1024x1024",
+		Quality:    "high",
+		Background: "transparent",
 		Sources: []Source{
 			{Name: "cat.png", MIMEType: "image/png", Data: srcBytes},
 		},
@@ -371,11 +410,12 @@ func TestEdit_SingleSourceMultipartRequest(t *testing.T) {
 func TestEdit_MultipleSourcesUseFileArrayField(t *testing.T) {
 	t.Parallel()
 
-	src1 := []byte("first source image")
-	src2 := []byte("second source image")
+	sources := make([]Source, 16)
+	for i := range sources {
+		sources[i] = Source{Name: fmt.Sprintf("%d.webp", i), MIMEType: "image/webp", Data: []byte{byte(i)}}
+	}
 	outB64 := base64.StdEncoding.EncodeToString([]byte("out"))
 
-	var gotFiles [][]byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.NoError(t, r.ParseMultipartForm(10<<20))
 
@@ -383,30 +423,28 @@ func TestEdit_MultipleSourcesUseFileArrayField(t *testing.T) {
 		// sent as repeated "image[]" fields.
 		require.Empty(t, r.MultipartForm.File["image"])
 		files := r.MultipartForm.File["image[]"]
-		require.Len(t, files, 2)
-		for _, fh := range files {
+		require.Len(t, files, len(sources))
+		for i, fh := range files {
+			require.Equal(t, sources[i].Name, fh.Filename)
+			require.Equal(t, sources[i].MIMEType, fh.Header.Get("Content-Type"))
 			f, err := fh.Open()
 			require.NoError(t, err)
 			b, err := io.ReadAll(f)
 			require.NoError(t, err)
 			require.NoError(t, f.Close())
-			gotFiles = append(gotFiles, b)
+			require.Equal(t, sources[i].Data, b)
 		}
 
 		writeImageResponse(t, w, "png", outB64)
 	}))
 	defer srv.Close()
 
-	client := New(testEndpoint("gpt-image-1", srv, nil))
+	client := newTestClient(t, testEndpoint("gpt-image-1", srv, nil))
 	_, err := client.Edit(t.Context(), Request{
-		Prompt: "combine these",
-		Sources: []Source{
-			{Name: "a.png", MIMEType: "image/png", Data: src1},
-			{Name: "b.png", MIMEType: "image/png", Data: src2},
-		},
+		Prompt:  "combine these",
+		Sources: sources,
 	})
 	require.NoError(t, err)
-	require.ElementsMatch(t, [][]byte{src1, src2}, gotFiles)
 }
 
 func TestEdit_ResponseFormatOnlySetForDallE(t *testing.T) {
@@ -434,7 +472,7 @@ func TestEdit_ResponseFormatOnlySetForDallE(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			client := New(testEndpoint(tt.model, srv, nil))
+			client := newTestClient(t, testEndpoint(tt.model, srv, nil))
 			_, err := client.Edit(t.Context(), Request{
 				Prompt:  "x",
 				Sources: []Source{{Name: "a.png", MIMEType: "image/png", Data: []byte("a")}},
@@ -452,9 +490,9 @@ func TestEdit_ResponseFormatOnlySetForDallE(t *testing.T) {
 func TestEdit_NoSourcesProducesError(t *testing.T) {
 	t.Parallel()
 
-	client := New(Endpoint{APIKey: "key", Model: "gpt-image-1"})
+	client := newTestClient(t, Endpoint{APIKey: "key", Model: "gpt-image-1"})
 	_, err := client.Edit(t.Context(), Request{Prompt: "x"})
-	require.Error(t, err)
+	require.EqualError(t, err, "imagegen: edit requires at least one source image")
 }
 
 func TestEdit_TooManySourcesProducesError(t *testing.T) {
@@ -465,9 +503,9 @@ func TestEdit_TooManySourcesProducesError(t *testing.T) {
 		sources[i] = Source{Name: "a.png", MIMEType: "image/png", Data: []byte("a")}
 	}
 
-	client := New(Endpoint{APIKey: "key", Model: "gpt-image-1"})
+	client := newTestClient(t, Endpoint{APIKey: "key", Model: "gpt-image-1"})
 	_, err := client.Edit(t.Context(), Request{Prompt: "x", Sources: sources})
-	require.Error(t, err)
+	require.EqualError(t, err, "imagegen: edit supports at most 16 source images, got 17")
 }
 
 func TestEdit_EmptyDataProducesError(t *testing.T) {
@@ -478,30 +516,74 @@ func TestEdit_EmptyDataProducesError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := New(testEndpoint("gpt-image-1", srv, nil))
+	client := newTestClient(t, testEndpoint("gpt-image-1", srv, nil))
 	_, err := client.Edit(t.Context(), Request{
 		Prompt:  "x",
 		Sources: []Source{{Name: "a.png", MIMEType: "image/png", Data: []byte("a")}},
 	})
-	require.Error(t, err)
+	require.ErrorContains(t, err, "imagegen: edit image:")
+	require.ErrorContains(t, err, "no image data")
 }
 
-func TestMimeForOutputFormat(t *testing.T) {
+func TestImageRequestTimeout(t *testing.T) {
 	t.Parallel()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
 
-	require.Equal(t, "image/png", mimeForOutputFormat("png"))
-	require.Equal(t, "image/jpeg", mimeForOutputFormat("jpeg"))
-	require.Equal(t, "image/webp", mimeForOutputFormat("webp"))
-	require.Empty(t, mimeForOutputFormat(""))
-	require.Empty(t, mimeForOutputFormat("unknown"))
+	ep := testEndpoint(DefaultModel, srv, nil)
+	ep.Timeout = 50 * time.Millisecond
+	client := newTestClient(t, ep)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := client.Generate(ctx, Request{Prompt: "x"})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, ctx.Err())
 }
 
-func TestIsDallE(t *testing.T) {
+func TestImageProviderError(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"message":"unsupported size"}}`)
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t, testEndpoint(DefaultModel, srv, nil))
+	_, err := client.Generate(t.Context(), Request{Prompt: "x"})
+	require.ErrorContains(t, err, "imagegen: generate image:")
+	var providerErr *fantasy.ProviderError
+	require.ErrorAs(t, err, &providerErr)
+	require.Equal(t, http.StatusBadRequest, providerErr.StatusCode)
+	require.Contains(t, string(providerErr.ResponseBody), "unsupported size")
+}
+
+func TestImageOutputMIMEType(t *testing.T) {
 	t.Parallel()
 
-	require.True(t, isDallE("dall-e-2"))
-	require.True(t, isDallE("dall-e-3"))
-	require.False(t, isDallE("gpt-image-1"))
-	require.False(t, isDallE("gpt-image-1-mini"))
-	require.False(t, isDallE(""))
+	for _, tt := range []struct{ format, want string }{
+		{"png", "image/png"},
+		{"jpeg", "image/jpeg"},
+		{"webp", "image/webp"},
+		{"", "image/jpeg"},
+		{"unknown", "image/jpeg"},
+	} {
+		t.Run(tt.format, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeImageResponse(t, w, tt.format, base64.StdEncoding.EncodeToString([]byte{0xff, 0xd8, 0xff}))
+			}))
+			defer srv.Close()
+			out, err := newTestClient(t, testEndpoint(DefaultModel, srv, nil)).Generate(t.Context(), Request{Prompt: "x"})
+			require.NoError(t, err)
+			require.Equal(t, tt.want, out.MIMEType)
+		})
+	}
 }

@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"charm.land/fantasy/providers/anthropic"
@@ -233,11 +236,21 @@ func TestImageToolsAvailableAlwaysReturnsAReason(t *testing.T) {
 // openai-compat provider is used here to also cover that provider
 // family alongside the plain "openai" type exercised elsewhere.
 func TestImageSelectionUsesConfiguredSlot(t *testing.T) {
+	requests := make(chan *http.Request, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[{"b64_json":"eA=="}],"output_format":"png"}`)
+	}))
+	defer srv.Close()
+
 	coord := newImageReadyCoordinator(t)
 	coord.cfg.Config().Providers.Set("gateway", config.ProviderConfig{
-		ID:     "gateway",
-		Type:   openaicompat.Name,
-		APIKey: "gateway-key",
+		ID:           "gateway",
+		Type:         openaicompat.Name,
+		APIKey:       "gateway-key",
+		BaseURL:      srv.URL + "/gateway/v1/chat/completions/",
+		ExtraHeaders: map[string]string{"User-Agent": "gateway-agent"},
 	})
 	coord.cfg.Config().Slots[config.SlotImage] = config.SelectedModel{
 		Provider: "gateway",
@@ -249,6 +262,16 @@ func TestImageSelectionUsesConfiguredSlot(t *testing.T) {
 	require.Equal(t, config.SelectedModel{Provider: "gateway", Model: "custom-image-model"}, model)
 	require.Equal(t, "gateway", providerCfg.ID)
 	require.Equal(t, openaicompat.Name, string(providerCfg.Type))
+
+	client, err := coord.newImageClient(nil)(t.Context())
+	require.NoError(t, err)
+	out, err := client.Generate(t.Context(), imagegen.Request{Prompt: "x"})
+	require.NoError(t, err)
+	require.Equal(t, []byte("x"), out.Data)
+	r := <-requests
+	require.Equal(t, "/gateway/v1/images/generations", r.URL.Path)
+	require.Equal(t, "Bearer gateway-key", r.Header.Get("Authorization"))
+	require.Equal(t, "gateway-agent", r.UserAgent())
 }
 
 // TestImageSelectionTreatsInheritedSlotAsUnset pins that the image

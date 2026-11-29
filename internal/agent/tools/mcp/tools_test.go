@@ -215,6 +215,10 @@ func TestRunTool_ContentVariants(t *testing.T) {
 			want:    ToolResult{Type: "text", Content: ""},
 		},
 		{
+			name: "empty content can still report failure",
+			want: ToolResult{Type: "text", IsError: true},
+		},
+		{
 			name:    "image content returns raw bytes and media type",
 			content: []mcp.Content{&mcp.ImageContent{Data: []byte{0x89, 0x50, 0x4E, 0x47}, MIMEType: "image/png"}},
 			want:    ToolResult{Type: "image", Content: "", Data: []byte{0x89, 0x50, 0x4E, 0x47}, MediaType: "image/png"},
@@ -235,9 +239,8 @@ func TestRunTool_ContentVariants(t *testing.T) {
 				}
 			})
 
-			content := tt.content
 			sess, _ := liveSessionWithHandler(t, "variant_tool", func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
-				return &mcp.CallToolResult{Content: content}, nil, nil
+				return &mcp.CallToolResult{Content: tt.content, IsError: tt.want.IsError}, nil, nil
 			})
 			sessions.Set(name, sess)
 			cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})

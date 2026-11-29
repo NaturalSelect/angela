@@ -40,7 +40,8 @@ internal/
   acp/                             Agent Client Protocol agent for editors (`angela acp`, stdio)
     protocol/                      Angela's own ACP types and ports (no SDK imports)
     caelis/                        The only package allowed to import the ACP SDK (depguard)
-  workspace/                       Workspace interface and its in-process AppWorkspace
+  workspace/                       Workspace interface the TUI consumes, and its in-process
+                                    AppWorkspace (acp and cmd declare or hold what they need)
   hookevents/                      Canonical hook event names (lets config and hooks share them
                                     without an import cycle)
   hooks/                           Hook engine: runs user shell commands on hook events
@@ -58,6 +59,10 @@ internal/
     shellscan/                     Shell command AST scanner for permission decisions
   sandbox/                         OS-level isolation for the process and the commands it runs
                                     (Landlock, Seatbelt, Docker detection)
+  containermcp/                    Runs MCP servers in Docker or Podman containers: resolves the
+                                    engine endpoint, translates `angela.json` or compose files
+                                    into a container group, opens a stdio session, and tells the
+                                    sandbox which engine socket to allow
   editorapproval/                  External-editor diff review, built on vscodemcp
   editorcontext/                   Tracks the active file, selection and recently active files of a
                                     VS Code window through a vscodemcp `Watch` session; feeds the
@@ -86,7 +91,8 @@ internal/
                                     (tool-output, webfetch, mcp-media, viewer) and the
                                     age-guarded sweep behind `angela vacuum`; writers take
                                     their folder names from here
-  history/                         Prompt history
+  history/                         Per-session file version history (the before and after
+                                    contents that undo and the file viewer read)
   projects/                        Recent projects tracking & persistence
   oauth/                           OAuth2 token models & credential persistence (Copilot, MCP)
   discover/                        Local LLM service auto-discovery (Ollama, LM Studio, etc.)
@@ -164,7 +170,11 @@ lib/
 - **UI boundary**: only `internal/ui/**` and `internal/cmd/**` may import
   `internal/ui`. Core packages stay UI-free; the `ui-boundary` depguard rule
   in `.golangci.yml` enforces it. `angela run` hands its spinner to
-  `app.RunNonInteractive` through `app.SpinnerFunc`.
+  `app.RunNonInteractive` through `app.SpinnerFunc`. Likewise,
+  `internal/app`, `internal/workspace` and `internal/acp` do not import
+  Bubble Tea (the `tea-boundary` rule); events travel as plain values and
+  `app.ForwardEvents` hands them to a callback that `internal/cmd` points at
+  the `tea.Program`.
 - **Hooks**: User-defined shell commands in `angela.json`
   that fire before tool execution. The engine (`internal/hooks/`) is
   independent of fantasy and agent — it takes inputs, runs commands,

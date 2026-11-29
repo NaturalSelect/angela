@@ -87,9 +87,9 @@ func FromSkillCatalog(entries []skills.CatalogEntry) []CustomCommand {
 }
 
 // LoadMCPPrompts loads custom commands from available MCP servers.
-func LoadMCPPrompts() ([]MCPPrompt, error) {
+func LoadMCPPrompts(clients *mcp.ClientSet) ([]MCPPrompt, error) {
 	var commands []MCPPrompt
-	for mcpName, prompts := range mcp.Prompts() {
+	for mcpName, prompts := range clients.Prompts() {
 		for _, prompt := range prompts {
 			key := mcpName + ":" + prompt.Name
 			var args []Argument
@@ -225,13 +225,13 @@ func isMarkdownFile(name string) bool {
 	return strings.HasSuffix(strings.ToLower(name), ".md")
 }
 
-func GetMCPPrompt(cfg *config.ConfigStore, clientID, promptID string, args map[string]string) (string, error) {
+func GetMCPPrompt(cfg *config.ConfigStore, clients *mcp.ClientSet, clientID, promptID string, args map[string]string) (string, error) {
 	// Create a context with timeout since tea.Cmd doesn't support context passing.
 	// The MCP client has its own timeout, but this provides an additional safeguard.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	result, err := mcp.GetPromptMessages(ctx, cfg, clientID, promptID, args)
+	result, err := clients.GetPromptMessages(ctx, cfg, clientID, promptID, args)
 	if err != nil {
 		return "", err
 	}

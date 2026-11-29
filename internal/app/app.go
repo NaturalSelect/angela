@@ -71,6 +71,7 @@ type App struct {
 	AgentCoordinator agent.Coordinator
 
 	LSPManager *lsp.Manager
+	MCPClients *mcp.ClientSet
 
 	Skills *skills.Manager
 
@@ -200,6 +201,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		FileTracker: fileTracker,
 		Images:      imageService,
 		LSPManager:  lsp.NewManager(store),
+		MCPClients:  mcp.NewClientSet(),
 		Skills:      skillsMgr,
 		Sandbox:     sandbox.New(store.Overrides().NoDockerSandbox),
 
@@ -244,8 +246,8 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	// Arm initialization synchronously before launching it so WaitForInit
 	// blocks for the in-flight init instead of racing the goroutine and
 	// returning before any MCP tools register.
-	mcp.ArmInit()
-	go mcp.Initialize(ctx, store)
+	app.MCPClients.ArmInit()
+	go app.MCPClients.Initialize(ctx, store)
 
 	// Start herdr integration when running inside a herdr pane.
 	app.herdrClient = herdr.Init()
@@ -262,7 +264,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	app.cleanupFuncs = append(
 		app.cleanupFuncs,
 		func(context.Context) error { return db.Release(dataDir) },
-		func(ctx context.Context) error { return mcp.Close(ctx) },
+		app.MCPClients.Close,
 	)
 
 	// TODO: remove the concept of agent config, most likely.
@@ -444,7 +446,7 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	// waits again for the same reason; doing it here too surfaces the failure
 	// before we create a session, and lets the UpdateModels below see every
 	// MCP tool.
-	if err := mcp.WaitForInit(ctx); err != nil {
+	if err := app.MCPClients.WaitForInit(ctx); err != nil {
 		return "", fmt.Errorf("failed to wait for MCP initialization: %w", err)
 	}
 
@@ -675,7 +677,7 @@ func (app *App) setupEvents() {
 	setupSubscriber(ctx, app.serviceEventsWG, "agent-notifications", app.agentNotifications.Subscribe, app.events)
 	setupSubscriberMustDeliver(ctx, app.serviceEventsWG, "run-completions", app.runCompletions.Subscribe, app.events)
 	// Subscribe before starting the loop, as in setupSubscriber.
-	mcpEvents := mcp.SubscribeEvents(ctx)
+	mcpEvents := app.MCPClients.SubscribeEvents(ctx)
 	app.serviceEventsWG.Go(func() {
 		for event := range mcpEvents {
 			app.refreshForMCPEvent(ctx, event.Payload)
@@ -705,11 +707,11 @@ func (app *App) refreshForMCPEvent(ctx context.Context, event mcp.Event) {
 			slog.Warn("Failed to refresh agent model after MCP state change", "name", event.Name, "error", err)
 		}
 	case mcp.EventPromptsListChanged:
-		mcp.RefreshPrompts(ctx, event.Name)
+		app.MCPClients.RefreshPrompts(ctx, event.Name)
 	case mcp.EventToolsListChanged:
-		mcp.RefreshTools(ctx, app.config, event.Name)
+		app.MCPClients.RefreshTools(ctx, app.config, event.Name)
 	case mcp.EventResourcesListChanged:
-		mcp.RefreshResources(ctx, event.Name)
+		app.MCPClients.RefreshResources(ctx, event.Name)
 	}
 }
 

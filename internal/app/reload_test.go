@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/stretchr/testify/require"
@@ -53,7 +54,7 @@ func newReloadFixture(t *testing.T) *reloadFixture {
 	_, err = mgr.Reload()
 	require.NoError(t, err)
 
-	fx.app = &App{config: store, Skills: mgr, globalCtx: t.Context()}
+	fx.app = &App{config: store, Skills: mgr, MCPClients: mcp.NewClientSet(), globalCtx: t.Context()}
 	return fx
 }
 
@@ -115,7 +116,8 @@ func TestApp_Reload_InvalidConfigChangesNothing(t *testing.T) {
 
 	writeReloadSkill(t, fx.skillsRoot, "beta")
 	require.NoError(t, os.WriteFile(
-		filepath.Join(fx.workDir, "angela.json"), []byte(`{"options": {"skills_paths":`), 0o600))
+		filepath.Join(fx.workDir, "angela.json"), []byte(`{"options": {"skills_paths":`), 0o600,
+	))
 
 	_, err := fx.app.Reload(t.Context())
 	require.Error(t, err)
@@ -142,7 +144,8 @@ func TestApp_ReloadForTool_ReturnsSummary(t *testing.T) {
 	require.Contains(t, summary, "Reloaded from disk.")
 
 	require.NoError(t, os.WriteFile(
-		filepath.Join(fx.workDir, "angela.json"), []byte(`not json`), 0o600))
+		filepath.Join(fx.workDir, "angela.json"), []byte(`not json`), 0o600,
+	))
 	_, err = fx.app.reloadForTool(t.Context())
 	require.Error(t, err)
 }

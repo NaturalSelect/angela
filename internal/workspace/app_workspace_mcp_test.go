@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	mcptools "github.com/NaturalSelect/angela/internal/agent/tools/mcp"
+	"github.com/NaturalSelect/angela/internal/app"
 	"github.com/NaturalSelect/angela/internal/config"
 )
 
@@ -49,20 +50,19 @@ func requireSettled(t *testing.T, ch <-chan struct{}) {
 	}
 }
 
-// NOTE: Not parallel, because newTestConfigStore calls t.Setenv and MCP state
-// is process-global.
+// NOTE: Not parallel, because newTestConfigStore calls t.Setenv.
 func TestAppWorkspace_AttachMCP_ConnectsAnHTTPServer(t *testing.T) {
 	const name = "editor-docs"
 	store := newTestConfigStore(t)
-	ws := NewAppWorkspace(nil, store)
+	ws := NewAppWorkspace(&app.App{MCPClients: mcptools.NewClientSet()}, store)
 
 	srv := httpMCPServer(t)
-	t.Cleanup(func() { _ = mcptools.DisableSingle(store, name) })
+	t.Cleanup(func() { _ = ws.MCPDisable(name) })
 	attachAndWait(t, ws, map[string]config.MCPConfig{
 		name: {Type: config.MCPHttp, URL: srv.URL},
 	})
 
-	info, ok := mcptools.GetState(name)
+	info, ok := ws.MCPGetStates()[name]
 	require.True(t, ok)
 	require.Equal(t, mcptools.StateConnected, info.State, "error: %v", info.Error)
 	require.Equal(t, 1, info.Counts.Tools)
@@ -74,16 +74,16 @@ func TestAppWorkspace_AttachMCP_ConnectsAnHTTPServer(t *testing.T) {
 func TestAppWorkspace_AttachMCP_KeepsARunningServerWhenAnotherConfigArrives(t *testing.T) {
 	const name = "editor-shared"
 	store := newTestConfigStore(t)
-	ws := NewAppWorkspace(nil, store)
+	ws := NewAppWorkspace(&app.App{MCPClients: mcptools.NewClientSet()}, store)
 
 	first := httpMCPServer(t)
 	other := httpMCPServer(t)
-	t.Cleanup(func() { _ = mcptools.DisableSingle(store, name) })
+	t.Cleanup(func() { _ = ws.MCPDisable(name) })
 
 	attachAndWait(t, ws, map[string]config.MCPConfig{
 		name: {Type: config.MCPHttp, URL: first.URL},
 	})
-	before, ok := mcptools.GetState(name)
+	before, ok := ws.MCPGetStates()[name]
 	require.True(t, ok)
 	require.Equal(t, mcptools.StateConnected, before.State, "error: %v", before.Error)
 
@@ -96,7 +96,7 @@ func TestAppWorkspace_AttachMCP_KeepsARunningServerWhenAnotherConfigArrives(t *t
 		require.NotContains(t, err.Error(), "private")
 	}
 
-	after, ok := mcptools.GetState(name)
+	after, ok := ws.MCPGetStates()[name]
 	require.True(t, ok)
 	require.Equal(t, mcptools.StateConnected, after.State)
 	require.Equal(t, first.URL, after.Config.URL, "the running server keeps its config")
@@ -106,7 +106,7 @@ func TestAppWorkspace_AttachMCP_KeepsARunningServerWhenAnotherConfigArrives(t *t
 
 func TestAppWorkspace_AttachMCP_EmptyFirstSessionCannotGainEditorTools(t *testing.T) {
 	t.Parallel()
-	ws := NewAppWorkspace(nil, config.NewTestStore(&config.Config{}))
+	ws := NewAppWorkspace(&app.App{MCPClients: mcptools.NewClientSet()}, config.NewTestStore(&config.Config{}))
 	attachAndWait(t, ws, nil)
 	_, err := ws.AttachMCP(t.Context(), map[string]config.MCPConfig{
 		"late": {Type: config.MCPHttp, URL: "http://example.invalid/mcp"},
@@ -118,16 +118,16 @@ func TestAppWorkspace_AttachMCP_EmptyFirstSessionCannotGainEditorTools(t *testin
 func TestAppWorkspace_AttachMCP_SameConfigAgainIsHarmless(t *testing.T) {
 	const name = "editor-again"
 	store := newTestConfigStore(t)
-	ws := NewAppWorkspace(nil, store)
+	ws := NewAppWorkspace(&app.App{MCPClients: mcptools.NewClientSet()}, store)
 
 	srv := httpMCPServer(t)
-	t.Cleanup(func() { _ = mcptools.DisableSingle(store, name) })
+	t.Cleanup(func() { _ = ws.MCPDisable(name) })
 	servers := map[string]config.MCPConfig{name: {Type: config.MCPHttp, URL: srv.URL}}
 
 	attachAndWait(t, ws, servers)
-	before, _ := mcptools.GetState(name)
+	before, _ := ws.MCPGetStates()[name]
 	attachAndWait(t, ws, servers)
-	after, _ := mcptools.GetState(name)
+	after, _ := ws.MCPGetStates()[name]
 
 	require.Equal(t, mcptools.StateConnected, after.State)
 	require.True(t, after.ConnectedAt.Equal(before.ConnectedAt), "the connection was not restarted")
@@ -162,8 +162,8 @@ func TestAppWorkspace_AttachMCP_ConcurrentConfigsStartOneServer(t *testing.T) {
 		sessions = 6
 	)
 	store := newTestConfigStore(t)
-	ws := NewAppWorkspace(nil, store)
-	t.Cleanup(func() { _ = mcptools.DisableSingle(store, name) })
+	ws := NewAppWorkspace(&app.App{MCPClients: mcptools.NewClientSet()}, store)
+	t.Cleanup(func() { _ = ws.MCPDisable(name) })
 
 	hits := make([]atomic.Int64, sessions)
 	urls := make([]string, sessions)
@@ -198,7 +198,7 @@ func TestAppWorkspace_AttachMCP_ConcurrentConfigsStartOneServer(t *testing.T) {
 	}
 	require.Equal(t, 1, accepted)
 
-	info, ok := mcptools.GetState(name)
+	info, ok := ws.MCPGetStates()[name]
 	require.True(t, ok)
 	require.Equal(t, mcptools.StateConnected, info.State, "error: %v", info.Error)
 	require.Equal(t, info.Config.URL, store.Config().MCP[name].URL, "the store and the running server agree")

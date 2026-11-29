@@ -111,19 +111,3 @@ func (clients *ClientSet) updateResources(name string, resources []*Resource) in
 	clients.allResources.Set(name, resources)
 	return len(resources)
 }
-
-func Resources() iter.Seq2[string, []*Resource] {
-	return defaultClients.Resources()
-}
-
-func ListResources(ctx context.Context, cfg *config.ConfigStore, name string) ([]*Resource, error) {
-	return defaultClients.ListResources(ctx, cfg, name)
-}
-
-func ReadResource(ctx context.Context, cfg *config.ConfigStore, name, uri string) ([]*ResourceContents, error) {
-	return defaultClients.ReadResource(ctx, cfg, name, uri)
-}
-
-func RefreshResources(ctx context.Context, name string) {
-	defaultClients.RefreshResources(ctx, name)
-}

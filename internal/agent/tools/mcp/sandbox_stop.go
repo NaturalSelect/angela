@@ -43,7 +43,3 @@ func (clients *ClientSet) StopContainerServers(cfg *config.ConfigStore, reason f
 	slices.Sort(stopped)
 	return stopped
 }
-
-func StopContainerServers(cfg *config.ConfigStore, reason func(name string) error) []string {
-	return defaultClients.StopContainerServers(cfg, reason)
-}

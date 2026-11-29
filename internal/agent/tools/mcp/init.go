@@ -64,8 +64,6 @@ func (s *ClientSession) Close() error {
 	return s.ClientSession.Close()
 }
 
-var defaultClients = NewClientSet()
-
 // ClientSet manages the MCP sessions and registries for one workspace.
 // Use NewClientSet to create an independent set.
 type ClientSet struct {
@@ -394,8 +392,8 @@ func (clients *ClientSet) WaitForInit(ctx context.Context) error {
 }
 
 // InitializeSingle initializes a single MCP client by name. Unlike
-// [Initialize]'s bulk startup pass, it always attempts to connect even if
-// the server's config marks it Disabled: callers use it for the runtime
+// [ClientSet.Initialize], it attempts to connect even if the server's
+// config marks it Disabled: callers use it for the runtime
 // MCP-enable action, whose entire purpose is to start a config-disabled
 // server for the current session without persisting the change.
 func (clients *ClientSet) InitializeSingle(ctx context.Context, name string, cfg *config.ConfigStore) error {
@@ -472,9 +470,9 @@ func (clients *ClientSet) PendingAuthMCPs(cfg *config.ConfigStore) []PendingAuth
 
 // BeginAuth starts the OAuth flow for a server in StateNeedsAuth but
 // suppresses opening a local browser; the caller is responsible for
-// surfacing the authorization URL (via [MCPAuthURL]) to the user. It returns
-// a finish function that must be called exactly once with the request
-// context: finish blocks until the flow completes and returns the result.
+// surfacing the authorization URL (via [ClientSet.MCPAuthURL]) to the user.
+// Call the returned finish function exactly once with the request context;
+// it blocks until the flow completes and returns the result.
 //
 // Only one browser-suppressed flow per server may be in progress. The
 // returned cancel function aborts the flow without waiting; use it when the
@@ -1533,60 +1531,4 @@ func stdioCheck(old *exec.Cmd, timeout time.Duration) error {
 		return nil
 	}
 	return fmt.Errorf("%w: %s", err, string(out))
-}
-
-func ArmInit() {
-	defaultClients.ArmInit()
-}
-
-func DisarmInit() {
-	defaultClients.DisarmInit()
-}
-
-func SubscribeEvents(ctx context.Context) <-chan pubsub.Event[Event] {
-	return defaultClients.SubscribeEvents(ctx)
-}
-
-func GetStates() map[string]ClientInfo {
-	return defaultClients.GetStates()
-}
-
-func GetState(name string) (ClientInfo, bool) {
-	return defaultClients.GetState(name)
-}
-
-func Close(ctx context.Context) error {
-	return defaultClients.Close(ctx)
-}
-
-func Initialize(ctx context.Context, cfg *config.ConfigStore) {
-	defaultClients.Initialize(ctx, cfg)
-}
-
-func WaitForInit(ctx context.Context) error {
-	return defaultClients.WaitForInit(ctx)
-}
-
-func InitializeSingle(ctx context.Context, name string, cfg *config.ConfigStore) error {
-	return defaultClients.InitializeSingle(ctx, name, cfg)
-}
-
-func AuthenticateMCP(ctx context.Context, cfg *config.ConfigStore, name string) error {
-	return defaultClients.AuthenticateMCP(ctx, cfg, name)
-}
-
-func MCPAuthURL(name string) string {
-	return defaultClients.MCPAuthURL(name)
-}
-
-func PendingAuthMCPs(cfg *config.ConfigStore) []PendingAuthServer {
-	return defaultClients.PendingAuthMCPs(cfg)
-}
-
-func BeginAuth(cfg *config.ConfigStore, name string) (finish func(ctx context.Context) error, cancel context.CancelFunc, err error) {
-	return defaultClients.BeginAuth(cfg, name)
-}
-
-func DisableSingle(cfg *config.ConfigStore, name string) error {
-	return defaultClients.DisableSingle(cfg, name)
 }

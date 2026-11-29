@@ -1,16 +1,16 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os/exec"
 	"path/filepath"
-	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/NaturalSelect/angela/internal/stagedcommit"
 )
 
 var errNothingStaged = errors.New("nothing staged to commit")
@@ -87,43 +87,23 @@ angela commit --max-diff-runes 100000`,
 // stagedDiff returns the output of `git diff --cached` run in dir, or
 // errNothingStaged when it is blank.
 func stagedDiff(ctx context.Context, dir string) (string, error) {
-	// NOTE: Outside a repository git reinterprets `diff --cached` as a
-	// no-index diff and prints its entire usage text, so check first.
-	probe := exec.CommandContext(ctx, "git", "rev-parse", "--is-inside-work-tree")
-	probe.Dir = dir
-	if err := probe.Run(); err != nil {
+	diff, err := stagedcommit.ReadDiff(ctx, func(ctx context.Context, args ...string) (string, error) {
+		return runGit(ctx, dir, args...)
+	})
+	switch {
+	case errors.Is(err, stagedcommit.ErrNotRepository):
 		return "", fmt.Errorf("%s is not inside a git repository", dir)
-	}
-
-	diffCmd := exec.CommandContext(ctx, "git", "diff", "--cached", "--no-color")
-	diffCmd.Dir = dir
-	var stderr bytes.Buffer
-	diffCmd.Stderr = &stderr
-
-	out, err := diffCmd.Output()
-	if err != nil {
-		detail := strings.TrimSpace(stderr.String())
-		if detail == "" {
-			detail = err.Error()
-		}
-		return "", fmt.Errorf("git diff --cached failed: %s", detail)
-	}
-
-	diff := strings.TrimSpace(string(out))
-	if diff == "" {
+	case errors.Is(err, stagedcommit.ErrNothingStaged):
 		return "", errNothingStaged
+	default:
+		return diff, err
 	}
-	return diff, nil
 }
 
 // commitStaged commits what is staged in dir with message, streaming git's
 // own output to stdout and stderr.
-//
-// NOTE: The message is passed as a single argv entry, so no shell ever sees
-// it. --no-verify matches /commit: record the staged diff as it stands
-// instead of running whatever hooks the repository wired into git.
 func commitStaged(ctx context.Context, dir, message string, stdout, stderr io.Writer) error {
-	commit := exec.CommandContext(ctx, "git", "commit", "-s", "--no-verify", "-m", message)
+	commit := exec.CommandContext(ctx, "git", stagedcommit.BuildCommitArgs(message)...)
 	commit.Dir = dir
 	commit.Stdout = stdout
 	commit.Stderr = stderr

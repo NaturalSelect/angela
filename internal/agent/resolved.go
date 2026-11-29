@@ -17,13 +17,14 @@ import (
 // agent would then silently rewrite what a running turn was using. A
 // turn now carries its own copy, so no other session can reach it.
 type resolvedAgent struct {
-	ID                 string
-	Name               string
-	Model              Model
-	Tools              []fantasy.AgentTool
-	SystemPrompt       string
-	SystemPromptPrefix string
-	MaxTokens          int64
+	ID                   string
+	Name                 string
+	Model                Model
+	Tools                []fantasy.AgentTool
+	SystemPrompt         string
+	SystemPromptPrefix   string
+	MaxTokens            int64
+	MaxParallelToolCalls int
 
 	// Host is the instance this turn was resolved from. Internal
 	// agents dispatched on the turn's behalf resolve through it, so
@@ -95,14 +96,15 @@ func (c *coordinator) resolveAgent(ctx context.Context, active config.ActiveAgen
 	providerCfg, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 
 	return resolvedAgent{
-		ID:                 agentCfg.ID,
-		Name:               agentCfg.Name,
-		Model:              model,
-		Tools:              tools,
-		SystemPrompt:       systemPrompt,
-		SystemPromptPrefix: providerCfg.SystemPromptPrefix,
-		MaxTokens:          maxTokensFor(agentCfg, model),
-		Host:               active,
+		ID:                   agentCfg.ID,
+		Name:                 agentCfg.Name,
+		Model:                model,
+		Tools:                tools,
+		SystemPrompt:         systemPrompt,
+		SystemPromptPrefix:   providerCfg.SystemPromptPrefix,
+		MaxTokens:            maxTokensFor(agentCfg, model),
+		MaxParallelToolCalls: c.cfg.Config().Options.MaxParallelToolCalls,
+		Host:                 active,
 		RebuildModel: func(ctx context.Context) (fantasy.LanguageModel, error) {
 			rebuilt, err := c.models().buildModel(ctx, active, isSubAgent)
 			if err != nil {

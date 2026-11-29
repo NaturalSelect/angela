@@ -11,6 +11,7 @@ Field reference. The procedure lives in `angela://skills/angela-config/SKILL.md`
 | `agent_paths`                  | array  | —                  | Directories holding agent markdown files                        |
 | `disabled_skills`              | array  | —                  | Skill names to hide from the agent                              |
 | `disabled_tools`               | array  | —                  | Built-in tools to disable and hide from the agent               |
+| `max_parallel_tool_calls`      | int    | `0`                | Maximum tool calls an agent can run at once from one model response. `0` or unset uses the Fantasy default (currently `5`); `1` runs them serially. Negative values are rejected. |
 | `data_directory`               | string | `.angela`          | Per-project state, including the workspace config layer (`<data_directory>/angela.json`). Relative paths resolve against the working directory |
 | `initialize_as`                | string | `AGENTS.md`        | Context file created/updated by project initialization          |
 | `debug`                        | bool   | `false`            | Debug logging                                                   |

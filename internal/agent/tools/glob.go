@@ -50,7 +50,7 @@ type GlobResponseMetadata struct {
 }
 
 func NewGlobTool(workingDir string, cfg config.ToolGlob) fantasy.AgentTool {
-	return NewTool(
+	return NewParallelTool(
 		toolnames.Glob,
 		globDescription(),
 		func(ctx context.Context, params GlobParams, call fantasy.ToolCall) Result {

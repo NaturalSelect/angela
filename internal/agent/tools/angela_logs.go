@@ -73,7 +73,7 @@ type AngelaLogsParams struct {
 }
 
 func NewAngelaLogsTool(logFile string) fantasy.AgentTool {
-	return NewTool(
+	return NewParallelTool(
 		toolnames.AngelaLogs,
 		angelaLogsDescription(),
 		func(ctx context.Context, params AngelaLogsParams, call fantasy.ToolCall) Result {

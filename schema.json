@@ -699,6 +699,12 @@
           "type": "array",
           "description": "List of built-in tools to disable and hide from the agent"
         },
+        "max_parallel_tool_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Maximum number of tool calls an agent can execute concurrently within one model response. Set to 1 to run them serially. Zero or unset uses the Fantasy default (currently 5).",
+          "default": 0
+        },
         "disable_provider_auto_update": {
           "type": "boolean",
           "description": "Disable providers auto-update",

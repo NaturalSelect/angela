@@ -122,7 +122,7 @@ func escapeRegexPattern(pattern string) string {
 }
 
 func NewGrepTool(workingDir string, config config.ToolGrep) fantasy.AgentTool {
-	return NewTool(
+	return NewParallelTool(
 		toolnames.Grep,
 		grepDescription(),
 		func(ctx context.Context, params GrepParams, call fantasy.ToolCall) Result {

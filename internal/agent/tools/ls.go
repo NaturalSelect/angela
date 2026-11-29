@@ -71,7 +71,7 @@ func lsDescription() string {
 }
 
 func NewLsTool(workingDir string, lsConfig config.ToolLs) fantasy.AgentTool {
-	return NewTool(
+	return NewParallelTool(
 		toolnames.LS,
 		lsDescription(),
 		func(ctx context.Context, params LSParams, call fantasy.ToolCall) Result {

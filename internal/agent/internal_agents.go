@@ -97,6 +97,7 @@ func shareHostPrefix(compact, host resolvedAgent) resolvedAgent {
 	compact.Model = host.Model
 	compact.RebuildModel = host.RebuildModel
 	compact.Tools = host.Tools
+	compact.MaxParallelToolCalls = host.MaxParallelToolCalls
 	compact.SummaryInstructions = compact.SystemPrompt
 	compact.SystemPrompt = host.SystemPrompt
 	compact.SystemPromptPrefix = host.SystemPromptPrefix

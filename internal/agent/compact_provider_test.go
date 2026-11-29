@@ -192,7 +192,9 @@ func TestBuildCompactAgentRebuildModelResolvesAgain(t *testing.T) {
 // cache key, and the compact prompt moves to the instructions.
 func TestCompactForSharesHostPrefixOnTheSameModel(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
+	coord.cfg.Config().Options.MaxParallelToolCalls = 2
 	host := resolveCoder(t, coord)
+	require.Equal(t, 2, host.MaxParallelToolCalls)
 	require.NotEmpty(t, host.Tools, "precondition: the host has tools to share")
 
 	compact := coord.compactFor(t.Context(), "session", host)
@@ -202,6 +204,7 @@ func TestCompactForSharesHostPrefixOnTheSameModel(t *testing.T) {
 		"the summary is still attributed to the compact agent")
 	require.Equal(t, host.Model.ModelCfg, compact.agent.Model.ModelCfg)
 	require.Len(t, compact.agent.Tools, len(host.Tools))
+	require.Equal(t, host.MaxParallelToolCalls, compact.agent.MaxParallelToolCalls)
 	require.Equal(t, host.SystemPrompt, compact.agent.SystemPrompt)
 	require.Contains(t, compact.agent.SummaryInstructions, "You are summarizing a conversation")
 

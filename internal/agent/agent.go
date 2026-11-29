@@ -817,6 +817,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		runModel.Model,
 		fantasy.WithSystemPrompt(systemPrompt),
 		fantasy.WithTools(agentTools...),
+		fantasy.WithMaxParallelToolCalls(call.Agent.MaxParallelToolCalls),
 		fantasy.WithUserAgent(userAgent),
 	)
 

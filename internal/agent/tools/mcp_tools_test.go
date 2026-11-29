@@ -66,6 +66,7 @@ func TestTool_Info(t *testing.T) {
 
 		info := tool.Info()
 		require.Equal(t, toolnames.MCPPrefix+"git_commit", info.Name)
+		require.False(t, info.Parallel)
 		require.Equal(t, "Commit staged changes", info.Description)
 		require.Contains(t, info.Parameters, "message")
 		require.Equal(t, []string{"message"}, info.Required)

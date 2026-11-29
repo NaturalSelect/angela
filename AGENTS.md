@@ -80,7 +80,7 @@ internal/
   pubsub/                          Internal pub/sub for cross-component messaging
   filetracker/                     Tracks files touched per session
   undo/                            Reverts the last turn's file edits, messages and sub-sessions
-  imagegen/                        Provider-agnostic wrapper over the OpenAI Images API
+  imagegen/                        Image generation and editing through fantasy's OpenAI image model
   images/                          SQLite storage for images produced by the image tools
   scratch/                         Data-directory folders that hold only regenerable files
                                     (tool-output, webfetch, mcp-media, viewer) and the

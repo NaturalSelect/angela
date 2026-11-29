@@ -13,6 +13,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestWriteRejectsFileCreatedAfterPreview(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "file")
+	plan := writePlan(t, dir, WriteParams{FilePath: path, Content: "new"})
+	requireStalePlan(t, t.Context(), plan, path, "")
+}
+
 func TestWriteToolWritesEmptyNewFile(t *testing.T) {
 	t.Parallel()
 

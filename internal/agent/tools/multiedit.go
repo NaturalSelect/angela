@@ -204,7 +204,7 @@ func (t *multiEditTool) planWithCreation(edit editContext, params MultiEditParam
 		},
 		Refusal: metadata,
 		Apply: func(ctx context.Context) Result {
-			if err := edit.commit(ctx, sessionID, params.FilePath, "", currentContent); err != nil {
+			if err := edit.commit(ctx, sessionID, params.FilePath, diskState{}, "", currentContent); err != nil {
 				return Fail(err.Error())
 			}
 
@@ -218,7 +218,7 @@ func (t *multiEditTool) planWithCreation(edit editContext, params MultiEditParam
 }
 
 func (t *multiEditTool) planExistingFile(edit editContext, params MultiEditParams) Plan {
-	sessionID, oldContent, isCrlf, result, ok := loadExistingFile(edit, params.FilePath, "session ID is required for editing a file")
+	sessionID, oldContent, isCrlf, planned, result, ok := loadExistingFile(edit, params.FilePath, "session ID is required for editing a file")
 	if !ok {
 		return settled(result)
 	}
@@ -270,7 +270,7 @@ func (t *multiEditTool) planExistingFile(edit editContext, params MultiEditParam
 		},
 		Refusal: metadata,
 		Apply: func(ctx context.Context) Result {
-			if err := edit.commit(ctx, sessionID, params.FilePath, oldContent, writeContent); err != nil {
+			if err := edit.commit(ctx, sessionID, params.FilePath, planned, oldContent, writeContent); err != nil {
 				return Fail(err.Error())
 			}
 

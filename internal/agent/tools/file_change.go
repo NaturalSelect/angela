@@ -1,8 +1,10 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -10,7 +12,6 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/filetracker"
 	"github.com/NaturalSelect/angela/internal/history"
-
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
 
@@ -82,8 +83,45 @@ type fileCommitter struct {
 	filetracker filetracker.Service
 }
 
-// commit writes the file before recording either side of the change.
-func (c fileCommitter) commit(ctx context.Context, sessionID, path, oldContent, newContent string) error {
+// diskState captures the exact bytes on disk before the preview.
+type diskState struct {
+	exists  bool
+	content []byte
+}
+
+var errFileChangedSincePlan = errors.New("file changed after the preview; read the file again before modifying it")
+
+func (s diskState) verify(path string) error {
+	if !s.exists {
+		// A newly occupied path is stale regardless of what it contains.
+		_, err := os.Lstat(path)
+		switch {
+		case os.IsNotExist(err):
+			return nil
+		case err != nil:
+			return fmt.Errorf("failed to check file: %w", err)
+		default:
+			return errFileChangedSincePlan
+		}
+	}
+	content, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return errFileChangedSincePlan
+	}
+	if err != nil {
+		return fmt.Errorf("failed to read file: %w", err)
+	}
+	if !bytes.Equal(content, s.content) {
+		return errFileChangedSincePlan
+	}
+	return nil
+}
+
+// commit checks the preview, writes the file, then records the change.
+func (c fileCommitter) commit(ctx context.Context, sessionID, path string, planned diskState, oldContent, newContent string) error {
+	if err := planned.verify(path); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("failed to create parent directories: %w", err)
 	}

@@ -24,6 +24,17 @@ func editPlan(t *testing.T, dir string, tracker filetracker.Service, files histo
 	return tool.plan(ctx, params), ctx
 }
 
+func TestEditRejectsChangedLineEndingsAfterPreview(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(path, []byte("old\r\n"), 0o644))
+	plan, ctx := editPlan(t, dir, newFileTracker(t, time.Now()), nil, EditParams{
+		FilePath: path, OldString: "old", NewString: "new",
+	})
+	requireStalePlan(t, ctx, plan, path, "old\n")
+}
+
 func TestReplaceContentPreservesCRLFAndMetadata(t *testing.T) {
 	t.Parallel()
 

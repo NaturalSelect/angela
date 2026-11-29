@@ -791,6 +791,19 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}()
 
 	agentTools := call.Agent.Tools
+	mcpIdentities := make(map[string]tools.MCPIdentity)
+	for _, tool := range agentTools {
+		if id, ok := tool.(tools.MCPIdentity); ok {
+			mcpIdentities[tool.Info().Name] = id
+		}
+	}
+	newToolCall := func(id, name string) message.ToolCall {
+		tc := message.ToolCall{ID: id, Name: name}
+		if source := mcpIdentities[name]; source != nil {
+			tc.MCPServer, tc.MCPTool = source.MCP(), source.MCPToolName()
+		}
+		return tc
+	}
 	runModel := call.Agent.Model
 	systemPrompt := withMCPInstructions(call.Agent.SystemPrompt)
 	promptPrefix := call.Agent.SystemPromptPrefix
@@ -1137,13 +1150,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return a.messages.Update(genCtx, *currentAssistant)
 		},
 		OnToolInputStart: func(id string, toolName string) error {
-			toolCall := message.ToolCall{
-				ID:               id,
-				Name:             toolName,
-				ProviderExecuted: false,
-				Finished:         false,
-			}
-			currentAssistant.AddToolCall(toolCall)
+			currentAssistant.AddToolCall(newToolCall(id, toolName))
 			// Use parent ctx instead of genCtx to ensure the update succeeds
 			// even if the request is canceled mid-stream
 			return a.messages.Update(ctx, *currentAssistant)
@@ -1201,13 +1208,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			if wasSanitized {
 				sanitizedToolCalls[tc.ToolCallID] = true
 			}
-			toolCall := message.ToolCall{
-				ID:               tc.ToolCallID,
-				Name:             tc.ToolName,
-				Input:            input,
-				ProviderExecuted: false,
-				Finished:         true,
-			}
+			toolCall := newToolCall(tc.ToolCallID, tc.ToolName)
+			toolCall.Input = input
+			toolCall.Finished = true
 			currentAssistant.AddToolCall(toolCall)
 			slog.Info(
 				"Tool call",

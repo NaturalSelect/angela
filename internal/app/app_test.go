@@ -7,6 +7,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -19,6 +20,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/lsp"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/update"
 	"github.com/NaturalSelect/angela/internal/version"
@@ -125,6 +127,35 @@ func TestSetupSubscriberMustDeliver_NormalFlow(t *testing.T) {
 
 	cancel()
 	wg.Wait()
+}
+
+func TestForwardCongestedPermission(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		src := pubsub.NewBroker[permission.PermissionRequest]()
+		out := pubsub.NewBrokerWithOptions[tea.Msg](1)
+		sub := out.Subscribe(ctx)
+		out.Publish(pubsub.UpdatedEvent, "previous")
+
+		var wg sync.WaitGroup
+		setupSubscriberMustDeliver(ctx, &wg, "permissions", src.Subscribe, out)
+		req := permission.PermissionRequest{ID: "pending"}
+		src.Publish(pubsub.CreatedEvent, req)
+		time.Sleep(time.Second)
+		require.Equal(t, "previous", (<-sub).Payload)
+		synctest.Wait()
+		select {
+		case ev := <-sub:
+			require.Equal(t, pubsub.Event[permission.PermissionRequest]{Type: pubsub.CreatedEvent, Payload: req}, ev.Payload)
+		default:
+			t.Fatal("the shared event bus lost the approval while its subscriber was busy")
+		}
+		cancel()
+		wg.Wait()
+	})
 }
 
 // TestSetupSubscriberMustDeliver_ContextCancellation verifies the
@@ -817,7 +848,8 @@ func TestApp_Subscribe_ForwardsEventsToProgram(t *testing.T) {
 	app := NewForTest(ctx)
 
 	received := make(chan tea.Msg, 16)
-	program := tea.NewProgram(subscribeTestModel{received: received},
+	program := tea.NewProgram(
+		subscribeTestModel{received: received},
 		tea.WithoutRenderer(),
 		tea.WithInput(nil),
 		tea.WithOutput(io.Discard),

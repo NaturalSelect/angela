@@ -67,6 +67,7 @@ type ToolCallUpdate struct {
 	Status    *ToolCallStatus
 	Content   []ToolCallContent
 	Locations []Location
+	RawInput  any
 }
 
 type ToolCallContent interface{ isToolCallContent() }

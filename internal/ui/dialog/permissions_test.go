@@ -1,8 +1,10 @@
 package dialog
 
 import (
+	"context"
 	"image"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
@@ -25,6 +27,39 @@ func newTestPermissions(t *testing.T) *Permissions {
 		ToolName:   "bash",
 	}
 	return NewPermissions(com, perm)
+}
+
+func TestPermissionsMCPIdentity(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	svc := permission.NewPermissionService(t.TempDir(), permission.ModeManual, nil)
+	events := svc.Subscribe(ctx)
+	const name = toolnames.MCPPrefix + "team_docs_search"
+	done := make(chan permission.Decision, 1)
+	go func() {
+		done <- svc.Gate(ctx, permission.GateRequest{
+			SessionID: "session", ToolCallID: "call",
+			Access: permission.Access{Action: permission.ActionMCP, Tool: name, Server: "team_docs", MCPTool: "search"},
+		})
+	}()
+
+	ev, ok := <-events
+	require.True(t, ok, "no permission prompt")
+	require.True(t, svc.Grant(ev.Payload))
+	require.True(t, (<-done).Allowed())
+	p := newTestPermissions(t)
+	p.permission = ev.Payload
+	require.Contains(t, ansi.Strip(p.renderToolName(100)), "team_docs "+styles.ArrowRightIcon+" search")
+}
+
+func TestPermissionsLegacyMCPIdentity(t *testing.T) {
+	t.Parallel()
+
+	p := newTestPermissions(t)
+	p.permission.ToolName = toolnames.MCPPrefix + "team_docs_search"
+	require.Contains(t, ansi.Strip(p.renderToolName(100)), p.permission.ToolName)
 }
 
 // TestPermissions_ActionKeysResolve verifies that action keys produce the

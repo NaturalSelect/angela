@@ -483,6 +483,7 @@ func fromToolCallUpdate(u protocol.ToolCallUpdate) (acp.SessionUpdate, error) {
 		SessionUpdate: "tool_call_update",
 		ToolCallId:    acp.ToolCallId(u.ID),
 		Title:         u.Title,
+		RawInput:      u.RawInput,
 		Content:       content,
 		Locations:     fromLocations(u.Locations),
 	}
@@ -538,6 +539,7 @@ func fromPermissionRequest(r protocol.PermissionRequest) (acp.RequestPermissionR
 	call := acp.ToolCallUpdate{
 		ToolCallId: acp.ToolCallId(r.ToolCall.ID),
 		Title:      r.ToolCall.Title,
+		RawInput:   r.ToolCall.RawInput,
 		Content:    content,
 		Locations:  fromLocations(r.ToolCall.Locations),
 	}

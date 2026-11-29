@@ -744,14 +744,18 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		return strings.Compare(a.Info().Name, b.Info().Name)
 	})
 
+	return c.wrapTools(filteredTools, hookRunner, agent.AllowYoloMerge), nil
+}
+
+func (c *coordinator) wrapTools(filteredTools []fantasy.AgentTool, hookRunner *hooks.Runner, allowYoloMerge *bool) []fantasy.AgentTool {
 	// The wrappers compose outside in as safety -> hooks -> spill ->
 	// permissions -> tool. A hook must run first so its allow decision is
 	// already on the context when the gate looks for one, and the gate must
 	// run before the tool so a tool cannot forget to ask. Spill stays
 	// outside the gate because the gate type-asserts on the real tool.
-	filteredTools = wrapToolsWithPermissions(filteredTools, c.permissions, c.cfg.WorkingDir(), agent.AllowYoloMerge)
+	wrapped := wrapToolsWithPermissions(filteredTools, c.permissions, c.cfg.WorkingDir(), allowYoloMerge)
 
-	filteredTools = wrapToolsWithSpill(filteredTools, ToolOutputRoot(c.cfg.Config().Options.DataDirectory))
+	wrapped = wrapToolsWithSpill(wrapped, ToolOutputRoot(c.cfg.Config().Options.DataDirectory))
 
 	// Every tool call runs through the user's PreToolUse hooks, including
 	// the ones a sub-agent makes. A delegated `bash` is still a bash
@@ -759,15 +763,25 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 	// a top-level one; the payload's agent_id and depth let a hook tell
 	// the two apart. The top-level `agent` call and the tool calls the
 	// sub-agent then makes are distinct events, not duplicates.
-	filteredTools = wrapToolsWithHooks(filteredTools, hookRunner)
+	wrapped = wrapToolsWithHooks(wrapped, hookRunner)
 
 	// Outermost: catches a stray Go error from any tool (builtin, MCP,
 	// or otherwise) before it reaches fantasy's step loop, where it
 	// would be classified alongside provider errors and could trigger
 	// an unrelated retry. See safe_tool.go.
-	filteredTools = wrapToolsWithSafety(filteredTools)
+	wrapped = wrapToolsWithSafety(wrapped)
+	for i, tool := range filteredTools {
+		if id, ok := tool.(tools.MCPIdentity); ok {
+			wrapped[i] = identifiedMCPTool{wrapped[i], id}
+		}
+	}
 
-	return filteredTools, nil
+	return wrapped
+}
+
+type identifiedMCPTool struct {
+	fantasy.AgentTool
+	tools.MCPIdentity
 }
 
 // shouldEnableQuestionTool reports whether an agent may ask the user

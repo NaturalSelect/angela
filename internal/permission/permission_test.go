@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/NaturalSelect/angela/internal/editorapproval"
@@ -47,6 +48,30 @@ func gateAsync(ctx context.Context, svc Service, sessionID, callID string, acces
 		wg.Wait()
 		return decision
 	}
+}
+
+func TestPromptSurvivesFullSubscription(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		svc := NewPermissionService(dir, ModeManual, nil).(*permissionService)
+		svc.Broker = pubsub.NewBrokerWithOptions[PermissionRequest](1)
+		sub := svc.Subscribe(t.Context())
+		svc.Publish(pubsub.CreatedEvent, PermissionRequest{ID: "previous"})
+		wait := gateAsync(t.Context(), svc, "session", "call", editAccess(filepath.Join(dir, "test.txt")))
+		time.Sleep(time.Second)
+		require.Equal(t, "previous", (<-sub).Payload.ID)
+		synctest.Wait()
+		select {
+		case ev := <-sub:
+			require.Equal(t, "call", ev.Payload.ToolCallID)
+			require.True(t, svc.Grant(ev.Payload))
+		default:
+			t.Fatal("approval did not reach the subscriber after the buffer drained")
+		}
+		require.True(t, wait().Allowed())
+	})
 }
 
 func TestSkipRace(t *testing.T) {

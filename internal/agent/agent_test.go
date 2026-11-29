@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/x/vcr"
+	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
@@ -65,6 +67,42 @@ func setupAgent(t *testing.T, pair modelPair) (SessionAgent, resolvedAgent, fake
 	agent, resolved, err := coderAgent(r, env, large, small)
 	require.NoError(t, err)
 	return agent, resolved, env
+}
+
+type transcriptSearchTool struct{ fantasy.AgentTool }
+
+func (transcriptSearchTool) MCP() string         { return "team_docs" }
+func (transcriptSearchTool) MCPToolName() string { return "search" }
+
+func TestRunStoresMCPIdentity(t *testing.T) {
+	t.Parallel()
+
+	const name = toolnames.MCPPrefix + "team_docs_search"
+	env := testEnv(t)
+	coord := coordinator{
+		cfg:         config.NewTestStore(&config.Config{Options: &config.Options{DataDirectory: t.TempDir()}}),
+		permissions: env.permissions,
+	}
+	tool := transcriptSearchTool{tools.NewTool(name, "Search documents", func(context.Context, struct{}, fantasy.ToolCall) tools.Result {
+		return tools.Ok("found")
+	})}
+	wrapped := coord.wrapTools([]fantasy.AgentTool{tool}, nil, nil)
+	model := &singleToolCallModel{toolName: name, toolInput: "{}"}
+	a, resolved := testSessionAgent(env, model, nil, "", wrapped...)
+	sess, err := env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	_, err = a.Run(t.Context(), SessionAgentCall{Agent: resolved, SessionID: sess.ID, Prompt: "search"})
+	require.NoError(t, err)
+	msgs, err := env.messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
+	var calls []message.ToolCall
+	for _, msg := range msgs {
+		calls = append(calls, msg.ToolCalls()...)
+	}
+	require.Len(t, calls, 1)
+	require.Equal(t, name, calls[0].Name)
+	require.Equal(t, "team_docs", calls[0].MCPServer)
+	require.Equal(t, "search", calls[0].MCPTool)
 }
 
 func TestCoderAgent(t *testing.T) {

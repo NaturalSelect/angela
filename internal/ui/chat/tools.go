@@ -281,7 +281,7 @@ func NewToolMessageItem(
 	case toolnames.LSPRestart:
 		item = NewLSPRestartToolMessageItem(sty, toolCall, result, canceled)
 	default:
-		if IsDockerMCPTool(toolCall.Name) {
+		if isDockerMCPTool(toolCall) {
 			item = NewDockerMCPToolMessageItem(sty, toolCall, result, canceled)
 		} else if strings.HasPrefix(toolCall.Name, toolnames.MCPPrefix) {
 			item = NewMCPToolMessageItem(sty, toolCall, result, canceled)
@@ -433,7 +433,7 @@ func (t *baseToolMessageItem) ToolCall() message.ToolCall {
 
 // SetToolCall sets the tool call associated with this message item.
 func (t *baseToolMessageItem) SetToolCall(tc message.ToolCall) {
-	if t.toolCall.Input == tc.Input && t.toolCall.Finished == tc.Finished {
+	if t.toolCall == tc {
 		return
 	}
 	t.toolCall = tc
@@ -625,7 +625,7 @@ func toolKindIcon(name string) string {
 		toolnames.LSPCallHierarchy, toolnames.LSPSymbols:
 		return styles.ToolIconLSP
 	}
-	if IsDockerMCPTool(name) || strings.HasPrefix(name, toolnames.MCPPrefix) {
+	if strings.HasPrefix(name, toolnames.MCPPrefix) {
 		return styles.ToolIconMCP
 	}
 	return styles.ToolIconGeneric

@@ -695,13 +695,7 @@ func setupSubscriber[T any](
 	})
 }
 
-// setupSubscriberMustDeliver is the bounded-blocking fan-in variant of
-// setupSubscriber: it re-publishes upstream events onto the shared
-// app.events broker using PublishMustDeliver instead of Publish. Use
-// this for terminal events that subscribers cannot tolerate losing —
-// notably RunComplete, which is the authoritative end-of-run signal
-// for `angela run`. A lossy fan-in here can drop the only terminal
-// event and hang non-interactive clients waiting on it.
+// NOTE: Approvals need reliable delivery; other terminal events keep a timeout.
 func setupSubscriberMustDeliver[T any](
 	ctx context.Context,
 	wg *sync.WaitGroup,
@@ -720,7 +714,12 @@ func setupSubscriberMustDeliver[T any](
 					slog.Debug("Subscription channel closed", "name", name)
 					return
 				}
-				broker.PublishMustDeliver(ctx, pubsub.UpdatedEvent, tea.Msg(event))
+				switch any(event.Payload).(type) {
+				case permission.PermissionRequest, permission.PermissionNotification:
+					broker.PublishReliable(ctx, pubsub.UpdatedEvent, tea.Msg(event))
+				default:
+					broker.PublishMustDeliver(ctx, pubsub.UpdatedEvent, tea.Msg(event))
+				}
 			case <-ctx.Done():
 				slog.Debug("Subscription cancelled", "name", name)
 				return

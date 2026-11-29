@@ -32,17 +32,11 @@ type MCPToolRenderContext struct{}
 // RenderTool implements the [ToolRenderer] interface.
 func (b *MCPToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
-	toolNameParts := strings.SplitN(opts.ToolCall.Name, "_", 3)
-	if len(toolNameParts) != 3 {
-		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid tool name"}, cappedWidth)
+	name := opts.ToolCall.Name
+	if opts.ToolCall.MCPServer != "" && opts.ToolCall.MCPTool != "" {
+		name = fmt.Sprintf("%s %s %s", sty.Tool.MCPName.Render(opts.ToolCall.MCPServer),
+			sty.Tool.MCPArrow.String(), sty.Tool.MCPToolName.Render(opts.ToolCall.MCPTool))
 	}
-	mcpName := humanizedToolName(toolNameParts[1])
-	toolName := humanizedToolName(toolNameParts[2])
-
-	mcpName = sty.Tool.MCPName.Render(mcpName)
-	toolName = sty.Tool.MCPToolName.Render(toolName)
-
-	name := fmt.Sprintf("%s %s %s", mcpName, sty.Tool.MCPArrow.String(), toolName)
 
 	if opts.IsPending() {
 		return pendingTool(sty, name, opts.Anim, opts.Compact)

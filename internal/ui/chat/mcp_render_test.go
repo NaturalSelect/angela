@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/NaturalSelect/angela/internal/message"
@@ -10,7 +11,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMCPToolInvalidNameShowsError(t *testing.T) {
+func TestChatMCPIdentity(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, data, want string }{
+		{"server underscore", `{"name":"MCP_team_docs_search","mcp_server":"team_docs","mcp_tool":"search"}`, "team_docs " + styles.ArrowRightIcon + " search"},
+		{"tool underscore", `{"name":"MCP_team_docs_search","mcp_server":"team","mcp_tool":"docs_search"}`, "team " + styles.ArrowRightIcon + " docs_search"},
+		{"legacy", `{"name":"MCP_team_docs_search"}`, "MCP_team_docs_search"},
+		{"not docker", `{"name":"MCP_docker_docs_search","mcp_server":"docker_docs","mcp_tool":"search"}`, "docker_docs " + styles.ArrowRightIcon + " search"},
+		{"legacy docker prefix", `{"name":"MCP_docker_docs_search"}`, "MCP_docker_docs_search"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sty := styles.CharmtonePantera()
+			var call message.ToolCall
+			require.NoError(t, json.Unmarshal([]byte(tc.data), &call))
+			call.Input, call.Finished = "{}", true
+			item := NewToolMessageItem(&sty, "msg", call, nil, false, "")
+			require.Contains(t, ansi.Strip(item.Render(100)), tc.want)
+		})
+	}
+}
+
+func TestMCPToolWithoutIdentityShowsRawName(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
 
@@ -18,19 +41,18 @@ func TestMCPToolInvalidNameShowsError(t *testing.T) {
 	item := NewMCPToolMessageItem(&sty, toolCall, nil, false)
 
 	out := ansi.Strip(item.Render(100))
-	require.Contains(t, out, "Invalid tool name")
+	require.Contains(t, out, toolCall.Name)
 }
 
 func TestMCPToolPending(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
 
-	toolCall := message.ToolCall{ID: "m1", Name: toolnames.MCPPrefix + "github_search_issues", Input: `{"query":"bug"}`}
+	toolCall := message.ToolCall{ID: "m1", Name: toolnames.MCPPrefix + "github_search_issues", MCPServer: "github", MCPTool: "search_issues", Input: `{"query":"bug"}`}
 	item := NewMCPToolMessageItem(&sty, toolCall, nil, false)
 
 	out := ansi.Strip(item.Render(100))
-	require.Contains(t, out, "Github")
-	require.Contains(t, out, "Search Issues")
+	require.Contains(t, out, "github "+styles.ArrowRightIcon+" search_issues")
 }
 
 func TestMCPToolInvalidParams(t *testing.T) {
@@ -48,12 +70,11 @@ func TestMCPToolHeaderShowsMCPAndToolNames(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
 
-	toolCall := message.ToolCall{ID: "m1", Name: toolnames.MCPPrefix + "github_search_issues", Input: `{"query":"bug"}`, Finished: true}
+	toolCall := message.ToolCall{ID: "m1", Name: toolnames.MCPPrefix + "github_search_issues", MCPServer: "github", MCPTool: "search_issues", Input: `{"query":"bug"}`, Finished: true}
 	item := NewMCPToolMessageItem(&sty, toolCall, nil, false)
 
 	out := ansi.Strip(item.Render(100))
-	require.Contains(t, out, "Github")
-	require.Contains(t, out, "Search Issues")
+	require.Contains(t, out, "github "+styles.ArrowRightIcon+" search_issues")
 	require.Contains(t, out, "query")
 	require.Contains(t, out, "bug")
 }
@@ -83,7 +104,7 @@ func TestMCPToolEmptyResultShowsHeaderOnly(t *testing.T) {
 	item := NewMCPToolMessageItem(&sty, toolCall, result, false)
 
 	out := ansi.Strip(item.Render(100))
-	require.Contains(t, out, "Search Issues")
+	require.Contains(t, out, toolCall.Name)
 }
 
 func TestMCPToolCollapsedHidesBody(t *testing.T) {

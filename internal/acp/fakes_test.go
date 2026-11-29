@@ -25,11 +25,8 @@ import (
 	"github.com/NaturalSelect/angela/internal/workspace"
 )
 
-// fakeWorkspace implements only what the adapter calls. The embedded
-// interface is nil, so any other call panics and shows up in a test.
+// Fake workspace operations record the adapter's calls for assertions.
 type fakeWorkspace struct {
-	Workspace
-
 	mu sync.Mutex
 
 	cfg      *config.Config

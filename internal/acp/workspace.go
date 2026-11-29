@@ -9,23 +9,60 @@ import (
 	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
+	"github.com/NaturalSelect/angela/internal/question"
+	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/workspace"
 )
 
-// NOTE: The methods below stay off workspace.Workspace so the TUI-facing
-// interface and its mock are unchanged. Events gives each caller its own
-// event stream without needing a tea.Program, which the ACP front end does
-// not have. The accepted-run pair lets a session/cancel that arrives before
-// a run registers be recorded against it instead of being dropped.
+// Workspace defines the operations the ACP front end consumes.
 type Workspace interface {
-	workspace.Workspace
+	Config() *config.Config
+	WorkingDir() string
+	Reload(ctx context.Context) (string, error)
+	Shutdown()
+	// Events gives each caller its own event stream.
 	Events(ctx context.Context) <-chan pubsub.Event[any]
+
+	CreateSession(ctx context.Context, title string) (session.Session, error)
+	GetSession(ctx context.Context, sessionID string) (session.Session, error)
+	ListSessions(ctx context.Context) ([]session.Session, error)
+	DeleteSession(ctx context.Context, sessionID string) error
+	ListMessages(ctx context.Context, sessionID string) ([]message.Message, error)
+
+	InitializePrompt() (string, error)
+	MarkProjectInitialized() error
+	ListSkills(ctx context.Context) ([]skills.CatalogEntry, error)
+	ReadSkill(ctx context.Context, skillID string) ([]byte, skills.SkillReadResult, error)
 	// ListCustomCommands reads the user's and the project's command files.
 	ListCustomCommands(ctx context.Context) ([]commands.CustomCommand, error)
+
+	AgentActive(ctx context.Context, sessionID string) (workspace.ActiveAgent, error)
+	AgentEditActive(ctx context.Context, sessionID string, edit config.ActiveAgentEdit) (workspace.ActiveAgent, error)
+	AgentIsSessionBusy(sessionID string) bool
+	AgentClearQueue(sessionID string)
+	AgentCancel(sessionID string)
+	AgentSummarize(ctx context.Context, sessionID string) error
+	AgentRegenerateTitle(ctx context.Context, sessionID string) error
+	AgentAskSideQuestion(ctx context.Context, sessionID, question string) (string, error)
+	// AgentBeginAccepted reserves a run so an early cancellation is not lost.
 	AgentBeginAccepted(ctx context.Context, sessionID string) *agent.AcceptedRun
 	// NOTE: Only a successful submission takes ownership of the reservation.
 	AgentSubmit(ctx context.Context, accept *agent.AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (<-chan agent.RunResult, error)
+
+	PermissionMode() permission.PermissionMode
+	PermissionSetMode(mode permission.PermissionMode)
+	PermissionGrant(perm permission.PermissionRequest) bool
+	PermissionGrantPersistent(perm permission.PermissionRequest) bool
+	PermissionDeny(perm permission.PermissionRequest) bool
+	PermissionDenyPersistent(perm permission.PermissionRequest) bool
+	QuestionAnswer(batchID string, responses []question.Answer) bool
+	QuestionCancel(batchID string) bool
+
+	ListMCPPrompts(ctx context.Context) ([]commands.MCPPrompt, error)
+	GetMCPPrompt(clientID, promptID string, args map[string]string) (string, error)
 	// AttachMCP registers servers for this process only and starts
 	// connecting them. It does not wait: the returned channel closes once
 	// every attempt has settled, and the caller decides how long to wait on

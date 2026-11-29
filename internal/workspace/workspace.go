@@ -5,6 +5,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"iter"
 	"time"
 
 	agenttools "github.com/NaturalSelect/angela/internal/agent/tools"
@@ -310,6 +311,8 @@ type Workspace interface {
 
 	// MCP operations
 	MCPGetStates() map[string]mcptools.ClientInfo
+	MCPWaitForInit(ctx context.Context) error
+	MCPListResources() iter.Seq2[string, []*mcptools.Resource]
 	ReadMCPResource(ctx context.Context, name, uri string) ([]MCPResourceContents, error)
 	ListMCPPrompts(ctx context.Context) ([]commands.MCPPrompt, error)
 	GetMCPPrompt(clientID, promptID string, args map[string]string) (string, error)

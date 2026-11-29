@@ -8,7 +8,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 )
 
@@ -65,7 +64,7 @@ func (m *UI) checkPendingMCPAuth() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := mcp.WaitForInit(ctx); err != nil {
+		if err := m.com.Workspace.MCPWaitForInit(ctx); err != nil {
 			return nil
 		}
 		return mcpStateChangedMsg{

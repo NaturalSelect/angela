@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -48,6 +49,38 @@ func requireSettled(t *testing.T, ch <-chan struct{}) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("MCP attempt did not settle")
 	}
+}
+
+func TestAppWorkspace_MCPClientSet(t *testing.T) {
+	t.Parallel()
+
+	const name = "workspace-docs"
+	resource := &mcp.Resource{Name: "guide", URI: "docs://guide"}
+	server := mcp.NewServer(&mcp.Implementation{Name: name}, nil)
+	server.AddResource(resource, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{}, nil
+	})
+	srv := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil))
+	defer srv.Close()
+	store := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPHttp, URL: srv.URL}}})
+	clients := mcptools.NewClientSet()
+	defer clients.Close(t.Context())
+	ws := NewAppWorkspace(&app.App{MCPClients: clients}, store)
+
+	// Only this app's gate is armed. An unarmed set would return nil.
+	clients.ArmInit()
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, ws.MCPWaitForInit(canceled), context.Canceled)
+
+	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	clients.Initialize(ctx, store)
+	require.NoError(t, ws.MCPWaitForInit(ctx))
+	clients.RefreshResources(ctx, name)
+	resources := maps.Collect(ws.MCPListResources())
+	require.Len(t, resources[name], 1)
+	require.Equal(t, resource.URI, resources[name][0].URI)
 }
 
 // NOTE: Not parallel, because newTestConfigStore calls t.Setenv.

@@ -3,14 +3,13 @@ package completions
 import (
 	"testing"
 
-	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/require"
 )
 
 func skillCompletions(t *testing.T, names ...string) *Completions {
 	t.Helper()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	values := make([]SkillCompletionValue, len(names))
 	for i, name := range names {
 		values[i] = SkillCompletionValue{Name: name, Description: "desc " + name}

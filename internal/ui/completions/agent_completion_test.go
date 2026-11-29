@@ -3,14 +3,13 @@ package completions
 import (
 	"testing"
 
-	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/require"
 )
 
 func agentCompletions(t *testing.T, ids ...string) *Completions {
 	t.Helper()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	agents := make([]AgentCompletionValue, len(ids))
 	for i, id := range ids {
 		agents[i] = AgentCompletionValue{ID: id}
@@ -69,7 +68,7 @@ func TestAgentsSkipPathPriorityTiers(t *testing.T) {
 
 	// Same ids as file paths do get reordered by the stem tier, which is
 	// what the agent list is being kept away from.
-	f := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	f := newTestCompletions()
 	f.SetItems([]FileCompletionValue{{Path: "deep.research"}, {Path: "deep"}}, nil)
 	f.Filter("deep")
 	require.Equal(t, kindFile, f.kind)
@@ -81,7 +80,7 @@ func TestAgentsSkipPathPriorityTiers(t *testing.T) {
 func TestSetAgentsReplacesFileItems(t *testing.T) {
 	t.Parallel()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	c.SetItems([]FileCompletionValue{{Path: "main.go"}}, nil)
 	require.Len(t, c.filtered, 1)
 

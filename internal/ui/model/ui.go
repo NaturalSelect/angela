@@ -372,6 +372,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		com.Styles.Completions.Normal,
 		com.Styles.Completions.Focused,
 		com.Styles.Completions.Match,
+		com.Workspace.MCPListResources,
 	)
 
 	turnSpinner := spinner.New(

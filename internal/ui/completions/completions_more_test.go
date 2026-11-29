@@ -14,7 +14,7 @@ import (
 func threeFileCompletions(t *testing.T) *Completions {
 	t.Helper()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	c.SetItems([]FileCompletionValue{{Path: "a.go"}, {Path: "b.go"}, {Path: "c.go"}}, nil)
 	return c
 }
@@ -22,7 +22,7 @@ func threeFileCompletions(t *testing.T) *Completions {
 func TestUpdate_NotOpenReturnsFalse(t *testing.T) {
 	t.Parallel()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	msg, handled := c.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	require.False(t, handled)
 	require.Nil(t, msg)
@@ -127,7 +127,7 @@ func TestUpdate_UnmatchedKeyReturnsFalse(t *testing.T) {
 func TestUpdate_SelectWithNoItemsReturnsNilMsg(t *testing.T) {
 	t.Parallel()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	c.SetItems(nil, nil)
 	msg, handled := c.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	require.True(t, handled)
@@ -137,7 +137,7 @@ func TestUpdate_SelectWithNoItemsReturnsNilMsg(t *testing.T) {
 func TestUpdate_NavigationWithNoItemsIsNoop(t *testing.T) {
 	t.Parallel()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	c.SetItems(nil, nil)
 
 	_, handled := c.Update(tea.KeyPressMsg{Code: tea.KeyDown})
@@ -149,7 +149,7 @@ func TestUpdate_NavigationWithNoItemsIsNoop(t *testing.T) {
 func TestUpdate_SelectResourceEmitsResourceSelection(t *testing.T) {
 	t.Parallel()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	c.SetItems(nil, []ResourceCompletionValue{{MCPName: "srv", Title: "doc", URI: "file:///x"}})
 
 	msg, handled := c.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -165,7 +165,7 @@ func TestUpdate_SelectResourceEmitsResourceSelection(t *testing.T) {
 func TestUpdate_SelectUnknownValueTypeReturnsNil(t *testing.T) {
 	t.Parallel()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	item := NewCompletionItem("weird", 42, lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
 	c.open = true
 	c.allItems = []list.FilterableItem{item}
@@ -190,7 +190,7 @@ func TestClose(t *testing.T) {
 func TestHasItems(t *testing.T) {
 	t.Parallel()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	require.False(t, c.HasItems())
 
 	c.SetItems([]FileCompletionValue{{Path: "a.go"}}, nil)
@@ -209,14 +209,14 @@ func TestSize(t *testing.T) {
 func TestKeyMapAccessor(t *testing.T) {
 	t.Parallel()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	require.Equal(t, DefaultKeyMap(), c.KeyMap())
 }
 
 func TestSetStyles(t *testing.T) {
 	t.Parallel()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	normal := lipgloss.NewStyle().Bold(true)
 	focused := lipgloss.NewStyle().Italic(true)
 	match := lipgloss.NewStyle().Underline(true)
@@ -238,7 +238,7 @@ func TestRender_ClosedReturnsEmpty(t *testing.T) {
 func TestRender_NoItemsReturnsEmpty(t *testing.T) {
 	t.Parallel()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	c.SetItems(nil, nil)
 	require.Empty(t, c.Render())
 }
@@ -253,7 +253,7 @@ func TestRender_WithItemsProducesOutput(t *testing.T) {
 func TestSetItems_IncludesResources(t *testing.T) {
 	t.Parallel()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	c.SetItems(
 		[]FileCompletionValue{{Path: "a.go"}},
 		[]ResourceCompletionValue{{MCPName: "srv", Title: "doc", URI: "file:///x"}},
@@ -271,7 +271,7 @@ func TestSetItems_IncludesResources(t *testing.T) {
 func TestSetItems_ResourceFallsBackToURIWhenTitleEmpty(t *testing.T) {
 	t.Parallel()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	c.SetItems(nil, []ResourceCompletionValue{{MCPName: "srv", URI: "file:///x"}})
 	require.Equal(t, "srv/file:///x", c.filtered[0].(*CompletionItem).Text())
 }
@@ -279,7 +279,7 @@ func TestSetItems_ResourceFallsBackToURIWhenTitleEmpty(t *testing.T) {
 func TestFilter_NoOpWhenClosed(t *testing.T) {
 	t.Parallel()
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	c.Filter("anything")
 	require.Empty(t, c.Query())
 }
@@ -325,10 +325,10 @@ func TestLoadFiles(t *testing.T) {
 	require.Equal(t, "b.txt", files[1].Path)
 }
 
-func TestLoadMCPResourcesEmptyByDefault(t *testing.T) {
+func TestLoadMCPResourcesEmpty(t *testing.T) {
 	t.Parallel()
 
-	require.Empty(t, loadMCPResources())
+	require.Empty(t, loadMCPResources(emptyResources()))
 }
 
 // TestOpen is not parallel: it calls t.Chdir, which Go forbids in a
@@ -338,7 +338,7 @@ func TestOpen(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "f.txt"), []byte("x"), 0o644))
 	t.Chdir(dir)
 
-	c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	c := newTestCompletions()
 	cmd := c.Open(1, 10)
 	require.NotNil(t, cmd)
 

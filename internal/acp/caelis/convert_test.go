@@ -346,14 +346,16 @@ func TestToSetConfigOptionRejectsBoolean(t *testing.T) {
 
 	var req acp.SetSessionConfigOptionRequest
 	require.NoError(t, json.Unmarshal(
-		[]byte(`{"sessionId":"s1","configId":"thinking","type":"boolean","value":true}`), &req))
+		[]byte(`{"sessionId":"s1","configId":"thinking","type":"boolean","value":true}`), &req,
+	))
 	_, err := toSetConfigOption(req)
 	var pe protocol.Error
 	require.ErrorAs(t, err, &pe)
 	require.Equal(t, protocol.CodeInvalidParams, pe.Code)
 
 	require.NoError(t, json.Unmarshal(
-		[]byte(`{"sessionId":"s1","configId":"model","value":"a:b"}`), &req))
+		[]byte(`{"sessionId":"s1","configId":"model","value":"a:b"}`), &req,
+	))
 	got, err := toSetConfigOption(req)
 	require.NoError(t, err)
 	require.Equal(t, protocol.SetConfigOptionRequest{SessionID: "s1", ConfigID: "model", Value: "a:b"}, got)
@@ -439,7 +441,9 @@ func TestFromPermissionRequest(t *testing.T) {
 	got, err := fromPermissionRequest(protocol.PermissionRequest{
 		SessionID: "s1",
 		ToolCall: protocol.ToolCallUpdate{
-			ID: "t1",
+			ID:       "t1",
+			Title:    new("Edit a.go"),
+			RawInput: json.RawMessage(`{"file_path":"/a.go","old_content":"o","new_content":"n"}`),
 			Content: []protocol.ToolCallContent{
 				protocol.ToolDiff{Path: "/a.go", OldText: new("o"), NewText: "n"},
 			},
@@ -454,7 +458,11 @@ func TestFromPermissionRequest(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{
 		"sessionId":"s1",
-		"toolCall":{"toolCallId":"t1","content":[{"type":"diff","path":"/a.go","oldText":"o","newText":"n"}]},
+		"toolCall":{
+			"toolCallId":"t1","title":"Edit a.go",
+			"rawInput":{"file_path":"/a.go","old_content":"o","new_content":"n"},
+			"content":[{"type":"diff","path":"/a.go","oldText":"o","newText":"n"}]
+		},
 		"options":[
 			{"optionId":"allow","name":"Allow","kind":"allow_once"},
 			{"optionId":"deny","name":"Deny","kind":"reject_once"}

@@ -14,7 +14,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/permission"
-	"github.com/NaturalSelect/angela/internal/stringext"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
@@ -796,24 +795,11 @@ func (p *Permissions) renderKeyValue(key, value string, width int) string {
 func (p *Permissions) renderToolName(width int) string {
 	toolName := p.permission.ToolName
 
-	// Check if this is an MCP tool (format: MCP_<mcpname>_<toolname>).
-	if strings.HasPrefix(toolName, toolnames.MCPPrefix) {
-		parts := strings.SplitN(toolName, "_", 3)
-		if len(parts) == 3 {
-			mcpName := prettyName(parts[1])
-			toolPart := prettyName(parts[2])
-			toolName = fmt.Sprintf("%s %s %s", mcpName, styles.ArrowRightIcon, toolPart)
-		}
+	if strings.HasPrefix(toolName, toolnames.MCPPrefix) && p.permission.MCPServer != "" && p.permission.MCPTool != "" {
+		toolName = fmt.Sprintf("%s %s %s", p.permission.MCPServer, styles.ArrowRightIcon, p.permission.MCPTool)
 	}
 
 	return p.renderKeyValue("Tool", toolName, width)
-}
-
-// prettyName converts snake_case or kebab-case to Title Case.
-func prettyName(name string) string {
-	name = strings.ReplaceAll(name, "_", " ")
-	name = strings.ReplaceAll(name, "-", " ")
-	return stringext.Capitalize(name)
 }
 
 func (p *Permissions) renderContent(width int) string {

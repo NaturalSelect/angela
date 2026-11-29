@@ -184,6 +184,8 @@ type PermissionRequest struct {
 	Action      string `json:"action"`
 	Params      any    `json:"params"`
 	Path        string `json:"path"`
+	MCPServer   string `json:"mcp_server,omitempty"`
+	MCPTool     string `json:"mcp_tool,omitempty"`
 	// DenyReason is an optional explanation the user attaches when
 	// denying this request. It rides along on the same request value
 	// passed back to Deny, and is empty for every other action.
@@ -501,6 +503,8 @@ func (s *permissionService) prompt(ctx context.Context, ticket *Ticket, preview 
 		ToolName:    ticket.access.Tool,
 		Action:      ticket.access.Action.String(),
 		Path:        ticket.access.Path,
+		MCPServer:   ticket.access.Server,
+		MCPTool:     ticket.access.MCPTool,
 		Description: description,
 		Params:      preview.Params,
 		Forced:      ticket.forced,
@@ -512,7 +516,7 @@ func (s *permissionService) prompt(ctx context.Context, ticket *Ticket, preview 
 	s.pendingGrants.Set(request.ID, *ticket)
 	defer s.pendingGrants.Del(request.ID)
 
-	s.Publish(pubsub.CreatedEvent, request)
+	s.PublishReliable(ctx, pubsub.CreatedEvent, request)
 
 	if reviewer := s.editorReviewer(); reviewer != nil && reviewer.Available() {
 		if edReq, ok := editorRequest(preview); ok {
@@ -779,7 +783,7 @@ func (s *permissionService) SessionUnattended(sessionID string) bool {
 }
 
 func (s *permissionService) notify(toolCallID string, granted, denied bool) {
-	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+	s.notificationBroker.PublishReliable(context.Background(), pubsub.CreatedEvent, PermissionNotification{
 		ToolCallID: toolCallID,
 		Granted:    granted,
 		Denied:     denied,

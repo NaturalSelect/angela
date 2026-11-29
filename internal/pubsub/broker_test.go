@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -90,6 +91,46 @@ func TestBroker_Shutdown(t *testing.T) {
 
 	// Shutdown is idempotent.
 	b.Shutdown()
+}
+
+func TestReliableOverflowIsPerSubscriber(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		b := NewBrokerWithOptions[int](1)
+		ctx := t.Context()
+		slow := b.Subscribe(ctx)
+		fast := b.Subscribe(ctx)
+		for i := range 4 {
+			b.PublishReliable(ctx, CreatedEvent, i)
+			require.Equal(t, i, (<-fast).Payload)
+		}
+		for i := range 4 {
+			require.Equal(t, i, (<-slow).Payload)
+		}
+		b.PublishReliable(ctx, CreatedEvent, 4)
+		b.PublishReliable(ctx, CreatedEvent, 5)
+		synctest.Wait()
+		b.Shutdown()
+		require.Zero(t, b.GetSubscriberCount())
+	})
+}
+
+func TestReliableOverflowHonorsCancellation(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		b := NewBrokerWithOptions[int](1)
+		sub := b.Subscribe(t.Context())
+		ctx, cancel := context.WithCancel(t.Context())
+		b.PublishReliable(ctx, CreatedEvent, 1)
+		b.PublishReliable(ctx, CreatedEvent, 2)
+		cancel()
+		synctest.Wait()
+		b.PublishReliable(t.Context(), CreatedEvent, 3)
+		require.Equal(t, 1, (<-sub).Payload)
+		require.Equal(t, 3, (<-sub).Payload)
+	})
 }
 
 func TestBroker_PublishMustDeliver(t *testing.T) {

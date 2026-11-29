@@ -2,6 +2,7 @@ package acp
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/acp/protocol"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
+	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
@@ -368,10 +370,27 @@ func TestPermissionRequestContents(t *testing.T) {
 		}, req.ToolCall.Content)
 	})
 
-	t.Run("other tools carry none", func(t *testing.T) {
+	t.Run("other tools carry all parameters", func(t *testing.T) {
 		t.Parallel()
-		req := permissionRequestFor("s1", "c1", permission.PermissionRequest{Params: map[string]string{"command": "ls"}}, testCwd)
-		require.Empty(t, req.ToolCall.Content)
+		params := map[string]string{"symbol": "old", "new_name": "new"}
+		req := permissionRequestFor("s1", "c1", permission.PermissionRequest{ToolName: toolnames.LSPRename, Params: params}, testCwd)
+		require.Equal(t, new(toolnames.LSPRename), req.ToolCall.Title)
+		require.Equal(t, params, req.ToolCall.RawInput)
+		require.Len(t, req.ToolCall.Content, 1)
+		text := req.ToolCall.Content[0].(protocol.ToolContent).Block.(protocol.TextBlock).Text
+		require.JSONEq(t, `{"symbol":"old","new_name":"new"}`, text)
+	})
+
+	t.Run("MCP arguments are not double encoded", func(t *testing.T) {
+		t.Parallel()
+		const params = `{"items":["one","two"]}`
+		req := permissionRequestFor("s1", "c1", permission.PermissionRequest{
+			Description: "execute server/tool with the following parameters:", Params: params,
+		}, testCwd)
+		input, err := json.Marshal(req.ToolCall.RawInput)
+		require.NoError(t, err)
+		require.JSONEq(t, params, string(input))
+		require.Equal(t, []protocol.ToolCallContent{protocol.ToolContent{Block: protocol.TextBlock{Text: params}}}, req.ToolCall.Content)
 	})
 
 	t.Run("a forced request offers no always allow", func(t *testing.T) {
@@ -442,6 +461,34 @@ func TestPermissionBringsTheToolCallIntoView(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"update", "permission"}, order, "the call is announced before the editor is asked about it")
+}
+
+func TestPermissionAfterUnfinishedBashCall(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	sid := h.newSession(t)
+	m := assistantMsg("a1", message.ToolCall{ID: "c1", Name: toolnames.Bash, Input: `{"command":"pwd`})
+	m.SessionID = sid
+	h.publishMessage(m)
+	eventually(t, func() bool { return len(h.client.updates(sid)) == 1 })
+	start, ok := h.client.updates(sid)[0].(protocol.ToolCallStart)
+	require.True(t, ok)
+	require.Empty(t, start.RawInput)
+
+	params := tools.BashPermissionsParams{
+		Command: "pwd\nprintf 'second line\\n'\n", WorkingDir: "/work", RunInBackground: true,
+	}
+	h.publishPermission(permission.PermissionRequest{
+		ID: "p1", SessionID: sid, ToolCallID: "c1", ToolName: toolnames.Bash, Params: params,
+	})
+	eventually(t, func() bool { return len(h.client.permissionRequests()) == 1 })
+	call := h.client.permissionRequests()[0].ToolCall
+	require.Equal(t, start.ID, call.ID)
+	require.Equal(t, []protocol.ToolCallContent{
+		protocol.ToolContent{Block: protocol.TextBlock{Text: params.Command}},
+	}, call.Content)
+	require.Equal(t, params, call.RawInput)
 }
 
 func TestPermissionForSubAgentUsesPrefixedCall(t *testing.T) {

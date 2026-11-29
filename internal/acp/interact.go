@@ -1,12 +1,15 @@
 package acp
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/NaturalSelect/angela/internal/acp/protocol"
+	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/question"
 )
@@ -64,16 +67,33 @@ func (p *pump) onPermission(ctx context.Context, req permission.PermissionReques
 // request never stores a grant, so it offers no "always allow", but a
 // refusal for the session still holds and stays on offer.
 func permissionRequestFor(sessionID, toolCallID string, req permission.PermissionRequest, cwd string) protocol.PermissionRequest {
-	call := protocol.ToolCallUpdate{ID: toolCallID}
-	if preview, ok := req.Params.(diffPreviewer); ok {
-		path, oldContent, newContent := preview.DiffPreview()
-		if path != "" {
-			diff := protocol.ToolDiff{Path: absPath(cwd, path), NewText: newContent}
-			if oldContent != "" {
-				diff.OldText = &oldContent
-			}
-			call.Content = []protocol.ToolCallContent{diff}
+	call := protocol.ToolCallUpdate{
+		ID:       toolCallID,
+		Title:    new(cmp.Or(req.Description, req.ToolName)),
+		RawInput: req.Params,
+	}
+	var text string
+	switch params := req.Params.(type) {
+	case diffPreviewer:
+		path, oldContent, newContent := params.DiffPreview()
+		call.Content = fileDiff(cwd, path, oldContent == "", oldContent, newContent)
+	case tools.BashPermissionsParams:
+		call.Title = new(cmp.Or(firstLine(params.Command), req.ToolName))
+		text = params.Command
+	case string:
+		text = params
+		if json.Valid([]byte(params)) {
+			call.RawInput = json.RawMessage(params)
 		}
+	default:
+		if params != nil {
+			if data, err := json.MarshalIndent(params, "", "  "); err == nil {
+				text = string(data)
+			}
+		}
+	}
+	if text != "" {
+		call.Content = []protocol.ToolCallContent{protocol.ToolContent{Block: protocol.TextBlock{Text: text}}}
 	}
 	options := []protocol.PermissionOption{
 		{ID: permAllowOnce, Name: "Allow", Kind: protocol.PermissionKindAllowOnce},

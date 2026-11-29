@@ -14,19 +14,21 @@ import (
 
 func dockerMCPCall(id, tool, input string) message.ToolCall {
 	return message.ToolCall{
-		ID:       id,
-		Name:     toolnames.MCPPrefix + config.DockerMCPName + "_" + tool,
-		Input:    input,
-		Finished: true,
+		ID:        id,
+		Name:      toolnames.MCPPrefix + config.DockerMCPName + "_" + tool,
+		MCPServer: config.DockerMCPName,
+		MCPTool:   tool,
+		Input:     input,
+		Finished:  true,
 	}
 }
 
 func TestIsDockerMCPTool(t *testing.T) {
 	t.Parallel()
 
-	require.True(t, IsDockerMCPTool(toolnames.MCPPrefix+config.DockerMCPName+"_mcp-find"))
-	require.False(t, IsDockerMCPTool(toolnames.MCPPrefix+"github_search"))
-	require.False(t, IsDockerMCPTool("Bash"))
+	require.True(t, isDockerMCPTool(dockerMCPCall("m1", "mcp-find", "{}")))
+	require.False(t, isDockerMCPTool(message.ToolCall{Name: toolnames.MCPPrefix + "docker_mcp-find"}))
+	require.False(t, isDockerMCPTool(message.ToolCall{Name: "Bash"}))
 }
 
 func TestDockerMCPToolPending(t *testing.T) {

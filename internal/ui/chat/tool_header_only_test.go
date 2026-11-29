@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
@@ -88,12 +87,7 @@ func TestDockerMCPCompactHeaderShowsRealStatus(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
 
-	toolCall := message.ToolCall{
-		ID:       "docker-mcp-1",
-		Name:     toolnames.MCPPrefix + config.DockerMCPName + "_mcp-remove",
-		Input:    `{"name":"github"}`,
-		Finished: true,
-	}
+	toolCall := dockerMCPCall("docker-mcp-1", "mcp-remove", `{"name":"github"}`)
 	result := &message.ToolResult{
 		ToolCallID: "docker-mcp-1",
 		IsError:    true,

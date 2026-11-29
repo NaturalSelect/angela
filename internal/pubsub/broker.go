@@ -45,8 +45,19 @@ const (
 	defaultMustDeliverTimeout = 50 * time.Millisecond
 )
 
+type queuedEvent[T any] struct {
+	event Event[T]
+	done  <-chan struct{}
+}
+
+type subscription[T any] struct {
+	ready   chan struct{}
+	pending []queuedEvent[T]
+}
+
 type Broker[T any] struct {
-	subs                 map[chan Event[T]]struct{}
+	subs                 map[chan Event[T]]*subscription[T]
+	workers              sync.WaitGroup
 	mu                   sync.RWMutex
 	done                 chan struct{}
 	subCount             int
@@ -62,7 +73,7 @@ func NewBroker[T any]() *Broker[T] {
 
 func NewBrokerWithOptions[T any](channelBufferSize int) *Broker[T] {
 	return &Broker[T]{
-		subs:               make(map[chan Event[T]]struct{}),
+		subs:               make(map[chan Event[T]]*subscription[T]),
 		done:               make(chan struct{}),
 		channelBufferSize:  channelBufferSize,
 		mustDeliverTimeout: defaultMustDeliverTimeout,
@@ -83,22 +94,14 @@ func (b *Broker[T]) SetMustDeliverTimeout(d time.Duration) {
 }
 
 func (b *Broker[T]) Shutdown() {
+	b.mu.Lock()
 	select {
-	case <-b.done: // Already closed
-		return
+	case <-b.done:
 	default:
 		close(b.done)
 	}
-
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	for ch := range b.subs {
-		delete(b.subs, ch)
-		close(ch)
-	}
-
-	b.subCount = 0
+	b.mu.Unlock()
+	b.workers.Wait()
 }
 
 func (b *Broker[T]) Subscribe(ctx context.Context) <-chan Event[T] {
@@ -114,25 +117,46 @@ func (b *Broker[T]) Subscribe(ctx context.Context) <-chan Event[T] {
 	}
 
 	sub := make(chan Event[T], b.channelBufferSize)
-	b.subs[sub] = struct{}{}
+	s := &subscription[T]{ready: make(chan struct{}, 1)}
+	b.subs[sub] = s
 	b.subCount++
 
-	go func() {
-		<-ctx.Done()
-
-		b.mu.Lock()
-		defer b.mu.Unlock()
-
-		select {
-		case <-b.done:
-			return
-		default:
+	b.workers.Go(func() {
+		defer func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			delete(b.subs, sub)
+			close(sub)
+			b.subCount--
+		}()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-b.done:
+				return
+			case <-s.ready:
+			}
+			b.mu.Lock()
+			for len(s.pending) > 0 {
+				next := s.pending[0]
+				b.mu.Unlock()
+				select {
+				case <-ctx.Done():
+					return
+				case <-b.done:
+					return
+				case <-next.done:
+				case sub <- next.event:
+				}
+				b.mu.Lock()
+				s.pending[0] = queuedEvent[T]{}
+				s.pending = s.pending[1:]
+			}
+			s.pending = nil
+			b.mu.Unlock()
 		}
-
-		delete(b.subs, sub)
-		close(sub)
-		b.subCount--
-	}()
+	})
 
 	return sub
 }
@@ -184,6 +208,32 @@ func (b *Broker[T]) Publish(t EventType, payload T) {
 			b.dropCount.Add(1)
 			slog.Warn("Pubsub buffer full; dropping event", "type", t)
 		}
+	}
+}
+
+// NOTE: Reliable events queue per live subscriber until delivery or cancel.
+func (b *Broker[T]) PublishReliable(ctx context.Context, t EventType, payload T) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	select {
+	case <-ctx.Done():
+		return
+	case <-b.done:
+		return
+	default:
+	}
+	event := Event[T]{Type: t, Payload: payload}
+	for sub, s := range b.subs {
+		if len(s.pending) == 0 {
+			select {
+			case sub <- event:
+				continue
+			default:
+			}
+			s.ready <- struct{}{}
+		}
+		s.pending = append(s.pending, queuedEvent[T]{event, ctx.Done()})
 	}
 }
 

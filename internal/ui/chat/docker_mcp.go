@@ -11,7 +11,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/stringext"
-	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 )
 
@@ -44,7 +43,7 @@ func (d *DockerMCPToolRenderContext) RenderTool(sty *styles.Styles, width int, o
 		params = make(map[string]any)
 	}
 
-	tool := strings.TrimPrefix(opts.ToolCall.Name, toolnames.MCPPrefix+config.DockerMCPName+"_")
+	tool := opts.ToolCall.MCPTool
 
 	mainParam := opts.ToolCall.Input
 	extraArgs := map[string]string{}
@@ -254,7 +253,6 @@ func (d *DockerMCPToolRenderContext) formatToolName(sty *styles.Styles, tool str
 	return fmt.Sprintf("%s %s %s", toolNameStyled, arrow, actionStyle.Render(action))
 }
 
-// IsDockerMCPTool returns true if the tool name is a Docker MCP tool.
-func IsDockerMCPTool(name string) bool {
-	return strings.HasPrefix(name, toolnames.MCPPrefix+config.DockerMCPName+"_")
+func isDockerMCPTool(call message.ToolCall) bool {
+	return call.MCPServer == config.DockerMCPName && call.MCPTool != ""
 }

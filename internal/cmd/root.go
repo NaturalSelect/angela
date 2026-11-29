@@ -538,15 +538,11 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (*workspac
 	logFile := filepath.Join(cfg.Options.DataDirectory, "logs", "angela.log")
 	angelalog.Setup(logFile, o.Debug)
 
-	// Discover skills once before app.New. Local mode hosts a single
-	// workspace per process, so WithGlobalMirror keeps the package
-	// globals (which the TUI reads via skills.GetLatestStates) in sync
-	// with the manager.
+	// Discover the workspace's initial skills before app.New.
 	discoveryCfg := localSkillsDiscoveryConfig(store)
 	allSkills, activeSkills, skillStates := skills.DiscoverFromConfig(discoveryCfg)
 	skillsMgr := skills.NewManager(
 		allSkills, activeSkills, skillStates,
-		skills.WithGlobalMirror(),
 		skills.WithResolvedPaths(discoveryCfg.ResolvePaths()),
 		skills.WithWorkingDir(discoveryCfg.WorkingDir),
 		skills.WithDiscoverySource(func() skills.DiscoveryConfig {

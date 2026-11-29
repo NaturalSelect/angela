@@ -794,19 +794,21 @@ func TestSkill_FormatInvocation(t *testing.T) {
 	require.Contains(t, out, "</loaded_skill>")
 }
 
-func TestSubscribeEvents_PackageLevel(t *testing.T) {
-	// Not parallel - shares the package-level broker with other tests.
+func TestSubscribeEvents_Workspace(t *testing.T) {
+	t.Parallel()
+	mgr := NewManager(nil, nil, nil)
+	t.Cleanup(mgr.Shutdown)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	ch := SubscribeEvents(ctx)
-	want := []*SkillState{{Name: "pkg-level", State: StateNormal}}
-	go PublishStates(want)
+	ch := mgr.SubscribeEvents(ctx)
+	want := []*SkillState{{Name: "local", State: StateNormal}}
+	go mgr.PublishStates(want)
 
 	select {
 	case ev := <-ch:
-		require.Equal(t, "pkg-level", ev.Payload.States[0].Name)
+		require.Equal(t, "local", ev.Payload.States[0].Name)
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for package-level event")
+		t.Fatal("timed out waiting for workspace event")
 	}
 }

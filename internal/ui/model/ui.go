@@ -414,7 +414,6 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		notifyWindowFocused: true,
 		initialSessionID:    initialSessionID,
 		continueLastSession: continueLast,
-		skillStates:         skills.GetLatestStates(),
 	}
 
 	status := NewStatus(com, ui)
@@ -928,8 +927,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.vscode = msg.Payload
 	case pubsub.Event[skills.Event]:
 		m.skillStates = msg.Payload.States
-		// NOTE: Construction does not publish this event, so a reload is the
-		// only way here, and the command and skill lists are stale after it.
+		// Refresh commands for both the initial snapshot and later reloads.
 		cmds = append(cmds, m.loadCustomCommands())
 	case pubsub.Event[mcp.Event]:
 		if cmd, handled := m.handleMCPEvent(msg); handled {

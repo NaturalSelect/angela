@@ -3,7 +3,6 @@
 package skills
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,7 +14,6 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/charlievieth/fastwalk"
 	"gopkg.in/yaml.v3"
 )
@@ -30,9 +28,6 @@ const (
 var (
 	namePattern    = regexp.MustCompile(`^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$`)
 	promptReplacer = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;", "'", "&apos;")
-
-	latestStates   []*SkillState
-	latestStatesMu sync.RWMutex
 )
 
 // Skill represents a parsed SKILL.md file.
@@ -73,18 +68,6 @@ type Event struct {
 	States []*SkillState
 }
 
-var broker = pubsub.NewBroker[Event]()
-
-// SubscribeEvents returns a channel that receives events when skill discovery state changes.
-func SubscribeEvents(ctx context.Context) <-chan pubsub.Event[Event] {
-	return broker.Subscribe(ctx)
-}
-
-// PublishStates publishes a skill discovery event with the given states.
-func PublishStates(states []*SkillState) {
-	broker.Publish(pubsub.UpdatedEvent, Event{States: cloneStates(states)})
-}
-
 // cloneStates returns a deep copy of the given state slice so callers cannot
 // accidentally mutate the source.
 func cloneStates(states []*SkillState) []*SkillState {
@@ -97,22 +80,6 @@ func cloneStates(states []*SkillState) []*SkillState {
 		result[i] = &clone
 	}
 	return result
-}
-
-// GetLatestStates returns the latest discovery states.
-func GetLatestStates() []*SkillState {
-	latestStatesMu.RLock()
-	defer latestStatesMu.RUnlock()
-	return cloneStates(latestStates)
-}
-
-// SetLatestStates stores the given states in the package-level cache so that
-// GetLatestStates can return them synchronously before the first pubsub event
-// arrives.
-func SetLatestStates(states []*SkillState) {
-	latestStatesMu.Lock()
-	latestStates = cloneStates(states)
-	latestStatesMu.Unlock()
 }
 
 // Validate checks if the skill meets spec requirements.

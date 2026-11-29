@@ -101,6 +101,7 @@ internal/
   branchdiff/                      Gathers the commit subjects, diffstat and diff of one branch
                                     against another through a caller-supplied git runner (behind
                                     `angela describe` and the TUI `/describe`)
+  stagedcommit/                    Git conventions for reading and committing staged changes in the CLI and TUI
   clipboard/                       Cross-platform clipboard read/write (text + PNG)
   log/                             Structured logging (slog + lumberjack rotation)
   env/                             Environment variable abstraction (testable)

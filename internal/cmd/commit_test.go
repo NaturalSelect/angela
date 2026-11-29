@@ -60,6 +60,21 @@ func TestStagedDiff_ReturnsStagedChangesOnly(t *testing.T) {
 	require.NotContains(t, diff, "unstaged.txt")
 }
 
+func TestStagedDiff_DiffFailure(t *testing.T) {
+	t.Parallel()
+	dir := newTestRepo(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "index"), []byte("bad"), 0o644))
+
+	// Git's diagnostic for a corrupt index can vary by version and locale.
+	gitDiff := exec.CommandContext(t.Context(), "git", "diff", "--cached", "--no-color")
+	gitDiff.Dir = dir
+	out, err := gitDiff.CombinedOutput()
+	require.Error(t, err)
+
+	_, err = stagedDiff(t.Context(), dir)
+	require.EqualError(t, err, "git diff failed: "+strings.TrimSpace(string(out)))
+}
+
 func TestStagedDiff_OutsideRepository(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {

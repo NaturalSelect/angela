@@ -220,24 +220,6 @@ func TestAppWorkspace_MCPGetStates(t *testing.T) {
 	require.IsType(t, map[string]mcp.ClientInfo{}, got)
 }
 
-func TestAppWorkspace_MCPRefreshPrompts_NoSession(t *testing.T) {
-	t.Parallel()
-	fx := newAWFixture(t)
-	require.NotPanics(t, func() { fx.ws.MCPRefreshPrompts(t.Context(), "nonexistent-server-xyz") })
-}
-
-func TestAppWorkspace_MCPRefreshResources_NoSession(t *testing.T) {
-	t.Parallel()
-	fx := newAWFixture(t)
-	require.NotPanics(t, func() { fx.ws.MCPRefreshResources(t.Context(), "nonexistent-server-xyz") })
-}
-
-func TestAppWorkspace_RefreshMCPTools_NoSession(t *testing.T) {
-	// Not parallel: newAWFixtureWithStore calls t.Setenv.
-	fx, _ := newAWFixtureWithStore(t)
-	require.NotPanics(t, func() { fx.ws.RefreshMCPTools(t.Context(), "nonexistent-server-xyz") })
-}
-
 func TestAppWorkspace_ReadMCPResource_NotAvailable(t *testing.T) {
 	// Not parallel: newAWFixtureWithStore calls t.Setenv.
 	fx, _ := newAWFixtureWithStore(t)

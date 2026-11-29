@@ -618,31 +618,31 @@ func TestUpdate_MCPEvent(t *testing.T) {
 		require.NotNil(t, cmd)
 	})
 
-	t.Run("prompts list changed dispatches a refresh", func(t *testing.T) {
+	t.Run("prompts list changed needs no UI command", func(t *testing.T) {
 		t.Parallel()
 		m, _ := newMockBusyUI(t)
 
 		_, cmd := m.Update(pubsub.Event[mcp.Event]{Payload: mcp.Event{Type: mcp.EventPromptsListChanged, Name: "srv"}})
 
-		require.NotNil(t, cmd)
+		require.Nil(t, cmd)
 	})
 
-	t.Run("tools list changed dispatches a refresh", func(t *testing.T) {
+	t.Run("tools list changed needs no UI command", func(t *testing.T) {
 		t.Parallel()
 		m, _ := newMockBusyUI(t)
 
 		_, cmd := m.Update(pubsub.Event[mcp.Event]{Payload: mcp.Event{Type: mcp.EventToolsListChanged, Name: "srv"}})
 
-		require.NotNil(t, cmd)
+		require.Nil(t, cmd)
 	})
 
-	t.Run("resources list changed dispatches a refresh", func(t *testing.T) {
+	t.Run("resources list changed needs no UI command", func(t *testing.T) {
 		t.Parallel()
 		m, _ := newMockBusyUI(t)
 
 		_, cmd := m.Update(pubsub.Event[mcp.Event]{Payload: mcp.Event{Type: mcp.EventResourcesListChanged, Name: "srv"}})
 
-		require.NotNil(t, cmd)
+		require.Nil(t, cmd)
 	})
 }
 

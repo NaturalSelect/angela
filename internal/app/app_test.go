@@ -15,6 +15,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	agenttools "github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/db"
@@ -517,6 +518,15 @@ func TestApp_ShutdownForTest_ClosesEventsChannelAndIsIdempotent(t *testing.T) {
 	}
 
 	app.ShutdownForTest()
+}
+
+func TestApp_MCPStateChangeRefreshesModel(t *testing.T) {
+	t.Parallel()
+
+	coord := NewMockCoordinator(gomock.NewController(t))
+	coord.EXPECT().UpdateModels(t.Context()).Return(nil)
+	app := &App{AgentCoordinator: coord}
+	app.refreshForMCPEvent(t.Context(), mcp.Event{Type: mcp.EventStateChanged})
 }
 
 func TestApp_UpdateAgentModel(t *testing.T) {

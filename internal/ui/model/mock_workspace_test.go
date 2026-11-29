@@ -902,30 +902,6 @@ func (mr *MockWorkspaceMockRecorder) MCPPendingAuth() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MCPPendingAuth", reflect.TypeOf((*MockWorkspace)(nil).MCPPendingAuth))
 }
 
-// MCPRefreshPrompts mocks base method.
-func (m *MockWorkspace) MCPRefreshPrompts(ctx context.Context, name string) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "MCPRefreshPrompts", ctx, name)
-}
-
-// MCPRefreshPrompts indicates an expected call of MCPRefreshPrompts.
-func (mr *MockWorkspaceMockRecorder) MCPRefreshPrompts(ctx, name any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MCPRefreshPrompts", reflect.TypeOf((*MockWorkspace)(nil).MCPRefreshPrompts), ctx, name)
-}
-
-// MCPRefreshResources mocks base method.
-func (m *MockWorkspace) MCPRefreshResources(ctx context.Context, name string) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "MCPRefreshResources", ctx, name)
-}
-
-// MCPRefreshResources indicates an expected call of MCPRefreshResources.
-func (mr *MockWorkspaceMockRecorder) MCPRefreshResources(ctx, name any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MCPRefreshResources", reflect.TypeOf((*MockWorkspace)(nil).MCPRefreshResources), ctx, name)
-}
-
 // MarkProjectInitialized mocks base method.
 func (m *MockWorkspace) MarkProjectInitialized() error {
 	m.ctrl.T.Helper()
@@ -1165,18 +1141,6 @@ func (m *MockWorkspace) RecordRecentModel(scope config.Scope, name config.SlotNa
 func (mr *MockWorkspaceMockRecorder) RecordRecentModel(scope, name, model any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordRecentModel", reflect.TypeOf((*MockWorkspace)(nil).RecordRecentModel), scope, name, model)
-}
-
-// RefreshMCPTools mocks base method.
-func (m *MockWorkspace) RefreshMCPTools(ctx context.Context, name string) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "RefreshMCPTools", ctx, name)
-}
-
-// RefreshMCPTools indicates an expected call of RefreshMCPTools.
-func (mr *MockWorkspaceMockRecorder) RefreshMCPTools(ctx, name any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RefreshMCPTools", reflect.TypeOf((*MockWorkspace)(nil).RefreshMCPTools), ctx, name)
 }
 
 // Reload mocks base method.

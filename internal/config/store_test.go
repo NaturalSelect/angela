@@ -1074,6 +1074,40 @@ func TestLoad_RejectsNegativeSubagentDepth(t *testing.T) {
 	require.Contains(t, err.Error(), "subagent_depth")
 }
 
+func TestLoad_MaxParallelToolCalls(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	resetProviderState()
+	t.Cleanup(resetProviderState)
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(`{"providers":{"local":{"base_url":"http://localhost","models":[{"id":"test"}]}}}`), 0o600))
+
+	for _, tc := range []struct {
+		name    string
+		config  string
+		want    int
+		wantErr string
+	}{
+		{name: "unset", config: `{}`},
+		{name: "zero uses default", config: `{"options":{"max_parallel_tool_calls":0}}`},
+		{name: "serial", config: `{"options":{"max_parallel_tool_calls":1}}`, want: 1},
+		{name: "parallel", config: `{"options":{"max_parallel_tool_calls":8}}`, want: 8},
+		{name: "negative", config: `{"options":{"max_parallel_tool_calls":-1}}`, wantErr: "options.max_parallel_tool_calls must be non-negative"},
+		{name: "fractional", config: `{"options":{"max_parallel_tool_calls":1.5}}`, wantErr: "max_parallel_tool_calls"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "angela.json"), []byte(tc.config), 0o600))
+			store, err := Load(dir, t.TempDir(), false)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, store.Config().Options.MaxParallelToolCalls)
+		})
+	}
+}
+
 func TestValidateOptions_RejectsNegativeSubagentDepth(t *testing.T) {
 	t.Parallel()
 

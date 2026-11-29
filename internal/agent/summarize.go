@@ -109,7 +109,7 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 		if len(summaryTools) > 0 {
 			summaryTools[len(summaryTools)-1].SetProviderOptions(a.getCacheControlOptions())
 		}
-		agentOpts = append(agentOpts, fantasy.WithTools(summaryTools...))
+		agentOpts = append(agentOpts, fantasy.WithTools(summaryTools...), fantasy.WithMaxParallelToolCalls(compact.MaxParallelToolCalls))
 	}
 	if compact.MaxTokens > 0 {
 		agentOpts = append(agentOpts, fantasy.WithMaxOutputTokens(compact.MaxTokens))

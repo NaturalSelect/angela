@@ -459,7 +459,7 @@ type LoadReportParams struct {
 }
 
 func NewLoadReportTool(sessions session.Service, messages message.Service) fantasy.AgentTool {
-	return NewTool(
+	return NewParallelTool(
 		toolnames.LoadReport,
 		loadReportDescription,
 		func(ctx context.Context, params LoadReportParams, call fantasy.ToolCall) Result {

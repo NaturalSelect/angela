@@ -35,6 +35,27 @@ func blockedAgent(release <-chan struct{}) func(context.Context, SessionAgentCal
 	}
 }
 
+func TestConcurrentAgentStatusCalls(t *testing.T) {
+	t.Parallel()
+	coord := &coordinator{background: newBackgroundAgents()}
+	ids := []string{"a", "b"}
+	for _, id := range ids {
+		require.NoError(t, coord.background.start(backgroundAgentInfo{ID: id, ParentSessionID: "parent"}, func() {}))
+	}
+	status := coord.agentStatusTool()
+	require.True(t, status.Info().Parallel)
+	require.False(t, coord.agentStopTool().Info().Parallel)
+	require.False(t, coord.mergeTool().Info().Parallel)
+	for _, id := range ids {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+			resp := runBackgroundTool(t, status, "parent", `{"agent_id":"`+id+`"}`)
+			require.False(t, resp.IsError)
+			require.Contains(t, resp.Content, "agentId: "+id+"\n")
+		})
+	}
+}
+
 func TestAgentStatusToolReportsOneAgentWithoutItsOutput(t *testing.T) {
 	coord := newBackgroundTestCoordinator(t)
 	release := make(chan struct{})

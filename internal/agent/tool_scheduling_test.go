@@ -3,10 +3,13 @@ package agent
 import (
 	"context"
 	"strconv"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/stretchr/testify/require"
@@ -21,6 +24,18 @@ func scheduledCalls(names ...string) fantasy.StreamResponse {
 			}
 		}
 		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonToolCalls})
+	}
+}
+
+func awaitScheduling[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(10 * time.Second):
+		t.Fatal("tool scheduling stalled")
+		var zero T
+		return zero
 	}
 }
 
@@ -77,4 +92,142 @@ func TestCancellationPairsReusedCallID(t *testing.T) {
 	require.Equal(t, "first", rs[0].Content)
 	require.Equal(t, rs[0].ToolCallID, rs[1].ToolCallID)
 	require.True(t, rs[1].IsError)
+}
+
+func TestDecoratedToolScheduling(t *testing.T) {
+	t.Parallel()
+	const p, s = toolnames.LS, toolnames.Git
+	for _, tc := range []struct {
+		name   string
+		limit  int
+		cancel bool
+	}{
+		{"overlap, ordered prefix and barrier", 2, false},
+		{"limit one", 1, false},
+		{"cancel before remaining calls", 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			names := []string{p, p, p, s, p}
+			if tc.cancel {
+				names = []string{p, p, p, p, s, p}
+			}
+			env := testEnv(t)
+			sess, err := env.sessions.Create(t.Context(), "scheduling")
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			gates := make([]chan struct{}, len(names))
+			for i := range gates {
+				gates[i] = make(chan struct{})
+			}
+			var active atomic.Int32
+			var overLimit atomic.Bool
+			started := make(chan int, len(names))
+			run := func(ctx context.Context, _ struct{}, call fantasy.ToolCall) tools.Result {
+				i, err := strconv.Atoi(call.ID)
+				if err != nil {
+					return tools.FailErr("invalid call id", err)
+				}
+				n := active.Add(1)
+				defer active.Add(-1)
+				if int(n) > tc.limit {
+					overLimit.Store(true)
+				}
+				started <- i
+				select {
+				case <-ctx.Done():
+				case <-gates[i]:
+				}
+				return tools.Ok(call.ID)
+			}
+			c := &coordinator{
+				permissions: env.permissions,
+				cfg:         config.NewTestStore(&config.Config{Options: &config.Options{DataDirectory: t.TempDir()}}),
+			}
+			ts := c.wrapTools([]fantasy.AgentTool{
+				tools.NewParallelTool(p, "parallel", run),
+				tools.NewTool(s, "barrier", run),
+			}, newRunner(t, "true"), nil)
+			require.True(t, ts[0].Info().Parallel)
+			require.False(t, ts[1].Info().Parallel)
+			model := newMockLanguageModel(t)
+			model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(scheduledCalls(names...), nil)
+			if !tc.cancel {
+				model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(streamOf([]string{"done"}, fantasy.FinishReasonStop), nil)
+			}
+			sa := NewSessionAgent(SessionAgentOptions{Sessions: env.sessions, Messages: env.messages})
+			resolved := resolvedAgent{ID: config.AgentCoder, Tools: ts, Model: Model{Model: model}, MaxParallelToolCalls: tc.limit}
+			events := env.messages.Subscribe(ctx)
+			finished := make(chan error, 1)
+			joined := make(chan struct{})
+			go func() {
+				defer close(joined)
+				_, err := sa.Run(ctx, SessionAgentCall{Agent: resolved, SessionID: sess.ID, Prompt: "test"})
+				finished <- err
+			}()
+			defer func() {
+				cancel()
+				awaitScheduling(t, joined)
+			}()
+			results := func() (rs []message.ToolResult) {
+				msgs, err := env.messages.List(t.Context(), sess.ID)
+				require.NoError(t, err)
+				for _, m := range msgs {
+					rs = append(rs, m.ToolResults()...)
+				}
+				return rs
+			}
+			if tc.limit == 1 {
+				for i := range names {
+					require.Equal(t, i, awaitScheduling(t, started))
+					require.Len(t, results(), i)
+					close(gates[i])
+				}
+			} else {
+				require.ElementsMatch(t, []int{0, 1}, []int{awaitScheduling(t, started), awaitScheduling(t, started)})
+				close(gates[1])
+				require.Equal(t, 2, awaitScheduling(t, started))
+				require.Empty(t, results(), "result 1 must wait for result 0")
+				if tc.cancel {
+					cancel()
+				} else {
+					close(gates[0])
+					for i := 0; i < 2; {
+						ev := awaitScheduling(t, events)
+						for _, r := range ev.Payload.ToolResults() {
+							require.Equal(t, strconv.Itoa(i), r.ToolCallID)
+							i++
+						}
+					}
+					close(gates[2])
+					for i := 3; i < len(names); i++ {
+						require.Equal(t, i, awaitScheduling(t, started))
+						require.Len(t, results(), i, "a barrier separates both adjacent batches")
+						close(gates[i])
+					}
+				}
+			}
+			err = awaitScheduling(t, finished)
+			if tc.cancel {
+				require.ErrorIs(t, err, context.Canceled)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Empty(t, started)
+			require.False(t, overLimit.Load())
+			rs := results()
+			require.Len(t, rs, len(names))
+			for i, r := range rs {
+				require.Equal(t, strconv.Itoa(i), r.ToolCallID)
+				if tc.cancel && i != 1 {
+					require.True(t, r.IsError)
+					require.Contains(t, r.Content, context.Canceled.Error())
+				} else {
+					require.False(t, r.IsError)
+					require.Equal(t, r.ToolCallID, r.Content)
+				}
+			}
+		})
+	}
 }

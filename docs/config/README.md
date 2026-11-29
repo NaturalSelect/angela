@@ -595,6 +595,7 @@ A rule's `mode` chooses how `pattern` is compared:
     "reminders": ["Always run gofumpt before you finish a change"],
 
     // Behavior
+    "max_parallel_tool_calls": 0,
     "debug": false,
     "debug_lsp": false,
     "auto_lsp": true,
@@ -637,6 +638,11 @@ A rule's `mode` chooses how `pattern` is compared:
   }
 }
 ```
+
+`options.max_parallel_tool_calls` limits how many tool calls an agent can run
+at once from one model response. Set it to `1` to run calls one at a time.
+Omit it or set it to `0` to use the Fantasy default (currently `5`). Negative
+values are rejected.
 
 > [!IMPORTANT]
 > These skill paths load by default — you do NOT need to add them to

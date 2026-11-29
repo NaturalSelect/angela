@@ -96,7 +96,12 @@ func NewReadTool(
 	skillsPaths ...string,
 ) fantasy.AgentTool {
 	maxImageSize := int64(cfg.GetMaxImageSize())
-	return NewTool(
+	newRead := NewParallelTool[ReadParams]
+	if lspManager != nil {
+		// NOTE: Starting servers and opening documents change shared LSP state.
+		newRead = NewTool[ReadParams]
+	}
+	return newRead(
 		toolnames.Read,
 		readDescription(),
 		func(ctx context.Context, params ReadParams, call fantasy.ToolCall) Result {

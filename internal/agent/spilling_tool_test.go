@@ -34,6 +34,29 @@ func runSpilling(t *testing.T, root, sessionID string, resp fantasy.ToolResponse
 	return got
 }
 
+func TestConcurrentSpillsKeepEachCallsFullText(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	text := oversizedOutput()
+	inner := tools.NewParallelTool("reader", "read", func(_ context.Context, _ struct{}, call fantasy.ToolCall) tools.Result {
+		return tools.Ok(call.ID + "\n" + text)
+	})
+	tool := newSpillingTool(inner, root)
+	for _, id := range []string{"first", "second"} {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, "session")
+			resp, err := tool.Run(ctx, fantasy.ToolCall{ID: id, Input: `{}`})
+			require.NoError(t, err)
+			match := spilledPathPattern.FindStringSubmatch(resp.Content)
+			require.Len(t, match, 2)
+			saved, err := os.ReadFile(match[1])
+			require.NoError(t, err)
+			require.Equal(t, id+"\n"+text, string(saved))
+		})
+	}
+}
+
 func TestSpillingTool_ShortOutputPassesThrough(t *testing.T) {
 	t.Parallel()
 

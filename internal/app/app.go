@@ -726,7 +726,7 @@ func setupSubscriber[T any](
 	})
 }
 
-// NOTE: Approvals need reliable delivery; other terminal events keep a timeout.
+// NOTE: Approvals and questions need reliable delivery; other terminal events keep a timeout.
 func setupSubscriberMustDeliver[T any](
 	ctx context.Context,
 	wg *sync.WaitGroup,
@@ -746,7 +746,8 @@ func setupSubscriberMustDeliver[T any](
 					return
 				}
 				switch any(event.Payload).(type) {
-				case permission.PermissionRequest, permission.PermissionNotification:
+				case permission.PermissionRequest, permission.PermissionNotification,
+					question.Request, question.Notification:
 					broker.PublishReliable(ctx, pubsub.UpdatedEvent, tea.Msg(event))
 				default:
 					broker.PublishMustDeliver(ctx, pubsub.UpdatedEvent, tea.Msg(event))

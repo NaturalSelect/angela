@@ -267,14 +267,14 @@ func (s *questionService) Ask(ctx context.Context, req Request) ([]Answer, error
 	s.pending[req.ID] = p
 	s.mu.Unlock()
 
-	s.broker.PublishMustDeliver(ctx, pubsub.CreatedEvent, req)
+	s.broker.PublishReliable(ctx, pubsub.CreatedEvent, req)
 
 	select {
 	case <-ctx.Done():
 		s.resolve(req.ID, nil, ctx.Err())
 	case <-p.done:
 	}
-	s.notificationBroker.PublishMustDeliver(context.WithoutCancel(ctx), pubsub.CreatedEvent, Notification{BatchID: req.ID})
+	s.notificationBroker.PublishReliable(context.WithoutCancel(ctx), pubsub.CreatedEvent, Notification{BatchID: req.ID})
 	s.mu.Lock()
 	delete(s.pending, req.ID)
 	s.mu.Unlock()

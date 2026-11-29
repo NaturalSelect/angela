@@ -1,6 +1,5 @@
-// Package workspace defines the Workspace interface used by all
-// frontends (TUI, CLI, ACP) to interact with a running workspace. The one
-// implementation, AppWorkspace, wraps a local app.App instance.
+// Package workspace provides a local AppWorkspace and the Workspace
+// interface consumed by the TUI.
 package workspace
 
 import (
@@ -82,9 +81,7 @@ type ActiveAgent struct {
 	AgentPicks   map[string]config.AgentModelPick
 }
 
-// Workspace is the main abstraction consumed by the TUI, CLI and ACP front
-// ends. It groups every operation a frontend needs to perform against a
-// running workspace.
+// Workspace defines the operations the TUI consumes.
 type Workspace interface {
 	// Sessions
 	CreateSession(ctx context.Context, title string) (session.Session, error)
@@ -161,7 +158,6 @@ type Workspace interface {
 	// work, or ErrAgentNotInitialized when the agent isn't set up. It
 	// lets the UI show an actionable message instead of "agent offline".
 	AgentReadyErr() error
-	AgentQueuedPrompts(sessionID string) int
 	AgentQueuedPromptsList(sessionID string) []message.QueuedPrompt
 	// AgentTakeQueuedPrompts atomically removes and returns every
 	// user-queued prompt for sessionID, complete with attachment
@@ -214,7 +210,6 @@ type Workspace interface {
 	// aborts the reload and leaves everything as it was.
 	Reload(ctx context.Context) (string, error)
 	InitCoderAgent(ctx context.Context) error
-	InitCoderAgentNonInteractive(ctx context.Context) error
 
 	// Permissions
 	//
@@ -227,9 +222,6 @@ type Workspace interface {
 	// won the race.
 	PermissionGrant(perm permission.PermissionRequest) bool
 	PermissionGrantPersistent(perm permission.PermissionRequest) bool
-	// PermissionDenyPersistent denies the request and refuses the same
-	// access for the rest of the session.
-	PermissionDenyPersistent(perm permission.PermissionRequest) bool
 	PermissionDeny(perm permission.PermissionRequest) bool
 	// PermissionMode reports the current permission mode.
 	PermissionMode() permission.PermissionMode
@@ -308,7 +300,6 @@ type Workspace interface {
 	SetConfigField(scope config.Scope, key string, value any) error
 	RemoveConfigField(scope config.Scope, key string) error
 	ImportCopilot() (*oauth.Token, bool)
-	RefreshOAuthToken(ctx context.Context, scope config.Scope, providerID string) error
 
 	// Project lifecycle
 	ProjectNeedsInitialization() (bool, error)
@@ -358,8 +349,6 @@ type Workspace interface {
 	UnsetEnv(name string) error
 	// SessionEnvNames returns the names set with SetEnv, sorted.
 	SessionEnvNames() []string
-
-	Shutdown()
 }
 
 // MCPResourceContents holds the contents of an MCP resource.

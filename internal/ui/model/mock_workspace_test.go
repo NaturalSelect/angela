@@ -224,20 +224,6 @@ func (mr *MockWorkspaceMockRecorder) AgentIsSessionBusy(sessionID any) *gomock.C
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentIsSessionBusy", reflect.TypeOf((*MockWorkspace)(nil).AgentIsSessionBusy), sessionID)
 }
 
-// AgentQueuedPrompts mocks base method.
-func (m *MockWorkspace) AgentQueuedPrompts(sessionID string) int {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "AgentQueuedPrompts", sessionID)
-	ret0, _ := ret[0].(int)
-	return ret0
-}
-
-// AgentQueuedPrompts indicates an expected call of AgentQueuedPrompts.
-func (mr *MockWorkspaceMockRecorder) AgentQueuedPrompts(sessionID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentQueuedPrompts", reflect.TypeOf((*MockWorkspace)(nil).AgentQueuedPrompts), sessionID)
-}
-
 // AgentQueuedPromptsList mocks base method.
 func (m *MockWorkspace) AgentQueuedPromptsList(sessionID string) []message.QueuedPrompt {
 	m.ctrl.T.Helper()
@@ -616,20 +602,6 @@ func (mr *MockWorkspaceMockRecorder) InitCoderAgent(ctx any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InitCoderAgent", reflect.TypeOf((*MockWorkspace)(nil).InitCoderAgent), ctx)
 }
 
-// InitCoderAgentNonInteractive mocks base method.
-func (m *MockWorkspace) InitCoderAgentNonInteractive(ctx context.Context) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "InitCoderAgentNonInteractive", ctx)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// InitCoderAgentNonInteractive indicates an expected call of InitCoderAgentNonInteractive.
-func (mr *MockWorkspaceMockRecorder) InitCoderAgentNonInteractive(ctx any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InitCoderAgentNonInteractive", reflect.TypeOf((*MockWorkspace)(nil).InitCoderAgentNonInteractive), ctx)
-}
-
 // InitializePrompt mocks base method.
 func (m *MockWorkspace) InitializePrompt() (string, error) {
 	m.ctrl.T.Helper()
@@ -998,20 +970,6 @@ func (mr *MockWorkspaceMockRecorder) PermissionDeny(perm any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PermissionDeny", reflect.TypeOf((*MockWorkspace)(nil).PermissionDeny), perm)
 }
 
-// PermissionDenyPersistent mocks base method.
-func (m *MockWorkspace) PermissionDenyPersistent(perm permission.PermissionRequest) bool {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PermissionDenyPersistent", perm)
-	ret0, _ := ret[0].(bool)
-	return ret0
-}
-
-// PermissionDenyPersistent indicates an expected call of PermissionDenyPersistent.
-func (mr *MockWorkspaceMockRecorder) PermissionDenyPersistent(perm any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PermissionDenyPersistent", reflect.TypeOf((*MockWorkspace)(nil).PermissionDenyPersistent), perm)
-}
-
 // PermissionGrant mocks base method.
 func (m *MockWorkspace) PermissionGrant(perm permission.PermissionRequest) bool {
 	m.ctrl.T.Helper()
@@ -1221,20 +1179,6 @@ func (mr *MockWorkspaceMockRecorder) RefreshMCPTools(ctx, name any) *gomock.Call
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RefreshMCPTools", reflect.TypeOf((*MockWorkspace)(nil).RefreshMCPTools), ctx, name)
 }
 
-// RefreshOAuthToken mocks base method.
-func (m *MockWorkspace) RefreshOAuthToken(ctx context.Context, scope config.Scope, providerID string) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "RefreshOAuthToken", ctx, scope, providerID)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// RefreshOAuthToken indicates an expected call of RefreshOAuthToken.
-func (mr *MockWorkspaceMockRecorder) RefreshOAuthToken(ctx, scope, providerID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RefreshOAuthToken", reflect.TypeOf((*MockWorkspace)(nil).RefreshOAuthToken), ctx, scope, providerID)
-}
-
 // Reload mocks base method.
 func (m *MockWorkspace) Reload(ctx context.Context) (string, error) {
 	m.ctrl.T.Helper()
@@ -1402,18 +1346,6 @@ func (m *MockWorkspace) SetProviderAPIKey(scope config.Scope, providerID string,
 func (mr *MockWorkspaceMockRecorder) SetProviderAPIKey(scope, providerID, apiKey any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetProviderAPIKey", reflect.TypeOf((*MockWorkspace)(nil).SetProviderAPIKey), scope, providerID, apiKey)
-}
-
-// Shutdown mocks base method.
-func (m *MockWorkspace) Shutdown() {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "Shutdown")
-}
-
-// Shutdown indicates an expected call of Shutdown.
-func (mr *MockWorkspaceMockRecorder) Shutdown() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Shutdown", reflect.TypeOf((*MockWorkspace)(nil).Shutdown))
 }
 
 // Undo mocks base method.

@@ -8,13 +8,16 @@ import (
 	"strings"
 
 	"charm.land/fantasy"
+	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
+	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
+
 	"github.com/NaturalSelect/angela/internal/diff"
 	"github.com/NaturalSelect/angela/internal/filetracker"
 	"github.com/NaturalSelect/angela/internal/history"
 	"github.com/NaturalSelect/angela/internal/lsp"
+	lsputil "github.com/NaturalSelect/angela/internal/lsp/util"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/toolnames"
-	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
 
 type ReplaceSymbolParams struct {
@@ -129,11 +132,11 @@ func (t *replaceSymbolTool) plan(ctx context.Context, params ReplaceSymbolParams
 		return settled(Failf("symbol '%s' not found in %s", params.Symbol, params.FilePath))
 	}
 
-	return t.planRange(ctx, params, action, target.GetRange())
+	return t.planRange(ctx, params, action, target.GetRange(), client.GetOffsetEncoding())
 }
 
 // planRange previews the replacement once the language server has located it.
-func (t *replaceSymbolTool) planRange(ctx context.Context, params ReplaceSymbolParams, action string, rng protocol.Range) Plan {
+func (t *replaceSymbolTool) planRange(ctx context.Context, params ReplaceSymbolParams, action string, rng protocol.Range, encoding powernap.OffsetEncoding) Plan {
 	content, err := os.ReadFile(params.FilePath)
 	if err != nil {
 		return settled(FailErr("failed to read file", err))
@@ -148,7 +151,7 @@ func (t *replaceSymbolTool) planRange(ctx context.Context, params ReplaceSymbolP
 		return settled(Fail("symbol range exceeds file length"))
 	}
 
-	newContent := spliceSymbol(lines, action, params.Replacement, startLine, endLine)
+	newContent := spliceSymbol(lines, action, params.Replacement, rng, encoding)
 	sessionID := GetSessionFromContext(ctx)
 
 	return Plan{
@@ -168,29 +171,37 @@ func (t *replaceSymbolTool) planRange(ctx context.Context, params ReplaceSymbolP
 
 // spliceSymbol rebuilds the file's lines with the symbol's range
 // replaced, surrounded or removed.
-func spliceSymbol(lines []string, action, replacement string, startLine, endLine int) string {
-	inserted := strings.Split(replacement, "\n")
+func spliceSymbol(lines []string, action, replacement string, rng protocol.Range, encoding powernap.OffsetEncoding) string {
+	startLine, endLine := rng.Start.Line, rng.End.Line
 
 	var newLines []string
 	switch action {
-	case "replace":
+	case "replace", "delete":
+		first, last := lines[startLine], lines[endLine]
+		prefix := first[:lsputil.CharacterToByteOffset(first, rng.Start.Character, encoding)]
+		suffix := last[lsputil.CharacterToByteOffset(last, rng.End.Character, encoding):]
+		if action == "delete" {
+			replacement = ""
+		}
 		newLines = make([]string, 0, len(lines))
 		newLines = append(newLines, lines[:startLine]...)
-		newLines = append(newLines, inserted...)
+		if strings.TrimSpace(prefix) != "" || strings.TrimSpace(suffix) != "" {
+			newLines = append(newLines, prefix+replacement+suffix)
+		} else if action == "replace" {
+			newLines = append(newLines, replacement)
+		}
 		newLines = append(newLines, lines[endLine+1:]...)
 	case "add_before":
+		inserted := strings.Split(replacement, "\n")
 		newLines = make([]string, 0, len(lines)+len(inserted))
 		newLines = append(newLines, lines[:startLine]...)
 		newLines = append(newLines, inserted...)
 		newLines = append(newLines, lines[startLine:]...)
 	case "add_after":
+		inserted := strings.Split(replacement, "\n")
 		newLines = make([]string, 0, len(lines)+len(inserted))
 		newLines = append(newLines, lines[:endLine+1]...)
 		newLines = append(newLines, inserted...)
-		newLines = append(newLines, lines[endLine+1:]...)
-	case "delete":
-		newLines = make([]string, 0, len(lines))
-		newLines = append(newLines, lines[:startLine]...)
 		newLines = append(newLines, lines[endLine+1:]...)
 	}
 	return strings.Join(newLines, "\n")

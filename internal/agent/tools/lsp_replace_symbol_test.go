@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"charm.land/fantasy"
+	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 	"github.com/stretchr/testify/require"
 )
@@ -19,7 +21,8 @@ func TestReplaceSymbolRejectsChangedFileAfterPreview(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("func Foo() {}\n"), 0o644))
 	tool := NewReplaceSymbolTool(nil, nil, nil).(*replaceSymbolTool)
 	params := ReplaceSymbolParams{FilePath: path, Symbol: "Foo", Replacement: "func Bar() {}"}
-	plan := tool.planRange(t.Context(), params, "replace", protocol.Range{})
+	rng := protocol.Range{End: protocol.Position{Character: 13}}
+	plan := tool.planRange(t.Context(), params, "replace", rng, powernap.UTF8)
 	requireStalePlan(t, t.Context(), plan, path, "func Updated() {}\n")
 }
 
@@ -106,6 +109,7 @@ func TestSpliceSymbol(t *testing.T) {
 	t.Parallel()
 
 	lines := []string{"a", "b", "c", "d"}
+	rng := protocol.Range{Start: protocol.Position{Line: 1}, End: protocol.Position{Line: 2, Character: 1}}
 
 	cases := map[string]struct {
 		action string
@@ -120,7 +124,39 @@ func TestSpliceSymbol(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tc.want, spliceSymbol(lines, tc.action, "X", 1, 2))
+			require.Equal(t, tc.want, spliceSymbol(lines, tc.action, "X", rng, powernap.UTF8))
+		})
+	}
+}
+
+func TestSpliceSymbolSharedLines(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name, content string
+		start, end    uint32
+		encoding      powernap.OffsetEncoding
+		replaced      string
+		deleted       string
+	}{
+		{"shared start", "left; old\nbody", 6, 4, powernap.UTF8, "left; X\nY", "left; "},
+		{"shared end", "  old\nbody; right", 2, 4, powernap.UTF8, "  X\nY; right", "  ; right"},
+		{"shared ends", "left; old\nbody; right", 6, 4, powernap.UTF8, "left; X\nY; right", "left; ; right"},
+		{"only whitespace", "  old\nbody\t", 2, 4, powernap.UTF8, "X\nY", ""},
+		{"multibyte UTF-8", "𐐀旧;余", 4, 7, powernap.UTF8, "𐐀X\nY;余", "𐐀;余"},
+		{"multibyte UTF-16", "𐐀旧;余", 2, 3, powernap.UTF16, "𐐀X\nY;余", "𐐀;余"},
+		{"multibyte UTF-32", "𐐀旧;余", 1, 2, powernap.UTF32, "𐐀X\nY;余", "𐐀;余"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines := strings.Split(tc.content, "\n")
+			rng := protocol.Range{
+				Start: protocol.Position{Character: tc.start},
+				End:   protocol.Position{Line: uint32(len(lines) - 1), Character: tc.end},
+			}
+			require.Equal(t, tc.replaced, spliceSymbol(lines, "replace", "X\nY", rng, tc.encoding))
+			require.Equal(t, tc.deleted, spliceSymbol(lines, "delete", "ignored", rng, tc.encoding))
 		})
 	}
 }

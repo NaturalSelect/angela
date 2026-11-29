@@ -17,7 +17,7 @@ func (m *UI) openMCPServersDialog() tea.Cmd {
 		return nil
 	}
 
-	m.dialog.OpenDialog(dialog.NewMCPServers(m.com))
+	m.dialog.OpenDialog(dialog.NewMCPServers(m.com, m.com.Workspace))
 	return nil
 }
 

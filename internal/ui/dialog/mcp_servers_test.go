@@ -11,7 +11,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
-	"github.com/NaturalSelect/angela/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/sahilm/fuzzy"
@@ -21,7 +20,6 @@ import (
 // mcpStatesWorkspace is the least workspace the MCP servers dialog needs:
 // a fixed snapshot of live MCP client states.
 type mcpStatesWorkspace struct {
-	workspace.Workspace
 	states map[string]mcptools.ClientInfo
 }
 
@@ -32,11 +30,7 @@ func (w *mcpStatesWorkspace) MCPGetStates() map[string]mcptools.ClientInfo {
 func newTestMCPServers(t *testing.T, states map[string]mcptools.ClientInfo) *MCPServers {
 	t.Helper()
 	s := styles.CharmtonePantera()
-	com := &common.Common{
-		Styles:    &s,
-		Workspace: &mcpStatesWorkspace{states: states},
-	}
-	return NewMCPServers(com)
+	return NewMCPServers(&common.Common{Styles: &s}, &mcpStatesWorkspace{states: states})
 }
 
 func TestMCPServers_ListsConfiguredServersSorted(t *testing.T) {

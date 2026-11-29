@@ -70,11 +70,18 @@ type customProviderSavedMsg struct {
 	err      error
 }
 
+// ProviderConfigStore resolves provider variables and saves provider settings.
+type ProviderConfigStore interface {
+	Resolver() config.VariableResolver
+	SetConfigField(scope config.Scope, key string, value any) error
+}
+
 // CustomProvider is the onboarding entry point for a provider absent
 // from the catalog: any OpenAI-compatible endpoint the user points it
 // at. Saving writes a "providers.<id>" entry with type openai-compat.
 type CustomProvider struct {
 	com          *common.Common
+	store        ProviderConfigStore
 	isOnboarding bool
 
 	// catalog is the provider list already fetched by the providers
@@ -114,11 +121,12 @@ type CustomProvider struct {
 var _ Dialog = (*CustomProvider)(nil)
 
 // NewCustomProvider creates a new CustomProvider dialog.
-func NewCustomProvider(com *common.Common, isOnboarding bool, catalog []catwalk.Provider) (*CustomProvider, tea.Cmd) {
+func NewCustomProvider(com *common.Common, store ProviderConfigStore, isOnboarding bool, catalog []catwalk.Provider) (*CustomProvider, tea.Cmd) {
 	t := com.Styles
 
 	m := CustomProvider{}
 	m.com = com
+	m.store = store
 	m.isOnboarding = isOnboarding
 	m.catalog = catalog
 	m.frame = NewFrame(t, FrameSpec{MaxWidth: 60})
@@ -546,7 +554,7 @@ func (m *CustomProvider) verifyConnection() tea.Msg {
 		BaseURL: strings.TrimSpace(m.inputs[customProviderFieldBaseURL].Value()),
 		APIKey:  m.inputs[customProviderFieldAPIKey].Value(),
 	}
-	err := pc.TestConnection(m.com.Workspace.Resolver())
+	err := pc.TestConnection(m.store.Resolver())
 
 	// Intentionally wait for at least 750ms so the user sees the spinner.
 	elapsed := time.Since(start)
@@ -581,7 +589,7 @@ func (m *CustomProvider) save() tea.Msg {
 		pc.Models = []config.ProviderModel{{Model: catwalk.Model{ID: modelID, Name: modelID}}}
 	}
 
-	err := m.com.Workspace.SetConfigField(config.ScopeGlobal, "providers."+id, pc)
+	err := m.store.SetConfigField(config.ScopeGlobal, "providers."+id, pc)
 
 	elapsed := time.Since(start)
 	minimum := 750 * time.Millisecond

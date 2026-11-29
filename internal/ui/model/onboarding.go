@@ -77,7 +77,7 @@ func (m *UI) openCustomProviderDialog() tea.Cmd {
 		return nil
 	}
 
-	dlg, cmd := dialog.NewCustomProvider(m.com, m.state == uiOnboarding, m.onboarding.catalog)
+	dlg, cmd := dialog.NewCustomProvider(m.com, m.com.Workspace, m.state == uiOnboarding, m.onboarding.catalog)
 	m.dialog.OpenDialog(dlg)
 	return cmd
 }

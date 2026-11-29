@@ -671,7 +671,7 @@ func TestUpdate_PermissionNotificationEvent_ClosesMatchingDialog(t *testing.T) {
 	ws.EXPECT().WorkingDir().Return("").AnyTimes()
 	m := newBusyUIWithWorkspace(ws)
 	perm := permission.PermissionRequest{ID: "p1", ToolCallID: "t1", ToolName: "bash"}
-	m.dialog.OpenDialogWithGrace(dialog.NewPermissions(m.com, perm))
+	m.dialog.OpenDialogWithGrace(dialog.NewPermissions(m.com, m.com.Workspace, perm))
 	require.True(t, m.dialog.ContainsDialog(dialog.PermissionsID))
 
 	m.Update(pubsub.Event[permission.PermissionNotification]{
@@ -1517,7 +1517,7 @@ func TestUpdate_MCPStateChangedMsg_RefreshesOpenDialog(t *testing.T) {
 		"alpha": {Name: "alpha", State: mcp.StateConnected},
 	})
 	m := newBusyUIWithWorkspace(ws)
-	m.dialog.OpenDialog(dialog.NewMCPServers(m.com))
+	m.dialog.OpenDialog(dialog.NewMCPServers(m.com, m.com.Workspace))
 
 	newStates := map[string]mcp.ClientInfo{
 		"beta": {Name: "beta", State: mcp.StateConnected},

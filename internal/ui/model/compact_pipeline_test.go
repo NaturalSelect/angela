@@ -38,7 +38,7 @@ func newCompactPaletteUI(t *testing.T, ws *MockWorkspace) *UI {
 	sess := session.Session{ID: "current"}
 	sty := styles.CharmtonePantera()
 	com := &common.Common{Workspace: ws, Styles: &sty}
-	cmdsDialog, err := dialog.NewCommands(com, dialog.CommandsSpec{SessionID: sess.ID, HasSession: true})
+	cmdsDialog, err := dialog.NewCommands(com, com.Workspace, dialog.CommandsSpec{SessionID: sess.ID, HasSession: true})
 	require.NoError(t, err)
 
 	return &UI{

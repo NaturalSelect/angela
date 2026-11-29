@@ -14,12 +14,13 @@ import (
 
 func NewOAuthCopilot(
 	com *common.Common,
+	store OAuthTokenStore,
 	isOnboarding bool,
 	provider catwalk.Provider,
 	model config.SelectedModel,
 	modelType config.SlotName,
 ) (*OAuth, tea.Cmd) {
-	return newOAuth(com, isOnboarding, provider, model, modelType, &OAuthCopilot{})
+	return newOAuth(com, store, isOnboarding, provider, model, modelType, &OAuthCopilot{})
 }
 
 type OAuthCopilot struct {

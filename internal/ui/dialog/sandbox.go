@@ -92,6 +92,13 @@ type sandboxHitTarget struct {
 	col  sandboxCol // valid when area == sandboxFocusRow
 }
 
+// SandboxGrantSource supplies the working directory and container grants
+// used to prefill the sandbox form.
+type SandboxGrantSource interface {
+	WorkingDir() string
+	SandboxContainerGrants() sandbox.ContainerGrants
+}
+
 // Sandbox is the /sandbox command's dialog: a form for the filesystem
 // and network permissions a sandbox will be entered with, followed by
 // a confirmation step before the (irreversible, for the process
@@ -150,9 +157,9 @@ type Sandbox struct {
 
 var _ Dialog = (*Sandbox)(nil)
 
-func NewSandbox(com *common.Common) *Sandbox {
+func NewSandbox(com *common.Common, source SandboxGrantSource) *Sandbox {
 	t := com.Styles
-	cfg, grants := sandboxDefaultConfig(com)
+	cfg, grants := sandboxDefaultConfig(com, source)
 
 	m := &Sandbox{
 		com:          com,
@@ -228,7 +235,7 @@ func setSandboxInputWidth(input *textinput.Model, width int) {
 //
 // The second return value carries the detected container sockets that are
 // not granted yet; the form offers them as opt-in choices.
-func sandboxDefaultConfig(com *common.Common) (sandbox.Config, sandbox.ContainerGrants) {
+func sandboxDefaultConfig(com *common.Common, source SandboxGrantSource) (sandbox.Config, sandbox.ContainerGrants) {
 	var dataDir string
 	var permissions *config.Permissions
 	if cfg := com.Config(); cfg != nil {
@@ -238,8 +245,8 @@ func sandboxDefaultConfig(com *common.Common) (sandbox.Config, sandbox.Container
 		permissions = cfg.Permissions
 	}
 
-	workingDir := com.Workspace.WorkingDir()
-	grants := com.Workspace.SandboxContainerGrants()
+	workingDir := source.WorkingDir()
+	grants := source.SandboxContainerGrants()
 	result := sandbox.DefaultConfig(workingDir, dataDir, filepath.Dir(config.GlobalConfig())).
 		WithContainerGrants(grants)
 	if permissions != nil {

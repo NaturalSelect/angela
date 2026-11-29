@@ -100,7 +100,7 @@ func (m *UI) openSandboxDialog() tea.Cmd {
 		return nil
 	}
 
-	m.dialog.OpenDialog(dialog.NewSandbox(m.com))
+	m.dialog.OpenDialog(dialog.NewSandbox(m.com, m.com.Workspace))
 	return nil
 }
 
@@ -113,7 +113,7 @@ func (m *UI) openSetEnvDialog() tea.Cmd {
 		return nil
 	}
 
-	m.dialog.OpenDialog(dialog.NewSetEnv(m.com))
+	m.dialog.OpenDialog(dialog.NewSetEnv(m.com, m.com.Workspace))
 	return nil
 }
 
@@ -134,7 +134,7 @@ func (m *UI) openModelsDialogFor(restrictTo catwalk.InferenceProvider) tea.Cmd {
 	}
 
 	isOnboarding := m.state == uiOnboarding
-	modelsDialog := dialog.NewModels(m.com, isOnboarding, m.activeAgent())
+	modelsDialog := dialog.NewModels(m.com, m.com.Workspace, isOnboarding, m.activeAgent())
 	if restrictTo != "" {
 		modelsDialog.RestrictToProvider(restrictTo)
 	}
@@ -174,7 +174,7 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 	hasTodos := hasSession && hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue > 0
 
-	commands, err := dialog.NewCommands(m.com, dialog.CommandsSpec{
+	commands, err := dialog.NewCommands(m.com, m.com.Workspace, dialog.CommandsSpec{
 		SessionID:      sessionID,
 		HasSession:     hasSession,
 		HasTodos:       hasTodos,
@@ -306,7 +306,7 @@ func (m *UI) openFilesDialog() tea.Cmd {
 		return nil
 	}
 
-	filePicker, cmd := dialog.NewFilePicker(m.com)
+	filePicker, cmd := dialog.NewFilePicker(m.com, m.com.Workspace)
 	filePicker.SetImageCapabilities(&m.caps)
 	m.dialog.OpenDialog(filePicker)
 	event.FilePickerOpened()
@@ -325,7 +325,7 @@ func (m *UI) openPermissionsDialog(perm permission.PermissionRequest) tea.Cmd {
 		opts = append(opts, dialog.WithDiffMode(diffMode == "split"))
 	}
 
-	permDialog := dialog.NewPermissions(m.com, perm, opts...)
+	permDialog := dialog.NewPermissions(m.com, m.com.Workspace, perm, opts...)
 	m.dialog.OpenDialogWithGrace(permDialog)
 	return nil
 }

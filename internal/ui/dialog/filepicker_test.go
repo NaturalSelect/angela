@@ -13,21 +13,14 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	fimage "github.com/NaturalSelect/angela/internal/ui/image"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
-	"github.com/NaturalSelect/angela/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
-// dirWorkspace is the least workspace the file picker needs: the
-// working directory it opens on.
-type dirWorkspace struct {
-	workspace.Workspace
+type testWorkingDir string
 
-	dir string
-}
-
-func (w *dirWorkspace) WorkingDir() string { return w.dir }
+func (d testWorkingDir) WorkingDir() string { return string(d) }
 
 // newTestFilePicker builds the dialog rooted at dir and drains its
 // construction command, which performs one real (local, no network)
@@ -36,8 +29,8 @@ func (w *dirWorkspace) WorkingDir() string { return w.dir }
 func newTestFilePicker(t *testing.T, dir string) *FilePicker {
 	t.Helper()
 	s := styles.CharmtonePantera()
-	com := &common.Common{Styles: &s, Workspace: &dirWorkspace{dir: dir}}
-	f, cmd := NewFilePicker(com)
+	com := &common.Common{Styles: &s}
+	f, cmd := NewFilePicker(com, testWorkingDir(dir))
 	require.NotNil(t, cmd)
 	f.HandleMsg(cmd())
 	return f
@@ -79,15 +72,13 @@ func TestFilePicker_WorkingDir(t *testing.T) {
 
 	t.Run("workspace reports a directory", func(t *testing.T) {
 		t.Parallel()
-		s := styles.CharmtonePantera()
-		f := &FilePicker{com: &common.Common{Styles: &s, Workspace: &dirWorkspace{dir: "/somewhere"}}}
+		f := &FilePicker{workingDir: testWorkingDir("/somewhere")}
 		require.Equal(t, "/somewhere", f.WorkingDir())
 	})
 
 	t.Run("empty workspace directory falls back to the process cwd", func(t *testing.T) {
 		t.Parallel()
-		s := styles.CharmtonePantera()
-		f := &FilePicker{com: &common.Common{Styles: &s, Workspace: &dirWorkspace{dir: ""}}}
+		f := &FilePicker{workingDir: testWorkingDir("")}
 		cwd, err := os.Getwd()
 		require.NoError(t, err)
 		require.Equal(t, cwd, f.WorkingDir())

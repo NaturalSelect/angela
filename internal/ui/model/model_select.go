@@ -449,7 +449,7 @@ func (m *UI) handleSelectAgentModelTarget(msg dialog.ActionSelectAgentModelTarge
 		return util.ReportError(fmt.Errorf("agent not found: %s", msg.AgentID))
 	}
 
-	modelsDialog := dialog.NewModels(m.com, false, &target)
+	modelsDialog := dialog.NewModels(m.com, m.com.Workspace, false, &target)
 	modelsDialog.ForAgent(msg.AgentID)
 	m.dialog.OpenDialog(modelsDialog)
 	return modelsDialog.InitialCmd()
@@ -599,9 +599,9 @@ func (m *UI) openAuthenticationDialog(provider catwalk.Provider, model config.Se
 
 	switch provider.ID {
 	case catwalk.InferenceProviderCopilot:
-		dlg, cmd = dialog.NewOAuthCopilot(m.com, isOnboarding, provider, model, modelType)
+		dlg, cmd = dialog.NewOAuthCopilot(m.com, m.com.Workspace, isOnboarding, provider, model, modelType)
 	default:
-		dlg, cmd = dialog.NewAPIKeyInput(m.com, isOnboarding, provider, model, modelType)
+		dlg, cmd = dialog.NewAPIKeyInput(m.com, m.com.Workspace, isOnboarding, provider, model, modelType)
 	}
 
 	if m.dialog.ContainsDialog(dlg.ID()) {

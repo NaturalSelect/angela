@@ -54,7 +54,7 @@ func newCustomProviderDialog(t *testing.T, ws *customProviderWorkspace, catalog 
 		ws.cfg = &config.Config{Providers: csync.NewMap[string, config.ProviderConfig]()}
 	}
 	s := styles.CharmtonePantera()
-	d, _ := NewCustomProvider(&common.Common{Workspace: ws, Styles: &s}, true, catalog)
+	d, _ := NewCustomProvider(&common.Common{Workspace: ws, Styles: &s}, ws, true, catalog)
 	return d
 }
 

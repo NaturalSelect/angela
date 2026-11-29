@@ -140,10 +140,12 @@ func TestSubSessionsCommandIsOfferedOnlyWithASession(t *testing.T) {
 
 	sty := styles.AngelaTeal()
 	for _, hasSession := range []bool{true, false} {
+		ws := &configWorkspace{cfg: &config.Config{}}
 		c := &Commands{
+			sandboxState: ws,
 			com: &common.Common{
 				Styles:    &sty,
-				Workspace: &configWorkspace{cfg: &config.Config{}},
+				Workspace: ws,
 			},
 			hasSession: hasSession,
 		}
@@ -164,10 +166,12 @@ func TestSubSessionsCommandIsFoundByTheWordsForStoppingAnAgent(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.AngelaTeal()
+	ws := &configWorkspace{cfg: &config.Config{}}
 	c := &Commands{
+		sandboxState: ws,
 		com: &common.Common{
 			Styles:    &sty,
-			Workspace: &configWorkspace{cfg: &config.Config{}},
+			Workspace: ws,
 		},
 		hasSession: true,
 	}
@@ -190,10 +194,12 @@ func TestSubSessionsCommandSurvivesViewingASubAgent(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.AngelaTeal()
+	ws := &configWorkspace{cfg: &config.Config{}}
 	c := &Commands{
+		sandboxState: ws,
 		com: &common.Common{
 			Styles:    &sty,
-			Workspace: &configWorkspace{cfg: &config.Config{}},
+			Workspace: ws,
 		},
 		hasSession: true,
 		hasParent:  true,

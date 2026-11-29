@@ -25,14 +25,16 @@ func newCommandsForBranch(t *testing.T, inBranch bool) *Commands {
 	t.Helper()
 
 	sty := styles.AngelaTeal()
+	ws := &configWorkspace{cfg: &config.Config{}}
 	return &Commands{
 		com: &common.Common{
 			Styles:    &sty,
-			Workspace: &configWorkspace{cfg: &config.Config{}},
+			Workspace: ws,
 		},
-		sessionID:  "branch-1",
-		hasSession: true,
-		inBranch:   inBranch,
+		sandboxState: ws,
+		sessionID:    "branch-1",
+		hasSession:   true,
+		inBranch:     inBranch,
 	}
 }
 
@@ -85,14 +87,16 @@ func newCommandsWithParent(t *testing.T, hasParent bool) *Commands {
 	t.Helper()
 
 	sty := styles.AngelaTeal()
+	ws := &configWorkspace{cfg: &config.Config{}}
 	return &Commands{
 		com: &common.Common{
 			Styles:    &sty,
-			Workspace: &configWorkspace{cfg: &config.Config{}},
+			Workspace: ws,
 		},
-		sessionID:  "session-1",
-		hasSession: true,
-		hasParent:  hasParent,
+		sandboxState: ws,
+		sessionID:    "session-1",
+		hasSession:   true,
+		hasParent:    hasParent,
 	}
 }
 
@@ -122,15 +126,17 @@ func newCommandsForUndo(t *testing.T, hasParent, inBranch bool) *Commands {
 	t.Helper()
 
 	sty := styles.AngelaTeal()
+	ws := &configWorkspace{cfg: &config.Config{}}
 	return &Commands{
 		com: &common.Common{
 			Styles:    &sty,
-			Workspace: &configWorkspace{cfg: &config.Config{}},
+			Workspace: ws,
 		},
-		sessionID:  "session-1",
-		hasSession: true,
-		hasParent:  hasParent,
-		inBranch:   inBranch,
+		sandboxState: ws,
+		sessionID:    "session-1",
+		hasSession:   true,
+		hasParent:    hasParent,
+		inBranch:     inBranch,
 	}
 }
 

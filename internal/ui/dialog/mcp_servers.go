@@ -17,6 +17,11 @@ import (
 // MCPServersID is the identifier for the MCP server management dialog.
 const MCPServersID = "mcp_servers"
 
+// MCPStateSource supplies the initial snapshot of MCP server states.
+type MCPStateSource interface {
+	MCPGetStates() map[string]mcptools.ClientInfo
+}
+
 // MCPServers lists every configured MCP server together with its live
 // connection state and lets the user toggle a server on or off. Toggling
 // is runtime-only: it never writes to config, so a server reverts to its
@@ -58,7 +63,7 @@ func mcpServerItems(d *MCPServers, states map[string]mcptools.ClientInfo) []list
 }
 
 // NewMCPServers creates a new MCPServers dialog.
-func NewMCPServers(com *common.Common) *MCPServers {
+func NewMCPServers(com *common.Common, source MCPStateSource) *MCPServers {
 	d := &MCPServers{com: com}
 	d.frame = NewFrame(com.Styles, FrameSpec{
 		Title:     "MCP Servers",
@@ -70,7 +75,7 @@ func NewMCPServers(com *common.Common) *MCPServers {
 	h.Styles = com.Styles.DialogHelpStyles()
 	d.help = h
 
-	d.list = list.NewFilterableList(mcpServerItems(d, com.Workspace.MCPGetStates())...)
+	d.list = list.NewFilterableList(mcpServerItems(d, source.MCPGetStates())...)
 	d.list.Focus()
 	d.list.SetSelected(0)
 

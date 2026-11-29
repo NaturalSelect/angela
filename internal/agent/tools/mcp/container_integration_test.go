@@ -28,7 +28,8 @@ while IFS= read -r line; do
 done
 `
 
-// NOTE: Runs only when ANGELA_TEST_CONTAINER_HOST names a Docker or Podman API endpoint. The image must already be pulled, since Angela never pulls. Not parallel: it uses the package-global state maps.
+// Runs only when ANGELA_TEST_CONTAINER_HOST names a Docker or Podman API
+// endpoint. The image must already be pulled, since Angela never pulls.
 func TestCreateSession_ContainerOnARealEngine(t *testing.T) {
 	host := os.Getenv("ANGELA_TEST_CONTAINER_HOST")
 	if host == "" {
@@ -39,8 +40,8 @@ func TestCreateSession_ContainerOnARealEngine(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "server.sh"), []byte(shellMCPServer), 0o644))
 
+	clients := NewClientSet()
 	const name = "box-real-engine"
-	cleanupServer(t, name)
 
 	m := config.MCPConfig{
 		Type:    config.MCPContainer,
@@ -51,7 +52,7 @@ func TestCreateSession_ContainerOnARealEngine(t *testing.T) {
 		Timeout: 120,
 	}
 	t.Setenv("DOCKER_HOST", host)
-	sess, err := createSession(t.Context(), nil, name, m, currentGen(name), shellResolverWithPath(t, nil), false)
+	sess, err := clients.createSession(t.Context(), nil, name, m, clients.currentGen(name), shellResolverWithPath(t, nil), false)
 	require.NoError(t, err)
 	require.Equal(t, "shell-mcp", sess.InitializeResult().ServerInfo.Name)
 

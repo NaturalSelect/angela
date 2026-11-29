@@ -38,13 +38,13 @@ func liveSessionWithResourceHandler(t *testing.T, resourceURI string, handler mc
 func TestResources(t *testing.T) {
 	t.Parallel()
 
+	clients := NewClientSet()
 	const name = "test-resources-getter"
-	t.Cleanup(func() { allResources.Del(name) })
 
-	allResources.Set(name, []*Resource{{Name: "r1", URI: "res://r1"}})
+	clients.allResources.Set(name, []*Resource{{Name: "r1", URI: "res://r1"}})
 
 	found := false
-	for k, v := range Resources() {
+	for k, v := range clients.Resources() {
 		if k == name {
 			found = true
 			require.Len(t, v, 1)
@@ -55,51 +55,43 @@ func TestResources(t *testing.T) {
 }
 
 func TestListResources(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-list-resources"
-	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
-			_ = s.Close()
-		}
-		allResources.Del(name)
-		states.Del(name)
-	})
+	clients.cleanupServer(t, name)
 
 	sess := liveSessionWithCapabilities(t, "a_tool", "a_prompt", "res://thing")
-	sessions.Set(name, sess)
+	clients.sessions.Set(name, sess)
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 
-	resources, err := ListResources(context.Background(), cfg, name)
+	resources, err := clients.ListResources(context.Background(), cfg, name)
 	require.NoError(t, err)
 	require.Len(t, resources, 1)
 	require.Equal(t, "res://thing", resources[0].URI)
 
-	got, ok := allResources.Get(name)
+	got, ok := clients.allResources.Get(name)
 	require.True(t, ok, "a successful list must register the resources")
 	require.Len(t, got, 1)
 
-	info, ok := GetState(name)
+	info, ok := clients.GetState(name)
 	require.True(t, ok)
 	require.Equal(t, StateConnected, info.State)
 	require.Equal(t, 1, info.Counts.Resources)
 }
 
 func TestReadResource(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-read-resource"
-	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
-			_ = s.Close()
-		}
-	})
+	clients.cleanupServer(t, name)
 
 	sess := liveSessionWithResourceHandler(t, "res://thing", func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		return &mcp.ReadResourceResult{
 			Contents: []*mcp.ResourceContents{{URI: "res://thing", Text: "resource body"}},
 		}, nil
 	})
-	sessions.Set(name, sess)
+	clients.sessions.Set(name, sess)
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 
-	contents, err := ReadResource(context.Background(), cfg, name, "res://thing")
+	contents, err := clients.ReadResource(context.Background(), cfg, name, "res://thing")
 	require.NoError(t, err)
 	require.Len(t, contents, 1)
 	require.Equal(t, "resource body", contents[0].Text)
@@ -108,8 +100,9 @@ func TestReadResource(t *testing.T) {
 func TestReadResource_NoSession(t *testing.T) {
 	t.Parallel()
 
+	clients := NewClientSet()
 	cfg := config.NewTestStore(&config.Config{})
-	_, err := ReadResource(context.Background(), cfg, "missing", "res://x")
+	_, err := clients.ReadResource(context.Background(), cfg, "missing", "res://x")
 	require.Error(t, err)
 }
 
@@ -118,53 +111,45 @@ func TestRefreshResources(t *testing.T) {
 	t.Run("no session logs and returns without touching state", func(t *testing.T) {
 		t.Parallel()
 
+		clients := NewClientSet()
 		const name = "test-refresh-resources-no-session"
-		RefreshResources(context.Background(), name)
-		_, ok := allResources.Get(name)
+		clients.RefreshResources(context.Background(), name)
+		_, ok := clients.allResources.Get(name)
 		require.False(t, ok)
 	})
 
 	t.Run("populates resources and marks connected", func(t *testing.T) {
+		clients := NewClientSet()
 		const name = "test-refresh-resources-connected"
-		t.Cleanup(func() {
-			if s, ok := sessions.Take(name); ok {
-				_ = s.Close()
-			}
-			allResources.Del(name)
-			states.Del(name)
-		})
+		clients.cleanupServer(t, name)
 
 		sess := liveSessionWithCapabilities(t, "a_tool", "a_prompt", "res://thing")
-		sessions.Set(name, sess)
+		clients.sessions.Set(name, sess)
 
-		RefreshResources(context.Background(), name)
+		clients.RefreshResources(context.Background(), name)
 
-		got, ok := allResources.Get(name)
+		got, ok := clients.allResources.Get(name)
 		require.True(t, ok)
 		require.Len(t, got, 1)
 
-		info, ok := GetState(name)
+		info, ok := clients.GetState(name)
 		require.True(t, ok)
 		require.Equal(t, StateConnected, info.State)
 		require.Equal(t, 1, info.Counts.Resources)
 	})
 
 	t.Run("list error marks the server errored", func(t *testing.T) {
+		clients := NewClientSet()
 		const name = "test-refresh-resources-error"
-		t.Cleanup(func() {
-			if s, ok := sessions.Take(name); ok {
-				_ = s.Close()
-			}
-			states.Del(name)
-		})
+		clients.cleanupServer(t, name)
 
 		sess := liveSessionWithCapabilities(t, "a_tool", "a_prompt", "res://thing")
 		require.NoError(t, sess.Close())
-		sessions.Set(name, sess)
+		clients.sessions.Set(name, sess)
 
-		RefreshResources(context.Background(), name)
+		clients.RefreshResources(context.Background(), name)
 
-		info, ok := GetState(name)
+		info, ok := clients.GetState(name)
 		require.True(t, ok)
 		require.Equal(t, StateError, info.State)
 	})

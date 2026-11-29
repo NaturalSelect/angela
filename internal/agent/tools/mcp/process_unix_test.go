@@ -17,8 +17,9 @@ import (
 func TestCreateTransport_StdioProcessGroup(t *testing.T) {
 	t.Parallel()
 
+	clients := NewClientSet()
 	m := config.MCPConfig{Type: config.MCPStdio, Command: "echo", Args: []string{"hi"}}
-	tr, _, err := createTransport(t.Context(), nil, "test", m, shellResolverWithPath(t, nil))
+	tr, _, err := clients.createTransport(t.Context(), nil, "test", m, shellResolverWithPath(t, nil))
 	require.NoError(t, err)
 
 	ct, ok := tr.(*mcp.CommandTransport)

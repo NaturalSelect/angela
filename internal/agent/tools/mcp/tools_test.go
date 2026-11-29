@@ -122,13 +122,13 @@ func TestFilterTools(t *testing.T) {
 func TestTools(t *testing.T) {
 	t.Parallel()
 
+	clients := NewClientSet()
 	const name = "test-tools-getter"
-	t.Cleanup(func() { allTools.Del(name) })
 
-	allTools.Set(name, []*Tool{{Name: "t1"}})
+	clients.allTools.Set(name, []*Tool{{Name: "t1"}})
 
 	found := false
-	for k, v := range Tools() {
+	for k, v := range clients.Tools() {
 		if k == name {
 			found = true
 			require.Len(t, v, 1)
@@ -141,49 +141,45 @@ func TestTools(t *testing.T) {
 func TestRunTool_ParseError(t *testing.T) {
 	t.Parallel()
 
+	clients := NewClientSet()
 	cfg := config.NewTestStore(&config.Config{})
-	_, err := RunTool(context.Background(), cfg, "does-not-matter", "does-not-matter", "{not-json")
+	_, err := clients.RunTool(context.Background(), cfg, "does-not-matter", "does-not-matter", "{not-json")
 	require.ErrorContains(t, err, "error parsing parameters")
 }
 
 func TestRunTool_NoSession(t *testing.T) {
 	t.Parallel()
 
+	clients := NewClientSet()
 	cfg := config.NewTestStore(&config.Config{})
-	_, err := RunTool(context.Background(), cfg, "missing-server", "some_tool", "{}")
+	_, err := clients.RunTool(context.Background(), cfg, "missing-server", "some_tool", "{}")
 	require.Error(t, err)
 }
 
 func TestRunTool_TextContent(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-run-tool-text"
-	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
-			_ = s.Close()
-		}
-	})
+	clients.cleanupServer(t, name)
 
 	sess, _ := liveSession(t, "send_message")
-	sessions.Set(name, sess)
+	clients.sessions.Set(name, sess)
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 
-	result, err := RunTool(context.Background(), cfg, name, "send_message", "{}")
+	result, err := clients.RunTool(context.Background(), cfg, name, "send_message", "{}")
 	require.NoError(t, err)
 	require.Equal(t, ToolResult{Type: "text", Content: "ok"}, result)
 }
 
 func TestRunTool_UnknownToolError(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-run-tool-unknown"
-	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
-			_ = s.Close()
-		}
-	})
+	clients.cleanupServer(t, name)
 
 	sess, _ := liveSession(t, "send_message")
-	sessions.Set(name, sess)
+	clients.sessions.Set(name, sess)
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 
-	_, err := RunTool(context.Background(), cfg, name, "does_not_exist", "{}")
+	_, err := clients.RunTool(context.Background(), cfg, name, "does_not_exist", "{}")
 	require.Error(t, err)
 }
 
@@ -232,20 +228,17 @@ func TestRunTool_ContentVariants(t *testing.T) {
 
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			clients := NewClientSet()
 			name := fmt.Sprintf("test-run-tool-variant-%d", i)
-			t.Cleanup(func() {
-				if s, ok := sessions.Take(name); ok {
-					_ = s.Close()
-				}
-			})
+			clients.cleanupServer(t, name)
 
 			sess, _ := liveSessionWithHandler(t, "variant_tool", func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 				return &mcp.CallToolResult{Content: tt.content, IsError: tt.want.IsError}, nil, nil
 			})
-			sessions.Set(name, sess)
+			clients.sessions.Set(name, sess)
 			cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 
-			got, err := RunTool(context.Background(), cfg, name, "variant_tool", "{}")
+			got, err := clients.RunTool(context.Background(), cfg, name, "variant_tool", "{}")
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got)
 		})
@@ -257,56 +250,48 @@ func TestRefreshTools(t *testing.T) {
 	t.Run("no session logs and returns without touching state", func(t *testing.T) {
 		t.Parallel()
 
+		clients := NewClientSet()
 		const name = "test-refresh-tools-no-session"
-		RefreshTools(context.Background(), config.NewTestStore(&config.Config{}), name)
-		_, ok := allTools.Get(name)
+		clients.RefreshTools(context.Background(), config.NewTestStore(&config.Config{}), name)
+		_, ok := clients.allTools.Get(name)
 		require.False(t, ok)
 	})
 
 	t.Run("populates tools and marks connected", func(t *testing.T) {
+		clients := NewClientSet()
 		const name = "test-refresh-tools-connected"
-		t.Cleanup(func() {
-			if s, ok := sessions.Take(name); ok {
-				_ = s.Close()
-			}
-			allTools.Del(name)
-			states.Del(name)
-		})
+		clients.cleanupServer(t, name)
 
 		sess, _ := liveSession(t, "send_message")
-		sessions.Set(name, sess)
+		clients.sessions.Set(name, sess)
 		cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 
-		RefreshTools(context.Background(), cfg, name)
+		clients.RefreshTools(context.Background(), cfg, name)
 
-		tools, ok := allTools.Get(name)
+		tools, ok := clients.allTools.Get(name)
 		require.True(t, ok)
 		require.Len(t, tools, 1)
 		require.Equal(t, "send_message", tools[0].Name)
 
-		info, ok := GetState(name)
+		info, ok := clients.GetState(name)
 		require.True(t, ok)
 		require.Equal(t, StateConnected, info.State)
 		require.Equal(t, 1, info.Counts.Tools)
 	})
 
 	t.Run("list error marks the server errored", func(t *testing.T) {
+		clients := NewClientSet()
 		const name = "test-refresh-tools-error"
-		t.Cleanup(func() {
-			if s, ok := sessions.Take(name); ok {
-				_ = s.Close()
-			}
-			states.Del(name)
-		})
+		clients.cleanupServer(t, name)
 
 		sess, _ := liveSession(t, "send_message")
 		require.NoError(t, sess.Close())
-		sessions.Set(name, sess)
+		clients.sessions.Set(name, sess)
 		cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 
-		RefreshTools(context.Background(), cfg, name)
+		clients.RefreshTools(context.Background(), cfg, name)
 
-		info, ok := GetState(name)
+		info, ok := clients.GetState(name)
 		require.True(t, ok)
 		require.Equal(t, StateError, info.State)
 	})

@@ -371,13 +371,19 @@ func TestChannelTransportConnect(t *testing.T) {
 
 	t.Run("wraps a successful connection", func(t *testing.T) {
 		t.Parallel()
+		clients := NewClientSet()
 		ctrl := gomock.NewController(t)
 		inner := NewMockTransport(ctrl)
 		conn := NewMockConnection(ctrl)
 		inner.EXPECT().Connect(gomock.Any()).Return(conn, nil)
 
 		gate := newChannelGate()
-		transport := &channelTransport{inner: inner, name: "webhook", gate: gate}
+		transport := &channelTransport{
+			inner:   inner,
+			name:    "webhook",
+			gate:    gate,
+			publish: clients.publishChannelMessage,
+		}
 
 		got, err := transport.Connect(context.Background())
 		require.NoError(t, err)
@@ -391,12 +397,18 @@ func TestChannelTransportConnect(t *testing.T) {
 
 	t.Run("propagates a connection failure unchanged", func(t *testing.T) {
 		t.Parallel()
+		clients := NewClientSet()
 		ctrl := gomock.NewController(t)
 		inner := NewMockTransport(ctrl)
 		wantErr := errors.New("dial failed")
 		inner.EXPECT().Connect(gomock.Any()).Return(nil, wantErr)
 
-		transport := &channelTransport{inner: inner, name: "webhook", gate: newChannelGate()}
+		transport := &channelTransport{
+			inner:   inner,
+			name:    "webhook",
+			gate:    newChannelGate(),
+			publish: clients.publishChannelMessage,
+		}
 
 		got, err := transport.Connect(context.Background())
 		require.Nil(t, got)
@@ -405,9 +417,10 @@ func TestChannelTransportConnect(t *testing.T) {
 }
 
 func TestChannelConnGateOpenInjects(t *testing.T) {
+	clients := NewClientSet()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sub := broker.Subscribe(ctx)
+	sub := clients.broker.Subscribe(ctx)
 
 	gate := newChannelGate()
 	gate.resolve(true)
@@ -418,8 +431,9 @@ func TestChannelConnGateOpenInjects(t *testing.T) {
 			channelNotification(t, "build failed"),
 			passthrough,
 		),
-		name: "webhook",
-		gate: gate,
+		name:    "webhook",
+		gate:    gate,
+		publish: clients.publishChannelMessage,
 	}
 
 	// The channel notification is swallowed; the next Read returns passthrough.
@@ -448,9 +462,10 @@ func TestChannelConnGateOpenInjects(t *testing.T) {
 }
 
 func TestChannelConnGateClosedDropsEvents(t *testing.T) {
+	clients := NewClientSet()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sub := broker.Subscribe(ctx)
+	sub := clients.broker.Subscribe(ctx)
 
 	gate := newChannelGate()
 	gate.resolve(false) // closed: not opted in / not a channel
@@ -461,8 +476,9 @@ func TestChannelConnGateClosedDropsEvents(t *testing.T) {
 			channelNotification(t, "should be dropped"),
 			passthrough,
 		),
-		name: "webhook",
-		gate: gate,
+		name:    "webhook",
+		gate:    gate,
+		publish: clients.publishChannelMessage,
 	}
 
 	msg, err := conn.Read(ctx)
@@ -479,9 +495,10 @@ func TestChannelConnGateClosedDropsEvents(t *testing.T) {
 }
 
 func TestChannelConnMalformedPayloadDropped(t *testing.T) {
+	clients := NewClientSet()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sub := broker.Subscribe(ctx)
+	sub := clients.broker.Subscribe(ctx)
 
 	gate := newChannelGate()
 	gate.resolve(true)
@@ -492,8 +509,9 @@ func TestChannelConnMalformedPayloadDropped(t *testing.T) {
 			bad,
 			&jsonrpc.Request{Method: "notifications/other"},
 		),
-		name: "webhook",
-		gate: gate,
+		name:    "webhook",
+		gate:    gate,
+		publish: clients.publishChannelMessage,
 	}
 
 	if _, err := conn.Read(ctx); err != nil {
@@ -509,19 +527,15 @@ func TestChannelConnMalformedPayloadDropped(t *testing.T) {
 // A small-buffer broker is saturated; a lossy publish would drop the channel
 // event, but must-deliver blocks (bounded) and delivers it.
 func TestPublishChannelMessageUsesMustDeliver(t *testing.T) {
-	// Temporarily swap the package-level broker for a tiny one so we can
-	// saturate it.
-	small := pubsub.NewBrokerWithOptions[Event](1)
-	prev := broker
-	broker = small
-	t.Cleanup(func() { broker = prev })
+	clients := NewClientSet()
+	clients.broker = pubsub.NewBrokerWithOptions[Event](1)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	sub := broker.Subscribe(ctx)
+	sub := clients.broker.Subscribe(ctx)
 
 	// Fill the buffer with one event so the next publish must block-deliver.
-	broker.Publish(pubsub.CreatedEvent, Event{Type: EventStateChanged})
+	clients.broker.Publish(pubsub.CreatedEvent, Event{Type: EventStateChanged})
 
 	// Start draining in the background so the must-deliver send can complete.
 	type received struct {
@@ -539,7 +553,7 @@ func TestPublishChannelMessageUsesMustDeliver(t *testing.T) {
 	}()
 
 	raw, _ := json.Marshal(channelParams{Content: "channel msg"})
-	publishChannelMessage(ctx, "webhook", raw)
+	clients.publishChannelMessage(ctx, "webhook", raw)
 
 	// The first drain picks up the fill event; the channel event is now in
 	// the buffer. Read it.
@@ -571,9 +585,10 @@ func TestPublishChannelMessageUsesMustDeliver(t *testing.T) {
 // Connect window), then resolves the gate to open and verifies the buffered
 // message is published.
 func TestChannelConnBuffersDuringUndecidedGate(t *testing.T) {
+	clients := NewClientSet()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sub := broker.Subscribe(ctx)
+	sub := clients.broker.Subscribe(ctx)
 
 	gate := newChannelGate() // starts undecided
 	conn := &channelConn{
@@ -582,8 +597,9 @@ func TestChannelConnBuffersDuringUndecidedGate(t *testing.T) {
 			channelNotification(t, "buffered event"),
 			&jsonrpc.Request{Method: "notifications/other"},
 		),
-		name: "webhook",
-		gate: gate,
+		name:    "webhook",
+		gate:    gate,
+		publish: clients.publishChannelMessage,
 	}
 
 	// Read while gate is undecided. The channel notification is intercepted
@@ -606,7 +622,7 @@ func TestChannelConnBuffersDuringUndecidedGate(t *testing.T) {
 	if len(buffered) != 1 {
 		t.Fatalf("expected 1 buffered message, got %d", len(buffered))
 	}
-	publishChannelMessage(ctx, "webhook", buffered[0])
+	clients.publishChannelMessage(ctx, "webhook", buffered[0])
 
 	got, ok := waitForEvent(t, sub)
 	if !ok {
@@ -624,9 +640,10 @@ func TestChannelConnBuffersDuringUndecidedGate(t *testing.T) {
 // are discarded (not published) when the gate resolves to closed — a
 // non-opted-in or non-capable server must never deliver its events.
 func TestChannelConnDiscardsBufferOnClosedGate(t *testing.T) {
+	clients := NewClientSet()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sub := broker.Subscribe(ctx)
+	sub := clients.broker.Subscribe(ctx)
 
 	gate := newChannelGate()
 	conn := &channelConn{
@@ -635,8 +652,9 @@ func TestChannelConnDiscardsBufferOnClosedGate(t *testing.T) {
 			channelNotification(t, "should be discarded"),
 			&jsonrpc.Request{Method: "notifications/other"},
 		),
-		name: "webhook",
-		gate: gate,
+		name:    "webhook",
+		gate:    gate,
+		publish: clients.publishChannelMessage,
 	}
 
 	if _, err := conn.Read(ctx); err != nil {
@@ -654,25 +672,21 @@ func TestChannelConnDiscardsBufferOnClosedGate(t *testing.T) {
 }
 
 // TestSubscribeEventsFiltersChannelMessages verifies that SubscribeEvents
-// strips EventChannelMessage events from the stream. The MCP broker is
-// process-global and channel events carry no workspace/session identity, so
-// forwarding them to every workspace's app event stream would be a
-// cross-workspace injection path. Channel delivery requires workspace-scoped
-// routing (deferred to a later PR); until then, SubscribeEvents must not
-// forward channel events.
+// strips EventChannelMessage events from the stream.
 func TestSubscribeEventsFiltersChannelMessages(t *testing.T) {
+	clients := NewClientSet()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	filtered := SubscribeEvents(ctx)
+	filtered := clients.SubscribeEvents(ctx)
 
 	// Publish a state change (should pass through) and a channel message
 	// (should be filtered out).
-	broker.Publish(pubsub.UpdatedEvent, Event{
+	clients.broker.Publish(pubsub.UpdatedEvent, Event{
 		Type: EventStateChanged,
 		Name: "srv",
 	})
-	broker.Publish(pubsub.CreatedEvent, Event{
+	clients.broker.Publish(pubsub.CreatedEvent, Event{
 		Type:           EventChannelMessage,
 		Name:           "webhook",
 		ChannelMessage: `<channel source="webhook">leak?</channel>`,

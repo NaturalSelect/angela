@@ -17,8 +17,7 @@ type containerSession interface {
 	Close() error
 }
 
-// NOTE: A variable so tests can stand in for a real container engine.
-var openContainer = func(ctx context.Context, ep containermcp.Endpoint, g containermcp.Group) (containerSession, error) {
+func openContainerSession(ctx context.Context, ep containermcp.Endpoint, g containermcp.Group) (containerSession, error) {
 	s, err := containermcp.Open(ctx, ep, g)
 	if err != nil {
 		return nil, err
@@ -33,7 +32,7 @@ type containerTransport struct {
 
 func (t *containerTransport) ExitErr() error { return t.session.ExitErr() }
 
-func createContainerTransport(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, resolver config.VariableResolver) (mcp.Transport, error) {
+func (clients *ClientSet) createContainerTransport(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, resolver config.VariableResolver) (mcp.Transport, error) {
 	fieldRes, workDir, lockDir := resolver, "", ""
 	if cfg != nil {
 		fieldRes, workDir, lockDir = cfg.ContainerFieldResolver(name), cfg.WorkingDir(), cfg.LockDir()
@@ -52,7 +51,7 @@ func createContainerTransport(ctx context.Context, cfg *config.ConfigStore, name
 		return nil, err
 	}
 
-	session, err := openContainer(ctx, ep, g)
+	session, err := clients.openContainer(ctx, ep, g)
 	if err != nil {
 		return nil, fmt.Errorf("start container mcp %q: %w", name, err)
 	}

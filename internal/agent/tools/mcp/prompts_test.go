@@ -34,13 +34,13 @@ func liveSessionWithPromptHandler(t *testing.T, promptName string, handler mcp.P
 func TestPrompts(t *testing.T) {
 	t.Parallel()
 
+	clients := NewClientSet()
 	const name = "test-prompts-getter"
-	t.Cleanup(func() { allPrompts.Del(name) })
 
-	allPrompts.Set(name, []*Prompt{{Name: "p1"}})
+	clients.allPrompts.Set(name, []*Prompt{{Name: "p1"}})
 
 	found := false
-	for k, v := range Prompts() {
+	for k, v := range clients.Prompts() {
 		if k == name {
 			found = true
 			require.Len(t, v, 1)
@@ -55,12 +55,9 @@ func TestPrompts(t *testing.T) {
 // returned, in order, and everything else (other roles, non-text content) is
 // dropped.
 func TestGetPromptMessages(t *testing.T) {
+	clients := NewClientSet()
 	const name = "test-get-prompt-messages"
-	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
-			_ = s.Close()
-		}
-	})
+	clients.cleanupServer(t, name)
 
 	sess := liveSessionWithPromptHandler(t, "greeting", func(context.Context, *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
 		return &mcp.GetPromptResult{
@@ -72,10 +69,10 @@ func TestGetPromptMessages(t *testing.T) {
 			},
 		}, nil
 	})
-	sessions.Set(name, sess)
+	clients.sessions.Set(name, sess)
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 
-	messages, err := GetPromptMessages(context.Background(), cfg, name, "greeting", map[string]string{"k": "v"})
+	messages, err := clients.GetPromptMessages(context.Background(), cfg, name, "greeting", map[string]string{"k": "v"})
 	require.NoError(t, err)
 	require.Equal(t, []string{"hello", "world"}, messages)
 }
@@ -83,8 +80,9 @@ func TestGetPromptMessages(t *testing.T) {
 func TestGetPromptMessages_NoSession(t *testing.T) {
 	t.Parallel()
 
+	clients := NewClientSet()
 	cfg := config.NewTestStore(&config.Config{})
-	_, err := GetPromptMessages(context.Background(), cfg, "missing", "greeting", nil)
+	_, err := clients.GetPromptMessages(context.Background(), cfg, "missing", "greeting", nil)
 	require.Error(t, err)
 }
 
@@ -93,53 +91,45 @@ func TestRefreshPrompts(t *testing.T) {
 	t.Run("no session logs and returns without touching state", func(t *testing.T) {
 		t.Parallel()
 
+		clients := NewClientSet()
 		const name = "test-refresh-prompts-no-session"
-		RefreshPrompts(context.Background(), name)
-		_, ok := allPrompts.Get(name)
+		clients.RefreshPrompts(context.Background(), name)
+		_, ok := clients.allPrompts.Get(name)
 		require.False(t, ok)
 	})
 
 	t.Run("populates prompts and marks connected", func(t *testing.T) {
+		clients := NewClientSet()
 		const name = "test-refresh-prompts-connected"
-		t.Cleanup(func() {
-			if s, ok := sessions.Take(name); ok {
-				_ = s.Close()
-			}
-			allPrompts.Del(name)
-			states.Del(name)
-		})
+		clients.cleanupServer(t, name)
 
 		sess := liveSessionWithCapabilities(t, "a_tool", "a_prompt", "res://thing")
-		sessions.Set(name, sess)
+		clients.sessions.Set(name, sess)
 
-		RefreshPrompts(context.Background(), name)
+		clients.RefreshPrompts(context.Background(), name)
 
-		got, ok := allPrompts.Get(name)
+		got, ok := clients.allPrompts.Get(name)
 		require.True(t, ok)
 		require.Len(t, got, 1)
 
-		info, ok := GetState(name)
+		info, ok := clients.GetState(name)
 		require.True(t, ok)
 		require.Equal(t, StateConnected, info.State)
 		require.Equal(t, 1, info.Counts.Prompts)
 	})
 
 	t.Run("list error marks the server errored", func(t *testing.T) {
+		clients := NewClientSet()
 		const name = "test-refresh-prompts-error"
-		t.Cleanup(func() {
-			if s, ok := sessions.Take(name); ok {
-				_ = s.Close()
-			}
-			states.Del(name)
-		})
+		clients.cleanupServer(t, name)
 
 		sess := liveSessionWithCapabilities(t, "a_tool", "a_prompt", "res://thing")
 		require.NoError(t, sess.Close())
-		sessions.Set(name, sess)
+		clients.sessions.Set(name, sess)
 
-		RefreshPrompts(context.Background(), name)
+		clients.RefreshPrompts(context.Background(), name)
 
-		info, ok := GetState(name)
+		info, ok := clients.GetState(name)
 		require.True(t, ok)
 		require.Equal(t, StateError, info.State)
 	})

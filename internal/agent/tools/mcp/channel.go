@@ -55,15 +55,6 @@ const (
 // characters are also rejected, preventing forged structural attributes.
 var metaKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// reservedMetaKeys are attribute names the client controls; a server must not
-// be able to override them via meta. This includes the XML namespace family
-// (xmlns, xml) which encoding/xml would emit as namespace declarations.
-var reservedMetaKeys = map[string]struct{}{
-	"source": {},
-	"xmlns":  {},
-	"xml":    {},
-}
-
 // channelParams is the wire shape of notifications/claude/channel params.
 type channelParams struct {
 	Content string            `json:"content"`
@@ -103,7 +94,9 @@ func parseChannelParams(raw json.RawMessage) (channelParams, bool) {
 			if !metaKeyPattern.MatchString(k) {
 				continue
 			}
-			if _, reserved := reservedMetaKeys[k]; reserved {
+			// The client owns source and XML namespace attributes.
+			switch k {
+			case "source", "xmlns", "xml":
 				continue
 			}
 			if len(v) > maxChannelMetaValueBytes {
@@ -180,13 +173,13 @@ func channelEnabled(enabled []string, name string) bool {
 // represent ordered inbound messages (chat, alerts) rather than disposable UI
 // updates, so a stalled subscriber must not permanently lose them the way
 // lossy Publish would. Malformed payloads are dropped (fail closed).
-func publishChannelMessage(ctx context.Context, name string, raw json.RawMessage) {
+func (clients *ClientSet) publishChannelMessage(ctx context.Context, name string, raw json.RawMessage) {
 	p, ok := parseChannelParams(raw)
 	if !ok {
 		slog.Warn("Dropping malformed channel notification", "server", name)
 		return
 	}
-	broker.PublishMustDeliver(ctx, pubsub.CreatedEvent, Event{
+	clients.broker.PublishMustDeliver(ctx, pubsub.CreatedEvent, Event{
 		Type:           EventChannelMessage,
 		Name:           name,
 		ChannelMessage: renderChannel(name, p),
@@ -279,9 +272,10 @@ func (g *channelGate) accept(raw json.RawMessage) json.RawMessage {
 // methods before any client-side handler or middleware runs, so the only place
 // to observe a custom notification is the transport's own connection.
 type channelTransport struct {
-	inner mcp.Transport
-	name  string
-	gate  *channelGate
+	publish func(context.Context, string, json.RawMessage)
+	inner   mcp.Transport
+	name    string
+	gate    *channelGate
 }
 
 // Connect implements mcp.Transport.
@@ -290,15 +284,16 @@ func (t *channelTransport) Connect(ctx context.Context) (mcp.Connection, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &channelConn{Connection: conn, name: t.name, gate: t.gate}, nil
+	return &channelConn{Connection: conn, name: t.name, gate: t.gate, publish: t.publish}, nil
 }
 
 // channelConn wraps an mcp.Connection and filters channel notifications out of
 // the stream the SDK sees, dispatching them to the channel handler instead.
 type channelConn struct {
 	mcp.Connection
-	name string
-	gate *channelGate
+	publish func(context.Context, string, json.RawMessage)
+	name    string
+	gate    *channelGate
 }
 
 // Read intercepts notifications/claude/channel. Such messages are always
@@ -317,7 +312,7 @@ func (c *channelConn) Read(ctx context.Context) (jsonrpc.Message, error) {
 			return msg, nil
 		}
 		if raw := c.gate.accept(req.Params); raw != nil {
-			publishChannelMessage(ctx, c.name, raw)
+			c.publish(ctx, c.name, raw)
 		}
 	}
 }

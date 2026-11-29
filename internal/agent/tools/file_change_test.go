@@ -1,11 +1,49 @@
 package tools
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/NaturalSelect/angela/internal/history"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
+
+func TestFileCommitterStartsHistoryWithoutDuplicate(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(path, []byte("old"), 0o644))
+	files, versions := newRecordingHistoryService(t, "", true)
+	c := fileCommitter{files: files}
+	require.NoError(t, c.commit(t.Context(), "session", path, "old", "new"))
+	require.Equal(t, []string{"old", "new"}, *versions)
+}
+
+func TestFileCommitterDoesNotRecordFailedWrite(t *testing.T) {
+	t.Parallel()
+	ctrl := gomock.NewController(t)
+	c := fileCommitter{NewMockHistoryService(ctrl), NewMockFileTracker(ctrl)}
+	require.Error(t, c.commit(t.Context(), "session", t.TempDir(), "", "new"))
+}
+
+func TestFileCommitterKeepsWriteOnHistoryError(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "file")
+	files := NewMockHistoryService(gomock.NewController(t))
+	files.EXPECT().GetByPathAndSession(t.Context(), path, "session").Return(history.File{}, os.ErrNotExist)
+	files.EXPECT().Create(t.Context(), "session", path, "").Return(history.File{}, errors.New("history unavailable"))
+	tracker, reads := newRecordingFileTracker(t, time.Time{})
+	c := fileCommitter{files, tracker}
+	require.NoError(t, c.commit(t.Context(), "session", path, "", "new"))
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "new", string(content))
+	require.Equal(t, []string{path}, *reads)
+}
 
 func TestDecodeFileChanges(t *testing.T) {
 	t.Parallel()

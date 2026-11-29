@@ -1,7 +1,15 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"github.com/NaturalSelect/angela/internal/filetracker"
+	"github.com/NaturalSelect/angela/internal/history"
 
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
@@ -67,4 +75,50 @@ func DecodeFileChanges(toolName, callInput, resultMetadata string) []FileChange 
 		return nil
 	}
 	return []FileChange{change}
+}
+
+type fileCommitter struct {
+	files       history.Service
+	filetracker filetracker.Service
+}
+
+// commit writes the file before recording either side of the change.
+func (c fileCommitter) commit(ctx context.Context, sessionID, path, oldContent, newContent string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("failed to create parent directories: %w", err)
+	}
+	if err := os.WriteFile(path, []byte(newContent), 0o644); err != nil {
+		return fmt.Errorf("failed to write file: %w", err)
+	}
+	c.record(ctx, sessionID, path, oldContent, newContent)
+	return nil
+}
+
+// record tracks a completed write even if its history cannot be saved.
+func (c fileCommitter) record(ctx context.Context, sessionID, path, oldContent, newContent string) {
+	c.recordRead(ctx, sessionID, path)
+	if c.files == nil || sessionID == "" {
+		return
+	}
+	file, err := c.files.GetByPathAndSession(ctx, path, sessionID)
+	if err != nil {
+		if _, err := c.files.Create(ctx, sessionID, path, oldContent); err != nil {
+			slog.Warn("Failed to start file history", "path", path, "error", err)
+			return
+		}
+	} else if file.Content != oldContent {
+		// The file changed outside this session; keep what it held.
+		if _, err := c.files.CreateVersion(ctx, sessionID, path, oldContent); err != nil {
+			slog.Warn("Failed to record file version", "path", path, "error", err)
+		}
+	}
+	if _, err := c.files.CreateVersion(ctx, sessionID, path, newContent); err != nil {
+		slog.Warn("Failed to record file version", "path", path, "error", err)
+	}
+}
+
+func (c fileCommitter) recordRead(ctx context.Context, sessionID, path string) {
+	if c.filetracker != nil && sessionID != "" {
+		c.filetracker.RecordRead(ctx, sessionID, path)
+	}
 }

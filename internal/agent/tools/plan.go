@@ -2,10 +2,8 @@ package tools
 
 import (
 	"context"
-	"log/slog"
 
 	"charm.land/fantasy"
-	"github.com/NaturalSelect/angela/internal/history"
 	"github.com/NaturalSelect/angela/internal/permission"
 )
 
@@ -50,30 +48,4 @@ type Planner interface {
 // returns it instead of asking the user to approve nothing.
 func settled(result Result) Plan {
 	return Plan{Response: &result}
-}
-
-// recordFileVersions stores both sides of a change in the session's
-// history. Recording only the old side leaves the timeline unable to
-// say what the file became, which is what the file viewer reads back.
-func recordFileVersions(ctx context.Context, files history.Service, sessionID, path, oldContent, newContent string) {
-	if files == nil || sessionID == "" {
-		return
-	}
-
-	file, err := files.GetByPathAndSession(ctx, path, sessionID)
-	if err != nil {
-		if _, err := files.Create(ctx, sessionID, path, oldContent); err != nil {
-			slog.Warn("Failed to start file history", "path", path, "error", err)
-			return
-		}
-	} else if file.Content != oldContent {
-		// The file changed outside this session; keep what it held.
-		if _, err := files.CreateVersion(ctx, sessionID, path, oldContent); err != nil {
-			slog.Warn("Failed to record file version", "path", path, "error", err)
-		}
-	}
-
-	if _, err := files.CreateVersion(ctx, sessionID, path, newContent); err != nil {
-		slog.Warn("Failed to record file version", "path", path, "error", err)
-	}
 }

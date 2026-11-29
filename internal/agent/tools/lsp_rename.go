@@ -169,21 +169,21 @@ func (t *renameTool) recordRename(ctx context.Context, sessionID string, paths [
 	if sessionID == "" {
 		return nil
 	}
+	c := fileCommitter{t.files, t.filetracker}
 	var renamed []RenamedFile
 	for _, path := range paths {
-		if t.filetracker != nil {
-			t.filetracker.RecordRead(ctx, sessionID, path)
-		}
 		oldContent, ok := before[path]
 		if !ok {
+			c.recordRead(ctx, sessionID, path)
 			continue
 		}
 		after, err := os.ReadFile(path)
 		if err != nil {
 			slog.Warn("Failed to read renamed file for version tracking", "path", path, "error", err)
+			c.recordRead(ctx, sessionID, path)
 			continue
 		}
-		recordFileVersions(ctx, t.files, sessionID, path, oldContent, string(after))
+		c.record(ctx, sessionID, path, oldContent, string(after))
 		renamed = append(renamed, RenamedFile{Path: path, OldContent: oldContent, NewContent: string(after)})
 	}
 	return renamed

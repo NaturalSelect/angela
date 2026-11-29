@@ -198,14 +198,9 @@ func (t *replaceSymbolTool) apply(
 	action, sessionID, oldContent, newContent string,
 	startLine, endLine int,
 ) Result {
-	recordFileVersions(ctx, t.files, sessionID, params.FilePath, oldContent, newContent)
-
-	if err := os.WriteFile(params.FilePath, []byte(newContent), 0o644); err != nil {
-		return FailErr("failed to write file", err)
-	}
-
-	if t.filetracker != nil && sessionID != "" {
-		t.filetracker.RecordRead(ctx, sessionID, params.FilePath)
+	c := fileCommitter{t.files, t.filetracker}
+	if err := c.commit(ctx, sessionID, params.FilePath, oldContent, newContent); err != nil {
+		return Fail(err.Error())
 	}
 
 	notifyLSPs(ctx, t.lspManager, params.FilePath)

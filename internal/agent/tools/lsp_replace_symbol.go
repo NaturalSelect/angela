@@ -201,10 +201,14 @@ func spliceSymbol(lines []string, action, replacement string, rng protocol.Range
 		// as the "type" of a Go type. Those words belong to the symbol, so a
 		// replacement repeats them whatever it starts with.
 		prefix = prefix[:declarationHeadStart(prefix)]
+		separator := leadingSeparator(suffix)
 		if action == "delete" {
 			replacement = ""
+			suffix = suffix[len(separator):]
 		} else {
-			suffix = withoutRepeatedSeparator(suffix, replacement)
+			if separator != "" && strings.HasSuffix(strings.TrimRightFunc(replacement, unicode.IsSpace), separator) {
+				suffix = suffix[len(separator):]
+			}
 			if strings.TrimSpace(prefix) == "" {
 				// NOTE: A replacement carries its own indentation.
 				prefix = ""
@@ -234,21 +238,18 @@ func spliceSymbol(lines []string, action, replacement string, rng protocol.Range
 	return strings.Join(newLines, "\n")
 }
 
-// withoutRepeatedSeparator drops the "," or ";" that starts suffix when the
-// replacement already ends with it.
+// leadingSeparator returns the "," or ";" that starts suffix, or "" when it
+// starts with anything else.
 //
 // NOTE: Some servers end a symbol before its separator, such as the comma
-// after a Rust field or the semicolon after a C variable. A replacement
-// written in full carries that separator, so keeping both would double it.
-func withoutRepeatedSeparator(suffix, replacement string) string {
-	if suffix == "" || (suffix[0] != ',' && suffix[0] != ';') {
-		return suffix
+// after a Rust field or the semicolon after a C variable. That separator
+// belongs to the symbol: a deletion takes it along, and a replacement
+// written in full already carries it, so keeping both would double it.
+func leadingSeparator(suffix string) string {
+	if suffix != "" && (suffix[0] == ',' || suffix[0] == ';') {
+		return suffix[:1]
 	}
-	written := strings.TrimRightFunc(replacement, unicode.IsSpace)
-	if strings.HasSuffix(written, suffix[:1]) {
-		return suffix[1:]
-	}
-	return suffix
+	return ""
 }
 
 // declarationHeadStart returns where the run of bare words ending prefix

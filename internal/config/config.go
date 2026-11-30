@@ -80,6 +80,8 @@ const (
 	// SlotImage is the model configuration used by the built-in image
 	// generation and editing tools.
 	SlotImage SlotName = "image"
+	// NOTE: SlotDecision has no fallback; unset means there is no decision model.
+	SlotDecision SlotName = "decision"
 	// SlotInherited is a reserved name, not a key into Config.Slots:
 	// an agent set to it runs on whatever model actually dispatched
 	// it, resolved fresh at dispatch time instead of naming one of
@@ -109,6 +111,7 @@ const (
 	AgentCommit        string = "commit"
 	AgentDescribe      string = "describe"
 	AgentImage         string = "image"
+	AgentDecision      string = "decision"
 )
 
 // AgentMode determines how an agent can be used.
@@ -166,6 +169,9 @@ type SelectedModel struct {
 func (m SelectedModel) IsZero() bool {
 	return m.Model == "" && m.Provider == "" && len(m.Variant) == 0
 }
+
+// NOTE: catwalk does not know this type; its providers only offer decision models.
+const ProviderTypeTypeSafe catwalk.Type = "typesafe"
 
 type ProviderConfig struct {
 	// The provider's id.
@@ -286,6 +292,12 @@ func wrapCatwalkModels(models []catwalk.Model, existing []ProviderModel) []Provi
 		out[i].Model = m
 	}
 	return out
+}
+
+// IsDecisionOnly reports whether the provider has decision models and no
+// chat models, so it needs no base_url, models list or model discovery.
+func (c *ProviderConfig) IsDecisionOnly() bool {
+	return c.Type == ProviderTypeTypeSafe
 }
 
 // ToProvider converts the [ProviderConfig] to a [catwalk.Provider].
@@ -1613,6 +1625,17 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Mode:         AgentModeSubagent,
 			Hidden:       new(true),
 			Slot:         SlotImage,
+			ContextPaths: contextPaths,
+			AllowedTools: &AllowedToolSet{Kind: ToolSetScope},
+			AllowedMCP:   &AllowedMCPSet{Kind: ToolSetScope},
+		},
+		AgentDecision: {
+			ID:           AgentDecision,
+			Name:         "Decision",
+			Description:  "Selects the model used for decision calls.",
+			Mode:         AgentModeSubagent,
+			Hidden:       new(true),
+			Slot:         SlotDecision,
 			ContextPaths: contextPaths,
 			AllowedTools: &AllowedToolSet{Kind: ToolSetScope},
 			AllowedMCP:   &AllowedMCPSet{Kind: ToolSetScope},

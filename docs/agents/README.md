@@ -33,7 +33,7 @@ No agent has the `Question` tool in a non-interactive run (`angela run`).
 The built-in `explore`, `plan`, `co-design`, `deep-research` and
 `web-fetch` agents get no MCP tools, whatever servers you have connected.
 `web-fetch` runs on the `chore` slot by default; the other built-in agents
-that you can dispatch run on `main`. Angela also ships six hidden agents that
+that you can dispatch run on `main`. Angela also ships eight hidden agents that
 back its own model calls; see [Internal Agents](#internal-agents).
 
 ### Agent Modes
@@ -531,7 +531,7 @@ the session agent.
 
 ### Internal Agents
 
-Six more agents back Angela's own model calls. They are hidden, so they never
+Eight more agents back Angela's own model calls. They are hidden, so they never
 appear in the `agent` tool's dispatch list or in completion, and they have no
 tools and no MCP access. You can still override one by ID, for example to give
 it a different slot or prompt, or set `"hidden": false` to show it.
@@ -545,6 +545,7 @@ it a different slot or prompt, or set `"hidden": false` to show it.
 | `commit`         | `chore` | Writes the commit message for `angela commit` and `/commit`. Output is capped at 150 tokens. |
 | `describe`       | `chore` | Writes the branch description printed by `angela describe` and `/describe`. Output is capped at 1500 tokens. |
 | `image`          | `image` | Selects the model the built-in image tools use.                |
+| `decision`       | `decision` | Selects the decision model (Gemini or TypeSafe), which answers typed questions rather than chatting. It has no fallback to `main`: with no `decision` slot configured there is no decision model. Nothing calls it yet. |
 
 ### JSON Configuration (`angela.json`)
 

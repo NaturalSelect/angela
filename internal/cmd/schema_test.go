@@ -33,6 +33,7 @@ func TestSetProviderTypeEnum_PopulatesFromRegistry(t *testing.T) {
 		want = append(want, string(pt))
 	}
 	want = append(want, discover.RegisteredProviderTypes()...)
+	want = append(want, string(config.ProviderTypeTypeSafe))
 
 	got := make([]string, len(typeProp.Enum))
 	for i, v := range typeProp.Enum {

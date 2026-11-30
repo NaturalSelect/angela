@@ -168,6 +168,21 @@ func (mr *MockCoordinatorMockRecorder) ClearQueue(sessionID any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearQueue", reflect.TypeOf((*MockCoordinator)(nil).ClearQueue), sessionID)
 }
 
+// Decide mocks base method.
+func (m *MockCoordinator) Decide(ctx context.Context, call fantasy.DecisionCall) (*fantasy.DecisionResponse, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Decide", ctx, call)
+	ret0, _ := ret[0].(*fantasy.DecisionResponse)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Decide indicates an expected call of Decide.
+func (mr *MockCoordinatorMockRecorder) Decide(ctx, call any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Decide", reflect.TypeOf((*MockCoordinator)(nil).Decide), ctx, call)
+}
+
 // DefaultModel mocks base method.
 func (m *MockCoordinator) DefaultModel() agent.Model {
 	m.ctrl.T.Helper()

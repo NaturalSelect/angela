@@ -50,6 +50,7 @@ func setProviderTypeEnum(schema *jsonschema.Schema) {
 		types = append(types, string(t))
 	}
 	types = append(types, discover.RegisteredProviderTypes()...)
+	types = append(types, string(config.ProviderTypeTypeSafe))
 
 	typeProp.Enum = make([]any, len(types))
 	for i, t := range types {

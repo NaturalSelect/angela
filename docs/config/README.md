@@ -179,7 +179,10 @@ All configuration is done through `angela.json`. For the complete schema, see
 
 `type` is one of `openai-compat` (the default), `openai`, `openrouter`,
 `vercel`, `anthropic`, `google`, `azure`, `bedrock`, `google-vertex`,
-`litellm`, `llamacpp`, `lmstudio`, `ollama` or `omlx`. To satisfy
+`litellm`, `llamacpp`, `lmstudio`, `ollama`, `omlx` or `typesafe`. A
+`typesafe` provider only offers decision models (see the `decision` slot
+below), so it needs no `models` list and no `base_url`, model discovery skips
+it, and it cannot be used as a chat model. To satisfy
 [`schema.json`](../../schema.json), each model needs `id`, `name`, the four
 `cost_per_1m_*` fields, `context_window`, `max_tokens`, `can_reason` and
 `supports_attachments`. The schema rejects unknown keys on providers and
@@ -339,6 +342,34 @@ terminal preview and "Export Image" work either way. See
     "image": {
       "provider": "openai",
       "model": "gpt-image-1"
+    }
+  }
+}
+```
+
+The `decision` slot, read by the hidden `decision` agent, names a decision
+model. That is not a chat model: it answers typed questions, such as picking
+one choice from a list. The slot takes a provider of type `google` (the Gemini
+Developer API only, not Vertex; default model `gemini-decision-1`) or
+`typesafe` (default model `jev-latest`, default base URL
+`https://api.typesafe.ai`), and the provider needs an `api_key`. Unlike every
+other agent, `decision` does not fall back to `main`: with no `decision` slot
+configured there is no decision model, and a caller that asks for one gets an
+error. This is infrastructure only; nothing in Angela calls the decision model
+yet.
+
+```jsonc
+{
+  "providers": {
+    "typesafe": {
+      "type": "typesafe",
+      "api_key": "$TYPESAFE_API_KEY"
+    }
+  },
+  "slots": {
+    "decision": {
+      "provider": "typesafe",
+      "model": "jev-latest"
     }
   }
 }

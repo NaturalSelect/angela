@@ -38,7 +38,7 @@ stops one. `plan` and `co-design` have no `Bash`, so they cannot write. To let
 `plan` run commands, add `Bash` to its `allowed_tools`.
 
 Hidden internal agents (`title`, `compact`, `generate-agent`, `initialize`,
-`commit`, `image`) can be overridden but are not dispatched via the `Agent`
+`commit`, `describe`, `image`, `decision`) can be overridden but are not dispatched via the `Agent`
 tool. A leftover override for the retired `sketch` agent is ignored with a
 warning; move its settings to `co-design`.
 
@@ -58,7 +58,7 @@ warning; move its settings to `co-design`.
 | `name` | string | Display name. |
 | `description` | string | Shown to the dispatching model. |
 | `mode` | string | `primary`, `subagent`, `branch`, or `compact`. |
-| `slot` | string | Model slot to use, or `"inherited"` to run on whatever model dispatched this agent. Default `main`; `web-fetch`, `title` and `commit` default to `chore`, `image` to `image`, and `compact` to `inherited` (it summarizes on the model of the agent it summarizes; set `agents.compact.slot` to `main` to always use the main model, which gives up prompt-cache reuse for sessions on another slot). |
+| `slot` | string | Model slot to use, or `"inherited"` to run on whatever model dispatched this agent. Default `main`; `web-fetch`, `title` and `commit` default to `chore`, `image` to `image`, `decision` to `decision` (the only slot with no fallback: unset means no decision model, not `main`), and `compact` to `inherited` (it summarizes on the model of the agent it summarizes; set `agents.compact.slot` to `main` to always use the main model, which gives up prompt-cache reuse for sessions on another slot). |
 | `variant` | string or list | Variant names on the slot's model, applied in order with the later one winning; replaces the slot's own `variant`. |
 | `max_tokens` | int | Output-token cap; omit for model default. |
 | `prompt` | string | Replaces the built-in system prompt (Go template). |

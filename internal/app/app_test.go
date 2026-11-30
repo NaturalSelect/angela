@@ -912,23 +912,40 @@ func (m subscribeTestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m subscribeTestModel) View() tea.View { return tea.View{} }
 
-func TestApp_ForwardEvents_InitialSkillStates(t *testing.T) {
+// NOTE: The TUI reads the skill states when it is built and loads its
+// commands in Init, so an event at startup would load them a second time.
+func TestApp_ForwardEvents_DeliversNothingBeforeAnEventHappens(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	app := NewForTest(ctx)
 	t.Cleanup(app.ShutdownForTest)
-	want := []*skills.SkillState{{Name: "workspace-skill"}}
-	app.Skills = skills.NewManager(nil, nil, want)
+	app.Skills = skills.NewManager(nil, nil, []*skills.SkillState{{Name: "workspace-skill"}})
 	t.Cleanup(app.Skills.Shutdown)
 
-	var got any
-	app.ForwardEvents(func(event any) {
-		got = event
-		cancel()
+	first := make(chan any, 1)
+	go app.ForwardEvents(func(event any) {
+		select {
+		case first <- event:
+		default:
+		}
 	}, func() { t.Error("unexpected abort") })
-	require.Equal(t, pubsub.Event[skills.Event]{Type: pubsub.UpdatedEvent, Payload: skills.Event{States: want}}, got)
+
+	// Publish until the forwarding goroutine has subscribed.
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case got := <-first:
+			require.Equal(t, "hello", got)
+			return
+		case <-ticker.C:
+			app.SendEvent("hello")
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for an event to be forwarded")
+		}
+	}
 }
 
 // TestApp_ForwardEvents_ToProgram verifies that a published event reaches

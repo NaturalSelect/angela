@@ -1341,6 +1341,20 @@ func (mr *MockWorkspaceMockRecorder) SetProviderAPIKey(scope, providerID, apiKey
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetProviderAPIKey", reflect.TypeOf((*MockWorkspace)(nil).SetProviderAPIKey), scope, providerID, apiKey)
 }
 
+// SkillStates mocks base method.
+func (m *MockWorkspace) SkillStates() []*skills.SkillState {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SkillStates")
+	ret0, _ := ret[0].([]*skills.SkillState)
+	return ret0
+}
+
+// SkillStates indicates an expected call of SkillStates.
+func (mr *MockWorkspaceMockRecorder) SkillStates() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SkillStates", reflect.TypeOf((*MockWorkspace)(nil).SkillStates))
+}
+
 // Undo mocks base method.
 func (m *MockWorkspace) Undo(ctx context.Context, sessionID, cutMessageID string) (undo.Result, error) {
 	m.ctrl.T.Helper()

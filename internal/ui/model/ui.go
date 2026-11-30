@@ -415,6 +415,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		notifyWindowFocused: true,
 		initialSessionID:    initialSessionID,
 		continueLastSession: continueLast,
+		skillStates:         com.Workspace.SkillStates(),
 	}
 
 	status := NewStatus(com, ui)
@@ -928,7 +929,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.vscode = msg.Payload
 	case pubsub.Event[skills.Event]:
 		m.skillStates = msg.Payload.States
-		// Refresh commands for both the initial snapshot and later reloads.
+		// NOTE: New reads the states itself and Init loads the commands, so
+		// a reload is the only way here, and the command and skill lists are
+		// stale after it.
 		cmds = append(cmds, m.loadCustomCommands())
 	case pubsub.Event[mcp.Event]:
 		if cmd, handled := m.handleMCPEvent(msg); handled {

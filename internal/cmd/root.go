@@ -469,10 +469,9 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (*workspac
 
 	cfg := store.Config()
 
-	// NOTE: This must stay ahead of everything that starts or registers
-	// something process-wide. Shutting an app down closes the MCP event
-	// broker for good, so a workspace that is built and then dropped would
-	// break the next one opened in the same process.
+	// NOTE: This must stay ahead of everything that starts something, so a
+	// workspace that is built only to be dropped never opens the database or
+	// starts MCP servers.
 	if o.RequireProvider && !cfg.IsConfigured() {
 		return nil, nil, workspace.ErrAgentNotInitialized
 	}

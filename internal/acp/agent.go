@@ -43,9 +43,9 @@ type ClientCaps struct {
 // database and starts MCP servers.
 //
 // NOTE: With no provider configured it must return an error wrapping
-// workspace.ErrAgentNotInitialized before it starts anything. Shutting an app
-// down closes process-wide state for good, such as the MCP event stream, so
-// a workspace that is built only to be dropped would break the next attempt.
+// workspace.ErrAgentNotInitialized before it starts anything, so a workspace
+// that is built only to be dropped never opens the database or starts MCP
+// servers.
 type OpenWorkspace func(ctx context.Context, cwd string, caps ClientCaps) (Workspace, error)
 
 func invalidParams(format string, args ...any) protocol.Error {

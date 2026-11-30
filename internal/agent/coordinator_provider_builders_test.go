@@ -209,6 +209,31 @@ func TestAnthropicBearerAuthIsClientLocal(t *testing.T) {
 	}
 }
 
+func TestAnthropicBearerKeepsAPIKeyHeaderSetInExtraHeaders(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "environment-key")
+	factory := newModelPrefTestCoordinator(t, nil).models()
+	for _, name := range []string{"X-Api-Key", "x-api-key"} {
+		t.Run(name, func(t *testing.T) {
+			headers := make(chan http.Header, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				headers <- r.Header.Clone()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
+			}))
+			t.Cleanup(srv.Close)
+			p, err := factory.buildAnthropicProvider(srv.URL, "Bearer explicit-key", map[string]string{name: "gateway-key"}, "gateway")
+			require.NoError(t, err)
+			model, err := p.LanguageModel(t.Context(), "test-model")
+			require.NoError(t, err)
+			_, err = model.Generate(t.Context(), fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")}})
+			require.NoError(t, err)
+			got := <-headers
+			require.Equal(t, "Bearer explicit-key", got.Get("Authorization"))
+			require.Equal(t, "gateway-key", got.Get("X-Api-Key"))
+		})
+	}
+}
+
 // TestBuildBedrockProviderUsesConfiguredRegion pins that a Bedrock
 // Europe provider ID selects the eu-west-1 region rather than the
 // default us-east-1, and that everything else still builds cleanly.

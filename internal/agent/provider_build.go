@@ -234,6 +234,15 @@ func (t anthropicBearerTransport) RoundTrip(req *http.Request) (*http.Response, 
 	return t.next.RoundTrip(req)
 }
 
+func hasHeader(headers map[string]string, name string) bool {
+	for key := range headers {
+		if strings.EqualFold(key, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string) (fantasy.Provider, error) {
 	var opts []anthropic.Option
 	var bearer string
@@ -251,6 +260,9 @@ func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map
 	if bearer != "" {
 		headers["Authorization"] = bearer
 	}
+	// NOTE: A header the user set explicitly already replaces the one the SDK
+	// takes from the environment, so only the environment's key is stripped.
+	stripEnvKey := bearer != "" && !hasHeader(headers, "X-Api-Key")
 	if len(headers) > 0 {
 		opts = append(opts, anthropic.WithHeaders(headers))
 	}
@@ -263,7 +275,7 @@ func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map
 	if f.cfg.Config().Options.Debug {
 		httpClient = log.NewHTTPClient()
 	}
-	if bearer != "" {
+	if stripEnvKey {
 		httpClient.Transport = anthropicBearerTransport{next: httpClient.Transport}
 	}
 	opts = append(opts, anthropic.WithHTTPClient(httpClient))

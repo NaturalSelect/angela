@@ -12,9 +12,9 @@ import (
 // skills.Manager has been threaded through to the coordinator. Production
 // callers run discovery in advance and pass the results via the manager
 // (see app.New); reaching this path means a caller bypassed that. It
-// deliberately does NOT publish to the package-level broker — there are no
-// subscribers in that case, so doing so would be misleading without
-// delivering the snapshot anywhere useful.
+// deliberately does NOT publish the discovered states — there are no
+// subscribers in that case, so doing so would deliver the snapshot nowhere
+// useful.
 func discoverSkills(cfg *config.ConfigStore) (allSkills, activeSkills []*skills.Skill) {
 	opts := cfg.Config().Options
 	var paths, disabled []string

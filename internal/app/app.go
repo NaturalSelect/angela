@@ -602,10 +602,16 @@ func finalResponseText(result *fantasy.AgentResult, err error) (string, error) {
 	return result.Response.Content.Text(), nil
 }
 
-func (app *App) UpdateAgentModel(ctx context.Context) error {
+// installedCoordinator returns nil until a provider is configured and the
+// coordinator is built.
+func (app *App) installedCoordinator() agent.Coordinator {
 	app.coordinatorMu.Lock()
-	coord := app.AgentCoordinator
-	app.coordinatorMu.Unlock()
+	defer app.coordinatorMu.Unlock()
+	return app.AgentCoordinator
+}
+
+func (app *App) UpdateAgentModel(ctx context.Context) error {
+	coord := app.installedCoordinator()
 	if coord == nil {
 		return fmt.Errorf("agent configuration is missing")
 	}
@@ -676,14 +682,7 @@ func (app *App) setupEvents() {
 	setupSubscriber(ctx, app.serviceEventsWG, "history", app.History.Subscribe, app.events)
 	setupSubscriber(ctx, app.serviceEventsWG, "agent-notifications", app.agentNotifications.Subscribe, app.events)
 	setupSubscriberMustDeliver(ctx, app.serviceEventsWG, "run-completions", app.runCompletions.Subscribe, app.events)
-	// Subscribe before starting the loop, as in setupSubscriber.
-	mcpEvents := app.MCPClients.SubscribeEvents(ctx)
-	app.serviceEventsWG.Go(func() {
-		for event := range mcpEvents {
-			app.refreshForMCPEvent(ctx, event.Payload)
-			app.events.Publish(pubsub.UpdatedEvent, event)
-		}
-	})
+	app.forwardMCPEvents(ctx)
 	setupSubscriber(ctx, app.serviceEventsWG, "lsp", SubscribeLSPEvents, app.events)
 	if app.Skills != nil {
 		setupSubscriber(ctx, app.serviceEventsWG, "skills", app.Skills.SubscribeEvents, app.events)
@@ -700,19 +699,49 @@ func (app *App) setupEvents() {
 	app.cleanupFuncs = append(app.cleanupFuncs, cleanupFunc)
 }
 
+// mcpListRefreshTimeout bounds one list refresh, because a server that
+// announces a change can stall on the list request that follows.
+const mcpListRefreshTimeout = 30 * time.Second
+
+func (app *App) forwardMCPEvents(ctx context.Context) {
+	// Subscribe before starting the loop, as in setupSubscriber.
+	mcpEvents := app.MCPClients.SubscribeEvents(ctx)
+	app.serviceEventsWG.Go(func() {
+		for event := range mcpEvents {
+			app.refreshForMCPEvent(ctx, event.Payload)
+			app.events.Publish(pubsub.UpdatedEvent, event)
+		}
+	})
+}
+
+// refreshForMCPEvent brings the backend in line with what a server announced.
+// It returns quickly, so one slow server never holds up the events behind it.
 func (app *App) refreshForMCPEvent(ctx context.Context, event mcp.Event) {
 	switch event.Type {
 	case mcp.EventStateChanged:
+		// NOTE: Before a provider is configured there is no coordinator to
+		// update, and the one built later reads the current MCP state.
+		if app.installedCoordinator() == nil {
+			return
+		}
 		if err := app.UpdateAgentModel(ctx); err != nil {
 			slog.Warn("Failed to refresh agent model after MCP state change", "name", event.Name, "error", err)
 		}
 	case mcp.EventPromptsListChanged:
-		app.MCPClients.RefreshPrompts(ctx, event.Name)
+		app.refreshMCPListAsync(ctx, func(ctx context.Context) { app.MCPClients.RefreshPrompts(ctx, event.Name) })
 	case mcp.EventToolsListChanged:
-		app.MCPClients.RefreshTools(ctx, app.config, event.Name)
+		app.refreshMCPListAsync(ctx, func(ctx context.Context) { app.MCPClients.RefreshTools(ctx, app.config, event.Name) })
 	case mcp.EventResourcesListChanged:
-		app.MCPClients.RefreshResources(ctx, event.Name)
+		app.refreshMCPListAsync(ctx, func(ctx context.Context) { app.MCPClients.RefreshResources(ctx, event.Name) })
 	}
+}
+
+func (app *App) refreshMCPListAsync(ctx context.Context, refresh func(context.Context)) {
+	app.serviceEventsWG.Go(func() {
+		ctx, cancel := context.WithTimeout(ctx, mcpListRefreshTimeout)
+		defer cancel()
+		refresh(ctx)
+	})
 }
 
 func setupSubscriber[T any](

@@ -140,14 +140,14 @@ func TestSpliceSymbolSharedLines(t *testing.T) {
 		deleted       string
 	}{
 		{"shared start", "left; old\nbody", 6, 4, powernap.UTF8, "left; X\nY", "left; "},
-		{"shared end", "  old\nbody; right", 2, 4, powernap.UTF8, "X\nY; right", "  ; right"},
-		{"shared ends", "left; old\nbody; right", 6, 4, powernap.UTF8, "left; X\nY; right", "left; ; right"},
+		{"shared end", "  old\nbody; right", 2, 4, powernap.UTF8, "X\nY; right", "   right"},
+		{"shared ends", "left; old\nbody; right", 6, 4, powernap.UTF8, "left; X\nY; right", "left;  right"},
 		{"only whitespace", "  old\nbody\t", 2, 4, powernap.UTF8, "X\nY", ""},
-		{"sibling before the range", "A, old\nbody, C", 3, 4, powernap.UTF8, "A, X\nY, C", "A, , C"},
+		{"sibling before the range", "A, old\nbody, C", 3, 4, powernap.UTF8, "A, X\nY, C", "A,  C"},
 		{"block opener before the range", "class A { old\nbody }", 10, 4, powernap.UTF8, "class A { X\nY }", "class A {  }"},
-		{"multibyte UTF-8", "𐐀; 旧;余", 6, 9, powernap.UTF8, "𐐀; X\nY;余", "𐐀; ;余"},
-		{"multibyte UTF-16", "𐐀; 旧;余", 4, 5, powernap.UTF16, "𐐀; X\nY;余", "𐐀; ;余"},
-		{"multibyte UTF-32", "𐐀; 旧;余", 3, 4, powernap.UTF32, "𐐀; X\nY;余", "𐐀; ;余"},
+		{"multibyte UTF-8", "𐐀; 旧;余", 6, 9, powernap.UTF8, "𐐀; X\nY;余", "𐐀; 余"},
+		{"multibyte UTF-16", "𐐀; 旧;余", 4, 5, powernap.UTF16, "𐐀; X\nY;余", "𐐀; 余"},
+		{"multibyte UTF-32", "𐐀; 旧;余", 3, 4, powernap.UTF32, "𐐀; X\nY;余", "𐐀; 余"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -181,7 +181,11 @@ func TestSpliceSymbolKeepsSiblingsAndDropsDeclarationWords(t *testing.T) {
 		{"struct field deleted", "struct Point { x: i32, y: i32 }", 0, 23, 29, "delete", "", "struct Point { x: i32,  }"},
 		{"first struct field replaced", "struct Point { x: i32, y: i32 }", 0, 15, 21, "replace", "x: f64", "struct Point { x: f64, y: i32 }"},
 		{"enum variant replaced", "enum E { A, B, C }", 0, 12, 13, "replace", "B2", "enum E { A, B2, C }"},
-		{"enum variant deleted", "enum E { A, B, C }", 0, 12, 13, "delete", "", "enum E { A, , C }"},
+		{"enum variant deleted", "enum E { A, B, C }", 0, 12, 13, "delete", "", "enum E { A,  C }"},
+		{"first element deleted", "{ A, B }", 0, 2, 3, "delete", "", "{  B }"},
+		{"a deleted field takes its comma", "    x: i32,", 0, 4, 10, "delete", "", ""},
+		{"a deleted statement takes its semicolon", "int x = 1;", 0, 0, 9, "delete", "", ""},
+		{"a deleted field takes its comma and keeps a comment", "    x: i32, // note", 0, 4, 10, "delete", "", "     // note"},
 		{"a field's comma is not doubled", "    x: i32,", 0, 4, 10, "replace", "    x: i64,", "    x: i64,"},
 		{"a statement's semicolon is not doubled", "int x = 1;", 0, 0, 9, "replace", "int x = 2;", "int x = 2;"},
 		{"a separator before a comment is not doubled", "    x: i32, // note", 0, 4, 10, "replace", "    x: i64,", "    x: i64, // note"},
@@ -199,7 +203,7 @@ func TestSpliceSymbolKeepsSiblingsAndDropsDeclarationWords(t *testing.T) {
 		{"modifiers go with the symbol", "pub async old", 0, 10, 13, "replace", "fn new", "fn new"},
 		{"repeated modifiers are not doubled", "pub async old", 0, 10, 13, "replace", "pub async fn new", "pub async fn new"},
 		{"keyword dropped with a deleted symbol", "a\n\ttype old\nb", 1, 6, 9, "delete", "", "a\nb"},
-		{"modifiers dropped with a deleted symbol", "x; pub async old; y", 0, 13, 16, "delete", "", "x; ; y"},
+		{"modifiers dropped with a deleted symbol", "x; pub async old; y", 0, 13, 16, "delete", "", "x;  y"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -113,7 +113,8 @@ func Providers(cfg *Config) ([]catwalk.Provider, error) {
 	}
 
 	providerOnce.Do(func() {
-		// The first call that needs the catalog decides whether to refresh it.
+		// The first call that needs the catalog decides whether to
+		// refresh it.
 		autoupdate := !cfg.Options.DisableProviderAutoUpdate
 
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)

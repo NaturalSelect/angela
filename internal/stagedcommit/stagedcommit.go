@@ -5,6 +5,7 @@ package stagedcommit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -19,10 +20,12 @@ var ErrNotRepository = errors.New("not inside a git repository")
 var ErrNothingStaged = errors.New("nothing staged")
 
 // ReadDiff reads the staged changes without color. It probes the repository
-// first so git does not interpret the command as a no-index diff.
+// first so git does not interpret the command as a no-index diff. A failed
+// probe returns ErrNotRepository together with git's own message, because
+// the probe also fails inside a repository that git refuses to open.
 func ReadDiff(ctx context.Context, git Git) (string, error) {
 	if _, err := git(ctx, "rev-parse", "--is-inside-work-tree"); err != nil {
-		return "", ErrNotRepository
+		return "", fmt.Errorf("%w: %w", ErrNotRepository, err)
 	}
 	diff, err := git(ctx, "diff", "--cached", "--no-color")
 	if err != nil {

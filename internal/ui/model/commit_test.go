@@ -79,7 +79,8 @@ func TestCommitStagedChanges_OutsideRepository(t *testing.T) {
 	msgs := collectInfoMsgs(m.commitStagedChanges("s1"))
 	require.Len(t, msgs, 2)
 	require.Equal(t, util.InfoTypeError, msgs[1].Type)
-	require.Equal(t, "not inside a git repository", msgs[1].Msg)
+	require.Contains(t, msgs[1].Msg, "not inside a git repository")
+	require.Contains(t, msgs[1].Msg, "fatal: not a git repository", "git's own message must reach the user")
 }
 
 // TestCommitStagedChanges_DiffReadError pins that a transport failure

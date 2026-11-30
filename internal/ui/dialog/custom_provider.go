@@ -70,7 +70,8 @@ type customProviderSavedMsg struct {
 	err      error
 }
 
-// ProviderConfigStore resolves provider variables and saves provider settings.
+// ProviderConfigStore resolves provider variables and saves provider
+// settings.
 type ProviderConfigStore interface {
 	Resolver() config.VariableResolver
 	SetConfigField(scope config.Scope, key string, value any) error

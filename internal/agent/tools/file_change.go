@@ -93,8 +93,10 @@ var errFileChangedSincePlan = errors.New("file changed after the preview; read t
 
 func (s diskState) verify(path string) error {
 	if !s.exists {
-		// A newly occupied path is stale regardless of what it contains.
-		_, err := os.Lstat(path)
+		// NOTE: Follow symlinks as planning does, so a link to a missing file
+		// can be written through. A newly occupied path is stale regardless
+		// of what it contains.
+		_, err := os.Stat(path)
 		switch {
 		case os.IsNotExist(err):
 			return nil

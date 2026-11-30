@@ -6,6 +6,6 @@ Actions:
 - `add_after`: insert text after the symbol
 - `delete`: remove the symbol entirely
 
-A replacement takes the place of the symbol's lines, so write it with the indentation it should end up with. Code that shares a line with the symbol, such as a sibling field before it or a comment after it, is kept.
+A replacement takes the place of the whole symbol, including words such as `type`, `const` or `pub async` that start its declaration, so write it out in full with the indentation it should end up with. Code that shares a line with the symbol, such as a sibling field before it or a comment after it, is kept.
 
 Returns diagnostics after the edit.

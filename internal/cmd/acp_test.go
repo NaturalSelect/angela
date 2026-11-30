@@ -220,10 +220,10 @@ func TestRunACP_RejectsARelativeDirectory(t *testing.T) {
 	p.finish()
 }
 
-// NOTE: Building an app and then dropping it is not harmless, because it opens
-// the database and starts MCP servers. An attempt that finds no provider must
-// stop before it builds anything. The data directory is the visible trace: it
-// is created right before the database is opened.
+// NOTE: Building an app and then dropping it is not harmless, because it
+// opens the database and starts MCP servers. An attempt that finds no
+// provider must stop before it builds anything. The data directory is the
+// visible trace: it is created right before the database is opened.
 func TestOpenACPWorkspace_NoProviderStartsNothing(t *testing.T) {
 	isolateSessionEnv(t)
 	project, err := os.Getwd()

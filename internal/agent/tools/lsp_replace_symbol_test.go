@@ -143,8 +143,7 @@ func TestSpliceSymbolSharedLines(t *testing.T) {
 		{"shared end", "  old\nbody; right", 2, 4, powernap.UTF8, "  X\nY; right", "  ; right"},
 		{"shared ends", "left; old\nbody; right", 6, 4, powernap.UTF8, "left; X\nY; right", "left; ; right"},
 		{"only whitespace", "  old\nbody\t", 2, 4, powernap.UTF8, "X\nY", ""},
-		{"keyword left outside the range", "type old\nbody", 5, 4, powernap.UTF8, "X\nY", ""},
-		{"keyword before code that follows", "pub old\nbody; right", 4, 4, powernap.UTF8, "X\nY; right", "; right"},
+		{"sibling before the range", "A, old\nbody, C", 3, 4, powernap.UTF8, "A, X\nY, C", "A, , C"},
 		{"block opener before the range", "class A { old\nbody }", 10, 4, powernap.UTF8, "class A { X\nY }", "class A {  }"},
 		{"multibyte UTF-8", "𐐀; 旧;余", 6, 9, powernap.UTF8, "𐐀; X\nY;余", "𐐀; ;余"},
 		{"multibyte UTF-16", "𐐀; 旧;余", 4, 5, powernap.UTF16, "𐐀; X\nY;余", "𐐀; ;余"},
@@ -160,6 +159,46 @@ func TestSpliceSymbolSharedLines(t *testing.T) {
 			}
 			require.Equal(t, tc.replaced, spliceSymbol(lines, "replace", "X\nY", rng, tc.encoding))
 			require.Equal(t, tc.deleted, spliceSymbol(lines, "delete", "ignored", rng, tc.encoding))
+		})
+	}
+}
+
+// NOTE: Siblings that share the symbol's line are separated by commas, so
+// the text before the range must survive unless it is the symbol's own
+// declaration words.
+func TestSpliceSymbolKeepsSiblingsAndOnlyRepeatedKeywords(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name, content string
+		line          uint32
+		start, end    uint32
+		action        string
+		replacement   string
+		want          string
+	}{
+		{"struct field replaced", "struct Point { x: i32, y: i32 }", 0, 23, 29, "replace", "y: f64", "struct Point { x: i32, y: f64 }"},
+		{"struct field deleted", "struct Point { x: i32, y: i32 }", 0, 23, 29, "delete", "", "struct Point { x: i32,  }"},
+		{"first struct field replaced", "struct Point { x: i32, y: i32 }", 0, 15, 21, "replace", "x: f64", "struct Point { x: f64, y: i32 }"},
+		{"enum variant replaced", "enum E { A, B, C }", 0, 12, 13, "replace", "B2", "enum E { A, B2, C }"},
+		{"enum variant deleted", "enum E { A, B, C }", 0, 12, 13, "delete", "", "enum E { A, , C }"},
+		{"repeated keyword kept once", "\ttype old; z", 0, 6, 9, "replace", "type New", "\ttype New; z"},
+		{"keyword kept when not repeated", "const old = 1", 0, 6, 9, "replace", "X", "const X = 1"},
+		{"only the repeated modifier dropped", "pub async old", 0, 10, 13, "replace", "async fn new", "pub async fn new"},
+		{"all repeated modifiers dropped", "pub async old", 0, 10, 13, "replace", "pub async fn new", "pub async fn new"},
+		{"modifiers kept when not repeated", "pub async old", 0, 10, 13, "replace", "fn new", "pub async fn new"},
+		{"word must match whole", "type old", 0, 5, 8, "replace", "types New", "type types New"},
+		{"keyword dropped with a deleted symbol", "a\n\ttype old\nb", 1, 6, 9, "delete", "", "a\nb"},
+		{"modifiers dropped with a deleted symbol", "x; pub async old; y", 0, 13, 16, "delete", "", "x; ; y"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rng := protocol.Range{
+				Start: protocol.Position{Line: tc.line, Character: tc.start},
+				End:   protocol.Position{Line: tc.line, Character: tc.end},
+			}
+			require.Equal(t, tc.want, spliceSymbol(strings.Split(tc.content, "\n"), tc.action, tc.replacement, rng, powernap.UTF8))
 		})
 	}
 }

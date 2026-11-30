@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode"
 
 	"charm.land/fantasy"
 	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
@@ -178,10 +179,13 @@ func spliceSymbol(lines []string, action, replacement string, rng protocol.Range
 	switch action {
 	case "replace", "delete":
 		first, last := lines[startLine], lines[endLine]
-		prefix := codeBefore(first[:lsputil.CharacterToByteOffset(first, rng.Start.Character, encoding)])
+		prefix := first[:lsputil.CharacterToByteOffset(first, rng.Start.Character, encoding)]
 		suffix := last[lsputil.CharacterToByteOffset(last, rng.End.Character, encoding):]
 		if action == "delete" {
+			prefix = keepBeforeDeletion(prefix)
 			replacement = ""
+		} else {
+			prefix = keepBeforeReplacement(prefix, replacement)
 		}
 		newLines = make([]string, 0, len(lines))
 		newLines = append(newLines, lines[:startLine]...)
@@ -207,16 +211,64 @@ func spliceSymbol(lines []string, action, replacement string, rng protocol.Range
 	return strings.Join(newLines, "\n")
 }
 
-// codeBefore returns the text ahead of a symbol that an edit must keep.
-// That is indentation or other code that ends in ";", "{" or "}". Anything
-// else is a keyword the language server left outside the symbol's range,
-// such as the "type" of "type Foo struct{}", which the replacement repeats.
-func codeBefore(prefix string) string {
-	trimmed := strings.TrimSpace(prefix)
-	if trimmed == "" || strings.HasSuffix(trimmed, ";") || strings.HasSuffix(trimmed, "{") || strings.HasSuffix(trimmed, "}") {
-		return prefix
+// keepBeforeDeletion returns the text ahead of a deleted symbol that stays.
+// The declaration words that start the symbol go with it.
+func keepBeforeDeletion(prefix string) string {
+	return prefix[:declarationHeadStart(prefix)]
+}
+
+// keepBeforeReplacement returns the text ahead of a replaced symbol that
+// stays. Everything is kept except the declaration words the replacement
+// repeats, so "type " before "Foo struct{}" is not doubled by a replacement
+// that starts with "type".
+func keepBeforeReplacement(prefix, replacement string) string {
+	headStart := declarationHeadStart(prefix)
+	head := strings.TrimRight(prefix[headStart:], " \t")
+	for i := range len(head) {
+		if isBlank(head[i]) || (i > 0 && !isBlank(head[i-1])) {
+			continue
+		}
+		rest, repeated := strings.CutPrefix(replacement, head[i:])
+		if repeated && (rest == "" || isBlank(rest[0]) || rest[0] == '\n') {
+			return prefix[:headStart+i]
+		}
 	}
-	return ""
+	return prefix
+}
+
+// declarationHeadStart returns where the run of bare words ending prefix
+// begins, such as the "pub async" before a function. Some language servers
+// start a symbol's range after those words, so they belong to the symbol.
+// Anything with punctuation, such as a sibling's "x: i32,", is other code and
+// ends the run. It returns len(prefix) when prefix does not end in a bare word.
+func declarationHeadStart(prefix string) int {
+	start := len(prefix)
+	end := len(strings.TrimRight(prefix, " \t"))
+	for end > 0 {
+		wordStart := strings.LastIndexAny(prefix[:end], " \t") + 1
+		if !isBareWord(prefix[wordStart:end]) {
+			break
+		}
+		start = wordStart
+		end = len(strings.TrimRight(prefix[:wordStart], " \t"))
+	}
+	return start
+}
+
+func isBareWord(word string) bool {
+	if word == "" {
+		return false
+	}
+	for _, r := range word {
+		if r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isBlank(b byte) bool {
+	return b == ' ' || b == '\t'
 }
 
 func (t *replaceSymbolTool) apply(

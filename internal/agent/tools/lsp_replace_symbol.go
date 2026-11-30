@@ -178,7 +178,7 @@ func spliceSymbol(lines []string, action, replacement string, rng protocol.Range
 	switch action {
 	case "replace", "delete":
 		first, last := lines[startLine], lines[endLine]
-		prefix := first[:lsputil.CharacterToByteOffset(first, rng.Start.Character, encoding)]
+		prefix := codeBefore(first[:lsputil.CharacterToByteOffset(first, rng.Start.Character, encoding)])
 		suffix := last[lsputil.CharacterToByteOffset(last, rng.End.Character, encoding):]
 		if action == "delete" {
 			replacement = ""
@@ -205,6 +205,18 @@ func spliceSymbol(lines []string, action, replacement string, rng protocol.Range
 		newLines = append(newLines, lines[endLine+1:]...)
 	}
 	return strings.Join(newLines, "\n")
+}
+
+// codeBefore returns the text ahead of a symbol that an edit must keep.
+// That is indentation or other code that ends in ";", "{" or "}". Anything
+// else is a keyword the language server left outside the symbol's range,
+// such as the "type" of "type Foo struct{}", which the replacement repeats.
+func codeBefore(prefix string) string {
+	trimmed := strings.TrimSpace(prefix)
+	if trimmed == "" || strings.HasSuffix(trimmed, ";") || strings.HasSuffix(trimmed, "{") || strings.HasSuffix(trimmed, "}") {
+		return prefix
+	}
+	return ""
 }
 
 func (t *replaceSymbolTool) apply(

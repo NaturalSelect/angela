@@ -143,9 +143,12 @@ func TestSpliceSymbolSharedLines(t *testing.T) {
 		{"shared end", "  old\nbody; right", 2, 4, powernap.UTF8, "  X\nY; right", "  ; right"},
 		{"shared ends", "left; old\nbody; right", 6, 4, powernap.UTF8, "left; X\nY; right", "left; ; right"},
 		{"only whitespace", "  old\nbody\t", 2, 4, powernap.UTF8, "X\nY", ""},
-		{"multibyte UTF-8", "𐐀旧;余", 4, 7, powernap.UTF8, "𐐀X\nY;余", "𐐀;余"},
-		{"multibyte UTF-16", "𐐀旧;余", 2, 3, powernap.UTF16, "𐐀X\nY;余", "𐐀;余"},
-		{"multibyte UTF-32", "𐐀旧;余", 1, 2, powernap.UTF32, "𐐀X\nY;余", "𐐀;余"},
+		{"keyword left outside the range", "type old\nbody", 5, 4, powernap.UTF8, "X\nY", ""},
+		{"keyword before code that follows", "pub old\nbody; right", 4, 4, powernap.UTF8, "X\nY; right", "; right"},
+		{"block opener before the range", "class A { old\nbody }", 10, 4, powernap.UTF8, "class A { X\nY }", "class A {  }"},
+		{"multibyte UTF-8", "𐐀; 旧;余", 6, 9, powernap.UTF8, "𐐀; X\nY;余", "𐐀; ;余"},
+		{"multibyte UTF-16", "𐐀; 旧;余", 4, 5, powernap.UTF16, "𐐀; X\nY;余", "𐐀; ;余"},
+		{"multibyte UTF-32", "𐐀; 旧;余", 3, 4, powernap.UTF32, "𐐀; X\nY;余", "𐐀; ;余"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,6 +160,55 @@ func TestSpliceSymbolSharedLines(t *testing.T) {
 			}
 			require.Equal(t, tc.replaced, spliceSymbol(lines, "replace", "X\nY", rng, tc.encoding))
 			require.Equal(t, tc.deleted, spliceSymbol(lines, "delete", "ignored", rng, tc.encoding))
+		})
+	}
+}
+
+// NOTE: gopls starts the range of an ungrouped type, const or var spec after
+// its keyword, so a replacement that repeats the keyword must not double it.
+func TestSpliceSymbolKeepsGoDeclarationKeywordsOnce(t *testing.T) {
+	t.Parallel()
+
+	lines := []string{"package p", "", "type Foo struct{}", "", "const X = 1", "var y = 2"}
+	cases := []struct {
+		name       string
+		start, end protocol.Position
+		replaced   string
+		deleted    string
+	}{
+		{
+			"type",
+			protocol.Position{Line: 2, Character: 5},
+			protocol.Position{Line: 2, Character: 17},
+			"package p\n\ntype Foo struct{ A int }\n\nconst X = 1\nvar y = 2",
+			"package p\n\n\nconst X = 1\nvar y = 2",
+		},
+		{
+			"const",
+			protocol.Position{Line: 4, Character: 6},
+			protocol.Position{Line: 4, Character: 11},
+			"package p\n\ntype Foo struct{}\n\nconst X = 1\nvar y = 2",
+			"package p\n\ntype Foo struct{}\n\nvar y = 2",
+		},
+		{
+			"var",
+			protocol.Position{Line: 5, Character: 4},
+			protocol.Position{Line: 5, Character: 9},
+			"package p\n\ntype Foo struct{}\n\nconst X = 1\nvar y = 2",
+			"package p\n\ntype Foo struct{}\n\nconst X = 1",
+		},
+	}
+	replacements := map[string]string{
+		"type":  "type Foo struct{ A int }",
+		"const": "const X = 1",
+		"var":   "var y = 2",
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rng := protocol.Range{Start: tc.start, End: tc.end}
+			require.Equal(t, tc.replaced, spliceSymbol(lines, "replace", replacements[tc.name], rng, powernap.UTF8))
+			require.Equal(t, tc.deleted, spliceSymbol(lines, "delete", "ignored", rng, powernap.UTF8))
 		})
 	}
 }

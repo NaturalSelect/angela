@@ -140,7 +140,7 @@ func TestSpliceSymbolSharedLines(t *testing.T) {
 		deleted       string
 	}{
 		{"shared start", "left; old\nbody", 6, 4, powernap.UTF8, "left; X\nY", "left; "},
-		{"shared end", "  old\nbody; right", 2, 4, powernap.UTF8, "  X\nY; right", "  ; right"},
+		{"shared end", "  old\nbody; right", 2, 4, powernap.UTF8, "X\nY; right", "  ; right"},
 		{"shared ends", "left; old\nbody; right", 6, 4, powernap.UTF8, "left; X\nY; right", "left; ; right"},
 		{"only whitespace", "  old\nbody\t", 2, 4, powernap.UTF8, "X\nY", ""},
 		{"sibling before the range", "A, old\nbody, C", 3, 4, powernap.UTF8, "A, X\nY, C", "A, , C"},
@@ -182,7 +182,12 @@ func TestSpliceSymbolKeepsSiblingsAndOnlyRepeatedKeywords(t *testing.T) {
 		{"first struct field replaced", "struct Point { x: i32, y: i32 }", 0, 15, 21, "replace", "x: f64", "struct Point { x: f64, y: i32 }"},
 		{"enum variant replaced", "enum E { A, B, C }", 0, 12, 13, "replace", "B2", "enum E { A, B2, C }"},
 		{"enum variant deleted", "enum E { A, B, C }", 0, 12, 13, "delete", "", "enum E { A, , C }"},
-		{"repeated keyword kept once", "\ttype old; z", 0, 6, 9, "replace", "type New", "\ttype New; z"},
+		{"repeated keyword kept once", "\ttype old; z", 0, 6, 9, "replace", "\ttype New", "\ttype New; z"},
+		{"indentation comes from the replacement", "\ttype old; z", 0, 6, 9, "replace", "type New", "type New; z"},
+		{"indented symbol with a trailing comment", "    fn a() {} // note", 0, 4, 13, "replace", "    fn a() { 1 }", "    fn a() { 1 } // note"},
+		{"unindented replacement with a trailing comment", "    fn a() {} // note", 0, 4, 13, "replace", "fn a() { 1 }", "fn a() { 1 } // note"},
+		{"indented symbol alone on its line", "    fn a() {}", 0, 4, 13, "replace", "    fn a() { 1 }", "    fn a() { 1 }"},
+		{"unindented replacement alone on its line", "    fn a() {}", 0, 4, 13, "replace", "fn a() { 1 }", "fn a() { 1 }"},
 		{"keyword kept when not repeated", "const old = 1", 0, 6, 9, "replace", "X", "const X = 1"},
 		{"only the repeated modifier dropped", "pub async old", 0, 10, 13, "replace", "async fn new", "pub async fn new"},
 		{"all repeated modifiers dropped", "pub async old", 0, 10, 13, "replace", "pub async fn new", "pub async fn new"},
@@ -248,6 +253,43 @@ func TestSpliceSymbolKeepsGoDeclarationKeywordsOnce(t *testing.T) {
 			rng := protocol.Range{Start: tc.start, End: tc.end}
 			require.Equal(t, tc.replaced, spliceSymbol(lines, "replace", replacements[tc.name], rng, powernap.UTF8))
 			require.Equal(t, tc.deleted, spliceSymbol(lines, "delete", "ignored", rng, powernap.UTF8))
+		})
+	}
+}
+
+// NOTE: Servers such as python-lsp-server end a symbol after its trailing
+// newline, which is column 0 of the next line. That line is not part of the
+// symbol and must survive on its own line.
+func TestReplaceSymbolPlanTreatsAnEndAtColumnZeroAsThePreviousLinesEnd(t *testing.T) {
+	t.Parallel()
+
+	const python = "def f():\n    return 1\nx = 2\n"
+	cases := []struct {
+		name, content, action, replacement string
+		end                                protocol.Position
+		want                               string
+	}{
+		{"replace", python, "replace", "def f(): pass", protocol.Position{Line: 2}, "def f(): pass\nx = 2\n"},
+		{"delete", python, "delete", "", protocol.Position{Line: 2}, "x = 2\n"},
+		{"add after", python, "add_after", "# after", protocol.Position{Line: 2}, "def f():\n    return 1\n# after\nx = 2\n"},
+		{"replace at the end of a file without a newline", "def f():\n    return 1", "replace", "def f(): pass", protocol.Position{Line: 2}, "def f(): pass"},
+		{"replace with an end on the last line", python, "replace", "def f(): pass", protocol.Position{Line: 1, Character: 12}, "def f(): pass\nx = 2\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "a.py")
+			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o644))
+			tool := NewReplaceSymbolTool(nil, nil, nil).(*replaceSymbolTool)
+			params := ReplaceSymbolParams{FilePath: path, Symbol: "f", Replacement: tc.replacement}
+			rng := protocol.Range{End: tc.end}
+
+			plan := tool.planRange(t.Context(), params, tc.action, rng, powernap.UTF16)
+
+			require.Nil(t, plan.Response, "plan failed: %v", plan.Response)
+			preview, ok := plan.Preview.Params.(ReplaceSymbolPermissionsParams)
+			require.True(t, ok)
+			require.Equal(t, tc.want, preview.NewContent)
 		})
 	}
 }

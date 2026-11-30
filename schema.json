@@ -896,7 +896,8 @@
             "llamacpp",
             "lmstudio",
             "ollama",
-            "omlx"
+            "omlx",
+            "typesafe"
           ],
           "description": "Provider type that determines the API format",
           "default": "openai-compat"

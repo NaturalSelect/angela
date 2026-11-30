@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1012,6 +1013,68 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 
 		require.Equal(t, 0, cfg.Providers.Len())
 		_, exists := cfg.Providers.Get("custom")
+		require.False(t, exists)
+	})
+
+	t.Run("decision-only provider needs no BaseURL or models", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"ts": {Type: ProviderTypeTypeSafe, APIKey: "test-key"},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		require.NoError(t, err)
+
+		p, exists := cfg.Providers.Get("ts")
+		require.True(t, exists)
+		require.True(t, p.IsDecisionOnly())
+		require.Equal(t, "ts", p.ID)
+		require.Empty(t, p.Models)
+	})
+
+	t.Run("decision-only provider with a BaseURL skips model discovery", func(t *testing.T) {
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer server.Close()
+
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"ts": {Type: ProviderTypeTypeSafe, APIKey: "test-key", BaseURL: server.URL},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		require.NoError(t, err)
+
+		_, exists := cfg.Providers.Get("ts")
+		require.True(t, exists)
+		require.Zero(t, requests.Load())
+	})
+
+	t.Run("disabled decision-only provider is removed", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"ts": {Type: ProviderTypeTypeSafe, APIKey: "test-key", Disable: true},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		require.NoError(t, err)
+
+		_, exists := cfg.Providers.Get("ts")
 		require.False(t, exists)
 	})
 

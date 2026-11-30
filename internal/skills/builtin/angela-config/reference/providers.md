@@ -9,9 +9,9 @@ slot's `provider` field references.
 | ---------------------- | ----------------- | -------------------------------------------------------------- |
 | `id`                   | string            | Provider identifier                                             |
 | `name`                 | string            | Display name                                                    |
-| `type`                 | string            | API format: `openai`, `openai-compat`, `openrouter`, `vercel`, `anthropic`, `google`, `azure`, `bedrock`, `google-vertex`, `litellm`, `llamacpp`, `lmstudio`, `ollama`, `omlx`. Custom providers default to `openai-compat`; built-in providers take theirs from the catalog |
+| `type`                 | string            | API format: `openai`, `openai-compat`, `openrouter`, `vercel`, `anthropic`, `google`, `azure`, `bedrock`, `google-vertex`, `litellm`, `llamacpp`, `lmstudio`, `ollama`, `omlx`, `typesafe`. Custom providers default to `openai-compat`; built-in providers take theirs from the catalog. `typesafe` only offers decision models (the `decision` slot): it needs an `api_key` but no `models` and no `base_url` (default `https://api.typesafe.ai`), is skipped by model discovery, and cannot be used as a chat model |
 | `use_responses`        | bool              | Force the OpenAI Responses API on or off for this provider; unset picks per model from its ID |
-| `base_url`             | string            | API base URL; shell-expanded, `$(cmd)` only from system/global config. Required for a custom provider (one without it is skipped) |
+| `base_url`             | string            | API base URL; shell-expanded, `$(cmd)` only from system/global config. Required for a custom provider (one without it is skipped), except `typesafe` |
 | `api_key`              | string            | Shell-expanded, `$(cmd)` only from system/global config         |
 | `disable`              | bool              | Default `false`                                                 |
 | `flat_rate`            | bool              | Skip cost accumulation for subscription/flat-rate billing       |
@@ -23,7 +23,7 @@ slot's `provider` field references.
 | `anthropic_beta`       | object            | `{"enable": [...], "disable": [...]}` of `anthropic-beta` values to force on or off; `type: anthropic` only, see below |
 | `aws_auth_refresh`     | string            | Shell command run when Bedrock credentials expire               |
 | `oauth`                | object            | OAuth2 token Angela persists after an interactive login (e.g. Copilot); not meant to be hand-written |
-| `models`               | array             | Model catalog, see below. A custom provider left with no models (listed or discovered) is skipped |
+| `models`               | array             | Model catalog, see below. A custom provider left with no models (listed or discovered) is skipped, except `typesafe` |
 
 ```json
 {

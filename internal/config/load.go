@@ -412,7 +412,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		if knownProviderNames[id] {
 			continue
 		}
-		if pc.Disable || pc.BaseURL == "" {
+		if pc.Disable || pc.BaseURL == "" || pc.IsDecisionOnly() {
 			continue
 		}
 		wantsDiscovery := pc.AutoDiscoverModels != nil && *pc.AutoDiscoverModels
@@ -456,7 +456,8 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		providerConfig.Name = cmp.Or(providerConfig.Name, id) // Use ID as name if not set
 		// Default to OpenAI if not set.
 		providerConfig.Type = cmp.Or(providerConfig.Type, catwalk.TypeOpenAICompat)
-		if !slices.Contains(catwalk.KnownProviderTypes(), providerConfig.Type) &&
+		decisionOnly := providerConfig.IsDecisionOnly()
+		if !decisionOnly && !slices.Contains(catwalk.KnownProviderTypes(), providerConfig.Type) &&
 			!discover.IsKnownCustomProvider(string(providerConfig.Type)) {
 			slog.Warn("Skipping custom provider due to unsupported provider type", "provider", id)
 			c.Providers.Del(id)
@@ -471,7 +472,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		if providerConfig.APIKey == "" {
 			slog.Warn("Provider is missing API key, this might be OK for local providers", "provider", id)
 		}
-		if providerConfig.BaseURL == "" {
+		if providerConfig.BaseURL == "" && !decisionOnly {
 			slog.Warn("Skipping custom provider due to missing API endpoint", "provider", id)
 			c.Providers.Del(id)
 			continue
@@ -492,7 +493,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			}
 		}
 
-		if len(providerConfig.Models) == 0 {
+		if len(providerConfig.Models) == 0 && !decisionOnly {
 			slog.Warn("Skipping custom provider because the provider has no models", "provider", id)
 			c.Providers.Del(id)
 			continue
@@ -503,7 +504,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			slog.Warn("Provider is missing API key, this might be OK for local providers", "provider", id)
 		}
 		baseURL, err := providerFieldResolver(dataTrust, resolver, envOnly, id, "base_url").ResolveValue(providerConfig.BaseURL)
-		if baseURL == "" || err != nil {
+		if !decisionOnly && (baseURL == "" || err != nil) {
 			slog.Warn("Skipping custom provider due to missing API endpoint", "provider", id, "error", err)
 			c.Providers.Del(id)
 			continue

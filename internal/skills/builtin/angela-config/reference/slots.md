@@ -2,7 +2,7 @@ Field reference. The procedure lives in `angela://skills/angela-config/SKILL.md`
 
 # slots
 
-`slots` maps a **slot name** to the model that fills it. Three slots ship
+`slots` maps a **slot name** to the model that fills it. Four slots ship
 with Angela:
 
 - **`main`** — the workhorse, used by `coder` and most agents.
@@ -17,6 +17,15 @@ with Angela:
   unsupported terminal (e.g. VS Code's integrated terminal) they stay hidden
   regardless of this slot's configuration, unless
   `options.enable_image_tools` is `true`.
+- **`decision`** — the model behind the hidden `decision` agent. It is a
+  decision model, not a chat model: it answers typed questions such as
+  choosing one option from a list. Needs a provider of type `google` (Gemini
+  Developer API only, not Vertex; default model `gemini-decision-1`) or
+  `typesafe` (default model `jev-latest`, default base URL
+  `https://api.typesafe.ai`), with an `api_key`. Unlike every other agent,
+  `decision` has no fallback to `main`: if the slot is not configured there is
+  no decision model and callers get an error. Infrastructure only: nothing in
+  Angela calls it yet.
 
 Any other slot name may be defined; it takes effect only when an agent's
 `slot` field names it. A slot is mostly a pure reference — thinking mode,

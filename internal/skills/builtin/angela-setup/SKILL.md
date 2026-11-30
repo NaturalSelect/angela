@@ -82,7 +82,9 @@ Angela has two model slots you normally configure:
   the agent it summarizes.
 
 (A third slot, `image`, is used by the built-in image generation and editing
-tools.)
+tools. A fourth, `decision`, is for a decision model from a `google` or
+`typesafe` provider; it has no fallback and nothing uses it yet, so setup does
+not need it.)
 
 Ask the user which models to use. If unsure, suggest sensible defaults for
 their provider. Reference models with `provider` (the key from Step 1) and

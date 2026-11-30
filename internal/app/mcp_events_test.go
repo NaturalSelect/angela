@@ -138,6 +138,47 @@ func TestApp_MCPListChangesRefreshTheMatchingList(t *testing.T) {
 	}
 }
 
+// NOTE: The TUI and ACP act on the state change that follows a list change,
+// not on the list change itself, so each refresh must end with one that
+// already carries the new count.
+func TestApp_MCPListRefreshEndsWithAStateChangeCarryingTheNewCount(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		event  mcp.EventType
+		change func(*stallableMCPServer)
+		count  func(mcp.Counts) int
+	}{
+		{"tools", mcp.EventToolsListChanged, func(s *stallableMCPServer) { s.addTool("extra") }, func(c mcp.Counts) int { return c.Tools }},
+		{"prompts", mcp.EventPromptsListChanged, func(s *stallableMCPServer) { s.addPrompt("extra") }, func(c mcp.Counts) int { return c.Prompts }},
+		{"resources", mcp.EventResourcesListChanged, func(s *stallableMCPServer) { s.addResource("extra") }, func(c mcp.Counts) int { return c.Resources }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			app, srv := newMCPEventsApp(t)
+			before := tc.count(app.mcpCounts())
+			events := app.MCPClients.SubscribeEvents(t.Context())
+
+			tc.change(srv)
+			app.refreshForMCPEvent(t.Context(), mcp.Event{Type: tc.event, Name: mcpEventsServerName})
+
+			timeout := time.After(5 * time.Second)
+			for {
+				select {
+				case event := <-events:
+					if event.Payload.Type == mcp.EventStateChanged && tc.count(event.Payload.Counts) > before {
+						return
+					}
+				case <-timeout:
+					t.Fatal("the refresh did not publish a state change with the new count")
+				}
+			}
+		})
+	}
+}
+
 // NOTE: One server that never answers tools/list must not hold up the
 // refreshes and the events behind it.
 func TestApp_MCPStalledListRefreshDoesNotBlockLaterEvents(t *testing.T) {

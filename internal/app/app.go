@@ -716,6 +716,10 @@ func (app *App) forwardMCPEvents(ctx context.Context) {
 
 // refreshForMCPEvent brings the backend in line with what a server announced.
 // It returns quickly, so one slow server never holds up the events behind it.
+//
+// NOTE: A list change is forwarded before its refresh finishes. The TUI and
+// ACP re-read the lists on the state change that every refresh publishes
+// when it ends, so a refresh path must keep publishing one.
 func (app *App) refreshForMCPEvent(ctx context.Context, event mcp.Event) {
 	switch event.Type {
 	case mcp.EventStateChanged:

@@ -143,7 +143,9 @@ func (m *UI) handleMCPEvent(msg pubsub.Event[mcp.Event]) (cmd tea.Cmd, handled b
 			m.loadMCPrompts,
 		), true
 	case mcp.EventPromptsListChanged, mcp.EventToolsListChanged, mcp.EventResourcesListChanged:
-		// The backend already refreshed these lists before forwarding the event.
+		// NOTE: The backend refreshes these lists in the background, so they
+		// are not current yet. Every refresh ends with a state change that
+		// carries the new counts, and that event is the one handled above.
 		return nil, true
 	}
 	return nil, false

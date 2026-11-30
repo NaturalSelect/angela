@@ -44,7 +44,8 @@ const AgentModelModelsID = "agent-model-models"
 
 const defaultModelsDialogMaxWidth = 73
 
-// RecentModelPruner removes recent models that no longer appear in the catalog.
+// RecentModelPruner removes recent models that no longer appear in the
+// catalog.
 type RecentModelPruner interface {
 	PruneRecentModels(scope config.Scope, name config.SlotName, stale []config.SelectedModel) error
 }

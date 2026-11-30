@@ -21,6 +21,26 @@ func TestWriteRejectsFileCreatedAfterPreview(t *testing.T) {
 	requireStalePlan(t, t.Context(), plan, path, "")
 }
 
+// NOTE: A link to a missing file is written through, as a plain write would,
+// so it must not read as a file that appeared after the preview.
+func TestWriteCreatesTheTargetOfADanglingSymlink(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.txt")
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	plan := writePlan(t, dir, WriteParams{FilePath: link, Content: "new"})
+	require.NotNil(t, plan.Apply)
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
+	resp := plan.Apply(ctx).Response()
+	require.False(t, resp.IsError, resp.Content)
+	content, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Equal(t, "new", string(content))
+}
+
 func TestWriteToolWritesEmptyNewFile(t *testing.T) {
 	t.Parallel()
 

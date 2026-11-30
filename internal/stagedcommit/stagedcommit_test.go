@@ -48,6 +48,17 @@ func TestReadDiff(t *testing.T) {
 	}
 }
 
+func TestReadDiffKeepsGitsMessageWhenTheProbeFails(t *testing.T) {
+	t.Parallel()
+
+	failure := errors.New("fatal: detected dubious ownership in repository")
+	git := func(context.Context, ...string) (string, error) { return "", failure }
+	_, err := ReadDiff(t.Context(), git)
+	require.ErrorIs(t, err, ErrNotRepository)
+	require.ErrorIs(t, err, failure)
+	require.ErrorContains(t, err, failure.Error())
+}
+
 func TestBuildCommitArgs(t *testing.T) {
 	t.Parallel()
 

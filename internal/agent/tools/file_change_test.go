@@ -71,6 +71,24 @@ func TestFileCommitterDoesNotRecreateDeletedFile(t *testing.T) {
 	require.NoFileExists(t, path)
 }
 
+// NOTE: The check follows symlinks as planning does, so a link that now
+// reaches an existing file is stale and nothing is written through it.
+func TestFileCommitterRefusesALinkToAFileCreatedAfterPreview(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	require.NoError(t, os.WriteFile(target, []byte("theirs"), 0o644))
+	c := fileCommitter{}
+	require.ErrorIs(t, c.commit(t.Context(), "session", link, diskState{}, "", "new"), errFileChangedSincePlan)
+	content, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Equal(t, "theirs", string(content))
+}
+
 func TestDecodeFileChanges(t *testing.T) {
 	t.Parallel()
 	const input = `{"file_path":"dir/file","content":"from input"}`

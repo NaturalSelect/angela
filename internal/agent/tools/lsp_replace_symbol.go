@@ -197,11 +197,15 @@ func spliceSymbol(lines []string, action, replacement string, rng protocol.Range
 		first, last := lines[startLine], lines[endLine]
 		prefix := first[:lsputil.CharacterToByteOffset(first, rng.Start.Character, encoding)]
 		suffix := last[lsputil.CharacterToByteOffset(last, rng.End.Character, encoding):]
+		// NOTE: Some servers start a range after the declaration words, such
+		// as the "type" of a Go type. Those words belong to the symbol, so a
+		// replacement repeats them whatever it starts with.
+		prefix = prefix[:declarationHeadStart(prefix)]
 		if action == "delete" {
-			prefix = keepBeforeDeletion(prefix)
 			replacement = ""
-		} else {
-			prefix = keepBeforeReplacement(prefix, replacement)
+		} else if strings.TrimSpace(prefix) == "" {
+			// NOTE: A replacement carries its own indentation.
+			prefix = ""
 		}
 		newLines = make([]string, 0, len(lines))
 		newLines = append(newLines, lines[:startLine]...)
@@ -227,46 +231,12 @@ func spliceSymbol(lines []string, action, replacement string, rng protocol.Range
 	return strings.Join(newLines, "\n")
 }
 
-// keepBeforeDeletion returns the text ahead of a deleted symbol that stays.
-// The declaration words that start the symbol go with it.
-func keepBeforeDeletion(prefix string) string {
-	return prefix[:declarationHeadStart(prefix)]
-}
-
-// keepBeforeReplacement returns the text ahead of a replaced symbol that
-// stays. Everything is kept except the declaration words the replacement
-// repeats, so "type " before "Foo struct{}" is not doubled by a replacement
-// that starts with "type".
-//
-// NOTE: A prefix that is only whitespace is dropped, whether or not code
-// follows the symbol, so a replacement always carries the indentation it
-// should end up with.
-func keepBeforeReplacement(prefix, replacement string) string {
-	kept := prefix
-	headStart := declarationHeadStart(prefix)
-	head := strings.TrimRight(prefix[headStart:], " \t")
-	repeating := strings.TrimLeft(replacement, " \t")
-	for i := range len(head) {
-		if isBlank(head[i]) || (i > 0 && !isBlank(head[i-1])) {
-			continue
-		}
-		rest, repeated := strings.CutPrefix(repeating, head[i:])
-		if repeated && (rest == "" || isBlank(rest[0]) || rest[0] == '\n') {
-			kept = prefix[:headStart+i]
-			break
-		}
-	}
-	if strings.TrimSpace(kept) == "" {
-		return ""
-	}
-	return kept
-}
-
 // declarationHeadStart returns where the run of bare words ending prefix
 // begins, such as the "pub async" before a function. Some language servers
 // start a symbol's range after those words, so they belong to the symbol.
-// Anything with punctuation, such as a sibling's "x: i32,", is other code and
-// ends the run. It returns len(prefix) when prefix does not end in a bare word.
+// Anything with punctuation, such as a sibling's "x: i32,", is other code
+// and ends the run. It returns len(prefix) when prefix does not end in a
+// bare word.
 func declarationHeadStart(prefix string) int {
 	start := len(prefix)
 	end := len(strings.TrimRight(prefix, " \t"))
@@ -291,10 +261,6 @@ func isBareWord(word string) bool {
 		}
 	}
 	return true
-}
-
-func isBlank(b byte) bool {
-	return b == ' ' || b == '\t'
 }
 
 func (t *replaceSymbolTool) apply(

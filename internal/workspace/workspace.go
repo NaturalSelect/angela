@@ -308,6 +308,9 @@ type Workspace interface {
 	InitializePrompt() (string, error)
 	ListSkills(ctx context.Context) ([]skills.CatalogEntry, error)
 	ReadSkill(ctx context.Context, skillID string) ([]byte, skills.SkillReadResult, error)
+	// SkillStates returns the latest discovery result, so a client can show
+	// it before the first reload event.
+	SkillStates() []*skills.SkillState
 
 	// MCP operations
 	MCPGetStates() map[string]mcptools.ClientInfo

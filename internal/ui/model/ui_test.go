@@ -7,6 +7,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/NaturalSelect/angela/internal/workspace"
@@ -99,6 +100,20 @@ func TestNew_SeedsSandboxActiveFromWorkspace(t *testing.T) {
 	})
 }
 
+// realUISkillStates is what the workspace reports to the UI built by
+// newRealUI.
+var realUISkillStates = []*skills.SkillState{{Name: "workspace-skill"}}
+
+// TestNew_SeedsSkillStatesFromWorkspace pins that the states are there from
+// the first frame. Nothing publishes a skills event at startup, so reading
+// them in New is the only way the UI has them before a reload.
+func TestNew_SeedsSkillStatesFromWorkspace(t *testing.T) {
+	t.Parallel()
+
+	ui := newRealUI(t, false)
+	require.Equal(t, realUISkillStates, ui.skillStates)
+}
+
 // newRealUI builds a *UI through the production New constructor (rather
 // than the &UI{} literals most tests in this package use) so construction-
 // time seeding, like sandboxActive, actually runs. The mock workspace is
@@ -122,6 +137,7 @@ func newRealUI(t *testing.T, sandboxActive bool) *UI {
 	ws.EXPECT().PermissionMode().Return(permission.ModeManual).AnyTimes()
 	ws.EXPECT().IsInSandbox().Return(sandboxActive).AnyTimes()
 	ws.EXPECT().AgentIsReady().Return(false).AnyTimes()
+	ws.EXPECT().SkillStates().Return(realUISkillStates).AnyTimes()
 
 	sty := styles.CharmtonePantera()
 	com := &common.Common{Workspace: ws, Styles: &sty}

@@ -628,6 +628,10 @@ func (w *AppWorkspace) ReadSkill(_ context.Context, skillID string) ([]byte, ski
 	return skills.ReadContent(active, paths, workingDir, skillID)
 }
 
+func (w *AppWorkspace) SkillStates() []*skills.SkillState {
+	return w.app.Skills.States()
+}
+
 // -- MCP operations --
 
 func (w *AppWorkspace) MCPGetStates() map[string]mcptools.ClientInfo {

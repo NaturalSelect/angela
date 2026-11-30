@@ -923,9 +923,6 @@ func (app *App) ForwardEvents(deliver func(event any), abort func()) {
 	if app.editorContext != nil {
 		deliver(pubsub.Event[editorcontext.Snapshot]{Type: pubsub.UpdatedEvent, Payload: app.editorContext.Snapshot()})
 	}
-	if app.Skills != nil {
-		deliver(pubsub.Event[skills.Event]{Type: pubsub.UpdatedEvent, Payload: skills.Event{States: app.Skills.States()}})
-	}
 	for {
 		select {
 		case <-tuiCtx.Done():

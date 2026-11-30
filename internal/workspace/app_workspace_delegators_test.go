@@ -159,6 +159,15 @@ func TestAppWorkspace_ListSkills(t *testing.T) {
 	require.True(t, got[0].UserInvocable)
 }
 
+func TestAppWorkspace_SkillStates(t *testing.T) {
+	t.Parallel()
+	fx := newAWFixture(t)
+	want := []*skills.SkillState{{Name: "workspace-skill"}}
+	fx.app.Skills = skills.NewManager(nil, nil, want)
+
+	require.Equal(t, want, fx.ws.SkillStates())
+}
+
 func TestAppWorkspace_ReadSkill(t *testing.T) {
 	t.Parallel()
 

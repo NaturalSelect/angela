@@ -203,9 +203,12 @@ func spliceSymbol(lines []string, action, replacement string, rng protocol.Range
 		prefix = prefix[:declarationHeadStart(prefix)]
 		if action == "delete" {
 			replacement = ""
-		} else if strings.TrimSpace(prefix) == "" {
-			// NOTE: A replacement carries its own indentation.
-			prefix = ""
+		} else {
+			suffix = withoutRepeatedSeparator(suffix, replacement)
+			if strings.TrimSpace(prefix) == "" {
+				// NOTE: A replacement carries its own indentation.
+				prefix = ""
+			}
 		}
 		newLines = make([]string, 0, len(lines))
 		newLines = append(newLines, lines[:startLine]...)
@@ -229,6 +232,23 @@ func spliceSymbol(lines []string, action, replacement string, rng protocol.Range
 		newLines = append(newLines, lines[endLine+1:]...)
 	}
 	return strings.Join(newLines, "\n")
+}
+
+// withoutRepeatedSeparator drops the "," or ";" that starts suffix when the
+// replacement already ends with it.
+//
+// NOTE: Some servers end a symbol before its separator, such as the comma
+// after a Rust field or the semicolon after a C variable. A replacement
+// written in full carries that separator, so keeping both would double it.
+func withoutRepeatedSeparator(suffix, replacement string) string {
+	if suffix == "" || (suffix[0] != ',' && suffix[0] != ';') {
+		return suffix
+	}
+	written := strings.TrimRightFunc(replacement, unicode.IsSpace)
+	if strings.HasSuffix(written, suffix[:1]) {
+		return suffix[1:]
+	}
+	return suffix
 }
 
 // declarationHeadStart returns where the run of bare words ending prefix

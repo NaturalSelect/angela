@@ -70,8 +70,9 @@ type App struct {
 	coordinatorMu    sync.Mutex
 	AgentCoordinator agent.Coordinator
 
-	LSPManager *lsp.Manager
-	MCPClients *mcp.ClientSet
+	LSPManager       *lsp.Manager
+	MCPClients       *mcp.ClientSet
+	mcpListRefreshes mcpListRefreshes
 
 	Skills *skills.Manager
 
@@ -732,19 +733,31 @@ func (app *App) refreshForMCPEvent(ctx context.Context, event mcp.Event) {
 			slog.Warn("Failed to refresh agent model after MCP state change", "name", event.Name, "error", err)
 		}
 	case mcp.EventPromptsListChanged:
-		app.refreshMCPListAsync(ctx, func(ctx context.Context) { app.MCPClients.RefreshPrompts(ctx, event.Name) })
+		app.refreshMCPListAsync(ctx, event, func(ctx context.Context) { app.MCPClients.RefreshPrompts(ctx, event.Name) })
 	case mcp.EventToolsListChanged:
-		app.refreshMCPListAsync(ctx, func(ctx context.Context) { app.MCPClients.RefreshTools(ctx, app.config, event.Name) })
+		app.refreshMCPListAsync(ctx, event, func(ctx context.Context) { app.MCPClients.RefreshTools(ctx, app.config, event.Name) })
 	case mcp.EventResourcesListChanged:
-		app.refreshMCPListAsync(ctx, func(ctx context.Context) { app.MCPClients.RefreshResources(ctx, event.Name) })
+		app.refreshMCPListAsync(ctx, event, func(ctx context.Context) { app.MCPClients.RefreshResources(ctx, event.Name) })
 	}
 }
 
-func (app *App) refreshMCPListAsync(ctx context.Context, refresh func(context.Context)) {
+// refreshMCPListAsync refreshes the list the event names in the background.
+// Refreshes of one list on one server never overlap, and changes that arrive
+// during one are covered by a single run after it.
+func (app *App) refreshMCPListAsync(ctx context.Context, event mcp.Event, refresh func(context.Context)) {
+	key := mcpListKey{server: event.Name, kind: event.Type}
+	if !app.mcpListRefreshes.request(key) {
+		return
+	}
 	app.serviceEventsWG.Go(func() {
-		ctx, cancel := context.WithTimeout(ctx, mcpListRefreshTimeout)
-		defer cancel()
-		refresh(ctx)
+		for {
+			refreshCtx, cancel := context.WithTimeout(ctx, mcpListRefreshTimeout)
+			refresh(refreshCtx)
+			cancel()
+			if !app.mcpListRefreshes.finished(key) {
+				return
+			}
+		}
 	})
 }
 

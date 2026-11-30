@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"unicode"
@@ -146,6 +147,7 @@ func (t *replaceSymbolTool) planRange(ctx context.Context, params ReplaceSymbolP
 	planned := diskState{exists: true, content: content}
 	oldContent := string(content)
 	lines := strings.Split(oldContent, "\n")
+	rng = inclusiveEnd(rng)
 	startLine := int(rng.Start.Line)
 	endLine := int(rng.End.Line)
 	if startLine >= len(lines) || endLine >= len(lines) {
@@ -168,6 +170,20 @@ func (t *replaceSymbolTool) planRange(ctx context.Context, params ReplaceSymbolP
 			return t.apply(ctx, params, action, sessionID, planned, newContent, startLine, endLine)
 		},
 	}
+}
+
+// inclusiveEnd turns an end at column 0 of a later line into the end of the
+// previous line.
+//
+// NOTE: Some servers, such as python-lsp-server, end a symbol after its
+// trailing newline, so the next line would otherwise count as the symbol's
+// suffix and be glued onto the replacement.
+func inclusiveEnd(rng protocol.Range) protocol.Range {
+	if rng.End.Character == 0 && rng.End.Line > rng.Start.Line {
+		rng.End.Line--
+		rng.End.Character = math.MaxUint32
+	}
+	return rng
 }
 
 // spliceSymbol rebuilds the file's lines with the symbol's range
@@ -221,19 +237,29 @@ func keepBeforeDeletion(prefix string) string {
 // stays. Everything is kept except the declaration words the replacement
 // repeats, so "type " before "Foo struct{}" is not doubled by a replacement
 // that starts with "type".
+//
+// NOTE: A prefix that is only whitespace is dropped, whether or not code
+// follows the symbol, so a replacement always carries the indentation it
+// should end up with.
 func keepBeforeReplacement(prefix, replacement string) string {
+	kept := prefix
 	headStart := declarationHeadStart(prefix)
 	head := strings.TrimRight(prefix[headStart:], " \t")
+	repeating := strings.TrimLeft(replacement, " \t")
 	for i := range len(head) {
 		if isBlank(head[i]) || (i > 0 && !isBlank(head[i-1])) {
 			continue
 		}
-		rest, repeated := strings.CutPrefix(replacement, head[i:])
+		rest, repeated := strings.CutPrefix(repeating, head[i:])
 		if repeated && (rest == "" || isBlank(rest[0]) || rest[0] == '\n') {
-			return prefix[:headStart+i]
+			kept = prefix[:headStart+i]
+			break
 		}
 	}
-	return prefix
+	if strings.TrimSpace(kept) == "" {
+		return ""
+	}
+	return kept
 }
 
 // declarationHeadStart returns where the run of bare words ending prefix

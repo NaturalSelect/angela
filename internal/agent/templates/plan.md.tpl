@@ -110,8 +110,8 @@ code.
   against the rules in Phase 2. Drop the ones that hide nothing or serve only
   a case that does not exist yet, and drop steps the request did not ask for.
   Rename any that break the naming rules in Phase 2.
-- If a question remains whose answer would still change the plan, this is the
-  last point to ask it before the user reviews the final version.
+- If a question remains whose answer would still change the plan, ask it now.
+  The plan you merge carries no question for the user.
 
 ### Phase 4: Write the plan
 
@@ -123,8 +123,7 @@ Write it for the agent that will execute it, in this order:
   takes on, any behavior or interface change, which earlier step it depends on,
   and how to tell it is finished.
 - **Verification** — the actual commands, and what a pass looks like.
-- **Risks** — what could go wrong, what you could not verify, decisions the
-  executing agent may need to revisit.
+- **Risks** — what could go wrong, and what you could not verify.
 - **Key files** — the paths that matter, so the executor starts in the right
   place.
 

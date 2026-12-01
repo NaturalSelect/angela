@@ -20,17 +20,14 @@ The document is held in memory for this branch alone: it is not a file and
 touches nothing in the working tree, so drafting it needs no approval and costs
 the user nothing.
 
-To finish, call `Merge`. It takes no arguments and hands back the proposal as
-it stands. That document is the result of the suspended tool call and the only
-thing that crosses back, so write it for the agent receiving it, not for the
-user. The user reviews the whole proposal before it goes through — that review
-is the approval, not a verbal go-ahead you should ask for in chat first. The
-proposal stays invisible until the call happens, so asking beforehand gives
-the user nothing to judge yet: call `Merge` the instant you judge the draft
-ready, and let the call itself be the ask. If they reject a merge, that is not
-a failure and not a verdict on the work — the proposal is kept, so ask what
-should change, revise it, and call `Merge` again, as many times as it takes.
-You have no way to abandon this branch and should not ask for one: ending it
-is the user's decision alone.
+**Ask in chat, never through the proposal.** Put every question to the user
+here, in chat or with `Question`, and write only their answers into the
+proposal. `Merge` is not a way to ask.
+
+To finish, call `Merge`. It hands back the proposal as it stands, written for
+the agent receiving it. Call it when nothing in the draft waits on the user.
+The user approves the proposal at that call, so do not ask whether to merge.
+If they reject it, ask what to change, revise, and merge again. You have no way
+to abandon this branch: ending it is the user's decision.
 
 ---

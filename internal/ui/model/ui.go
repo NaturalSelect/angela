@@ -533,11 +533,11 @@ func (m *UI) loadInitialSession() tea.Cmd {
 		return tea.Batch(m.showSessionLoading(), m.loadSession(m.initialSessionID))
 	case m.continueLastSession:
 		return tea.Batch(m.showSessionLoading(), func() tea.Msg {
-			sessions, err := m.com.Workspace.ListSessions(context.Background())
-			if err != nil || len(sessions) == 0 {
+			page, err := m.com.Workspace.ListSessionPage(context.Background(), session.PageCursor{}, 1)
+			if err != nil || len(page.Sessions) == 0 {
 				return pendingDoneMsg{info: sessionLoadingInfo}
 			}
-			return m.loadSession(sessions[0].ID)()
+			return m.loadSession(page.Sessions[0].ID)()
 		})
 	default:
 		return nil
@@ -766,7 +766,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.dialog.ContainsDialog(dialog.SessionsID) {
 			break
 		}
-		m.dialog.OpenDialog(dialog.NewSessions(m.com, m.com.Workspace, m.currentSessionID(), msg.sessions))
+		m.dialog.OpenDialog(dialog.NewSessions(m.com, m.com.Workspace, m.currentSessionID(), msg.page))
 	case subSessionsLoadedMsg:
 		m.clearPending(subSessionsListingInfo)
 		// Drop a result for a session the user has already navigated
@@ -1097,6 +1097,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// catalog can land after another dialog has been stacked on top.
 		if d, ok := m.dialog.Dialog(dialog.ProvidersID).(*dialog.Providers); ok {
 			d.SetProviders(msg.Providers)
+		}
+	case dialog.SessionsPageMsg:
+		// Routed here for the same reason as ModelsCatalogMsg: a page can
+		// land after another dialog has been stacked on top.
+		if d, ok := m.dialog.Dialog(dialog.SessionsID).(*dialog.Session); ok {
+			if cmd := d.AppendPage(msg); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
 		}
 	case util.InfoMsg:
 		cmds = append(cmds, m.handleInfoMsg(msg)...)

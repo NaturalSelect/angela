@@ -84,6 +84,10 @@ func (w *AppWorkspace) ListSessions(ctx context.Context) ([]session.Session, err
 	return w.app.Sessions.List(ctx)
 }
 
+func (w *AppWorkspace) ListSessionPage(ctx context.Context, after session.PageCursor, limit int) (session.Page, error) {
+	return w.app.Sessions.ListPage(ctx, after, limit)
+}
+
 func (w *AppWorkspace) RenameSession(ctx context.Context, sessionID, title string) error {
 	return w.app.Sessions.Rename(ctx, sessionID, title)
 }

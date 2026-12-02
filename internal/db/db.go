@@ -150,6 +150,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.listSessionsStmt, err = db.PrepareContext(ctx, listSessions); err != nil {
 		return nil, fmt.Errorf("error preparing query ListSessions: %w", err)
 	}
+	if q.listSessionsAfterStmt, err = db.PrepareContext(ctx, listSessionsAfter); err != nil {
+		return nil, fmt.Errorf("error preparing query ListSessionsAfter: %w", err)
+	}
+	if q.listSessionsHeadStmt, err = db.PrepareContext(ctx, listSessionsHead); err != nil {
+		return nil, fmt.Errorf("error preparing query ListSessionsHead: %w", err)
+	}
 	if q.listUserMessagesBySessionStmt, err = db.PrepareContext(ctx, listUserMessagesBySession); err != nil {
 		return nil, fmt.Errorf("error preparing query ListUserMessagesBySession: %w", err)
 	}
@@ -395,6 +401,16 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listSessionsStmt: %w", cerr)
 		}
 	}
+	if q.listSessionsAfterStmt != nil {
+		if cerr := q.listSessionsAfterStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listSessionsAfterStmt: %w", cerr)
+		}
+	}
+	if q.listSessionsHeadStmt != nil {
+		if cerr := q.listSessionsHeadStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listSessionsHeadStmt: %w", cerr)
+		}
+	}
 	if q.listUserMessagesBySessionStmt != nil {
 		if cerr := q.listUserMessagesBySessionStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listUserMessagesBySessionStmt: %w", cerr)
@@ -526,6 +542,8 @@ type Queries struct {
 	listSessionActivityStmt              *sql.Stmt
 	listSessionReadFilesStmt             *sql.Stmt
 	listSessionsStmt                     *sql.Stmt
+	listSessionsAfterStmt                *sql.Stmt
+	listSessionsHeadStmt                 *sql.Stmt
 	listUserMessagesBySessionStmt        *sql.Stmt
 	listUserMessagesBySessionBeforeStmt  *sql.Stmt
 	maxFileVersionByPathStmt             *sql.Stmt
@@ -584,6 +602,8 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		listSessionActivityStmt:              q.listSessionActivityStmt,
 		listSessionReadFilesStmt:             q.listSessionReadFilesStmt,
 		listSessionsStmt:                     q.listSessionsStmt,
+		listSessionsAfterStmt:                q.listSessionsAfterStmt,
+		listSessionsHeadStmt:                 q.listSessionsHeadStmt,
 		listUserMessagesBySessionStmt:        q.listUserMessagesBySessionStmt,
 		listUserMessagesBySessionBeforeStmt:  q.listUserMessagesBySessionBeforeStmt,
 		maxFileVersionByPathStmt:             q.maxFileVersionByPathStmt,

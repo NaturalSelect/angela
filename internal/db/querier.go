@@ -52,6 +52,8 @@ type Querier interface {
 	ListSessionActivity(ctx context.Context) ([]ListSessionActivityRow, error)
 	ListSessionReadFiles(ctx context.Context, sessionID string) ([]ReadFile, error)
 	ListSessions(ctx context.Context) ([]Session, error)
+	ListSessionsAfter(ctx context.Context, arg ListSessionsAfterParams) ([]Session, error)
+	ListSessionsHead(ctx context.Context, lim int64) ([]Session, error)
 	ListUserMessagesBySession(ctx context.Context, sessionID string) ([]Message, error)
 	ListUserMessagesBySessionBefore(ctx context.Context, arg ListUserMessagesBySessionBeforeParams) ([]Message, error)
 	MaxFileVersionByPath(ctx context.Context, path string) (int64, error)

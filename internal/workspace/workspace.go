@@ -87,7 +87,7 @@ type Workspace interface {
 	// Sessions
 	CreateSession(ctx context.Context, title string) (session.Session, error)
 	GetSession(ctx context.Context, sessionID string) (session.Session, error)
-	ListSessions(ctx context.Context) ([]session.Session, error)
+	ListSessionPage(ctx context.Context, after session.PageCursor, limit int) (session.Page, error)
 	RenameSession(ctx context.Context, sessionID, title string) error
 	DeleteSession(ctx context.Context, sessionID string) error
 	CreateAgentToolSessionID(messageID, toolCallID string) string

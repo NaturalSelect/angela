@@ -204,6 +204,21 @@ func (mr *MockSessionServiceMockRecorder) ListChildren(ctx, parentSessionID any)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListChildren", reflect.TypeOf((*MockSessionService)(nil).ListChildren), ctx, parentSessionID)
 }
 
+// ListPage mocks base method.
+func (m *MockSessionService) ListPage(ctx context.Context, after session.PageCursor, limit int) (session.Page, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListPage", ctx, after, limit)
+	ret0, _ := ret[0].(session.Page)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListPage indicates an expected call of ListPage.
+func (mr *MockSessionServiceMockRecorder) ListPage(ctx, after, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListPage", reflect.TypeOf((*MockSessionService)(nil).ListPage), ctx, after, limit)
+}
+
 // ParseAgentToolSessionID mocks base method.
 func (m *MockSessionService) ParseAgentToolSessionID(sessionID string) (string, string, bool) {
 	m.ctrl.T.Helper()

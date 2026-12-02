@@ -98,6 +98,8 @@ func TestPrepare(t *testing.T) {
 		_, conn := newTestQueries(t)
 		_, err := conn.ExecContext(t.Context(), "DROP INDEX idx_sessions_parent_session_id")
 		require.NoError(t, err)
+		_, err = conn.ExecContext(t.Context(), "DROP INDEX idx_sessions_parent_updated_at")
+		require.NoError(t, err)
 		_, err = conn.ExecContext(t.Context(), "ALTER TABLE sessions DROP COLUMN parent_session_id")
 		require.NoError(t, err)
 

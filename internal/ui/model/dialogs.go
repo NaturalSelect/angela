@@ -258,15 +258,15 @@ func (m *UI) openNotificationsDialog() tea.Cmd {
 
 var sessionsListingInfo = pendingInfo("Loading sessions")
 
-// sessionsListedMsg carries the session list read off the Update goroutine,
-// so the sessions dialog can be opened once it arrives.
+// sessionsListedMsg carries the first page of sessions read off the Update
+// goroutine, so the sessions dialog can be opened once it arrives.
 type sessionsListedMsg struct {
-	sessions []session.Session
+	page session.Page
 }
 
 // openSessionsDialog opens the sessions dialog. If the dialog is already open,
-// it brings it to the front. Otherwise, it lists all the sessions off the
-// Update goroutine and opens the dialog once they arrive.
+// it brings it to the front. Otherwise, it reads the most recent sessions off
+// the Update goroutine and opens the dialog once they arrive.
 func (m *UI) openSessionsDialog() tea.Cmd {
 	if m.dialog.ContainsDialog(dialog.SessionsID) {
 		// Bring to front
@@ -276,11 +276,11 @@ func (m *UI) openSessionsDialog() tea.Cmd {
 
 	ws := m.com.Workspace
 	return tea.Batch(m.showPending(sessionsListingInfo), func() tea.Msg {
-		sessions, err := ws.ListSessions(context.Background())
+		page, err := ws.ListSessionPage(context.Background(), session.PageCursor{}, dialog.SessionsPageSize)
 		if err != nil {
 			return util.ReportError(err)()
 		}
-		return sessionsListedMsg{sessions: sessions}
+		return sessionsListedMsg{page: page}
 	})
 }
 

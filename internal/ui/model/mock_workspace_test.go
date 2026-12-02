@@ -774,19 +774,19 @@ func (mr *MockWorkspaceMockRecorder) ListSessionImages(ctx, sessionID any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListSessionImages", reflect.TypeOf((*MockWorkspace)(nil).ListSessionImages), ctx, sessionID)
 }
 
-// ListSessions mocks base method.
-func (m *MockWorkspace) ListSessions(ctx context.Context) ([]session.Session, error) {
+// ListSessionPage mocks base method.
+func (m *MockWorkspace) ListSessionPage(ctx context.Context, after session.PageCursor, limit int) (session.Page, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ListSessions", ctx)
-	ret0, _ := ret[0].([]session.Session)
+	ret := m.ctrl.Call(m, "ListSessionPage", ctx, after, limit)
+	ret0, _ := ret[0].(session.Page)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// ListSessions indicates an expected call of ListSessions.
-func (mr *MockWorkspaceMockRecorder) ListSessions(ctx any) *gomock.Call {
+// ListSessionPage indicates an expected call of ListSessionPage.
+func (mr *MockWorkspaceMockRecorder) ListSessionPage(ctx, after, limit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListSessions", reflect.TypeOf((*MockWorkspace)(nil).ListSessions), ctx)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListSessionPage", reflect.TypeOf((*MockWorkspace)(nil).ListSessionPage), ctx, after, limit)
 }
 
 // ListSkills mocks base method.

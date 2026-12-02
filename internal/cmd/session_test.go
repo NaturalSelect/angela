@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -315,6 +316,25 @@ func seedSession(t *testing.T, dataDir, title string) session.Session {
 	return sess
 }
 
+// seedPinnedSessions creates count sessions named "Session 001" and up, whose
+// update times rise with the number so the last one is the newest. It
+// releases its connection like seedSession.
+func seedPinnedSessions(t *testing.T, dataDir string, count int) {
+	t.Helper()
+	ctx := t.Context()
+	db.ResetPool()
+	t.Cleanup(db.ResetPool)
+	conn, err := db.Connect(ctx, dataDir)
+	require.NoError(t, err)
+	for i := 1; i <= count; i++ {
+		_, err := conn.ExecContext(ctx,
+			"INSERT INTO sessions (id, title, updated_at, created_at) VALUES (?, ?, ?, ?)",
+			fmt.Sprintf("session-%03d", i), fmt.Sprintf("Session %03d", i), 1000+i, 1000+i)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.Release(dataDir))
+}
+
 // listSessionsDirect reopens dataDir's database to verify state left behind
 // by a session command. It resets angela's connection pool first because
 // sessionSetup's cleanup closes its pooled *sql.DB directly rather than
@@ -428,6 +448,69 @@ func TestRunSessionList_HumanOutput(t *testing.T) {
 	require.NoError(t, runSessionList(cmd, nil))
 
 	require.Contains(t, getOutput(), "Human list session")
+}
+
+func TestRunSessionList_DefaultsToTheMostRecentSessions(t *testing.T) {
+	isolateSessionEnv(t)
+	dataDir := t.TempDir()
+	seedPinnedSessions(t, dataDir, sessionListRecentLimit+5)
+
+	cmd := newSessionRunCmd(t, dataDir)
+	sessionListJSON = true
+	defer func() { sessionListJSON = false }()
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+
+	require.NoError(t, runSessionList(cmd, nil))
+
+	var out []sessionJSON
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &out))
+	require.Len(t, out, sessionListRecentLimit)
+	require.Equal(t, "Session 055", out[0].Title)
+	require.Equal(t, "Session 006", out[len(out)-1].Title)
+	require.Contains(t, stderr.String(), "--all")
+}
+
+func TestRunSessionList_AllListsEverySession(t *testing.T) {
+	isolateSessionEnv(t)
+	dataDir := t.TempDir()
+	seedPinnedSessions(t, dataDir, sessionListRecentLimit+5)
+
+	cmd := newSessionRunCmd(t, dataDir)
+	sessionListJSON = true
+	sessionListAll = true
+	defer func() { sessionListJSON, sessionListAll = false, false }()
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+
+	require.NoError(t, runSessionList(cmd, nil))
+
+	var out []sessionJSON
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &out))
+	require.Len(t, out, sessionListRecentLimit+5)
+	require.Empty(t, stderr.String())
+}
+
+func TestRunSessionList_NoHintWhenEverySessionFits(t *testing.T) {
+	isolateSessionEnv(t)
+	dataDir := t.TempDir()
+	seedPinnedSessions(t, dataDir, sessionListRecentLimit)
+
+	cmd := newSessionRunCmd(t, dataDir)
+	sessionListJSON = true
+	defer func() { sessionListJSON = false }()
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+
+	require.NoError(t, runSessionList(cmd, nil))
+
+	var out []sessionJSON
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &out))
+	require.Len(t, out, sessionListRecentLimit)
+	require.Empty(t, stderr.String())
 }
 
 func TestRunSessionShow_JSON(t *testing.T) {
@@ -563,6 +646,24 @@ func TestRunSessionLast_JSON(t *testing.T) {
 	var out sessionShowOutput
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &out))
 	require.Equal(t, sess.ID, out.Meta.UUID)
+}
+
+func TestRunSessionLast_PicksTheNewestOfManySessions(t *testing.T) {
+	isolateSessionEnv(t)
+	dataDir := t.TempDir()
+	seedPinnedSessions(t, dataDir, sessionListRecentLimit+5)
+
+	cmd := newSessionRunCmd(t, dataDir)
+	sessionLastJSON = true
+	defer func() { sessionLastJSON = false }()
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+
+	require.NoError(t, runSessionLast(cmd, nil))
+
+	var out sessionShowOutput
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &out))
+	require.Equal(t, "session-055", out.Meta.UUID)
 }
 
 func TestRunSessionLast_NoSessions(t *testing.T) {

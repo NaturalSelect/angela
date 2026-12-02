@@ -40,7 +40,7 @@ func sessionsDlgThreeSessions(t *testing.T) *UI {
 		{ID: "s2", Title: "Two"},
 		{ID: "s3", Title: "Three"},
 	}
-	ws.EXPECT().ListSessions(gomock.Any()).Return(sessions, nil)
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: sessions}, nil)
 
 	openSessions(t, m)
 	return m
@@ -57,7 +57,7 @@ func TestSessionsDialog_OpenListSessionsErrorReportsAndDoesNotOpen(t *testing.T)
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
 	boom := errors.New("list sessions failed: disk error")
-	ws.EXPECT().ListSessions(gomock.Any()).Return(nil, boom)
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{}, boom)
 
 	cmd := m.openSessionsDialog()
 	require.NotNil(t, cmd)
@@ -74,7 +74,7 @@ func TestSessionsDialog_OpenEmptyListSucceedsAndSelectIsSafe(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
-	ws.EXPECT().ListSessions(gomock.Any()).Return(nil, nil)
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{}, nil)
 
 	openSessions(t, m)
 	require.True(t, m.dialog.ContainsDialog(dialog.SessionsID))
@@ -92,8 +92,8 @@ func TestSessionsDialog_ReopenBringsToFrontNotDuplicated(t *testing.T) {
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
 	// Exactly once: the second open must short-circuit on
-	// ContainsDialog before ever calling ListSessions again.
-	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1", Title: "One"}}, nil)
+	// ContainsDialog before ever calling ListSessionPage again.
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1", Title: "One"}}}, nil)
 
 	openSessions(t, m)
 	require.Nil(t, m.openSessionsDialog())
@@ -114,7 +114,7 @@ func TestSessionsDialog_DeleteGatedWhenSessionBusy(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
-	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1", Title: "One"}}, nil)
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1", Title: "One"}}}, nil)
 	ws.EXPECT().AgentIsReady().Return(true)
 	ws.EXPECT().AgentIsSessionBusy("s1").Return(true)
 	// Deliberately no DeleteSession expectation: gomock fails the test
@@ -147,7 +147,7 @@ func TestSessionsDialog_DeleteNotBusyThenConfirmDeletesSession(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			ws := NewMockWorkspace(ctrl)
 			m := newDialogUI(t, ws)
-			ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1", Title: "One"}}, nil)
+			ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1", Title: "One"}}}, nil)
 			ws.EXPECT().AgentIsReady().Return(tt.agentReady)
 			if tt.agentReady {
 				ws.EXPECT().AgentIsSessionBusy("s1").Return(false)
@@ -171,7 +171,7 @@ func TestSessionsDialog_DeleteConfirmWorkspaceErrorSurfaces(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
-	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1", Title: "One"}}, nil)
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1", Title: "One"}}}, nil)
 	ws.EXPECT().AgentIsReady().Return(false)
 	boom := errors.New("delete failed: locked")
 	ws.EXPECT().DeleteSession(gomock.Any(), "s1").Return(boom)
@@ -204,7 +204,7 @@ func TestSessionsDialog_DeleteCancelReturnsToNormalModeAndSelectStillWorks(t *te
 			ctrl := gomock.NewController(t)
 			ws := NewMockWorkspace(ctrl)
 			m := newDialogUI(t, ws)
-			ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1", Title: "One"}}, nil)
+			ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1", Title: "One"}}}, nil)
 			ws.EXPECT().AgentIsReady().Return(false)
 			// No DeleteSession expectation: cancelling must never call it.
 
@@ -230,7 +230,7 @@ func TestSessionsDialog_RenameEmptyTitleIsNoOp(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
-	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1", Title: "One"}}, nil)
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1", Title: "One"}}}, nil)
 
 	openSessions(t, m)
 	m.dialog.Update(ctrlKey('r'))
@@ -243,7 +243,7 @@ func TestSessionsDialog_RenameWhitespaceOnlyIsNoOp(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
-	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1", Title: "One"}}, nil)
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1", Title: "One"}}}, nil)
 
 	openSessions(t, m)
 	m.dialog.Update(ctrlKey('r'))
@@ -257,7 +257,7 @@ func TestSessionsDialog_RenameConfirmSavesTrimmedTitle(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
-	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1", Title: "Old"}}, nil)
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1", Title: "Old"}}}, nil)
 	ws.EXPECT().RenameSession(gomock.Any(), "s1", "New Title").Return(nil)
 
 	openSessions(t, m)
@@ -275,7 +275,7 @@ func TestSessionsDialog_RenameConfirmWorkspaceErrorSurfaces(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
-	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1", Title: "Old"}}, nil)
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1", Title: "Old"}}}, nil)
 	boom := errors.New("rename failed: conflict")
 	ws.EXPECT().RenameSession(gomock.Any(), "s1", "Renamed").Return(boom)
 
@@ -297,7 +297,7 @@ func TestSessionsDialog_RenameCancelDiscardsInput(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
-	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1", Title: "One"}}, nil)
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1", Title: "One"}}}, nil)
 
 	openSessions(t, m)
 	m.dialog.Update(ctrlKey('r'))

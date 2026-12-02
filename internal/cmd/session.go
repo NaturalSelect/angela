@@ -40,6 +40,7 @@ var sessionCmd = &cobra.Command{
 
 var (
 	sessionListJSON     bool
+	sessionListAll      bool
 	sessionShowJSON     bool
 	sessionLastJSON     bool
 	sessionDeleteJSON   bool
@@ -47,11 +48,15 @@ var (
 	sessionExportOutput string
 )
 
+// sessionListRecentLimit is how many sessions `session list` shows unless
+// asked for all of them.
+const sessionListRecentLimit = 50
+
 var sessionListCmd = &cobra.Command{
 	Use:     "list",
 	Aliases: []string{"ls"},
-	Short:   "List all sessions",
-	Long:    "List all sessions. Use --json for machine-readable output.",
+	Short:   "List recent sessions",
+	Long:    "List the most recently updated sessions, 50 at most. Use --all to list every session. Use --json for machine-readable output.",
 	RunE:    runSessionList,
 }
 
@@ -97,6 +102,7 @@ var sessionExportCmd = &cobra.Command{
 
 func init() {
 	sessionListCmd.Flags().BoolVar(&sessionListJSON, "json", false, "output in JSON format")
+	sessionListCmd.Flags().BoolVar(&sessionListAll, "all", false, "list every session instead of the most recently updated ones")
 	sessionShowCmd.Flags().BoolVar(&sessionShowJSON, "json", false, "output in JSON format")
 	sessionLastCmd.Flags().BoolVar(&sessionLastJSON, "json", false, "output in JSON format")
 	sessionDeleteCmd.Flags().BoolVar(&sessionDeleteJSON, "json", false, "output in JSON format")
@@ -154,11 +160,14 @@ func runSessionList(cmd *cobra.Command, _ []string) error {
 
 	event.SessionListed(sessionListJSON)
 
-	list, err := svc.sessions.List(ctx)
+	list, hasMore, err := listSessionsForCommand(ctx, svc.sessions)
 	if err != nil {
 		return fmt.Errorf("failed to list sessions: %w", err)
 	}
-
+	if hasMore {
+		// NOTE: The hint goes to stderr so it cannot corrupt --json output.
+		fmt.Fprintf(cmd.ErrOrStderr(), "Showing the %d most recently updated sessions; pass --all to list every one.\n", sessionListRecentLimit)
+	}
 	if sessionListJSON {
 		out := cmd.OutOrStdout()
 		output := make([]sessionJSON, len(list))
@@ -204,6 +213,18 @@ func runSessionList(cmd *cobra.Command, _ []string) error {
 		return nil
 	}
 	return writeErr
+}
+
+// listSessionsForCommand returns every session with --all and the most
+// recently updated ones otherwise. hasMore reports whether older sessions
+// were left out.
+func listSessionsForCommand(ctx context.Context, sessions session.Service) (list []session.Session, hasMore bool, err error) {
+	if sessionListAll {
+		list, err = sessions.List(ctx)
+		return list, false, err
+	}
+	page, err := sessions.ListPage(ctx, session.PageCursor{}, sessionListRecentLimit)
+	return page.Sessions, page.HasMore, err
 }
 
 type sessionJSON struct {
@@ -379,16 +400,16 @@ func runSessionLast(cmd *cobra.Command, _ []string) error {
 
 	event.SessionLastShown(sessionLastJSON)
 
-	list, err := svc.sessions.List(ctx)
+	page, err := svc.sessions.ListPage(ctx, session.PageCursor{}, 1)
 	if err != nil {
 		return fmt.Errorf("failed to list sessions: %w", err)
 	}
 
-	if len(list) == 0 {
+	if len(page.Sessions) == 0 {
 		return fmt.Errorf("no sessions found")
 	}
 
-	sess := list[0]
+	sess := page.Sessions[0]
 
 	msgs, err := svc.messages.List(ctx, sess.ID)
 	if err != nil {

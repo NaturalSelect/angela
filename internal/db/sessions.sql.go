@@ -293,11 +293,121 @@ const listSessions = `-- name: ListSessions :many
 SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id
 FROM sessions
 WHERE parent_session_id is NULL
-ORDER BY updated_at DESC
+ORDER BY updated_at DESC, id DESC
 `
 
 func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
 	rows, err := q.query(ctx, q.listSessionsStmt, listSessions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Session{}
+	for rows.Next() {
+		var i Session
+		if err := rows.Scan(
+			&i.ID,
+			&i.ParentSessionID,
+			&i.Title,
+			&i.MessageCount,
+			&i.PromptTokens,
+			&i.CompletionTokens,
+			&i.Cost,
+			&i.UpdatedAt,
+			&i.CreatedAt,
+			&i.SummaryMessageID,
+			&i.Todos,
+			&i.Agent,
+			&i.ActiveAgent,
+			&i.GenOutputTokens,
+			&i.GenDurationMs,
+			&i.CacheReadTokens,
+			&i.CacheCreationTokens,
+			&i.UncachedInputTokens,
+			&i.BaseMessageID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSessionsAfter = `-- name: ListSessionsAfter :many
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id
+FROM sessions
+WHERE parent_session_id IS NULL
+  AND (updated_at < ?1
+       OR (updated_at = ?1 AND id < ?2))
+ORDER BY updated_at DESC, id DESC
+LIMIT ?3
+`
+
+type ListSessionsAfterParams struct {
+	AfterUpdatedAt int64  `json:"after_updated_at"`
+	AfterID        string `json:"after_id"`
+	Lim            int64  `json:"lim"`
+}
+
+func (q *Queries) ListSessionsAfter(ctx context.Context, arg ListSessionsAfterParams) ([]Session, error) {
+	rows, err := q.query(ctx, q.listSessionsAfterStmt, listSessionsAfter, arg.AfterUpdatedAt, arg.AfterID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Session{}
+	for rows.Next() {
+		var i Session
+		if err := rows.Scan(
+			&i.ID,
+			&i.ParentSessionID,
+			&i.Title,
+			&i.MessageCount,
+			&i.PromptTokens,
+			&i.CompletionTokens,
+			&i.Cost,
+			&i.UpdatedAt,
+			&i.CreatedAt,
+			&i.SummaryMessageID,
+			&i.Todos,
+			&i.Agent,
+			&i.ActiveAgent,
+			&i.GenOutputTokens,
+			&i.GenDurationMs,
+			&i.CacheReadTokens,
+			&i.CacheCreationTokens,
+			&i.UncachedInputTokens,
+			&i.BaseMessageID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSessionsHead = `-- name: ListSessionsHead :many
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id
+FROM sessions
+WHERE parent_session_id IS NULL
+ORDER BY updated_at DESC, id DESC
+LIMIT ?1
+`
+
+func (q *Queries) ListSessionsHead(ctx context.Context, lim int64) ([]Session, error) {
+	rows, err := q.query(ctx, q.listSessionsHeadStmt, listSessionsHead, lim)
 	if err != nil {
 		return nil, err
 	}

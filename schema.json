@@ -945,6 +945,10 @@
           "$ref": "#/$defs/AnthropicBeta",
           "description": "anthropic-beta header values to force on or off, only works with anthropic providers"
         },
+        "request_compression": {
+          "$ref": "#/$defs/RequestCompression",
+          "description": "Compress JSON request bodies; off unless set; ignored for bedrock and openrouter and vercel and azure and copilot providers"
+        },
         "aws_auth_refresh": {
           "type": "string",
           "description": "Shell command to run when AWS credentials expire (Bedrock only)."
@@ -1046,6 +1050,29 @@
         "max_tokens",
         "can_reason",
         "supports_attachments"
+      ]
+    },
+    "RequestCompression": {
+      "properties": {
+        "encoding": {
+          "type": "string",
+          "enum": [
+            "gzip",
+            "br",
+            "zstd",
+            "deflate"
+          ],
+          "description": "Content-Encoding put on request bodies of at least 1 KB; the server must be able to read it"
+        },
+        "level": {
+          "type": "string",
+          "description": "Compression level in the encoding's own terms: 1 to 9 for gzip and deflate (default 6); 0 to 11 for br (default 4); fastest or default or better or best for zstd (default default)"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "encoding"
       ]
     },
     "Rule": {

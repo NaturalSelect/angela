@@ -197,6 +197,14 @@ A few less common fields are not in the example:
 - `aws_auth_refresh` is a shell command run when Bedrock credentials expire.
 - `oauth` holds a token that Angela stores itself, for example after
   `angela login`. Do not write it by hand.
+- `request_compression` compresses request bodies of 1 KB or more with one
+  `Content-Encoding`: `{"encoding": "br", "level": "6"}`. `encoding` is `gzip`,
+  `br`, `zstd` or `deflate`, and `level` is an optional string in that
+  encoding's own terms. It is off unless set and only applies to `anthropic`,
+  `openai`, `openai-compat` and `google` providers. The server must accept the
+  encoding, and an unsupported one usually fails with a `400` instead of
+  falling back, so test it against your gateway first. The highest-priority
+  config layer that names it replaces it as a whole.
 - A model's `options` object sets default sampling parameters: `temperature`,
   `top_p`, `top_k`, `frequency_penalty`, `presence_penalty` and
   `provider_options`.

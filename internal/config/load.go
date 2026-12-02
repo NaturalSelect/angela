@@ -1172,6 +1172,9 @@ func loadFromBytes(configs [][]byte) (*Config, error) {
 	if err := applySlotFields(&config, winners[slotsSection]); err != nil {
 		return nil, err
 	}
+	if err := applyProviderFields(&config, winners[providersSection]); err != nil {
+		return nil, err
+	}
 	return &config, nil
 }
 
@@ -1202,8 +1205,9 @@ func dropAgentsWithUnknownFields(cfg *Config, merged []byte) {
 }
 
 const (
-	agentsSection = "agents"
-	slotsSection  = "slots"
+	agentsSection    = "agents"
+	slotsSection     = "slots"
+	providersSection = "providers"
 )
 
 // wholeFieldSection names an object in the config whose entries carry
@@ -1216,10 +1220,13 @@ type wholeFieldSection struct {
 // wholeFieldSections lists those fields. The permission fields must not
 // be unioned with the broader list beneath them. A variant stack is an
 // ordered list, so concatenating two layers' stacks would run one that
-// no layer wrote.
+// no layer wrote. A compression level only means something for its own
+// encoding, so merging field by field could pair one layer's level with
+// another layer's encoding.
 var wholeFieldSections = []wholeFieldSection{
 	{name: agentsSection, fields: []string{"allowed_tools", "disabled_tools", "allowed_mcp", "allowed_agents", "variant"}},
 	{name: slotsSection, fields: []string{"variant"}},
+	{name: providersSection, fields: []string{"request_compression"}},
 }
 
 // applyAgentFields writes the per-layer winners onto the merged
@@ -1272,6 +1279,25 @@ func applySlotFields(cfg *Config, winners map[string]map[string]json.RawMessage)
 			return fmt.Errorf("slot %q: invalid variant: %w", id, err)
 		}
 		cfg.Slots[SlotName(id)] = slot
+	}
+	return nil
+}
+
+func applyProviderFields(cfg *Config, winners map[string]map[string]json.RawMessage) error {
+	if cfg.Providers == nil {
+		return nil
+	}
+	for id, fields := range winners {
+		raw, named := fields["request_compression"]
+		provider, ok := cfg.Providers.Get(id)
+		if !ok || !named {
+			continue
+		}
+		provider.RequestCompression = nil
+		if err := json.Unmarshal(raw, &provider.RequestCompression); err != nil {
+			return fmt.Errorf("provider %q: invalid request_compression: %w", id, err)
+		}
+		cfg.Providers.Set(id, provider)
 	}
 	return nil
 }

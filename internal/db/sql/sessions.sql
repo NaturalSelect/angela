@@ -81,6 +81,8 @@ SET
     cost = ?,
     gen_output_tokens = ?,
     gen_duration_ms = ?,
+    ttft_total_ms = ?,
+    ttft_step_count = ?,
     cache_read_tokens = ?,
     cache_creation_tokens = ?,
     uncached_input_tokens = ?,

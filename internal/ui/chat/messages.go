@@ -355,6 +355,9 @@ func (a *AssistantInfoItem) renderContent(width int) string {
 	if tps, ok := common.StepTPS(a.message); ok {
 		durationText += fmt.Sprintf(" · %d tok/s", tps)
 	}
+	if ttft, ok := common.StepTTFT(a.message); ok {
+		durationText += " · TTFT " + common.FormatTTFT(ttft)
+	}
 	// The cache-hit badge comes from a different part of Finish than
 	// tok/s, so it must still appear on a step whose tok/s reading is
 	// unavailable (e.g. GenDurationMs unset).

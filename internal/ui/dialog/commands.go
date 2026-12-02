@@ -565,6 +565,10 @@ func (c *Commands) defaultCommands() []*CommandItem {
 		commands = append(commands, NewCommandItem(c.com.Styles, "show_cache", "Cache Hit Distribution", "", ActionShowCache{}).WithAliases("cache"))
 	}
 
+	if c.hasSession {
+		commands = append(commands, NewCommandItem(c.com.Styles, "show_ttft", "TTFT Distribution", "", ActionShowTTFT{}).WithAliases("ttft"))
+	}
+
 	// Only show compact command if there's an active session
 	if c.hasSession {
 		commands = append(commands, NewCommandItem(c.com.Styles, "summarize", "Summarize Session", "", ActionSummarize{SessionID: c.sessionID}).WithAliases("compact"))

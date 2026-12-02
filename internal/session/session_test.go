@@ -190,6 +190,41 @@ func TestSaveAndFetchPersistGenStats(t *testing.T) {
 	require.EqualValues(t, 67890, fetched.GenDurationMs)
 }
 
+// TTFTTotalMs and TTFTStepCount are lifetime time-to-first-token
+// counters, accumulated and persisted the same way as GenOutputTokens/
+// GenDurationMs. Save must write them through and a fresh fetch must
+// read back exactly what was written.
+func TestSaveAndFetchPersistTTFTStats(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Cleanup(func() {
+		require.NoError(t, db.Release(dataDir))
+		db.ResetPool()
+	})
+
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+
+	sessions := NewService(db.New(conn), conn)
+
+	created, err := sessions.Create(t.Context(), "ttft stats")
+	require.NoError(t, err)
+	require.Zero(t, created.TTFTTotalMs)
+	require.Zero(t, created.TTFTStepCount)
+
+	created.TTFTTotalMs = 4200
+	created.TTFTStepCount = 7
+
+	saved, err := sessions.Save(t.Context(), created)
+	require.NoError(t, err)
+	require.EqualValues(t, 4200, saved.TTFTTotalMs)
+	require.EqualValues(t, 7, saved.TTFTStepCount)
+
+	fetched, err := sessions.Get(t.Context(), created.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 4200, fetched.TTFTTotalMs)
+	require.EqualValues(t, 7, fetched.TTFTStepCount)
+}
+
 // CacheReadTokens and CacheCreationTokens are lifetime cache-usage
 // counters, accumulated and persisted the same way as GenOutputTokens/
 // GenDurationMs. Save must write them through and a fresh fetch must

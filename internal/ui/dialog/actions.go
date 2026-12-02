@@ -147,7 +147,10 @@ type (
 	ActionShowTPS struct{}
 	// ActionShowCache reports the current session's cache-hit-rate
 	// distribution across its qualifying assistant steps.
-	ActionShowCache               struct{}
+	ActionShowCache struct{}
+	// ActionShowTTFT reports the current session's time-to-first-token
+	// distribution across its qualifying assistant steps.
+	ActionShowTTFT                struct{}
 	ActionSuspend                 struct{}
 	ActionToggleThinking          struct{}
 	ActionExternalEditor          struct{}

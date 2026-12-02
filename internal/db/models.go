@@ -74,4 +74,6 @@ type Session struct {
 	CacheCreationTokens int64          `json:"cache_creation_tokens"`
 	UncachedInputTokens int64          `json:"uncached_input_tokens"`
 	BaseMessageID       sql.NullString `json:"base_message_id"`
+	TtftTotalMs         int64          `json:"ttft_total_ms"`
+	TtftStepCount       int64          `json:"ttft_step_count"`
 }

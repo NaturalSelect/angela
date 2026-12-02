@@ -713,12 +713,13 @@ func TestMessage_SetFinishUsage(t *testing.T) {
 
 	m := &Message{}
 	m.AddFinish(FinishReasonEndTurn, "", "")
-	m.SetFinishUsage(42, 1500*time.Millisecond)
+	m.SetFinishUsage(42, 1500*time.Millisecond, 320*time.Millisecond)
 
 	finish := m.FinishPart()
 	require.NotNil(t, finish)
 	require.Equal(t, int64(42), finish.OutputTokens)
 	require.Equal(t, int64(1500), finish.GenDurationMs)
+	require.Equal(t, int64(320), finish.TTFTMs)
 }
 
 func TestMessage_SetFinishUsageNoFinishPartIsNoop(t *testing.T) {
@@ -726,7 +727,7 @@ func TestMessage_SetFinishUsageNoFinishPartIsNoop(t *testing.T) {
 
 	// Calling before AddFinish must not panic and must leave no Finish part.
 	m := &Message{}
-	m.SetFinishUsage(42, 1500*time.Millisecond)
+	m.SetFinishUsage(42, 1500*time.Millisecond, 320*time.Millisecond)
 	require.Nil(t, m.FinishPart())
 	require.Empty(t, m.Parts)
 }

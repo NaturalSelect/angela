@@ -258,6 +258,52 @@ func TestAssistantInfoItemRenderShowsTokensPerSecondUnderOneSecond(t *testing.T)
 	require.Contains(t, out, "10 tok/s")
 }
 
+// TestAssistantInfoItemRenderShowsTTFTWhenRecorded covers a step whose
+// Finish part carries a time to first token: the footer must show it
+// between tok/s and the cache badge.
+func TestAssistantInfoItemRenderShowsTTFTWhenRecorded(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	cfg := &config.Config{Providers: csync.NewMap[string, config.ProviderConfig]()}
+	start := time.Unix(1000, 0)
+	msg := &message.Message{
+		ID:        "m1",
+		Role:      message.Assistant,
+		CreatedAt: 1000,
+		Parts: []message.ContentPart{
+			message.Finish{Reason: message.FinishReasonEndTurn, Time: 1005, GenDurationMs: 5000, OutputTokens: 100, TTFTMs: 820},
+		},
+	}
+
+	item := NewAssistantInfoItem(&sty, msg, cfg, start)
+
+	out := ansi.Strip(item.Render(80))
+	require.Contains(t, out, "20 tok/s · TTFT 820ms")
+}
+
+// TestAssistantInfoItemRenderOmitsTTFTWhenUnknown covers a step whose
+// TTFTMs was never recorded (e.g. a message persisted before the field
+// existed): no TTFT text must appear.
+func TestAssistantInfoItemRenderOmitsTTFTWhenUnknown(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	cfg := &config.Config{Providers: csync.NewMap[string, config.ProviderConfig]()}
+	start := time.Unix(1000, 0)
+	msg := &message.Message{
+		ID:        "m1",
+		Role:      message.Assistant,
+		CreatedAt: 1000,
+		Parts: []message.ContentPart{
+			message.Finish{Reason: message.FinishReasonEndTurn, Time: 1005, GenDurationMs: 5000, OutputTokens: 100},
+		},
+	}
+
+	item := NewAssistantInfoItem(&sty, msg, cfg, start)
+
+	out := ansi.Strip(item.Render(80))
+	require.NotContains(t, out, "TTFT")
+}
+
 // TestAssistantInfoItemRenderShowsCacheHitBadge covers a step whose
 // Finish part carries per-step cache usage: the footer must append a
 // "% cache" badge alongside tok/s.

@@ -104,6 +104,13 @@ type Session struct {
 	GenOutputTokens int64
 	GenDurationMs   int64
 
+	// TTFTTotalMs and TTFTStepCount are cumulative totals accumulated the
+	// same way as GenOutputTokens/GenDurationMs: every step with a known
+	// time to first token adds its milliseconds and one to the count. The
+	// UI derives an average TTFT as TTFTTotalMs / TTFTStepCount.
+	TTFTTotalMs   int64
+	TTFTStepCount int64
+
 	// CacheReadTokens, CacheCreationTokens, and UncachedInputTokens are
 	// cumulative totals accumulated the same way as
 	// GenOutputTokens/GenDurationMs: every step's usage adds to the
@@ -347,6 +354,8 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 		Cost:                session.Cost,
 		GenOutputTokens:     session.GenOutputTokens,
 		GenDurationMs:       session.GenDurationMs,
+		TtftTotalMs:         session.TTFTTotalMs,
+		TtftStepCount:       session.TTFTStepCount,
 		CacheReadTokens:     session.CacheReadTokens,
 		CacheCreationTokens: session.CacheCreationTokens,
 		UncachedInputTokens: session.UncachedInputTokens,
@@ -657,6 +666,8 @@ func (s *service) sessionFromRow(item db.Session) Session {
 		Cost:                item.Cost,
 		GenOutputTokens:     item.GenOutputTokens,
 		GenDurationMs:       item.GenDurationMs,
+		TTFTTotalMs:         item.TtftTotalMs,
+		TTFTStepCount:       item.TtftStepCount,
 		CacheReadTokens:     item.CacheReadTokens,
 		CacheCreationTokens: item.CacheCreationTokens,
 		UncachedInputTokens: item.UncachedInputTokens,

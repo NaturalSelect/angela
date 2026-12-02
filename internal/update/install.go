@@ -106,7 +106,7 @@ func (u *Upgrader) download(ctx context.Context, r Release, a Asset, dir string)
 	}
 
 	if a.Size > 0 {
-		fmt.Fprintf(u.Out, "Downloading %s (%.1f MB).\n", a.Name, float64(a.Size)/(1<<20))
+		fmt.Fprintf(u.Out, "Downloading %s (%.1f MB).\n", a.Name, megabytes(a.Size))
 	} else {
 		fmt.Fprintf(u.Out, "Downloading %s.\n", a.Name)
 	}
@@ -121,8 +121,14 @@ func (u *Upgrader) download(ctx context.Context, r Release, a Asset, dir string)
 	if err != nil {
 		return "", err
 	}
+	total := a.Size
+	if total <= 0 {
+		total = resp.ContentLength
+	}
+	progress, finishProgress := trackProgress(u.Out, total)
 	hash := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, hash), resp.Body)
+	_, err = io.Copy(io.MultiWriter(f, hash, progress), resp.Body)
+	finishProgress()
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}

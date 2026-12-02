@@ -179,6 +179,7 @@ func TestUpgrade_ReplacesBinary(t *testing.T) {
 	require.Contains(t, out.String(), "Upgrading Angela from v0.0.5 to v0.0.6")
 	require.Contains(t, out.String(), "Verified the signature on checksums.txt")
 	require.Contains(t, out.String(), "Checksum verified")
+	require.NotContains(t, out.String(), "\r", "progress must not be drawn when the output is not a terminal")
 
 	v := u.Verifier.(*fakeVerifier)
 	require.Equal(t, "v0.0.6", v.gotTag)

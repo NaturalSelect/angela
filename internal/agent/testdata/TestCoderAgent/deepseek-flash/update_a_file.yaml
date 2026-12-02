@@ -631,7 +631,7 @@ interactions:
       Content-Type:
       - application/json
       User-Agent:
-      - Angela/devel (https://github.com/NaturalSelect/angela)
+      - Angela/devel
     url: https://ai.mundus.cc/v1/chat/completions
     method: POST
   response:
@@ -1362,7 +1362,7 @@ interactions:
       Content-Type:
       - application/json
       User-Agent:
-      - Angela/devel (https://github.com/NaturalSelect/angela)
+      - Angela/devel
     url: https://ai.mundus.cc/v1/chat/completions
     method: POST
   response:
@@ -2137,7 +2137,7 @@ interactions:
       Content-Type:
       - application/json
       User-Agent:
-      - Angela/devel (https://github.com/NaturalSelect/angela)
+      - Angela/devel
     url: https://ai.mundus.cc/v1/chat/completions
     method: POST
   response:
@@ -2903,7 +2903,7 @@ interactions:
       Content-Type:
       - application/json
       User-Agent:
-      - Angela/devel (https://github.com/NaturalSelect/angela)
+      - Angela/devel
     url: https://ai.mundus.cc/v1/chat/completions
     method: POST
   response:

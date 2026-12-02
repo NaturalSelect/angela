@@ -104,7 +104,7 @@ const (
 		summaryTagOpen + " and " + summaryTagClose + " tags, with nothing before the opening tag or after the closing tag."
 )
 
-var userAgent = fmt.Sprintf("Angela/%s (https://github.com/NaturalSelect/angela)", version.Version)
+var userAgent = fmt.Sprintf("Angela/%s", version.Version)
 
 func (a *sessionAgent) mcpStates() map[string]mcp.ClientInfo {
 	if a.mcpClients == nil {

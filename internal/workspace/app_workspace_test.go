@@ -288,6 +288,36 @@ func TestAppWorkspace_ListSessions(t *testing.T) {
 	})
 }
 
+func TestAppWorkspace_ListSessionPage(t *testing.T) {
+	t.Parallel()
+
+	t.Run("passes the cursor and limit through", func(t *testing.T) {
+		t.Parallel()
+		fx := newAWFixture(t)
+		after := session.PageCursor{UpdatedAt: 42, ID: "s0"}
+		want := session.Page{
+			Sessions: []session.Session{{ID: "s1"}},
+			HasMore:  true,
+			Next:     session.PageCursor{UpdatedAt: 41, ID: "s1"},
+		}
+		fx.sessions.EXPECT().ListPage(gomock.Any(), after, 50).Return(want, nil)
+
+		got, err := fx.ws.ListSessionPage(t.Context(), after, 50)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	})
+
+	t.Run("propagates service error", func(t *testing.T) {
+		t.Parallel()
+		fx := newAWFixture(t)
+		boom := errors.New("query failed")
+		fx.sessions.EXPECT().ListPage(gomock.Any(), session.PageCursor{}, 1).Return(session.Page{}, boom)
+
+		_, err := fx.ws.ListSessionPage(t.Context(), session.PageCursor{}, 1)
+		require.ErrorIs(t, err, boom)
+	})
+}
+
 func TestAppWorkspace_RenameSession(t *testing.T) {
 	t.Parallel()
 

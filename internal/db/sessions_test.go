@@ -190,6 +190,76 @@ func TestListSessions_OnlyReturnsRootSessions(t *testing.T) {
 	require.ElementsMatch(t, []string{"root-1", "root-2"}, ids)
 }
 
+func TestListSessionsHead_ReturnsNewestRootSessions(t *testing.T) {
+	t.Parallel()
+
+	q, conn := newTestQueries(t)
+	insertSessionWithTimestamps(t, conn, "oldest", 1000)
+	insertSessionWithTimestamps(t, conn, "newest", 3000)
+	insertSessionWithTimestamps(t, conn, "middle", 2000)
+	_, err := q.CreateSession(t.Context(), CreateSessionParams{
+		ID:              "child",
+		Title:           "child",
+		ParentSessionID: sql.NullString{String: "oldest", Valid: true},
+	})
+	require.NoError(t, err)
+
+	got, err := q.ListSessionsHead(t.Context(), 2)
+	require.NoError(t, err)
+	require.Equal(t, []string{"newest", "middle"}, sessionIDs(got))
+}
+
+func TestListSessionsAfter_ContinuesAfterPosition(t *testing.T) {
+	t.Parallel()
+
+	q, conn := newTestQueries(t)
+	// "b" and "c" share a timestamp, so the id breaks the tie.
+	insertSessionWithTimestamps(t, conn, "a", 3000)
+	insertSessionWithTimestamps(t, conn, "c", 2000)
+	insertSessionWithTimestamps(t, conn, "b", 2000)
+	insertSessionWithTimestamps(t, conn, "d", 1000)
+
+	all, err := q.ListSessions(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []string{"a", "c", "b", "d"}, sessionIDs(all))
+
+	var paged []string
+	page, err := q.ListSessionsHead(t.Context(), 1)
+	require.NoError(t, err)
+	for len(page) > 0 {
+		paged = append(paged, sessionIDs(page)...)
+		last := page[len(page)-1]
+		page, err = q.ListSessionsAfter(t.Context(), ListSessionsAfterParams{
+			AfterUpdatedAt: last.UpdatedAt,
+			AfterID:        last.ID,
+			Lim:            1,
+		})
+		require.NoError(t, err)
+	}
+	require.Equal(t, sessionIDs(all), paged, "paging must neither repeat nor skip sessions")
+}
+
+func TestListSessionsAfter_ExcludesChildSessions(t *testing.T) {
+	t.Parallel()
+
+	q, conn := newTestQueries(t)
+	insertSessionWithTimestamps(t, conn, "root", 1000)
+	_, err := q.CreateSession(t.Context(), CreateSessionParams{
+		ID:              "child",
+		Title:           "child",
+		ParentSessionID: sql.NullString{String: "root", Valid: true},
+	})
+	require.NoError(t, err)
+
+	got, err := q.ListSessionsAfter(t.Context(), ListSessionsAfterParams{
+		AfterUpdatedAt: 1 << 40,
+		AfterID:        "",
+		Lim:            10,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"root"}, sessionIDs(got))
+}
+
 func TestUpdateSession(t *testing.T) {
 	t.Parallel()
 
@@ -400,4 +470,12 @@ func insertSessionWithTimestamps(t *testing.T, conn *sql.DB, id string, ts int64
 		"INSERT INTO sessions (id, title, updated_at, created_at) VALUES (?, ?, ?, ?)",
 		id, id, ts, ts)
 	require.NoError(t, err)
+}
+
+func sessionIDs(sessions []Session) []string {
+	ids := make([]string, len(sessions))
+	for i, s := range sessions {
+		ids[i] = s.ID
+	}
+	return ids
 }

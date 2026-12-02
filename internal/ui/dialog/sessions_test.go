@@ -2,6 +2,8 @@ package dialog
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -26,6 +28,24 @@ type sessionsWorkspace struct {
 	renamed       map[string]string
 	agentReady    bool
 	busySessionID string
+
+	// pages answers ListSessionPage by the cursor it is asked after.
+	pages        map[session.PageCursor]session.Page
+	pageErr      error
+	pageRequests []sessionPageRequest
+}
+
+type sessionPageRequest struct {
+	after session.PageCursor
+	limit int
+}
+
+func (w *sessionsWorkspace) ListSessionPage(_ context.Context, after session.PageCursor, limit int) (session.Page, error) {
+	w.pageRequests = append(w.pageRequests, sessionPageRequest{after: after, limit: limit})
+	if w.pageErr != nil {
+		return session.Page{}, w.pageErr
+	}
+	return w.pages[after], nil
 }
 
 func (w *sessionsWorkspace) DeleteSession(_ context.Context, id string) error {
@@ -43,13 +63,23 @@ func (w *sessionsWorkspace) AgentIsReady() bool { return w.agentReady }
 func (w *sessionsWorkspace) AgentIsSessionBusy(id string) bool { return id == w.busySessionID }
 
 // newTestSessions builds the dialog against a sessionsWorkspace holding
-// the given sessions, opened on selectedID.
+// the given sessions as its only page, opened on selectedID.
 func newTestSessions(t *testing.T, sessions []session.Session, selectedID string) (*Session, *sessionsWorkspace) {
 	t.Helper()
+	return newTestSessionsPage(t, session.Page{Sessions: sessions}, selectedID)
+}
+
+// newTestSessionsPage builds the dialog on first, opened on selectedID.
+func newTestSessionsPage(t *testing.T, first session.Page, selectedID string) (*Session, *sessionsWorkspace) {
+	t.Helper()
 	s := styles.CharmtonePantera()
-	ws := &sessionsWorkspace{agentReady: true, renamed: make(map[string]string)}
+	ws := &sessionsWorkspace{
+		agentReady: true,
+		renamed:    make(map[string]string),
+		pages:      make(map[session.PageCursor]session.Page),
+	}
 	com := &common.Common{Styles: &s}
-	return NewSessions(com, ws, selectedID, sessions), ws
+	return NewSessions(com, ws, selectedID, first), ws
 }
 
 func twoTestSessions() []session.Session {
@@ -57,6 +87,24 @@ func twoTestSessions() []session.Session {
 		{ID: "s1", Title: "First"},
 		{ID: "s2", Title: "Second"},
 	}
+}
+
+// numberedSessions returns the sessions s<from> through s<to>, newest first.
+func numberedSessions(from, to int) []session.Session {
+	var sessions []session.Session
+	for i := from; i <= to; i++ {
+		sessions = append(sessions, session.Session{ID: fmt.Sprintf("s%d", i), Title: fmt.Sprintf("Session %d", i)})
+	}
+	return sessions
+}
+
+// pageOf wraps sessions in a page whose cursor points past its last one.
+func pageOf(sessions []session.Session, hasMore bool) session.Page {
+	page := session.Page{Sessions: sessions, HasMore: hasMore}
+	if len(sessions) > 0 {
+		page.Next = session.PageCursor{UpdatedAt: int64(len(sessions)), ID: sessions[len(sessions)-1].ID}
+	}
+	return page
 }
 
 // TestNewSessions_SelectsRequestedSession verifies the dialog opens on
@@ -115,6 +163,181 @@ func TestSessions_HandleMsg_Navigation(t *testing.T) {
 
 	d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown})
 	require.True(t, d.list.IsSelectedFirst(), "down from the last item must wrap to the first")
+}
+
+// TestSessions_Paging_ReadsNextPageNearTheEnd verifies moving the selection
+// within the preload margin of the loaded sessions asks for the next page,
+// and that the page extends the list once it arrives.
+func TestSessions_Paging_ReadsNextPageNearTheEnd(t *testing.T) {
+	t.Parallel()
+
+	down := tea.KeyPressMsg{Code: tea.KeyDown}
+	first := pageOf(numberedSessions(1, 15), true)
+	second := pageOf(numberedSessions(16, 20), false)
+	d, ws := newTestSessionsPage(t, first, "s1")
+	ws.pages[first.Next] = second
+
+	// Index 5 is the first one within sessionsPreloadMargin of the end.
+	for range 4 {
+		require.Nil(t, d.HandleMsg(down))
+	}
+	require.False(t, d.loadingPage)
+
+	action, ok := d.HandleMsg(down).(ActionCmd)
+	require.True(t, ok)
+	require.True(t, d.loadingPage)
+	require.Nil(t, d.HandleMsg(down), "a page already on its way must not be asked for again")
+
+	msg, ok := action.Cmd().(SessionsPageMsg)
+	require.True(t, ok)
+	require.Equal(t, first.Next, msg.After)
+	require.Equal(t, second, msg.Page)
+	require.Equal(t, []sessionPageRequest{{after: first.Next, limit: SessionsPageSize}}, ws.pageRequests)
+
+	require.Nil(t, d.AppendPage(msg), "nothing is left after the last page")
+	require.False(t, d.loadingPage)
+	require.False(t, d.hasMore)
+	require.Equal(t, second.Next, d.next)
+	require.Len(t, d.sessions, 20)
+	require.Len(t, visibleSessionIDs(d), 20)
+}
+
+// TestSessions_Paging_StaysPutWhileFarFromTheEnd verifies the next page is
+// not read before the selection nears the end, or when none is left.
+func TestSessions_Paging_StaysPutWhileFarFromTheEnd(t *testing.T) {
+	t.Parallel()
+
+	down := tea.KeyPressMsg{Code: tea.KeyDown}
+
+	t.Run("far from the end", func(t *testing.T) {
+		t.Parallel()
+		d, ws := newTestSessionsPage(t, pageOf(numberedSessions(1, 30), true), "s1")
+
+		require.Nil(t, d.HandleMsg(down))
+		require.False(t, d.loadingPage)
+		require.Empty(t, ws.pageRequests)
+	})
+
+	t.Run("no more sessions", func(t *testing.T) {
+		t.Parallel()
+		d, ws := newTestSessionsPage(t, pageOf(numberedSessions(1, 15), false), "s1")
+
+		for range 14 {
+			require.Nil(t, d.HandleMsg(down))
+		}
+		require.False(t, d.loadingPage)
+		require.Empty(t, ws.pageRequests)
+	})
+}
+
+// TestSessions_Paging_NextStopsAtTheLoadedEnd verifies down on the last
+// loaded session waits for the next page rather than wrapping to the first.
+func TestSessions_Paging_NextStopsAtTheLoadedEnd(t *testing.T) {
+	t.Parallel()
+
+	d, _ := newTestSessionsPage(t, pageOf(numberedSessions(1, 3), true), "s3")
+	require.True(t, d.list.IsSelectedLast())
+
+	action, ok := d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown}).(ActionCmd)
+	require.True(t, ok)
+	require.NotNil(t, action.Cmd)
+	require.True(t, d.list.IsSelectedLast(), "the selection must not wrap while more sessions remain")
+}
+
+// TestSessions_Paging_FilterReadsEveryPage verifies a filter keeps reading
+// pages until none are left, so a search covers every session.
+func TestSessions_Paging_FilterReadsEveryPage(t *testing.T) {
+	t.Parallel()
+
+	first := pageOf(numberedSessions(1, 3), true)
+	d, _ := newTestSessionsPage(t, first, "s1")
+
+	action, ok := d.HandleMsg(tea.KeyPressMsg{Code: 's', Text: "s"}).(ActionCmd)
+	require.True(t, ok)
+	require.NotNil(t, action.Cmd)
+	require.True(t, d.loadingPage)
+
+	second := pageOf(numberedSessions(4, 5), true)
+	cmd := d.AppendPage(SessionsPageMsg{After: first.Next, Page: second})
+	require.NotNil(t, cmd, "a filter must go on to the next page")
+	require.True(t, d.loadingPage)
+
+	third := pageOf(numberedSessions(6, 7), false)
+	require.Nil(t, d.AppendPage(SessionsPageMsg{After: second.Next, Page: third}))
+	require.False(t, d.loadingPage)
+	require.Len(t, d.sessions, 7)
+	require.Len(t, visibleSessionIDs(d), 7)
+}
+
+// TestSessions_Paging_DropsStalePages verifies a page that no longer matches
+// the one asked for does not change the list.
+func TestSessions_Paging_DropsStalePages(t *testing.T) {
+	t.Parallel()
+
+	first := pageOf(numberedSessions(1, 15), true)
+	extra := pageOf(numberedSessions(16, 20), false)
+
+	t.Run("answering another cursor", func(t *testing.T) {
+		t.Parallel()
+		d, _ := newTestSessionsPage(t, first, "s1")
+		require.NotNil(t, d.loadNextPageCmd())
+
+		other := session.PageCursor{UpdatedAt: 1, ID: "other"}
+		require.Nil(t, d.AppendPage(SessionsPageMsg{After: other, Page: extra}))
+		require.True(t, d.loadingPage)
+		require.Len(t, d.sessions, 15)
+	})
+
+	t.Run("no page was asked for", func(t *testing.T) {
+		t.Parallel()
+		d, _ := newTestSessionsPage(t, first, "s1")
+
+		require.Nil(t, d.AppendPage(SessionsPageMsg{After: first.Next, Page: extra}))
+		require.Len(t, d.sessions, 15)
+		require.True(t, d.hasMore)
+	})
+}
+
+// TestSessions_Paging_ReadErrorWarnsAndRetries verifies a failed read leaves
+// the list as it was and lets the next request try again.
+func TestSessions_Paging_ReadErrorWarnsAndRetries(t *testing.T) {
+	t.Parallel()
+
+	first := pageOf(numberedSessions(1, 15), true)
+	d, ws := newTestSessionsPage(t, first, "s1")
+	ws.pageErr = errors.New("boom")
+
+	msg, ok := d.loadNextPageCmd()().(SessionsPageMsg)
+	require.True(t, ok)
+	require.ErrorIs(t, msg.Err, ws.pageErr)
+
+	warn := d.AppendPage(msg)
+	require.NotNil(t, warn)
+	info, ok := warn().(util.InfoMsg)
+	require.True(t, ok)
+	require.Equal(t, util.InfoTypeWarn, info.Type)
+	require.Contains(t, info.Msg, "boom")
+	require.False(t, d.loadingPage)
+	require.True(t, d.hasMore)
+	require.Len(t, d.sessions, 15)
+
+	require.NotNil(t, d.loadNextPageCmd(), "the read must be retried")
+}
+
+// TestSessions_Paging_DeleteKeepsTheCursor verifies deleting the last loaded
+// session does not move where the next page starts.
+func TestSessions_Paging_DeleteKeepsTheCursor(t *testing.T) {
+	t.Parallel()
+
+	first := pageOf(numberedSessions(1, 3), true)
+	d, ws := newTestSessionsPage(t, first, "s3")
+
+	d.HandleMsg(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	d.HandleMsg(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	require.NotContains(t, visibleSessionIDs(d), "s3")
+
+	d.loadNextPageCmd()()
+	require.Equal(t, []sessionPageRequest{{after: first.Next, limit: SessionsPageSize}}, ws.pageRequests)
 }
 
 // TestSessions_HandleMsg_Select verifies enter dispatches the
@@ -272,7 +495,7 @@ func TestSessionsRenamePreservesBackgroundUpdates(t *testing.T) {
 	require.NoError(t, err)
 	sty := styles.CharmtonePantera()
 	ws := workspace.NewAppWorkspace(&app.App{Sessions: sessions}, nil)
-	d := NewSessions(&common.Common{Styles: &sty}, ws, before.ID, []session.Session{before})
+	d := NewSessions(&common.Common{Styles: &sty}, ws, before.ID, session.Page{Sessions: []session.Session{before}})
 	d.HandleMsg(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
 	d.HandleMsg(tea.KeyPressMsg{Code: 'N', Text: "New title"})
 

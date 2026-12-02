@@ -93,7 +93,7 @@ func TestOpenDialog_RoutesEveryKnownID(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1"}}, nil).AnyTimes()
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1"}}}, nil).AnyTimes()
 	ws.EXPECT().WorkingDir().Return("/tmp/work").AnyTimes()
 	ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{}).AnyTimes()
 	ws.EXPECT().MCPGetStates().Return(map[string]mcp.ClientInfo{}).AnyTimes()
@@ -423,7 +423,7 @@ func TestOpenSessionsDialog_OpensWithListedSessions(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1"}}, nil)
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1"}}}, nil)
 
 	m := newDialogUI(t, ws)
 
@@ -436,7 +436,7 @@ func TestOpenSessionsDialog_SecondListingDoesNotDuplicate(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1"}}, nil).Times(2)
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1"}}}, nil).Times(2)
 
 	m := newDialogUI(t, ws)
 
@@ -455,7 +455,7 @@ func TestOpenSessionsDialog_ReportsListError(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().ListSessions(gomock.Any()).Return(nil, errors.New("boom"))
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{}, errors.New("boom"))
 
 	m := newDialogUI(t, ws)
 

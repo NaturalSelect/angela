@@ -51,7 +51,7 @@ func TestOpenSessionsDialog_ShowsListingNoticeUntilListArrives(t *testing.T) {
 	t.Parallel()
 
 	m, ws := newMockBusyUI(t)
-	ws.EXPECT().ListSessions(gomock.Any()).Return([]session.Session{{ID: "s1"}}, nil)
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1"}}}, nil)
 
 	cmd := m.openSessionsDialog()
 	require.NotNil(t, cmd)
@@ -99,7 +99,7 @@ func TestOpenSessionsDialog_FailedListReplacesNotice(t *testing.T) {
 	t.Parallel()
 
 	m, ws := newMockBusyUI(t)
-	ws.EXPECT().ListSessions(gomock.Any()).Return(nil, errors.New("db closed"))
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{}, errors.New("db closed"))
 
 	for _, msg := range runCmds(m, m.openSessionsDialog()) {
 		m.Update(msg)
@@ -367,7 +367,7 @@ func TestLoadInitialSession_ContinueWithNoSessionsEndsNotice(t *testing.T) {
 	m, ws := newMockBusyUI(t)
 	m.state = uiLanding
 	m.continueLastSession = true
-	ws.EXPECT().ListSessions(gomock.Any()).Return(nil, nil)
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, 1).Return(session.Page{}, nil)
 
 	cmd := m.loadInitialSession()
 	require.Equal(t, sessionLoadingInfo, m.status.msg)
@@ -385,7 +385,7 @@ func TestLoadInitialSession_ContinueListErrorEndsNotice(t *testing.T) {
 	m, ws := newMockBusyUI(t)
 	m.state = uiLanding
 	m.continueLastSession = true
-	ws.EXPECT().ListSessions(gomock.Any()).Return(nil, errors.New("db closed"))
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, 1).Return(session.Page{}, errors.New("db closed"))
 
 	for _, msg := range runCmds(m, m.loadInitialSession()) {
 		m.Update(msg)

@@ -13,6 +13,7 @@ scripting.
 
 ```bash
 angela session list              # or: angela session ls / angela sessions
+angela session list --all        # every session, not just the recent ones
 angela session show <id>
 angela session last
 angela session delete <id>
@@ -25,7 +26,9 @@ machine-readable output; `export` does not. `export` writes the transcript as
 **Markdown**; without `--output` the file is `<title-slug>.md` in the current
 directory. `<id>` can be a UUID, a full hash, or a unique hash prefix (an
 ambiguous prefix is rejected with the list of matches). `list` shows only
-top-level sessions (sub-agent and branch sessions are hidden).
+top-level sessions (sub-agent and branch sessions are hidden) and only the 50
+most recently updated ones, with a note on stderr when older ones were left
+out; pass `--all` to list every session. `--json` follows the same limit.
 
 ## Regenerating a Title
 
@@ -141,6 +144,7 @@ angela run --session abc123 --yolo "apply the suggested refactor"
 
 ```bash
 angela session list --json
+angela session list --all --json   # every session, not just the 50 most recent
 ```
 
 ## Troubleshooting
@@ -152,6 +156,9 @@ entries, or check `angela logs` for what was refused.
 
 **`--session` and `--continue` both given** — these are mutually exclusive;
 drop one.
+
+**Can't find an older session in `angela session list`** — the list stops at
+the 50 most recently updated sessions. Add `--all`.
 
 **Can't find a session created by a sub-agent** — `angela session list`
 hides sub-agent and branch sessions. Their IDs have the form

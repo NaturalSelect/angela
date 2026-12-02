@@ -123,6 +123,25 @@ type Session struct {
 	UpdatedAt int64
 }
 
+// PageCursor marks a position in the list of top-level sessions, which is
+// ordered newest update first. The zero value is the start of the list.
+// Callers pass back the Next of the previous page and never build one.
+type PageCursor struct {
+	UpdatedAt int64
+	ID        string
+}
+
+// Page is a contiguous run of top-level sessions, most recently updated
+// first.
+type Page struct {
+	Sessions []Session
+	// HasMore reports whether older sessions remain after Sessions.
+	HasMore bool
+	// Next is where the following page starts. It equals the cursor the page
+	// was read from when Sessions is empty.
+	Next PageCursor
+}
+
 type Service interface {
 	pubsub.Subscriber[Session]
 	Create(ctx context.Context, title string) (Session, error)
@@ -130,6 +149,11 @@ type Service interface {
 	Get(ctx context.Context, id string) (Session, error)
 	GetLast(ctx context.Context) (Session, error)
 	List(ctx context.Context) ([]Session, error)
+
+	// ListPage returns up to limit top-level sessions that come after the
+	// cursor, most recently updated first. A zero cursor starts at the
+	// newest session. limit must be positive.
+	ListPage(ctx context.Context, after PageCursor, limit int) (Page, error)
 
 	// ListChildren returns the direct children of parentSessionID in
 	// creation order.
@@ -477,16 +501,46 @@ func (s *service) List(ctx context.Context) ([]Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	sessions := make([]Session, len(dbSessions))
-	for i, dbSession := range dbSessions {
-		sessions[i], err = s.fromDBItem(dbSession)
-		if err != nil {
-			return nil, err
-		}
-		s.applyEstimatedUsageState(&sessions[i])
-		s.applyThinkingState(&sessions[i])
+	return s.fromDBItems(dbSessions)
+}
+
+// ListPage returns one page of top-level sessions. See [Service.ListPage].
+func (s *service) ListPage(ctx context.Context, after PageCursor, limit int) (Page, error) {
+	if limit <= 0 {
+		return Page{}, fmt.Errorf("page limit must be positive, got %d", limit)
 	}
-	return sessions, nil
+
+	// One row beyond the page tells whether anything older is left.
+	fetch := int64(limit) + 1
+	var rows []db.Session
+	var err error
+	if after == (PageCursor{}) {
+		rows, err = s.q.ListSessionsHead(ctx, fetch)
+	} else {
+		rows, err = s.q.ListSessionsAfter(ctx, db.ListSessionsAfterParams{
+			AfterUpdatedAt: after.UpdatedAt,
+			AfterID:        after.ID,
+			Lim:            fetch,
+		})
+	}
+	if err != nil {
+		return Page{}, err
+	}
+
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[:limit]
+	}
+	sessions, err := s.fromDBItems(rows)
+	if err != nil {
+		return Page{}, err
+	}
+	page := Page{Sessions: sessions, HasMore: hasMore, Next: after}
+	if len(rows) > 0 {
+		last := rows[len(rows)-1]
+		page.Next = PageCursor{UpdatedAt: last.UpdatedAt, ID: last.ID}
+	}
+	return page, nil
 }
 
 func (s *service) ListChildren(ctx context.Context, parentSessionID string) ([]Session, error) {
@@ -494,9 +548,16 @@ func (s *service) ListChildren(ctx context.Context, parentSessionID string) ([]S
 	if err != nil {
 		return nil, err
 	}
-	sessions := make([]Session, len(dbSessions))
-	for i, dbSession := range dbSessions {
-		sessions[i], err = s.fromDBItem(dbSession)
+	return s.fromDBItems(dbSessions)
+}
+
+// fromDBItems rebuilds sessions from their rows and overlays the state kept
+// in memory.
+func (s *service) fromDBItems(items []db.Session) ([]Session, error) {
+	sessions := make([]Session, len(items))
+	var err error
+	for i, item := range items {
+		sessions[i], err = s.fromDBItem(item)
 		if err != nil {
 			return nil, err
 		}

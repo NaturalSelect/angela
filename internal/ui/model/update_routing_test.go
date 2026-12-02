@@ -1190,6 +1190,39 @@ func TestUpdate_ProvidersCatalogMsg_UpdatesOpenDialog(t *testing.T) {
 	})
 }
 
+func TestUpdate_SessionsPageMsg_ExtendsOpenDialog(t *testing.T) {
+	t.Parallel()
+
+	first := session.Page{
+		Sessions: []session.Session{{ID: "s1"}, {ID: "s2"}, {ID: "s3"}},
+		HasMore:  true,
+		Next:     session.PageCursor{UpdatedAt: 3, ID: "s3"},
+	}
+	second := session.Page{
+		Sessions: []session.Session{{ID: "s4"}, {ID: "s5"}},
+		Next:     session.PageCursor{UpdatedAt: 5, ID: "s5"},
+	}
+	ctrl := gomock.NewController(t)
+	ws := NewMockWorkspace(ctrl)
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(first, nil)
+	ws.EXPECT().ListSessionPage(gomock.Any(), first.Next, dialog.SessionsPageSize).Return(second, nil)
+	m := newDialogUI(t, ws)
+	openSessions(t, m)
+
+	ac, ok := m.dialog.Update(keyMsg("down")).(dialog.ActionCmd)
+	require.True(t, ok, "moving near the end of the loaded sessions must ask for the next page")
+	msg := ac.Cmd()
+	require.IsType(t, dialog.SessionsPageMsg{}, msg)
+	m.Update(msg)
+
+	for range 3 {
+		m.dialog.Update(keyMsg("down"))
+	}
+	selected, ok := m.dialog.Update(keyMsg("enter")).(dialog.ActionSelectSession)
+	require.True(t, ok)
+	require.Equal(t, "s5", selected.Session.ID, "the page must have reached the dialog's list")
+}
+
 func TestUpdate_InfoMsg_SetsStatusAndSchedulesClear(t *testing.T) {
 	t.Parallel()
 

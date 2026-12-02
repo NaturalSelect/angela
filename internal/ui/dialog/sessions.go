@@ -28,12 +28,29 @@ const (
 	sessionsModeUpdating
 )
 
-// SessionEditor edits sessions and reports whether an agent is using them.
+// SessionEditor lists and edits sessions and reports whether an agent is using
+// them.
 type SessionEditor interface {
+	ListSessionPage(ctx context.Context, after session.PageCursor, limit int) (session.Page, error)
 	DeleteSession(ctx context.Context, sessionID string) error
 	RenameSession(ctx context.Context, sessionID, title string) error
 	AgentIsReady() bool
 	AgentIsSessionBusy(sessionID string) bool
+}
+
+// SessionsPageSize is how many sessions the dialog reads at a time.
+const SessionsPageSize = 50
+
+// sessionsPreloadMargin is how close the selection may come to the end of the
+// loaded sessions before the next page is read.
+const sessionsPreloadMargin = 10
+
+// SessionsPageMsg carries the page of sessions that was read after the cursor
+// After, off the Update goroutine.
+type SessionsPageMsg struct {
+	After session.PageCursor
+	Page  session.Page
+	Err   error
 }
 
 // Session is a session selector dialog.
@@ -45,6 +62,11 @@ type Session struct {
 	input              textinput.Model
 	selectedSessionInx int
 	sessions           []session.Session
+
+	// next is where the page after the loaded sessions starts.
+	next        session.PageCursor
+	hasMore     bool
+	loadingPage bool
 
 	sessionsMode sessionsMode
 
@@ -68,10 +90,11 @@ type Session struct {
 
 var _ Dialog = (*Session)(nil)
 
-// NewSessions creates a new Session dialog listing sessions, opened on the
-// one matching selectedSessionID. The caller reads the list so that
-// construction never touches the database.
-func NewSessions(com *common.Common, editor SessionEditor, selectedSessionID string, sessions []session.Session) *Session {
+// NewSessions creates a new Session dialog listing the sessions of the first
+// page, opened on the one matching selectedSessionID. The caller reads the
+// page so that construction never touches the database; the dialog reads the
+// following pages itself as they are needed.
+func NewSessions(com *common.Common, editor SessionEditor, selectedSessionID string, first session.Page) *Session {
 	s := new(Session)
 	s.sessionsMode = sessionsModeNormal
 	s.com = com
@@ -81,8 +104,10 @@ func NewSessions(com *common.Common, editor SessionEditor, selectedSessionID str
 		MaxWidth:  defaultDialogMaxWidth,
 		MaxHeight: defaultDialogHeight,
 	})
-	s.sessions = sessions
-	for i, sess := range sessions {
+	s.sessions = first.Sessions
+	s.next = first.Next
+	s.hasMore = first.HasMore
+	for i, sess := range first.Sessions {
 		if sess.ID == selectedSessionID {
 			s.selectedSessionInx = i
 			break
@@ -93,7 +118,7 @@ func NewSessions(com *common.Common, editor SessionEditor, selectedSessionID str
 	help.Styles = com.Styles.DialogHelpStyles()
 
 	s.help = help
-	s.list = list.NewFilterableList(sessionItems(com.Styles, sessionsModeNormal, sessions...)...)
+	s.list = list.NewFilterableList(sessionItems(com.Styles, sessionsModeNormal, first.Sessions...)...)
 	s.list.Focus()
 	s.list.SetSelected(s.selectedSessionInx)
 
@@ -209,14 +234,17 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 					s.list.SelectPrev()
 				}
 				s.list.ScrollToSelected()
+				return s.loadMoreAction()
 			case key.Matches(msg, s.keyMap.Next):
 				s.list.Focus()
-				if s.list.IsSelectedLast() {
-					s.list.SelectFirst()
-				} else {
+				switch {
+				case !s.list.IsSelectedLast():
 					s.list.SelectNext()
+				case !s.hasMore:
+					s.list.SelectFirst()
 				}
 				s.list.ScrollToSelected()
+				return s.loadMoreAction()
 			case key.Matches(msg, s.keyMap.Select):
 				if item := s.list.SelectedItem(); item != nil {
 					sessionItem := item.(*SessionItem)
@@ -229,7 +257,7 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 				s.list.SetFilter(value)
 				s.list.ScrollToTop()
 				s.list.SetSelected(0)
-				return ActionCmd{cmd}
+				return ActionCmd{tea.Batch(cmd, s.maybeLoadNextPage())}
 			}
 		}
 	}
@@ -417,6 +445,55 @@ func (s *Session) isCurrentSessionBusy() bool {
 	}
 
 	return s.editor.AgentIsSessionBusy(sessionItem.ID())
+}
+
+// loadMoreAction reads the next page when the selection calls for it.
+func (s *Session) loadMoreAction() Action {
+	if cmd := s.maybeLoadNextPage(); cmd != nil {
+		return ActionCmd{cmd}
+	}
+	return nil
+}
+
+// maybeLoadNextPage reads the next page when the selection nears the end of
+// the loaded sessions. A filter searches every session, so it reads on until
+// none are left.
+func (s *Session) maybeLoadNextPage() tea.Cmd {
+	if s.input.Value() != "" || s.list.Selected() >= len(s.sessions)-sessionsPreloadMargin {
+		return s.loadNextPageCmd()
+	}
+	return nil
+}
+
+// loadNextPageCmd reads the page after the loaded sessions, unless one is
+// already being read or none is left.
+func (s *Session) loadNextPageCmd() tea.Cmd {
+	if !s.hasMore || s.loadingPage {
+		return nil
+	}
+	s.loadingPage = true
+	after := s.next
+	return func() tea.Msg {
+		page, err := s.editor.ListSessionPage(context.TODO(), after, SessionsPageSize)
+		return SessionsPageMsg{After: after, Page: page, Err: err}
+	}
+}
+
+// AppendPage adds a page read by [Session.loadNextPageCmd] to the list. It
+// returns the command that reads the page after it, if one is due.
+func (s *Session) AppendPage(msg SessionsPageMsg) tea.Cmd {
+	if !s.loadingPage || msg.After != s.next {
+		return nil
+	}
+	s.loadingPage = false
+	if msg.Err != nil {
+		return util.ReportWarn("Could not load more sessions: " + msg.Err.Error())
+	}
+	s.sessions = append(s.sessions, msg.Page.Sessions...)
+	s.next = msg.Page.Next
+	s.hasMore = msg.Page.HasMore
+	s.list.AppendItems(sessionItems(s.com.Styles, s.sessionsMode, msg.Page.Sessions...)...)
+	return s.maybeLoadNextPage()
 }
 
 // ShortHelp implements [help.KeyMap].

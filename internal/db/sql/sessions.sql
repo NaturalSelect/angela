@@ -42,7 +42,23 @@ LIMIT 1;
 SELECT *
 FROM sessions
 WHERE parent_session_id is NULL
-ORDER BY updated_at DESC;
+ORDER BY updated_at DESC, id DESC;
+
+-- name: ListSessionsHead :many
+SELECT *
+FROM sessions
+WHERE parent_session_id IS NULL
+ORDER BY updated_at DESC, id DESC
+LIMIT sqlc.arg(lim);
+
+-- name: ListSessionsAfter :many
+SELECT *
+FROM sessions
+WHERE parent_session_id IS NULL
+  AND (updated_at < sqlc.arg(after_updated_at)
+       OR (updated_at = sqlc.arg(after_updated_at) AND id < sqlc.arg(after_id)))
+ORDER BY updated_at DESC, id DESC
+LIMIT sqlc.arg(lim);
 
 -- name: ListChildSessions :many
 SELECT *

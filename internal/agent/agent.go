@@ -1000,6 +1000,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	var haltedByTool, sessionEnded bool
 	var stepStart time.Time
 	var stepGenDuration time.Duration
+	var stepTTFT time.Duration
 	sanitizedToolCalls := make(map[string]bool)
 	var toolResultWriteErr error
 	// Don't send MaxOutputTokens if 0 — some providers (e.g. LM Studio) reject it
@@ -1169,9 +1170,16 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return a.messages.Update(ctx, *currentAssistant)
 		},
 		MaxRetries: &maxRetries,
+		OnChunk: func(part fantasy.StreamPart) error {
+			if stepTTFT == 0 && !stepStart.IsZero() && isModelOutputPart(part.Type) {
+				stepTTFT = time.Since(stepStart)
+			}
+			return nil
+		},
 		OnStepStart: func(stepNumber int) error {
 			stepStart = time.Now()
 			stepGenDuration = 0
+			stepTTFT = 0
 			retryAttempt = 0
 			a.setThinkingStart(ctx, call.SessionID, stepStart)
 			return nil
@@ -1211,6 +1219,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// attempts would be counted as generation time once the
 			// step's stream eventually finishes.
 			stepStart = time.Now().Add(delay)
+			stepTTFT = 0
 		},
 		OnAuthRefresh: a.authRefreshRebuilding(call, retryModel),
 		ModelProvider: func() fantasy.LanguageModel {
@@ -1325,7 +1334,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// NOTE: set after the fact rather than passed to AddFinish
 			// above, since usage is only known once fallbackStepUsage
 			// runs; see SetFinishUsage.
-			currentAssistant.SetFinishUsage(usage.OutputTokens, stepGenDuration)
+			currentAssistant.SetFinishUsage(usage.OutputTokens, stepGenDuration, stepTTFT)
 			if !estimated {
 				// Estimated usage (fallbackStepUsage) never carries real
 				// cache data, so recording it would falsely read as a 0%
@@ -1336,6 +1345,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			if stepGenDuration > 0 && usage.OutputTokens > 0 {
 				updatedSession.GenOutputTokens += usage.OutputTokens
 				updatedSession.GenDurationMs += stepGenDuration.Milliseconds()
+			}
+			if ttftMs := stepTTFT.Milliseconds(); ttftMs > 0 {
+				updatedSession.TTFTTotalMs += ttftMs
+				updatedSession.TTFTStepCount++
 			}
 			updatedSession.CacheReadTokens += usage.CacheReadTokens
 			updatedSession.CacheCreationTokens += usage.CacheCreationTokens
@@ -1901,4 +1914,20 @@ func providerRetryLogFields(err *fantasy.ProviderError, delay time.Duration) []a
 		fields = append(fields, "message", err.Message)
 	}
 	return fields
+}
+
+// isModelOutputPart reports whether a stream part is the model producing
+// output, as opposed to a keepalive, warning, source, finish, or error.
+func isModelOutputPart(t fantasy.StreamPartType) bool {
+	switch t {
+	case fantasy.StreamPartTypeTextStart,
+		fantasy.StreamPartTypeTextDelta,
+		fantasy.StreamPartTypeReasoningStart,
+		fantasy.StreamPartTypeReasoningDelta,
+		fantasy.StreamPartTypeToolInputStart,
+		fantasy.StreamPartTypeToolInputDelta,
+		fantasy.StreamPartTypeToolCall:
+		return true
+	}
+	return false
 }

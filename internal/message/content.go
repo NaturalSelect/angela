@@ -206,6 +206,11 @@ type Finish struct {
 	// tool execution time. 0 means unknown (older messages, cancellations,
 	// errors, or summary messages that never went through OnStepFinish).
 	GenDurationMs int64 `json:"gen_duration_ms,omitempty"`
+	// TTFTMs is the number of milliseconds from when the model request
+	// was sent to the first streamed model output (reasoning, text, or
+	// tool input). 0 means unknown (older messages, cancellations, errors,
+	// or summary messages that never went through OnStepFinish).
+	TTFTMs int64 `json:"ttft_ms,omitempty"`
 	// InputTokens is the step's uncached prompt token count, recorded via
 	// SetFinishCacheUsage once usage is known. Zero means the count is
 	// unknown (older messages, or steps with only estimated usage).
@@ -629,20 +634,22 @@ func (m *Message) AddFinish(reason FinishReason, message, details string) {
 	m.Parts = append(m.Parts, Finish{Reason: reason, Time: time.Now().Unix(), Message: message, Details: details})
 }
 
-// SetFinishUsage records the step's output token count and generation
-// duration on its existing Finish part. It is a no-op if the message
-// has no Finish part yet (AddFinish must run first).
+// SetFinishUsage records the step's output token count, generation
+// duration, and time to first token on its existing Finish part. It is
+// a no-op if the message has no Finish part yet (AddFinish must run
+// first).
 //
 // NOTE: kept separate from AddFinish instead of adding parameters to
 // it: AddFinish has a dozen call sites across cancellation, error, and
 // summarization paths that have no usage data to give it, and only
 // OnStepFinish (which computes usage after calling AddFinish) has this
 // data.
-func (m *Message) SetFinishUsage(outputTokens int64, genDuration time.Duration) {
+func (m *Message) SetFinishUsage(outputTokens int64, genDuration, ttft time.Duration) {
 	for i, part := range m.Parts {
 		if c, ok := part.(Finish); ok {
 			c.OutputTokens = outputTokens
 			c.GenDurationMs = genDuration.Milliseconds()
+			c.TTFTMs = ttft.Milliseconds()
 			m.Parts[i] = c
 			return
 		}

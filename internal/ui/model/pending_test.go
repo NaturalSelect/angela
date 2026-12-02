@@ -219,6 +219,14 @@ func TestFetchNotices_ShownOnTriggerAndClearedEvenWhenResultIsDropped(t *testing
 			},
 			result: cacheComputedMsg{sessionID: "elsewhere"},
 		},
+		{
+			name: "ttft",
+			info: ttftComputingInfo,
+			trigger: func(m *UI) tea.Cmd {
+				return m.handleDialogMsg(dialog.ActionShowTTFT{})
+			},
+			result: ttftComputedMsg{sessionID: "elsewhere"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -259,6 +267,7 @@ func TestFetchNotices_NoSessionShowsNoNotice(t *testing.T) {
 		},
 		"tps":   func(m *UI) tea.Cmd { return m.handleDialogMsg(dialog.ActionShowTPS{}) },
 		"cache": func(m *UI) tea.Cmd { return m.handleDialogMsg(dialog.ActionShowCache{}) },
+		"ttft":  func(m *UI) tea.Cmd { return m.handleDialogMsg(dialog.ActionShowTTFT{}) },
 	}
 
 	for name, trigger := range triggers {

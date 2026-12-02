@@ -804,6 +804,16 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.appendCacheNotice(msg.dist, msg.ok, msg.readTokens, msg.creationTokens, msg.uncachedTokens); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case ttftComputedMsg:
+		m.clearPending(ttftComputingInfo)
+		// Drop a result for a session the user has already navigated
+		// away from while the fetch was in flight.
+		if msg.sessionID != m.currentSessionID() {
+			break
+		}
+		if cmd := m.appendTTFTNotice(msg.dist, msg.ok, msg.totalMs, msg.stepCount); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case undoResultMsg:
 		cmds = append(cmds, m.handleUndoResult(msg)...)
 	case sideQuestionAnsweredMsg:
@@ -1426,6 +1436,11 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		m.dialog.CloseDialog(dialog.CommandsID)
 		if cmd := m.showCache(); cmd != nil {
 			cmds = append(cmds, m.showPending(cacheComputingInfo), cmd)
+		}
+	case dialog.ActionShowTTFT:
+		m.dialog.CloseDialog(dialog.CommandsID)
+		if cmd := m.showTTFT(); cmd != nil {
+			cmds = append(cmds, m.showPending(ttftComputingInfo), cmd)
 		}
 	case dialog.ActionSuspend:
 		m.dialog.CloseDialog(dialog.CommandsID)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -107,7 +108,7 @@ func (h *HTTPRoundTripLogger) RoundTrip(req *http.Request) (*http.Response, erro
 			"HTTP Request",
 			"method", req.Method,
 			"url", req.URL,
-			"body", bodyToString(save),
+			"body", requestBodyForLog(req.Header, save),
 		)
 	}
 
@@ -142,6 +143,21 @@ func (h *HTTPRoundTripLogger) RoundTrip(req *http.Request) (*http.Response, erro
 		)
 	}
 	return resp, nil
+}
+
+// requestBodyForLog logs an encoded request body as its size, since the
+// compressed bytes are binary and would flood the log.
+func requestBodyForLog(header http.Header, body io.ReadCloser) string {
+	encoding := header.Get("Content-Encoding")
+	if encoding == "" || strings.EqualFold(encoding, "identity") {
+		return bodyToString(body)
+	}
+	size, err := io.Copy(io.Discard, body)
+	if err != nil {
+		slog.Error("Failed to read body", "error", err)
+		return ""
+	}
+	return fmt.Sprintf("<%d bytes, Content-Encoding: %s>", size, encoding)
 }
 
 func bodyToString(body io.ReadCloser) string {

@@ -21,6 +21,7 @@ slot's `provider` field references.
 | `extra_body`           | object            | Merged verbatim into OpenAI-compatible request bodies; **not** shell-expanded |
 | `provider_options`     | object            | Provider-specific options                                       |
 | `anthropic_beta`       | object            | `{"enable": [...], "disable": [...]}` of `anthropic-beta` values to force on or off; `type: anthropic` only, see below |
+| `request_compression`  | object            | `{"encoding": "gzip\|br\|zstd\|deflate", "level": "..."}` compresses request bodies of 1 KB or more; off unless set, see below |
 | `aws_auth_refresh`     | string            | Shell command run when Bedrock credentials expire               |
 | `oauth`                | object            | OAuth2 token Angela persists after an interactive login (e.g. Copilot); not meant to be hand-written |
 | `models`               | array             | Model catalog, see below. A custom provider left with no models (listed or discovered) is skipped, except `typesafe` |
@@ -157,3 +158,50 @@ Automatic betas, each added only when its feature is configured:
 
 Anything else, such as `advisor-tool-2026-03-01`, goes in `enable`. Switch an
 automatic one off by listing it in `disable`.
+
+## `request_compression`
+
+A large conversation is resent in full on every turn, so on a slow or metered
+link the upload dominates the wait. Setting `request_compression` on a provider
+compresses each JSON request body of 1 KB or more and sends it with a
+`Content-Encoding` header. It is off unless set.
+
+```json
+{
+  "providers": {
+    "gateway": {
+      "type": "anthropic",
+      "base_url": "https://gateway.example.com",
+      "api_key": "$GATEWAY_API_KEY",
+      "request_compression": { "encoding": "br", "level": "6" }
+    }
+  }
+}
+```
+
+| Encoding  | `level`                                        | Default     |
+| --------- | ---------------------------------------------- | ----------- |
+| `gzip`    | `"1"` to `"9"`                                 | `"6"`       |
+| `br`      | `"0"` to `"11"`                                | `"4"`       |
+| `zstd`    | `"fastest"`, `"default"`, `"better"`, `"best"` | `"default"` |
+| `deflate` | `"1"` to `"9"`                                 | `"6"`       |
+
+- `level` is a string and is optional. An invalid level or an unknown
+  `encoding` makes the provider fail to build, so the error shows up when the
+  model is selected.
+- The server must be able to read the encoding you pick. A server that does not
+  usually answers `400`, which surfaces as an error. Only a `415` is treated as
+  "encoding not supported", so test a new gateway before relying on it. The
+  official Anthropic API is known to accept only `gzip`.
+- `gzip` is the most widely accepted encoding. `br` compresses a few percent
+  better and level 6 is a good size for the time. `zstd` and `deflate` are
+  rejected by some gateways, so check before choosing them.
+- It applies to `anthropic`, `openai`, `openai-compat` (and the known custom
+  types built on it) and `google` providers. `bedrock`, `openrouter`, `vercel`,
+  `azure` and the Copilot provider ignore it, log a warning and send plaintext.
+  The decision model and image generation never compress.
+- The highest-priority config layer that names `request_compression` replaces
+  it as a whole, so a higher layer's `encoding` never inherits a lower layer's
+  `level`.
+- With `options.debug` on, the request log shows
+  `<N bytes, Content-Encoding: br>` instead of the body.

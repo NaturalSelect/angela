@@ -220,6 +220,8 @@ type ProviderConfig struct {
 
 	AnthropicBeta *AnthropicBeta `json:"anthropic_beta,omitempty" jsonschema:"description=anthropic-beta header values to force on or off\\, only works with anthropic providers"`
 
+	RequestCompression *RequestCompression `json:"request_compression,omitempty" jsonschema:"description=Compress JSON request bodies; off unless set; ignored for bedrock and openrouter and vercel and azure and copilot providers"`
+
 	// Used to pass extra parameters to the provider.
 	ExtraParams map[string]string `json:"-"`
 

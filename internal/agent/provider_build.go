@@ -243,7 +243,7 @@ func hasHeader(headers map[string]string, name string) bool {
 	return false
 }
 
-func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string) (fantasy.Provider, error) {
+func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, compression *config.RequestCompression) (fantasy.Provider, error) {
 	var opts []anthropic.Option
 	var bearer string
 
@@ -279,10 +279,16 @@ func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map
 		httpClient.Transport = anthropicBearerTransport{next: httpClient.Transport}
 	}
 	opts = append(opts, anthropic.WithHTTPClient(httpClient))
+
+	compressionOpts, err := requestCompressionOptions(compression, anthropic.WithRequestCompression, anthropic.WithRequestCompressionLevel)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, compressionOpts...)
 	return anthropic.New(opts...)
 }
 
-func (f modelFactory) buildOpenaiProvider(baseURL, apiKey string, headers map[string]string, useResponses *bool) (fantasy.Provider, error) {
+func (f modelFactory) buildOpenaiProvider(baseURL, apiKey string, headers map[string]string, useResponses *bool, compression *config.RequestCompression) (fantasy.Provider, error) {
 	opts := []openai.Option{
 		openai.WithAPIKey(apiKey),
 		openai.WithUseResponsesAPI(),
@@ -312,6 +318,12 @@ func (f modelFactory) buildOpenaiProvider(baseURL, apiKey string, headers map[st
 	if baseURL := config.NormalizeBaseURL(baseURL, catwalk.TypeOpenAI); baseURL != "" {
 		opts = append(opts, openai.WithBaseURL(baseURL))
 	}
+
+	compressionOpts, err := requestCompressionOptions(compression, openai.WithRequestCompression, openai.WithRequestCompressionLevel)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, compressionOpts...)
 	return openai.New(opts...)
 }
 
@@ -345,7 +357,7 @@ func (f modelFactory) buildVercelProvider(_, apiKey string, headers map[string]s
 	return vercel.New(opts...)
 }
 
-func (f modelFactory) buildOpenaiCompatProvider(baseURL, apiKey string, headers map[string]string, extraBody map[string]any, providerID string, isSubAgent bool, useResponses *bool) (fantasy.Provider, error) {
+func (f modelFactory) buildOpenaiCompatProvider(baseURL, apiKey string, headers map[string]string, extraBody map[string]any, providerID string, isSubAgent bool, useResponses *bool, compression *config.RequestCompression) (fantasy.Provider, error) {
 	opts := []openaicompat.Option{
 		openaicompat.WithBaseURL(config.NormalizeBaseURL(baseURL, catwalk.TypeOpenAICompat)),
 		openaicompat.WithAPIKey(apiKey),
@@ -383,6 +395,12 @@ func (f modelFactory) buildOpenaiCompatProvider(baseURL, apiKey string, headers 
 	for extraKey, extraValue := range extraBody {
 		opts = append(opts, openaicompat.WithSDKOptions(openaisdk.WithJSONSet(extraKey, extraValue)))
 	}
+
+	compressionOpts, err := requestCompressionOptions(compression, openaicompat.WithRequestCompression, openaicompat.WithRequestCompressionLevel)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, compressionOpts...)
 
 	return openaicompat.New(opts...)
 }
@@ -441,7 +459,7 @@ func (f modelFactory) buildBedrockProvider(apiKey string, headers map[string]str
 	return bedrock.New(opts...)
 }
 
-func (f modelFactory) buildGoogleProvider(baseURL, apiKey string, headers map[string]string) (fantasy.Provider, error) {
+func (f modelFactory) buildGoogleProvider(baseURL, apiKey string, headers map[string]string, compression *config.RequestCompression) (fantasy.Provider, error) {
 	opts := []google.Option{
 		google.WithBaseURL(baseURL),
 		google.WithGeminiAPIKey(apiKey),
@@ -454,10 +472,16 @@ func (f modelFactory) buildGoogleProvider(baseURL, apiKey string, headers map[st
 	if len(headers) > 0 {
 		opts = append(opts, google.WithHeaders(headers))
 	}
+
+	compressionOpts, err := requestCompressionOptions(compression, google.WithRequestCompression, google.WithRequestCompressionLevel)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, compressionOpts...)
 	return google.New(opts...)
 }
 
-func (f modelFactory) buildGoogleVertexProvider(headers map[string]string, options map[string]string) (fantasy.Provider, error) {
+func (f modelFactory) buildGoogleVertexProvider(headers map[string]string, options map[string]string, compression *config.RequestCompression) (fantasy.Provider, error) {
 	opts := []google.Option{}
 	httpClient := log.NewIdleTimeoutClient()
 	if f.cfg.Config().Options.Debug {
@@ -472,6 +496,12 @@ func (f modelFactory) buildGoogleVertexProvider(headers map[string]string, optio
 	location := options["location"]
 
 	opts = append(opts, google.WithVertex(project, location))
+
+	compressionOpts, err := requestCompressionOptions(compression, google.WithRequestCompression, google.WithRequestCompressionLevel)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, compressionOpts...)
 
 	return google.New(opts...)
 }
@@ -488,19 +518,20 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 
 	apiKey, _ := f.cfg.ProviderFieldResolver(providerCfg.ID, "api_key").ResolveValue(providerCfg.APIKey)
 	baseURL, _ := f.cfg.ProviderFieldResolver(providerCfg.ID, "base_url").ResolveValue(providerCfg.BaseURL)
+	compression := requestCompressionFor(providerCfg)
 
 	switch providerCfg.ID {
 	case string(catwalk.InferenceProviderOpenCodeGo), string(catwalk.InferenceProviderOpenCodeZen):
 		if opencodeMessagesModels[model.ID] {
-			return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID)
+			return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, compression)
 		}
 	}
 
 	switch providerCfg.Type {
 	case openai.Name:
-		return f.buildOpenaiProvider(baseURL, apiKey, headers, effectiveUseResponses(providerCfg, model))
+		return f.buildOpenaiProvider(baseURL, apiKey, headers, effectiveUseResponses(providerCfg, model), compression)
 	case anthropic.Name:
-		return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID)
+		return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, compression)
 	case openrouter.Name:
 		return f.buildOpenrouterProvider(baseURL, apiKey, headers)
 	case vercel.Name:
@@ -510,9 +541,9 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 	case bedrock.Name:
 		return f.buildBedrockProvider(apiKey, headers, providerCfg.ID)
 	case google.Name:
-		return f.buildGoogleProvider(baseURL, apiKey, headers)
+		return f.buildGoogleProvider(baseURL, apiKey, headers, compression)
 	case "google-vertex":
-		return f.buildGoogleVertexProvider(headers, providerCfg.ExtraParams)
+		return f.buildGoogleVertexProvider(headers, providerCfg.ExtraParams, compression)
 	case openaicompat.Name:
 		switch providerCfg.ID {
 		case string(catwalk.InferenceProviderZAI):
@@ -524,12 +555,12 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 			}
 			providerCfg.ExtraBody["tool_stream"] = true
 		}
-		return f.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, isSubAgent, effectiveUseResponses(providerCfg, model))
+		return f.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, isSubAgent, effectiveUseResponses(providerCfg, model), compression)
 	default:
 		// Known custom providers (litellm, ollama, omlx) are
 		// openai-compat under the hood.
 		if discover.IsKnownCustomProvider(string(providerCfg.Type)) {
-			return f.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, isSubAgent, effectiveUseResponses(providerCfg, model))
+			return f.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, isSubAgent, effectiveUseResponses(providerCfg, model), compression)
 		}
 		return nil, fmt.Errorf("provider type not supported: %q", providerCfg.Type)
 	}

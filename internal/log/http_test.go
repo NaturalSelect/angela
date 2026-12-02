@@ -1,6 +1,9 @@
 package log
 
 import (
+	"bytes"
+	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -192,4 +195,40 @@ func TestFormatHeaders(t *testing.T) {
 	if formatted["User-Agent"][0] != "test-agent" {
 		t.Error("User-Agent header should be preserved")
 	}
+}
+
+// TestHTTPRoundTripLoggerSummarizesEncodedBody is not parallel because it
+// swaps the default logger.
+func TestHTTPRoundTripLoggerSummarizesEncodedBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
+
+	send := func(body, encoding string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, strings.NewReader(body))
+		require.NoError(t, err)
+		if encoding != "" {
+			req.Header.Set("Content-Encoding", encoding)
+		}
+		resp, err := NewHTTPClient().Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+	}
+
+	payload := "\x1f\x8bsecret-binary-payload"
+	send(payload, "gzip")
+	require.Contains(t, logs.String(), fmt.Sprintf("<%d bytes, Content-Encoding: gzip>", len(payload)))
+	require.NotContains(t, logs.String(), "secret-binary-payload")
+
+	logs.Reset()
+	send(`{"plain":"body"}`, "")
+	require.Contains(t, logs.String(), `plain`)
+	require.NotContains(t, logs.String(), "Content-Encoding")
 }

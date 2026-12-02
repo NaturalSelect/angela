@@ -64,7 +64,8 @@ func (f modelFactory) buildDecisionModel(ctx context.Context, model config.Selec
 	var provider fantasy.Provider
 	switch providerCfg.Type {
 	case google.Name:
-		provider, err = f.buildGoogleProvider(baseURL, apiKey, headers)
+		// NOTE: Decision calls are tiny, so request_compression is not applied.
+		provider, err = f.buildGoogleProvider(baseURL, apiKey, headers, nil)
 	case config.ProviderTypeTypeSafe:
 		opts := []typesafe.Option{
 			typesafe.WithAPIKey(apiKey),

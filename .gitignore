@@ -54,3 +54,5 @@ manpages/
 completions/angela.*sh
 .prettierignore
 .task
+
+.angela.json

@@ -1213,10 +1213,12 @@ func (c *Config) ensureTUI() *TUIOptions {
 	return c.Options.TUI
 }
 
+// NOTE: Decision-only providers have no chat models, so they are never
+// chat provider candidates.
 func (c *Config) EnabledProviders() []ProviderConfig {
 	var enabled []ProviderConfig
 	for p := range c.Providers.Seq() {
-		if !p.Disable {
+		if !p.Disable && !p.IsDecisionOnly() {
 			enabled = append(enabled, p)
 		}
 	}

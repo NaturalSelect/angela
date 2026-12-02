@@ -49,11 +49,7 @@ func (f *FilterableList) SetItems(items ...FilterableItem) {
 // AppendItems appends items to the list and updates the filtered items.
 func (f *FilterableList) AppendItems(items ...FilterableItem) {
 	f.items = append(f.items, items...)
-	itms := make([]Item, len(f.items))
-	for i, item := range f.items {
-		itms[i] = item
-	}
-	f.List.SetItems(itms...)
+	f.List.SetItems(f.FilteredItems()...)
 }
 
 // PrependItems prepends items to the list and updates the filtered items.

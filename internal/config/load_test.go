@@ -766,6 +766,19 @@ func TestConfig_EnabledProviders(t *testing.T) {
 		enabled := cfg.EnabledProviders()
 		require.Len(t, enabled, 0)
 	})
+
+	t.Run("decision-only providers are not chat candidates", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"openai": {ID: "openai", APIKey: "key1"},
+				"ts":     {ID: "ts", Type: ProviderTypeTypeSafe, APIKey: "key2"},
+			}),
+		}
+
+		enabled := cfg.EnabledProviders()
+		require.Len(t, enabled, 1)
+		require.Equal(t, "openai", enabled[0].ID)
+	})
 }
 
 func TestConfig_IsConfigured(t *testing.T) {
@@ -804,6 +817,16 @@ func TestConfig_IsConfigured(t *testing.T) {
 					APIKey:  "key2",
 					Disable: true,
 				},
+			}),
+		}
+
+		require.False(t, cfg.IsConfigured())
+	})
+
+	t.Run("returns false when only a decision-only provider exists", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"ts": {ID: "ts", Type: ProviderTypeTypeSafe, APIKey: "key1"},
 			}),
 		}
 
@@ -1586,6 +1609,48 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		require.Equal(t, "model", small.Model)
 		require.Equal(t, "custom", small.Provider)
 		require.Equal(t, int64(600), cfg.GetModel(small.Provider, small.Model).DefaultMaxTokens)
+	})
+
+	t.Run("should skip a decision-only provider that sorts first", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"ts": {Type: ProviderTypeTypeSafe, APIKey: "test-key"},
+				"vllm": {
+					Type:    catwalk.TypeOpenAICompat,
+					APIKey:  "test-key",
+					BaseURL: "https://api.vllm.com/v1",
+					Models: []ProviderModel{
+						{Model: catwalk.Model{ID: "model", DefaultMaxTokens: 600}},
+					},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		require.NoError(t, err)
+
+		large, small, err := cfg.defaultModelSelection(nil)
+		require.NoError(t, err)
+		require.Equal(t, SelectedModel{Provider: "vllm", Model: "model"}, large)
+		require.Equal(t, SelectedModel{Provider: "vllm", Model: "model"}, small)
+	})
+
+	t.Run("should report no providers when only a decision-only provider exists", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"ts": {Type: ProviderTypeTypeSafe, APIKey: "test-key"},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		require.NoError(t, err)
+
+		_, _, err = cfg.defaultModelSelection(nil)
+		require.ErrorContains(t, err, "no providers configured")
 	})
 
 	t.Run("should fail if no model configured", func(t *testing.T) {

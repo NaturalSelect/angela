@@ -127,6 +127,20 @@ func TestFilterableList_AppendItems(t *testing.T) {
 	require.Equal(t, "b", f.items[1].(*filterItem).id)
 }
 
+func TestFilterableList_AppendItems_KeepsTheFilter(t *testing.T) {
+	t.Parallel()
+
+	f := NewFilterableList(newFilterItem("a1", "alpha"), newFilterItem("b2", "beta"))
+	f.SetSize(40, 10)
+	f.SetFilter("beta")
+	require.Equal(t, []string{"b2"}, filterItemIDs(f.List.items))
+
+	f.AppendItems(newFilterItem("a3", "alpha"), newFilterItem("b4", "beta"))
+
+	require.Len(t, f.items, 4)
+	require.ElementsMatch(t, []string{"b2", "b4"}, filterItemIDs(f.List.items))
+}
+
 func TestFilterableList_PrependItems(t *testing.T) {
 	t.Parallel()
 

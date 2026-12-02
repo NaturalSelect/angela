@@ -28,7 +28,8 @@ directory. `<id>` can be a UUID, a full hash, or a unique hash prefix (an
 ambiguous prefix is rejected with the list of matches). `list` shows only
 top-level sessions (sub-agent and branch sessions are hidden) and only the 50
 most recently updated ones, with a note on stderr when older ones were left
-out; pass `--all` to list every session. `--json` follows the same limit.
+out; pass `--all` to list every session. `--json` always lists every session,
+so a script gets the full array without `--all`.
 
 ## Regenerating a Title
 
@@ -143,8 +144,7 @@ angela run --session abc123 --yolo "apply the suggested refactor"
 ### List sessions as JSON for scripting
 
 ```bash
-angela session list --json
-angela session list --all --json   # every session, not just the 50 most recent
+angela session list --json   # every session, never truncated
 ```
 
 ## Troubleshooting
@@ -158,7 +158,8 @@ entries, or check `angela logs` for what was refused.
 drop one.
 
 **Can't find an older session in `angela session list`** — the list stops at
-the 50 most recently updated sessions. Add `--all`.
+the 50 most recently updated sessions. Add `--all`, or use `--json`, which
+always lists every session.
 
 **Can't find a session created by a sub-agent** — `angela session list`
 hides sub-agent and branch sessions. Their IDs have the form

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -456,19 +457,16 @@ func TestRunSessionList_DefaultsToTheMostRecentSessions(t *testing.T) {
 	seedPinnedSessions(t, dataDir, sessionListRecentLimit+5)
 
 	cmd := newSessionRunCmd(t, dataDir)
-	sessionListJSON = true
-	defer func() { sessionListJSON = false }()
-	var stdout, stderr bytes.Buffer
-	cmd.SetOut(&stdout)
+	var stderr bytes.Buffer
 	cmd.SetErr(&stderr)
+	getOutput := swapStdoutPipe(t)
 
 	require.NoError(t, runSessionList(cmd, nil))
 
-	var out []sessionJSON
-	require.NoError(t, json.Unmarshal(stdout.Bytes(), &out))
-	require.Len(t, out, sessionListRecentLimit)
-	require.Equal(t, "Session 055", out[0].Title)
-	require.Equal(t, "Session 006", out[len(out)-1].Title)
+	lines := strings.Split(strings.TrimSpace(getOutput()), "\n")
+	require.Len(t, lines, sessionListRecentLimit)
+	require.Contains(t, lines[0], "Session 055")
+	require.Contains(t, lines[len(lines)-1], "Session 006")
 	require.Contains(t, stderr.String(), "--all")
 }
 
@@ -478,25 +476,23 @@ func TestRunSessionList_AllListsEverySession(t *testing.T) {
 	seedPinnedSessions(t, dataDir, sessionListRecentLimit+5)
 
 	cmd := newSessionRunCmd(t, dataDir)
-	sessionListJSON = true
 	sessionListAll = true
-	defer func() { sessionListJSON, sessionListAll = false, false }()
-	var stdout, stderr bytes.Buffer
-	cmd.SetOut(&stdout)
+	defer func() { sessionListAll = false }()
+	var stderr bytes.Buffer
 	cmd.SetErr(&stderr)
+	getOutput := swapStdoutPipe(t)
 
 	require.NoError(t, runSessionList(cmd, nil))
 
-	var out []sessionJSON
-	require.NoError(t, json.Unmarshal(stdout.Bytes(), &out))
-	require.Len(t, out, sessionListRecentLimit+5)
+	lines := strings.Split(strings.TrimSpace(getOutput()), "\n")
+	require.Len(t, lines, sessionListRecentLimit+5)
 	require.Empty(t, stderr.String())
 }
 
-func TestRunSessionList_NoHintWhenEverySessionFits(t *testing.T) {
+func TestRunSessionList_JSONListsEverySession(t *testing.T) {
 	isolateSessionEnv(t)
 	dataDir := t.TempDir()
-	seedPinnedSessions(t, dataDir, sessionListRecentLimit)
+	seedPinnedSessions(t, dataDir, sessionListRecentLimit+5)
 
 	cmd := newSessionRunCmd(t, dataDir)
 	sessionListJSON = true
@@ -509,7 +505,26 @@ func TestRunSessionList_NoHintWhenEverySessionFits(t *testing.T) {
 
 	var out []sessionJSON
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &out))
-	require.Len(t, out, sessionListRecentLimit)
+	require.Len(t, out, sessionListRecentLimit+5)
+	require.Equal(t, "Session 055", out[0].Title)
+	require.Equal(t, "Session 001", out[len(out)-1].Title)
+	require.Empty(t, stderr.String())
+}
+
+func TestRunSessionList_NoHintWhenEverySessionFits(t *testing.T) {
+	isolateSessionEnv(t)
+	dataDir := t.TempDir()
+	seedPinnedSessions(t, dataDir, sessionListRecentLimit)
+
+	cmd := newSessionRunCmd(t, dataDir)
+	var stderr bytes.Buffer
+	cmd.SetErr(&stderr)
+	getOutput := swapStdoutPipe(t)
+
+	require.NoError(t, runSessionList(cmd, nil))
+
+	lines := strings.Split(strings.TrimSpace(getOutput()), "\n")
+	require.Len(t, lines, sessionListRecentLimit)
 	require.Empty(t, stderr.String())
 }
 

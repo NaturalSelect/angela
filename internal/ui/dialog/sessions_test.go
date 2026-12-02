@@ -269,6 +269,36 @@ func TestSessions_Paging_FilterReadsEveryPage(t *testing.T) {
 	require.Len(t, visibleSessionIDs(d), 7)
 }
 
+// TestSessions_Paging_FilterSurvivesAnAppendedPage verifies a page that
+// arrives under a filter shows only the sessions that match it, so the
+// highlighted session is still one the user typed for.
+func TestSessions_Paging_FilterSurvivesAnAppendedPage(t *testing.T) {
+	t.Parallel()
+
+	first := pageOf([]session.Session{
+		{ID: "a1", Title: "alpha"},
+		{ID: "b2", Title: "beta"},
+		{ID: "g3", Title: "gamma"},
+	}, true)
+	d, _ := newTestSessionsPage(t, first, "a1")
+	for _, r := range "beta" {
+		d.HandleMsg(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	require.Equal(t, []string{"b2"}, visibleSessionIDs(d))
+
+	second := pageOf([]session.Session{
+		{ID: "a4", Title: "alpha two"},
+		{ID: "b5", Title: "big eta"},
+	}, false)
+	require.Nil(t, d.AppendPage(SessionsPageMsg{After: first.Next, Page: second}))
+
+	require.Equal(t, []string{"b2", "b5"}, visibleSessionIDs(d))
+	require.Equal(t, 2, d.list.Len(), "the list must keep showing only what the filter matches")
+	resp, ok := d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}).(ActionSelectSession)
+	require.True(t, ok)
+	require.Equal(t, "b2", resp.Session.ID)
+}
+
 // TestSessions_Paging_DropsStalePages verifies a page that no longer matches
 // the one asked for does not change the list.
 func TestSessions_Paging_DropsStalePages(t *testing.T) {

@@ -56,7 +56,7 @@ var sessionListCmd = &cobra.Command{
 	Use:     "list",
 	Aliases: []string{"ls"},
 	Short:   "List recent sessions",
-	Long:    "List the most recently updated sessions, 50 at most. Use --all to list every session. Use --json for machine-readable output.",
+	Long:    "List the most recently updated sessions, 50 at most. Use --all to list every session. Use --json for machine-readable output, which always lists every session.",
 	RunE:    runSessionList,
 }
 
@@ -101,7 +101,7 @@ var sessionExportCmd = &cobra.Command{
 }
 
 func init() {
-	sessionListCmd.Flags().BoolVar(&sessionListJSON, "json", false, "output in JSON format")
+	sessionListCmd.Flags().BoolVar(&sessionListJSON, "json", false, "output in JSON format, listing every session")
 	sessionListCmd.Flags().BoolVar(&sessionListAll, "all", false, "list every session instead of the most recently updated ones")
 	sessionShowCmd.Flags().BoolVar(&sessionShowJSON, "json", false, "output in JSON format")
 	sessionLastCmd.Flags().BoolVar(&sessionLastJSON, "json", false, "output in JSON format")
@@ -165,7 +165,6 @@ func runSessionList(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("failed to list sessions: %w", err)
 	}
 	if hasMore {
-		// NOTE: The hint goes to stderr so it cannot corrupt --json output.
 		fmt.Fprintf(cmd.ErrOrStderr(), "Showing the %d most recently updated sessions; pass --all to list every one.\n", sessionListRecentLimit)
 	}
 	if sessionListJSON {
@@ -215,11 +214,13 @@ func runSessionList(cmd *cobra.Command, _ []string) error {
 	return writeErr
 }
 
-// listSessionsForCommand returns every session with --all and the most
-// recently updated ones otherwise. hasMore reports whether older sessions
-// were left out.
+// listSessionsForCommand returns every session with --all or --json and the
+// most recently updated ones otherwise. hasMore reports whether older
+// sessions were left out.
 func listSessionsForCommand(ctx context.Context, sessions session.Service) (list []session.Session, hasMore bool, err error) {
-	if sessionListAll {
+	// NOTE: Scripts parse the --json array as the full list, so it is never
+	// truncated.
+	if sessionListAll || sessionListJSON {
 		list, err = sessions.List(ctx)
 		return list, false, err
 	}

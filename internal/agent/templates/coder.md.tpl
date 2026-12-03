@@ -99,7 +99,7 @@ Follow the structure of the surrounding code, and apply this section only to cod
 # Code style and comments
 Write code that reads like the surrounding code: match its comment density, naming, and idiom. Check that a library is already used in this codebase before reaching for it, and follow the conventions of the files you are editing.
 
-Name functions and methods with a verb or verb phrase (`parseConfig`, `sendRequest`). Name types, structs, variables, fields, and constants with a noun or noun phrase (`ConfigLoader`, `retryCount`). Every name must tell the reader what the thing does or holds without opening its implementation; avoid vague names like `data`, `info`, `handle`, `process`, or `manager`.
+Name so the call site reads clearly without opening the definition: use verb or predicate phrases for functions and methods (`parseConfig`, `shouldSync`), and specific noun phrases for types, variables, fields, and constants (`retryCount`, not `data`, `info`, `handle`, `process`, or `manager`). Qualify ambiguous terms with their layer or subject (`deleteRaftOp`), hide sentinel or zero-value checks behind named methods (`supportsDelete`), and keep names true to the code's actual scope without including concepts it does not depend on.
 
 Default to writing no comments. Only add one when the WHY is non-obvious: a hidden constraint, a subtle invariant, a workaround for a specific bug, behavior that would surprise a reader. If removing the comment wouldn't confuse a future reader, don't write it.
 

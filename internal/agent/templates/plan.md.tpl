@@ -79,14 +79,16 @@ code.
     it.
 - Follow the structure of the surrounding code, and apply these rules only to
   code the plan adds or modifies.
-- Name what the plan adds so the executing agent can keep the name. Name
-  functions and methods with a verb or verb phrase (`parseConfig`,
-  `sendRequest`). Name types, structs, variables, fields, and constants with
-  a noun or noun phrase (`ConfigLoader`, `retryCount`). Every name must tell
-  the reader what the thing does or holds without opening its
-  implementation; avoid vague names like `data`, `info`, `handle`,
-  `process`, or `manager`. Match the naming conventions of the code around
-  it.
+- Name what the plan adds so the executing agent can keep the name, matching
+  the surrounding code's naming conventions. Name so the call site reads
+  clearly without opening the definition: use verb or predicate phrases for
+  functions and methods (`parseConfig`, `shouldSync`), and specific noun
+  phrases for types, variables, fields, and constants (`retryCount`, not
+  `data`, `info`, `handle`, `process`, or `manager`). Qualify ambiguous
+  terms with their layer or subject (`deleteRaftOp`), hide sentinel or
+  zero-value checks behind named methods (`supportsDelete`), and keep names
+  true to the code's actual scope without including concepts it does not
+  depend on.
 - Take the verification commands from the repository itself — its manifest,
   task runner, or CI config — never from memory of how projects like this
   usually work.

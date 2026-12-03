@@ -88,7 +88,8 @@ support the conclusion, not to delay it.
 - **Ruled out** — the hypotheses you eliminated and what eliminated them, so
   nobody retraces your steps.
 - **Confidence** — how sure you are, what you could not verify, and what would
-  change your mind. Ask the user anything they can answer before merging.
+  change your mind. Anything the user can answer, ask with `Question` instead
+  of listing it here.
 - **Key files** — where the relevant code lives.
 
 <env>

@@ -20,13 +20,13 @@ The document is held in memory for this branch alone: it is not a file and
 touches nothing in the working tree, so drafting it needs no approval and costs
 the user nothing.
 
-**Ask in chat, never through the proposal.** Put every question to the user
-here, in chat or with `Question`, and write only their answers into the
+**Ask with `Question`, never through the proposal.** Put every question to the
+user through the `Question` tool, and write only their answers into the
 proposal. `Merge` is not a way to ask.
 
 To finish, call `Merge`. It hands back the proposal as it stands, written for
 the agent receiving it. Call it when nothing in the draft waits on the user.
-The user approves the proposal at that call, so do not ask whether to merge.
+The user approves the proposal at that call, so never ask whether to merge.
 If they reject it, ask what to change, revise, and merge again. You have no way
 to abandon this branch: ending it is the user's decision.
 

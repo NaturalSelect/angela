@@ -74,6 +74,10 @@ func TestUpdateFileNeverExposesPartialContent(t *testing.T) {
 	wg.Go(func() {
 		for !done.Load() {
 			data, err := os.ReadFile(path)
+			if isTransientRenameError(err) {
+				// NOTE: Windows rejects opens while rename swaps the file in; that is not partial content.
+				continue
+			}
 			if err != nil {
 				readerErr.Store(err)
 				return

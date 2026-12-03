@@ -50,15 +50,6 @@ func (m *UI) commitStagedChanges(sessionID string) tea.Cmd {
 
 // handleCommit handles dialog.ActionCommit.
 func (m *UI) handleCommit(msg dialog.ActionCommit) tea.Cmd {
-	var cmds []tea.Cmd
-	// Session-scoped, matching ActionSummarize: committing while a
-	// turn is running risks capturing a half-finished edit.
-	// NOTE: With no session yet (empty ID) there is no turn to wait on.
-	if msg.SessionID != "" && m.com.Workspace.AgentIsSessionBusy(msg.SessionID) {
-		cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before committing..."))
-		return tea.Batch(cmds...)
-	}
-	cmds = append(cmds, m.commitStagedChanges(msg.SessionID))
 	m.dialog.CloseDialog(dialog.CommandsID)
-	return tea.Batch(cmds...)
+	return m.commitStagedChanges(msg.SessionID)
 }

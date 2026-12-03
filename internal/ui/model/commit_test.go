@@ -254,32 +254,40 @@ func TestWorkspaceGit_MultilineCommitMessage(t *testing.T) {
 	require.Equal(t, message, literal, "the embedded terminator and command must reach git as literal message text")
 }
 
-// TestCommitRefusesBusySession mirrors TestSummarizeRefusesItsOwnSessionBusy
-// for the /commit dispatch gate: committing while a turn is running
-// risks capturing a half-finished edit, so a busy session must be
-// refused before touching the workspace at all.
-func TestCommitRefusesBusySession(t *testing.T) {
+// TestCommitDispatchesWhileSessionBusy verifies that /commit runs without
+// waiting on an active turn, matching /btw: it never queries
+// AgentIsSessionBusy, closes the command palette, leaves the main-turn busy
+// state intact, and completes the commit end to end.
+func TestCommitDispatchesWhileSessionBusy(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().AgentIsSessionBusy("current").Return(true)
+	expectGit(ws, "git rev-parse --is-inside-work-tree", "true", 0)
+	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", "git diff --cached --no-color", 0, nil, false).
+		Return(workspace.ShellCommandResponse{Output: "diff --git a/x b/x\n+y", ExitCode: 0}, nil)
+	ws.EXPECT().AgentGenerateCommitMessage(gomock.Any(), "current", "diff --git a/x b/x\n+y").
+		Return("fix: add y", nil)
+	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", testCommitCommand, 0, nil, false).
+		Return(workspace.ShellCommandResponse{ExitCode: 0}, nil)
 
-	m := newSummarizeGateUI(t, ws)
+	m := newHandleDialogUI(t, ws)
+	m.agentBusyCache.set(true)
+	m.sessionBusyCache.set(true)
 
 	cmd := m.handleDialogMsg(dialog.ActionCommit{SessionID: "current"})
 	require.NotNil(t, cmd)
-	msg := cmd()
+	require.False(t, m.dialog.ContainsDialog(dialog.CommandsID), "the palette must close on dispatch")
+	require.True(t, m.isAgentBusy(), "commit must not disturb the main-turn busy state")
+	require.True(t, m.isSessionBusy(), "commit must not disturb the session busy state")
 
-	info, ok := msg.(util.InfoMsg)
-	require.True(t, ok, "a busy session must report the warning message, got %T", msg)
-	require.Equal(t, util.InfoTypeWarn, info.Type)
+	msgs := collectInfoMsgs(cmd)
+	require.NotEmpty(t, msgs)
+	require.Equal(t, "Committed: fix: add y", msgs[len(msgs)-1].Msg)
 }
 
 // TestCommitWithoutSessionSkipsBusyCheck pins that /commit works from
-// the landing screen: with no session there is no turn to wait on, so
-// the busy check is never consulted (the mock has no expectation for
-// it) and the empty session ID reaches message generation unchanged.
+// the landing screen with an empty session ID.
 func TestCommitWithoutSessionSkipsBusyCheck(t *testing.T) {
 	t.Parallel()
 
@@ -293,38 +301,11 @@ func TestCommitWithoutSessionSkipsBusyCheck(t *testing.T) {
 	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", testCommitCommand, 0, nil, false).
 		Return(workspace.ShellCommandResponse{ExitCode: 0}, nil)
 
-	m := newSummarizeGateUI(t, ws)
+	m := newHandleDialogUI(t, ws)
 
 	cmd := m.handleDialogMsg(dialog.ActionCommit{SessionID: ""})
 	require.NotNil(t, cmd)
-
-	msgs := collectInfoMsgs(cmd)
-	require.NotEmpty(t, msgs)
-	require.Equal(t, "Committed: fix: add y", msgs[len(msgs)-1].Msg)
-}
-
-// TestCommitDispatchesWhenIdle mirrors
-// TestSummarizeIgnoresUnrelatedSessionBusy: an idle session's commit
-// must actually run end to end through the dialog dispatch path, not
-// just through commitStagedChanges called directly.
-func TestCommitDispatchesWhenIdle(t *testing.T) {
-	t.Parallel()
-
-	ctrl := gomock.NewController(t)
-	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().AgentIsSessionBusy("current").Return(false)
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true", 0)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", "git diff --cached --no-color", 0, nil, false).
-		Return(workspace.ShellCommandResponse{Output: "diff --git a/x b/x\n+y", ExitCode: 0}, nil)
-	ws.EXPECT().AgentGenerateCommitMessage(gomock.Any(), "current", "diff --git a/x b/x\n+y").
-		Return("fix: add y", nil)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", testCommitCommand, 0, nil, false).
-		Return(workspace.ShellCommandResponse{ExitCode: 0}, nil)
-
-	m := newSummarizeGateUI(t, ws)
-
-	cmd := m.handleDialogMsg(dialog.ActionCommit{SessionID: "current"})
-	require.NotNil(t, cmd, "an idle session's commit must be dispatched, not refused")
+	require.False(t, m.dialog.ContainsDialog(dialog.CommandsID), "the palette must close on dispatch")
 
 	msgs := collectInfoMsgs(cmd)
 	require.NotEmpty(t, msgs)

@@ -112,8 +112,8 @@ code.
   against the rules in Phase 2. Drop the ones that hide nothing or serve only
   a case that does not exist yet, and drop steps the request did not ask for.
   Rename any that break the naming rules in Phase 2.
-- If a question remains whose answer would still change the plan, ask it now.
-  The plan you merge carries no question for the user.
+- If a question remains whose answer would still change the plan, ask it now
+  with `Question`. The plan you merge carries no question for the user.
 
 ### Phase 4: Write the plan
 

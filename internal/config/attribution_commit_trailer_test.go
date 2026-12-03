@@ -28,7 +28,7 @@ func TestAttribution_CommitTrailer(t *testing.T) {
 			name:        "generated_with and assisted-by",
 			attribution: Attribution{GeneratedWith: true, TrailerStyle: TrailerStyleAssistedBy},
 			modelName:   "Claude Sonnet 5",
-			want:        "\n\nGenerated with Angela\n\nAssisted-by: Angela:Claude Sonnet 5",
+			want:        "\n\nGenerated with Angela\n\nAssisted-by: Claude Sonnet 5",
 		},
 		{
 			name:        "generated_with and co-authored-by",
@@ -53,7 +53,7 @@ func TestAttribution_CommitTrailer(t *testing.T) {
 			name:        "assisted-by only",
 			attribution: Attribution{GeneratedWith: false, TrailerStyle: TrailerStyleAssistedBy},
 			modelName:   "Claude Sonnet 5",
-			want:        "\n\nAssisted-by: Angela:Claude Sonnet 5",
+			want:        "\n\nAssisted-by: Claude Sonnet 5",
 		},
 		{
 			name:        "neither configured",

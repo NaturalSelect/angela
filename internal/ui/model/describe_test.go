@@ -319,3 +319,37 @@ func TestHandleDialogMsg_ActionDescribe_GenerationErrorIsReported(t *testing.T) 
 	require.Contains(t, info.Msg, "model unavailable")
 	require.False(t, m.dialog.ContainsDialog(dialog.ViewerID))
 }
+
+// TestHandleDialogMsg_ActionDescribe_RunsWhileSessionBusy pins that /describe
+// runs without waiting on an active turn, matching /btw: neither opening the
+// arguments form nor generating the description queries AgentIsSessionBusy or
+// alters the main-turn busy state.
+func TestHandleDialogMsg_ActionDescribe_RunsWhileSessionBusy(t *testing.T) {
+	t.Parallel()
+
+	ws := NewMockWorkspace(gomock.NewController(t))
+	expectBranchChanges(ws, "main", "feature")
+	ws.EXPECT().AgentGenerateChangeDescription(gomock.Any(), "s1", "main", "feature", describeTestChanges).
+		Return("## Summary\nAdds x.", nil)
+
+	m := newHandleDialogUI(t, ws)
+	m.agentBusyCache.set(true)
+	m.sessionBusyCache.set(true)
+
+	require.Nil(t, m.handleDialogMsg(dialog.ActionDescribe{SessionID: "s1"}))
+	require.True(t, m.dialog.ContainsDialog(dialog.ArgumentsID))
+	require.True(t, m.isAgentBusy())
+	require.True(t, m.isSessionBusy())
+
+	m.handleDialogMsg(keyMsg("main"))
+	m.handleDialogMsg(keyMsg("down"))
+	m.handleDialogMsg(keyMsg("feature"))
+	cmd := m.handleDialogMsg(keyMsg("enter"))
+	require.False(t, m.dialog.ContainsDialog(dialog.ArgumentsID))
+	require.True(t, m.isAgentBusy(), "describe must not disturb the main-turn busy state")
+	require.True(t, m.isSessionBusy(), "describe must not disturb the session busy state")
+
+	ready, ok := workMsg(t, cmd).(describeReadyMsg)
+	require.True(t, ok, "expected the description to come back while the session is busy")
+	require.Equal(t, "## Summary\nAdds x.", ready.description)
+}

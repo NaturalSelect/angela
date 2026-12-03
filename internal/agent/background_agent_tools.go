@@ -135,6 +135,9 @@ func formatBackgroundAgent(info backgroundAgentInfo) string {
 	}
 	if info.Status == tools.BackgroundAgentRunning {
 		fmt.Fprintf(&b, "running for: %s", time.Since(info.StartedAt).Round(time.Second))
+		if info.Branch {
+			b.WriteString("\nThe user is working in this branch; it ends when they merge or abandon it.")
+		}
 	} else {
 		fmt.Fprintf(&b, "ran for: %s", info.FinishedAt.Sub(info.StartedAt).Round(time.Second))
 	}

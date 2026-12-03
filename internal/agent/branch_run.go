@@ -13,8 +13,18 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/pubsub"
+	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
+
+// forkedBranch is a branch that has been forked and announced but not yet
+// resolved.
+type forkedBranch struct {
+	Session    session.Session
+	ForkPrompt string
+	Outcome    <-chan branchOutcome
+	Background bool
+}
 
 // runBranchAgent forks the caller's conversation into a session the user
 // drives themselves, and suspends this tool call until they resolve it.
@@ -27,23 +37,43 @@ import (
 // whatever the user eventually approves through the merge tool —
 // possibly many turns later.
 func (c *coordinator) runBranchAgent(ctx context.Context, params subAgentParams) tools.Result {
-	branchSessionID := c.sessions.CreateAgentToolSessionID(params.AgentMessageID, params.ToolCallID)
-	session, err := c.sessions.CreateTaskSession(ctx, branchSessionID, params.SessionID, params.SessionTitle)
+	branch, err := c.forkBranch(ctx, params, false)
 	if err != nil {
-		return tools.FailErr("create branch session", err)
+		return tools.Fail(err.Error())
 	}
-	c.trackSubSession(ctx, session.ID, params, tools.SubSessionKindBranch, nil)
-	branchStatus := tools.SubSessionFailed
-	defer func() { c.subSessions.end(session.ID, branchStatus) }()
-	defer removeWebFetchScratch(c.cfg.Config().Options.DataDirectory, session.ID)
+	out, ok := c.awaitBranch(ctx, branch, params)
+	if !ok {
+		return tools.Fail("cancelled")
+	}
+	if out.Merged {
+		return tools.Ok(out.Payload)
+	}
+	return tools.Halt(out.Payload)
+}
 
-	c.registerSubagentRoute(session.ID, params.Resolved.ID, params.Agent)
-	c.permissions.RegisterChild(session.ID, params.SessionID)
+func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, background bool) (forkedBranch, error) {
+	branchSessionID := c.sessions.CreateAgentToolSessionID(params.AgentMessageID, params.ToolCallID)
+	sess, err := c.sessions.CreateTaskSession(ctx, branchSessionID, params.SessionID, params.SessionTitle)
+	if err != nil {
+		return forkedBranch{}, fmt.Errorf("create branch session: %w", err)
+	}
+	c.trackSubSession(ctx, sess.ID, params, tools.SubSessionKindBranch, nil)
+	forked := false
+	defer func() {
+		if forked {
+			return
+		}
+		removeWebFetchScratch(c.cfg.Config().Options.DataDirectory, sess.ID)
+		c.subSessions.end(sess.ID, tools.SubSessionFailed)
+	}()
 
-	if err := c.sessions.UpdateActiveAgent(ctx, session.ID, dispatchedState(params.Resolved.Host)); err != nil {
+	c.registerSubagentRoute(sess.ID, params.Resolved.ID, params.Agent)
+	c.permissions.RegisterChild(sess.ID, params.SessionID)
+
+	if err := c.sessions.UpdateActiveAgent(ctx, sess.ID, dispatchedState(params.Resolved.Host)); err != nil {
 		slog.Warn(
 			"Failed to record the branch agent on its session",
-			"session", session.ID,
+			"session", sess.ID,
 			"agent", params.Resolved.ID,
 			"error", err,
 		)
@@ -51,7 +81,7 @@ func (c *coordinator) runBranchAgent(ctx context.Context, params subAgentParams)
 
 	parentSession, err := c.sessions.Get(ctx, params.SessionID)
 	if err != nil {
-		return tools.FailErr("look up parent session", err)
+		return forkedBranch{}, fmt.Errorf("look up parent session: %w", err)
 	}
 
 	// Everything the caller had said and seen up to the call that forked
@@ -60,52 +90,80 @@ func (c *coordinator) runBranchAgent(ctx context.Context, params subAgentParams)
 	// When the parent was compacted, its own turns never see anything
 	// before its summary either — copying further back would hand the
 	// branch exactly the history compaction was meant to discard.
-	summaryID, err := c.messages.ForkSession(ctx, params.SessionID, session.ID, parentSession.SummaryMessageID, params.AgentMessageID)
+	summaryID, err := c.messages.ForkSession(ctx, params.SessionID, sess.ID, parentSession.SummaryMessageID, params.AgentMessageID)
 	if err != nil {
-		return tools.FailErr("fork conversation into branch", err)
+		return forkedBranch{}, fmt.Errorf("fork conversation into branch: %w", err)
 	}
-	if err := c.seedForkingStep(ctx, session.ID, params); err != nil {
-		return tools.FailErr("copy forking step into branch", err)
+	if err := c.seedForkingStep(ctx, sess.ID, params, background); err != nil {
+		return forkedBranch{}, fmt.Errorf("copy forking step into branch: %w", err)
 	}
-	copied, err := c.messages.List(ctx, session.ID)
+	copied, err := c.messages.List(ctx, sess.ID)
 	if err != nil {
-		return tools.FailErr("read forked conversation", err)
+		return forkedBranch{}, fmt.Errorf("read forked conversation: %w", err)
 	}
 	if len(copied) > 0 {
-		session.BaseMessageID = copied[len(copied)-1].ID
+		sess.BaseMessageID = copied[len(copied)-1].ID
 	}
-	if summaryID != "" || session.BaseMessageID != "" {
-		session.SummaryMessageID = summaryID
-		if session, err = c.sessions.Save(ctx, session); err != nil {
-			return tools.FailErr("record branch starting point", err)
+	if summaryID != "" || sess.BaseMessageID != "" {
+		sess.SummaryMessageID = summaryID
+		if sess, err = c.sessions.Save(ctx, sess); err != nil {
+			return forkedBranch{}, fmt.Errorf("record branch starting point: %w", err)
 		}
 	}
 
 	forkPrompt, err := renderBranchForkPrompt(branchForkPrompt{
 		ParentTitle: parentSession.Title,
 		Prompt:      params.Prompt,
+		Background:  background,
 	})
 	if err != nil {
-		return tools.FailErr("render branch prompt", err)
+		return forkedBranch{}, fmt.Errorf("render branch prompt: %w", err)
 	}
 
 	// Registered before the first turn, not after: that turn may call
 	// merge, and a merge arriving before anyone is listening must still
 	// land.
-	done := c.branches.Register(session.ID, params.SessionID)
-	defer c.branches.Forget(session.ID)
-	defer c.proposals.Discard(session.ID)
-	defer c.endBranchBackgroundAgents(session.ID)
+	suspendedParent := params.SessionID
+	if background {
+		suspendedParent = ""
+	}
+	done := c.branches.Register(sess.ID, suspendedParent)
 
 	if c.notify != nil {
 		c.notify.Publish(pubsub.CreatedEvent, notify.Notification{
 			Type:         notify.TypeBranchForked,
-			SessionID:    session.ID,
-			SessionTitle: session.Title,
+			SessionID:    sess.ID,
+			SessionTitle: sess.Title,
 		})
 	}
 
-	if err := c.startBranchTurn(ctx, session.ID, forkPrompt, params); err != nil && !errors.Is(err, context.Canceled) {
+	forked = true
+	return forkedBranch{
+		Session:    sess,
+		ForkPrompt: forkPrompt,
+		Outcome:    done,
+		Background: background,
+	}, nil
+}
+
+func (c *coordinator) awaitBranch(ctx context.Context, branch forkedBranch, params subAgentParams) (branchOutcome, bool) {
+	branchStatus := tools.SubSessionStopped
+	defer func() { c.subSessions.end(branch.Session.ID, branchStatus) }()
+	defer removeWebFetchScratch(c.cfg.Config().Options.DataDirectory, branch.Session.ID)
+	defer func() {
+		c.branches.Forget(branch.Session.ID)
+		if c.notify != nil {
+			c.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+				Type:         notify.TypeBranchEnded,
+				SessionID:    branch.Session.ID,
+				SessionTitle: branch.Session.Title,
+			})
+		}
+	}()
+	defer c.proposals.Discard(branch.Session.ID)
+	defer c.endBranchBackgroundAgents(branch.Session.ID)
+
+	if err := c.startBranchTurn(ctx, branch.Session.ID, branch.ForkPrompt, params); err != nil && !errors.Is(err, context.Canceled) {
 		// A branch only ever ends three ways: a successful merge, an
 		// explicit AbandonBranch, or its parent's own cancel, and the
 		// opening turn is no exception. Whatever it failed with here — a
@@ -117,7 +175,10 @@ func (c *coordinator) runBranchAgent(ctx context.Context, params subAgentParams)
 		// visible as its own error banner in the branch's history, for
 		// the user to retry from or give up on outright with
 		// AbandonBranch.
-		slog.Error("Branch first turn failed", "session", session.ID, "error", err)
+		slog.Error("Branch first turn failed", "session", branch.Session.ID, "error", err)
+	}
+	if branch.Background {
+		c.rollUpIdleParentCost(ctx, branch.Session.ID, params.SessionID)
 	}
 
 	select {
@@ -128,15 +189,12 @@ func (c *coordinator) runBranchAgent(ctx context.Context, params subAgentParams)
 		// way: this method's caller goes through tools.NewParallelTool,
 		// whose adapter reads ctx.Err() itself once Run returns and
 		// reports cancellation as a Go error instead of a tool result.
-		branchStatus = tools.SubSessionStopped
-		return tools.Fail("cancelled")
-	case out := <-done:
+		return branchOutcome{}, false
+	case out := <-branch.Outcome:
 		if out.Merged {
 			branchStatus = tools.SubSessionCompleted
-			return tools.Ok(out.Payload)
 		}
-		branchStatus = tools.SubSessionStopped
-		return tools.Halt(out.Payload)
+		return out, true
 	}
 }
 
@@ -144,8 +202,9 @@ func (c *coordinator) runBranchAgent(ctx context.Context, params subAgentParams)
 // results belong to the conversation that made the calls, which is still
 // waiting on them, so the branch only learns that they exist.
 const (
-	forkSelfPlaceholder    = "This call forked the branch you are in. The conversation that made it is suspended, waiting on this branch."
-	forkSiblingPlaceholder = "This call ran in the conversation this branch was forked from. Its result was not carried over."
+	forkSelfPlaceholder           = "This call forked the branch you are in. The conversation that made it is suspended, waiting on this branch."
+	forkSelfBackgroundPlaceholder = "This call forked the branch you are in, in the background. The conversation that made it keeps working and receives your merged proposal as a notification."
+	forkSiblingPlaceholder        = "This call ran in the conversation this branch was forked from. Its result was not carried over."
 )
 
 // seedForkingStep appends the step that forked the branch to the branch's
@@ -162,7 +221,7 @@ const (
 // whole step has streamed in, but the debounced write may not have landed. A
 // step with no tool calls cannot have dispatched this branch, so it is left
 // out and the branch starts as it did before this step was copied.
-func (c *coordinator) seedForkingStep(ctx context.Context, branchSessionID string, params subAgentParams) error {
+func (c *coordinator) seedForkingStep(ctx context.Context, branchSessionID string, params subAgentParams, background bool) error {
 	if err := c.messages.Flush(ctx, params.AgentMessageID); err != nil {
 		return fmt.Errorf("flush forking message: %w", err)
 	}
@@ -200,7 +259,11 @@ func (c *coordinator) seedForkingStep(ctx context.Context, branchSessionID strin
 			Content:    forkSiblingPlaceholder,
 		}
 		if call.ID == params.ToolCallID {
-			result.Content = forkSelfPlaceholder
+			if background {
+				result.Content = forkSelfBackgroundPlaceholder
+			} else {
+				result.Content = forkSelfPlaceholder
+			}
 		}
 		// NOTE: The marker is only read from Agent results, and other tools
 		// keep metadata of their own shape, so only Agent calls get it.

@@ -9,15 +9,16 @@ type branchOutcome struct {
 	Payload string
 }
 
-// branchWaiter is a single suspended dispatch. parentSessionID is what lets a
-// cancel arriving on the parent find the branch it is blocked on.
+// branchWaiter is a single active branch rendezvous. suspendedSessionID is
+// the session whose tool call is blocked on this branch; empty for a
+// background branch, which blocks nobody.
 type branchWaiter struct {
-	parentSessionID string
-	out             chan branchOutcome
+	suspendedSessionID string
+	out                chan branchOutcome
 }
 
-// branchController is the rendezvous between a suspended parent tool call and
-// the branch session that will resolve it.
+// branchController is the rendezvous between a parent dispatch and the branch
+// session that will resolve it.
 //
 // It is deliberately in-memory only. A suspended tool call cannot survive a
 // restart either, and preparePrompt already synthesizes a result for the
@@ -32,13 +33,14 @@ func newBranchController() *branchController {
 }
 
 // Register opens the rendezvous for a branch session and returns the channel
-// its dispatch should wait on. The buffer of one is what makes Signal
-// non-blocking, which in turn lets the branch's very first turn merge before
-// anyone is reading.
-func (b *branchController) Register(branchSessionID, parentSessionID string) <-chan branchOutcome {
+// its dispatch should wait on. suspendedSessionID is the session whose tool
+// call is blocked on this branch; empty for a background branch, which blocks
+// nobody. The buffer of one is what makes Signal non-blocking, which in turn
+// lets the branch's very first turn merge before anyone is reading.
+func (b *branchController) Register(branchSessionID, suspendedSessionID string) <-chan branchOutcome {
 	w := &branchWaiter{
-		parentSessionID: parentSessionID,
-		out:             make(chan branchOutcome, 1),
+		suspendedSessionID: suspendedSessionID,
+		out:                make(chan branchOutcome, 1),
 	}
 	b.waiters.Set(branchSessionID, w)
 	return w.out
@@ -66,21 +68,25 @@ func (b *branchController) Signal(branchSessionID string, out branchOutcome) boo
 	return true
 }
 
-// Waiting reports whether a session is a branch with a parent still suspended
-// on it.
+// Waiting reports whether a session is an active branch waiting to be
+// resolved.
 func (b *branchController) Waiting(branchSessionID string) bool {
 	_, ok := b.waiters.Get(branchSessionID)
 	return ok
 }
 
 // branchesOf lists the branch session IDs still suspending the given parent.
-// It only reads the rendezvous; what a cancel reaching through this list
-// goes on to do with each one is interruptBranchTree's decision, not this
-// lookup's.
+// Background branches register an empty suspendedSessionID, so they are never
+// returned here. It only reads the rendezvous; what a cancel reaching through
+// this list goes on to do with each one is interruptBranchTree's decision, not
+// this lookup's.
 func (b *branchController) branchesOf(parentSessionID string) []string {
+	if parentSessionID == "" {
+		return nil
+	}
 	var ids []string
 	for branchSessionID, w := range b.waiters.Seq2() {
-		if w.parentSessionID == parentSessionID {
+		if w.suspendedSessionID == parentSessionID {
 			ids = append(ids, branchSessionID)
 		}
 	}

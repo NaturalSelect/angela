@@ -197,3 +197,47 @@ func TestOrdinaryAgentHeaderCarriesNoBackgroundTag(t *testing.T) {
 
 	require.NotContains(t, ansi.Strip(item.Render(100)), "background")
 }
+
+func TestBackgroundBranchHeaderShowsWaitingMergedAndNotMerged(t *testing.T) {
+	t.Parallel()
+
+	meta, err := json.Marshal(agenttools.AgentResponseMetadata{
+		Background: true,
+		Branch:     true,
+		AgentID:    testBackgroundAgentID,
+	})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		outcome agenttools.BackgroundAgentStatus
+		want    string
+	}{
+		{"waiting", "", "· branch · waiting for you"},
+		{"merged", agenttools.BackgroundAgentCompleted, "· branch merged"},
+		{"not merged", agenttools.BackgroundAgentStopped, "· branch not merged"},
+		{"failed", agenttools.BackgroundAgentFailed, "· branch failed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			sty := styles.CharmtonePantera()
+			item := NewAgentToolMessageItem(&sty, message.ToolCall{
+				ID:       "agent-1",
+				Name:     toolnames.Agent,
+				Input:    `{"subagent_type":"plan","description":"plan the fix","run_in_background":true}`,
+				Finished: true,
+			}, &message.ToolResult{
+				ToolCallID: "agent-1",
+				Content:    agenttools.BackgroundBranchLaunchReceipt(testBackgroundAgentID),
+				Metadata:   string(meta),
+			}, false)
+			if tt.outcome != "" {
+				item.SetBackgroundOutcome(tt.outcome)
+			}
+
+			out := ansi.Strip(item.Render(120))
+			require.Contains(t, out, tt.want)
+		})
+	}
+}

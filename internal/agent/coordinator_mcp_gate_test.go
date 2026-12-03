@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/stretchr/testify/require"
@@ -76,6 +77,7 @@ func newHermeticTestCoordinator(t *testing.T, interactive, trusted bool) *coordi
 		filetracker:    *env.filetracker,
 		subagents:      newSubagentRegistry(),
 		branches:       newBranchController(),
+		proposals:      tools.NewProposalStore(),
 		subagentRoutes: csync.NewMap[string, subagentRoute](),
 		interactive:    interactive,
 	}

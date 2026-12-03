@@ -12,9 +12,11 @@ import (
 	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
 
+	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
 
@@ -601,10 +603,10 @@ func TestStopAllOnANilRegistryDoesNothing(t *testing.T) {
 	require.NotPanics(t, func() { r.stopAll("branch") })
 }
 
-// A branch agent's own run_in_background is refused before anything is
-// built, whoever asks: the branch hands the conversation to the user, so
-// there is nothing to run behind their back.
-func TestDispatchingABranchInTheBackgroundIsRefusedWithoutDispatching(t *testing.T) {
+// A branch agent accepts run_in_background both from the top-level
+// conversation and from another branch: it forks immediately, returns a
+// receipt with Branch: true metadata, and registers a running entry.
+func TestDispatchingABranchInTheBackgroundReturnsAReceiptAndRegistersIt(t *testing.T) {
 	coord := newBackgroundTestCoordinator(t)
 	branch := callerLike(coord, config.AgentModeBranch, nil)
 	primary := callerLike(coord, config.AgentModePrimary, nil)
@@ -619,25 +621,42 @@ func TestDispatchingABranchInTheBackgroundIsRefusedWithoutDispatching(t *testing
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			parent, err := coord.sessions.Create(t.Context(), "Parent "+tc.name)
+			require.NoError(t, err)
+			forking, err := coord.messages.Create(t.Context(), parent.ID, message.CreateMessageParams{
+				Role: message.Assistant,
+				Parts: []message.ContentPart{
+					message.ToolCall{ID: "call-1", Name: toolnames.Agent, Input: `{"prompt":"x","subagent_type":"plan","run_in_background":true}`, Finished: true},
+				},
+			})
+			require.NoError(t, err)
+
 			agentTool := buildAgentTool(t, coord, tc.caller, tc.depth)
 			require.NotNil(t, agentTool)
 
-			ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, "session-1")
-			ctx = context.WithValue(ctx, tools.MessageIDContextKey, "msg-1")
+			ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, parent.ID)
+			ctx = context.WithValue(ctx, tools.MessageIDContextKey, forking.ID)
 			resp, err := agentTool.Run(ctx, fantasy.ToolCall{
 				ID:    "call-1",
 				Name:  toolnames.Agent,
-				Input: `{"prompt":"x","subagent_type":"plan","run_in_background":true}`,
+				Input: `{"prompt":"x","description":"plan the change","subagent_type":"plan","run_in_background":true}`,
 			})
 			require.NoError(t, err)
-			require.True(t, resp.IsError)
-			require.Contains(t, resp.Content, "is a branch agent")
-			require.Contains(t, resp.Content, "cannot run in the background")
+			require.False(t, resp.IsError, "unexpected error: %s", resp.Content)
+			require.Contains(t, resp.Content, "The branch is open for the user in the background")
 
-			sessions, err := coord.sessions.List(t.Context())
-			require.NoError(t, err)
-			require.Empty(t, sessions, "a refused dispatch must not create a child session")
-			require.Empty(t, coord.background.list("session-1"))
+			meta := tools.ParseAgentResponseMetadata(resp.Metadata)
+			require.True(t, meta.Background)
+			require.True(t, meta.Branch)
+			require.True(t, tools.IsAgentID(meta.AgentID))
+
+			info, ok := coord.background.get(parent.ID, meta.AgentID)
+			require.True(t, ok)
+			require.True(t, info.Branch)
+			require.Equal(t, tools.BackgroundAgentRunning, info.Status)
+			require.True(t, coord.IsSessionBranch(info.ChildSessionID))
+			require.Empty(t, coord.branches.branchesOf(parent.ID),
+				"a background branch does not suspend its parent")
 		})
 	}
 }
@@ -930,4 +949,360 @@ func TestBackgroundAgentsRunningStopsCountingAnAgentOnceItIsStopped(t *testing.T
 	require.Eventually(t, func() bool {
 		return coord.BackgroundAgentsRunning(launch.parentID) == 0
 	}, 5*time.Second, 10*time.Millisecond)
+}
+
+type backgroundBranchLaunch struct {
+	parentID string
+	branchID string
+	agentID  string
+	response fantasy.ToolResponse
+}
+
+func launchTestBackgroundBranchFrom(
+	t *testing.T,
+	coord *coordinator,
+	parentID, callID string,
+	seen chan<- string,
+) backgroundBranchLaunch {
+	t.Helper()
+
+	forking, err := coord.messages.Create(t.Context(), parentID, message.CreateMessageParams{
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.ToolCall{ID: callID, Name: toolnames.Agent, Input: `{"subagent_type":"plan","run_in_background":true}`, Finished: true},
+		},
+	})
+	require.NoError(t, err)
+
+	agent, resolved := newMockAgent(t, "mock", 4096, func(_ context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		if seen != nil {
+			seen <- call.Prompt
+		}
+		return agentResultWithText("hello"), nil
+	})
+	params := subAgentParams{
+		Agent:          agent,
+		Resolved:       resolved,
+		SessionID:      parentID,
+		AgentMessageID: forking.ID,
+		ToolCallID:     callID,
+		Prompt:         "plan the migration",
+		SessionTitle:   "Plan migration",
+	}
+	resp := coord.launchBackgroundBranch(t.Context(), params, config.AgentPlan, "Plan migration").Response()
+	return backgroundBranchLaunch{
+		parentID: parentID,
+		branchID: coord.sessions.CreateAgentToolSessionID(forking.ID, callID),
+		agentID:  tools.AgentID(coord.sessions, forking.ID, callID),
+		response: resp,
+	}
+}
+
+func launchTestBackgroundBranch(t *testing.T, coord *coordinator, callID string, seen chan<- string) backgroundBranchLaunch {
+	t.Helper()
+	parent, err := coord.sessions.Create(t.Context(), "Parent "+callID)
+	require.NoError(t, err)
+	return launchTestBackgroundBranchFrom(t, coord, parent.ID, callID, seen)
+}
+
+func (l backgroundBranchLaunch) awaitNotice(t *testing.T, coord *coordinator) tools.BackgroundAgentNotice {
+	t.Helper()
+	require.Eventually(t, func() bool { return coord.notices.Has(l.parentID) },
+		5*time.Second, 10*time.Millisecond, "the ended background branch must notify its parent")
+	notices := tools.ParseBackgroundAgentNotices(joinNotices(coord.notices.Take(l.parentID)))
+	require.Len(t, notices, 1)
+	return notices[0]
+}
+
+// A background fork seeds the background placeholder, tells the branch the
+// parent keeps working, and leaves branchesOf empty so the parent is not
+// suspended on it.
+func TestBackgroundBranchForkPlaceholderAndWaiter(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+
+	seen := make(chan string, 1)
+	launch := launchTestBackgroundBranch(t, coord, "call-1", seen)
+	require.False(t, launch.response.IsError)
+	prompt := requireBranchStarted(t, seen)
+
+	require.Contains(t, flatten(prompt), "keeps working")
+	require.True(t, coord.branches.Waiting(launch.branchID))
+	require.Empty(t, coord.branches.branchesOf(launch.parentID))
+
+	msgs, err := coord.messages.List(t.Context(), launch.branchID)
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
+	results := msgs[1].ToolResults()
+	require.Len(t, results, 1)
+	require.Equal(t, forkSelfBackgroundPlaceholder, results[0].Content)
+}
+
+func TestBackgroundBranchMergeNotifiesAndWakesParent(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+	coord.lifetime = t.Context()
+	broker := pubsub.NewBroker[notify.Notification]()
+	coord.notify = broker
+	events := broker.Subscribe(t.Context())
+
+	woke := make(chan string, 1)
+	parent, err := coord.sessions.Create(t.Context(), "Parent")
+	require.NoError(t, err)
+	coord.rootExecutor = newMockSessionAgent(t, config.AgentCoder, func(_ context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		woke <- call.SessionID
+		return agentResultWithText("received"), nil
+	})
+
+	seen := make(chan string, 1)
+	launch := launchTestBackgroundBranchFrom(t, coord, parent.ID, "call-1", seen)
+	require.False(t, launch.response.IsError)
+	requireBranchStarted(t, seen)
+
+	// Drain the TypeBranchForked event.
+	ev := <-events
+	require.Equal(t, notify.TypeBranchForked, ev.Payload.Type)
+
+	require.True(t, coord.branches.Signal(launch.branchID, branchOutcome{Merged: true, Payload: "# The Plan\n1. Do it."}))
+
+	// The wake runs on a goroutine; wait for it or inspect the notice before
+	// it is drained if needed. Checking wake proves Post + wakeForNotices ran.
+	select {
+	case got := <-woke:
+		require.Equal(t, parent.ID, got)
+	case <-time.After(5 * time.Second):
+		t.Fatal("merging a background branch must wake its idle parent")
+	}
+
+	// Verify TypeBranchEnded was published and branch is no longer waiting.
+	require.Eventually(t, func() bool {
+		return !coord.IsSessionBranch(launch.branchID)
+	}, 5*time.Second, 10*time.Millisecond)
+	var ended notify.Notification
+	require.Eventually(t, func() bool {
+		select {
+		case e := <-events:
+			if e.Payload.Type == notify.TypeBranchEnded {
+				ended = e.Payload
+				return true
+			}
+		default:
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond)
+	require.Equal(t, launch.branchID, ended.SessionID)
+
+	info, ok := coord.background.get(parent.ID, launch.agentID)
+	require.True(t, ok)
+	require.Equal(t, tools.BackgroundAgentCompleted, info.Status)
+}
+
+func TestBackgroundBranchMergeNoticeCarriesProposalAndApprovalSummary(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+
+	seen := make(chan string, 1)
+	launch := launchTestBackgroundBranch(t, coord, "call-1", seen)
+	requireBranchStarted(t, seen)
+
+	require.True(t, coord.branches.Signal(launch.branchID, branchOutcome{Merged: true, Payload: "# The Plan\nStep 1"}))
+
+	notice := launch.awaitNotice(t, coord)
+	require.Equal(t, launch.agentID, notice.AgentID)
+	require.Equal(t, tools.BackgroundAgentCompleted, notice.Status)
+	require.Contains(t, notice.Summary, "was merged; the user approved the proposal below")
+	require.Contains(t, notice.Result, "# The Plan\nStep 1")
+	require.Contains(t, notice.Result, "rpt_")
+}
+
+func TestBackgroundBranchAbandonAndAgentStopProduceStoppedNotice(t *testing.T) {
+	tests := []struct {
+		name string
+		stop func(t *testing.T, coord *coordinator, launch backgroundBranchLaunch)
+	}{
+		{
+			name: "AbandonBranch",
+			stop: func(t *testing.T, coord *coordinator, launch backgroundBranchLaunch) {
+				require.True(t, coord.AbandonBranch(launch.branchID))
+			},
+		},
+		{
+			name: "AgentStop",
+			stop: func(t *testing.T, coord *coordinator, launch backgroundBranchLaunch) {
+				tool := coord.agentStopTool()
+				ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, launch.parentID)
+				resp, err := tool.Run(ctx, fantasy.ToolCall{
+					ID:    "stop-1",
+					Name:  toolnames.AgentStop,
+					Input: fmt.Sprintf(`{"agent_id":%q}`, launch.agentID),
+				})
+				require.NoError(t, err)
+				require.False(t, resp.IsError)
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			coord := newBackgroundTestCoordinator(t)
+			seen := make(chan string, 1)
+			launch := launchTestBackgroundBranch(t, coord, "call-1", seen)
+			requireBranchStarted(t, seen)
+
+			// AgentStatus marks a running background branch as waiting on the user.
+			statusTool := coord.agentStatusTool()
+			statusCtx := context.WithValue(t.Context(), tools.SessionIDContextKey, launch.parentID)
+			statusResp, err := statusTool.Run(statusCtx, fantasy.ToolCall{
+				ID:    "status-1",
+				Name:  toolnames.AgentStatus,
+				Input: fmt.Sprintf(`{"agent_id":%q}`, launch.agentID),
+			})
+			require.NoError(t, err)
+			require.False(t, statusResp.IsError)
+			require.Contains(t, statusResp.Content, "The user is working in this branch")
+
+			tc.stop(t, coord, launch)
+
+			notice := launch.awaitNotice(t, coord)
+			require.Equal(t, launch.agentID, notice.AgentID)
+			require.Equal(t, tools.BackgroundAgentStopped, notice.Status)
+			require.Contains(t, notice.Summary, "ended without being merged")
+			require.Empty(t, notice.Result)
+			require.Eventually(t, func() bool {
+				return !coord.IsSessionBranch(launch.branchID)
+			}, 5*time.Second, 10*time.Millisecond)
+		})
+	}
+}
+
+func TestCancelParentLeavesBackgroundBranchWaiting(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+
+	seen := make(chan string, 1)
+	launch := launchTestBackgroundBranch(t, coord, "call-1", seen)
+	requireBranchStarted(t, seen)
+
+	coord.Cancel(launch.parentID)
+
+	require.True(t, coord.branches.Waiting(launch.branchID),
+		"cancelling the parent's turn must leave a background branch waiting")
+	require.False(t, coord.notices.Has(launch.parentID))
+}
+
+func TestParentBranchEndingStopsItsBackgroundChildBranch(t *testing.T) {
+	tests := []struct {
+		name string
+		end  func(t *testing.T, coord *coordinator, parentBranchID string)
+	}{
+		{
+			name: "merged",
+			end: func(t *testing.T, coord *coordinator, parentBranchID string) {
+				require.True(t, coord.branches.Signal(parentBranchID, branchOutcome{Merged: true, Payload: "outer done"}))
+			},
+		},
+		{
+			name: "abandoned",
+			end: func(t *testing.T, coord *coordinator, parentBranchID string) {
+				require.True(t, coord.AbandonBranch(parentBranchID))
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			coord := newBackgroundTestCoordinator(t)
+			root, err := coord.sessions.Create(t.Context(), "Root")
+			require.NoError(t, err)
+			forking, err := coord.messages.Create(t.Context(), root.ID, message.CreateMessageParams{Role: message.Assistant})
+			require.NoError(t, err)
+
+			outerSeen := make(chan string, 1)
+			outerAgent, outerResolved := newMockAgent(t, "mock", 4096, func(_ context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+				outerSeen <- call.Prompt
+				return agentResultWithText("outer"), nil
+			})
+
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				coord.runBranchAgent(t.Context(), branchParams(outerAgent, outerResolved, root.ID, forking.ID))
+			}()
+
+			requireBranchStarted(t, outerSeen)
+			outerBranchID := requireBranchSession(t, coord, root.ID)
+
+			innerSeen := make(chan string, 1)
+			child := launchTestBackgroundBranchFrom(t, coord, outerBranchID, "call-inner", innerSeen)
+			require.False(t, child.response.IsError)
+			requireBranchStarted(t, innerSeen)
+			require.True(t, coord.IsSessionBranch(child.branchID))
+
+			tc.end(t, coord, outerBranchID)
+			wg.Wait()
+
+			require.Eventually(t, func() bool {
+				return !coord.IsSessionBranch(child.branchID)
+			}, 5*time.Second, 10*time.Millisecond, "ending the parent branch must stop its background child branch")
+		})
+	}
+}
+
+func TestBackgroundBranchCountsTowardSessionLimit(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+	parent, err := coord.sessions.Create(t.Context(), "Parent")
+	require.NoError(t, err)
+
+	for i := range maxBackgroundAgentsPerSession {
+		launch := launchTestBackgroundBranchFrom(t, coord, parent.ID, fmt.Sprintf("call-%d", i), nil)
+		require.False(t, launch.response.IsError, "slot %d should succeed: %s", i, launch.response.Content)
+	}
+
+	ninth := launchTestBackgroundBranchFrom(t, coord, parent.ID, "call-over", nil)
+	require.True(t, ninth.response.IsError)
+	require.Contains(t, ninth.response.Content, errBackgroundAgentLimit.Error())
+}
+
+func TestBackgroundBranchOpeningTurnCostReachesTopLevelWhenParentBranchIsIdle(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+
+	top, err := coord.sessions.Create(t.Context(), "Top")
+	require.NoError(t, err)
+	parentBranchID := coord.sessions.CreateAgentToolSessionID("msg-branch", "call-branch")
+	_, err = coord.sessions.CreateTaskSession(t.Context(), parentBranchID, top.ID, "Parent Branch")
+	require.NoError(t, err)
+	forking, err := coord.messages.Create(t.Context(), parentBranchID, message.CreateMessageParams{
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.ToolCall{ID: "call-bg", Name: toolnames.Agent, Input: `{"subagent_type":"plan","run_in_background":true}`, Finished: true},
+		},
+	})
+	require.NoError(t, err)
+
+	billed := make(chan struct{})
+	agent, resolved := newMockAgent(t, "mock", 4096, func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		require.NoError(t, coord.sessions.AddCost(ctx, call.SessionID, 0.25))
+		close(billed)
+		return agentResultWithText("hello"), nil
+	})
+	resp := coord.launchBackgroundBranch(t.Context(), subAgentParams{
+		Agent:          agent,
+		Resolved:       resolved,
+		SessionID:      parentBranchID,
+		AgentMessageID: forking.ID,
+		ToolCallID:     "call-bg",
+		Prompt:         "plan it",
+		SessionTitle:   "Child Branch",
+	}, config.AgentPlan, "Child Branch").Response()
+	require.False(t, resp.IsError)
+
+	<-billed
+	require.Eventually(t, func() bool {
+		topAfter, err := coord.sessions.Get(t.Context(), top.ID)
+		return err == nil && topAfter.Cost >= 0.24
+	}, 5*time.Second, 10*time.Millisecond)
+
+	parentAfter, err := coord.sessions.Get(t.Context(), parentBranchID)
+	require.NoError(t, err)
+	topAfter, err := coord.sessions.Get(t.Context(), top.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.25, parentAfter.Cost, 1e-9)
+	require.InDelta(t, 0.25, topAfter.Cost, 1e-9)
 }

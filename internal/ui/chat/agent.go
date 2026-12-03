@@ -97,9 +97,10 @@ type AgentToolMessageItem struct {
 	// doing.
 	writing bool
 
-	// background and agentID come from the launch receipt: the call's own
-	// result only says the agent started, so the run is still going.
+	// background, branch and agentID come from the launch receipt: the call's
+	// own result only says the agent or branch started, so it is still active.
 	background bool
+	branch     bool
 	agentID    string
 	// outcome is how the notification said the agent ended. It stays empty
 	// while the agent runs.
@@ -147,7 +148,7 @@ func (a *AgentToolMessageItem) readLaunchReceipt(res *message.ToolResult) {
 		return
 	}
 	meta := agenttools.ParseAgentResponseMetadata(res.Metadata)
-	a.background, a.agentID = meta.Background, meta.AgentID
+	a.background, a.branch, a.agentID = meta.Background, meta.Branch, meta.AgentID
 }
 
 // IsBackground reports whether the call launched a background agent.
@@ -187,11 +188,26 @@ func (a *AgentToolMessageItem) SetBackgroundOutcome(status agenttools.Background
 
 // backgroundTag labels the header of a background launch. An agent that
 // ended badly says how, since its icon alone cannot tell stopped from failed.
+// A background branch labels its waiting/merged/unmerged state explicitly so
+// it does not look like a subagent busy working on its own.
 func (a *AgentToolMessageItem) backgroundTag() string {
-	switch {
-	case !a.background:
+	if !a.background {
 		return ""
-	case a.outcome == agenttools.BackgroundAgentFailed, a.outcome == agenttools.BackgroundAgentStopped:
+	}
+	if a.branch {
+		switch a.outcome {
+		case agenttools.BackgroundAgentCompleted:
+			return " · branch merged"
+		case agenttools.BackgroundAgentStopped:
+			return " · branch not merged"
+		case agenttools.BackgroundAgentFailed:
+			return " · branch failed"
+		default:
+			return " · branch · waiting for you"
+		}
+	}
+	switch a.outcome {
+	case agenttools.BackgroundAgentFailed, agenttools.BackgroundAgentStopped:
 		return agentBackgroundTag + " " + string(a.outcome)
 	default:
 		return agentBackgroundTag

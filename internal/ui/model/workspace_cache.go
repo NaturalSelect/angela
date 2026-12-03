@@ -349,9 +349,10 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 }
 
 // dispatchBranchStatusRefresh probes whether the current session is still a
-// live branch, delivering a branchStatusMsg. Called only on the notification
-// edge that could resolve one — the session's own turn ending — so this
-// never runs per frame or off an unrelated state edge.
+// live branch, delivering a branchStatusMsg. Called only on notification
+// edges that could resolve one — the session's own turn ending or
+// TypeBranchEnded — so this never runs per frame or off an unrelated state
+// edge.
 func (m *UI) dispatchBranchStatusRefresh() tea.Cmd {
 	if m.com == nil || m.com.Workspace == nil {
 		return nil

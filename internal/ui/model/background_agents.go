@@ -54,9 +54,10 @@ func backgroundAgentRunning(item chat.MessageItem) bool {
 
 // settleBackgroundAgents gives every background agent in a freshly built
 // transcript its outcome. The notices found in the transcript decide first.
-// An agent with no notice is either still running or lost with a restart,
-// and only its session can tell which: one that is not busy is marked
-// failed. The mark is a guess, so a notice that lands later replaces it.
+// An agent with no notice is either still active or lost with a restart,
+// and only its session can tell which: one that is neither busy nor a live
+// branch waiting on the user is marked failed. The mark is a guess, so a
+// notice that lands later replaces it.
 //
 // It touches no UI state, so it is safe to run from a command.
 func (m *UI) settleBackgroundAgents(items []chat.MessageItem, outcomes map[string]agenttools.BackgroundAgentStatus) {
@@ -67,7 +68,7 @@ func (m *UI) settleBackgroundAgents(items []chat.MessageItem, outcomes map[strin
 			continue
 		}
 		childID := m.com.Workspace.CreateAgentToolSessionID(agent.MessageID(), agent.ToolCall().ID)
-		if !m.com.Workspace.AgentIsSessionBusy(childID) {
+		if !m.com.Workspace.AgentIsSessionBusy(childID) && !m.com.Workspace.AgentIsSessionBranch(childID) {
 			agent.SetBackgroundOutcome(agenttools.BackgroundAgentFailed)
 		}
 	}
@@ -86,8 +87,8 @@ func (m *UI) stopSubSessionCmd(sessionID string) tea.Cmd {
 
 // abortSubSessionCmd abandons a branch off the Update goroutine. Unlike
 // abortBranch it leaves the view where it is: the list is still open and the
-// parent whose turn the branch suspended resumes on its own once its call
-// resolves.
+// parent either resumes on its own (foreground) or receives a stopped notice
+// (background).
 func (m *UI) abortSubSessionCmd(sessionID string) tea.Cmd {
 	ws := m.com.Workspace
 	return func() tea.Msg {

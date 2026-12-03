@@ -196,7 +196,7 @@ func TestCompactForSharesHostPrefixOnTheSameModel(t *testing.T) {
 	coord.cfg.Config().Options.MaxParallelToolCalls = 2
 	host := resolveCoder(t, coord)
 	require.Equal(t, 2, host.MaxParallelToolCalls)
-	require.NotEmpty(t, host.Tools, "precondition: the host has tools to share")
+	require.NotEmpty(t, host.FormalTools, "precondition: the host has tools to share")
 
 	compact := coord.compactFor(t.Context(), "session", host)
 	require.True(t, compact.ready)
@@ -204,7 +204,8 @@ func TestCompactForSharesHostPrefixOnTheSameModel(t *testing.T) {
 	require.Equal(t, config.AgentCompact, compact.agent.ID,
 		"the summary is still attributed to the compact agent")
 	require.Equal(t, host.Model.ModelCfg, compact.agent.Model.ModelCfg)
-	require.Len(t, compact.agent.Tools, len(host.Tools))
+	require.Len(t, compact.agent.FormalTools, len(host.FormalTools))
+	require.Empty(t, compact.agent.ActualTools)
 	require.Equal(t, host.MaxParallelToolCalls, compact.agent.MaxParallelToolCalls)
 	require.Equal(t, host.SystemPrompt, compact.agent.SystemPrompt)
 	require.Contains(t, compact.agent.SummaryInstructions, "You are summarizing a conversation")
@@ -228,7 +229,8 @@ func TestCompactForKeepsItsOwnPromptOnAnotherModel(t *testing.T) {
 	require.False(t, compact.agent.SharesHostPrefix)
 	require.Empty(t, compact.agent.SummaryInstructions)
 	require.Contains(t, compact.agent.SystemPrompt, "You are summarizing a conversation")
-	require.Empty(t, compact.agent.Tools)
+	require.Empty(t, compact.agent.FormalTools)
+	require.Empty(t, compact.agent.ActualTools)
 }
 
 // TestCompactForDoesNotShareWithoutAResolvedHost pins that a host that

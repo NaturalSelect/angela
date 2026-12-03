@@ -48,7 +48,7 @@ func streamOfToolCall(name string) fantasy.StreamResponse {
 func sharedPrefixCompact(model *MockLanguageModel, tools ...fantasy.AgentTool) resolvedAgent {
 	return resolvedAgent{
 		Model:               Model{Model: model, CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}},
-		Tools:               tools,
+		FormalTools:         tools,
 		SystemPrompt:        "HOST SYSTEM PROMPT",
 		SummaryInstructions: "SUMMARY INSTRUCTIONS",
 		SharesHostPrefix:    true,
@@ -165,7 +165,7 @@ func TestSummarizeSharedPrefixToolCallIsRefusedAndSummaryContinues(t *testing.T)
 			refusal = failure.Error.Error()
 		}
 	}
-	require.Equal(t, inertToolMessage, refusal,
+	require.Equal(t, unboundToolRefusal("counter", nil), refusal,
 		"the model is told in the tool result that tools are disabled")
 
 	updated, err := env.sessions.Get(t.Context(), sessID)

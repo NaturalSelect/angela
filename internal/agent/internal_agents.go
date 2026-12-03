@@ -88,15 +88,17 @@ func sameRequestModel(a, b Model) bool {
 }
 
 // shareHostPrefix turns a resolved compact agent into one that sends
-// its host's model, tools and system prompt, so the summary request
-// reads the prompt cache the host's turns wrote. The compact prompt it
-// replaces moves to SummaryInstructions. Identity, output cap and the
-// host it was resolved from stay the compact agent's own, so the
-// summary message is still attributed to it.
+// its host's model, formal tools and system prompt, so the summary
+// request reads the prompt cache the host's turns wrote, while binding
+// no actual tools so none can execute. The compact prompt it replaces
+// moves to SummaryInstructions. Identity, output cap and the host it
+// was resolved from stay the compact agent's own, so the summary
+// message is still attributed to it.
 func shareHostPrefix(compact, host resolvedAgent) resolvedAgent {
 	compact.Model = host.Model
 	compact.RebuildModel = host.RebuildModel
-	compact.Tools = host.Tools
+	compact.FormalTools = host.FormalTools
+	compact.ActualTools = nil
 	compact.MaxParallelToolCalls = host.MaxParallelToolCalls
 	compact.SummaryInstructions = compact.SystemPrompt
 	compact.SystemPrompt = host.SystemPrompt

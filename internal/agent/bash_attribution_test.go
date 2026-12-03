@@ -49,7 +49,7 @@ func TestBashAttributionNamesTheModelThatRanTheTurn(t *testing.T) {
 	require.Equal(t, "large-model", resolved.Model.ModelCfg.Model,
 		"precondition: the turn runs the session's model")
 
-	desc := bashToolDescription(t, resolved.Tools)
+	desc := bashToolDescription(t, resolved.FormalTools)
 	require.Contains(t, desc, "Large",
 		"the commit trailer must credit the model that did the work")
 	require.False(t, strings.Contains(desc, "Small"),

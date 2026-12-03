@@ -17,10 +17,18 @@ import (
 // agent would then silently rewrite what a running turn was using. A
 // turn now carries its own copy, so no other session can reach it.
 type resolvedAgent struct {
-	ID                   string
-	Name                 string
-	Model                Model
-	Tools                []fantasy.AgentTool
+	ID    string
+	Name  string
+	Model Model
+
+	// FormalTools are the tool definitions advertised to the model in
+	// the request's tools block.
+	FormalTools []fantasy.AgentTool
+	// ActualTools are the subset of FormalTools that may actually run,
+	// matched by tool name. Entries absent from FormalTools are neither
+	// advertised nor executed.
+	ActualTools []fantasy.AgentTool
+
 	SystemPrompt         string
 	SystemPromptPrefix   string
 	MaxTokens            int64
@@ -44,8 +52,8 @@ type resolvedAgent struct {
 	Err error
 
 	// SharesHostPrefix marks a compact agent that reuses its host's
-	// model, tools and system prompt so the summary request hits the
-	// prompt cache the conversation already wrote. Only compactFor
+	// model, formal tools and system prompt so the summary request hits
+	// the prompt cache the conversation already wrote. Only compactFor
 	// sets it. The compact prompt moves to SummaryInstructions and is
 	// sent as the last user message instead.
 	SharesHostPrefix    bool
@@ -58,6 +66,39 @@ type resolvedAgent struct {
 // instead and never populate it.
 func (r resolvedAgent) Available() bool {
 	return r.Err == nil && r.Model.Model != nil
+}
+
+// bindTools returns the tool slice passed to fantasy: each formal
+// tool is bound by name to its matching actual tool, or wrapped in
+// an unboundTool that refuses execution. Order follows FormalTools
+// so the provider sees a stable tools block for prompt caching.
+func (r resolvedAgent) bindTools() []fantasy.AgentTool {
+	if len(r.FormalTools) == 0 {
+		return nil
+	}
+	actualByName := make(map[string]fantasy.AgentTool, len(r.ActualTools))
+	for _, t := range r.ActualTools {
+		actualByName[t.Info().Name] = t
+	}
+	var actualNames []string
+	for _, formal := range r.FormalTools {
+		name := formal.Info().Name
+		if _, ok := actualByName[name]; ok {
+			actualNames = append(actualNames, name)
+		}
+	}
+	bound := make([]fantasy.AgentTool, len(r.FormalTools))
+	for i, formal := range r.FormalTools {
+		if actual, ok := actualByName[formal.Info().Name]; ok {
+			bound[i] = actual
+			continue
+		}
+		bound[i] = &unboundTool{
+			formal:      formal,
+			actualNames: actualNames,
+		}
+	}
+	return bound
 }
 
 // resolveAgent turns an agent's configuration into the immutable value
@@ -99,7 +140,8 @@ func (c *coordinator) resolveAgent(ctx context.Context, active config.ActiveAgen
 		ID:                   agentCfg.ID,
 		Name:                 agentCfg.Name,
 		Model:                model,
-		Tools:                tools,
+		FormalTools:          tools,
+		ActualTools:          tools,
 		SystemPrompt:         systemPrompt,
 		SystemPromptPrefix:   providerCfg.SystemPromptPrefix,
 		MaxTokens:            maxTokensFor(agentCfg, model),

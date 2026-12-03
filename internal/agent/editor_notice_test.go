@@ -269,7 +269,8 @@ func TestRun_QueuedPromptFoldedIntoATurnSkipsAnUnchangedEditor(t *testing.T) {
 		model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(streamOf([]string{"done"}, fantasy.FinishReasonStop), nil),
 	)
 	agent := largeWindowAgent(model)
-	agent.Tools = []fantasy.AgentTool{step}
+	agent.FormalTools = []fantasy.AgentTool{step}
+	agent.ActualTools = agent.FormalTools
 
 	_, err = e.sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: "go"})
 	require.NoError(t, err)

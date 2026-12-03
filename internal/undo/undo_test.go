@@ -88,7 +88,7 @@ func newFixture(t *testing.T) fixture {
 	busy := &fakeBusyChecker{busy: map[string]bool{}, branch: map[string]bool{}}
 
 	return fixture{
-		svc:        NewService(messages, historySvc, sessions, filetrackerSvc, busy, workingDir),
+		svc:        NewService(messages, historySvc, sessions, filetrackerSvc, busy, workingDir, nil),
 		messages:   messages,
 		history:    historySvc,
 		sessions:   sessions,

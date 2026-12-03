@@ -117,6 +117,18 @@ func TestNewToolAdapter(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 		require.Equal(t, fantasy.ToolResponse{}, resp)
 	})
+
+	t.Run("a committed result survives a cancellation that arrives after it", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		tool := NewTool("t", "d", func(context.Context, struct{}, fantasy.ToolCall) Result {
+			cancel()
+			return Ok("wrote").MarkCommitted()
+		})
+		resp, err := tool.Run(ctx, fantasy.ToolCall{Name: "t", Input: "{}"})
+		require.NoError(t, err)
+		require.Equal(t, fantasy.NewTextResponse("wrote"), resp)
+	})
 }
 
 // TestNewParallelToolAdapter pins that NewParallelTool applies the same

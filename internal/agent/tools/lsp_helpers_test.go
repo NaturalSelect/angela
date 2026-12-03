@@ -20,7 +20,7 @@ func newLSPManagerWithNoClients(t *testing.T) *lsp.Manager {
 	cfg := config.NewTestStore(&config.Config{
 		Options: &config.Options{},
 	})
-	return lsp.NewManager(cfg)
+	return lsp.NewManager(cfg, nil)
 }
 
 func TestGetSymbolOffset(t *testing.T) {

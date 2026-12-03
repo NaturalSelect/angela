@@ -19,6 +19,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/filetracker"
+	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/history"
 	"github.com/NaturalSelect/angela/internal/hooks"
 	"github.com/NaturalSelect/angela/internal/images"
@@ -193,6 +194,7 @@ type coordinator struct {
 	questions   question.Service
 	history     history.Service
 	filetracker filetracker.Service
+	fileLocks   *fsext.FileLocks
 	lspManager  *lsp.Manager
 	mcpClients  *mcp.ClientSet
 	notify      pubsub.Publisher[notify.Notification]
@@ -272,13 +274,16 @@ type coordinator struct {
 // struct keeps the constructor self-documenting and avoids a long
 // positional parameter list.
 type CoordinatorOptions struct {
-	Config       *config.ConfigStore
-	Sessions     session.Service
-	Messages     message.Service
-	Permissions  permission.Service
-	Questions    question.Service
-	History      history.Service
-	FileTracker  filetracker.Service
+	Config      *config.ConfigStore
+	Sessions    session.Service
+	Messages    message.Service
+	Permissions permission.Service
+	Questions   question.Service
+	History     history.Service
+	FileTracker filetracker.Service
+	// FileLocks serializes file writes across processes sharing a data
+	// directory. Nil serializes only within the current process.
+	FileLocks    *fsext.FileLocks
 	LSPManager   *lsp.Manager
 	MCPClients   *mcp.ClientSet
 	Notify       pubsub.Publisher[notify.Notification]
@@ -316,6 +321,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		questions:      opts.Questions,
 		history:        opts.History,
 		filetracker:    opts.FileTracker,
+		fileLocks:      opts.FileLocks,
 		lspManager:     opts.LSPManager,
 		mcpClients:     opts.MCPClients,
 		notify:         opts.Notify,
@@ -654,8 +660,8 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		tools.NewJobOutputTool(),
 		tools.NewJobKillTool(),
 		tools.NewDownloadTool(c.cfg.WorkingDir(), downloadClient),
-		tools.NewEditTool(c.lspManager, c.history, c.filetracker, c.cfg.WorkingDir()),
-		tools.NewMultiEditTool(c.lspManager, c.history, c.filetracker, c.cfg.WorkingDir()),
+		tools.NewEditTool(c.lspManager, c.history, c.filetracker, c.fileLocks, c.cfg.WorkingDir()),
+		tools.NewMultiEditTool(c.lspManager, c.history, c.filetracker, c.fileLocks, c.cfg.WorkingDir()),
 		tools.NewFetchTool(c.cfg.WorkingDir(), pageClient),
 		tools.NewWebFetchTool(filepath.Join(c.cfg.Config().Options.DataDirectory, scratch.WebFetchDir), pageClient),
 		tools.NewWebSearchTool(webSearchRouter),
@@ -666,7 +672,7 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		tools.NewSourcegraphTool(pageClient),
 		tools.NewTodosTool(c.sessions),
 		tools.NewReadTool(readLSPManager, c.filetracker, c.skillTracker, c.cfg.WorkingDir(), c.cfg.Config().Tools.Read, c.cfg.Config().Options.SkillsPaths...),
-		tools.NewWriteTool(c.lspManager, c.history, c.filetracker, c.cfg.WorkingDir()),
+		tools.NewWriteTool(c.lspManager, c.history, c.filetracker, c.fileLocks, c.cfg.WorkingDir()),
 	)
 
 	if c.shouldEnableQuestionTool(agent, isSubAgent) {
@@ -687,8 +693,8 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 			tools.NewSymbolsTool(c.lspManager),
 			tools.NewDefinitionTool(c.lspManager),
 			tools.NewCallHierarchyTool(c.lspManager),
-			tools.NewRenameTool(c.lspManager, c.history, c.filetracker),
-			tools.NewReplaceSymbolTool(c.lspManager, c.history, c.filetracker),
+			tools.NewRenameTool(c.lspManager, c.history, c.filetracker, c.fileLocks),
+			tools.NewReplaceSymbolTool(c.lspManager, c.history, c.filetracker, c.fileLocks),
 		)
 	}
 

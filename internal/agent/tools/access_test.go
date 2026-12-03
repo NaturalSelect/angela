@@ -353,7 +353,7 @@ func TestWriteToolPlans(t *testing.T) {
 	t.Parallel()
 
 	require.Implements(t, (*Planner)(nil),
-		NewWriteTool(nil, nil, nil, t.TempDir()))
+		NewWriteTool(nil, nil, nil, nil, t.TempDir()))
 }
 
 // TestPreviewOfDynamicMCP pins that a dynamic MCP tool still shows the

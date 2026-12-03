@@ -121,12 +121,6 @@ func (p *permissionedTool) runPlanned(
 		return resp, nil
 	}
 
-	result := plan.Apply(ctx)
-	// Apply ran arbitrary work under a ctx that may have been canceled
-	// partway through; the adapter in tools.NewTool would normally catch
-	// that, but a Planner's Apply bypasses it, so check directly.
-	if err := ctx.Err(); err != nil {
-		return fantasy.ToolResponse{}, err
-	}
-	return result.Response(), nil
+	// NOTE: Apply bypasses tools.NewTool's adapter, so call Deliver directly.
+	return plan.Apply(ctx).Deliver(ctx)
 }

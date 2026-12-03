@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/NaturalSelect/angela/internal/fsext"
 )
 
 // recentModelsFileName is the sidecar file, stored next to a scope's
@@ -57,7 +59,7 @@ func saveRecentModelsFile(path string, rm map[SlotName][]SelectedModel) error {
 	if err != nil {
 		return err
 	}
-	return atomicWriteFile(path, indentJSON(data), 0o600)
+	return fsext.WriteFileAtomic(path, indentJSON(data), 0o600)
 }
 
 // loadRecentModels reads the global and, when present, workspace

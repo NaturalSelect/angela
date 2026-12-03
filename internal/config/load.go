@@ -1453,7 +1453,7 @@ func migrateDisableNotifications() {
 	if updated == string(data) {
 		return
 	}
-	if err := atomicWriteFile(globalConfig, []byte(updated), 0o600); err != nil {
+	if err := fsext.WriteFileAtomic(globalConfig, []byte(updated), 0o600); err != nil {
 		slog.Warn("Failed to write migrated config", "path", globalConfig, "error", err)
 	}
 }

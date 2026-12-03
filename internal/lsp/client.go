@@ -35,7 +35,8 @@ type Client struct {
 	debug  bool
 
 	// Working directory this LSP is scoped to.
-	cwd string
+	cwd       string
+	fileLocks *fsext.FileLocks
 
 	// File types this LSP server handles (e.g., .go, .rs, .py)
 	fileTypes []string
@@ -75,6 +76,7 @@ func New(
 	resolver config.VariableResolver,
 	cwd string,
 	debug bool,
+	fileLocks *fsext.FileLocks,
 ) (*Client, error) {
 	// Use a long-lived context independent of the caller's request context.
 	// The caller's context may be canceled when the tool call completes,
@@ -91,6 +93,7 @@ func New(
 		debug:       debug,
 		resolver:    resolver,
 		cwd:         cwd,
+		fileLocks:   fileLocks,
 	}
 	client.serverState.Store(StateStopped)
 
@@ -229,7 +232,7 @@ func (c *Client) createPowernapClient() error {
 
 // registerHandlers registers the standard LSP notification and request handlers.
 func (c *Client) registerHandlers() {
-	c.RegisterServerRequestHandler("workspace/applyEdit", HandleApplyEdit(c.client.GetOffsetEncoding()))
+	c.RegisterServerRequestHandler("workspace/applyEdit", HandleApplyEdit(c.fileLocks, c.client.GetOffsetEncoding()))
 	c.RegisterServerRequestHandler("workspace/configuration", HandleWorkspaceConfiguration)
 	c.RegisterServerRequestHandler("client/registerCapability", HandleRegisterCapability)
 	c.RegisterServerRequestHandler("window/workDoneProgress/create", HandleWorkDoneProgressCreate)

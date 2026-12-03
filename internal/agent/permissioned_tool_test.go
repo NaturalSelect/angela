@@ -384,3 +384,43 @@ func TestPermissionedTool_RefusalKeepsPreviewMetadata(t *testing.T) {
 	require.Equal(t, "a\n", meta.OldContent, "the refused diff must survive the refusal")
 	require.Equal(t, "b\n", meta.NewContent)
 }
+
+func TestPermissionedTool_CommittedApplySurvivesCancel(t *testing.T) {
+	t.Parallel()
+
+	t.Run("committed result is delivered despite cancel", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		ctx, cancel := context.WithCancel(sessionCtx(t.Context()))
+		inner := newPlanningTool(t, toolnames.Edit, tools.Plan{
+			Apply: func(context.Context) tools.Result {
+				cancel()
+				return tools.Ok("wrote").MarkCommitted()
+			},
+		})
+		svc := permission.NewPermissionService(dir, permission.ModeYolo, nil)
+		gated := newPermissionedTool(inner, svc, dir, nil)
+
+		resp, err := gated.Run(ctx, editCall(t, filepath.Join(dir, "a.go")))
+		require.NoError(t, err)
+		require.Equal(t, fantasy.NewTextResponse("wrote"), resp)
+	})
+
+	t.Run("uncommitted result reports cancel", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		ctx, cancel := context.WithCancel(sessionCtx(t.Context()))
+		inner := newPlanningTool(t, toolnames.Edit, tools.Plan{
+			Apply: func(context.Context) tools.Result {
+				cancel()
+				return tools.Ok("not committed")
+			},
+		})
+		svc := permission.NewPermissionService(dir, permission.ModeYolo, nil)
+		gated := newPermissionedTool(inner, svc, dir, nil)
+
+		resp, err := gated.Run(ctx, editCall(t, filepath.Join(dir, "a.go")))
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, fantasy.ToolResponse{}, resp)
+	})
+}

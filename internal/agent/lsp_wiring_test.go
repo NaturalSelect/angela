@@ -45,7 +45,7 @@ func TestLSPAvailabilityShapesTheBuiltTools(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			coord := newGateTestCoordinator(t, true)
-			coord.lspManager = lsp.NewManager(coord.cfg)
+			coord.lspManager = lsp.NewManager(coord.cfg, nil)
 			tc.mutate(coord.cfg.Config())
 
 			agentCfg, ok := coord.cfg.Config().Agents[config.AgentCoder]

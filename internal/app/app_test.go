@@ -618,7 +618,7 @@ func TestApp_Shutdown_CancelsCoordinatorAndRunsCleanup(t *testing.T) {
 	store := config.NewTestStore(&config.Config{})
 	app := &App{
 		AgentCoordinator: coord,
-		LSPManager:       lsp.NewManager(store),
+		LSPManager:       lsp.NewManager(store, nil),
 	}
 
 	var cleaned bool
@@ -649,7 +649,7 @@ func TestApp_Shutdown_NilCoordinatorFlushesMessagesAndLogsCleanupErrors(t *testi
 	app := &App{
 		config:     store,
 		Messages:   message.NewService(q),
-		LSPManager: lsp.NewManager(store),
+		LSPManager: lsp.NewManager(store, nil),
 	}
 
 	var cleanedOK, cleanedErr bool

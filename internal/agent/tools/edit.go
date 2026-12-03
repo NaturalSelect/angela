@@ -65,6 +65,7 @@ type editTool struct {
 	lspManager  *lsp.Manager
 	files       history.Service
 	filetracker filetracker.Service
+	locks       *fsext.FileLocks
 	workingDir  string
 }
 
@@ -72,12 +73,14 @@ func NewEditTool(
 	lspManager *lsp.Manager,
 	files history.Service,
 	filetracker filetracker.Service,
+	locks *fsext.FileLocks,
 	workingDir string,
 ) fantasy.AgentTool {
 	t := &editTool{
 		lspManager:  lspManager,
 		files:       files,
 		filetracker: filetracker,
+		locks:       locks,
 		workingDir:  workingDir,
 	}
 	t.AgentTool = NewTool(toolnames.Edit, editDescription, t.run)
@@ -109,7 +112,7 @@ func (t *editTool) plan(ctx context.Context, params EditParams) Plan {
 	}
 
 	filePath := filepathext.SmartJoin(t.workingDir, params.FilePath)
-	edit := editContext{ctx, fileCommitter{t.files, t.filetracker}}
+	edit := editContext{ctx, fileCommitter{t.files, t.filetracker, t.locks}}
 
 	switch {
 	case params.OldString == "":
@@ -181,7 +184,7 @@ func (t *editTool) planCreateNewFile(edit editContext, filePath, content string)
 				return Fail(err.Error())
 			}
 
-			return FromResponse(t.finish(ctx, filePath, "File created: "+filePath, metadata))
+			return t.finish(ctx, filePath, "File created: "+filePath, metadata)
 		},
 	}
 }
@@ -247,7 +250,7 @@ func (t *editTool) planRewrite(edit editContext, r rewrite) Plan {
 			if err := edit.commit(ctx, sessionID, r.filePath, planned, oldContent, writeContent); err != nil {
 				return Fail(err.Error())
 			}
-			return FromResponse(t.finish(
+			return t.finish(
 				ctx, r.filePath,
 				withWhitespaceNote(r.done+r.filePath, whitespaceCorrected),
 				EditResponseMetadata{
@@ -256,18 +259,18 @@ func (t *editTool) planRewrite(edit editContext, r rewrite) Plan {
 					Additions:  additions,
 					Removals:   removals,
 				},
-			))
+			)
 		},
 	}
 }
 
 // finish tells the language servers what changed and folds the fresh
 // diagnostics into the answer the model reads.
-func (t *editTool) finish(ctx context.Context, filePath, message string, metadata EditResponseMetadata) fantasy.ToolResponse {
+func (t *editTool) finish(ctx context.Context, filePath, message string, metadata EditResponseMetadata) Result {
 	notifyLSPs(ctx, t.lspManager, filePath)
 	text := fmt.Sprintf("<result>\n%s\n</result>\n", message)
 	text += getDiagnostics(filePath, t.lspManager)
-	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(text), metadata)
+	return FromResponse(fantasy.WithResponseMetadata(fantasy.NewTextResponse(text), metadata)).MarkCommitted()
 }
 
 // findAndReplace performs a find-and-replace on content. When replaceAll is

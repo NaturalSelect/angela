@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/NaturalSelect/angela/internal/filetracker"
+	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/history"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
@@ -81,6 +82,7 @@ func DecodeFileChanges(toolName, callInput, resultMetadata string) []FileChange 
 type fileCommitter struct {
 	files       history.Service
 	filetracker filetracker.Service
+	locks       *fsext.FileLocks
 }
 
 // diskState captures the exact bytes on disk before the preview.
@@ -91,43 +93,37 @@ type diskState struct {
 
 var errFileChangedSincePlan = errors.New("file changed after the preview; read the file again before modifying it")
 
-func (s diskState) verify(path string) error {
-	if !s.exists {
-		// NOTE: Follow symlinks as planning does, so a link to a missing file
-		// can be written through. A newly occupied path is stale regardless
-		// of what it contains.
-		_, err := os.Stat(path)
-		switch {
-		case os.IsNotExist(err):
-			return nil
-		case err != nil:
-			return fmt.Errorf("failed to check file: %w", err)
-		default:
-			return errFileChangedSincePlan
-		}
+// matches reports whether the file still holds what the preview saw.
+func (s diskState) matches(current []byte, exists bool) bool {
+	if s.exists != exists {
+		return false
 	}
-	content, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return errFileChangedSincePlan
-	}
-	if err != nil {
-		return fmt.Errorf("failed to read file: %w", err)
-	}
-	if !bytes.Equal(content, s.content) {
-		return errFileChangedSincePlan
-	}
-	return nil
+	return !exists || bytes.Equal(current, s.content)
 }
 
 // commit checks the preview, writes the file, then records the change.
 func (c fileCommitter) commit(ctx context.Context, sessionID, path string, planned diskState, oldContent, newContent string) error {
-	if err := planned.verify(path); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("failed to create parent directories: %w", err)
+	if !planned.exists {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return fmt.Errorf("failed to create parent directories: %w", err)
+		}
 	}
-	if err := os.WriteFile(path, []byte(newContent), 0o644); err != nil {
+	err := c.locks.UpdateFile(ctx, path, 0o644, func(current []byte, exists bool) ([]byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !planned.matches(current, exists) {
+			return nil, errFileChangedSincePlan
+		}
+		return []byte(newContent), nil
+	})
+	if err != nil {
+		if errors.Is(err, errFileChangedSincePlan) {
+			return err
+		}
 		return fmt.Errorf("failed to write file: %w", err)
 	}
 	c.record(ctx, sessionID, path, oldContent, newContent)
@@ -136,6 +132,7 @@ func (c fileCommitter) commit(ctx context.Context, sessionID, path string, plann
 
 // record tracks a completed write even if its history cannot be saved.
 func (c fileCommitter) record(ctx context.Context, sessionID, path, oldContent, newContent string) {
+	ctx = context.WithoutCancel(ctx)
 	c.recordRead(ctx, sessionID, path)
 	if c.files == nil || sessionID == "" {
 		return
@@ -158,6 +155,7 @@ func (c fileCommitter) record(ctx context.Context, sessionID, path, oldContent, 
 }
 
 func (c fileCommitter) recordRead(ctx context.Context, sessionID, path string) {
+	ctx = context.WithoutCancel(ctx)
 	if c.filetracker != nil && sessionID != "" {
 		c.filetracker.RecordRead(ctx, sessionID, path)
 	}

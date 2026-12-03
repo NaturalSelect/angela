@@ -125,7 +125,7 @@ func TestNewManager(t *testing.T) {
 	t.Run("loads default servers and exposes an empty client map", func(t *testing.T) {
 		t.Parallel()
 		cfg := config.NewTestStore(&config.Config{Options: &config.Options{}})
-		mgr := NewManager(cfg)
+		mgr := NewManager(cfg, nil)
 
 		require.NotNil(t, mgr.Clients())
 		require.Equal(t, 0, mgr.Clients().Len())
@@ -141,7 +141,7 @@ func TestNewManager(t *testing.T) {
 				"gopls": {Disabled: true},
 			},
 		})
-		mgr := NewManager(cfg)
+		mgr := NewManager(cfg, nil)
 
 		_, ok := mgr.manager.GetServer("gopls")
 		require.False(t, ok, "a disabled user config must remove the default server")
@@ -150,7 +150,7 @@ func TestNewManager(t *testing.T) {
 	t.Run("default no-op callback does not panic", func(t *testing.T) {
 		t.Parallel()
 		cfg := config.NewTestStore(&config.Config{Options: &config.Options{}})
-		mgr := NewManager(cfg)
+		mgr := NewManager(cfg, nil)
 		mgr.callback("anything", nil)
 	})
 }
@@ -221,7 +221,7 @@ func TestStart_NoopOutsideWorkingDir(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.NewTestStore(&config.Config{Options: &config.Options{}})
-	mgr := NewManager(cfg)
+	mgr := NewManager(cfg, nil)
 
 	// NewTestStore never sets a working directory, so every absolute path
 	// falls outside it and Start is always a no-op: no servers are ever

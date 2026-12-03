@@ -181,7 +181,7 @@ func TestMultiEditAllEditsFail(t *testing.T) {
 func multiEditPlan(t *testing.T, dir string, tracker filetracker.Service, files history.Service, params MultiEditParams) (Plan, context.Context) {
 	t.Helper()
 
-	tool := NewMultiEditTool(nil, files, tracker, dir).(*multiEditTool)
+	tool := NewMultiEditTool(nil, files, tracker, nil, dir).(*multiEditTool)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
 
 	return tool.plan(ctx, params), ctx
@@ -337,5 +337,26 @@ func TestMultiEditPlanSettlesWhenEveryEditFails(t *testing.T) {
 func TestMultiEditToolPlans(t *testing.T) {
 	t.Parallel()
 
-	require.Implements(t, (*Planner)(nil), NewMultiEditTool(nil, nil, nil, t.TempDir()))
+	require.Implements(t, (*Planner)(nil), NewMultiEditTool(nil, nil, nil, nil, t.TempDir()))
+}
+
+func TestMultiEditCommittedResultSurvivesCancel(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "test.txt")
+	require.NoError(t, os.WriteFile(filePath, []byte("one\ntwo\n"), 0o644))
+
+	plan, ctx := multiEditPlan(t, dir, newFileTracker(t, time.Now().Add(time.Second)), newHistoryService(t, "", false), MultiEditParams{
+		FilePath: filePath,
+		Edits:    []MultiEditOperation{{OldString: "one", NewString: "ONE"}},
+	})
+	res := plan.Apply(ctx)
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	resp, err := res.Deliver(canceled)
+	require.NoError(t, err)
+	require.False(t, resp.IsError)
+	require.NotEmpty(t, resp.Metadata)
 }

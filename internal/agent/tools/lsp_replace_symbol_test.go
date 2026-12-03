@@ -19,7 +19,7 @@ func TestReplaceSymbolRejectsChangedFileAfterPreview(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "file.go")
 	require.NoError(t, os.WriteFile(path, []byte("func Foo() {}\n"), 0o644))
-	tool := NewReplaceSymbolTool(nil, nil, nil).(*replaceSymbolTool)
+	tool := NewReplaceSymbolTool(nil, nil, nil, nil).(*replaceSymbolTool)
 	params := ReplaceSymbolParams{FilePath: path, Symbol: "Foo", Replacement: "func Bar() {}"}
 	rng := protocol.Range{End: protocol.Position{Character: 13}}
 	plan := tool.planRange(t.Context(), params, "replace", rng, powernap.UTF8)
@@ -42,7 +42,7 @@ func TestReplaceSymbolRecordsBothSides(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("old\n"), 0o644))
 
 	files, recorded := newRecordingHistoryService(t, "", true)
-	tool := NewReplaceSymbolTool(nil, files, newFileTracker(t, time.Now())).(*replaceSymbolTool)
+	tool := NewReplaceSymbolTool(nil, files, newFileTracker(t, time.Now()), nil).(*replaceSymbolTool)
 
 	resp := tool.apply(t.Context(),
 		ReplaceSymbolParams{Symbol: "Foo", FilePath: path},
@@ -68,7 +68,7 @@ func TestReplaceSymbolRecordsAdditionsAndRemovals(t *testing.T) {
 	path := filepath.Join(dir, "a.go")
 	require.NoError(t, os.WriteFile(path, []byte("old\n"), 0o644))
 
-	tool := NewReplaceSymbolTool(nil, newHistoryService(t, "", true), newFileTracker(t, time.Now())).(*replaceSymbolTool)
+	tool := NewReplaceSymbolTool(nil, newHistoryService(t, "", true), newFileTracker(t, time.Now()), nil).(*replaceSymbolTool)
 
 	resp := tool.apply(t.Context(),
 		ReplaceSymbolParams{Symbol: "Foo", FilePath: path},
@@ -93,7 +93,7 @@ func TestReplaceSymbolKeepsContentChangedOutsideTheSession(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(before), 0o644))
 
 	files, recorded := newRecordingHistoryService(t, "what history last saw", false)
-	tool := NewReplaceSymbolTool(nil, files, newFileTracker(t, time.Now())).(*replaceSymbolTool)
+	tool := NewReplaceSymbolTool(nil, files, newFileTracker(t, time.Now()), nil).(*replaceSymbolTool)
 
 	tool.apply(t.Context(),
 		ReplaceSymbolParams{Symbol: "Foo", FilePath: path},
@@ -312,7 +312,7 @@ func TestReplaceSymbolPlanTreatsAnEndAtColumnZeroAsThePreviousLinesEnd(t *testin
 			t.Parallel()
 			path := filepath.Join(t.TempDir(), "a.py")
 			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o644))
-			tool := NewReplaceSymbolTool(nil, nil, nil).(*replaceSymbolTool)
+			tool := NewReplaceSymbolTool(nil, nil, nil, nil).(*replaceSymbolTool)
 			params := ReplaceSymbolParams{FilePath: path, Symbol: "f", Replacement: tc.replacement}
 			rng := protocol.Range{End: tc.end}
 
@@ -332,7 +332,7 @@ func TestReplaceSymbolPlanTreatsAnEndAtColumnZeroAsThePreviousLinesEnd(t *testin
 func TestReplaceSymbolPlanRejectsBadInput(t *testing.T) {
 	t.Parallel()
 
-	tool := NewReplaceSymbolTool(nil, nil, nil).(*replaceSymbolTool)
+	tool := NewReplaceSymbolTool(nil, nil, nil, nil).(*replaceSymbolTool)
 
 	cases := map[string]ReplaceSymbolParams{
 		"no symbol":            {FilePath: "a.go"},
@@ -357,7 +357,7 @@ func TestReplaceSymbolPlanRejectsBadInput(t *testing.T) {
 func TestReplaceSymbolPlans(t *testing.T) {
 	t.Parallel()
 
-	require.Implements(t, (*Planner)(nil), NewReplaceSymbolTool(nil, nil, nil))
+	require.Implements(t, (*Planner)(nil), NewReplaceSymbolTool(nil, nil, nil, nil))
 }
 
 // TestReplaceSymbolToolRun_PropagatesPlanResponse pins that run()
@@ -366,7 +366,7 @@ func TestReplaceSymbolPlans(t *testing.T) {
 func TestReplaceSymbolToolRun_PropagatesPlanResponse(t *testing.T) {
 	t.Parallel()
 
-	tool := NewReplaceSymbolTool(nil, nil, nil).(*replaceSymbolTool)
+	tool := NewReplaceSymbolTool(nil, nil, nil, nil).(*replaceSymbolTool)
 
 	resp := tool.run(t.Context(), ReplaceSymbolParams{FilePath: "a.go"}, fantasy.ToolCall{}).Response()
 	require.True(t, resp.IsError)
@@ -379,7 +379,7 @@ func TestReplaceSymbolToolRun_PropagatesPlanResponse(t *testing.T) {
 func TestReplaceSymbolToolPlanCapitalized(t *testing.T) {
 	t.Parallel()
 
-	tool := NewReplaceSymbolTool(nil, nil, nil).(*replaceSymbolTool)
+	tool := NewReplaceSymbolTool(nil, nil, nil, nil).(*replaceSymbolTool)
 
 	t.Run("decodes valid input", func(t *testing.T) {
 		t.Parallel()
@@ -438,4 +438,28 @@ func TestFindSymbolByName(t *testing.T) {
 		t.Parallel()
 		require.Nil(t, findSymbolByName(tree, "NoSuchSymbol"))
 	})
+}
+
+func TestReplaceSymbolCommittedResultSurvivesCancel(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "a.go")
+	require.NoError(t, os.WriteFile(path, []byte("func Foo() {}\n"), 0o644))
+
+	tool := NewReplaceSymbolTool(nil, newHistoryService(t, "", false), newFileTracker(t, time.Now()), nil).(*replaceSymbolTool)
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
+	plan := tool.planRange(ctx, ReplaceSymbolParams{
+		FilePath:    path,
+		Symbol:      "Foo",
+		Replacement: "func Foo() { println(1) }",
+	}, "replace", protocol.Range{End: protocol.Position{Line: 0, Character: 13}}, powernap.UTF16)
+	require.Nil(t, plan.Response)
+
+	res := plan.Apply(ctx)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	resp, err := res.Deliver(canceled)
+	require.NoError(t, err)
+	require.False(t, resp.IsError)
+	require.NotEmpty(t, resp.Metadata)
 }

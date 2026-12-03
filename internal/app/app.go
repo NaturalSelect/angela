@@ -28,6 +28,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/editorcontext"
 	"github.com/NaturalSelect/angela/internal/event"
 	"github.com/NaturalSelect/angela/internal/filetracker"
+	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/herdr"
 	"github.com/NaturalSelect/angela/internal/history"
 	"github.com/NaturalSelect/angela/internal/images"
@@ -80,6 +81,7 @@ type App struct {
 
 	// reloadMu serializes Reload calls from the TUI, ACP and the model.
 	reloadMu        sync.Mutex
+	fileLocks       *fsext.FileLocks
 	serviceEventsWG *sync.WaitGroup
 	eventsCtx       context.Context
 	events          *pubsub.Broker[any]
@@ -159,6 +161,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	fileTracker := filetracker.NewService(q)
 	imageService := images.NewService(q)
 	cfg := store.Config()
+	fileLocks := fsext.NewFileLocks(cfg.Options.DataDirectory)
 
 	var rules []permission.Rule
 	var allowedTools []string
@@ -201,14 +204,15 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		Questions:   question.NewService(),
 		FileTracker: fileTracker,
 		Images:      imageService,
-		LSPManager:  lsp.NewManager(store),
+		LSPManager:  lsp.NewManager(store, fileLocks),
 		MCPClients:  mcp.NewClientSet(),
 		Skills:      skillsMgr,
 		Sandbox:     sandbox.New(store.Overrides().NoDockerSandbox),
 
 		globalCtx: ctx,
 
-		config: store,
+		config:    store,
+		fileLocks: fileLocks,
 
 		events:             pubsub.NewBroker[any](),
 		serviceEventsWG:    &sync.WaitGroup{},
@@ -217,7 +221,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		runCompletions:     pubsub.NewBroker[notify.RunComplete](),
 	}
 
-	app.Undo = undo.NewService(messages, files, sessions, fileTracker, coordinatorBusyChecker{app: app}, store.WorkingDir())
+	app.Undo = undo.NewService(messages, files, sessions, fileTracker, coordinatorBusyChecker{app: app}, store.WorkingDir(), fileLocks)
 
 	if store.Overrides().VSCodeContext && cfg.Options.VSCodeContextEnabled() {
 		app.editorContext = editorcontext.New(clientEnvGetenv(store), store.WorkingDir())
@@ -876,6 +880,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		Questions:     app.Questions,
 		History:       app.History,
 		FileTracker:   app.FileTracker,
+		FileLocks:     app.fileLocks,
 		LSPManager:    app.LSPManager,
 		MCPClients:    app.MCPClients,
 		Notify:        app.agentNotifications,

@@ -1,4 +1,4 @@
-package config
+package fsext
 
 import (
 	"os"
@@ -9,12 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAtomicWriteFile(t *testing.T) {
+func TestWriteFileAtomic(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.json")
 
-	require.NoError(t, atomicWriteFile(path, []byte(`{"key":"value"}`), 0o600))
+	require.NoError(t, WriteFileAtomic(path, []byte(`{"key":"value"}`), 0o600))
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -27,7 +27,7 @@ func TestAtomicWriteFile(t *testing.T) {
 	require.Equal(t, "test.json", entries[0].Name())
 }
 
-func TestAtomicWriteFile_PermissionsApplied(t *testing.T) {
+func TestWriteFileAtomic_PermissionsApplied(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows does not support Unix file permissions")
 	}
@@ -35,7 +35,7 @@ func TestAtomicWriteFile_PermissionsApplied(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.json")
 
-	require.NoError(t, atomicWriteFile(path, []byte(`{}`), 0o600))
+	require.NoError(t, WriteFileAtomic(path, []byte(`{}`), 0o600))
 
 	info, err := os.Stat(path)
 	require.NoError(t, err)

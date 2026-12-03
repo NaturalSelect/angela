@@ -75,4 +75,22 @@ func TestForkPromptCarriesInheritanceAndTask(t *testing.T) {
 		"nothing tells the model the transcript above is inherited")
 	require.Contains(t, flatten(out), "not typed by the user",
 		"nothing tells the model the task came from the forking agent")
+	require.NotContains(t, flatten(out), "keeps working",
+		"foreground fork prompt should not say the parent keeps working")
+}
+
+func TestForkPromptStatesBackgroundModeWhenForkedInBackground(t *testing.T) {
+	t.Parallel()
+
+	out, err := renderBranchForkPrompt(branchForkPrompt{
+		ParentTitle: "Refactor the auth layer",
+		Prompt:      "Work out which sessions to invalidate.",
+		Background:  true,
+	})
+	require.NoError(t, err)
+
+	flat := flatten(out)
+	require.Contains(t, flat, "keeps working")
+	require.Contains(t, flat, "notification")
+	require.Contains(t, flat, "stands on its own")
 }

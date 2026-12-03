@@ -89,3 +89,53 @@ func TestBranchForkVisibleFalseWhenDependenciesMissing(t *testing.T) {
 	require.False(t, m.branchForkVisible("anything"),
 		"a zero-value UI has no chat or workspace to check against")
 }
+
+// TestBranchEndedFreezesAnIdleViewedBranch pins that a background branch
+// ended from outside while idle (e.g. AgentStop or session deletion) freezes
+// the view immediately instead of leaving its editor active until the next
+// turn.
+func TestBranchEndedFreezesAnIdleViewedBranch(t *testing.T) {
+	pinTTLs(t)
+
+	m, ws := newMockBusyUI(t)
+	m.session.ParentSessionID = "parent-1"
+	m.sessionIsBranch = true
+	m.textarea.Focus()
+	warmCaches(m, false)
+	ws.EXPECT().AgentIsSessionBranch("s1").Return(false)
+
+	_, cmd := m.Update(pubsub.Event[notify.Notification]{
+		Type: pubsub.CreatedEvent,
+		Payload: notify.Notification{
+			Type:      notify.TypeBranchEnded,
+			SessionID: "s1",
+		},
+	})
+	require.NotNil(t, cmd)
+	runCmds(m, cmd)
+
+	require.False(t, m.sessionIsBranch)
+	require.True(t, m.viewingSubAgent())
+	require.False(t, m.textarea.Focused())
+	require.Equal(t, uiFocusMain, m.focus)
+}
+
+func TestBranchEndedForAnotherSessionDoesNothing(t *testing.T) {
+	pinTTLs(t)
+
+	m, _ := newMockBusyUI(t)
+	m.session.ParentSessionID = "parent-1"
+	m.sessionIsBranch = true
+	warmCaches(m, false)
+
+	_, cmd := m.Update(pubsub.Event[notify.Notification]{
+		Type: pubsub.CreatedEvent,
+		Payload: notify.Notification{
+			Type:      notify.TypeBranchEnded,
+			SessionID: "other-branch",
+		},
+	})
+
+	require.Nil(t, cmd)
+	require.True(t, m.sessionIsBranch)
+}

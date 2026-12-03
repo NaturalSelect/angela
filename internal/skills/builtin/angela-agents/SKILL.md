@@ -173,9 +173,9 @@ At runtime, regardless of config:
 }
 ```
 
-Angela prepends a fixed preamble so the agent knows it is a branch and that a
-conversation is suspended behind it. Your `prompt` follows and decides
-everything else.
+Angela prepends a fixed preamble so the agent knows it is a branch and that
+another conversation is waiting on its result. Your `prompt` follows and
+decides everything else.
 
 ### Disable an agent
 
@@ -203,17 +203,17 @@ everything else.
 
 ## Background Agents
 
-The `Agent` tool accepts `run_in_background: true` for sub-agents. The call
-returns at once with a receipt carrying an `agent_id` (`agt_...`); when the
-agent ends, a completion notice (status `completed`, `failed` or `stopped`,
-plus its result) is delivered to the launching session's model and starts a
-new turn. A completed agent's output is stored as a report, loadable later
-with `LoadReport`.
+The `Agent` tool accepts `run_in_background: true` for both sub-agents and
+branch agents. The call returns at once with a receipt carrying an `agent_id`
+(`agt_...`); when the agent ends (or the user merges or abandons a background
+branch), a completion notice (status `completed`, `failed` or `stopped`, plus
+its result) is delivered to the launching session's model and starts a new
+turn. A completed agent's output is stored as a report, loadable later with
+`LoadReport`.
 
 - Offered only to the top-level session and branches in an interactive
   session, and only while the `Agent` tool is available to them. Sub-agents
-  and `angela run` never get it, and a branch agent cannot itself run in the
-  background.
+  and `angela run` never get it.
 - `AgentStatus` lists the session's background agents (or one, given
   `agent_id`); `AgentStop` ends one. Both are added automatically alongside
   the `Agent` tool, even if `allowed_tools` omits them.

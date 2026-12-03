@@ -35,11 +35,7 @@ When NOT to use the Agent tool:
 - **Foreground vs background**: leave `run_in_background` off when your very next action depends on the agent's result and nothing else could usefully happen while it runs — e.g. a research agent whose finding gates the edit you are about to make. Use it for fire-and-forget work, independent investigations, and anything where the user might hand you something else in the meantime. Wanting the result "next" is not enough on its own.
 - **Don't race**: after launching a background agent, you know nothing about its results. Never fabricate or predict them in any format — not as prose, summary, or structured output. The completion notification arrives in a later turn as a system reminder; it is never something you write yourself, and it is not the user speaking. If the user asks before it lands, say the agent is still running — give status, not a guess.
 - Use {{.AgentStatusTool}} only to see which background agents are still running, never to wait for one. Use {{.AgentStopTool}} to end an agent the user no longer needs or whose work has been overtaken.
-{{- if .HasBranch}}
-- A branch agent cannot run in the background, and the agents you dispatch cannot launch background agents of their own.
-{{- else}}
 - The agents you dispatch cannot launch background agents of their own.
-{{- end}}
 {{- end}}
 {{- if .HasSubagent}}
 
@@ -55,24 +51,33 @@ Available agent types:
 Branch agents:
 
 These do not work on their own. Calling one forks the current conversation
-into a side session, suspends this call, and hands control to the user, who
-talks to it directly. Your call returns only when they finish — with their
-summary if they merged the branch back, or with a note that they abandoned
-it. Neither outcome is a failure.
+into a side session and hands control to the user, who talks to it directly.
+In the foreground, calling one suspends this call until they finish —
+returning with their summary if they merged the branch back, or with a note
+that they abandoned it. Neither outcome is a failure.
+{{- if .Background}}
+
+Passing `run_in_background: true` forks the same way, but returns a launch
+receipt at once so you can keep working while the user drives the branch.
+When they merge it or end it unmerged, the proposal or a note that it ended
+unmerged arrives later as a notification. Use it when you have independent
+work to continue while the user settles the question, not when your next
+step depends on the answer.
+{{- end}}
 
 Use one only when the work genuinely needs the user in the loop: a decision
 you cannot make for them, an exploration whose direction only they can set,
 or a discussion that has to happen before the task is even well-defined. For
 anything you can carry out yourself, use an ordinary agent instead — a
-branch stops all your progress until the user comes back to it.
+foreground branch stops all your progress until the user comes back to it.
 
 You may fork several at once, and that is the point when the user needs to
 compare: one call per direction lets them weigh alternatives on the same
 question side by side, or carry several unrelated questions at the same
 time. Each branch is its own conversation and comes back with its own
-outcome. Your turn resumes only once every branch you forked is resolved, so
-fork per direction the user would genuinely want to hold apart, not per
-thought.
+outcome. In the foreground, your turn resumes only once every branch you
+forked is resolved, so fork per direction the user would genuinely want to
+hold apart, not per thought.
 {{- range .Agents}}
 {{- if .Branch}}
 - {{.ID}}: {{.Description}}

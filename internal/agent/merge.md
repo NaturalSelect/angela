@@ -1,8 +1,8 @@
 Finish this branch and hand its result back to the conversation it was forked from.
 
 Takes no arguments. What crosses back is the proposal document exactly as it
-stands, as the result of the suspended tool call, so write it for the agent
-that receives it. Merging an empty proposal is an error.
+stands, back to the conversation that forked this branch, so write it for the
+agent that receives it. Merging an empty proposal is an error.
 
 Call it only when nothing in the proposal waits on the user. Ask questions in
 chat first; this call is not a way to ask them. The user approves the whole

@@ -49,6 +49,7 @@ type backgroundAgentInfo struct {
 	ChildSessionID  string
 	AgentType       string
 	Task            string
+	Branch          bool
 	Status          tools.BackgroundAgentStatus
 	StartedAt       time.Time
 	FinishedAt      time.Time
@@ -297,6 +298,67 @@ func (c *coordinator) launchBackgroundAgent(ctx context.Context, params subAgent
 		WithMetadata(tools.AgentResponseMetadata{Background: true, AgentID: agentID})
 }
 
+// launchBackgroundBranch forks params as a background branch and returns a
+// receipt at once. The fork itself runs synchronously so it captures the
+// parent's step as it exists now; the opening turn and the wait for merge or
+// abandon run on a detached context so cancelling the parent's turn leaves
+// the branch alone.
+func (c *coordinator) launchBackgroundBranch(ctx context.Context, params subAgentParams, agentType, description string) tools.Result {
+	if err := ctx.Err(); err != nil {
+		return tools.Fail(err.Error())
+	}
+
+	agentID := tools.AgentID(c.sessions, params.AgentMessageID, params.ToolCallID)
+	branchSessionID := c.sessions.CreateAgentToolSessionID(params.AgentMessageID, params.ToolCallID)
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	// NOTE: stop runs under backgroundAgents.mu; AbandonBranch must not call
+	// back into c.background synchronously.
+	stop := func() {
+		c.AbandonBranch(branchSessionID)
+		cancel()
+	}
+	info := backgroundAgentInfo{
+		ID:              agentID,
+		ParentSessionID: params.SessionID,
+		ChildSessionID:  branchSessionID,
+		AgentType:       agentType,
+		Task:            description,
+		Branch:          true,
+		StartedAt:       time.Now(),
+	}
+
+	// NOTE: The slot is claimed before the branch session exists, so a launch
+	// refused for the limit leaves nothing behind to clean up.
+	if err := c.background.start(info, stop); err != nil {
+		cancel()
+		return tools.Fail(err.Error())
+	}
+	branch, err := c.forkBranch(ctx, params, true)
+	if err != nil {
+		cancel()
+		c.background.abandon(agentID)
+		return tools.Fail(err.Error())
+	}
+
+	go c.runBackgroundBranch(runCtx, cancel, branch, params, info)
+
+	return tools.Ok(tools.BackgroundBranchLaunchReceipt(agentID)).
+		WithMetadata(tools.AgentResponseMetadata{Background: true, Branch: true, AgentID: agentID})
+}
+
+func (c *coordinator) runBackgroundBranch(ctx context.Context, cancel context.CancelFunc, branch forkedBranch, params subAgentParams, info backgroundAgentInfo) {
+	defer cancel()
+
+	out, ok := c.awaitBranch(ctx, branch, params)
+	status := tools.BackgroundAgentStopped
+	var outcome subAgentOutcome
+	if ok && out.Merged {
+		status = tools.BackgroundAgentCompleted
+		outcome.Text = out.Payload
+	}
+	c.announceBackgroundAgentEnd(params, info, status, outcome)
+}
+
 // runBackgroundAgent runs a launched agent to the end, records how it
 // ended, and tells the session that launched it.
 func (c *coordinator) runBackgroundAgent(ctx context.Context, cancel context.CancelFunc, sess session.Session, params subAgentParams, info backgroundAgentInfo) {
@@ -308,6 +370,12 @@ func (c *coordinator) runBackgroundAgent(ctx context.Context, cancel context.Can
 	}
 	status := classifyBackgroundOutcome(ctx, outcome)
 	c.subSessions.end(sess.ID, tools.SubSessionStatusOf(status))
+	c.announceBackgroundAgentEnd(params, info, status, outcome)
+}
+
+// announceBackgroundAgentEnd records how a background agent ended and tells
+// the session that launched it.
+func (c *coordinator) announceBackgroundAgentEnd(params subAgentParams, info backgroundAgentInfo, status tools.BackgroundAgentStatus, outcome subAgentOutcome) {
 	if !c.background.finish(info.ID, status) {
 		return
 	}
@@ -365,6 +433,15 @@ func backgroundAgentNotice(info backgroundAgentInfo, status tools.BackgroundAgen
 		label = info.AgentType
 	}
 	notice := tools.BackgroundAgentNotice{AgentID: info.ID, Status: status}
+	if info.Branch {
+		if status == tools.BackgroundAgentCompleted {
+			notice.Summary = fmt.Sprintf("Branch %q was merged; the user approved the proposal below", label)
+			notice.Result = banner + outcome.Text
+		} else {
+			notice.Summary = fmt.Sprintf("Branch %q ended without being merged", label)
+		}
+		return notice
+	}
 	switch status {
 	case tools.BackgroundAgentCompleted:
 		notice.Summary = fmt.Sprintf("Agent %q completed", label)

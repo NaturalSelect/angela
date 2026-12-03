@@ -140,6 +140,7 @@ func TestBuildSessionItemsMarksAnAgentLostToARestartFailed(t *testing.T) {
 	t.Parallel()
 	m, ws := newBackgroundTranscriptUI(t)
 	ws.EXPECT().AgentIsSessionBusy("m1$$c1").Return(false)
+	ws.EXPECT().AgentIsSessionBranch("m1$$c1").Return(false)
 
 	items, _ := m.buildSessionItems("s1", backgroundLaunchMessages(t, "m1", "c1", bgAgentID))
 
@@ -147,6 +148,41 @@ func TestBuildSessionItemsMarksAnAgentLostToARestartFailed(t *testing.T) {
 	require.Len(t, agents, 1)
 	require.Equal(t, agenttools.BackgroundAgentFailed, agents[0].BackgroundOutcome())
 	require.False(t, agents[0].BackgroundRunning())
+}
+
+// An idle background branch is waiting on the user, not busy, so rebuilding
+// the parent transcript must keep it running rather than marking it failed.
+func TestBuildSessionItemsLeavesAWaitingBackgroundBranchRunning(t *testing.T) {
+	t.Parallel()
+	m, ws := newBackgroundTranscriptUI(t)
+	ws.EXPECT().AgentIsSessionBusy("m1$$c1").Return(false)
+	ws.EXPECT().AgentIsSessionBranch("m1$$c1").Return(true)
+
+	meta, err := json.Marshal(agenttools.AgentResponseMetadata{Background: true, Branch: true, AgentID: bgAgentID})
+	require.NoError(t, err)
+	msgs := []message.Message{
+		{
+			ID:        "m1",
+			SessionID: "s1",
+			Role:      message.Assistant,
+			Parts: []message.ContentPart{
+				message.ToolCall{ID: "c1", Name: toolnames.Agent, Input: `{"subagent_type":"plan","description":"plan the fix","run_in_background":true}`, Finished: true},
+			},
+		},
+		{
+			ID:        "m1-result",
+			SessionID: "s1",
+			Role:      message.Tool,
+			Parts:     []message.ContentPart{message.ToolResult{ToolCallID: "c1", Content: "launched", Metadata: string(meta)}},
+		},
+	}
+
+	items, _ := m.buildSessionItems("s1", msgs)
+
+	agents := agentItemsOf(items)
+	require.Len(t, agents, 1)
+	require.True(t, agents[0].BackgroundRunning())
+	require.Empty(t, agents[0].BackgroundOutcome())
 }
 
 func TestBuildSessionItemsLeavesALiveAgentRunning(t *testing.T) {

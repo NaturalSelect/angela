@@ -117,10 +117,6 @@ func (c *coordinator) agentTool(depth int, caller config.Agent, parent config.Ac
 					agentType, strings.Join(availableIDs, ", "))
 			}
 
-			if entry.cfg.Mode == config.AgentModeBranch && params.RunInBackground {
-				return tools.Failf("Agent %q is a branch agent: it hands the conversation to the user and suspends this call, so it cannot run in the background.", agentType)
-			}
-
 			sessionID := tools.GetSessionFromContext(ctx)
 			if sessionID == "" {
 				return tools.Fail("session id missing from context")
@@ -165,6 +161,9 @@ func (c *coordinator) agentTool(depth int, caller config.Agent, parent config.Ac
 			// is lost, and it is not promised a notification that cannot
 			// come.
 			if params.RunInBackground && background {
+				if entry.cfg.Mode == config.AgentModeBranch {
+					return c.launchBackgroundBranch(ctx, subParams, agentType, params.Description)
+				}
 				return c.launchBackgroundAgent(ctx, subParams, agentType, params.Description)
 			}
 

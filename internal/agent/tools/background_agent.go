@@ -43,6 +43,7 @@ func IsAgentID(id string) bool {
 // history gives a call from the step that forked it sets ForkPlaceholder.
 type AgentResponseMetadata struct {
 	Background      bool   `json:"background,omitempty"`
+	Branch          bool   `json:"branch,omitempty"`
 	AgentID         string `json:"agent_id,omitempty"`
 	ForkPlaceholder bool   `json:"fork_placeholder,omitempty"`
 }
@@ -113,15 +114,30 @@ func RenderBackgroundAgentNotice(n BackgroundAgentNotice) string {
 	return b.String()
 }
 
+func writeBackgroundLaunchHeader(b *strings.Builder, agentID string) {
+	b.WriteString("Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.)\n")
+	fmt.Fprintf(b, "agentId: %s (internal ID - do not mention to user. Pass it as agent_id to %s to stop this agent.)\n", agentID, toolnames.AgentStop)
+}
+
 // BackgroundAgentLaunchReceipt is the tool result of a background launch.
 // It carries no output, so it says outright that the model knows nothing
 // yet: a model left to fill that silence reports results it never saw.
 func BackgroundAgentLaunchReceipt(agentID string) string {
 	var b strings.Builder
-	b.WriteString("Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.)\n")
-	fmt.Fprintf(&b, "agentId: %s (internal ID - do not mention to user. Pass it as agent_id to %s to stop this agent.)\n", agentID, toolnames.AgentStop)
+	writeBackgroundLaunchHeader(&b, agentID)
 	b.WriteString("The agent is working in the background. You will be notified automatically when it completes. You know nothing about its results until that notification arrives — do not report, assume, or predict them; continue other work or respond to the user in the meantime.\n")
 	b.WriteString("Do not duplicate this agent's work — avoid working with the same files or topics it is using. If the user asks for progress, say the agent is still running; you'll get a completion notification.")
+	return b.String()
+}
+
+// BackgroundBranchLaunchReceipt is the tool result of a background branch
+// launch. The branch waits on the user rather than finishing on its own, so
+// the parent must not decide the forked question in the meantime.
+func BackgroundBranchLaunchReceipt(agentID string) string {
+	var b strings.Builder
+	writeBackgroundLaunchHeader(&b, agentID)
+	b.WriteString("The branch is open for the user in the background. You will be notified automatically when they merge it or end it.\n")
+	b.WriteString("Do not decide what the branch was forked to settle in the meantime; continue independent work or respond to the user.")
 	return b.String()
 }
 

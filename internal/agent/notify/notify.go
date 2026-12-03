@@ -42,6 +42,12 @@ const (
 	// decides whether the fork is already visible on screen and only
 	// surfaces the ones that are not.
 	TypeBranchForked Type = "branch_forked"
+	// TypeBranchEnded indicates a branch session is no longer waiting on
+	// the user (merged, abandoned, or cancelled). SessionID and
+	// SessionTitle name the branch itself. Published after the rendezvous
+	// has been cleared so a subscriber re-probing branch status sees it as
+	// ended.
+	TypeBranchEnded Type = "branch_ended"
 )
 
 // Notification represents a domain event published by the agent.

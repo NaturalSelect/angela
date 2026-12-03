@@ -75,6 +75,11 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 		return m.handleAWSSSOAuthResult(n.Message)
 	case notify.TypeBranchForked:
 		return m.handleBranchForked(n)
+	case notify.TypeBranchEnded:
+		if n.SessionID == m.currentSessionID() && m.viewingBranch() {
+			return m.dispatchBranchStatusRefresh()
+		}
+		return nil
 	default:
 		return nil
 	}

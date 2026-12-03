@@ -105,10 +105,12 @@ sub-agent's result arrives later as a notification that starts a new turn.
   of an interactive session. Sub-agents cannot start background agents, and
   neither can `angela run` or `angela acp`, because nobody would be there to
   receive the result.
-- **Not for branches.** A branch hands the conversation to you and suspends
-  the call, so asking for one in the background is refused.
-- **Limit.** A session runs at most 8 background agents at once. A ninth is
-  refused until one finishes or is stopped.
+- **Branches in the background.** Branch agents accept `run_in_background:
+  true` as well. The fork opens immediately for you to drive while the parent
+  keeps working, and merging or abandoning the branch delivers a notification
+  back to the parent.
+- **Limit.** A session runs at most 8 background agents at once (including
+  background branches). A ninth is refused until one finishes or is stopped.
 - **Checking and stopping.** An agent that can start background agents also
   gets `AgentStatus` and `AgentStop`, whatever its `allowed_tools` says. You
   can look inside a running one, or stop it, from the **Sub-sessions** entry
@@ -122,7 +124,10 @@ A **branch** agent turns a delegation into a conversation you take part in.
 When the coder dispatches one, Angela forks the current session, suspends
 the coder's turn, and drops you into the fork. You talk to the branch
 directly, the way you talk to the coder. When you are done, the branch hands
-a proposal back and the coder's turn resumes where it left off.
+a proposal back and the coder's turn resumes where it left off. With
+`run_in_background: true`, the coder's turn returns a launch receipt at once
+instead of suspending, and the merged proposal (or a note that the branch
+ended unmerged) arrives later as a notification.
 
 Use it for work the model cannot finish alone: a design decision only you
 can make, an exploration whose direction you have to steer, a discussion

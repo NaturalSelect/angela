@@ -15,6 +15,7 @@ var branchForkPromptTmpl string
 type branchForkPrompt struct {
 	ParentTitle string
 	Prompt      string
+	Background  bool
 }
 
 func renderBranchForkPrompt(data branchForkPrompt) (string, error) {

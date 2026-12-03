@@ -197,9 +197,11 @@ compresses each JSON request body of 1 KB or more and sends it with a
   better and level 6 is a good size for the time. `zstd` and `deflate` are
   rejected by some gateways, so check before choosing them.
 - It applies to `anthropic`, `openai`, `openai-compat` (and the known custom
-  types built on it) and `google` providers. `bedrock`, `openrouter`, `vercel`,
-  `azure` and the Copilot provider ignore it, log a warning and send plaintext.
-  The decision model and image generation never compress.
+  types built on it), `google` and `google-vertex` providers. `bedrock`,
+  `openrouter`, `vercel`, `azure` and the Copilot provider ignore it, log a
+  warning and send plaintext. The decision model and image generation never
+  compress. Vertex acceptance of compressed bodies has not been verified, and
+  Claude models served through Vertex are never compressed.
 - The highest-priority config layer that names `request_compression` replaces
   it as a whole, so a higher layer's `encoding` never inherits a lower layer's
   `level`.

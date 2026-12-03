@@ -13,6 +13,7 @@ import (
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/azure"
 	"charm.land/fantasy/providers/bedrock"
+	"charm.land/fantasy/providers/google"
 	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openaicompat"
 	"charm.land/fantasy/providers/openrouter"
@@ -34,6 +35,8 @@ func TestRequestCompressionFor(t *testing.T) {
 		{name: "unset", cfg: config.ProviderConfig{ID: "gw", Type: anthropic.Name}},
 		{name: "anthropic keeps the setting", cfg: config.ProviderConfig{ID: "gw", Type: anthropic.Name, RequestCompression: setting}, want: setting},
 		{name: "openai keeps the setting", cfg: config.ProviderConfig{ID: "gw", Type: openai.Name, RequestCompression: setting}, want: setting},
+		{name: "google keeps the setting", cfg: config.ProviderConfig{ID: "gw", Type: google.Name, RequestCompression: setting}, want: setting},
+		{name: "google-vertex keeps the setting", cfg: config.ProviderConfig{ID: "gw", Type: catwalk.TypeVertexAI, RequestCompression: setting}, want: setting},
 		{name: "bedrock is ignored", cfg: config.ProviderConfig{ID: "gw", Type: bedrock.Name, RequestCompression: setting}},
 		{name: "openrouter is ignored", cfg: config.ProviderConfig{ID: "gw", Type: openrouter.Name, RequestCompression: setting}},
 		{name: "vercel is ignored", cfg: config.ProviderConfig{ID: "gw", Type: vercel.Name, RequestCompression: setting}},

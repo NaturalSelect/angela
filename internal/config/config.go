@@ -558,7 +558,7 @@ func (a Attribution) CommitTrailer(modelName, coAuthoredByEmail string) string {
 	b.WriteString(a.GeneratedWithNote())
 	switch a.TrailerStyle {
 	case TrailerStyleAssistedBy:
-		b.WriteString("\n\nAssisted-by: Angela:" + modelName)
+		b.WriteString("\n\nAssisted-by: " + modelName)
 	case TrailerStyleCoAuthoredBy:
 		b.WriteString("\n\nCo-Authored-By: Angela:" + modelName)
 		if coAuthoredByEmail != "" {

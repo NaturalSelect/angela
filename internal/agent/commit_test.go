@@ -141,7 +141,7 @@ func TestGenerateCommitMessageTruncatesLongDiffsAndStripsBackticks(t *testing.T)
 
 	msg, err := coord.GenerateCommitMessage(t.Context(), "", diff)
 	require.NoError(t, err)
-	require.Equal(t, "fix: prevent crash on empty input\n\nGenerated with Angela\n\nAssisted-by: Angela:Small", msg,
+	require.Equal(t, "fix: prevent crash on empty input\n\nGenerated with Angela\n\nAssisted-by: Small", msg,
 		"surrounding backticks must be stripped from the model's response, and the default attribution trailer must be appended")
 
 	require.Contains(t, string(gotBody), "(diff truncated)",
@@ -249,9 +249,9 @@ func TestGenerateCommitMessageAttributionCreditsTheHostAgent(t *testing.T) {
 
 	msg, err := coord.GenerateCommitMessage(t.Context(), sess.ID, "diff --git a/x b/x\n+y")
 	require.NoError(t, err)
-	require.Contains(t, msg, "Assisted-by: Angela:Large",
+	require.Contains(t, msg, "Assisted-by: Large",
 		"the trailer must credit the model that wrote the staged changes")
-	require.NotContains(t, msg, "Assisted-by: Angela:Small",
+	require.NotContains(t, msg, "Assisted-by: Small",
 		"the commit-drafting agent's own model must not be credited for code it did not write")
 }
 
@@ -276,7 +276,7 @@ func TestGenerateCommitMessageAppliesProviderSystemPromptPrefix(t *testing.T) {
 
 	msg, err := coord.GenerateCommitMessage(t.Context(), "", "diff --git a/x b/x\n+y")
 	require.NoError(t, err)
-	require.Equal(t, "fix: add y\n\nGenerated with Angela\n\nAssisted-by: Angela:Small", msg)
+	require.Equal(t, "fix: add y\n\nGenerated with Angela\n\nAssisted-by: Small", msg)
 	require.Contains(t, string(gotBody), "ALWAYS ANSWER IN ENGLISH.",
 		"the provider's system prompt prefix must be prepended to the request")
 }

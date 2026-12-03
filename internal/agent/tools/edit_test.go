@@ -18,7 +18,7 @@ import (
 func editPlan(t *testing.T, dir string, tracker filetracker.Service, files history.Service, params EditParams) (Plan, context.Context) {
 	t.Helper()
 
-	tool := NewEditTool(nil, files, tracker, dir).(*editTool)
+	tool := NewEditTool(nil, files, tracker, nil, dir).(*editTool)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
 
 	return tool.plan(ctx, params), ctx
@@ -179,5 +179,25 @@ func TestEditPlanRefusesUnreadFile(t *testing.T) {
 func TestEditToolPlans(t *testing.T) {
 	t.Parallel()
 
-	require.Implements(t, (*Planner)(nil), NewEditTool(nil, nil, nil, t.TempDir()))
+	require.Implements(t, (*Planner)(nil), NewEditTool(nil, nil, nil, nil, t.TempDir()))
+}
+
+func TestEditCommittedResultSurvivesCancel(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "test.txt")
+	require.NoError(t, os.WriteFile(filePath, []byte("alpha\n"), 0o644))
+
+	plan, ctx := editPlan(t, dir, newFileTracker(t, time.Now().Add(time.Second)), newHistoryService(t, "", false), EditParams{
+		FilePath: filePath, OldString: "alpha", NewString: "omega",
+	})
+	res := plan.Apply(ctx)
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	resp, err := res.Deliver(canceled)
+	require.NoError(t, err)
+	require.False(t, resp.IsError)
+	require.NotEmpty(t, resp.Metadata)
 }

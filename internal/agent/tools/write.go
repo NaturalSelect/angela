@@ -12,6 +12,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/diff"
 	"github.com/NaturalSelect/angela/internal/filepathext"
 	"github.com/NaturalSelect/angela/internal/filetracker"
+	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/history"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 
@@ -56,6 +57,7 @@ type writeTool struct {
 	lspManager  *lsp.Manager
 	files       history.Service
 	filetracker filetracker.Service
+	locks       *fsext.FileLocks
 	workingDir  string
 }
 
@@ -63,12 +65,14 @@ func NewWriteTool(
 	lspManager *lsp.Manager,
 	files history.Service,
 	filetracker filetracker.Service,
+	locks *fsext.FileLocks,
 	workingDir string,
 ) fantasy.AgentTool {
 	t := &writeTool{
 		lspManager:  lspManager,
 		files:       files,
 		filetracker: filetracker,
+		locks:       locks,
 		workingDir:  workingDir,
 	}
 	t.AgentTool = NewTool(toolnames.Write, writeDescription, t.run)
@@ -171,7 +175,7 @@ func (t *writeTool) apply(
 	planned diskState,
 	metadata WriteResponseMetadata,
 ) Result {
-	c := fileCommitter{t.files, t.filetracker}
+	c := fileCommitter{t.files, t.filetracker, t.locks}
 	if err := c.commit(ctx, sessionID, filePath, planned, metadata.OldContent, params.Content); err != nil {
 		return Fail(err.Error())
 	}
@@ -181,5 +185,5 @@ func (t *writeTool) apply(
 	result := fmt.Sprintf("File successfully written: %s", filePath)
 	result = fmt.Sprintf("<result>\n%s\n</result>", result)
 	result += getDiagnostics(filePath, t.lspManager)
-	return Ok(result).WithMetadata(metadata)
+	return Ok(result).WithMetadata(metadata).MarkCommitted()
 }

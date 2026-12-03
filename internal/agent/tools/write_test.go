@@ -47,7 +47,7 @@ func TestWriteToolWritesEmptyNewFile(t *testing.T) {
 	workingDir := t.TempDir()
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
 
-	tool := NewWriteTool(nil, newHistoryService(t, "", false), newFileTracker(t, time.Now()), workingDir)
+	tool := NewWriteTool(nil, newHistoryService(t, "", false), newFileTracker(t, time.Now()), nil, workingDir)
 
 	input, err := json.Marshal(WriteParams{FilePath: "empty.txt", Content: ""})
 	require.NoError(t, err)
@@ -73,7 +73,7 @@ func writePlan(t *testing.T, workingDir string, params WriteParams) Plan {
 	input, err := json.Marshal(params)
 	require.NoError(t, err)
 
-	tool := NewWriteTool(nil, newHistoryService(t, "", false), newFileTracker(t, time.Now()), workingDir).(*writeTool)
+	tool := NewWriteTool(nil, newHistoryService(t, "", false), newFileTracker(t, time.Now()), nil, workingDir).(*writeTool)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
 
 	plan, err := tool.Plan(ctx, fantasy.ToolCall{
@@ -165,4 +165,20 @@ func TestWritePlanSettlesWithoutPrompting(t *testing.T) {
 	require.NotNil(t, plan.Response, "an unchanged write is settled by planning")
 	require.True(t, plan.Response.Response().IsError)
 	require.Nil(t, plan.Apply)
+}
+
+func TestWriteCommittedResultSurvivesCancel(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	plan := writePlan(t, workingDir, WriteParams{FilePath: "a.txt", Content: "hi"})
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
+	res := plan.Apply(ctx)
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	resp, err := res.Deliver(canceled)
+	require.NoError(t, err)
+	require.False(t, resp.IsError)
+	require.NotEmpty(t, resp.Metadata)
 }

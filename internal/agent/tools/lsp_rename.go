@@ -12,6 +12,7 @@ import (
 	"charm.land/fantasy"
 
 	"github.com/NaturalSelect/angela/internal/filetracker"
+	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/history"
 	"github.com/NaturalSelect/angela/internal/lsp"
 	lsputil "github.com/NaturalSelect/angela/internal/lsp/util"
@@ -56,17 +57,20 @@ type renameTool struct {
 	lspManager  *lsp.Manager
 	files       history.Service
 	filetracker filetracker.Service
+	locks       *fsext.FileLocks
 }
 
 func NewRenameTool(
 	lspManager *lsp.Manager,
 	files history.Service,
 	filetracker filetracker.Service,
+	locks *fsext.FileLocks,
 ) fantasy.AgentTool {
 	t := &renameTool{
 		lspManager:  lspManager,
 		files:       files,
 		filetracker: filetracker,
+		locks:       locks,
 	}
 	t.AgentTool = NewTool(toolnames.LSPRename, renameDescription, t.run)
 	return t
@@ -125,10 +129,13 @@ func (t *renameTool) plan(ctx context.Context, params RenameParams) Plan {
 			},
 		},
 		Apply: func(ctx context.Context) Result {
+			if err := ctx.Err(); err != nil {
+				return FailErr("rename canceled", err)
+			}
 			sessionID := GetSessionFromContext(ctx)
 			before := t.readAll(affectedFiles)
 
-			if err := lsputil.ApplyWorkspaceEdit(*edit, encoding); err != nil {
+			if err := lsputil.ApplyWorkspaceEdit(context.WithoutCancel(ctx), t.locks, *edit, encoding); err != nil {
 				return Failf("failed to apply rename edits: %s", err)
 			}
 
@@ -145,7 +152,7 @@ func (t *renameTool) plan(ctx context.Context, params RenameParams) Plan {
 			if len(affectedFiles) > 0 {
 				text += "\n" + getDiagnostics(affectedFiles[0], t.lspManager)
 			}
-			return Ok(text).WithMetadata(RenameResponseMetadata{Files: renamed})
+			return Ok(text).WithMetadata(RenameResponseMetadata{Files: renamed}).MarkCommitted()
 		},
 	}
 }
@@ -169,7 +176,7 @@ func (t *renameTool) recordRename(ctx context.Context, sessionID string, paths [
 	if sessionID == "" {
 		return nil
 	}
-	c := fileCommitter{t.files, t.filetracker}
+	c := fileCommitter{t.files, t.filetracker, t.locks}
 	var renamed []RenamedFile
 	for _, path := range paths {
 		oldContent, ok := before[path]

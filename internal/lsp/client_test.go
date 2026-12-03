@@ -29,7 +29,7 @@ func TestClient(t *testing.T) {
 	// but we can still test the basic structure
 	client, err := New("test", cfg, config.NewShellVariableResolver(env.NewFromMap(map[string]string{
 		"THE_CMD": "echo",
-	})), ".", false)
+	})), ".", false, nil)
 	if err != nil {
 		// Expected to fail with echo command, skip the rest
 		t.Skipf("Powernap client creation failed as expected with dummy command: %v", err)
@@ -76,7 +76,7 @@ func TestNew_ExpansionFailure_Args(t *testing.T) {
 	}
 	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
 
-	client, err := New("test-args-fail", cfg, resolver, ".", false)
+	client, err := New("test-args-fail", cfg, resolver, ".", false, nil)
 	require.Error(t, err)
 	require.Nil(t, client, "client must not start when args expansion fails")
 	require.Contains(t, err.Error(), "invalid lsp args")
@@ -92,7 +92,7 @@ func TestNew_ExpansionFailure_Env(t *testing.T) {
 	}
 	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
 
-	client, err := New("test-env-fail", cfg, resolver, ".", false)
+	client, err := New("test-env-fail", cfg, resolver, ".", false, nil)
 	require.Error(t, err)
 	require.Nil(t, client, "client must not start when env expansion fails")
 	require.Contains(t, err.Error(), "invalid lsp env")
@@ -221,7 +221,7 @@ func newRealClient(t *testing.T, cwd string, fileTypes []string) *Client {
 		FileTypes: fileTypes,
 	}
 	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
-	c, err := New("real-test", cfg, resolver, cwd, false)
+	c, err := New("real-test", cfg, resolver, cwd, false, nil)
 	require.NoError(t, err)
 	t.Cleanup(c.Kill)
 	return c
@@ -235,7 +235,7 @@ func TestNew_ExpansionFailure_Command(t *testing.T) {
 	}
 	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
 
-	client, err := New("test-command-fail", cfg, resolver, ".", false)
+	client, err := New("test-command-fail", cfg, resolver, ".", false, nil)
 	require.Error(t, err)
 	require.Nil(t, client, "client must not start when command expansion fails")
 	require.Contains(t, err.Error(), "invalid lsp command")
@@ -249,7 +249,7 @@ func TestNew_CommandNotFound(t *testing.T) {
 	}
 	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
 
-	client, err := New("test-not-found", cfg, resolver, ".", false)
+	client, err := New("test-not-found", cfg, resolver, ".", false, nil)
 	require.Error(t, err)
 	require.Nil(t, client)
 	require.Contains(t, err.Error(), "failed to create lsp client")

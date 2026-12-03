@@ -11,10 +11,11 @@ import (
 // way to build one is through the constructors below, so tool code has no
 // path that produces a Go error. fantasy.AgentTool.Run still returns
 // (fantasy.ToolResponse, error), but that error slot is reserved for
-// context cancellation alone; NewTool and NewParallelTool are the only
-// place a Result is translated into that pair.
+// context cancellation alone; Deliver is the only place a Result is
+// translated into that pair.
 type Result struct {
-	resp fantasy.ToolResponse
+	resp      fantasy.ToolResponse
+	committed bool
 }
 
 // Ok returns a successful text result.
@@ -85,6 +86,23 @@ func (r Result) WithMetadata(meta any) Result {
 	return r
 }
 
+// MarkCommitted marks a result that reports a change already made on
+// disk, so a cancellation that arrives afterwards cannot hide it.
+func (r Result) MarkCommitted() Result {
+	r.committed = true
+	return r
+}
+
+// Deliver converts r into what fantasy.AgentTool.Run returns for a call
+// that ran under ctx: a canceled call reports its cancellation, unless r
+// reports a committed change, which is delivered as is.
+func (r Result) Deliver(ctx context.Context) (fantasy.ToolResponse, error) {
+	if err := ctx.Err(); err != nil && !r.committed {
+		return fantasy.ToolResponse{}, err
+	}
+	return r.Response(), nil
+}
+
 // Response converts to the fantasy.ToolResponse the SDK expects.
 func (r Result) Response() fantasy.ToolResponse {
 	// NOTE: A Result{} zero value (a tool function with a missing return
@@ -118,19 +136,12 @@ func NewParallelTool[T any](
 }
 
 // adaptResultFunc bridges a Result-returning tool function to the
-// (fantasy.ToolResponse, error) signature fantasy.AgentTool requires.
-// Cancellation is the one failure that must still leave as a Go error —
-// fantasy treats it as ending the turn rather than a tool result — so it
-// is read off ctx directly instead of trusting the tool function to
-// notice and report it.
+// (fantasy.ToolResponse, error) signature fantasy.AgentTool requires,
+// delegating cancellation handling to Deliver.
 func adaptResultFunc[T any](
 	fn func(ctx context.Context, params T, call fantasy.ToolCall) Result,
 ) func(ctx context.Context, params T, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 	return func(ctx context.Context, params T, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-		result := fn(ctx, params, call)
-		if err := ctx.Err(); err != nil {
-			return fantasy.ToolResponse{}, err
-		}
-		return result.Response(), nil
+		return fn(ctx, params, call).Deliver(ctx)
 	}
 }

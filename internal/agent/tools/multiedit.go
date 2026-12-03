@@ -69,6 +69,7 @@ type multiEditTool struct {
 	lspManager  *lsp.Manager
 	files       history.Service
 	filetracker filetracker.Service
+	locks       *fsext.FileLocks
 	workingDir  string
 }
 
@@ -76,12 +77,14 @@ func NewMultiEditTool(
 	lspManager *lsp.Manager,
 	files history.Service,
 	filetracker filetracker.Service,
+	locks *fsext.FileLocks,
 	workingDir string,
 ) fantasy.AgentTool {
 	t := &multiEditTool{
 		lspManager:  lspManager,
 		files:       files,
 		filetracker: filetracker,
+		locks:       locks,
 		workingDir:  workingDir,
 	}
 	t.AgentTool = NewTool(toolnames.MultiEdit, multieditDescription, t.run)
@@ -121,7 +124,7 @@ func (t *multiEditTool) plan(ctx context.Context, params MultiEditParams) Plan {
 		return settled(Fail(err.Error()))
 	}
 
-	edit := editContext{ctx, fileCommitter{t.files, t.filetracker}}
+	edit := editContext{ctx, fileCommitter{t.files, t.filetracker, t.locks}}
 	if params.Edits[0].OldString == "" {
 		return t.planWithCreation(edit, params)
 	}
@@ -212,7 +215,7 @@ func (t *multiEditTool) planWithCreation(edit editContext, params MultiEditParam
 			if len(failedEdits) > 0 {
 				message = fmt.Sprintf("File created with %d of %d edits: %s (%d edit(s) failed)", editsApplied, len(params.Edits), params.FilePath, len(failedEdits))
 			}
-			return FromResponse(t.finish(ctx, params.FilePath, withWhitespaceNote(message, whitespaceCorrected), metadata))
+			return t.finish(ctx, params.FilePath, withWhitespaceNote(message, whitespaceCorrected), metadata)
 		},
 	}
 }
@@ -278,18 +281,18 @@ func (t *multiEditTool) planExistingFile(edit editContext, params MultiEditParam
 			if len(failedEdits) > 0 {
 				message = fmt.Sprintf("Applied %d of %d edits to file: %s (%d edit(s) failed)", editsApplied, len(params.Edits), params.FilePath, len(failedEdits))
 			}
-			return FromResponse(t.finish(ctx, params.FilePath, withWhitespaceNote(message, whitespaceCorrected), metadata))
+			return t.finish(ctx, params.FilePath, withWhitespaceNote(message, whitespaceCorrected), metadata)
 		},
 	}
 }
 
 // finish tells the language servers what changed and folds the fresh
 // diagnostics into the answer the model reads.
-func (t *multiEditTool) finish(ctx context.Context, filePath, message string, metadata MultiEditResponseMetadata) fantasy.ToolResponse {
+func (t *multiEditTool) finish(ctx context.Context, filePath, message string, metadata MultiEditResponseMetadata) Result {
 	notifyLSPs(ctx, t.lspManager, filePath)
 	text := fmt.Sprintf("<result>\n%s\n</result>\n", message)
 	text += getDiagnostics(filePath, t.lspManager)
-	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(text), metadata)
+	return FromResponse(fantasy.WithResponseMetadata(fantasy.NewTextResponse(text), metadata)).MarkCommitted()
 }
 
 // applyEditToContent applies a single edit, reporting whether it only matched

@@ -112,7 +112,7 @@ func TestAppWorkspace_LSPStart(t *testing.T) {
 	// Not parallel: newTestConfigStore calls t.Setenv.
 	fx := newAWFixture(t)
 	store := newTestConfigStore(t)
-	fx.app.LSPManager = lsp.NewManager(store)
+	fx.app.LSPManager = lsp.NewManager(store, nil)
 
 	fx.ws.LSPStart(t.Context(), "/definitely/outside/workdir/file.go")
 
@@ -123,7 +123,7 @@ func TestAppWorkspace_LSPStopAll(t *testing.T) {
 	// Not parallel: newTestConfigStore calls t.Setenv.
 	fx := newAWFixture(t)
 	store := newTestConfigStore(t)
-	fx.app.LSPManager = lsp.NewManager(store)
+	fx.app.LSPManager = lsp.NewManager(store, nil)
 
 	require.NotPanics(t, func() { fx.ws.LSPStopAll(t.Context()) })
 	require.Zero(t, fx.app.LSPManager.Clients().Len())
@@ -318,7 +318,7 @@ func TestAppWorkspace_Shutdown(t *testing.T) {
 	// Not parallel: newTestConfigStore calls t.Setenv.
 	fx := newAWFixture(t)
 	store := newTestConfigStore(t)
-	fx.app.LSPManager = lsp.NewManager(store)
+	fx.app.LSPManager = lsp.NewManager(store, nil)
 	fx.coord.EXPECT().CancelAll()
 	fx.messages.EXPECT().FlushAll(gomock.Any()).Return(nil)
 

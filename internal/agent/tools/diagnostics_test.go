@@ -28,7 +28,7 @@ func newDiagLSPManager(t *testing.T) *lsp.Manager {
 	store := config.NewTestStore(&config.Config{
 		Options: &config.Options{AutoLSP: &autoLSP},
 	})
-	return lsp.NewManager(store)
+	return lsp.NewManager(store, nil)
 }
 
 // runWithTimeout fails the test if fn does not return within d, guarding

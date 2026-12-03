@@ -101,7 +101,7 @@ func TestAngelaInfo_LSPStates(t *testing.T) {
 
 	mgr := lsp.NewManager(config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
-	}))
+	}), nil)
 	readyClient := &lsp.Client{}
 	readyClient.SetServerState(lsp.StateReady)
 	mgr.Clients().Set("gopls", readyClient)

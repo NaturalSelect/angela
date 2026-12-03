@@ -15,6 +15,7 @@ import (
 
 	"charm.land/catwalk/pkg/catwalk"
 	"github.com/NaturalSelect/angela/internal/env"
+	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/lock"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/permission"
@@ -388,7 +389,7 @@ func (s *ConfigStore) atomicWriteAt(path string, fn func(current []byte) ([]byte
 		return err
 	}
 
-	return atomicWriteFile(path, indentJSON(newData), 0o600)
+	return fsext.WriteFileAtomic(path, indentJSON(newData), 0o600)
 }
 
 // indentJSON pretty-prints config JSON so the file stays readable and

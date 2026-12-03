@@ -170,6 +170,7 @@ type service struct {
 	filetracker filetracker.Service
 	busy        BusyChecker
 	workingDir  string
+	fileLocks   *fsext.FileLocks
 }
 
 // NewService builds the undo service. workingDir must match the value
@@ -183,6 +184,7 @@ func NewService(
 	filetracker filetracker.Service,
 	busy BusyChecker,
 	workingDir string,
+	fileLocks *fsext.FileLocks,
 ) Service {
 	return &service{
 		messages:    messages,
@@ -191,6 +193,7 @@ func NewService(
 		filetracker: filetracker,
 		busy:        busy,
 		workingDir:  workingDir,
+		fileLocks:   fileLocks,
 	}
 }
 
@@ -288,7 +291,9 @@ func (s *service) Undo(ctx context.Context, sessionID, cutMessageID string) (Res
 			}
 			result.Deleted = append(result.Deleted, rf.path)
 		default:
-			if err := os.WriteFile(rf.path, []byte(rf.target), 0o644); err != nil {
+			if err := s.fileLocks.UpdateFile(ctx, rf.path, 0o644, func([]byte, bool) ([]byte, error) {
+				return []byte(rf.target), nil
+			}); err != nil {
 				result.Skipped = append(result.Skipped, SkippedFile{Path: rf.path, Reason: fmt.Sprintf("could not write: %v", err)})
 				continue
 			}

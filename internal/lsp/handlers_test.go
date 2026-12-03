@@ -117,7 +117,7 @@ func TestNotifyFileWatchRegistration_NilHandler(t *testing.T) {
 func TestHandleApplyEdit(t *testing.T) {
 	t.Parallel()
 
-	handler := HandleApplyEdit(powernap.UTF16)
+	handler := HandleApplyEdit(nil, powernap.UTF16)
 
 	t.Run("invalid json returns error", func(t *testing.T) {
 		t.Parallel()

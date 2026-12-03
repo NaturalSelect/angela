@@ -28,6 +28,7 @@ type Manager struct {
 	clients     *csync.Map[string, *Client]
 	unavailable *csync.Map[string, time.Time]
 	cfg         *config.ConfigStore
+	fileLocks   *fsext.FileLocks
 	manager     *powernapconfig.Manager
 	callback    func(name string, client *Client)
 	now         func() time.Time
@@ -35,7 +36,7 @@ type Manager struct {
 }
 
 // NewManager creates a new LSP manager service.
-func NewManager(cfg *config.ConfigStore) *Manager {
+func NewManager(cfg *config.ConfigStore, fileLocks *fsext.FileLocks) *Manager {
 	manager := powernapconfig.NewManager()
 	manager.LoadDefaults()
 
@@ -65,6 +66,7 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 		clients:     csync.NewMap[string, *Client](),
 		unavailable: csync.NewMap[string, time.Time](),
 		cfg:         cfg,
+		fileLocks:   fileLocks,
 		manager:     manager,
 		callback:    func(string, *Client) {}, // default no-op callback
 		now:         time.Now,
@@ -194,6 +196,7 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 		s.cfg.Resolver(),
 		s.cfg.WorkingDir(),
 		s.cfg.Config().Options.DebugLSP,
+		s.fileLocks,
 	)
 	if err != nil {
 		slog.Error("Failed to create LSP client", "name", name, "error", err)

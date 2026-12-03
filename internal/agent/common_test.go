@@ -184,15 +184,15 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small fantasy.LanguageModel
 	allTools := []fantasy.AgentTool{
 		tools.NewBashTool(env.workingDir, cfg.Config().Options.Attribution, modelName),
 		tools.NewDownloadTool(env.workingDir, r.GetDefaultClient()),
-		tools.NewEditTool(nil, env.history, *env.filetracker, env.workingDir),
-		tools.NewMultiEditTool(nil, env.history, *env.filetracker, env.workingDir),
+		tools.NewEditTool(nil, env.history, *env.filetracker, nil, env.workingDir),
+		tools.NewMultiEditTool(nil, env.history, *env.filetracker, nil, env.workingDir),
 		tools.NewFetchTool(env.workingDir, r.GetDefaultClient()),
 		tools.NewGlobTool(env.workingDir, cfg.Config().Tools.Glob),
 		tools.NewGrepTool(env.workingDir, cfg.Config().Tools.Grep),
 		tools.NewLsTool(env.workingDir, cfg.Config().Tools.Ls),
 		tools.NewSourcegraphTool(r.GetDefaultClient()),
 		tools.NewReadTool(nil, *env.filetracker, nil, env.workingDir, cfg.Config().Tools.Read),
-		tools.NewWriteTool(nil, env.history, *env.filetracker, env.workingDir),
+		tools.NewWriteTool(nil, env.history, *env.filetracker, nil, env.workingDir),
 	}
 
 	sa, ra := testSessionAgent(env, large, small, systemPrompt, allTools...)

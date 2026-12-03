@@ -15,6 +15,7 @@ import (
 
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/catwalk/pkg/embedded"
+	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/home"
 	"github.com/charmbracelet/x/etag"
 )
@@ -176,7 +177,7 @@ func (c cache[T]) Store(v T) error {
 	// instances start independently and race to refresh this cache, and a
 	// truncating write would let one of them read a half-written catalog and
 	// silently fall back to the bundled copy.
-	if err := atomicWriteFile(c.path, data, 0o644); err != nil {
+	if err := fsext.WriteFileAtomic(c.path, data, 0o644); err != nil {
 		return fmt.Errorf("failed to write provider data to cache: %w", err)
 	}
 	return nil

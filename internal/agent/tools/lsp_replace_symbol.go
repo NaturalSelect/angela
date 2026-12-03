@@ -15,6 +15,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/diff"
 	"github.com/NaturalSelect/angela/internal/filetracker"
+	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/history"
 	"github.com/NaturalSelect/angela/internal/lsp"
 	lsputil "github.com/NaturalSelect/angela/internal/lsp/util"
@@ -61,17 +62,20 @@ type replaceSymbolTool struct {
 	lspManager  *lsp.Manager
 	files       history.Service
 	filetracker filetracker.Service
+	locks       *fsext.FileLocks
 }
 
 func NewReplaceSymbolTool(
 	lspManager *lsp.Manager,
 	files history.Service,
 	filetracker filetracker.Service,
+	locks *fsext.FileLocks,
 ) fantasy.AgentTool {
 	t := &replaceSymbolTool{
 		lspManager:  lspManager,
 		files:       files,
 		filetracker: filetracker,
+		locks:       locks,
 	}
 	t.AgentTool = NewTool(toolnames.LSPReplaceSymbol, replaceSymbolDescription, t.run)
 	return t
@@ -293,7 +297,7 @@ func (t *replaceSymbolTool) apply(
 	startLine, endLine int,
 ) Result {
 	oldContent := string(planned.content)
-	c := fileCommitter{t.files, t.filetracker}
+	c := fileCommitter{t.files, t.filetracker, t.locks}
 	if err := c.commit(ctx, sessionID, params.FilePath, planned, oldContent, newContent); err != nil {
 		return Fail(err.Error())
 	}
@@ -320,7 +324,7 @@ func (t *replaceSymbolTool) apply(
 		Action:     action,
 		Additions:  additions,
 		Removals:   removals,
-	})
+	}).MarkCommitted()
 }
 
 // findSymbolByName searches for a symbol by name in the document symbol tree.

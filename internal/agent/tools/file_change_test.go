@@ -3,11 +3,14 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/history"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/stretchr/testify/require"
@@ -42,7 +45,7 @@ func TestFileCommitterStartsHistoryWithoutDuplicate(t *testing.T) {
 func TestFileCommitterDoesNotRecordFailedWrite(t *testing.T) {
 	t.Parallel()
 	ctrl := gomock.NewController(t)
-	c := fileCommitter{NewMockHistoryService(ctrl), NewMockFileTracker(ctrl)}
+	c := fileCommitter{NewMockHistoryService(ctrl), NewMockFileTracker(ctrl), nil}
 	path := filepath.Join(t.TempDir(), "directory") + string(filepath.Separator)
 	require.ErrorContains(t, c.commit(t.Context(), "session", path, diskState{}, "", "new"), "failed to write file")
 }
@@ -51,10 +54,10 @@ func TestFileCommitterKeepsWriteOnHistoryError(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "file")
 	files := NewMockHistoryService(gomock.NewController(t))
-	files.EXPECT().GetByPathAndSession(t.Context(), path, "session").Return(history.File{}, os.ErrNotExist)
-	files.EXPECT().Create(t.Context(), "session", path, "").Return(history.File{}, errors.New("history unavailable"))
+	files.EXPECT().GetByPathAndSession(gomock.Any(), path, "session").Return(history.File{}, os.ErrNotExist)
+	files.EXPECT().Create(gomock.Any(), "session", path, "").Return(history.File{}, errors.New("history unavailable"))
 	tracker, reads := newRecordingFileTracker(t, time.Time{})
-	c := fileCommitter{files, tracker}
+	c := fileCommitter{files, tracker, nil}
 	require.NoError(t, c.commit(t.Context(), "session", path, diskState{}, "", "new"))
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -87,6 +90,123 @@ func TestFileCommitterRefusesALinkToAFileCreatedAfterPreview(t *testing.T) {
 	content, err := os.ReadFile(target)
 	require.NoError(t, err)
 	require.Equal(t, "theirs", string(content))
+}
+
+func TestFileCommitterConcurrentCommitsKeepOneWinner(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "shared.txt")
+	require.NoError(t, os.WriteFile(path, []byte("base"), 0o644))
+
+	const workers = 20
+	locks := fsext.NewFileLocks(t.TempDir())
+	start := make(chan struct{})
+	errs := make([]error, workers)
+	contents := make([]string, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		contents[i] = fmt.Sprintf("winner-%02d", i)
+		wg.Go(func() {
+			<-start
+			c := fileCommitter{locks: locks}
+			planned := diskState{exists: true, content: []byte("base")}
+			errs[i] = c.commit(t.Context(), "session", path, planned, "base", contents[i])
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	winner := -1
+	stale := 0
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			require.Equal(t, -1, winner, "expected only one winner")
+			winner = i
+		case errors.Is(err, errFileChangedSincePlan):
+			stale++
+		default:
+			t.Fatalf("worker %d returned unexpected error: %v", i, err)
+		}
+	}
+	require.NotEqual(t, -1, winner, "expected one winning commit")
+	require.Equal(t, workers-1, stale)
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, contents[winner], string(got))
+}
+
+func TestFileCommitterDoesNotWriteAfterCancel(t *testing.T) {
+	t.Parallel()
+
+	t.Run("leaves existing file untouched", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "existing.txt")
+		require.NoError(t, os.WriteFile(path, []byte("before"), 0o644))
+
+		ctrl := gomock.NewController(t)
+		c := fileCommitter{NewMockHistoryService(ctrl), NewMockFileTracker(ctrl), nil}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := c.commit(ctx, "session", path, diskState{exists: true, content: []byte("before")}, "before", "after")
+		require.ErrorIs(t, err, context.Canceled)
+
+		got, readErr := os.ReadFile(path)
+		require.NoError(t, readErr)
+		require.Equal(t, "before", string(got))
+	})
+
+	t.Run("creates neither file nor parent directory", func(t *testing.T) {
+		t.Parallel()
+		parent := filepath.Join(t.TempDir(), "nested", "dir")
+		path := filepath.Join(parent, "new.txt")
+
+		ctrl := gomock.NewController(t)
+		c := fileCommitter{NewMockHistoryService(ctrl), NewMockFileTracker(ctrl), nil}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := c.commit(ctx, "session", path, diskState{}, "", "created")
+		require.ErrorIs(t, err, context.Canceled)
+
+		require.NoFileExists(t, path)
+		require.NoDirExists(t, parent)
+	})
+}
+
+func TestFileCommitterRecordsDespiteCancel(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "recorded.txt")
+	ctrl := gomock.NewController(t)
+	files := NewMockHistoryService(ctrl)
+	tracker := NewMockFileTracker(ctrl)
+
+	tracker.EXPECT().RecordRead(gomock.Any(), "session", path).
+		Do(func(ctx context.Context, _, _ string) {
+			require.NoError(t, ctx.Err())
+		})
+	files.EXPECT().GetByPathAndSession(gomock.Any(), path, "session").
+		DoAndReturn(func(ctx context.Context, _, _ string) (history.File, error) {
+			require.NoError(t, ctx.Err())
+			return history.File{}, os.ErrNotExist
+		})
+	files.EXPECT().Create(gomock.Any(), "session", path, "old").
+		DoAndReturn(func(ctx context.Context, _, p, content string) (history.File, error) {
+			require.NoError(t, ctx.Err())
+			return history.File{Path: p, Content: content}, nil
+		})
+	files.EXPECT().CreateVersion(gomock.Any(), "session", path, "new").
+		DoAndReturn(func(ctx context.Context, _, p, content string) (history.File, error) {
+			require.NoError(t, ctx.Err())
+			return history.File{Path: p, Content: content}, nil
+		})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	c := fileCommitter{files, tracker, nil}
+	c.record(ctx, "session", path, "old", "new")
 }
 
 func TestDecodeFileChanges(t *testing.T) {

@@ -26,7 +26,7 @@ func TestRenameRecordsBothSides(t *testing.T) {
 
 	files, recorded := newRecordingHistoryService(t, "", true)
 	tracker, reads := newRecordingFileTracker(t, time.Time{})
-	tool := NewRenameTool(nil, files, tracker).(*renameTool)
+	tool := NewRenameTool(nil, files, tracker, nil).(*renameTool)
 
 	paths := []string{first, second}
 	before := tool.readAll(paths)
@@ -58,7 +58,7 @@ func TestRenameRecordsNothingWithoutSession(t *testing.T) {
 
 	files, recorded := newRecordingHistoryService(t, "", true)
 	tracker, reads := newRecordingFileTracker(t, time.Time{})
-	tool := NewRenameTool(nil, files, tracker).(*renameTool)
+	tool := NewRenameTool(nil, files, tracker, nil).(*renameTool)
 
 	tool.recordRename(t.Context(), "", []string{path}, map[string]string{path: "old\n"})
 
@@ -78,7 +78,7 @@ func TestRenameSkipsUnreadableFiles(t *testing.T) {
 	require.NoError(t, os.WriteFile(present, []byte("old\n"), 0o644))
 
 	files, recorded := newRecordingHistoryService(t, "", true)
-	tool := NewRenameTool(nil, files, newFileTracker(t, time.Time{})).(*renameTool)
+	tool := NewRenameTool(nil, files, newFileTracker(t, time.Time{}), nil).(*renameTool)
 
 	before := tool.readAll([]string{present, absent})
 	require.NotContains(t, before, absent)
@@ -95,7 +95,7 @@ func TestRenameSkipsUnreadableFiles(t *testing.T) {
 func TestRenamePlanRejectsBadInput(t *testing.T) {
 	t.Parallel()
 
-	tool := NewRenameTool(nil, nil, nil).(*renameTool)
+	tool := NewRenameTool(nil, nil, nil, nil).(*renameTool)
 
 	for name, params := range map[string]RenameParams{
 		"no symbol":   {NewName: "After"},
@@ -115,7 +115,7 @@ func TestRenamePlanRejectsBadInput(t *testing.T) {
 func TestRenameToolPlans(t *testing.T) {
 	t.Parallel()
 
-	require.Implements(t, (*Planner)(nil), NewRenameTool(nil, nil, nil))
+	require.Implements(t, (*Planner)(nil), NewRenameTool(nil, nil, nil, nil))
 }
 
 // TestRenamePlanSymbolNotFound pins the error path reached when the
@@ -125,7 +125,7 @@ func TestRenamePlanSymbolNotFound(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	tool := NewRenameTool(newLSPManagerWithNoClients(t), nil, nil).(*renameTool)
+	tool := NewRenameTool(newLSPManagerWithNoClients(t), nil, nil, nil).(*renameTool)
 
 	plan := tool.plan(t.Context(), RenameParams{Symbol: "NoSuchSymbolXYZ", NewName: "After", Path: dir})
 	require.NotNil(t, plan.Response)
@@ -139,7 +139,7 @@ func TestRenamePlanSymbolNotFound(t *testing.T) {
 func TestRenameToolRun_PropagatesPlanResponse(t *testing.T) {
 	t.Parallel()
 
-	tool := NewRenameTool(nil, nil, nil).(*renameTool)
+	tool := NewRenameTool(nil, nil, nil, nil).(*renameTool)
 
 	resp := tool.run(t.Context(), RenameParams{NewName: "After"}, fantasy.ToolCall{}).Response()
 	require.True(t, resp.IsError)
@@ -152,7 +152,7 @@ func TestRenameToolRun_PropagatesPlanResponse(t *testing.T) {
 func TestRenameToolPlanCapitalized(t *testing.T) {
 	t.Parallel()
 
-	tool := NewRenameTool(nil, nil, nil).(*renameTool)
+	tool := NewRenameTool(nil, nil, nil, nil).(*renameTool)
 
 	t.Run("decodes valid input", func(t *testing.T) {
 		t.Parallel()

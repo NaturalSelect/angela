@@ -2,84 +2,105 @@ package util
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
 	"strings"
 
+	"github.com/NaturalSelect/angela/internal/fsext"
 	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
 
-func applyTextEdits(uri protocol.DocumentURI, edits []protocol.TextEdit, encoding powernap.OffsetEncoding) error {
+func applyTextEdits(ctx context.Context, locks *fsext.FileLocks, uri protocol.DocumentURI, edits []protocol.TextEdit, encoding powernap.OffsetEncoding) error {
 	path, err := uri.Path()
 	if err != nil {
 		return fmt.Errorf("invalid URI: %w", err)
 	}
 
-	// Read the file content
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("failed to read file: %w", err)
-	}
+	var (
+		ranChange bool
+		changeErr error
+	)
+	err = locks.UpdateFile(ctx, path, 0o644, func(content []byte, exists bool) ([]byte, error) {
+		ranChange = true
+		if !exists {
+			changeErr = fmt.Errorf("failed to read file: %w", os.ErrNotExist)
+			return nil, changeErr
+		}
 
-	// Detect line ending style
-	var lineEnding string
-	if bytes.Contains(content, []byte("\r\n")) {
-		lineEnding = "\r\n"
-	} else {
-		lineEnding = "\n"
-	}
+		// Detect line ending style
+		var lineEnding string
+		if bytes.Contains(content, []byte("\r\n")) {
+			lineEnding = "\r\n"
+		} else {
+			lineEnding = "\n"
+		}
 
-	// Track if file ends with a newline
-	endsWithNewline := len(content) > 0 && bytes.HasSuffix(content, []byte(lineEnding))
+		// Track if file ends with a newline
+		endsWithNewline := len(content) > 0 && bytes.HasSuffix(content, []byte(lineEnding))
 
-	// Split into lines without the endings
-	lines := strings.Split(string(content), lineEnding)
+		// Split into lines without the endings
+		lines := strings.Split(string(content), lineEnding)
 
-	// Check for overlapping edits
-	for i, edit1 := range edits {
-		for j := i + 1; j < len(edits); j++ {
-			if rangesOverlap(edit1.Range, edits[j].Range) {
-				return fmt.Errorf("overlapping edits detected between edit %d and %d", i, j)
+		// Check for overlapping edits
+		for i, edit1 := range edits {
+			for j := i + 1; j < len(edits); j++ {
+				if rangesOverlap(edit1.Range, edits[j].Range) {
+					changeErr = fmt.Errorf("overlapping edits detected between edit %d and %d", i, j)
+					return nil, changeErr
+				}
 			}
 		}
-	}
 
-	// Sort edits in reverse order
-	sortedEdits := make([]protocol.TextEdit, len(edits))
-	copy(sortedEdits, edits)
-	sort.Slice(sortedEdits, func(i, j int) bool {
-		if sortedEdits[i].Range.Start.Line != sortedEdits[j].Range.Start.Line {
-			return sortedEdits[i].Range.Start.Line > sortedEdits[j].Range.Start.Line
+		// Sort edits in reverse order
+		sortedEdits := make([]protocol.TextEdit, len(edits))
+		copy(sortedEdits, edits)
+		sort.Slice(sortedEdits, func(i, j int) bool {
+			if sortedEdits[i].Range.Start.Line != sortedEdits[j].Range.Start.Line {
+				return sortedEdits[i].Range.Start.Line > sortedEdits[j].Range.Start.Line
+			}
+			return sortedEdits[i].Range.Start.Character > sortedEdits[j].Range.Start.Character
+		})
+
+		// Apply each edit
+		for _, edit := range sortedEdits {
+			newLines, err := applyTextEdit(lines, edit, encoding)
+			if err != nil {
+				changeErr = fmt.Errorf("failed to apply edit: %w", err)
+				return nil, changeErr
+			}
+			lines = newLines
 		}
-		return sortedEdits[i].Range.Start.Character > sortedEdits[j].Range.Start.Character
-	})
 
-	// Apply each edit
-	for _, edit := range sortedEdits {
-		newLines, err := applyTextEdit(lines, edit, encoding)
-		if err != nil {
-			return fmt.Errorf("failed to apply edit: %w", err)
+		// Join lines with proper line endings
+		var newContent strings.Builder
+		for i, line := range lines {
+			if i > 0 {
+				newContent.WriteString(lineEnding)
+			}
+			newContent.WriteString(line)
 		}
-		lines = newLines
-	}
 
-	// Join lines with proper line endings
-	var newContent strings.Builder
-	for i, line := range lines {
-		if i > 0 {
+		// Only add a newline if the original file had one and we haven't already added it
+		if endsWithNewline && !strings.HasSuffix(newContent.String(), lineEnding) {
 			newContent.WriteString(lineEnding)
 		}
-		newContent.WriteString(line)
-	}
 
-	// Only add a newline if the original file had one and we haven't already added it
-	if endsWithNewline && !strings.HasSuffix(newContent.String(), lineEnding) {
-		newContent.WriteString(lineEnding)
-	}
-
-	if err := os.WriteFile(path, []byte(newContent.String()), 0o644); err != nil {
+		return []byte(newContent.String()), nil
+	})
+	if err != nil {
+		if changeErr != nil {
+			return changeErr
+		}
+		if errors.Is(err, fsext.ErrFileLockTimeout) || ctx.Err() != nil {
+			return err
+		}
+		if !ranChange {
+			return fmt.Errorf("failed to read file: %w", err)
+		}
 		return fmt.Errorf("failed to write file: %w", err)
 	}
 
@@ -144,7 +165,7 @@ func applyTextEdit(lines []string, edit protocol.TextEdit, encoding powernap.Off
 }
 
 // applyDocumentChange applies a DocumentChange (create/rename/delete operations)
-func applyDocumentChange(change protocol.DocumentChange, encoding powernap.OffsetEncoding) error {
+func applyDocumentChange(ctx context.Context, locks *fsext.FileLocks, change protocol.DocumentChange, encoding powernap.OffsetEncoding) error {
 	if change.CreateFile != nil {
 		path, err := change.CreateFile.URI.Path()
 		if err != nil {
@@ -217,7 +238,7 @@ func applyDocumentChange(change protocol.DocumentChange, encoding powernap.Offse
 				return fmt.Errorf("invalid edit type: %w", err)
 			}
 		}
-		return applyTextEdits(change.TextDocumentEdit.TextDocument.URI, textEdits, encoding)
+		return applyTextEdits(ctx, locks, change.TextDocumentEdit.TextDocument.URI, textEdits, encoding)
 	}
 
 	return nil
@@ -255,17 +276,17 @@ func utf32ToByteOffset(lineText string, codepointOffset uint32) int {
 // ApplyWorkspaceEdit applies the given WorkspaceEdit to the filesystem.
 // The encoding parameter specifies the position encoding used by the LSP server
 // (UTF8, UTF16, or UTF32). This affects how character offsets are interpreted.
-func ApplyWorkspaceEdit(edit protocol.WorkspaceEdit, encoding powernap.OffsetEncoding) error {
+func ApplyWorkspaceEdit(ctx context.Context, locks *fsext.FileLocks, edit protocol.WorkspaceEdit, encoding powernap.OffsetEncoding) error {
 	// Handle Changes field
 	for uri, textEdits := range edit.Changes {
-		if err := applyTextEdits(uri, textEdits, encoding); err != nil {
+		if err := applyTextEdits(ctx, locks, uri, textEdits, encoding); err != nil {
 			return fmt.Errorf("failed to apply text edits: %w", err)
 		}
 	}
 
 	// Handle DocumentChanges field
 	for _, change := range edit.DocumentChanges {
-		if err := applyDocumentChange(change, encoding); err != nil {
+		if err := applyDocumentChange(ctx, locks, change, encoding); err != nil {
 			return fmt.Errorf("failed to apply document change: %w", err)
 		}
 	}

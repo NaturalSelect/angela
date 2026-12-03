@@ -84,12 +84,14 @@ func TestRun_MergeCrossingCompactionThresholdDoesNotSummarizeOrResume(t *testing
 		SystemPrompt: "summarize",
 	}
 
+	mergeTools := []fantasy.AgentTool{c.mergeTool()}
 	res, err := sa.Run(t.Context(), SessionAgentCall{
 		Agent: resolvedAgent{
-			ID:        config.AgentCoder,
-			Model:     Model{Model: model, CatwalkCfg: catwalkCfg},
-			Tools:     []fantasy.AgentTool{c.mergeTool()},
-			MaxTokens: catwalkCfg.DefaultMaxTokens,
+			ID:          config.AgentCoder,
+			Model:       Model{Model: model, CatwalkCfg: catwalkCfg},
+			FormalTools: mergeTools,
+			ActualTools: mergeTools,
+			MaxTokens:   catwalkCfg.DefaultMaxTokens,
 		},
 		Compact:   compact,
 		SessionID: sess.ID,
@@ -187,10 +189,11 @@ func TestRun_DeniedMergeCrossingCompactionThresholdStillSummarizes(t *testing.T)
 		defer func() { result <- outcome }()
 		outcome.res, outcome.err = sa.Run(t.Context(), SessionAgentCall{
 			Agent: resolvedAgent{
-				ID:        config.AgentCoder,
-				Model:     Model{Model: model, CatwalkCfg: catwalkCfg},
-				Tools:     []fantasy.AgentTool{gated},
-				MaxTokens: catwalkCfg.DefaultMaxTokens,
+				ID:          config.AgentCoder,
+				Model:       Model{Model: model, CatwalkCfg: catwalkCfg},
+				FormalTools: []fantasy.AgentTool{gated},
+				ActualTools: []fantasy.AgentTool{gated},
+				MaxTokens:   catwalkCfg.DefaultMaxTokens,
 			},
 			Compact:   compact,
 			SessionID: sess.ID,

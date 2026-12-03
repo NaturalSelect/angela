@@ -17,7 +17,7 @@ import (
 
 // summaryToolsDisabledNote is the last thing a shared-prefix summary
 // request says. The request cannot forbid tool calls at the provider, so
-// this and the refusal in inertTool are what keep a model that sees the
+// this and the refusal in unboundTool are what keep a model that sees the
 // host's tool definitions from reading the request as a chance to use them.
 const summaryToolsDisabledNote = "Output only the summary: do not call any tool or take any other action. Tools are disabled for this request."
 
@@ -103,9 +103,10 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 		fantasy.WithUserAgent(userAgent),
 	}
 	if compact.SharesHostPrefix {
-		// NOTE: Tools are sent so the tools block matches the host's and
-		// stays cached, but inertTool refuses to run any of them.
-		summaryTools := inertTools(compact.Tools)
+		// NOTE: Formal tools are sent so the tools block matches the host's
+		// and stays cached; compact has no actual tools, so unboundTool
+		// refuses every call.
+		summaryTools := compact.bindTools()
 		if len(summaryTools) > 0 {
 			summaryTools[len(summaryTools)-1].SetProviderOptions(a.getCacheControlOptions())
 		}

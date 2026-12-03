@@ -132,7 +132,8 @@ func testSessionAgent(env fakeEnv, large, small fantasy.LanguageModel, systemPro
 	return agent, resolvedAgent{
 		ID:           config.AgentCoder,
 		Model:        largeModel,
-		Tools:        tools,
+		FormalTools:  tools,
+		ActualTools:  tools,
 		SystemPrompt: systemPrompt,
 		MaxTokens:    largeModel.CatwalkCfg.DefaultMaxTokens,
 	}

@@ -210,10 +210,11 @@ func TestToolErrorDoesNotRetry(t *testing.T) {
 			SessionID: sess.ID,
 			Prompt:    "hi",
 			Agent: resolvedAgent{
-				ID:        config.AgentCoder,
-				Model:     Model{Model: model, CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}},
-				Tools:     []fantasy.AgentTool{failing},
-				MaxTokens: 10000,
+				ID:          config.AgentCoder,
+				Model:       Model{Model: model, CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}},
+				FormalTools: []fantasy.AgentTool{failing},
+				ActualTools: []fantasy.AgentTool{failing},
+				MaxTokens:   10000,
 			},
 		})
 		require.NoError(t, err)
@@ -246,10 +247,11 @@ func TestToolErrorDoesNotRetry(t *testing.T) {
 			SessionID: sess.ID,
 			Prompt:    "hi",
 			Agent: resolvedAgent{
-				ID:        config.AgentCoder,
-				Model:     Model{Model: model, CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}},
-				Tools:     wrapped,
-				MaxTokens: 10000,
+				ID:          config.AgentCoder,
+				Model:       Model{Model: model, CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}},
+				FormalTools: wrapped,
+				ActualTools: wrapped,
+				MaxTokens:   10000,
 			},
 		})
 		require.NoError(t, err)
@@ -293,10 +295,11 @@ func TestToolErrorDoesNotRetry(t *testing.T) {
 			SessionID: sess.ID,
 			Prompt:    "hi",
 			Agent: resolvedAgent{
-				ID:        config.AgentCoder,
-				Model:     Model{Model: model, CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}},
-				Tools:     []fantasy.AgentTool{cancelling},
-				MaxTokens: 10000,
+				ID:          config.AgentCoder,
+				Model:       Model{Model: model, CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}},
+				FormalTools: []fantasy.AgentTool{cancelling},
+				ActualTools: []fantasy.AgentTool{cancelling},
+				MaxTokens:   10000,
 			},
 		})
 		require.ErrorIs(t, err, context.Canceled)

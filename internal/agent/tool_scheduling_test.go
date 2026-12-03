@@ -52,7 +52,7 @@ func TestToolResultWriteFailureStopsBeforeNextStep(t *testing.T) {
 	model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(scheduledCalls(toolnames.LS, toolnames.LS), nil)
 	tool := tools.NewParallelTool(toolnames.LS, "query", func(context.Context, struct{}, fantasy.ToolCall) tools.Result { return tools.Ok("original output") })
 	sa := NewSessionAgent(SessionAgentOptions{Sessions: env.sessions, Messages: env.messages})
-	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "test", Agent: resolvedAgent{Model: Model{Model: model}, Tools: []fantasy.AgentTool{tool}}})
+	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "test", Agent: resolvedAgent{Model: Model{Model: model}, FormalTools: []fantasy.AgentTool{tool}, ActualTools: []fantasy.AgentTool{tool}}})
 	require.ErrorContains(t, err, "rejected result")
 	msgs, err := env.messages.List(t.Context(), sess.ID)
 	require.NoError(t, err)
@@ -80,7 +80,7 @@ func TestCancellationPairsReusedCallID(t *testing.T) {
 	}), nil)
 	tool := tools.NewParallelTool(toolnames.LS, "query", func(context.Context, struct{}, fantasy.ToolCall) tools.Result { return tools.Ok("first") })
 	sa := NewSessionAgent(SessionAgentOptions{Sessions: env.sessions, Messages: env.messages})
-	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "test", Agent: resolvedAgent{Model: Model{Model: model}, Tools: []fantasy.AgentTool{tool}}})
+	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "test", Agent: resolvedAgent{Model: Model{Model: model}, FormalTools: []fantasy.AgentTool{tool}, ActualTools: []fantasy.AgentTool{tool}}})
 	require.ErrorIs(t, err, context.Canceled)
 	msgs, err := env.messages.List(t.Context(), sess.ID)
 	require.NoError(t, err)
@@ -157,7 +157,7 @@ func TestDecoratedToolScheduling(t *testing.T) {
 				model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(streamOf([]string{"done"}, fantasy.FinishReasonStop), nil)
 			}
 			sa := NewSessionAgent(SessionAgentOptions{Sessions: env.sessions, Messages: env.messages})
-			resolved := resolvedAgent{ID: config.AgentCoder, Tools: ts, Model: Model{Model: model}, MaxParallelToolCalls: tc.limit}
+			resolved := resolvedAgent{ID: config.AgentCoder, FormalTools: ts, ActualTools: ts, Model: Model{Model: model}, MaxParallelToolCalls: tc.limit}
 			events := env.messages.Subscribe(ctx)
 			finished := make(chan error, 1)
 			joined := make(chan struct{})

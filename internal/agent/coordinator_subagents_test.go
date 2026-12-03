@@ -14,7 +14,7 @@ import (
 // the config it was supposed to come from.
 func toolNames(ra resolvedAgent) []string {
 	var names []string
-	for _, tool := range ra.Tools {
+	for _, tool := range ra.FormalTools {
 		names = append(names, tool.Info().Name)
 	}
 	return names

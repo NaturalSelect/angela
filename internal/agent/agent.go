@@ -800,9 +800,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		}
 	}()
 
-	agentTools := call.Agent.Tools
+	boundTools := call.Agent.bindTools()
 	mcpIdentities := make(map[string]tools.MCPIdentity)
-	for _, tool := range agentTools {
+	for _, tool := range call.Agent.FormalTools {
 		if id, ok := tool.(tools.MCPIdentity); ok {
 			mcpIdentities[tool.Info().Name] = id
 		}
@@ -818,15 +818,15 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	systemPrompt := a.withMCPInstructions(call.Agent.SystemPrompt)
 	promptPrefix := call.Agent.SystemPromptPrefix
 
-	if len(agentTools) > 0 {
+	if len(boundTools) > 0 {
 		// Add Anthropic caching to the last tool.
-		agentTools[len(agentTools)-1].SetProviderOptions(a.getCacheControlOptions())
+		boundTools[len(boundTools)-1].SetProviderOptions(a.getCacheControlOptions())
 	}
 
 	agent := fantasy.NewAgent(
 		runModel.Model,
 		fantasy.WithSystemPrompt(systemPrompt),
-		fantasy.WithTools(agentTools...),
+		fantasy.WithTools(boundTools...),
 		fantasy.WithMaxParallelToolCalls(call.Agent.MaxParallelToolCalls),
 		fantasy.WithUserAgent(userAgent),
 	)
@@ -915,8 +915,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		FailedMCPServers:     failedMCP,
 		PendingMCPServers:    pendingMCP,
 		UserReminders:        a.reminders,
-		CanDispatch:          hasAgentTool(agentTools),
-		CanUseTodos:          hasTodosTool(agentTools),
+		CanDispatch:          hasAgentTool(call.Agent.ActualTools),
+		CanUseTodos:          hasTodosTool(call.Agent.ActualTools),
 
 		RunningBackgroundAgents: runningBackground,
 	}) {
@@ -1034,8 +1034,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				prepared.Messages[i].ProviderOptions = nil
 			}
 
-			// Use latest tools (updated by SetTools when MCP tools change).
-			prepared.Tools = call.Agent.Tools
+			// NOTE: Keep this turn's bound tools fixed across steps.
+			prepared.Tools = boundTools
 
 			// Drain queued follow-up prompts for this step. Calls covered
 			// by a cancel recorded while they sat in the queue are dropped:

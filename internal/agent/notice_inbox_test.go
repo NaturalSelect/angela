@@ -397,7 +397,8 @@ func TestRun_NoticeArrivingMidTurnReachesTheNextStep(t *testing.T) {
 	)
 
 	agent := largeWindowAgent(model)
-	agent.Tools = []fantasy.AgentTool{arrive}
+	agent.FormalTools = []fantasy.AgentTool{arrive}
+	agent.ActualTools = agent.FormalTools
 	_, err = e.sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: "go"})
 	require.NoError(t, err)
 
@@ -454,7 +455,8 @@ func TestRun_QueuedPromptFoldedIntoATurnStaysVisibleOnLaterSteps(t *testing.T) {
 	)
 
 	agent := largeWindowAgent(model)
-	agent.Tools = []fantasy.AgentTool{step}
+	agent.FormalTools = []fantasy.AgentTool{step}
+	agent.ActualTools = agent.FormalTools
 	_, err = e.sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: "go"})
 	require.NoError(t, err)
 
@@ -546,7 +548,8 @@ func TestRun_PromptQueuedDuringAToolCallReplaysIdentically(t *testing.T) {
 	)
 
 	agent := largeWindowAgent(model)
-	agent.Tools = []fantasy.AgentTool{step}
+	agent.FormalTools = []fantasy.AgentTool{step}
+	agent.ActualTools = agent.FormalTools
 	_, err = e.sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: "go"})
 	require.NoError(t, err)
 	require.Len(t, steps, 2)

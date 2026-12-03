@@ -403,7 +403,7 @@ func TestAskSideQuestionOnAChildSessionUsesTheSubAgentIdentity(t *testing.T) {
 		"the child session's own model must be used")
 	require.NotContains(t, toolNames(got), toolnames.Agent,
 		"resolving at delegation depth zero regranted the agent tool a direct child had already spent its budget on")
-	require.Equal(t, len(want.Tools), len(got.Tools),
+	require.Equal(t, len(want.FormalTools), len(got.FormalTools),
 		"the child session's own delegation-depth tool budget must be used")
 }
 
@@ -459,7 +459,7 @@ func TestTurnOnAChildSessionResolvesAgainstCurrentConfig(t *testing.T) {
 
 		before, err := coord.turnExecutorFor(t.Context(), childID)
 		require.NoError(t, err)
-		require.NotEmpty(t, before.resolved.Tools, "test premise: explore starts with tools")
+		require.NotEmpty(t, before.resolved.FormalTools, "test premise: explore starts with tools")
 
 		cfg := coord.cfg.Config()
 		narrowed := cfg.Agents[config.AgentExplore]
@@ -469,7 +469,7 @@ func TestTurnOnAChildSessionResolvesAgainstCurrentConfig(t *testing.T) {
 
 		after, err := coord.turnExecutorFor(t.Context(), childID)
 		require.NoError(t, err)
-		require.Less(t, len(after.resolved.Tools), len(before.resolved.Tools),
+		require.Less(t, len(after.resolved.FormalTools), len(before.resolved.FormalTools),
 			"the turn kept the tool set its route was first resolved with")
 	})
 
@@ -801,7 +801,7 @@ func TestResumedGrandchildRespectsDepthBudget(t *testing.T) {
 		target, err := coord.turnExecutorFor(t.Context(), sessionID)
 		require.NoError(t, err)
 		var names []string
-		for _, tool := range target.resolved.Tools {
+		for _, tool := range target.resolved.FormalTools {
 			names = append(names, tool.Info().Name)
 		}
 		return names

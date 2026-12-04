@@ -10,6 +10,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/ui/common"
+	"github.com/NaturalSelect/angela/internal/ui/list"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 )
 
@@ -21,6 +22,21 @@ const (
 	summaryProgressBarWidth = 10
 
 	summaryExpandHint = " [click or space to expand]"
+	resumeHeaderText  = "Original request resumed after compaction"
+)
+
+// SummaryFoldable is an item that follows the summary display setting.
+type SummaryFoldable interface {
+	// SetSummaryFolded folds the item to its one-line header, or expands it.
+	// Items that are not compaction output ignore it.
+	SetSummaryFolded(folded bool)
+}
+
+var (
+	_ SummaryFoldable     = (*AssistantMessageItem)(nil)
+	_ SummaryFoldable     = (*UserMessageItem)(nil)
+	_ Expandable          = (*UserMessageItem)(nil)
+	_ list.MouseClickable = (*UserMessageItem)(nil)
 )
 
 // SetSummaryFolded folds a summary message to its one-line header, or

@@ -219,7 +219,9 @@ Code's plain status word omits.
   (`options.tui.show_summary`, `--show-summary`, "Toggle Summary Display"),
   with the same space / click toggle. While it streams the header is a
   progress bar. Its reasoning is not shown, and an error banner is never
-  folded.
+  folded. The automatic "The previous session was interrupted…" prompt that
+  resumes a turn after compaction is a user-band message but folds the same
+  way, under the same setting.
 
 ### 3.7 User messages and attachments — principle does not apply (verified, reasoning recorded)
 
@@ -253,6 +255,7 @@ new keybinding is introduced:
 | Mouse left-click (delayed, distinguished from drag-select/double-click) | the whole tool row is clickable | tools.go:501-503 (`HandleMouseClick`) |
 | Assistant message | only the thinking-box region is clickable (`y < thinkingBoxHeight`); clicking the body does nothing | assistant.go:804-811 |
 | Summary message | only the header line is clickable (`y == 0`) | summary.go |
+| Resume prompt after compaction (user band) | the whole band is clickable; a typed prompt is not | summary_resume.go |
 
 Routing: everything dispatches through the `Expandable` interface
 (chat/messages.go) to each item's `ToggleExpanded`. Two state machines:

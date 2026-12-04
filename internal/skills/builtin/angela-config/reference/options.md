@@ -59,7 +59,7 @@ Note the negative phrasing: `disable_metrics: true` turns metrics **off**.
 | `transparent`            | bool   | `false`   | Transparent background (switched on automatically in Apple Terminal when unset) |
 | `scrollbar`              | string | `default` | `default` (auto-hide), `always`, `never` |
 | `kitty_placeholders`     | bool   | auto      | Force Kitty graphics Unicode placeholder support on (`true`) or off (`false`); unset auto-detects. Gates inline image previews and, unless `enable_image_tools` is `true`, the `ImageGenerate`/`ImageEdit` tools. The `--kitty-placeholders[=false]` CLI flag overrides it for one launch — handy when you use several terminals |
-| `show_summary`           | bool   | `false`   | Show conversation summaries expanded in the chat. By default a summary is folded to one line (click or press space to expand it). The `--show-summary[=false]` CLI flag overrides it for one launch, and the "Toggle Summary Display" command switches it and saves the choice |
+| `show_summary`           | bool   | `false`   | Show conversation summaries expanded in the chat. By default a summary, and the automatic "The previous session was interrupted…" prompt that resumes the turn after it, are each folded to one line (click or press space to expand). The `--show-summary[=false]` CLI flag overrides it for one launch, and the "Toggle Summary Display" command switches it and saves the choice |
 | `completions.max_depth`  | int    | `0`       | Depth limit for completions      |
 | `completions.max_items`  | int    | `1000`    | Item limit for completions       |
 

@@ -669,7 +669,7 @@ A rule's `mode` chooses how `pattern` is compared:
       "transparent": false,
       "scrollbar": "default",         // default, always, or never
       "kitty_placeholders": true,     // unset = auto-detect Kitty Unicode placeholders
-      "show_summary": false,          // false (default) folds conversation summaries to one line
+      "show_summary": false,          // false (default) folds conversation summaries and the automatic resume prompt after them to one line
       "completions": {
         "max_depth": 0,              // 0 = no limit
         "max_items": 0               // 0 = no limit

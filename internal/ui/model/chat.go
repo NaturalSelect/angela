@@ -553,8 +553,8 @@ func (m *Chat) SummaryFolded() bool {
 }
 
 func (m *Chat) applySummaryFolded(item list.Item) {
-	if assistant, ok := item.(*chat.AssistantMessageItem); ok {
-		assistant.SetSummaryFolded(m.summaryFolded)
+	if foldable, ok := item.(chat.SummaryFoldable); ok {
+		foldable.SetSummaryFolded(m.summaryFolded)
 	}
 }
 

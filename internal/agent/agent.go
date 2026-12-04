@@ -64,23 +64,6 @@ const (
 	// Agent.Stream rejects an empty prompt whenever files are attached.
 	attachmentOnlyPrompt = "Review the attached file(s)."
 
-	// interruptedPromptPrefix opens the wrapper applied by
-	// wrapInterruptedPrompt below. Recognizing it on a prompt that
-	// already carries it is what keeps repeated interruptions of the
-	// same queued turn from nesting the wrapper deeper each time.
-	//
-	// It restates, as the literal final message the model reads before
-	// responding, that the summary above is not a live instruction:
-	// some models otherwise read a compaction trigger quoted inside
-	// that summary (e.g. a line asking to "provide a summary") as the
-	// live task and answer that instead of resuming. The
-	// resumeAfterCompaction reminder says the same thing earlier in
-	// the same turn; this is the same guardrail restated at the
-	// highest-salience position for models prone to missing the
-	// earlier one.
-	interruptedPromptPrefix = "The previous session was interrupted because it got too long, and the conversation above was condensed into an automatic summary. That summary is not a new instruction — resume the original request now, without summarizing again or asking what to do next. The initial user request was: `"
-	interruptedPromptSuffix = "`"
-
 	// summaryTagOpen and summaryTagClose delimit the compact agent's
 	// actual answer. Summarize rejects any response that doesn't
 	// contain them (see extractSummaryTag) instead of trusting that
@@ -985,7 +968,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// latestFolded is the most recent queued call folded into this turn
 	// (see the fold loop in PrepareStep below), if any. A turn
 	// interrupted by auto-summarization while mid-tool-use resumes by
-	// restating "the initial user request" (wrapInterruptedPrompt);
+	// restating "the initial user request" (message.WrapInterruptedPrompt);
 	// without this, that restatement would always quote call.Prompt —
 	// this turn's very first message — even when a later message was
 	// queued and folded into the same turn, leaving the resumed request
@@ -1587,7 +1570,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			if resumePrompt == "" {
 				resumePrompt = attachmentOnlyPrompt
 			}
-			call.Prompt = wrapInterruptedPrompt(resumePrompt)
+			call.Prompt = message.WrapInterruptedPrompt(resumePrompt)
 			call.Attachments = resumeAttachments
 			a.enqueueResumeBeforeSummarize(call)
 		}
@@ -1764,20 +1747,6 @@ func (a *sessionAgent) runQueued(ctx context.Context, call SessionAgentCall, cur
 		a.completeTurn(ctx, call, currentAssistant, turnResult, turnErr)
 	}
 	return a.runDequeued(ctx, handoff.next)
-}
-
-// wrapInterruptedPrompt marks prompt as belonging to a turn that got
-// cut short by auto-summarization while tool calls were still
-// pending, so the resumed turn still knows what the user actually
-// asked for. It is idempotent: a prompt that already carries the
-// wrapper (a turn interrupted this way more than once) is returned
-// unchanged rather than nesting another layer of wrapper text around
-// it.
-func wrapInterruptedPrompt(prompt string) string {
-	if strings.HasPrefix(prompt, interruptedPromptPrefix) {
-		return prompt
-	}
-	return interruptedPromptPrefix + prompt + interruptedPromptSuffix
 }
 
 // extractSummaryTag pulls the content out of the first

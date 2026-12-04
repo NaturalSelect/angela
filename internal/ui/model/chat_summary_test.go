@@ -87,3 +87,29 @@ func TestChatSetSummaryFoldedUpdatesItemsAlreadyShown(t *testing.T) {
 	require.Contains(t, renderedItem(summary), "summary body")
 	require.NotContains(t, renderedItem(summary), summaryFoldHint)
 }
+
+func newUserPromptItem(u *UI, id, text string) chat.MessageItem {
+	return chat.NewUserMessageItem(u.com.Styles, &message.Message{
+		ID:    id,
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: text}},
+	}, nil)
+}
+
+func TestChatSummaryFoldedAlsoFoldsResumePrompt(t *testing.T) {
+	t.Parallel()
+	u := newTestUI()
+	u.chat.SetSummaryFolded(true)
+
+	resume := newUserPromptItem(u, "resume", message.WrapInterruptedPrompt("xyzzy"))
+	typed := newUserPromptItem(u, "typed", "plain-typed-prompt")
+	u.chat.AppendMessages(resume, typed)
+
+	require.Contains(t, renderedItem(resume), summaryFoldHint)
+	require.NotContains(t, renderedItem(resume), "xyzzy")
+	require.Contains(t, renderedItem(typed), "plain-typed-prompt")
+
+	u.chat.SetSummaryFolded(false)
+	require.Contains(t, renderedItem(resume), "xyzzy")
+	require.NotContains(t, renderedItem(resume), summaryFoldHint)
+}

@@ -60,6 +60,9 @@ type UserMessageItem struct {
 	attachments *attachments.Renderer
 	message     *message.Message
 	sty         *styles.Styles
+
+	// NOTE: Zero means expanded, so only model.Chat folds the resume prompt.
+	summaryFolded bool
 }
 
 // NewUserMessageItem creates a new UserMessageItem.
@@ -91,6 +94,9 @@ func (m *UserMessageItem) RawRender(width int) string {
 // needs a narrower width than RawRender's default cap, so the width is a
 // parameter rather than derived here.
 func (m *UserMessageItem) renderBody(width int) string {
+	if m.summaryFolded {
+		return m.renderResumeHeader(width)
+	}
 	content, height, ok := m.getCachedRender(width)
 	// cache hit
 	if ok {
@@ -180,6 +186,9 @@ func (m *UserMessageItem) Render(width int) string {
 	var key uint64
 	if m.focused {
 		key = 1
+	}
+	if m.summaryFolded {
+		key |= 2
 	}
 	if useCache {
 		if cached, ok := m.getCachedPrefixedRender(width, key); ok {

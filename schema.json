@@ -1225,7 +1225,7 @@
         },
         "show_summary": {
           "type": "boolean",
-          "description": "Show conversation summaries expanded in the chat instead of folded to one line",
+          "description": "Show conversation summaries and the automatic resume prompt that follows them expanded in the chat instead of folded to one line",
           "default": false
         },
         "kitty_placeholders": {

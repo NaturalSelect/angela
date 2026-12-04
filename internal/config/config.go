@@ -428,9 +428,10 @@ type TUIOptions struct {
 	Completions Completions `json:"completions,omitzero" jsonschema:"description=Completions UI options"`
 	Transparent *bool       `json:"transparent,omitempty" jsonschema:"description=Enable transparent background for the TUI interface,default=false"`
 	Scrollbar   string      `json:"scrollbar,omitempty" jsonschema:"description=Chat scrollbar visibility,enum=default,enum=always,enum=never,default=default"`
-	// ShowSummary shows conversation summaries expanded in the chat
-	// instead of folded to their one-line header.
-	ShowSummary *bool `json:"show_summary,omitempty" jsonschema:"description=Show conversation summaries expanded in the chat instead of folded to one line,default=false"`
+	// ShowSummary shows conversation summaries, and the automatic resume
+	// prompt that follows them, expanded in the chat instead of folded to
+	// one line.
+	ShowSummary *bool `json:"show_summary,omitempty" jsonschema:"description=Show conversation summaries and the automatic resume prompt that follows them expanded in the chat instead of folded to one line,default=false"`
 	// KittyPlaceholders overrides auto-detection of Kitty graphics Unicode
 	// placeholder (virtual placement) support, which inline image
 	// previews require. The built-in ImageGenerate/ImageEdit tools also

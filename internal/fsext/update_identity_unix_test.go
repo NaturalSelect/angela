@@ -43,6 +43,32 @@ func TestUpdateFileKeepsGroupOfExistingFile(t *testing.T) {
 	require.Equal(t, os.FileMode(0o664), info.Mode().Perm())
 }
 
+func TestUpdateFileKeepsSetuidAndSetgidBits(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "run.sh")
+	require.NoError(t, os.WriteFile(path, []byte("before"), 0o755))
+	special := os.ModeSetuid | os.ModeSetgid
+	require.NoError(t, os.Chmod(path, 0o755|special))
+	before, err := os.Stat(path)
+	require.NoError(t, err)
+	if before.Mode()&special != special {
+		t.Skip("the filesystem does not keep setuid and setgid bits")
+	}
+	if hasExtendedAttributes(path) {
+		t.Skip("the file carries extended attributes, so it is written in place and the kernel clears the bits")
+	}
+	var locks *FileLocks
+
+	err = locks.UpdateFile(t.Context(), path, 0o644, func([]byte, bool) ([]byte, error) {
+		return []byte("after"), nil
+	})
+	require.NoError(t, err)
+
+	after, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, before.Mode(), after.Mode())
+}
+
 func TestUpdateFileWritesThroughHardLinks(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

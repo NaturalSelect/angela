@@ -362,7 +362,9 @@ func AccessOf(toolName, rawInput, workingDir string) (permission.Access, bool) {
 
 	case toolnames.AgentStatus, toolnames.AgentStop:
 		// Both only reach background agents this very conversation
-		// launched, each of which was gated when it was started.
+		// launched, each of which was gated when it was started. A
+		// background branch is the one agent AgentStop must not end, since
+		// that discards the user's work in it; the tool itself refuses.
 		access.Action = permission.ActionRead
 
 	default:

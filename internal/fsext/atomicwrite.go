@@ -16,12 +16,11 @@ const tempNameAttempts = 100
 // WriteFileAtomic writes data to a temp file in path's directory and renames
 // it over path. The result has exactly the mode perm, whatever the umask.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
-	return writeFileAtomic(path, data, perm, true)
+	return writeFileAtomic(path, data, perm, func(f *os.File) error { return f.Chmod(perm) })
 }
 
-// writeFileAtomic is WriteFileAtomic. NOTE: Without exactMode the mode is perm
-// filtered by the umask, like os.WriteFile on a new file.
-func writeFileAtomic(path string, data []byte, perm os.FileMode, exactMode bool) error {
+// NOTE: finish adjusts the temp file before the rename; nil keeps perm filtered by the umask.
+func writeFileAtomic(path string, data []byte, perm os.FileMode, finish func(*os.File) error) error {
 	path = filepath.Clean(path)
 	f, err := createTempFile(filepath.Dir(path), filepath.Base(path), perm)
 	if err != nil {
@@ -33,8 +32,8 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode, exactMode bool)
 		os.Remove(tmp)
 		return err
 	}
-	if exactMode {
-		if err := f.Chmod(perm); err != nil {
+	if finish != nil {
+		if err := finish(f); err != nil {
 			f.Close()
 			os.Remove(tmp)
 			return err

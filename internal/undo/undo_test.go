@@ -497,6 +497,48 @@ func TestUndoSkipsFilesModifiedOutsideTheSession(t *testing.T) {
 	require.Equal(t, "old b\n", string(revertedContent))
 }
 
+// resolveFile checks the file before the write, and another Angela process
+// can write in between. revertFile is handed a file that passed that check
+// and must look again under the lock.
+func TestRevertFileRechecksTheFileUnderTheLock(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		disk        *string
+		wantReason  string
+		wantContent string
+	}{
+		{name: "still as the agent left it", disk: ptr("new\n"), wantContent: "old\n"},
+		{name: "line endings are not drift", disk: ptr("new\r\n"), wantContent: "old\n"},
+		{name: "written by another process", disk: ptr("other\n"), wantReason: "modified outside the session", wantContent: "other\n"},
+		{name: "deleted by another process", wantReason: "deleted outside the session"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "a.txt")
+			if tc.disk != nil {
+				require.NoError(t, os.WriteFile(path, []byte(*tc.disk), 0o644))
+			}
+			s := &service{}
+
+			reason := s.revertFile(t.Context(), resolvedFile{path: path, target: "old\n", expected: "new\n"})
+
+			require.Equal(t, tc.wantReason, reason)
+			if tc.disk == nil {
+				require.NoFileExists(t, path, "a file that is gone must not be written back")
+				return
+			}
+			content, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantContent, string(content))
+		})
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
 func TestUndoDeletesFilesTheTurnCreated(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

@@ -12,4 +12,5 @@ again.
 
 It is refused while background agents you launched from this branch are still
 running or their results have not reached you yet: wait for their notices, or
-end them with `AgentStop` first.
+end the agents with `AgentStop` first. A background branch you launched is the
+user's to end, so wait for the notice that they merged or abandoned it.

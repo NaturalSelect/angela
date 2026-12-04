@@ -19,12 +19,20 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return writeFileAtomic(path, data, perm, func(f *os.File) error { return f.Chmod(perm) })
 }
 
+// swapError reports that no replacement file could be put in place, leaving the original untouched.
+type swapError struct{ err error }
+
+func (e *swapError) Error() string { return e.err.Error() }
+
+func (e *swapError) Unwrap() error { return e.err }
+
 // NOTE: finish adjusts the temp file before the rename; nil keeps perm filtered by the umask.
+// NOTE: Failures creating, finishing or renaming the temp file are swapErrors; a failed data write is not.
 func writeFileAtomic(path string, data []byte, perm os.FileMode, finish func(*os.File) error) error {
 	path = filepath.Clean(path)
 	f, err := createTempFile(filepath.Dir(path), filepath.Base(path), perm)
 	if err != nil {
-		return err
+		return &swapError{err}
 	}
 	tmp := f.Name()
 	if _, err := f.Write(data); err != nil {
@@ -36,7 +44,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode, finish func(*os
 		if err := finish(f); err != nil {
 			f.Close()
 			os.Remove(tmp)
-			return err
+			return &swapError{err}
 		}
 	}
 	if err := f.Close(); err != nil {
@@ -45,7 +53,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode, finish func(*os
 	}
 	if err := renameFile(tmp, path); err != nil {
 		os.Remove(tmp)
-		return err
+		return &swapError{err}
 	}
 	return nil
 }

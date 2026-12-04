@@ -104,18 +104,34 @@ func (t *mergeTool) plan(ctx context.Context) tools.Plan {
 // backgroundAgentsRefusal explains why the branch cannot merge yet, or
 // returns "" when nothing it launched is still outstanding. A stopped agent
 // still counts until it has unwound and reported, so the model is told to
-// wait for that report instead of retrying at once.
+// wait for that report instead of retrying at once. AgentStop is offered
+// only for agents, since a background branch is the user's to end.
 func (t *mergeTool) backgroundAgentsRefusal(sessionID string) string {
-	if running := t.c.background.running(sessionID); len(running) > 0 {
-		ids := make([]string, len(running))
-		for i, info := range running {
-			ids[i] = info.ID
+	var agentIDs, branchIDs []string
+	for _, info := range t.c.background.running(sessionID) {
+		if info.Branch {
+			branchIDs = append(branchIDs, info.ID)
+		} else {
+			agentIDs = append(agentIDs, info.ID)
 		}
-		return fmt.Sprintf(
-			"Cannot merge while background agents launched from this branch are still running: %s. "+
-				"Wait for their completion notices, or end them with %s and wait for the stop notice, then merge.",
-			strings.Join(ids, ", "), toolnames.AgentStop,
-		)
+	}
+
+	var reasons []string
+	if len(agentIDs) > 0 {
+		reasons = append(reasons, fmt.Sprintf(
+			"Background agents launched from this branch are still running: %s. "+
+				"Wait for their completion notices, or end them with %s and wait for the stop notice.",
+			strings.Join(agentIDs, ", "), toolnames.AgentStop,
+		))
+	}
+	if len(branchIDs) > 0 {
+		reasons = append(reasons, fmt.Sprintf(
+			"Background branches launched from this branch are still open: %s. %s",
+			strings.Join(branchIDs, ", "), backgroundBranchStopRefusal,
+		))
+	}
+	if len(reasons) > 0 {
+		return "Cannot merge yet. " + strings.Join(reasons, " ") + " Merge once they have all reported."
 	}
 	if t.c.notices.Has(sessionID) {
 		return "A background agent's result has arrived that you have not read yet. " +

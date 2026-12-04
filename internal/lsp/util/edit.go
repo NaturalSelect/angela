@@ -20,12 +20,8 @@ func applyTextEdits(ctx context.Context, locks *fsext.FileLocks, uri protocol.Do
 		return fmt.Errorf("invalid URI: %w", err)
 	}
 
-	var (
-		ranChange bool
-		changeErr error
-	)
+	var changeErr error
 	err = locks.UpdateFile(ctx, path, 0o644, func(content []byte, exists bool) ([]byte, error) {
-		ranChange = true
 		if !exists {
 			changeErr = fmt.Errorf("failed to read file: %w", os.ErrNotExist)
 			return nil, changeErr
@@ -98,7 +94,8 @@ func applyTextEdits(ctx context.Context, locks *fsext.FileLocks, uri protocol.Do
 		if errors.Is(err, fsext.ErrFileLockTimeout) || ctx.Err() != nil {
 			return err
 		}
-		if !ranChange {
+		var readErr *fsext.ReadError
+		if errors.As(err, &readErr) {
 			return fmt.Errorf("failed to read file: %w", err)
 		}
 		return fmt.Errorf("failed to write file: %w", err)

@@ -3,6 +3,7 @@ package util
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
@@ -531,6 +532,41 @@ func TestApplyTextEdits(t *testing.T) {
 		got, err := os.ReadFile(file)
 		require.NoError(t, err)
 		require.Equal(t, "hello\n", string(got))
+	})
+
+	t.Run("read-only file is reported as a write failure", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows does not support Unix file permissions")
+		}
+		if os.Geteuid() == 0 {
+			t.Skip("root can write to read-only files")
+		}
+		t.Parallel()
+		file := filepath.Join(t.TempDir(), "a.go")
+		require.NoError(t, os.WriteFile(file, []byte("hello world\n"), 0o444))
+		uri := protocol.URIFromPath(file)
+
+		err := applyTextEdits(t.Context(), nil, uri, []protocol.TextEdit{
+			{Range: protocol.Range{Start: protocol.Position{Line: 0, Character: 0}, End: protocol.Position{Line: 0, Character: 5}}, NewText: "bye"},
+		}, powernap.UTF16)
+		require.ErrorIs(t, err, os.ErrPermission)
+		require.Contains(t, err.Error(), "failed to write file")
+		require.NotContains(t, err.Error(), "failed to read file")
+
+		got, err := os.ReadFile(file)
+		require.NoError(t, err)
+		require.Equal(t, "hello world\n", string(got))
+	})
+
+	t.Run("unreadable path is reported as a read failure", func(t *testing.T) {
+		t.Parallel()
+		uri := protocol.URIFromPath(t.TempDir())
+
+		err := applyTextEdits(t.Context(), nil, uri, []protocol.TextEdit{
+			{Range: protocol.Range{Start: protocol.Position{Line: 0, Character: 0}, End: protocol.Position{Line: 0, Character: 0}}, NewText: "x"},
+		}, powernap.UTF16)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "failed to read file")
 	})
 
 	t.Run("missing file returns an error", func(t *testing.T) {

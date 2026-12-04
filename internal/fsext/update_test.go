@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -200,6 +201,8 @@ func TestUpdateFileRefusesReadOnlyFile(t *testing.T) {
 		return []byte("changed"), nil
 	})
 	require.ErrorIs(t, err, os.ErrPermission)
+	var readErr *ReadError
+	require.False(t, errors.As(err, &readErr), "a refused write is not a read failure")
 	require.False(t, called)
 
 	got, err := os.ReadFile(path)
@@ -208,6 +211,22 @@ func TestUpdateFileRefusesReadOnlyFile(t *testing.T) {
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o444), info.Mode().Perm())
+}
+
+func TestUpdateFileReportsUnreadableFileAsReadError(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	var locks *FileLocks
+
+	called := false
+	err := locks.UpdateFile(t.Context(), dir, 0o644, func([]byte, bool) ([]byte, error) {
+		called = true
+		return []byte("changed"), nil
+	})
+
+	var readErr *ReadError
+	require.ErrorAs(t, err, &readErr)
+	require.False(t, called)
 }
 
 func TestUpdateFileLeavesFileWhenChangeFails(t *testing.T) {
@@ -260,6 +279,39 @@ func TestUpdateFileFallsBackInPlaceInReadOnlyDir(t *testing.T) {
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, "after", string(got))
+}
+
+func TestUpdateFileFallsBackInPlaceWhenTempFileCannotBeCreated(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows limits paths, not names, so the temp name stays valid")
+	}
+	t.Parallel()
+	dir := t.TempDir()
+	// NOTE: The temp name adds about 25 bytes to the base name, past the 255-byte limit of most filesystems.
+	path := filepath.Join(dir, strings.Repeat("a", 240)+".txt")
+	err := os.WriteFile(path, []byte("before"), 0o644)
+	if errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Skip("the filesystem rejects names this long")
+	}
+	require.NoError(t, err)
+	before, err := os.Stat(path)
+	require.NoError(t, err)
+	var locks *FileLocks
+
+	err = locks.UpdateFile(t.Context(), path, 0o644, func([]byte, bool) ([]byte, error) {
+		return []byte("after"), nil
+	})
+	require.NoError(t, err)
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "after", string(got))
+	after, err := os.Stat(path)
+	require.NoError(t, err)
+	require.True(t, os.SameFile(before, after), "a failed swap means writing in place")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "no temp file may be left behind")
 }
 
 func TestFileLocksWaitsForOtherHolder(t *testing.T) {

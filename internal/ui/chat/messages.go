@@ -393,11 +393,12 @@ func cappedMessageWidth(availableWidth int) int {
 //
 // runActive says whether this message can still produce results. When it
 // cannot, a tool call with no result never will: the run that owned it is
-// gone, so the call is shown as interrupted. Interruption is derived here
-// rather than recorded — the absence of a result is itself the record. This
-// is one of the system's two derivation points; the other is
-// toolResultsForCalls, which decides the same thing for the
-// model. The rule holds for every tool; there is no per-tool exception list.
+// gone, so the call is shown as interrupted. A summary that never finished is
+// shown as interrupted for the same reason. Interruption is derived here
+// rather than recorded — the absence of a result, or of a finish, is itself
+// the record. This is one of the system's two derivation points; the other is
+// toolResultsForCalls, which decides the same thing for the model. The rule
+// holds for every tool; there is no per-tool exception list.
 func ExtractMessageItems(sty *styles.Styles, msg *message.Message, toolResults map[string]message.ToolResult, workingDir string, runActive bool) []MessageItem {
 	switch msg.Role {
 	case message.User:
@@ -430,7 +431,7 @@ func ExtractMessageItems(sty *styles.Styles, msg *message.Message, toolResults m
 	case message.Assistant:
 		var items []MessageItem
 		if ShouldRenderAssistantMessage(msg) {
-			items = append(items, NewAssistantMessageItem(sty, msg))
+			items = append(items, newAssistantMessageItem(sty, msg, runActive))
 		}
 		for _, tc := range msg.ToolCalls() {
 			var result *message.ToolResult

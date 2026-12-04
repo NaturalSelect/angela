@@ -72,13 +72,17 @@ func lastAssistantIndex(msgs []*message.Message) int {
 	return last
 }
 
-// hasOrphanedCall reports whether any tool call in the transcript is missing
-// its result. Probing the agent for liveness is not free, and a
-// transcript with every result in place has nothing to decide.
-func hasOrphanedCall(msgs []*message.Message, results map[string]message.ToolResult) bool {
+// hasUnsettledWork reports whether any tool call in the transcript is missing
+// its result or any summary has not finished. Probing the agent for liveness
+// is not free, and a transcript with every result in place and every summary
+// finished has nothing to decide.
+func hasUnsettledWork(msgs []*message.Message, results map[string]message.ToolResult) bool {
 	for _, msg := range msgs {
 		if msg.Role != message.Assistant {
 			continue
+		}
+		if msg.IsSummaryMessage && !msg.IsFinished() {
+			return true
 		}
 		for _, tc := range msg.ToolCalls() {
 			if _, ok := results[tc.ID]; !ok {
@@ -127,7 +131,7 @@ func (m *UI) buildTranscriptItems(
 	// for the whole process and carries a TTL, so another session's run
 	// would keep this one's orphans spinning.
 	runActive := false
-	if latest && hasOrphanedCall(msgPtrs, toolResultMap) {
+	if latest && hasUnsettledWork(msgPtrs, toolResultMap) {
 		runActive = m.com.Workspace.AgentIsSessionBusy(sessionID)
 	}
 	lastAssistant := lastAssistantIndex(msgPtrs)
@@ -315,7 +319,7 @@ func (m *UI) loadNestedToolCalls(items []chat.MessageItem) {
 		// executorForSession answers false for a child session this
 		// process never dispatched, which is exactly the question.
 		nestedRunActive := false
-		if hasOrphanedCall(nestedMsgPtrs, nestedToolResultMap) {
+		if hasUnsettledWork(nestedMsgPtrs, nestedToolResultMap) {
 			nestedRunActive = m.com.Workspace.AgentIsSessionBusy(agentSessionID)
 		}
 		nestedLastAssistant := lastAssistantIndex(nestedMsgPtrs)

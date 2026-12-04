@@ -2,5 +2,7 @@
 
 package fsext
 
-// NOTE: Extended attributes are not detected here, so a rename can drop them.
-func hasExtendedAttributes(string) bool { return false }
+import "os"
+
+// NOTE: Extended attributes are not copied here, so a rename drops them.
+func copyExtendedAttributes(string, *os.File) error { return nil }

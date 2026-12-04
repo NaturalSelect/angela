@@ -294,8 +294,11 @@ func (c *coordinator) launchBackgroundAgent(ctx context.Context, params subAgent
 
 	go c.runBackgroundAgent(runCtx, cancel, sess, params, info)
 
+	// NOTE: The agent is already running, so a cancel arriving now must not
+	// replace the receipt: the model would never learn the agent's ID.
 	return tools.Ok(tools.BackgroundAgentLaunchReceipt(agentID)).
-		WithMetadata(tools.AgentResponseMetadata{Background: true, AgentID: agentID})
+		WithMetadata(tools.AgentResponseMetadata{Background: true, AgentID: agentID}).
+		MarkCommitted()
 }
 
 // launchBackgroundBranch forks params as a background branch and returns a
@@ -342,8 +345,12 @@ func (c *coordinator) launchBackgroundBranch(ctx context.Context, params subAgen
 
 	go c.runBackgroundBranch(runCtx, cancel, branch, params, info)
 
+	// NOTE: The branch is already open, so a cancel arriving now must not
+	// replace the receipt: its merge notice would name an agent the model
+	// never saw.
 	return tools.Ok(tools.BackgroundBranchLaunchReceipt(agentID)).
-		WithMetadata(tools.AgentResponseMetadata{Background: true, Branch: true, AgentID: agentID})
+		WithMetadata(tools.AgentResponseMetadata{Background: true, Branch: true, AgentID: agentID}).
+		MarkCommitted()
 }
 
 func (c *coordinator) runBackgroundBranch(ctx context.Context, cancel context.CancelFunc, branch forkedBranch, params subAgentParams, info backgroundAgentInfo) {

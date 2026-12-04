@@ -408,6 +408,37 @@ func TestLaunchBackgroundAgentSurvivesTheLaunchingCallEnding(t *testing.T) {
 		"ending the parent's turn or tool call must not take the agent with it")
 }
 
+// A cancel that lands after the agent is running must not turn the receipt
+// into a cancellation: the agent exists, and its notice will name an ID the
+// model has to have been given.
+func TestLaunchBackgroundAgentReceiptSurvivesTheCallBeingCancelled(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+
+	parent, err := coord.sessions.Create(t.Context(), "Parent")
+	require.NoError(t, err)
+	agent, resolved := newMockAgent(t, "mock", 4096, func(ctx context.Context, _ SessionAgentCall) (*fantasy.AgentResult, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	params := subAgentParams{
+		Agent: agent, Resolved: resolved, SessionID: parent.ID,
+		AgentMessageID: "msg-1", ToolCallID: "call-1", Prompt: "p", SessionTitle: "t",
+	}
+	callCtx, endCall := context.WithCancel(t.Context())
+	result := coord.launchBackgroundAgent(callCtx, params, config.AgentExplore, "Survive")
+	agentID := tools.AgentID(coord.sessions, "msg-1", "call-1")
+
+	endCall()
+	resp, err := result.Deliver(callCtx)
+
+	require.NoError(t, err, "the launch happened, so the call must not be recorded as canceled")
+	require.False(t, resp.IsError)
+	require.Contains(t, resp.Content, agentID)
+	info, ok := coord.background.get(parent.ID, agentID)
+	require.True(t, ok)
+	require.Equal(t, tools.BackgroundAgentRunning, info.Status)
+}
+
 func TestLaunchBackgroundAgentStopReportsStopped(t *testing.T) {
 	coord := newBackgroundTestCoordinator(t)
 
@@ -955,11 +986,25 @@ type backgroundBranchLaunch struct {
 	parentID string
 	branchID string
 	agentID  string
+	result   tools.Result
 	response fantasy.ToolResponse
 }
 
 func launchTestBackgroundBranchFrom(
 	t *testing.T,
+	coord *coordinator,
+	parentID, callID string,
+	seen chan<- string,
+) backgroundBranchLaunch {
+	t.Helper()
+	return launchTestBackgroundBranchUnder(t, t.Context(), coord, parentID, callID, seen)
+}
+
+// launchTestBackgroundBranchUnder launches with ctx as the launching tool
+// call's context, so a test can end the call independently of the test.
+func launchTestBackgroundBranchUnder(
+	t *testing.T,
+	ctx context.Context,
 	coord *coordinator,
 	parentID, callID string,
 	seen chan<- string,
@@ -989,12 +1034,13 @@ func launchTestBackgroundBranchFrom(
 		Prompt:         "plan the migration",
 		SessionTitle:   "Plan migration",
 	}
-	resp := coord.launchBackgroundBranch(t.Context(), params, config.AgentPlan, "Plan migration").Response()
+	result := coord.launchBackgroundBranch(ctx, params, config.AgentPlan, "Plan migration")
 	return backgroundBranchLaunch{
 		parentID: parentID,
 		branchID: coord.sessions.CreateAgentToolSessionID(forking.ID, callID),
 		agentID:  tools.AgentID(coord.sessions, forking.ID, callID),
-		response: resp,
+		result:   result,
+		response: result.Response(),
 	}
 }
 
@@ -1166,6 +1212,27 @@ func TestAgentStopToolLeavesARunningBackgroundBranchToTheUser(t *testing.T) {
 	finished := runBackgroundTool(t, coord.agentStopTool(), launch.parentID, input)
 	require.False(t, finished.IsError)
 	require.Contains(t, finished.Content, "is not running")
+}
+
+// The branch is forked and registered before the receipt is returned, so
+// cancelling the call afterwards must still hand the model its ID.
+func TestLaunchBackgroundBranchReceiptSurvivesTheCallBeingCancelled(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+
+	parent, err := coord.sessions.Create(t.Context(), "Parent")
+	require.NoError(t, err)
+	seen := make(chan string, 1)
+	callCtx, endCall := context.WithCancel(t.Context())
+	launch := launchTestBackgroundBranchUnder(t, callCtx, coord, parent.ID, "call-1", seen)
+	requireBranchStarted(t, seen)
+
+	endCall()
+	resp, err := launch.result.Deliver(callCtx)
+
+	require.NoError(t, err, "the fork happened, so the call must not be recorded as canceled")
+	require.False(t, resp.IsError)
+	require.Contains(t, resp.Content, launch.agentID)
+	require.True(t, coord.branches.Waiting(launch.branchID))
 }
 
 func TestCancelParentLeavesBackgroundBranchWaiting(t *testing.T) {

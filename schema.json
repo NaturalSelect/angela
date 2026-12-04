@@ -1223,6 +1223,11 @@
           "description": "Chat scrollbar visibility",
           "default": "default"
         },
+        "show_summary": {
+          "type": "boolean",
+          "description": "Show conversation summaries expanded in the chat instead of folded to one line",
+          "default": false
+        },
         "kitty_placeholders": {
           "type": "boolean",
           "description": "Override detection of Kitty graphics Unicode placeholder support, needed for inline images and (unless options.enable_image_tools is true) the ImageGenerate/ImageEdit tools; unset auto-detects"

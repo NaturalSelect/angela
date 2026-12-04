@@ -213,6 +213,13 @@ Code's plain status word omits.
   terminal information that must be seen.
 - **Cancellation**: a single "Canceled" line (assistant.go:431) — already
   the smallest possible signal.
+- **Exception — conversation summaries**: a summary is the compacted copy of
+  history that is still above it, so it is recoverable and follows the core
+  principle instead. It folds to one header line by default
+  (`options.tui.show_summary`, `--show-summary`, "Toggle Summary Display"),
+  with the same space / click toggle. While it streams the header is a
+  progress bar. Its reasoning is not shown, and an error banner is never
+  folded.
 
 ### 3.7 User messages and attachments — principle does not apply (verified, reasoning recorded)
 
@@ -245,6 +252,7 @@ new keybinding is introduced:
 | Space | `Chat.Expand`, help text "expand/collapse" | model/keys.go:261-264 |
 | Mouse left-click (delayed, distinguished from drag-select/double-click) | the whole tool row is clickable | tools.go:501-503 (`HandleMouseClick`) |
 | Assistant message | only the thinking-box region is clickable (`y < thinkingBoxHeight`); clicking the body does nothing | assistant.go:804-811 |
+| Summary message | only the header line is clickable (`y == 0`) | summary.go |
 
 Routing: everything dispatches through the `Expandable` interface
 (chat/messages.go) to each item's `ToggleExpanded`. Two state machines:

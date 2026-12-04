@@ -673,6 +673,42 @@ func TestKittyPlaceholdersFlag(t *testing.T) {
 	}
 }
 
+// TestShowSummaryFlag pins the tri-state behavior of --show-summary: unset
+// must defer to options.tui.show_summary (nil), while an explicit true or
+// false always wins.
+func TestShowSummaryFlag(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		set  bool
+		val  string
+		want *bool
+	}{
+		{"not set", false, "", nil},
+		{"set to true", true, "true", kittyPlaceholdersPtrBool(true)},
+		{"set to false", true, "false", kittyPlaceholdersPtrBool(false)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cmd := &cobra.Command{}
+			cmd.Flags().Bool("show-summary", false, "")
+			if tt.set {
+				require.NoError(t, cmd.Flags().Set("show-summary", tt.val))
+			}
+			got := showSummaryFlag(cmd)
+			if tt.want == nil {
+				require.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			require.Equal(t, *tt.want, *got)
+		})
+	}
+}
+
 // TestSetupLocalWorkspace_AllowDockerSocketFlagSetsOverride pins that
 // --sandbox-allow-docker-socket reaches the runtime override the /sandbox
 // dialog reads, and that it stays off when the flag is omitted.

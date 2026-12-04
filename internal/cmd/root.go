@@ -61,6 +61,7 @@ func init() {
 	rootCmd.Flags().Bool("no-vscode-context", false, "Do not share the VS Code active file and selection with the model even when running inside its terminal")
 	rootCmd.Flags().Bool("enable-image-tools", false, "Force the built-in ImageGenerate/ImageEdit tools on (even without Kitty inline previews) or off with =false; omit to use options.enable_image_tools or auto-detection")
 	rootCmd.Flags().Bool("kitty-placeholders", false, "Force Kitty graphics Unicode placeholder support on or off (needed for inline images, and for the ImageGenerate/ImageEdit tools unless --enable-image-tools is set); omit to use options.tui.kitty_placeholders or auto-detection")
+	rootCmd.Flags().Bool("show-summary", false, "Show conversation summaries expanded instead of folded to one line, or folded with =false; omit to use options.tui.show_summary")
 	rootCmd.PersistentFlags().StringSlice("channels", nil, "MCP servers to enable as channels (repeatable), e.g. --channels server:webhook")
 	_ = rootCmd.PersistentFlags().MarkHidden("channels")
 	rootCmd.Flags().StringP("session", "s", "", "Continue a previous session by ID")
@@ -95,6 +96,17 @@ func kittyPlaceholdersFlag(cmd *cobra.Command) *bool {
 		return nil
 	}
 	v, _ := cmd.Flags().GetBool("kitty-placeholders")
+	return &v
+}
+
+// showSummaryFlag returns the tri-state value of --show-summary: nil when
+// the flag was not passed (defer to options.tui.show_summary), or a pointer
+// to the flag's boolean value when it was.
+func showSummaryFlag(cmd *cobra.Command) *bool {
+	if !cmd.Flags().Changed("show-summary") {
+		return nil
+	}
+	v, _ := cmd.Flags().GetBool("show-summary")
 	return &v
 }
 
@@ -194,6 +206,7 @@ angela --continue
 
 		com := common.DefaultCommon(ws)
 		com.KittyPlaceholders = kittyPlaceholdersFlag(cmd)
+		com.ShowSummary = showSummaryFlag(cmd)
 		model := ui.New(com, sessionID, continueLast)
 
 		// Chrome/xdg-open inherit our stdout/stderr by default; without this,

@@ -312,11 +312,11 @@ func (m *UI) tokenUsageField() string {
 	if tokens <= 0 {
 		return ""
 	}
-	usage := formatTokensCompact(tokens)
+	usage := common.FormatTokensCompact(tokens)
 	if active := m.activeAgent(); active != nil {
 		contextWindow := active.CatwalkCfg.ContextWindow
 		if pct := m.contextPercent(contextWindow); pct != "" {
-			usage = pct + turnStatusSeparator + usage + "/" + formatTokensCompact(contextWindow)
+			usage = pct + turnStatusSeparator + usage + "/" + common.FormatTokensCompact(contextWindow)
 		}
 	}
 	// Cumulative session input tokens (cache read + cache creation +
@@ -325,13 +325,13 @@ func (m *UI) tokenUsageField() string {
 	// step's prompt+completion, this is a running total across every
 	// step, so it only grows.
 	if inputTokens := m.session.CacheReadTokens + m.session.CacheCreationTokens + m.session.UncachedInputTokens; inputTokens > 0 {
-		usage += turnStatusSeparator + "in " + formatTokensCompact(inputTokens)
+		usage += turnStatusSeparator + "in " + common.FormatTokensCompact(inputTokens)
 	}
 	// Cumulative session output tokens: the same running total that
 	// tok/s below derives a rate from, shown here as a raw count
 	// alongside "in" for the same reason that count is shown above.
 	if m.session.GenOutputTokens > 0 {
-		usage += turnStatusSeparator + "out " + formatTokensCompact(m.session.GenOutputTokens)
+		usage += turnStatusSeparator + "out " + common.FormatTokensCompact(m.session.GenOutputTokens)
 	}
 	// The rate is a session-wide average (total output tokens over
 	// total generation time), not a live per-frame figure: it moves
@@ -423,17 +423,5 @@ func formatCost(cost float64) string {
 		return "$<0.01"
 	default:
 		return fmt.Sprintf("$%.2f", cost)
-	}
-}
-
-// formatTokensCompact abbreviates a token count for a one-line display.
-func formatTokensCompact(tokens int64) string {
-	switch {
-	case tokens < 1000:
-		return fmt.Sprintf("%d", tokens)
-	case tokens < 1_000_000:
-		return fmt.Sprintf("%.1fk", float64(tokens)/1000)
-	default:
-		return fmt.Sprintf("%.1fM", float64(tokens)/1_000_000)
 	}
 }

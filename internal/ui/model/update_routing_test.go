@@ -179,6 +179,41 @@ func TestUpdate_TransparentToggledMsg(t *testing.T) {
 	})
 }
 
+func TestUpdate_SummaryDisplayToggledMsg(t *testing.T) {
+	// Not t.Parallel(): pinTTLs pins package-level TTL globals, which
+	// would race against unrelated parallel tests (see the transparent
+	// test above).
+
+	tests := []struct {
+		name       string
+		show       bool
+		wantFolded bool
+		wantInfo   string
+	}{
+		{"shown", true, false, "Summaries shown"},
+		{"folded", false, true, "Summaries folded"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pinTTLs(t)
+			m, _ := newMockBusyUI(t)
+			warmCaches(m, false)
+			m.chat.SetSummaryFolded(!tt.wantFolded)
+
+			_, cmd := m.Update(summaryDisplayToggledMsg{show: tt.show})
+
+			require.Equal(t, tt.wantFolded, m.chat.SummaryFolded())
+			found := false
+			for _, msg := range runCmds(m, cmd) {
+				if info, ok := msg.(util.InfoMsg); ok && info.Msg == tt.wantInfo {
+					found = true
+				}
+			}
+			require.True(t, found, "expected an info message %q", tt.wantInfo)
+		})
+	}
+}
+
 func TestUpdate_AgentRunSubmittedMsg_DispatchesRefreshes(t *testing.T) {
 	t.Parallel()
 

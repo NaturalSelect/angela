@@ -348,14 +348,6 @@ func TestFormatCostCollapsesSubCent(t *testing.T) {
 	require.Equal(t, "$12.30", formatCost(12.3))
 }
 
-func TestFormatTokensCompact(t *testing.T) {
-	t.Parallel()
-
-	require.Equal(t, "999", formatTokensCompact(999))
-	require.Equal(t, "3.2k", formatTokensCompact(3240))
-	require.Equal(t, "1.5M", formatTokensCompact(1_500_000))
-}
-
 // Without a session there is nothing to report, and the line must collapse
 // rather than render a bare spinner.
 func TestTurnStatusEmptyWithoutSession(t *testing.T) {

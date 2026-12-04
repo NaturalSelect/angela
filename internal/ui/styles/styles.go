@@ -346,6 +346,10 @@ type Styles struct {
 		AssistantInfoDuration  lipgloss.Style
 		AssistantCanceled      lipgloss.Style // Italic "Canceled" footer
 
+		// Summary (conversation compaction) item styles.
+		SummaryText           lipgloss.Style // Header line text and progress stats
+		SummaryProgressFilled lipgloss.Style // Filled cells of the compaction progress bar
+		SummaryProgressEmpty  lipgloss.Style // Empty cells of the compaction progress bar
 		// Queued prompt styles.
 		QueuedMarker lipgloss.Style // "queued" tag on a waiting prompt
 		QueuedText   lipgloss.Style // The waiting prompt's own text

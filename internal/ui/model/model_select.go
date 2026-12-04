@@ -39,6 +39,22 @@ func (m *UI) toggleTransparentCmd() tea.Cmd {
 	}
 }
 
+// summaryDisplayToggledMsg carries the persisted summary display setting
+// back to Update, which owns the chat and is the only place to change it.
+type summaryDisplayToggledMsg struct{ show bool }
+
+// toggleSummaryDisplayCmd persists options.tui.show_summary and reports it
+// for Update to apply. The caller passes the new value because only Update
+// may read the chat's current state.
+func (m *UI) toggleSummaryDisplayCmd(show bool) tea.Cmd {
+	return func() tea.Msg {
+		if err := m.com.Workspace.SetConfigField(config.ScopeGlobal, "options.tui.show_summary", show); err != nil {
+			return util.ReportError(err)()
+		}
+		return summaryDisplayToggledMsg{show: show}
+	}
+}
+
 // toggleThinkingCmd flips the thinking flag on the active agent
 // instance: the session's, or — with no session yet — the landing
 // screen's draft, which the first message turns into the session's.

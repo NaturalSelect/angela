@@ -145,6 +145,10 @@ type Chat struct {
 	// applied to every chat.ImageItem so it knows whether and how to
 	// render an inline Kitty preview. See SetImageCaps.
 	imageCaps chat.ImageCaps
+
+	// summaryFolded folds every summary message to its header line. See
+	// SetSummaryFolded.
+	summaryFolded bool
 }
 
 // scrollbarHideDuration is how long the scrollbar remains visible after scroll activity.
@@ -454,6 +458,7 @@ func (m *Chat) SetMessages(msgs ...chat.MessageItem) tea.Cmd {
 		if item, ok := msg.(chat.ImageItem); ok {
 			item.SetImageCaps(m.imageCaps)
 		}
+		m.applySummaryFolded(msg)
 		items[i] = msg
 	}
 	m.list.SetItems(items...)
@@ -481,6 +486,7 @@ func (m *Chat) AppendMessages(msgs ...chat.MessageItem) {
 		if item, ok := msg.(chat.ImageItem); ok {
 			item.SetImageCaps(m.imageCaps)
 		}
+		m.applySummaryFolded(msg)
 		items[i] = msg
 	}
 	m.list.AppendItems(items...)
@@ -526,9 +532,30 @@ func (m *Chat) PrependMessages(msgs ...chat.MessageItem) {
 		if item, ok := msg.(chat.ImageItem); ok {
 			item.SetImageCaps(m.imageCaps)
 		}
+		m.applySummaryFolded(msg)
 		items[i] = msg
 	}
 	m.list.PrependItems(items...)
+}
+
+// SetSummaryFolded folds or expands every summary message in the chat, and
+// makes summaries added later start in the same state.
+func (m *Chat) SetSummaryFolded(folded bool) {
+	m.summaryFolded = folded
+	for i := range m.list.Len() {
+		m.applySummaryFolded(m.list.ItemAt(i))
+	}
+}
+
+// SummaryFolded reports whether summary messages are folded to their header.
+func (m *Chat) SummaryFolded() bool {
+	return m.summaryFolded
+}
+
+func (m *Chat) applySummaryFolded(item list.Item) {
+	if assistant, ok := item.(*chat.AssistantMessageItem); ok {
+		assistant.SetSummaryFolded(m.summaryFolded)
+	}
 }
 
 // SetImageCaps updates the terminal capabilities every chat.ImageItem in

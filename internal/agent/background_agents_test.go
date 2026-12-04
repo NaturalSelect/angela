@@ -1112,64 +1112,60 @@ func TestBackgroundBranchMergeNoticeCarriesProposalAndApprovalSummary(t *testing
 	require.Contains(t, notice.Result, "rpt_")
 }
 
-func TestBackgroundBranchAbandonAndAgentStopProduceStoppedNotice(t *testing.T) {
-	tests := []struct {
-		name string
-		stop func(t *testing.T, coord *coordinator, launch backgroundBranchLaunch)
-	}{
-		{
-			name: "AbandonBranch",
-			stop: func(t *testing.T, coord *coordinator, launch backgroundBranchLaunch) {
-				require.True(t, coord.AbandonBranch(launch.branchID))
-			},
-		},
-		{
-			name: "AgentStop",
-			stop: func(t *testing.T, coord *coordinator, launch backgroundBranchLaunch) {
-				tool := coord.agentStopTool()
-				ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, launch.parentID)
-				resp, err := tool.Run(ctx, fantasy.ToolCall{
-					ID:    "stop-1",
-					Name:  toolnames.AgentStop,
-					Input: fmt.Sprintf(`{"agent_id":%q}`, launch.agentID),
-				})
-				require.NoError(t, err)
-				require.False(t, resp.IsError)
-			},
-		},
-	}
+func TestBackgroundBranchAbandonProducesStoppedNotice(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+	seen := make(chan string, 1)
+	launch := launchTestBackgroundBranch(t, coord, "call-1", seen)
+	requireBranchStarted(t, seen)
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			coord := newBackgroundTestCoordinator(t)
-			seen := make(chan string, 1)
-			launch := launchTestBackgroundBranch(t, coord, "call-1", seen)
-			requireBranchStarted(t, seen)
+	// AgentStatus marks a running background branch as waiting on the user.
+	statusTool := coord.agentStatusTool()
+	statusCtx := context.WithValue(t.Context(), tools.SessionIDContextKey, launch.parentID)
+	statusResp, err := statusTool.Run(statusCtx, fantasy.ToolCall{
+		ID:    "status-1",
+		Name:  toolnames.AgentStatus,
+		Input: fmt.Sprintf(`{"agent_id":%q}`, launch.agentID),
+	})
+	require.NoError(t, err)
+	require.False(t, statusResp.IsError)
+	require.Contains(t, statusResp.Content, "The user is working in this branch")
 
-			// AgentStatus marks a running background branch as waiting on the user.
-			statusTool := coord.agentStatusTool()
-			statusCtx := context.WithValue(t.Context(), tools.SessionIDContextKey, launch.parentID)
-			statusResp, err := statusTool.Run(statusCtx, fantasy.ToolCall{
-				ID:    "status-1",
-				Name:  toolnames.AgentStatus,
-				Input: fmt.Sprintf(`{"agent_id":%q}`, launch.agentID),
-			})
-			require.NoError(t, err)
-			require.False(t, statusResp.IsError)
-			require.Contains(t, statusResp.Content, "The user is working in this branch")
+	require.True(t, coord.AbandonBranch(launch.branchID))
 
-			tc.stop(t, coord, launch)
+	notice := launch.awaitNotice(t, coord)
+	require.Equal(t, launch.agentID, notice.AgentID)
+	require.Equal(t, tools.BackgroundAgentStopped, notice.Status)
+	require.Contains(t, notice.Summary, "ended without being merged")
+	require.Empty(t, notice.Result)
+	require.Eventually(t, func() bool {
+		return !coord.IsSessionBranch(launch.branchID)
+	}, 5*time.Second, 10*time.Millisecond)
+}
 
-			notice := launch.awaitNotice(t, coord)
-			require.Equal(t, launch.agentID, notice.AgentID)
-			require.Equal(t, tools.BackgroundAgentStopped, notice.Status)
-			require.Contains(t, notice.Summary, "ended without being merged")
-			require.Empty(t, notice.Result)
-			require.Eventually(t, func() bool {
-				return !coord.IsSessionBranch(launch.branchID)
-			}, 5*time.Second, 10*time.Millisecond)
-		})
-	}
+// NOTE: AgentStop is approved without a prompt, so it must not end a branch the user is working in.
+func TestAgentStopToolLeavesARunningBackgroundBranchToTheUser(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+	seen := make(chan string, 1)
+	launch := launchTestBackgroundBranch(t, coord, "call-1", seen)
+	requireBranchStarted(t, seen)
+	input := fmt.Sprintf(`{"agent_id":%q}`, launch.agentID)
+
+	refused := runBackgroundTool(t, coord.agentStopTool(), launch.parentID, input)
+	require.True(t, refused.IsError)
+	require.Contains(t, refused.Content, "can only be ended by the user")
+	require.True(t, coord.branches.Waiting(launch.branchID), "the refused stop must leave the branch waiting")
+	require.True(t, coord.IsSessionBranch(launch.branchID))
+	info, ok := coord.background.get(launch.parentID, launch.agentID)
+	require.True(t, ok)
+	require.Equal(t, tools.BackgroundAgentRunning, info.Status)
+	require.False(t, coord.notices.Has(launch.parentID), "a refused stop must not queue a notice")
+
+	require.True(t, coord.AbandonBranch(launch.branchID))
+	launch.awaitNotice(t, coord)
+
+	finished := runBackgroundTool(t, coord.agentStopTool(), launch.parentID, input)
+	require.False(t, finished.IsError)
+	require.Contains(t, finished.Content, "is not running")
 }
 
 func TestCancelParentLeavesBackgroundBranchWaiting(t *testing.T) {

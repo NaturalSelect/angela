@@ -122,21 +122,18 @@ func (l *FileLocks) warnUnavailable(err error) {
 
 func replaceFile(target string, perm os.FileMode, change func(current []byte, exists bool) ([]byte, error)) error {
 	var (
-		current []byte
-		exists  bool
-		mode    = perm
+		current  []byte
+		existing os.FileInfo
 	)
 
 	data, err := os.ReadFile(target)
 	switch {
 	case err == nil:
-		exists = true
 		current = data
-		info, statErr := os.Stat(target)
-		if statErr != nil {
-			return statErr
+		existing, err = os.Stat(target)
+		if err != nil {
+			return err
 		}
-		mode = info.Mode().Perm()
 		// NOTE: Renaming over a file needs only directory access, so a file
 		// whose own mode forbids writing must be refused here.
 		f, openErr := os.OpenFile(target, os.O_WRONLY, 0)
@@ -148,20 +145,37 @@ func replaceFile(target string, perm os.FileMode, change func(current []byte, ex
 		return err
 	}
 
-	updated, err := change(current, exists)
+	updated, err := change(current, existing != nil)
 	if err != nil {
 		return err
 	}
 
-	if err := writeFileAtomic(target, updated, mode, exists); err != nil {
-		// NOTE: Fall back to in-place write when the file is writable but its
-		// parent directory is not (e.g. read-only dirs or single-file sandbox rules).
-		if exists && errors.Is(err, fs.ErrPermission) {
-			return os.WriteFile(target, updated, mode)
-		}
-		return err
+	if existing == nil {
+		return writeFileAtomic(target, updated, perm, nil)
 	}
-	return nil
+	return rewriteFile(target, updated, existing)
+}
+
+// rewriteFile replaces the content of an existing file, keeping its mode,
+// owner, group and hard links.
+func rewriteFile(target string, data []byte, existing os.FileInfo) error {
+	mode := existing.Mode().Perm()
+	// NOTE: A rename gives the file a new inode, which would split it from its other names.
+	if hasOtherHardLinks(existing) {
+		return os.WriteFile(target, data, mode)
+	}
+
+	err := writeFileAtomic(target, data, mode, func(f *os.File) error {
+		if err := inheritOwner(f, existing); err != nil {
+			return err
+		}
+		return f.Chmod(mode)
+	})
+	// NOTE: Write in place when the file is writable but a new one cannot take its place: its directory is read-only or its owner is not ours to give.
+	if errors.Is(err, fs.ErrPermission) {
+		return os.WriteFile(target, data, mode)
+	}
+	return err
 }
 
 func shardIndex(path string) int {

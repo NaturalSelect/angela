@@ -80,6 +80,14 @@ func (c *coordinator) agentStopTool() fantasy.AgentTool {
 				return tools.Fail("session id missing from context")
 			}
 
+			// NOTE: Ending a branch cancels the user's turn and discards their
+			// proposal draft, so it stays with the user. Status only moves
+			// forward, so a branch seen as not running here cannot be running
+			// when stop looks.
+			if info, ok := c.background.get(sessionID, params.AgentID); ok && info.Branch && info.Status == tools.BackgroundAgentRunning {
+				return tools.Fail(backgroundBranchStopRefusal)
+			}
+
 			switch c.background.stop(sessionID, params.AgentID) {
 			case stopRequested:
 				return tools.Ok(fmt.Sprintf("Stop requested for agent %s. You will be notified when it has ended.", params.AgentID))
@@ -92,6 +100,8 @@ func (c *coordinator) agentStopTool() fantasy.AgentTool {
 		},
 	)
 }
+
+const backgroundBranchStopRefusal = "A background branch can only be ended by the user. You will be notified when they merge or abandon it."
 
 func unknownBackgroundAgentMessage(agentID string) string {
 	return fmt.Sprintf("No background agent %q was launched from this conversation. Call %s with no agent_id to list them.", agentID, toolnames.AgentStatus)

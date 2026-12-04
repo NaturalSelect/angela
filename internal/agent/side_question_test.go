@@ -169,6 +169,42 @@ func TestSideQuestion_StopsAfterTheStepLimit(t *testing.T) {
 	require.Zero(t, runs.Load())
 }
 
+// streamOfTextThenToolCall builds a step with text followed by a tool call.
+func streamOfTextThenToolCall(text, toolName string) fantasy.StreamResponse {
+	return func(yield func(fantasy.StreamPart) bool) {
+		for _, part := range []fantasy.StreamPart{
+			{Type: fantasy.StreamPartTypeTextStart, ID: "1"},
+			{Type: fantasy.StreamPartTypeTextDelta, ID: "1", Delta: text},
+			{Type: fantasy.StreamPartTypeTextEnd, ID: "1"},
+		} {
+			if !yield(part) {
+				return
+			}
+		}
+		streamOfToolCall(toolName)(yield)
+	}
+}
+
+// NOTE: The answer is the most recent step with text, not the last step.
+func TestSideQuestion_KeepsTextWrittenBeforeTheLastToolOnlyStep(t *testing.T) {
+	t.Parallel()
+
+	sa, env := summarizeGomockEnv(t)
+	sessID := seedSession(t, sa, env)
+
+	sideModel := newMockLanguageModel(t)
+	sideModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
+		Return(streamOfTextThenToolCall("the partial answer", "counter"), nil).Times(1)
+	sideModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
+		Return(streamOfToolCall("counter"), nil).Times(inheritedPrefixMaxSteps - 1)
+
+	var runs atomic.Int32
+	answer, err := sa.SideQuestion(t.Context(), sessID, "what now?", sideQuestionAgent(sideModel, newCountingTool("counter", &runs)), nil)
+	require.NoError(t, err)
+	require.Equal(t, "the partial answer", answer)
+	require.Zero(t, runs.Load())
+}
+
 // TestSideQuestion_RunsConcurrentlyWithActiveTurn proves SideQuestion
 // takes no lock and registers nowhere: it must complete while another
 // turn on the same session is still blocked inside Stream, something

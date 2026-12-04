@@ -1,17 +1,29 @@
 package fsext
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"time"
 )
 
+// tempNameAttempts bounds how often createTempFile retries a name collision.
+const tempNameAttempts = 100
+
 // WriteFileAtomic writes data to a temp file in path's directory and renames
-// it over path.
+// it over path. The result has exactly the mode perm, whatever the umask.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomic(path, data, perm, true)
+}
+
+// writeFileAtomic is WriteFileAtomic. NOTE: Without exactMode the mode is perm
+// filtered by the umask, like os.WriteFile on a new file.
+func writeFileAtomic(path string, data []byte, perm os.FileMode, exactMode bool) error {
 	path = filepath.Clean(path)
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	f, err := createTempFile(filepath.Dir(path), filepath.Base(path), perm)
 	if err != nil {
 		return err
 	}
@@ -21,10 +33,12 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		os.Remove(tmp)
 		return err
 	}
-	if err := f.Chmod(perm); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
+	if exactMode {
+		if err := f.Chmod(perm); err != nil {
+			f.Close()
+			os.Remove(tmp)
+			return err
+		}
 	}
 	if err := f.Close(); err != nil {
 		os.Remove(tmp)
@@ -35,6 +49,19 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return nil
+}
+
+// createTempFile creates a uniquely named file next to its destination with
+// os.OpenFile, so the kernel applies the umask to perm.
+func createTempFile(dir, base string, perm os.FileMode) (*os.File, error) {
+	for range tempNameAttempts {
+		name := filepath.Join(dir, fmt.Sprintf("%s.%d.tmp", base, rand.Uint64()))
+		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		if !errors.Is(err, fs.ErrExist) {
+			return f, err
+		}
+	}
+	return nil, &fs.PathError{Op: "createtemp", Path: filepath.Join(dir, base+".*.tmp"), Err: fs.ErrExist}
 }
 
 // renameRetryBudget bounds how long renameFile keeps retrying transient

@@ -146,7 +146,7 @@ func replaceFile(target string, perm os.FileMode, change func(current []byte, ex
 		return err
 	}
 
-	if err := WriteFileAtomic(target, updated, mode); err != nil {
+	if err := writeFileAtomic(target, updated, mode, exists); err != nil {
 		// NOTE: Fall back to in-place write when the file is writable but its
 		// parent directory is not (e.g. read-only dirs or single-file sandbox rules).
 		if exists && errors.Is(err, fs.ErrPermission) {

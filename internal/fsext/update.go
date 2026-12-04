@@ -163,20 +163,23 @@ func replaceFile(target string, perm os.FileMode, change func(current []byte, ex
 	return rewriteFile(target, updated, existing)
 }
 
-// rewriteFile replaces the content of an existing file, keeping its mode,
-// owner, group and hard links.
+// rewriteFile replaces the content of an existing file, keeping its mode
+// (including the setuid, setgid and sticky bits), owner, group and hard
+// links. A file with extended attributes or ACLs is written in place.
 func rewriteFile(target string, data []byte, existing os.FileInfo) error {
 	mode := existing.Mode().Perm()
-	// NOTE: A rename gives the file a new inode, which would split it from its other names.
-	if hasOtherHardLinks(existing) {
+	// NOTE: A rename gives the file a new inode, which would split it from its other names and drop its ACLs and extended attributes.
+	if hasOtherHardLinks(existing) || hasExtendedAttributes(target) {
 		return os.WriteFile(target, data, mode)
 	}
 
+	// NOTE: The special bits are set only after the chown, which clears them, and not at creation, so a half-written setuid file never exists.
+	fullMode := mode | existing.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky)
 	err := writeFileAtomic(target, data, mode, func(f *os.File) error {
 		if err := inheritOwner(f, existing); err != nil {
 			return err
 		}
-		return f.Chmod(mode)
+		return f.Chmod(fullMode)
 	})
 	// NOTE: Write in place when a new file cannot take the old one's place, e.g. a read-only directory, an owner we cannot give, a bind-mounted file or a filesystem that rejects chown.
 	// NOTE: A failed data write is not retried in place, since truncating first would destroy the file on ENOSPC.

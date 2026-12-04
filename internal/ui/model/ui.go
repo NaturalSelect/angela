@@ -481,6 +481,13 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	} else {
 		ui.caps.KittyPlaceholdersOverride = opts.TUI.KittyPlaceholders
 	}
+	// --show-summary wins over options.tui.show_summary; summaries are
+	// folded by default.
+	showSummary := opts.TUI.ShowSummary != nil && *opts.TUI.ShowSummary
+	if com.ShowSummary != nil {
+		showSummary = *com.ShowSummary
+	}
+	ui.chat.SetSummaryFolded(!showSummary)
 
 	return ui
 }
@@ -825,6 +832,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			status = "enabled"
 		}
 		cmds = append(cmds, util.ReportInfo("Transparent background "+status))
+	case summaryDisplayToggledMsg:
+		m.chat.SetSummaryFolded(!msg.show)
+		status := "folded"
+		if msg.show {
+			status = "shown"
+		}
+		cmds = append(cmds, util.ReportInfo("Summaries "+status))
 	case agentRunSubmittedMsg:
 		// A prompt was just accepted (run started or enqueued): fetch the
 		// authoritative busy/queue state to confirm the optimistic values
@@ -1454,6 +1468,9 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionToggleTransparentBackground:
 		cmds = append(cmds, m.toggleTransparentCmd())
+		m.dialog.CloseDialog(dialog.CommandsID)
+	case dialog.ActionToggleSummaryDisplay:
+		cmds = append(cmds, m.toggleSummaryDisplayCmd(m.chat.SummaryFolded()))
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionQuit:
 		cmds = append(cmds, tea.Quit)

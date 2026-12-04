@@ -122,6 +122,13 @@ func TestNew_SeedsSkillStatesFromWorkspace(t *testing.T) {
 // without needing anything beyond what this test asserts on.
 func newRealUI(t *testing.T, sandboxActive bool) *UI {
 	t.Helper()
+	return newRealUIWithTUI(t, sandboxActive, config.TUIOptions{}, nil)
+}
+
+// newRealUIWithTUI is newRealUI with the given options.tui config and
+// --show-summary override.
+func newRealUIWithTUI(t *testing.T, sandboxActive bool, tui config.TUIOptions, showSummaryFlag *bool) *UI {
+	t.Helper()
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
@@ -130,7 +137,7 @@ func newRealUI(t *testing.T, sandboxActive bool) *UI {
 	providers.Set("test-provider", config.ProviderConfig{ID: "test-provider"})
 	cfg := &config.Config{
 		Providers: providers,
-		Options:   &config.Options{TUI: &config.TUIOptions{}},
+		Options:   &config.Options{TUI: &tui},
 	}
 	ws.EXPECT().Config().Return(cfg).AnyTimes()
 	ws.EXPECT().ProjectNeedsInitialization().Return(false, nil).AnyTimes()
@@ -140,8 +147,36 @@ func newRealUI(t *testing.T, sandboxActive bool) *UI {
 	ws.EXPECT().SkillStates().Return(realUISkillStates).AnyTimes()
 
 	sty := styles.CharmtonePantera()
-	com := &common.Common{Workspace: ws, Styles: &sty}
+	com := &common.Common{Workspace: ws, Styles: &sty, ShowSummary: showSummaryFlag}
 	return New(com, "", false)
+}
+
+// TestNew_SummaryFoldPrecedence pins that --show-summary wins over
+// options.tui.show_summary, and that summaries fold when neither is set.
+func TestNew_SummaryFoldPrecedence(t *testing.T) {
+	t.Parallel()
+
+	ptr := func(b bool) *bool { return &b }
+	tests := []struct {
+		name       string
+		configured *bool
+		flag       *bool
+		wantFolded bool
+	}{
+		{"default folds", nil, nil, true},
+		{"config shows", ptr(true), nil, false},
+		{"config folds", ptr(false), nil, true},
+		{"flag shows over config folding", ptr(false), ptr(true), false},
+		{"flag folds over config showing", ptr(true), ptr(false), true},
+		{"flag shows without config", nil, ptr(true), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ui := newRealUIWithTUI(t, false, config.TUIOptions{ShowSummary: tt.configured}, tt.flag)
+			require.Equal(t, tt.wantFolded, ui.chat.SummaryFolded())
+		})
+	}
 }
 
 // newTestUIWithConfig builds a UI with a mock workspace that returns cfg

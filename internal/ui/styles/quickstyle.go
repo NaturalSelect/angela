@@ -963,6 +963,9 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Messages.AssistantInfoProvider = subtle
 	s.Messages.AssistantInfoDuration = subtle
 	s.Messages.AssistantCanceled = lipgloss.NewStyle().Foreground(o.fgSubtle).Italic(true)
+	s.Messages.SummaryText = subtle
+	s.Messages.SummaryProgressFilled = lipgloss.NewStyle().Foreground(o.busy)
+	s.Messages.SummaryProgressEmpty = subtle
 
 	// Thinking section styles. The PaddingLeft nudges thinking text past
 	// the rest of the message so it reads as nested under the reply

@@ -721,6 +721,10 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	}
 	commands = append(commands, NewCommandItem(c.com.Styles, "toggle_transparent", transparentLabel, "", ActionToggleTransparentBackground{}))
 
+	// The label stays fixed because the dialog cannot see the effective
+	// state, which --show-summary can override.
+	commands = append(commands, NewCommandItem(c.com.Styles, "toggle_summary", "Toggle Summary Display", "", ActionToggleSummaryDisplay{}))
+
 	// Add a runtime toggle for whether yolo mode skips the merge tool's
 	// approval prompt (see --yolo-merge).
 	if c.sandboxState.PermissionYoloSkipMerge() {

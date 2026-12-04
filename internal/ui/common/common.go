@@ -28,6 +28,9 @@ type Common struct {
 	// for Kitty graphics Unicode placeholder support; nil defers to
 	// options.tui.kitty_placeholders or auto-detection.
 	KittyPlaceholders *bool
+	// ShowSummary is a per-launch override from --show-summary for showing
+	// conversation summaries expanded; nil defers to options.tui.show_summary.
+	ShowSummary *bool
 }
 
 // Config returns the pure-data configuration associated with this [Common] instance.

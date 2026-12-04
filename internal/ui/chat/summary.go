@@ -1,0 +1,107 @@
+package chat
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"charm.land/lipgloss/v2"
+	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/skills"
+	"github.com/NaturalSelect/angela/internal/ui/common"
+	"github.com/NaturalSelect/angela/internal/ui/styles"
+)
+
+const (
+	// NOTE: About 63% at 1.5k streamed tokens and 95% at 4.5k.
+	summaryProgressTokenScale = 1500.0
+	// NOTE: Keeps the bar short of full until the summary has finished.
+	summaryProgressCap      = 0.99
+	summaryProgressBarWidth = 10
+
+	summaryExpandHint = " [click or space to expand]"
+)
+
+// SetSummaryFolded folds a summary message to its one-line header, or
+// expands it. It does nothing for any other message.
+func (a *AssistantMessageItem) SetSummaryFolded(folded bool) {
+	if !a.message.IsSummaryMessage || a.summaryFolded == folded {
+		return
+	}
+	a.summaryFolded = folded
+	a.Bump()
+}
+
+// toggleSummaryFolded reports whether the summary body is shown afterwards.
+func (a *AssistantMessageItem) toggleSummaryFolded() bool {
+	a.SetSummaryFolded(!a.summaryFolded)
+	return !a.summaryFolded
+}
+
+// renderSummary renders the header (a progress bar while streaming), the body
+// when expanded, and any failure banner.
+func (a *AssistantMessageItem) renderSummary(width int) string {
+	failed := a.message.IsErrorLike() || a.message.IsTruncated()
+	canceled := a.message.FinishReason() == message.FinishReasonCanceled
+
+	var sections []string
+	switch {
+	case !a.message.IsFinished():
+		sections = append(sections, a.renderSummaryProgress())
+	case !failed && !canceled:
+		sections = append(sections, a.renderSummaryHeader())
+	}
+	if !a.summaryFolded && strings.TrimSpace(a.message.Content().Text) != "" {
+		sections = append(sections, a.cachedContent(width))
+	}
+	switch {
+	case canceled:
+		sections = append(sections, a.sty.Messages.AssistantCanceled.Render("Canceled"))
+	case failed:
+		sections = append(sections, a.cachedError(width))
+	}
+
+	out := strings.Join(sections, "\n\n")
+	return a.renderHighlighted(out, width, lipgloss.Height(out))
+}
+
+func (a *AssistantMessageItem) renderSummaryProgress() string {
+	a.anim.SetLabel("Compacting")
+	tokens := summaryStreamedTokens(a.message)
+	fraction := summaryProgress(tokens)
+	stats := fmt.Sprintf("%d%% · ↓%s tokens", int(math.Round(fraction*100)), common.FormatTokensCompact(int64(tokens)))
+	return a.anim.Render() + " " + renderSummaryProgressBar(a.sty, fraction) + " " + a.sty.Messages.SummaryText.Render(stats)
+}
+
+func (a *AssistantMessageItem) renderSummaryHeader() string {
+	tokens := skills.ApproxTokenCount(a.message.Content().Text)
+	header := a.sty.Tool.IconSuccess.String() +
+		a.sty.Messages.SummaryText.Render(fmt.Sprintf(" Conversation compacted · ~%s tokens", common.FormatTokensCompact(int64(tokens))))
+	if a.summaryFolded {
+		header += a.sty.Messages.ThinkingTruncationHint.Render(summaryExpandHint)
+	}
+	return header
+}
+
+// NOTE: The turn timer would also count the turn that triggered the summary.
+func summaryElapsed(msg *message.Message) string {
+	return common.FormatDuration(time.Since(time.Unix(msg.CreatedAt, 0)))
+}
+
+// NOTE: Reasoning counts too, since usage is only reported when the step ends.
+func summaryStreamedTokens(msg *message.Message) int {
+	return skills.ApproxTokenCount(msg.ReasoningContent().Thinking) +
+		skills.ApproxTokenCount(msg.Content().Text)
+}
+
+// NOTE: The summary length is unknown, so the fraction approaches the cap.
+func summaryProgress(tokens int) float64 {
+	return min(summaryProgressCap, 1-math.Exp(-float64(tokens)/summaryProgressTokenScale))
+}
+
+func renderSummaryProgressBar(sty *styles.Styles, fraction float64) string {
+	filled := min(int(fraction*summaryProgressBarWidth), summaryProgressBarWidth)
+	return sty.Messages.SummaryProgressFilled.Render(strings.Repeat("▰", filled)) +
+		sty.Messages.SummaryProgressEmpty.Render(strings.Repeat("▱", summaryProgressBarWidth-filled))
+}

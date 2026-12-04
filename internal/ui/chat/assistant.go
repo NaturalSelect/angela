@@ -214,6 +214,9 @@ type AssistantMessageItem struct {
 	thinkingViewMode  thinkingViewMode
 	thinkingBoxHeight int // Tracks the rendered thinking box height for click detection.
 
+	// NOTE: The zero value shows the body, which non-chat consumers want.
+	summaryFolded bool
+
 	// Incremental FNV-64a hash of the thinking text. Avoids
 	// re-hashing the entire accumulated text on every streaming
 	// tick. thinkingHashSample holds a short prefix of the hashed
@@ -267,12 +270,17 @@ func NewAssistantMessageItem(sty *styles.Styles, message *message.Message) Messa
 		GradColorB:  sty.WorkingGradToColor,
 		LabelColor:  sty.WorkingLabelColor,
 		CycleColors: true,
-		Suffix: func() string {
-			return common.Elapsed()
-		},
+		Suffix:      a.animSuffix,
 		SuffixColor: sty.WorkingTimerColor,
 	})
 	return a
+}
+
+func (a *AssistantMessageItem) animSuffix() string {
+	if a.message.IsSummaryMessage {
+		return summaryElapsed(a.message)
+	}
+	return common.Elapsed()
 }
 
 // StartAnimation starts the assistant message animation if it should be spinning.
@@ -328,6 +336,9 @@ func (a *AssistantMessageItem) Message() *message.Message {
 // RawRender implements [MessageItem].
 func (a *AssistantMessageItem) RawRender(width int) string {
 	cappedWidth := cappedMessageWidth(width)
+	if a.message.IsSummaryMessage {
+		return a.renderSummary(cappedWidth)
+	}
 
 	var spinner string
 	if a.isSpinning() {
@@ -431,15 +442,18 @@ func (a *AssistantMessageItem) prefixCacheKey(cappedWidth int) uint64 {
 // finish reason invalidates the prefix cache even when no section's
 // own source text changed.
 func (a *AssistantMessageItem) compositionKey() uint64 {
-	var finishedFlag byte
+	var finishedFlag, foldedFlag byte
 	var reason string
 	if a.message.IsFinished() {
 		finishedFlag = 1
 		reason = string(a.message.FinishReason())
 	}
-	// Length-prefixed framing keeps the finished flag and the reason
-	// string from blending into one another.
-	return fnvFields([]byte{finishedFlag}, []byte(reason))
+	if a.summaryFolded {
+		foldedFlag = 1
+	}
+	// Length-prefixed framing keeps the flags and the reason string from
+	// blending into one another.
+	return fnvFields([]byte{finishedFlag, foldedFlag}, []byte(reason))
 }
 
 // renderMessageContent renders the message content including thinking, main
@@ -691,8 +705,6 @@ func (a *AssistantMessageItem) renderMarkdown(content string, width int) string 
 func (a *AssistantMessageItem) renderSpinning() string {
 	if a.message.IsThinking() {
 		a.anim.SetLabel("Thinking")
-	} else if a.message.IsSummaryMessage {
-		a.anim.SetLabel("Summarizing")
 	}
 	return a.anim.Render()
 }
@@ -729,6 +741,9 @@ func (a *AssistantMessageItem) renderError(width int) string {
 
 // isSpinning returns true if the assistant message is still generating.
 func (a *AssistantMessageItem) isSpinning() bool {
+	if a.message.IsSummaryMessage {
+		return !a.message.IsFinished()
+	}
 	isThinking := a.message.IsThinking()
 	isFinished := a.message.IsFinished()
 	hasContent := strings.TrimSpace(a.message.Content().Text) != ""
@@ -801,6 +816,9 @@ func (a *AssistantMessageItem) clearCache() {
 // there is nothing to expand, and mutating the view mode would
 // thrash the thinking-section cache key for no visible benefit.
 func (a *AssistantMessageItem) ToggleExpanded() bool {
+	if a.message.IsSummaryMessage {
+		return a.toggleSummaryFolded()
+	}
 	if strings.TrimSpace(a.message.ReasoningContent().Thinking) == "" {
 		return a.thinkingViewMode != thinkingCollapsed
 	}
@@ -857,6 +875,9 @@ func (a *AssistantMessageItem) tailWindowWouldTruncate() bool {
 func (a *AssistantMessageItem) HandleMouseClick(btn ansi.MouseButton, x, y int) bool {
 	if btn != ansi.MouseLeft {
 		return false
+	}
+	if a.message.IsSummaryMessage {
+		return y == 0
 	}
 	// Only the thinking box is clickable; other regions of the assistant
 	// message should not trigger expansion.

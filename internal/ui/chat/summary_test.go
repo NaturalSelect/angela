@@ -1,0 +1,181 @@
+package chat
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/ui/styles"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/stretchr/testify/require"
+)
+
+const summaryTestWidth = 100
+
+func summaryMessage(parts ...message.ContentPart) *message.Message {
+	return &message.Message{
+		ID:               "summary",
+		Role:             message.Assistant,
+		IsSummaryMessage: true,
+		CreatedAt:        time.Now().Unix(),
+		Parts:            parts,
+	}
+}
+
+func finishedSummary(body string) *message.Message {
+	return summaryMessage(
+		message.TextContent{Text: body},
+		message.Finish{Reason: message.FinishReasonEndTurn, Time: testFinishTime},
+	)
+}
+
+func newSummaryItem(msg *message.Message) *AssistantMessageItem {
+	sty := styles.CharmtonePantera()
+	return NewAssistantMessageItem(&sty, msg).(*AssistantMessageItem)
+}
+
+func renderedSummary(item *AssistantMessageItem) string {
+	return ansi.Strip(item.RawRender(summaryTestWidth))
+}
+
+func TestSummaryProgressGrowsButNeverCompletes(t *testing.T) {
+	t.Parallel()
+
+	require.Zero(t, summaryProgress(0))
+	prev := 0.0
+	for _, tokens := range []int{1, 100, 1500, 3000} {
+		got := summaryProgress(tokens)
+		require.Greater(t, got, prev, "progress must grow with tokens (%d)", tokens)
+		require.Less(t, got, summaryProgressCap)
+		prev = got
+	}
+	require.InDelta(t, summaryProgressCap, summaryProgress(10_000_000), 1e-9)
+}
+
+func TestRenderSummaryProgressBar(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+
+	bar := func(fraction float64) string {
+		return ansi.Strip(renderSummaryProgressBar(&sty, fraction))
+	}
+	require.Equal(t, strings.Repeat("▱", summaryProgressBarWidth), bar(0))
+	require.Equal(t, strings.Repeat("▰", 5)+strings.Repeat("▱", 5), bar(0.5))
+	require.Equal(t, strings.Repeat("▰", 9)+"▱", bar(summaryProgressCap),
+		"the capped fraction must leave the bar visibly incomplete")
+	require.Equal(t, strings.Repeat("▰", summaryProgressBarWidth), bar(1))
+}
+
+func TestSummaryStreamingShowsProgressInsteadOfBody(t *testing.T) {
+	t.Parallel()
+	item := newSummaryItem(summaryMessage(
+		message.ReasoningContent{Thinking: "private reasoning", StartedAt: testStartedAt},
+		message.TextContent{Text: "streamed-body-text"},
+	))
+	item.SetSummaryFolded(true)
+
+	out := renderedSummary(item)
+	require.Contains(t, out, "Compacting")
+	require.Contains(t, out, "▱")
+	require.Contains(t, out, "%")
+	require.Contains(t, out, "↓")
+	require.NotContains(t, out, "streamed-body-text")
+	require.True(t, item.Animating(), "the progress line must keep animating once body text has streamed")
+}
+
+func TestSummaryExpandedWhileStreamingShowsBodyBelowProgress(t *testing.T) {
+	t.Parallel()
+	item := newSummaryItem(summaryMessage(message.TextContent{Text: "streamed-body-text"}))
+
+	out := renderedSummary(item)
+	require.Contains(t, out, "Compacting")
+	require.Contains(t, out, "streamed-body-text")
+	require.Less(t, strings.Index(out, "Compacting"), strings.Index(out, "streamed-body-text"))
+}
+
+func TestSummaryFoldedFinishedIsOneLineWithHint(t *testing.T) {
+	t.Parallel()
+	item := newSummaryItem(finishedSummary("finished-body-text"))
+	item.SetSummaryFolded(true)
+
+	out := renderedSummary(item)
+	require.Contains(t, out, "Conversation compacted")
+	require.Contains(t, out, "tokens")
+	require.Contains(t, out, "[click or space to expand]")
+	require.NotContains(t, out, "finished-body-text")
+	require.Equal(t, 1, countLines(out))
+	require.False(t, item.Animating())
+}
+
+func TestSummaryExpandedFinishedShowsBodyWithoutHint(t *testing.T) {
+	t.Parallel()
+	item := newSummaryItem(finishedSummary("finished-body-text"))
+
+	out := renderedSummary(item)
+	require.Contains(t, out, "Conversation compacted")
+	require.Contains(t, out, "finished-body-text")
+	require.NotContains(t, out, "[click or space to expand]")
+}
+
+func TestSummaryDoesNotRenderThinking(t *testing.T) {
+	t.Parallel()
+	item := newSummaryItem(summaryMessage(
+		message.ReasoningContent{Thinking: "private reasoning", StartedAt: testStartedAt, FinishedAt: testFinishedAt},
+		message.TextContent{Text: "finished-body-text"},
+		message.Finish{Reason: message.FinishReasonEndTurn, Time: testFinishTime},
+	))
+
+	require.NotContains(t, renderedSummary(item), "private reasoning")
+}
+
+func TestSummaryFailureShowsBannerWhetherFoldedOrNot(t *testing.T) {
+	t.Parallel()
+
+	for _, folded := range []bool{true, false} {
+		item := newSummaryItem(summaryMessage(
+			message.TextContent{Text: "partial-body-text"},
+			message.Finish{Reason: message.FinishReasonError, Message: "boom", Time: testFinishTime},
+		))
+		item.SetSummaryFolded(folded)
+
+		out := renderedSummary(item)
+		require.Contains(t, out, "ERROR", "folded=%v", folded)
+		require.Contains(t, out, "boom", "folded=%v", folded)
+		require.NotContains(t, out, "Conversation compacted", "folded=%v", folded)
+	}
+}
+
+func TestSummaryToggleExpandedFlipsFold(t *testing.T) {
+	t.Parallel()
+	item := newSummaryItem(finishedSummary("finished-body-text"))
+	item.SetSummaryFolded(true)
+
+	var exp Expandable = item
+	require.True(t, exp.ToggleExpanded(), "unfolding must report expanded")
+	require.False(t, item.summaryFolded)
+	require.Contains(t, renderedSummary(item), "finished-body-text")
+
+	require.False(t, exp.ToggleExpanded(), "folding must report collapsed")
+	require.True(t, item.summaryFolded)
+	require.NotContains(t, renderedSummary(item), "finished-body-text")
+}
+
+func TestSummaryOnlyHeaderLineIsClickable(t *testing.T) {
+	t.Parallel()
+	item := newSummaryItem(finishedSummary("finished-body-text"))
+
+	require.True(t, item.HandleMouseClick(ansi.MouseLeft, 3, 0))
+	require.False(t, item.HandleMouseClick(ansi.MouseLeft, 3, 2))
+	require.False(t, item.HandleMouseClick(ansi.MouseRight, 3, 0))
+}
+
+func TestSetSummaryFoldedIgnoresOrdinaryMessages(t *testing.T) {
+	t.Parallel()
+	item := newSummaryItem(finishedAssistantMessage("a1", "ordinary reply"))
+
+	item.SetSummaryFolded(true)
+
+	require.False(t, item.summaryFolded)
+	require.Contains(t, renderedSummary(item), "ordinary reply")
+}

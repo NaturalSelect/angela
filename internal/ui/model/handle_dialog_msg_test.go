@@ -1202,6 +1202,37 @@ func TestHandleDialogMsg_ActionToggleTransparentBackground(t *testing.T) {
 	require.False(t, m.dialog.HasDialogs())
 }
 
+func TestHandleDialogMsg_ActionToggleSummaryDisplay(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		folded     bool
+		wantToShow bool
+	}{
+		{"folded summaries are shown", true, true},
+		{"shown summaries are folded", false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			ws := NewMockWorkspace(ctrl)
+			ws.EXPECT().Config().Return(&config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}).AnyTimes()
+			ws.EXPECT().SetConfigField(config.ScopeGlobal, "options.tui.show_summary", tt.wantToShow).Return(nil)
+			m := newHandleDialogUI(t, ws)
+			m.chat.SetSummaryFolded(tt.folded)
+
+			cmd := m.handleDialogMsg(dialog.ActionToggleSummaryDisplay{})
+			require.NotNil(t, cmd)
+			msg := cmd().(summaryDisplayToggledMsg)
+			require.Equal(t, tt.wantToShow, msg.show)
+			require.False(t, m.dialog.HasDialogs())
+		})
+	}
+}
+
 func TestHandleDialogMsg_ActionQuit(t *testing.T) {
 	t.Parallel()
 

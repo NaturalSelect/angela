@@ -669,6 +669,7 @@ A rule's `mode` chooses how `pattern` is compared:
       "transparent": false,
       "scrollbar": "default",         // default, always, or never
       "kitty_placeholders": true,     // unset = auto-detect Kitty Unicode placeholders
+      "show_summary": false,          // false (default) folds conversation summaries to one line
       "completions": {
         "max_depth": 0,              // 0 = no limit
         "max_items": 0               // 0 = no limit
@@ -871,6 +872,7 @@ Some settings can also come from the environment or the command line.
 | `--auto-accept-edits`                 | Accepts file edits and still asks about everything else                  |
 | `--enable-image-tools[=false]`        | Same as `options.enable_image_tools`                                     |
 | `--kitty-placeholders[=false]`        | Same as `options.tui.kitty_placeholders`                                 |
+| `--show-summary[=false]`              | Same as `options.tui.show_summary`                                       |
 | `--sandbox`                           | Restricts Angela and its commands at the OS level                        |
 | `--sandbox-rw`, `--sandbox-ro`        | Extra read-write or read-only directories for `--sandbox`                |
 | `--sandbox-no-network`                | Blocks outbound network access for commands under `--sandbox`            |

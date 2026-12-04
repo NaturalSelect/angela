@@ -329,19 +329,3 @@ func TestErrorKeyZeroWhenFinishedWithoutError(t *testing.T) {
 	require.Zero(t, srcHash)
 	require.Zero(t, extra)
 }
-
-// IsSummaryMessage flips the spinner's label from the default to
-// "Summarizing" so a compaction turn reads differently from a normal one.
-func TestAssistantMessageItemRenderSpinningLabelsSummaryMessages(t *testing.T) {
-	t.Parallel()
-	sty := styles.CharmtonePantera()
-	msg := &message.Message{
-		ID:               "a1",
-		Role:             message.Assistant,
-		IsSummaryMessage: true,
-	}
-	item := NewAssistantMessageItem(&sty, msg).(*AssistantMessageItem)
-
-	out := ansi.Strip(item.renderSpinning())
-	require.Contains(t, out, "Summarizing")
-}

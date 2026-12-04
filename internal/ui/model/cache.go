@@ -153,7 +153,7 @@ func formatCacheDistribution(dist CacheDistribution, ok bool, readTokens, creati
 		// including them here would make this figure disagree with
 		// avgPct (e.g. "83% hit" next to a "92% cached" fraction).
 		total := readTokens + creationTokens + uncachedTokens
-		avgLine = fmt.Sprintf("avg %.2f%% cache hit (%s of %s input tokens read from cache)", avgPct, formatTokensCompact(readTokens), formatTokensCompact(total))
+		avgLine = fmt.Sprintf("avg %.2f%% cache hit (%s of %s input tokens read from cache)", avgPct, common.FormatTokensCompact(readTokens), common.FormatTokensCompact(total))
 	}
 
 	if !ok {

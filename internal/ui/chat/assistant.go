@@ -270,17 +270,12 @@ func NewAssistantMessageItem(sty *styles.Styles, message *message.Message) Messa
 		GradColorB:  sty.WorkingGradToColor,
 		LabelColor:  sty.WorkingLabelColor,
 		CycleColors: true,
-		Suffix:      a.animSuffix,
+		Suffix: func() string {
+			return common.Elapsed()
+		},
 		SuffixColor: sty.WorkingTimerColor,
 	})
 	return a
-}
-
-func (a *AssistantMessageItem) animSuffix() string {
-	if a.message.IsSummaryMessage {
-		return summaryElapsed(a.message)
-	}
-	return common.Elapsed()
 }
 
 // StartAnimation starts the assistant message animation if it should be spinning.

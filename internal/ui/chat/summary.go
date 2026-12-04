@@ -18,8 +18,11 @@ const (
 	// NOTE: About 63% at 1.5k streamed tokens and 95% at 4.5k.
 	summaryProgressTokenScale = 1500.0
 	// NOTE: Keeps the bar short of full until the summary has finished.
-	summaryProgressCap      = 0.99
-	summaryProgressBarWidth = 10
+	summaryProgressCap = 0.99
+	// NOTE: The bar shrinks toward the minimum on narrow terminals so the
+	// line does not wrap.
+	summaryProgressBarWidth    = 30
+	summaryProgressBarMinWidth = 10
 
 	summaryExpandHint = " [click or space to expand]"
 	resumeHeaderText  = "Original request resumed after compaction"
@@ -64,7 +67,7 @@ func (a *AssistantMessageItem) renderSummary(width int) string {
 	var sections []string
 	switch {
 	case !a.message.IsFinished():
-		sections = append(sections, a.renderSummaryProgress())
+		sections = append(sections, a.renderSummaryProgress(width))
 	case !failed && !canceled:
 		sections = append(sections, a.renderSummaryHeader())
 	}
@@ -82,12 +85,16 @@ func (a *AssistantMessageItem) renderSummary(width int) string {
 	return a.renderHighlighted(out, width, lipgloss.Height(out))
 }
 
-func (a *AssistantMessageItem) renderSummaryProgress() string {
-	a.anim.SetLabel("Compacting")
+// NOTE: The spinner is not drawn here; its ticks only refresh the timer.
+func (a *AssistantMessageItem) renderSummaryProgress(width int) string {
 	tokens := summaryStreamedTokens(a.message)
 	fraction := summaryProgress(tokens)
+	label := " Compacting " + summaryElapsed(a.message)
 	stats := fmt.Sprintf("%d%% · ↓%s tokens", int(math.Round(fraction*100)), common.FormatTokensCompact(int64(tokens)))
-	return a.anim.Render() + " " + renderSummaryProgressBar(a.sty, fraction) + " " + a.sty.Messages.SummaryText.Render(stats)
+	left := a.sty.Tool.IconPending.String() + a.sty.Messages.SummaryText.Render(label) + " "
+	right := " " + a.sty.Messages.SummaryText.Render(stats)
+	cells := min(max(width-lipgloss.Width(left)-lipgloss.Width(right), summaryProgressBarMinWidth), summaryProgressBarWidth)
+	return left + renderSummaryProgressBar(a.sty, fraction, cells) + right
 }
 
 func (a *AssistantMessageItem) renderSummaryHeader() string {
@@ -116,8 +123,8 @@ func summaryProgress(tokens int) float64 {
 	return min(summaryProgressCap, 1-math.Exp(-float64(tokens)/summaryProgressTokenScale))
 }
 
-func renderSummaryProgressBar(sty *styles.Styles, fraction float64) string {
-	filled := min(int(fraction*summaryProgressBarWidth), summaryProgressBarWidth)
+func renderSummaryProgressBar(sty *styles.Styles, fraction float64, cells int) string {
+	filled := min(int(fraction*float64(cells)), cells)
 	return sty.Messages.SummaryProgressFilled.Render(strings.Repeat("▰", filled)) +
-		sty.Messages.SummaryProgressEmpty.Render(strings.Repeat("▱", summaryProgressBarWidth-filled))
+		sty.Messages.SummaryProgressEmpty.Render(strings.Repeat("▱", cells-filled))
 }

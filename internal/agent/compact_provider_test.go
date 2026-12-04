@@ -200,7 +200,7 @@ func TestCompactForSharesHostPrefixOnTheSameModel(t *testing.T) {
 
 	compact := coord.compactFor(t.Context(), "session", host)
 	require.True(t, compact.ready)
-	require.True(t, compact.agent.SharesHostPrefix)
+	require.True(t, compact.agent.inheritsPrefix())
 	require.Equal(t, config.AgentCompact, compact.agent.ID,
 		"the summary is still attributed to the compact agent")
 	require.Equal(t, host.Model.ModelCfg, compact.agent.Model.ModelCfg)
@@ -208,7 +208,7 @@ func TestCompactForSharesHostPrefixOnTheSameModel(t *testing.T) {
 	require.Empty(t, compact.agent.ActualTools)
 	require.Equal(t, host.MaxParallelToolCalls, compact.agent.MaxParallelToolCalls)
 	require.Equal(t, host.SystemPrompt, compact.agent.SystemPrompt)
-	require.Contains(t, compact.agent.SummaryInstructions, "You are summarizing a conversation")
+	require.Contains(t, compact.agent.SupplementalPrompt, "You are summarizing a conversation")
 
 	providerCfg, ok := coord.cfg.Config().Providers.Get("mock")
 	require.True(t, ok)
@@ -226,8 +226,8 @@ func TestCompactForKeepsItsOwnPromptOnAnotherModel(t *testing.T) {
 
 	compact := coord.compactFor(t.Context(), "session", host)
 	require.True(t, compact.ready)
-	require.False(t, compact.agent.SharesHostPrefix)
-	require.Empty(t, compact.agent.SummaryInstructions)
+	require.False(t, compact.agent.inheritsPrefix())
+	require.Empty(t, compact.agent.SupplementalPrompt)
 	require.Contains(t, compact.agent.SystemPrompt, "You are summarizing a conversation")
 	require.Empty(t, compact.agent.FormalTools)
 	require.Empty(t, compact.agent.ActualTools)
@@ -241,6 +241,6 @@ func TestCompactForDoesNotShareWithoutAResolvedHost(t *testing.T) {
 
 	compact := coord.compactFor(t.Context(), "session", resolvedAgent{Host: instantiate(t, coord, config.AgentCoder)})
 	require.True(t, compact.ready)
-	require.False(t, compact.agent.SharesHostPrefix)
+	require.False(t, compact.agent.inheritsPrefix())
 	require.Contains(t, compact.agent.SystemPrompt, "You are summarizing a conversation")
 }

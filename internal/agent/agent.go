@@ -89,18 +89,24 @@ const (
 
 var userAgent = fmt.Sprintf("Angela/%s", version.Version)
 
-func (a *sessionAgent) mcpStates() map[string]mcp.ClientInfo {
-	if a.mcpClients == nil {
+// clientStates snapshots the MCP servers, or nothing when no client set
+// is wired.
+func clientStates(clients *mcp.ClientSet) map[string]mcp.ClientInfo {
+	if clients == nil {
 		return nil
 	}
-	return a.mcpClients.GetStates()
+	return clients.GetStates()
+}
+
+func (a *sessionAgent) mcpStates() map[string]mcp.ClientInfo {
+	return clientStates(a.mcpClients)
 }
 
 // withMCPInstructions appends the instructions every connected MCP
 // server advertises to a system prompt.
-func (a *sessionAgent) withMCPInstructions(systemPrompt string) string {
+func withMCPInstructions(systemPrompt string, clients *mcp.ClientSet) string {
 	var instructions strings.Builder
-	for _, server := range a.mcpStates() {
+	for _, server := range clientStates(clients) {
 		if server.State != mcp.StateConnected {
 			continue
 		}
@@ -130,10 +136,51 @@ func (a *sessionAgent) finalizeStepMessages(msgs []fantasy.Message, model Model,
 		msgs[idx].ProviderOptions = a.getCacheControlOptions()
 	}
 
-	if promptPrefix != "" {
-		msgs = append([]fantasy.Message{fantasy.NewSystemMessage(promptPrefix)}, msgs...)
+	return prependSystemPromptPrefix(msgs, promptPrefix)
+}
+
+// prependSystemPromptPrefix puts the provider's system prompt prefix in
+// front of msgs as a system message of its own.
+func prependSystemPromptPrefix(msgs []fantasy.Message, prefix string) []fantasy.Message {
+	if prefix == "" {
+		return msgs
 	}
-	return msgs
+	return append([]fantasy.Message{fantasy.NewSystemMessage(prefix)}, msgs...)
+}
+
+// bindRequestTools binds r's tools and puts the cache breakpoint on the
+// last one.
+func (a *sessionAgent) bindRequestTools(r resolvedAgent) []fantasy.AgentTool {
+	bound := r.bindTools()
+	if len(bound) > 0 {
+		bound[len(bound)-1].SetProviderOptions(a.getCacheControlOptions())
+	}
+	return bound
+}
+
+// newRequestAgent builds the fantasy agent for one request on r with the
+// tools bindRequestTools returned for it.
+func newRequestAgent(r resolvedAgent, bound []fantasy.AgentTool, opts ...fantasy.AgentOption) fantasy.Agent {
+	return fantasy.NewAgent(r.Model.Model, append([]fantasy.AgentOption{
+		fantasy.WithSystemPrompt(r.SystemPrompt),
+		fantasy.WithTools(bound...),
+		fantasy.WithMaxParallelToolCalls(r.MaxParallelToolCalls),
+		fantasy.WithUserAgent(userAgent),
+	}, opts...)...)
+}
+
+// prepareStepFor returns the PrepareStep of a one-shot request on r: it
+// drops the cache breakpoints a previous step left and finalizes the
+// step's messages.
+func (a *sessionAgent) prepareStepFor(r resolvedAgent) fantasy.PrepareStepFunction {
+	return func(ctx context.Context, options fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
+		prepared.Messages = options.Messages
+		for i := range prepared.Messages {
+			prepared.Messages[i].ProviderOptions = nil
+		}
+		prepared.Messages = a.finalizeStepMessages(prepared.Messages, r.Model, r.SystemPromptPrefix)
+		return ctx, prepared, nil
+	}
 }
 
 // Used to remove <think> tags from generated titles.
@@ -783,7 +830,6 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		}
 	}()
 
-	boundTools := call.Agent.bindTools()
 	mcpIdentities := make(map[string]tools.MCPIdentity)
 	for _, tool := range call.Agent.FormalTools {
 		if id, ok := tool.(tools.MCPIdentity); ok {
@@ -798,21 +844,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		return tc
 	}
 	runModel := call.Agent.Model
-	systemPrompt := a.withMCPInstructions(call.Agent.SystemPrompt)
 	promptPrefix := call.Agent.SystemPromptPrefix
 
-	if len(boundTools) > 0 {
-		// Add Anthropic caching to the last tool.
-		boundTools[len(boundTools)-1].SetProviderOptions(a.getCacheControlOptions())
-	}
-
-	agent := fantasy.NewAgent(
-		runModel.Model,
-		fantasy.WithSystemPrompt(systemPrompt),
-		fantasy.WithTools(boundTools...),
-		fantasy.WithMaxParallelToolCalls(call.Agent.MaxParallelToolCalls),
-		fantasy.WithUserAgent(userAgent),
-	)
+	boundTools := a.bindRequestTools(call.Agent)
+	agent := newRequestAgent(call.Agent, boundTools)
 
 	// Add the session to the context. The run context (genCtx) and its
 	// cancel func were already created and registered under the dispatch

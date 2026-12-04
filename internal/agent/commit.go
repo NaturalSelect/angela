@@ -66,10 +66,7 @@ func (c *coordinator) GenerateCommitMessage(ctx context.Context, sessionID, diff
 		Prompt:  fmt.Sprintf("Write a commit message for the following staged changes (git diff --cached):\n\n%s", diff),
 		Headers: sessionHeaders(sessionID),
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
-			prepared.Messages = opts.Messages
-			if systemPromptPrefix != "" {
-				prepared.Messages = append([]fantasy.Message{fantasy.NewSystemMessage(systemPromptPrefix)}, prepared.Messages...)
-			}
+			prepared.Messages = prependSystemPromptPrefix(opts.Messages, systemPromptPrefix)
 			return callCtx, prepared, nil
 		},
 	})

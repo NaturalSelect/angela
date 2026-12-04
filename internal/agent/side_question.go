@@ -10,10 +10,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/reminder"
 )
 
-// sideQuestionMaxSteps bounds one side question. A model that calls a tool
-// anyway is refused and gets another step to answer.
-const sideQuestionMaxSteps = 3
-
 // SideQuestion answers a one-off question from a session's existing
 // context without joining the turn queue, taking the per-session lock,
 // or writing anything to the session's message history. Unlike Run and
@@ -43,40 +39,23 @@ func (a *sessionAgent) SideQuestion(ctx context.Context, sessionID, question str
 
 	// NOTE: Formal tools are sent so the tools block matches the turn's and
 	// stays cached; with no actual tools bound, unboundTool refuses every call.
-	resolved.ActualTools = nil
-	sideTools := resolved.bindTools()
-	if len(sideTools) > 0 {
-		sideTools[len(sideTools)-1].SetProviderOptions(a.getCacheControlOptions())
-	}
+	resolved = resolved.lendPrefix(sideQuestionInstructions)
 
-	systemPromptPrefix := resolved.SystemPromptPrefix
-	agentOpts := []fantasy.AgentOption{
-		fantasy.WithSystemPrompt(a.withMCPInstructions(resolved.SystemPrompt)),
-		fantasy.WithTools(sideTools...),
-		fantasy.WithMaxParallelToolCalls(resolved.MaxParallelToolCalls),
-		fantasy.WithUserAgent(userAgent),
-	}
+	var agentOpts []fantasy.AgentOption
 	if resolved.MaxTokens > 0 {
 		agentOpts = append(agentOpts, fantasy.WithMaxOutputTokens(resolved.MaxTokens))
 	}
-	sideAgent := fantasy.NewAgent(resolved.Model.Model, agentOpts...)
+	sideAgent := newRequestAgent(resolved, a.bindRequestTools(resolved), agentOpts...)
 
 	resp, err := sideAgent.Stream(ctx, fantasy.AgentStreamCall{
-		Prompt:          sideQuestionPrompt(question),
+		Prompt:          resolved.composeUserPrompt(question),
 		Messages:        aiMsgs,
 		Headers:         sessionHeaders(sessionID),
 		ProviderOptions: opts,
-		PrepareStep: func(callCtx context.Context, stepOpts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
-			prepared.Messages = stepOpts.Messages
-			for i := range prepared.Messages {
-				prepared.Messages[i].ProviderOptions = nil
-			}
-			prepared.Messages = a.finalizeStepMessages(prepared.Messages, resolved.Model, systemPromptPrefix)
-			return callCtx, prepared, nil
-		},
+		PrepareStep:     a.prepareStepFor(resolved),
 		// NOTE: tool_choice stays at the turn's default of auto. Changing it
 		// invalidates the message cache on Anthropic.
-		StopWhen: []fantasy.StopCondition{fantasy.StepCountIs(sideQuestionMaxSteps)},
+		StopWhen: []fantasy.StopCondition{fantasy.StepCountIs(inheritedPrefixMaxSteps)},
 	})
 	if err != nil {
 		return "", err
@@ -89,19 +68,17 @@ func (a *sessionAgent) SideQuestion(ctx context.Context, sessionID, question str
 	return answer, nil
 }
 
-// sideQuestionPrompt wraps a side question in a system-reminder block so
-// the model treats it as a one-shot, tool-free aside instead of the next
-// step in whatever task is already in progress.
-func sideQuestionPrompt(question string) string {
-	return reminder.Wrap(`The user is asking a side question ("by the way") that stands apart from the task you are working on. Answer it directly and completely in plain text, in a single turn.
+// sideQuestionInstructions wraps the rules of a side question in a
+// system-reminder block so the model treats it as a one-shot, tool-free
+// aside instead of the next step in whatever task is already in progress.
+var sideQuestionInstructions = reminder.Wrap(`The user is asking a side question ("by the way") that stands apart from the task you are working on. Answer it directly and completely in plain text, in a single turn.
 
 Rules for this answer:
 - Do not call any tools. Tools are disabled for this request and every call is refused. Answer only from what you already know and from the conversation above.
 - Do not say you will look something up, check a file, or come back with an answer — you have exactly this one turn, with no tool access.
 - If the context does not contain what is needed to answer, say so plainly instead of guessing.
 - Do not mention being interrupted or paused — your main task, if any, keeps running independently and is unaffected by this question.
-- Do not treat this as a new instruction for the main task; it is a separate, standalone question.`) + "\n\n" + question
-}
+- Do not treat this as a new instruction for the main task; it is a separate, standalone question.`)
 
 // AskSideQuestion answers a one-off question from a session's existing
 // context, concurrently with any turn already running on it, without

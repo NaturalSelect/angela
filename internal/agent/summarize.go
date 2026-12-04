@@ -21,11 +21,6 @@ import (
 // host's tool definitions from reading the request as a chance to use them.
 const summaryToolsDisabledNote = "Output only the summary: do not call any tool or take any other action. Tools are disabled for this request."
 
-// summaryMaxSteps bounds one shared-prefix summary request. A model that
-// calls a tool anyway is told the tools are disabled and gets another step
-// to write the summary.
-const summaryMaxSteps = 3
-
 func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, compact resolvedAgent, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) error {
 	_, err := a.summarizeAndResume(ctx, sessionID, compact, opts, onAuthRefresh, false)
 	return err
@@ -66,8 +61,6 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	defer cancel()
 	a.setThinkingStart(ctx, sessionID, time.Now())
 
-	systemPromptPrefix := compact.SystemPromptPrefix
-
 	currentSession, err := a.sessions.Get(ctx, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get session: %w", err)
@@ -94,28 +87,18 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 		}
 	}()
 
-	systemPrompt := compact.SystemPrompt + compactSummaryFormatInstruction
-	if compact.SharesHostPrefix {
-		systemPrompt = a.withMCPInstructions(compact.SystemPrompt)
+	// NOTE: A borrowed prefix sends the host's tools, which stay cached
+	// and are refused on call; a summary on its own prompt sends none.
+	request := compact
+	if !request.inheritsPrefix() {
+		request.SystemPrompt += compactSummaryFormatInstruction
+		request.FormalTools = nil
 	}
-	agentOpts := []fantasy.AgentOption{
-		fantasy.WithSystemPrompt(systemPrompt),
-		fantasy.WithUserAgent(userAgent),
-	}
-	if compact.SharesHostPrefix {
-		// NOTE: Formal tools are sent so the tools block matches the host's
-		// and stays cached; compact has no actual tools, so unboundTool
-		// refuses every call.
-		summaryTools := compact.bindTools()
-		if len(summaryTools) > 0 {
-			summaryTools[len(summaryTools)-1].SetProviderOptions(a.getCacheControlOptions())
-		}
-		agentOpts = append(agentOpts, fantasy.WithTools(summaryTools...), fantasy.WithMaxParallelToolCalls(compact.MaxParallelToolCalls))
-	}
+	var agentOpts []fantasy.AgentOption
 	if compact.MaxTokens > 0 {
 		agentOpts = append(agentOpts, fantasy.WithMaxOutputTokens(compact.MaxTokens))
 	}
-	agent := fantasy.NewAgent(compact.Model.Model, agentOpts...)
+	agent := newRequestAgent(request, a.bindRequestTools(request), agentOpts...)
 	summaryMessage, err := a.messages.Create(ctx, sessionID, message.CreateMessageParams{
 		Role:             message.Assistant,
 		Model:            compact.Model.ModelCfg.Model,
@@ -131,13 +114,12 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	if a.runningBackgroundAgents != nil {
 		summaryPromptText += buildRunningBackgroundAgentsNote(a.runningBackgroundAgents(sessionID))
 	}
-	if compact.SharesHostPrefix {
-		summaryPromptText = strings.Join([]string{
-			compact.SummaryInstructions,
+	if compact.inheritsPrefix() {
+		summaryPromptText = compact.composeUserPrompt(strings.Join([]string{
 			summaryPromptText,
 			strings.TrimLeft(compactSummaryFormatInstruction, "\n"),
 			summaryToolsDisabledNote,
-		}, "\n\n")
+		}, "\n\n"))
 	}
 
 	retryModel := &atomic.Pointer[fantasy.LanguageModel]{}
@@ -152,14 +134,7 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 		ModelProvider: func() fantasy.LanguageModel {
 			return *retryModel.Load()
 		},
-		PrepareStep: func(callContext context.Context, options fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
-			prepared.Messages = options.Messages
-			for i := range prepared.Messages {
-				prepared.Messages[i].ProviderOptions = nil
-			}
-			prepared.Messages = a.finalizeStepMessages(prepared.Messages, compact.Model, systemPromptPrefix)
-			return callContext, prepared, nil
-		},
+		PrepareStep: a.prepareStepFor(compact),
 		OnReasoningDelta: func(id string, text string) error {
 			summaryMessage.AppendReasoningContent(text)
 			return a.messages.Update(genCtx, summaryMessage)
@@ -179,9 +154,9 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 			return a.messages.Update(genCtx, summaryMessage)
 		},
 	}
-	if compact.SharesHostPrefix {
+	if compact.inheritsPrefix() {
 		// NOTE: tool_choice stays at the host's default of auto. Changing it invalidates the message cache on Anthropic.
-		streamCall.StopWhen = []fantasy.StopCondition{fantasy.StepCountIs(summaryMaxSteps)}
+		streamCall.StopWhen = []fantasy.StopCondition{fantasy.StepCountIs(inheritedPrefixMaxSteps)}
 	}
 
 	var (
@@ -230,7 +205,7 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 			"Summary response received",
 			"session_id", sessionID,
 			"attempt", attempt,
-			"shares_host_prefix", compact.SharesHostPrefix,
+			"inherits_prefix", compact.inheritsPrefix(),
 			"input_tokens", resp.TotalUsage.InputTokens,
 			"cache_read_tokens", resp.TotalUsage.CacheReadTokens,
 			"cache_creation_tokens", resp.TotalUsage.CacheCreationTokens,

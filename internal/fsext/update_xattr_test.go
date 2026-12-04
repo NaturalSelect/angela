@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -22,22 +23,28 @@ func requireXattrSupported(t *testing.T, err error) {
 	require.NoError(t, err)
 }
 
-func readXattr(t *testing.T, path, name string) []byte {
+func xattrValue(t *testing.T, path, name string) []byte {
 	t.Helper()
-	value := make([]byte, 256)
-	n, err := unix.Getxattr(path, name, value)
+	size, err := unix.Getxattr(path, name, nil)
 	require.NoError(t, err, "the attribute %s must still be on the file", name)
+	value := make([]byte, size)
+	n, err := unix.Getxattr(path, name, value)
+	require.NoError(t, err)
 	return value[:n]
 }
 
-// A replacement file would not carry the attribute, so the file has to be
-// written where it is.
-func TestUpdateFileWritesInPlaceWhenFileHasExtendedAttributes(t *testing.T) {
+// Hosts that label every file (SELinux, macOS quarantine) would otherwise
+// never reach the atomic path, and readers would see a truncated file on
+// each edit. The attributes travel to the new file instead.
+func TestUpdateFileKeepsExtendedAttributesOnTheAtomicPath(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "labeled.txt")
 	require.NoError(t, os.WriteFile(path, []byte("before"), 0o644))
-	requireXattrSupported(t, unix.Setxattr(path, "user.angela-test", []byte("kept"), 0))
+	large := strings.Repeat("v", 2000)
+	requireXattrSupported(t, unix.Setxattr(path, "user.angela-small", []byte("kept"), 0))
+	requireXattrSupported(t, unix.Setxattr(path, "user.angela-empty", nil, 0))
+	requireXattrSupported(t, unix.Setxattr(path, "user.angela-large", []byte(large), 0))
 	before, err := os.Stat(path)
 	require.NoError(t, err)
 	var locks *FileLocks
@@ -52,20 +59,36 @@ func TestUpdateFileWritesInPlaceWhenFileHasExtendedAttributes(t *testing.T) {
 	require.Equal(t, "after", string(got))
 	after, err := os.Stat(path)
 	require.NoError(t, err)
-	require.True(t, os.SameFile(before, after), "a file with extended attributes means writing in place")
-	require.Equal(t, "kept", string(readXattr(t, path, "user.angela-test")))
+	require.False(t, os.SameFile(before, after), "extended attributes must not push the write in place")
+	require.Equal(t, "kept", string(xattrValue(t, path, "user.angela-small")))
+	require.Empty(t, xattrValue(t, path, "user.angela-empty"))
+	require.Equal(t, large, string(xattrValue(t, path, "user.angela-large")))
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Len(t, entries, 1, "no temp file may be left behind")
 }
 
-func TestHasExtendedAttributes(t *testing.T) {
+// An attribute that cannot be copied is the one case where the file is
+// written where it is: the original keeps everything it had.
+func TestCopyExtendedAttributesReportsAnAttributeItCannotSet(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "a.txt")
-	require.NoError(t, os.WriteFile(path, nil, 0o644))
-	requireXattrSupported(t, unix.Setxattr(path, "user.angela-test", []byte("x"), 0))
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	require.NoError(t, os.WriteFile(src, nil, 0o644))
+	requireXattrSupported(t, unix.Setxattr(src, "user.angela-test", []byte("x"), 0))
+	dst, err := os.Create(filepath.Join(dir, "dst.txt"))
+	require.NoError(t, err)
+	require.NoError(t, dst.Close())
 
-	require.True(t, hasExtendedAttributes(path))
-	require.True(t, hasExtendedAttributes(filepath.Join(t.TempDir(), "missing.txt")),
-		"an unreadable answer must keep the original file")
+	require.Error(t, copyExtendedAttributes(src, dst))
+}
+
+func TestCopyExtendedAttributesFailsWhenSourceCannotBeRead(t *testing.T) {
+	t.Parallel()
+	dst, err := os.Create(filepath.Join(t.TempDir(), "dst.txt"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = dst.Close() })
+
+	require.Error(t, copyExtendedAttributes(filepath.Join(t.TempDir(), "missing.txt"), dst),
+		"a source that cannot be read must keep the original file")
 }

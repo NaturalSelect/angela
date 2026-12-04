@@ -54,10 +54,12 @@ func TestUpdateFileKeepsPOSIXACL(t *testing.T) {
 		aclEntry{aclOther, 4, aclUndefinedID},
 	)
 	requireXattrSupported(t, unix.Setxattr(path, aclXattrName, acl, 0))
-	want := readXattr(t, path, aclXattrName)
+	want := xattrValue(t, path, aclXattrName)
+	before, err := os.Stat(path)
+	require.NoError(t, err)
 	var locks *FileLocks
 
-	err := locks.UpdateFile(t.Context(), path, 0o644, func([]byte, bool) ([]byte, error) {
+	err = locks.UpdateFile(t.Context(), path, 0o644, func([]byte, bool) ([]byte, error) {
 		return []byte("after"), nil
 	})
 	require.NoError(t, err)
@@ -65,5 +67,9 @@ func TestUpdateFileKeepsPOSIXACL(t *testing.T) {
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, "after", string(got))
-	require.Equal(t, want, readXattr(t, path, aclXattrName))
+	require.Equal(t, want, xattrValue(t, path, aclXattrName))
+	after, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, before.Mode(), after.Mode(), "restoring the ACL must not shift the mode bits the mask shows")
+	require.False(t, os.SameFile(before, after), "an ACL must not push the write in place")
 }

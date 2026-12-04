@@ -54,9 +54,6 @@ func TestUpdateFileKeepsSetuidAndSetgidBits(t *testing.T) {
 	if before.Mode()&special != special {
 		t.Skip("the filesystem does not keep setuid and setgid bits")
 	}
-	if hasExtendedAttributes(path) {
-		t.Skip("the file carries extended attributes, so it is written in place and the kernel clears the bits")
-	}
 	var locks *FileLocks
 
 	err = locks.UpdateFile(t.Context(), path, 0o644, func([]byte, bool) ([]byte, error) {

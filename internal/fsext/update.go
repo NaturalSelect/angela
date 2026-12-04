@@ -165,11 +165,11 @@ func replaceFile(target string, perm os.FileMode, change func(current []byte, ex
 
 // rewriteFile replaces the content of an existing file, keeping its mode
 // (including the setuid, setgid and sticky bits), owner, group and hard
-// links. A file with extended attributes or ACLs is written in place.
+// links. Extended attributes and ACLs move to the new file when they can.
 func rewriteFile(target string, data []byte, existing os.FileInfo) error {
 	mode := existing.Mode().Perm()
-	// NOTE: A rename gives the file a new inode, which would split it from its other names and drop its ACLs and extended attributes.
-	if hasOtherHardLinks(existing) || hasExtendedAttributes(target) {
+	// NOTE: A rename gives the file a new inode, which would split it from its other names.
+	if hasOtherHardLinks(existing) {
 		return os.WriteFile(target, data, mode)
 	}
 
@@ -179,9 +179,13 @@ func rewriteFile(target string, data []byte, existing os.FileInfo) error {
 		if err := inheritOwner(f, existing); err != nil {
 			return err
 		}
+		// NOTE: This runs after the data write and the chown, which would each clear a file capability copied earlier.
+		if err := copyExtendedAttributes(target, f); err != nil {
+			return err
+		}
 		return f.Chmod(fullMode)
 	})
-	// NOTE: Write in place when a new file cannot take the old one's place, e.g. a read-only directory, an owner we cannot give, a bind-mounted file or a filesystem that rejects chown.
+	// NOTE: Write in place when a new file cannot take the old one's place, e.g. a read-only directory, an owner or attribute we cannot give, a bind-mounted file or a filesystem that rejects chown.
 	// NOTE: A failed data write is not retried in place, since truncating first would destroy the file on ENOSPC.
 	var swapErr *swapError
 	if errors.As(err, &swapErr) {

@@ -29,6 +29,7 @@ type resolvedAgent struct {
 	// advertised nor executed.
 	ActualTools []fantasy.AgentTool
 
+	// NOTE: SystemPrompt is the whole system slot, MCP instructions included.
 	SystemPrompt         string
 	SystemPromptPrefix   string
 	MaxTokens            int64
@@ -51,13 +52,37 @@ type resolvedAgent struct {
 	// before assuming Model is usable.
 	Err error
 
-	// SharesHostPrefix marks a compact agent that reuses its host's
-	// model, formal tools and system prompt so the summary request hits
-	// the prompt cache the conversation already wrote. Only compactFor
-	// sets it. The compact prompt moves to SummaryInstructions and is
-	// sent as the last user message instead.
-	SharesHostPrefix    bool
-	SummaryInstructions string
+	// NOTE: SupplementalPrompt leads the last user message when the request
+	// borrows another agent's prefix; it is empty for a normal turn.
+	SupplementalPrompt string
+}
+
+// NOTE: inheritedPrefixMaxSteps bounds a request on a borrowed prefix,
+// where every tool call is refused and the model gets another step.
+const inheritedPrefixMaxSteps = 3
+
+// lendPrefix returns r as a request that sends r's model, formal tools and
+// system prompt but runs none of the tools, with instructions standing in
+// for its own system prompt at the head of the last user message.
+// instructions must not be empty, or the request is not seen as inheriting.
+func (r resolvedAgent) lendPrefix(instructions string) resolvedAgent {
+	r.ActualTools = nil
+	r.SupplementalPrompt = instructions
+	return r
+}
+
+// inheritsPrefix reports whether r is a request on a borrowed prefix.
+func (r resolvedAgent) inheritsPrefix() bool {
+	return r.SupplementalPrompt != ""
+}
+
+// composeUserPrompt puts r's supplemental prompt in front of the text of the
+// last user message.
+func (r resolvedAgent) composeUserPrompt(text string) string {
+	if !r.inheritsPrefix() {
+		return text
+	}
+	return r.SupplementalPrompt + "\n\n" + text
 }
 
 // Available reports whether this agent resolved cleanly and can
@@ -133,6 +158,7 @@ func (c *coordinator) resolveAgent(ctx context.Context, active config.ActiveAgen
 	if err != nil {
 		return resolvedAgent{}, err
 	}
+	systemPrompt = withMCPInstructions(systemPrompt, c.mcpClients)
 
 	providerCfg, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 

@@ -161,7 +161,7 @@ func TestSideQuestion_StopsAfterTheStepLimit(t *testing.T) {
 
 	sideModel := newMockLanguageModel(t)
 	sideModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
-		Return(streamOfToolCall("counter"), nil).Times(sideQuestionMaxSteps)
+		Return(streamOfToolCall("counter"), nil).Times(inheritedPrefixMaxSteps)
 
 	var runs atomic.Int32
 	_, err := sa.SideQuestion(t.Context(), sessID, "what now?", sideQuestionAgent(sideModel, newCountingTool("counter", &runs)), nil)

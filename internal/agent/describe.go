@@ -65,10 +65,7 @@ func (c *coordinator) GenerateChangeDescription(ctx context.Context, sessionID, 
 		Prompt:  fmt.Sprintf("Write a description of the changes on %q relative to %q.\n\n%s", head, base, changes),
 		Headers: sessionHeaders(sessionID),
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
-			prepared.Messages = opts.Messages
-			if systemPromptPrefix != "" {
-				prepared.Messages = append([]fantasy.Message{fantasy.NewSystemMessage(systemPromptPrefix)}, prepared.Messages...)
-			}
+			prepared.Messages = prependSystemPromptPrefix(opts.Messages, systemPromptPrefix)
 			return callCtx, prepared, nil
 		},
 	})

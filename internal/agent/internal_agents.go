@@ -91,18 +91,14 @@ func sameRequestModel(a, b Model) bool {
 // its host's model, formal tools and system prompt, so the summary
 // request reads the prompt cache the host's turns wrote, while binding
 // no actual tools so none can execute. The compact prompt it replaces
-// moves to SummaryInstructions. Identity, output cap and the host it
+// becomes the supplemental prompt. Identity, output cap and the host it
 // was resolved from stay the compact agent's own, so the summary
 // message is still attributed to it.
 func shareHostPrefix(compact, host resolvedAgent) resolvedAgent {
-	compact.Model = host.Model
-	compact.RebuildModel = host.RebuildModel
-	compact.FormalTools = host.FormalTools
-	compact.ActualTools = nil
-	compact.MaxParallelToolCalls = host.MaxParallelToolCalls
-	compact.SummaryInstructions = compact.SystemPrompt
-	compact.SystemPrompt = host.SystemPrompt
-	compact.SystemPromptPrefix = host.SystemPromptPrefix
-	compact.SharesHostPrefix = true
-	return compact
+	lent := host.lendPrefix(compact.SystemPrompt)
+	lent.ID = compact.ID
+	lent.Name = compact.Name
+	lent.MaxTokens = compact.MaxTokens
+	lent.Host = compact.Host
+	return lent
 }

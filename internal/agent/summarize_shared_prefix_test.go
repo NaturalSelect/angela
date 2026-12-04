@@ -47,11 +47,10 @@ func streamOfToolCall(name string) fantasy.StreamResponse {
 // prefix, the shape compactFor produces when both run on one model.
 func sharedPrefixCompact(model *MockLanguageModel, tools ...fantasy.AgentTool) resolvedAgent {
 	return resolvedAgent{
-		Model:               Model{Model: model, CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}},
-		FormalTools:         tools,
-		SystemPrompt:        "HOST SYSTEM PROMPT",
-		SummaryInstructions: "SUMMARY INSTRUCTIONS",
-		SharesHostPrefix:    true,
+		Model:              Model{Model: model, CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}},
+		FormalTools:        tools,
+		SystemPrompt:       "HOST SYSTEM PROMPT",
+		SupplementalPrompt: "SUMMARY INSTRUCTIONS",
 	}
 }
 
@@ -202,7 +201,9 @@ func TestSummarizeSendsToolsOnlyWhenSharingTheHostPrefix(t *testing.T) {
 				})
 
 			compact := sharedPrefixCompact(compactModel, newCountingTool("counter", &runs))
-			compact.SharesHostPrefix = shares
+			if !shares {
+				compact.SupplementalPrompt = ""
+			}
 			require.NoError(t, sa.Summarize(t.Context(), sessID, compact, nil, nil))
 
 			if shares {
@@ -228,7 +229,7 @@ func TestSummarizeSharedPrefixNeverRunsTools(t *testing.T) {
 	var runs atomic.Int32
 	compactModel := newMockLanguageModel(t)
 	compactModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
-		Return(streamOfToolCall("counter"), nil).Times(summaryMaxAttempts * summaryMaxSteps)
+		Return(streamOfToolCall("counter"), nil).Times(summaryMaxAttempts * inheritedPrefixMaxSteps)
 
 	compact := sharedPrefixCompact(compactModel, newCountingTool("counter", &runs))
 	err := sa.Summarize(t.Context(), sessID, compact, nil, nil)

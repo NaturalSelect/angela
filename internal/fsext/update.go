@@ -137,6 +137,13 @@ func replaceFile(target string, perm os.FileMode, change func(current []byte, ex
 			return statErr
 		}
 		mode = info.Mode().Perm()
+		// NOTE: Renaming over a file needs only directory access, so a file
+		// whose own mode forbids writing must be refused here.
+		f, openErr := os.OpenFile(target, os.O_WRONLY, 0)
+		if openErr != nil {
+			return openErr
+		}
+		f.Close()
 	case !os.IsNotExist(err):
 		return err
 	}

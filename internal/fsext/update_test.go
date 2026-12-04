@@ -182,6 +182,34 @@ func TestUpdateFileKeepsPermissions(t *testing.T) {
 	require.Equal(t, os.FileMode(0o755), info.Mode().Perm())
 }
 
+func TestUpdateFileRefusesReadOnlyFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not support Unix file permissions")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to read-only files")
+	}
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "generated.go")
+	require.NoError(t, os.WriteFile(path, []byte("original"), 0o444))
+	var locks *FileLocks
+
+	called := false
+	err := locks.UpdateFile(t.Context(), path, 0o644, func([]byte, bool) ([]byte, error) {
+		called = true
+		return []byte("changed"), nil
+	})
+	require.ErrorIs(t, err, os.ErrPermission)
+	require.False(t, called)
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "original", string(got))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o444), info.Mode().Perm())
+}
+
 func TestUpdateFileLeavesFileWhenChangeFails(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

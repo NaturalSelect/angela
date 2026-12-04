@@ -58,13 +58,31 @@ func TestRenderSummaryProgressBar(t *testing.T) {
 	sty := styles.CharmtonePantera()
 
 	bar := func(fraction float64) string {
-		return ansi.Strip(renderSummaryProgressBar(&sty, fraction))
+		return ansi.Strip(renderSummaryProgressBar(&sty, fraction, 10))
 	}
-	require.Equal(t, strings.Repeat("▱", summaryProgressBarWidth), bar(0))
+	require.Equal(t, strings.Repeat("▱", 10), bar(0))
 	require.Equal(t, strings.Repeat("▰", 5)+strings.Repeat("▱", 5), bar(0.5))
 	require.Equal(t, strings.Repeat("▰", 9)+"▱", bar(summaryProgressCap),
 		"the capped fraction must leave the bar visibly incomplete")
-	require.Equal(t, strings.Repeat("▰", summaryProgressBarWidth), bar(1))
+	require.Equal(t, strings.Repeat("▰", 10), bar(1))
+}
+
+func TestSummaryProgressBarFillsWideLinesAndShrinksOnNarrowOnes(t *testing.T) {
+	t.Parallel()
+
+	barCells := func(width int) int {
+		item := newSummaryItem(summaryMessage(message.TextContent{Text: "streamed-body-text"}))
+		item.SetSummaryFolded(true)
+		out := ansi.Strip(item.RawRender(width))
+		require.Equal(t, 1, countLines(out), "width %d must not wrap: %q", width, out)
+		return strings.Count(out, "▰") + strings.Count(out, "▱")
+	}
+
+	require.Equal(t, summaryProgressBarWidth, barCells(120))
+	require.Equal(t, summaryProgressBarMinWidth, barCells(40))
+	mid := barCells(60)
+	require.Greater(t, mid, summaryProgressBarMinWidth)
+	require.Less(t, mid, summaryProgressBarWidth)
 }
 
 func TestSummaryStreamingShowsProgressInsteadOfBody(t *testing.T) {
@@ -76,7 +94,8 @@ func TestSummaryStreamingShowsProgressInsteadOfBody(t *testing.T) {
 	item.SetSummaryFolded(true)
 
 	out := renderedSummary(item)
-	require.Contains(t, out, "Compacting")
+	require.True(t, strings.HasPrefix(out, styles.ToolPending+" Compacting "),
+		"the line starts at the left with the pending icon, not a spinner: %q", out)
 	require.Contains(t, out, "▱")
 	require.Contains(t, out, "%")
 	require.Contains(t, out, "↓")

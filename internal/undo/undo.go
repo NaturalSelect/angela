@@ -291,10 +291,8 @@ func (s *service) Undo(ctx context.Context, sessionID, cutMessageID string) (Res
 			}
 			result.Deleted = append(result.Deleted, rf.path)
 		default:
-			if err := s.fileLocks.UpdateFile(ctx, rf.path, 0o644, func([]byte, bool) ([]byte, error) {
-				return []byte(rf.target), nil
-			}); err != nil {
-				result.Skipped = append(result.Skipped, SkippedFile{Path: rf.path, Reason: fmt.Sprintf("could not write: %v", err)})
+			if reason := s.revertFile(ctx, rf); reason != "" {
+				result.Skipped = append(result.Skipped, SkippedFile{Path: rf.path, Reason: reason})
 				continue
 			}
 			result.Reverted = append(result.Reverted, rf.path)
@@ -630,9 +628,53 @@ type resolvedFile struct {
 	path    string
 	target  string
 	created bool
+	// expected is the content the agent left the file with, with line
+	// endings normalized. Disk holding anything else means drift.
+	expected string
 	// skip explains why this file will not be touched. Empty means
 	// undo can safely act on it.
 	skip string
+}
+
+var errFileDrifted = errors.New("file changed since it was checked")
+
+// driftReason says why the file as it is now is not the one undo last saw
+// the agent leave, or "" when it still is.
+func (rf resolvedFile) driftReason(disk []byte, exists bool) string {
+	if !exists {
+		// A created file that is already gone needs nothing further:
+		// disk already matches what undo would leave it as.
+		if rf.created {
+			return ""
+		}
+		return "deleted outside the session"
+	}
+	diskContent, _ := fsext.ToUnixLineEndings(string(disk))
+	if diskContent != rf.expected {
+		return "modified outside the session"
+	}
+	return ""
+}
+
+// revertFile writes the pre-turn content back and returns why it left the
+// file alone, or "" once it is reverted. The drift check runs under the
+// file's lock: another Angela process sharing the data directory may write
+// between resolveFile and here, and that edit must not be overwritten.
+func (s *service) revertFile(ctx context.Context, rf resolvedFile) string {
+	var drift string
+	err := s.fileLocks.UpdateFile(ctx, rf.path, 0o644, func(current []byte, exists bool) ([]byte, error) {
+		if drift = rf.driftReason(current, exists); drift != "" {
+			return nil, errFileDrifted
+		}
+		return []byte(rf.target), nil
+	})
+	switch {
+	case drift != "":
+		return drift
+	case err != nil:
+		return fmt.Sprintf("could not write: %v", err)
+	}
+	return ""
 }
 
 func (s *service) resolveFiles(ctx context.Context, files map[string]fileAction) []resolvedFile {
@@ -661,25 +703,13 @@ func (s *service) resolveFile(ctx context.Context, path string, action fileActio
 		rf.skip = "no recorded pre-turn content"
 		return rf
 	}
-	expectedContent, _ := fsext.ToUnixLineEndings(expected.Content)
+	rf.expected, _ = fsext.ToUnixLineEndings(expected.Content)
 
 	disk, err := os.ReadFile(path)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			rf.skip = fmt.Sprintf("could not read file: %v", err)
-			return rf
-		}
-		if !action.created {
-			rf.skip = "deleted outside the session"
-		}
-		// A created file that is already gone needs nothing further:
-		// disk already matches what undo would leave it as.
+	if err != nil && !os.IsNotExist(err) {
+		rf.skip = fmt.Sprintf("could not read file: %v", err)
 		return rf
 	}
-
-	diskContent, _ := fsext.ToUnixLineEndings(string(disk))
-	if diskContent != expectedContent {
-		rf.skip = "modified outside the session"
-	}
+	rf.skip = rf.driftReason(disk, err == nil)
 	return rf
 }

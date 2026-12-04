@@ -2,28 +2,34 @@ package agent
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/anthropic"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
 
-func sideQuestionAgent(model fantasy.LanguageModel) resolvedAgent {
+// sideQuestionAgent builds the agent a side question runs on. Like a real
+// turn's, its actual tools are its formal tools, so the tests prove that
+// SideQuestion itself drops them.
+func sideQuestionAgent(model fantasy.LanguageModel, tools ...fantasy.AgentTool) resolvedAgent {
 	return resolvedAgent{
 		Model:        Model{Model: model, CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}},
+		FormalTools:  tools,
+		ActualTools:  tools,
 		SystemPrompt: "side",
 	}
 }
 
-// TestSideQuestion_SendsNoToolsAndDoesNotPersist is the core contract of
-// a side question: it answers from the session's existing messages, but
-// the model receives no tools to call, and neither the question nor the
+// TestSideQuestion_DoesNotPersist pins that a side question answers from
+// the session's existing messages, and that neither the question nor the
 // answer is written back to the session's message history.
-func TestSideQuestion_SendsNoToolsAndDoesNotPersist(t *testing.T) {
+func TestSideQuestion_DoesNotPersist(t *testing.T) {
 	t.Parallel()
 
 	sa, env := summarizeGomockEnv(t)
@@ -32,22 +38,135 @@ func TestSideQuestion_SendsNoToolsAndDoesNotPersist(t *testing.T) {
 	before, err := env.messages.List(t.Context(), sessID)
 	require.NoError(t, err)
 
-	var captured fantasy.Call
 	sideModel := newMockLanguageModel(t)
 	sideModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-			captured = call
-			return streamOf([]string{"the answer"}, fantasy.FinishReasonStop), nil
-		})
+		Return(streamOf([]string{"the answer"}, fantasy.FinishReasonStop), nil)
 
 	answer, err := sa.SideQuestion(t.Context(), sessID, "what did we just talk about?", sideQuestionAgent(sideModel), nil)
 	require.NoError(t, err)
 	require.Equal(t, "the answer", answer)
-	require.Empty(t, captured.Tools, "a side question must never be given tools to call")
 
 	after, err := env.messages.List(t.Context(), sessID)
 	require.NoError(t, err)
 	require.Len(t, after, len(before), "a side question must not write to the session's message history")
+}
+
+// TestSideQuestion_SendsTheTurnsRequestShape pins what lets a side
+// question read the cache its session's turns wrote: the turn's tool
+// definitions with the breakpoint on the last one, its system prompt, and
+// its message breakpoints, with the question as the last user message.
+// None of the tools may run.
+func TestSideQuestion_SendsTheTurnsRequestShape(t *testing.T) {
+	t.Parallel()
+
+	sa, env := summarizeGomockEnv(t)
+	sessID := seedSession(t, sa, env)
+
+	var got fantasy.Call
+	sideModel := newMockLanguageModel(t)
+	sideModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+			got = call
+			return streamOf([]string{"the answer"}, fantasy.FinishReasonStop), nil
+		})
+
+	var runs atomic.Int32
+	agent := sideQuestionAgent(sideModel, newCountingTool("counter", &runs))
+	agent.SystemPromptPrefix = "PROVIDER PREFIX"
+
+	answer, err := sa.SideQuestion(t.Context(), sessID, "what did we just talk about?", agent, nil)
+	require.NoError(t, err)
+	require.Equal(t, "the answer", answer)
+	require.Zero(t, runs.Load())
+
+	var system []string
+	for _, m := range got.Prompt {
+		if m.Role == fantasy.MessageRoleSystem {
+			system = append(system, messageText(m))
+		}
+	}
+	require.ElementsMatch(t, []string{"PROVIDER PREFIX", "side"}, system,
+		"the system prompt and the provider prefix go out exactly as on a turn")
+
+	require.Len(t, got.Tools, 1)
+	tool, ok := got.Tools[0].(fantasy.FunctionTool)
+	require.True(t, ok)
+	require.Equal(t, "counter", tool.Name)
+	require.Contains(t, tool.ProviderOptions, anthropic.Name,
+		"the last tool carries the cache breakpoint, as it does on a turn")
+	require.NotNil(t, got.ToolChoice)
+	require.Equal(t, fantasy.ToolChoiceAuto, *got.ToolChoice,
+		"tool_choice must match the turn's, or Anthropic drops the message cache")
+
+	last := got.Prompt[len(got.Prompt)-1]
+	require.Equal(t, fantasy.MessageRoleUser, last.Role)
+	require.Contains(t, messageText(last), "what did we just talk about?")
+	require.Contains(t, last.ProviderOptions, anthropic.Name,
+		"the tip of the request carries a cache breakpoint")
+}
+
+// TestSideQuestion_ToolCallIsRefusedAndAnswerContinues pins that a model
+// which calls a tool anyway is told in the tool result that tools are
+// disabled and then answers in the next step, instead of the question
+// failing.
+func TestSideQuestion_ToolCallIsRefusedAndAnswerContinues(t *testing.T) {
+	t.Parallel()
+
+	sa, env := summarizeGomockEnv(t)
+	sessID := seedSession(t, sa, env)
+
+	var calls []fantasy.Call
+	sideModel := newMockLanguageModel(t)
+	sideModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+			calls = append(calls, call)
+			return streamOfToolCall("counter"), nil
+		}).Times(1)
+	sideModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+			calls = append(calls, call)
+			return streamOf([]string{"the answer"}, fantasy.FinishReasonStop), nil
+		}).Times(1)
+
+	var runs atomic.Int32
+	answer, err := sa.SideQuestion(t.Context(), sessID, "what now?", sideQuestionAgent(sideModel, newCountingTool("counter", &runs)), nil)
+	require.NoError(t, err)
+	require.Equal(t, "the answer", answer)
+	require.Zero(t, runs.Load(), "the turn's tools must not run for a side question")
+
+	require.Len(t, calls, 2)
+	var refusal string
+	for _, m := range calls[1].Prompt {
+		for _, part := range m.Content {
+			result, ok := part.(fantasy.ToolResultPart)
+			if !ok {
+				continue
+			}
+			failure, ok := result.Output.(fantasy.ToolResultOutputContentError)
+			require.True(t, ok, "the refusal is returned as an error result")
+			refusal = failure.Error.Error()
+		}
+	}
+	require.Equal(t, unboundToolRefusal("counter", nil), refusal)
+}
+
+// TestSideQuestion_StopsAfterTheStepLimit pins that a model which keeps
+// calling tools is cut off instead of looping, and reported as having
+// given no answer.
+func TestSideQuestion_StopsAfterTheStepLimit(t *testing.T) {
+	t.Parallel()
+
+	sa, env := summarizeGomockEnv(t)
+	sessID := seedSession(t, sa, env)
+
+	sideModel := newMockLanguageModel(t)
+	sideModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
+		Return(streamOfToolCall("counter"), nil).Times(sideQuestionMaxSteps)
+
+	var runs atomic.Int32
+	_, err := sa.SideQuestion(t.Context(), sessID, "what now?", sideQuestionAgent(sideModel, newCountingTool("counter", &runs)), nil)
+	require.ErrorContains(t, err, "empty answer")
+	require.Zero(t, runs.Load())
 }
 
 // TestSideQuestion_RunsConcurrentlyWithActiveTurn proves SideQuestion
@@ -136,4 +255,35 @@ func TestSideQuestion_EmptyAnswerReturnsError(t *testing.T) {
 
 	_, err := sa.SideQuestion(t.Context(), sessID, "?", sideQuestionAgent(sideModel), nil)
 	require.ErrorContains(t, err, "empty answer")
+}
+
+// TestAskSideQuestionKeysTheCacheLikeTheTurn pins that a side question
+// uses the cache key the session's own turns use, so it lands on the
+// cache route they wrote instead of one of its own.
+func TestAskSideQuestionKeysTheCacheLikeTheTurn(t *testing.T) {
+	coord, env := newModelPrefTestCoordinatorEnv(t, nil)
+	sess, err := env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+
+	var (
+		gotResolved resolvedAgent
+		gotOpts     fantasy.ProviderOptions
+	)
+	root := newMockSessionAgent(t, config.AgentCoder, nil)
+	root.EXPECT().
+		SideQuestion(gomock.Any(), sess.ID, "what now?", gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _, _ string, resolved resolvedAgent, opts fantasy.ProviderOptions) (string, error) {
+			gotResolved, gotOpts = resolved, opts
+			return "the answer", nil
+		})
+	coord.rootExecutor = root
+
+	_, err = coord.AskSideQuestion(t.Context(), sess.ID, "what now?")
+	require.NoError(t, err)
+
+	providerCfg, ok := coord.cfg.Config().Providers.Get("mock")
+	require.True(t, ok)
+	require.Equal(t, getProviderOptions(gotResolved.Model, providerCfg, buildPromptCacheKey(sess.ID, gotResolved.ID)), gotOpts,
+		"the request must use the turn's cache key to land on the turn's cache route")
+	require.NotEqual(t, getProviderOptions(gotResolved.Model, providerCfg, buildPromptCacheKey(sess.ID, "side_question")), gotOpts)
 }

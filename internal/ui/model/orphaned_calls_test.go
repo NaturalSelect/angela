@@ -138,3 +138,104 @@ func TestBuildSessionItemsAsksPerSession(t *testing.T) {
 	require.Equal(t, chat.ToolStatusCanceled, tools[0].Status(),
 		"the per-session answer wins over the process-wide cache")
 }
+
+// unfinishedSummary is a compaction summary the process died in the middle
+// of writing: it has text but no finish part.
+func unfinishedSummary(msgID string) message.Message {
+	return message.Message{
+		ID:               msgID,
+		SessionID:        "s1",
+		Role:             message.Assistant,
+		IsSummaryMessage: true,
+		Parts:            []message.ContentPart{message.TextContent{Text: "partial summary"}},
+	}
+}
+
+func finishedReply(msgID string) message.Message {
+	return message.Message{
+		ID:        msgID,
+		SessionID: "s1",
+		Role:      message.Assistant,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "reply"},
+			message.Finish{Reason: message.FinishReasonEndTurn, Time: 1},
+		},
+	}
+}
+
+func animating(item chat.MessageItem) bool {
+	animatable, ok := item.(chat.Animatable)
+	return ok && animatable.Animating()
+}
+
+// Reloading a session whose process died during compaction must not bring
+// back a "Compacting" bar with a timer that runs for as long as the session
+// stays closed.
+func TestBuildSessionItemsMarksUnfinishedSummaryInterruptedWhenSessionIsIdle(t *testing.T) {
+	t.Parallel()
+
+	m, ws := newMockBusyUI(t)
+	ws.EXPECT().AgentIsReady().Return(true).AnyTimes()
+	ws.EXPECT().AgentIsSessionBusy(gomock.Any()).Return(false).Times(1)
+
+	items, _ := m.buildSessionItems("s1", []message.Message{unfinishedSummary("sum")})
+
+	require.Len(t, items, 1)
+	out := renderedItem(items[0])
+	require.Contains(t, out, "Compaction interrupted")
+	require.NotContains(t, out, "Compacting")
+	require.False(t, animating(items[0]))
+}
+
+// A compaction that really is running keeps its progress bar.
+func TestBuildSessionItemsKeepsRunningSummaryStreaming(t *testing.T) {
+	t.Parallel()
+
+	m, ws := newMockBusyUI(t)
+	ws.EXPECT().AgentIsReady().Return(true).AnyTimes()
+	ws.EXPECT().AgentIsSessionBusy(gomock.Any()).Return(true).AnyTimes()
+
+	items, _ := m.buildSessionItems("s1", []message.Message{unfinishedSummary("sum")})
+
+	require.Len(t, items, 1)
+	out := renderedItem(items[0])
+	require.Contains(t, out, "Compacting")
+	require.NotContains(t, out, "interrupted")
+	require.True(t, animating(items[0]))
+}
+
+// Only the last assistant message can still be streaming. A summary behind a
+// later reply was left unfinished by an earlier run, even while a new run is
+// in flight.
+func TestBuildSessionItemsInterruptsAnEarlierUnfinishedSummaryMidRun(t *testing.T) {
+	t.Parallel()
+
+	m, ws := newMockBusyUI(t)
+	ws.EXPECT().AgentIsReady().Return(true).AnyTimes()
+	ws.EXPECT().AgentIsSessionBusy(gomock.Any()).Return(true).AnyTimes()
+
+	items, _ := m.buildSessionItems("s1", []message.Message{
+		unfinishedSummary("sum"),
+		finishedReply("m2"),
+	})
+
+	require.NotEmpty(t, items)
+	require.Contains(t, renderedItem(items[0]), "Compaction interrupted")
+}
+
+// A finished summary has nothing to decide, so it must not cost a liveness
+// probe on every load.
+func TestBuildSessionItemsSkipsTheProbeForFinishedSummaries(t *testing.T) {
+	t.Parallel()
+
+	m, ws := newMockBusyUI(t)
+	ws.EXPECT().AgentIsReady().Return(true).AnyTimes()
+	// AgentIsSessionBusy is deliberately left unstubbed.
+
+	finished := unfinishedSummary("sum")
+	finished.Parts = append(finished.Parts, message.Finish{Reason: message.FinishReasonEndTurn, Time: 1})
+	items, _ := m.buildSessionItems("s1", []message.Message{finished})
+
+	require.NotEmpty(t, items)
+	require.Contains(t, renderedItem(items[0]), "Conversation compacted")
+}

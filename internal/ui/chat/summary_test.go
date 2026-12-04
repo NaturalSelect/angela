@@ -198,3 +198,87 @@ func TestSetSummaryFoldedIgnoresOrdinaryMessages(t *testing.T) {
 	require.False(t, item.summaryFolded)
 	require.Contains(t, renderedSummary(item), "ordinary reply")
 }
+
+func extractedSummaryItem(t *testing.T, msg *message.Message, runActive bool) *AssistantMessageItem {
+	t.Helper()
+	sty := styles.CharmtonePantera()
+	items := ExtractMessageItems(&sty, msg, nil, "", runActive)
+	require.Len(t, items, 1)
+	item, ok := items[0].(*AssistantMessageItem)
+	require.True(t, ok)
+	return item
+}
+
+// A summary still streaming when its run is gone, for example after a crash
+// mid-compaction, will never finish. Reloading it must not show a progress
+// bar and a timer counting up from the moment it was created.
+func TestSummaryWithoutRunIsInterrupted(t *testing.T) {
+	t.Parallel()
+	msg := summaryMessage(message.TextContent{Text: "partial-body-text"})
+	msg.CreatedAt = time.Now().Add(-3 * time.Hour).Unix()
+	item := extractedSummaryItem(t, msg, false)
+	item.SetSummaryFolded(true)
+
+	out := renderedSummary(item)
+	require.Contains(t, out, "Compaction interrupted")
+	require.NotContains(t, out, "Compacting")
+	require.NotContains(t, out, "▱")
+	require.NotContains(t, out, "%")
+	require.NotContains(t, out, "partial-body-text")
+	require.Equal(t, 1, countLines(out))
+	require.False(t, item.Animating(), "nothing is streaming, so nothing may animate")
+	require.True(t, item.Finished(), "an interrupted summary is terminal and may be frozen")
+}
+
+func TestSummaryInterruptedShowsPartialBodyWhenExpanded(t *testing.T) {
+	t.Parallel()
+	item := extractedSummaryItem(t, summaryMessage(message.TextContent{Text: "partial-body-text"}), false)
+
+	out := renderedSummary(item)
+	require.Contains(t, out, "Compaction interrupted")
+	require.Contains(t, out, "partial-body-text")
+	require.Less(t, strings.Index(out, "Compaction interrupted"), strings.Index(out, "partial-body-text"))
+}
+
+func TestSummaryWithActiveRunKeepsProgress(t *testing.T) {
+	t.Parallel()
+	item := extractedSummaryItem(t, summaryMessage(message.TextContent{Text: "streamed-body-text"}), true)
+
+	out := renderedSummary(item)
+	require.Contains(t, out, "Compacting")
+	require.NotContains(t, out, "Compaction interrupted")
+	require.True(t, item.Animating())
+	require.False(t, item.Finished())
+}
+
+// The run being gone says nothing about a summary that has its own outcome.
+func TestSummaryThatFinishedIsNotInterruptedWhenRunIsOver(t *testing.T) {
+	t.Parallel()
+
+	done := extractedSummaryItem(t, finishedSummary("finished-body-text"), false)
+	require.Contains(t, renderedSummary(done), "Conversation compacted")
+	require.NotContains(t, renderedSummary(done), "interrupted")
+	require.True(t, done.Finished())
+
+	failed := extractedSummaryItem(t, summaryMessage(
+		message.TextContent{Text: "partial-body-text"},
+		message.Finish{Reason: message.FinishReasonError, Message: "boom", Time: testFinishTime},
+	), false)
+	out := renderedSummary(failed)
+	require.Contains(t, out, "boom")
+	require.NotContains(t, out, "interrupted")
+}
+
+// Only a summary can be interrupted this way: an ordinary reply that was
+// still streaming keeps the behavior it already had.
+func TestOrdinaryUnfinishedReplyIsNotShownAsInterruptedSummary(t *testing.T) {
+	t.Parallel()
+	msg := &message.Message{
+		ID:    "a1",
+		Role:  message.Assistant,
+		Parts: []message.ContentPart{message.TextContent{Text: "ordinary reply"}},
+	}
+	item := extractedSummaryItem(t, msg, false)
+
+	require.NotContains(t, ansi.Strip(item.RawRender(summaryTestWidth)), "Compaction interrupted")
+}

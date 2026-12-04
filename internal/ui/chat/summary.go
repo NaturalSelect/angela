@@ -58,14 +58,16 @@ func (a *AssistantMessageItem) toggleSummaryFolded() bool {
 	return !a.summaryFolded
 }
 
-// renderSummary renders the header (a progress bar while streaming), the body
-// when expanded, and any failure banner.
+// renderSummary renders the header (a progress bar while streaming, a notice
+// when the run was lost), the body when expanded, and any failure banner.
 func (a *AssistantMessageItem) renderSummary(width int) string {
 	failed := a.message.IsErrorLike() || a.message.IsTruncated()
 	canceled := a.message.FinishReason() == message.FinishReasonCanceled
 
 	var sections []string
 	switch {
+	case !a.message.IsFinished() && a.summaryInterrupted:
+		sections = append(sections, a.renderSummaryInterrupted())
 	case !a.message.IsFinished():
 		sections = append(sections, a.renderSummaryProgress(width))
 	case !failed && !canceled:
@@ -95,6 +97,10 @@ func (a *AssistantMessageItem) renderSummaryProgress(width int) string {
 	right := " " + a.sty.Messages.SummaryText.Render(stats)
 	cells := min(max(width-lipgloss.Width(left)-lipgloss.Width(right), summaryProgressBarMinWidth), summaryProgressBarWidth)
 	return left + renderSummaryProgressBar(a.sty, fraction, cells) + right
+}
+
+func (a *AssistantMessageItem) renderSummaryInterrupted() string {
+	return a.sty.Tool.IconCancelled.String() + a.sty.Messages.SummaryText.Render(" Compaction interrupted")
 }
 
 func (a *AssistantMessageItem) renderSummaryHeader() string {

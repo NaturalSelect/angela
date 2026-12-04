@@ -217,6 +217,9 @@ type AssistantMessageItem struct {
 	// NOTE: The zero value shows the body, which non-chat consumers want.
 	summaryFolded bool
 
+	// NOTE: Set for a summary whose run is gone before it finished; it will never stream again.
+	summaryInterrupted bool
+
 	// Incremental FNV-64a hash of the thinking text. Avoids
 	// re-hashing the entire accumulated text on every streaming
 	// tick. thinkingHashSample holds a short prefix of the hashed
@@ -251,8 +254,16 @@ type AssistantMessageItem struct {
 
 var _ Expandable = (*AssistantMessageItem)(nil)
 
-// NewAssistantMessageItem creates a new AssistantMessageItem.
+// NewAssistantMessageItem creates a new AssistantMessageItem for a message
+// whose run is still active.
 func NewAssistantMessageItem(sty *styles.Styles, message *message.Message) MessageItem {
+	return newAssistantMessageItem(sty, message, true)
+}
+
+// newAssistantMessageItem is NewAssistantMessageItem for a message whose run
+// may be gone, as ExtractMessageItems reports it. A summary left unfinished by
+// a run that is gone was interrupted, for example by a crash mid-compaction.
+func newAssistantMessageItem(sty *styles.Styles, message *message.Message, runActive bool) *AssistantMessageItem {
 	v := list.NewVersioned()
 	a := &AssistantMessageItem{
 		Versioned:                v,
@@ -261,6 +272,7 @@ func NewAssistantMessageItem(sty *styles.Styles, message *message.Message) Messa
 		focusableMessageItem:     newFocusableMessageItem(v),
 		message:                  message,
 		sty:                      sty,
+		summaryInterrupted:       message.IsSummaryMessage && !message.IsFinished() && !runActive,
 	}
 
 	a.anim = anim.New(anim.Settings{
@@ -737,7 +749,7 @@ func (a *AssistantMessageItem) renderError(width int) string {
 // isSpinning returns true if the assistant message is still generating.
 func (a *AssistantMessageItem) isSpinning() bool {
 	if a.message.IsSummaryMessage {
-		return !a.message.IsFinished()
+		return !a.message.IsFinished() && !a.summaryInterrupted
 	}
 	isThinking := a.message.IsThinking()
 	isFinished := a.message.IsFinished()
@@ -777,7 +789,7 @@ func (a *AssistantMessageItem) SetMessage(msg *message.Message) tea.Cmd {
 // fully terminal. The list cache invalidates the entry on the next
 // version bump if anything (focus, highlight, expansion) changes.
 func (a *AssistantMessageItem) Finished() bool {
-	return a.message.IsFinished() && !a.isSpinning()
+	return (a.message.IsFinished() || a.summaryInterrupted) && !a.isSpinning()
 }
 
 // clearCache drops every cached render for this item, including the

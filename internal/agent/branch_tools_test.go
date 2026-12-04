@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"charm.land/fantasy"
@@ -147,6 +148,62 @@ func TestMergeToolWaitsForBackgroundAgents(t *testing.T) {
 			require.Contains(t, resp.Content, tc.contains)
 			require.Empty(t, done, "a refused merge must not resolve the branch")
 			require.True(t, c.branches.Waiting("s1"))
+		})
+	}
+}
+
+// AgentStop refuses to end a background branch, so the merge refusal must
+// not send the model to it for one.
+func TestMergeToolLeavesBackgroundBranchesToTheUser(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		agents         []string
+		branches       []string
+		wantAgentStop  bool
+		wantAgentsLine string
+		wantBranchLine string
+	}{
+		{name: "only a branch", branches: []string{"br-1"}, wantBranchLine: "open: br-1. "},
+		{
+			name: "an agent and a branch", agents: []string{"bg-1"}, branches: []string{"br-1"},
+			wantAgentStop: true, wantAgentsLine: "running: bg-1. ", wantBranchLine: "open: br-1. ",
+		},
+		{name: "only an agent", agents: []string{"bg-1"}, wantAgentStop: true, wantAgentsLine: "running: bg-1. "},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := mergeCoordinator(t)
+			c.background = newBackgroundAgents()
+			c.subSessions = newSubSessionTree()
+			c.notices = newNoticeInbox()
+			c.branches.Register("s1", "parent-1")
+			c.proposals.Set("s1", "found the leak")
+			for _, id := range tc.agents {
+				require.NoError(t, c.background.start(backgroundAgentInfo{ID: id, ParentSessionID: "s1"}, func() {}))
+			}
+			for _, id := range tc.branches {
+				require.NoError(t, c.background.start(backgroundAgentInfo{ID: id, ParentSessionID: "s1", Branch: true}, func() {}))
+			}
+
+			resp, err := c.mergeTool().Run(sessionCtx(t.Context()), mergeCall())
+			require.NoError(t, err)
+			require.True(t, resp.IsError)
+			require.False(t, resp.StopTurn)
+			require.Equal(t, tc.wantAgentStop, strings.Contains(resp.Content, toolnames.AgentStop),
+				"AgentStop belongs in the refusal only when an agent, not a branch, is outstanding")
+			if tc.wantAgentsLine != "" {
+				require.Contains(t, resp.Content, tc.wantAgentsLine)
+			}
+			if tc.wantBranchLine != "" {
+				require.Contains(t, resp.Content, tc.wantBranchLine+backgroundBranchStopRefusal)
+			}
+			for _, id := range tc.branches {
+				require.NotContains(t, resp.Content, "running: "+id)
+			}
 		})
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -28,6 +27,14 @@ const (
 var ErrFileLockTimeout = errors.New("timed out waiting for another process to finish writing the file")
 
 var fileLocks [fileLockShards]sync.Mutex
+
+// ReadError is returned by UpdateFile when the current content of an
+// existing file could not be read, so change never ran.
+type ReadError struct{ err error }
+
+func (e *ReadError) Error() string { return e.err.Error() }
+
+func (e *ReadError) Unwrap() error { return e.err }
 
 // FileLocks serializes UpdateFile calls on the same target path across
 // goroutines in this process and across Angela processes sharing a data
@@ -132,7 +139,7 @@ func replaceFile(target string, perm os.FileMode, change func(current []byte, ex
 		current = data
 		existing, err = os.Stat(target)
 		if err != nil {
-			return err
+			return &ReadError{err}
 		}
 		// NOTE: Renaming over a file needs only directory access, so a file
 		// whose own mode forbids writing must be refused here.
@@ -142,7 +149,7 @@ func replaceFile(target string, perm os.FileMode, change func(current []byte, ex
 		}
 		f.Close()
 	case !os.IsNotExist(err):
-		return err
+		return &ReadError{err}
 	}
 
 	updated, err := change(current, existing != nil)
@@ -171,8 +178,10 @@ func rewriteFile(target string, data []byte, existing os.FileInfo) error {
 		}
 		return f.Chmod(mode)
 	})
-	// NOTE: Write in place when the file is writable but a new one cannot take its place: its directory is read-only or its owner is not ours to give.
-	if errors.Is(err, fs.ErrPermission) {
+	// NOTE: Write in place when a new file cannot take the old one's place, e.g. a read-only directory, an owner we cannot give, a bind-mounted file or a filesystem that rejects chown.
+	// NOTE: A failed data write is not retried in place, since truncating first would destroy the file on ENOSPC.
+	var swapErr *swapError
+	if errors.As(err, &swapErr) {
 		return os.WriteFile(target, data, mode)
 	}
 	return err

@@ -10,3 +10,12 @@ const (
 	// input price per written token instead of 1.25 times.
 	PromptCacheTTL1h PromptCacheTTL = "1h"
 )
+
+// Valid reports whether t is unset or one of the named settings.
+func (t PromptCacheTTL) Valid() bool {
+	switch t {
+	case "", PromptCacheTTL5m, PromptCacheTTL1h:
+		return true
+	}
+	return false
+}

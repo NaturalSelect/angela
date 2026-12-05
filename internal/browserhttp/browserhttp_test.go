@@ -26,3 +26,28 @@ func TestNewClientDefaultTimeout(t *testing.T) {
 
 	require.Equal(t, DefaultTimeout, NewClient(Options{}).Timeout)
 }
+
+type wrappedTransport struct{}
+
+func (wrappedTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, http.ErrNotSupported
+}
+
+func TestCloneTransportCopiesTheSettingsOfAStandardTransport(t *testing.T) {
+	t.Parallel()
+
+	base := &http.Transport{TLSHandshakeTimeout: 7 * time.Second}
+	got := cloneTransport(base)
+
+	require.NotSame(t, base, got)
+	require.Equal(t, 7*time.Second, got.TLSHandshakeTimeout)
+}
+
+func TestCloneTransportSurvivesAWrappedDefaultTransport(t *testing.T) {
+	t.Parallel()
+
+	got := cloneTransport(wrappedTransport{})
+
+	require.NotNil(t, got)
+	require.NotNil(t, got.Proxy)
+}

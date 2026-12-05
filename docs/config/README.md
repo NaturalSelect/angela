@@ -200,12 +200,13 @@ A few less common fields are not in the example:
   and it is off unless set. It applies to models that use the Responses API on
   `openai`, `openai-compat` and local-service types such as `litellm`, and to
   every model of an `anthropic` provider. `azure`, Copilot and every other type
-  ignore it.
+  ignore it, with one warning per provider. A value other than `http`,
+  `websocket` or `off` fails when the config loads.
   - `http` on the Responses API keeps the responses on the server and continues
     them with `previous_response_id`. It is not available with zero data
     retention, and a full resend no longer replays the model's reasoning
-    inline. Setting `provider_options.store` to `false` turns the continuation
-    off.
+    inline. Setting `provider_options.store` to `false`, on the provider or on
+    the model, turns the continuation off.
   - `http` on `anthropic` uses message threads, which keep the conversation on
     the server for about five minutes and send follow-ups as new messages only.
     It needs the `message-threads-2026-08-12` beta and is not available with
@@ -222,11 +223,14 @@ A few less common fields are not in the example:
     the full history is sent instead.
   - A provider that has it set is kept between turns, so its continuation and
     connections survive. A change to the key, URL, headers or either setting
-    builds a new one.
+    builds a new one. A key or URL that resolves differently on every turn, for
+    example a command that prints a fresh token, builds a new provider each
+    turn and so never continues.
 - `prompt_cache_ttl` sets how long the prompt cache entries Angela writes
   live: `5m` or `1h`. It exists on providers and on individual models, and a
   model's value overrides its provider's. `5m` is the API default and leaves
-  the requests as they are, and so does leaving it unset.
+  the requests as they are, and so does leaving it unset. Any other value
+  fails when the config loads.
   - `1h` puts a one hour lifetime on every cache breakpoint, so coming back
     after more than five minutes still reads from the cache. Each token written
     costs twice the base input price instead of 1.25 times, and Angela prices

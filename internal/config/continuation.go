@@ -15,3 +15,12 @@ const (
 	// its provider turned on.
 	ContinuationOff Continuation = "off"
 )
+
+// Valid reports whether c is unset or one of the named settings.
+func (c Continuation) Valid() bool {
+	switch c {
+	case "", ContinuationHTTP, ContinuationWebSocket, ContinuationOff:
+		return true
+	}
+	return false
+}

@@ -106,6 +106,9 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 	if err := cfg.ValidateOptions(); err != nil {
 		return configLayers{}, fmt.Errorf("invalid options: %w", err)
 	}
+	if err := cfg.ValidateProviders(); err != nil {
+		return configLayers{}, fmt.Errorf("invalid provider configuration: %w", err)
+	}
 
 	if !isInsideWorktree() {
 		const depth = 2

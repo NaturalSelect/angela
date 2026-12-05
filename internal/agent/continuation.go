@@ -3,7 +3,6 @@ package agent
 import (
 	"cmp"
 	"fmt"
-	"log/slog"
 
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy/providers/anthropic"
@@ -31,9 +30,9 @@ func continuationFor(providerCfg config.ProviderConfig, model config.ProviderMod
 		// NOTE: The Copilot client reads the plaintext body to pick X-Initiator, and WebSocket frames never reach it.
 		reason = "the copilot client reads the plaintext request body"
 	case providerCfg.Type == openai.Name:
-		supported = responsesAPIEnabled(providerCfg, model, model.ID)
+		supported = responsesAPIEnabled(providerCfg, model, model.ID) && storeAllowed(continuation, providerCfg, model)
 	case providerCfg.Type == openaicompat.Name, discover.IsKnownCustomProvider(string(providerCfg.Type)):
-		supported = openaiCompatUsesResponses(providerCfg, model, model.ID)
+		supported = openaiCompatUsesResponses(providerCfg, model, model.ID) && storeAllowed(continuation, providerCfg, model)
 	case providerCfg.Type == anthropic.Name:
 		if continuation == config.ContinuationWebSocket {
 			reason = "anthropic message threads only continue over http"
@@ -45,13 +44,28 @@ func continuationFor(providerCfg config.ProviderConfig, model config.ProviderMod
 	}
 
 	if reason != "" {
-		slog.Warn("Ignoring continuation for provider", "provider", providerCfg.ID, "reason", reason)
+		warnings.warn("Ignoring continuation for provider", "provider", providerCfg.ID, "reason", reason)
 		return ""
 	}
 	if !supported {
 		return ""
 	}
 	return continuation
+}
+
+// storeAllowed reports whether the provider options leave the server free to
+// keep responses, which HTTP continuation on the Responses API depends on.
+// NOTE: Only the openai transport reads a top level store option, so the rule lives here instead of in each transport.
+func storeAllowed(continuation config.Continuation, providerCfg config.ProviderConfig, model config.ProviderModel) bool {
+	if continuation != config.ContinuationHTTP {
+		return true
+	}
+	merged, err := mergeProviderOptionMaps(model.Options.ProviderOptions, providerCfg.ProviderOptions)
+	if err != nil {
+		return true
+	}
+	store, isBool := merged["store"].(bool)
+	return !isBool || store
 }
 
 // continuationOptions turns the effective continuation into provider options.

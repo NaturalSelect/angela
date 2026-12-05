@@ -129,21 +129,60 @@ func runLookupTurn(t *testing.T, languageModel fantasy.LanguageModel, prompt, wo
 func runLookupTurnWithCacheTTL(t *testing.T, languageModel fantasy.LanguageModel, ttl anthropic.CacheTTL, prompt, word string) (string, int) {
 	t.Helper()
 
-	var lookups atomic.Int32
+	session := newLookupSession(t, languageModel, ttl, word)
+	reply := session.run(prompt)
+	return reply, int(session.lookups.Load())
+}
+
+// lookupSession is one session on a model, with a lookup tool that answers
+// word, that takes several turns in a row.
+type lookupSession struct {
+	t         *testing.T
+	agent     SessionAgent
+	resolved  resolvedAgent
+	sessionID string
+	lookups   atomic.Int32
+}
+
+func newLookupSession(t *testing.T, languageModel fantasy.LanguageModel, ttl anthropic.CacheTTL, word string) *lookupSession {
+	t.Helper()
+
+	s := &lookupSession{t: t}
 	type lookupInput struct{}
 	lookup := tools.NewTool("lookup", "Returns the secret word.", func(context.Context, lookupInput, fantasy.ToolCall) tools.Result {
-		lookups.Add(1)
+		s.lookups.Add(1)
 		return tools.Ok(word)
 	})
 
 	env := testEnv(t)
-	sa, agent := testSessionAgent(env, languageModel, nil, "You are a test assistant.", lookup)
-	agent.Model.PromptCacheTTL = ttl
+	s.agent, s.resolved = testSessionAgent(env, languageModel, nil, "You are a test assistant.", lookup)
+	s.resolved.Model.PromptCacheTTL = ttl
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
-	res, err := sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: prompt})
+	s.sessionID = sess.ID
+	return s
+}
+
+// run sends prompt as the next user turn and returns the final reply.
+func (s *lookupSession) run(prompt string) string {
+	s.t.Helper()
+
+	res, err := s.agent.Run(s.t.Context(), SessionAgentCall{Agent: s.resolved, SessionID: s.sessionID, Prompt: prompt})
+	require.NoError(s.t, err)
+	return res.Response.Content.Text()
+}
+
+// responsesLookupModel builds the model of a Responses API provider that
+// talks to server, through the same builder a turn uses.
+func responsesLookupModel(t *testing.T, server *fakeResponsesServer, model config.ProviderModel) fantasy.LanguageModel {
+	t.Helper()
+
+	providerCfg := config.ProviderConfig{ID: "gateway", Type: openai.Name, APIKey: "test-key", BaseURL: server.server.URL}
+	provider, err := newModelPrefTestCoordinator(t, nil).models().buildProvider(providerCfg, model, false, false)
 	require.NoError(t, err)
-	return res.Response.Content.Text(), int(lookups.Load())
+	languageModel, err := provider.LanguageModel(t.Context(), "m")
+	require.NoError(t, err)
+	return languageModel
 }
 
 func TestResponsesContinuationSendsOnlyNewInputWithinATurn(t *testing.T) {
@@ -154,18 +193,13 @@ func TestResponsesContinuationSendsOnlyNewInputWithinATurn(t *testing.T) {
 		responsesToolCallEvents("resp_1", "call_1", "lookup", `{}`),
 		responsesTextEvents("resp_2", "done"),
 	)
-	providerCfg := config.ProviderConfig{ID: "gateway", Type: openai.Name, APIKey: "test-key", BaseURL: server.server.URL}
 	// NOTE: The setting sits on the model so the model level path is the one exercised.
 	model := config.ProviderModel{
 		Model:        catwalk.Model{ID: "m"},
 		UseResponses: new(true),
 		Continuation: config.ContinuationHTTP,
 	}
-
-	provider, err := newModelPrefTestCoordinator(t, nil).models().buildProvider(providerCfg, model, false, false)
-	require.NoError(t, err)
-	languageModel, err := provider.LanguageModel(t.Context(), "m")
-	require.NoError(t, err)
+	languageModel := responsesLookupModel(t, server, model)
 
 	reply, lookups := runLookupTurn(t, languageModel, "go", "found")
 	require.Equal(t, "done", reply)

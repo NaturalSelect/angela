@@ -913,7 +913,7 @@
             "websocket",
             "off"
           ],
-          "description": "Send follow-ups as new input only; http continues server-stored Responses API responses or Anthropic message threads and websocket continues Responses API calls on a WebSocket connection; off or unset sends the full history; only for openai and openai-compat providers that use the Responses API and for anthropic providers"
+          "description": "Send follow-ups as new input only; http continues server-stored Responses API responses or Anthropic message threads and websocket continues Responses API calls on a WebSocket connection; off or unset sends the full history; only for openai and openai-compat providers that use the Responses API and for anthropic providers, not copilot"
         },
         "prompt_cache_ttl": {
           "type": "string",

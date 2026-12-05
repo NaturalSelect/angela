@@ -3,6 +3,9 @@ package agent
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -125,15 +128,17 @@ func effectiveReasoningEffort(model Model) string {
 }
 
 // modelFactory builds models and providers from the current config. It
-// holds only the config store, so it can be tested without a coordinator.
+// holds only the config store and the provider cache, so it can be tested
+// without a coordinator. A nil providers builds every provider afresh.
 type modelFactory struct {
-	cfg *config.ConfigStore
+	cfg       *config.ConfigStore
+	providers *providerCache
 }
 
 // models returns a factory over the coordinator's config. It is built per
 // call rather than embedded so cfg keeps a single source of truth.
 func (c *coordinator) models() modelFactory {
-	return modelFactory{cfg: c.cfg}
+	return modelFactory{cfg: c.cfg, providers: &c.providers}
 }
 
 // selectedModelDisplayName mirrors modelDisplayName for a model that
@@ -187,6 +192,11 @@ func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent,
 
 	think := active.Think
 
+	promptCacheTTL, err := promptCacheTTLFor(providerCfg, resolvedCatwalk)
+	if err != nil {
+		return Model{}, err
+	}
+
 	provider, err := f.buildProvider(providerCfg, resolvedCatwalk, think, isSubAgent)
 	if err != nil {
 		return Model{}, err
@@ -209,6 +219,8 @@ func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent,
 		FlatRate:   providerCfg.FlatRate,
 		Think:      think,
 		Variants:   variantsApplied,
+
+		PromptCacheTTL: promptCacheTTL,
 	}
 
 	// Baking the agent's temperature into the model's catalog options lets
@@ -243,7 +255,7 @@ func hasHeader(headers map[string]string, name string) bool {
 	return false
 }
 
-func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, compression *config.RequestCompression) (fantasy.Provider, error) {
+func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, compression *config.RequestCompression, continuation config.Continuation) (fantasy.Provider, error) {
 	var opts []anthropic.Option
 	var bearer string
 
@@ -285,10 +297,16 @@ func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map
 		return nil, err
 	}
 	opts = append(opts, compressionOpts...)
+
+	continuationOpts, err := continuationOptions(continuation, anthropic.WithMessageThreads, nil)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, continuationOpts...)
 	return anthropic.New(opts...)
 }
 
-func (f modelFactory) buildOpenaiProvider(baseURL, apiKey string, headers map[string]string, useResponses *bool, compression *config.RequestCompression) (fantasy.Provider, error) {
+func (f modelFactory) buildOpenaiProvider(baseURL, apiKey string, headers map[string]string, useResponses *bool, compression *config.RequestCompression, continuation config.Continuation) (fantasy.Provider, error) {
 	opts := []openai.Option{
 		openai.WithAPIKey(apiKey),
 		openai.WithUseResponsesAPI(),
@@ -324,6 +342,12 @@ func (f modelFactory) buildOpenaiProvider(baseURL, apiKey string, headers map[st
 		return nil, err
 	}
 	opts = append(opts, compressionOpts...)
+
+	continuationOpts, err := continuationOptions(continuation, openai.WithResponsesStoredContinuation, openai.WithResponsesWebSocket)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, continuationOpts...)
 	return openai.New(opts...)
 }
 
@@ -357,7 +381,7 @@ func (f modelFactory) buildVercelProvider(_, apiKey string, headers map[string]s
 	return vercel.New(opts...)
 }
 
-func (f modelFactory) buildOpenaiCompatProvider(baseURL, apiKey string, headers map[string]string, extraBody map[string]any, providerID string, isSubAgent bool, useResponses *bool, compression *config.RequestCompression) (fantasy.Provider, error) {
+func (f modelFactory) buildOpenaiCompatProvider(baseURL, apiKey string, headers map[string]string, extraBody map[string]any, providerID string, isSubAgent bool, useResponses *bool, compression *config.RequestCompression, continuation config.Continuation) (fantasy.Provider, error) {
 	opts := []openaicompat.Option{
 		openaicompat.WithBaseURL(config.NormalizeBaseURL(baseURL, catwalk.TypeOpenAICompat)),
 		openaicompat.WithAPIKey(apiKey),
@@ -401,6 +425,12 @@ func (f modelFactory) buildOpenaiCompatProvider(baseURL, apiKey string, headers 
 		return nil, err
 	}
 	opts = append(opts, compressionOpts...)
+
+	continuationOpts, err := continuationOptions(continuation, openaicompat.WithResponsesStoredContinuation, openaicompat.WithResponsesWebSocket)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, continuationOpts...)
 
 	return openaicompat.New(opts...)
 }
@@ -518,20 +548,86 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 
 	apiKey, _ := f.cfg.ProviderFieldResolver(providerCfg.ID, "api_key").ResolveValue(providerCfg.APIKey)
 	baseURL, _ := f.cfg.ProviderFieldResolver(providerCfg.ID, "base_url").ResolveValue(providerCfg.BaseURL)
-	compression := requestCompressionFor(providerCfg)
+
+	in := providerBuildInputs{
+		ModelID:      model.ID,
+		UseResponses: effectiveUseResponses(providerCfg, model),
+		Continuation: continuationFor(providerCfg, model),
+		IsSubAgent:   isSubAgent,
+		Headers:      headers,
+		APIKey:       apiKey,
+		BaseURL:      baseURL,
+		Compression:  requestCompressionFor(providerCfg),
+	}
+	providerCfg.Models = nil
+	in.ProviderCfg = providerCfg
+
+	if in.Continuation == "" || f.providers == nil {
+		return f.buildResolvedProvider(in)
+	}
+	fingerprint, err := in.fingerprint(f.cfg.Config().Options.Debug)
+	if err != nil {
+		return nil, err
+	}
+	return f.providers.getOrBuild(in.cacheKey(), fingerprint, func() (fantasy.Provider, error) {
+		return f.buildResolvedProvider(in)
+	})
+}
+
+// providerBuildInputs is everything buildResolvedProvider reads, resolved
+// once per turn. Its fields are exported only so fingerprint can encode
+// them: a new input to buildResolvedProvider must become a field here, or a
+// cached provider would outlive a change to it. ProviderCfg.ExtraParams is
+// left out of the encoding on purpose, since only azure and vertex read it
+// and neither gets a continuation, so neither is ever cached.
+type providerBuildInputs struct {
+	ProviderCfg  config.ProviderConfig
+	ModelID      string
+	UseResponses *bool
+	Continuation config.Continuation
+	IsSubAgent   bool
+	Headers      map[string]string
+	APIKey       string
+	BaseURL      string
+	Compression  *config.RequestCompression
+}
+
+func (in providerBuildInputs) cacheKey() providerCacheKey {
+	return providerCacheKey{providerID: in.ProviderCfg.ID, modelID: in.ModelID, isSubAgent: in.IsSubAgent}
+}
+
+// fingerprint hashes the inputs and the debug flag that the per-type
+// builders read from the config, so a cached provider is reused only while
+// every one of them is unchanged.
+func (in providerBuildInputs) fingerprint(debug bool) (string, error) {
+	encoded, err := json.Marshal(struct {
+		Inputs providerBuildInputs
+		Debug  bool
+	}{in, debug})
+	if err != nil {
+		return "", fmt.Errorf("fingerprint provider inputs: %w", err)
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (f modelFactory) buildResolvedProvider(in providerBuildInputs) (fantasy.Provider, error) {
+	providerCfg := in.ProviderCfg
+	baseURL, apiKey, headers, compression := in.BaseURL, in.APIKey, in.Headers, in.Compression
 
 	switch providerCfg.ID {
 	case string(catwalk.InferenceProviderOpenCodeGo), string(catwalk.InferenceProviderOpenCodeZen):
-		if opencodeMessagesModels[model.ID] {
-			return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, compression)
+		if opencodeMessagesModels[in.ModelID] {
+			// NOTE: continuationFor judged this model as openai-compat, and the opencode gateway is not known to support message threads.
+			return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, compression, "")
 		}
 	}
 
 	switch providerCfg.Type {
 	case openai.Name:
-		return f.buildOpenaiProvider(baseURL, apiKey, headers, effectiveUseResponses(providerCfg, model), compression)
+		return f.buildOpenaiProvider(baseURL, apiKey, headers, in.UseResponses, compression, in.Continuation)
 	case anthropic.Name:
-		return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, compression)
+		return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, compression, in.Continuation)
 	case openrouter.Name:
 		return f.buildOpenrouterProvider(baseURL, apiKey, headers)
 	case vercel.Name:
@@ -555,12 +651,12 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 			}
 			providerCfg.ExtraBody["tool_stream"] = true
 		}
-		return f.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, isSubAgent, effectiveUseResponses(providerCfg, model), compression)
+		return f.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, in.IsSubAgent, in.UseResponses, compression, in.Continuation)
 	default:
 		// Known custom providers (litellm, ollama, omlx) are
 		// openai-compat under the hood.
 		if discover.IsKnownCustomProvider(string(providerCfg.Type)) {
-			return f.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, isSubAgent, effectiveUseResponses(providerCfg, model), compression)
+			return f.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, in.IsSubAgent, in.UseResponses, compression, in.Continuation)
 		}
 		return nil, fmt.Errorf("provider type not supported: %q", providerCfg.Type)
 	}

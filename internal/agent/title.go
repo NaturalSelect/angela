@@ -344,11 +344,7 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPr
 		}
 	}
 
-	modelConfig := model.CatwalkCfg
-	cost := modelConfig.CostPer1MInCached/1e6*float64(resp.TotalUsage.CacheCreationTokens) +
-		modelConfig.CostPer1MOutCached/1e6*float64(resp.TotalUsage.CacheReadTokens) +
-		modelConfig.CostPer1MIn/1e6*float64(resp.TotalUsage.InputTokens) +
-		modelConfig.CostPer1MOut/1e6*float64(resp.TotalUsage.OutputTokens)
+	cost := model.usageCost(resp.TotalUsage)
 
 	// Use override cost if available (e.g., from OpenRouter).
 	if costOverride != nil {

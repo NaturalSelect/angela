@@ -187,6 +187,14 @@ type ProviderConfig struct {
 	// from its ID, which only recognizes OpenAI's own names and so
 	// misses gateway aliases that do speak one API or the other.
 	UseResponses *bool `json:"use_responses,omitempty" jsonschema:"description=Force the OpenAI Responses API on or off for this provider; unset picks per model from its ID"`
+	// Continuation makes follow-up calls send only their new input. It
+	// applies to the models of this provider that use the Responses API,
+	// and to every model of an anthropic provider.
+	Continuation Continuation `json:"continuation,omitempty" jsonschema:"description=Send follow-ups as new input only; http continues server-stored Responses API responses or Anthropic message threads and websocket continues Responses API calls on a WebSocket connection; off or unset sends the full history; only for openai and openai-compat providers that use the Responses API and for anthropic providers, not copilot,enum=http,enum=websocket,enum=off"`
+	// PromptCacheTTL sets how long the prompt cache entries Angela writes
+	// live, for the provider types whose requests carry cache breakpoints
+	// in the Anthropic format.
+	PromptCacheTTL PromptCacheTTL `json:"prompt_cache_ttl,omitempty" jsonschema:"description=How long prompt cache entries live; 1h writes cost twice the base input price instead of 1.25 times\\, and 5m or unset keeps the API default; only for anthropic\\, bedrock\\, google-vertex\\, openrouter and vercel providers,enum=5m,enum=1h"`
 	// The provider's API key.
 	APIKey string `json:"api_key,omitempty" jsonschema:"description=API key for authentication with the provider,example=$OPENAI_API_KEY"`
 	// The original API key template before resolution (for re-resolution on auth errors).
@@ -261,6 +269,14 @@ type ProviderModel struct {
 	// model only. Left unset, the provider setting and ID-based
 	// defaults apply in the usual order.
 	UseResponses *bool `json:"use_responses,omitempty" jsonschema:"description=Force the OpenAI Responses API on or off for this model only"`
+
+	// Continuation overrides the provider-level continuation for this model
+	// only. "off" turns off what the provider turned on.
+	Continuation Continuation `json:"continuation,omitempty" jsonschema:"description=Send follow-ups as new input only for this model; overrides the provider-level setting,enum=http,enum=websocket,enum=off"`
+
+	// PromptCacheTTL overrides the provider-level prompt_cache_ttl for this
+	// model only. "5m" turns off what the provider turned on.
+	PromptCacheTTL PromptCacheTTL `json:"prompt_cache_ttl,omitempty" jsonschema:"description=How long prompt cache entries live for this model; overrides the provider-level setting,enum=5m,enum=1h"`
 
 	AnthropicBeta *AnthropicBeta `json:"anthropic_beta,omitempty" jsonschema:"description=anthropic-beta header values to force on or off for this model only"`
 

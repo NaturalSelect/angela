@@ -53,11 +53,13 @@ type modelPair struct {
 	smallModel builderFunc
 }
 
+const mundusBaseURL = "https://ai.mundus.cc/v1"
+
 func mundusBuilder(model string) builderFunc {
 	return func(t *testing.T, r *vcr.Recorder) (fantasy.LanguageModel, error) {
 		provider, err := openaicompat.New(
-			openaicompat.WithBaseURL("https://ai.mundus.cc/v1"),
-			openaicompat.WithAPIKey(os.Getenv("MUNDUS_API_KEY")),
+			openaicompat.WithBaseURL(mundusBaseURL),
+			openaicompat.WithAPIKey(os.Getenv("ANGELA_TEST_RECORD_API_KEY")),
 			openaicompat.WithHTTPClient(&http.Client{Transport: r}),
 		)
 		if err != nil {

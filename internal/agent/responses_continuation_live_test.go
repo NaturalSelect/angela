@@ -74,13 +74,13 @@ func newRecordingProxy(t *testing.T, upstream *url.URL) *recordingProxy {
 	return p
 }
 
-func (p *recordingProxy) responsesPosts() []proxiedRequest {
+func (p *recordingProxy) postsTo(pathSuffix string) []proxiedRequest {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	var posts []proxiedRequest
 	for _, r := range p.requests {
-		if r.method == http.MethodPost && strings.HasSuffix(r.path, "/responses") {
+		if r.method == http.MethodPost && strings.HasSuffix(r.path, pathSuffix) {
 			posts = append(posts, r)
 		}
 	}
@@ -103,16 +103,16 @@ func (p *recordingProxy) upgrades() []proxiedRequest {
 func TestLiveResponsesContinuation(t *testing.T) {
 	upstream, apiKey, model := liveResponsesEndpoint(t)
 
-	for _, continuation := range []config.ResponsesContinuation{config.ResponsesContinuationHTTP, config.ResponsesContinuationWebSocket} {
+	for _, continuation := range []config.Continuation{config.ContinuationHTTP, config.ContinuationWebSocket} {
 		t.Run(string(continuation), func(t *testing.T) {
 			proxy := newRecordingProxy(t, upstream)
 			providerCfg := config.ProviderConfig{
-				ID:                    "live",
-				Type:                  openai.Name,
-				APIKey:                apiKey,
-				BaseURL:               proxy.url,
-				UseResponses:          new(true),
-				ResponsesContinuation: continuation,
+				ID:           "live",
+				Type:         openai.Name,
+				APIKey:       apiKey,
+				BaseURL:      proxy.url,
+				UseResponses: new(true),
+				Continuation: continuation,
 			}
 			provider, err := newModelPrefTestCoordinator(t, nil).models().buildProvider(providerCfg, config.ProviderModel{Model: catwalk.Model{ID: model}}, false, false)
 			require.NoError(t, err)
@@ -124,10 +124,10 @@ func TestLiveResponsesContinuation(t *testing.T) {
 			require.Contains(t, reply, liveSecretWord)
 
 			switch continuation {
-			case config.ResponsesContinuationHTTP:
-				requireHTTPFollowUpsSendOnlyNewInput(t, proxy.responsesPosts())
-			case config.ResponsesContinuationWebSocket:
-				require.Empty(t, proxy.responsesPosts(), "WebSocket mode must not fall back to HTTP")
+			case config.ContinuationHTTP:
+				requireHTTPFollowUpsSendOnlyNewInput(t, proxy.postsTo("/responses"))
+			case config.ContinuationWebSocket:
+				require.Empty(t, proxy.postsTo("/responses"), "WebSocket mode must not fall back to HTTP")
 				require.Len(t, proxy.upgrades(), 1, "Every step of the turn should reuse one WebSocket connection")
 			}
 		})

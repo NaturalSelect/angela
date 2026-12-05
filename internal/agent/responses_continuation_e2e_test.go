@@ -148,9 +148,9 @@ func TestResponsesContinuationSendsOnlyNewInputWithinATurn(t *testing.T) {
 	providerCfg := config.ProviderConfig{ID: "gateway", Type: openai.Name, APIKey: "test-key", BaseURL: server.server.URL}
 	// NOTE: The setting sits on the model so the model level path is the one exercised.
 	model := config.ProviderModel{
-		Model:                 catwalk.Model{ID: "m"},
-		UseResponses:          new(true),
-		ResponsesContinuation: config.ResponsesContinuationHTTP,
+		Model:        catwalk.Model{ID: "m"},
+		UseResponses: new(true),
+		Continuation: config.ContinuationHTTP,
 	}
 
 	provider, err := newModelPrefTestCoordinator(t, nil).models().buildProvider(providerCfg, model, false, false)
@@ -188,7 +188,7 @@ func TestResponsesContinuationOverWebSocketAsksForAnUpgrade(t *testing.T) {
 
 	providerCfg := config.ProviderConfig{
 		ID: "gateway", Type: openai.Name, APIKey: "test-key", BaseURL: server.URL,
-		UseResponses: new(true), ResponsesContinuation: config.ResponsesContinuationWebSocket,
+		UseResponses: new(true), Continuation: config.ContinuationWebSocket,
 	}
 	provider, err := newModelPrefTestCoordinator(t, nil).models().buildProvider(providerCfg, config.ProviderModel{Model: catwalk.Model{ID: "m"}}, false, false)
 	require.NoError(t, err)
@@ -222,7 +222,7 @@ func TestResponsesContinuationIsIgnoredWhereTheProviderCannotHonourIt(t *testing
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			tt.providerCfg.ResponsesContinuation = config.ResponsesContinuationWebSocket
+			tt.providerCfg.Continuation = config.ContinuationWebSocket
 			provider, err := newModelPrefTestCoordinator(t, nil).models().buildProvider(tt.providerCfg, config.ProviderModel{Model: catwalk.Model{ID: "m"}}, false, false)
 			require.NoError(t, err)
 			require.NotNil(t, provider)

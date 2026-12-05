@@ -5,6 +5,7 @@ import (
 
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/openai"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/stretchr/testify/require"
@@ -15,12 +16,12 @@ func TestBuildProviderReusesProviderWhileInputsAreUnchanged(t *testing.T) {
 
 	baseProvider := func() config.ProviderConfig {
 		return config.ProviderConfig{
-			ID:                    "gateway",
-			Type:                  openai.Name,
-			APIKey:                "key",
-			BaseURL:               "https://gateway.example/v1",
-			UseResponses:          new(true),
-			ResponsesContinuation: config.ResponsesContinuationHTTP,
+			ID:           "gateway",
+			Type:         openai.Name,
+			APIKey:       "key",
+			BaseURL:      "https://gateway.example/v1",
+			UseResponses: new(true),
+			Continuation: config.ContinuationHTTP,
 		}
 	}
 	baseModel := func() config.ProviderModel {
@@ -53,14 +54,14 @@ func TestBuildProviderReusesProviderWhileInputsAreUnchanged(t *testing.T) {
 		{
 			name: "the provider level continuation changes",
 			change: func(p *config.ProviderConfig, _ *config.ProviderModel) {
-				p.ResponsesContinuation = config.ResponsesContinuationWebSocket
+				p.Continuation = config.ContinuationWebSocket
 			},
 			wantReused: false,
 		},
 		{
 			name: "the model level continuation changes",
 			change: func(_ *config.ProviderConfig, m *config.ProviderModel) {
-				m.ResponsesContinuation = config.ResponsesContinuationWebSocket
+				m.Continuation = config.ContinuationWebSocket
 			},
 			wantReused: false,
 		},
@@ -111,8 +112,8 @@ func TestBuildProviderDoesNotCacheWithoutAContinuation(t *testing.T) {
 	t.Parallel()
 
 	factory := newModelPrefTestCoordinator(t, nil).models()
-	providerCfg := config.ProviderConfig{ID: "gateway", Type: openai.Name, UseResponses: new(true), ResponsesContinuation: config.ResponsesContinuationHTTP}
-	model := config.ProviderModel{Model: catwalk.Model{ID: "m"}, ResponsesContinuation: config.ResponsesContinuationOff}
+	providerCfg := config.ProviderConfig{ID: "gateway", Type: openai.Name, UseResponses: new(true), Continuation: config.ContinuationHTTP}
+	model := config.ProviderModel{Model: catwalk.Model{ID: "m"}, Continuation: config.ContinuationOff}
 
 	first, err := factory.buildProvider(providerCfg, model, false, false)
 	require.NoError(t, err)
@@ -126,7 +127,7 @@ func TestBuildProviderKeepsModelsAndSubAgentsApart(t *testing.T) {
 	t.Parallel()
 
 	factory := newModelPrefTestCoordinator(t, nil).models()
-	providerCfg := config.ProviderConfig{ID: "gateway", Type: openai.Name, UseResponses: new(true), ResponsesContinuation: config.ResponsesContinuationHTTP}
+	providerCfg := config.ProviderConfig{ID: "gateway", Type: openai.Name, UseResponses: new(true), Continuation: config.ContinuationHTTP}
 	model := func(id string) config.ProviderModel { return config.ProviderModel{Model: catwalk.Model{ID: id}} }
 
 	build := func(id string, isSubAgent bool) fantasy.Provider {
@@ -145,8 +146,27 @@ func TestBuildProviderRejectsAnUnknownContinuation(t *testing.T) {
 	t.Parallel()
 
 	factory := newModelPrefTestCoordinator(t, nil).models()
-	providerCfg := config.ProviderConfig{ID: "gateway", Type: openai.Name, UseResponses: new(true), ResponsesContinuation: "stored"}
+	providerCfg := config.ProviderConfig{ID: "gateway", Type: openai.Name, UseResponses: new(true), Continuation: "stored"}
 
 	_, err := factory.buildProvider(providerCfg, config.ProviderModel{Model: catwalk.Model{ID: "m"}}, false, false)
-	require.ErrorContains(t, err, `unknown responses_continuation "stored"`)
+	require.ErrorContains(t, err, `unknown continuation "stored"`)
+}
+
+func TestBuildProviderReusesAnAnthropicProviderWithMessageThreads(t *testing.T) {
+	t.Parallel()
+
+	factory := newModelPrefTestCoordinator(t, nil).models()
+	providerCfg := config.ProviderConfig{ID: "claude", Type: anthropic.Name, APIKey: "key", Continuation: config.ContinuationHTTP}
+	model := config.ProviderModel{Model: catwalk.Model{ID: "m"}}
+
+	build := func(think bool) fantasy.Provider {
+		provider, err := factory.buildProvider(providerCfg, model, think, false)
+		require.NoError(t, err)
+		return provider
+	}
+
+	first := build(false)
+	require.Same(t, first, build(false))
+	// NOTE: Thinking adds a beta header, and a thread cannot continue across a change of betas.
+	require.NotSame(t, first, build(true))
 }

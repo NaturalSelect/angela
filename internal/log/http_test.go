@@ -146,27 +146,11 @@ func TestHTTPRoundTripLoggerPassesAnUpgradedConnectionThrough(t *testing.T) {
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", "websocket")
 
-	type outcome struct {
-		resp *http.Response
-		err  error
-	}
-	done := make(chan outcome, 1)
-	go func() {
-		resp, err := NewHTTPClient().Do(req)
-		done <- outcome{resp, err}
-	}()
-	var got outcome
-	select {
-	case got = <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("The upgrade response never arrived, so its live connection is being read to the end")
-	}
-	require.NoError(t, got.err)
-	t.Cleanup(func() { got.resp.Body.Close() })
-	require.Equal(t, http.StatusSwitchingProtocols, got.resp.StatusCode)
+	status, body := doInBackground(t, req)
+	require.Equal(t, http.StatusSwitchingProtocols, status)
 
-	stream, ok := got.resp.Body.(io.ReadWriteCloser)
-	require.True(t, ok, "The upgraded body must stay writable, got %T", got.resp.Body)
+	stream, ok := body.(io.ReadWriteCloser)
+	require.True(t, ok, "The upgraded body must stay writable, got %T", body)
 	_, err = stream.Write([]byte("ping"))
 	require.NoError(t, err)
 	echo := make([]byte, len("ping"))
@@ -206,23 +190,8 @@ func TestHTTPRoundTripLoggerStreamsTheResponseBody(t *testing.T) {
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
 	require.NoError(t, err)
 
-	type outcome struct {
-		resp *http.Response
-		err  error
-	}
-	done := make(chan outcome, 1)
-	go func() {
-		resp, err := NewHTTPClient().Do(req)
-		done <- outcome{resp, err}
-	}()
-	var got outcome
-	select {
-	case got = <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("The response never arrived, so its body is being read to the end before the caller sees it")
-	}
-	require.NoError(t, got.err)
-	body := got.resp.Body
+	status, body := doInBackground(t, req)
+	require.Equal(t, http.StatusOK, status)
 
 	first := make([]byte, len("data: first\n\n"))
 	_, err = io.ReadFull(body, first)
@@ -239,4 +208,37 @@ func TestHTTPRoundTripLoggerStreamsTheResponseBody(t *testing.T) {
 
 	require.Contains(t, logs.String(), "data: first")
 	require.Contains(t, logs.String(), "data: last")
+}
+
+// doInBackground sends req through the logging client and returns the
+// status and body once the headers arrive, failing the test if they do not. A
+// reply held back until its body ends would otherwise hang the test.
+// NOTE: The sending goroutine keeps the response and closes its body when the test ends.
+func doInBackground(t *testing.T, req *http.Request) (status int, body io.ReadCloser) {
+	t.Helper()
+
+	responses := make(chan *http.Response, 1)
+	failures := make(chan error, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() { close(finished) })
+	go func() {
+		resp, err := NewHTTPClient().Do(req)
+		if err != nil {
+			failures <- err
+			return
+		}
+		defer resp.Body.Close()
+		responses <- resp
+		<-finished
+	}()
+
+	select {
+	case resp := <-responses:
+		return resp.StatusCode, resp.Body
+	case err := <-failures:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("The response never arrived, so the logger is reading its body to the end first")
+	}
+	return 0, nil
 }

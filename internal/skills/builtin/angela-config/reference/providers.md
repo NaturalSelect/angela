@@ -11,6 +11,7 @@ slot's `provider` field references.
 | `name`                 | string            | Display name                                                    |
 | `type`                 | string            | API format: `openai`, `openai-compat`, `openrouter`, `vercel`, `anthropic`, `google`, `azure`, `bedrock`, `google-vertex`, `litellm`, `llamacpp`, `lmstudio`, `ollama`, `omlx`, `typesafe`. Custom providers default to `openai-compat`; built-in providers take theirs from the catalog. `typesafe` only offers decision models (the `decision` slot): it needs an `api_key` but no `models` and no `base_url` (default `https://api.typesafe.ai`), is skipped by model discovery, and cannot be used as a chat model |
 | `use_responses`        | bool              | Force the OpenAI Responses API on or off for this provider; unset picks per model from its ID |
+| `responses_continuation` | string          | `http`, `websocket` or `off` (default). Sends Responses API follow-ups as new input only. `http` keeps responses on the server (`store=true`, not for zero data retention), `websocket` continues over a WebSocket without HTTP fallback. Only for `openai` and `openai-compat` models that use the Responses API; ignored for `azure` and Copilot. The model-level value overrides this one |
 | `base_url`             | string            | API base URL; shell-expanded, `$(cmd)` only from system/global config. Required for a custom provider (one without it is skipped), except `typesafe` |
 | `api_key`              | string            | Shell-expanded, `$(cmd)` only from system/global config         |
 | `disable`              | bool              | Default `false`                                                 |
@@ -77,6 +78,7 @@ slot's `provider` field references.
 | `options`                                         | object | `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `provider_options` |
 | `think`                                           | bool   | Default thinking mode for Anthropic reasoners |
 | `use_responses`                                   | bool   | Force the OpenAI Responses API on or off for this model only; overrides the provider-level setting |
+| `responses_continuation`                          | string | `http`, `websocket` or `off`; overrides the provider-level setting for this model only, and `off` turns off what the provider turned on |
 | `anthropic_beta`                                  | object | Layered over the provider's `anthropic_beta` for this model only |
 | `variants`                                        | object | Named parameter presets, see below           |
 

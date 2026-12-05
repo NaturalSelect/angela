@@ -906,6 +906,15 @@
           "type": "boolean",
           "description": "Force the OpenAI Responses API on or off for this provider; unset picks per model from its ID"
         },
+        "responses_continuation": {
+          "type": "string",
+          "enum": [
+            "http",
+            "websocket",
+            "off"
+          ],
+          "description": "Send OpenAI Responses API follow-ups as new input only; http continues server-stored responses and websocket continues on a WebSocket connection; off or unset sends the full history; only for openai and openai-compat providers and not copilot"
+        },
         "api_key": {
           "type": "string",
           "description": "API key for authentication with the provider",
@@ -1024,6 +1033,15 @@
         "use_responses": {
           "type": "boolean",
           "description": "Force the OpenAI Responses API on or off for this model only"
+        },
+        "responses_continuation": {
+          "type": "string",
+          "enum": [
+            "http",
+            "websocket",
+            "off"
+          ],
+          "description": "Send OpenAI Responses API follow-ups as new input only for this model; overrides the provider-level setting"
         },
         "anthropic_beta": {
           "$ref": "#/$defs/AnthropicBeta",

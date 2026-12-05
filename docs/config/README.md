@@ -194,6 +194,25 @@ A few less common fields are not in the example:
 - Provider `id` and `name` set the identifier and display name.
 - `use_responses` forces the OpenAI Responses API on or off. It exists on
   providers and on individual models.
+- `responses_continuation` makes follow-up calls of the Responses API send
+  only their new input. It exists on providers and on individual models, and a
+  model's value overrides its provider's. `off` turns off what the provider
+  turned on, and it is off unless set. It only applies to models that use the
+  Responses API on `openai`, `openai-compat` and local-service types such as
+  `litellm`. `azure`, Copilot and every other type ignore it.
+  - `http` keeps the responses on the server and continues them with
+    `previous_response_id`. It is not available with zero data retention, and
+    a full resend no longer replays the model's reasoning inline. Setting
+    `provider_options.store` to `false` turns the continuation off.
+  - `websocket` continues over a WebSocket connection with `store` off. It does
+    not fall back to HTTP, so the gateway has to support it, and `debug` logs
+    only show the handshake. Prefer it for OpenAI itself.
+  - Whenever the history is not a strict extension of the previous call, for
+    example after compaction, undo, a model switch or a changed system prompt,
+    the full history is sent instead.
+  - A provider that has it set is kept between turns, so its continuation and
+    connections survive. A change to the key, URL, headers or either setting
+    builds a new one.
 - `aws_auth_refresh` is a shell command run when Bedrock credentials expire.
 - `oauth` holds a token that Angela stores itself, for example after
   `angela login`. Do not write it by hand.

@@ -49,7 +49,7 @@ func (c *coordinator) GenerateAgent(ctx context.Context, description string) (co
 	}
 
 	// Call the LLM for structured output.
-	resp, err := model.Model.GenerateObject(ctx, fantasy.ObjectCall{
+	resp, err := generateObjectWithDeadline(ctx, model.Model, fantasy.ObjectCall{
 		Prompt: fantasy.Prompt{
 			fantasy.NewSystemMessage(systemPrompt),
 			fantasy.NewUserMessage(fmt.Sprintf("Create an agent configuration based on this request: %q", description)),
@@ -76,6 +76,15 @@ func (c *coordinator) GenerateAgent(ctx context.Context, description string) (co
 	}
 
 	return c.writeGeneratedAgent(generated)
+}
+
+// NOTE: A non-streaming response is silent until it ends, so this also bounds a connection that dies unnoticed.
+const generateObjectTimeout = streamIdleTimeout
+
+func generateObjectWithDeadline(ctx context.Context, model fantasy.LanguageModel, call fantasy.ObjectCall) (*fantasy.ObjectResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, generateObjectTimeout)
+	defer cancel()
+	return model.GenerateObject(ctx, call)
 }
 
 // writeGeneratedAgent validates and writes a GeneratedAgent to disk. It

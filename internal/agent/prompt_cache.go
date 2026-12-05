@@ -1,16 +1,20 @@
 package agent
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 
+	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/bedrock"
 	"charm.land/fantasy/providers/vercel"
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/session"
 )
 
@@ -69,20 +73,37 @@ func cacheBreakpointIndices(messages []fantasy.Message) []int {
 	return indices
 }
 
-func (a *sessionAgent) getCacheControlOptions() fantasy.ProviderOptions {
+// promptCacheTTLFor returns the TTL the model's cache breakpoints carry, or
+// empty for the API's five minute default. The model's setting wins over the
+// provider's.
+func promptCacheTTLFor(providerCfg config.ProviderConfig, model config.ProviderModel) (anthropic.CacheTTL, error) {
+	ttl := cmp.Or(model.PromptCacheTTL, providerCfg.PromptCacheTTL)
+	switch ttl {
+	case "", config.PromptCacheTTL5m:
+		return "", nil
+	case config.PromptCacheTTL1h:
+	default:
+		return "", fmt.Errorf("unknown prompt_cache_ttl %q", ttl)
+	}
+
+	switch providerCfg.Type {
+	// NOTE: These are the provider types whose fantasy client reads the anthropic cache control option.
+	case catwalk.TypeAnthropic, catwalk.TypeBedrock, catwalk.TypeVertexAI, catwalk.TypeOpenRouter, catwalk.TypeVercel:
+		return anthropic.CacheTTL1h, nil
+	}
+	slog.Warn("Ignoring prompt_cache_ttl for provider", "provider", providerCfg.ID, "type", providerCfg.Type)
+	return "", nil
+}
+
+func (a *sessionAgent) getCacheControlOptions(ttl anthropic.CacheTTL) fantasy.ProviderOptions {
 	if t, _ := strconv.ParseBool(os.Getenv("ANGELA_DISABLE_ANTHROPIC_CACHE")); t {
 		return fantasy.ProviderOptions{}
 	}
+	cacheControl := anthropic.CacheControl{Type: "ephemeral", TTL: ttl}
 	return fantasy.ProviderOptions{
-		anthropic.Name: &anthropic.ProviderCacheControlOptions{
-			CacheControl: anthropic.CacheControl{Type: "ephemeral"},
-		},
-		bedrock.Name: &anthropic.ProviderCacheControlOptions{
-			CacheControl: anthropic.CacheControl{Type: "ephemeral"},
-		},
-		vercel.Name: &anthropic.ProviderCacheControlOptions{
-			CacheControl: anthropic.CacheControl{Type: "ephemeral"},
-		},
+		anthropic.Name: &anthropic.ProviderCacheControlOptions{CacheControl: cacheControl},
+		bedrock.Name:   &anthropic.ProviderCacheControlOptions{CacheControl: cacheControl},
+		vercel.Name:    &anthropic.ProviderCacheControlOptions{CacheControl: cacheControl},
 	}
 }
 

@@ -192,6 +192,11 @@ func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent,
 
 	think := active.Think
 
+	promptCacheTTL, err := promptCacheTTLFor(providerCfg, resolvedCatwalk)
+	if err != nil {
+		return Model{}, err
+	}
+
 	provider, err := f.buildProvider(providerCfg, resolvedCatwalk, think, isSubAgent)
 	if err != nil {
 		return Model{}, err
@@ -214,6 +219,8 @@ func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent,
 		FlatRate:   providerCfg.FlatRate,
 		Think:      think,
 		Variants:   variantsApplied,
+
+		PromptCacheTTL: promptCacheTTL,
 	}
 
 	// Baking the agent's temperature into the model's catalog options lets

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/openrouter"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
@@ -60,16 +61,27 @@ func (a *sessionAgent) chargeDiscardedSummary(ctx context.Context, model Model, 
 	}
 }
 
+// usageCost prices usage at the model's catalog rates. One hour cache writes
+// cost twice the base input price, while cost_per_1m_in_cached prices the
+// five minute default.
+func (m Model) usageCost(usage fantasy.Usage) float64 {
+	rates := m.CatwalkCfg
+	cacheWriteRate := rates.CostPer1MInCached
+	if m.PromptCacheTTL == anthropic.CacheTTL1h {
+		cacheWriteRate = 2 * rates.CostPer1MIn
+	}
+	return cacheWriteRate/1e6*float64(usage.CacheCreationTokens) +
+		rates.CostPer1MOutCached/1e6*float64(usage.CacheReadTokens) +
+		rates.CostPer1MIn/1e6*float64(usage.InputTokens) +
+		rates.CostPer1MOut/1e6*float64(usage.OutputTokens)
+}
+
 func (a *sessionAgent) updateSessionUsage(model Model, session *session.Session, usage fantasy.Usage, overrideCost *float64, estimated bool) {
 	if !usageIsZero(usage) {
 		session.EstimatedUsage = estimated
 	}
 
-	modelConfig := model.CatwalkCfg
-	cost := modelConfig.CostPer1MInCached/1e6*float64(usage.CacheCreationTokens) +
-		modelConfig.CostPer1MOutCached/1e6*float64(usage.CacheReadTokens) +
-		modelConfig.CostPer1MIn/1e6*float64(usage.InputTokens) +
-		modelConfig.CostPer1MOut/1e6*float64(usage.OutputTokens)
+	cost := model.usageCost(usage)
 
 	if !estimated {
 		a.eventTokensUsed(session.ID, model, usage, cost)

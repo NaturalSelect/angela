@@ -121,6 +121,14 @@ func responsesTextEvents(responseID, text string) []string {
 func runLookupTurn(t *testing.T, languageModel fantasy.LanguageModel, prompt, word string) (string, int) {
 	t.Helper()
 
+	return runLookupTurnWithCacheTTL(t, languageModel, "", prompt, word)
+}
+
+// runLookupTurnWithCacheTTL is runLookupTurn with the cache breakpoints of
+// its requests living for ttl.
+func runLookupTurnWithCacheTTL(t *testing.T, languageModel fantasy.LanguageModel, ttl anthropic.CacheTTL, prompt, word string) (string, int) {
+	t.Helper()
+
 	var lookups atomic.Int32
 	type lookupInput struct{}
 	lookup := tools.NewTool("lookup", "Returns the secret word.", func(context.Context, lookupInput, fantasy.ToolCall) tools.Result {
@@ -130,6 +138,7 @@ func runLookupTurn(t *testing.T, languageModel fantasy.LanguageModel, prompt, wo
 
 	env := testEnv(t)
 	sa, agent := testSessionAgent(env, languageModel, nil, "You are a test assistant.", lookup)
+	agent.Model.PromptCacheTTL = ttl
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 	res, err := sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: prompt})

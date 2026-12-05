@@ -136,8 +136,10 @@ func runAnthropicLookupTurn(t *testing.T, providerCfg config.ProviderConfig, mod
 	require.NoError(t, err)
 	languageModel, err := provider.LanguageModel(t.Context(), "m")
 	require.NoError(t, err)
+	ttl, err := promptCacheTTLFor(providerCfg, model)
+	require.NoError(t, err)
 
-	reply, lookups := runLookupTurn(t, languageModel, "go", "found")
+	reply, lookups := runLookupTurnWithCacheTTL(t, languageModel, ttl, "go", "found")
 	require.Equal(t, "done", reply)
 	require.Equal(t, 1, lookups)
 	return server

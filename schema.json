@@ -915,6 +915,14 @@
           ],
           "description": "Send follow-ups as new input only; http continues server-stored Responses API responses or Anthropic message threads and websocket continues Responses API calls on a WebSocket connection; off or unset sends the full history; only for openai and openai-compat providers that use the Responses API and for anthropic providers"
         },
+        "prompt_cache_ttl": {
+          "type": "string",
+          "enum": [
+            "5m",
+            "1h"
+          ],
+          "description": "How long prompt cache entries live; 1h writes cost twice the base input price instead of 1.25 times, and 5m or unset keeps the API default; only for anthropic, bedrock, google-vertex, openrouter and vercel providers"
+        },
         "api_key": {
           "type": "string",
           "description": "API key for authentication with the provider",
@@ -1042,6 +1050,14 @@
             "off"
           ],
           "description": "Send follow-ups as new input only for this model; overrides the provider-level setting"
+        },
+        "prompt_cache_ttl": {
+          "type": "string",
+          "enum": [
+            "5m",
+            "1h"
+          ],
+          "description": "How long prompt cache entries live for this model; overrides the provider-level setting"
         },
         "anthropic_beta": {
           "$ref": "#/$defs/AnthropicBeta",

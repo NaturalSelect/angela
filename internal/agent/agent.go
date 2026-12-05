@@ -133,7 +133,7 @@ func (a *sessionAgent) finalizeStepMessages(msgs []fantasy.Message, model Model,
 	msgs = a.workaroundProviderMediaLimitations(msgs, model)
 
 	for _, idx := range cacheBreakpointIndices(msgs) {
-		msgs[idx].ProviderOptions = a.getCacheControlOptions()
+		msgs[idx].ProviderOptions = a.getCacheControlOptions(model.PromptCacheTTL)
 	}
 
 	return prependSystemPromptPrefix(msgs, promptPrefix)
@@ -153,7 +153,7 @@ func prependSystemPromptPrefix(msgs []fantasy.Message, prefix string) []fantasy.
 func (a *sessionAgent) bindRequestTools(r resolvedAgent) []fantasy.AgentTool {
 	bound := r.bindTools()
 	if len(bound) > 0 {
-		bound[len(bound)-1].SetProviderOptions(a.getCacheControlOptions())
+		bound[len(bound)-1].SetProviderOptions(a.getCacheControlOptions(r.Model.PromptCacheTTL))
 	}
 	return bound
 }
@@ -319,6 +319,10 @@ type Model struct {
 	// Think is the resolved thinking state for this run: the catalog/
 	// variant default, overridden by any explicit session pick.
 	Think bool
+
+	// PromptCacheTTL is how long the cache breakpoints this model's requests
+	// carry live. Empty means the API default.
+	PromptCacheTTL anthropic.CacheTTL
 
 	// Variants names the parameter presets already folded into
 	// CatwalkCfg, in the order they were applied, kept so the session

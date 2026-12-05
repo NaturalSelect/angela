@@ -194,19 +194,29 @@ A few less common fields are not in the example:
 - Provider `id` and `name` set the identifier and display name.
 - `use_responses` forces the OpenAI Responses API on or off. It exists on
   providers and on individual models.
-- `responses_continuation` makes follow-up calls of the Responses API send
-  only their new input. It exists on providers and on individual models, and a
-  model's value overrides its provider's. `off` turns off what the provider
-  turned on, and it is off unless set. It only applies to models that use the
-  Responses API on `openai`, `openai-compat` and local-service types such as
-  `litellm`. `azure`, Copilot and every other type ignore it.
-  - `http` keeps the responses on the server and continues them with
-    `previous_response_id`. It is not available with zero data retention, and
-    a full resend no longer replays the model's reasoning inline. Setting
-    `provider_options.store` to `false` turns the continuation off.
-  - `websocket` continues over a WebSocket connection with `store` off. It does
-    not fall back to HTTP, so the gateway has to support it, and `debug` logs
-    only show the handshake. Prefer it for OpenAI itself.
+- `continuation` makes follow-up calls send only their new input instead of the
+  whole history. It exists on providers and on individual models, and a model's
+  value overrides its provider's. `off` turns off what the provider turned on,
+  and it is off unless set. It applies to models that use the Responses API on
+  `openai`, `openai-compat` and local-service types such as `litellm`, and to
+  every model of an `anthropic` provider. `azure`, Copilot and every other type
+  ignore it.
+  - `http` on the Responses API keeps the responses on the server and continues
+    them with `previous_response_id`. It is not available with zero data
+    retention, and a full resend no longer replays the model's reasoning
+    inline. Setting `provider_options.store` to `false` turns the continuation
+    off.
+  - `http` on `anthropic` uses message threads, which keep the conversation on
+    the server for about five minutes and send follow-ups as new messages only.
+    It needs the `message-threads-2026-08-12` beta and is not available with
+    zero data retention. Turn it on only for the Anthropic API or a gateway
+    that supports that beta. A gateway that ignores the thread field accepts
+    the shortened requests without an error and loses the system prompt and
+    the history.
+  - `websocket` continues the Responses API over a WebSocket connection with
+    `store` off. It does not fall back to HTTP, so the gateway has to support
+    it, and `debug` logs only show the handshake. Prefer it for OpenAI itself.
+    `anthropic` has no WebSocket mode and ignores it.
   - Whenever the history is not a strict extension of the previous call, for
     example after compaction, undo, a model switch or a changed system prompt,
     the full history is sent instead.

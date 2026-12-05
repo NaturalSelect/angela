@@ -248,7 +248,7 @@ func hasHeader(headers map[string]string, name string) bool {
 	return false
 }
 
-func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, compression *config.RequestCompression) (fantasy.Provider, error) {
+func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, compression *config.RequestCompression, continuation config.Continuation) (fantasy.Provider, error) {
 	var opts []anthropic.Option
 	var bearer string
 
@@ -290,10 +290,16 @@ func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map
 		return nil, err
 	}
 	opts = append(opts, compressionOpts...)
+
+	continuationOpts, err := continuationOptions(continuation, anthropic.WithMessageThreads, nil)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, continuationOpts...)
 	return anthropic.New(opts...)
 }
 
-func (f modelFactory) buildOpenaiProvider(baseURL, apiKey string, headers map[string]string, useResponses *bool, compression *config.RequestCompression, continuation config.ResponsesContinuation) (fantasy.Provider, error) {
+func (f modelFactory) buildOpenaiProvider(baseURL, apiKey string, headers map[string]string, useResponses *bool, compression *config.RequestCompression, continuation config.Continuation) (fantasy.Provider, error) {
 	opts := []openai.Option{
 		openai.WithAPIKey(apiKey),
 		openai.WithUseResponsesAPI(),
@@ -330,7 +336,7 @@ func (f modelFactory) buildOpenaiProvider(baseURL, apiKey string, headers map[st
 	}
 	opts = append(opts, compressionOpts...)
 
-	continuationOpts, err := responsesContinuationOptions(continuation, openai.WithResponsesStoredContinuation, openai.WithResponsesWebSocket)
+	continuationOpts, err := continuationOptions(continuation, openai.WithResponsesStoredContinuation, openai.WithResponsesWebSocket)
 	if err != nil {
 		return nil, err
 	}
@@ -368,7 +374,7 @@ func (f modelFactory) buildVercelProvider(_, apiKey string, headers map[string]s
 	return vercel.New(opts...)
 }
 
-func (f modelFactory) buildOpenaiCompatProvider(baseURL, apiKey string, headers map[string]string, extraBody map[string]any, providerID string, isSubAgent bool, useResponses *bool, compression *config.RequestCompression, continuation config.ResponsesContinuation) (fantasy.Provider, error) {
+func (f modelFactory) buildOpenaiCompatProvider(baseURL, apiKey string, headers map[string]string, extraBody map[string]any, providerID string, isSubAgent bool, useResponses *bool, compression *config.RequestCompression, continuation config.Continuation) (fantasy.Provider, error) {
 	opts := []openaicompat.Option{
 		openaicompat.WithBaseURL(config.NormalizeBaseURL(baseURL, catwalk.TypeOpenAICompat)),
 		openaicompat.WithAPIKey(apiKey),
@@ -413,7 +419,7 @@ func (f modelFactory) buildOpenaiCompatProvider(baseURL, apiKey string, headers 
 	}
 	opts = append(opts, compressionOpts...)
 
-	continuationOpts, err := responsesContinuationOptions(continuation, openaicompat.WithResponsesStoredContinuation, openaicompat.WithResponsesWebSocket)
+	continuationOpts, err := continuationOptions(continuation, openaicompat.WithResponsesStoredContinuation, openaicompat.WithResponsesWebSocket)
 	if err != nil {
 		return nil, err
 	}
@@ -539,7 +545,7 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 	in := providerBuildInputs{
 		ModelID:      model.ID,
 		UseResponses: effectiveUseResponses(providerCfg, model),
-		Continuation: responsesContinuationFor(providerCfg, model),
+		Continuation: continuationFor(providerCfg, model),
 		IsSubAgent:   isSubAgent,
 		Headers:      headers,
 		APIKey:       apiKey,
@@ -571,7 +577,7 @@ type providerBuildInputs struct {
 	ProviderCfg  config.ProviderConfig
 	ModelID      string
 	UseResponses *bool
-	Continuation config.ResponsesContinuation
+	Continuation config.Continuation
 	IsSubAgent   bool
 	Headers      map[string]string
 	APIKey       string
@@ -605,7 +611,8 @@ func (f modelFactory) buildResolvedProvider(in providerBuildInputs) (fantasy.Pro
 	switch providerCfg.ID {
 	case string(catwalk.InferenceProviderOpenCodeGo), string(catwalk.InferenceProviderOpenCodeZen):
 		if opencodeMessagesModels[in.ModelID] {
-			return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, compression)
+			// NOTE: continuationFor judged this model as openai-compat, and the opencode gateway is not known to support message threads.
+			return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, compression, "")
 		}
 	}
 
@@ -613,7 +620,7 @@ func (f modelFactory) buildResolvedProvider(in providerBuildInputs) (fantasy.Pro
 	case openai.Name:
 		return f.buildOpenaiProvider(baseURL, apiKey, headers, in.UseResponses, compression, in.Continuation)
 	case anthropic.Name:
-		return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, compression)
+		return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, compression, in.Continuation)
 	case openrouter.Name:
 		return f.buildOpenrouterProvider(baseURL, apiKey, headers)
 	case vercel.Name:

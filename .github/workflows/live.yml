@@ -1,0 +1,69 @@
+name: live
+
+# Runs the tests that call real model endpoints. They skip themselves when
+# their environment variables are unset, so `go test ./...` in the build
+# workflow never needs these secrets. This workflow is kept apart from it on
+# purpose: it runs only on main and by hand, never for a pull request, so a
+# change under review cannot read the keys.
+#
+# Set these under Settings -> Secrets and variables -> Actions. The model
+# names are optional and fall back to the defaults in the tests.
+#
+#   ANGELA_TEST_RESPONSES_BASE_URL  An OpenAI Responses API endpoint.
+#   ANGELA_TEST_RESPONSES_API_KEY   Its key.
+#   ANGELA_TEST_RESPONSES_MODEL     Optional.
+#   ANGELA_TEST_ANTHROPIC_BASE_URL  An endpoint that accepts the
+#                                   message-threads beta.
+#   ANGELA_TEST_ANTHROPIC_API_KEY   Its key.
+#   ANGELA_TEST_ANTHROPIC_MODEL     Optional.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CGO_ENABLED: 0
+  GOEXPERIMENT: greenteagc
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Run the live tests
+        env:
+          ANGELA_TEST_RESPONSES_BASE_URL: ${{ secrets.ANGELA_TEST_RESPONSES_BASE_URL }}
+          ANGELA_TEST_RESPONSES_API_KEY: ${{ secrets.ANGELA_TEST_RESPONSES_API_KEY }}
+          ANGELA_TEST_RESPONSES_MODEL: ${{ secrets.ANGELA_TEST_RESPONSES_MODEL }}
+          ANGELA_TEST_ANTHROPIC_BASE_URL: ${{ secrets.ANGELA_TEST_ANTHROPIC_BASE_URL }}
+          ANGELA_TEST_ANTHROPIC_API_KEY: ${{ secrets.ANGELA_TEST_ANTHROPIC_API_KEY }}
+          ANGELA_TEST_ANTHROPIC_MODEL: ${{ secrets.ANGELA_TEST_ANTHROPIC_MODEL }}
+        run: |
+          # A test that skips would leave this job green without checking
+          # anything, so a missing secret has to fail the job instead.
+          missing=0
+          for name in \
+            ANGELA_TEST_RESPONSES_BASE_URL ANGELA_TEST_RESPONSES_API_KEY \
+            ANGELA_TEST_ANTHROPIC_BASE_URL ANGELA_TEST_ANTHROPIC_API_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The secret $name is not set"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          go test -count=1 -timeout 600s -run '^TestLive' -v ./internal/agent/

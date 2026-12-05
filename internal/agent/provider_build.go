@@ -234,6 +234,14 @@ func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent,
 	return resolved, nil
 }
 
+// NOTE: Debug mode buffers every body to log it, so only it pays that cost.
+func (f modelFactory) providerHTTPClient() *http.Client {
+	if f.cfg.Config().Options.Debug {
+		return log.NewHTTPClient()
+	}
+	return &http.Client{}
+}
+
 func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, compression *config.RequestCompression, continuation config.Continuation) (fantasy.Provider, error) {
 	var opts []anthropic.Option
 	var bearer string
@@ -259,11 +267,7 @@ func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map
 		opts = append(opts, anthropic.WithBaseURL(baseURL))
 	}
 
-	httpClient := log.NewIdleTimeoutClient()
-	if f.cfg.Config().Options.Debug {
-		httpClient = log.NewHTTPClient()
-	}
-	opts = append(opts, anthropic.WithHTTPClient(httpClient))
+	opts = append(opts, anthropic.WithHTTPClient(f.providerHTTPClient()))
 
 	compressionOpts, err := requestCompressionOptions(compression, anthropic.WithRequestCompression, anthropic.WithRequestCompressionLevel)
 	if err != nil {
@@ -298,11 +302,7 @@ func (f modelFactory) buildOpenaiProvider(baseURL, apiKey string, headers map[st
 		forced := *useResponses
 		opts = append(opts, openai.WithResponsesAPIFunc(func(string) bool { return forced }))
 	}
-	httpClient := log.NewIdleTimeoutClient()
-	if f.cfg.Config().Options.Debug {
-		httpClient = log.NewHTTPClient()
-	}
-	opts = append(opts, openai.WithHTTPClient(httpClient))
+	opts = append(opts, openai.WithHTTPClient(f.providerHTTPClient()))
 	if len(headers) > 0 {
 		opts = append(opts, openai.WithHeaders(headers))
 	}
@@ -328,11 +328,7 @@ func (f modelFactory) buildOpenrouterProvider(_, apiKey string, headers map[stri
 	opts := []openrouter.Option{
 		openrouter.WithAPIKey(apiKey),
 	}
-	httpClient := log.NewIdleTimeoutClient()
-	if f.cfg.Config().Options.Debug {
-		httpClient = log.NewHTTPClient()
-	}
-	opts = append(opts, openrouter.WithHTTPClient(httpClient))
+	opts = append(opts, openrouter.WithHTTPClient(f.providerHTTPClient()))
 	if len(headers) > 0 {
 		opts = append(opts, openrouter.WithHeaders(headers))
 	}
@@ -343,11 +339,7 @@ func (f modelFactory) buildVercelProvider(_, apiKey string, headers map[string]s
 	opts := []vercel.Option{
 		vercel.WithAPIKey(apiKey),
 	}
-	httpClient := log.NewIdleTimeoutClient()
-	if f.cfg.Config().Options.Debug {
-		httpClient = log.NewHTTPClient()
-	}
-	opts = append(opts, vercel.WithHTTPClient(httpClient))
+	opts = append(opts, vercel.WithHTTPClient(f.providerHTTPClient()))
 	if len(headers) > 0 {
 		opts = append(opts, vercel.WithHeaders(headers))
 	}
@@ -378,10 +370,7 @@ func (f modelFactory) buildOpenaiCompatProvider(baseURL, apiKey string, headers 
 	case string(catwalk.InferenceProviderCopilot):
 		httpClient = copilot.NewClient(isSubAgent, f.cfg.Config().Options.Debug)
 	default:
-		httpClient = log.NewIdleTimeoutClient()
-		if f.cfg.Config().Options.Debug {
-			httpClient = log.NewHTTPClient()
-		}
+		httpClient = f.providerHTTPClient()
 	}
 	opts = append(opts, openaicompat.WithHTTPClient(httpClient))
 
@@ -414,11 +403,7 @@ func (f modelFactory) buildAzureProvider(baseURL, apiKey string, headers map[str
 		azure.WithAPIKey(apiKey),
 		azure.WithUseResponsesAPI(),
 	}
-	httpClient := log.NewIdleTimeoutClient()
-	if f.cfg.Config().Options.Debug {
-		httpClient = log.NewHTTPClient()
-	}
-	opts = append(opts, azure.WithHTTPClient(httpClient))
+	opts = append(opts, azure.WithHTTPClient(f.providerHTTPClient()))
 	if options == nil {
 		options = make(map[string]string)
 	}
@@ -434,11 +419,7 @@ func (f modelFactory) buildAzureProvider(baseURL, apiKey string, headers map[str
 
 func (f modelFactory) buildBedrockProvider(apiKey string, headers map[string]string, providerID string) (fantasy.Provider, error) {
 	var opts []bedrock.Option
-	httpClient := log.NewIdleTimeoutClient()
-	if f.cfg.Config().Options.Debug {
-		httpClient = log.NewHTTPClient()
-	}
-	opts = append(opts, bedrock.WithHTTPClient(httpClient))
+	opts = append(opts, bedrock.WithHTTPClient(f.providerHTTPClient()))
 	if len(headers) > 0 {
 		opts = append(opts, bedrock.WithHeaders(headers))
 	}
@@ -467,11 +448,7 @@ func (f modelFactory) buildGoogleProvider(baseURL, apiKey string, headers map[st
 		google.WithBaseURL(baseURL),
 		google.WithGeminiAPIKey(apiKey),
 	}
-	httpClient := log.NewIdleTimeoutClient()
-	if f.cfg.Config().Options.Debug {
-		httpClient = log.NewHTTPClient()
-	}
-	opts = append(opts, google.WithHTTPClient(httpClient))
+	opts = append(opts, google.WithHTTPClient(f.providerHTTPClient()))
 	if len(headers) > 0 {
 		opts = append(opts, google.WithHeaders(headers))
 	}
@@ -486,11 +463,7 @@ func (f modelFactory) buildGoogleProvider(baseURL, apiKey string, headers map[st
 
 func (f modelFactory) buildGoogleVertexProvider(headers map[string]string, options map[string]string, compression *config.RequestCompression) (fantasy.Provider, error) {
 	opts := []google.Option{}
-	httpClient := log.NewIdleTimeoutClient()
-	if f.cfg.Config().Options.Debug {
-		httpClient = log.NewHTTPClient()
-	}
-	opts = append(opts, google.WithHTTPClient(httpClient))
+	opts = append(opts, google.WithHTTPClient(f.providerHTTPClient()))
 	if len(headers) > 0 {
 		opts = append(opts, google.WithHeaders(headers))
 	}

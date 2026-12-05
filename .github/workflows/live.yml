@@ -3,8 +3,19 @@ name: live
 # Runs the tests that call real model endpoints. They skip themselves when
 # their environment variables are unset, so `go test ./...` in the build
 # workflow never needs these secrets. This workflow is kept apart from it on
-# purpose: it runs only on main and by hand, never for a pull request, so a
-# change under review cannot read the keys.
+# purpose, so only this one job ever holds the keys.
+#
+# Security constraints (do not relax without re-reading these):
+#   - A pull request triggers it as `pull_request` (never
+#     `pull_request_target`), and only when its head repo is this repo. A fork
+#     PR gets empty secrets, and the job-level `if` below skips it instead of
+#     failing on the missing keys. Dependabot PRs are skipped for the same
+#     reason: they read Dependabot secrets, not these.
+#   - Anyone who can push a branch here can edit this workflow or the tests
+#     and so read the keys. That is the same trust the review workflow already
+#     relies on. Do not let forks trigger this workflow.
+#   - The job has read-only access to the repository and the keys are set only
+#     on the one step that runs the tests.
 #
 # Set these under Settings -> Secrets and variables -> Actions. The model
 # names are optional and fall back to the defaults in the tests.
@@ -19,14 +30,18 @@ name: live
 on:
   push:
     branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: live-${{ github.ref }}
-  cancel-in-progress: false
+  group: live-${{ github.event.pull_request.number || github.ref }}
+  # A newer push to a pull request makes the older run's answer moot, and
+  # each run costs real tokens. A run on main always finishes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CGO_ENABLED: 0
@@ -36,6 +51,11 @@ jobs:
   live:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]')
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

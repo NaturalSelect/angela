@@ -177,11 +177,12 @@ func TestAnthropicBearerAuthIsClientLocal(t *testing.T) {
 	const envKey = "environment-key"
 	t.Setenv("ANTHROPIC_API_KEY", envKey)
 	factory := newModelPrefTestCoordinator(t, nil).models()
-	for _, tc := range []struct{ id, key, authorization string }{
-		{"explicit", "Bearer explicit-key", "Bearer explicit-key"},
-		{string(catwalk.InferenceProviderMiniMax), "minimax-key", "Bearer minimax-key"},
-		{string(catwalk.InferenceProviderMiniMaxChina), "china-key", "Bearer china-key"},
-		{"ordinary", "", "Bearer " + envKey},
+	for _, tc := range []struct{ id, key, authorization, apiKeyHeader string }{
+		{"explicit", "Bearer explicit-key", "Bearer explicit-key", ""},
+		{string(catwalk.InferenceProviderMiniMax), "minimax-key", "Bearer minimax-key", ""},
+		{string(catwalk.InferenceProviderMiniMaxChina), "china-key", "Bearer china-key", ""},
+		// NOTE: Without a key of its own, the provider falls back to the environment key in both headers.
+		{"ordinary", "", "Bearer " + envKey, envKey},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			headers := make(chan http.Header, 1)
@@ -199,7 +200,11 @@ func TestAnthropicBearerAuthIsClientLocal(t *testing.T) {
 			require.NoError(t, err)
 			got := <-headers
 			require.Equal(t, tc.authorization, got.Get("Authorization"))
-			require.NotContains(t, got, "X-Api-Key")
+			if tc.apiKeyHeader == "" {
+				require.NotContains(t, got, "X-Api-Key", "the environment key must not reach a provider with its own credential")
+			} else {
+				require.Equal(t, tc.apiKeyHeader, got.Get("X-Api-Key"))
+			}
 			require.Equal(t, envKey, os.Getenv("ANTHROPIC_API_KEY"))
 		})
 	}

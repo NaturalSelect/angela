@@ -126,23 +126,40 @@ func (h *HTTPRoundTripLogger) RoundTrip(req *http.Request) (*http.Response, erro
 		return resp, err
 	}
 
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		// NOTE: An upgraded body is the live connection and must reach the caller unread.
+		logResponse(req, resp, nil, duration)
+		return resp, nil
+	}
+
 	save, resp.Body, err = drainBody(resp.Body)
 	if err != nil {
 		slog.Error("Failed to drain response body", "error", err)
 		return resp, err
 	}
-	if slog.Default().Enabled(req.Context(), slog.LevelDebug) {
-		slog.Debug(
-			"HTTP Response",
-			"status_code", resp.StatusCode,
-			"status", resp.Status,
-			"headers", formatHeaders(resp.Header),
-			"body", bodyToString(save),
-			"content_length", resp.ContentLength,
-			"duration_ms", duration.Milliseconds(),
-		)
-	}
+	logResponse(req, resp, save, duration)
 	return resp, nil
+}
+
+// logResponse logs a response at debug level. A nil body leaves the body out.
+func logResponse(req *http.Request, resp *http.Response, body io.ReadCloser, duration time.Duration) {
+	if !slog.Default().Enabled(req.Context(), slog.LevelDebug) {
+		return
+	}
+	attrs := []any{
+		"status_code", resp.StatusCode,
+		"status", resp.Status,
+		"headers", formatHeaders(resp.Header),
+	}
+	if body != nil {
+		attrs = append(attrs, "body", bodyToString(body))
+	}
+	attrs = append(
+		attrs,
+		"content_length", resp.ContentLength,
+		"duration_ms", duration.Milliseconds(),
+	)
+	slog.Debug("HTTP Response", attrs...)
 }
 
 // requestBodyForLog logs an encoded request body as its size, since the

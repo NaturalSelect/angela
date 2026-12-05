@@ -3,6 +3,7 @@ package log
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -231,4 +232,66 @@ func TestHTTPRoundTripLoggerSummarizesEncodedBody(t *testing.T) {
 	send(`{"plain":"body"}`, "")
 	require.Contains(t, logs.String(), `plain`)
 	require.NotContains(t, logs.String(), "Content-Encoding")
+}
+
+// TestHTTPRoundTripLoggerPassesAnUpgradedConnectionThrough is not parallel
+// because it swaps the default logger.
+func TestHTTPRoundTripLoggerPassesAnUpgradedConnectionThrough(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		go func() {
+			<-release
+			conn.Close()
+		}()
+		_, _ = conn.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nX-Handshake: seen\r\n\r\n"))
+		_, _ = io.Copy(conn, rw)
+	}))
+	defer server.Close()
+
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+
+	type outcome struct {
+		resp *http.Response
+		err  error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		resp, err := NewHTTPClient().Do(req)
+		done <- outcome{resp, err}
+	}()
+	var got outcome
+	select {
+	case got = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("The upgrade response never arrived, so its live connection is being read to the end")
+	}
+	require.NoError(t, got.err)
+	t.Cleanup(func() { got.resp.Body.Close() })
+	require.Equal(t, http.StatusSwitchingProtocols, got.resp.StatusCode)
+
+	stream, ok := got.resp.Body.(io.ReadWriteCloser)
+	require.True(t, ok, "The upgraded body must stay writable, got %T", got.resp.Body)
+	_, err = stream.Write([]byte("ping"))
+	require.NoError(t, err)
+	echo := make([]byte, len("ping"))
+	_, err = io.ReadFull(stream, echo)
+	require.NoError(t, err)
+	require.Equal(t, "ping", string(echo))
+
+	require.Contains(t, logs.String(), "status_code=101")
+	require.Contains(t, logs.String(), "X-Handshake")
 }

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"charm.land/catwalk/pkg/catwalk"
@@ -115,6 +116,27 @@ func responsesTextEvents(responseID, text string) []string {
 	}
 }
 
+// runLookupTurn runs one session turn on languageModel with a lookup tool
+// that answers word. It returns the final reply and how often the tool ran.
+func runLookupTurn(t *testing.T, languageModel fantasy.LanguageModel, prompt, word string) (string, int) {
+	t.Helper()
+
+	var lookups atomic.Int32
+	type lookupInput struct{}
+	lookup := tools.NewTool("lookup", "Returns the secret word.", func(context.Context, lookupInput, fantasy.ToolCall) tools.Result {
+		lookups.Add(1)
+		return tools.Ok(word)
+	})
+
+	env := testEnv(t)
+	sa, agent := testSessionAgent(env, languageModel, nil, "You are a test assistant.", lookup)
+	sess, err := env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	res, err := sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: prompt})
+	require.NoError(t, err)
+	return res.Response.Content.Text(), int(lookups.Load())
+}
+
 func TestResponsesContinuationSendsOnlyNewInputWithinATurn(t *testing.T) {
 	t.Parallel()
 
@@ -136,18 +158,9 @@ func TestResponsesContinuationSendsOnlyNewInputWithinATurn(t *testing.T) {
 	languageModel, err := provider.LanguageModel(t.Context(), "m")
 	require.NoError(t, err)
 
-	type lookupInput struct{}
-	lookup := tools.NewTool("lookup", "Looks something up.", func(context.Context, lookupInput, fantasy.ToolCall) tools.Result {
-		return tools.Ok("found")
-	})
-
-	env := testEnv(t)
-	sa, agent := testSessionAgent(env, languageModel, nil, "system", lookup)
-	sess, err := env.sessions.Create(t.Context(), "session")
-	require.NoError(t, err)
-	res, err := sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: "go"})
-	require.NoError(t, err)
-	require.Equal(t, "done", res.Response.Content.Text())
+	reply, lookups := runLookupTurn(t, languageModel, "go", "found")
+	require.Equal(t, "done", reply)
+	require.Equal(t, 1, lookups)
 
 	bodies := server.recordedBodies()
 	require.Len(t, bodies, 2)

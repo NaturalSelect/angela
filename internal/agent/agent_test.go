@@ -29,6 +29,11 @@ import (
 func TestMain(m *testing.M) {
 	slog.SetLogLoggerLevel(slog.LevelError)
 
+	if err := redirectRecordingTraffic(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
 	// Isolate the global config layer for the whole package. config.Init
 	// merges it underneath the project config the fixtures write, so a
 	// developer's or CI runner's own angela.json — a denied tool entry

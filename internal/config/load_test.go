@@ -1124,7 +1124,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 					BaseURL: server.URL + "/v1",
 					Type:    "litellm",
 					Models: []ProviderModel{
-						{Model: catwalk.Model{ID: "existing-model", Name: "My Custom Name", ContextWindow: 200000}, UseResponses: new(true)},
+						{Model: catwalk.Model{ID: "existing-model", Name: "My Custom Name", ContextWindow: 200000}, UseResponses: new(true), ResponsesContinuation: ResponsesContinuationHTTP},
 						{Model: catwalk.Model{ID: "chat"}, UseResponses: new(false)},
 					},
 					AutoDiscoverModels: &discoverTrue,
@@ -1148,6 +1148,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		require.Equal(t, "My Custom Name", p.Models[0].Name)
 		require.Equal(t, int64(200000), p.Models[0].ContextWindow)
 		assert.Equal(t, new(true), p.Models[0].UseResponses)
+		assert.Equal(t, ResponsesContinuationHTTP, p.Models[0].ResponsesContinuation)
 		assert.Equal(t, new(false), p.Models[1].UseResponses)
 		require.Equal(t, int64(8192), p.Models[1].ContextWindow)
 		require.Equal(t, 2.0, p.Models[1].CostPer1MIn)
@@ -1155,6 +1156,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		// Discovered model is appended.
 		require.Equal(t, "discovered-model", p.Models[2].ID)
 		require.Nil(t, p.Models[2].UseResponses)
+		require.Empty(t, p.Models[2].ResponsesContinuation)
 	})
 
 	t.Run("custom provider with models and no discover_models uses only listed models", func(t *testing.T) {

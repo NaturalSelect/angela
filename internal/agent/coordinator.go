@@ -253,6 +253,10 @@ type coordinator struct {
 	// session. The zero value is ready to use.
 	titles titleClaims
 
+	// providers keeps the providers whose Responses continuation state has
+	// to outlive a turn. The zero value is ready to use.
+	providers providerCache
+
 	// NOTE: Nil only in test struct literals; NewCoordinator always sets it.
 	skills       *skills.Manager
 	skillTracker *skills.Tracker

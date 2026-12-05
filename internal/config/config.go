@@ -187,6 +187,10 @@ type ProviderConfig struct {
 	// from its ID, which only recognizes OpenAI's own names and so
 	// misses gateway aliases that do speak one API or the other.
 	UseResponses *bool `json:"use_responses,omitempty" jsonschema:"description=Force the OpenAI Responses API on or off for this provider; unset picks per model from its ID"`
+	// ResponsesContinuation makes follow-up Responses API calls send only
+	// their new input. It applies to the models of this provider that use
+	// the Responses API.
+	ResponsesContinuation ResponsesContinuation `json:"responses_continuation,omitempty" jsonschema:"description=Send OpenAI Responses API follow-ups as new input only; http continues server-stored responses and websocket continues on a WebSocket connection; off or unset sends the full history; only for openai and openai-compat providers and not copilot,enum=http,enum=websocket,enum=off"`
 	// The provider's API key.
 	APIKey string `json:"api_key,omitempty" jsonschema:"description=API key for authentication with the provider,example=$OPENAI_API_KEY"`
 	// The original API key template before resolution (for re-resolution on auth errors).
@@ -261,6 +265,11 @@ type ProviderModel struct {
 	// model only. Left unset, the provider setting and ID-based
 	// defaults apply in the usual order.
 	UseResponses *bool `json:"use_responses,omitempty" jsonschema:"description=Force the OpenAI Responses API on or off for this model only"`
+
+	// ResponsesContinuation overrides the provider-level
+	// responses_continuation for this model only. "off" turns off what the
+	// provider turned on.
+	ResponsesContinuation ResponsesContinuation `json:"responses_continuation,omitempty" jsonschema:"description=Send OpenAI Responses API follow-ups as new input only for this model; overrides the provider-level setting,enum=http,enum=websocket,enum=off"`
 
 	AnthropicBeta *AnthropicBeta `json:"anthropic_beta,omitempty" jsonschema:"description=anthropic-beta header values to force on or off for this model only"`
 

@@ -50,9 +50,10 @@ func TestProviderModelJSON_RoundTripKeepsEveryField(t *testing.T) {
 			DefaultReasoningEffort: "high",
 			SupportsImages:         true,
 		},
-		Think:        true,
-		UseResponses: &useResponses,
-		Variants:     map[string]SelectedModelOverride{"quick": {ReasoningEffort: &effort}},
+		Think:                 true,
+		UseResponses:          &useResponses,
+		ResponsesContinuation: ResponsesContinuationWebSocket,
+		Variants:              map[string]SelectedModelOverride{"quick": {ReasoningEffort: &effort}},
 	}
 
 	out, err := json.Marshal(want)
@@ -61,6 +62,28 @@ func TestProviderModelJSON_RoundTripKeepsEveryField(t *testing.T) {
 	var got ProviderModel
 	require.NoError(t, json.Unmarshal(out, &got))
 	require.Equal(t, want, got)
+}
+
+func TestLoadFromBytesReadsResponsesContinuationOnBothLevels(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := loadFromBytes([][]byte{[]byte(`{
+		"providers": {"acme": {
+			"type": "openai",
+			"responses_continuation": "http",
+			"models": [
+				{"id": "inherits"},
+				{"id": "overrides", "responses_continuation": "off"}
+			]
+		}}
+	}`)})
+	require.NoError(t, err)
+
+	provider, ok := cfg.Providers.Get("acme")
+	require.True(t, ok)
+	require.Equal(t, ResponsesContinuationHTTP, provider.ResponsesContinuation)
+	require.Equal(t, ResponsesContinuation(""), provider.Models[0].ResponsesContinuation)
+	require.Equal(t, ResponsesContinuationOff, provider.Models[1].ResponsesContinuation)
 }
 
 func TestProviderModelJSON_RejectsRenamedKeys(t *testing.T) {

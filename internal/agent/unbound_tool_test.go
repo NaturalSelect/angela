@@ -80,7 +80,7 @@ func TestBindToolsRefusesFormalOnlyTools(t *testing.T) {
 	require.Equal(t, b.Info(), bound[1].Info(),
 		"the definition sent to the provider must match the formal tool's, or the tools block stops being cached")
 
-	opts := (&sessionAgent{}).getCacheControlOptions()
+	opts := (&sessionAgent{}).getCacheControlOptions("")
 	bound[1].SetProviderOptions(opts)
 	require.Equal(t, opts, b.ProviderOptions())
 	require.Equal(t, opts, bound[1].ProviderOptions())

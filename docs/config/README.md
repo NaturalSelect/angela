@@ -223,6 +223,25 @@ A few less common fields are not in the example:
   - A provider that has it set is kept between turns, so its continuation and
     connections survive. A change to the key, URL, headers or either setting
     builds a new one.
+- `prompt_cache_ttl` sets how long the prompt cache entries Angela writes
+  live: `5m` or `1h`. It exists on providers and on individual models, and a
+  model's value overrides its provider's. `5m` is the API default and leaves
+  the requests as they are, and so does leaving it unset.
+  - `1h` puts a one hour lifetime on every cache breakpoint, so coming back
+    after more than five minutes still reads from the cache. Each token written
+    costs twice the base input price instead of 1.25 times, and Angela prices
+    it as twice `cost_per_1m_in`. A cost that OpenRouter reports itself still
+    wins.
+  - It applies to `anthropic`, `bedrock`, `google-vertex`, `openrouter` and
+    `vercel` providers, and needs no beta. Every other type, and the opencode
+    route to Anthropic models, ignores it with a warning.
+  - A gateway that drops the `ttl` field writes five minute entries without an
+    error, and Angela still prices them at the one hour rate.
+  - Changing it in the middle of a session rewrites the cache once. With
+    `continuation` on for `anthropic`, the next request also sends the full
+    history again.
+  - `ANGELA_DISABLE_ANTHROPIC_CACHE` turns off all cache breakpoints, and with
+    them this setting.
 - `aws_auth_refresh` is a shell command run when Bedrock credentials expire.
 - `oauth` holds a token that Angela stores itself, for example after
   `angela login`. Do not write it by hand.

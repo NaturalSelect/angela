@@ -86,6 +86,28 @@ func TestLoadFromBytesReadsContinuationOnBothLevels(t *testing.T) {
 	require.Equal(t, ContinuationOff, provider.Models[1].Continuation)
 }
 
+func TestLoadFromBytesReadsPromptCacheTTLOnBothLevels(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := loadFromBytes([][]byte{[]byte(`{
+		"providers": {"acme": {
+			"type": "anthropic",
+			"prompt_cache_ttl": "1h",
+			"models": [
+				{"id": "inherits"},
+				{"id": "overrides", "prompt_cache_ttl": "5m"}
+			]
+		}}
+	}`)})
+	require.NoError(t, err)
+
+	provider, ok := cfg.Providers.Get("acme")
+	require.True(t, ok)
+	require.Equal(t, PromptCacheTTL1h, provider.PromptCacheTTL)
+	require.Equal(t, PromptCacheTTL(""), provider.Models[0].PromptCacheTTL)
+	require.Equal(t, PromptCacheTTL5m, provider.Models[1].PromptCacheTTL)
+}
+
 func TestProviderModelJSON_RejectsRenamedKeys(t *testing.T) {
 	t.Parallel()
 

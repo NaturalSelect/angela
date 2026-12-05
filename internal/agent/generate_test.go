@@ -1,13 +1,17 @@
 package agent
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
+	"charm.land/fantasy"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 // newGenerateTestCoordinator builds a coordinator with just enough
@@ -271,4 +275,44 @@ func TestWriteNewFileAtomicFailsWhenDirectoryDoesNotExist(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing-dir", "file.md")
 	err := writeNewFileAtomic(path, []byte("content"))
 	require.ErrorContains(t, err, "create temp agent file")
+}
+
+// TestGenerateObjectWithDeadlineBoundsTheCall pins that a non-streaming
+// structured-output call carries a deadline, so a connection that dies
+// without an error cannot hang it until the user cancels.
+func TestGenerateObjectWithDeadlineBoundsTheCall(t *testing.T) {
+	t.Parallel()
+
+	var deadline time.Time
+	var hasDeadline bool
+	model := newMockLanguageModel(t)
+	model.EXPECT().GenerateObject(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(ctx context.Context, _ fantasy.ObjectCall) (*fantasy.ObjectResponse, error) {
+			deadline, hasDeadline = ctx.Deadline()
+			return &fantasy.ObjectResponse{}, nil
+		})
+
+	_, err := generateObjectWithDeadline(t.Context(), model, fantasy.ObjectCall{})
+	require.NoError(t, err)
+
+	require.True(t, hasDeadline, "the call has no deadline")
+	require.InDelta(t, generateObjectTimeout.Seconds(), time.Until(deadline).Seconds(), 10)
+}
+
+// TestGenerateObjectWithDeadlineStillHonorsTheCallersCancellation pins
+// that the deadline does not replace the caller's own context.
+func TestGenerateObjectWithDeadlineStillHonorsTheCallersCancellation(t *testing.T) {
+	t.Parallel()
+
+	model := newMockLanguageModel(t)
+	model.EXPECT().GenerateObject(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(ctx context.Context, _ fantasy.ObjectCall) (*fantasy.ObjectResponse, error) {
+			<-ctx.Done()
+			return nil, context.Cause(ctx)
+		})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := generateObjectWithDeadline(ctx, model, fantasy.ObjectCall{})
+	require.ErrorIs(t, err, context.Canceled)
 }

@@ -181,7 +181,7 @@ func TestAnthropicBearerAuthIsClientLocal(t *testing.T) {
 		{"explicit", "Bearer explicit-key", "Bearer explicit-key"},
 		{string(catwalk.InferenceProviderMiniMax), "minimax-key", "Bearer minimax-key"},
 		{string(catwalk.InferenceProviderMiniMaxChina), "china-key", "Bearer china-key"},
-		{"ordinary", "", ""},
+		{"ordinary", "", "Bearer " + envKey},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			headers := make(chan http.Header, 1)
@@ -199,11 +199,7 @@ func TestAnthropicBearerAuthIsClientLocal(t *testing.T) {
 			require.NoError(t, err)
 			got := <-headers
 			require.Equal(t, tc.authorization, got.Get("Authorization"))
-			if tc.authorization != "" {
-				require.NotContains(t, got, "X-Api-Key")
-			} else {
-				require.Equal(t, envKey, got.Get("X-Api-Key"))
-			}
+			require.NotContains(t, got, "X-Api-Key")
 			require.Equal(t, envKey, os.Getenv("ANTHROPIC_API_KEY"))
 		})
 	}

@@ -234,27 +234,6 @@ func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent,
 	return resolved, nil
 }
 
-// anthropicBearerTransport removes the API key the SDK adds from the
-// environment. Bearer providers must send only their own credentials.
-type anthropicBearerTransport struct {
-	next http.RoundTripper
-}
-
-func (t anthropicBearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req = req.Clone(req.Context())
-	req.Header.Del("X-Api-Key")
-	return t.next.RoundTrip(req)
-}
-
-func hasHeader(headers map[string]string, name string) bool {
-	for key := range headers {
-		if strings.EqualFold(key, name) {
-			return true
-		}
-	}
-	return false
-}
-
 func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, compression *config.RequestCompression, continuation config.Continuation) (fantasy.Provider, error) {
 	var opts []anthropic.Option
 	var bearer string
@@ -272,9 +251,6 @@ func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map
 	if bearer != "" {
 		headers["Authorization"] = bearer
 	}
-	// NOTE: A header the user set explicitly already replaces the one the SDK
-	// takes from the environment, so only the environment's key is stripped.
-	stripEnvKey := bearer != "" && !hasHeader(headers, "X-Api-Key")
 	if len(headers) > 0 {
 		opts = append(opts, anthropic.WithHeaders(headers))
 	}
@@ -286,9 +262,6 @@ func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map
 	httpClient := log.NewIdleTimeoutClient()
 	if f.cfg.Config().Options.Debug {
 		httpClient = log.NewHTTPClient()
-	}
-	if stripEnvKey {
-		httpClient.Transport = anthropicBearerTransport{next: httpClient.Transport}
 	}
 	opts = append(opts, anthropic.WithHTTPClient(httpClient))
 

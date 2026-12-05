@@ -190,7 +190,7 @@ type ProviderConfig struct {
 	// Continuation makes follow-up calls send only their new input. It
 	// applies to the models of this provider that use the Responses API,
 	// and to every model of an anthropic provider.
-	Continuation Continuation `json:"continuation,omitempty" jsonschema:"description=Send follow-ups as new input only; http continues server-stored Responses API responses or Anthropic message threads and websocket continues Responses API calls on a WebSocket connection; off or unset sends the full history; only for openai and openai-compat providers that use the Responses API and for anthropic providers, not copilot,enum=http,enum=websocket,enum=off"`
+	Continuation Continuation `json:"continuation,omitempty" jsonschema:"description=Send follow-ups as new input only; http continues server-stored Responses API responses or Anthropic message threads and websocket continues Responses API calls on a WebSocket connection; off or unset sends the full history; only for openai and openai-compat providers that use the Responses API and for anthropic providers\\, not copilot,enum=http,enum=websocket,enum=off"`
 	// PromptCacheTTL sets how long the prompt cache entries Angela writes
 	// live, for the provider types whose requests carry cache breakpoints
 	// in the Anthropic format.
@@ -686,6 +686,32 @@ func (c *Config) ValidateOptions() error {
 	}
 	if c.Options != nil && c.Options.CommitDiffRunes != nil && *c.Options.CommitDiffRunes < 1 {
 		return fmt.Errorf("options.commit_diff_runes must be positive, got %d", *c.Options.CommitDiffRunes)
+	}
+	return nil
+}
+
+// ValidateProviders rejects a continuation or prompt_cache_ttl value that
+// names no setting, so a typo fails at load time on every provider type
+// instead of only where the setting would have been used.
+func (c *Config) ValidateProviders() error {
+	if c.Providers == nil {
+		return nil
+	}
+	for id, provider := range c.Providers.Seq2() {
+		if !provider.Continuation.Valid() {
+			return fmt.Errorf("provider %q: continuation %q must be http, websocket or off", id, provider.Continuation)
+		}
+		if !provider.PromptCacheTTL.Valid() {
+			return fmt.Errorf("provider %q: prompt_cache_ttl %q must be 5m or 1h", id, provider.PromptCacheTTL)
+		}
+		for _, model := range provider.Models {
+			if !model.Continuation.Valid() {
+				return fmt.Errorf("provider %q model %q: continuation %q must be http, websocket or off", id, model.ID, model.Continuation)
+			}
+			if !model.PromptCacheTTL.Valid() {
+				return fmt.Errorf("provider %q model %q: prompt_cache_ttl %q must be 5m or 1h", id, model.ID, model.PromptCacheTTL)
+			}
+		}
 	}
 	return nil
 }

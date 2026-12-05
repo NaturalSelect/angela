@@ -25,9 +25,17 @@ func NewClient(opts Options) *http.Client {
 		timeout = DefaultTimeout
 	}
 
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := cloneTransport(http.DefaultTransport)
 	transport.MaxIdleConns = 100
 	transport.MaxIdleConnsPerHost = 10
 	transport.IdleConnTimeout = idleConnTimeout
 	return &http.Client{Timeout: timeout, Transport: transport}
+}
+
+// NOTE: Tests swap http.DefaultTransport for a wrapper, which has no settings to copy.
+func cloneTransport(base http.RoundTripper) *http.Transport {
+	if transport, ok := base.(*http.Transport); ok {
+		return transport.Clone()
+	}
+	return &http.Transport{Proxy: http.ProxyFromEnvironment}
 }

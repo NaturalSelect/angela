@@ -118,6 +118,60 @@ func TestContinuationFor(t *testing.T) {
 			model:    config.ProviderModel{Model: catwalk.Model{ID: "m"}},
 			want:     "stored",
 		},
+		{
+			name: "openai with store off keeps the full history",
+			provider: config.ProviderConfig{
+				Type: openai.Name, UseResponses: new(true), Continuation: config.ContinuationHTTP,
+				ProviderOptions: map[string]any{"store": false},
+			},
+			model: config.ProviderModel{Model: catwalk.Model{ID: "m"}},
+			want:  "",
+		},
+		{
+			name: "openai-compat with store off keeps the full history",
+			provider: config.ProviderConfig{
+				ID: "gateway", Type: openaicompat.Name, UseResponses: new(true), Continuation: config.ContinuationHTTP,
+				ProviderOptions: map[string]any{"store": false},
+			},
+			model: config.ProviderModel{Model: catwalk.Model{ID: "m"}},
+			want:  "",
+		},
+		{
+			name:     "a known custom provider honors store off set on the model",
+			provider: config.ProviderConfig{ID: "proxy", Type: "litellm", UseResponses: new(true), Continuation: config.ContinuationHTTP},
+			model: config.ProviderModel{Model: catwalk.Model{
+				ID:      "m",
+				Options: catwalk.ModelOptions{ProviderOptions: map[string]any{"store": false}},
+			}},
+			want: "",
+		},
+		{
+			name: "store on keeps http continuation",
+			provider: config.ProviderConfig{
+				ID: "gateway", Type: openaicompat.Name, UseResponses: new(true), Continuation: config.ContinuationHTTP,
+				ProviderOptions: map[string]any{"store": true},
+			},
+			model: config.ProviderModel{Model: catwalk.Model{ID: "m"}},
+			want:  config.ContinuationHTTP,
+		},
+		{
+			name: "websocket continues with store off",
+			provider: config.ProviderConfig{
+				ID: "gateway", Type: openaicompat.Name, UseResponses: new(true), Continuation: config.ContinuationWebSocket,
+				ProviderOptions: map[string]any{"store": false},
+			},
+			model: config.ProviderModel{Model: catwalk.Model{ID: "m"}},
+			want:  config.ContinuationWebSocket,
+		},
+		{
+			name: "store off does not touch anthropic message threads",
+			provider: config.ProviderConfig{
+				Type: anthropic.Name, Continuation: config.ContinuationHTTP,
+				ProviderOptions: map[string]any{"store": false},
+			},
+			model: config.ProviderModel{Model: catwalk.Model{ID: "m"}},
+			want:  config.ContinuationHTTP,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

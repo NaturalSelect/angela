@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"log/slog"
 	"os"
 	"strconv"
 
@@ -91,7 +90,7 @@ func promptCacheTTLFor(providerCfg config.ProviderConfig, model config.ProviderM
 	case catwalk.TypeAnthropic, catwalk.TypeBedrock, catwalk.TypeVertexAI, catwalk.TypeOpenRouter, catwalk.TypeVercel:
 		return anthropic.CacheTTL1h, nil
 	}
-	slog.Warn("Ignoring prompt_cache_ttl for provider", "provider", providerCfg.ID, "type", providerCfg.Type)
+	warnings.warn("Ignoring prompt_cache_ttl for provider", "provider", providerCfg.ID, "type", providerCfg.Type)
 	return "", nil
 }
 

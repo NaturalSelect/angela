@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/stretchr/testify/require"
@@ -119,6 +120,24 @@ func anthropicTextEvents(messageID, text string) []anthropicStreamEvent {
 	)
 }
 
+// anthropicLookupModel builds the model of an Anthropic provider that talks
+// to server, through the same builder a turn uses, and the cache TTL the
+// model resolves to.
+func anthropicLookupModel(t *testing.T, server *fakeAnthropicServer, providerCfg config.ProviderConfig, model config.ProviderModel) (fantasy.LanguageModel, anthropic.CacheTTL) {
+	t.Helper()
+
+	providerCfg.ID, providerCfg.Type = "gateway", anthropic.Name
+	providerCfg.APIKey, providerCfg.BaseURL = "test-key", server.server.URL
+
+	provider, err := newModelPrefTestCoordinator(t, nil).models().buildProvider(providerCfg, model, false, false)
+	require.NoError(t, err)
+	languageModel, err := provider.LanguageModel(t.Context(), "m")
+	require.NoError(t, err)
+	ttl, err := promptCacheTTLFor(providerCfg, model)
+	require.NoError(t, err)
+	return languageModel, ttl
+}
+
 // runAnthropicLookupTurn runs one lookup turn against a fake server that
 // calls the tool once and then answers "done", and returns the server.
 func runAnthropicLookupTurn(t *testing.T, providerCfg config.ProviderConfig, model config.ProviderModel) *fakeAnthropicServer {
@@ -129,15 +148,7 @@ func runAnthropicLookupTurn(t *testing.T, providerCfg config.ProviderConfig, mod
 		anthropicToolUseEvents("msg_1", "toolu_1", "lookup", `{}`),
 		anthropicTextEvents("msg_2", "done"),
 	)
-	providerCfg.ID, providerCfg.Type = "gateway", anthropic.Name
-	providerCfg.APIKey, providerCfg.BaseURL = "test-key", server.server.URL
-
-	provider, err := newModelPrefTestCoordinator(t, nil).models().buildProvider(providerCfg, model, false, false)
-	require.NoError(t, err)
-	languageModel, err := provider.LanguageModel(t.Context(), "m")
-	require.NoError(t, err)
-	ttl, err := promptCacheTTLFor(providerCfg, model)
-	require.NoError(t, err)
+	languageModel, ttl := anthropicLookupModel(t, server, providerCfg, model)
 
 	reply, lookups := runLookupTurnWithCacheTTL(t, languageModel, ttl, "go", "found")
 	require.Equal(t, "done", reply)

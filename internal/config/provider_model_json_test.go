@@ -108,6 +108,65 @@ func TestLoadFromBytesReadsPromptCacheTTLOnBothLevels(t *testing.T) {
 	require.Equal(t, PromptCacheTTL5m, provider.Models[1].PromptCacheTTL)
 }
 
+func TestValidateProvidersRejectsUnknownContinuationAndPromptCacheTTL(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		payload string
+		message string
+	}{
+		{
+			name:    "provider continuation",
+			payload: `{"providers": {"acme": {"type": "azure", "continuation": "websockets"}}}`,
+			message: `provider "acme": continuation "websockets" must be http, websocket or off`,
+		},
+		{
+			name:    "provider prompt_cache_ttl",
+			payload: `{"providers": {"acme": {"type": "openai", "prompt_cache_ttl": "1H"}}}`,
+			message: `provider "acme": prompt_cache_ttl "1H" must be 5m or 1h`,
+		},
+		{
+			name:    "model continuation",
+			payload: `{"providers": {"acme": {"models": [{"id": "m", "continuation": "stored"}]}}}`,
+			message: `provider "acme" model "m": continuation "stored" must be http, websocket or off`,
+		},
+		{
+			name:    "model prompt_cache_ttl",
+			payload: `{"providers": {"acme": {"models": [{"id": "m", "prompt_cache_ttl": "2h"}]}}}`,
+			message: `provider "acme" model "m": prompt_cache_ttl "2h" must be 5m or 1h`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := loadFromBytes([][]byte{[]byte(tt.payload)})
+			require.NoError(t, err)
+			require.ErrorContains(t, cfg.ValidateProviders(), tt.message)
+		})
+	}
+}
+
+func TestValidateProvidersAcceptsEverySetting(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := loadFromBytes([][]byte{[]byte(`{
+		"providers": {"acme": {
+			"type": "anthropic",
+			"continuation": "websocket",
+			"prompt_cache_ttl": "1h",
+			"models": [
+				{"id": "unset"},
+				{"id": "off", "continuation": "off", "prompt_cache_ttl": "5m"},
+				{"id": "http", "continuation": "http"}
+			]
+		}}
+	}`)})
+	require.NoError(t, err)
+	require.NoError(t, cfg.ValidateProviders())
+}
+
 func TestProviderModelJSON_RejectsRenamedKeys(t *testing.T) {
 	t.Parallel()
 

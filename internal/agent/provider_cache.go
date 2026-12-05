@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"log/slog"
 	"sync"
 
 	"charm.land/fantasy"
@@ -36,6 +37,9 @@ func (c *providerCache) getOrBuild(key providerCacheKey, fingerprint string, bui
 
 	if cached, ok := c.entries[key]; ok && cached.fingerprint == fingerprint {
 		return cached.provider, nil
+	} else if ok {
+		// NOTE: A key or URL that changes every turn, such as a rotating token, lands here each time and so never continues.
+		slog.Debug("Replacing cached provider", "provider", key.providerID, "model", key.modelID)
 	}
 
 	provider, err := build()

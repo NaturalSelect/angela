@@ -77,11 +77,12 @@ func TestRewriteTransportRedirectsOnlyTheRecordedBaseURL(t *testing.T) {
 			t.Parallel()
 
 			transport, next := newRewriteTransport(t, tt.target)
-			req, err := http.NewRequest(http.MethodPost, tt.request, http.NoBody)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, tt.request, http.NoBody)
 			require.NoError(t, err)
 
-			_, err = transport.RoundTrip(req)
+			resp, err := transport.RoundTrip(req)
 			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
 
 			require.Equal(t, tt.wantURL, next.got.URL.String())
 			require.Equal(t, tt.wantHost, next.got.Host)

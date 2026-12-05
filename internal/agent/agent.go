@@ -53,6 +53,9 @@ const (
 	// 5+10+20+40+80 = 155s before the error reaches the user.
 	streamMaxRetries = 5
 
+	// NOTE: Matches Cloudflare's idle-connection timeout, after which a silent stream is dead.
+	streamIdleTimeout = 2 * time.Minute
+
 	// summaryMaxAttempts bounds how many times Summarize asks the compact
 	// agent for a summary when its answer comes back without the
 	// <summary> wrapper. The provider-level retries above never see
@@ -166,6 +169,7 @@ func newRequestAgent(r resolvedAgent, bound []fantasy.AgentTool, opts ...fantasy
 		fantasy.WithTools(bound...),
 		fantasy.WithMaxParallelToolCalls(r.MaxParallelToolCalls),
 		fantasy.WithUserAgent(userAgent),
+		fantasy.WithStreamIdleTimeout(streamIdleTimeout),
 	}, opts...)...)
 }
 

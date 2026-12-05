@@ -303,6 +303,7 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPr
 		fantasy.WithSystemPrompt(systemPrompt+"\n /no_think"),
 		fantasy.WithMaxOutputTokens(titleMaxTokens(active.Agent, model)),
 		fantasy.WithUserAgent(userAgent),
+		fantasy.WithStreamIdleTimeout(streamIdleTimeout),
 	)
 	resp, err := agent.Stream(ctx, streamCall)
 	if err != nil {

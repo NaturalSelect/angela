@@ -21,7 +21,7 @@ func NewClient(isSubAgent, debug bool) *http.Client {
 		Transport: &initiatorTransport{
 			debug:      debug,
 			isSubAgent: isSubAgent,
-			transport:  log.NewIdleTimeoutTransport(),
+			transport:  http.DefaultTransport,
 		},
 	}
 }
@@ -29,9 +29,9 @@ func NewClient(isSubAgent, debug bool) *http.Client {
 type initiatorTransport struct {
 	debug      bool
 	isSubAgent bool
-	// transport is built once and reused across requests so connections
-	// stay pooled, instead of paying a fresh dial (and losing keep-alive)
-	// on every call.
+	// transport is reused across requests so connections stay pooled,
+	// instead of paying a fresh dial (and losing keep-alive) on every
+	// call.
 	transport http.RoundTripper
 }
 

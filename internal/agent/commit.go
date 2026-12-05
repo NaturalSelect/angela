@@ -61,6 +61,7 @@ func (c *coordinator) GenerateCommitMessage(ctx context.Context, sessionID, diff
 		fantasy.WithSystemPrompt(systemPrompt),
 		fantasy.WithMaxOutputTokens(titleMaxTokens(active.Agent, model)),
 		fantasy.WithUserAgent(userAgent),
+		fantasy.WithStreamIdleTimeout(streamIdleTimeout),
 	)
 	resp, err := agent.Stream(ctx, fantasy.AgentStreamCall{
 		Prompt:  fmt.Sprintf("Write a commit message for the following staged changes (git diff --cached):\n\n%s", diff),

@@ -56,8 +56,8 @@ github.com/MakeNowJust/heredoc v1.0.0 h1:cXCdzVdstXyiTqTvfqk9SDHpKNjxuom+DOlyEeQ
 github.com/MakeNowJust/heredoc v1.0.0/go.mod h1:mG5amYoWBHf8vpLOuehzbGGw0EHxpZZ6lCpQ4fNJ8LE=
 github.com/Microsoft/go-winio v0.6.2 h1:F2VQgta7ecxGYO8k3ZZz3RS8fVIXVxONVUPlNERoyfY=
 github.com/Microsoft/go-winio v0.6.2/go.mod h1:yd8OoFMLzJbo9gZq8j5qaps8bJ9aShtEA8Ipt1oGCvU=
-github.com/NaturalSelect/fantasy v0.0.0-20261205202132-4a2a707347eb h1:UnMRRlIc4q1+Y5RJ9LiejZHKFA15tpXW7U3TH2odQrg=
-github.com/NaturalSelect/fantasy v0.0.0-20261205202132-4a2a707347eb/go.mod h1:JgaLekzZ29lyH+NYkHd+4/Eb/5+f24J7GiXMTyXvCcA=
+github.com/NaturalSelect/fantasy v0.0.0-20261205223453-d3a23106755f h1:WSCMgOkT/+Q4/BdxDbDOMyXZWTro8pH9RyQ4KbbCmxk=
+github.com/NaturalSelect/fantasy v0.0.0-20261205223453-d3a23106755f/go.mod h1:JgaLekzZ29lyH+NYkHd+4/Eb/5+f24J7GiXMTyXvCcA=
 github.com/ProtonMail/go-crypto v1.4.1 h1:9RfcZHqEQUvP8RzecWEUafnZVtEvrBVL9BiF67IQOfM=
 github.com/ProtonMail/go-crypto v1.4.1/go.mod h1:e1OaTyu5SYVrO9gKOEhTc+5UcXtTUa+P3uLudwcgPqo=
 github.com/PuerkitoBio/goquery v1.9.2/go.mod h1:GHPCaP0ODyyxqcNoFGYlAprUFH81NuRPd0GX3Zu2Mvk=

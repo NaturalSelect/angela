@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -61,40 +62,64 @@ func (h *HTTPRoundTripLogger) RoundTrip(req *http.Request) (*http.Response, erro
 		return resp, err
 	}
 
-	if resp.StatusCode == http.StatusSwitchingProtocols {
-		// NOTE: An upgraded body is the live connection and must reach the caller unread.
-		logResponse(req, resp, nil, duration)
-		return resp, nil
+	logResponse(req, resp, duration)
+	// NOTE: An upgraded body is the live connection and must reach the caller unread.
+	if resp.StatusCode != http.StatusSwitchingProtocols && resp.Body != nil && slog.Default().Enabled(req.Context(), slog.LevelDebug) {
+		resp.Body = &loggedBody{ReadCloser: resp.Body, req: req}
 	}
-
-	save, resp.Body, err = drainBody(resp.Body)
-	if err != nil {
-		slog.Error("Failed to drain response body", "error", err)
-		return resp, err
-	}
-	logResponse(req, resp, save, duration)
 	return resp, nil
 }
 
-// logResponse logs a response at debug level. A nil body leaves the body out.
-func logResponse(req *http.Request, resp *http.Response, body io.ReadCloser, duration time.Duration) {
+// logResponse logs the status and headers of a response at debug level.
+func logResponse(req *http.Request, resp *http.Response, duration time.Duration) {
 	if !slog.Default().Enabled(req.Context(), slog.LevelDebug) {
 		return
 	}
-	attrs := []any{
+	slog.Debug(
+		"HTTP Response",
 		"status_code", resp.StatusCode,
 		"status", resp.Status,
 		"headers", formatHeaders(resp.Header),
-	}
-	if body != nil {
-		attrs = append(attrs, "body", bodyToString(body))
-	}
-	attrs = append(
-		attrs,
 		"content_length", resp.ContentLength,
 		"duration_ms", duration.Milliseconds(),
 	)
-	slog.Debug("HTTP Response", attrs...)
+}
+
+// loggedBody passes the bytes through as they arrive and logs them once the
+// caller closes the body.
+// NOTE: Reading ahead would hold back a streaming response, so its watchdogs would see no data.
+type loggedBody struct {
+	io.ReadCloser
+	req *http.Request
+
+	mu      sync.Mutex
+	seen    bytes.Buffer
+	logOnce sync.Once
+}
+
+func (b *loggedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.mu.Lock()
+	b.seen.Write(p[:n])
+	b.mu.Unlock()
+	return n, err
+}
+
+func (b *loggedBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.logOnce.Do(b.log)
+	return err
+}
+
+func (b *loggedBody) log() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	slog.Debug(
+		"HTTP Response Body",
+		"method", b.req.Method,
+		"url", b.req.URL,
+		"body", bodyToString(io.NopCloser(bytes.NewReader(b.seen.Bytes()))),
+	)
 }
 
 // requestBodyForLog logs an encoded request body as its size, since the

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -175,4 +176,67 @@ func TestHTTPRoundTripLoggerPassesAnUpgradedConnectionThrough(t *testing.T) {
 
 	require.Contains(t, logs.String(), "status_code=101")
 	require.Contains(t, logs.String(), "X-Handshake")
+}
+
+// TestHTTPRoundTripLoggerStreamsTheResponseBody is not parallel because it
+// swaps the default logger.
+func TestHTTPRoundTripLoggerStreamsTheResponseBody(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: first\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, "data: last\n\n")
+	}))
+	t.Cleanup(server.Close)
+	var releaseOnce sync.Once
+	releaseServer := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseServer)
+
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+
+	type outcome struct {
+		resp *http.Response
+		err  error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		resp, err := NewHTTPClient().Do(req)
+		done <- outcome{resp, err}
+	}()
+	var got outcome
+	select {
+	case got = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("The response never arrived, so its body is being read to the end before the caller sees it")
+	}
+	require.NoError(t, got.err)
+	body := got.resp.Body
+
+	first := make([]byte, len("data: first\n\n"))
+	_, err = io.ReadFull(body, first)
+	require.NoError(t, err)
+	require.Equal(t, "data: first\n\n", string(first))
+	require.Contains(t, logs.String(), "status_code=200", "The headers should be logged without waiting for the body")
+	require.NotContains(t, logs.String(), "data: first", "The body is logged once the caller is done with it")
+
+	releaseServer()
+	rest, err := io.ReadAll(body)
+	require.NoError(t, err)
+	require.Equal(t, "data: last\n\n", string(rest))
+	require.NoError(t, body.Close())
+
+	require.Contains(t, logs.String(), "data: first")
+	require.Contains(t, logs.String(), "data: last")
 }

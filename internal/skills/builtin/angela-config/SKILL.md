@@ -90,8 +90,10 @@ the name of the environment variable holding the API key.
 ```
 **Watch out:** `base_url` conventions differ by `type` — `anthropic` wants
 the bare host (no `/v1`); `openai`/`openai-compat`/`openrouter` want the
-full path including `/v1`. GitHub Copilot doesn't take an `api_key` at all —
-send the user to `angela login copilot` instead.
+full path including `/v1`. On `anthropic`, an `api_key` that starts with
+`Bearer ` is sent as `Authorization`, and any other key as `x-api-key`.
+GitHub Copilot doesn't take an `api_key` at all — send the user to
+`angela login copilot` instead.
 **Reference:** `reference/providers.md`
 
 ### Switch the main or chore model
@@ -230,6 +232,9 @@ stays merged in. If unsure which file defines it, check each candidate from
   fields, and permission rule patterns — put anything needing `$(cmd)` in
   the global config instead. See `reference/discovery.md`.
 - A literal `$` in a URL must be escaped as `\$`.
+- Model stream timeouts and retries are fixed. A response that is silent for
+  two minutes is retried and no field changes that, so do not add one. See
+  `reference/providers.md`.
 - `disable_*` options read backwards on purpose: `true` turns the thing
   **off**.
 - A config file edited on disk is not picked up automatically. Run
@@ -242,7 +247,7 @@ stays merged in. If unsure which file defines it, check each candidate from
 | File | Covers |
 | --- | --- |
 | `reference/discovery.md` | Config layering, merge rules, shell expansion, `$schema`, Angela's own env vars |
-| `reference/providers.md` | `providers`, `base_url` conventions, `models`, `variants` |
+| `reference/providers.md` | `providers`, `base_url` conventions, `models`, `variants`, `request_compression`, Anthropic credentials, timeouts and retries |
 | `reference/slots.md` | `slots` |
 | `reference/agents.md` | `agents` |
 | `reference/mcp.md` | `mcp` |

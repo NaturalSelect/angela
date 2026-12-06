@@ -686,6 +686,8 @@ system prompt must be non-empty, and the prompt must parse as a Go template.
 Any of those failures aborts before anything is written to disk, and the file
 is published atomically so a failed write cannot leave a partial agent behind.
 The generated agent always has mode `subagent`; edit the file to change that.
+The model call is not streamed, so it gives up after two minutes in total and
+nothing is written.
 
 ## Agent Configuration Fields
 

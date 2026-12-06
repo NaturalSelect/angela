@@ -109,7 +109,10 @@ internal/
                                     `angela describe` and the TUI `/describe`)
   stagedcommit/                    Git conventions for reading and committing staged changes in the CLI and TUI
   clipboard/                       Cross-platform clipboard read/write (text + PNG)
-  log/                             Structured logging (slog + lumberjack rotation)
+  log/                             Structured logging (slog + lumberjack rotation), plus the debug
+                                    HTTP client that logs model traffic. It passes a response body
+                                    through as it arrives and logs it on close, and it never reads
+                                    a 101 upgrade body, which is a live WebSocket connection
   env/                             Environment variable abstraction (testable)
   home/                            Home directory & XDG config path resolution
   lock/                            Cross-process advisory file locking
@@ -204,6 +207,29 @@ lib/
 - **Install**: `task install` (builds and installs the binary)
 - **Schema**: `task schema` (generates `schema.json` for config validation)
 - **SQLC**: `task sqlc` (regenerates Go code from SQL queries)
+
+### Live model tests
+
+Tests named `TestLive*` in `internal/agent/` call real model endpoints. They
+skip themselves when their variables are unset, so `go test ./...` never needs
+a key. Each endpoint takes a base URL, an API key and an optional model.
+
+| Variables                                                                        | Endpoint                                      |
+| -------------------------------------------------------------------------------- | --------------------------------------------- |
+| `ANGELA_TEST_RESPONSES_BASE_URL`, `ANGELA_TEST_RESPONSES_API_KEY`, `ANGELA_TEST_RESPONSES_MODEL` | An OpenAI Responses API endpoint |
+| `ANGELA_TEST_ANTHROPIC_BASE_URL`, `ANGELA_TEST_ANTHROPIC_API_KEY`, `ANGELA_TEST_ANTHROPIC_MODEL` | An endpoint that accepts the message-threads beta |
+
+- Run them with `go test -count=1 -run '^TestLive' -v ./internal/agent/`. They
+  spend real tokens.
+- `.github/workflows/live.yml` runs them on pushes to main, on manual runs and
+  on non-draft pull requests from this repository. It never runs for forks,
+  and a missing secret fails the job instead of skipping the tests.
+- Keep keys in the git-ignored `.env` and never print them.
+- The VCR cassettes behind `TestCoderAgent` are a separate matter. They replay
+  offline. `scripts/record.sh` re-records them through
+  `ANGELA_TEST_RECORD_API_KEY` and, optionally, `ANGELA_TEST_RECORD_BASE_URL`.
+  Ordinary test runs need neither. Editing a builtin skill's `name` or
+  `description` changes the system prompt and invalidates every cassette.
 
 ## Code Style Guidelines
 

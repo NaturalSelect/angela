@@ -79,7 +79,7 @@ slot's `provider` field references.
 | `options`                                         | object | `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `provider_options` |
 | `think`                                           | bool   | Default thinking mode for Anthropic reasoners |
 | `use_responses`                                   | bool   | Force the OpenAI Responses API on or off for this model only; overrides the provider-level setting |
-| `continuation`                                    | string | `http`, `websocket` or `off`; overrides the provider-level setting for this model only, and `off` turns off what the provider turned on |
+| `continuation`                                    | string | `http`, `websocket` or `off`; overrides the provider-level setting for this model only, and `off` turns off what the provider turned on. It takes effect only when the model uses the Responses API, or on `anthropic` with `http`. A model on chat completions ignores it without a warning, and so does `http` when `provider_options` sets `store` to `false`. To make sure a model gets it, set `use_responses: true` on that model; unset, the model ID decides, and gateway aliases are often not recognized |
 | `prompt_cache_ttl`                                | string | `5m` or `1h`; overrides the provider-level setting for this model only, and `5m` turns off what the provider turned on |
 | `anthropic_beta`                                  | object | Layered over the provider's `anthropic_beta` for this model only |
 | `variants`                                        | object | Named parameter presets, see below           |

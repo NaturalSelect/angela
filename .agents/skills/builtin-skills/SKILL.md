@@ -39,6 +39,17 @@ These are always available without user configuration.
    `internal/skills/skills_test.go` to verify discovery.
 4. Build and test: `go build . && go test ./internal/skills/...`
 
+## Editing an Existing Builtin Skill
+
+- The `name` and `description` of every builtin skill are part of the system
+  prompt of every request. Changing either one invalidates all VCR cassettes
+  behind `TestCoderAgent` at once. A cassette miss does not fail clearly. The
+  test falls through to a live call and hangs until it times out. Re-record
+  with `scripts/record.sh`, which spends real money, so only change them on
+  purpose.
+- The body of `SKILL.md` and the files under `reference/` are not in the
+  prompt. Editing them needs no re-recording.
+
 ## Existing Builtin Skills
 
 | Skill                | Directory                     | Description                                       |

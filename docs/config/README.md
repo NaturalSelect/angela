@@ -217,7 +217,9 @@ A few less common fields are not in the example:
   - `websocket` continues the Responses API over a WebSocket connection with
     `store` off. It does not fall back to HTTP, so the gateway has to support
     it, and `debug` logs only show the handshake. Prefer it for OpenAI itself.
-    `anthropic` has no WebSocket mode and ignores it.
+    `anthropic` has no WebSocket mode and ignores it. An idle connection is
+    kept for about five minutes. After that, or when the server drops it, the
+    next call opens a new connection and sends the full history once.
   - Whenever the history is not a strict extension of the previous call, for
     example after compaction, undo, a model switch or a changed system prompt,
     the full history is sent instead.
@@ -274,6 +276,15 @@ so `base_url` must include it.
 Headers whose value resolves to the empty string are dropped from the
 outgoing request.
 
+For `type: "anthropic"`, the form of `api_key` picks the header. A key that
+starts with `Bearer ` is sent as the `Authorization` header, and so is every
+key of the MiniMax providers. Any other key is sent as `x-api-key`. A
+provider that sets `Authorization` or `x-api-key` in `extra_headers` and has no
+`api_key` sends only those headers. A provider with neither falls back to
+`ANTHROPIC_API_KEY` from the environment and sends it in both `Authorization`
+and `x-api-key`. A provider with a credential of its own never sends the
+environment key.
+
 A model's `variants` are named parameter presets layered over its own
 defaults: each one overrides only the keys it names (`think`,
 `reasoning_effort`, `max_tokens`, `temperature`, `top_p`, `top_k`,
@@ -289,6 +300,26 @@ overrides an earlier one on every key both set, so `["high", "fast"]` and
 `["fast", "high"]` can resolve differently. A name the model does not offer is
 skipped. An agent's `variant` replaces its slot's list instead of extending
 it, and a variant stack picked in the TUI replaces both for that session.
+
+### Timeouts and retries
+
+Angela watches every streamed model response for silence. A response that
+delivers no data for two minutes is canceled and retried like any other
+transient failure, such as a rate limit, a `5xx` answer or a dropped
+connection. The two minutes start when the request is sent, so a model that
+needs longer than that before its first byte is cut off too. Keepalives from
+the server, such as SSE comment lines and Anthropic pings, count as data, and
+the time a tool takes to run does not.
+
+A step is retried up to five times, waiting 5, 10, 20, 40 and 80 seconds. When
+the last retry fails, the error reaches you.
+
+No configuration field changes these limits. A gateway that holds a response
+back for more than two minutes without sending keepalives will see the
+retries.
+
+One call is not streamed: `angela agent create` waits for a single structured
+answer and gives up after two minutes in total.
 
 ### Anthropic beta features
 
@@ -735,6 +766,16 @@ A rule's `mode` chooses how `pattern` is compared:
 at once from one model response. Set it to `1` to run calls one at a time.
 Omit it or set it to `0` to use the Fantasy default (currently `5`). Negative
 values are rejected.
+
+`options.debug`, or `--debug` for one run, writes the traffic with every
+provider to the log (see `angela logs`). Each request body is logged as it is
+sent and each response body once the response is closed, so a long streamed
+answer shows up only when it ends or is canceled. A request body sent
+compressed is logged as its size, and a WebSocket connection
+(`continuation: "websocket"`) logs only the handshake status and headers.
+Request headers are not logged, and response headers that look like
+credentials are replaced with `[REDACTED]`. Bodies are logged as they are, so
+the log can hold your prompts and file contents.
 
 > [!IMPORTANT]
 > These skill paths load by default — you do NOT need to add them to

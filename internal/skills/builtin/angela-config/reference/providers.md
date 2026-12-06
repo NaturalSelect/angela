@@ -211,3 +211,40 @@ compresses each JSON request body of 1 KB or more and sends it with a
   `level`.
 - With `options.debug` on, the request log shows
   `<N bytes, Content-Encoding: br>` instead of the body.
+
+## `type: anthropic` credentials
+
+The form of `api_key` picks the header:
+
+| `api_key`                              | Sent as                                 |
+| -------------------------------------- | --------------------------------------- |
+| Starts with `Bearer `                  | `Authorization`                         |
+| Any key, on `minimax` or `minimax-china` | `Authorization: Bearer <key>`         |
+| Anything else                          | `x-api-key`                             |
+| Empty, with no auth header in `extra_headers` | `ANTHROPIC_API_KEY` from the environment, in both `Authorization` and `x-api-key` |
+
+- A provider that sets `Authorization` or `x-api-key` in `extra_headers` and
+  has no `api_key` sends only those headers.
+- A provider with a credential of its own never sends the environment key.
+  Say so when a user asks whether their `ANTHROPIC_API_KEY` leaks to a gateway.
+
+## Timeouts and retries
+
+No config field changes any of these. Do not invent one; tell the user the
+limit is fixed.
+
+- A streamed response that delivers no data for two minutes is canceled and
+  retried as a transient error, up to five times with waits of 5, 10, 20, 40
+  and 80 seconds. The two minutes start when the request is sent, so a slow
+  first byte counts. Server keepalives (SSE comments, Anthropic pings) count
+  as data. Tool run time does not.
+- `angela agent create` is not streamed and gives up after two minutes in
+  total.
+- With `continuation: websocket`, an idle connection is kept for about five
+  minutes. After that, or when the server drops it, the next call reconnects
+  and sends the full history once. That is not an error.
+- With `options.debug` on, a request body is logged as it is sent and a
+  response body once the response is closed, so a long streamed answer shows
+  in the log only when it ends or is canceled. A WebSocket logs only the
+  handshake status and headers. Bodies are not redacted, so tell the user the
+  log can hold their prompts before they share it.

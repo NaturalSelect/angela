@@ -581,7 +581,10 @@ angela logs --tail 200   # last 200 lines
 angela logs --follow     # real-time
 ```
 
-Enable debug logging with `--debug` or `"options": { "debug": true }`.
+Enable debug logging with `--debug` or `"options": { "debug": true }`. Debug
+logging also records the request and response bodies of every model call, so
+the log can hold your prompts and file contents. Treat it as sensitive. See
+[docs/config/](./docs/config/) for what is logged and what is redacted.
 
 ## Metrics
 

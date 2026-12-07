@@ -400,6 +400,9 @@ type sessionAgent struct {
 	// NOTE: Read per request so a config change lands on the next one; nil allows the image.
 	imageToolContext func() bool
 
+	// NOTE: Read per turn, since the user can enter the sandbox mid-session.
+	inSandbox func() bool
+
 	// notices holds background-agent notices not yet shown to a model.
 	// May be nil.
 	notices *noticeInbox
@@ -443,6 +446,8 @@ type SessionAgentOptions struct {
 	// NOTE: Nil means the preview image of an image tool result may go to the model.
 	ImageToolContext func() bool
 
+	InSandbox func() bool
+
 	// Notices holds the background-agent notices awaiting delivery. It is
 	// shared by every executor of a coordinator. Nil means the feature is
 	// off and no notice is ever delivered.
@@ -473,6 +478,7 @@ func NewSessionAgent(
 		reminders:        opts.Reminders,
 		editorContext:    opts.EditorContext,
 		imageToolContext: opts.ImageToolContext,
+		inSandbox:        opts.InSandbox,
 		notices:          opts.Notices,
 		wakeForNotices:   opts.WakeForNotices,
 
@@ -943,6 +949,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		UserReminders:        a.reminders,
 		CanDispatch:          hasAgentTool(call.Agent.ActualTools),
 		CanUseTodos:          hasTodosTool(call.Agent.ActualTools),
+		InSandbox:            a.inSandbox != nil && a.inSandbox(),
 
 		RunningBackgroundAgents: runningBackground,
 	}) {

@@ -230,6 +230,10 @@ type coordinator struct {
 	// when no window is connected. Nil leaves the editor out of every turn.
 	editorContext func() (reminder.EditorContext, bool)
 
+	// inSandbox reports whether the process is confined. Nil leaves the
+	// sandbox notice out of every turn.
+	inSandbox func() bool
+
 	// subSessions records every sub-session this process dispatched, whether
 	// it runs in the foreground, in the background or as a branch. It is nil
 	// on a hand-built coordinator, and every use is nil-safe.
@@ -301,6 +305,9 @@ type CoordinatorOptions struct {
 	// EditorContext reports what the user's VS Code window shows, and false
 	// when no window is connected. Nil leaves the editor out of every turn.
 	EditorContext func() (reminder.EditorContext, bool)
+	// InSandbox reports whether the process is confined. Nil leaves the
+	// sandbox notice out of every turn.
+	InSandbox func() bool
 	// NoBranchAgents disables branch agents and background agents while
 	// leaving the other interactive tools, such as question, available.
 	NoBranchAgents bool
@@ -344,6 +351,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		imageSupport:   opts.ImageSupport,
 		reload:         opts.Reload,
 		editorContext:  opts.EditorContext,
+		inSandbox:      opts.InSandbox,
 		interactive:    opts.Interactive,
 		noBranchAgents: opts.NoBranchAgents,
 	}
@@ -589,6 +597,7 @@ func (c *coordinator) buildAgent(agentID string, isSubAgent bool) SessionAgent {
 		ImageToolContext: func() bool {
 			return c.cfg.Config().Options.ImageToolContextEnabled()
 		},
+		InSandbox: c.inSandbox,
 
 		Notices:        c.notices,
 		WakeForNotices: c.wakeForNotices,

@@ -490,6 +490,15 @@ func TestDispatchFiresOnlyWhenDelegationIsPossible(t *testing.T) {
 	}
 }
 
+func TestSandboxFiresOnlyInsideTheSandbox(t *testing.T) {
+	t.Parallel()
+
+	require.Empty(t, inSandbox{}.Collect(State{}))
+	require.Contains(t, inSandbox{}.Collect(State{InSandbox: true}), "sandbox")
+	require.Contains(t, inSandbox{}.Collect(State{InSandbox: true, IsSubAgent: true}), "sandbox",
+		"the sandbox confines a subagent exactly as it does the main agent")
+}
+
 func TestDefaultSourcesAreUsable(t *testing.T) {
 	t.Parallel()
 

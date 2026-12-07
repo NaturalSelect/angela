@@ -891,6 +891,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		Reload:        app.reloadForTool,
 		Interactive:   interactive,
 		EditorContext: app.agentEditorContext(),
+		InSandbox:     func() bool { return app.Sandbox.IsInSandbox() },
 
 		NoBranchAgents: app.config.Overrides().NoBranchAgents,
 	})

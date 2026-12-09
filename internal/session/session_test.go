@@ -155,6 +155,84 @@ func TestAddCostOnAMissingSessionReportsIt(t *testing.T) {
 	require.ErrorIs(t, err, ErrSessionNotFound)
 }
 
+// AddUsage lands on sessions whose own turn is writing the title, the
+// context-window counters and the todos, so it must touch the cost and
+// the lifetime counters and nothing else.
+func TestAddUsageWritesOnlyCostAndLifetimeCounters(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Cleanup(func() {
+		require.NoError(t, db.Release(dataDir))
+		db.ResetPool()
+	})
+
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+
+	sessions := NewService(db.New(conn), conn)
+
+	created, err := sessions.Create(t.Context(), "original title")
+	require.NoError(t, err)
+	created.PromptTokens = 100
+	created.CompletionTokens = 50
+	created.Cost = 0.25
+	created.CacheReadTokens = 10
+	created.CacheCreationTokens = 20
+	created.UncachedInputTokens = 30
+	created.GenOutputTokens = 40
+	created.GenDurationMs = 5000
+	created.Todos = []Todo{{
+		Content:    "keep me",
+		Status:     TodoStatusInProgress,
+		ActiveForm: "keeping me",
+	}}
+	before, err := sessions.Save(t.Context(), created)
+	require.NoError(t, err)
+
+	require.NoError(t, sessions.AddUsage(t.Context(), Session{
+		ID:                  created.ID,
+		Title:               "ignored title",
+		PromptTokens:        999,
+		CompletionTokens:    999,
+		Cost:                0.75,
+		CacheReadTokens:     1,
+		CacheCreationTokens: 2,
+		UncachedInputTokens: 3,
+		GenOutputTokens:     4,
+		GenDurationMs:       500,
+	}))
+
+	after, err := sessions.Get(t.Context(), created.ID)
+	require.NoError(t, err)
+
+	require.InDelta(t, 1.0, after.Cost, 1e-9)
+	require.EqualValues(t, 11, after.CacheReadTokens)
+	require.EqualValues(t, 22, after.CacheCreationTokens)
+	require.EqualValues(t, 33, after.UncachedInputTokens)
+	require.EqualValues(t, 44, after.GenOutputTokens)
+	require.EqualValues(t, 5500, after.GenDurationMs)
+
+	require.Equal(t, before.Title, after.Title)
+	require.Equal(t, before.PromptTokens, after.PromptTokens)
+	require.Equal(t, before.CompletionTokens, after.CompletionTokens)
+	require.Equal(t, before.Todos, after.Todos)
+}
+
+func TestAddUsageOnAMissingSessionReportsIt(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Cleanup(func() {
+		require.NoError(t, db.Release(dataDir))
+		db.ResetPool()
+	})
+
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+
+	sessions := NewService(db.New(conn), conn)
+
+	err = sessions.AddUsage(t.Context(), Session{ID: "no-such-session", GenOutputTokens: 1})
+	require.ErrorIs(t, err, ErrSessionNotFound)
+}
+
 // GenOutputTokens and GenDurationMs are lifetime generation-rate
 // counters, distinct from the context-window PromptTokens/
 // CompletionTokens pair. Save must write them through and a fresh

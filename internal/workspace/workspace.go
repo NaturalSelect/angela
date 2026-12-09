@@ -87,6 +87,9 @@ type Workspace interface {
 	// Sessions
 	CreateSession(ctx context.Context, title string) (session.Session, error)
 	GetSession(ctx context.Context, sessionID string) (session.Session, error)
+	// GetSessionTree returns the whole tree sessionID belongs to, rooted
+	// at its top-level session.
+	GetSessionTree(ctx context.Context, sessionID string) (session.Tree, error)
 	ListSessionPage(ctx context.Context, after session.PageCursor, limit int) (session.Page, error)
 	RenameSession(ctx context.Context, sessionID, title string) error
 	DeleteSession(ctx context.Context, sessionID string) error

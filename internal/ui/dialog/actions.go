@@ -148,6 +148,9 @@ type (
 	// ActionShowCache reports the current session's cache-hit-rate
 	// distribution across its qualifying assistant steps.
 	ActionShowCache struct{}
+	// ActionShowTreeUsage reports the token usage of every session in the
+	// tree the current session belongs to.
+	ActionShowTreeUsage struct{}
 	// ActionShowTTFT reports the current session's time-to-first-token
 	// distribution across its qualifying assistant steps.
 	ActionShowTTFT                struct{}

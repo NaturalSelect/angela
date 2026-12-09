@@ -30,6 +30,44 @@ func (q *Queries) AddSessionCost(ctx context.Context, arg AddSessionCostParams) 
 	return result.RowsAffected()
 }
 
+const addSessionUsage = `-- name: AddSessionUsage :execrows
+UPDATE sessions
+SET
+    cost = cost + ?,
+    cache_read_tokens = cache_read_tokens + ?,
+    cache_creation_tokens = cache_creation_tokens + ?,
+    uncached_input_tokens = uncached_input_tokens + ?,
+    gen_output_tokens = gen_output_tokens + ?,
+    gen_duration_ms = gen_duration_ms + ?
+WHERE id = ?
+`
+
+type AddSessionUsageParams struct {
+	Cost                float64 `json:"cost"`
+	CacheReadTokens     int64   `json:"cache_read_tokens"`
+	CacheCreationTokens int64   `json:"cache_creation_tokens"`
+	UncachedInputTokens int64   `json:"uncached_input_tokens"`
+	GenOutputTokens     int64   `json:"gen_output_tokens"`
+	GenDurationMs       int64   `json:"gen_duration_ms"`
+	ID                  string  `json:"id"`
+}
+
+func (q *Queries) AddSessionUsage(ctx context.Context, arg AddSessionUsageParams) (int64, error) {
+	result, err := q.exec(ctx, q.addSessionUsageStmt, addSessionUsage,
+		arg.Cost,
+		arg.CacheReadTokens,
+		arg.CacheCreationTokens,
+		arg.UncachedInputTokens,
+		arg.GenOutputTokens,
+		arg.GenDurationMs,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const clearSessionSummaryIfMatches = `-- name: ClearSessionSummaryIfMatches :execrows
 UPDATE sessions
 SET summary_message_id = NULL

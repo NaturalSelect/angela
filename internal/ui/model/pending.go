@@ -12,6 +12,7 @@ var (
 	undoPreviewingInfo     = pendingInfo("Preparing undo")
 	tpsComputingInfo       = pendingInfo("Computing TPS")
 	cacheComputingInfo     = pendingInfo("Computing cache stats")
+	treeUsageComputingInfo = pendingInfo("Computing session tree usage")
 	ttftComputingInfo      = pendingInfo("Computing TTFT")
 	reloadingInfo          = pendingInfo("Reloading config, skills and MCP servers")
 	dockerMCPStartingInfo  = pendingInfo("Starting Docker MCP")

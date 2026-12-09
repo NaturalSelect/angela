@@ -108,6 +108,18 @@ SET
 WHERE id = ?;
 
 
+-- name: AddSessionUsage :execrows
+UPDATE sessions
+SET
+    cost = cost + ?,
+    cache_read_tokens = cache_read_tokens + ?,
+    cache_creation_tokens = cache_creation_tokens + ?,
+    uncached_input_tokens = uncached_input_tokens + ?,
+    gen_output_tokens = gen_output_tokens + ?,
+    gen_duration_ms = gen_duration_ms + ?
+WHERE id = ?;
+
+
 -- name: UpdateSessionActiveAgent :execrows
 UPDATE sessions
 SET

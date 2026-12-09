@@ -3,11 +3,13 @@ package agent
 import (
 	"context"
 	"testing"
+	"time"
 
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/openrouter"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -117,6 +119,94 @@ func TestSummarizeLeavesTheCostAloneWhenNothingWasUsed(t *testing.T) {
 	after, err := env.sessions.Get(t.Context(), sessID)
 	require.NoError(t, err)
 	require.Equal(t, before.Cost, after.Cost)
+}
+
+func TestSummarizeAddsTheSummaryToTheLifetimeCounters(t *testing.T) {
+	t.Parallel()
+
+	const delay = 20 * time.Millisecond
+
+	sa, env := summarizeGomockEnv(t)
+	sessID := seedSession(t, sa, env)
+	before, err := env.sessions.Get(t.Context(), sessID)
+	require.NoError(t, err)
+
+	compactModel := newMockLanguageModel(t)
+	compactModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
+		Return(delayedTextThenFinish("<summary>done</summary>", delay, fantasy.FinishReasonStop,
+			fantasy.Usage{InputTokens: 1000, OutputTokens: 100, CacheReadTokens: 500, CacheCreationTokens: 200}), nil)
+
+	require.NoError(t, sa.Summarize(t.Context(), sessID, pricedCompactAgent(compactModel), nil, nil))
+
+	after, err := env.sessions.Get(t.Context(), sessID)
+	require.NoError(t, err)
+	require.EqualValues(t, 500, after.CacheReadTokens-before.CacheReadTokens)
+	require.EqualValues(t, 200, after.CacheCreationTokens-before.CacheCreationTokens)
+	require.EqualValues(t, 1000, after.UncachedInputTokens-before.UncachedInputTokens)
+	require.EqualValues(t, 100, after.GenOutputTokens-before.GenOutputTokens)
+	require.GreaterOrEqual(t, after.GenDurationMs-before.GenDurationMs, delay.Milliseconds(),
+		"the time spent summarizing counts toward the generation rate")
+}
+
+func TestSummarizeAddsRejectedAttemptsToTheLifetimeCountersWithoutACost(t *testing.T) {
+	t.Parallel()
+
+	const delay = 20 * time.Millisecond
+
+	sa, env := summarizeGomockEnv(t)
+	sessID := seedSession(t, sa, env)
+	before, err := env.sessions.Get(t.Context(), sessID)
+	require.NoError(t, err)
+
+	compactModel := newMockLanguageModel(t)
+	compactModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
+		Return(delayedTextThenFinish("plain prose, no tags", delay, fantasy.FinishReasonStop,
+			fantasy.Usage{InputTokens: 1000, OutputTokens: 100, CacheReadTokens: 500}), nil).
+		Times(summaryMaxAttempts)
+
+	// A flat-rate model bills nothing, yet its tokens were still spent.
+	compact := pricedCompactAgent(compactModel)
+	compact.Model.FlatRate = true
+	require.Error(t, sa.Summarize(t.Context(), sessID, compact, nil, nil))
+
+	after, err := env.sessions.Get(t.Context(), sessID)
+	require.NoError(t, err)
+	require.Equal(t, before.Cost, after.Cost)
+	require.EqualValues(t, 500*summaryMaxAttempts, after.CacheReadTokens-before.CacheReadTokens)
+	require.EqualValues(t, 1000*summaryMaxAttempts, after.UncachedInputTokens-before.UncachedInputTokens)
+	require.EqualValues(t, 100*summaryMaxAttempts, after.GenOutputTokens-before.GenOutputTokens)
+	require.GreaterOrEqual(t, after.GenDurationMs-before.GenDurationMs, summaryMaxAttempts*delay.Milliseconds())
+}
+
+func TestAddLifetimeUsage(t *testing.T) {
+	t.Parallel()
+
+	usage := fantasy.Usage{InputTokens: 1000, OutputTokens: 100, CacheReadTokens: 500, CacheCreationTokens: 200}
+
+	t.Run("adds every counter", func(t *testing.T) {
+		t.Parallel()
+
+		var sess session.Session
+		addLifetimeUsage(&sess, usage, 2*time.Second)
+		addLifetimeUsage(&sess, usage, time.Second)
+
+		require.EqualValues(t, 1000, sess.CacheReadTokens)
+		require.EqualValues(t, 400, sess.CacheCreationTokens)
+		require.EqualValues(t, 2000, sess.UncachedInputTokens)
+		require.EqualValues(t, 200, sess.GenOutputTokens)
+		require.EqualValues(t, 3000, sess.GenDurationMs)
+	})
+
+	t.Run("leaves the generation rate alone without a duration", func(t *testing.T) {
+		t.Parallel()
+
+		var sess session.Session
+		addLifetimeUsage(&sess, usage, 0)
+
+		require.Zero(t, sess.GenOutputTokens)
+		require.Zero(t, sess.GenDurationMs)
+		require.EqualValues(t, 500, sess.CacheReadTokens)
+	})
 }
 
 func TestSummarizeKeepsCostAddedWhileItRan(t *testing.T) {

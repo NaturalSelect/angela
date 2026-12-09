@@ -1093,6 +1093,42 @@ func TestHandleDialogMsg_ActionShowCache(t *testing.T) {
 	})
 }
 
+// TestHandleDialogMsg_ActionShowTreeUsage verifies the /usage command
+// fetches the session tree off the Update goroutine and, once the result
+// lands back through treeUsageComputedMsg, appends a single notice to the
+// chat.
+func TestHandleDialogMsg_ActionShowTreeUsage(t *testing.T) {
+	t.Parallel()
+
+	t.Run("with a session it fetches, appends a notice, and closes the palette", func(t *testing.T) {
+		t.Parallel()
+
+		ws := NewMockWorkspace(gomock.NewController(t))
+		ws.EXPECT().GetSessionTree(gomock.Any(), "s1").Return(usageTestTree(1.5), nil)
+
+		m := newHandleDialogUI(t, ws)
+		m.session = &session.Session{ID: "s1"}
+
+		cmd := m.handleDialogMsg(dialog.ActionShowTreeUsage{})
+		require.False(t, m.dialog.HasDialogs())
+		require.NotNil(t, cmd)
+
+		m.Update(workMsg(t, cmd))
+		require.Equal(t, 1, m.chat.Len())
+	})
+
+	t.Run("without a session nothing is fetched but the palette still closes", func(t *testing.T) {
+		t.Parallel()
+
+		m := newHandleDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
+		m.session = nil
+
+		m.handleDialogMsg(dialog.ActionShowTreeUsage{})
+		require.Equal(t, 0, m.chat.Len())
+		require.False(t, m.dialog.HasDialogs())
+	})
+}
+
 // TestHandleDialogMsg_ActionShowTTFT verifies the /ttft command fetches
 // the session's messages off the Update goroutine and, once the result
 // lands back through ttftComputedMsg, appends a single distribution

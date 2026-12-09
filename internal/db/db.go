@@ -27,6 +27,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.addSessionCostStmt, err = db.PrepareContext(ctx, addSessionCost); err != nil {
 		return nil, fmt.Errorf("error preparing query AddSessionCost: %w", err)
 	}
+	if q.addSessionUsageStmt, err = db.PrepareContext(ctx, addSessionUsage); err != nil {
+		return nil, fmt.Errorf("error preparing query AddSessionUsage: %w", err)
+	}
 	if q.clearSessionSummaryIfMatchesStmt, err = db.PrepareContext(ctx, clearSessionSummaryIfMatches); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearSessionSummaryIfMatches: %w", err)
 	}
@@ -194,6 +197,11 @@ func (q *Queries) Close() error {
 	if q.addSessionCostStmt != nil {
 		if cerr := q.addSessionCostStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing addSessionCostStmt: %w", cerr)
+		}
+	}
+	if q.addSessionUsageStmt != nil {
+		if cerr := q.addSessionUsageStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing addSessionUsageStmt: %w", cerr)
 		}
 	}
 	if q.clearSessionSummaryIfMatchesStmt != nil {
@@ -501,6 +509,7 @@ type Queries struct {
 	db                                   DBTX
 	tx                                   *sql.Tx
 	addSessionCostStmt                   *sql.Stmt
+	addSessionUsageStmt                  *sql.Stmt
 	clearSessionSummaryIfMatchesStmt     *sql.Stmt
 	createFileStmt                       *sql.Stmt
 	createGeneratedImageStmt             *sql.Stmt
@@ -561,6 +570,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		db:                                   tx,
 		tx:                                   tx,
 		addSessionCostStmt:                   q.addSessionCostStmt,
+		addSessionUsageStmt:                  q.addSessionUsageStmt,
 		clearSessionSummaryIfMatchesStmt:     q.clearSessionSummaryIfMatchesStmt,
 		createFileStmt:                       q.createFileStmt,
 		createGeneratedImageStmt:             q.createGeneratedImageStmt,

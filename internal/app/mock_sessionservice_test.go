@@ -58,6 +58,20 @@ func (mr *MockSessionServiceMockRecorder) AddCost(ctx, sessionID, delta any) *go
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddCost", reflect.TypeOf((*MockSessionService)(nil).AddCost), ctx, sessionID, delta)
 }
 
+// AddUsage mocks base method.
+func (m *MockSessionService) AddUsage(ctx context.Context, delta session.Session) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AddUsage", ctx, delta)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// AddUsage indicates an expected call of AddUsage.
+func (mr *MockSessionServiceMockRecorder) AddUsage(ctx, delta any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddUsage", reflect.TypeOf((*MockSessionService)(nil).AddUsage), ctx, delta)
+}
+
 // ClearSummaryIfMatches mocks base method.
 func (m *MockSessionService) ClearSummaryIfMatches(ctx context.Context, id, summaryMessageID string) error {
 	m.ctrl.T.Helper()
@@ -158,6 +172,21 @@ func (m *MockSessionService) GetLast(ctx context.Context) (session.Session, erro
 func (mr *MockSessionServiceMockRecorder) GetLast(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLast", reflect.TypeOf((*MockSessionService)(nil).GetLast), ctx)
+}
+
+// GetTree mocks base method.
+func (m *MockSessionService) GetTree(ctx context.Context, sessionID string) (session.Tree, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetTree", ctx, sessionID)
+	ret0, _ := ret[0].(session.Tree)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetTree indicates an expected call of GetTree.
+func (mr *MockSessionServiceMockRecorder) GetTree(ctx, sessionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetTree", reflect.TypeOf((*MockSessionService)(nil).GetTree), ctx, sessionID)
 }
 
 // IsAgentToolSession mocks base method.

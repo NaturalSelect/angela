@@ -165,11 +165,20 @@ type Service interface {
 	// ListChildren returns the direct children of parentSessionID in
 	// creation order.
 	ListChildren(ctx context.Context, parentSessionID string) ([]Session, error)
+
+	// GetTree returns the whole tree sessionID belongs to, rooted at its
+	// top-level session.
+	GetTree(ctx context.Context, sessionID string) (Tree, error)
 	Save(ctx context.Context, session Session) (Session, error)
 	UpdateTodos(ctx context.Context, id string, todos []Todo) error
 	ClearSummaryIfMatches(ctx context.Context, id, summaryMessageID string) error
 	UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error
 	AddCost(ctx context.Context, sessionID string, delta float64) error
+
+	// AddUsage adds delta's Cost and lifetime token counters to the
+	// session delta.ID, in a single statement. Every other field of delta
+	// is ignored.
+	AddUsage(ctx context.Context, delta Session) error
 	UpdateActiveAgent(ctx context.Context, id string, state config.ActiveAgentState) error
 
 	// SetThinkingStartedAt records when the model began the step now
@@ -450,6 +459,28 @@ func (s *service) AddCost(ctx context.Context, sessionID string, delta float64) 
 	return nil
 }
 
+// AddUsage is AddCost for the lifetime token counters too, and is a single
+// statement for the same reason.
+func (s *service) AddUsage(ctx context.Context, delta Session) error {
+	rows, err := s.q.AddSessionUsage(ctx, db.AddSessionUsageParams{
+		ID:                  delta.ID,
+		Cost:                delta.Cost,
+		CacheReadTokens:     delta.CacheReadTokens,
+		CacheCreationTokens: delta.CacheCreationTokens,
+		UncachedInputTokens: delta.UncachedInputTokens,
+		GenOutputTokens:     delta.GenOutputTokens,
+		GenDurationMs:       delta.GenDurationMs,
+	})
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return fmt.Errorf("%w: %s", ErrSessionNotFound, delta.ID)
+	}
+	s.publishSessionUpdate(ctx, delta.ID)
+	return nil
+}
+
 // UpdateActiveAgent records the session's own agent instance. It is
 // deliberately its own method: Save writes the caller's whole in-memory
 // session back, so folding these columns into it would let any stale
@@ -558,6 +589,50 @@ func (s *service) ListChildren(ctx context.Context, parentSessionID string) ([]S
 		return nil, err
 	}
 	return s.fromDBItems(dbSessions)
+}
+
+func (s *service) GetTree(ctx context.Context, sessionID string) (Tree, error) {
+	row, err := s.q.GetSessionByID(ctx, sessionID)
+	if err != nil {
+		return Tree{}, notFound(err, sessionID)
+	}
+	for row.ParentSessionID.Valid {
+		parent, err := s.q.GetSessionByID(ctx, row.ParentSessionID.String)
+		// NOTE: The parent link has no foreign key, so a session whose parent
+		// is gone is the top of what is left.
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return Tree{}, fmt.Errorf("getting parent session: %w", err)
+		}
+		row = parent
+	}
+	nodes, err := s.appendSubtree(ctx, nil, row, 0)
+	if err != nil {
+		return Tree{}, err
+	}
+	return Tree{Nodes: nodes}, nil
+}
+
+// appendSubtree appends row and its descendants to nodes, depth first.
+//
+// NOTE: Rows are read with sessionFromRow rather than fromDBItem so that one
+// session whose stored active agent will not decode cannot fail a report
+// that does not use it.
+func (s *service) appendSubtree(ctx context.Context, nodes []TreeNode, row db.Session, depth int) ([]TreeNode, error) {
+	nodes = append(nodes, TreeNode{Session: s.sessionFromRow(row), Depth: depth})
+	children, err := s.q.ListChildSessions(ctx, sql.NullString{String: row.ID, Valid: true})
+	if err != nil {
+		return nil, fmt.Errorf("listing child sessions: %w", err)
+	}
+	for _, child := range children {
+		nodes, err = s.appendSubtree(ctx, nodes, child, depth+1)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return nodes, nil
 }
 
 // fromDBItems rebuilds sessions from their rows and overlays the state kept

@@ -811,6 +811,16 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.appendCacheNotice(msg.dist, msg.ok, msg.readTokens, msg.creationTokens, msg.uncachedTokens); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case treeUsageComputedMsg:
+		m.clearPending(treeUsageComputingInfo)
+		// Drop a result for a session the user has already navigated
+		// away from while the fetch was in flight.
+		if msg.sessionID != m.currentSessionID() {
+			break
+		}
+		if cmd := m.appendTreeUsageNotice(msg.tree); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case ttftComputedMsg:
 		m.clearPending(ttftComputingInfo)
 		// Drop a result for a session the user has already navigated
@@ -1452,6 +1462,11 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		m.dialog.CloseDialog(dialog.CommandsID)
 		if cmd := m.showCache(); cmd != nil {
 			cmds = append(cmds, m.showPending(cacheComputingInfo), cmd)
+		}
+	case dialog.ActionShowTreeUsage:
+		m.dialog.CloseDialog(dialog.CommandsID)
+		if cmd := m.showTreeUsage(); cmd != nil {
+			cmds = append(cmds, m.showPending(treeUsageComputingInfo), cmd)
 		}
 	case dialog.ActionShowTTFT:
 		m.dialog.CloseDialog(dialog.CommandsID)

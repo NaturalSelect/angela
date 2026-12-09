@@ -346,6 +346,12 @@ type Styles struct {
 		AssistantInfoDuration  lipgloss.Style
 		AssistantCanceled      lipgloss.Style // Italic "Canceled" footer
 
+		// Code box styles. They are painted onto cells, so none of them
+		// may carry a background: the label notches inherit the surface.
+		CodeBoxBorder   lipgloss.Style // Rounded frame around a fenced code block
+		CodeBoxLanguage lipgloss.Style // Language name inset into the top border
+		CodeBoxCopy     lipgloss.Style // "Copy N" label inset into the top border
+
 		// Summary (conversation compaction) item styles.
 		SummaryText           lipgloss.Style // Header line text and progress stats
 		SummaryProgressFilled lipgloss.Style // Filled cells of the compaction progress bar

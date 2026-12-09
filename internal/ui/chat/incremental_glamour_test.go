@@ -873,8 +873,8 @@ func TestAssistantStreamingContent_ResetOnClearCache(t *testing.T) {
 	// Now wipe the caches the way ClearItemCaches does.
 	item.clearCache()
 
-	require.Equal(t, "", item.streamingContent.stablePrefix,
+	require.Equal(t, "", item.reply.trailingProse.stablePrefix,
 		"clearCache must Reset the streaming-markdown cache")
-	require.Equal(t, "", item.streamingContent.stablePrefixRender)
-	require.Equal(t, 0, item.streamingContent.width)
+	require.Equal(t, "", item.reply.trailingProse.stablePrefixRender)
+	require.Equal(t, 0, item.reply.trailingProse.width)
 }

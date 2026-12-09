@@ -348,6 +348,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 		k.Chat.PageUp,
 		k.Chat.PageDown,
 		k.Chat.Copy,
+		k.Chat.CopyCodeBlock,
 		k.Chat.Expand,
 	}
 

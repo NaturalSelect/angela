@@ -37,6 +37,8 @@ const assistantMessageThinkingTruncateFormat = "+ (%d lines hidden) [click or sp
 // block as expanded (as opposed to "+" for the collapsed state).
 const assistantMessageTailWindowFormat = "- %d earlier lines hidden [click or space for full view]"
 
+const codeBlockCopiedMessage = "Code block copied to clipboard"
+
 // maxCollapsedThinkingHeight defines the maximum height of the thinking
 // box in the collapsed state, in lines. When the rendered thinking
 // exceeds it, the collapsed box shows only the truncation hint (no
@@ -237,12 +239,17 @@ type AssistantMessageItem struct {
 	contentSec  assistantSection
 	errorSec    assistantSection
 
-	// streamingContent caches a "stable prefix" glamour render of
-	// the assistant content body so each streaming flush only
-	// re-renders the trailing partial. F8 of
+	// reply renders the assistant content body, drawing fenced code
+	// blocks as code boxes. Its prose goes through the "stable prefix"
+	// glamour cache so each streaming flush only re-renders the
+	// trailing partial. F8 of
 	// docs/notes/2026-05-12-chat-rendering-perf.md. See
 	// streaming_markdown.go for the full algorithm.
-	streamingContent streamingMarkdown
+	reply replyMarkdown
+
+	// contentTop is the row of the content body within RawRender's
+	// output, which sits below the thinking section when there is one.
+	contentTop int
 
 	// streamingThinking applies the same stable-prefix caching to
 	// the thinking/reasoning section. Without this, every streaming
@@ -472,8 +479,11 @@ func (a *AssistantMessageItem) renderMessageContent(width int) (string, int) {
 	thinking := strings.TrimSpace(a.message.ReasoningContent().Thinking)
 	content := strings.TrimSpace(a.message.Content().Text)
 
+	a.contentTop = 0
 	if thinking != "" {
 		messageParts = append(messageParts, a.cachedThinking(width))
+		// NOTE: The blank separator row below the thinking section is part of the offset.
+		a.contentTop = a.thinkingSec.h + 1
 	}
 
 	if content != "" {
@@ -692,21 +702,17 @@ func (a *AssistantMessageItem) renderThinking(thinking string, width int) string
 	return result
 }
 
-// renderMarkdown renders content as markdown. F8 routes the call
-// through streamingContent, which caches the glamour render of a
-// "stable prefix" so each streaming flush only re-renders the
-// trailing partial. The streaming cache invalidates itself on
-// width change and on any content that is not a prefix-extension
-// of the previously rendered content (e.g. user retried the
-// turn), and falls back to a full render whenever boundary
-// detection has the slightest doubt — see
-// findSafeMarkdownBoundary.
+// renderMarkdown renders content as markdown. F8 routes the prose
+// through reply, which caches the glamour render of a "stable
+// prefix" so each streaming flush only re-renders the trailing
+// partial. The streaming cache invalidates itself on width change
+// and on any content that is not a prefix-extension of the
+// previously rendered content (e.g. user retried the turn), and
+// falls back to a full render whenever boundary detection has the
+// slightest doubt — see findSafeMarkdownBoundary.
 func (a *AssistantMessageItem) renderMarkdown(content string, width int) string {
 	renderer := common.MarkdownRenderer(a.sty, width)
-	if a.message.IsFinished() {
-		return a.streamingContent.RenderFinished(content, width, renderer)
-	}
-	return a.streamingContent.Render(content, width, renderer)
+	return a.reply.Render(a.sty, content, width, renderer, a.message.IsFinished())
 }
 
 func (a *AssistantMessageItem) renderSpinning() string {
@@ -803,7 +809,7 @@ func (a *AssistantMessageItem) clearCache() {
 	a.thinkingSec.reset()
 	a.contentSec.reset()
 	a.errorSec.reset()
-	a.streamingContent.Reset()
+	a.reply.Reset()
 	a.streamingThinking.Reset()
 	a.thinkingHash = 0
 	a.thinkingHashLen = 0
@@ -891,11 +897,27 @@ func (a *AssistantMessageItem) HandleMouseClick(btn ansi.MouseButton, x, y int) 
 	return a.thinkingBoxHeight > 0 && y < a.thinkingBoxHeight
 }
 
+// CopyCodeBlockAt returns the command that copies the code block whose Copy
+// label sits at (x, y) in item coordinates, or nil when the point misses.
+func (a *AssistantMessageItem) CopyCodeBlockAt(x, y int) tea.Cmd {
+	code, ok := a.reply.CopyTargetAt(y-a.contentTop, x-MessageLeftPaddingTotal)
+	if !ok {
+		return nil
+	}
+	return common.CopyToClipboard(code, codeBlockCopiedMessage)
+}
+
 // HandleKeyEvent implements KeyEventHandler.
 func (a *AssistantMessageItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
-	if k := key.String(); k == "c" || k == "y" {
+	k := key.String()
+	if k == "c" || k == "y" {
 		text := a.message.Content().Text
 		return true, common.CopyToClipboard(text, "Message copied to clipboard")
+	}
+	if len(k) == 1 && k[0] >= '1' && k[0] <= '9' {
+		if code, ok := a.reply.codeBlock(int(k[0] - '0')); ok {
+			return true, common.CopyToClipboard(code, codeBlockCopiedMessage)
+		}
 	}
 	return false, nil
 }

@@ -559,6 +559,21 @@ func (mr *MockWorkspaceMockRecorder) GetSession(ctx, sessionID any) *gomock.Call
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetSession", reflect.TypeOf((*MockWorkspace)(nil).GetSession), ctx, sessionID)
 }
 
+// GetSessionTree mocks base method.
+func (m *MockWorkspace) GetSessionTree(ctx context.Context, sessionID string) (session.Tree, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetSessionTree", ctx, sessionID)
+	ret0, _ := ret[0].(session.Tree)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetSessionTree indicates an expected call of GetSessionTree.
+func (mr *MockWorkspaceMockRecorder) GetSessionTree(ctx, sessionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetSessionTree", reflect.TypeOf((*MockWorkspace)(nil).GetSessionTree), ctx, sessionID)
+}
+
 // ImportCopilot mocks base method.
 func (m *MockWorkspace) ImportCopilot() (*oauth.Token, bool) {
 	m.ctrl.T.Helper()

@@ -80,6 +80,10 @@ func (w *AppWorkspace) GetSession(ctx context.Context, sessionID string) (sessio
 	return w.app.Sessions.Get(ctx, sessionID)
 }
 
+func (w *AppWorkspace) GetSessionTree(ctx context.Context, sessionID string) (session.Tree, error) {
+	return w.app.Sessions.GetTree(ctx, sessionID)
+}
+
 func (w *AppWorkspace) ListSessions(ctx context.Context) ([]session.Session, error) {
 	return w.app.Sessions.List(ctx)
 }

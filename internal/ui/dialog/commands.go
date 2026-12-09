@@ -566,6 +566,10 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	}
 
 	if c.hasSession {
+		commands = append(commands, NewCommandItem(c.com.Styles, "show_tree_usage", "Session Tree Usage", "", ActionShowTreeUsage{}).WithAliases("usage", "tree"))
+	}
+
+	if c.hasSession {
 		commands = append(commands, NewCommandItem(c.com.Styles, "show_ttft", "TTFT Distribution", "", ActionShowTTFT{}).WithAliases("ttft"))
 	}
 

@@ -125,6 +125,10 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	retryModel := &atomic.Pointer[fantasy.LanguageModel]{}
 	retryModel.Store(&compact.Model.Model)
 
+	var (
+		stepStarted time.Time
+		genDuration time.Duration
+	)
 	streamCall := fantasy.AgentStreamCall{
 		Prompt:          summaryPromptText,
 		Messages:        aiMsgs,
@@ -135,6 +139,16 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 			return *retryModel.Load()
 		},
 		PrepareStep: a.prepareStepFor(compact),
+		OnStepStart: func(int) error {
+			stepStarted = time.Now()
+			return nil
+		},
+		OnStreamFinish: func(fantasy.Usage, fantasy.FinishReason, fantasy.ProviderMetadata) error {
+			if !stepStarted.IsZero() {
+				genDuration += time.Since(stepStarted)
+			}
+			return nil
+		},
 		OnReasoningDelta: func(id string, text string) error {
 			summaryMessage.AppendReasoningContent(text)
 			return a.messages.Update(genCtx, summaryMessage)
@@ -171,7 +185,7 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	// outright, would never reach the session cost.
 	defer func() {
 		if !billed && !usageIsZero(spentUsage) {
-			a.chargeDiscardedSummary(context.WithoutCancel(ctx), compact.Model, sessionID, spentUsage, spentCost)
+			a.chargeDiscardedSummary(context.WithoutCancel(ctx), compact.Model, sessionID, spentUsage, spentCost, genDuration)
 		}
 	}()
 	for attempt := 1; ; attempt++ {
@@ -270,6 +284,7 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 		return nil, fmt.Errorf("failed to get session: %w", err)
 	}
 	a.updateSessionUsage(compact.Model, &currentSession, spentUsage, spentCost, false)
+	addLifetimeUsage(&currentSession, spentUsage, genDuration)
 
 	// Just in case, get just the last usage info.
 	usage := resp.Response.Usage

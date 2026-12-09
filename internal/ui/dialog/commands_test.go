@@ -114,6 +114,7 @@ func TestNewCommands_DefaultSystemCommands(t *testing.T) {
 	require.NotContains(t, ids, "show_todos", "no session is open yet")
 	require.NotContains(t, ids, "show_tps", "no session is open yet")
 	require.NotContains(t, ids, "show_cache", "no session is open yet")
+	require.NotContains(t, ids, "show_tree_usage", "no session is open yet")
 	require.NotContains(t, ids, "show_ttft", "no session is open yet")
 	require.NotContains(t, ids, "scroll_to_top", "no session is open yet")
 	require.NotContains(t, ids, "scroll_to_latest_user", "no session is open yet")
@@ -138,6 +139,7 @@ func TestNewCommands_SessionGatedCommands(t *testing.T) {
 	require.Contains(t, ids, "show_todos")
 	require.Contains(t, ids, "show_tps")
 	require.Contains(t, ids, "show_cache")
+	require.Contains(t, ids, "show_tree_usage")
 	require.Contains(t, ids, "show_ttft")
 }
 
@@ -627,6 +629,20 @@ func TestCommands_HandleMsg_TypingCacheFiltersToShowCache(t *testing.T) {
 	}
 
 	require.Contains(t, visibleCommandIDs(c), "show_cache")
+}
+
+// TestCommands_HandleMsg_TypingUsageFiltersToShowTreeUsage verifies the
+// "usage" alias makes the show_tree_usage command reachable by typing
+// "/usage", the way a user would invoke it.
+func TestCommands_HandleMsg_TypingUsageFiltersToShowTreeUsage(t *testing.T) {
+	t.Parallel()
+
+	c := newTestCommands(t, nil, "sess-1", true, nil, nil, nil)
+	for _, r := range "usage" {
+		c.HandleMsg(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+
+	require.Contains(t, visibleCommandIDs(c), "show_tree_usage")
 }
 
 // TestCommands_HandleMsg_TypingTTFTFiltersToShowTTFT verifies the

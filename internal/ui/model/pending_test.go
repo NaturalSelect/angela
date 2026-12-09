@@ -220,6 +220,14 @@ func TestFetchNotices_ShownOnTriggerAndClearedEvenWhenResultIsDropped(t *testing
 			result: cacheComputedMsg{sessionID: "elsewhere"},
 		},
 		{
+			name: "tree usage",
+			info: treeUsageComputingInfo,
+			trigger: func(m *UI) tea.Cmd {
+				return m.handleDialogMsg(dialog.ActionShowTreeUsage{})
+			},
+			result: treeUsageComputedMsg{sessionID: "elsewhere"},
+		},
+		{
 			name: "ttft",
 			info: ttftComputingInfo,
 			trigger: func(m *UI) tea.Cmd {
@@ -267,7 +275,10 @@ func TestFetchNotices_NoSessionShowsNoNotice(t *testing.T) {
 		},
 		"tps":   func(m *UI) tea.Cmd { return m.handleDialogMsg(dialog.ActionShowTPS{}) },
 		"cache": func(m *UI) tea.Cmd { return m.handleDialogMsg(dialog.ActionShowCache{}) },
-		"ttft":  func(m *UI) tea.Cmd { return m.handleDialogMsg(dialog.ActionShowTTFT{}) },
+		"tree usage": func(m *UI) tea.Cmd {
+			return m.handleDialogMsg(dialog.ActionShowTreeUsage{})
+		},
+		"ttft": func(m *UI) tea.Cmd { return m.handleDialogMsg(dialog.ActionShowTTFT{}) },
 	}
 
 	for name, trigger := range triggers {

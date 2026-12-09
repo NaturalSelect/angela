@@ -1375,17 +1375,11 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				currentAssistant.SetFinishCacheUsage(usage.InputTokens, usage.CacheReadTokens, usage.CacheCreationTokens)
 			}
 			a.updateSessionUsage(runModel, &updatedSession, usage, openrouterCost(stepResult.ProviderMetadata), estimated)
-			if stepGenDuration > 0 && usage.OutputTokens > 0 {
-				updatedSession.GenOutputTokens += usage.OutputTokens
-				updatedSession.GenDurationMs += stepGenDuration.Milliseconds()
-			}
+			addLifetimeUsage(&updatedSession, usage, stepGenDuration)
 			if ttftMs := stepTTFT.Milliseconds(); ttftMs > 0 {
 				updatedSession.TTFTTotalMs += ttftMs
 				updatedSession.TTFTStepCount++
 			}
-			updatedSession.CacheReadTokens += usage.CacheReadTokens
-			updatedSession.CacheCreationTokens += usage.CacheCreationTokens
-			updatedSession.UncachedInputTokens += usage.InputTokens
 			slog.Info(
 				"Model response received",
 				"session_id", call.SessionID,

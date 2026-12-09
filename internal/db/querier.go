@@ -11,6 +11,7 @@ import (
 
 type Querier interface {
 	AddSessionCost(ctx context.Context, arg AddSessionCostParams) (int64, error)
+	AddSessionUsage(ctx context.Context, arg AddSessionUsageParams) (int64, error)
 	ClearSessionSummaryIfMatches(ctx context.Context, arg ClearSessionSummaryIfMatchesParams) (int64, error)
 	CreateFile(ctx context.Context, arg CreateFileParams) (File, error)
 	CreateGeneratedImage(ctx context.Context, arg CreateGeneratedImageParams) (GeneratedImage, error)

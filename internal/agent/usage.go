@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
@@ -45,20 +46,32 @@ func addOpenrouterCosts(total *float64, steps []fantasy.StepResult) *float64 {
 // chargeDiscardedSummary bills summarize responses that never became the
 // session's summary.
 //
-// NOTE: Only the cost is written. The token counters hold the session's
-// current context size, which these responses have no part in, and a Save
-// would write back a whole row that may be stale.
-func (a *sessionAgent) chargeDiscardedSummary(ctx context.Context, model Model, sessionID string, usage fantasy.Usage, cost *float64) {
-	// A scratch session lets updateSessionUsage keep owning the pricing and
-	// telemetry rules instead of repeating them here.
+// NOTE: Only the cost and the lifetime counters are written. The context
+// size counters have no part in these responses, and a Save would write
+// back a whole row that may be stale.
+func (a *sessionAgent) chargeDiscardedSummary(ctx context.Context, model Model, sessionID string, usage fantasy.Usage, cost *float64, genDuration time.Duration) {
+	// A scratch session lets updateSessionUsage and addLifetimeUsage keep
+	// owning the pricing and counting rules instead of repeating them here.
 	charge := session.Session{ID: sessionID}
 	a.updateSessionUsage(model, &charge, usage, cost, false)
-	if charge.Cost == 0 {
-		return
+	addLifetimeUsage(&charge, usage, genDuration)
+	if err := a.sessions.AddUsage(ctx, charge); err != nil {
+		slog.Error("Failed to record the usage of discarded summaries", "session_id", sessionID, "error", err)
 	}
-	if err := a.sessions.AddCost(ctx, sessionID, charge.Cost); err != nil {
-		slog.Error("Failed to record the cost of discarded summaries", "session_id", sessionID, "error", err)
+}
+
+// addLifetimeUsage adds one model response to the session's lifetime
+// counters, which never shrink.
+func addLifetimeUsage(sess *session.Session, usage fantasy.Usage, genDuration time.Duration) {
+	// NOTE: Output tokens count toward the generation rate only with a
+	// duration to divide them by.
+	if genDuration > 0 && usage.OutputTokens > 0 {
+		sess.GenOutputTokens += usage.OutputTokens
+		sess.GenDurationMs += genDuration.Milliseconds()
 	}
+	sess.CacheReadTokens += usage.CacheReadTokens
+	sess.CacheCreationTokens += usage.CacheCreationTokens
+	sess.UncachedInputTokens += usage.InputTokens
 }
 
 // usageCost prices usage at the model's catalog rates. One hour cache writes

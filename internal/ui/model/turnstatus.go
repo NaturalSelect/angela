@@ -324,7 +324,7 @@ func (m *UI) tokenUsageField() string {
 	// fraction of. Unlike the figure above, which is the last
 	// step's prompt+completion, this is a running total across every
 	// step, so it only grows.
-	if inputTokens := m.session.CacheReadTokens + m.session.CacheCreationTokens + m.session.UncachedInputTokens; inputTokens > 0 {
+	if inputTokens := m.session.TokenUsage().InputTokens(); inputTokens > 0 {
 		usage += turnStatusSeparator + "in " + common.FormatTokensCompact(inputTokens)
 	}
 	// Cumulative session output tokens: the same running total that

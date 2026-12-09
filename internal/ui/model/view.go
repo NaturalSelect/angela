@@ -75,6 +75,11 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	case uiChat:
 		m.drawHeader(scr, layout.header)
+		// NOTE: The shadow only means something once content has scrolled
+		// out from under the header.
+		if !m.chat.AtTop() {
+			m.header.drawShadow(scr, layout.headerShadow)
+		}
 		m.chat.Draw(scr, layout.main)
 		m.drawEditor(scr, layout)
 

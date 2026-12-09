@@ -177,6 +177,12 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 	).Split(appRect).Assign(&headerRect, &bodyRect)
 	l.header = headerRect
 	bodyRect.Min.Y += gap
+	if gap > 0 && bodyRect.Dy() > 0 {
+		l.headerShadow = image.Rect(
+			headerRect.Min.X, headerRect.Max.Y,
+			headerRect.Max.X, headerRect.Max.Y+1,
+		)
+	}
 
 	// Onboarding draws its flow as dialogs and owns no body bands.
 	if m.state == uiOnboarding {
@@ -304,6 +310,9 @@ type uiLayout struct {
 	// header is the wordmark band: the full letterform wall on landing
 	// and setup, a single line in chat.
 	header uv.Rectangle
+
+	// NOTE: headerShadow is empty when compact mode drops the gap row.
+	headerShadow uv.Rectangle
 
 	// main is the area for the main pane. (e.x chat, configure, landing)
 	main uv.Rectangle

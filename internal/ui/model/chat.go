@@ -1305,6 +1305,14 @@ func (m *Chat) HandleMouseDown(x, y int) (bool, tea.Cmd) {
 	// Select the item that was clicked
 	m.list.SetSelected(itemIdx)
 
+	// A click on a Copy label acts at once: no selection drag, no delayed click.
+	if assistant, ok := m.list.SelectedItem().(*chat.AssistantMessageItem); ok {
+		if copyCmd := assistant.CopyCodeBlockAt(x, itemY); copyCmd != nil {
+			m.clickCount = 0
+			return true, copyCmd
+		}
+	}
+
 	var cmd tea.Cmd
 
 	switch m.clickCount {

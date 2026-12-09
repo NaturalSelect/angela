@@ -981,6 +981,10 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Messages.ThinkingFooterTitle = subtle.PaddingLeft(2)
 	s.Messages.ThinkingFooterDuration = subtle
 
+	s.Messages.CodeBoxBorder = subtle
+	s.Messages.CodeBoxLanguage = muted
+	s.Messages.CodeBoxCopy = lipgloss.NewStyle().Foreground(o.primary)
+
 	// Text selection.
 	s.TextSelection = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.bgMostVisible)
 

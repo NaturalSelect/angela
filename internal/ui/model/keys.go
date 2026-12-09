@@ -48,6 +48,7 @@ type KeyMap struct {
 		End            key.Binding
 		EndFollow      key.Binding
 		Copy           key.Binding
+		CopyCodeBlock  key.Binding
 		ClearHighlight key.Binding
 		Expand         key.Binding
 		OpenSubSession key.Binding
@@ -251,6 +252,10 @@ func DefaultKeyMap() KeyMap {
 	km.Chat.Copy = key.NewBinding(
 		key.WithKeys("c", "y", "C", "Y"),
 		key.WithHelp("c/y", "copy"),
+	)
+	km.Chat.CopyCodeBlock = key.NewBinding(
+		key.WithKeys("1", "2", "3", "4", "5", "6", "7", "8", "9"),
+		key.WithHelp("1-9", "copy code"),
 	)
 	km.Chat.ClearHighlight = key.NewBinding(
 		key.WithKeys("esc", "alt+esc"),

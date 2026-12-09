@@ -966,6 +966,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Messages.SummaryText = subtle
 	s.Messages.SummaryProgressFilled = lipgloss.NewStyle().Foreground(o.busy)
 	s.Messages.SummaryProgressEmpty = subtle
+	// NOTE: The request is the user's own words, so it stays legible like QueuedText.
+	s.Messages.SummaryResumeRequest = lipgloss.NewStyle().Foreground(o.fgSubtle)
 
 	// Thinking section styles. The PaddingLeft nudges thinking text past
 	// the rest of the message so it reads as nested under the reply

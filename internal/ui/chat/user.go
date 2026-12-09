@@ -195,7 +195,12 @@ func (m *UserMessageItem) Render(width int) string {
 			return cached
 		}
 	}
-	out := m.renderBand(width)
+	var out string
+	if m.summaryFolded {
+		out = m.renderResumeLine(width)
+	} else {
+		out = m.renderBand(width)
+	}
 	if useCache {
 		m.setCachedPrefixedRender(out, width, key)
 	}

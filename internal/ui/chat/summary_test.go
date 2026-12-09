@@ -94,8 +94,8 @@ func TestSummaryStreamingShowsProgressInsteadOfBody(t *testing.T) {
 	item.SetSummaryFolded(true)
 
 	out := renderedSummary(item)
-	require.True(t, strings.HasPrefix(out, styles.ToolPending+" Compacting "),
-		"the line starts at the left with the pending icon, not a spinner: %q", out)
+	require.True(t, strings.HasPrefix(out, "── "+styles.ToolPending+" Compacting "),
+		"the divider opens with the pending icon, not a spinner: %q", out)
 	require.Contains(t, out, "▱")
 	require.Contains(t, out, "%")
 	require.Contains(t, out, "↓")
@@ -119,7 +119,7 @@ func TestSummaryFoldedFinishedIsOneLineWithHint(t *testing.T) {
 	item.SetSummaryFolded(true)
 
 	out := renderedSummary(item)
-	require.Contains(t, out, "Conversation compacted")
+	require.Contains(t, out, "Context compacted")
 	require.Contains(t, out, "tokens")
 	require.Contains(t, out, "[click or space to expand]")
 	require.NotContains(t, out, "finished-body-text")
@@ -127,12 +127,32 @@ func TestSummaryFoldedFinishedIsOneLineWithHint(t *testing.T) {
 	require.False(t, item.Animating())
 }
 
+// The header is a rule across the transcript, with the hint at its far end.
+func TestSummaryHeaderIsADividerFillingTheWidth(t *testing.T) {
+	t.Parallel()
+	item := newSummaryItem(finishedSummary("finished-body-text"))
+	item.SetSummaryFolded(true)
+
+	out := renderedSummary(item)
+	require.True(t, strings.HasPrefix(out, "── "+styles.ToolSuccess+" Context compacted"), "%q", out)
+	require.True(t, strings.HasSuffix(out, "─"+summaryExpandHint), "%q", out)
+	require.Equal(t, cappedMessageWidth(summaryTestWidth), ansi.StringWidth(out))
+}
+
+func TestSummaryDividerDropsTheRuleWhenThereIsNoRoom(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+
+	out := ansi.Strip(summaryDivider(&sty, "label", "", 10))
+	require.Equal(t, "── label", out)
+}
+
 func TestSummaryExpandedFinishedShowsBodyWithoutHint(t *testing.T) {
 	t.Parallel()
 	item := newSummaryItem(finishedSummary("finished-body-text"))
 
 	out := renderedSummary(item)
-	require.Contains(t, out, "Conversation compacted")
+	require.Contains(t, out, "Context compacted")
 	require.Contains(t, out, "finished-body-text")
 	require.NotContains(t, out, "[click or space to expand]")
 }
@@ -161,7 +181,7 @@ func TestSummaryFailureShowsBannerWhetherFoldedOrNot(t *testing.T) {
 		out := renderedSummary(item)
 		require.Contains(t, out, "ERROR", "folded=%v", folded)
 		require.Contains(t, out, "boom", "folded=%v", folded)
-		require.NotContains(t, out, "Conversation compacted", "folded=%v", folded)
+		require.NotContains(t, out, "Context compacted", "folded=%v", folded)
 	}
 }
 
@@ -256,7 +276,7 @@ func TestSummaryThatFinishedIsNotInterruptedWhenRunIsOver(t *testing.T) {
 	t.Parallel()
 
 	done := extractedSummaryItem(t, finishedSummary("finished-body-text"), false)
-	require.Contains(t, renderedSummary(done), "Conversation compacted")
+	require.Contains(t, renderedSummary(done), "Context compacted")
 	require.NotContains(t, renderedSummary(done), "interrupted")
 	require.True(t, done.Finished())
 

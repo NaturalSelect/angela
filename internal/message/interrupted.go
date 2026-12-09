@@ -41,3 +41,14 @@ func WrapInterruptedPrompt(prompt string) string {
 func (m *Message) IsInterruptedResume() bool {
 	return m.Role == User && strings.HasPrefix(m.Content().Text, interruptedPromptPrefix)
 }
+
+// InterruptedResumeRequest returns the request the user originally typed,
+// which a resume prompt carries inside its wrapper. It returns false for any
+// other message.
+func (m *Message) InterruptedResumeRequest() (string, bool) {
+	if !m.IsInterruptedResume() {
+		return "", false
+	}
+	request := strings.TrimPrefix(m.Content().Text, interruptedPromptPrefix)
+	return strings.TrimSuffix(request, interruptedPromptSuffix), true
+}

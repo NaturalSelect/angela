@@ -1,6 +1,8 @@
 package chat
 
 import (
+	"strings"
+
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -29,9 +31,24 @@ func (m *UserMessageItem) HandleMouseClick(btn ansi.MouseButton, _, _ int) bool 
 	return btn == ansi.MouseLeft && m.message.IsInterruptedResume()
 }
 
+// renderResumeHeader renders the folded resume prompt as a subtitle of the
+// compaction divider above it, indented to sit under the divider's label.
 func (m *UserMessageItem) renderResumeHeader(width int) string {
-	header := m.sty.Messages.SummaryText.Render(resumeHeaderText) +
-		m.sty.Messages.ThinkingTruncationHint.Render(summaryExpandHint)
-	header = ansi.Wrap(header, width, "")
+	request, _ := m.message.InterruptedResumeRequest()
+	label := strings.Repeat(" ", lipgloss.Width(summaryDividerLead(m.sty))) +
+		m.sty.Messages.SummaryText.Render(resumeHeaderText)
+	request = strings.Join(strings.Fields(request), " ")
+	header := label + m.sty.Messages.SummaryResumeRequest.Render(request)
+	header = ansi.Truncate(header, width, "…")
 	return m.renderHighlighted(header, width, lipgloss.Height(header))
+}
+
+// renderResumeLine lines the folded resume prompt up with assistant output,
+// since it is not something the user typed and must not look like it.
+func (m *UserMessageItem) renderResumeLine(width int) string {
+	prefix := m.sty.Messages.AssistantBlurred.Render()
+	if m.focused {
+		prefix = m.sty.Messages.AssistantFocused.Render()
+	}
+	return prefix + m.RawRender(width)
 }

@@ -217,11 +217,17 @@ Code's plain status word omits.
   history that is still above it, so it is recoverable and follows the core
   principle instead. It folds to one header line by default
   (`options.tui.show_summary`, `--show-summary`, "Toggle Summary Display"),
-  with the same space / click toggle. While it streams the header is a
-  progress bar. Its reasoning is not shown, and an error banner is never
-  folded. The automatic "The previous session was interrupted…" prompt that
-  resumes a turn after compaction is a user-band message but folds the same
-  way, under the same setting.
+  with the same space / click toggle. The header is a divider rule
+  (`── ✓ Context compacted · ~N tokens ──── [hint]`), because a compaction
+  is the boundary between two contexts; while it streams, the rule carries
+  the progress bar. A summary gets no model footer: that footer is a second
+  rule, and its turn timer would count the turn that triggered compaction.
+  Its reasoning is not shown, and an error banner is never folded. The
+  automatic "The previous session was interrupted…" prompt that resumes a
+  turn after compaction folds the same way, under the same setting. Folded,
+  it drops the user band — the user never typed it — and becomes a subtitle
+  under the divider (`↳ Resumed: <original request>`); expanded, it is the
+  full user-band message.
 
 ### 3.7 User messages and attachments — principle does not apply (verified, reasoning recorded)
 
@@ -255,7 +261,7 @@ new keybinding is introduced:
 | Mouse left-click (delayed, distinguished from drag-select/double-click) | the whole tool row is clickable | tools.go:501-503 (`HandleMouseClick`) |
 | Assistant message | only the thinking-box region is clickable (`y < thinkingBoxHeight`); clicking the body does nothing | assistant.go:804-811 |
 | Summary message | only the header line is clickable (`y == 0`) | summary.go |
-| Resume prompt after compaction (user band) | the whole band is clickable; a typed prompt is not | summary_resume.go |
+| Resume prompt after compaction | the whole item (subtitle line or band) is clickable; a typed prompt is not | summary_resume.go |
 
 Routing: everything dispatches through the `Expandable` interface
 (chat/messages.go) to each item's `ToggleExpanded`. Two state machines:

@@ -24,8 +24,11 @@ const (
 	summaryProgressBarWidth    = 30
 	summaryProgressBarMinWidth = 10
 
+	// NOTE: Shorter tails read as a stray dash rather than a rule.
+	summaryDividerMinTail = 3
+
 	summaryExpandHint = " [click or space to expand]"
-	resumeHeaderText  = "Original request resumed after compaction"
+	resumeHeaderText  = "↳ Resumed: "
 )
 
 // SummaryFoldable is an item that follows the summary display setting.
@@ -67,11 +70,11 @@ func (a *AssistantMessageItem) renderSummary(width int) string {
 	var sections []string
 	switch {
 	case !a.message.IsFinished() && a.summaryInterrupted:
-		sections = append(sections, a.renderSummaryInterrupted())
+		sections = append(sections, a.renderSummaryInterrupted(width))
 	case !a.message.IsFinished():
 		sections = append(sections, a.renderSummaryProgress(width))
 	case !failed && !canceled:
-		sections = append(sections, a.renderSummaryHeader())
+		sections = append(sections, a.renderSummaryHeader(width))
 	}
 	if !a.summaryFolded && strings.TrimSpace(a.message.Content().Text) != "" {
 		sections = append(sections, a.cachedContent(width))
@@ -95,22 +98,41 @@ func (a *AssistantMessageItem) renderSummaryProgress(width int) string {
 	stats := fmt.Sprintf("%d%% · ↓%s tokens", int(math.Round(fraction*100)), common.FormatTokensCompact(int64(tokens)))
 	left := a.sty.Tool.IconPending.String() + a.sty.Messages.SummaryText.Render(label) + " "
 	right := " " + a.sty.Messages.SummaryText.Render(stats)
-	cells := min(max(width-lipgloss.Width(left)-lipgloss.Width(right), summaryProgressBarMinWidth), summaryProgressBarWidth)
-	return left + renderSummaryProgressBar(a.sty, fraction, cells) + right
+	spare := width - lipgloss.Width(summaryDividerLead(a.sty)) - lipgloss.Width(left) - lipgloss.Width(right) - summaryDividerMinTail
+	cells := min(max(spare, summaryProgressBarMinWidth), summaryProgressBarWidth)
+	return summaryDivider(a.sty, left+renderSummaryProgressBar(a.sty, fraction, cells)+right, "", width)
 }
 
-func (a *AssistantMessageItem) renderSummaryInterrupted() string {
-	return a.sty.Tool.IconCancelled.String() + a.sty.Messages.SummaryText.Render(" Compaction interrupted")
+func (a *AssistantMessageItem) renderSummaryInterrupted(width int) string {
+	label := a.sty.Tool.IconCancelled.String() + a.sty.Messages.SummaryText.Render(" Compaction interrupted")
+	return summaryDivider(a.sty, label, "", width)
 }
 
-func (a *AssistantMessageItem) renderSummaryHeader() string {
+func (a *AssistantMessageItem) renderSummaryHeader(width int) string {
 	tokens := skills.ApproxTokenCount(a.message.Content().Text)
-	header := a.sty.Tool.IconSuccess.String() +
-		a.sty.Messages.SummaryText.Render(fmt.Sprintf(" Conversation compacted · ~%s tokens", common.FormatTokensCompact(int64(tokens))))
+	label := a.sty.Tool.IconSuccess.String() +
+		a.sty.Messages.SummaryText.Render(fmt.Sprintf(" Context compacted · ~%s tokens", common.FormatTokensCompact(int64(tokens))))
+	var hint string
 	if a.summaryFolded {
-		header += a.sty.Messages.ThinkingTruncationHint.Render(summaryExpandHint)
+		hint = a.sty.Messages.ThinkingTruncationHint.Render(summaryExpandHint)
 	}
-	return header
+	return summaryDivider(a.sty, label, hint, width)
+}
+
+// summaryDivider draws the header as a rule across the transcript, because a
+// compaction is the boundary between the context before it and after it.
+// The rule is dropped when the label leaves no room for it.
+func summaryDivider(sty *styles.Styles, label, hint string, width int) string {
+	lead := summaryDividerLead(sty)
+	tail := width - lipgloss.Width(lead) - lipgloss.Width(label) - 1 - lipgloss.Width(hint)
+	if tail < summaryDividerMinTail {
+		return lead + label + hint
+	}
+	return lead + label + " " + sty.Section.Line.Render(strings.Repeat(styles.SectionSeparator, tail)) + hint
+}
+
+func summaryDividerLead(sty *styles.Styles) string {
+	return sty.Section.Line.Render(strings.Repeat(styles.SectionSeparator, 2)) + " "
 }
 
 // NOTE: The turn timer would also count the turn that triggered the summary.

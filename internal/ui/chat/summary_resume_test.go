@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -28,16 +29,31 @@ func renderedUser(item *UserMessageItem) string {
 	return ansi.Strip(item.Render(summaryTestWidth))
 }
 
-func TestResumePromptFoldedIsOneLineWithHint(t *testing.T) {
+const resumeWrapperText = "The previous session was interrupted"
+
+// The folded prompt is not something the user typed, so it must not wear the
+// user band: no prompt glyph, no timestamp, no padding rows.
+func TestResumePromptFoldedIsOneSubtitleLineWithTheRequest(t *testing.T) {
 	t.Parallel()
 	item := newResumeItem()
 	item.SetSummaryFolded(true)
 
 	out := renderedUser(item)
-	require.Contains(t, out, resumeHeaderText)
-	require.Contains(t, out, "[click or space to expand]")
-	require.NotContains(t, out, "The previous session was interrupted")
-	require.NotContains(t, out, "xyzzy")
+	require.Equal(t, 1, countLines(out), "%q", out)
+	require.Contains(t, out, resumeHeaderText+"xyzzy")
+	require.NotContains(t, out, resumeWrapperText)
+	require.NotContains(t, out, userPromptGlyph)
+}
+
+func TestResumePromptFoldedFlattensAndTruncatesTheRequest(t *testing.T) {
+	t.Parallel()
+	item := newUserItem(message.WrapInterruptedPrompt("first line\nsecond line " + strings.Repeat("x", 200)))
+	item.SetSummaryFolded(true)
+
+	out := renderedUser(item)
+	require.Equal(t, 1, countLines(out), "%q", out)
+	require.Contains(t, out, "first line second line")
+	require.LessOrEqual(t, ansi.StringWidth(out), summaryTestWidth)
 }
 
 func TestResumePromptExpandedShowsWholePrompt(t *testing.T) {
@@ -45,8 +61,9 @@ func TestResumePromptExpandedShowsWholePrompt(t *testing.T) {
 	item := newResumeItem()
 
 	out := renderedUser(item)
-	require.Contains(t, out, "The previous session was interrupted")
+	require.Contains(t, out, resumeWrapperText)
 	require.Contains(t, out, "xyzzy")
+	require.Contains(t, out, userPromptGlyph)
 	require.NotContains(t, out, resumeHeaderText)
 }
 
@@ -54,11 +71,11 @@ func TestResumePromptRenderFollowsFoldAfterCaching(t *testing.T) {
 	t.Parallel()
 	item := newResumeItem()
 
-	require.Contains(t, renderedUser(item), "xyzzy")
+	require.Contains(t, renderedUser(item), resumeWrapperText)
 	item.SetSummaryFolded(true)
-	require.NotContains(t, renderedUser(item), "xyzzy")
+	require.NotContains(t, renderedUser(item), resumeWrapperText)
 	item.SetSummaryFolded(false)
-	require.Contains(t, renderedUser(item), "xyzzy")
+	require.Contains(t, renderedUser(item), resumeWrapperText)
 }
 
 func TestResumePromptToggleAndClick(t *testing.T) {

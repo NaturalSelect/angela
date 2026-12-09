@@ -93,6 +93,13 @@ func hasUnsettledWork(msgs []*message.Message, results map[string]message.ToolRe
 	return false
 }
 
+// showsAssistantInfo reports whether msg gets the model and duration footer.
+// A summary draws its own divider, and its turn timer would also count the
+// turn that triggered it.
+func showsAssistantInfo(msg *message.Message) bool {
+	return !msg.IsSummaryMessage && msg.FinishPart() != nil && msg.FinishPart().Reason == message.FinishReasonEndTurn
+}
+
 // buildSessionItems turns a whole transcript into chat items and reports the
 // timestamp of the last user message. It touches no UI state, so it is
 // safe to run from a command.
@@ -165,7 +172,7 @@ func (m *UI) buildTranscriptItems(
 			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir(), msgRunActive)...)
 		case message.Assistant:
 			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir(), msgRunActive)...)
-			if msg.FinishPart() != nil && msg.FinishPart().Reason == message.FinishReasonEndTurn {
+			if showsAssistantInfo(msg) {
 				infoItem := chat.NewAssistantInfoItem(m.com.Styles, msg, m.com.Config(), time.Unix(lastUserMessageTime, 0))
 				items = append(items, infoItem)
 			}
@@ -423,7 +430,7 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 				cmds = append(cmds, cmd)
 			}
 		}
-		if msg.FinishPart() != nil && msg.FinishPart().Reason == message.FinishReasonEndTurn {
+		if showsAssistantInfo(&msg) {
 			infoItem := chat.NewAssistantInfoItem(m.com.Styles, &msg, m.com.Config(), time.Unix(m.lastUserMessageTime, 0))
 			m.chat.AppendMessages(infoItem)
 			if m.chat.Follow() {
@@ -501,7 +508,7 @@ func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
 		}
 	}
 
-	if isEndTurn {
+	if showsAssistantInfo(&msg) {
 		if infoItem := m.chat.MessageItem(chat.AssistantInfoID(msg.ID)); infoItem == nil {
 			newInfoItem := chat.NewAssistantInfoItem(m.com.Styles, &msg, m.com.Config(), time.Unix(m.lastUserMessageTime, 0))
 			m.chat.AppendMessages(newInfoItem)

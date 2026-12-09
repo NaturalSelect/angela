@@ -105,11 +105,12 @@ func TestChatSummaryFoldedAlsoFoldsResumePrompt(t *testing.T) {
 	typed := newUserPromptItem(u, "typed", "plain-typed-prompt")
 	u.chat.AppendMessages(resume, typed)
 
-	require.Contains(t, renderedItem(resume), summaryFoldHint)
-	require.NotContains(t, renderedItem(resume), "xyzzy")
+	const wrapper = "The previous session was interrupted"
+	require.Contains(t, renderedItem(resume), "Resumed: xyzzy")
+	require.NotContains(t, renderedItem(resume), wrapper)
 	require.Contains(t, renderedItem(typed), "plain-typed-prompt")
 
 	u.chat.SetSummaryFolded(false)
-	require.Contains(t, renderedItem(resume), "xyzzy")
-	require.NotContains(t, renderedItem(resume), summaryFoldHint)
+	require.Contains(t, renderedItem(resume), wrapper)
+	require.NotContains(t, renderedItem(resume), "Resumed:")
 }

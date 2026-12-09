@@ -356,6 +356,7 @@ type Styles struct {
 		SummaryText           lipgloss.Style // Header line text and progress stats
 		SummaryProgressFilled lipgloss.Style // Filled cells of the compaction progress bar
 		SummaryProgressEmpty  lipgloss.Style // Empty cells of the compaction progress bar
+		SummaryResumeRequest  lipgloss.Style // The user's own request under a folded resume prompt
 		// Queued prompt styles.
 		QueuedMarker lipgloss.Style // "queued" tag on a waiting prompt
 		QueuedText   lipgloss.Style // The waiting prompt's own text

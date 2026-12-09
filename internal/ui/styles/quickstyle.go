@@ -985,7 +985,8 @@ func quickStyle(o quickStyleOpts) Styles {
 
 	s.Messages.CodeBoxBorder = subtle
 	s.Messages.CodeBoxLanguage = muted
-	s.Messages.CodeBoxCopy = lipgloss.NewStyle().Foreground(o.primary)
+	s.Messages.CodeBoxCopy = lipgloss.NewStyle().Foreground(o.primary).Background(o.bgLessVisible).Bold(true)
+	s.Messages.CodeBoxCopied = lipgloss.NewStyle().Foreground(o.success).Background(o.bgLessVisible).Bold(true)
 
 	// Text selection.
 	s.TextSelection = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.bgMostVisible)

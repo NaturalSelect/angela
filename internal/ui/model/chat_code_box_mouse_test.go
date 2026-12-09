@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/charmbracelet/x/ansi"
@@ -82,4 +83,64 @@ func TestChatHandleMouseDownOnCodeBoxCopyLabel(t *testing.T) {
 		require.NotNil(t, cmd)
 		require.True(t, u.chat.mouseDown)
 	})
+}
+
+func codeReplyMessage() *message.Message {
+	return &message.Message{
+		ID:   "code-reply",
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "Run this:\n\n```sh\necho hi\n```\n"},
+			message.Finish{Reason: message.FinishReasonEndTurn, Time: time.Now().Unix()},
+		},
+	}
+}
+
+func TestChatCodeBoxButtonReadsCopiedUntilItsTimerExpires(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.chat.SetMessages(chat.NewAssistantMessageItem(u.com.Styles, codeReplyMessage()))
+	u.updateLayoutAndSize()
+
+	row, col := visiblePosition(t, u, "Copy 1")
+	handled, cmd := u.chat.HandleMouseDown(col, row)
+	require.True(t, handled)
+	require.NotNil(t, cmd)
+
+	copiedRow, copiedCol := visiblePosition(t, u, "Copied")
+	require.Equal(t, row, copiedRow)
+	require.Equal(t, col, copiedCol, "the button stays where it was")
+
+	// NOTE: The first copy of an item is number 1, so 99 is a timer from an older copy.
+	u.chat.ExpireCodeBlockCopied(chat.CodeBlockCopiedExpiredMsg{ItemID: "code-reply", Seq: 99})
+	visiblePosition(t, u, "Copied")
+
+	u.chat.ExpireCodeBlockCopied(chat.CodeBlockCopiedExpiredMsg{ItemID: "code-reply", Seq: 1})
+	visiblePosition(t, u, "Copy 1")
+	require.NotContains(t, ansi.Strip(u.chat.list.Render()), "Copied")
+
+	require.NotPanics(t, func() {
+		u.chat.ExpireCodeBlockCopied(chat.CodeBlockCopiedExpiredMsg{ItemID: "gone", Seq: 1})
+	})
+}
+
+func TestUpdate_CodeBlockCopiedExpiredMsg_RestoresTheButton(t *testing.T) {
+	t.Parallel()
+
+	m, _ := newMockBusyUI(t)
+	item := chat.NewAssistantMessageItem(m.com.Styles, codeReplyMessage()).(*chat.AssistantMessageItem)
+	m.chat.SetMessages(item)
+	item.RawRender(80)
+
+	handled, cmd := item.HandleKeyEvent(tea.KeyPressMsg{Code: '1', Text: "1"})
+	require.True(t, handled)
+	require.NotNil(t, cmd)
+	require.Contains(t, ansi.Strip(item.RawRender(80)), "Copied")
+
+	m.Update(chat.CodeBlockCopiedExpiredMsg{ItemID: "code-reply", Seq: 1})
+
+	restored := ansi.Strip(item.RawRender(80))
+	require.Contains(t, restored, "Copy 1")
+	require.NotContains(t, restored, "Copied")
 }

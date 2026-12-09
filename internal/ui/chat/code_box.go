@@ -22,6 +22,9 @@ const (
 	codeBoxLabelX         = 2
 	maxNumberedCodeBlocks = 9
 	codeBoxTabSpaces      = "    "
+
+	// NOTE: Same width as " Copy 1 ", so the button does not move when it flips.
+	codeBoxCopiedLabel = " Copied "
 )
 
 // markdownSegment is one top-level piece of an assistant reply: prose for
@@ -124,10 +127,10 @@ func (f codeFence) isClosedBy(line string) bool {
 }
 
 // renderCodeBox draws block as a rounded frame with the language inset into
-// the top border and a "Copy N" label at its right end. copyStart and
-// copyEnd are the label's columns relative to the box; they are equal when
-// the box is too narrow for a label.
-func renderCodeBox(sty *styles.Styles, block markdownSegment, number, width int) (box string, copyStart, copyEnd int) {
+// the top border and a "Copy N" button at its right end, which reads "Copied"
+// while copied is set. copyStart and copyEnd are the button's columns relative
+// to the box; they are equal when the box is too narrow for one.
+func renderCodeBox(sty *styles.Styles, block markdownSegment, number, width int, copied bool) (box string, copyStart, copyEnd int) {
 	width = max(width, minCodeBoxWidth)
 
 	code := strings.ReplaceAll(block.text, "\t", codeBoxTabSpaces)
@@ -152,9 +155,12 @@ func renderCodeBox(sty *styles.Styles, block markdownSegment, number, width int)
 	// NOTE: Labels pad themselves with spaces so they overwrite the border
 	// glyphs and read as inset into the border.
 	labelsEnd := width - 1
-	copyLabel := copyLabelText(number)
+	copyLabel, copyStyle := copyLabelText(number), sty.Messages.CodeBoxCopy
+	if copied {
+		copyLabel, copyStyle = codeBoxCopiedLabel, sty.Messages.CodeBoxCopied
+	}
 	if x := width - 2 - ansi.StringWidth(copyLabel); x >= codeBoxLabelX {
-		common.SetSpan(&buf, x, 0, list.ToStyle(sty.Messages.CodeBoxCopy), copyLabel)
+		common.SetSpan(&buf, x, 0, list.ToStyle(copyStyle), copyLabel)
 		copyStart, copyEnd = x, width-2
 		labelsEnd = x
 	}

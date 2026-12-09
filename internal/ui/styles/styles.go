@@ -346,11 +346,12 @@ type Styles struct {
 		AssistantInfoDuration  lipgloss.Style
 		AssistantCanceled      lipgloss.Style // Italic "Canceled" footer
 
-		// Code box styles. They are painted onto cells, so none of them
-		// may carry a background: the label notches inherit the surface.
+		// Code box styles. The frame and the language carry no background,
+		// so they sit on the surface; the Copy labels are filled like buttons.
 		CodeBoxBorder   lipgloss.Style // Rounded frame around a fenced code block
 		CodeBoxLanguage lipgloss.Style // Language name inset into the top border
-		CodeBoxCopy     lipgloss.Style // "Copy N" label inset into the top border
+		CodeBoxCopy     lipgloss.Style // "Copy N" button inset into the top border
+		CodeBoxCopied   lipgloss.Style // The same button right after a copy
 
 		// Summary (conversation compaction) item styles.
 		SummaryText           lipgloss.Style // Header line text and progress stats

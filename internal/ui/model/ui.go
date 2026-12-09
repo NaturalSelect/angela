@@ -1059,6 +1059,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.state == uiChat {
 			m.chat.HideScrollbar(msg.seq)
 		}
+	case chat.CodeBlockCopiedExpiredMsg:
+		m.chat.ExpireCodeBlockCopied(msg)
 	case chatWarmMsg:
 		// A resize has settled; warm the message cache one batch at a time
 		// so the scrollbar recompute never blocks the UI thread.

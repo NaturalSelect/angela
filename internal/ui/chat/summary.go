@@ -77,6 +77,11 @@ func (a *AssistantMessageItem) renderSummary(width int) string {
 		sections = append(sections, a.renderSummaryHeader(width))
 	}
 	if !a.summaryFolded && strings.TrimSpace(a.message.Content().Text) != "" {
+		a.contentTop = 0
+		if len(sections) > 0 {
+			// NOTE: The blank row joining the header to the body is part of the offset.
+			a.contentTop = lipgloss.Height(strings.Join(sections, "\n\n")) + 1
+		}
 		sections = append(sections, a.cachedContent(width))
 	}
 	switch {

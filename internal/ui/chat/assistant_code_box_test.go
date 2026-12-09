@@ -50,6 +50,19 @@ func TestAssistantMessageItemCopyCodeBlockAt(t *testing.T) {
 	}
 }
 
+func TestExpandedSummaryCopyCodeBlockAtTheLabel(t *testing.T) {
+	t.Parallel()
+
+	item := newSummaryItem(finishedSummary("Here you go:\n\n```go\nfunc main() {}\n```\n"))
+	item.SetSummaryFolded(false)
+	rendered := item.RawRender(summaryTestWidth)
+
+	row, col := locate(t, rendered, "Copy 1")
+	require.NotNil(t, item.CopyCodeBlockAt(col+MessageLeftPaddingTotal, row))
+	proseRow, proseCol := locate(t, rendered, "Here you go")
+	require.Nil(t, item.CopyCodeBlockAt(proseCol+MessageLeftPaddingTotal, proseRow), "the header must not shift the label up onto the prose")
+}
+
 func TestAssistantMessageItemCopyCodeBlockAtWithoutCode(t *testing.T) {
 	t.Parallel()
 

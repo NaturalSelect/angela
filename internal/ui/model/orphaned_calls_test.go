@@ -237,5 +237,25 @@ func TestBuildSessionItemsSkipsTheProbeForFinishedSummaries(t *testing.T) {
 	items, _ := m.buildSessionItems("s1", []message.Message{finished})
 
 	require.NotEmpty(t, items)
-	require.Contains(t, renderedItem(items[0]), "Conversation compacted")
+	require.Contains(t, renderedItem(items[0]), "Context compacted")
+}
+
+// A summary draws its own divider, so a model footer under it would put a
+// second rule right below the first.
+func TestBuildSessionItemsGivesASummaryNoModelFooter(t *testing.T) {
+	t.Parallel()
+
+	m, ws := newMockBusyUI(t)
+	ws.EXPECT().AgentIsReady().Return(true).AnyTimes()
+
+	finished := unfinishedSummary("sum")
+	finished.Parts = append(finished.Parts, message.Finish{Reason: message.FinishReasonEndTurn, Time: 1})
+	items, _ := m.buildSessionItems("s1", []message.Message{finished, finishedReply("m2")})
+
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.ID())
+	}
+	require.NotContains(t, ids, chat.AssistantInfoID("sum"))
+	require.Contains(t, ids, chat.AssistantInfoID("m2"), "an ordinary reply keeps its footer")
 }

@@ -1212,6 +1212,14 @@ func (m *Chat) MessageItem(id string) chat.MessageItem {
 	return item
 }
 
+// ExpireCodeBlockCopied turns a "Copied" code box button back into "Copy N".
+// The message may arrive after its item left the transcript, which is a no-op.
+func (m *Chat) ExpireCodeBlockCopied(msg chat.CodeBlockCopiedExpiredMsg) {
+	if item, ok := m.MessageItem(msg.ItemID).(*chat.AssistantMessageItem); ok {
+		item.ExpireCodeBlockCopied(msg.Seq)
+	}
+}
+
 // LastPendingTool returns the most recent tool call still running or awaiting
 // permission. It backs the turn status line's "what is it doing right now".
 // A background agent is passed over: its call already returned, and what it

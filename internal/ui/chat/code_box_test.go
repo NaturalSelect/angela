@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -9,6 +10,10 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
+
+// hasBackground matches a background color in an SGR sequence, wherever the
+// terminal writer packed it among the other attributes.
+var hasBackground = regexp.MustCompile(`[\[;]48;2;`)
 
 // locate returns the row and column where needle first appears in the
 // rendered text once its ANSI sequences are stripped.
@@ -142,7 +147,7 @@ func TestRenderCodeBox(t *testing.T) {
 
 	t.Run("frame and labels", func(t *testing.T) {
 		t.Parallel()
-		box, start, end := renderCodeBox(&sty, block, 1, 40)
+		box, start, end := renderCodeBox(&sty, block, 1, 40, false)
 		lines := strings.Split(ansi.Strip(box), "\n")
 		require.Len(t, lines, 3)
 		for _, line := range lines {
@@ -160,7 +165,7 @@ func TestRenderCodeBox(t *testing.T) {
 	t.Run("long lines wrap inside the frame", func(t *testing.T) {
 		t.Parallel()
 		long := markdownSegment{text: strings.Repeat("a", 36), isCode: true}
-		box, _, _ := renderCodeBox(&sty, long, 1, 20)
+		box, _, _ := renderCodeBox(&sty, long, 1, 20, false)
 		lines := strings.Split(ansi.Strip(box), "\n")
 		require.Len(t, lines, 5, "36 columns of code in a 16 column body wrap to three rows")
 		for _, line := range lines {
@@ -177,7 +182,7 @@ func TestRenderCodeBox(t *testing.T) {
 
 	t.Run("blocks past nine lose their number", func(t *testing.T) {
 		t.Parallel()
-		box, start, end := renderCodeBox(&sty, block, 10, 40)
+		box, start, end := renderCodeBox(&sty, block, 10, 40, false)
 		top := strings.Split(ansi.Strip(box), "\n")[0]
 		require.True(t, strings.HasSuffix(top, " Copy ─╮"), top)
 		require.Equal(t, " Copy ", string([]rune(top)[start:end]))
@@ -185,7 +190,7 @@ func TestRenderCodeBox(t *testing.T) {
 
 	t.Run("a box too narrow for the label has no copy target", func(t *testing.T) {
 		t.Parallel()
-		box, start, end := renderCodeBox(&sty, block, 1, 8)
+		box, start, end := renderCodeBox(&sty, block, 1, 8, false)
 		require.Equal(t, start, end)
 		top := strings.Split(ansi.Strip(box), "\n")[0]
 		require.Equal(t, "╭─ go ─╮", top)
@@ -194,11 +199,34 @@ func TestRenderCodeBox(t *testing.T) {
 	t.Run("long language is truncated before it reaches the label", func(t *testing.T) {
 		t.Parallel()
 		named := markdownSegment{text: "x", language: strings.Repeat("l", 60), isCode: true}
-		box, start, end := renderCodeBox(&sty, named, 1, 30)
+		box, start, end := renderCodeBox(&sty, named, 1, 30, false)
 		top := strings.Split(ansi.Strip(box), "\n")[0]
 		require.Equal(t, 30, ansi.StringWidth(top), top)
 		require.Equal(t, " Copy 1 ", string([]rune(top)[start:end]))
 		require.Contains(t, top, "…")
+	})
+
+	t.Run("a copied box reads Copied where the button was", func(t *testing.T) {
+		t.Parallel()
+		normal, start, end := renderCodeBox(&sty, block, 1, 40, false)
+		copied, copiedStart, copiedEnd := renderCodeBox(&sty, block, 1, 40, true)
+		require.Equal(t, start, copiedStart)
+		require.Equal(t, end, copiedEnd)
+		top := strings.Split(ansi.Strip(copied), "\n")[0]
+		require.True(t, strings.HasSuffix(top, " Copied ─╮"), top)
+		require.Equal(t, " Copied ", string([]rune(top)[copiedStart:copiedEnd]))
+		require.NotEqual(t, normal, copied)
+	})
+
+	t.Run("the button is filled and the frame is not", func(t *testing.T) {
+		t.Parallel()
+		for _, copied := range []bool{false, true} {
+			box, _, _ := renderCodeBox(&sty, block, 1, 40, copied)
+			lines := strings.Split(box, "\n")
+			require.True(t, hasBackground.MatchString(lines[0]), "the button carries a background, copied=%v: %q", copied, lines[0])
+			require.False(t, hasBackground.MatchString(lines[1]), "the code row stays on the surface, copied=%v: %q", copied, lines[1])
+			require.False(t, hasBackground.MatchString(lines[2]), "the bottom border stays on the surface, copied=%v: %q", copied, lines[2])
+		}
 	})
 }
 
@@ -216,12 +244,18 @@ func TestReplyMarkdown(t *testing.T) {
 		out := reply.Render(&sty, content, width, renderer, true)
 
 		row1, col1 := locate(t, out, "Copy 1")
-		code, ok := reply.CopyTargetAt(row1, col1)
+		number, ok := reply.CopyTargetAt(row1, col1)
+		require.True(t, ok)
+		require.Equal(t, 1, number)
+		code, ok := reply.codeBlock(number)
 		require.True(t, ok)
 		require.Equal(t, "fmt.Println(\"a\")", code)
 
 		row2, col2 := locate(t, out, "Copy 2")
-		code, ok = reply.CopyTargetAt(row2, col2)
+		number, ok = reply.CopyTargetAt(row2, col2)
+		require.True(t, ok)
+		require.Equal(t, 2, number)
+		code, ok = reply.codeBlock(number)
 		require.True(t, ok)
 		require.Equal(t, "\tindented", code, "copy keeps the original tab")
 
@@ -239,6 +273,26 @@ func TestReplyMarkdown(t *testing.T) {
 		require.False(t, ok)
 		_, ok = reply.codeBlock(0)
 		require.False(t, ok)
+	})
+
+	t.Run("marking a box copied redraws only that box", func(t *testing.T) {
+		t.Parallel()
+		var reply replyMarkdown
+		reply.Render(&sty, content, width, renderer, true)
+
+		// NOTE: Segments are intro, box 1, middle, box 2.
+		reply.segments[1].out = "CACHED BOX ONE"
+		reply.copied = 2
+		out := reply.Render(&sty, content, width, renderer, true)
+		require.Contains(t, out, "CACHED BOX ONE", "box 1 must not be drawn again")
+		plain := ansi.Strip(out)
+		require.Contains(t, plain, "Copied")
+		require.NotContains(t, plain, "Copy 2")
+
+		reply.copied = 0
+		restored := ansi.Strip(reply.Render(&sty, content, width, renderer, true))
+		require.Contains(t, restored, "Copy 2")
+		require.NotContains(t, restored, "Copied")
 	})
 
 	t.Run("a reply without code keeps the plain markdown render", func(t *testing.T) {

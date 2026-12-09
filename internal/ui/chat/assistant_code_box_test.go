@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -128,4 +129,82 @@ func TestAssistantMessageItemStreamingCodeBlockGrows(t *testing.T) {
 
 	row, col := locate(t, after, "Copy 1")
 	require.NotNil(t, item.CopyCodeBlockAt(col+MessageLeftPaddingTotal, row))
+}
+
+func TestAssistantMessageItemCopyFlipsTheButtonToCopiedAndBack(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := NewAssistantMessageItem(&sty, assistantMessageWithCode("copied", false)).(*AssistantMessageItem)
+	before := item.RawRender(80)
+	require.Contains(t, ansi.Strip(item.Render(80)), "Copy 1", "warms the prefixed render cache")
+
+	row, col := locate(t, before, "Copy 1")
+	require.NotNil(t, item.CopyCodeBlockAt(col+MessageLeftPaddingTotal, row))
+
+	copied := item.RawRender(80)
+	plain := ansi.Strip(copied)
+	require.Contains(t, plain, "Copied")
+	require.NotContains(t, plain, "Copy 1")
+	require.Contains(t, plain, "Copy 2", "only the copied box flips")
+	copiedRow, copiedCol := locate(t, copied, "Copied")
+	require.Equal(t, row, copiedRow)
+	require.Equal(t, col, copiedCol, "the button stays where it was")
+	require.Contains(t, ansi.Strip(item.Render(80)), "Copied", "the prefixed render cache must not serve the old button")
+
+	item.ExpireCodeBlockCopied(item.copiedSeq)
+	restored := ansi.Strip(item.RawRender(80))
+	require.Contains(t, restored, "Copy 1")
+	require.NotContains(t, restored, "Copied")
+	require.Contains(t, ansi.Strip(item.Render(80)), "Copy 1")
+}
+
+func TestAssistantMessageItemNumberKeyFlipsTheButtonToCopied(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := NewAssistantMessageItem(&sty, assistantMessageWithCode("copied-key", false)).(*AssistantMessageItem)
+	item.RawRender(80)
+
+	handled, cmd := item.HandleKeyEvent(tea.KeyPressMsg{Code: '2', Text: "2"})
+	require.True(t, handled)
+	require.NotNil(t, cmd)
+
+	plain := ansi.Strip(item.RawRender(80))
+	require.Contains(t, plain, "Copied")
+	require.Contains(t, plain, "Copy 1")
+	require.NotContains(t, plain, "Copy 2")
+}
+
+func TestAssistantMessageItemStaleCopiedExpiryIsIgnored(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := NewAssistantMessageItem(&sty, assistantMessageWithCode("copied-stale", false)).(*AssistantMessageItem)
+	item.RawRender(80)
+
+	require.NotNil(t, item.copyCodeBlock(1))
+	first := item.copiedSeq
+	require.NotNil(t, item.copyCodeBlock(2))
+
+	item.ExpireCodeBlockCopied(first)
+	plain := ansi.Strip(item.RawRender(80))
+	require.Contains(t, plain, "Copy 1")
+	require.NotContains(t, plain, "Copy 2", "the second copy keeps its full duration")
+	require.Contains(t, plain, "Copied")
+
+	item.ExpireCodeBlockCopied(item.copiedSeq)
+	require.NotContains(t, ansi.Strip(item.RawRender(80)), "Copied")
+}
+
+func TestExpandedSummaryCopyFlipsTheButtonToCopied(t *testing.T) {
+	t.Parallel()
+
+	item := newSummaryItem(finishedSummary("Here you go:\n\n```go\nfunc main() {}\n```\n"))
+	item.SetSummaryFolded(false)
+	rendered := item.RawRender(summaryTestWidth)
+
+	row, col := locate(t, rendered, "Copy 1")
+	require.NotNil(t, item.CopyCodeBlockAt(col+MessageLeftPaddingTotal, row))
+	require.Contains(t, ansi.Strip(item.RawRender(summaryTestWidth)), "Copied")
 }

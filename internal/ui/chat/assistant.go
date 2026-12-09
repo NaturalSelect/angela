@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -38,6 +39,17 @@ const assistantMessageThinkingTruncateFormat = "+ (%d lines hidden) [click or sp
 const assistantMessageTailWindowFormat = "- %d earlier lines hidden [click or space for full view]"
 
 const codeBlockCopiedMessage = "Code block copied to clipboard"
+
+// codeBlockCopiedDuration is how long a code box button reads "Copied".
+const codeBlockCopiedDuration = 1500 * time.Millisecond
+
+// CodeBlockCopiedExpiredMsg tells the UI that a code box button has read
+// "Copied" long enough. Seq names the copy that scheduled it, so a copy made
+// since keeps its own full duration.
+type CodeBlockCopiedExpiredMsg struct {
+	ItemID string
+	Seq    int
+}
 
 // maxCollapsedThinkingHeight defines the maximum height of the thinking
 // box in the collapsed state, in lines. When the rendered thinking
@@ -250,6 +262,9 @@ type AssistantMessageItem struct {
 	// contentTop is the row of the content body within RawRender's
 	// output, which sits below the thinking section when there is one.
 	contentTop int
+
+	// copiedSeq counts the code block copies of this item.
+	copiedSeq int
 
 	// streamingThinking applies the same stable-prefix caching to
 	// the thinking/reasoning section. Without this, every streaming
@@ -572,7 +587,7 @@ func (a *AssistantMessageItem) thinkingHashIncremental(thinking string) uint64 {
 // contentKey returns the (srcHash, extra) cache key components for the
 // main content section.
 func (a *AssistantMessageItem) contentKey() (uint64, uint64) {
-	return fnv64(a.message.Content().Text), 0
+	return fnv64(a.message.Content().Text), uint64(a.reply.copied)
 }
 
 // errorKey returns the (srcHash, extra) cache key components for the
@@ -900,11 +915,44 @@ func (a *AssistantMessageItem) HandleMouseClick(btn ansi.MouseButton, x, y int) 
 // CopyCodeBlockAt returns the command that copies the code block whose Copy
 // label sits at (x, y) in item coordinates, or nil when the point misses.
 func (a *AssistantMessageItem) CopyCodeBlockAt(x, y int) tea.Cmd {
-	code, ok := a.reply.CopyTargetAt(y-a.contentTop, x-MessageLeftPaddingTotal)
+	number, ok := a.reply.CopyTargetAt(y-a.contentTop, x-MessageLeftPaddingTotal)
 	if !ok {
 		return nil
 	}
-	return common.CopyToClipboard(code, codeBlockCopiedMessage)
+	return a.copyCodeBlock(number)
+}
+
+// copyCodeBlock copies the numbered code block and flips its button to
+// "Copied" until the returned command's message turns it back. It returns nil
+// when the item has no such block.
+func (a *AssistantMessageItem) copyCodeBlock(number int) tea.Cmd {
+	code, ok := a.reply.codeBlock(number)
+	if !ok {
+		return nil
+	}
+	a.copiedSeq++
+	a.reply.copied = number
+	a.Bump()
+	return tea.Batch(
+		common.CopyToClipboard(code, codeBlockCopiedMessage),
+		expireCodeBlockCopied(a.ID(), a.copiedSeq),
+	)
+}
+
+func expireCodeBlockCopied(itemID string, seq int) tea.Cmd {
+	return tea.Tick(codeBlockCopiedDuration, func(time.Time) tea.Msg {
+		return CodeBlockCopiedExpiredMsg{ItemID: itemID, Seq: seq}
+	})
+}
+
+// ExpireCodeBlockCopied turns the "Copied" button back into "Copy N", unless a
+// later copy has replaced the one that scheduled this.
+func (a *AssistantMessageItem) ExpireCodeBlockCopied(seq int) {
+	if seq != a.copiedSeq || a.reply.copied == 0 {
+		return
+	}
+	a.reply.copied = 0
+	a.Bump()
 }
 
 // HandleKeyEvent implements KeyEventHandler.
@@ -915,8 +963,8 @@ func (a *AssistantMessageItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
 		return true, common.CopyToClipboard(text, "Message copied to clipboard")
 	}
 	if len(k) == 1 && k[0] >= '1' && k[0] <= '9' {
-		if code, ok := a.reply.codeBlock(int(k[0] - '0')); ok {
-			return true, common.CopyToClipboard(code, codeBlockCopiedMessage)
+		if cmd := a.copyCodeBlock(int(k[0] - '0')); cmd != nil {
+			return true, cmd
 		}
 	}
 	return false, nil

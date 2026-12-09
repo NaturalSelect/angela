@@ -17,6 +17,8 @@ type replyMarkdown struct {
 	trailingProse streamingMarkdown
 	segments      []renderedSegment
 	boxes         []codeBoxLayout
+	// copied is the number of the box whose button reads "Copied", or 0.
+	copied int
 }
 
 type renderedSegment struct {
@@ -84,9 +86,15 @@ func (r *replyMarkdown) Render(sty *styles.Styles, content string, width int, re
 func (r *replyMarkdown) cachedCodeBox(i int, sty *styles.Styles, segment markdownSegment, number, width int) *renderedSegment {
 	rendered := &r.segments[i]
 	key := fnvFields([]byte(segment.text), []byte(segment.language), []byte{byte(min(number, maxNumberedCodeBlocks+1))})
-	if !rendered.hit(width, key, 1) {
-		box, start, end := renderCodeBox(sty, segment, number, width)
-		rendered.store(width, key, 1, box, 0)
+	// NOTE: Extra 0 is prose, so a box is 1, or 2 while its button reads Copied.
+	copied := number == r.copied
+	extra := uint64(1)
+	if copied {
+		extra = 2
+	}
+	if !rendered.hit(width, key, extra) {
+		box, start, end := renderCodeBox(sty, segment, number, width, copied)
+		rendered.store(width, key, extra, box, 0)
 		rendered.copyStart, rendered.copyEnd = start, end
 	}
 	return rendered
@@ -112,15 +120,15 @@ func renderProse(text string, renderer *glamour.TermRenderer) string {
 	return trimGlamourMargins(out)
 }
 
-// CopyTargetAt returns the code of the box whose Copy label covers the cell
+// CopyTargetAt returns the number of the box whose Copy button covers the cell
 // at (row, col) of the last render.
-func (r *replyMarkdown) CopyTargetAt(row, col int) (string, bool) {
-	for _, box := range r.boxes {
+func (r *replyMarkdown) CopyTargetAt(row, col int) (number int, ok bool) {
+	for i, box := range r.boxes {
 		if box.topRow == row && col >= box.copyStart && col < box.copyEnd {
-			return box.code, true
+			return i + 1, true
 		}
 	}
-	return "", false
+	return 0, false
 }
 
 // codeBlock returns the code of the numbered box, counting from 1.

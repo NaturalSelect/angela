@@ -80,6 +80,17 @@ func (h *header) drawHeader(
 	common.DrawOnSurface(scr, area, base, h.renderBar(trail, width, lspErrorCount, editor))
 }
 
+// drawShadow draws the thin edge under the header band that lifts the band
+// above the content beneath it.
+func (h *header) drawShadow(scr uv.Screen, area uv.Rectangle) {
+	if area.Empty() {
+		return
+	}
+	// NOTE: An upper one-eighth block draws a hairline flush against the band.
+	edge := strings.Repeat("▔", area.Dx())
+	uv.NewStyledString(h.com.Styles.Header.Shadow.Render(edge)).Draw(scr, area)
+}
+
 // renderTrail joins the session titles into a breadcrumb, shedding outer
 // levels as the width shrinks. The level in view is the last to go.
 // startX is the column the trail begins at within the header band, so the

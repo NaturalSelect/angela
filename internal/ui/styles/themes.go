@@ -42,7 +42,7 @@ func AngelaTeal() Styles {
 		bgLessVisible:  c("#2d2d2d"),
 		bgMostVisible:  c("#3c3c3c"),
 		bgSelected:     c("#04395e"),
-		bgHeader:       c("#252526"),
+		bgHeader:       c("#1e1e1e"),
 
 		separator: c("#454545"),
 

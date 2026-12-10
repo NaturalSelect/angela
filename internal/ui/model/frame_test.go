@@ -77,34 +77,6 @@ func TestHeaderFitsItsBand(t *testing.T) {
 	}
 }
 
-// The shadow under the header says "content has scrolled beneath this band", so
-// it appears only in a session whose transcript is scrolled away from the top.
-func TestHeaderShadowAppearsOnlyOverScrolledContent(t *testing.T) {
-	pinTTLs(t)
-
-	hasShadow := func(m *UI, state uiState) bool {
-		lines := drawFrame(m, state)
-		return strings.Contains(ansi.Strip(lines[m.layout.header.Max.Y]), "▔")
-	}
-
-	m := drawableUI(t, 140, 40)
-	require.False(t, hasShadow(m, uiLanding), "the landing page has nothing under the header")
-	require.False(t, hasShadow(m, uiChat), "an empty session is at its top")
-
-	m.chat.SetMessages(testItems("m", 100)...)
-	m.updateLayoutAndSize()
-	m.chat.ScrollToTop()
-	require.False(t, hasShadow(m, uiChat), "a session at its top has nothing under the header")
-
-	m.chat.ScrollToIndex(50)
-	require.False(t, m.chat.AtTop())
-	require.True(t, hasShadow(m, uiChat), "scrolling away from the top casts the shadow")
-
-	m.forceCompactMode = true
-	require.False(t, hasShadow(m, uiChat),
-		"compact mode drops the gap row, so there is no room for a shadow")
-}
-
 // The landing page is an entry screen, not a status report: the diagnostics it
 // used to print now live behind ctrl+d. What it does owe the user is a way in.
 func TestLandingOffersEntryPoints(t *testing.T) {

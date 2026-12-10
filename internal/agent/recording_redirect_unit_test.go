@@ -18,7 +18,7 @@ func (c *captureTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 func newRewriteTransport(t *testing.T, to string) (rewriteTransport, *captureTransport) {
 	t.Helper()
 
-	from, err := url.Parse(mundusBaseURL)
+	from, err := url.Parse(recordedBaseURL)
 	require.NoError(t, err)
 	target, err := url.Parse(to)
 	require.NoError(t, err)
@@ -39,21 +39,21 @@ func TestRewriteTransportRedirectsOnlyTheRecordedBaseURL(t *testing.T) {
 		{
 			name:     "gateway with its own path",
 			target:   "https://gw.example/openai/v1/",
-			request:  "https://ai.mundus.cc/v1/chat/completions",
+			request:  "http://localhost/v1/chat/completions",
 			wantURL:  "https://gw.example/openai/v1/chat/completions",
 			wantHost: "gw.example",
 		},
 		{
 			name:     "gateway at the root and a port",
 			target:   "http://127.0.0.1:8080",
-			request:  "https://ai.mundus.cc/v1/chat/completions",
+			request:  "http://localhost/v1/chat/completions",
 			wantURL:  "http://127.0.0.1:8080/chat/completions",
 			wantHost: "127.0.0.1:8080",
 		},
 		{
 			name:     "query string is kept",
 			target:   "https://gw.example/v1",
-			request:  "https://ai.mundus.cc/v1/models?limit=5",
+			request:  "http://localhost/v1/models?limit=5",
 			wantURL:  "https://gw.example/v1/models?limit=5",
 			wantHost: "gw.example",
 		},
@@ -67,9 +67,9 @@ func TestRewriteTransportRedirectsOnlyTheRecordedBaseURL(t *testing.T) {
 		{
 			name:     "the recorded host outside the base path passes through",
 			target:   "https://gw.example/v1",
-			request:  "https://ai.mundus.cc/other/chat",
-			wantURL:  "https://ai.mundus.cc/other/chat",
-			wantHost: "ai.mundus.cc",
+			request:  "http://localhost/other/chat",
+			wantURL:  "http://localhost/other/chat",
+			wantHost: "localhost",
 		},
 	}
 	for _, tt := range tests {

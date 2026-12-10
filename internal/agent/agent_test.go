@@ -52,7 +52,7 @@ func TestMain(m *testing.M) {
 }
 
 var modelPairs = []modelPair{
-	{"deepseek-flash", mundusBuilder("deepseek-flash"), mundusBuilder("deepseek-flash")},
+	{"deepseek-flash", openAICompatBuilder("deepseek-flash"), openAICompatBuilder("deepseek-flash")},
 }
 
 func getModels(t *testing.T, r *vcr.Recorder, pair modelPair) (fantasy.LanguageModel, fantasy.LanguageModel) {

@@ -24,14 +24,15 @@
 #
 # Environment:
 #   ANGELA_TEST_RECORD_API_KEY   required, the key for the live provider
-#   ANGELA_TEST_RECORD_BASE_URL  optional, the gateway to send the live calls
+#   ANGELA_TEST_RECORD_BASE_URL  required, the gateway to send the live calls
 #                                to, such as https://gw.example/openai/v1
 #
-# The cassettes always record the provider's canonical URL, because replay
-# matches on it. The test binary redirects the live calls underneath the
-# recorder, so any gateway that speaks the same API works and the cassettes
-# still replay everywhere. The verification replay below runs without both
-# variables, the way CI does, to prove it needs no network.
+# The cassettes always record the placeholder URL in recordedBaseURL, because
+# replay matches on it. The test binary redirects the live calls underneath
+# the recorder, so any gateway that speaks the same API works, no real
+# gateway lands in the cassettes, and they still replay everywhere. The
+# verification replay below runs without both variables, the way CI does, to
+# prove it needs no network.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -42,7 +43,13 @@ filter="${1:-}"
 
 if [[ -z "${ANGELA_TEST_RECORD_API_KEY:-}" ]]; then
   echo "ANGELA_TEST_RECORD_API_KEY is not set; recording would produce empty cassettes." >&2
-  echo "Export it and re-run. It is read by mundusBuilder in internal/agent/common_test.go." >&2
+  echo "Export it and re-run. It is read by openAICompatBuilder in internal/agent/common_test.go." >&2
+  exit 1
+fi
+
+if [[ -z "${ANGELA_TEST_RECORD_BASE_URL:-}" ]]; then
+  echo "ANGELA_TEST_RECORD_BASE_URL is not set; the cassettes record a placeholder URL that nothing listens on." >&2
+  echo "Export the gateway to send the live calls to and re-run." >&2
   exit 1
 fi
 
@@ -62,9 +69,7 @@ fi
 
 echo "About to delete and re-record ${#doomed[@]} cassette(s) against the live provider:"
 printf '  %s\n' "${doomed[@]}"
-if [[ -n "${ANGELA_TEST_RECORD_BASE_URL:-}" ]]; then
-  echo "Live calls go to ANGELA_TEST_RECORD_BASE_URL=${ANGELA_TEST_RECORD_BASE_URL}"
-fi
+echo "Live calls go to ANGELA_TEST_RECORD_BASE_URL=${ANGELA_TEST_RECORD_BASE_URL}"
 read -rp "Continue? [y/N] " reply
 [[ "$reply" == [yY] ]] || { echo "Aborted; nothing was deleted."; exit 1; }
 

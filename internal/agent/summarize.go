@@ -127,7 +127,11 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 
 	var (
 		stepStarted time.Time
-		genDuration time.Duration
+		// NOTE: attemptDuration joins genDuration only once the attempt's
+		// usage is counted, so a failed attempt's steps never divide into
+		// tokens that were dropped.
+		attemptDuration time.Duration
+		genDuration     time.Duration
 	)
 	streamCall := fantasy.AgentStreamCall{
 		Prompt:          summaryPromptText,
@@ -145,7 +149,7 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 		},
 		OnStreamFinish: func(fantasy.Usage, fantasy.FinishReason, fantasy.ProviderMetadata) error {
 			if !stepStarted.IsZero() {
-				genDuration += time.Since(stepStarted)
+				attemptDuration += time.Since(stepStarted)
 			}
 			return nil
 		},
@@ -219,6 +223,8 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 
 		spentUsage = addUsage(spentUsage, resp.TotalUsage)
 		spentCost = addOpenrouterCosts(spentCost, resp.Steps)
+		genDuration += attemptDuration
+		attemptDuration = 0
 		slog.Info(
 			"Summary response received",
 			"session_id", sessionID,

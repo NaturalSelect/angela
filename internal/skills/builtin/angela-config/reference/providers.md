@@ -234,10 +234,13 @@ No config field changes any of these. Do not invent one; tell the user the
 limit is fixed.
 
 - A streamed response that delivers no data for two minutes is canceled and
-  retried as a transient error, up to five times with waits of 5, 10, 20, 40
-  and 80 seconds. The two minutes start when the request is sent, so a slow
-  first byte counts. Server keepalives (SSE comments, Anthropic pings) count
-  as data. Tool run time does not.
+  retried as a transient error. A step of the main agent loop is retried up
+  to five times with waits of 5, 10, 20, 40 and 80 seconds. Context compaction
+  and the helper calls (session titles, commit messages, change descriptions,
+  side questions) are retried up to three times with waits of 5, 10 and 20
+  seconds. The two minutes start when the request is sent, so a slow first
+  byte counts. Server keepalives (SSE comments, Anthropic pings) count as
+  data. Tool run time does not.
 - `angela agent create` is not streamed and gives up after two minutes in
   total.
 - With `continuation: websocket`, an idle connection is kept for about five
@@ -246,5 +249,7 @@ limit is fixed.
 - With `options.debug` on, a request body is logged as it is sent and a
   response body once the response is closed, so a long streamed answer shows
   in the log only when it ends or is canceled. A WebSocket logs only the
-  handshake status and headers. Bodies are not redacted, so tell the user the
-  log can hold their prompts before they share it.
+  handshake status and headers. Only response headers named like
+  `authorization`, `api-key`, `token` or `secret` are redacted, so `Set-Cookie`
+  is logged as it is. Bodies are not redacted either, so tell the user the log
+  can hold their prompts before they share it.

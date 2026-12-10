@@ -312,8 +312,11 @@ needs longer than that before its first byte is cut off too. Keepalives from
 the server, such as SSE comment lines and Anthropic pings, count as data, and
 the time a tool takes to run does not.
 
-A step is retried up to five times, waiting 5, 10, 20, 40 and 80 seconds. When
-the last retry fails, the error reaches you.
+A step of the main agent loop is retried up to five times, waiting 5, 10, 20,
+40 and 80 seconds. Context compaction and the helper calls, which write session
+titles, commit messages and change descriptions and answer side questions,
+are retried up to three times, waiting 5, 10 and 20 seconds. When the last
+retry fails, the error reaches you.
 
 No configuration field changes these limits. A gateway that holds a response
 back for more than two minutes without sending keepalives will see the
@@ -774,9 +777,11 @@ sent and each response body once the response is closed, so a long streamed
 answer shows up only when it ends or is canceled. A request body sent
 compressed is logged as its size, and a WebSocket connection
 (`continuation: "websocket"`) logs only the handshake status and headers.
-Request headers are not logged, and response headers that look like
-credentials are replaced with `[REDACTED]`. Bodies are logged as they are, so
-the log can hold your prompts and file contents.
+Request headers are not logged. A response header whose name contains
+`authorization`, `api-key`, `token` or `secret` is replaced with `[REDACTED]`;
+every other response header, `Set-Cookie` included, is logged as it is. Bodies
+are logged as they are too, so the log can hold your prompts and file
+contents.
 
 > [!IMPORTANT]
 > These skill paths load by default — you do NOT need to add them to

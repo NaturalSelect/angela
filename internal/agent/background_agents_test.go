@@ -803,6 +803,93 @@ func TestATopLevelParentIsNotBilledTwiceForABackgroundAgent(t *testing.T) {
 	require.InDelta(t, 0.5, parent.Cost, 1e-9)
 }
 
+// A run that fails or is stopped has spent what it spent, so its parent is
+// billed as it would be for a run that finished.
+func TestAFailedBackgroundAgentStillBillsItsParent(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+
+	launch := launchTestAgent(t, coord, "call-1", func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		require.NoError(t, coord.sessions.AddCost(ctx, call.SessionID, 0.4))
+		return nil, errors.New("provider exploded")
+	})
+	require.Equal(t, tools.BackgroundAgentFailed, launch.awaitNotice(t, coord).Status)
+
+	parent, err := coord.sessions.Get(t.Context(), launch.parentID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.4, parent.Cost, 1e-9)
+}
+
+func TestAStoppedBackgroundAgentStillBillsItsParent(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+
+	started := make(chan struct{})
+	launch := launchTestAgent(t, coord, "call-1", func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		require.NoError(t, coord.sessions.AddCost(ctx, call.SessionID, 0.4))
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	<-started
+	require.Equal(t, stopRequested, coord.background.stop(launch.parentID, launch.agentID))
+	require.Equal(t, tools.BackgroundAgentStopped, launch.awaitNotice(t, coord).Status)
+
+	parent, err := coord.sessions.Get(t.Context(), launch.parentID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.4, parent.Cost, 1e-9)
+}
+
+func TestAnIdleBranchsFailedBackgroundAgentCostReachesTheTopLevelSession(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+	coord.lifetime = t.Context()
+
+	top, err := coord.sessions.Create(t.Context(), "Top")
+	require.NoError(t, err)
+	branchID := coord.sessions.CreateAgentToolSessionID("msg-branch", "call-branch")
+	_, err = coord.sessions.CreateTaskSession(t.Context(), branchID, top.ID, "Branch")
+	require.NoError(t, err)
+	coord.registerSubagentRoute(branchID, config.AgentCoder, newMockSessionAgent(t, config.AgentCoder, func(context.Context, SessionAgentCall) (*fantasy.AgentResult, error) {
+		return agentResultWithText("noted"), nil
+	}))
+
+	launch := launchTestAgentFrom(t, coord, branchID, "call-1", func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		require.NoError(t, coord.sessions.AddCost(ctx, call.SessionID, 0.4))
+		return nil, errors.New("provider exploded")
+	})
+	require.Equal(t, tools.BackgroundAgentFailed, launch.awaitNotice(t, coord).Status)
+
+	branchAfter, err := coord.sessions.Get(t.Context(), branchID)
+	require.NoError(t, err)
+	topAfter, err := coord.sessions.Get(t.Context(), top.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.4, branchAfter.Cost, 1e-9)
+	require.InDelta(t, 0.4, topAfter.Cost, 1e-9)
+}
+
+// Canceling the run cancels the context the roll-up would otherwise use.
+func TestACanceledForegroundSubAgentStillBillsItsParent(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+
+	parent, err := coord.sessions.Create(t.Context(), "Parent")
+	require.NoError(t, err)
+	callCtx, cancelCall := context.WithCancel(t.Context())
+	defer cancelCall()
+	agent, resolved := newMockAgent(t, "mock", 4096, func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		require.NoError(t, coord.sessions.AddCost(ctx, call.SessionID, 0.4))
+		cancelCall()
+		return nil, ctx.Err()
+	})
+	params := subAgentParams{
+		Agent: agent, Resolved: resolved, SessionID: parent.ID,
+		AgentMessageID: "msg-1", ToolCallID: "call-1", Prompt: "p", SessionTitle: "t",
+	}
+
+	require.True(t, coord.runSubAgent(callCtx, params).Response().IsError)
+
+	parentAfter, err := coord.sessions.Get(t.Context(), parent.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.4, parentAfter.Cost, 1e-9)
+}
+
 func agentToolInfo(t *testing.T, coord *coordinator, caller config.Agent, depth int) fantasy.ToolInfo {
 	t.Helper()
 

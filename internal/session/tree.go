@@ -20,8 +20,10 @@ func (t Tree) Root() Session {
 }
 
 // Cost is what the whole tree has spent. Every session's cost is rolled up
-// into all of its ancestors, so the root already holds the total and
-// summing the nodes would count a descendant once per ancestor.
+// into all of its ancestors when it ends, however it ends, so the root
+// already holds the total and summing the nodes would count a descendant
+// once per ancestor. A session still running has not rolled up yet, so the
+// figure lags until it finishes.
 func (t Tree) Cost() float64 {
 	return t.Root().Cost
 }

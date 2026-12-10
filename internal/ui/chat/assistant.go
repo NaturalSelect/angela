@@ -926,6 +926,10 @@ func (a *AssistantMessageItem) CopyCodeBlockAt(x, y int) tea.Cmd {
 // "Copied" until the returned command's message turns it back. It returns nil
 // when the item has no such block.
 func (a *AssistantMessageItem) copyCodeBlock(number int) tea.Cmd {
+	// NOTE: A folded summary still holds its last expanded layout.
+	if a.summaryFolded {
+		return nil
+	}
 	code, ok := a.reply.codeBlock(number)
 	if !ok {
 		return nil

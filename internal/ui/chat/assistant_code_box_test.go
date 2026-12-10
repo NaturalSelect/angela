@@ -208,3 +208,29 @@ func TestExpandedSummaryCopyFlipsTheButtonToCopied(t *testing.T) {
 	require.NotNil(t, item.CopyCodeBlockAt(col+MessageLeftPaddingTotal, row))
 	require.Contains(t, ansi.Strip(item.RawRender(summaryTestWidth)), "Copied")
 }
+
+// A folded summary skips the content render, so the layout of the last
+// expanded render stays behind and must not answer copy requests.
+func TestFoldedSummaryDoesNotCopyItsHiddenCodeBlocks(t *testing.T) {
+	t.Parallel()
+
+	item := newSummaryItem(finishedSummary("Here you go:\n\n```go\nfunc main() {}\n```\n"))
+	item.SetSummaryFolded(true)
+	item.RawRender(summaryTestWidth)
+	item.SetSummaryFolded(false)
+	row, col := locate(t, item.RawRender(summaryTestWidth), "Copy 1")
+	item.SetSummaryFolded(true)
+	item.RawRender(summaryTestWidth)
+
+	handled, cmd := item.HandleKeyEvent(tea.KeyPressMsg{Code: '1', Text: "1"})
+	require.False(t, handled)
+	require.Nil(t, cmd)
+	require.Nil(t, item.CopyCodeBlockAt(col+MessageLeftPaddingTotal, row))
+	require.Zero(t, item.reply.copied, "no hidden box may be marked copied")
+
+	item.SetSummaryFolded(false)
+	item.RawRender(summaryTestWidth)
+	handled, cmd = item.HandleKeyEvent(tea.KeyPressMsg{Code: '1', Text: "1"})
+	require.True(t, handled, "expanding again brings the copy keys back")
+	require.NotNil(t, cmd)
+}

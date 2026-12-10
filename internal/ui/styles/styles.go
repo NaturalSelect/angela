@@ -96,7 +96,6 @@ type Styles struct {
 		Separator         lipgloss.Style // Style for separator dots (•)
 		Wrapper           lipgloss.Style // Outer container for the entire header row
 		Band              lipgloss.Style // Background fill for the entire header row
-		Shadow            lipgloss.Style
 		SessionTitle      lipgloss.Style
 		Breadcrumb        lipgloss.Style // Ancestor levels and separators in the session trail
 		LogoGradCanvas    lipgloss.Style // Canvas for the compact "angela" gradient

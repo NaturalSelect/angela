@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -146,6 +148,37 @@ func TestSummarizeAddsTheSummaryToTheLifetimeCounters(t *testing.T) {
 	require.EqualValues(t, 100, after.GenOutputTokens-before.GenOutputTokens)
 	require.GreaterOrEqual(t, after.GenDurationMs-before.GenDurationMs, delay.Milliseconds(),
 		"the time spent summarizing counts toward the generation rate")
+}
+
+func TestSummarizeDoesNotCountRetryBackoffAsGenerationTime(t *testing.T) {
+	t.Parallel()
+
+	const backoff = 500 * time.Millisecond
+
+	sa, env := summarizeGomockEnv(t)
+	sessID := seedSession(t, sa, env)
+	before, err := env.sessions.Get(t.Context(), sessID)
+	require.NoError(t, err)
+
+	compactModel := newMockLanguageModel(t)
+	gomock.InOrder(
+		compactModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
+			Return(nil, &fantasy.ProviderError{
+				Title:           "Server overloaded",
+				Message:         "the upstream provider is busy",
+				StatusCode:      http.StatusServiceUnavailable,
+				ResponseHeaders: map[string]string{"retry-after-ms": strconv.FormatInt(backoff.Milliseconds(), 10)},
+			}),
+		compactModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
+			Return(textThenFinish("<summary>done</summary>", fantasy.FinishReasonStop, fantasy.Usage{InputTokens: 1000, OutputTokens: 100}), nil),
+	)
+
+	require.NoError(t, sa.Summarize(t.Context(), sessID, pricedCompactAgent(compactModel), nil, nil))
+
+	after, err := env.sessions.Get(t.Context(), sessID)
+	require.NoError(t, err)
+	require.Less(t, after.GenDurationMs-before.GenDurationMs, backoff.Milliseconds()/2,
+		"the wait between attempts is not generation time")
 }
 
 func TestSummarizeAddsRejectedAttemptsToTheLifetimeCountersWithoutACost(t *testing.T) {

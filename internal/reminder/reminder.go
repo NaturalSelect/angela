@@ -44,6 +44,9 @@ type State struct {
 	CanDispatch bool
 	// NOTE: True inside an external container too, not only after Angela entered the sandbox.
 	InSandbox bool
+	// CanInspect reports that the AngelaInfo tool survived this turn's tool
+	// filtering, so there is somewhere to read the sandbox's limits from.
+	CanInspect bool
 }
 
 // Source produces at most one notice per turn. Returning an empty string

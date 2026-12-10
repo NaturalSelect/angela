@@ -63,7 +63,7 @@ func TestFormatTreeUsage(t *testing.T) {
 		t.Parallel()
 
 		text := formatTreeUsage(session.Tree{Nodes: []session.TreeNode{{Session: session.Session{ID: "s1", Title: "root"}}}})
-		require.Equal(t, "Session tree usage · 1 sessions\nin 0 · out 0\nroot  in 0 · out 0", text)
+		require.Equal(t, "Session tree usage · 1 session\nin 0 · out 0\nroot  in 0 · out 0", text)
 	})
 }
 

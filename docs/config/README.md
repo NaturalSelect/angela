@@ -277,9 +277,10 @@ Headers whose value resolves to the empty string are dropped from the
 outgoing request.
 
 For `type: "anthropic"`, the form of `api_key` picks the header. A key that
-starts with `Bearer ` is sent as the `Authorization` header, and so is every
-key of the MiniMax providers. Any other key is sent as `x-api-key`. A
-provider that sets `Authorization` or `x-api-key` in `extra_headers` and has no
+starts with `Bearer ` is sent only as the `Authorization` header, and so is
+every key of the MiniMax providers. Any other key is sent twice, as `x-api-key`
+and as `Authorization: Bearer <key>`. A provider that sets `Authorization` or
+`x-api-key` in `extra_headers` and has no
 `api_key` sends only those headers. A provider with neither falls back to
 `ANTHROPIC_API_KEY` from the environment and sends it in both `Authorization`
 and `x-api-key`. A provider with a credential of its own never sends the

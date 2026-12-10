@@ -950,6 +950,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		CanDispatch:          hasAgentTool(call.Agent.ActualTools),
 		CanUseTodos:          hasTodosTool(call.Agent.ActualTools),
 		InSandbox:            a.inSandbox != nil && a.inSandbox(),
+		CanInspect:           hasTool(call.Agent.ActualTools, toolnames.AngelaInfo),
 
 		RunningBackgroundAgents: runningBackground,
 	}) {

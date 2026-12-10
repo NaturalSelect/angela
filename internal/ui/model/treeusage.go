@@ -67,7 +67,11 @@ func (m *UI) appendTreeUsageNotice(tree session.Tree) tea.Cmd {
 // its descendants', so a per-line cost would read as additive when it is
 // not.
 func formatTreeUsage(tree session.Tree) string {
-	header := fmt.Sprintf("Session tree usage%s%d sessions", turnStatusSeparator, len(tree.Nodes))
+	sessions := "sessions"
+	if len(tree.Nodes) == 1 {
+		sessions = "session"
+	}
+	header := fmt.Sprintf("Session tree usage%s%d %s", turnStatusSeparator, len(tree.Nodes), sessions)
 	if cost := formatCost(tree.Cost()); cost != "" {
 		header += turnStatusSeparator + cost + " excl. running agents"
 	}

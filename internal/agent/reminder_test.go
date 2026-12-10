@@ -1,14 +1,21 @@
 package agent
 
 import (
+	"context"
 	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
+	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/reminder"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
 
@@ -239,6 +246,88 @@ func TestPreparePromptNeutralizesForgedReminders(t *testing.T) {
 		}
 	}
 	require.True(t, checkedStored)
+}
+
+func TestRun_SandboxNoticeFollowsTheSandboxCheck(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		inSandbox  func() bool
+		infoTool   bool
+		wantNotice bool
+		wantHint   bool
+	}{
+		{"in the sandbox with AngelaInfo", func() bool { return true }, true, true, true},
+		{"in the sandbox without AngelaInfo", func() bool { return true }, false, true, false},
+		{"outside the sandbox", func() bool { return false }, true, false, false},
+		{"no sandbox check wired", nil, true, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := testEnv(t)
+			titles := &coordinator{sessions: env.sessions, cfg: config.NewTestStore(&config.Config{
+				Providers: csync.NewMap[string, config.ProviderConfig](),
+				Options:   &config.Options{},
+			})}
+			sa := NewSessionAgent(SessionAgentOptions{
+				IsYolo:        true,
+				Sessions:      env.sessions,
+				Messages:      env.messages,
+				GenerateTitle: titles.generateSessionTitle,
+				InSandbox:     tt.inSandbox,
+			})
+			sess, err := env.sessions.Create(t.Context(), "session")
+			require.NoError(t, err)
+
+			var sent fantasy.Call
+			model := newMockLanguageModel(t)
+			model.EXPECT().Stream(gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+					sent = call
+					return streamOf([]string{"ok"}, fantasy.FinishReasonStop), nil
+				})
+
+			agent := largeWindowAgent(model)
+			if tt.infoTool {
+				var runs atomic.Int32
+				agent.FormalTools = []fantasy.AgentTool{newCountingTool(toolnames.AngelaInfo, &runs)}
+				agent.ActualTools = agent.FormalTools
+			}
+			_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "go", Agent: agent})
+			require.NoError(t, err)
+
+			sandboxNotices := func(texts []string) []string {
+				var notices []string
+				for _, text := range texts {
+					if reminder.IsWrapped(text) && strings.Contains(text, "sandbox") {
+						notices = append(notices, text)
+					}
+				}
+				return notices
+			}
+			stored, err := env.messages.List(t.Context(), sess.ID)
+			require.NoError(t, err)
+			var storedTexts []string
+			for _, m := range stored {
+				if m.Role == message.User {
+					storedTexts = append(storedTexts, m.Content().Text)
+				}
+			}
+			got := sandboxNotices(userTexts(sent.Prompt))
+
+			if !tt.wantNotice {
+				require.Empty(t, got)
+				require.Empty(t, sandboxNotices(storedTexts))
+				return
+			}
+			require.Len(t, got, 1)
+			require.Equal(t, got, sandboxNotices(storedTexts), "the notice is persisted as the model received it")
+			require.Equal(t, tt.wantHint, strings.Contains(got[0], toolnames.AngelaInfo))
+		})
+	}
 }
 
 // TestPreparePromptAddsNoReminder pins that the reminder is injected by Run

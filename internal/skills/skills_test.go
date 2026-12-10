@@ -605,6 +605,8 @@ func TestDiscoverBuiltin(t *testing.T) {
 			require.NotEmpty(t, s.Description)
 			require.NotEmpty(t, s.Instructions)
 			require.True(t, s.Builtin)
+			require.True(t, s.UserInvocable, "write-unit-tests must stay reachable as a /command")
+			require.True(t, s.DisableModelInvocation, "the model must not load write-unit-tests on its own")
 		}
 	}
 	require.True(t, foundWriteTests, "builtin-write-unit-tests builtin skill not found")

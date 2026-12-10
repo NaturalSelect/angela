@@ -6,6 +6,8 @@ description: >-
   end-to-end tests for user journeys. Adapt to the target project's
   framework and conventions. Not for merely running existing tests or
   troubleshooting test infrastructure without adding or improving tests.
+user-invocable: true
+disable-model-invocation: true
 ---
 
 # Write Behavior-Driven Tests

@@ -149,6 +149,10 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 			}
 			return nil
 		},
+		OnRetry: func(_ *fantasy.ProviderError, delay time.Duration) {
+			// NOTE: Fires before the backoff sleep, so the wait is not counted as generation time.
+			stepStarted = time.Now().Add(delay)
+		},
 		OnReasoningDelta: func(id string, text string) error {
 			summaryMessage.AppendReasoningContent(text)
 			return a.messages.Update(genCtx, summaryMessage)

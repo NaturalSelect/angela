@@ -218,9 +218,9 @@ The form of `api_key` picks the header:
 
 | `api_key`                              | Sent as                                 |
 | -------------------------------------- | --------------------------------------- |
-| Starts with `Bearer `                  | `Authorization`                         |
-| Any key, on `minimax` or `minimax-china` | `Authorization: Bearer <key>`         |
-| Anything else                          | `x-api-key`                             |
+| Starts with `Bearer `                  | `Authorization` only                    |
+| Any key, on `minimax` or `minimax-china` | `Authorization: Bearer <key>` only    |
+| Anything else                          | Both `x-api-key` and `Authorization: Bearer <key>` |
 | Empty, with no auth header in `extra_headers` | `ANTHROPIC_API_KEY` from the environment, in both `Authorization` and `x-api-key` |
 
 - A provider that sets `Authorization` or `x-api-key` in `extra_headers` and

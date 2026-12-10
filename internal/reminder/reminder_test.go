@@ -499,6 +499,16 @@ func TestSandboxFiresOnlyInsideTheSandbox(t *testing.T) {
 		"the sandbox confines a subagent exactly as it does the main agent")
 }
 
+func TestSandboxNamesAngelaInfoOnlyWhenTheToolIsAvailable(t *testing.T) {
+	t.Parallel()
+
+	require.Contains(t, inSandbox{}.Collect(State{InSandbox: true, CanInspect: true}), toolnames.AngelaInfo)
+
+	without := inSandbox{}.Collect(State{InSandbox: true})
+	require.Contains(t, without, "sandbox", "the notice still explains why access may fail")
+	require.NotContains(t, without, toolnames.AngelaInfo)
+}
+
 func TestDefaultSourcesAreUsable(t *testing.T) {
 	t.Parallel()
 

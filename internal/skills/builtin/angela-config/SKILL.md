@@ -91,7 +91,8 @@ the name of the environment variable holding the API key.
 **Watch out:** `base_url` conventions differ by `type` — `anthropic` wants
 the bare host (no `/v1`); `openai`/`openai-compat`/`openrouter` want the
 full path including `/v1`. On `anthropic`, an `api_key` that starts with
-`Bearer ` is sent as `Authorization`, and any other key as `x-api-key`.
+`Bearer ` is sent only as `Authorization`, and any other key in both
+`x-api-key` and `Authorization: Bearer`.
 GitHub Copilot doesn't take an `api_key` at all — send the user to
 `angela login copilot` instead.
 **Reference:** `reference/providers.md`

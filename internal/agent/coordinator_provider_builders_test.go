@@ -181,6 +181,8 @@ func TestAnthropicBearerAuthIsClientLocal(t *testing.T) {
 		{"explicit", "Bearer explicit-key", "Bearer explicit-key", ""},
 		{string(catwalk.InferenceProviderMiniMax), "minimax-key", "Bearer minimax-key", ""},
 		{string(catwalk.InferenceProviderMiniMaxChina), "china-key", "Bearer china-key", ""},
+		// NOTE: A plain key goes out in both headers, so a gateway that reads either one accepts it.
+		{"plain", "plain-key", "Bearer plain-key", "plain-key"},
 		// NOTE: Without a key of its own, the provider falls back to the environment key in both headers.
 		{"ordinary", "", "Bearer " + envKey, envKey},
 	} {

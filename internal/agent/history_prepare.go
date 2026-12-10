@@ -62,17 +62,19 @@ func splitUnavailableMCP(servers []mcp.ClientInfo) (failed, pending []string) {
 // filtering. An agent it was filtered out of cannot delegate, so the
 // reminder that weighs delegation has nothing to say to it.
 func hasAgentTool(tools []fantasy.AgentTool) bool {
-	return slices.ContainsFunc(tools, func(t fantasy.AgentTool) bool {
-		return t.Info().Name == toolnames.Agent
-	})
+	return hasTool(tools, toolnames.Agent)
 }
 
 // hasTodosTool reports whether the Todos tool survived this turn's tool
 // filtering. An agent it was filtered out of has no list to track work
 // in, so the reminder that nudges toward it has nothing to say.
 func hasTodosTool(tools []fantasy.AgentTool) bool {
+	return hasTool(tools, toolnames.Todos)
+}
+
+func hasTool(tools []fantasy.AgentTool, name string) bool {
 	return slices.ContainsFunc(tools, func(t fantasy.AgentTool) bool {
-		return t.Info().Name == toolnames.Todos
+		return t.Info().Name == name
 	})
 }
 

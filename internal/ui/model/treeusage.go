@@ -69,7 +69,7 @@ func (m *UI) appendTreeUsageNotice(tree session.Tree) tea.Cmd {
 func formatTreeUsage(tree session.Tree) string {
 	header := fmt.Sprintf("Session tree usage%s%d sessions", turnStatusSeparator, len(tree.Nodes))
 	if cost := formatCost(tree.Cost()); cost != "" {
-		header += turnStatusSeparator + cost
+		header += turnStatusSeparator + cost + " excl. running agents"
 	}
 
 	total := tree.TokenUsage()

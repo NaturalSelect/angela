@@ -141,19 +141,18 @@ func (c *coordinator) executeSubAgent(ctx context.Context, sess session.Session,
 		})
 	}
 	result, err := run()
-	if err != nil {
-		return subAgentOutcome{Failure: fmt.Sprintf("Failed to generate response: %s", err), Err: err}
-	}
 
-	// Update parent session cost on a best-effort basis. A failure here must
-	// not discard the sub-agent output that was already produced.
-	if err := c.updateParentSessionCost(ctx, sess.ID, params.SessionID); err != nil {
+	// NOTE: Best-effort, and owed even when the run failed or was canceled.
+	if costErr := c.updateParentSessionCost(context.WithoutCancel(ctx), sess.ID, params.SessionID); costErr != nil {
 		slog.Warn(
 			"Failed to update parent session cost",
 			"child_session", sess.ID,
 			"parent_session", params.SessionID,
-			"error", err,
+			"error", costErr,
 		)
+	}
+	if err != nil {
+		return subAgentOutcome{Failure: fmt.Sprintf("Failed to generate response: %s", err), Err: err}
 	}
 
 	output := subAgentOutput(result)

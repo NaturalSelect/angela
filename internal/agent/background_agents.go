@@ -372,9 +372,7 @@ func (c *coordinator) runBackgroundAgent(ctx context.Context, cancel context.Can
 	defer cancel()
 
 	outcome := c.executeSubAgent(ctx, sess, params)
-	if outcome.Err == nil {
-		c.rollUpIdleParentCost(ctx, sess.ID, params.SessionID)
-	}
+	c.rollUpIdleParentCost(ctx, sess.ID, params.SessionID)
 	status := classifyBackgroundOutcome(ctx, outcome)
 	c.subSessions.end(sess.ID, tools.SubSessionStatusOf(status))
 	c.announceBackgroundAgentEnd(params, info, status, outcome)

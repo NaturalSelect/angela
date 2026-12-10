@@ -43,7 +43,7 @@ func TestFormatTreeUsage(t *testing.T) {
 	t.Run("lists every session under the totals", func(t *testing.T) {
 		t.Parallel()
 
-		want := "Session tree usage · 3 sessions · $1.50\n" +
+		want := "Session tree usage · 3 sessions · $1.50 excl. running agents\n" +
 			"in 1.5k · out 100 · 53.33% cache hit\n" +
 			"root  in 1.0k · out 50\n" +
 			"  explore · child  in 200 · out 30\n" +

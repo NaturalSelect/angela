@@ -6,7 +6,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 53701
+    content_length: 53159
     host: ""
     body: '{"messages":[{"content":"You are Angela, an interactive agent that helps
       users with software engineering tasks. Use the instructions below and the tools
@@ -332,12 +332,7 @@ interactions:
       when the user wants to author, validate, install, or debug a user or project
       skill — writing a SKILL.md with correct frontmatter, understanding discovery
       paths and precedence, using options.skills_paths or disabled_skills, or troubleshooting
-      why a skill isn&apos;t loading.</description>\n    <location>angela://skills/angela-skills/SKILL.md</location>\n    <type>builtin</type>\n  </skill>\n  <skill>\n    <name>builtin-write-unit-tests</name>\n    <description>Use
-      when writing or improving tests: function or class unit tests, missing behavior
-      or edge-case coverage, bug regression tests, or end-to-end tests for user journeys.
-      Adapt to the target project&apos;s framework and conventions. Not for merely
-      running existing tests or troubleshooting test infrastructure without adding
-      or improving tests.</description>\n    <location>angela://skills/builtin-write-unit-tests/SKILL.md</location>\n    <type>builtin</type>\n  </skill>\n  <skill>\n    <name>jq</name>\n    <description>Use
+      why a skill isn&apos;t loading.</description>\n    <location>angela://skills/angela-skills/SKILL.md</location>\n    <type>builtin</type>\n  </skill>\n  <skill>\n    <name>jq</name>\n    <description>Use
       when the user needs to query, filter, reshape, extract, create, or construct
       JSON data — including API responses, config files, log output, or any structured
       data — or when helping the user write or debug JSON transformations.</description>\n    <location>angela://skills/jq/SKILL.md</location>\n    <type>builtin</type>\n  </skill>\n</available_skills>\n\n<skills_usage>\nThe
@@ -633,7 +628,7 @@ interactions:
       - application/json
       User-Agent:
       - Angela/devel
-    url: https://ai.mundus.cc/v1/chat/completions
+    url: http://localhost/v1/chat/completions
     method: POST
   response:
     proto: HTTP/2.0
@@ -641,27 +636,29 @@ interactions:
     proto_minor: 0
     content_length: -1
     body: |+
-      data: {"id":"40c443bf-ced1-43fb-a058-53f3b4319b85","object":"chat.completion.chunk","created":1796306015,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":""},"logprobs":null,"finish_reason":null}],"usage":null}
+      data: {"id":"758ca595-538c-4719-9451-1326e31afb7a","object":"chat.completion.chunk","created":1796891622,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":""},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"40c443bf-ced1-43fb-a058-53f3b4319b85","object":"chat.completion.chunk","created":1796306015,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":"Hello","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+      data: {"id":"758ca595-538c-4719-9451-1326e31afb7a","object":"chat.completion.chunk","created":1796891622,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":"Hello","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"40c443bf-ced1-43fb-a058-53f3b4319b85","object":"chat.completion.chunk","created":1796306015,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":"!","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+      data: {"id":"758ca595-538c-4719-9451-1326e31afb7a","object":"chat.completion.chunk","created":1796891622,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":"!","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"40c443bf-ced1-43fb-a058-53f3b4319b85","object":"chat.completion.chunk","created":1796306015,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":" How","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+      data: {"id":"758ca595-538c-4719-9451-1326e31afb7a","object":"chat.completion.chunk","created":1796891622,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":" What","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"40c443bf-ced1-43fb-a058-53f3b4319b85","object":"chat.completion.chunk","created":1796306015,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":" can","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+      data: {"id":"758ca595-538c-4719-9451-1326e31afb7a","object":"chat.completion.chunk","created":1796891622,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":" can","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"40c443bf-ced1-43fb-a058-53f3b4319b85","object":"chat.completion.chunk","created":1796306015,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":" I","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+      data: {"id":"758ca595-538c-4719-9451-1326e31afb7a","object":"chat.completion.chunk","created":1796891622,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":" I","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"40c443bf-ced1-43fb-a058-53f3b4319b85","object":"chat.completion.chunk","created":1796306015,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":" help","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+      data: {"id":"758ca595-538c-4719-9451-1326e31afb7a","object":"chat.completion.chunk","created":1796891622,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":" help","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"40c443bf-ced1-43fb-a058-53f3b4319b85","object":"chat.completion.chunk","created":1796306015,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":" you","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+      data: {"id":"758ca595-538c-4719-9451-1326e31afb7a","object":"chat.completion.chunk","created":1796891622,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":" you","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"40c443bf-ced1-43fb-a058-53f3b4319b85","object":"chat.completion.chunk","created":1796306015,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":" today","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+      data: {"id":"758ca595-538c-4719-9451-1326e31afb7a","object":"chat.completion.chunk","created":1796891622,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":" with","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"40c443bf-ced1-43fb-a058-53f3b4319b85","object":"chat.completion.chunk","created":1796306015,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":"?","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+      data: {"id":"758ca595-538c-4719-9451-1326e31afb7a","object":"chat.completion.chunk","created":1796891622,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":" today","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"40c443bf-ced1-43fb-a058-53f3b4319b85","object":"chat.completion.chunk","created":1796306015,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":"","reasoning_content":null},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":12464,"completion_tokens":10,"total_tokens":12474,"prompt_tokens_details":{"cached_tokens":3072},"completion_tokens_details":{"reasoning_tokens":0},"prompt_cache_hit_tokens":3072,"prompt_cache_miss_tokens":9392}}
+      data: {"id":"758ca595-538c-4719-9451-1326e31afb7a","object":"chat.completion.chunk","created":1796891622,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":"?","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"758ca595-538c-4719-9451-1326e31afb7a","object":"chat.completion.chunk","created":1796891622,"model":"deepseek-flash","system_fingerprint":"bc19ba97cbe016479903222bb1578db6","choices":[{"index":0,"delta":{"content":"","reasoning_content":null},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":12342,"completion_tokens":11,"total_tokens":12353,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0},"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":12342}}
 
       data: [DONE]
 
@@ -670,4 +667,4 @@ interactions:
       - text/event-stream
     status: 200 OK
     code: 200
-    duration: 10.697813658s
+    duration: 6.401507333s

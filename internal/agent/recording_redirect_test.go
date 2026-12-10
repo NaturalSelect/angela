@@ -36,7 +36,7 @@ func (t rewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // redirectRecordingTraffic points the live calls of a recording run at the
 // gateway named by ANGELA_TEST_RECORD_BASE_URL, which stands in for
-// mundusBaseURL. Replays never reach the network, so they ignore it.
+// recordedBaseURL. Replays never reach the network, so they ignore it.
 // NOTE: The cassette recorder takes http.DefaultTransport when it is created, so this has to run before any recorder exists.
 func redirectRecordingTraffic() error {
 	raw := os.Getenv("ANGELA_TEST_RECORD_BASE_URL")
@@ -47,7 +47,7 @@ func redirectRecordingTraffic() error {
 	if err != nil || to.Scheme == "" || to.Host == "" {
 		return fmt.Errorf("ANGELA_TEST_RECORD_BASE_URL %q is not an absolute URL", raw)
 	}
-	from, err := url.Parse(mundusBaseURL)
+	from, err := url.Parse(recordedBaseURL)
 	if err != nil {
 		return err
 	}

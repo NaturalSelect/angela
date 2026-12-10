@@ -53,12 +53,13 @@ type modelPair struct {
 	smallModel builderFunc
 }
 
-const mundusBaseURL = "https://ai.mundus.cc/v1"
+// NOTE: Cassettes record this placeholder and a recording run redirects it to ANGELA_TEST_RECORD_BASE_URL.
+const recordedBaseURL = "http://localhost/v1"
 
-func mundusBuilder(model string) builderFunc {
+func openAICompatBuilder(model string) builderFunc {
 	return func(t *testing.T, r *vcr.Recorder) (fantasy.LanguageModel, error) {
 		provider, err := openaicompat.New(
-			openaicompat.WithBaseURL(mundusBaseURL),
+			openaicompat.WithBaseURL(recordedBaseURL),
 			openaicompat.WithAPIKey(os.Getenv("ANGELA_TEST_RECORD_API_KEY")),
 			openaicompat.WithHTTPClient(&http.Client{Transport: r}),
 		)

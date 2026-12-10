@@ -227,8 +227,9 @@ a key. Each endpoint takes a base URL, an API key and an optional model.
 - Keep keys in the git-ignored `.env` and never print them.
 - The VCR cassettes behind `TestCoderAgent` are a separate matter. They replay
   offline. `scripts/record.sh` re-records them through
-  `ANGELA_TEST_RECORD_API_KEY` and, optionally, `ANGELA_TEST_RECORD_BASE_URL`.
-  Ordinary test runs need neither. Editing a builtin skill's `name` or
+  `ANGELA_TEST_RECORD_API_KEY` and `ANGELA_TEST_RECORD_BASE_URL`. The
+  cassettes record a local placeholder URL, never the gateway. Ordinary test
+  runs need neither. Editing a builtin skill's `name` or
   `description` changes the system prompt and invalidates every cassette.
 
 ## Code Style Guidelines

@@ -218,8 +218,10 @@ Code's plain status word omits.
   principle instead. It folds to one header line by default
   (`options.tui.show_summary`, `--show-summary`, "Toggle Summary Display"),
   with the same space / click toggle. The header is a divider rule
-  (`── ✓ Context compacted · ~N tokens ──── [hint]`), because a compaction
-  is the boundary between two contexts; while it streams, the rule carries
+  (`── ▸ ✓ Context compacted · ~N tokens ────`), because a compaction
+  is the boundary between two contexts. The arrow shows the fold state
+  (▸ folded, ▾ expanded), and `· space to expand` follows the label only
+  while the folded header is selected. While it streams, the rule carries
   the progress bar. A summary gets no model footer: that footer is a second
   rule, and its turn timer would count the turn that triggered compaction.
   Its reasoning is not shown, and an error banner is never folded. The

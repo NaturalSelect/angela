@@ -5,11 +5,12 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
+	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
-const summaryFoldHint = "[click or space to expand]"
+const summaryFoldHint = styles.FoldClosedIcon + " " + styles.ToolSuccess + " Context compacted"
 
 func newFinishedSummaryItem(u *UI, id string) chat.MessageItem {
 	return chat.NewAssistantMessageItem(u.com.Styles, &message.Message{

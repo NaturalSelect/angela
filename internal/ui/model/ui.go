@@ -1379,8 +1379,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		m.dialog.CloseDialog(dialog.CommandsID)
 		cmds = append(cmds, m.showPending(reloadingInfo), m.reloadCmd())
 	case dialog.ActionGenerateTitle:
-		cmds = append(cmds, m.generateSessionTitle(msg.SessionID))
-		m.dialog.CloseDialog(dialog.CommandsID)
+		return m.handleGenerateTitle(msg)
 	case dialog.ActionCommit:
 		return m.handleCommit(msg)
 	case dialog.ActionDescribe:

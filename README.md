@@ -250,8 +250,9 @@ with several takes `NAME=value` pairs, and a value with spaces goes in double
 quotes. A skill is attached to the prompt, and any text after its name is sent
 alongside it.
 
-The built-in commands are `/compact` to summarize the conversation, `/title`
-to generate the session title again, `/btw <question>` to ask a side question
+The built-in commands are `/compact` to summarize the conversation, `/title [prompt]`
+to generate the session title again, where the optional prompt says what the
+title should focus on, `/btw <question>` to ask a side question
 that stays out of the conversation, and `/init` to have Angela write the
 project context file. The first three answer in the chat without starting a
 model turn, and `session/cancel` stops them. Other palette entries, such as

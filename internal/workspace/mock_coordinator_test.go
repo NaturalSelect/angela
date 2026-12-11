@@ -356,17 +356,17 @@ func (mr *MockCoordinatorMockRecorder) QueuedPromptsList(sessionID any) *gomock.
 }
 
 // RegenerateTitle mocks base method.
-func (m *MockCoordinator) RegenerateTitle(ctx context.Context, sessionID string) error {
+func (m *MockCoordinator) RegenerateTitle(ctx context.Context, sessionID, guidance string) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "RegenerateTitle", ctx, sessionID)
+	ret := m.ctrl.Call(m, "RegenerateTitle", ctx, sessionID, guidance)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // RegenerateTitle indicates an expected call of RegenerateTitle.
-func (mr *MockCoordinatorMockRecorder) RegenerateTitle(ctx, sessionID any) *gomock.Call {
+func (mr *MockCoordinatorMockRecorder) RegenerateTitle(ctx, sessionID, guidance any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RegenerateTitle", reflect.TypeOf((*MockCoordinator)(nil).RegenerateTitle), ctx, sessionID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RegenerateTitle", reflect.TypeOf((*MockCoordinator)(nil).RegenerateTitle), ctx, sessionID, guidance)
 }
 
 // Run mocks base method.

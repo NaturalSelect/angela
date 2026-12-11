@@ -45,7 +45,7 @@ type Workspace interface {
 	AgentClearQueue(sessionID string)
 	AgentCancel(sessionID string)
 	AgentSummarize(ctx context.Context, sessionID string) error
-	AgentRegenerateTitle(ctx context.Context, sessionID string) error
+	AgentRegenerateTitle(ctx context.Context, sessionID, guidance string) error
 	AgentAskSideQuestion(ctx context.Context, sessionID, question string) (string, error)
 	// AgentBeginAccepted reserves a run so an early cancellation is not lost.
 	AgentBeginAccepted(ctx context.Context, sessionID string) *agent.AcceptedRun

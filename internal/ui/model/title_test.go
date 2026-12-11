@@ -30,7 +30,7 @@ func newGenerateTitleUI(ws *MockWorkspace) *UI {
 func runTitleCmdMsgs(t *testing.T, m *UI) []tea.Msg {
 	t.Helper()
 
-	cmd := m.handleDialogMsg(dialog.ActionGenerateTitle{SessionID: "current"})
+	cmd := m.handleDialogMsg(dialog.ActionGenerateTitle{SessionID: "current", Asked: true})
 	require.NotNil(t, cmd)
 
 	var msgs []tea.Msg
@@ -64,6 +64,52 @@ func runTitleCmd(t *testing.T, m *UI) []util.InfoMsg {
 	return infos
 }
 
+// TestGenerateTitleAsksForTheGuidanceFirst pins that picking the command
+// from the palette opens the prompt dialog instead of calling the model,
+// which the mock would fail since it has no expectation for it.
+func TestGenerateTitleAsksForTheGuidanceFirst(t *testing.T) {
+	t.Parallel()
+
+	m := newHandleDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
+
+	require.Nil(t, m.handleDialogMsg(dialog.ActionGenerateTitle{SessionID: "current"}))
+	require.False(t, m.dialog.ContainsDialog(dialog.CommandsID), "the palette must close before the prompt opens")
+	require.True(t, m.dialog.ContainsDialog(dialog.ArgumentsID))
+}
+
+// TestGenerateTitleSendsTheTypedGuidance pins the whole path: the prompt
+// the user types in the dialog reaches the workspace and the dialog closes.
+func TestGenerateTitleSendsTheTypedGuidance(t *testing.T) {
+	t.Parallel()
+
+	ws := NewMockWorkspace(gomock.NewController(t))
+	ws.EXPECT().AgentRegenerateTitle(gomock.Any(), "current", "the migration").Return(nil)
+	m := newHandleDialogUI(t, ws)
+
+	m.handleDialogMsg(dialog.ActionGenerateTitle{SessionID: "current"})
+	m.handleDialogMsg(keyMsg("the migration"))
+	cmd := m.handleDialogMsg(keyMsg("enter"))
+
+	require.False(t, m.dialog.ContainsDialog(dialog.ArgumentsID), "the prompt must close once it is submitted")
+	drain(cmd)
+}
+
+// TestGenerateTitleAcceptsAnEmptyPrompt pins that the prompt is optional:
+// confirming it empty regenerates the title the default way.
+func TestGenerateTitleAcceptsAnEmptyPrompt(t *testing.T) {
+	t.Parallel()
+
+	ws := NewMockWorkspace(gomock.NewController(t))
+	ws.EXPECT().AgentRegenerateTitle(gomock.Any(), "current", "").Return(nil)
+	m := newHandleDialogUI(t, ws)
+
+	m.handleDialogMsg(dialog.ActionGenerateTitle{SessionID: "current"})
+	cmd := m.handleDialogMsg(keyMsg("enter"))
+
+	require.False(t, m.dialog.ContainsDialog(dialog.ArgumentsID))
+	drain(cmd)
+}
+
 // TestGenerateTitleReportsSuccess pins that a successful request reaches
 // the workspace for the right session and tells the user it finished.
 func TestGenerateTitleReportsSuccess(t *testing.T) {
@@ -71,7 +117,7 @@ func TestGenerateTitleReportsSuccess(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().AgentRegenerateTitle(gomock.Any(), "current").Return(nil)
+	ws.EXPECT().AgentRegenerateTitle(gomock.Any(), "current", "").Return(nil)
 
 	infos := runTitleCmd(t, newGenerateTitleUI(ws))
 	require.NotEmpty(t, infos)
@@ -88,7 +134,7 @@ func TestGenerateTitleReportsFailure(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().AgentRegenerateTitle(gomock.Any(), "current").Return(errors.New("provider unreachable"))
+	ws.EXPECT().AgentRegenerateTitle(gomock.Any(), "current", "").Return(errors.New("provider unreachable"))
 
 	infos := runTitleCmd(t, newGenerateTitleUI(ws))
 	require.NotEmpty(t, infos)
@@ -105,7 +151,7 @@ func TestGenerateTitleCancelledIsNotAnError(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().AgentRegenerateTitle(gomock.Any(), "current").Return(context.Canceled)
+	ws.EXPECT().AgentRegenerateTitle(gomock.Any(), "current", "").Return(context.Canceled)
 
 	msgs := runTitleCmdMsgs(t, newGenerateTitleUI(ws))
 	for _, msg := range msgs {
@@ -127,7 +173,7 @@ func TestGenerateTitleReportsABusySession(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().AgentRegenerateTitle(gomock.Any(), "current").Return(agent.ErrSessionBusy)
+	ws.EXPECT().AgentRegenerateTitle(gomock.Any(), "current", "").Return(agent.ErrSessionBusy)
 
 	infos := runTitleCmd(t, newGenerateTitleUI(ws))
 	require.NotEmpty(t, infos)

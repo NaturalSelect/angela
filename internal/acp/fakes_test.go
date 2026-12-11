@@ -61,7 +61,7 @@ type fakeWorkspace struct {
 	// summarize, regenerateTitle and sideQuestion stand in for the agent's
 	// own work. A nil one succeeds without doing anything.
 	summarize       func(ctx context.Context, sessionID string) error
-	regenerateTitle func(ctx context.Context, sessionID string) error
+	regenerateTitle func(ctx context.Context, sessionID, guidance string) error
 	sideQuestion    func(ctx context.Context, sessionID, question string) (string, error)
 	reload          func(ctx context.Context) (string, error)
 	initPrompt      string
@@ -372,7 +372,7 @@ func (f *fakeWorkspace) AgentSummarize(ctx context.Context, sessionID string) er
 	return do(ctx, sessionID)
 }
 
-func (f *fakeWorkspace) AgentRegenerateTitle(ctx context.Context, sessionID string) error {
+func (f *fakeWorkspace) AgentRegenerateTitle(ctx context.Context, sessionID, guidance string) error {
 	f.mu.Lock()
 	f.trace = append(f.trace, "title")
 	do := f.regenerateTitle
@@ -380,7 +380,7 @@ func (f *fakeWorkspace) AgentRegenerateTitle(ctx context.Context, sessionID stri
 	if do == nil {
 		return nil
 	}
-	return do(ctx, sessionID)
+	return do(ctx, sessionID, guidance)
 }
 
 func (f *fakeWorkspace) AgentAskSideQuestion(ctx context.Context, sessionID, question string) (string, error) {

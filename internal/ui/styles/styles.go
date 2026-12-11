@@ -54,6 +54,9 @@ const (
 
 	SectionSeparator string = "─"
 
+	FoldClosedIcon string = "▸"
+	FoldOpenIcon   string = "▾"
+
 	TodoCompletedIcon  string = "✓"
 	TodoPendingIcon    string = "•"
 	TodoInProgressIcon string = "→"

@@ -27,7 +27,7 @@ const (
 	// NOTE: Shorter tails read as a stray dash rather than a rule.
 	summaryDividerMinTail = 3
 
-	summaryExpandHint = " [click or space to expand]"
+	summaryExpandHint = " · space to expand"
 	resumeHeaderText  = "↳ Resumed: "
 )
 
@@ -105,35 +105,40 @@ func (a *AssistantMessageItem) renderSummaryProgress(width int) string {
 	right := " " + a.sty.Messages.SummaryText.Render(stats)
 	spare := width - lipgloss.Width(summaryDividerLead(a.sty)) - lipgloss.Width(left) - lipgloss.Width(right) - summaryDividerMinTail
 	cells := min(max(spare, summaryProgressBarMinWidth), summaryProgressBarWidth)
-	return summaryDivider(a.sty, left+renderSummaryProgressBar(a.sty, fraction, cells)+right, "", width)
+	return summaryDivider(a.sty, left+renderSummaryProgressBar(a.sty, fraction, cells)+right, width)
 }
 
 func (a *AssistantMessageItem) renderSummaryInterrupted(width int) string {
 	label := a.sty.Tool.IconCancelled.String() + a.sty.Messages.SummaryText.Render(" Compaction interrupted")
-	return summaryDivider(a.sty, label, "", width)
+	return summaryDivider(a.sty, label, width)
 }
 
 func (a *AssistantMessageItem) renderSummaryHeader(width int) string {
 	tokens := skills.ApproxTokenCount(a.message.Content().Text)
-	label := a.sty.Tool.IconSuccess.String() +
-		a.sty.Messages.SummaryText.Render(fmt.Sprintf(" Context compacted · ~%s tokens", common.FormatTokensCompact(int64(tokens))))
-	var hint string
+	fold := styles.FoldOpenIcon
 	if a.summaryFolded {
-		hint = a.sty.Messages.ThinkingTruncationHint.Render(summaryExpandHint)
+		fold = styles.FoldClosedIcon
 	}
-	return summaryDivider(a.sty, label, hint, width)
+	label := a.sty.Messages.SummaryText.Render(fold+" ") + a.sty.Tool.IconSuccess.String() +
+		a.sty.Messages.SummaryText.Render(fmt.Sprintf(" Context compacted · ~%s tokens", common.FormatTokensCompact(int64(tokens))))
+	// NOTE: The arrow already marks the line as foldable; spelling out the key
+	// on every unselected summary is noise.
+	if a.summaryFolded && a.focused {
+		label += a.sty.Messages.ThinkingTruncationHint.Render(summaryExpandHint)
+	}
+	return summaryDivider(a.sty, label, width)
 }
 
 // summaryDivider draws the header as a rule across the transcript, because a
 // compaction is the boundary between the context before it and after it.
 // The rule is dropped when the label leaves no room for it.
-func summaryDivider(sty *styles.Styles, label, hint string, width int) string {
+func summaryDivider(sty *styles.Styles, label string, width int) string {
 	lead := summaryDividerLead(sty)
-	tail := width - lipgloss.Width(lead) - lipgloss.Width(label) - 1 - lipgloss.Width(hint)
+	tail := width - lipgloss.Width(lead) - lipgloss.Width(label) - 1
 	if tail < summaryDividerMinTail {
-		return lead + label + hint
+		return lead + label
 	}
-	return lead + label + " " + sty.Section.Line.Render(strings.Repeat(styles.SectionSeparator, tail)) + hint
+	return lead + label + " " + sty.Section.Line.Render(strings.Repeat(styles.SectionSeparator, tail))
 }
 
 func summaryDividerLead(sty *styles.Styles) string {

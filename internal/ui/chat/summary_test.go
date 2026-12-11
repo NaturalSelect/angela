@@ -113,29 +113,40 @@ func TestSummaryExpandedWhileStreamingShowsBodyBelowProgress(t *testing.T) {
 	require.Less(t, strings.Index(out, "Compacting"), strings.Index(out, "streamed-body-text"))
 }
 
-func TestSummaryFoldedFinishedIsOneLineWithHint(t *testing.T) {
+func TestSummaryFoldedFinishedIsOneLine(t *testing.T) {
 	t.Parallel()
 	item := newSummaryItem(finishedSummary("finished-body-text"))
 	item.SetSummaryFolded(true)
 
 	out := renderedSummary(item)
-	require.Contains(t, out, "Context compacted")
+	require.Contains(t, out, styles.FoldClosedIcon+" "+styles.ToolSuccess+" Context compacted")
 	require.Contains(t, out, "tokens")
-	require.Contains(t, out, "[click or space to expand]")
+	require.NotContains(t, out, summaryExpandHint, "the hint is only for the selected summary")
 	require.NotContains(t, out, "finished-body-text")
 	require.Equal(t, 1, countLines(out))
 	require.False(t, item.Animating())
 }
 
-// The header is a rule across the transcript, with the hint at its far end.
+func TestSummaryFoldedFocusedShowsHintAfterLabel(t *testing.T) {
+	t.Parallel()
+	item := newSummaryItem(finishedSummary("finished-body-text"))
+	item.SetSummaryFolded(true)
+	item.SetFocused(true)
+
+	out := renderedSummary(item)
+	require.Contains(t, out, "tokens"+summaryExpandHint+" ─", "%q", out)
+	require.Equal(t, 1, countLines(out))
+}
+
+// The header is a rule across the transcript.
 func TestSummaryHeaderIsADividerFillingTheWidth(t *testing.T) {
 	t.Parallel()
 	item := newSummaryItem(finishedSummary("finished-body-text"))
 	item.SetSummaryFolded(true)
 
 	out := renderedSummary(item)
-	require.True(t, strings.HasPrefix(out, "── "+styles.ToolSuccess+" Context compacted"), "%q", out)
-	require.True(t, strings.HasSuffix(out, "─"+summaryExpandHint), "%q", out)
+	require.True(t, strings.HasPrefix(out, "── "+styles.FoldClosedIcon+" "+styles.ToolSuccess+" Context compacted"), "%q", out)
+	require.True(t, strings.HasSuffix(out, "───"), "%q", out)
 	require.Equal(t, cappedMessageWidth(summaryTestWidth), ansi.StringWidth(out))
 }
 
@@ -143,7 +154,7 @@ func TestSummaryDividerDropsTheRuleWhenThereIsNoRoom(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
 
-	out := ansi.Strip(summaryDivider(&sty, "label", "", 10))
+	out := ansi.Strip(summaryDivider(&sty, "label", 10))
 	require.Equal(t, "── label", out)
 }
 
@@ -151,10 +162,12 @@ func TestSummaryExpandedFinishedShowsBodyWithoutHint(t *testing.T) {
 	t.Parallel()
 	item := newSummaryItem(finishedSummary("finished-body-text"))
 
+	item.SetFocused(true)
+
 	out := renderedSummary(item)
-	require.Contains(t, out, "Context compacted")
+	require.Contains(t, out, styles.FoldOpenIcon+" "+styles.ToolSuccess+" Context compacted")
 	require.Contains(t, out, "finished-body-text")
-	require.NotContains(t, out, "[click or space to expand]")
+	require.NotContains(t, out, summaryExpandHint)
 }
 
 func TestSummaryDoesNotRenderThinking(t *testing.T) {

@@ -173,8 +173,13 @@ type (
 	ActionReload struct{}
 	// ActionGenerateTitle asks for the session to be titled again from
 	// the prompt that opened it, for when the automatic attempt failed.
+	// Asked is false when the user picked the command from the palette
+	// and has not been offered a Guidance yet, so the caller should ask.
+	// Guidance may stay empty once Asked is set.
 	ActionGenerateTitle struct {
 		SessionID string
+		Guidance  string
+		Asked     bool
 	}
 	// ActionExportSession asks for the session's transcript to be
 	// rendered to a Markdown file on disk.

@@ -248,6 +248,10 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 				case ActionAskSideQuestion:
 					action.Question = args["QUESTION"]
 					return action
+				case ActionGenerateTitle:
+					action.Guidance = strings.TrimSpace(args["PROMPT"])
+					action.Asked = true
+					return action
 				case ActionExportImage:
 					// The picker-driven step 2 only has an OUTPUT
 					// field; ImageID was already set by the picker

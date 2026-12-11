@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -209,6 +211,55 @@ func TestSummarizeAddsRejectedAttemptsToTheLifetimeCountersWithoutACost(t *testi
 	require.EqualValues(t, 1000*summaryMaxAttempts, after.UncachedInputTokens-before.UncachedInputTokens)
 	require.EqualValues(t, 100*summaryMaxAttempts, after.GenOutputTokens-before.GenOutputTokens)
 	require.GreaterOrEqual(t, after.GenDurationMs-before.GenDurationMs, summaryMaxAttempts*delay.Milliseconds())
+}
+
+func TestSummarizeDoesNotCountAFailedAttemptsStepsAsGenerationTime(t *testing.T) {
+	t.Parallel()
+
+	const (
+		rejectedDelay = 20 * time.Millisecond
+		failedDelay   = 500 * time.Millisecond
+	)
+
+	sa, env := summarizeGomockEnv(t)
+	sessID := seedSession(t, sa, env)
+	before, err := env.sessions.Get(t.Context(), sessID)
+	require.NoError(t, err)
+
+	var firstStepOfFailedAttempt fantasy.StreamResponse = func(yield func(fantasy.StreamPart) bool) {
+		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: "tool-1", ToolCallName: "counter", ToolCallInput: "{}"}) {
+			return
+		}
+		time.Sleep(failedDelay)
+		yield(fantasy.StreamPart{
+			Type:         fantasy.StreamPartTypeFinish,
+			FinishReason: fantasy.FinishReasonToolCalls,
+			Usage:        fantasy.Usage{InputTokens: 1000, OutputTokens: 100},
+		})
+	}
+
+	var runs atomic.Int32
+	compactModel := newMockLanguageModel(t)
+	gomock.InOrder(
+		compactModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
+			Return(delayedTextThenFinish("plain prose, no tags", rejectedDelay, fantasy.FinishReasonStop,
+				fantasy.Usage{InputTokens: 1000, OutputTokens: 100}), nil),
+		compactModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
+			Return(firstStepOfFailedAttempt, nil),
+		compactModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
+			Return(nil, errors.New("the provider rejected the request")),
+	)
+
+	require.Error(t, sa.Summarize(t.Context(), sessID, sharedPrefixCompact(compactModel, newCountingTool("counter", &runs)), nil, nil))
+
+	after, err := env.sessions.Get(t.Context(), sessID)
+	require.NoError(t, err)
+	// Only the rejected attempt's response was counted, and only its tokens.
+	require.EqualValues(t, 100, after.GenOutputTokens-before.GenOutputTokens)
+	generated := after.GenDurationMs - before.GenDurationMs
+	require.GreaterOrEqual(t, generated, rejectedDelay.Milliseconds())
+	require.Less(t, generated, failedDelay.Milliseconds()/2,
+		"time spent in an attempt whose tokens were dropped must not be divided into the counted tokens")
 }
 
 func TestAddLifetimeUsage(t *testing.T) {

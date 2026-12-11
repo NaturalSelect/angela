@@ -548,7 +548,7 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (*workspac
 	}
 
 	logFile := filepath.Join(cfg.Options.DataDirectory, "logs", "angela.log")
-	angelalog.Setup(logFile, o.Debug)
+	angelalog.Setup(logFile, o.Debug || cfg.Options.Debug)
 
 	// Discover the workspace's initial skills before app.New.
 	discoveryCfg := localSkillsDiscoveryConfig(store)

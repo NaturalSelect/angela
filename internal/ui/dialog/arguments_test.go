@@ -259,6 +259,37 @@ func TestArguments_ImportReportSubmitRejectsAnEmptyPath(t *testing.T) {
 	require.IsType(t, ActionCmd{}, action, "an empty required field must warn, not submit")
 }
 
+// TestArguments_GenerateTitleSubmitCarriesTheTrimmedGuidance verifies that
+// confirming the "Generate Session Title" step hands the typed guidance
+// back on the action and marks the user as asked.
+func TestArguments_GenerateTitleSubmitCarriesTheTrimmedGuidance(t *testing.T) {
+	t.Parallel()
+
+	a := newTestArguments(t, testArgumentList(
+		commands.Argument{ID: "PROMPT", Title: "Prompt"},
+	), ActionGenerateTitle{SessionID: "s1"})
+
+	a.SetValue("PROMPT", "  the database migration ")
+	action := a.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	require.Equal(t, ActionGenerateTitle{SessionID: "s1", Guidance: "the database migration", Asked: true}, action)
+}
+
+// TestArguments_GenerateTitleSubmitAcceptsEmptyGuidance verifies that the
+// prompt is optional: confirming it empty still submits, with Asked set so
+// the caller does not ask again.
+func TestArguments_GenerateTitleSubmitAcceptsEmptyGuidance(t *testing.T) {
+	t.Parallel()
+
+	a := newTestArguments(t, testArgumentList(
+		commands.Argument{ID: "PROMPT", Title: "Prompt"},
+	), ActionGenerateTitle{SessionID: "s1"})
+
+	action := a.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	require.Equal(t, ActionGenerateTitle{SessionID: "s1", Asked: true}, action)
+}
+
 // TestArguments_DefaultKeyForwardsToFocusedInput verifies that
 // unmatched keys (ordinary typing) are forwarded to the focused
 // textinput.

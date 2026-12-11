@@ -24,6 +24,7 @@ type builtinCommand struct {
 
 func builtinCommands() []slashCommand {
 	question := commands.Argument{ID: "QUESTION", Title: "question", Required: true}
+	guidance := commands.Argument{ID: "PROMPT", Title: "what the title should focus on (optional)"}
 	return []slashCommand{
 		{name: "compact", builtin: &builtinCommand{
 			description: "Summarize the conversation to free up context",
@@ -38,9 +39,10 @@ func builtinCommands() []slashCommand {
 		}},
 		{name: "title", builtin: &builtinCommand{
 			description: "Generate the session title again",
-			run: func(ws Workspace, sessionID string, _ map[string]string) (expansion, error) {
+			args:        []commands.Argument{guidance},
+			run: func(ws Workspace, sessionID string, values map[string]string) (expansion, error) {
 				return expansion{act: func(ctx context.Context) (string, error) {
-					if err := ws.AgentRegenerateTitle(ctx, sessionID); err != nil {
+					if err := ws.AgentRegenerateTitle(ctx, sessionID, values[guidance.ID]); err != nil {
 						return "", err
 					}
 					return "Session title updated.", nil

@@ -381,11 +381,11 @@ func (w *AppWorkspace) AgentSummarize(ctx context.Context, sessionID string) err
 	return w.app.AgentCoordinator.Summarize(ctx, sessionID)
 }
 
-func (w *AppWorkspace) AgentRegenerateTitle(ctx context.Context, sessionID string) error {
+func (w *AppWorkspace) AgentRegenerateTitle(ctx context.Context, sessionID, guidance string) error {
 	if w.app.AgentCoordinator == nil {
 		return errors.New("agent coordinator not initialized")
 	}
-	return w.app.AgentCoordinator.RegenerateTitle(ctx, sessionID)
+	return w.app.AgentCoordinator.RegenerateTitle(ctx, sessionID, guidance)
 }
 
 func (w *AppWorkspace) AgentAskSideQuestion(ctx context.Context, sessionID, question string) (string, error) {

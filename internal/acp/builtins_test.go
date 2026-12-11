@@ -93,11 +93,45 @@ func TestBuiltinCommandsAnswerWithoutTheModel(t *testing.T) {
 		require.Equal(t, []string{"Session title updated."}, h.replies(sessionID))
 	})
 
+	t.Run("title passes the text after it to the title agent", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		sessionID := h.newSession(t)
+		var asked struct{ session, guidance string }
+		h.ws.regenerateTitle = func(_ context.Context, id, guidance string) error {
+			asked.session, asked.guidance = id, guidance
+			return nil
+		}
+
+		_, err := h.agent.Prompt(t.Context(), textPrompt(sessionID, "/title the database migration, not the UI"))
+
+		require.NoError(t, err)
+		require.Equal(t, sessionID, asked.session)
+		require.Equal(t, "the database migration, not the UI", asked.guidance)
+		require.Equal(t, []string{"Session title updated."}, h.replies(sessionID))
+	})
+
+	t.Run("title without text asks for no guidance", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		sessionID := h.newSession(t)
+		asked := "unset"
+		h.ws.regenerateTitle = func(_ context.Context, _, guidance string) error {
+			asked = guidance
+			return nil
+		}
+
+		_, err := h.agent.Prompt(t.Context(), textPrompt(sessionID, "/title"))
+
+		require.NoError(t, err)
+		require.Empty(t, asked)
+	})
+
 	t.Run("title on a session with nothing to title is explained", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
 		sessionID := h.newSession(t)
-		h.ws.regenerateTitle = func(context.Context, string) error { return agent.ErrNoTitlePrompt }
+		h.ws.regenerateTitle = func(context.Context, string, string) error { return agent.ErrNoTitlePrompt }
 
 		_, err := h.agent.Prompt(t.Context(), textPrompt(sessionID, "/title"))
 
@@ -109,7 +143,7 @@ func TestBuiltinCommandsAnswerWithoutTheModel(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
 		sessionID := h.newSession(t)
-		h.ws.regenerateTitle = func(context.Context, string) error { return errors.New("provider unreachable") }
+		h.ws.regenerateTitle = func(context.Context, string, string) error { return errors.New("provider unreachable") }
 
 		_, err := h.agent.Prompt(t.Context(), textPrompt(sessionID, "/title"))
 

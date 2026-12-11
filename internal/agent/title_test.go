@@ -219,7 +219,7 @@ func TestRegenerateTitleWithoutAPromptKeepsTheTitle(t *testing.T) {
 	sess, err := coord.sessions.Create(t.Context(), "Original Title")
 	require.NoError(t, err)
 
-	require.ErrorIs(t, coord.RegenerateTitle(t.Context(), sess.ID), ErrNoTitlePrompt)
+	require.ErrorIs(t, coord.RegenerateTitle(t.Context(), sess.ID, ""), ErrNoTitlePrompt)
 
 	after, err := coord.sessions.Get(t.Context(), sess.ID)
 	require.NoError(t, err)
@@ -241,7 +241,7 @@ func TestRegenerateTitleReportsProviderFailureAndKeepsTheTitle(t *testing.T) {
 	// so the SDK's connection-retry backoff doesn't stall the test.
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	require.Error(t, coord.RegenerateTitle(ctx, sess.ID))
+	require.Error(t, coord.RegenerateTitle(ctx, sess.ID, ""))
 
 	after, err := coord.sessions.Get(t.Context(), sess.ID)
 	require.NoError(t, err)
@@ -266,13 +266,52 @@ func TestRegenerateTitleReplacesThePlaceholder(t *testing.T) {
 	createUserPrompt(t, coord, sess.ID, "the login form rejects valid passwords")
 	createUserPrompt(t, coord, sess.ID, "a later message that must not be titled")
 
-	require.NoError(t, coord.RegenerateTitle(t.Context(), sess.ID))
+	require.NoError(t, coord.RegenerateTitle(t.Context(), sess.ID, ""))
 
 	after, err := coord.sessions.Get(t.Context(), sess.ID)
 	require.NoError(t, err)
 	require.Equal(t, "Fix login bug", after.Title)
 	require.Contains(t, string(body), "the login form rejects valid passwords")
 	require.NotContains(t, string(body), "a later message that must not be titled")
+}
+
+// TestTitleRequestPrompt pins that guidance follows the content and that a
+// blank one leaves the request exactly as the automatic title sends it.
+func TestTitleRequestPrompt(t *testing.T) {
+	t.Parallel()
+
+	const plain = "Generate a concise title for the following content:\n\nfix the login form\n <think>\n\n</think>"
+	require.Equal(t, plain, titleRequestPrompt("fix the login form", ""))
+	require.Equal(t, plain, titleRequestPrompt("fix the login form", " \n\t"))
+	require.Equal(t,
+		"Generate a concise title for the following content:\n\nfix the login form\n\nTitle guidance from the user: name the CSS bug\n <think>\n\n</think>",
+		titleRequestPrompt("fix the login form", "  name the CSS bug \n"))
+}
+
+// TestRegenerateTitleSendsTheGuidance covers the point of the optional
+// prompt: what the user typed reaches the title agent next to the opening
+// prompt, so the title can be steered.
+func TestRegenerateTitleSendsTheGuidance(t *testing.T) {
+	t.Parallel()
+
+	var body []byte
+	server := commitCompletionServer(t, "Login CSS bug", &body)
+	defer server.Close()
+
+	coord := newModelPrefTestCoordinator(t, nil)
+	setMockProviderBaseURL(t, coord, server.URL)
+
+	sess, err := coord.sessions.Create(t.Context(), DefaultSessionName)
+	require.NoError(t, err)
+	createUserPrompt(t, coord, sess.ID, "the login form rejects valid passwords")
+
+	require.NoError(t, coord.RegenerateTitle(t.Context(), sess.ID, "name the CSS bug"))
+
+	after, err := coord.sessions.Get(t.Context(), sess.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Login CSS bug", after.Title)
+	require.Contains(t, string(body), "the login form rejects valid passwords")
+	require.Contains(t, string(body), "Title guidance from the user: name the CSS bug")
 }
 
 // writeTitleCompletion answers a chat-completions request with a streamed
@@ -337,7 +376,7 @@ func TestRegenerateTitleLeavesTheContextCountersAlone(t *testing.T) {
 	require.NoError(t, err)
 	createUserPrompt(t, coord, sess.ID, "the login form rejects valid passwords")
 
-	require.NoError(t, coord.RegenerateTitle(t.Context(), sess.ID))
+	require.NoError(t, coord.RegenerateTitle(t.Context(), sess.ID, ""))
 
 	after, err := coord.sessions.Get(t.Context(), sess.ID)
 	require.NoError(t, err)
@@ -368,7 +407,7 @@ func TestRegenerateTitleRefusedWhileTheSessionIsBusy(t *testing.T) {
 	createUserPrompt(t, coord, sess.ID, "the login form rejects valid passwords")
 	defer markBusy(t, coord, sess.ID)()
 
-	require.ErrorIs(t, coord.RegenerateTitle(t.Context(), sess.ID), ErrSessionBusy)
+	require.ErrorIs(t, coord.RegenerateTitle(t.Context(), sess.ID, ""), ErrSessionBusy)
 	require.Zero(t, requests.Load(), "a refused request must not pay for a model call")
 
 	after, err := coord.sessions.Get(t.Context(), sess.ID)
@@ -396,7 +435,7 @@ func TestRegenerateTitleLosesTheRaceToATurn(t *testing.T) {
 	defer server.Close()
 	setMockProviderBaseURL(t, coord, server.URL)
 
-	require.ErrorIs(t, coord.RegenerateTitle(t.Context(), sess.ID), ErrSessionBusy)
+	require.ErrorIs(t, coord.RegenerateTitle(t.Context(), sess.ID, ""), ErrSessionBusy)
 	require.NotNil(t, endTurn, "the model must have been called before the session turned busy")
 	endTurn()
 
@@ -444,13 +483,13 @@ func TestRegenerateTitleWaitsForTheAutomaticTitle(t *testing.T) {
 	}()
 	<-entered
 
-	require.ErrorIs(t, coord.RegenerateTitle(t.Context(), sess.ID), ErrSessionBusy)
+	require.ErrorIs(t, coord.RegenerateTitle(t.Context(), sess.ID, ""), ErrSessionBusy)
 	require.Equal(t, int32(1), requests.Load(), "a refused request must not pay for a model call")
 
 	releaseRequest()
 	<-done
 
-	require.NoError(t, coord.RegenerateTitle(t.Context(), sess.ID), "the automatic title is finished, so the session is free again")
+	require.NoError(t, coord.RegenerateTitle(t.Context(), sess.ID, ""), "the automatic title is finished, so the session is free again")
 	after, err := coord.sessions.Get(t.Context(), sess.ID)
 	require.NoError(t, err)
 	require.Equal(t, "Manual title", after.Title)
@@ -489,7 +528,7 @@ func TestAutomaticTitleWaitsForARegeneration(t *testing.T) {
 	createUserPrompt(t, coord, sess.ID, "the login form rejects valid passwords")
 
 	regenerated := make(chan error, 1)
-	go func() { regenerated <- coord.RegenerateTitle(t.Context(), sess.ID) }()
+	go func() { regenerated <- coord.RegenerateTitle(t.Context(), sess.ID, "") }()
 	<-entered
 	defer markBusy(t, coord, sess.ID)()
 
@@ -546,7 +585,7 @@ func TestAutomaticTitleKeepsARegeneratedTitleWhenItFails(t *testing.T) {
 	createUserPrompt(t, coord, sess.ID, "the login form rejects valid passwords")
 
 	regenerated := make(chan error, 1)
-	go func() { regenerated <- coord.RegenerateTitle(t.Context(), sess.ID) }()
+	go func() { regenerated <- coord.RegenerateTitle(t.Context(), sess.ID, "") }()
 	<-entered
 
 	automatic := make(chan struct{})

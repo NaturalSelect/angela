@@ -173,9 +173,10 @@ type Workspace interface {
 	AgentClearQueue(sessionID string)
 	AgentSummarize(ctx context.Context, sessionID string) error
 	// AgentRegenerateTitle names a session again from the prompt that
-	// opened it. A failure leaves the current title in place, and a
-	// session that is busy is refused.
-	AgentRegenerateTitle(ctx context.Context, sessionID string) error
+	// opened it. A non-blank guidance tells the title agent what the
+	// title should focus on or how it should read. A failure leaves the
+	// current title in place, and a session that is busy is refused.
+	AgentRegenerateTitle(ctx context.Context, sessionID, guidance string) error
 	// AgentAskSideQuestion answers a one-off question from a
 	// session's existing context, concurrently with any turn
 	// already running on it, without adding the question or its

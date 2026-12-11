@@ -155,11 +155,13 @@ type Coordinator interface {
 	UpdateModels(ctx context.Context) error
 	GenerateTitle(ctx context.Context, sessionID, prompt string)
 	// RegenerateTitle names sessionID again from the prompt that opened
-	// it, for when the automatic attempt failed. Unlike GenerateTitle it
-	// reports failure and keeps the current title when it does. It
-	// returns ErrSessionBusy while the session runs a turn or is being
-	// titled, since a compaction would otherwise save over the new title.
-	RegenerateTitle(ctx context.Context, sessionID string) error
+	// it, for when the automatic attempt failed. A non-blank guidance
+	// tells the title agent what the title should focus on or how it
+	// should read. Unlike GenerateTitle it reports failure and keeps the
+	// current title when it does. It returns ErrSessionBusy while the
+	// session runs a turn or is being titled, since a compaction would
+	// otherwise save over the new title.
+	RegenerateTitle(ctx context.Context, sessionID, guidance string) error
 	GenerateAgent(ctx context.Context, description string) (config.Agent, string, error)
 
 	// SwitchAgent points the session at a different primary agent from

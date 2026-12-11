@@ -128,7 +128,7 @@ func (c *coordinator) generateSessionTitle(ctx context.Context, sessionID, userP
 		}
 	}()
 
-	title, err := c.requestSessionTitle(ctx, sessionID, userPrompt)
+	title, err := c.requestSessionTitle(ctx, sessionID, userPrompt, "")
 	if err != nil {
 		slog.Error("Failed to generate session title", "error", err)
 		return
@@ -144,11 +144,13 @@ func (c *coordinator) generateSessionTitle(ctx context.Context, sessionID, userP
 }
 
 // RegenerateTitle names a session again from the prompt that opened it.
+// A non-blank guidance tells the title agent what the title should focus
+// on or how it should read.
 //
 // NOTE: Unlike generateSessionTitle it reports failure to the caller and
 // leaves the current title untouched, so a retry can never replace a
 // good title with the placeholder.
-func (c *coordinator) RegenerateTitle(ctx context.Context, sessionID string) error {
+func (c *coordinator) RegenerateTitle(ctx context.Context, sessionID, guidance string) error {
 	// NOTE: Refusing up front spares a model call whose result could not
 	// be saved.
 	if c.IsSessionBusy(sessionID) || !c.titles.claim(sessionID) {
@@ -165,7 +167,7 @@ func (c *coordinator) RegenerateTitle(ctx context.Context, sessionID string) err
 		return ErrNoTitlePrompt
 	}
 
-	title, err := c.requestSessionTitle(ctx, sessionID, prompt)
+	title, err := c.requestSessionTitle(ctx, sessionID, prompt, guidance)
 	if err != nil {
 		return err
 	}
@@ -270,9 +272,26 @@ func messageTitleText(msg message.Message) string {
 	return ""
 }
 
+// titleRequestPrompt is the message the title agent is asked to name. A
+// blank guidance adds nothing to it.
+//
+// NOTE: The guidance sits after the content, not inside it, because the
+// title agent treats the content as data and ignores instructions found
+// there.
+func titleRequestPrompt(content, guidance string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Generate a concise title for the following content:\n\n%s\n", content)
+	if guidance = strings.TrimSpace(guidance); guidance != "" {
+		fmt.Fprintf(&b, "\nTitle guidance from the user: %s\n", guidance)
+	}
+	b.WriteString(" <think>\n\n</think>")
+	return b.String()
+}
+
 // requestSessionTitle asks the title agent to name a conversation that
-// opened with userPrompt. It persists nothing.
-func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPrompt string) (sessionTitle, error) {
+// opened with userPrompt, steered by guidance when it is not blank. It
+// persists nothing.
+func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPrompt, guidance string) (sessionTitle, error) {
 	// Titling runs on behalf of the session, so it inherits that
 	// session's model where the two share a model role. An unreadable
 	// session degrades to plain config resolution rather than failing
@@ -290,7 +309,7 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPr
 	systemPromptPrefix := providerCfg.SystemPromptPrefix
 
 	streamCall := fantasy.AgentStreamCall{
-		Prompt:  fmt.Sprintf("Generate a concise title for the following content:\n\n%s\n <think>\n\n</think>", userPrompt),
+		Prompt:  titleRequestPrompt(userPrompt, guidance),
 		Headers: sessionHeaders(sessionID),
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
 			prepared.Messages = prependSystemPromptPrefix(opts.Messages, systemPromptPrefix)

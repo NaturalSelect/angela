@@ -254,17 +254,17 @@ func (mr *MockWorkspaceMockRecorder) AgentReadyErr() *gomock.Call {
 }
 
 // AgentRegenerateTitle mocks base method.
-func (m *MockWorkspace) AgentRegenerateTitle(ctx context.Context, sessionID string) error {
+func (m *MockWorkspace) AgentRegenerateTitle(ctx context.Context, sessionID, guidance string) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "AgentRegenerateTitle", ctx, sessionID)
+	ret := m.ctrl.Call(m, "AgentRegenerateTitle", ctx, sessionID, guidance)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // AgentRegenerateTitle indicates an expected call of AgentRegenerateTitle.
-func (mr *MockWorkspaceMockRecorder) AgentRegenerateTitle(ctx, sessionID any) *gomock.Call {
+func (mr *MockWorkspaceMockRecorder) AgentRegenerateTitle(ctx, sessionID, guidance any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentRegenerateTitle", reflect.TypeOf((*MockWorkspace)(nil).AgentRegenerateTitle), ctx, sessionID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentRegenerateTitle", reflect.TypeOf((*MockWorkspace)(nil).AgentRegenerateTitle), ctx, sessionID, guidance)
 }
 
 // AgentRun mocks base method.

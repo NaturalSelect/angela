@@ -36,10 +36,12 @@ so a script gets the full array without `--all`.
 A session's title is generated automatically from its first prompt. If that
 attempt fails the session keeps the placeholder "Untitled Session". In the
 TUI, open the command palette and run **Generate Session Title** (alias
-`title`) to ask the title model again. It reads the session's first user
-prompt, replaces the title on success, and leaves the current title untouched
-and reports the error on failure. It is not available on read-only sub-agent
-transcripts.
+`title`) to ask the title model again. It first asks for an optional prompt
+that says what the title should focus on or how it should read; leave it empty
+for the default title. It reads the session's first user prompt, replaces the
+title on success, and leaves the current title untouched and reports the error
+on failure. It is not available on read-only sub-agent transcripts. In an ACP
+editor, type `/title` followed by the same optional prompt.
 
 ## Starting and Resuming Sessions
 

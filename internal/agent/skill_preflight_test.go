@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"testing"
 
 	"charm.land/fantasy"
@@ -14,13 +15,58 @@ import (
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
 
-func skillReadStream(id string) fantasy.StreamResponse {
+func skillReadStream(ids ...string) fantasy.StreamResponse {
 	return func(yield func(fantasy.StreamPart) bool) {
-		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: id, ToolCallName: toolnames.Read, ToolCallInput: `{"file_path":"angela://skills/jq/SKILL.md"}`}) {
-			return
+		for _, id := range ids {
+			if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: id, ToolCallName: toolnames.Read, ToolCallInput: `{"file_path":"angela://skills/jq/SKILL.md"}`}) {
+				return
+			}
 		}
 		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonToolCalls})
 	}
+}
+
+func TestSkillResidencyParallelBatchOnWire(t *testing.T) {
+	t.Parallel()
+	e := newNoticeAgentEnv(t)
+	sess, err := e.env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	e.sa.skillTracker = skills.NewTracker(skills.DiscoverBuiltin())
+	model := newMockLanguageModel(t)
+	agent := largeWindowAgent(model)
+	agent.MaxParallelToolCalls = 2
+	agent.FormalTools = []fantasy.AgentTool{tools.NewReadTool(nil, nil, e.sa.skillTracker, t.TempDir(), config.ToolRead{})}
+	agent.ActualTools = agent.FormalTools
+	var prompts [][]string
+	record := func(response fantasy.StreamResponse) func(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
+		return func(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+			var texts []string
+			for _, m := range call.Prompt {
+				if m.Role != fantasy.MessageRoleTool {
+					continue
+				}
+				for _, part := range m.Content {
+					result := part.(fantasy.ToolResultPart)
+					texts = append(texts, result.Output.(fantasy.ToolResultOutputContentText).Text)
+				}
+			}
+			prompts = append(prompts, texts)
+			return response, nil
+		}
+	}
+	gomock.InOrder(
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(skillReadStream("first", "parallel"), nil),
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(record(skillReadStream("later"))),
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(record(streamOf([]string{"done"}, fantasy.FinishReasonStop))),
+	)
+	_, err = e.sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: "load jq"})
+	require.NoError(t, err)
+	require.Len(t, prompts, 2)
+	require.Len(t, prompts[0], 2)
+	require.True(t, tools.CompleteSkillRead(prompts[0][0]))
+	notice := tools.ResidentSkillNotice(skills.BuiltinPrefix + "jq/SKILL.md")
+	require.Equal(t, notice, prompts[0][1])
+	require.Equal(t, []string{prompts[0][0], notice, notice}, prompts[1], "the next step must retain the rewritten prefix")
 }
 
 func TestSkillResidencyPreflightAcrossCompaction(t *testing.T) {

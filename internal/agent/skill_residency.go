@@ -24,8 +24,8 @@ type skillResidency struct {
 }
 
 // observe processes only the new suffix in PrepareStep's private messages.
-// Results from a parallel batch can arrive together before the next preflight;
-// collapse duplicates there and on replay without changing stored messages.
+// Parallel results may arrive together before the next preflight. Collapse
+// duplicates there and on replay without changing stored messages.
 func (r *skillResidency) observe(messages []fantasy.Message) {
 	if r.tracker == nil {
 		return

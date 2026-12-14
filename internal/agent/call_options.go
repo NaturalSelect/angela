@@ -35,6 +35,11 @@ func hasContextManagement(body map[string]any) bool {
 	return false
 }
 
+// editsContextOnServer combines client defaults and per-request options.
+func (r resolvedAgent) editsContextOnServer(options fantasy.ProviderOptions) bool {
+	return r.serverManagedContext || serverEditsContext(options)
+}
+
 // Inspect the final typed options, after catalog and provider settings have
 // been merged. Several backends support the same extra_body escape hatch.
 func serverEditsContext(options fantasy.ProviderOptions) bool {

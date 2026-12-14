@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/anthropic"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
@@ -63,10 +64,25 @@ func TestSkillResidencyParallelBatchOnWire(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, prompts, 2)
 	require.Len(t, prompts[0], 2)
-	require.True(t, tools.CompleteSkillRead(prompts[0][0]))
-	notice := tools.ResidentSkillNotice(skills.BuiltinPrefix + "jq/SKILL.md")
-	require.Equal(t, notice, prompts[0][1])
+	require.Contains(t, prompts[0][0], "name: jq")
+	notice := prompts[0][1]
+	require.Contains(t, notice, skills.BuiltinPrefix+"jq/SKILL.md")
+	require.Contains(t, notice, "limit 1000000")
 	require.Equal(t, []string{prompts[0][0], notice, notice}, prompts[1], "the next step must retain the rewritten prefix")
+
+	// Rebuild the same prefix from storage, where both parallel results
+	// still contain the entire skill. Use the one-shot request's own gate.
+	managed := fantasy.ProviderOptions{anthropic.Name: &anthropic.ProviderOptions{ExtraBody: map[string]any{"context_management": map[string]any{}}}}
+	for _, opts := range []fantasy.ProviderOptions{nil, managed} {
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(record(streamOf([]string{"answer"}, fantasy.FinishReasonStop)))
+		_, err = e.sa.SideQuestion(t.Context(), sess.ID, "why?", agent, opts)
+		require.NoError(t, err)
+	}
+	require.Equal(t, prompts[1], prompts[2], "side question must reuse the turn prefix")
+	require.Equal(t, []string{prompts[0][0], prompts[0][0], notice}, prompts[3], "server-managed side question must retain stored bodies")
+	model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(record(streamOf([]string{summaryTagOpen, "summary", summaryTagClose}, fantasy.FinishReasonStop)))
+	require.NoError(t, e.sa.Summarize(t.Context(), sess.ID, sharedPrefixCompact(model), nil, nil))
+	require.Equal(t, prompts[1], prompts[4], "summary must reuse the turn prefix")
 }
 
 func TestSkillResidencyPreflightAcrossCompaction(t *testing.T) {
@@ -107,9 +123,9 @@ func TestSkillResidencyPreflightAcrossCompaction(t *testing.T) {
 		}
 	}
 	// Inspect persisted tool output, not just what a later wire rewrite shows.
-	require.True(t, tools.CompleteSkillRead(results["first"]), results["first"])
-	notice := tools.ResidentSkillNotice(skills.BuiltinPrefix + "jq/SKILL.md")
-	require.Equal(t, notice, results["again"])
+	require.Contains(t, results["first"], "name: jq")
+	notice := results["again"]
+	require.Contains(t, notice, "limit 1000000")
 	require.Equal(t, notice, results["next-turn"])
 	require.Equal(t, results["first"], results["after-summary"])
 }

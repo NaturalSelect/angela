@@ -173,6 +173,15 @@ func newRequestAgent(r resolvedAgent, bound []fantasy.AgentTool, opts ...fantasy
 	}, opts...)...)
 }
 
+// A server may remove previous tool results without updating local history.
+// In that case neither preflight nor replay may suppress a fresh copy.
+func (a *sessionAgent) skillIndex(r resolvedAgent, opts fantasy.ProviderOptions) *tools.SkillResidency {
+	if r.editsContextOnServer(opts) {
+		return nil
+	}
+	return tools.NewSkillResidency(a.skillTracker)
+}
+
 // prepareStepFor returns the PrepareStep of a one-shot request on r: it
 // drops the cache breakpoints a previous step left and finalizes the
 // step's messages.
@@ -1015,13 +1024,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// was built from.
 	var carried []fantasy.Message
 	var carriedBase int
-	// A provider may clear prior tool results without changing the client's
-	// history. Leave the index empty in that case: neither Read preflight
-	// nor the replay/parallel-result pass can safely suppress a fresh copy.
-	var residency skillResidency
-	if !call.Agent.serverManagedContext && !serverEditsContext(call.ProviderOptions) {
-		residency.tracker = a.skillTracker
-	}
+	residency := a.skillIndex(call.Agent, call.ProviderOptions)
 	var shouldSummarize bool
 	// latestFolded is the most recent queued call folded into this turn
 	// (see the fold loop in PrepareStep below), if any. A turn
@@ -1071,9 +1074,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		FrequencyPenalty: call.FrequencyPenalty,
 		PrepareStep: func(callContext context.Context, options fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
 			prepared.Messages = slices.Concat(carried, options.Messages[carriedBase:])
-			residency.observe(prepared.Messages[len(carried):])
-			// Even an empty snapshot must mask a parent agent's context.
-			callContext = tools.WithResidentSkills(callContext, residency.resident)
+			residency.Observe(prepared.Messages[len(carried):])
+			callContext = residency.Bind(callContext)
 			for i := range prepared.Messages {
 				prepared.Messages[i].ProviderOptions = nil
 			}

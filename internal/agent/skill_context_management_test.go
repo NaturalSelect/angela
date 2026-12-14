@@ -2,10 +2,13 @@ package agent
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
+	"charm.land/fantasy/providers/google"
+	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openaicompat"
 	"charm.land/fantasy/providers/openrouter"
 	"charm.land/fantasy/providers/vercel"
@@ -22,14 +25,22 @@ func TestSkillResidencyServerEditsContext(t *testing.T) {
 	body := map[string]any{"context_management": map[string]any{}}
 	require.False(t, serverEditsContext(nil))
 	require.False(t, serverEditsContext(getProviderOptions(Model{}, config.ProviderConfig{Type: anthropic.Name, ProviderOptions: extraBody("speed", "fast")}, "")))
+	// Include every options type produced by getProviderOptions, even
+	// those without ExtraBody today. An SDK adding that field must not
+	// silently enable deduplication for server-managed requests.
 	for _, option := range []fantasy.ProviderOptionsData{
-		&anthropic.ProviderOptions{ExtraBody: body},
-		&openrouter.ProviderOptions{ExtraBody: body},
-		&vercel.ProviderOptions{ExtraBody: body},
-		&openaicompat.ProviderOptions{ExtraBody: map[string]any{"context_management.edits.0.type": "future_edit"}},
+		&anthropic.ProviderOptions{}, &openrouter.ProviderOptions{},
+		&vercel.ProviderOptions{}, &openaicompat.ProviderOptions{},
+		&google.ProviderOptions{}, &openai.ProviderOptions{}, &openai.ResponsesProviderOptions{},
 	} {
-		require.True(t, serverEditsContext(fantasy.ProviderOptions{"provider": option}))
+		field := reflect.ValueOf(option).Elem().FieldByName("ExtraBody")
+		if !field.IsValid() {
+			continue
+		}
+		field.Set(reflect.ValueOf(body))
+		require.True(t, serverEditsContext(fantasy.ProviderOptions{"provider": option}), "missing context management check for %T", option)
 	}
+	require.True(t, serverEditsContext(fantasy.ProviderOptions{openaicompat.Name: &openaicompat.ProviderOptions{ExtraBody: map[string]any{"context_management.edits.0.type": "future_edit"}}}))
 }
 
 func TestSkillResidencyBypassesServerManagedContext(t *testing.T) {
@@ -60,6 +71,9 @@ func TestSkillResidencyBypassesServerManagedContext(t *testing.T) {
 				providers.Set("mock", cfg)
 				resolved := resolveCoder(t, coord)
 				require.True(t, resolved.serverManagedContext)
+				compact := coord.buildCompactAgent(t.Context(), resolved.Host)
+				require.NoError(t, compact.Err)
+				require.True(t, compact.editsContextOnServer(nil))
 				// Keep the resolved client configuration, replacing only the
 				// network model and tools with the local test dependencies.
 				resolved.Model.Model = model
@@ -99,7 +113,7 @@ func TestSkillResidencyBypassesServerManagedContext(t *testing.T) {
 						results[tr.ToolCallID] = tr.Output.(fantasy.ToolResultOutputContentText).Text
 					}
 				}
-				require.True(t, tools.CompleteSkillRead(results["first"]))
+				require.Contains(t, results["first"], "name: jq")
 				require.Equal(t, results["first"], results["again"], "neither Read preflight nor replay may suppress a full copy")
 			}
 		})

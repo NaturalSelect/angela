@@ -5,78 +5,39 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 
 	"github.com/NaturalSelect/angela/internal/skills"
 )
 
-// ResidentSkillNotice gives the model a recovery path if the earlier
-// result is no longer visible despite being in the local transcript.
-func ResidentSkillNotice(path string) string {
-	return fmt.Sprintf("Skill %q was loaded earlier. Reuse the previous Read result if visible. Otherwise Read it again with an explicit positive limit to reload it.", path)
+func residentSkillNotice(path string) string {
+	return fmt.Sprintf("Skill %q was loaded earlier. Reuse the previous Read result if visible. Otherwise Read it again with limit %d to reload it.", path, skillReadLimit)
 }
 
-type residentSkillsKey struct{}
-
-// WithResidentSkills publishes an immutable snapshot for this tool batch.
-func WithResidentSkills(ctx context.Context, snapshot map[string]string) context.Context {
-	return context.WithValue(ctx, residentSkillsKey{}, snapshot)
+func (params ReadParams) isActivation(tracker *skills.Tracker) bool {
+	return params.Offset == 0 && params.Limit == 0 && strings.HasSuffix(params.FilePath, skills.SkillFileName) && tracker.IsActivationPath(params.FilePath)
 }
 
-func previousSkillRead(ctx context.Context, params ReadParams, tracker *skills.Tracker) string {
-	if params.Offset != 0 || params.Limit != 0 || !strings.HasSuffix(params.FilePath, skills.SkillFileName) {
-		return ""
+type residentRead struct{ path, previous string }
+
+func residentSkillRead(ctx context.Context, params ReadParams, tracker *skills.Tracker) residentRead {
+	if !params.isActivation(tracker) {
+		return residentRead{}
 	}
-	snapshot, _ := ctx.Value(residentSkillsKey{}).(map[string]string)
-	previous := snapshot[params.FilePath]
-	if previous == "" || !tracker.IsActivationPath(params.FilePath) {
-		return ""
-	}
-	return previous
+	snapshot, _ := ctx.Value(residentSkillsKey{}).(skillSnapshot)
+	return residentRead{path: params.FilePath, previous: snapshot.entries[params.FilePath]}
 }
 
-// Read numbers every line. Unnumbered notices (including truncation) or
-// additional diagnostics are not safe to replace with a residency notice.
-func CompleteSkillRead(text string) bool {
-	return strings.HasPrefix(text, "<file>\n     1|") && strings.HasSuffix(text, "\n</file>\n") && !strings.Contains(text, "\n\n(")
-}
-
-// Only immutable, embedded outputs are shared across turns. This is a
-// version check, NOT a record of what a particular model has seen. After a
-// binary upgrade, verify replayed content against this binary on first use.
-var builtinOutputs sync.Map // Exact embedded path -> full rendered output.
-
-func readBuiltinWithResidency(params ReadParams, tracker *skills.Tracker, previous string) Result {
-	if previous != "" {
-		if current, ok := builtinOutputs.Load(params.FilePath); ok && current == previous {
-			if reused, ok := reuseSkill(params.FilePath, tracker); ok {
-				return reused
-			}
-		}
+// Recheck the active path under the tracker lock in case of a reload.
+func (r residentRead) reuse(output string, tracker *skills.Tracker) (Result, bool) {
+	if r.previous == "" || r.previous != output || !completeSkillRead(output) {
+		return Result{}, false
 	}
-	result := readBuiltinFile(params, tracker)
-	if params.Offset == 0 && params.Limit == 0 && tracker.IsActivationPath(params.FilePath) {
-		response := result.Response()
-		if !response.IsError && CompleteSkillRead(response.Content) {
-			builtinOutputs.LoadOrStore(params.FilePath, response.Content)
-			if response.Content == previous {
-				if reused, ok := reuseSkill(params.FilePath, tracker); ok {
-					return reused
-				}
-			}
-		}
-	}
-	return result
-}
-
-func reuseSkill(path string, tracker *skills.Tracker) (Result, bool) {
-	name, description, ok := tracker.MarkReused(path)
+	name, description, ok := tracker.MarkReused(r.path)
 	if !ok {
 		return Result{}, false
 	}
 	slog.Debug("Reused resident skill", "component", "skills")
-	return Ok(ResidentSkillNotice(path)).WithMetadata(ReadResponseMetadata{
-		FilePath: path, ResourceType: ReadResourceSkill,
-		ResourceName: name, ResourceDescription: description,
+	return Ok(residentSkillNotice(r.path)).WithMetadata(ReadResponseMetadata{
+		FilePath: r.path, ResourceType: ReadResourceSkill, ResourceName: name, ResourceDescription: description,
 	}), true
 }

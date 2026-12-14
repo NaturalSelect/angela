@@ -60,13 +60,14 @@ func (c *coordinator) buildCompactAgent(ctx context.Context, host config.ActiveA
 	}
 	providerCfg, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	return resolvedAgent{
-		ID:                 active.Agent.ID,
-		Name:               active.Agent.Name,
-		Model:              model,
-		SystemPrompt:       systemPrompt,
-		SystemPromptPrefix: providerCfg.SystemPromptPrefix,
-		MaxTokens:          maxTokensFor(active.Agent, model),
-		Host:               active,
+		ID:                   active.Agent.ID,
+		Name:                 active.Agent.Name,
+		Model:                model,
+		SystemPrompt:         systemPrompt,
+		SystemPromptPrefix:   providerCfg.SystemPromptPrefix,
+		serverManagedContext: hasContextManagement(providerCfg.ExtraBody),
+		MaxTokens:            maxTokensFor(active.Agent, model),
+		Host:                 active,
 		RebuildModel: func(ctx context.Context) (fantasy.LanguageModel, error) {
 			_, rebuilt, _, err := c.resolveInternalAgent(ctx, compactID, host)
 			if err != nil {

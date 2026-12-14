@@ -43,6 +43,11 @@ func TestAutoAnthropicBetas(t *testing.T) {
 			want:   []string{"context-management-2025-06-27"},
 		},
 		{
+			name:   "dotted context management",
+			merged: extraBody("context_management.edits.0.type", "clear_tool_uses_20250919"),
+			want:   []string{"context-management-2025-06-27"},
+		},
+		{
 			name:   "compaction edit adds compact beta",
 			merged: extraBody("context_management", map[string]any{"edits": []any{map[string]any{"type": "compact_20260112"}}}),
 			want:   []string{"context-management-2025-06-27", "compact-2026-01-12"},

@@ -80,6 +80,7 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	}
 
 	aiMsgs, _ := a.preparePrompt(msgs, compact.Model.CatwalkCfg.SupportsImages)
+	a.skillIndex(compact, opts).Observe(aiMsgs)
 
 	defer func() {
 		if flushErr := a.messages.FlushAll(ctx); flushErr != nil {

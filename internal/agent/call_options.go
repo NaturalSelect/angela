@@ -24,6 +24,39 @@ import (
 	"github.com/qjebbs/go-jsons"
 )
 
+// hasContextManagement also covers dotted extra-body keys, which providers
+// can apply as JSON paths. Unknown edit types must be treated conservatively.
+func hasContextManagement(body map[string]any) bool {
+	for key := range body {
+		if key == "context_management" || strings.HasPrefix(key, "context_management.") {
+			return true
+		}
+	}
+	return false
+}
+
+// Inspect the final typed options, after catalog and provider settings have
+// been merged. Several backends support the same extra_body escape hatch.
+func serverEditsContext(options fantasy.ProviderOptions) bool {
+	for _, option := range options {
+		var body map[string]any
+		switch o := option.(type) {
+		case *anthropic.ProviderOptions:
+			body = o.ExtraBody
+		case *openaicompat.ProviderOptions:
+			body = o.ExtraBody
+		case *openrouter.ProviderOptions:
+			body = o.ExtraBody
+		case *vercel.ProviderOptions:
+			body = o.ExtraBody
+		}
+		if hasContextManagement(body) {
+			return true
+		}
+	}
+	return false
+}
+
 func getProviderOptions(model Model, providerCfg config.ProviderConfig, promptCacheKey string) fantasy.ProviderOptions {
 	options := fantasy.ProviderOptions{}
 

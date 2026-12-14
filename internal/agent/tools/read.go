@@ -231,7 +231,7 @@ func NewReadTool(
 			// Disk skills can change without a reload (including same-size edits).
 			// Verify the fresh output before skipping parsing and metadata work.
 			if isSkillFile && previous != "" && previous == output && CompleteSkillRead(output) {
-				return reuseSkill()
+				return reuseSkill(params.FilePath)
 			}
 			meta := ReadResponseMetadata{
 				FilePath: filePath,

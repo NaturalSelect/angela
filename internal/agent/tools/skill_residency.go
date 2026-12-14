@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -9,7 +10,11 @@ import (
 	"github.com/NaturalSelect/angela/internal/skills"
 )
 
-const ResidentSkillNotice = "This exact skill was already loaded. Reuse the earlier Read result; if you need to inspect specific lines, use a ranged Read."
+// ResidentSkillNotice gives the model a recovery path if the earlier
+// result is no longer visible despite being in the local transcript.
+func ResidentSkillNotice(path string) string {
+	return fmt.Sprintf("Skill %q was loaded earlier. Reuse the previous Read result if visible. Otherwise Read it again with an explicit positive limit to reload it.", path)
+}
 
 type residentSkillsKey struct{}
 
@@ -44,7 +49,7 @@ var builtinOutputs sync.Map // Exact embedded path -> full rendered output.
 func readBuiltinWithResidency(params ReadParams, tracker *skills.Tracker, previous string) Result {
 	if previous != "" {
 		if current, ok := builtinOutputs.Load(params.FilePath); ok && current == previous {
-			return reuseSkill()
+			return reuseSkill(params.FilePath)
 		}
 	}
 	result := readBuiltinFile(params, tracker)
@@ -53,14 +58,14 @@ func readBuiltinWithResidency(params ReadParams, tracker *skills.Tracker, previo
 		if !response.IsError && CompleteSkillRead(response.Content) {
 			builtinOutputs.LoadOrStore(params.FilePath, response.Content)
 			if response.Content == previous {
-				return reuseSkill()
+				return reuseSkill(params.FilePath)
 			}
 		}
 	}
 	return result
 }
 
-func reuseSkill() Result {
+func reuseSkill(path string) Result {
 	slog.Debug("Reused resident skill", "component", "skills")
-	return Ok(ResidentSkillNotice)
+	return Ok(ResidentSkillNotice(path))
 }

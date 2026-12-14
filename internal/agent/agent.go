@@ -1015,7 +1015,13 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// was built from.
 	var carried []fantasy.Message
 	var carriedBase int
-	residency := skillResidency{tracker: a.skillTracker}
+	// A provider may clear prior tool results without changing the client's
+	// history. Leave the index empty in that case: neither Read preflight
+	// nor the replay/parallel-result pass can safely suppress a fresh copy.
+	var residency skillResidency
+	if !call.Agent.serverManagedContext && !serverEditsContext(call.ProviderOptions) {
+		residency.tracker = a.skillTracker
+	}
 	var shouldSummarize bool
 	// latestFolded is the most recent queued call folded into this turn
 	// (see the fold loop in PrepareStep below), if any. A turn

@@ -1,0 +1,92 @@
+package agent
+
+import (
+	"context"
+	"testing"
+
+	"charm.land/fantasy"
+	"charm.land/fantasy/providers/anthropic"
+	"charm.land/fantasy/providers/openaicompat"
+	"charm.land/fantasy/providers/openrouter"
+	"charm.land/fantasy/providers/vercel"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/skills"
+)
+
+func TestSkillResidencyServerEditsContext(t *testing.T) {
+	t.Parallel()
+	body := map[string]any{"context_management": map[string]any{}}
+	require.False(t, serverEditsContext(nil))
+	require.False(t, serverEditsContext(getProviderOptions(Model{}, config.ProviderConfig{Type: anthropic.Name, ProviderOptions: extraBody("speed", "fast")}, "")))
+	for _, option := range []fantasy.ProviderOptionsData{
+		&anthropic.ProviderOptions{ExtraBody: body},
+		&openrouter.ProviderOptions{ExtraBody: body},
+		&vercel.ProviderOptions{ExtraBody: body},
+		&openaicompat.ProviderOptions{ExtraBody: map[string]any{"context_management.edits.0.type": "future_edit"}},
+	} {
+		require.True(t, serverEditsContext(fantasy.ProviderOptions{"provider": option}))
+	}
+}
+
+func TestSkillResidencyBypassesServerManagedContext(t *testing.T) {
+	t.Parallel()
+	for _, edit := range []string{"clear_tool_uses_20250919", "compact_20260112", "unknown_edit", "client_extra_body"} {
+		t.Run(edit, func(t *testing.T) {
+			t.Parallel()
+			e := newNoticeAgentEnv(t)
+			sess, err := e.env.sessions.Create(t.Context(), "session")
+			require.NoError(t, err)
+			tracker := skills.NewTracker(skills.DiscoverBuiltin())
+			e.sa.skillTracker = tracker
+			read := tools.NewReadTool(nil, nil, tracker, t.TempDir(), config.ToolRead{})
+			model := newMockLanguageModel(t)
+			agent := largeWindowAgent(model)
+			agent.FormalTools = []fantasy.AgentTool{read}
+			agent.ActualTools = agent.FormalTools
+			provider := config.ProviderConfig{Type: anthropic.Name}
+			opts := extraBody("context_management", map[string]any{"edits": []any{map[string]any{"type": edit}}})
+			switch edit {
+			case "client_extra_body":
+				agent.serverManagedContext = hasContextManagement(extraBodyOf(opts))
+			case "compact_20260112":
+				agent.Model.CatwalkCfg.Options.ProviderOptions = opts
+			default:
+				provider.ProviderOptions = opts
+			}
+			call := SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: "read jq", ProviderOptions: getProviderOptions(agent.Model, provider, "")}
+			var sent []fantasy.Call
+			finish := func(_ context.Context, c fantasy.Call) (fantasy.StreamResponse, error) {
+				sent = append(sent, c)
+				return streamOf([]string{"done"}, fantasy.FinishReasonStop), nil
+			}
+			model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(skillReadStream("first"), nil)
+			model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(skillReadStream("again"), nil)
+			model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(finish)
+			_, err = e.sa.Run(t.Context(), call)
+			require.NoError(t, err)
+			// A subsequent turn must preserve both results when replaying history too.
+			model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(finish)
+			_, err = e.sa.Run(t.Context(), call)
+			require.NoError(t, err)
+			require.Len(t, sent, 2)
+			for _, request := range sent {
+				results := map[string]string{}
+				for _, m := range request.Prompt {
+					if m.Role != fantasy.MessageRoleTool {
+						continue
+					}
+					for _, part := range m.Content {
+						tr := part.(fantasy.ToolResultPart)
+						results[tr.ToolCallID] = tr.Output.(fantasy.ToolResultOutputContentText).Text
+					}
+				}
+				require.True(t, tools.CompleteSkillRead(results["first"]))
+				require.Equal(t, results["first"], results["again"], "neither Read preflight nor replay may suppress a full copy")
+			}
+		})
+	}
+}

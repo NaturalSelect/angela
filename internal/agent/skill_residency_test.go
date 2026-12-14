@@ -49,7 +49,7 @@ func TestSkillResidencyUsesPreparedHistory(t *testing.T) {
 	history := slices.Concat(first, second)
 	wire := indexHistory(history, tracker)
 	require.Equal(t, resp.Content, skillResultText(wire[1]))
-	require.Equal(t, tools.ResidentSkillNotice, skillResultText(wire[3]))
+	require.Equal(t, tools.ResidentSkillNotice(path), skillResultText(wire[3]))
 	require.Equal(t, "two", wire[3].Content[0].(fantasy.ToolResultPart).ToolCallID)
 	require.Equal(t, resp.Content, skillResultText(history[3]), "stored result must survive replay")
 	// A different session, compaction or undo retains only the second pair.
@@ -70,7 +70,7 @@ func TestSkillResidencyParallelReads(t *testing.T) {
 		{Role: fantasy.MessageRoleTool, Content: slices.Concat(a[1].Content, b[1].Content, c[1].Content)},
 	}
 	out := indexHistory(history, tracker)
-	for i, want := range []string{body, body, tools.ResidentSkillNotice} {
+	for i, want := range []string{body, body, tools.ResidentSkillNotice("/a/SKILL.md")} {
 		result := out[1].Content[i].(fantasy.ToolResultPart)
 		require.Equal(t, want, result.Output.(fantasy.ToolResultOutputContentText).Text)
 		require.Equal(t, body, history[1].Content[i].(fantasy.ToolResultPart).Output.(fantasy.ToolResultOutputContentText).Text)
@@ -85,7 +85,7 @@ func TestSkillResidencyVersionChanges(t *testing.T) {
 	const b = "<file>\n     1|v2\n</file>\n"
 	history := slices.Concat(skillReadPair("a", input, a), skillReadPair("b", input, b), skillReadPair("c", input, a), skillReadPair("d", input, a))
 	out := indexHistory(history, tracker)
-	for i, want := range []string{a, b, a, tools.ResidentSkillNotice} {
+	for i, want := range []string{a, b, a, tools.ResidentSkillNotice("/review/SKILL.md")} {
 		require.Equal(t, want, skillResultText(out[i*2+1]))
 	}
 }

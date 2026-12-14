@@ -109,9 +109,9 @@ func NewReadTool(
 				return Fail("file_path is required")
 			}
 
-			// Handle builtin skill files (angela://skills/ prefix).
+			previous := previousSkillRead(ctx, params, skillTracker)
 			if strings.HasPrefix(params.FilePath, skills.BuiltinPrefix) {
-				return readBuiltinFile(params, skillTracker)
+				return readBuiltinWithResidency(params, skillTracker, previous)
 			}
 
 			// Handle relative paths
@@ -228,6 +228,11 @@ func NewReadTool(
 			output += getDiagnostics(filePath, lspManager)
 			filetracker.RecordRead(ctx, sessionID, filePath)
 
+			// Disk skills can change without a reload (including same-size edits).
+			// Verify the fresh output before skipping parsing and metadata work.
+			if isSkillFile && previous != "" && previous == output && CompleteSkillRead(output) {
+				return reuseSkill()
+			}
 			meta := ReadResponseMetadata{
 				FilePath: filePath,
 				Content:  read.content,

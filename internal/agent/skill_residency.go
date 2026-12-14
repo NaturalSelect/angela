@@ -82,7 +82,7 @@ func (r *skillResidency) observe(messages []fantasy.Message) {
 					messages[i].Content = slices.Clone(m.Content)
 					copied = true
 				}
-				result.Output = fantasy.ToolResultOutputContentText{Text: tools.ResidentSkillNotice}
+				result.Output = fantasy.ToolResultOutputContentText{Text: tools.ResidentSkillNotice(path)}
 				messages[i].Content[j] = result
 			}
 		}

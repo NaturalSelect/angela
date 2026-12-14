@@ -29,6 +29,10 @@ type resolvedAgent struct {
 	// advertised nor executed.
 	ActualTools []fantasy.AgentTool
 
+	// OpenAI-compatible providers can also inject context_management at
+	// client construction, outside the per-request provider options.
+	serverManagedContext bool
+
 	// NOTE: SystemPrompt is the whole system slot, MCP instructions included.
 	SystemPrompt         string
 	SystemPromptPrefix   string
@@ -170,6 +174,7 @@ func (c *coordinator) resolveAgent(ctx context.Context, active config.ActiveAgen
 		ActualTools:          tools,
 		SystemPrompt:         systemPrompt,
 		SystemPromptPrefix:   providerCfg.SystemPromptPrefix,
+		serverManagedContext: hasContextManagement(providerCfg.ExtraBody),
 		MaxTokens:            maxTokensFor(agentCfg, model),
 		MaxParallelToolCalls: c.cfg.Config().Options.MaxParallelToolCalls,
 		Host:                 active,

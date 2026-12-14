@@ -14,6 +14,15 @@ import (
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
 
+func skillReadStream(id string) fantasy.StreamResponse {
+	return func(yield func(fantasy.StreamPart) bool) {
+		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: id, ToolCallName: toolnames.Read, ToolCallInput: `{"file_path":"angela://skills/jq/SKILL.md"}`}) {
+			return
+		}
+		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonToolCalls})
+	}
+}
+
 func TestSkillResidencyPreflightAcrossCompaction(t *testing.T) {
 	t.Parallel()
 	e := newNoticeAgentEnv(t)
@@ -28,13 +37,7 @@ func TestSkillResidencyPreflightAcrossCompaction(t *testing.T) {
 	agent.ActualTools = agent.FormalTools
 	run := func(ids ...string) {
 		for _, id := range ids {
-			response := fantasy.StreamResponse(func(yield func(fantasy.StreamPart) bool) {
-				if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: id, ToolCallName: toolnames.Read, ToolCallInput: `{"file_path":"angela://skills/jq/SKILL.md"}`}) {
-					return
-				}
-				yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonToolCalls})
-			})
-			model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(response, nil)
+			model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(skillReadStream(id), nil)
 		}
 		model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(streamOf([]string{"done"}, fantasy.FinishReasonStop), nil)
 		_, err := e.sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: "load jq"})
@@ -59,7 +62,8 @@ func TestSkillResidencyPreflightAcrossCompaction(t *testing.T) {
 	}
 	// Inspect persisted tool output, not just what a later wire rewrite shows.
 	require.True(t, tools.CompleteSkillRead(results["first"]), results["first"])
-	require.Equal(t, tools.ResidentSkillNotice, results["again"])
-	require.Equal(t, tools.ResidentSkillNotice, results["next-turn"])
+	notice := tools.ResidentSkillNotice(skills.BuiltinPrefix + "jq/SKILL.md")
+	require.Equal(t, notice, results["again"])
+	require.Equal(t, notice, results["next-turn"])
 	require.Equal(t, results["first"], results["after-summary"])
 }

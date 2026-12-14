@@ -8,10 +8,17 @@ name: fork-gate
 # environment, and the environment's required reviewers are the approval.
 # Every new push to the PR cancels the pending run and asks again.
 #
-# Setup (Settings -> Environments -> New environment): create `fork-pr`
-# and add the maintainers under "Required reviewers" BEFORE merging a change
-# to this file. GitHub creates a missing environment on first use with no
-# protection rules, and then this gate lets every fork PR through.
+# Setup, both before relying on this gate:
+#   - Settings -> Environments: create `fork-pr` and add the maintainers
+#     under "Required reviewers". GitHub creates a missing environment on
+#     first use with no protection rules, and then this gate lets every fork
+#     PR through.
+#   - Settings -> Actions -> Policies: add an event policy that allows
+#     `pull_request_target`. GitHub blocks that event in public repositories
+#     by default, and a blocked run ends in `startup_failure` with no jobs.
+#
+# The callers also set `allow-unsafe-pr-checkout` on `actions/checkout`,
+# which refuses a fork's head commit under `pull_request_target` without it.
 on:
   workflow_call:
 

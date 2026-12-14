@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"time"
 
@@ -21,7 +20,6 @@ import (
 type skillRoute struct {
 	router  *skills.Router
 	enhance skills.Enhance
-	render  func([]*skills.Skill) (string, error)
 }
 
 func routingPolicy(opts *config.SkillRouting, overrides *config.RuntimeOverrides, configured bool) (enabled, remote bool) {
@@ -43,25 +41,19 @@ func (c *coordinator) buildSkillPrompt(ctx context.Context, p *prompt.Prompt, mo
 	cfg := c.cfg.Config()
 	_, _, err := decisionSelection(cfg)
 	enabled, remote := routingPolicy(cfg.Options.SkillRouting, c.cfg.Overrides(), err == nil)
-	if !primary || !enabled || !p.UsesSkills() {
+	if !primary || !enabled || c.skills == nil || !p.UsesSkills() {
 		text, err := p.Build(ctx, provider, id, c.cfg)
 		return withMCPInstructions(text, c.mcpClients), nil, err
 	}
-	render, err := p.SkillRenderer(ctx, provider, id, c.cfg)
+	text, err := p.BuildRouted(ctx, provider, id, c.cfg)
 	if err != nil {
 		return "", nil, err
 	}
-	active := c.activeSkills()
-	suffix := withMCPInstructions("", c.mcpClients)
-	route := &skillRoute{router: skills.NewRouter(active), render: func(visible []*skills.Skill) (string, error) {
-		text, err := render(visible)
-		return text + suffix, err
-	}}
+	route := &skillRoute{router: c.skills.Router()}
 	if remote {
 		route.enhance = decisionEnhancer(c.Decide)
 	}
-	text, err := route.render(active)
-	return text, route, err
+	return withMCPInstructions(text, c.mcpClients), route, nil
 }
 
 // Use opaque question keys. Only verified choices can reach the reminder;
@@ -98,44 +90,48 @@ func decisionEnhancer(decide func(context.Context, fantasy.DecisionCall) (*fanta
 	}
 }
 
-// Folded follow-ups share a tool loop. Keep the union of their candidates
-// local to that loop, not on the immutable resolved agent.
-type turnSkills struct {
-	*skillRoute
-	visible []*skills.Skill
-}
-
-// Match real user input once, before persisting it. Explicit skill commands
-// already carry their instructions and must not be sent for classification.
-func (a *sessionAgent) routeSkills(ctx context.Context, call SessionAgentCall, route *turnSkills) ([]fantasy.Message, string, error) {
-	if route.skillRoute == nil || call.internal || call.noticeWake || strings.TrimSpace(call.Prompt) == "" || strings.Contains(call.Prompt, "<loaded_skill>") {
-		return nil, "", nil
+// Start the optional network call while the agent prepares history. A
+// buffered result lets an early return cancel the turn without blocking the
+// producer. Local-only routing does not start a goroutine.
+func (route *skillRoute) start(ctx context.Context, query string) func() string {
+	if route == nil || strings.TrimSpace(query) == "" || strings.Contains(query, "<loaded_skill>") {
+		return nil
 	}
-	selected, err := route.router.Select(ctx, call.Prompt, route.enhance)
-	if ctx.Err() != nil {
-		return nil, "", ctx.Err()
+	match := func() string {
+		selected, err := route.router.Select(ctx, query, route.enhance)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("Skill decision unavailable; using local matches")
+		}
+		return reminder.SkillMatches(skills.ToPromptXML(selected))
 	}
-	if err != nil {
-		slog.Warn("Skill decision unavailable; using local matches")
+	if route.enhance == nil {
+		return match
 	}
-	for _, s := range selected {
-		if !slices.Contains(route.visible, s) {
-			route.visible = append(route.visible, s)
+	ready := make(chan string, 1)
+	go func() { ready <- match() }()
+	return func() string {
+		select {
+		case text := <-ready:
+			return text
+		case <-ctx.Done():
+			return ""
 		}
 	}
-	system, err := route.render(route.visible)
-	if err != nil {
-		return nil, "", err
+}
+
+func (a *sessionAgent) persistSkillMatch(ctx context.Context, sessionID string, match func() string) ([]fantasy.Message, error) {
+	if match == nil {
+		return nil, nil
 	}
-	names := make([]string, 0, len(selected))
-	for _, s := range selected {
-		names = append(names, s.Name)
+	text := match()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	notice, err := a.messages.Create(ctx, call.SessionID, message.CreateMessageParams{
-		Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: reminder.Wrap(reminder.SkillMatches(names))}},
+	notice, err := a.messages.Create(ctx, sessionID, message.CreateMessageParams{
+		Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: reminder.Wrap(text)}},
 	})
 	if err != nil {
-		return nil, "", fmt.Errorf("persist skill reminder: %w", err)
+		return nil, fmt.Errorf("persist skill reminder: %w", err)
 	}
-	return notice.ToAIMessage(), system, nil
+	return notice.ToAIMessage(), nil
 }

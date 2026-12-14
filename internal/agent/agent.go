@@ -861,6 +861,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	promptPrefix := call.Agent.SystemPromptPrefix
 
 	boundTools := a.bindRequestTools(call.Agent)
+	agent := newRequestAgent(call.Agent, boundTools)
 
 	// Add the session to the context. The run context (genCtx) and its
 	// cancel func were already created and registered under the dispatch
@@ -912,6 +913,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	currentSession, err := a.sessions.Get(ctx, call.SessionID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get session: %w", err)
+	}
+	var matchSkills func() string
+	if startsFromUser {
+		matchSkills = call.Agent.skillRoute.start(genCtx, call.Prompt)
 	}
 	msgs, err := a.getSessionMessages(ctx, currentSession)
 	if err != nil {
@@ -994,18 +999,11 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		history = append(history, noticeMsg.ToAIMessage()...)
 	}
 
-	routing := turnSkills{skillRoute: call.Agent.skillRoute}
-	if startsFromUser && routing.skillRoute != nil {
-		notice, system, routeErr := a.routeSkills(genCtx, call, &routing)
-		if routeErr != nil {
-			return nil, routeErr
-		}
-		if notice != nil {
-			history = append(history, notice...)
-			call.Agent.SystemPrompt = system
-		}
+	skillNotice, err := a.persistSkillMatch(genCtx, call.SessionID, matchSkills)
+	if err != nil {
+		return nil, err
 	}
-	agent := newRequestAgent(call.Agent, boundTools)
+	history = append(history, skillNotice...)
 
 	// Add the user message to the session, after any reminders above
 	// so replay next turn sees them in the same order they were
@@ -1114,13 +1112,11 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				sentEditorNotice = notice
 			}
 			for _, queued := range fold {
-				notice, system, routeErr := a.routeSkills(callContext, queued, &routing)
-				if routeErr != nil {
-					return callContext, prepared, routeErr
-				}
-				if notice != nil {
-					if len(prepared.Messages) > 0 && prepared.Messages[0].Role == fantasy.MessageRoleSystem {
-						prepared.Messages[0] = fantasy.NewSystemMessage(system)
+				if !queued.internal && !queued.noticeWake {
+					match := call.Agent.skillRoute.start(callContext, queued.Prompt)
+					notice, routeErr := a.persistSkillMatch(callContext, call.SessionID, match)
+					if routeErr != nil {
+						return callContext, prepared, routeErr
 					}
 					prepared.Messages = append(prepared.Messages, notice...)
 				}

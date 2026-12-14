@@ -24,6 +24,7 @@ import (
 type Prompt struct {
 	name         string
 	tmpl         *template.Template
+	usesSkills   bool
 	now          func() time.Time
 	platform     string
 	workingDir   string
@@ -114,8 +115,9 @@ var sharedTemplates string
 
 func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
 	p := &Prompt{
-		name: name,
-		now:  time.Now,
+		name:       name,
+		now:        time.Now,
+		usesSkills: strings.Contains(promptTemplate, ".AvailSkillXML"),
 	}
 	for _, opt := range opts {
 		opt(p)
@@ -142,21 +144,18 @@ func (p *Prompt) Build(ctx context.Context, provider, model string, store *confi
 
 // UsesSkills reports whether this prompt renders the skill catalog.
 func (p *Prompt) UsesSkills() bool {
-	return strings.Contains(p.tmpl.Tree.Root.String(), ".AvailSkillXML")
+	return p.usesSkills
 }
 
-// SkillRenderer freezes project context once while allowing the caller to
-// supply a different catalog for each request, including an empty one.
-func (p *Prompt) SkillRenderer(ctx context.Context, provider, model string, store *config.ConfigStore) (func([]*skills.Skill) (string, error), error) {
-	base, err := p.baseData(ctx, provider, model, store)
+// BuildRouted keeps the existing skill instructions in the stable system
+// prefix. Only the reminder immediately before a request carries its catalog.
+func (p *Prompt) BuildRouted(ctx context.Context, provider, model string, store *config.ConfigStore) (string, error) {
+	d, err := p.baseData(ctx, provider, model, store)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	return func(visible []*skills.Skill) (string, error) {
-		d := base
-		d.AvailSkillXML = skills.ToPromptXML(visible)
-		return p.render(d)
-	}, nil
+	d.AvailSkillXML = "For skill selection use only the catalog in the system reminder preceding the current user request, not catalogs from earlier requests."
+	return p.render(d)
 }
 
 func (p *Prompt) render(d PromptDat) (string, error) {

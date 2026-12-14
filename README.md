@@ -541,9 +541,10 @@ anything to a separate model, set this in `angela.json`:
 
 Local selection ranks name and description terms and can return no matches.
 It is lexical, not a translator: a short follow-up or a request in another
-language can miss a skill. Explicit skill commands still work. Filtering
-changes the rendered system prefix and can reduce prompt cache reuse. It
-controls visibility, not file access.
+language can miss a skill. Explicit skill commands still work. The local
+index is shared until skills are reloaded. Each request's selected metadata
+is stored in its reminder instead of rewriting the system prefix; earlier
+reminders remain in history. This controls visibility, not file access.
 
 With no settings, the full catalog is preserved unless the `decision` slot
 is configured. **Configuring that slot enables routing and sends the current

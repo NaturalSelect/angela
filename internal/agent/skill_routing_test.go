@@ -65,6 +65,22 @@ func TestSkillDecisionValidation(t *testing.T) {
 	}
 }
 
+func TestSkillRoutingStableCoderPrompt(t *testing.T) {
+	t.Parallel()
+	p, err := coderPrompt()
+	require.NoError(t, err)
+	require.True(t, p.UsesSkills())
+	cfg := config.NewTestStore(&config.Config{Options: &config.Options{}})
+	prefix, err := p.BuildRouted(t.Context(), "test", "test", cfg)
+	require.NoError(t, err)
+	require.Contains(t, prefix, "<skills_usage>")
+	require.NotContains(t, prefix, "angela://skills/jq/SKILL.md")
+	route := &skillRoute{router: skills.NewRouter(skills.DiscoverBuiltin())}
+	require.Contains(t, route.start(t.Context(), "jq")(), "angela://skills/jq/SKILL.md")
+	require.Contains(t, route.start(t.Context(), "hello")(), "No skills match")
+	require.Nil(t, route.start(t.Context(), "<loaded_skill>explicit</loaded_skill>"))
+}
+
 func TestRunSkillRouting(t *testing.T) {
 	t.Parallel()
 	e := newNoticeAgentEnv(t)
@@ -77,11 +93,10 @@ func TestRunSkillRouting(t *testing.T) {
 		return streamOf([]string{"ok"}, fantasy.FinishReasonStop), nil
 	})
 	agent := largeWindowAgent(model)
-	agent.SystemPrompt = "all skills"
+	agent.SystemPrompt = "stable system prefix"
 	var queries []string
 	agent.skillRoute = &skillRoute{
 		router: skills.NewRouter([]*skills.Skill{{Name: "jq"}, {Name: "other"}}),
-		render: func(s []*skills.Skill) (string, error) { return "system:" + skills.ToPromptXML(s), nil },
 		enhance: func(_ context.Context, q string, _ []*skills.Skill) ([]string, error) {
 			queries = append(queries, q)
 			if q == "query" {
@@ -94,9 +109,11 @@ func TestRunSkillRouting(t *testing.T) {
 	_, err = e.sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: "hello"})
 	require.NoError(t, err)
 	require.Equal(t, []string{"hello", "query"}, queries)
-	require.Equal(t, []string{reminder.Wrap(reminder.SkillMatches(nil)), "hello", reminder.Wrap(foldedPromptStatement), reminder.Wrap(reminder.SkillMatches([]string{"jq"})), "query"}, userTexts(sent.Prompt))
-	text := sent.Prompt[0].Content[0].(fantasy.TextPart).Text
-	require.Contains(t, text, "<name>jq</name>")
-	require.NotContains(t, text, "other")
-	require.Equal(t, "all skills", agent.SystemPrompt)
+	xml := skills.ToPromptXML([]*skills.Skill{{Name: "jq"}})
+	require.Equal(t, []string{reminder.Wrap(reminder.SkillMatches("")), "hello", reminder.Wrap(foldedPromptStatement), reminder.Wrap(reminder.SkillMatches(xml)), "query"}, userTexts(sent.Prompt))
+	require.Equal(t, agent.SystemPrompt, sent.Prompt[0].Content[0].(fantasy.TextPart).Text)
+	stored, err := e.env.messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
+	history, _ := e.sa.preparePrompt(stored, true)
+	require.Equal(t, userTexts(sent.Prompt), userTexts(history), "replay must keep the exact prefix")
 }

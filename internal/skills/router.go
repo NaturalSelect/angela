@@ -72,17 +72,20 @@ func (r *Router) Select(ctx context.Context, query string, enhance Enhance) ([]*
 	if len(r.eligible) == 0 || strings.TrimSpace(query) == "" {
 		return nil, nil
 	}
-	local := r.local(query)
 	if enhance == nil {
-		return local, nil
+		return r.local(query), nil
 	}
 	names, err := enhance(ctx, query, slices.Clone(r.eligible))
 	if err != nil {
-		return local, err
+		return r.local(query), err
+	}
+	chosen := make(map[string]bool, len(names))
+	for _, name := range names {
+		chosen[name] = true
 	}
 	var matched []*Skill
 	for _, s := range r.eligible {
-		if slices.Contains(names, s.Name) {
+		if chosen[s.Name] {
 			matched = append(matched, s)
 		}
 	}

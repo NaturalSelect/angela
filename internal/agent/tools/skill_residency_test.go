@@ -14,6 +14,15 @@ import (
 	"github.com/NaturalSelect/angela/internal/skills"
 )
 
+func bindSkill(t *testing.T, ctx context.Context, tracker *skills.Tracker, path, body string) context.Context {
+	t.Helper()
+	input, err := json.Marshal(ReadParams{FilePath: path})
+	require.NoError(t, err)
+	index := NewSkillResidency(tracker)
+	index.Observe(skillReadPair("prior", string(input), body))
+	return index.Bind(ctx)
+}
+
 func TestSkillPreflightDiskEditsAndBypass(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -33,13 +42,13 @@ func TestSkillPreflightDiskEditsAndBypass(t *testing.T) {
 	params := ReadParams{FilePath: path}
 	original := runViewTool(t, read, ctx, params)
 	require.Contains(t, original.Content, "v1")
-	resident := WithResidentSkills(ctx, map[string]string{path: original.Content})
+	resident := bindSkill(t, ctx, tracker, path, original.Content)
 	// A resumed session has prior tool output but a fresh in-memory tracker.
 	tracker = skills.NewTracker(active)
 	read = NewReadTool(nil, newFileTracker(t, time.Time{}), tracker, dir, config.ToolRead{}, dir)
 	require.Empty(t, tracker.LoadedNames())
 	reused := runViewTool(t, read, resident, params)
-	require.Equal(t, ResidentSkillNotice(path), reused.Content)
+	require.Equal(t, residentSkillNotice(path), reused.Content)
 	require.Equal(t, []string{"example"}, tracker.LoadedNames())
 	var meta ReadResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(reused.Metadata), &meta))
@@ -58,10 +67,10 @@ func TestSkillPreflightBuiltinChecksVersionAndScope(t *testing.T) {
 	tracker := skills.NewTracker(skills.DiscoverBuiltin())
 	read := NewReadTool(nil, nil, tracker, t.TempDir(), config.ToolRead{})
 	params := ReadParams{FilePath: path}
-	old := WithResidentSkills(t.Context(), map[string]string{path: "<file>\n     1|old version\n</file>\n"})
+	old := bindSkill(t, t.Context(), tracker, path, "<file>\n     1|old version\n</file>\n")
 	original := runViewTool(t, read, old, params)
-	require.True(t, CompleteSkillRead(original.Content))
-	ctx := WithResidentSkills(t.Context(), map[string]string{path: original.Content})
+	require.True(t, completeSkillRead(original.Content))
+	ctx := bindSkill(t, t.Context(), tracker, path, original.Content)
 	tracker = skills.NewTracker(skills.DiscoverBuiltin())
 	read = NewReadTool(nil, nil, tracker, t.TempDir(), config.ToolRead{})
 	reused := runViewTool(t, read, ctx, params)
@@ -75,10 +84,10 @@ func TestSkillPreflightBuiltinChecksVersionAndScope(t *testing.T) {
 	require.Empty(t, meta.Content)
 	notice := reused.Content
 	require.Contains(t, notice, path)
-	require.Contains(t, notice, "explicit positive limit")
+	require.Contains(t, notice, "limit 1000000")
 	require.Equal(t, original.Content, runViewTool(t, read, ctx, ReadParams{FilePath: path, Limit: 1000000}).Content)
 	require.Equal(t, original.Content, runViewTool(t, read, t.Context(), params).Content)
-	child := WithResidentSkills(ctx, nil)
+	child := NewSkillResidency(nil).Bind(ctx)
 	require.Equal(t, original.Content, runViewTool(t, read, child, params).Content)
 	tracker.SetActive(nil)
 	require.Equal(t, original.Content, runViewTool(t, read, ctx, params).Content)

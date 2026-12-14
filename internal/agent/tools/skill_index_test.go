@@ -1,4 +1,4 @@
-package agent
+package tools
 
 import (
 	"encoding/json"
@@ -9,7 +9,6 @@ import (
 	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
 
-	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/toolnames"
@@ -27,9 +26,9 @@ func skillResultText(m fantasy.Message) string {
 }
 
 func indexHistory(history []fantasy.Message, tracker *skills.Tracker) []fantasy.Message {
-	index := skillResidency{tracker: tracker}
+	index := NewSkillResidency(tracker)
 	wire := slices.Clone(history)
-	index.observe(wire)
+	index.Observe(wire)
 	return wire
 }
 
@@ -37,9 +36,9 @@ func TestSkillResidencyUsesPreparedHistory(t *testing.T) {
 	t.Parallel()
 	tracker := skills.NewTracker(skills.DiscoverBuiltin())
 	path := skills.BuiltinPrefix + "jq/SKILL.md"
-	data, err := json.Marshal(tools.ReadParams{FilePath: path})
+	data, err := json.Marshal(ReadParams{FilePath: path})
 	require.NoError(t, err)
-	read := tools.NewReadTool(nil, nil, tracker, t.TempDir(), config.ToolRead{})
+	read := NewReadTool(nil, nil, tracker, t.TempDir(), config.ToolRead{})
 	resp, err := read.Run(t.Context(), fantasy.ToolCall{ID: "one", Name: toolnames.Read, Input: string(data)})
 	require.NoError(t, err)
 	require.False(t, resp.IsError)
@@ -49,7 +48,7 @@ func TestSkillResidencyUsesPreparedHistory(t *testing.T) {
 	history := slices.Concat(first, second)
 	wire := indexHistory(history, tracker)
 	require.Equal(t, resp.Content, skillResultText(wire[1]))
-	require.Equal(t, tools.ResidentSkillNotice(path), skillResultText(wire[3]))
+	require.Equal(t, residentSkillNotice(path), skillResultText(wire[3]))
 	require.Equal(t, "two", wire[3].Content[0].(fantasy.ToolResultPart).ToolCallID)
 	require.Equal(t, resp.Content, skillResultText(history[3]), "stored result must survive replay")
 	// A different session, compaction or undo retains only the second pair.
@@ -70,7 +69,7 @@ func TestSkillResidencyParallelReads(t *testing.T) {
 		{Role: fantasy.MessageRoleTool, Content: slices.Concat(a[1].Content, b[1].Content, c[1].Content)},
 	}
 	out := indexHistory(history, tracker)
-	for i, want := range []string{body, body, tools.ResidentSkillNotice("/a/SKILL.md")} {
+	for i, want := range []string{body, body, residentSkillNotice("/a/SKILL.md")} {
 		result := out[1].Content[i].(fantasy.ToolResultPart)
 		require.Equal(t, want, result.Output.(fantasy.ToolResultOutputContentText).Text)
 		require.Equal(t, body, history[1].Content[i].(fantasy.ToolResultPart).Output.(fantasy.ToolResultOutputContentText).Text)
@@ -83,21 +82,21 @@ func TestSkillResidencyIncrementalSnapshots(t *testing.T) {
 	const input = `{"file_path":"/review/SKILL.md"}`
 	const v1 = "<file>\n     1|v1\n</file>\n"
 	const v2 = "<file>\n     1|v2\n</file>\n"
-	index := skillResidency{tracker: skills.NewTracker([]*skills.Skill{{Name: "review", SkillFilePath: path}})}
+	index := NewSkillResidency(skills.NewTracker([]*skills.Skill{{Name: "review", SkillFilePath: path}}))
 	first := skillReadPair("first", input, v1)
-	index.observe(first[:1])
-	require.Empty(t, index.resident, "attempts alone do not establish residency")
-	index.observe(first[1:])
-	snapshot := index.resident
+	index.Observe(first[:1])
+	require.Empty(t, index.snapshot.entries, "attempts alone do not establish residency")
+	index.Observe(first[1:])
+	snapshot := index.Bind(t.Context()).Value(residentSkillsKey{}).(skillSnapshot).entries
 	require.Equal(t, v1, snapshot[path])
 	again := skillReadPair("again", input, v1)
-	index.observe(again[:1])
-	index.observe(again[1:])
-	require.Equal(t, tools.ResidentSkillNotice(path), skillResultText(again[1]))
+	index.Observe(again[:1])
+	index.Observe(again[1:])
+	require.Equal(t, residentSkillNotice(path), skillResultText(again[1]))
 	changed := skillReadPair("changed", input, v2)
-	index.observe(changed[:1])
-	index.observe(changed[1:])
-	require.Equal(t, v2, index.resident[path])
+	index.Observe(changed[:1])
+	index.Observe(changed[1:])
+	require.Equal(t, v2, index.snapshot.entries[path])
 	require.Equal(t, v1, snapshot[path], "later steps must not mutate a published snapshot")
 	require.Empty(t, index.pending)
 }
@@ -110,7 +109,7 @@ func TestSkillResidencyVersionChanges(t *testing.T) {
 	const b = "<file>\n     1|v2\n</file>\n"
 	history := slices.Concat(skillReadPair("a", input, a), skillReadPair("b", input, b), skillReadPair("c", input, a), skillReadPair("d", input, a))
 	out := indexHistory(history, tracker)
-	for i, want := range []string{a, b, a, tools.ResidentSkillNotice("/review/SKILL.md")} {
+	for i, want := range []string{a, b, a, residentSkillNotice("/review/SKILL.md")} {
 		require.Equal(t, want, skillResultText(out[i*2+1]))
 	}
 }

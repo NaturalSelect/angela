@@ -22,8 +22,7 @@ var anthropicBetaRules = []anthropicBetaRule{
 		return think || merged["thinking"] != nil
 	}},
 	{"context-management-2025-06-27", func(merged map[string]any, _ bool) bool {
-		_, ok := extraBodyOf(merged)["context_management"]
-		return ok
+		return hasContextManagement(extraBodyOf(merged))
 	}},
 	{"compact-2026-01-12", func(merged map[string]any, _ bool) bool {
 		management, _ := extraBodyOf(merged)["context_management"].(map[string]any)

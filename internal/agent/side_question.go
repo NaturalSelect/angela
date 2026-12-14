@@ -36,6 +36,7 @@ func (a *sessionAgent) SideQuestion(ctx context.Context, sessionID, question str
 		return "", errors.New("no conversation context yet")
 	}
 	aiMsgs, _ := a.preparePrompt(msgs, resolved.Model.CatwalkCfg.SupportsImages)
+	a.skillIndex(resolved, opts).Observe(aiMsgs)
 
 	// NOTE: Formal tools are sent so the tools block matches the turn's and
 	// stays cached; with no actual tools bound, unboundTool refuses every call.

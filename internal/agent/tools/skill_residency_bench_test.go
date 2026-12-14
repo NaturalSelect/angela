@@ -1,4 +1,4 @@
-package agent
+package tools
 
 import (
 	"fmt"
@@ -24,11 +24,11 @@ func BenchmarkSkillResidency(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				index := skillResidency{tracker: tracker}
+				index := NewSkillResidency(tracker)
 				start := 0
 				for step := range 32 {
 					end := size + 2*step
-					index.observe(msgs[start:end])
+					index.Observe(msgs[start:end])
 					start = end
 				}
 			}

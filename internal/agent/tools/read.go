@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 	"unicode/utf8"
@@ -75,6 +76,7 @@ type ReadResponseMetadata struct {
 const (
 	MaxReadSize      = 200 * 1024 // 200KB
 	DefaultReadLimit = 200
+	skillReadLimit   = 1_000_000
 	MaxLineLength    = 2000
 )
 
@@ -95,6 +97,7 @@ func NewReadTool(
 	cfg config.ToolRead,
 	skillsPaths ...string,
 ) fantasy.AgentTool {
+	var builtins builtinReader
 	maxImageSize := int64(cfg.GetMaxImageSize())
 	newRead := NewParallelTool[ReadParams]
 	if lspManager != nil {
@@ -109,9 +112,9 @@ func NewReadTool(
 				return Fail("file_path is required")
 			}
 
-			previous := previousSkillRead(ctx, params, skillTracker)
+			resident := residentSkillRead(ctx, params, skillTracker)
 			if strings.HasPrefix(params.FilePath, skills.BuiltinPrefix) {
-				return readBuiltinWithResidency(params, skillTracker, previous)
+				return builtins.read(params, skillTracker, resident)
 			}
 
 			// Handle relative paths
@@ -168,7 +171,7 @@ func NewReadTool(
 			// Set default limit if not provided (no limit for SKILL.md files)
 			if params.Limit <= 0 {
 				if isSkillFile {
-					params.Limit = 1000000 // Effectively no limit for skill files
+					params.Limit = skillReadLimit
 				} else {
 					params.Limit = DefaultReadLimit
 				}
@@ -230,8 +233,8 @@ func NewReadTool(
 
 			// Disk skills can change without a reload (including same-size edits).
 			// Verify the fresh output before skipping parsing and metadata work.
-			if isSkillFile && previous != "" && previous == output && CompleteSkillRead(output) {
-				if reused, ok := reuseSkill(params.FilePath, skillTracker); ok {
+			if isSkillFile {
+				if reused, ok := resident.reuse(output, skillTracker); ok {
 					return reused
 				}
 			}
@@ -284,6 +287,12 @@ func readNotices(read fileRead, offset int) string {
 		return ""
 	}
 	return "\n\n" + strings.Join(notices, "\n")
+}
+
+// A complete Read starts at line one and contains no truncation notices
+// or trailing diagnostics. Keep this check beside the line formatter.
+func completeSkillRead(text string) bool {
+	return strings.HasPrefix(text, "<file>\n     1|") && strings.HasSuffix(text, "\n</file>\n") && !strings.Contains(text, "\n\n(")
 }
 
 func addLineNumbers(content string, startLine int) string {
@@ -468,6 +477,34 @@ func isInSkillsPath(filePath string, skillsPaths []string) bool {
 	return false
 }
 
+// builtinReader memoizes only immutable, full embedded renderings for this
+// Read tool. A hit verifies the current binary's version, not residency.
+type builtinReader struct{ rendered sync.Map }
+
+func (b *builtinReader) read(params ReadParams, tracker *skills.Tracker, resident residentRead) Result {
+	if resident.path == "" {
+		return readBuiltinFile(params, tracker)
+	}
+	var result Result
+	cached, hit := b.rendered.Load(resident.path)
+	if !hit {
+		result = readBuiltinFile(params, tracker)
+		response := result.Response()
+		if response.IsError || !completeSkillRead(response.Content) {
+			return result
+		}
+		cached = response.Content
+		b.rendered.Store(resident.path, cached)
+	}
+	if reused, ok := resident.reuse(cached.(string), tracker); ok {
+		return reused
+	}
+	if hit {
+		return readBuiltinFile(params, tracker)
+	}
+	return result
+}
+
 // readBuiltinFile reads a file from the embedded builtin skills filesystem.
 func readBuiltinFile(params ReadParams, skillTracker *skills.Tracker) Result {
 	embeddedPath := "builtin/" + strings.TrimPrefix(params.FilePath, skills.BuiltinPrefix)
@@ -485,7 +522,7 @@ func readBuiltinFile(params ReadParams, skillTracker *skills.Tracker) Result {
 
 	limit := params.Limit
 	if limit <= 0 {
-		limit = 1000000 // Effectively no limit for skill files.
+		limit = skillReadLimit
 	}
 
 	lines := strings.Split(content, "\n")

@@ -861,7 +861,6 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	promptPrefix := call.Agent.SystemPromptPrefix
 
 	boundTools := a.bindRequestTools(call.Agent)
-	agent := newRequestAgent(call.Agent, boundTools)
 
 	// Add the session to the context. The run context (genCtx) and its
 	// cancel func were already created and registered under the dispatch
@@ -995,6 +994,19 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		history = append(history, noticeMsg.ToAIMessage()...)
 	}
 
+	routing := turnSkills{skillRoute: call.Agent.skillRoute}
+	if startsFromUser && routing.skillRoute != nil {
+		notice, system, routeErr := a.routeSkills(genCtx, call, &routing)
+		if routeErr != nil {
+			return nil, routeErr
+		}
+		if notice != nil {
+			history = append(history, notice...)
+			call.Agent.SystemPrompt = system
+		}
+	}
+	agent := newRequestAgent(call.Agent, boundTools)
+
 	// Add the user message to the session, after any reminders above
 	// so replay next turn sees them in the same order they were
 	// actually sent this turn.
@@ -1102,6 +1114,16 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				sentEditorNotice = notice
 			}
 			for _, queued := range fold {
+				notice, system, routeErr := a.routeSkills(callContext, queued, &routing)
+				if routeErr != nil {
+					return callContext, prepared, routeErr
+				}
+				if notice != nil {
+					if len(prepared.Messages) > 0 && prepared.Messages[0].Role == fantasy.MessageRoleSystem {
+						prepared.Messages[0] = fantasy.NewSystemMessage(system)
+					}
+					prepared.Messages = append(prepared.Messages, notice...)
+				}
 				userMessage, createErr := a.createUserMessage(callContext, queued)
 				if createErr != nil {
 					return callContext, prepared, createErr

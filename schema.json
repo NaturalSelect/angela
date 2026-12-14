@@ -757,6 +757,10 @@
           "description": "Notification style to use. Options: auto (default), native, osc, bell, disabled. Auto selects based on environment: native for local sessions, osc for SSH (with automatic OSC 99/777 detection).",
           "default": "auto"
         },
+        "skill_routing": {
+          "$ref": "#/$defs/SkillRouting",
+          "description": "Contextual skill selection"
+        },
         "disabled_skills": {
           "items": {
             "type": "string",
@@ -1218,6 +1222,20 @@
         "anthropic_beta": {
           "$ref": "#/$defs/AnthropicBeta",
           "description": "anthropic-beta header values to force on or off, layered over the model's own"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "SkillRouting": {
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Filter visible skills per user message. Defaults to on with a decision slot and off otherwise"
+        },
+        "use_decision_model": {
+          "type": "boolean",
+          "description": "Allow sending the user request and skill metadata to the configured decision model. Defaults to true"
         }
       },
       "additionalProperties": false,

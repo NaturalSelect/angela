@@ -76,7 +76,9 @@ type RuntimeOverrides struct {
 	// the --no-vscode-diff flag), even when a matching VS Code window
 	// is detected, so an edit-shaped prompt only ever opens in the
 	// terminal.
-	NoVSCodeDiff bool
+	NoVSCodeDiff    bool
+	NoSkillRouting  bool
+	NoSkillDecision bool
 	// VSCodeContext lets the app watch a matching VS Code window and
 	// share its active file and selection with the model. It is an
 	// opt-in rather than a --no flag because only the interactive TUI

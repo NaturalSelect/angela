@@ -447,8 +447,10 @@ Developer API only, not Vertex; default model `gemini-decision-1`) or
 `https://api.typesafe.ai`), and the provider needs an `api_key`. Unlike every
 other agent, `decision` does not fall back to `main`: with no `decision` slot
 configured there is no decision model, and a caller that asks for one gets an
-error. This is infrastructure only; nothing in Angela calls the decision model
-yet.
+error. Configuring this slot enables [skill routing](../../README.md#contextual-skill-routing)
+by default. User text and eligible skill names and descriptions go to the
+provider. Use `options.skill_routing.use_decision_model: false` to keep
+matching local, or `options.skill_routing.enabled: false` to disable routing.
 
 ```jsonc
 {

@@ -133,11 +133,34 @@ func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
 }
 
 func (p *Prompt) Build(ctx context.Context, provider, model string, store *config.ConfigStore) (string, error) {
-	var sb strings.Builder
 	d, err := p.promptData(ctx, provider, model, store)
 	if err != nil {
 		return "", err
 	}
+	return p.render(d)
+}
+
+// UsesSkills reports whether this prompt renders the skill catalog.
+func (p *Prompt) UsesSkills() bool {
+	return strings.Contains(p.tmpl.Tree.Root.String(), ".AvailSkillXML")
+}
+
+// SkillRenderer freezes project context once while allowing the caller to
+// supply a different catalog for each request, including an empty one.
+func (p *Prompt) SkillRenderer(ctx context.Context, provider, model string, store *config.ConfigStore) (func([]*skills.Skill) (string, error), error) {
+	base, err := p.baseData(ctx, provider, model, store)
+	if err != nil {
+		return nil, err
+	}
+	return func(visible []*skills.Skill) (string, error) {
+		d := base
+		d.AvailSkillXML = skills.ToPromptXML(visible)
+		return p.render(d)
+	}, nil
+}
+
+func (p *Prompt) render(d PromptDat) (string, error) {
+	var sb strings.Builder
 	if p.preamble != "" {
 		sb.WriteString(strings.TrimRight(p.preamble, "\n"))
 		sb.WriteString("\n\n")
@@ -241,19 +264,11 @@ func loadContextFiles(paths []string, store *config.ConfigStore) map[string][]Co
 }
 
 func (p *Prompt) promptData(ctx context.Context, provider, model string, store *config.ConfigStore) (PromptDat, error) {
-	workingDir := cmp.Or(p.workingDir, store.WorkingDir())
-	platform := cmp.Or(p.platform, runtime.GOOS)
-
-	cfg := store.Config()
-	contextPaths := cfg.Options.ContextPaths
-	if p.contextPaths != nil {
-		contextPaths = p.contextPaths
+	data, err := p.baseData(ctx, provider, model, store)
+	if err != nil {
+		return PromptDat{}, err
 	}
-	contextFiles := loadContextFiles(contextPaths, store)
-	globalContextFiles := loadContextFiles(cfg.Options.GlobalContextPaths, store)
-
-	// Discover and load skills metadata.
-	var availSkillXML string
+	cfg := store.Config()
 
 	// Start with builtin skills.
 	allSkills := skills.DiscoverBuiltin()
@@ -282,21 +297,30 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 	// Filter out disabled skills.
 	allSkills = skills.Filter(allSkills, cfg.Options.DisabledSkills)
 
-	if len(allSkills) > 0 {
-		availSkillXML = skills.ToPromptXML(allSkills)
-	}
+	data.AvailSkillXML = skills.ToPromptXML(allSkills)
+	return data, nil
+}
 
+func (p *Prompt) baseData(ctx context.Context, provider, model string, store *config.ConfigStore) (PromptDat, error) {
+	workingDir := cmp.Or(p.workingDir, store.WorkingDir())
+	platform := cmp.Or(p.platform, runtime.GOOS)
+	cfg := store.Config()
+	contextPaths := cfg.Options.ContextPaths
+	if p.contextPaths != nil {
+		contextPaths = p.contextPaths
+	}
+	contextFiles := loadContextFiles(contextPaths, store)
+	globalContextFiles := loadContextFiles(cfg.Options.GlobalContextPaths, store)
 	isGit := isGitRepo(store.WorkingDir())
 	data := PromptDat{
-		Provider:      provider,
-		Model:         model,
-		Config:        *cfg,
-		WorkingDir:    filepath.ToSlash(workingDir),
-		IsGitRepo:     isGit,
-		Platform:      platform,
-		Date:          p.now().Format("1/2/2006"),
-		AvailSkillXML: availSkillXML,
-		Extra:         p.extra,
+		Provider:   provider,
+		Model:      model,
+		Config:     *cfg,
+		WorkingDir: filepath.ToSlash(workingDir),
+		IsGitRepo:  isGit,
+		Platform:   platform,
+		Date:       p.now().Format("1/2/2006"),
+		Extra:      p.extra,
 	}
 	if isGit {
 		var err error

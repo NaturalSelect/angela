@@ -207,6 +207,21 @@ func TestSetupLocalWorkspace_SandboxEnabled_EntersWithoutError(t *testing.T) {
 	}
 }
 
+func TestSetupLocalWorkspaceSkillRoutingOverrides(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	for _, name := range []string{"no-skill-routing", "no-skill-decision"} {
+		cmd.Flags().Bool(name, false, "")
+		require.NoError(t, cmd.Flags().Set(name, "true"))
+	}
+	cmd.SetContext(t.Context())
+	ws, cleanup, err := setupLocalWorkspace(cmd)
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	require.True(t, ws.Store().Overrides().NoSkillRouting)
+	require.True(t, ws.Store().Overrides().NoSkillDecision)
+}
+
 // TestSetupLocalWorkspace_EnableImageToolsFlagSetsOverride pins that
 // --enable-image-tools reaches the runtime override as a tri-state
 // value, so the built-in image tools can be forced on for a single run

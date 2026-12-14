@@ -4,13 +4,13 @@ name: review
 # result as a PR comment, alongside the list of commits being reviewed.
 #
 # Security constraints (do not relax without re-reading these):
-#   - Trigger is `pull_request_target`, so a fork PR gets the provider API
-#     key. The `fork-gate` job holds every fork PR until a maintainer
-#     approves the run in the `fork-pr` environment (see fork-gate.yml).
+#   - ai-checks.yml calls this workflow on `pull_request_target`, so a fork
+#     PR gets the provider API key. Its `fork-gate` job holds every fork PR
+#     until a maintainer approves the run in the `fork-pr` environment.
 #     Read the PR's code before approving: Angela is built from it and runs
 #     with the key. A same-repo PR runs without approval, and a draft never
 #     runs.
-#   - Under `pull_request_target` the workflow file always comes from the
+#   - Under `pull_request_target` the workflow files always come from the
 #     base branch, so a PR cannot edit this workflow or the gate to skip the
 #     approval. A change to either only takes effect once it is merged.
 #   - Angela is built from the PR's own head commit on purpose: this is
@@ -18,7 +18,7 @@ name: review
 #     only stays safe because a fork PR needs the approval above and
 #     anyone who can push a branch to this repo can already read the keys
 #     with a workflow of their own. Do not remove the gate, and do not
-#     build/run PR-supplied source from a fork without it.
+#     call this workflow from another event without it.
 #   - Any `angela.json` committed inside the PR is deleted right
 #     after checkout, before Angela ever runs, so a PR cannot override the
 #     CI permission allowlist below. The CI
@@ -53,8 +53,7 @@ name: review
 #     (e.g. cheaper/faster) model instead of reusing the review model.
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
 
 permissions:
   contents: read
@@ -65,22 +64,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  fork-gate:
-    if: >-
-      github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name != github.repository
-    uses: ./.github/workflows/fork-gate.yml
-
   review:
-    needs: fork-gate
     runs-on: ubuntu-latest
     # Ceiling for the whole job. Must stay above the review step's own
     # timeout below with room for checkout, build, and posting.
     timeout-minutes: 200
-    if: >-
-      !cancelled() &&
-      (needs.fork-gate.result == 'success' || needs.fork-gate.result == 'skipped') &&
-      github.event.pull_request.draft == false
     steps:
       - name: Checkout PR head (built and reviewed in place)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

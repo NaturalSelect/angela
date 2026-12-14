@@ -223,8 +223,9 @@ a key. Each endpoint takes a base URL, an API key and an optional model.
   spend real tokens.
 - `.github/workflows/live.yml` runs them on pushes to main, on manual runs and
   on non-draft pull requests. A fork PR waits for a maintainer to approve it
-  in the `fork-pr` environment first (`fork-gate.yml`), and a missing secret
-  fails the job instead of skipping the tests.
+  in the `fork-pr` environment first (`ai-checks.yml`, one approval for the
+  review, docs and live workflows), and a missing secret fails the job instead
+  of skipping the tests.
 - Keep keys in the git-ignored `.env` and never print them.
 - The VCR cassettes behind `TestCoderAgent` are a separate matter. They replay
   offline. `scripts/record.sh` re-records them through

@@ -1,0 +1,88 @@
+name: ai-checks
+
+# Runs the review, docs and live workflows for a pull request behind a single
+# approval. Those workflows hold the model API keys and run the PR's own
+# code, so a fork PR must not reach them unattended.
+#
+# Every job below calls its workflow with `secrets: inherit`. The workflows
+# are only reusable pieces now: this file is their one entry point for pull
+# requests, and live.yml also keeps its own push and manual triggers.
+#
+# The trigger is `pull_request_target`, which gives a fork PR the keys. The
+# `fork-gate` job sits in the `fork-pr` environment, and the environment's
+# required reviewers are the approval. One approval releases all three
+# workflows. A new push to the PR cancels the pending run and asks again. A
+# same-repo PR skips the gate, and a draft never runs.
+#
+# The workflow files always come from the base branch under this event, so a
+# PR cannot edit this file to skip the approval. A change to it only takes
+# effect once it is merged.
+#
+# Setup, both before relying on the gate:
+#   - Settings -> Environments: create `fork-pr` and add the maintainers
+#     under "Required reviewers". GitHub creates a missing environment on
+#     first use with no protection rules, and then the gate lets every fork
+#     PR through.
+#   - Settings -> Actions -> Policies: add an event policy that allows
+#     `pull_request_target` and `workflow_call`. GitHub blocks the first in
+#     public repositories by default, and a blocked run ends in
+#     `startup_failure` with no jobs. See actions-policy.json.
+#
+# The called workflows also set `allow-unsafe-pr-checkout` on
+# `actions/checkout`, which refuses a fork's head commit under
+# `pull_request_target` without it.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: ai-checks-${{ github.event.pull_request.number }}
+  # A push makes a run that is still waiting for approval moot.
+  cancel-in-progress: true
+
+jobs:
+  fork-gate:
+    runs-on: ubuntu-latest
+    environment: fork-pr
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    steps:
+      - run: echo "A maintainer approved this run."
+
+  review:
+    needs: fork-gate
+    if: >-
+      !cancelled() &&
+      (needs.fork-gate.result == 'success' || needs.fork-gate.result == 'skipped') &&
+      github.event.pull_request.draft == false
+    uses: ./.github/workflows/review.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      pull-requests: write
+
+  docs:
+    needs: fork-gate
+    if: >-
+      !cancelled() &&
+      (needs.fork-gate.result == 'success' || needs.fork-gate.result == 'skipped') &&
+      github.event.pull_request.draft == false
+    uses: ./.github/workflows/docs.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      pull-requests: write
+
+  live:
+    needs: fork-gate
+    if: >-
+      !cancelled() &&
+      (needs.fork-gate.result == 'success' || needs.fork-gate.result == 'skipped') &&
+      github.event.pull_request.draft == false
+    uses: ./.github/workflows/live.yml
+    secrets: inherit
+    permissions:
+      contents: read

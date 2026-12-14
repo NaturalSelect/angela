@@ -26,6 +26,13 @@ func skillResultText(m fantasy.Message) string {
 	return m.Content[0].(fantasy.ToolResultPart).Output.(fantasy.ToolResultOutputContentText).Text
 }
 
+func indexHistory(history []fantasy.Message, tracker *skills.Tracker) []fantasy.Message {
+	index := skillResidency{tracker: tracker}
+	wire := slices.Clone(history)
+	index.observe(wire)
+	return wire
+}
+
 func TestSkillResidencyUsesPreparedHistory(t *testing.T) {
 	t.Parallel()
 	tracker := skills.NewTracker(skills.DiscoverBuiltin())
@@ -40,16 +47,15 @@ func TestSkillResidencyUsesPreparedHistory(t *testing.T) {
 	first := skillReadPair("one", string(data), resp.Content)
 	second := skillReadPair("two", string(data), resp.Content)
 	history := slices.Concat(first, second)
-	a := sessionAgent{skillTracker: tracker}
-	wire := a.finalizeStepMessages(history, Model{}, "")
+	wire := indexHistory(history, tracker)
 	require.Equal(t, resp.Content, skillResultText(wire[1]))
-	require.Equal(t, residentSkillNotice, skillResultText(wire[3]))
+	require.Equal(t, tools.ResidentSkillNotice, skillResultText(wire[3]))
 	require.Equal(t, "two", wire[3].Content[0].(fantasy.ToolResultPart).ToolCallID)
 	require.Equal(t, resp.Content, skillResultText(history[3]), "stored result must survive replay")
 	// A different session, compaction or undo retains only the second pair.
-	require.Equal(t, resp.Content, skillResultText(a.finalizeStepMessages(history[2:], Model{}, "")[1]))
+	require.Equal(t, resp.Content, skillResultText(indexHistory(history[2:], tracker)[1]))
 	tracker.SetActive([]*skills.Skill{{Name: "jq", SkillFilePath: "/override/SKILL.md"}})
-	require.Equal(t, history, deduplicateSkillReads(history, tracker), "a shadowed path is no longer an activation")
+	require.Equal(t, history, indexHistory(history, tracker), "a shadowed path is no longer an activation")
 }
 
 func TestSkillResidencyParallelReads(t *testing.T) {
@@ -63,8 +69,8 @@ func TestSkillResidencyParallelReads(t *testing.T) {
 		{Role: fantasy.MessageRoleAssistant, Content: slices.Concat(a[0].Content, b[0].Content, c[0].Content)},
 		{Role: fantasy.MessageRoleTool, Content: slices.Concat(a[1].Content, b[1].Content, c[1].Content)},
 	}
-	out := deduplicateSkillReads(history, tracker)
-	for i, want := range []string{body, body, residentSkillNotice} {
+	out := indexHistory(history, tracker)
+	for i, want := range []string{body, body, tools.ResidentSkillNotice} {
 		result := out[1].Content[i].(fantasy.ToolResultPart)
 		require.Equal(t, want, result.Output.(fantasy.ToolResultOutputContentText).Text)
 		require.Equal(t, body, history[1].Content[i].(fantasy.ToolResultPart).Output.(fantasy.ToolResultOutputContentText).Text)
@@ -78,8 +84,8 @@ func TestSkillResidencyVersionChanges(t *testing.T) {
 	const a = "<file>\n     1|v1\n</file>\n"
 	const b = "<file>\n     1|v2\n</file>\n"
 	history := slices.Concat(skillReadPair("a", input, a), skillReadPair("b", input, b), skillReadPair("c", input, a), skillReadPair("d", input, a))
-	out := deduplicateSkillReads(history, tracker)
-	for i, want := range []string{a, b, a, residentSkillNotice} {
+	out := indexHistory(history, tracker)
+	for i, want := range []string{a, b, a, tools.ResidentSkillNotice} {
 		require.Equal(t, want, skillResultText(out[i*2+1]))
 	}
 }
@@ -102,11 +108,11 @@ func TestSkillResidencyKeepsNonActivations(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			history := slices.Concat(skillReadPair("a", tt.input, tt.body), skillReadPair("b", tt.input, tt.body))
-			require.Equal(t, history, deduplicateSkillReads(history, tracker))
+			require.Equal(t, history, indexHistory(history, tracker))
 		})
 	}
 	fail := skillReadPair("failure", input, body)
 	fail[1].Content[0] = fantasy.ToolResultPart{ToolCallID: "failure", Output: fantasy.ToolResultOutputContentError{Error: errors.New("unavailable")}}
 	history := slices.Concat(fail, skillReadPair("retry", input, body))
-	require.Equal(t, history, deduplicateSkillReads(history, tracker))
+	require.Equal(t, history, indexHistory(history, tracker))
 }

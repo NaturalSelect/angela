@@ -134,7 +134,6 @@ func (a *sessionAgent) finalizeStepMessages(msgs []fantasy.Message, model Model,
 		msgs = dropImageToolMedia(msgs)
 	}
 	msgs = a.workaroundProviderMediaLimitations(msgs, model)
-	msgs = deduplicateSkillReads(msgs, a.skillTracker)
 
 	for _, idx := range cacheBreakpointIndices(msgs) {
 		msgs[idx].ProviderOptions = a.getCacheControlOptions(model.PromptCacheTTL)
@@ -1016,6 +1015,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// was built from.
 	var carried []fantasy.Message
 	var carriedBase int
+	residency := skillResidency{tracker: a.skillTracker}
 	var shouldSummarize bool
 	// latestFolded is the most recent queued call folded into this turn
 	// (see the fold loop in PrepareStep below), if any. A turn
@@ -1065,6 +1065,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		FrequencyPenalty: call.FrequencyPenalty,
 		PrepareStep: func(callContext context.Context, options fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
 			prepared.Messages = slices.Concat(carried, options.Messages[carriedBase:])
+			residency.observe(prepared.Messages[len(carried):])
+			// Even an empty snapshot must mask a parent agent's context.
+			callContext = tools.WithResidentSkills(callContext, residency.resident)
 			for i := range prepared.Messages {
 				prepared.Messages[i].ProviderOptions = nil
 			}

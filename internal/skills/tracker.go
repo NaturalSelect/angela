@@ -16,7 +16,11 @@ type Tracker struct {
 	mu          sync.RWMutex
 	loaded      map[string]bool
 	activeNames map[string]bool // Set of active skill names (post-dedup, post-filter)
-	activePaths map[string]bool
+	activePaths map[string]activationInfo
+}
+
+type activationInfo struct {
+	name, description string
 }
 
 // NewTracker creates a new skill tracker with the given active skill names.
@@ -35,11 +39,11 @@ func (t *Tracker) SetActive(activeSkills []*Skill) {
 		return
 	}
 	activeNames := make(map[string]bool, len(activeSkills))
-	paths := make(map[string]bool, len(activeSkills))
+	paths := make(map[string]activationInfo, len(activeSkills))
 	for _, s := range activeSkills {
 		activeNames[s.Name] = true
 		if s.SkillFilePath != "" && !s.DisableModelInvocation {
-			paths[s.SkillFilePath] = true
+			paths[s.SkillFilePath] = activationInfo{name: s.Name, description: s.Description}
 		}
 	}
 	t.mu.Lock()
@@ -56,7 +60,25 @@ func (t *Tracker) IsActivationPath(path string) bool {
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.activePaths[path]
+	_, ok := t.activePaths[path]
+	return ok
+}
+
+// MarkReused records a read restored from history and returns the skill card
+// fields from the same catalog snapshot. A reload may have retired the path
+// since preflight; in that case the caller must deliver the normal result.
+func (t *Tracker) MarkReused(path string) (name, description string, ok bool) {
+	if t == nil {
+		return "", "", false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	info, ok := t.activePaths[path]
+	if !ok {
+		return "", "", false
+	}
+	t.loaded[info.name] = true
+	return info.name, info.description, true
 }
 
 // MarkLoaded marks a skill as having been loaded.

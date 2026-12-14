@@ -29,6 +29,7 @@ func NewSkillResidency(tracker *skills.Tracker) *SkillResidency {
 }
 
 type residentSkillsKey struct{}
+
 type skillSnapshot struct {
 	entries   map[string]string
 	published bool

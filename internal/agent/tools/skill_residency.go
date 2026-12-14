@@ -49,7 +49,9 @@ var builtinOutputs sync.Map // Exact embedded path -> full rendered output.
 func readBuiltinWithResidency(params ReadParams, tracker *skills.Tracker, previous string) Result {
 	if previous != "" {
 		if current, ok := builtinOutputs.Load(params.FilePath); ok && current == previous {
-			return reuseSkill(params.FilePath)
+			if reused, ok := reuseSkill(params.FilePath, tracker); ok {
+				return reused
+			}
 		}
 	}
 	result := readBuiltinFile(params, tracker)
@@ -58,14 +60,23 @@ func readBuiltinWithResidency(params ReadParams, tracker *skills.Tracker, previo
 		if !response.IsError && CompleteSkillRead(response.Content) {
 			builtinOutputs.LoadOrStore(params.FilePath, response.Content)
 			if response.Content == previous {
-				return reuseSkill(params.FilePath)
+				if reused, ok := reuseSkill(params.FilePath, tracker); ok {
+					return reused
+				}
 			}
 		}
 	}
 	return result
 }
 
-func reuseSkill(path string) Result {
+func reuseSkill(path string, tracker *skills.Tracker) (Result, bool) {
+	name, description, ok := tracker.MarkReused(path)
+	if !ok {
+		return Result{}, false
+	}
 	slog.Debug("Reused resident skill", "component", "skills")
-	return Ok(ResidentSkillNotice(path))
+	return Ok(ResidentSkillNotice(path)).WithMetadata(ReadResponseMetadata{
+		FilePath: path, ResourceType: ReadResourceSkill,
+		ResourceName: name, ResourceDescription: description,
+	}), true
 }

@@ -51,7 +51,22 @@ func TestSkillResidencyBypassesServerManagedContext(t *testing.T) {
 			opts := extraBody("context_management", map[string]any{"edits": []any{map[string]any{"type": edit}}})
 			switch edit {
 			case "client_extra_body":
-				agent.serverManagedContext = hasContextManagement(extraBodyOf(opts))
+				coord := newModelPrefTestCoordinator(t, nil)
+				providers := coord.cfg.Config().Providers
+				cfg, ok := providers.Get("mock")
+				require.True(t, ok)
+				cfg.Type = openaicompat.Name
+				cfg.ExtraBody = extraBodyOf(opts)
+				providers.Set("mock", cfg)
+				resolved := resolveCoder(t, coord)
+				require.True(t, resolved.serverManagedContext)
+				// Keep the resolved client configuration, replacing only the
+				// network model and tools with the local test dependencies.
+				resolved.Model.Model = model
+				resolved.FormalTools = agent.FormalTools
+				resolved.ActualTools = agent.ActualTools
+				agent = resolved
+				provider = cfg
 			case "compact_20260112":
 				agent.Model.CatwalkCfg.Options.ProviderOptions = opts
 			default:

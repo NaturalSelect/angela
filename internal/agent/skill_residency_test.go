@@ -77,6 +77,31 @@ func TestSkillResidencyParallelReads(t *testing.T) {
 	}
 }
 
+func TestSkillResidencyIncrementalSnapshots(t *testing.T) {
+	t.Parallel()
+	const path = "/review/SKILL.md"
+	const input = `{"file_path":"/review/SKILL.md"}`
+	const v1 = "<file>\n     1|v1\n</file>\n"
+	const v2 = "<file>\n     1|v2\n</file>\n"
+	index := skillResidency{tracker: skills.NewTracker([]*skills.Skill{{Name: "review", SkillFilePath: path}})}
+	first := skillReadPair("first", input, v1)
+	index.observe(first[:1])
+	require.Empty(t, index.resident, "attempts alone do not establish residency")
+	index.observe(first[1:])
+	snapshot := index.resident
+	require.Equal(t, v1, snapshot[path])
+	again := skillReadPair("again", input, v1)
+	index.observe(again[:1])
+	index.observe(again[1:])
+	require.Equal(t, tools.ResidentSkillNotice(path), skillResultText(again[1]))
+	changed := skillReadPair("changed", input, v2)
+	index.observe(changed[:1])
+	index.observe(changed[1:])
+	require.Equal(t, v2, index.resident[path])
+	require.Equal(t, v1, snapshot[path], "later steps must not mutate a published snapshot")
+	require.Empty(t, index.pending)
+}
+
 func TestSkillResidencyVersionChanges(t *testing.T) {
 	t.Parallel()
 	tracker := skills.NewTracker([]*skills.Skill{{Name: "review", SkillFilePath: "/review/SKILL.md"}})

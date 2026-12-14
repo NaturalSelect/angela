@@ -16,19 +16,15 @@ type Tracker struct {
 	mu          sync.RWMutex
 	loaded      map[string]bool
 	activeNames map[string]bool // Set of active skill names (post-dedup, post-filter)
+	activePaths map[string]bool
 }
 
 // NewTracker creates a new skill tracker with the given active skill names.
 // Only skills in activeSkills can be marked as loaded.
 func NewTracker(activeSkills []*Skill) *Tracker {
-	activeNames := make(map[string]bool, len(activeSkills))
-	for _, s := range activeSkills {
-		activeNames[s.Name] = true
-	}
-	return &Tracker{
-		loaded:      make(map[string]bool),
-		activeNames: activeNames,
-	}
+	t := &Tracker{loaded: make(map[string]bool)}
+	t.SetActive(activeSkills)
+	return t
 }
 
 // SetActive replaces the set of active skill names after a reload. Skills
@@ -39,12 +35,28 @@ func (t *Tracker) SetActive(activeSkills []*Skill) {
 		return
 	}
 	activeNames := make(map[string]bool, len(activeSkills))
+	paths := make(map[string]bool, len(activeSkills))
 	for _, s := range activeSkills {
 		activeNames[s.Name] = true
+		if s.SkillFilePath != "" && !s.DisableModelInvocation {
+			paths[s.SkillFilePath] = true
+		}
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.activeNames = activeNames
+	t.activePaths = paths
+}
+
+// IsActivationPath matches only the exact location advertised to the model.
+// Reference files, manual-only skills and shadowed copies are ordinary reads.
+func (t *Tracker) IsActivationPath(path string) bool {
+	if t == nil {
+		return false
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.activePaths[path]
 }
 
 // MarkLoaded marks a skill as having been loaded.

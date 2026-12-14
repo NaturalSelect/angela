@@ -134,6 +134,7 @@ func (a *sessionAgent) finalizeStepMessages(msgs []fantasy.Message, model Model,
 		msgs = dropImageToolMedia(msgs)
 	}
 	msgs = a.workaroundProviderMediaLimitations(msgs, model)
+	msgs = deduplicateSkillReads(msgs, a.skillTracker)
 
 	for _, idx := range cacheBreakpointIndices(msgs) {
 		msgs[idx].ProviderOptions = a.getCacheControlOptions(model.PromptCacheTTL)

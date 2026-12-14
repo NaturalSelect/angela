@@ -1,6 +1,6 @@
 name: ai-checks
 
-# Runs the review, docs and live workflows for a pull request behind a single
+# Runs both reviews, docs and live for a pull request behind a single
 # approval. Those workflows hold the model API keys and run the PR's own
 # code, so a fork PR must not reach them unattended.
 #
@@ -10,7 +10,7 @@ name: ai-checks
 #
 # The trigger is `pull_request_target`, which gives a fork PR the keys. The
 # `fork-gate` job sits in the `fork-pr` environment, and the environment's
-# required reviewers are the approval. One approval releases all three
+# required reviewers are the approval. One approval releases all the
 # workflows. A new push to the PR cancels the pending run and asks again. A
 # same-repo PR skips the gate, and a draft never runs.
 #
@@ -59,6 +59,18 @@ jobs:
       (needs.fork-gate.result == 'success' || needs.fork-gate.result == 'skipped') &&
       github.event.pull_request.draft == false
     uses: ./.github/workflows/review.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      pull-requests: write
+
+  abstraction-review:
+    needs: fork-gate
+    if: >-
+      !cancelled() &&
+      (needs.fork-gate.result == 'success' || needs.fork-gate.result == 'skipped') &&
+      github.event.pull_request.draft == false
+    uses: ./.github/workflows/abstraction-review.yml
     secrets: inherit
     permissions:
       contents: read

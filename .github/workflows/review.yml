@@ -54,13 +54,25 @@ name: review
 
 on:
   workflow_call:
+    inputs:
+      review_id:
+        description: Stable key for the concurrency group and PR comment.
+        type: string
+        default: review
+      title:
+        description: Heading for the PR comment.
+        type: string
+        default: Angela Review
+      instructions:
+        description: Review criteria and output format in place of the general review.
+        type: string
 
 permissions:
   contents: read
   pull-requests: write
 
 concurrency:
-  group: review-${{ github.event.pull_request.number }}
+  group: ${{ inputs.review_id }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -206,6 +218,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
+          REVIEW_INSTRUCTIONS: ${{ inputs.instructions }}
         run: |
           MERGE_BASE="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
           git log --reverse --no-merges --format='- %H %s' "${MERGE_BASE}..${HEAD_SHA}" > "${RUNNER_TEMP}/commits.txt"
@@ -245,9 +258,11 @@ jobs:
                 echo "[Description truncated at 8000 characters.]"
               fi
             fi
-            cat <<PROMPTEOF
-          </pr_body>
-
+            printf '</pr_body>\n\n'
+            if [ -n "$REVIEW_INSTRUCTIONS" ]; then
+              printf '%s\n' "$REVIEW_INSTRUCTIONS"
+            else
+              cat <<PROMPTEOF
           ## Review process
 
           Work these phases in order. A candidate only becomes a finding
@@ -503,7 +518,7 @@ jobs:
           finding — if you cannot name the scenario, drop it.
 
           PROMPTEOF
-            cat <<'PROMPTEOF'
+              cat <<'PROMPTEOF'
           ## Output format
 
           Write the entire review in English, whatever language the PR text
@@ -602,6 +617,9 @@ jobs:
             say how many must-fix issues there are and where the main risk
             surface is.
 
+          PROMPTEOF
+            fi
+            cat <<'PROMPTEOF'
           ## Commit list
 
           The commits in this PR, as context for the findings. Do not
@@ -652,18 +670,20 @@ jobs:
             < "${RUNNER_TEMP}/prompt.md"
 
       - name: Post or update review comment
+        shell: bash
         env:
+          MARKER: "<!-- angela-${{ inputs.review_id }} -->"
+          REVIEW_TITLE: ${{ inputs.title }}
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REVIEW_OUTCOME: ${{ steps.review.outcome }}
         run: |
-          MARKER='<!-- angela-review -->'
           LIMIT=65000
 
           {
             echo "$MARKER"
-            echo "## Angela Review"
+            echo "## $REVIEW_TITLE"
             echo
             if [ "$REVIEW_OUTCOME" = "success" ] && [ -s "${RUNNER_TEMP}/review.md" ]; then
               cat "${RUNNER_TEMP}/review.md"
@@ -692,9 +712,10 @@ jobs:
 
           cat "${RUNNER_TEMP}/review-section.md" "${RUNNER_TEMP}/footer.md" > "${RUNNER_TEMP}/comment.md"
 
-          COMMENT_ID="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-            --paginate \
-            --jq '[.[] | select(.user.login == "github-actions[bot]") | select(.body | startswith("<!-- angela-review -->"))] | .[0].id // empty')"
+          COMMENT_ID="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --paginate |
+            jq -r --arg marker "$MARKER" '
+              [.[] | select(.user.login == "github-actions[bot]") | select(.body | startswith($marker))]
+              | .[0].id // empty')"
 
           if [ -n "$COMMENT_ID" ]; then
             gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" -F body=@"${RUNNER_TEMP}/comment.md"

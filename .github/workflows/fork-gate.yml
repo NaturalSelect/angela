@@ -1,0 +1,25 @@
+name: fork-gate
+
+# Holds a pull request from a fork until a maintainer approves the run. The
+# review, docs and live workflows call it before any job that holds secrets.
+#
+# Those workflows trigger on `pull_request_target`, so a fork PR would get
+# the keys with no human in between. The job below sits in the `fork-pr`
+# environment, and the environment's required reviewers are the approval.
+# Every new push to the PR cancels the pending run and asks again.
+#
+# Setup (Settings -> Environments -> New environment): create `fork-pr`
+# and add the maintainers under "Required reviewers" BEFORE merging a change
+# to this file. GitHub creates a missing environment on first use with no
+# protection rules, and then this gate lets every fork PR through.
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  approve:
+    runs-on: ubuntu-latest
+    environment: fork-pr
+    steps:
+      - run: echo "A maintainer approved this run."

@@ -6,14 +6,18 @@ name: live
 # purpose, so only this one job ever holds the keys.
 #
 # Security constraints (do not relax without re-reading these):
-#   - A pull request triggers it as `pull_request` (never
-#     `pull_request_target`), and only when its head repo is this repo. A fork
-#     PR gets empty secrets, and the job-level `if` below skips it instead of
-#     failing on the missing keys. Dependabot PRs are skipped for the same
-#     reason: they read Dependabot secrets, not these.
-#   - Anyone who can push a branch here can edit this workflow or the tests
-#     and so read the keys. That is the same trust the review workflow already
-#     relies on. Do not let forks trigger this workflow.
+#   - A pull request triggers it as `pull_request_target`, so a fork PR gets
+#     the keys. The `fork-gate` job holds every fork PR until a maintainer
+#     approves the run in the `fork-pr` environment (see fork-gate.yml).
+#     Read the PR's code before approving: the tests run it with the keys.
+#     A same-repo PR runs without approval, and a draft never runs.
+#   - Under `pull_request_target` the workflow file always comes from the
+#     base branch, so a PR cannot edit this workflow or the gate to skip the
+#     approval. A change to either only takes effect once it is merged.
+#   - Anyone who can push a branch here can already read the keys with a
+#     workflow of their own. That is the same trust the review workflow
+#     relies on for same-repo PRs. Do not remove the gate.
+#   - Dependabot PRs are skipped: they read Dependabot secrets, not these.
 #   - The job has read-only access to the repository and the keys are set only
 #     on the one step that runs the tests.
 #
@@ -30,7 +34,7 @@ name: live
 on:
   push:
     branches: [main]
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
@@ -41,24 +45,34 @@ concurrency:
   group: live-${{ github.event.pull_request.number || github.ref }}
   # A newer push to a pull request makes the older run's answer moot, and
   # each run costs real tokens. A run on main always finishes.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
 
 env:
   CGO_ENABLED: 0
   GOEXPERIMENT: greenteagc
 
 jobs:
+  fork-gate:
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    uses: ./.github/workflows/fork-gate.yml
+
   live:
+    needs: fork-gate
     runs-on: ubuntu-latest
     timeout-minutes: 15
     if: >-
-      github.event_name != 'pull_request' ||
+      !cancelled() &&
+      (needs.fork-gate.result == 'success' || needs.fork-gate.result == 'skipped') &&
+      (github.event_name != 'pull_request_target' ||
       (github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.actor != 'dependabot[bot]')
+      github.actor != 'dependabot[bot]'))
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:

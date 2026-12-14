@@ -21,8 +21,16 @@ func TestLocalRouting(t *testing.T) {
 		query string
 		want  []string
 	}{
-		{"", nil}, {"hello", nil}, {"fix a typo in README.md", nil}, {"bump the version in a JSON file", nil}, {"jquery", nil}, {"manual", nil},
-		{"filter JSON", []string{"jq"}}, {"use JQ", []string{"jq"}}, {"配置MCP服务器", []string{"angela-mcp"}}, {"请帮我做代码审查", []string{"review"}},
+		{"", nil},
+		{"hello", nil},
+		{"fix a typo in README.md", nil},
+		{"bump the version in a JSON file", nil},
+		{"jquery", nil},
+		{"manual", nil},
+		{"filter JSON", []string{"jq"}},
+		{"use JQ", []string{"jq"}},
+		{"配置MCP服务器", []string{"angela-mcp"}},
+		{"请帮我做代码审查", []string{"review"}},
 		{"/angela-mcp and filter JSON", []string{"angela-mcp", "jq"}},
 	} {
 		t.Run(tt.query, func(t *testing.T) {

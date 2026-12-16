@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -17,13 +18,32 @@ import (
 	"golang.org/x/net/html"
 )
 
+const maxWebFetchSize = 5 * 1024 * 1024
+
+var errFetchTimeout = errors.New("request timed out")
+
+// NOTE: Transport errors can include the proxy path or the target's credentials.
+func safeFetchError(err error) error {
+	var networkError net.Error
+	if errors.As(err, &networkError) && networkError.Timeout() {
+		return errFetchTimeout
+	}
+	return errors.New("request failed")
+}
+
+type fetchStatusError int
+
+func (s fetchStatusError) Error() string {
+	return fmt.Sprintf("request failed with status code: %d", s)
+}
+
 var multipleNewlinesRe = regexp.MustCompile(`\n{3,}`)
 
 // FetchURLAndConvert fetches a URL and converts HTML content to markdown.
 func FetchURLAndConvert(ctx context.Context, client *http.Client, url string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return "", errors.New("failed to create request: invalid URL")
 	}
 
 	// Use realistic browser headers for better compatibility.
@@ -33,18 +53,17 @@ func FetchURLAndConvert(ctx context.Context, client *http.Client, url string) (s
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to fetch URL: %w", err)
+		return "", safeFetchError(err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("request failed with status code: %d", resp.StatusCode)
+		return "", fetchStatusError(resp.StatusCode)
 	}
 
-	maxSize := int64(5 * 1024 * 1024) // 5MB
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSize))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWebFetchSize))
 	if err != nil {
-		return "", fmt.Errorf("failed to read response body: %w", err)
+		return "", fmt.Errorf("failed to read response body: %w", safeFetchError(err))
 	}
 
 	content := string(body)
@@ -61,7 +80,7 @@ func FetchURLAndConvert(ctx context.Context, client *http.Client, url string) (s
 		cleanedHTML := removeNoisyElements(content)
 		markdown, err := ConvertHTMLToMarkdown(cleanedHTML)
 		if err != nil {
-			return "", fmt.Errorf("failed to convert HTML to markdown: %w", err)
+			return "", errors.New("failed to convert HTML to markdown")
 		}
 		content = cleanupMarkdown(markdown)
 	} else if strings.Contains(contentType, "application/json") || strings.Contains(contentType, "text/json") {

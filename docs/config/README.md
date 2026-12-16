@@ -79,6 +79,9 @@ credential exfiltration or a hostile takeover only expand plain
 - Provider data fields: `api_key`, `base_url`, `extra_headers`
 - MCP data fields: `url`, `headers`, `oauth_client_id`, `oauth_client_secret`
 
+Only the system and global configs can set [Web fetch](#web-fetch) options
+and [Web search](#web-search) base URLs. Neither supports command substitution.
+
 Everywhere else — including MCP and LSP `command`, `args`, and `env` — a
 project config keeps full shell expansion, since those fields already run an
 arbitrary program; restricting command substitution inside them would not
@@ -841,7 +844,7 @@ rewrites them in the global config file on startup.
 | `image.timeout`         | 10 minutes          | In nanoseconds. For ImageGenerate and ImageEdit.   |
 
 Timeouts are plain JSON numbers of nanoseconds, not strings such as `"5s"`.
-`tools.web_search` has its own section below.
+See [Web fetch](#web-fetch) and [Web search](#web-search) for their settings.
 
 ### Environment and agents
 
@@ -866,6 +869,69 @@ Pressing `ctrl+r` on a listed variable puts it back to what it held before.
 `agents` configures or overrides agents. An agent with an unrecognized key is
 dropped with a warning, so a misspelled `allowed_tool` cannot silently remove
 its restrictions. See [Agents](../agents/) for every field.
+
+### Web fetch
+
+`WebFetch` fetches pages directly by default. To use [DeepSeek Fetch](https://api-docs.deepseek.com/zh-cn/api/fetch/)
+for Markdown extraction, set `tools.web_fetch.engine` to `deepseek` in the
+system or global `angela.json`. Setting environment variables alone does not
+turn it on. No search is needed first. `Fetch` still requests text, HTML,
+Markdown or raw API responses directly.
+
+```json
+{
+  "tools": {
+    "web_fetch": {
+      "engine": "deepseek",
+      "base_url": "$DEEPSEEK_FETCH_BASE_URL",
+      "api_key": "$DEEPSEEK_FETCH_API_KEY"
+    }
+  }
+}
+```
+
+- **Official service:** omit `base_url` to use `https://api.deepseek.com`.
+  For a proxy, supply a trusted HTTP or HTTPS base URL with an optional path
+  prefix. Prefer HTTPS. Angela appends `/v1/tools/fetch`. Credentials, query
+  strings and fragments are not allowed in the base URL. An empty, invalid
+  or unresolved address fails configuration loading.
+- **Key:** omit `api_key` to use `DEEPSEEK_FETCH_API_KEY`. An explicit key
+  wins even if it expands to an empty string. Missing keys fail remote calls
+  without contacting either host. Angela never takes a key or base URL from
+  the search engine or chat provider.
+- **Trust:** global settings override system settings field by field. Angela
+  ignores project and workspace overrides with a warning. Use `$VAR` or
+  `${VAR}` for the key or the entire base URL. Angela reads the startup
+  environment, not config `env`, even on reload. Restart after changing
+  those variables. Set `engine` to `direct` to disable remote fetching.
+
+> [!WARNING]
+> The service receives the full target URL including the query, which may
+> contain tokens or signatures. Angela strips the fragment. Successful
+> fetches with content can [incur charges](https://api-docs.deepseek.com/zh-cn/guides/search/).
+> A direct fallback exposes your network address to the target site.
+
+With `deepseek` enabled, targets must be HTTP(S) URLs with a host and at most
+8,192 characters after removing the fragment. Angela fetches URLs with user
+information, non-public IP literals, `localhost`, single-label hosts and
+local-looking names such as `printer.local` directly. It does not resolve
+DNS to choose the route, so a public-looking name for a private host can
+still be sent to the service.
+
+A single prompt covers the target and the service. A deny rule on either
+blocks the request. An ask rule on either takes precedence over allow rules.
+Rule-based approval requires both. A session grant pairs the target host
+with the exact service endpoint, including its path. It does not grant
+standalone direct requests.
+
+| Service result | What Angela does |
+| --- | --- |
+| HTTP 200 with nonblank `content` in valid UTF-8 JSON up to 5 MiB | Uses the Markdown as returned. Pages over 50,000 bytes go to a per-session file containing only the body. |
+| Request timeout, HTTP 408, 429 or 5xx while the call is still active | Tries the target directly once without the service key and reports the fallback. |
+| Anything else, including cancellation, redirects, HTTP 401–404, other network errors or invalid responses | No fallback. |
+
+Angela never retries the service or follows redirects on the service request
+or the fallback. The response size cap is Angela's own limit.
 
 ### Web search
 

@@ -106,8 +106,9 @@ type GrantKey struct {
 	// let a crafted pair land on a key the user approved for another.
 	// Empty for everything but ActionExecute, whose Scope is the
 	// command alone and means nothing without it.
-	Dir   string
-	Scope string
+	Dir    string
+	Scope  string
+	ViaURL string
 }
 
 // PermissionMode is the runtime-wide permission behavior the user
@@ -397,12 +398,13 @@ func (s *permissionService) Gate(ctx context.Context, req GateRequest) Decision 
 		Action:    access.Action,
 		Dir:       s.grantDir(access),
 		Scope:     s.grantScope(access),
+		ViaURL:    access.ViaURL,
 	}
 
 	// The user's own refusal outranks every automatic approval below,
 	// and unlike a grant it applies to a forced request too, since
 	// refusing is never the unsafe direction.
-	if _, ok := s.sessionDenials.Get(grant); ok {
+	if s.deniedForSession(grant) {
 		return sessionDenial()
 	}
 
@@ -440,6 +442,21 @@ func (s *permissionService) Gate(ctx context.Context, req GateRequest) Decision 
 		reason:     forcedReason,
 	}
 	return s.prompt(ctx, ticket, req.Preview)
+}
+
+func (s *permissionService) deniedForSession(grant GrantKey) bool {
+	if _, denied := s.sessionDenials.Get(grant); denied || grant.ViaURL == "" {
+		return denied
+	}
+	// NOTE: A refusal for either host also applies when it's part of a pair.
+	service := urlHost(grant.ViaURL)
+	grant.ViaURL = ""
+	if _, denied := s.sessionDenials.Get(grant); denied {
+		return true
+	}
+	grant.Scope = service
+	_, denied := s.sessionDenials.Get(grant)
+	return denied
 }
 
 // sessionDenial is what a request gets when the user already refused it
@@ -549,7 +566,7 @@ func (s *permissionService) registerPrompt(request PermissionRequest, prompt *pe
 	if prompt.ctx.Err() != nil {
 		return cancelledPrompt(), true
 	}
-	if _, ok := s.sessionDenials.Get(ticket.grant); ok {
+	if s.deniedForSession(ticket.grant) {
 		return sessionDenial(), true
 	}
 	if !ticket.forced {
@@ -845,7 +862,14 @@ func (s *permissionService) resolve(request PermissionRequest, granted, persiste
 		s.sessionDenials.Set(grant, true)
 	}
 	for id, sibling := range s.pendingRequests {
-		if sibling == prompt || sibling.ticket.grant != grant || (granted && sibling.ticket.forced) {
+		if sibling == prompt {
+			continue
+		}
+		if granted {
+			if sibling.ticket.forced || sibling.ticket.grant != grant {
+				continue
+			}
+		} else if !s.deniedForSession(sibling.ticket.grant) {
 			continue
 		}
 		siblingDecision := decision
@@ -1032,5 +1056,9 @@ func urlHost(raw string) string {
 	if err != nil || parsed.Host == "" {
 		return raw
 	}
-	return parsed.Hostname()
+	return networkHost(parsed)
+}
+
+func networkHost(u *url.URL) string {
+	return strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 }

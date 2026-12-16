@@ -29,6 +29,24 @@ func newTestPermissions(t *testing.T) *Permissions {
 	return NewPermissions(com, testWorkingDir(""), perm)
 }
 
+func TestPermissionsWebFetchRoute(t *testing.T) {
+	t.Parallel()
+	p := newTestPermissions(t)
+	params := tools.WebFetchPermissionsParams{URL: "https://docs.example/page?lang=zh"}
+	p.permission.Params = params
+	direct := ansi.Strip(p.renderWebFetchContent(100))
+	require.Contains(t, direct, params.URL)
+	require.NotContains(t, direct, "DeepSeek")
+
+	params.ViaOrigin = "https://proxy.example:8443"
+	params.Notice = "Full query forwarded. May fetch directly."
+	p.permission.Params = params
+	via := ansi.Strip(p.renderWebFetchContent(100))
+	require.Contains(t, via, params.ViaOrigin)
+	require.Contains(t, via, params.Notice)
+	require.Contains(t, via, params.URL)
+}
+
 func TestPermissionsMCPIdentity(t *testing.T) {
 	t.Parallel()
 

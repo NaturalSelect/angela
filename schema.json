@@ -1362,6 +1362,29 @@
       "additionalProperties": false,
       "type": "object"
     },
+    "ToolWebFetch": {
+      "properties": {
+        "engine": {
+          "type": "string",
+          "enum": [
+            "direct",
+            "deepseek"
+          ],
+          "description": "Web fetch engine. Only the system and global config may set it, and project and workspace values are ignored.",
+          "default": "direct"
+        },
+        "base_url": {
+          "type": "string",
+          "description": "DeepSeek fetch API base URL override: an absolute http or https URL with an optional path prefix, or a single $VAR or ${VAR} reference read from the environment Angela started with. Unset uses the official URL; an empty or invalid value is an error. A URL may not carry credentials, a query or a fragment."
+        },
+        "api_key": {
+          "type": "string",
+          "description": "DeepSeek fetch API key, supporting $VAR expansion from the environment Angela started with. When unset, DEEPSEEK_FETCH_API_KEY is used."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "ToolWebSearch": {
       "properties": {
         "engine": {
@@ -1428,6 +1451,9 @@
         },
         "web_search": {
           "$ref": "#/$defs/ToolWebSearch"
+        },
+        "web_fetch": {
+          "$ref": "#/$defs/ToolWebFetch"
         }
       },
       "additionalProperties": false,

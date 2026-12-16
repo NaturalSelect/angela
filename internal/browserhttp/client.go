@@ -32,6 +32,14 @@ func NewClient(opts Options) *http.Client {
 	return &http.Client{Timeout: timeout, Transport: transport}
 }
 
+func WithoutRedirects(client *http.Client) *http.Client {
+	copy := *client
+	copy.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &copy
+}
+
 // NOTE: Tests swap http.DefaultTransport for a wrapper, which has no settings to copy.
 func cloneTransport(base http.RoundTripper) *http.Transport {
 	if transport, ok := base.(*http.Transport); ok {

@@ -111,6 +111,9 @@ rather than aborting the load.
 | `glob.timeout`  | int  | 30s     | Timeout for a `glob` tool call            |
 | `read.max_image_size` | int | `204800` | Largest image file in bytes the `read` tool returns (200KB) |
 | `image.timeout` | int  | 10m     | Timeout for an `ImageGenerate`/`ImageEdit` call |
+| `web_fetch.engine` | string | `direct` | `direct` or `deepseek` for `WebFetch` only. All `web_fetch` fields are system or global only |
+| `web_fetch.base_url` | string | `https://api.deepseek.com` | Trusted HTTP(S) base URL with optional path prefix, or a whole `$VAR`/`${VAR}` reference. Angela appends `/v1/tools/fetch` |
+| `web_fetch.api_key` | string | `DEEPSEEK_FETCH_API_KEY` | An explicit key wins even when empty. Never inferred from search or chat |
 | `web_search.engine` | string | `bing` | Preferred `WebSearch` engine. Fallback order: `bing`, `ddg`, `exa`, `ddg-lite`, `anysearch`, `tavily`, `firecrawl`, `searxng`, `deepseek`. Time filters prioritize engines that support them. Unknown ids fall back to `bing`. `MultiSearch` uses the first three unless given explicit `engines` |
 | `web_search.timeout` | int | 30s | Total time budget for the whole fallback chain |
 | `web_search.api_keys` | object | — | Map of engine id to API key; `$VAR`/`${VAR}` expand but `$(cmd)` does not. Unset keys fall back to `EXA_API_KEY`, `TAVILY_API_KEY`, `FIRECRAWL_API_KEY`, `ANYSEARCH_API_KEY`, `DEEPSEEK_SEARCH_API_KEY` |
@@ -118,7 +121,37 @@ rather than aborting the load.
 | `web_search.bing_market` | string | `en-US` | Market/locale for Bing results |
 | `web_search.searxng_instances` | array | built-in public list | SearXNG instance URLs tried in order |
 
-DeepSeek requires a search key, independent of `DEEPSEEK_API_KEY` and the
+**DeepSeek Fetch** is opt-in and can incur charges. Set this in the global
+`angela.json` only when the user wants to forward URLs. Omit `base_url` for
+the official service and `api_key` to use the default key variable.
+
+```json
+{
+  "tools": {
+    "web_fetch": {
+      "engine": "deepseek",
+      "base_url": "$DEEPSEEK_FETCH_BASE_URL",
+      "api_key": "$DEEPSEEK_FETCH_API_KEY"
+    }
+  }
+}
+```
+
+Project and workspace settings are ignored. Both variables come from the
+startup environment, not config `env`. Restart to change them. No command
+substitution. Prefer HTTPS. An invalid or empty base URL fails loading, as
+do credentials, queries and fragments in the base URL. A missing key fails
+remote requests without trying the site directly.
+
+`WebFetch` sends the full public-looking URL including query tokens, but not
+the fragment. A prompt covers the target host and service together. Rules
+must allow both for automatic policy approval. Local-looking names, non-public
+IP literals and URLs with user information stay direct. This check does not
+resolve DNS. Only a timeout or HTTP 408, 429 or 5xx can trigger one direct
+fallback while the call is active. This exposes the local network address to
+the site. Neither request follows redirects. `Fetch` always stays direct.
+
+**DeepSeek Search** requires a search key, independent of `DEEPSEEK_API_KEY` and the
 chat provider. Without one Angela skips the engine. With a key even fallback
 queries can reach the service and incur charges. `MultiSearch` can select it
 with `"engines": ["deepseek"]`.

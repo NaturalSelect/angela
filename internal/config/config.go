@@ -1121,7 +1121,11 @@ type ToolWebSearch struct {
 	BingMarket string `json:"bing_market,omitempty" jsonschema:"description=Market/locale for Bing search results,default=en-US,example=en-GB"`
 	// SearxngInstances overrides the built-in list of public SearXNG
 	// instances tried in order.
-	SearxngInstances []string `json:"searxng_instances,omitempty" jsonschema:"description=Self-hosted or public SearXNG instance URLs tried in order"`
+	SearxngInstances []string          `json:"searxng_instances,omitempty" jsonschema:"description=Self-hosted or public SearXNG instance URLs tried in order"`
+	BaseURLs         map[string]string `json:"base_urls,omitempty" jsonschema:"description=Per-engine API base URL overrides keyed by engine id (deepseek\\, exa\\, tavily\\, anysearch\\, firecrawl). Only the system and global config may set it; project and workspace values are ignored. Each value is an absolute http or https URL with an optional path prefix\\, or a single $VAR or ${VAR} reference read from the environment Angela started with. A URL may not carry credentials\\, a query or a fragment."`
+
+	// NOTE: Keep expanded addresses out of config writes.
+	resolvedBaseURLs map[string]string
 }
 
 // GetEngine returns the user-defined preferred engine id or the default.

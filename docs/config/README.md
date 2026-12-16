@@ -902,9 +902,12 @@ The built-in engines, in the fixed order Angela registers them:
 | `tavily`    | Sends a keyless access header when no key is set.            |
 | `firecrawl` | Tried without a key first. Skipped if Firecrawl rejects it.  |
 | `searxng`   | Public instances, or the ones in `searxng_instances`.        |
+| `deepseek`  | Skipped without a search key. No anonymous requests.         |
 
 **`WebSearch`** tries `engine` first, then the rest in the order above, and
-returns the first engine that produces results. When the fallback engine was
+returns the first engine that produces results. With `time_range`, engines
+that support filtering come first. DeepSeek appends `after:YYYY-MM-DD` to its
+own query, using the UTC date for relative ranges. When the fallback engine was
 not the preferred one, or ignored a `time_range`, the result carries a note
 saying so. `timeout` caps the whole chain; a single engine attempt is capped
 at 15 seconds within it.
@@ -912,8 +915,9 @@ at 15 seconds within it.
 > [!WARNING]
 > `engine` only chooses which engine goes first. If it returns nothing,
 > `WebSearch` sends the same query to the next engines in the list, which
-> are third-party services. Every engine in the table can receive a query, and
-> there is no setting to restrict the list. Avoid searching for proprietary
+> are third-party services. Fallback searches can incur charges, including
+> DeepSeek searches whenever a search key is available. There is no setting
+> to restrict the fallback list. Avoid searching for proprietary
 > identifiers if that matters to you. The `ddg` engine also turns DuckDuckGo
 > SafeSearch off, and there is no setting to change that.
 
@@ -938,6 +942,50 @@ the engines that use one:
 | `tavily`    | `TAVILY_API_KEY`     |
 | `firecrawl` | `FIRECRAWL_API_KEY`  |
 | `anysearch` | `ANYSEARCH_API_KEY`  |
+| `deepseek`  | `DEEPSEEK_SEARCH_API_KEY` |
+
+**DeepSeek Search** is independent of the chat provider. Angela never falls
+back to `DEEPSEEK_API_KEY` or `providers.deepseek` for search. To prefer DeepSeek,
+set `DEEPSEEK_SEARCH_API_KEY` and use the following global `angela.json`.
+Omit `base_urls` for the official service. To select DeepSeek in `MultiSearch`,
+pass `"engines": ["deepseek"]` to the tool.
+
+```json
+{
+  "tools": {
+    "web_search": {
+      "engine": "deepseek",
+      "base_urls": { "deepseek": "$DEEPSEEK_SEARCH_BASE_URL" },
+      "api_keys": { "deepseek": "$DEEPSEEK_SEARCH_API_KEY" }
+    }
+  }
+}
+```
+
+**Custom search endpoints.** Set `base_urls` only in the system or global
+config. The global entry wins per engine. Angela ignores project and workspace
+entries with a warning so a repository cannot redirect a search key. Use a
+trusted HTTPS proxy that accepts the engine's authentication and response
+format. Angela does not follow redirects from custom endpoints.
+
+Supply only the base URL and optional path prefix. Angela appends these paths:
+
+| Engine | Path |
+| ------ | ---- |
+| `deepseek` | `/v1/tools/search` |
+| `exa` | `/search` with a key. Keyless MCP requests keep their original endpoint. |
+| `tavily` | `/search` |
+| `anysearch` | `/v1/search` |
+| `firecrawl` | `/v2/search` |
+
+For example, `https://proxy.example/ds/` becomes
+`https://proxy.example/ds/v1/tools/search` for DeepSeek. Each value must be an
+absolute HTTP or HTTPS URL without user information, query or fragment, or a
+whole `$VAR` or `${VAR}` reference to one. Variables must be referenced
+explicitly. They come from the process environment before any config `env`
+entries apply. Restart Angela to pick up changes to those variables. An empty,
+unresolved or invalid base URL fails configuration loading rather than sending
+requests to the official endpoint.
 
 > [!NOTE]
 > `timeout` is parsed as a plain JSON number of nanoseconds, so a string such

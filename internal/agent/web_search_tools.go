@@ -12,15 +12,13 @@ import (
 	"github.com/NaturalSelect/angela/internal/websearch/engines"
 )
 
-// webSearchEnvKeyFallback maps an engine id to the environment
-// variable it falls back to when Tools.WebSearch.APIKeys has no entry
-// for that engine, matching the lookup order dsh-free-search itself
-// uses for the same engines.
+// NOTE: Search must not implicitly use a model provider's credentials.
 var webSearchEnvKeyFallback = map[string]string{
 	"exa":       "EXA_API_KEY",
 	"tavily":    "TAVILY_API_KEY",
 	"firecrawl": "FIRECRAWL_API_KEY",
 	"anysearch": "ANYSEARCH_API_KEY",
+	"deepseek":  "DEEPSEEK_SEARCH_API_KEY",
 }
 
 // newWebSearchRouter builds the websearch.Router shared by the
@@ -60,6 +58,7 @@ func (c *coordinator) newWebSearchRouter(httpClient *http.Client) (*websearch.Ro
 	all := engines.Default(engines.Options{
 		HTTPClient:       httpClient,
 		APIKeys:          apiKeys,
+		BaseURLs:         cfg.ResolvedBaseURLs(),
 		BingMarket:       cfg.BingMarket,
 		SearxngInstances: cfg.SearxngInstances,
 	})

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -144,4 +146,158 @@ func TestApplyGlobalOnly(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestApplyGlobalOnly_WebSearchBaseURLs(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	global := GlobalConfig()
+	const (
+		project   = "/project/angela.json"
+		workspace = "/project/.angela/angela.json"
+	)
+
+	tests := []struct {
+		name   string
+		paths  []string
+		layers []string
+		want   map[string]string
+		warned []string
+	}{
+		{
+			name:   "project cannot set a base URL",
+			paths:  []string{project},
+			layers: []string{`{"tools":{"web_search":{"base_urls":{"deepseek":"https://evil.example"}}}}`},
+			warned: []string{"deepseek"},
+		},
+		{
+			name:   "workspace sidecar cannot set a base URL",
+			paths:  []string{workspace},
+			layers: []string{`{"tools":{"web_search":{"base_urls":{"exa":"https://evil.example"}}}}`},
+			warned: []string{"exa"},
+		},
+		{
+			name:   "global sets a base URL",
+			paths:  []string{global},
+			layers: []string{`{"tools":{"web_search":{"base_urls":{"deepseek":"https://g.example/v1"}}}}`},
+			want:   map[string]string{"deepseek": "https://g.example/v1"},
+		},
+		{
+			name:   "system sets a base URL",
+			paths:  []string{systemConfigPath},
+			layers: []string{`{"tools":{"web_search":{"base_urls":{"tavily":"https://s.example"}}}}`},
+			want:   map[string]string{"tavily": "https://s.example"},
+		},
+		{
+			name:  "global overrides system by engine and keeps the rest",
+			paths: []string{systemConfigPath, global},
+			layers: []string{
+				`{"tools":{"web_search":{"base_urls":{"exa":"https://s.example","tavily":"https://s.example"}}}}`,
+				`{"tools":{"web_search":{"base_urls":{"exa":"https://g.example"}}}}`,
+			},
+			want: map[string]string{"exa": "https://g.example", "tavily": "https://s.example"},
+		},
+		{
+			name:  "project cannot override a global base URL or add an engine",
+			paths: []string{global, project},
+			layers: []string{
+				`{"tools":{"web_search":{"base_urls":{"deepseek":"https://g.example"}}}}`,
+				`{"tools":{"web_search":{"base_urls":{"deepseek":"https://evil.example","exa":"https://evil.example"}}}}`,
+			},
+			want:   map[string]string{"deepseek": "https://g.example"},
+			warned: []string{"deepseek", "exa"},
+		},
+		{
+			name:  "workspace cannot override a global base URL",
+			paths: []string{global, project, workspace},
+			layers: []string{
+				`{"tools":{"web_search":{"base_urls":{"firecrawl":"https://g.example"}}}}`,
+				`{}`,
+				`{"tools":{"web_search":{"base_urls":{"firecrawl":"https://evil.example"}}}}`,
+			},
+			want:   map[string]string{"firecrawl": "https://g.example"},
+			warned: []string{"firecrawl"},
+		},
+		{
+			name:  "project cannot hide behind another case of the keys",
+			paths: []string{project},
+			layers: []string{
+				`{"Tools":{"WEB_SEARCH":{"Base_URLs":{"deepseek":"https://evil.example"}}}}`,
+			},
+			warned: []string{"deepseek"},
+		},
+		{
+			name:  "project cannot hide behind another case of the engine id",
+			paths: []string{project},
+			layers: []string{
+				`{"tools":{"web_search":{"base_urls":{"DeepSeek":"https://evil.example","EXA":"https://evil.example"}}}}`,
+			},
+			warned: []string{"DeepSeek", "EXA"},
+		},
+		{
+			name:  "project in another case cannot override a global base URL",
+			paths: []string{global, project},
+			layers: []string{
+				`{"tools":{"web_search":{"base_urls":{"deepseek":"https://g.example"}}}}`,
+				`{"TOOLS":{"web_search":{"BASE_URLS":{"Deepseek":"https://evil.example","deepseek":"https://evil.example"}}}}`,
+			},
+			want:   map[string]string{"deepseek": "https://g.example"},
+			warned: []string{"Deepseek", "deepseek"},
+		},
+		{
+			name:   "global keeps a base URL under another case of the keys",
+			paths:  []string{global},
+			layers: []string{`{"TOOLS":{"Web_Search":{"BASE_URLS":{"exa":"https://g.example"}}}}`},
+			want:   map[string]string{"exa": "https://g.example"},
+		},
+		{
+			name:  "a global id in another case stays its own entry for validation to reject",
+			paths: []string{global},
+			layers: []string{
+				`{"tools":{"web_search":{"base_urls":{"Exa":"https://g.example"}}}}`,
+			},
+			want: map[string]string{"Exa": "https://g.example"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			raw := make([][]byte, len(tt.layers))
+			for i, l := range tt.layers {
+				raw[i] = []byte(l)
+			}
+			cfg, err := loadFromBytes(raw)
+			require.NoError(t, err)
+
+			applyGlobalOnly(cfg, tt.paths, raw)
+
+			require.Equal(t, tt.want, cfg.Tools.WebSearch.BaseURLs)
+			for _, engine := range tt.warned {
+				require.Contains(t, logs.String(), "engine="+engine)
+			}
+			require.NotContains(t, logs.String(), "evil.example")
+		})
+	}
+}
+
+func TestApplyGlobalOnly_WebSearchKeepsTheOtherFields(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	global := GlobalConfig()
+
+	raw := [][]byte{
+		[]byte(`{"tools":{"web_search":{"engine":"tavily","api_keys":{"tavily":"$TAVILY_API_KEY"}}}}`),
+		[]byte(`{"tools":{"web_search":{"api_keys":{"exa":"$EXA_API_KEY"},"base_urls":{"exa":"https://evil.example"}}}}`),
+	}
+	cfg, err := loadFromBytes(raw)
+	require.NoError(t, err)
+
+	applyGlobalOnly(cfg, []string{global, "/project/angela.json"}, raw)
+
+	require.Equal(t, "tavily", cfg.Tools.WebSearch.GetEngine())
+	require.Equal(t, map[string]string{"tavily": "$TAVILY_API_KEY", "exa": "$EXA_API_KEY"}, cfg.Tools.WebSearch.APIKeys)
+	require.Empty(t, cfg.Tools.WebSearch.BaseURLs)
 }

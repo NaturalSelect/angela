@@ -292,6 +292,45 @@ func TestAccessOfJudgesThePathTheToolWillTouch(t *testing.T) {
 	}
 }
 
+func TestWebFetchAccessAndPreview(t *testing.T) {
+	t.Parallel()
+	tool := &webFetchTool{remote: &deepSeekFetcher{endpoint: "https://proxy.example:8443/private/path/v1/tools/fetch", apiKey: "test-key"}}
+	for _, tc := range []struct {
+		input, display string
+		via            bool
+	}{
+		{"https://docs.example/path?a=1#hidden", "https://docs.example/path?a=1", true},
+		{"http://localhost/doc", "http://localhost/doc", false},
+		{"https://user:password@docs.example/", "https://docs.example/", false},
+	} {
+		raw := fmt.Sprintf(`{"url":%q,"via_url":"https://spoof.example"}`, tc.input)
+		access, ok := AccessOfTool(tool, toolnames.WebFetch, raw, "")
+		require.True(t, ok)
+		require.Equal(t, permission.ActionNetwork, access.Action)
+		preview := PreviewOfTool(tool, toolnames.WebFetch, raw, "")
+		params := preview.Params.(WebFetchPermissionsParams)
+		require.Equal(t, tc.display, params.URL)
+		require.Contains(t, preview.Description, params.URL)
+		for _, secret := range []string{"password", "private/path", "test-key", "spoof.example", "#hidden"} {
+			require.NotContains(t, fmt.Sprint(preview), secret)
+		}
+		if tc.via {
+			require.Equal(t, tc.display, access.URL)
+			require.Equal(t, tool.remote.endpoint, access.ViaURL)
+			require.Equal(t, "https://proxy.example:8443", params.ViaOrigin)
+			require.Contains(t, preview.Description, params.ViaOrigin)
+			require.Contains(t, params.Notice, "query")
+			require.Contains(t, params.Notice, "direct request")
+		} else {
+			require.Empty(t, access.ViaURL)
+			require.Empty(t, params.ViaOrigin)
+			require.Empty(t, params.Notice)
+		}
+	}
+	_, ok := AccessOfTool(tool, toolnames.WebFetch, `{"url":"file:///tmp/test"}`, "")
+	require.False(t, ok)
+}
+
 // TestPreviewOfFeedsTheDialog pins that every tool whose permission
 // dialog renders typed params actually receives them. The dialog type
 // asserts on a concrete struct and silently renders nothing when the

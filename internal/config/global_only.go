@@ -27,6 +27,7 @@ type globalOnlyProbe struct {
 		WebSearch struct {
 			BaseURLs map[string]string `json:"base_urls"`
 		} `json:"web_search"`
+		WebFetch ToolWebFetch `json:"web_fetch"`
 	} `json:"tools"`
 }
 
@@ -34,6 +35,7 @@ type globalOnlyProbe struct {
 func applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
 	trustedEnv := map[string]string{}
 	trustedBaseURLs := map[string]string{}
+	var trustedFetch ToolWebFetch
 	for i, layer := range layers {
 		path := paths[i]
 		trusted := trustedConfigLayer(path)
@@ -63,6 +65,21 @@ func applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
 				slog.Warn("Ignoring web search base URL outside the system and global config", "engine", engine, "path", path)
 			}
 		}
+
+		fetch := probe.Tools.WebFetch
+		fetchField := func(name string, value, previous *string) *string {
+			if value == nil {
+				return previous
+			}
+			if !trusted {
+				slog.Warn("Ignoring web fetch setting outside the system and global config", "field", name, "path", path)
+				return previous
+			}
+			return value
+		}
+		trustedFetch.Engine = fetchField("engine", fetch.Engine, trustedFetch.Engine)
+		trustedFetch.BaseURL = fetchField("base_url", fetch.BaseURL, trustedFetch.BaseURL)
+		trustedFetch.APIKey = fetchField("api_key", fetch.APIKey, trustedFetch.APIKey)
 	}
 
 	// NOTE: Rebuilt from the trusted layers alone, so no spelling an untrusted layer used can survive the merge.
@@ -82,4 +99,5 @@ func applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
 	if len(trustedBaseURLs) > 0 {
 		cfg.Tools.WebSearch.BaseURLs = trustedBaseURLs
 	}
+	cfg.Tools.WebFetch = trustedFetch
 }

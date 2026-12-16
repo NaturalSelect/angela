@@ -976,7 +976,11 @@ func (p *Permissions) renderWebFetchContent(width int) string {
 		return ""
 	}
 
-	return p.renderContentPanel(params.URL, width)
+	content := params.URL
+	if params.ViaOrigin != "" {
+		content = fmt.Sprintf("DeepSeek Fetch via %s\n%s\nTarget: %s", params.ViaOrigin, params.Notice, params.URL)
+	}
+	return p.renderContentPanel(content, width)
 }
 
 func (p *Permissions) renderWebSearchContent(width int) string {

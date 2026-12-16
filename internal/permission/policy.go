@@ -264,21 +264,26 @@ func (p *Policy) Evaluate(access Access, cwd string) Verdict {
 	switch {
 	case access.Action == ActionExecute && access.Command != "":
 		return p.evaluateCommand(access, cwd)
-	case access.Action == ActionNetwork && access.Path != "":
-		return p.evaluateLanding(access, cwd)
+	case access.Action == ActionNetwork && (access.Path != "" || access.ViaURL != ""):
+		return p.evaluateNetwork(access, cwd)
 	default:
 		return p.evaluateOne(access, cwd)
 	}
 }
 
-// evaluateLanding judges a network access that lands on disk as the two
-// things it is: a request to the URL and a write to the file. An allow
-// must cover both, so a rule opening a domain cannot also hand out the
-// filesystem.
-func (p *Policy) evaluateLanding(access Access, cwd string) Verdict {
-	legs := []Verdict{
-		p.evaluateOne(access, cwd),
-		p.evaluateOne(landingAccess(access), cwd),
+func (p *Policy) evaluateNetwork(access Access, cwd string) Verdict {
+	legs := []Verdict{p.evaluateOne(access, cwd)}
+	if access.Path != "" {
+		legs = append(legs, p.evaluateOne(landingAccess(access), cwd))
+	}
+	if access.ViaURL != "" {
+		service := Access{Tool: access.Tool, Action: ActionNetwork, URL: access.ViaURL}
+		v := p.evaluateOne(service, cwd)
+		if v.Matched {
+			// NOTE: The matching pattern can contain a private proxy path.
+			v.Reason = fmt.Sprintf("permission policy: %s rule on the fetch service", v.Action)
+		}
+		legs = append(legs, v)
 	}
 
 	if v, ok := firstWithAction(legs, RuleDeny); ok {
@@ -294,7 +299,7 @@ func (p *Policy) evaluateLanding(access Access, cwd string) Verdict {
 	}
 	return Verdict{
 		Action:  RuleAllow,
-		Reason:  "both the request and the file it writes match an allow rule",
+		Reason:  "all parts of the network request match an allow rule",
 		Matched: true,
 	}
 }
@@ -567,7 +572,7 @@ func domainMatches(pattern, rawURL string) bool {
 		return false
 	}
 
-	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	host := networkHost(parsed)
 	if host == "" {
 		return false
 	}

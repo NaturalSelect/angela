@@ -106,7 +106,8 @@ type Access struct {
 	// Command is the shell command for ActionExecute.
 	Command string
 	// URL is the target for ActionNetwork.
-	URL string
+	URL    string
+	ViaURL string
 	// Server is the MCP server name for ActionMCP.
 	Server string
 	// MCPTool is the bare tool name on the MCP server.

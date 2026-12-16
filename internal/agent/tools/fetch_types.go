@@ -10,7 +10,9 @@ type WebFetchParams struct {
 
 // WebFetchPermissionsParams defines the permission parameters for the web_fetch tool.
 type WebFetchPermissionsParams struct {
-	URL string `json:"url"`
+	URL       string `json:"url"`
+	ViaOrigin string `json:"via_origin,omitempty"`
+	Notice    string `json:"notice,omitempty"`
 }
 
 // WebSearchParams defines the parameters for the web_search tool.

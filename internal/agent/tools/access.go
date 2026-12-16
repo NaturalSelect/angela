@@ -3,6 +3,7 @@ package tools
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 
@@ -51,7 +52,21 @@ func AccessOfTool(tool fantasy.AgentTool, toolName, rawInput, workingDir string)
 			MCPTool: id.MCPToolName(),
 		}, true
 	}
-	return AccessOf(toolName, rawInput, workingDir)
+	access, ok := AccessOf(toolName, rawInput, workingDir)
+	if fetch, isFetch := tool.(*webFetchTool); isFetch && ok {
+		if toolName != toolnames.WebFetch {
+			return permission.Access{}, false
+		}
+		route, err := fetch.routeFor(access.URL)
+		if err != nil {
+			return permission.Access{}, false
+		}
+		access.URL = route.target
+		if route.via != nil {
+			access.ViaURL = route.via.endpoint
+		}
+	}
+	return access, ok
 }
 
 // PreviewOfTool describes a call for the approval dialog, naming a
@@ -66,7 +81,26 @@ func PreviewOfTool(tool fantasy.AgentTool, toolName, rawInput, workingDir string
 			Params: rawInput,
 		}
 	}
+	if _, ok := tool.(*webFetchTool); ok {
+		access, valid := AccessOfTool(tool, toolName, rawInput, workingDir)
+		if !valid {
+			return permission.Preview{}
+		}
+		return webFetchPreview(access.URL, access.ViaURL)
+	}
 	return PreviewOf(toolName, rawInput, workingDir)
+}
+
+func webFetchPreview(target, via string) permission.Preview {
+	params := WebFetchPermissionsParams{URL: displayFetchURL(target)}
+	description := "Fetch content from URL: " + params.URL
+	if via != "" {
+		endpoint, _ := url.Parse(via)
+		params.ViaOrigin = endpoint.Scheme + "://" + endpoint.Host
+		params.Notice = "The full query is forwarded. A temporary failure may trigger a direct request."
+		description = fmt.Sprintf("Fetch via DeepSeek at %s. %s Target: %s", params.ViaOrigin, params.Notice, params.URL)
+	}
+	return permission.Preview{Description: description, Params: params}
 }
 
 // AccessOf maps a tool call to the access it requests. It is the only
@@ -426,10 +460,7 @@ func PreviewOf(toolName, rawInput, workingDir string) permission.Preview {
 
 	case toolnames.WebFetch:
 		if p, ok := decodeInput[WebFetchParams](rawInput); ok {
-			return permission.Preview{
-				Description: "Fetch content from URL: " + p.URL,
-				Params:      WebFetchPermissionsParams(p),
-			}
+			return webFetchPreview(p.URL, "")
 		}
 
 	case toolnames.WebSearch:

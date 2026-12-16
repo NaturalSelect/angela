@@ -1051,6 +1051,7 @@ type Tools struct {
 	Read      ToolRead      `json:"read,omitzero"`
 	Image     ToolImage     `json:"image,omitzero"`
 	WebSearch ToolWebSearch `json:"web_search,omitzero"`
+	WebFetch  ToolWebFetch  `json:"web_fetch,omitzero"`
 }
 
 type ToolLs struct {
@@ -1136,6 +1137,28 @@ func (t ToolWebSearch) GetEngine() string {
 // GetTimeout returns the user-defined fallback chain timeout or the default.
 func (t ToolWebSearch) GetTimeout() time.Duration {
 	return ptrValOr(t.Timeout, 30*time.Second)
+}
+
+type ToolWebFetch struct {
+	Engine  *string `json:"engine,omitempty" jsonschema:"description=Web fetch engine. Only the system and global config may set it\\, and project and workspace values are ignored.,enum=direct,enum=deepseek,default=direct"`
+	BaseURL *string `json:"base_url,omitempty" jsonschema:"description=DeepSeek fetch API base URL override: an absolute http or https URL with an optional path prefix\\, or a single $VAR or ${VAR} reference read from the environment Angela started with. Unset uses the official URL; an empty or invalid value is an error. A URL may not carry credentials\\, a query or a fragment."`
+	APIKey  *string `json:"api_key,omitempty" jsonschema:"description=DeepSeek fetch API key\\, supporting $VAR expansion from the environment Angela started with. When unset\\, DEEPSEEK_FETCH_API_KEY is used."`
+
+	// NOTE: Keep expanded values out of config writes.
+	resolvedBaseURL string
+	resolvedAPIKey  string
+}
+
+func (t ToolWebFetch) GetEngine() string {
+	return ptrValOr(t.Engine, "direct")
+}
+
+// NOTE: Only an omitted base URL selects the official service.
+func (t ToolWebFetch) DeepSeek() (baseURL, apiKey string, enabled bool) {
+	if t.GetEngine() != "deepseek" {
+		return "", "", false
+	}
+	return t.resolvedBaseURL, t.resolvedAPIKey, true
 }
 
 // HookConfig defines a user-configured shell command that fires on a hook

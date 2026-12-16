@@ -3,15 +3,89 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPermissionedWebFetchUsesApprovedService(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("ANGELA_TEST_FETCH_BASE", "https://proxy.example/private/")
+	t.Setenv("ANGELA_TEST_FETCH_KEY", "test-key")
+	const global = `{"tools":{"web_fetch":{"engine":"deepseek","base_url":"$TEST_FETCH_BASE","api_key":"$TEST_FETCH_KEY"}}}`
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(global), 0o600))
+	dir := t.TempDir()
+	store, err := config.Load(dir, t.TempDir(), false)
+	require.NoError(t, err)
+	var requests []string
+	client := &http.Client{Transport: searchTransport(func(req *http.Request) (int, string) {
+		requests = append(requests, req.Method+" "+req.URL.String())
+		return 200, `{"content":"approved page"}`
+	})}
+	inner := tools.NewWebFetchTool(dir, client, store.Config().Tools.WebFetch)
+	call := fantasy.ToolCall{ID: "fetch", Name: toolnames.WebFetch, Input: `{"url":"https://docs.example/path?q=1#ignored"}`}
+	for _, host := range []string{"docs.example", "proxy.example"} {
+		policy, err := permission.CompilePolicy([]permission.Rule{{Action: permission.RuleDeny, Tool: "network", Pattern: host, Mode: permission.PatternDomain}}, nil, permission.PromptAsk)
+		require.NoError(t, err)
+		svc := permission.NewPermissionService(dir, permission.ModeYolo, policy)
+		resp, err := newPermissionedTool(inner, svc, dir, nil).Run(sessionCtx(t.Context()), call)
+		require.NoError(t, err)
+		require.True(t, resp.IsError)
+		require.Empty(t, requests)
+	}
+	ctx, cancel := context.WithTimeout(sessionCtx(t.Context()), 5*time.Second)
+	defer cancel()
+	svc := permission.NewPermissionService(dir, permission.ModeManual, nil)
+	gated := newPermissionedTool(inner, svc, dir, nil)
+	events := svc.Subscribe(ctx)
+	type result struct {
+		resp fantasy.ToolResponse
+		err  error
+	}
+	done := make(chan result, 1)
+	for _, approve := range []bool{false, true} {
+		go func() {
+			resp, err := gated.Run(ctx, call)
+			done <- result{resp, err}
+		}()
+		select {
+		case event := <-events:
+			prompt := event.Payload
+			require.Contains(t, prompt.Description, "https://proxy.example")
+			require.Contains(t, prompt.Description, "https://docs.example/path?q=1")
+			require.NotContains(t, prompt.Description, "private")
+			require.Empty(t, requests)
+			if approve {
+				require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(`{}`), 0o600))
+				require.NoError(t, store.ReloadFromDisk(ctx))
+				require.True(t, svc.Grant(prompt))
+			} else {
+				require.True(t, svc.Deny(prompt))
+			}
+		case <-done:
+			t.Fatal("expected a permission prompt")
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		got := <-done
+		require.NoError(t, got.err)
+		require.Equal(t, !approve, got.resp.IsError)
+		if !approve {
+			require.Empty(t, requests)
+		}
+	}
+	require.Equal(t, []string{"POST https://proxy.example/private/v1/tools/fetch"}, requests)
+}
 
 func bashCall(t *testing.T, command string) fantasy.ToolCall {
 	t.Helper()

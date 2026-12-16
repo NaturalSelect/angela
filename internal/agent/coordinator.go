@@ -652,6 +652,7 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 	}
 
 	pageClient := browserhttp.NewClient(browserhttp.Options{})
+	fetchConfig := c.cfg.Config()
 	downloadClient := browserhttp.NewClient(browserhttp.Options{Timeout: tools.DownloadHTTPTimeout})
 
 	webSearchRouter, err := c.newWebSearchRouter(pageClient)
@@ -678,7 +679,7 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		tools.NewEditTool(c.lspManager, c.history, c.filetracker, c.fileLocks, c.cfg.WorkingDir()),
 		tools.NewMultiEditTool(c.lspManager, c.history, c.filetracker, c.fileLocks, c.cfg.WorkingDir()),
 		tools.NewFetchTool(c.cfg.WorkingDir(), pageClient),
-		tools.NewWebFetchTool(filepath.Join(c.cfg.Config().Options.DataDirectory, scratch.WebFetchDir), pageClient),
+		tools.NewWebFetchTool(filepath.Join(fetchConfig.Options.DataDirectory, scratch.WebFetchDir), pageClient, fetchConfig.Tools.WebFetch),
 		tools.NewWebSearchTool(webSearchRouter),
 		tools.NewMultiSearchTool(webSearchRouter),
 		tools.NewGlobTool(c.cfg.WorkingDir(), c.cfg.Config().Tools.Glob),

@@ -112,6 +112,9 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 	if err := cfg.Tools.WebSearch.resolveBaseURLs(baseEnv); err != nil {
 		return configLayers{}, fmt.Errorf("invalid web search configuration: %w", err)
 	}
+	if err := cfg.Tools.WebFetch.resolve(baseEnv); err != nil {
+		return configLayers{}, fmt.Errorf("invalid web fetch configuration: %w", err)
+	}
 
 	if !isInsideWorktree() {
 		const depth = 2

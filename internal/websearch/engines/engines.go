@@ -55,11 +55,7 @@ func (opts Options) restTarget(id, defaultBaseURL, path string) (string, *http.C
 	}
 
 	// NOTE: Only the configured proxy is trusted to receive the key.
-	client := *opts.HTTPClient
-	client.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	return strings.TrimRight(baseURL, "/") + path, &client
+	return strings.TrimRight(baseURL, "/") + path, browserhttp.WithoutRedirects(opts.HTTPClient)
 }
 
 // namedTierLetter maps websearch.ApproximateTier's output to the

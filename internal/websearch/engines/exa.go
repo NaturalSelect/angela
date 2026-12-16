@@ -9,16 +9,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/NaturalSelect/angela/internal/websearch"
-)
-
-// exaMCPEndpoint and exaRESTEndpoint are package vars so tests can
-// point them at a local httptest server.
-var (
-	exaMCPEndpoint  = "https://mcp.exa.ai/mcp"
-	exaRESTEndpoint = "https://api.exa.ai/search"
 )
 
 type exaEngine struct {
@@ -29,12 +21,12 @@ type exaEngine struct {
 }
 
 func newExaEngine(opts Options) *exaEngine {
-	return &exaEngine{
-		client:       opts.HTTPClient,
-		apiKey:       opts.APIKeys["exa"],
-		mcpEndpoint:  exaMCPEndpoint,
-		restEndpoint: exaRESTEndpoint,
+	key := opts.APIKeys["exa"]
+	if key == "" {
+		return &exaEngine{client: opts.HTTPClient, mcpEndpoint: "https://mcp.exa.ai/mcp"}
 	}
+	endpoint, client := opts.restTarget("exa", "https://api.exa.ai", "/search")
+	return &exaEngine{client: client, apiKey: key, restEndpoint: endpoint}
 }
 
 func (e *exaEngine) ID() string { return "exa" }
@@ -213,7 +205,7 @@ func (e *exaEngine) searchREST(ctx context.Context, req websearch.Request) ([]we
 		if !req.TimeRange.After.IsZero() {
 			body["startPublishedDate"] = req.TimeRange.After.Format("2006-01-02")
 		} else {
-			body["startPublishedDate"] = isoDaysAgo(req.TimeRange.Days)
+			body["startPublishedDate"] = daysAgoUTC(req.TimeRange.Days).Format("2006-01-02T15:04:05.000Z")
 		}
 	}
 
@@ -260,11 +252,4 @@ func (e *exaEngine) searchREST(ctx context.Context, req websearch.Request) ([]we
 		})
 	}
 	return sources, nil
-}
-
-// isoDaysAgo renders "days ago from now" the way Exa's
-// startPublishedDate parameter expects: a millisecond-precision UTC
-// timestamp.
-func isoDaysAgo(days float64) string {
-	return time.Now().UTC().Add(-time.Duration(days * float64(24*time.Hour))).Format("2006-01-02T15:04:05.000Z")
 }

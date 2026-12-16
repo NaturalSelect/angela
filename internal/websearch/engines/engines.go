@@ -5,6 +5,7 @@ package engines
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/NaturalSelect/angela/internal/browserhttp"
@@ -20,7 +21,8 @@ type Options struct {
 	// ($VAR expansion and env-var fallback both happen upstream of
 	// this package). Absent/empty means "no key" — most engines below
 	// have a keyless mode for that case.
-	APIKeys map[string]string
+	APIKeys  map[string]string
+	BaseURLs map[string]string
 	// BingMarket is the market/locale for Bing results, e.g. "en-US".
 	// Empty uses "en-US".
 	BingMarket string
@@ -28,13 +30,7 @@ type Options struct {
 	SearxngInstances []string
 }
 
-// Default returns the built-in engines in a fixed order: bing, ddg, exa,
-// ddg-lite, anysearch, tavily, firecrawl, searxng.
-//
-// NOTE: The order is load-bearing. It is the fallback chain for a
-// single search and its first three entries are the multi-engine
-// default, so those three must not share a backend (ddg-lite is a
-// second DuckDuckGo frontend and therefore sits after them).
+// NOTE: MultiSearch takes the first three, so keep their backends distinct.
 func Default(opts Options) []websearch.Engine {
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = browserhttp.NewClient(browserhttp.Options{})
@@ -48,7 +44,22 @@ func Default(opts Options) []websearch.Engine {
 		newTavilyEngine(opts),
 		newFirecrawlEngine(opts),
 		newSearxngEngine(opts),
+		newDeepSeekEngine(opts),
 	}
+}
+
+func (opts Options) restTarget(id, defaultBaseURL, path string) (string, *http.Client) {
+	baseURL, ok := opts.BaseURLs[id]
+	if !ok {
+		return defaultBaseURL + path, opts.HTTPClient
+	}
+
+	// NOTE: Only the configured proxy is trusted to receive the key.
+	client := *opts.HTTPClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return strings.TrimRight(baseURL, "/") + path, &client
 }
 
 // namedTierLetter maps websearch.ApproximateTier's output to the
@@ -59,6 +70,10 @@ var namedTierLetter = map[string]string{
 	"week":  "w",
 	"month": "m",
 	"year":  "y",
+}
+
+func daysAgoUTC(days float64) time.Time {
+	return time.Now().UTC().Add(-time.Duration(days * float64(24*time.Hour)))
 }
 
 // tierDays returns the day count used to approximate a TimeRange to a

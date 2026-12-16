@@ -111,11 +111,32 @@ rather than aborting the load.
 | `glob.timeout`  | int  | 30s     | Timeout for a `glob` tool call            |
 | `read.max_image_size` | int | `204800` | Largest image file in bytes the `read` tool returns (200KB) |
 | `image.timeout` | int  | 10m     | Timeout for an `ImageGenerate`/`ImageEdit` call |
-| `web_search.engine` | string | `bing` | Engine tried first by `WebSearch`/`MultiSearch`; the rest serve as fallback. Engine ids: `bing`, `ddg`, `ddg-lite`, `exa`, `tavily`, `firecrawl`, `anysearch`, `searxng`. An unknown id falls back to `bing` |
+| `web_search.engine` | string | `bing` | Preferred `WebSearch` engine. Fallback order: `bing`, `ddg`, `exa`, `ddg-lite`, `anysearch`, `tavily`, `firecrawl`, `searxng`, `deepseek`. Time filters prioritize engines that support them. Unknown ids fall back to `bing`. `MultiSearch` uses the first three unless given explicit `engines` |
 | `web_search.timeout` | int | 30s | Total time budget for the whole fallback chain |
-| `web_search.api_keys` | object | — | Map of engine id to API key; `$VAR`/`${VAR}` expand but `$(cmd)` does not. Unset keys fall back to `EXA_API_KEY`, `TAVILY_API_KEY`, `FIRECRAWL_API_KEY`, `ANYSEARCH_API_KEY` |
+| `web_search.api_keys` | object | — | Map of engine id to API key; `$VAR`/`${VAR}` expand but `$(cmd)` does not. Unset keys fall back to `EXA_API_KEY`, `TAVILY_API_KEY`, `FIRECRAWL_API_KEY`, `ANYSEARCH_API_KEY`, `DEEPSEEK_SEARCH_API_KEY` |
+| `web_search.base_urls` | object | official endpoints | System or global only. Map an engine id to an HTTP(S) base URL with optional path prefix, or a whole `$VAR`/`${VAR}` reference. Project and workspace overrides are ignored |
 | `web_search.bing_market` | string | `en-US` | Market/locale for Bing results |
 | `web_search.searxng_instances` | array | built-in public list | SearXNG instance URLs tried in order |
+
+DeepSeek requires a search key, independent of `DEEPSEEK_API_KEY` and the
+chat provider. Without one Angela skips the engine. With a key even fallback
+queries can reach the service and incur charges. `MultiSearch` can select it
+with `"engines": ["deepseek"]`.
+
+For a proxy, prefer trusted HTTPS and set only the prefix in `base_urls`.
+Omit the entry for the official service. No user information, query, fragment
+or `$(cmd)` is allowed. URL variables must be referenced explicitly and come
+from the environment before config `env` is applied, including on reload.
+Restart to change that environment. Missing variables and invalid URLs fail
+configuration loading. Custom endpoints do not follow redirects.
+
+| Engine | Appended path |
+| ------ | ------------- |
+| `deepseek` | `/v1/tools/search` |
+| `exa` | `/search` with a key only. Keyless MCP is unchanged |
+| `tavily` | `/search` |
+| `anysearch` | `/v1/search` |
+| `firecrawl` | `/v2/search` |
 
 The four timeouts are Go durations serialized as **integer nanoseconds** in
 JSON: `10000000000` is 10 seconds. `read.max_image_size` is a plain byte count:
@@ -133,7 +154,11 @@ unbounded walk of a non-project directory.
     "grep": { "timeout": 10000000000 },
     "read": { "max_image_size": 1048576 },
     "image": { "timeout": 900000000000 },
-    "web_search": { "engine": "tavily", "api_keys": { "tavily": "$TAVILY_API_KEY" } }
+    "web_search": {
+      "engine": "deepseek",
+      "api_keys": { "deepseek": "$DEEPSEEK_SEARCH_API_KEY" },
+      "base_urls": { "deepseek": "$DEEPSEEK_SEARCH_BASE_URL" }
+    }
   }
 }
 ```

@@ -10,10 +10,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/websearch"
 )
 
-// tavilyEndpoint is a package var so tests can point it at a local
-// httptest server.
-var tavilyEndpoint = "https://api.tavily.com/search"
-
 type tavilyEngine struct {
 	client   *http.Client
 	apiKey   string
@@ -21,7 +17,8 @@ type tavilyEngine struct {
 }
 
 func newTavilyEngine(opts Options) *tavilyEngine {
-	return &tavilyEngine{client: opts.HTTPClient, apiKey: opts.APIKeys["tavily"], endpoint: tavilyEndpoint}
+	endpoint, client := opts.restTarget("tavily", "https://api.tavily.com", "/search")
+	return &tavilyEngine{client: client, apiKey: opts.APIKeys["tavily"], endpoint: endpoint}
 }
 
 func (e *tavilyEngine) ID() string { return "tavily" }

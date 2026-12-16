@@ -11,10 +11,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/websearch"
 )
 
-// firecrawlEndpoint is a package var so tests can point it at a local
-// httptest server.
-var firecrawlEndpoint = "https://api.firecrawl.dev/v2/search"
-
 // firecrawlTierTBS maps a named tier to Firecrawl's Google-style tbs
 // query-time filter for a fixed recent window.
 var firecrawlTierTBS = map[string]string{
@@ -31,7 +27,8 @@ type firecrawlEngine struct {
 }
 
 func newFirecrawlEngine(opts Options) *firecrawlEngine {
-	return &firecrawlEngine{client: opts.HTTPClient, apiKey: opts.APIKeys["firecrawl"], endpoint: firecrawlEndpoint}
+	endpoint, client := opts.restTarget("firecrawl", "https://api.firecrawl.dev", "/v2/search")
+	return &firecrawlEngine{client: client, apiKey: opts.APIKeys["firecrawl"], endpoint: endpoint}
 }
 
 func (e *firecrawlEngine) ID() string { return "firecrawl" }

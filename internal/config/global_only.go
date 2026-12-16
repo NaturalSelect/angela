@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -21,12 +22,18 @@ func isGlobalOnlyEnv(name string) bool {
 
 // NOTE: Decoded like the loader decodes a layer, so a spelling the loader accepts, such as ENV for env, cannot slip past a lookup on exact keys.
 type globalOnlyProbe struct {
-	Env map[string]string `json:"env"`
+	Env   map[string]string `json:"env"`
+	Tools struct {
+		WebSearch struct {
+			BaseURLs map[string]string `json:"base_urls"`
+		} `json:"web_search"`
+	} `json:"tools"`
 }
 
 // NOTE: A project config is untrusted and could aim the engine at another host or move the global config, so only trusted layers set a global-only variable. Run it before applyEnv. The workspace sidecar is untrusted here because a repository can ship it.
 func applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
 	trustedEnv := map[string]string{}
+	trustedBaseURLs := map[string]string{}
 	for i, layer := range layers {
 		path := paths[i]
 		trusted := trustedConfigLayer(path)
@@ -47,6 +54,15 @@ func applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
 				slog.Warn("Ignoring env var outside the system and global config", "key", name, "path", path)
 			}
 		}
+
+		baseURLs := probe.Tools.WebSearch.BaseURLs
+		for _, engine := range slices.Sorted(maps.Keys(baseURLs)) {
+			if trusted {
+				trustedBaseURLs[engine] = baseURLs[engine]
+			} else {
+				slog.Warn("Ignoring web search base URL outside the system and global config", "engine", engine, "path", path)
+			}
+		}
 	}
 
 	// NOTE: Rebuilt from the trusted layers alone, so no spelling an untrusted layer used can survive the merge.
@@ -60,5 +76,10 @@ func applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
 			cfg.Env = map[string]string{}
 		}
 		cfg.Env[name] = value
+	}
+
+	cfg.Tools.WebSearch.BaseURLs = nil
+	if len(trustedBaseURLs) > 0 {
+		cfg.Tools.WebSearch.BaseURLs = trustedBaseURLs
 	}
 }

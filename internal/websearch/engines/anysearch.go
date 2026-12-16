@@ -12,10 +12,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/websearch"
 )
 
-// anysearchEndpoint is a package var so tests can point it at a local
-// httptest server.
-var anysearchEndpoint = "https://api.anysearch.com/v1/search"
-
 type anysearchEngine struct {
 	client   *http.Client
 	apiKey   string
@@ -23,7 +19,8 @@ type anysearchEngine struct {
 }
 
 func newAnysearchEngine(opts Options) *anysearchEngine {
-	return &anysearchEngine{client: opts.HTTPClient, apiKey: opts.APIKeys["anysearch"], endpoint: anysearchEndpoint}
+	endpoint, client := opts.restTarget("anysearch", "https://api.anysearch.com", "/v1/search")
+	return &anysearchEngine{client: client, apiKey: opts.APIKeys["anysearch"], endpoint: endpoint}
 }
 
 func (e *anysearchEngine) ID() string { return "anysearch" }

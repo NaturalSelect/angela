@@ -38,6 +38,9 @@ func TestAnysearchEngine_RetriesAnonymouslyAfter401(t *testing.T) {
 	t.Parallel()
 	var authHeaders []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/proxy/v1/search" {
+			t.Errorf("unexpected request path: %s", r.URL.Path)
+		}
 		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
 		if r.Header.Get("Authorization") != "" {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -48,7 +51,11 @@ func TestAnysearchEngine_RetriesAnonymouslyAfter401(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	e := &anysearchEngine{client: http.DefaultClient, endpoint: srv.URL, apiKey: "bad-key"}
+	e := newAnysearchEngine(Options{
+		HTTPClient: srv.Client(),
+		BaseURLs:   map[string]string{"anysearch": srv.URL + "/proxy/"},
+		APIKeys:    map[string]string{"anysearch": "bad-key"},
+	})
 	sources, err := e.Search(context.Background(), websearch.Request{Query: "golang"})
 	require.NoError(t, err)
 	require.Len(t, sources, 1)

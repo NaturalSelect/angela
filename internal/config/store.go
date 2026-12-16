@@ -135,6 +135,7 @@ type ConfigStore struct {
 	config             *Config
 	workingDir         string
 	debug              bool // Debug flag passed to Load, reapplied on reload.
+	baseEnv            envSnapshot
 	resolver           VariableResolver
 	envOnlyResolver    VariableResolver // env-var-only fallback for untrusted provider/MCP data fields; see dataFieldTrust
 	dataTrust          *dataFieldTrust
@@ -836,7 +837,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	if cur := s.Config(); cur != nil && cur.Options != nil {
 		dataDir = cur.Options.DataDirectory
 	}
-	loaded, err := loadConfigLayers(ctx, s.workingDir, dataDir, s.globalDataPath, s.debug)
+	loaded, err := loadConfigLayers(ctx, s.workingDir, dataDir, s.globalDataPath, s.debug, s.baseEnv)
 	if err != nil {
 		return fmt.Errorf("failed to reload config: %w", err)
 	}

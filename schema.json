@@ -1397,6 +1397,13 @@
           },
           "type": "array",
           "description": "Self-hosted or public SearXNG instance URLs tried in order"
+        },
+        "base_urls": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Per-engine API base URL overrides keyed by engine id (deepseek, exa, tavily, anysearch, firecrawl). Only the system and global config may set it; project and workspace values are ignored. Each value is an absolute http or https URL with an optional path prefix, or a single $VAR or ${VAR} reference read from the environment Angela started with. A URL may not carry credentials, a query or a fragment."
         }
       },
       "additionalProperties": false,

@@ -46,7 +46,7 @@ type configLayers struct {
 	workspacePath string
 }
 
-func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath string, debug bool) (configLayers, error) {
+func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath string, debug bool, baseEnv env.Env) (configLayers, error) {
 	// Migrate deprecated disable_notifications before loading config.
 	migrateDisableNotifications()
 
@@ -109,6 +109,9 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 	if err := cfg.ValidateProviders(); err != nil {
 		return configLayers{}, fmt.Errorf("invalid provider configuration: %w", err)
 	}
+	if err := cfg.Tools.WebSearch.resolveBaseURLs(baseEnv); err != nil {
+		return configLayers{}, fmt.Errorf("invalid web search configuration: %w", err)
+	}
 
 	if !isInsideWorktree() {
 		const depth = 2
@@ -139,7 +142,9 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	ctx := context.Background()
 	globalDataPath := GlobalConfig()
-	loaded, err := loadConfigLayers(ctx, workingDir, dataDir, globalDataPath, debug)
+	// NOTE: Reuse this snapshot so project env cannot redirect keys on reload.
+	baseEnv := snapshotProcessEnv()
+	loaded, err := loadConfigLayers(ctx, workingDir, dataDir, globalDataPath, debug, baseEnv)
 	if err != nil {
 		return nil, err
 	}
@@ -148,6 +153,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 		config:         cfg,
 		workingDir:     workingDir,
 		debug:          debug,
+		baseEnv:        baseEnv,
 		globalDataPath: globalDataPath,
 		workspacePath:  loaded.workspacePath,
 		loadedPaths:    loaded.loadedPaths,
@@ -550,6 +556,16 @@ func envKey(key string) string {
 func (s envSnapshot) Get(key string) string { return env.NewFromMap(s).Get(envKey(key)) }
 func (s envSnapshot) Env() []string         { return env.NewFromMap(s).Env() }
 
+func snapshotProcessEnv() envSnapshot {
+	snapshot := envSnapshot{}
+	for _, pair := range os.Environ() {
+		if k, v, ok := strings.Cut(pair, "="); ok && k != "" {
+			snapshot[envKey(k)] = v
+		}
+	}
+	return snapshot
+}
+
 type envUpdate struct{ key, value string }
 
 func applyEnv(updates []envUpdate) {
@@ -564,12 +580,7 @@ func (c *Config) stageEnv() (env.Env, []envUpdate) {
 	if len(c.Env) == 0 {
 		return env.New(), nil
 	}
-	snapshot := envSnapshot{}
-	for _, pair := range os.Environ() {
-		if k, v, ok := strings.Cut(pair, "="); ok && k != "" {
-			snapshot[envKey(k)] = v
-		}
-	}
+	snapshot := snapshotProcessEnv()
 	updates := make([]envUpdate, 0, len(c.Env))
 	resolver := NewShellVariableResolver(snapshot)
 	for _, k := range slices.Sorted(maps.Keys(c.Env)) {

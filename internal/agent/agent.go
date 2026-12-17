@@ -923,6 +923,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	if err != nil {
 		return nil, fmt.Errorf("failed to get session: %w", err)
 	}
+	var matchSkills func() string
+	if startsFromUser {
+		matchSkills = call.Agent.skillRoute.start(genCtx, call.Prompt)
+	}
 	msgs, err := a.getSessionMessages(ctx, currentSession)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get session messages: %w", err)
@@ -1003,6 +1007,12 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		}
 		history = append(history, noticeMsg.ToAIMessage()...)
 	}
+
+	skillNotice, err := a.persistSkillMatch(genCtx, call.SessionID, matchSkills)
+	if err != nil {
+		return nil, err
+	}
+	history = append(history, skillNotice...)
 
 	// Add the user message to the session, after any reminders above
 	// so replay next turn sees them in the same order they were
@@ -1114,6 +1124,14 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				sentEditorNotice = notice
 			}
 			for _, queued := range fold {
+				if !queued.internal && !queued.noticeWake {
+					match := call.Agent.skillRoute.start(callContext, queued.Prompt)
+					notice, routeErr := a.persistSkillMatch(callContext, call.SessionID, match)
+					if routeErr != nil {
+						return callContext, prepared, routeErr
+					}
+					prepared.Messages = append(prepared.Messages, notice...)
+				}
 				userMessage, createErr := a.createUserMessage(callContext, queued)
 				if createErr != nil {
 					return callContext, prepared, createErr

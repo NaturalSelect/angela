@@ -48,6 +48,8 @@ func init() {
 	rootCmd.PersistentFlags().StringP("cwd", "c", "", "Current working directory")
 	rootCmd.PersistentFlags().StringP("data-dir", "D", "", "Custom angela data directory")
 	rootCmd.PersistentFlags().BoolP("debug", "d", false, "Debug")
+	rootCmd.PersistentFlags().Bool("no-skill-routing", false, "Use the original unfiltered skill catalog")
+	rootCmd.PersistentFlags().Bool("no-skill-decision", false, "Do not send skill matching requests to the decision model")
 	rootCmd.Flags().BoolP("help", "h", false, "Help")
 	// Persistent so `angela run` and other subcommands can see it too:
 	// the permission ladder now has no other way to skip a prompt a
@@ -409,6 +411,8 @@ type localWorkspaceOptions struct {
 	PermissionMode   permission.PermissionMode
 	YoloMerge        bool
 	NoVSCodeDiff     bool
+	NoSkillRouting   bool
+	NoSkillDecision  bool
 	VSCodeContext    bool
 	EnableImageTools *bool
 	CommitDiffRunes  *int
@@ -434,6 +438,8 @@ func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspa
 	debug, _ := cmd.Flags().GetBool("debug")
 	yoloMerge, _ := cmd.Flags().GetBool("yolo-merge")
 	noVSCodeDiff, _ := cmd.Flags().GetBool("no-vscode-diff")
+	noSkillRouting, _ := cmd.Flags().GetBool("no-skill-routing")
+	noSkillDecision, _ := cmd.Flags().GetBool("no-skill-decision")
 	channels, _ := cmd.Flags().GetStringSlice("channels")
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 	noDockerSandbox, _ := cmd.Flags().GetBool("no-docker-sandbox")
@@ -446,6 +452,8 @@ func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspa
 		PermissionMode:           permissionModeFromFlags(cmd),
 		YoloMerge:                yoloMerge,
 		NoVSCodeDiff:             noVSCodeDiff,
+		NoSkillRouting:           noSkillRouting,
+		NoSkillDecision:          noSkillDecision,
 		VSCodeContext:            vscodeContextFromFlags(cmd),
 		EnableImageTools:         enableImageToolsFlag(cmd),
 		CommitDiffRunes:          commitDiffRunesFlag(cmd),
@@ -495,6 +503,8 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (*workspac
 	overrides.NoDockerSandbox = o.NoDockerSandbox
 	overrides.YoloMerge = o.YoloMerge
 	overrides.NoVSCodeDiff = o.NoVSCodeDiff
+	overrides.NoSkillRouting = o.NoSkillRouting
+	overrides.NoSkillDecision = o.NoSkillDecision
 	overrides.VSCodeContext = o.VSCodeContext
 	overrides.EnableImageTools = o.EnableImageTools
 	overrides.SandboxAllowDockerSocket = o.SandboxAllowDockerSocket

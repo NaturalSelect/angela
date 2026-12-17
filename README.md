@@ -526,6 +526,38 @@ and it loads the matching skill (`angela-config`, `angela-mcp`,
 unit tests, and code walkthroughs. A skill with the same name in your own
 skill directories replaces the built-in one.
 
+### Contextual skill routing
+
+To filter the skill catalog locally for each user request, without sending
+anything to a separate model, set this in `angela.json`:
+
+```json
+{
+  "options": {
+    "skill_routing": { "enabled": true, "use_decision_model": false }
+  }
+}
+```
+
+Local selection ranks name and description terms and can return no matches.
+It is lexical, not a translator: a short follow-up or a request in another
+language can miss a skill. Explicit skill commands still work. The local
+index is shared until skills are reloaded. Each request's selected metadata
+is stored in its reminder instead of rewriting the system prefix; earlier
+reminders remain in history. This controls visibility, not file access.
+
+With no settings, the full catalog is preserved unless the `decision` slot
+is configured. **Configuring that slot enables routing and sends the current
+user text and eligible skill names and descriptions to the decision provider**
+for primary prompts using the catalog. A valid response selects from the
+whole eligible catalog, including zero matches. Errors and timeouts fall back
+to local selection. A reminder records the result before the user message.
+
+- `--no-skill-decision` or `options.skill_routing.use_decision_model: false`
+  keeps routing local.
+- `--no-skill-routing` or `options.skill_routing.enabled: false` restores
+  the full catalog and skips both local and remote matching.
+
 ## Environment Variables
 
 | Variable                              | Effect                                              |

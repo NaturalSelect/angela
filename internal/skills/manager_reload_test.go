@@ -56,6 +56,8 @@ func TestManager_ReloadPicksUpAddedAndRemovedSkills(t *testing.T) {
 	t.Cleanup(mgr.Shutdown)
 	require.Contains(t, activeNames(mgr), "alpha")
 	require.NotContains(t, activeNames(mgr), "beta")
+	before := mgr.Router()
+	require.Same(t, before, mgr.Router())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -69,6 +71,11 @@ func TestManager_ReloadPicksUpAddedAndRemovedSkills(t *testing.T) {
 
 	diff, err := mgr.Reload()
 	require.NoError(t, err)
+	require.NotSame(t, before, mgr.Router())
+	matched, err := mgr.Router().Select(t.Context(), "beta", nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, matched)
+	require.Equal(t, "beta", matched[0].Name)
 	require.Equal(t, []string{"beta"}, diff.Added)
 	require.Equal(t, []string{"alpha"}, diff.Removed)
 	require.Equal(t, diff.Before, diff.After)

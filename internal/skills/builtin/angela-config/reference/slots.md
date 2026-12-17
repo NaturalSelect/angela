@@ -24,8 +24,10 @@ with Angela:
   `typesafe` (default model `jev-latest`, default base URL
   `https://api.typesafe.ai`), with an `api_key`. Unlike every other agent,
   `decision` has no fallback to `main`: if the slot is not configured there is
-  no decision model and callers get an error. Infrastructure only: nothing in
-  Angela calls it yet.
+  no decision model and callers get an error. A configured slot enhances
+  skill routing by default, sending the user request and skill metadata to
+  the provider. Set `options.skill_routing.use_decision_model` to false to
+  keep selection local, or `options.skill_routing.enabled` to false to skip it.
 
 Any other slot name may be defined; it takes effect only when an agent's
 `slot` field names it. A slot is mostly a pure reference — thinking mode,

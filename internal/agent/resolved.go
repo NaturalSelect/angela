@@ -34,6 +34,7 @@ type resolvedAgent struct {
 	serverManagedContext bool
 
 	// NOTE: SystemPrompt is the whole system slot, MCP instructions included.
+	skillRoute           *skillRoute
 	SystemPrompt         string
 	SystemPromptPrefix   string
 	MaxTokens            int64
@@ -158,11 +159,10 @@ func (c *coordinator) resolveAgent(ctx context.Context, active config.ActiveAgen
 	if err != nil {
 		return resolvedAgent{}, err
 	}
-	systemPrompt, err := p.Build(ctx, model.Model.Provider(), model.Model.Model(), c.cfg)
+	systemPrompt, route, err := c.buildSkillPrompt(ctx, p, model, !isSubAgent)
 	if err != nil {
 		return resolvedAgent{}, err
 	}
-	systemPrompt = withMCPInstructions(systemPrompt, c.mcpClients)
 
 	providerCfg, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 
@@ -172,6 +172,7 @@ func (c *coordinator) resolveAgent(ctx context.Context, active config.ActiveAgen
 		Model:                model,
 		FormalTools:          tools,
 		ActualTools:          tools,
+		skillRoute:           route,
 		SystemPrompt:         systemPrompt,
 		SystemPromptPrefix:   providerCfg.SystemPromptPrefix,
 		serverManagedContext: hasContextManagement(providerCfg.ExtraBody),

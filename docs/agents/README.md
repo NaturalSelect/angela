@@ -550,7 +550,7 @@ it a different slot or prompt, or set `"hidden": false` to show it.
 | `commit`         | `chore` | Writes the commit message for `angela commit` and `/commit`. Output is capped at 150 tokens. |
 | `describe`       | `chore` | Writes the branch description printed by `angela describe` and `/describe`. Output is capped at 1500 tokens. |
 | `image`          | `image` | Selects the model the built-in image tools use.                |
-| `decision`       | `decision` | Selects the decision model (Gemini or TypeSafe), which answers typed questions rather than chatting. It has no fallback to `main`: with no `decision` slot configured there is no decision model. Nothing calls it yet. |
+| `decision`       | `decision` | Selects the decision model (Gemini or TypeSafe), which answers typed questions rather than chatting. It has no fallback to `main`: with no `decision` slot configured there is no decision model. When configured, it enhances [skill routing](../../README.md#contextual-skill-routing) unless opted out. |
 
 ### JSON Configuration (`angela.json`)
 

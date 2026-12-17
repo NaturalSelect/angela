@@ -22,6 +22,7 @@ type Manager struct {
 	mu           sync.RWMutex
 	allSkills    []*Skill
 	activeSkills []*Skill
+	router       func() *Router
 	states       []*SkillState
 
 	// resolvedPaths are the expanded SkillsPaths used during discovery.
@@ -86,6 +87,7 @@ func NewManager(allSkills, activeSkills []*Skill, states []*SkillState, opts ...
 	m := &Manager{
 		allSkills:    allSkills,
 		activeSkills: activeSkills,
+		router:       sync.OnceValue(func() *Router { return NewRouter(activeSkills) }),
 		states:       states,
 		broker:       pubsub.NewBroker[Event](),
 	}
@@ -102,6 +104,15 @@ func (m *Manager) AllSkills() []*Skill {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.allSkills
+}
+
+// Router lazily indexes each immutable discovery snapshot once. Capture
+// the factory under the lock but tokenize outside it, even on first use.
+func (m *Manager) Router() *Router {
+	m.mu.RLock()
+	load := m.router
+	m.mu.RUnlock()
+	return load()
 }
 
 // ActiveSkills returns the post-filter list of active skills (after
@@ -157,6 +168,7 @@ func (m *Manager) Reload() (ReloadDiff, error) {
 	diff := diffActive(m.activeSkills, active)
 	m.allSkills = all
 	m.activeSkills = active
+	m.router = sync.OnceValue(func() *Router { return NewRouter(active) })
 	m.states = cloneStates(states)
 	m.resolvedPaths = cfg.ResolvePaths()
 	m.workingDir = cfg.WorkingDir

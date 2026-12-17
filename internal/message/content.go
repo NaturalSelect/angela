@@ -806,8 +806,9 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 				}
 			}
 			parts = append(parts, fantasy.ToolResultPart{
-				ToolCallID: result.ToolCallID,
-				Output:     content,
+				ToolCallID:     result.ToolCallID,
+				Output:         content,
+				ClientMetadata: result.Metadata,
 			})
 		}
 		messages = append(messages, fantasy.Message{

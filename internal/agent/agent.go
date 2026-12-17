@@ -173,15 +173,6 @@ func newRequestAgent(r resolvedAgent, bound []fantasy.AgentTool, opts ...fantasy
 	}, opts...)...)
 }
 
-// A server may remove previous tool results without updating local history.
-// In that case neither preflight nor replay may suppress a fresh copy.
-func (a *sessionAgent) skillIndex(r resolvedAgent, opts fantasy.ProviderOptions) *tools.SkillResidency {
-	if r.editsContextOnServer(opts) {
-		return nil
-	}
-	return tools.NewSkillResidency(a.skillTracker)
-}
-
 // prepareStepFor returns the PrepareStep of a one-shot request on r: it
 // drops the cache breakpoints a previous step left and finalizes the
 // step's messages.
@@ -393,9 +384,6 @@ type sessionAgent struct {
 	// caller owns which model and prompt produce it.
 	generateTitle func(ctx context.Context, sessionID, userPrompt string)
 
-	// skillTracker names the skills read this session. It is consulted
-	// only to rebuild that fact for the model after a compaction drops
-	// the messages that carried it.
 	skillTracker *skills.Tracker
 
 	// reminders holds the user's standing notices from config, snapshotted
@@ -442,7 +430,6 @@ type SessionAgentOptions struct {
 	// first user prompt.
 	GenerateTitle func(ctx context.Context, sessionID, userPrompt string)
 
-	// SkillTracker names the skills read this session.
 	SkillTracker *skills.Tracker
 
 	// Reminders holds the user's standing notices from config.
@@ -952,7 +939,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		TurnsSinceTodos:      turnsSinceTodosCall(msgs),
 		Compacted:            currentSession.SummaryMessageID != "",
 		TurnsSinceCompaction: assistantTurns(msgs),
-		LoadedSkills:         a.skillTracker.LoadedNames(),
+		LoadedSkills:         a.skillTracker.LoadedNames(call.SessionID),
 		FailedMCPServers:     failedMCP,
 		PendingMCPServers:    pendingMCP,
 		UserReminders:        a.reminders,
@@ -1074,8 +1061,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		FrequencyPenalty: call.FrequencyPenalty,
 		PrepareStep: func(callContext context.Context, options fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
 			prepared.Messages = slices.Concat(carried, options.Messages[carriedBase:])
-			residency.Observe(prepared.Messages[len(carried):])
-			callContext = residency.Bind(callContext)
+			residency.prepare(prepared.Messages[len(carried):])
 			for i := range prepared.Messages {
 				prepared.Messages[i].ProviderOptions = nil
 			}

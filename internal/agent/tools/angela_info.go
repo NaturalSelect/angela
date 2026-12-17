@@ -40,12 +40,13 @@ func NewAngelaInfoTool(
 				allSkills = skillsMgr.AllSkills()
 				activeSkills = skillsMgr.ActiveSkills()
 			}
-			return Ok(buildAngelaInfo(cfg, lspManager, allSkills, activeSkills, skillTracker, clients.GetStates()))
+			loaded := skillTracker.LoadedNames(GetSessionFromContext(ctx))
+			return Ok(buildAngelaInfo(cfg, lspManager, allSkills, activeSkills, loaded, clients.GetStates()))
 		},
 	)
 }
 
-func buildAngelaInfo(cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker, mcpStates map[string]mcp.ClientInfo) string {
+func buildAngelaInfo(cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, loaded []string, mcpStates map[string]mcp.ClientInfo) string {
 	var b strings.Builder
 
 	writeConfigFiles(&b, cfg)
@@ -54,7 +55,7 @@ func buildAngelaInfo(cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills
 	writeProviders(&b, cfg)
 	writeLSP(&b, lspManager, cfg)
 	writeMCP(&b, mcpStates, cfg)
-	writeSkills(&b, allSkills, activeSkills, skillTracker, cfg)
+	writeSkills(&b, allSkills, activeSkills, loaded, cfg)
 	writeHooks(&b, cfg)
 	writePermissions(&b, cfg)
 	writeSandbox(&b, sandbox.CurrentStatus(cfg.Overrides().NoDockerSandbox))
@@ -303,7 +304,7 @@ func writeMCP(b *strings.Builder, states map[string]mcp.ClientInfo, cfg *config.
 	}
 }
 
-func writeSkills(b *strings.Builder, allSkills []*skills.Skill, activeSkills []*skills.Skill, tracker *skills.Tracker, cfg *config.ConfigStore) {
+func writeSkills(b *strings.Builder, allSkills []*skills.Skill, activeSkills []*skills.Skill, loaded []string, cfg *config.ConfigStore) {
 	var disabled []string
 	if cfg.Config().Options != nil {
 		disabled = cfg.Config().Options.DisabledSkills
@@ -333,7 +334,7 @@ func writeSkills(b *strings.Builder, allSkills []*skills.Skill, activeSkills []*
 	loadedActive := 0
 	for _, s := range activeSkills {
 		state := "unloaded"
-		if tracker.IsLoaded(s.Name) {
+		if slices.Contains(loaded, s.Name) {
 			state = "loaded"
 			loadedActive++
 		}

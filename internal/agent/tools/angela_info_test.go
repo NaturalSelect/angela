@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -426,14 +427,10 @@ func TestAngelaInfo_Skills_MixedLoadedUnloaded(t *testing.T) {
 	}
 	activeSkills := allSkills
 
-	tracker := skills.NewTracker(activeSkills)
-	tracker.MarkLoaded("bash")
-	tracker.MarkLoaded("angela-config")
-
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, tracker, nil)
+	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, []string{"angela-config", "bash"}, nil)
 	require.Contains(t, output, "[skills]")
 	require.Contains(t, output, "bash = user, loaded")
 	require.Contains(t, output, "angela-config = builtin, loaded")
@@ -453,13 +450,11 @@ func TestAngelaInfo_Skills_DisabledSkills(t *testing.T) {
 		{Name: "angela-config", Builtin: true},
 	}
 
-	tracker := skills.NewTracker(activeSkills)
-
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options:   &config.Options{DisabledSkills: []string{"image-convert"}},
 	})
-	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, tracker, nil)
+	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, nil, nil)
 	require.Contains(t, output, "[skills]")
 	require.Contains(t, output, "bash = user, unloaded")
 	require.Contains(t, output, "angela-config = builtin, unloaded")
@@ -471,19 +466,13 @@ func TestAngelaInfo_Skills_LoadedCountIgnoresSkillsRemovedByReload(t *testing.T)
 
 	x := &skills.Skill{Name: "x-skill"}
 	y := &skills.Skill{Name: "y-skill"}
-	tracker := skills.NewTracker([]*skills.Skill{x, y})
-	tracker.MarkLoaded("x-skill")
-
-	// A reload drops x-skill from the active set but keeps its loaded mark.
 	active := []*skills.Skill{y}
-	tracker.SetActive(active)
-	require.Equal(t, 1, tracker.LoadedCount(), "the tracker keeps the mark for the compaction reminder")
 
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options:   &config.Options{DisabledSkills: []string{"x-skill"}},
 	})
-	output := buildAngelaInfo(cfg, nil, []*skills.Skill{x, y}, active, tracker, nil)
+	output := buildAngelaInfo(cfg, nil, []*skills.Skill{x, y}, active, []string{"x-skill"}, nil)
 
 	require.Contains(t, output, "loaded_this_session = 0/1")
 	require.Contains(t, output, "y-skill = user, unloaded")
@@ -499,12 +488,11 @@ func TestAngelaInfo_Skills_Ordering(t *testing.T) {
 		{Name: "m-skill", Builtin: false},
 	}
 	activeSkills := allSkills
-	tracker := skills.NewTracker(activeSkills)
 
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, tracker, nil)
+	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, nil, nil)
 
 	aIdx := strings.Index(output, "a-skill")
 	mIdx := strings.Index(output, "m-skill")
@@ -521,12 +509,11 @@ func TestAngelaInfo_Skills_BuiltinOrigin(t *testing.T) {
 		{Name: "my-skill", Builtin: false},
 	}
 	activeSkills := allSkills
-	tracker := skills.NewTracker(activeSkills)
 
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, tracker, nil)
+	output := buildAngelaInfo(cfg, nil, allSkills, activeSkills, nil, nil)
 	require.Contains(t, output, "angela-config = builtin, unloaded")
 	require.Contains(t, output, "my-skill = user, unloaded")
 }
@@ -689,7 +676,15 @@ func TestAngelaInfoTool_ReflectsSkillsReload(t *testing.T) {
 	_, err = mgr.Reload()
 	require.NoError(t, err)
 
-	resp, err = tool.Run(t.Context(), fantasy.ToolCall{Input: `{}`})
+	tracker.SetActive(mgr.ActiveSkills())
+	require.True(t, tracker.MarkLoaded("first", filepath.Join(dir, skills.SkillFileName), "late-skill"))
+	first := context.WithValue(t.Context(), SessionIDContextKey, "first")
+	resp, err = tool.Run(first, fantasy.ToolCall{Input: `{}`})
+	require.NoError(t, err)
+	require.Contains(t, resp.Content, "late-skill = user, loaded")
+
+	other := context.WithValue(t.Context(), SessionIDContextKey, "other")
+	resp, err = tool.Run(other, fantasy.ToolCall{Input: `{}`})
 	require.NoError(t, err)
 	require.Contains(t, resp.Content, "late-skill = user, unloaded")
 }

@@ -53,6 +53,65 @@ func TestAutoAnthropicBetas(t *testing.T) {
 			want:   []string{"context-management-2025-06-27", "compact-2026-01-12"},
 		},
 		{
+			name:   "compaction edit after another edit",
+			merged: extraBody("context_management", map[string]any{"edits": []any{map[string]any{"type": "clear_tool_uses_20250919"}, map[string]any{"type": "compact_20260112"}}}),
+			want:   []string{"context-management-2025-06-27", "compact-2026-01-12"},
+		},
+		{
+			name:   "dotted compaction edit type",
+			merged: extraBody("context_management.edits.0.type", "compact_20260112"),
+			want:   []string{"context-management-2025-06-27", "compact-2026-01-12"},
+		},
+		{
+			name:   "dotted compaction edit type at a later index",
+			merged: extraBody("context_management.edits.1.type", "compact_20260112"),
+			want:   []string{"context-management-2025-06-27", "compact-2026-01-12"},
+		},
+		{
+			name:   "dotted compaction edit object",
+			merged: extraBody("context_management.edits.0", map[string]any{"type": "compact_20260112"}),
+			want:   []string{"context-management-2025-06-27", "compact-2026-01-12"},
+		},
+		{
+			name:   "dotted compaction edit list",
+			merged: extraBody("context_management.edits", []any{map[string]any{"type": "compact_20260112"}}),
+			want:   []string{"context-management-2025-06-27", "compact-2026-01-12"},
+		},
+		{
+			name:   "dotted non-compaction edit type",
+			merged: extraBody("context_management.edits.0.type", "clear_tool_uses_20250919"),
+			want:   []string{"context-management-2025-06-27"},
+		},
+		{
+			name:   "compact-like value on another dotted key",
+			merged: extraBody("context_management.edits.0.trigger", "compact_20260112"),
+			want:   []string{"context-management-2025-06-27"},
+		},
+		{
+			name:   "compact-like value outside the edits list",
+			merged: extraBody("context_management.type", "compact_20260112"),
+			want:   []string{"context-management-2025-06-27"},
+		},
+		{
+			name:   "not an edits array",
+			merged: extraBody("context_management.edits", map[string]any{"0": map[string]any{"type": "compact_20260112"}}),
+			want:   []string{"context-management-2025-06-27"},
+		},
+		{
+			name:   "not an array index",
+			merged: extraBody("context_management.edits.-2.type", "compact_20260112"),
+			want:   []string{"context-management-2025-06-27"},
+		},
+		{
+			name:   "nested keys are literal names, not paths",
+			merged: extraBody("context_management", map[string]any{"edits.0.type": "compact_20260112"}),
+			want:   []string{"context-management-2025-06-27"},
+		},
+		{
+			name:   "compact-like type outside context management",
+			merged: extraBody("other.edits.0.type", "compact_20260112"),
+		},
+		{
 			name:   "fast speed",
 			merged: extraBody("speed", "Fast"),
 			want:   []string{"fast-mode-2026-02-01"},
@@ -380,6 +439,51 @@ func TestAnthropicProviderSendsManualAndAutomaticBetas(t *testing.T) {
 	require.Equal(t, "max", gjson.Get(body, "output_config.effort").String(),
 		"effort must survive a configured task budget")
 	require.Equal(t, int64(20000), gjson.Get(body, "output_config.task_budget.total").Int())
+}
+
+func TestAnthropicProviderSendsCompactBetaForEveryCompactionSpelling(t *testing.T) {
+	const compact = "compact_20260112"
+
+	spellings := map[string]map[string]any{
+		"nested":      extraBody("context_management", map[string]any{"edits": []any{map[string]any{"type": compact}}}),
+		"dotted type": extraBody("context_management.edits.0.type", compact),
+		"dotted edit": extraBody("context_management.edits.0", map[string]any{"type": compact}),
+		"dotted list": extraBody("context_management.edits", []any{map[string]any{"type": compact}}),
+		"append edit": extraBody("context_management.edits.-1.type", compact),
+	}
+	for name, opts := range spellings {
+		t.Run(name, func(t *testing.T) {
+			server, requests := anthropicRecordingServer(t)
+
+			streamAnthropicOnce(t, server, config.ProviderConfig{ID: "gw-compact", ProviderOptions: opts},
+				config.ProviderModel{Model: catwalk.Model{ID: "claude-sonnet-5"}}, false)
+
+			got := requests()
+			require.Len(t, got, 1)
+			require.Equal(t, compact, gjson.Get(got[0].body, "context_management.edits.0.type").String())
+			require.Equal(t, []string{"context-management-2025-06-27", "compact-2026-01-12"}, got[0].betas)
+		})
+	}
+}
+
+func TestAnthropicProviderSendsNoCompactBetaForOtherEdits(t *testing.T) {
+	tests := map[string]map[string]any{
+		"dotted clear edit":    extraBody("context_management.edits.0.type", "clear_tool_uses_20250919"),
+		"nested clear edit":    extraBody("context_management", map[string]any{"edits": []any{map[string]any{"type": "clear_tool_uses_20250919"}}}),
+		"compact-like trigger": extraBody("context_management.edits.0.trigger", "compact_20260112"),
+	}
+	for name, opts := range tests {
+		t.Run(name, func(t *testing.T) {
+			server, requests := anthropicRecordingServer(t)
+
+			streamAnthropicOnce(t, server, config.ProviderConfig{ID: "gw-clear", ProviderOptions: opts},
+				config.ProviderModel{Model: catwalk.Model{ID: "claude-sonnet-5"}}, false)
+
+			got := requests()
+			require.Len(t, got, 1)
+			require.Equal(t, []string{"context-management-2025-06-27"}, got[0].betas)
+		})
+	}
 }
 
 func TestAnthropicProviderSendsNoBetaHeaderByDefault(t *testing.T) {

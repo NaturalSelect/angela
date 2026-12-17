@@ -53,7 +53,7 @@ func logTurnSkillUsage(
 		return
 	}
 
-	after := tracker.LoadedNames()
+	after := tracker.LoadedNames(sessionID)
 
 	beforeSet := make(map[string]bool, len(before))
 	for _, n := range before {

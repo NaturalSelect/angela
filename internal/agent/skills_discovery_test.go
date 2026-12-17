@@ -2,8 +2,10 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/skills"
@@ -43,6 +45,23 @@ func TestDiscoverSkillsHonoursDisabledList(t *testing.T) {
 	require.Empty(t, active, "every discovered skill was disabled")
 }
 
+func TestDeletingASessionForgetsLoadedSkills(t *testing.T) {
+	t.Parallel()
+	coord := newModelPrefTestCoordinator(t, nil)
+	coord.skillTracker = skills.NewTracker(skills.DiscoverBuiltin())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go coord.forgetDeletedSessions(ctx, coord.sessions.Subscribe(ctx))
+
+	sess, err := coord.sessions.Create(ctx, "session")
+	require.NoError(t, err)
+	require.True(t, coord.skillTracker.MarkLoaded(sess.ID, skills.BuiltinPrefix+"jq/SKILL.md", "jq"))
+	require.NoError(t, coord.sessions.Delete(ctx, sess.ID))
+	require.Eventually(t, func() bool {
+		return len(coord.skillTracker.LoadedNames(sess.ID)) == 0
+	}, 2*time.Second, 5*time.Millisecond)
+}
+
 // withCapturedLog swaps in a text-handler logger for the duration of fn
 // and returns everything it logged. Mirrors the pattern already used in
 // internal/lsp/handlers_test.go.
@@ -76,11 +95,16 @@ func TestLogTurnSkillUsageSkipsLoggingWithNothingToReport(t *testing.T) {
 // line's loaded_this_turn diff excludes anything already loaded before
 // the turn started, surfacing only what changed.
 func TestLogTurnSkillUsageReportsOnlyNewlyLoadedSkills(t *testing.T) {
-	active := []*skills.Skill{{Name: "git"}, {Name: "jq"}}
+	active := []*skills.Skill{
+		{Name: "git", SkillFilePath: "/git/SKILL.md"},
+		{Name: "jq", SkillFilePath: "/jq/SKILL.md"},
+		{Name: "other", SkillFilePath: "/other/SKILL.md"},
+	}
 	tracker := skills.NewTracker(active)
-	tracker.MarkLoaded("git")
-	before := tracker.LoadedNames()
-	tracker.MarkLoaded("jq")
+	tracker.MarkLoaded("sess-1", "/git/SKILL.md", "git")
+	before := tracker.LoadedNames("sess-1")
+	tracker.MarkLoaded("sess-1", "/jq/SKILL.md", "jq")
+	tracker.MarkLoaded("sess-2", "/other/SKILL.md", "other")
 
 	out := withCapturedLog(t, func() {
 		logTurnSkillUsage("sess-1", "help me", active, tracker, before)
@@ -89,6 +113,7 @@ func TestLogTurnSkillUsageReportsOnlyNewlyLoadedSkills(t *testing.T) {
 	require.Contains(t, out, "Skill turn summary")
 	require.Contains(t, out, "sess-1")
 	require.Contains(t, out, "jq")
+	require.NotContains(t, out, "other")
 	require.NotContains(t, out, "git", "git was already loaded before this turn")
 }
 

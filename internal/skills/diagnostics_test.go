@@ -19,25 +19,6 @@ func TestApproxTokenCount(t *testing.T) {
 	require.Equal(t, 3, ApproxTokenCount("abcdefghijkl"))
 }
 
-func TestTracker_LoadedNamesAndCount(t *testing.T) {
-	t.Parallel()
-
-	active := []*Skill{{Name: "b"}, {Name: "a"}, {Name: "c"}}
-	tr := NewTracker(active)
-	require.Equal(t, 0, tr.LoadedCount())
-	require.Empty(t, tr.LoadedNames())
-
-	tr.MarkLoaded("b")
-	tr.MarkLoaded("a")
-	require.Equal(t, 2, tr.LoadedCount())
-	require.Equal(t, []string{"a", "b"}, tr.LoadedNames())
-
-	// Nil safety.
-	var nilTr *Tracker
-	require.Equal(t, 0, nilTr.LoadedCount())
-	require.Nil(t, nilTr.LoadedNames())
-}
-
 func TestDiscoverBuiltinWithStates(t *testing.T) {
 	t.Parallel()
 

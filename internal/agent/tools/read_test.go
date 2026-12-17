@@ -347,7 +347,7 @@ func TestReadBuiltinFile(t *testing.T) {
 
 		resp := readBuiltinFile(ReadParams{
 			FilePath: "angela://skills/angela-config/SKILL.md",
-		}, nil).Response()
+		}, nil, "session").Response()
 		require.NotEmpty(t, resp.Content)
 		require.Contains(t, resp.Content, "Angela Configuration")
 	})
@@ -357,7 +357,7 @@ func TestReadBuiltinFile(t *testing.T) {
 
 		resp := readBuiltinFile(ReadParams{
 			FilePath: "angela://skills/nonexistent/SKILL.md",
-		}, nil).Response()
+		}, nil, "session").Response()
 		require.True(t, resp.IsError)
 	})
 
@@ -366,7 +366,7 @@ func TestReadBuiltinFile(t *testing.T) {
 
 		resp := readBuiltinFile(ReadParams{
 			FilePath: "angela://skills/angela-config/SKILL.md",
-		}, nil).Response()
+		}, nil, "session").Response()
 
 		var meta ReadResponseMetadata
 		require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
@@ -381,7 +381,7 @@ func TestReadBuiltinFile(t *testing.T) {
 		resp := readBuiltinFile(ReadParams{
 			FilePath: "angela://skills/angela-config/SKILL.md",
 			Offset:   5,
-		}, nil).Response()
+		}, nil, "session").Response()
 		require.NotContains(t, resp.Content, "     1|")
 	})
 }

@@ -1140,7 +1140,34 @@
       "description": "What to do when the rule matches"
     },
     "SelectedModel": {
+      "oneOf": [
+        {
+          "maxProperties": 1,
+          "required": [
+            "alias"
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "alias"
+            ]
+          },
+          "required": [
+            "provider",
+            "model"
+          ]
+        }
+      ],
       "properties": {
+        "alias": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Name of the slot whose model and default variants to use",
+          "examples": [
+            "chore"
+          ]
+        },
         "model": {
           "type": "string",
           "description": "The model ID as used by the provider API",
@@ -1161,11 +1188,7 @@
         }
       },
       "additionalProperties": false,
-      "type": "object",
-      "required": [
-        "model",
-        "provider"
-      ]
+      "type": "object"
     },
     "SelectedModelOverride": {
       "properties": {

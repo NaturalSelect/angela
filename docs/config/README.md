@@ -390,24 +390,42 @@ Features that are generally available need no beta, and neither does the
 
 ### Slots
 
-Slots are `provider` + `model` references, plus an optional default `variant`.
-Thinking mode, sampling parameters, and the variant presets themselves still
-live on the model's catalog entry under `providers` (see above), not on the
-slot — `variant` here only names one or more of those presets.
+A slot either selects a model directly or names another slot with `alias`.
+Thinking mode, sampling parameters, and variant presets live on the model's
+catalog entry under `providers`. A slot's `variant` names those presets.
 
-| Field      | Type                    | Notes                                                              |
-| ---------- | ----------------------- | -------------------------------------------------------------------- |
-| `provider` | string                  | **Required**; a key in `providers`                                   |
-| `model`    | string                  | **Required**; the provider's model ID                                |
-| `variant`  | string or list of strings | Default variants for this slot, applied in order; an agent's own `variant` always wins |
-
-A slot's `variant` only takes effect when an agent pointed at that slot names
-none of its own; an agent's `variant` field always takes priority (see the
-angela-config skill for the full agent field reference).
+| Field      | Type                      | Notes |
+| ---------- | ------------------------- | ----- |
+| `provider` | string                    | Required for a direct selection. A key in `providers`. |
+| `model`    | string                    | Required for a direct selection. The provider's model ID. |
+| `variant`  | string or list of strings | Optional defaults for a direct selection, applied in order. |
+| `alias`    | string                    | Another slot's name. Must be the only field in the slot. |
 
 `main` and `chore` are the standard slots. An agent can also name any other
 key you add under `slots`, and `inherited` is reserved: an agent set to it
 runs on the model that dispatched it.
+
+To switch a group of agents together, give them a shared slot:
+
+```json
+{
+  "slots": { "shared": { "alias": "chore" } },
+  "agents": {
+    "explore": { "slot": "shared" },
+    "general": { "slot": "shared" }
+  }
+}
+```
+
+Change `slots.shared.alias` to `main` and run `/reload` to switch both agents.
+They use the target's provider, model, and default variants. An agent's own
+`variant` replaces those defaults. Explicit agent or session model choices
+still take priority.
+
+Aliases can point to other aliases, including slots defined later or in a
+higher-priority config file. A higher layer can replace a direct selection
+with an alias or replace an alias with a full `provider` and `model` pair.
+Empty names, missing targets, `inherited` targets, and cycles are errors.
 
 Angela also ships a hidden `image` agent pointed at the `image` slot, which
 selects the model used by the built-in `ImageGenerate`/`ImageEdit` tools; it

@@ -117,7 +117,7 @@ func writeModels(b *strings.Builder, cfg *config.ConfigStore) {
 	slices.Sort(names)
 	b.WriteString("[model]\n")
 	for _, name := range names {
-		m := c.Slots[config.SlotName(name)]
+		m, _ := c.ModelForSlot(config.SlotName(name))
 		fmt.Fprintf(b, "%s = %s (%s)\n", name, m.Model, m.Provider)
 	}
 	b.WriteString("\n")

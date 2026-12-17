@@ -184,7 +184,7 @@ func (c *Config) InstantiateAgent(agentID string) (ActiveAgent, bool) {
 				"agent", agentID, "model", name, "fallback", SlotMain)
 		}
 		name = SlotMain
-		model = c.Slots[name]
+		model, _ = c.ModelForSlot(name)
 	}
 
 	active := ActiveAgent{Agent: agent, Slot: name, Model: model}

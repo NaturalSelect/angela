@@ -884,8 +884,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		if resolveErr != nil {
 			return fmt.Errorf("failed to configure selected models during reload: %w", resolveErr)
 		}
-		cfg.Slots[SlotMain] = resolved.Main
-		cfg.Slots[SlotChore] = resolved.Chore
+		resolved.install(cfg)
 	}
 
 	// Agent resolution reads only Options and AgentConfigs, so it runs

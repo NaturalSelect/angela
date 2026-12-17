@@ -85,6 +85,26 @@ func TestUnreadModelConfigsAreReported(t *testing.T) {
 		require.NotContains(t, buf.String(), "never used")
 	})
 
+	t.Run("aliases used by an agent or a seed count transitively", func(t *testing.T) {
+		buf := captureWarnings(t)
+		cfg := &Config{
+			Slots: map[SlotName]SelectedModel{
+				SlotMain: {Alias: "large"},
+				"large":  {Provider: "mock", Model: "big"},
+				"shared": {Alias: "fast"},
+				"fast":   {Alias: "small"},
+				"small":  {Provider: "mock", Model: "quick"},
+				"unused": {Alias: "large"},
+			},
+			Agents: map[string]Agent{"scout": {Slot: "shared"}},
+		}
+		warnUnreadModelConfigs(cfg)
+		require.Contains(t, buf.String(), `"model":"unused"`)
+		for _, name := range []string{"large", "shared", "fast", "small"} {
+			require.NotContains(t, buf.String(), `"model":"`+name+`"`)
+		}
+	})
+
 	t.Run("a name an agent references is not reported", func(t *testing.T) {
 		buf := captureWarnings(t)
 

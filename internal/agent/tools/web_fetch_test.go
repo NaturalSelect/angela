@@ -71,7 +71,7 @@ func TestWebFetchDeepSeek(t *testing.T) {
 	if ghAvailable {
 		want += " For GitHub content when an exact repo, issue, or PR link is provided, use `gh` CLI in bash instead."
 	}
-	require.Equal(t, want+"\n", direct.Info().Description)
+	require.Equal(t, want+"\n", strings.ReplaceAll(direct.Info().Description, "\r\n", "\n"))
 	info := remote.Info()
 	require.Contains(t, info.Description, "query parameters")
 	require.Contains(t, info.Description, "direct request")

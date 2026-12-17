@@ -139,21 +139,11 @@ const (
 	AgentModeCompact AgentMode = "compact"
 )
 
-// SelectedModel is a slot's model reference: which model, from which
-// provider, and optionally which named variant to default to. Every
-// preset a variant can apply — reasoning effort, thinking, sampling
-// parameters, token limits — still lives on the provider's catalog
-// entry ([ProviderModel]) instead, so a slot never duplicates config
-// that belongs to the model itself; Variant only names one of those
-// presets, and an agent pointed at this slot may name a variant of
-// its own that always takes priority over this one.
 type SelectedModel struct {
-	// The model id as used by the provider API.
-	// Required.
-	Model string `json:"model" jsonschema:"required,description=The model ID as used by the provider API,example=gpt-4o"`
-	// The model provider, same as the key/id used in the providers config.
-	// Required.
-	Provider string `json:"provider" jsonschema:"required,description=The model provider ID that matches a key in the providers config,example=openai"`
+	// NOTE: Only slot definitions carry aliases. ModelForSlot resolves them.
+	Alias    SlotName `json:"alias,omitempty" jsonschema:"minLength=1,description=Name of the slot whose model and default variants to use,example=chore"`
+	Model    string   `json:"model,omitempty" jsonschema:"description=The model ID as used by the provider API,example=gpt-4o"`
+	Provider string   `json:"provider,omitempty" jsonschema:"description=The model provider ID that matches a key in the providers config,example=openai"`
 
 	// Variant names the parameter presets this slot defaults to, bottom
 	// first: a later one overrides an earlier one on every key both
@@ -167,7 +157,7 @@ type SelectedModel struct {
 // IsZero reports whether m names nothing. It also makes omitzero see an
 // explicitly empty variant stack as unset.
 func (m SelectedModel) IsZero() bool {
-	return m.Model == "" && m.Provider == "" && len(m.Variant) == 0
+	return m.Alias == "" && m.Model == "" && m.Provider == "" && len(m.Variant) == 0
 }
 
 // NOTE: catwalk does not know this type; its providers only offer decision models.
@@ -1329,14 +1319,8 @@ func (c *Config) IsModelAvailable(provider, model string) bool {
 	return false
 }
 
-// ModelForSlot returns the model configuration registered under slot.
-func (c *Config) ModelForSlot(slot SlotName) (SelectedModel, bool) {
-	model, ok := c.Slots[slot]
-	return model, ok
-}
-
 func (c *Config) GetProviderForSlot(slot SlotName) *ProviderConfig {
-	model, ok := c.Slots[slot]
+	model, ok := c.ModelForSlot(slot)
 	if !ok {
 		return nil
 	}
@@ -1347,7 +1331,7 @@ func (c *Config) GetProviderForSlot(slot SlotName) *ProviderConfig {
 }
 
 func (c *Config) GetModelForSlot(slot SlotName) *ProviderModel {
-	model, ok := c.Slots[slot]
+	model, ok := c.ModelForSlot(slot)
 	if !ok {
 		return nil
 	}
@@ -1955,16 +1939,18 @@ func prepareResolvedConfig(cfg *Config) {
 	warnUnreadModelConfigs(cfg)
 }
 
-// warnUnreadModelConfigs reports model configs nothing will ever read.
-// Only main and chore are resolved implicitly; any other key has to be
-// named by an agent's slot field. A typo, or a name left behind by a
-// rename, otherwise parses cleanly and is silently ignored.
 func warnUnreadModelConfigs(cfg *Config) {
-	referenced := make(map[SlotName]bool, len(cfg.Agents))
-	for _, agent := range cfg.Agents {
-		if agent.Slot != "" {
-			referenced[agent.Slot] = true
+	referenced := make(map[SlotName]bool, len(cfg.Slots))
+	mark := func(name SlotName) {
+		for name != "" && name != SlotInherited && !referenced[name] {
+			referenced[name] = true
+			name = cfg.Slots[name].Alias
 		}
+	}
+	mark(SlotMain)
+	mark(SlotChore)
+	for _, agent := range cfg.Agents {
+		mark(agent.Slot)
 	}
 	for name := range cfg.Slots {
 		if name == SlotInherited {
@@ -1972,11 +1958,11 @@ func warnUnreadModelConfigs(cfg *Config) {
 				"model", name, "hint", "rename this model config; \"inherited\" cannot be used as a slot name")
 			continue
 		}
-		if name == SlotMain || name == SlotChore || referenced[name] {
+		if referenced[name] {
 			continue
 		}
 		slog.Warn("Model config is never used; no agent names it",
-			"model", name, "hint", "set an agent's \"model\" to this name, or remove it")
+			"model", name, "hint", "reference this name from an agent's slot or a slot alias, or remove it")
 	}
 }
 

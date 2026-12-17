@@ -56,6 +56,15 @@ func TestLargeModelProviderID(t *testing.T) {
 		require.Empty(t, largeModelProviderID(&stubWorkspace{}))
 	})
 
+	t.Run("follows a main slot alias", func(t *testing.T) {
+		t.Parallel()
+		cfg := &config.Config{Slots: map[config.SlotName]config.SelectedModel{
+			config.SlotMain: {Alias: "shared"},
+			"shared":        {Provider: "acme", Model: "gpt-x"},
+		}}
+		require.Equal(t, "acme", largeModelProviderID(&stubWorkspace{cfg: cfg}))
+	})
+
 	t.Run("returns the main slot provider", func(t *testing.T) {
 		t.Parallel()
 		cfg := &config.Config{

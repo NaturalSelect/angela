@@ -27,21 +27,25 @@ with Angela:
   no decision model and callers get an error. Infrastructure only: nothing in
   Angela calls it yet.
 
-Any other slot name may be defined; it takes effect only when an agent's
-`slot` field names it. A slot is mostly a pure reference — thinking mode,
-sampling parameters, and the variant presets themselves all live on the
-model's catalog entry under `providers.<id>.models[]` (see
-`reference/providers.md`), not on the slot. The one exception is `variant`,
-which only *names* those presets as this slot's own default.
+An agent or a slot alias can reference any custom slot. A slot either selects
+a model directly or names another slot with `alias`. Thinking mode, sampling
+parameters, and variant presets live under `providers.<id>.models[]` (see
+`reference/providers.md`). The slot's `variant` only names those presets.
 
 | Field      | Type                      | Notes                                                                |
 | ---------- | ------------------------- | ----------------------------------------------------------------------- |
-| `provider` | string                    | **Required**; a key in `providers`                                      |
-| `model`    | string                    | **Required**; the provider's model ID                                   |
-| `variant`  | string or list of strings | Default variants for this slot, applied in order (later wins); an agent's own `variant` always wins |
+| `provider` | string                    | Required for a direct selection. A key in `providers`. |
+| `model`    | string                    | Required for a direct selection. The provider's model ID. |
+| `variant`  | string or list of strings | Optional defaults for a direct selection, applied in order. |
+| `alias`    | string                    | Another slot's name. Use alone, without any other fields. |
 
-A slot that no agent's `slot` field ever names still loads fine, but logs a
-startup warning since it has no effect (`main` and `chore` are exempt).
+Aliases follow the target's provider, model, and default variants. An agent's
+own `variant` replaces those defaults. Aliases may chain across config layers.
+The target must exist after merging, except that `main` and `chore` can use
+implicit defaults. Empty targets, `inherited`, and cycles are invalid. To
+replace an alias with a direct selection, set both `provider` and `model`.
+
+A slot unreachable from any agent, `main`, or `chore` logs a startup warning.
 `inherited` is reserved for agents ("run on the model that dispatched me") and
 is never a valid slot name; a slot called that is ignored with a warning.
 
@@ -54,16 +58,24 @@ How `main` and `chore` are validated at load time:
   the ID against `providers.<id>.models` (or the provider's discovered models).
 - `variant` is kept through this resolution. When `chore` is not set and angela
   reuses `main` for it (custom/local providers), `main`'s `variant` is not
-  carried over.
+  carried over. Explicitly aliasing `chore` to `main` does carry it over.
 
-Other slots (e.g. `image`) are not checked against the chat catalog, since they
-may name models it does not list.
+Only selections reached from `main` or `chore` are checked against the chat
+catalog. Other slots (e.g. `image`) may name models it does not list.
 
 ```json
 {
   "slots": {
     "main": { "provider": "anthropic", "model": "claude-sonnet-4-20250514" },
-    "chore": { "provider": "anthropic", "model": "claude-haiku-4-20250514", "variant": "fast" }
+    "chore": { "provider": "anthropic", "model": "claude-haiku-4-20250514", "variant": "fast" },
+    "shared": { "alias": "chore" }
+  },
+  "agents": {
+    "explore": { "slot": "shared" },
+    "general": { "slot": "shared" }
   }
 }
 ```
+
+Set `slots.shared.alias` to `main` and run `/reload` to switch both agents.
+Explicit agent and session model choices still take priority.

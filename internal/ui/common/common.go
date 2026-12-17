@@ -57,7 +57,8 @@ func largeModelProviderID(ws workspace.Workspace) string {
 	if cfg == nil {
 		return ""
 	}
-	return cfg.Slots[config.SlotMain].Provider
+	model, _ := cfg.ModelForSlot(config.SlotMain)
+	return model.Provider
 }
 
 // CenterRect returns a new [Rectangle] centered within the given area with the

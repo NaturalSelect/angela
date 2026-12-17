@@ -432,7 +432,7 @@ func (m *Models) setProviderItems() {
 	// slot it happens to run on — there is no slot to compare against
 	// modelName anymore. Only a genuinely unknown agent falls back to
 	// the config default.
-	currentModel := cfg.Slots[m.modelName]
+	currentModel, _ := cfg.ModelForSlot(m.modelName)
 	if m.active != nil {
 		currentModel = m.active.ModelCfg
 	}

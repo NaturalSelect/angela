@@ -2236,6 +2236,26 @@ func TestConfig_resolveSelectedModels_KeepsTheSlotVariant(t *testing.T) {
 		require.Equal(t, VariantStack{"quick"}, resolved.Chore.Variant)
 	})
 
+	t.Run("an alias uses the target seed's default", func(t *testing.T) {
+		resolved := resolve(t, map[SlotName]SelectedModel{SlotMain: {Alias: SlotChore}})
+		require.Equal(t, "small-model", resolved.Main.Model)
+		require.Equal(t, resolved.Chore, resolved.Main)
+	})
+
+	t.Run("an explicit alias takes the target variant", func(t *testing.T) {
+		slots := map[SlotName]SelectedModel{
+			SlotMain:  {Variant: VariantStack{"deep"}},
+			SlotChore: {Alias: SlotMain},
+		}
+		resolved := resolve(t, slots)
+		cfg := &Config{Slots: slots}
+		resolved.install(cfg)
+		require.Equal(t, SlotMain, cfg.Slots[SlotChore].Alias)
+		chore, ok := cfg.ModelForSlot(SlotChore)
+		require.True(t, ok)
+		require.Equal(t, SelectedModel{Provider: "openai", Model: "large-model", Variant: VariantStack{"deep"}}, chore)
+	})
+
 	t.Run("a variant alone keeps the default model", func(t *testing.T) {
 		resolved := resolve(t, map[SlotName]SelectedModel{
 			SlotMain: {Variant: VariantStack{"deep"}},
@@ -2327,6 +2347,23 @@ func TestConfig_resolveSelectedModels_RejectsAMissingModel(t *testing.T) {
 		})
 		require.ErrorIs(t, err, ErrSlotModelNotFound)
 		require.ErrorContains(t, err, `"chore"`)
+	})
+
+	t.Run("the target of a main alias is checked", func(t *testing.T) {
+		err := resolve(t, map[SlotName]SelectedModel{
+			SlotMain: {Alias: "shared"},
+			"shared": {Provider: "openai", Model: "no-such-model"},
+		})
+		require.ErrorIs(t, err, ErrSlotModelNotFound)
+		require.ErrorContains(t, err, `"main"`)
+	})
+
+	t.Run("a custom target cannot borrow a seed's defaults", func(t *testing.T) {
+		err := resolve(t, map[SlotName]SelectedModel{
+			SlotChore: {Alias: "partial"},
+			"partial": {Provider: "openai"},
+		})
+		require.ErrorContains(t, err, `"partial" requires provider and model`)
 	})
 
 	t.Run("a model-only override of main is checked against the default provider", func(t *testing.T) {

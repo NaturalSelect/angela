@@ -56,6 +56,7 @@ func TestAngelaInfo_Models(t *testing.T) {
 		Slots: map[config.SlotName]config.SelectedModel{
 			config.SlotMain:  {Model: "claude-sonnet-4-20250514", Provider: "anthropic"},
 			config.SlotChore: {Model: "claude-haiku-3-20250307", Provider: "anthropic"},
+			"shared":         {Alias: config.SlotChore},
 		},
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
@@ -63,6 +64,7 @@ func TestAngelaInfo_Models(t *testing.T) {
 	require.Contains(t, output, "[model]")
 	require.Contains(t, output, "main = claude-sonnet-4-20250514 (anthropic)")
 	require.Contains(t, output, "chore = claude-haiku-3-20250307 (anthropic)")
+	require.Contains(t, output, "shared = claude-haiku-3-20250307 (anthropic)")
 }
 
 func TestAngelaInfo_Providers(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -76,6 +77,9 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 			return configLayers{}, fmt.Errorf("invalid JSON in config file %s", workspacePath)
 		}
 		merged, mergeErr := loadFromBytes(append([][]byte{mustMarshalConfig(cfg)}, wsData))
+		if errors.Is(mergeErr, errInvalidSlotAlias) {
+			return configLayers{}, fmt.Errorf("workspace config %s: %w", workspacePath, mergeErr)
+		}
 		if mergeErr != nil {
 			slog.Warn("Skipping workspace config", "path", workspacePath, "error", mergeErr)
 		} else {
@@ -105,6 +109,9 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 	}
 	if err := cfg.ValidateOptions(); err != nil {
 		return configLayers{}, fmt.Errorf("invalid options: %w", err)
+	}
+	if err := cfg.validateSlotAliases(); err != nil {
+		return configLayers{}, fmt.Errorf("invalid slot configuration: %w", err)
 	}
 	if err := cfg.ValidateProviders(); err != nil {
 		return configLayers{}, fmt.Errorf("invalid provider configuration: %w", err)
@@ -211,16 +218,15 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to configure selected models: %w", err)
 	}
-	cfg.Slots[SlotMain] = resolved.Main
-	cfg.Slots[SlotChore] = resolved.Chore
+	resolved.install(cfg)
 
-	// Persist any fallback corrections while we still hold writeMu.
-	if resolved.MainFallback {
+	// NOTE: Never persist an automatic fallback over an alias.
+	if resolved.MainFallback && resolved.mainSlot == SlotMain {
 		if err := store.updatePreferredModelLocked(ScopeGlobal, SlotMain, resolved.Main); err != nil {
 			return nil, fmt.Errorf("failed to update preferred main model: %w", err)
 		}
 	}
-	if resolved.ChoreFallback {
+	if resolved.ChoreFallback && resolved.choreSlot == SlotChore {
 		if err := store.updatePreferredModelLocked(ScopeGlobal, SlotChore, resolved.Chore); err != nil {
 			return nil, fmt.Errorf("failed to update preferred chore model: %w", err)
 		}
@@ -873,6 +879,8 @@ func (c *Config) defaultModelSelection(knownProviders []catwalk.Provider) (large
 // resolvedModels holds the result of resolving user-configured model
 // selections against the provider catalog.
 type resolvedModels struct {
+	mainSlot      SlotName
+	choreSlot     SlotName
 	Main          SelectedModel
 	Chore         SelectedModel
 	MainFallback  bool // true if Main was corrected to a default
@@ -925,25 +933,46 @@ func applyModelOverride(cfg *Config, slot SlotName, fallback, override SelectedM
 // not offer the model is an error. Other slots are left alone because
 // some, like the image slot, name models no chat catalog lists. It is
 // pure resolution logic: it does not mutate the store or touch disk.
-// The caller assigns the results to c.Models and persists any fallback
-// corrections as appropriate.
 func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (resolvedModels, error) {
 	var result resolvedModels
 	defaultMain, defaultChore, err := cfg.defaultModelSelection(knownProviders)
 	if err != nil {
 		return result, fmt.Errorf("failed to select default models: %w", err)
 	}
-	main, chore := defaultMain, defaultChore
-
-	if override, configured := cfg.Slots[SlotMain]; configured {
-		main, result.MainFallback, err = applyModelOverride(cfg, SlotMain, defaultMain, override)
-		if err != nil {
-			return result, err
-		}
+	result.mainSlot, err = cfg.slotTarget(SlotMain)
+	if err != nil {
+		return result, err
 	}
-	override, choreConfigured := cfg.Slots[SlotChore]
-	if choreConfigured {
-		chore, result.ChoreFallback, err = applyModelOverride(cfg, SlotChore, defaultChore, override)
+	result.choreSlot, err = cfg.slotTarget(SlotChore)
+	if err != nil {
+		return result, err
+	}
+	resolve := func(name, target SlotName, fallback SelectedModel) (SelectedModel, bool, error) {
+		override, ok := cfg.Slots[target]
+		switch target {
+		case SlotMain:
+			fallback = defaultMain
+		case SlotChore:
+			fallback = defaultChore
+		default:
+			if override.Provider == "" || override.Model == "" {
+				return SelectedModel{}, false, fmt.Errorf("slot %q: alias target %q requires provider and model", name, target)
+			}
+		}
+		if !ok {
+			return fallback, false, nil
+		}
+		return applyModelOverride(cfg, name, fallback, override)
+	}
+	result.Main, result.MainFallback, err = resolve(SlotMain, result.mainSlot, defaultMain)
+	if err != nil {
+		return result, err
+	}
+	if result.choreSlot == result.mainSlot {
+		// NOTE: A shared target must have the same fallback for both roles.
+		result.Chore, result.ChoreFallback = result.Main, result.MainFallback
+	} else {
+		result.Chore, result.ChoreFallback, err = resolve(SlotChore, result.choreSlot, defaultChore)
 		if err != nil {
 			return result, err
 		}
@@ -953,26 +982,28 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 	// known built-in, use the main model as the chore model. This
 	// prevents two different models from being requested concurrently
 	// for local/openai-compat providers.
-	if !choreConfigured {
+	if _, configured := cfg.Slots[SlotChore]; !configured {
 		isKnownProvider := false
 		for _, kp := range knownProviders {
-			if string(kp.ID) == chore.Provider {
+			if string(kp.ID) == result.Chore.Provider {
 				isKnownProvider = true
 				break
 			}
 		}
 		if !isKnownProvider {
-			slog.Warn("Using main model as chore model for unknown provider", "provider", main.Provider, "model", main.Model)
-			chore = main
+			slog.Warn("Using main model as chore model for unknown provider", "provider", result.Main.Provider, "model", result.Main.Model)
+			result.Chore = result.Main
 			// NOTE: The variant is main's own default, not part of
 			// the model chore reuses.
-			chore.Variant = nil
+			result.Chore.Variant = nil
 		}
 	}
-
-	result.Main = main
-	result.Chore = chore
 	return result, nil
+}
+
+func (r resolvedModels) install(cfg *Config) {
+	cfg.Slots[r.mainSlot] = r.Main
+	cfg.Slots[r.choreSlot] = r.Chore
 }
 
 // lookupConfigs searches config files starting at cwd and walking up
@@ -1165,7 +1196,11 @@ func loadFromBytes(configs [][]byte) (*Config, error) {
 	// their values straight from the layers and strip them before
 	// merging.
 	winners := make(map[string]map[string]map[string]json.RawMessage, len(wholeFieldSections))
-	stripped := configs
+	stripped := slices.Clone(configs)
+	slots, err := mergeSlotLayers(stripped)
+	if err != nil {
+		return nil, err
+	}
 	for _, section := range wholeFieldSections {
 		winners[section.name] = lastFieldLayer(configs, section)
 		var err error
@@ -1186,9 +1221,7 @@ func loadFromBytes(configs [][]byte) (*Config, error) {
 	if err := applyAgentFields(&config, winners[agentsSection]); err != nil {
 		return nil, err
 	}
-	if err := applySlotFields(&config, winners[slotsSection]); err != nil {
-		return nil, err
-	}
+	config.Slots = slots
 	if err := applyProviderFields(&config, winners[providersSection]); err != nil {
 		return nil, err
 	}
@@ -1223,7 +1256,6 @@ func dropAgentsWithUnknownFields(cfg *Config, merged []byte) {
 
 const (
 	agentsSection    = "agents"
-	slotsSection     = "slots"
 	providersSection = "providers"
 )
 
@@ -1242,7 +1274,6 @@ type wholeFieldSection struct {
 // another layer's encoding.
 var wholeFieldSections = []wholeFieldSection{
 	{name: agentsSection, fields: []string{"allowed_tools", "disabled_tools", "allowed_mcp", "allowed_agents", "variant"}},
-	{name: slotsSection, fields: []string{"variant"}},
 	{name: providersSection, fields: []string{"request_compression"}},
 }
 
@@ -1280,22 +1311,6 @@ func applyAgentFields(cfg *Config, winners map[string]map[string]json.RawMessage
 			}
 		}
 		cfg.AgentConfigs[id] = agent
-	}
-	return nil
-}
-
-func applySlotFields(cfg *Config, winners map[string]map[string]json.RawMessage) error {
-	for id, fields := range winners {
-		slot, ok := cfg.Slots[SlotName(id)]
-		raw, named := fields["variant"]
-		if !ok || !named {
-			continue
-		}
-		slot.Variant = nil
-		if err := json.Unmarshal(raw, &slot.Variant); err != nil {
-			return fmt.Errorf("slot %q: invalid variant: %w", id, err)
-		}
-		cfg.Slots[SlotName(id)] = slot
 	}
 	return nil
 }

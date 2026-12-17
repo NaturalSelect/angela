@@ -42,6 +42,8 @@ func FormatVariantSetting(s config.VariantSetting) string {
 			return "think on"
 		}
 		return "think off"
+	case config.VariantKeyContextWindow:
+		return "ctx " + formatTokenLimit(s.Value)
 	case config.VariantKeyMaxTokens:
 		return "max " + formatTokenLimit(s.Value)
 	case config.VariantKeyTemperature:

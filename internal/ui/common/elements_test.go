@@ -88,6 +88,8 @@ func TestFormatVariantSetting(t *testing.T) {
 		{config.VariantKeyReasoningEffort, "high", "effort high"},
 		{config.VariantKeyThink, "true", "think on"},
 		{config.VariantKeyThink, "false", "think off"},
+		{config.VariantKeyContextWindow, "128000", "ctx 128k"},
+		{config.VariantKeyContextWindow, "131072", "ctx 131072"},
 		{config.VariantKeyMaxTokens, "32000", "max 32k"},
 		{config.VariantKeyMaxTokens, "32768", "max 32768"},
 		{config.VariantKeyTemperature, "0", "temp 0"},

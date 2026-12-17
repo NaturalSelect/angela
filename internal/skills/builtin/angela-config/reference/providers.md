@@ -100,9 +100,14 @@ Variants stack. `variant` takes one name or an ordered list, such as
 earlier one on every key both set; there is no exclusivity. An agent's list
 replaces its slot's list, it does not extend it.
 
-Variant fields: `think`, `reasoning_effort`, `max_tokens`, `temperature`,
-`top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `provider_options`,
-`anthropic_beta`.
+Variant fields: `think`, `reasoning_effort`, `context_window`, `max_tokens`,
+`temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`,
+`provider_options`, `anthropic_beta`.
+
+`context_window` overrides the window in tokens for usage reporting and
+automatic compaction, not the provider's actual limit. It must be nonnegative.
+Zero marks the window as unknown and skips automatic compaction.
+
 Values are validated at load time — `temperature`/`top_p` must be finite and
 in `0`–`1`, `max_tokens` must not be negative (the JSON schema also caps it
 at `200000` and `reasoning_effort` at `low`/`medium`/`high`, which the loader

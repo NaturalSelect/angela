@@ -20,6 +20,7 @@ type SelectedModelOverride struct {
 	ReasoningEffort *string `json:"reasoning_effort,omitempty" jsonschema:"description=Reasoning effort override,enum=low,enum=medium,enum=high"`
 	Think           *bool   `json:"think,omitempty" jsonschema:"description=Thinking mode override for Anthropic models that can reason"`
 
+	ContextWindow    *int64   `json:"context_window,omitempty" jsonschema:"description=Context window in tokens for usage reporting and automatic compaction (0 means unknown),minimum=0"`
 	MaxTokens        *int64   `json:"max_tokens,omitempty" jsonschema:"description=Maximum number of tokens for model responses,maximum=200000"`
 	Temperature      *float64 `json:"temperature,omitempty" jsonschema:"description=Sampling temperature,minimum=0,maximum=1"`
 	TopP             *float64 `json:"top_p,omitempty" jsonschema:"description=Top-p (nucleus) sampling parameter,minimum=0,maximum=1"`
@@ -43,6 +44,9 @@ func (o SelectedModelOverride) apply(base ProviderModel) ProviderModel {
 	}
 	if o.Think != nil {
 		base.Think = *o.Think
+	}
+	if o.ContextWindow != nil {
+		base.ContextWindow = *o.ContextWindow
 	}
 	if o.MaxTokens != nil {
 		base.DefaultMaxTokens = *o.MaxTokens
@@ -81,6 +85,9 @@ func (o SelectedModelOverride) apply(base ProviderModel) ProviderModel {
 // through surfaces much later as a provider error on some turn, with
 // nothing pointing back at the variant that caused it.
 func (o SelectedModelOverride) validate() error {
+	if o.ContextWindow != nil && *o.ContextWindow < 0 {
+		return fmt.Errorf("context_window must not be negative, got %d", *o.ContextWindow)
+	}
 	if o.MaxTokens != nil && *o.MaxTokens < 0 {
 		return fmt.Errorf("max_tokens must not be negative, got %d", *o.MaxTokens)
 	}
@@ -206,6 +213,7 @@ func (m ProviderModel) WithVariants(stack VariantStack) (ProviderModel, VariantS
 const (
 	VariantKeyReasoningEffort       = "reasoning_effort"
 	VariantKeyThink                 = "think"
+	VariantKeyContextWindow         = "context_window"
 	VariantKeyMaxTokens             = "max_tokens"
 	VariantKeyTemperature           = "temperature"
 	VariantKeyTopP                  = "top_p"
@@ -238,6 +246,11 @@ func (o SelectedModelOverride) settings() []VariantSetting {
 	add := func(key, value string) {
 		out = append(out, VariantSetting{Key: key, Value: value})
 	}
+	addInt := func(key string, v *int64) {
+		if v != nil {
+			add(key, strconv.FormatInt(*v, 10))
+		}
+	}
 	addFloat := func(key string, v *float64) {
 		if v != nil {
 			add(key, strconv.FormatFloat(*v, 'g', -1, 64))
@@ -249,14 +262,11 @@ func (o SelectedModelOverride) settings() []VariantSetting {
 	if o.Think != nil {
 		add(VariantKeyThink, strconv.FormatBool(*o.Think))
 	}
-	if o.MaxTokens != nil {
-		add(VariantKeyMaxTokens, strconv.FormatInt(*o.MaxTokens, 10))
-	}
+	addInt(VariantKeyContextWindow, o.ContextWindow)
+	addInt(VariantKeyMaxTokens, o.MaxTokens)
 	addFloat(VariantKeyTemperature, o.Temperature)
 	addFloat(VariantKeyTopP, o.TopP)
-	if o.TopK != nil {
-		add(VariantKeyTopK, strconv.FormatInt(*o.TopK, 10))
-	}
+	addInt(VariantKeyTopK, o.TopK)
 	addFloat(VariantKeyFrequencyPenalty, o.FrequencyPenalty)
 	addFloat(VariantKeyPresencePenalty, o.PresencePenalty)
 	for _, key := range slices.Sorted(maps.Keys(o.ProviderOptions)) {

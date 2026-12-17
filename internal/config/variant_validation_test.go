@@ -28,11 +28,14 @@ func TestInvalidVariantsAreDroppedBeforeUse(t *testing.T) {
 		{"NaN top_p", SelectedModelOverride{TopP: ptr(math.NaN())}, false},
 		{"NaN frequency penalty", SelectedModelOverride{FrequencyPenalty: ptr(math.NaN())}, false},
 		{"infinite presence penalty", SelectedModelOverride{PresencePenalty: ptr(math.Inf(-1))}, false},
+		{"negative context window", SelectedModelOverride{ContextWindow: tokens(-1)}, false},
 		{"negative max tokens", SelectedModelOverride{MaxTokens: tokens(-1)}, false},
 
 		{"temperature at zero", SelectedModelOverride{Temperature: ptr(0)}, true},
 		{"temperature at one", SelectedModelOverride{Temperature: ptr(1)}, true},
 		{"large negative penalty", SelectedModelOverride{FrequencyPenalty: ptr(-2)}, true},
+		{"zero context window", SelectedModelOverride{ContextWindow: tokens(0)}, true},
+		{"large context window", SelectedModelOverride{ContextWindow: tokens(1000000)}, true},
 		{"zero max tokens", SelectedModelOverride{MaxTokens: tokens(0)}, true},
 	}
 

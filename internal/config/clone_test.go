@@ -150,6 +150,7 @@ func TestProviderModelCloneSharesNothing(t *testing.T) {
 		Variants: map[string]SelectedModelOverride{
 			"deep": {
 				ReasoningEffort: &variantEffort,
+				ContextWindow:   new(int64(64000)),
 				MaxTokens:       &variantTokens,
 				ProviderOptions: map[string]any{"nested": map[string]any{"k": "v"}},
 			},
@@ -169,6 +170,7 @@ func TestProviderModelCloneSharesNothing(t *testing.T) {
 
 	deepVariant := clone.Variants["deep"]
 	*deepVariant.ReasoningEffort = "high"
+	*deepVariant.ContextWindow = 128000
 	*deepVariant.MaxTokens = 999
 	deepVariant.ProviderOptions["nested"].(map[string]any)["k"] = "changed"
 	clone.Variants["extra"] = SelectedModelOverride{}
@@ -186,6 +188,7 @@ func TestProviderModelCloneSharesNothing(t *testing.T) {
 
 	origVariant := orig.Variants["deep"]
 	require.Equal(t, "low", *origVariant.ReasoningEffort, "variant ReasoningEffort leaked")
+	require.Equal(t, int64(64000), *origVariant.ContextWindow, "variant ContextWindow leaked")
 	require.Equal(t, int64(100), *origVariant.MaxTokens, "variant MaxTokens leaked")
 	require.Equal(t, "v", origVariant.ProviderOptions["nested"].(map[string]any)["k"],
 		"variant nested ProviderOptions leaked")

@@ -291,12 +291,12 @@ environment key.
 
 A model's `variants` are named parameter presets layered over its own
 defaults: each one overrides only the keys it names (`think`,
-`reasoning_effort`, `max_tokens`, `temperature`, `top_p`, `top_k`,
-`frequency_penalty`, `presence_penalty`, `provider_options`,
-`anthropic_beta`), and an agent
-selects one via its `variant` field. A model's own `reasoning_levels` are
-seeded as variants automatically; a user-defined variant that reuses one of
-those names replaces its behavior instead of adding a duplicate.
+`reasoning_effort`, `context_window`, `max_tokens`, `temperature`, `top_p`,
+`top_k`, `frequency_penalty`, `presence_penalty`, `provider_options`,
+`anthropic_beta`), and an agent selects one via its `variant` field.
+A model's own `reasoning_levels` are seeded as variants automatically.
+A user-defined variant that reuses one of those names replaces its behavior
+instead of adding a duplicate.
 
 `variant` takes one name or an ordered list of names, for example
 `"variant": ["high", "mcp"]`. The variants apply in list order, and a later one
@@ -304,6 +304,11 @@ overrides an earlier one on every key both set, so `["high", "fast"]` and
 `["fast", "high"]` can resolve differently. A name the model does not offer is
 skipped. An agent's `variant` replaces its slot's list instead of extending
 it, and a variant stack picked in the TUI replaces both for that session.
+
+For example, `"variants": { "short": { "context_window": 64000 } }` sets
+Angela's window for usage reporting and automatic compaction. It does not
+change the provider's limit or the output cap `max_tokens`. Omit the field
+to inherit the window. Zero marks it as unknown and skips automatic compaction.
 
 ### Timeouts and retries
 

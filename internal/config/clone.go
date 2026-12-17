@@ -47,6 +47,7 @@ func cloneJSONMap(m map[string]any) map[string]any {
 func (o SelectedModelOverride) clone() SelectedModelOverride {
 	o.ReasoningEffort = clonePtr(o.ReasoningEffort)
 	o.Think = clonePtr(o.Think)
+	o.ContextWindow = clonePtr(o.ContextWindow)
 	o.MaxTokens = clonePtr(o.MaxTokens)
 	o.Temperature = clonePtr(o.Temperature)
 	o.TopP = clonePtr(o.TopP)

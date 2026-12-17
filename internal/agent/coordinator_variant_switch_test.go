@@ -16,7 +16,7 @@ func newVariantTestCoordinator(t *testing.T) *coordinator {
 	t.Helper()
 	coord := newModelPrefTestCoordinator(t, nil)
 	setChoreVariants(t, coord, map[string]config.SelectedModelOverride{
-		"deep": {MaxTokens: ptrTo(int64(32000))},
+		"deep": {ContextWindow: ptrTo(int64(1000000)), MaxTokens: ptrTo(int64(32000))},
 	})
 	return coord
 }
@@ -77,6 +77,7 @@ func TestSwitchVariantDrivesLaterTurns(t *testing.T) {
 
 	model, err := coord.models().buildModel(context.Background(), agentCfg, false)
 	require.NoError(t, err)
+	require.Equal(t, int64(1000000), model.CatwalkCfg.ContextWindow)
 	require.Equal(t, int64(32000), model.CatwalkCfg.DefaultMaxTokens,
 		"the preset actually reached the resolved model")
 }
@@ -87,7 +88,7 @@ func TestSwitchVariantBackToBaseline(t *testing.T) {
 	coord := newVariantTestCoordinator(t)
 	sessionID := newVariantSession(t, coord)
 
-	baseline := coord.cfg.Config().GetModelForSlot(config.SlotChore).DefaultMaxTokens
+	baseline := coord.cfg.Config().GetModelForSlot(config.SlotChore)
 
 	require.NoError(t, coord.SwitchVariant(t.Context(), sessionID, "deep"))
 	require.NoError(t, coord.SwitchVariant(t.Context(), sessionID, ""))
@@ -100,7 +101,8 @@ func TestSwitchVariantBackToBaseline(t *testing.T) {
 	require.NoError(t, err)
 	model, err := coord.models().buildModel(context.Background(), agentCfg, false)
 	require.NoError(t, err)
-	require.Equal(t, baseline, model.CatwalkCfg.DefaultMaxTokens,
+	require.Equal(t, baseline.ContextWindow, model.CatwalkCfg.ContextWindow)
+	require.Equal(t, baseline.DefaultMaxTokens, model.CatwalkCfg.DefaultMaxTokens,
 		"the preset is gone, not merely overwritten by another preset")
 	require.NotEqual(t, int64(32000), model.CatwalkCfg.DefaultMaxTokens)
 }

@@ -164,6 +164,37 @@ func TestStackedVariantsLetTheLaterOneWin(t *testing.T) {
 	require.Equal(t, int64(8000), model.DefaultMaxTokens)
 }
 
+func TestStackedVariantsOverrideContextWindow(t *testing.T) {
+	t.Parallel()
+
+	var model ProviderModel
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"context_window": 200000,
+		"max_tokens": 8192,
+		"variants": {
+			"short": {"context_window": 64000},
+			"long": {"context_window": 1000000},
+			"unknown": {"context_window": 0},
+			"fast": {"think": false}
+		}
+	}`), &model))
+
+	stack := VariantStack{"short", "long", "fast"}
+	got, _ := model.WithVariants(stack)
+	require.Equal(t, int64(1000000), got.ContextWindow)
+	require.Equal(t, int64(8192), got.DefaultMaxTokens)
+	require.Equal(t, int64(200000), model.ContextWindow)
+
+	layers := model.ExplainVariants(stack)
+	require.Len(t, layers, 3)
+	require.Equal(t, []VariantSetting{
+		{Key: VariantKeyContextWindow, Value: "64000", OverriddenBy: "long"},
+	}, layers[0].Settings)
+
+	got, _ = model.WithVariants(VariantStack{"unknown"})
+	require.Zero(t, got.ContextWindow)
+}
+
 func TestStackedVariantsKeepDisjointKeys(t *testing.T) {
 	t.Parallel()
 

@@ -1182,6 +1182,11 @@
           "type": "boolean",
           "description": "Thinking mode override for Anthropic models that can reason"
         },
+        "context_window": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Context window in tokens for usage reporting and automatic compaction (0 means unknown)"
+        },
         "max_tokens": {
           "type": "integer",
           "maximum": 200000,

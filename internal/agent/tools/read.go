@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"text/template"
 	"time"
 	"unicode/utf8"
@@ -71,12 +70,13 @@ type ReadResponseMetadata struct {
 	ResourceType        ReadResourceType `json:"resource_type,omitempty"`
 	ResourceName        string           `json:"resource_name,omitempty"`
 	ResourceDescription string           `json:"resource_description,omitempty"`
+	FullSkillRead       *ReadParams      `json:"full_skill_read,omitempty"`
 }
 
 const (
 	MaxReadSize      = 200 * 1024 // 200KB
 	DefaultReadLimit = 200
-	skillReadLimit   = 1_000_000
+	SkillReadLimit   = 1_000_000
 	MaxLineLength    = 2000
 )
 
@@ -97,7 +97,6 @@ func NewReadTool(
 	cfg config.ToolRead,
 	skillsPaths ...string,
 ) fantasy.AgentTool {
-	var builtins builtinReader
 	maxImageSize := int64(cfg.GetMaxImageSize())
 	newRead := NewParallelTool[ReadParams]
 	if lspManager != nil {
@@ -112,9 +111,9 @@ func NewReadTool(
 				return Fail("file_path is required")
 			}
 
-			resident := residentSkillRead(ctx, params, skillTracker)
+			sessionID := GetSessionFromContext(ctx)
 			if strings.HasPrefix(params.FilePath, skills.BuiltinPrefix) {
-				return builtins.read(params, skillTracker, resident)
+				return readBuiltinFile(params, skillTracker, sessionID)
 			}
 
 			// Handle relative paths
@@ -126,7 +125,6 @@ func NewReadTool(
 			}
 			isSkillFile := isInSkillsPath(absFilePath, skillsPaths)
 
-			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
 				return Fail("session ID is required for accessing files outside working directory")
 			}
@@ -168,15 +166,6 @@ func NewReadTool(
 				return Failf("Path is a directory, not a file: %s", filePath)
 			}
 
-			// Set default limit if not provided (no limit for SKILL.md files)
-			if params.Limit <= 0 {
-				if isSkillFile {
-					params.Limit = skillReadLimit
-				} else {
-					params.Limit = DefaultReadLimit
-				}
-			}
-
 			isSupportedImage, mimeType := getImageMimeType(filePath)
 			if isSupportedImage {
 				if fileInfo.Size() > maxImageSize {
@@ -209,7 +198,7 @@ func NewReadTool(
 			if isSkillFile {
 				maxContentSize = 0
 			}
-			read, err := readTextFile(filePath, params.Offset, params.Limit, maxContentSize)
+			read, err := readTextFile(filePath, params.Offset, params.lineLimit(isSkillFile), maxContentSize)
 			if err != nil {
 				var tooLarge contentTooLargeError
 				if errors.As(err, &tooLarge) {
@@ -228,27 +217,16 @@ func NewReadTool(
 			output += addLineNumbers(read.content, params.Offset+1)
 			output += readNotices(read, params.Offset)
 			output += "\n</file>\n"
-			output += getDiagnostics(filePath, lspManager)
+			diagnostics := getDiagnostics(filePath, lspManager)
+			output += diagnostics
 			filetracker.RecordRead(ctx, sessionID, filePath)
 
-			// Disk skills can change without a reload (including same-size edits).
-			// Verify the fresh output before skipping parsing and metadata work.
-			if isSkillFile {
-				if reused, ok := resident.reuse(output, skillTracker); ok {
-					return reused
-				}
-			}
 			meta := ReadResponseMetadata{
 				FilePath: filePath,
 				Content:  read.content,
 			}
-			if isSkillFile {
-				if skill, err := skills.Parse(filePath); err == nil {
-					meta.ResourceType = ReadResourceSkill
-					meta.ResourceName = skill.Name
-					meta.ResourceDescription = skill.Description
-					skillTracker.MarkLoaded(skill.Name)
-				}
+			if isSkillFile && !read.hasMore && read.truncatedLines == 0 {
+				meta.recordSkill(params, skillTracker, sessionID, diagnostics)
 			}
 
 			return Ok(output).WithMetadata(meta)
@@ -289,10 +267,14 @@ func readNotices(read fileRead, offset int) string {
 	return "\n\n" + strings.Join(notices, "\n")
 }
 
-// A complete Read starts at line one and contains no truncation notices
-// or trailing diagnostics. Keep this check beside the line formatter.
-func completeSkillRead(text string) bool {
-	return strings.HasPrefix(text, "<file>\n     1|") && strings.HasSuffix(text, "\n</file>\n") && !strings.Contains(text, "\n\n(")
+func (p ReadParams) lineLimit(inSkillsDir bool) int {
+	if p.Limit > 0 {
+		return p.Limit
+	}
+	if inSkillsDir {
+		return SkillReadLimit
+	}
+	return DefaultReadLimit
 }
 
 func addLineNumbers(content string, startLine int) string {
@@ -477,36 +459,8 @@ func isInSkillsPath(filePath string, skillsPaths []string) bool {
 	return false
 }
 
-// builtinReader memoizes only immutable, full embedded renderings for this
-// Read tool. A hit verifies the current binary's version, not residency.
-type builtinReader struct{ rendered sync.Map }
-
-func (b *builtinReader) read(params ReadParams, tracker *skills.Tracker, resident residentRead) Result {
-	if resident.path == "" {
-		return readBuiltinFile(params, tracker)
-	}
-	var result Result
-	cached, hit := b.rendered.Load(resident.path)
-	if !hit {
-		result = readBuiltinFile(params, tracker)
-		response := result.Response()
-		if response.IsError || !completeSkillRead(response.Content) {
-			return result
-		}
-		cached = response.Content
-		b.rendered.Store(resident.path, cached)
-	}
-	if reused, ok := resident.reuse(cached.(string), tracker); ok {
-		return reused
-	}
-	if hit {
-		return readBuiltinFile(params, tracker)
-	}
-	return result
-}
-
 // readBuiltinFile reads a file from the embedded builtin skills filesystem.
-func readBuiltinFile(params ReadParams, skillTracker *skills.Tracker) Result {
+func readBuiltinFile(params ReadParams, skillTracker *skills.Tracker, sessionID string) Result {
 	embeddedPath := "builtin/" + strings.TrimPrefix(params.FilePath, skills.BuiltinPrefix)
 	builtinFS := skills.BuiltinFS()
 
@@ -520,10 +474,7 @@ func readBuiltinFile(params ReadParams, skillTracker *skills.Tracker) Result {
 		return Fail("File content is not valid UTF-8")
 	}
 
-	limit := params.Limit
-	if limit <= 0 {
-		limit = skillReadLimit
-	}
+	limit := params.lineLimit(true)
 
 	lines := strings.Split(content, "\n")
 	offset := min(params.Offset, len(lines))
@@ -535,7 +486,8 @@ func readBuiltinFile(params ReadParams, skillTracker *skills.Tracker) Result {
 	}
 
 	output := "<file>\n"
-	output += addLineNumbers(strings.Join(lines, "\n"), offset+1)
+	content = strings.Join(lines, "\n")
+	output += addLineNumbers(content, offset+1)
 	if hasMore {
 		output += fmt.Sprintf("\n\n(File has more lines. Use 'offset' parameter to read beyond line %d)",
 			offset+len(lines))
@@ -544,13 +496,10 @@ func readBuiltinFile(params ReadParams, skillTracker *skills.Tracker) Result {
 
 	meta := ReadResponseMetadata{
 		FilePath: params.FilePath,
-		Content:  strings.Join(lines, "\n"),
+		Content:  content,
 	}
-	if skill, err := skills.ParseContent(data); err == nil {
-		meta.ResourceType = ReadResourceSkill
-		meta.ResourceName = skill.Name
-		meta.ResourceDescription = skill.Description
-		skillTracker.MarkLoaded(skill.Name)
+	if !hasMore {
+		meta.recordSkill(params, skillTracker, sessionID, "")
 	}
 
 	return Ok(output).WithMetadata(meta)

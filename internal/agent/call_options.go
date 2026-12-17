@@ -40,26 +40,34 @@ func (r resolvedAgent) editsContextOnServer(options fantasy.ProviderOptions) boo
 	return r.serverManagedContext || serverEditsContext(options)
 }
 
-// Inspect the final typed options, after catalog and provider settings have
-// been merged. Several backends support the same extra_body escape hatch.
 func serverEditsContext(options fantasy.ProviderOptions) bool {
 	for _, option := range options {
-		var body map[string]any
-		switch o := option.(type) {
-		case *anthropic.ProviderOptions:
-			body = o.ExtraBody
-		case *openaicompat.ProviderOptions:
-			body = o.ExtraBody
-		case *openrouter.ProviderOptions:
-			body = o.ExtraBody
-		case *vercel.ProviderOptions:
-			body = o.ExtraBody
-		}
-		if hasContextManagement(body) {
+		body, ok := providerOptionExtraBody(option)
+		if !ok || hasContextManagement(body) {
 			return true
 		}
 	}
 	return false
+}
+
+func providerOptionExtraBody(option fantasy.ProviderOptionsData) (body map[string]any, ok bool) {
+	// NOTE: Fantasy's type/data envelope is shared by all provider options.
+	raw, err := json.Marshal(option)
+	if err != nil {
+		return nil, false
+	}
+	var envelope struct {
+		Data *struct {
+			ExtraBody map[string]any `json:"extra_body"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return nil, false
+	}
+	if envelope.Data == nil {
+		return nil, string(raw) == "null"
+	}
+	return envelope.Data.ExtraBody, true
 }
 
 func getProviderOptions(model Model, providerCfg config.ProviderConfig, promptCacheKey string) fantasy.ProviderOptions {

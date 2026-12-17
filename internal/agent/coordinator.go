@@ -400,6 +400,7 @@ func (c *coordinator) forgetDeletedSessions(ctx context.Context, events <-chan p
 			}
 			if ev.Type == pubsub.DeletedEvent {
 				c.active.forget(ev.Payload.ID)
+				c.skillTracker.ForgetSession(ev.Payload.ID)
 				c.forgetSubagentRoute(ev.Payload.ID)
 				c.background.sessionDeleted(ev.Payload.ID)
 				c.subSessions.sessionDeleted(ev.Payload.ID)
@@ -498,7 +499,7 @@ func (c *coordinator) run(ctx context.Context, call SessionAgentCall) (*fantasy.
 	if target.child {
 		run = c.rollingUpCost(ctx, sessionID, run)
 	}
-	beforeLoaded := c.skillTracker.LoadedNames()
+	beforeLoaded := c.skillTracker.LoadedNames(sessionID)
 	result, originalErr := run()
 	logTurnSkillUsage(sessionID, call.Prompt, c.activeSkills(), c.skillTracker, beforeLoaded)
 	return result, originalErr

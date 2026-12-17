@@ -2,6 +2,7 @@ package agent
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/NaturalSelect/angela/internal/config"
@@ -25,12 +26,7 @@ var anthropicBetaRules = []anthropicBetaRule{
 		return hasContextManagement(extraBodyOf(merged))
 	}},
 	{"compact-2026-01-12", func(merged map[string]any, _ bool) bool {
-		management, _ := extraBodyOf(merged)["context_management"].(map[string]any)
-		edits, _ := management["edits"].([]any)
-		return slices.ContainsFunc(edits, func(edit any) bool {
-			kind, _ := edit.(map[string]any)["type"].(string)
-			return strings.HasPrefix(kind, "compact_")
-		})
+		return requestsCompaction(extraBodyOf(merged))
 	}},
 	{"fast-mode-2026-02-01", func(merged map[string]any, _ bool) bool {
 		speed, _ := extraBodyOf(merged)["speed"].(string)
@@ -63,6 +59,47 @@ var anthropicBetaRules = []anthropicBetaRule{
 func extraBodyOf(merged map[string]any) map[string]any {
 	extraBody, _ := merged["extra_body"].(map[string]any)
 	return extraBody
+}
+
+func requestsCompaction(extraBody map[string]any) bool {
+	// NOTE: Only top-level extra_body keys are interpreted as JSON paths.
+	for key, value := range extraBody {
+		switch key {
+		case "context_management":
+			management, _ := value.(map[string]any)
+			value = management["edits"]
+			fallthrough
+		case "context_management.edits":
+			edits, _ := value.([]any)
+			if slices.ContainsFunc(edits, isCompactionEdit) {
+				return true
+			}
+		default:
+			path, ok := strings.CutPrefix(key, "context_management.edits.")
+			if !ok {
+				continue
+			}
+			index, field, dotted := strings.Cut(path, ".")
+			// NOTE: The provider's JSON path syntax uses -1 to append.
+			if _, err := strconv.ParseUint(index, 10, 64); err != nil && index != "-1" {
+				continue
+			}
+			if !dotted && isCompactionEdit(value) || field == "type" && isCompactionType(value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isCompactionEdit(value any) bool {
+	edit, _ := value.(map[string]any)
+	return isCompactionType(edit["type"])
+}
+
+func isCompactionType(value any) bool {
+	kind, _ := value.(string)
+	return strings.HasPrefix(kind, "compact_")
 }
 
 // autoAnthropicBetas returns the betas implied by the request configuration,

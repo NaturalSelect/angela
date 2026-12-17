@@ -6,122 +6,55 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTracker_MarkLoadedAndIsLoaded(t *testing.T) {
+func TestTrackerSessionIsolation(t *testing.T) {
 	t.Parallel()
-
-	activeSkills := []*Skill{
-		{Name: "go-doc"},
-		{Name: "bash"},
-	}
-	tracker := NewTracker(activeSkills)
-
-	// Initially not loaded.
-	require.False(t, tracker.IsLoaded("go-doc"))
-	require.False(t, tracker.IsLoaded("bash"))
-
-	// Mark as loaded.
-	tracker.MarkLoaded("go-doc")
-	require.True(t, tracker.IsLoaded("go-doc"))
-	require.False(t, tracker.IsLoaded("bash"))
-
-	// Mark another.
-	tracker.MarkLoaded("bash")
-	require.True(t, tracker.IsLoaded("go-doc"))
-	require.True(t, tracker.IsLoaded("bash"))
+	const builtin = BuiltinPrefix + "jq/SKILL.md"
+	const disk = "/skills/go-doc/SKILL.md"
+	tracker := NewTracker([]*Skill{{Name: "jq", SkillFilePath: builtin}, {Name: "go-doc", SkillFilePath: disk}})
+	require.False(t, tracker.MarkLoaded("", builtin, "jq"))
+	require.True(t, tracker.MarkLoaded("first", builtin, "jq"))
+	require.True(t, tracker.MarkLoaded("first", builtin, "jq"), "repeated reads are still valid activations")
+	require.Empty(t, tracker.LoadedNames("second"))
+	require.True(t, tracker.MarkLoaded("second", disk, "go-doc"))
+	require.Equal(t, []string{"jq"}, tracker.LoadedNames("first"))
+	tracker.ForgetSession("first")
+	require.Empty(t, tracker.LoadedNames("first"))
+	require.Equal(t, []string{"go-doc"}, tracker.LoadedNames("second"))
+	require.True(t, tracker.IsActivationPath(builtin))
 }
 
-func TestTracker_NonActiveSkillCannotBeMarkedLoaded(t *testing.T) {
+func TestTrackerRequiresAdvertisedPathAndName(t *testing.T) {
 	t.Parallel()
-
-	activeSkills := []*Skill{
-		{Name: "go-doc"},
+	const disk = "/skills/jq/SKILL.md"
+	tracker := NewTracker([]*Skill{
+		{Name: "jq", SkillFilePath: disk},
+		{Name: "manual", SkillFilePath: "/manual/SKILL.md", DisableModelInvocation: true},
+	})
+	for _, path := range []string{BuiltinPrefix + "jq/SKILL.md", "/skills/jq/reference.md", "/manual/SKILL.md", ""} {
+		require.False(t, tracker.IsActivationPath(path))
+		require.False(t, tracker.MarkLoaded("session", path, "jq"))
 	}
-	tracker := NewTracker(activeSkills)
-
-	// Cannot mark non-active skill as loaded.
-	tracker.MarkLoaded("bash")
-	require.False(t, tracker.IsLoaded("bash"))
-
-	// Can mark active skill as loaded.
-	tracker.MarkLoaded("go-doc")
-	require.True(t, tracker.IsLoaded("go-doc"))
+	require.False(t, tracker.MarkLoaded("session", disk, "renamed"))
+	require.Empty(t, tracker.LoadedNames("session"))
+	require.True(t, tracker.MarkLoaded("session", disk, "jq"))
 }
 
-func TestTracker_NilSafety(t *testing.T) {
+func TestTrackerReloadKeepsSessionHistory(t *testing.T) {
 	t.Parallel()
+	tracker := NewTracker([]*Skill{{Name: "go-doc", SkillFilePath: "/go-doc/SKILL.md"}})
+	require.True(t, tracker.MarkLoaded("session", "/go-doc/SKILL.md", "go-doc"))
+	tracker.SetActive([]*Skill{{Name: "added-later", SkillFilePath: "/added-later/SKILL.md"}})
+	require.False(t, tracker.MarkLoaded("other", "/go-doc/SKILL.md", "go-doc"))
+	require.True(t, tracker.MarkLoaded("session", "/added-later/SKILL.md", "added-later"))
+	require.Equal(t, []string{"added-later", "go-doc"}, tracker.LoadedNames("session"))
+}
 
+func TestTrackerNilSafety(t *testing.T) {
+	t.Parallel()
 	var tracker *Tracker
-
-	// Should not panic.
-	tracker.MarkLoaded("go-doc")
-	require.False(t, tracker.IsLoaded("go-doc"))
-}
-
-func TestTracker_BuiltinSkillTracking(t *testing.T) {
-	t.Parallel()
-
-	// Simulate active skills including a builtin skill (angela-config).
-	activeSkills := []*Skill{
-		{Name: "angela-config", Description: "Angela config", Builtin: true},
-		{Name: "go-doc", Description: "Go docs", Builtin: false},
-	}
-	tracker := NewTracker(activeSkills)
-
-	// Initially not loaded.
-	require.False(t, tracker.IsLoaded("angela-config"))
-	require.False(t, tracker.IsLoaded("go-doc"))
-
-	// Mark builtin skill as loaded (simulating read via angela://...).
-	tracker.MarkLoaded("angela-config")
-	require.True(t, tracker.IsLoaded("angela-config"))
-
-	// Mark user skill as loaded.
-	tracker.MarkLoaded("go-doc")
-	require.True(t, tracker.IsLoaded("go-doc"))
-}
-
-func TestTracker_OverriddenBuiltinNotTracked(t *testing.T) {
-	t.Parallel()
-
-	// Simulate scenario where builtin "bash" is overridden by user "bash".
-	// After dedup, only user "bash" is active.
-	activeSkills := []*Skill{
-		{Name: "bash", Description: "User bash override", Builtin: false},
-	}
-	tracker := NewTracker(activeSkills)
-
-	// Trying to mark the builtin "bash" as loaded should not work
-	// because the active skill is the user override.
-	tracker.MarkLoaded("bash")
-	require.True(t, tracker.IsLoaded("bash"))
-
-	// But if we somehow tried to mark a different builtin that's not active,
-	// it wouldn't get marked.
-	tracker.MarkLoaded("nonexistent-builtin")
-	require.False(t, tracker.IsLoaded("nonexistent-builtin"))
-}
-
-func TestTracker_SetActiveKeepsLoadedAndAcceptsNewSkills(t *testing.T) {
-	t.Parallel()
-
-	tracker := NewTracker([]*Skill{{Name: "go-doc"}})
-	tracker.MarkLoaded("go-doc")
-	tracker.MarkLoaded("added-later")
-	require.False(t, tracker.IsLoaded("added-later"))
-
-	tracker.SetActive([]*Skill{{Name: "added-later"}})
-
-	require.True(t, tracker.IsLoaded("go-doc"), "loaded records survive a reload")
-	tracker.MarkLoaded("added-later")
-	require.True(t, tracker.IsLoaded("added-later"))
-
-	tracker.MarkLoaded("go-doc")
-	require.Equal(t, []string{"added-later", "go-doc"}, tracker.LoadedNames())
-}
-
-func TestTracker_SetActiveNilSafety(t *testing.T) {
-	t.Parallel()
-
-	var tracker *Tracker
-	tracker.SetActive([]*Skill{{Name: "go-doc"}})
+	tracker.SetActive(nil)
+	require.False(t, tracker.IsActivationPath("/go-doc/SKILL.md"))
+	require.False(t, tracker.MarkLoaded("session", "/go-doc/SKILL.md", "go-doc"))
+	require.Nil(t, tracker.LoadedNames("session"))
+	tracker.ForgetSession("session")
 }

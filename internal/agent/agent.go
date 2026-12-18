@@ -1799,23 +1799,12 @@ func extractSummaryTag(text string) (string, bool) {
 		return "", false
 	}
 
-	// NOTE: The summary may quote its own wrapper as a format example.
-	depth := 1
-	for i, r := range body {
-		if r != '<' {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(body[i:], summaryTagOpen):
-			depth++
-		case strings.HasPrefix(body[i:], summaryTagClose):
-			depth--
-			if depth == 0 {
-				return strings.TrimSpace(body[:i]), true
-			}
-		}
+	// NOTE: The body may quote either tag without its counterpart.
+	end := strings.LastIndex(body, summaryTagClose)
+	if end < 0 {
+		return "", false
 	}
-	return "", false
+	return strings.TrimSpace(body[:end]), true
 }
 
 // finalizeTruncatedToolCalls closes out any tool call whose input was

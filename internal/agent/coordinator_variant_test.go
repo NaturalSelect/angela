@@ -13,7 +13,8 @@ import (
 func setChoreVariants(t *testing.T, coord *coordinator, variants map[string]config.SelectedModelOverride) {
 	t.Helper()
 	cfg := coord.cfg.Config()
-	slot := cfg.Slots[config.SlotChore]
+	slot, ok := cfg.ModelForSlot(config.SlotChore)
+	require.True(t, ok)
 	providerCfg, ok := cfg.Providers.Get(slot.Provider)
 	require.True(t, ok)
 	for i, m := range providerCfg.Models {
@@ -126,14 +127,11 @@ func TestUnknownNameInAgentVariantStackIsSkipped(t *testing.T) {
 	require.NoError(t, editActive(t, coord, sessionID, config.ActiveAgentEdit{Think: ptrTo(true)}))
 }
 
-// setChoreSlotVariant points the chore slot's own SelectedModel at a
-// default variant, the fallback an agent with no Variant of its own
-// picks up.
 func setChoreSlotVariant(t *testing.T, coord *coordinator, variants ...string) {
 	t.Helper()
 	cfg := coord.cfg.Config()
 	slot := cfg.Slots[config.SlotChore]
-	slot.Variant = config.VariantStack(variants)
+	slot.Variant = variantPick(variants...)
 	cfg.Slots[config.SlotChore] = slot
 }
 

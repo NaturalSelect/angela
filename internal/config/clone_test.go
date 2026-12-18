@@ -15,7 +15,7 @@ func TestCloneForWrite_Isolation(t *testing.T) {
 	t.Parallel()
 
 	orig := &Config{
-		Slots: map[SlotName]SelectedModel{
+		Slots: map[SlotName]SlotDefinition{
 			SlotMain: {Provider: "openai", Model: "gpt-4"},
 		},
 		RecentModels: map[SlotName][]SelectedModel{
@@ -31,7 +31,7 @@ func TestCloneForWrite_Isolation(t *testing.T) {
 	clone := orig.cloneForWrite()
 
 	// Mutate every field the typed mutators touch.
-	clone.Slots[SlotMain] = SelectedModel{Provider: "anthropic", Model: "claude"}
+	clone.Slots[SlotMain] = SlotDefinition{Provider: "anthropic", Model: "claude"}
 	clone.RecentModels[SlotMain] = []SelectedModel{{Provider: "anthropic", Model: "claude"}}
 	clone.MCP["b"] = MCPConfig{}
 	clone.Options.TUI.CompactMode = true

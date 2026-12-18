@@ -271,7 +271,7 @@ func TestAFreshSessionKeepsFollowingTheConfiguredModel(t *testing.T) {
 	require.Equal(t, "small-model", before.Model.Model)
 
 	cfg := coord.cfg.Config()
-	cfg.Slots[config.SlotChore] = config.SelectedModel{Provider: "mock", Model: "large-model"}
+	cfg.Slots[config.SlotChore] = config.SlotDefinition{Provider: "mock", Model: "large-model"}
 
 	after, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
@@ -293,7 +293,7 @@ func TestEditingAModelStopsFollowingTheConfig(t *testing.T) {
 	}))
 
 	cfg := coord.cfg.Config()
-	cfg.Slots[config.SlotChore] = config.SelectedModel{Provider: "mock", Model: "small-model"}
+	cfg.Slots[config.SlotChore] = config.SlotDefinition{Provider: "mock", Model: "small-model"}
 
 	active, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)

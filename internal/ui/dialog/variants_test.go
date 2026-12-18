@@ -136,6 +136,16 @@ func TestVariants_HandleMsg_NavigationWrapsThroughTheStackingEntry(t *testing.T)
 func TestVariants_HandleMsg_Select(t *testing.T) {
 	t.Parallel()
 
+	t.Run("no matching row produces no action", func(t *testing.T) {
+		t.Parallel()
+		v := newTestVariants(t)
+		for _, r := range "no-match" {
+			v.HandleMsg(keyMsg(r))
+		}
+		require.Empty(t, pickerRows(v))
+		require.Nil(t, v.HandleMsg(keyEnter))
+	})
+
 	t.Run("a named variant is a stack of one", func(t *testing.T) {
 		t.Parallel()
 		v := newTestVariants(t)

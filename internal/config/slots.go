@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +12,7 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-func (SelectedModel) JSONSchemaExtend(schema *jsonschema.Schema) {
+func (SlotDefinition) JSONSchemaExtend(schema *jsonschema.Schema) {
 	schema.OneOf = []*jsonschema.Schema{
 		{
 			Required: []string{"alias"},
@@ -24,23 +25,23 @@ func (SelectedModel) JSONSchemaExtend(schema *jsonschema.Schema) {
 	}
 }
 
-func (m SelectedModel) MarshalJSON() ([]byte, error) {
-	type plain SelectedModel
-	if m.Alias != "" && m.Variant != nil && len(m.Variant) == 0 {
-		// NOTE: The workspace merge must not turn a reset into inheritance.
+func (s SlotDefinition) MarshalJSON() ([]byte, error) {
+	type plain SlotDefinition
+	if s.Variant != nil && len(*s.Variant) == 0 {
+		// NOTE: Slots spell a reset as [] rather than VariantStack's empty string.
 		return json.Marshal(struct {
 			plain
 			Variant []string `json:"variant"`
-		}{plain(m), m.Variant})
+		}{plain(s), []string{}})
 	}
-	return json.Marshal(plain(m))
+	return json.Marshal(plain(s))
 }
 
 var errInvalidSlotAlias = errors.New("invalid slot alias")
 
 // NOTE: A slot changes as a unit when switching between a model and an alias.
-func mergeSlotLayers(layers [][]byte) (map[SlotName]SelectedModel, error) {
-	var slots map[SlotName]SelectedModel
+func mergeSlotLayers(layers [][]byte) (map[SlotName]SlotDefinition, error) {
+	var slots map[SlotName]SlotDefinition
 	for i, layer := range layers {
 		section := gjson.GetBytes(layer, "slots")
 		if !section.Exists() {
@@ -51,7 +52,7 @@ func mergeSlotLayers(layers [][]byte) (map[SlotName]SelectedModel, error) {
 		}
 		entries := section.Map()
 		if slots == nil {
-			slots = make(map[SlotName]SelectedModel, len(entries))
+			slots = make(map[SlotName]SlotDefinition, len(entries))
 		}
 		for id, entry := range entries {
 			name := SlotName(id)
@@ -70,54 +71,53 @@ func mergeSlotLayers(layers [][]byte) (map[SlotName]SelectedModel, error) {
 	return slots, nil
 }
 
-func parseSlotAlias(fields map[string]gjson.Result) (SelectedModel, error) {
-	alias := fields["alias"]
+func (s *SlotDefinition) UnmarshalJSON(data []byte) error {
+	fields := gjson.ParseBytes(data).Map()
+	alias, ok := fields["alias"]
+	if !ok {
+		type plain SlotDefinition
+		return json.Unmarshal(data, (*plain)(s))
+	}
 	if alias.Type != gjson.String || strings.TrimSpace(alias.Str) == "" {
-		return SelectedModel{}, fmt.Errorf("%w: expected a non-empty slot name", errInvalidSlotAlias)
+		return fmt.Errorf("%w: expected a non-empty slot name", errInvalidSlotAlias)
 	}
 	for key := range fields {
 		if key != "alias" && key != "variant" {
-			return SelectedModel{}, fmt.Errorf("%w: alias cannot be combined with %q", errInvalidSlotAlias, key)
+			return fmt.Errorf("%w: alias cannot be combined with %q", errInvalidSlotAlias, key)
 		}
 	}
-	slot := SelectedModel{Alias: SlotName(alias.Str)}
+	*s = SlotDefinition{Alias: SlotName(alias.Str)}
 	variant, ok := fields["variant"]
 	if !ok {
-		return slot, nil
+		return nil
 	}
 	// NOTE: JSON null would otherwise decode as an empty string and reset the stack.
 	if variant.Type == gjson.Null {
-		return SelectedModel{}, fmt.Errorf("%w: variant cannot be null", errInvalidSlotAlias)
+		return fmt.Errorf("%w: variant cannot be null", errInvalidSlotAlias)
 	}
 	for _, name := range variant.Array() {
 		if name.Type == gjson.Null {
-			return SelectedModel{}, fmt.Errorf("%w: variant names cannot be null", errInvalidSlotAlias)
+			return fmt.Errorf("%w: variant names cannot be null", errInvalidSlotAlias)
 		}
 	}
-	if err := json.Unmarshal([]byte(variant.Raw), &slot.Variant); err != nil {
-		return SelectedModel{}, fmt.Errorf("%w: %w", errInvalidSlotAlias, err)
+	if err := json.Unmarshal([]byte(variant.Raw), &s.Variant); err != nil {
+		return fmt.Errorf("%w: %w", errInvalidSlotAlias, err)
 	}
-	if slot.Variant == nil {
-		slot.Variant = VariantStack{}
-	}
-	return slot, nil
+	return nil
 }
 
-func mergeSlot(base SelectedModel, entry gjson.Result) (SelectedModel, error) {
-	if entry.Get("alias").Exists() {
-		return parseSlotAlias(entry.Map())
-	}
-	if base.Alias != "" {
+func mergeSlot(base SlotDefinition, entry gjson.Result) (SlotDefinition, error) {
+	if base.Alias != "" && !entry.Get("alias").Exists() {
 		if entry.IsObject() && len(entry.Map()) == 0 {
 			return base, nil
 		}
 		if !entry.Get("provider").Exists() || !entry.Get("model").Exists() {
-			return SelectedModel{}, fmt.Errorf("%w: repeat alias to set variant; replacing an alias requires provider and model", errInvalidSlotAlias)
+			return SlotDefinition{}, fmt.Errorf("%w: repeat alias to set variant; replacing an alias requires provider and model", errInvalidSlotAlias)
 		}
-		base = SelectedModel{}
+		base = SlotDefinition{}
 	}
 	if err := json.Unmarshal([]byte(entry.Raw), &base); err != nil {
-		return SelectedModel{}, err
+		return SlotDefinition{}, err
 	}
 	return base, nil
 }
@@ -134,9 +134,9 @@ func (c *Config) validateSlotAliases() error {
 	return nil
 }
 
-func (c *Config) slotTarget(slot SlotName) (SlotName, VariantStack, error) {
+func (c *Config) slotTarget(slot SlotName) (SlotName, *VariantStack, error) {
 	name := slot
-	var override VariantStack
+	var override *VariantStack
 	// NOTE: A longer chain must revisit a slot. Reads never mutate a snapshot.
 	for range len(c.Slots) + 1 {
 		entry, ok := c.Slots[name]
@@ -162,9 +162,25 @@ func (c *Config) ModelForSlot(slot SlotName) (SelectedModel, bool) {
 	if err != nil {
 		return SelectedModel{}, false
 	}
-	model, ok := c.Slots[target]
-	if ok && override != nil {
-		model.Variant = override
+	definition, ok := c.Slots[target]
+	if !ok {
+		return SelectedModel{}, false
 	}
-	return model, ok
+	return definition.selectedModel(override), true
+}
+
+func (s SlotDefinition) selectedModel(override *VariantStack) SelectedModel {
+	model := SelectedModel{Provider: s.Provider, Model: s.Model}
+	if variants := cmp.Or(override, s.Variant); variants != nil {
+		model.Variant = append(VariantStack{}, (*variants)...)
+	}
+	return model
+}
+
+func slotForModel(model SelectedModel) SlotDefinition {
+	slot := SlotDefinition{Provider: model.Provider, Model: model.Model}
+	if len(model.Variant) != 0 {
+		slot.Variant = cloneVariantPick(&model.Variant)
+	}
+	return slot
 }

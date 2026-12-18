@@ -1033,7 +1033,7 @@ func TestConfigStore_SetConfigFields_concurrentInProcess(t *testing.T) {
 	store := &ConfigStore{
 		config: &Config{
 			Providers: csync.NewMap[string, ProviderConfig](),
-			Slots:     make(map[SlotName]SelectedModel),
+			Slots:     make(map[SlotName]SlotDefinition),
 		},
 		globalDataPath: configPath,
 		workingDir:     dir,

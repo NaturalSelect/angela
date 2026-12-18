@@ -850,6 +850,7 @@ func TestConfig_setupAgentsWithNoDisabledTools(t *testing.T) {
 
 	exploreAgent, ok := cfg.Agents[AgentExplore]
 	require.True(t, ok)
+	assert.Equal(t, SlotChore, exploreAgent.Slot)
 	assert.Equal(t, []string{"Git", "AngelaInfo", "LSPSymbols", "LSPDefinition", "LSPCallHierarchy", "Fetch", "Glob", "Grep", "LS", "Sourcegraph", "Read"}, exploreAgent.AllowedTools.Tools)
 }
 
@@ -1979,7 +1980,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		}
 
 		cfg := &Config{
-			Slots: map[SlotName]SelectedModel{
+			Slots: map[SlotName]SlotDefinition{
 				SlotMain: {Provider: "ghost", Model: "missing"},
 			},
 		}
@@ -1992,8 +1993,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 
 		resolved, resolveErr := resolveSelectedModels(cfg, knownProviders)
 		require.NoError(t, resolveErr)
-		cfg.Slots[SlotMain] = resolved.Main
-		cfg.Slots[SlotChore] = resolved.Chore
+		resolved.install(cfg)
 
 		// In-memory falls back to default.
 		require.True(t, resolved.MainFallback)
@@ -2031,7 +2031,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		}
 
 		cfg := &Config{
-			Slots: map[SlotName]SelectedModel{
+			Slots: map[SlotName]SlotDefinition{
 				"main": {
 					Model: "larger-model",
 				},
@@ -2045,8 +2045,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 
 		resolved, resolveErr := resolveSelectedModels(cfg, knownProviders)
 		require.NoError(t, resolveErr)
-		cfg.Slots[SlotMain] = resolved.Main
-		cfg.Slots[SlotChore] = resolved.Chore
+		resolved.install(cfg)
 		large := cfg.Slots[SlotMain]
 		small := cfg.Slots[SlotChore]
 		require.Equal(t, "larger-model", large.Model)
@@ -2093,7 +2092,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		}
 
 		cfg := &Config{
-			Slots: map[SlotName]SelectedModel{
+			Slots: map[SlotName]SlotDefinition{
 				"chore": {
 					Model:    "a-small-model",
 					Provider: "anthropic",
@@ -2108,8 +2107,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 
 		resolved, resolveErr := resolveSelectedModels(cfg, knownProviders)
 		require.NoError(t, resolveErr)
-		cfg.Slots[SlotMain] = resolved.Main
-		cfg.Slots[SlotChore] = resolved.Chore
+		resolved.install(cfg)
 		large := cfg.Slots[SlotMain]
 		small := cfg.Slots[SlotChore]
 		require.Equal(t, "large-model", large.Model)
@@ -2138,7 +2136,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		}
 
 		cfg := &Config{
-			Slots: map[SlotName]SelectedModel{
+			Slots: map[SlotName]SlotDefinition{
 				SlotMain:  {Provider: "ghost", Model: "this-model-does-not-exist"},
 				SlotChore: {Provider: "ghost", Model: "also-does-not-exist"},
 			},
@@ -2161,8 +2159,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 				done <- resolveErr
 				return
 			}
-			cfg.Slots[SlotMain] = resolved.Main
-			cfg.Slots[SlotChore] = resolved.Chore
+			resolved.install(cfg)
 
 			store.writeMu.Lock()
 			defer store.writeMu.Unlock()
@@ -2215,7 +2212,7 @@ func TestConfig_resolveSelectedModels_KeepsTheSlotVariant(t *testing.T) {
 			},
 		},
 	}
-	resolve := func(t *testing.T, slots map[SlotName]SelectedModel) resolvedModels {
+	resolve := func(t *testing.T, slots map[SlotName]SlotDefinition) resolvedModels {
 		t.Helper()
 		cfg := &Config{Slots: slots}
 		cfg.setDefaults(t.TempDir(), "")
@@ -2229,9 +2226,9 @@ func TestConfig_resolveSelectedModels_KeepsTheSlotVariant(t *testing.T) {
 	}
 
 	t.Run("main and chore keep their own variants", func(t *testing.T) {
-		resolved := resolve(t, map[SlotName]SelectedModel{
-			SlotMain:  {Provider: "openai", Model: "large-model", Variant: VariantStack{"deep", "quick"}},
-			SlotChore: {Provider: "openai", Model: "small-model", Variant: VariantStack{"quick"}},
+		resolved := resolve(t, map[SlotName]SlotDefinition{
+			SlotMain:  {Provider: "openai", Model: "large-model", Variant: variantPick("deep", "quick")},
+			SlotChore: {Provider: "openai", Model: "small-model", Variant: variantPick("quick")},
 		})
 		require.False(t, resolved.MainFallback)
 		require.Equal(t, VariantStack{"deep", "quick"}, resolved.Main.Variant)
@@ -2239,14 +2236,14 @@ func TestConfig_resolveSelectedModels_KeepsTheSlotVariant(t *testing.T) {
 	})
 
 	t.Run("an alias uses the target seed's default", func(t *testing.T) {
-		resolved := resolve(t, map[SlotName]SelectedModel{SlotMain: {Alias: SlotChore}})
+		resolved := resolve(t, map[SlotName]SlotDefinition{SlotMain: {Alias: SlotChore}})
 		require.Equal(t, "small-model", resolved.Main.Model)
 		require.Equal(t, resolved.Chore, resolved.Main)
 	})
 
 	t.Run("an explicit alias takes the target variant", func(t *testing.T) {
-		slots := map[SlotName]SelectedModel{
-			SlotMain:  {Variant: VariantStack{"deep"}},
+		slots := map[SlotName]SlotDefinition{
+			SlotMain:  {Variant: variantPick("deep")},
 			SlotChore: {Alias: SlotMain},
 		}
 		resolved := resolve(t, slots)
@@ -2259,10 +2256,10 @@ func TestConfig_resolveSelectedModels_KeepsTheSlotVariant(t *testing.T) {
 	})
 
 	t.Run("aliases keep their variants separate from the shared target", func(t *testing.T) {
-		slots := map[SlotName]SelectedModel{
-			"shared":  {Provider: "openai", Model: "large-model", Variant: VariantStack{"base"}},
-			SlotMain:  {Alias: "shared", Variant: VariantStack{"deep"}},
-			SlotChore: {Alias: "shared", Variant: VariantStack{"quick"}},
+		slots := map[SlotName]SlotDefinition{
+			"shared":  {Provider: "openai", Model: "large-model", Variant: variantPick("base")},
+			SlotMain:  {Alias: "shared", Variant: variantPick("deep")},
+			SlotChore: {Alias: "shared", Variant: variantPick("quick")},
 		}
 		cfg := &Config{Slots: slots}
 		resolve(t, slots).install(cfg)
@@ -2274,24 +2271,24 @@ func TestConfig_resolveSelectedModels_KeepsTheSlotVariant(t *testing.T) {
 	})
 
 	t.Run("a variant alone keeps the default model", func(t *testing.T) {
-		resolved := resolve(t, map[SlotName]SelectedModel{
-			SlotMain: {Variant: VariantStack{"deep"}},
+		resolved := resolve(t, map[SlotName]SlotDefinition{
+			SlotMain: {Variant: variantPick("deep")},
 		})
 		require.Equal(t, "large-model", resolved.Main.Model)
 		require.Equal(t, VariantStack{"deep"}, resolved.Main.Variant)
 	})
 
 	t.Run("an unconfigured chore does not borrow the main variant", func(t *testing.T) {
-		resolved := resolve(t, map[SlotName]SelectedModel{
-			SlotMain: {Provider: "openai", Model: "large-model", Variant: VariantStack{"deep"}},
+		resolved := resolve(t, map[SlotName]SlotDefinition{
+			SlotMain: {Provider: "openai", Model: "large-model", Variant: variantPick("deep")},
 		})
 		require.Empty(t, resolved.Chore.Variant,
 			"the variant is the main slot's own default, not part of the model chore falls back to")
 	})
 
 	t.Run("a chore that reuses main for an unknown provider does not take its variant", func(t *testing.T) {
-		cfg := &Config{Slots: map[SlotName]SelectedModel{
-			SlotMain: {Provider: "openai", Model: "large-model", Variant: VariantStack{"deep"}},
+		cfg := &Config{Slots: map[SlotName]SlotDefinition{
+			SlotMain: {Provider: "openai", Model: "large-model", Variant: variantPick("deep")},
 		}}
 		cfg.setDefaults(t.TempDir(), "")
 		e := env.NewFromMap(map[string]string{})
@@ -2310,8 +2307,8 @@ func TestConfig_resolveSelectedModels_KeepsTheSlotVariant(t *testing.T) {
 	})
 
 	t.Run("a variant of a model that fell back is dropped", func(t *testing.T) {
-		resolved := resolve(t, map[SlotName]SelectedModel{
-			SlotMain: {Provider: "ghost", Model: "missing", Variant: VariantStack{"deep"}},
+		resolved := resolve(t, map[SlotName]SlotDefinition{
+			SlotMain: {Provider: "ghost", Model: "missing", Variant: variantPick("deep")},
 		})
 		require.True(t, resolved.MainFallback)
 		require.Equal(t, "large-model", resolved.Main.Model)
@@ -2336,7 +2333,7 @@ func TestConfig_resolveSelectedModels_RejectsAMissingModel(t *testing.T) {
 			},
 		},
 	}
-	resolve := func(t *testing.T, slots map[SlotName]SelectedModel) error {
+	resolve := func(t *testing.T, slots map[SlotName]SlotDefinition) error {
 		t.Helper()
 		cfg := &Config{Slots: slots}
 		cfg.setDefaults(t.TempDir(), "")
@@ -2349,7 +2346,7 @@ func TestConfig_resolveSelectedModels_RejectsAMissingModel(t *testing.T) {
 	}
 
 	t.Run("main", func(t *testing.T) {
-		err := resolve(t, map[SlotName]SelectedModel{
+		err := resolve(t, map[SlotName]SlotDefinition{
 			SlotMain: {Provider: "openai", Model: "no-such-model"},
 		})
 		require.ErrorIs(t, err, ErrSlotModelNotFound)
@@ -2358,7 +2355,7 @@ func TestConfig_resolveSelectedModels_RejectsAMissingModel(t *testing.T) {
 	})
 
 	t.Run("chore", func(t *testing.T) {
-		err := resolve(t, map[SlotName]SelectedModel{
+		err := resolve(t, map[SlotName]SlotDefinition{
 			SlotMain:  {Provider: "openai", Model: "large-model"},
 			SlotChore: {Provider: "openai", Model: "no-such-model"},
 		})
@@ -2367,7 +2364,7 @@ func TestConfig_resolveSelectedModels_RejectsAMissingModel(t *testing.T) {
 	})
 
 	t.Run("the target of a main alias is checked", func(t *testing.T) {
-		err := resolve(t, map[SlotName]SelectedModel{
+		err := resolve(t, map[SlotName]SlotDefinition{
 			SlotMain: {Alias: "shared"},
 			"shared": {Provider: "openai", Model: "no-such-model"},
 		})
@@ -2376,7 +2373,7 @@ func TestConfig_resolveSelectedModels_RejectsAMissingModel(t *testing.T) {
 	})
 
 	t.Run("a custom target cannot borrow a seed's defaults", func(t *testing.T) {
-		err := resolve(t, map[SlotName]SelectedModel{
+		err := resolve(t, map[SlotName]SlotDefinition{
 			SlotChore: {Alias: "partial"},
 			"partial": {Provider: "openai"},
 		})
@@ -2384,14 +2381,14 @@ func TestConfig_resolveSelectedModels_RejectsAMissingModel(t *testing.T) {
 	})
 
 	t.Run("a model-only override of main is checked against the default provider", func(t *testing.T) {
-		err := resolve(t, map[SlotName]SelectedModel{
+		err := resolve(t, map[SlotName]SlotDefinition{
 			SlotMain: {Model: "no-such-model"},
 		})
 		require.ErrorIs(t, err, ErrSlotModelNotFound)
 	})
 
 	t.Run("a slot other than main and chore is not checked", func(t *testing.T) {
-		err := resolve(t, map[SlotName]SelectedModel{
+		err := resolve(t, map[SlotName]SlotDefinition{
 			SlotMain:  {Provider: "openai", Model: "large-model"},
 			SlotImage: {Provider: "openai", Model: "gpt-image-1"},
 		})
@@ -2433,7 +2430,7 @@ func TestSelectedModelVariantsSurviveResolution(t *testing.T) {
 				},
 			},
 		}),
-		Slots: map[SlotName]SelectedModel{
+		Slots: map[SlotName]SlotDefinition{
 			SlotMain: {Provider: "openai", Model: "large-model"},
 		},
 	}

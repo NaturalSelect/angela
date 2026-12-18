@@ -58,7 +58,7 @@ func TestLargeModelProviderID(t *testing.T) {
 
 	t.Run("follows a main slot alias", func(t *testing.T) {
 		t.Parallel()
-		cfg := &config.Config{Slots: map[config.SlotName]config.SelectedModel{
+		cfg := &config.Config{Slots: map[config.SlotName]config.SlotDefinition{
 			config.SlotMain: {Alias: "shared"},
 			"shared":        {Provider: "acme", Model: "gpt-x"},
 		}}
@@ -68,7 +68,7 @@ func TestLargeModelProviderID(t *testing.T) {
 	t.Run("returns the main slot provider", func(t *testing.T) {
 		t.Parallel()
 		cfg := &config.Config{
-			Slots: map[config.SlotName]config.SelectedModel{
+			Slots: map[config.SlotName]config.SlotDefinition{
 				config.SlotMain: {Provider: "acme", Model: "gpt-x"},
 			},
 		}

@@ -21,7 +21,7 @@ import (
 // so each case starts from the same hermetic coordinator.
 func setDecisionSlot(coord *coordinator, providerCfg config.ProviderConfig, model string) {
 	coord.cfg.Config().Providers.Set(providerCfg.ID, providerCfg)
-	coord.cfg.Config().Slots[config.SlotDecision] = config.SelectedModel{Provider: providerCfg.ID, Model: model}
+	coord.cfg.Config().Slots[config.SlotDecision] = config.SlotDefinition{Provider: providerCfg.ID, Model: model}
 }
 
 func allowDenyAskCall() fantasy.DecisionCall {
@@ -71,7 +71,7 @@ func TestDecisionSelectionReportsAnUnusableProvider(t *testing.T) {
 		t.Parallel()
 
 		coord := newModelPrefTestCoordinator(t, nil)
-		coord.cfg.Config().Slots[config.SlotDecision] = config.SelectedModel{Provider: "missing", Model: "m"}
+		coord.cfg.Config().Slots[config.SlotDecision] = config.SlotDefinition{Provider: "missing", Model: "m"}
 
 		_, _, err := decisionSelection(coord.cfg.Config())
 		require.ErrorContains(t, err, `provider "missing" is not configured`)

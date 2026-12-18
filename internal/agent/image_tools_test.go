@@ -170,7 +170,7 @@ func TestBuildToolsImageToolsGating(t *testing.T) {
 					Type:   anthropic.Name,
 					APIKey: "test-key",
 				})
-				coord.cfg.Config().Slots[config.SlotImage] = config.SelectedModel{
+				coord.cfg.Config().Slots[config.SlotImage] = config.SlotDefinition{
 					Provider: "claude",
 					Model:    "claude-3-5-sonnet",
 				}
@@ -252,7 +252,7 @@ func TestImageSelectionUsesConfiguredSlot(t *testing.T) {
 		BaseURL:      srv.URL + "/gateway/v1/chat/completions/",
 		ExtraHeaders: map[string]string{"User-Agent": "gateway-agent"},
 	})
-	coord.cfg.Config().Slots[config.SlotImage] = config.SelectedModel{
+	coord.cfg.Config().Slots[config.SlotImage] = config.SlotDefinition{
 		Provider: "gateway",
 		Model:    "custom-image-model",
 	}

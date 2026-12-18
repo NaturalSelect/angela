@@ -639,7 +639,7 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 		c.Providers = csync.NewMap[string, ProviderConfig]()
 	}
 	if c.Slots == nil {
-		c.Slots = make(map[SlotName]SelectedModel)
+		c.Slots = make(map[SlotName]SlotDefinition)
 	}
 	if c.RecentModels == nil {
 		c.RecentModels = make(map[SlotName][]SelectedModel)
@@ -962,7 +962,7 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 		if !ok {
 			return fallback, false, nil
 		}
-		return applyModelOverride(cfg, name, fallback, override)
+		return applyModelOverride(cfg, name, fallback, override.selectedModel(nil))
 	}
 	result.Main, result.MainFallback, err = resolve(SlotMain, result.mainSlot, defaultMain)
 	if err != nil {
@@ -1002,8 +1002,8 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 }
 
 func (r resolvedModels) install(cfg *Config) {
-	cfg.Slots[r.mainSlot] = r.Main
-	cfg.Slots[r.choreSlot] = r.Chore
+	cfg.Slots[r.mainSlot] = slotForModel(r.Main)
+	cfg.Slots[r.choreSlot] = slotForModel(r.Chore)
 }
 
 // lookupConfigs searches config files starting at cwd and walking up

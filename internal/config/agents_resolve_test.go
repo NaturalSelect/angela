@@ -34,14 +34,14 @@ func TestResolveAgents_ThreeLayerOverride(t *testing.T) {
 		"explore": "---\ndescription: Custom explore description\n---\n",
 	})
 	cfg.AgentConfigs = map[string]Agent{
-		AgentExplore: {Slot: SlotChore},
+		AgentExplore: {Slot: SlotMain},
 	}
 
 	agents := cfg.ResolveAgents()
 	explore, ok := agents[AgentExplore]
 	require.True(t, ok)
 	require.Equal(t, "Custom explore description", explore.Description, "markdown layer should win for description")
-	require.Equal(t, SlotChore, explore.Slot, "JSON layer should win for model")
+	require.Equal(t, SlotMain, explore.Slot, "JSON layer should win for model")
 	require.Equal(t, AgentModeSubagent, explore.Mode, "builtin default should survive when no layer overrides it")
 }
 

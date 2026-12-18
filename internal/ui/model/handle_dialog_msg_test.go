@@ -1498,7 +1498,7 @@ func TestVariantSetMessage(t *testing.T) {
 // have something real to resolve the override against.
 func agentModelTestConfig() *config.Config {
 	return &config.Config{
-		Slots: map[config.SlotName]config.SelectedModel{
+		Slots: map[config.SlotName]config.SlotDefinition{
 			config.SlotMain: {Provider: "acme", Model: "plain"},
 		},
 		Providers: csync.NewMapFrom(map[string]config.ProviderConfig{

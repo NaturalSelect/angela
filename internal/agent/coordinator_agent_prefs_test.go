@@ -36,6 +36,7 @@ func newModelPrefTestCoordinatorEnv(t *testing.T, temperature *float64) (*coordi
     "base_url": "http://127.0.0.1:9/v1", "api_key": "test-key",
     "models": [{"id": "large-model", "name": "Large", "context_window": 8192, "max_tokens": 128},
                {"id": "small-model", "name": "Small", "context_window": 8192, "max_tokens": 128}]}},
+  "agents": {"explore": {"slot": "main"}},
   "slots": {"main": {"provider": "mock", "model": "large-model"},
              "chore": {"provider": "mock", "model": "small-model"}}
 }`
@@ -199,11 +200,11 @@ func TestAgentModelPickReachesSubagentDispatch(t *testing.T) {
 	child, err := coord.sessions.Get(t.Context(), childID)
 	require.NoError(t, err)
 
-	pickModelFor(t, coord, child.ParentSessionID, config.AgentExplore, "large-model")
+	pickModelFor(t, coord, child.ParentSessionID, config.AgentExplore, "small-model")
 
 	resolved, err := coord.resolveSubagent(context.Background(), config.AgentExplore, childID)
 	require.NoError(t, err)
-	require.Equal(t, "large-model", resolved.Model.ModelCfg.Model,
+	require.Equal(t, "small-model", resolved.Model.ModelCfg.Model,
 		"a sub-agent dispatch must see the pick its session made for it")
 }
 

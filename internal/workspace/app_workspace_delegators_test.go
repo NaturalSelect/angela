@@ -362,7 +362,9 @@ func TestAppWorkspace_UpdatePreferredModel(t *testing.T) {
 	sel := config.SelectedModel{Provider: "acme", Model: "m1"}
 
 	require.NoError(t, fx.ws.UpdatePreferredModel(config.ScopeGlobal, config.SlotMain, sel))
-	require.Equal(t, sel, store.Config().Slots[config.SlotMain])
+	got, ok := store.Config().ModelForSlot(config.SlotMain)
+	require.True(t, ok)
+	require.Equal(t, sel, got)
 }
 
 func TestAppWorkspace_IsInSandbox(t *testing.T) {

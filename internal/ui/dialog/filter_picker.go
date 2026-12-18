@@ -8,16 +8,17 @@ import (
 	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
-	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/list"
+	"github.com/NaturalSelect/angela/internal/ui/styles"
 )
 
-type filterPicker struct {
-	com   *common.Common
-	help  help.Model
-	list  *list.FilterableList
-	input textinput.Model
-	frame *Frame
+type filterPicker[T list.FilterableItem] struct {
+	styles  *styles.Styles
+	confirm func(T) Action
+	help    help.Model
+	list    *list.FilterableList
+	input   textinput.Model
+	frame   *Frame
 
 	keyMap struct {
 		Select   key.Binding
@@ -28,24 +29,25 @@ type filterPicker struct {
 	}
 }
 
-func newFilterPicker(com *common.Common, title string) *filterPicker {
-	p := &filterPicker{
-		com:   com,
-		help:  help.New(),
-		list:  list.NewFilterableList(),
-		input: textinput.New(),
+func newFilterPicker[T list.FilterableItem](t *styles.Styles, title string, confirm func(T) Action) *filterPicker[T] {
+	p := &filterPicker[T]{
+		styles:  t,
+		confirm: confirm,
+		help:    help.New(),
+		list:    list.NewFilterableList(),
+		input:   textinput.New(),
 	}
-	p.frame = NewFrame(com.Styles, FrameSpec{
+	p.frame = NewFrame(t, FrameSpec{
 		Title:     title,
 		MaxWidth:  50,
 		MinHeight: 8,
 		MaxHeight: 16,
 	})
-	p.help.Styles = com.Styles.DialogHelpStyles()
+	p.help.Styles = t.DialogHelpStyles()
 	p.list.Focus()
 	p.input.SetVirtualCursor(false)
 	p.input.Placeholder = "Type to filter"
-	p.input.SetStyles(com.Styles.TextInput)
+	p.input.SetStyles(t.TextInput)
 	p.input.Focus()
 
 	p.keyMap.Select = key.NewBinding(key.WithKeys("enter", "ctrl+y"), key.WithHelp("enter", "confirm"))
@@ -56,13 +58,17 @@ func newFilterPicker(com *common.Common, title string) *filterPicker {
 	return p
 }
 
-func (p *filterPicker) setItems(items []list.FilterableItem, selected int) {
-	p.list.SetItems(items...)
+func (p *filterPicker[T]) setItems(items []T, selected int) {
+	rows := make([]list.FilterableItem, len(items))
+	for i, item := range items {
+		rows[i] = item
+	}
+	p.list.SetItems(rows...)
 	p.list.SetSelected(selected)
 	p.list.ScrollToSelected()
 }
 
-func (p *filterPicker) handleMsg(msg tea.Msg, confirm func(list.Item) Action) Action {
+func (p *filterPicker[T]) HandleMsg(msg tea.Msg) Action {
 	press, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return nil
@@ -87,8 +93,8 @@ func (p *filterPicker) handleMsg(msg tea.Msg, confirm func(list.Item) Action) Ac
 			p.list.ScrollToSelected()
 		}
 	case key.Matches(press, p.keyMap.Select):
-		if item := p.list.SelectedItem(); item != nil {
-			return confirm(item)
+		if item, ok := p.list.SelectedItem().(T); ok {
+			return p.confirm(item)
 		}
 	default:
 		var cmd tea.Cmd
@@ -101,7 +107,7 @@ func (p *filterPicker) handleMsg(msg tea.Msg, confirm func(list.Item) Action) Ac
 	return nil
 }
 
-func (p *filterPicker) Cursor() *tea.Cursor {
+func (p *filterPicker[T]) Cursor() *tea.Cursor {
 	cur := p.input.Cursor()
 	if cur != nil {
 		// NOTE: The input counts runes, not display cells, for wide text.
@@ -109,14 +115,14 @@ func (p *filterPicker) Cursor() *tea.Cursor {
 		n := p.input.Position()
 		cur.X += lipgloss.Width(string(value[:n])) - n
 	}
-	return InputCursor(p.com.Styles, cur)
+	return InputCursor(p.styles, cur)
 }
 
-func (p *filterPicker) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+func (p *filterPicker[T]) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	offset := p.frame.ListHeightOffset()
 	metrics := p.frame.FitHeight(area, offset+p.list.TotalHeight())
 	p.input.SetWidth(p.frame.InputTextWidth(p.input, metrics.ContentWidth))
-	t := p.com.Styles
+	t := p.styles
 	if metrics.Height <= offset {
 		// NOTE: Drop the gaps and help before losing the selected row.
 		p.list.SetSize(metrics.ContentWidth, max(1, metrics.ContentHeight-titleContentHeight-inputContentHeight))
@@ -138,17 +144,18 @@ func (p *filterPicker) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	listView := t.Dialog.List.Height(p.list.Height()).Render(p.list.Render())
 	listView = p.frame.JoinScrollbar(listView, listHeight, listTotalHeight, listHeight, p.list.Offset())
-	view := p.frame.Render(metrics,
+	view := p.frame.Render(
+		metrics,
 		[]string{t.Dialog.InputPrompt.Render(p.input.View()), listView},
 		p.frame.RenderHelp(&p.help, p, metrics.ContentWidth),
 	)
 	return p.frame.Draw(scr, area, view, p.Cursor())
 }
 
-func (p *filterPicker) ShortHelp() []key.Binding {
+func (p *filterPicker[T]) ShortHelp() []key.Binding {
 	return []key.Binding{p.keyMap.UpDown, p.keyMap.Select, p.keyMap.Close}
 }
 
-func (p *filterPicker) FullHelp() [][]key.Binding {
+func (p *filterPicker[T]) FullHelp() [][]key.Binding {
 	return [][]key.Binding{{p.keyMap.Select, p.keyMap.Next, p.keyMap.Previous, p.keyMap.Close}}
 }

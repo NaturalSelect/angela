@@ -557,11 +557,7 @@ func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]
 // would change the model for every session in the process.
 func (s *ConfigStore) OverridePreferredModel(modelType SlotName, model SelectedModel) {
 	s.mutateInMemory(func(c *Config) {
-		if c.Slots == nil {
-			c.Slots = make(map[SlotName]SelectedModel)
-		}
-		c.Slots[modelType] = model
-		s.pinPreferredModelLocked(modelType, model)
+		s.pinPreferredModelLocked(c, modelType, model)
 	})
 }
 
@@ -573,11 +569,15 @@ func (s *ConfigStore) OverridePreferredModel(modelType SlotName, model SelectedM
 // switch models out from under the user mid-session.
 //
 // Caller must hold writeMu.
-func (s *ConfigStore) pinPreferredModelLocked(modelType SlotName, model SelectedModel) {
+func (s *ConfigStore) pinPreferredModelLocked(c *Config, modelType SlotName, model SelectedModel) {
+	if c.Slots == nil {
+		c.Slots = make(map[SlotName]SlotDefinition)
+	}
+	c.Slots[modelType] = slotForModel(model)
 	if s.overrides.Slots == nil {
 		s.overrides.Slots = make(map[SlotName]SelectedModel)
 	}
-	s.overrides.Slots[modelType] = model
+	s.overrides.Slots[modelType] = model.clone()
 }
 
 // RemoveConfigField removes a key from the config file for the given scope.
@@ -728,14 +728,10 @@ func (s *ConfigStore) isKnownProvider(providerID string) bool {
 // model change. Shared between UpdatePreferredModel and direct updateLocked
 // callers (e.g. Load). Caller must hold writeMu.
 func (s *ConfigStore) updatePreferredModelFields(c *Config, modelType SlotName, model SelectedModel) map[string]any {
-	if c.Slots == nil {
-		c.Slots = make(map[SlotName]SelectedModel)
-	}
-	c.Slots[modelType] = model
-	s.pinPreferredModelLocked(modelType, model)
+	s.pinPreferredModelLocked(c, modelType, model)
 
 	return map[string]any{
-		fmt.Sprintf("slots.%s", modelType): model,
+		fmt.Sprintf("slots.%s", modelType): c.Slots[modelType],
 	}
 }
 
@@ -851,7 +847,9 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// reload triggered by an unrelated write must not swap the user's model
 	// mid-session. An external edit to the config still takes effect for any
 	// model type this instance never chose.
-	maps.Copy(cfg.Slots, s.overrides.Slots)
+	for name, model := range s.overrides.Slots {
+		cfg.Slots[name] = slotForModel(model)
+	}
 
 	// Reconfigure providers
 	dataTrust := computeDataFieldTrust(loaded.loadedPaths, loaded.layers, func(path string) bool {

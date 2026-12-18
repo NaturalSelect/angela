@@ -12,7 +12,7 @@ func activeTestConfig() *Config {
 	temp := 0.5
 	return &Config{
 		Options: &Options{},
-		Slots: map[SlotName]SelectedModel{
+		Slots: map[SlotName]SlotDefinition{
 			SlotMain:  {Provider: "anthropic", Model: "claude"},
 			SlotChore: {Provider: "openai", Model: "gpt-mini"},
 			"fast":    {Provider: "groq", Model: "llama"},
@@ -311,7 +311,7 @@ func TestInstantiateAgentFallsBackToSlotVariant(t *testing.T) {
 
 	cfg := activeTestConfig()
 	slot := cfg.Slots[SlotMain]
-	slot.Variant = VariantStack{"careful"}
+	slot.Variant = variantPick("careful")
 	cfg.Slots[SlotMain] = slot
 
 	active, ok := cfg.InstantiateAgent("coder")
@@ -328,7 +328,7 @@ func TestInstantiateAgentVariantOutranksSlotVariant(t *testing.T) {
 
 	cfg := activeTestConfig()
 	slot := cfg.Slots[SlotMain]
-	slot.Variant = VariantStack{"careful"}
+	slot.Variant = variantPick("careful")
 	cfg.Slots[SlotMain] = slot
 	agent := cfg.Agents["coder"]
 	agent.Variant = VariantStack{"custom"}
@@ -348,7 +348,7 @@ func TestRestoreExplicitBaselinePickOutranksSlotVariant(t *testing.T) {
 
 	cfg := activeTestConfig()
 	slot := cfg.Slots[SlotMain]
-	slot.Variant = VariantStack{"careful"}
+	slot.Variant = variantPick("careful")
 	cfg.Slots[SlotMain] = slot
 
 	active, ok := cfg.Restore(ActiveAgentState{
@@ -525,7 +525,7 @@ func TestInstantiateUnderParentsExplicitBaselineOverridesSlotDefault(t *testing.
 
 	cfg := activeTestConfig()
 	slot := cfg.Slots[SlotMain]
-	slot.Variant = VariantStack{"careful"}
+	slot.Variant = variantPick("careful")
 	cfg.Slots[SlotMain] = slot
 	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited}
 

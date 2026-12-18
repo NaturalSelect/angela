@@ -459,11 +459,22 @@ func TestSummarizeExtractsContentBetweenSummaryTags(t *testing.T) {
 		"only the content between the tags must survive, not any preamble or trailing chatter around them")
 }
 
-func TestExtractSummaryTagRejectsMissingOuterClose(t *testing.T) {
+func TestExtractSummaryTagUsesLastClose(t *testing.T) {
 	t.Parallel()
 
-	_, ok := extractSummaryTag("<summary>An exact `<summary>...</summary>` example.\nNext steps.")
-	require.False(t, ok)
+	for _, body := range []string{
+		"Style the `<summary>` element.\nNext steps.",
+		"Move `</summary>` to the end.\nNext steps.",
+		"first</summary> and <summary>second",
+	} {
+		got, ok := extractSummaryTag("before<summary>\n" + body + "\n</summary>after")
+		require.True(t, ok)
+		require.Equal(t, body, got)
+	}
+	for _, text := range []string{"missing</summary>", "<summary>missing", "</summary>before<summary>"} {
+		_, ok := extractSummaryTag(text)
+		require.False(t, ok, text)
+	}
 }
 
 // TestSummarizeCarriesRunningBackgroundAgentsIntoThePrompt pins the wiring

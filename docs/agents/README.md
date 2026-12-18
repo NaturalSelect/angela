@@ -32,9 +32,9 @@ below.
 No agent has the `Question` tool in a non-interactive run (`angela run`).
 The built-in `explore`, `plan`, `co-design`, `deep-research` and
 `web-fetch` agents get no MCP tools, whatever servers you have connected.
-`web-fetch` runs on the `chore` slot by default; the other built-in agents
-that you can dispatch run on `main`. Angela also ships eight hidden agents that
-back its own model calls; see [Internal Agents](#internal-agents).
+`explore` and `web-fetch` run on the `chore` slot by default. The other
+built-in agents you can dispatch run on `main`. Angela also ships eight
+hidden agents that back its own model calls. See [Internal Agents](#internal-agents).
 
 ### Agent Modes
 

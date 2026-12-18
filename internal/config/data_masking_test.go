@@ -55,8 +55,8 @@ func TestDataMaskingPolicyDuringReload(t *testing.T) {
 func TestDataMaskingPolicy(t *testing.T) {
 	t.Parallel()
 	cfg := activeTestConfig()
-	main := cfg.Slots[SlotMain]
-	other := cfg.Slots[SlotChore]
+	main, _ := cfg.ModelForSlot(SlotMain)
+	other, _ := cfg.ModelForSlot(SlotChore)
 	store := &ConfigStore{config: cfg}
 	require.False(t, store.DataMaskingPolicy().EnabledFor(main))
 	cfg.Options.DataMasking = new(true)

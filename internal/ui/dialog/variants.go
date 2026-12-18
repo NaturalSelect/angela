@@ -4,7 +4,6 @@ import (
 	"errors"
 	"slices"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/list"
@@ -41,7 +40,8 @@ type agentModelVariantTarget struct {
 // model, different request parameters. A pick selects one variant;
 // combining several is left to the stacking dialog its last row opens.
 type Variants struct {
-	*filterPicker
+	*filterPicker[*VariantItem]
+	com *common.Common
 
 	// model is the catalog entry the variants belong to, and current the
 	// stack in effect; the stacking dialog opens on both.
@@ -99,10 +99,11 @@ func NewVariants(com *common.Common, model config.ProviderModel, current config.
 		return nil, errors.New("this model offers no variants")
 	}
 	v := &Variants{
-		filterPicker: newFilterPicker(com, "Select Variant"),
-		model:        model,
-		current:      offeredVariants(model, current),
+		com:     com,
+		model:   model,
+		current: offeredVariants(model, current),
 	}
+	v.filterPicker = newFilterPicker(com.Styles, "Select Variant", v.confirmVariant)
 	v.setVariantItems()
 
 	return v, nil
@@ -124,15 +125,11 @@ func (v *Variants) ForAgentModel(agentID string, model config.SelectedModel) {
 	v.forAgent = &agentModelVariantTarget{agentID: agentID, model: model}
 }
 
-// HandleMsg implements [Dialog].
-func (v *Variants) HandleMsg(msg tea.Msg) Action {
-	return v.handleMsg(msg, func(item list.Item) Action {
-		variantItem := item.(*VariantItem)
-		if variantItem.stack {
-			return v.openStackVariants()
-		}
-		return v.pick(config.VariantStack{variantItem.variant}.Normalize())
-	})
+func (v *Variants) confirmVariant(item *VariantItem) Action {
+	if item.stack {
+		return v.openStackVariants()
+	}
+	return v.pick(config.VariantStack{item.variant}.Normalize())
 }
 
 // pick reports the stack the user chose.
@@ -164,7 +161,7 @@ func (v *Variants) openStackVariants() Action {
 func (v *Variants) setVariantItems() {
 	names := v.model.VariantNames()
 
-	items := make([]list.FilterableItem, 0, len(names)+2)
+	items := make([]*VariantItem, 0, len(names)+2)
 	items = append(items, &VariantItem{
 		Versioned: list.NewVersioned(),
 		variant:   "",

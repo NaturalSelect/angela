@@ -25,7 +25,7 @@ func pickConfig() *config.Config {
 	providers.Set(pickProviderID, config.ProviderConfig{ID: pickProviderID, Name: "Acme"})
 	return &config.Config{
 		Providers: providers,
-		Slots: map[config.SlotName]config.SelectedModel{
+		Slots: map[config.SlotName]config.SlotDefinition{
 			config.SlotMain: {Provider: pickProviderID, Model: "global-model"},
 		},
 	}

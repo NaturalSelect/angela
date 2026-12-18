@@ -245,7 +245,7 @@
         },
         "slots": {
           "additionalProperties": {
-            "$ref": "#/$defs/SelectedModel"
+            "$ref": "#/$defs/SlotDefinition"
           },
           "type": "object",
           "description": "Named model configurations"
@@ -1171,70 +1171,6 @@
       ],
       "description": "What to do when the rule matches"
     },
-    "SelectedModel": {
-      "oneOf": [
-        {
-          "not": {
-            "anyOf": [
-              {
-                "required": [
-                  "provider"
-                ]
-              },
-              {
-                "required": [
-                  "model"
-                ]
-              }
-            ]
-          },
-          "required": [
-            "alias"
-          ]
-        },
-        {
-          "not": {
-            "required": [
-              "alias"
-            ]
-          },
-          "required": [
-            "provider",
-            "model"
-          ]
-        }
-      ],
-      "properties": {
-        "alias": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Slot to inherit the provider and model from; only variant may be overridden",
-          "examples": [
-            "chore"
-          ]
-        },
-        "model": {
-          "type": "string",
-          "description": "The model ID as used by the provider API",
-          "examples": [
-            "gpt-4o"
-          ]
-        },
-        "provider": {
-          "type": "string",
-          "description": "The model provider ID that matches a key in the providers config",
-          "examples": [
-            "openai"
-          ]
-        },
-        "variant": {
-          "$ref": "#/$defs/VariantStack",
-          "description": "Default preset name or ordered list. On an alias omit to inherit or use [] to clear. An agent's own variant replaces the entire list."
-        }
-      },
-      "additionalProperties": false,
-      "type": "object"
-    },
     "SelectedModelOverride": {
       "properties": {
         "speed": {
@@ -1301,6 +1237,70 @@
         "anthropic_beta": {
           "$ref": "#/$defs/AnthropicBeta",
           "description": "anthropic-beta header values to force on or off, layered over the model's own"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "SlotDefinition": {
+      "oneOf": [
+        {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "provider"
+                ]
+              },
+              {
+                "required": [
+                  "model"
+                ]
+              }
+            ]
+          },
+          "required": [
+            "alias"
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "alias"
+            ]
+          },
+          "required": [
+            "provider",
+            "model"
+          ]
+        }
+      ],
+      "properties": {
+        "alias": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Slot to inherit the provider and model from; only variant may be overridden",
+          "examples": [
+            "chore"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "description": "The model ID as used by the provider API",
+          "examples": [
+            "gpt-4o"
+          ]
+        },
+        "provider": {
+          "type": "string",
+          "description": "The model provider ID that matches a key in the providers config",
+          "examples": [
+            "openai"
+          ]
+        },
+        "variant": {
+          "$ref": "#/$defs/VariantStack",
+          "description": "Default preset name or ordered list. On an alias omit to inherit or use [] to clear. An agent's own variant replaces the entire list."
         }
       },
       "additionalProperties": false,

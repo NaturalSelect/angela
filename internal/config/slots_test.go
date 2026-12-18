@@ -73,9 +73,9 @@ func TestSlotAliasFollowsTargetWithoutOverridingPicks(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Slots["base"] = SelectedModel{Provider: "anthropic", Model: "claude", Variant: VariantStack{"careful"}}
-	cfg.Slots["fast"] = SelectedModel{Alias: "base", Variant: VariantStack{"quick"}}
-	cfg.Slots[SlotMain] = SelectedModel{Alias: "fast"}
+	cfg.Slots["base"] = SlotDefinition{Provider: "anthropic", Model: "claude", Variant: variantPick("careful")}
+	cfg.Slots["fast"] = SlotDefinition{Alias: "base", Variant: variantPick("quick")}
+	cfg.Slots[SlotMain] = SlotDefinition{Alias: "fast"}
 	cfg.Agents["custom"] = Agent{ID: "custom", Slot: "fast", Variant: VariantStack{"custom"}}
 	require.Equal(t, "anthropic", cfg.GetProviderForSlot(SlotMain).ID)
 	require.Equal(t, "claude", cfg.GetModelForSlot(SlotMain).ID)
@@ -90,11 +90,13 @@ func TestSlotAliasFollowsTargetWithoutOverridingPicks(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, VariantStack{"quick"}, scout.EffectiveVariants())
 	scout.Model.Variant[0] = "changed"
-	require.Equal(t, VariantStack{"quick"}, cfg.Slots["fast"].Variant)
-	require.Equal(t, VariantStack{"careful"}, cfg.Slots["base"].Variant)
+	require.Equal(t, variantPick("quick"), cfg.Slots["fast"].Variant)
+	require.Equal(t, variantPick("careful"), cfg.Slots["base"].Variant)
 
 	store := NewTestStore(cfg)
-	store.OverridePreferredModel("base", cfg.Slots[SlotChore])
+	chore, ok := cfg.ModelForSlot(SlotChore)
+	require.True(t, ok)
+	store.OverridePreferredModel("base", chore)
 	state := scout.State()
 	restored, ok := store.Config().Restore(state)
 	require.True(t, ok)
@@ -108,7 +110,9 @@ func TestSlotAliasFollowsTargetWithoutOverridingPicks(t *testing.T) {
 	restored, ok = store.Config().Restore(state)
 	require.True(t, ok)
 	require.Equal(t, "llama", restored.Model.Model)
-	state.SessionModel = AgentModelPick{Model: cfg.Slots["base"]}
+	base, ok := cfg.ModelForSlot("base")
+	require.True(t, ok)
+	state.SessionModel = AgentModelPick{Model: base}
 	restored, ok = store.Config().Restore(state)
 	require.True(t, ok)
 	require.Equal(t, "claude", restored.Model.Model)
@@ -159,12 +163,12 @@ func TestSlotAliasLayers(t *testing.T) {
 	require.Equal(t, SelectedModel{Provider: "p", Model: "new", Variant: VariantStack{"x", "y"}}, model)
 
 	layers = append(layers, []byte(`{"slots":{"a.b":{"alias":"target","variant":"fast"}}}`))
-	for patch, want := range map[string]SelectedModel{
-		`{}`:                                     {Alias: "target", Variant: VariantStack{"fast"}},
+	for patch, want := range map[string]SlotDefinition{
+		`{}`:                                     {Alias: "target", Variant: variantPick("fast")},
 		`{"alias":"target"}`:                     {Alias: "target"},
 		`{"alias":"main"}`:                       {Alias: SlotMain},
-		`{"alias":"target","variant":["x","y"]}`: {Alias: "target", Variant: VariantStack{"x", "y"}},
-		`{"alias":"target","variant":[]}`:        {Alias: "target", Variant: VariantStack{}},
+		`{"alias":"target","variant":["x","y"]}`: {Alias: "target", Variant: variantPick("x", "y")},
+		`{"alias":"target","variant":[]}`:        {Alias: "target", Variant: variantPick()},
 	} {
 		cfg, err = loadFromBytes(append(layers, []byte(`{"slots":{"a.b":`+patch+`}}`)))
 		require.NoError(t, err)
@@ -172,7 +176,7 @@ func TestSlotAliasLayers(t *testing.T) {
 	}
 	cfg, err = loadFromBytes(append(layers, []byte(`{"slots":{"a.b":{"provider":"other","model":"direct"}}}`)))
 	require.NoError(t, err)
-	require.Equal(t, SelectedModel{Provider: "other", Model: "direct"}, cfg.Slots["a.b"])
+	require.Equal(t, SlotDefinition{Provider: "other", Model: "direct"}, cfg.Slots["a.b"])
 	_, err = loadFromBytes(append(layers, []byte(`{"slots":{"a.b":{"variant":"fast"}}}`)))
 	require.ErrorContains(t, err, "replacing an alias")
 }
@@ -181,6 +185,7 @@ func TestSlotAliasVariantRoundTrip(t *testing.T) {
 	t.Parallel()
 
 	cfg, err := loadFromBytes([][]byte{[]byte(`{"slots":{
+		"main":{"provider":"p","model":"m","variant":"base"},
 		"inherit":{"alias":"main"},
 		"single":{"alias":"main","variant":"fast"},
 		"stack":{"alias":"main","variant":["fast","deep","fast"]},
@@ -188,9 +193,9 @@ func TestSlotAliasVariantRoundTrip(t *testing.T) {
 	}}`), []byte(`{"slots":{"reset":{}}}`)})
 	require.NoError(t, err)
 	require.Nil(t, cfg.Slots["inherit"].Variant)
-	require.Equal(t, VariantStack{"fast"}, cfg.Slots["single"].Variant)
-	require.Equal(t, VariantStack{"deep", "fast"}, cfg.Slots["stack"].Variant)
-	require.Equal(t, VariantStack{}, cfg.Slots["reset"].Variant)
+	require.Equal(t, variantPick("fast"), cfg.Slots["single"].Variant)
+	require.Equal(t, variantPick("deep", "fast"), cfg.Slots["stack"].Variant)
+	require.Equal(t, variantPick(), cfg.Slots["reset"].Variant)
 	clone := cfg.cloneForWrite()
 	require.Equal(t, cfg.Slots, clone.Slots)
 	encoded, err := json.Marshal(clone.Slots["reset"])
@@ -199,6 +204,51 @@ func TestSlotAliasVariantRoundTrip(t *testing.T) {
 	reloaded, err := loadFromBytes([][]byte{mustMarshalConfig(clone)})
 	require.NoError(t, err)
 	require.Equal(t, cfg.Slots, reloaded.Slots)
+
+	data, err := json.Marshal(cfg.Slots)
+	require.NoError(t, err)
+	var decoded Config
+	require.NoError(t, json.Unmarshal(data, &decoded.Slots))
+	require.Equal(t, cfg.Slots, decoded.Slots)
+	reset, ok := decoded.ModelForSlot("reset")
+	require.True(t, ok)
+	require.Empty(t, reset.Variant)
+}
+
+func TestModelForSlotOwnsVariants(t *testing.T) {
+	t.Parallel()
+
+	cfg := Config{Slots: map[SlotName]SlotDefinition{
+		SlotMain:   {Provider: "p", Model: "m", Variant: variantPick("base")},
+		"inherit":  {Alias: SlotMain},
+		"override": {Alias: SlotMain, Variant: variantPick("deep", "fast")},
+	}}
+	for name, want := range map[SlotName]VariantStack{
+		SlotMain:   {"base"},
+		"inherit":  {"base"},
+		"override": {"deep", "fast"},
+	} {
+		model, ok := cfg.ModelForSlot(name)
+		require.True(t, ok)
+		require.Equal(t, want, model.Variant)
+		model.Variant[0] = "changed"
+		again, ok := cfg.ModelForSlot(name)
+		require.True(t, ok)
+		require.Equal(t, want, again.Variant)
+	}
+}
+
+func TestOverridePreferredModelOwnsVariants(t *testing.T) {
+	t.Parallel()
+
+	store := NewTestStore(activeTestConfig())
+	model := SelectedModel{Provider: "anthropic", Model: "claude", Variant: VariantStack{"careful"}}
+	store.OverridePreferredModel(SlotMain, model)
+	model.Variant[0] = "changed"
+	selected, ok := store.Config().ModelForSlot(SlotMain)
+	require.True(t, ok)
+	require.Equal(t, VariantStack{"careful"}, selected.Variant)
+	require.Equal(t, selected, store.Overrides().Slots[SlotMain])
 }
 
 func TestInvalidSlotAlias(t *testing.T) {

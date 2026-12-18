@@ -276,25 +276,24 @@ For any stdio-based MCP server:
 
 Ask if the user wants to customize built-in agents. Common adjustments:
 
-- Point `explore`, `general`, `plan`, `co-design`, or `deep-research` at a cheaper model
+- Point `general`, `plan`, `co-design`, or `deep-research` at a cheaper model
   — they all default to `main`:
 
 ```json
 {
   "agents": {
-    "explore": { "slot": "chore" },
     "general": { "slot": "chore" }
   }
 }
 ```
 
-`title`, `web-fetch`, `commit` (the hidden agent behind `angela commit`
+`explore`, `web-fetch`, `title`, `commit` (the hidden agent behind `angela commit`
 and `/commit`) and `describe` (behind `angela describe` and `/describe`) already default to
 `chore`, so they need no
 override. `compact` is different: it defaults to `inherited`, so it summarizes
 a session on the model of the agent that session belongs to. That keeps the
 summary request on the conversation's prompt cache. It also means a session
-of an agent moved to `chore`, such as `explore` or `general` above, is
+of an agent moved to `chore`, such as `general` above, is
 summarized on `chore`. To always summarize on the main model instead, set
 `"compact": { "slot": "main" }` under `agents`. Sessions that run on another
 slot then give up the cache reuse.

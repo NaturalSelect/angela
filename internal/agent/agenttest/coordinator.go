@@ -55,12 +55,12 @@ func NewCoordinator(
 		APIKey:  "test",
 		Models:  []config.ProviderModel{{Model: catwalk.Model{ID: modelID, DefaultMaxTokens: 4096}}},
 	})
-	selected := config.SelectedModel{Provider: providerID, Model: modelID}
+	selected := config.SlotDefinition{Provider: providerID, Model: modelID}
 	// Filled directly rather than through OverridePreferredModel, which
 	// is now narrowed to the chore slot: this is test setup writing the
 	// starting config, the same way AllowedTools is set below.
 	if cfg.Config().Slots == nil {
-		cfg.Config().Slots = make(map[config.SlotName]config.SelectedModel)
+		cfg.Config().Slots = make(map[config.SlotName]config.SlotDefinition)
 	}
 	cfg.Config().Slots[config.SlotMain] = selected
 	cfg.Config().Slots[config.SlotChore] = selected

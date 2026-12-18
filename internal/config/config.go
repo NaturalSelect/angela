@@ -139,20 +139,25 @@ const (
 	AgentModeCompact AgentMode = "compact"
 )
 
-type SelectedModel struct {
-	// NOTE: Only slot definitions carry aliases. ModelForSlot resolves them.
+type SlotDefinition struct {
 	Alias    SlotName `json:"alias,omitempty" jsonschema:"minLength=1,description=Slot to inherit the provider and model from; only variant may be overridden,example=chore"`
 	Model    string   `json:"model,omitempty" jsonschema:"description=The model ID as used by the provider API,example=gpt-4o"`
 	Provider string   `json:"provider,omitempty" jsonschema:"description=The model provider ID that matches a key in the providers config,example=openai"`
 
-	// NOTE: On an alias a nil stack inherits and an empty stack resets.
-	Variant VariantStack `json:"variant,omitempty" jsonschema:"description=Default preset name or ordered list. On an alias omit to inherit or use [] to clear. An agent's own variant replaces the entire list."`
+	// NOTE: A nil pointer inherits. A present empty stack clears the presets.
+	Variant *VariantStack `json:"variant,omitempty" jsonschema:"description=Default preset name or ordered list. On an alias omit to inherit or use [] to clear. An agent's own variant replaces the entire list."`
+}
+
+type SelectedModel struct {
+	Model    string       `json:"model,omitempty"`
+	Provider string       `json:"provider,omitempty"`
+	Variant  VariantStack `json:"variant,omitempty"`
 }
 
 // IsZero reports whether m names nothing. It also makes omitzero see an
 // explicitly empty variant stack as unset.
 func (m SelectedModel) IsZero() bool {
-	return m.Alias == "" && m.Model == "" && m.Provider == "" && len(m.Variant) == 0
+	return m.Model == "" && m.Provider == "" && len(m.Variant) == 0
 }
 
 // NOTE: catwalk does not know this type; its providers only offer decision models.
@@ -1198,7 +1203,7 @@ type Config struct {
 
 	// Named model configurations. "main" and "chore" ship as seeds;
 	// any other name may be defined and referenced by an agent.
-	Slots map[SlotName]SelectedModel `json:"slots,omitempty" jsonschema:"description=Named model configurations,example={\"main\":{\"model\":\"gpt-4o\",\"provider\":\"openai\"}}"`
+	Slots map[SlotName]SlotDefinition `json:"slots,omitempty" jsonschema:"description=Named model configurations,example={\"main\":{\"model\":\"gpt-4o\",\"provider\":\"openai\"}}"`
 
 	// Recently used models. Loaded from and persisted to a sidecar file
 	// next to the scope's config file (see recent_models.go) rather than
@@ -1246,15 +1251,11 @@ type Config struct {
 // standpoint and are likewise shared.
 func (c *Config) cloneForWrite() *Config {
 	nc := *c
-	// Deep: prepareResolvedConfig edits each model's Variants map in
-	// place (dropInvalidVariants deletes from it), so a shallow clone
-	// would write straight through into the published snapshot.
 	if c.Slots != nil {
-		models := make(map[SlotName]SelectedModel, len(c.Slots))
-		for name, model := range c.Slots {
-			models[name] = model.clone()
+		nc.Slots = make(map[SlotName]SlotDefinition, len(c.Slots))
+		for name, slot := range c.Slots {
+			nc.Slots[name] = slot.clone()
 		}
-		nc.Slots = models
 	}
 	nc.RecentModels = maps.Clone(c.RecentModels)
 	nc.MCP = maps.Clone(c.MCP)
@@ -1534,7 +1535,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Name:         "Explore",
 			Description:  "Fast read-only codebase scout — it locates and reports code, never reviews or judges it. Use it proactively, without waiting to be asked, whenever answering would mean searching or reading across several files: finding files by pattern, locating a symbol, definition or its callers, tracing a flow across modules, mapping the conventions a package follows, or answering a git-history question (who changed a line, when, and what the diff was) with its read-only git tool. Delegating keeps the conclusion in your context instead of the file dumps. Not for a single-fact lookup in a file you can already name, and not for judgment calls — what to build belongs to plan, a root cause that resists investigation to deep_research. It reads excerpts rather than whole files, so state the breadth you need: \"quick\" for one targeted lookup, \"medium\" for moderate exploration, \"very thorough\" for multiple locations and naming conventions.",
 			Mode:         AgentModeSubagent,
-			Slot:         SlotMain,
+			Slot:         SlotChore,
 			ContextPaths: contextPaths,
 			AllowedTools: &AllowedToolSet{Kind: ToolSetScope, Tools: filterSlice(base, exploreToolNames(), true)},
 			AllowedMCP:   &AllowedMCPSet{Kind: ToolSetScope},

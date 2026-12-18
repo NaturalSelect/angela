@@ -119,7 +119,9 @@ func TestUpdatePreferredModel_PersistsModelAndRecents(t *testing.T) {
 
 	// in-memory state (read through the store; copy-on-write publishes a
 	// new Config, so the seed cfg pointer is intentionally unchanged).
-	require.Equal(t, sel, store.Config().Slots[SlotMain])
+	selected, ok := store.Config().ModelForSlot(SlotMain)
+	require.True(t, ok)
+	require.Equal(t, sel, selected)
 	require.Len(t, store.Config().RecentModels[SlotMain], 1)
 
 	// persisted state
@@ -148,7 +150,9 @@ func TestRecordRecentModel_LeavesTheSelectionAlone(t *testing.T) {
 	sessionPick := SelectedModel{Provider: "openai", Model: "gpt-4o"}
 	require.NoError(t, store.RecordRecentModel(ScopeGlobal, SlotMain, sessionPick))
 
-	require.Equal(t, configured, store.Config().Slots[SlotMain],
+	selected, ok := store.Config().ModelForSlot(SlotMain)
+	require.True(t, ok)
+	require.Equal(t, configured, selected,
 		"recording a recent model must not change the selected model")
 	require.Equal(t, sessionPick, store.Config().RecentModels[SlotMain][0],
 		"the pick must be at the front of the recents list")

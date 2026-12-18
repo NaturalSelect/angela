@@ -1,23 +1,20 @@
 package dialog
 
 import (
-	tea "charm.land/bubbletea/v2"
-
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/ui/common"
-	"github.com/NaturalSelect/angela/internal/ui/list"
 )
 
 const DataMaskingID = "data-masking"
 
 type DataMasking struct {
-	*filterPicker
+	*filterPicker[*CommandItem]
 }
 
 func NewDataMasking(com *common.Common, current config.DataMaskingMode) *DataMasking {
-	d := &DataMasking{newFilterPicker(com, "Select Data Masking Mode")}
+	d := &DataMasking{newFilterPicker(com.Styles, "Select Data Masking Mode", (*CommandItem).Action)}
 	modes := []config.DataMaskingMode{config.MaskingInherit, config.MaskingOn, config.MaskingOff}
-	items := make([]list.FilterableItem, len(modes))
+	items := make([]*CommandItem, len(modes))
 	selected := 0
 	for i, mode := range modes {
 		info := ""
@@ -34,10 +31,4 @@ func NewDataMasking(com *common.Common, current config.DataMaskingMode) *DataMas
 
 func (d *DataMasking) ID() string {
 	return DataMaskingID
-}
-
-func (d *DataMasking) HandleMsg(msg tea.Msg) Action {
-	return d.handleMsg(msg, func(item list.Item) Action {
-		return item.(*CommandItem).Action()
-	})
 }

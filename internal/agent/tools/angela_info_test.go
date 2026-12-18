@@ -53,7 +53,7 @@ func TestAngelaInfo_Models(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.NewTestStore(&config.Config{
-		Slots: map[config.SlotName]config.SelectedModel{
+		Slots: map[config.SlotName]config.SlotDefinition{
 			config.SlotMain:  {Model: "claude-sonnet-4-20250514", Provider: "anthropic"},
 			config.SlotChore: {Model: "claude-haiku-3-20250307", Provider: "anthropic"},
 			"shared":         {Alias: config.SlotChore},

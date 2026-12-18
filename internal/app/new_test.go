@@ -88,11 +88,11 @@ func newConfiguredStore(dataDir, baseURL string) *config.ConfigStore {
 		APIKey:  "test",
 		Models:  []config.ProviderModel{{Model: catwalk.Model{ID: "test-model", DefaultMaxTokens: 4096}}},
 	})
-	selected := config.SelectedModel{Provider: "test-openai-compat", Model: "test-model"}
+	selected := config.SlotDefinition{Provider: "test-openai-compat", Model: "test-model"}
 	cfg := &config.Config{
 		Options:   &config.Options{DataDirectory: dataDir},
 		Providers: providers,
-		Slots: map[config.SlotName]config.SelectedModel{
+		Slots: map[config.SlotName]config.SlotDefinition{
 			config.SlotMain:  selected,
 			config.SlotChore: selected,
 		},

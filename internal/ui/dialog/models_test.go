@@ -72,7 +72,7 @@ func modelsConfig(t *testing.T, recents ...config.SelectedModel) *config.Config 
 
 	cfg := &config.Config{
 		Providers: providers,
-		Slots: map[config.SlotName]config.SelectedModel{
+		Slots: map[config.SlotName]config.SlotDefinition{
 			config.SlotMain: {Provider: testProviderID, Model: globalModelID},
 		},
 	}

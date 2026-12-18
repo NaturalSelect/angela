@@ -57,7 +57,7 @@ func TestUnreadModelConfigsAreReported(t *testing.T) {
 
 		cfg := &Config{
 			Options: &Options{},
-			Slots: map[SlotName]SelectedModel{
+			Slots: map[SlotName]SlotDefinition{
 				SlotMain: {Provider: "mock", Model: "big"},
 				"large":  {Provider: "mock", Model: "leftover"},
 			},
@@ -74,7 +74,7 @@ func TestUnreadModelConfigsAreReported(t *testing.T) {
 
 		cfg := &Config{
 			Options: &Options{},
-			Slots: map[SlotName]SelectedModel{
+			Slots: map[SlotName]SlotDefinition{
 				SlotMain:  {Provider: "mock", Model: "big"},
 				SlotChore: {Provider: "mock", Model: "small"},
 			},
@@ -88,7 +88,7 @@ func TestUnreadModelConfigsAreReported(t *testing.T) {
 	t.Run("aliases used by an agent or a seed count transitively", func(t *testing.T) {
 		buf := captureWarnings(t)
 		cfg := &Config{
-			Slots: map[SlotName]SelectedModel{
+			Slots: map[SlotName]SlotDefinition{
 				SlotMain: {Alias: "large"},
 				"large":  {Provider: "mock", Model: "big"},
 				"shared": {Alias: "fast"},
@@ -110,7 +110,7 @@ func TestUnreadModelConfigsAreReported(t *testing.T) {
 
 		cfg := &Config{
 			Options: &Options{},
-			Slots: map[SlotName]SelectedModel{
+			Slots: map[SlotName]SlotDefinition{
 				SlotMain: {Provider: "mock", Model: "big"},
 				"fast":   {Provider: "mock", Model: "quick"},
 			},
@@ -137,7 +137,7 @@ func TestInheritedSlotNameIsReservedNotUnread(t *testing.T) {
 
 		cfg := &Config{
 			Options: &Options{},
-			Slots: map[SlotName]SelectedModel{
+			Slots: map[SlotName]SlotDefinition{
 				SlotMain: {Provider: "mock", Model: "big"},
 				"fast":   {Provider: "mock", Model: "quick"},
 			},
@@ -158,7 +158,7 @@ func TestInheritedSlotNameIsReservedNotUnread(t *testing.T) {
 
 		cfg := &Config{
 			Options: &Options{},
-			Slots: map[SlotName]SelectedModel{
+			Slots: map[SlotName]SlotDefinition{
 				SlotMain:      {Provider: "mock", Model: "big"},
 				SlotInherited: {Provider: "mock", Model: "leftover"},
 			},

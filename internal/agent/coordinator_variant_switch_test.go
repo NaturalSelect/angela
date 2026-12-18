@@ -398,7 +398,8 @@ func TestModelSwitchDropsStaleVariantPickEvenWhenNameCoincides(t *testing.T) {
 	require.NoError(t, coord.SwitchVariant(t.Context(), sessionID, "deep"))
 
 	cfg := coord.cfg.Config()
-	slot := cfg.Slots[config.SlotMain]
+	slot, ok := cfg.ModelForSlot(config.SlotMain)
+	require.True(t, ok)
 	providerCfg, ok := cfg.Providers.Get(slot.Provider)
 	require.True(t, ok)
 	for i, m := range providerCfg.Models {
@@ -433,7 +434,8 @@ func TestModelSwitchFallsBackToTheAgentsCurrentConfiguredVariant(t *testing.T) {
 	// Give the target model its own "high" preset so the agent's
 	// configured default still resolves cleanly once it lands there.
 	cfg := coord.cfg.Config()
-	slot := cfg.Slots[config.SlotMain]
+	slot, ok := cfg.ModelForSlot(config.SlotMain)
+	require.True(t, ok)
 	providerCfg, ok := cfg.Providers.Get(slot.Provider)
 	require.True(t, ok)
 	for i, m := range providerCfg.Models {

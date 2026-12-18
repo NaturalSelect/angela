@@ -59,7 +59,7 @@ func TestASlotStackIsTheDefaultAndAnAgentStackReplacesItWhole(t *testing.T) {
 
 	cfg := activeTestConfig()
 	slot := cfg.Slots[SlotMain]
-	slot.Variant = VariantStack{"careful", "other"}
+	slot.Variant = variantPick("careful", "other")
 	cfg.Slots[SlotMain] = slot
 
 	active, ok := cfg.InstantiateAgent("coder")
@@ -97,7 +97,7 @@ func TestASessionStackOutranksTheSlotStack(t *testing.T) {
 
 	cfg := activeTestConfig()
 	slot := cfg.Slots[SlotMain]
-	slot.Variant = VariantStack{"careful"}
+	slot.Variant = variantPick("careful")
 	cfg.Slots[SlotMain] = slot
 
 	active, ok := cfg.Restore(ActiveAgentState{

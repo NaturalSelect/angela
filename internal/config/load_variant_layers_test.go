@@ -69,7 +69,7 @@ func TestLoadFromBytesReplacesVariantAcrossLayers(t *testing.T) {
 			cfg, err := loadFromBytes(layers)
 			require.NoError(t, err)
 			require.Equal(t, tt.agent, cfg.AgentConfigs["scout"].Variant)
-			require.Equal(t, tt.slot, cfg.Slots[SlotMain].Variant)
+			require.Equal(t, &tt.slot, cfg.Slots[SlotMain].Variant)
 		})
 	}
 }
@@ -82,7 +82,7 @@ func TestLoadFromBytesKeepsOtherSlotFieldsWhenStrippingVariant(t *testing.T) {
 		[]byte(`{"slots":{"main":{"variant":["a","b"]}}}`),
 	})
 	require.NoError(t, err)
-	require.Equal(t, SelectedModel{Provider: "p", Model: "m", Variant: VariantStack{"a", "b"}}, cfg.Slots[SlotMain])
+	require.Equal(t, SlotDefinition{Provider: "p", Model: "m", Variant: variantPick("a", "b")}, cfg.Slots[SlotMain])
 }
 
 func TestLoadFromBytesReadsAVariantStackFromASingleLayer(t *testing.T) {
@@ -93,7 +93,7 @@ func TestLoadFromBytesReadsAVariantStackFromASingleLayer(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, VariantStack{"x", "y"}, cfg.AgentConfigs["a.b"].Variant, "an agent ID with a dot addresses its own key")
-	require.Equal(t, VariantStack{"z"}, cfg.Slots[SlotChore].Variant)
+	require.Equal(t, variantPick("z"), cfg.Slots[SlotChore].Variant)
 }
 
 func TestLoadFromBytesRejectsAMalformedVariant(t *testing.T) {

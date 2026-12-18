@@ -98,7 +98,9 @@ func TestConcurrentResolutionIsRacefree(t *testing.T) {
 	choreActive := instantiate(t, coord, config.AgentCoder)
 	mainActive := choreActive
 	mainActive.Slot = config.SlotMain
-	mainActive.Model = coord.cfg.Config().Slots[config.SlotMain]
+	var ok bool
+	mainActive.Model, ok = coord.cfg.Config().ModelForSlot(mainActive.Slot)
+	require.True(t, ok)
 
 	var wg sync.WaitGroup
 	models := make([]string, 2)

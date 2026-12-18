@@ -62,12 +62,13 @@ func (o SelectedModelOverride) clone() SelectedModelOverride {
 
 // clone returns a model config that shares nothing with m.
 func (m SelectedModel) clone() SelectedModel {
-	if m.Alias != "" {
-		m.Variant = cloneSlice(m.Variant)
-	} else {
-		m.Variant = m.Variant.Clone()
-	}
+	m.Variant = m.Variant.Clone()
 	return m
+}
+
+func (s SlotDefinition) clone() SlotDefinition {
+	s.Variant = cloneVariantPick(s.Variant)
+	return s
 }
 
 // cloneVariantPick copies a variant pick down to its names. A pointer to

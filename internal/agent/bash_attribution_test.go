@@ -39,7 +39,9 @@ func TestBashAttributionNamesTheModelThatRanTheTurn(t *testing.T) {
 	require.NoError(t, editActive(t, coord, sess.ID, config.ActiveAgentEdit{
 		Model: &config.SelectedModel{Provider: "mock", Model: "large-model"},
 	}))
-	require.Equal(t, "small-model", coord.cfg.Config().Slots[config.SlotChore].Model,
+	global, ok := coord.cfg.Config().ModelForSlot(config.SlotChore)
+	require.True(t, ok)
+	require.Equal(t, "small-model", global.Model,
 		"precondition: the global slot still names the other model")
 
 	active, err := coord.activeAgentFor(t.Context(), sess.ID)

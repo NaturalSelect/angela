@@ -23,6 +23,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/clipboard"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/datamasking"
 	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/editorapproval"
 	"github.com/NaturalSelect/angela/internal/editorcontext"
@@ -64,6 +65,7 @@ type App struct {
 	Questions   question.Service
 	FileTracker filetracker.Service
 	Images      images.Service
+	maskings    datamasking.Store
 	Undo        undo.Service
 	Sandbox     sandbox.Sandbox
 
@@ -204,6 +206,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		Questions:   question.NewService(),
 		FileTracker: fileTracker,
 		Images:      imageService,
+		maskings:    datamasking.NewStore(conn),
 		LSPManager:  lsp.NewManager(store, fileLocks),
 		MCPClients:  mcp.NewClientSet(),
 		Skills:      skillsMgr,
@@ -887,6 +890,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		RunComplete:   app.runCompletions,
 		Skills:        app.Skills,
 		Images:        app.Images,
+		Maskings:      app.maskings,
 		ImageSupport:  app.ClientImageSupported,
 		Reload:        app.reloadForTool,
 		Interactive:   interactive,

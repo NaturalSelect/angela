@@ -455,6 +455,14 @@ func (w *AppWorkspace) PermissionDeny(perm permission.PermissionRequest) bool {
 	return w.app.Permissions.Deny(perm)
 }
 
+func (w *AppWorkspace) DataMaskingPolicy() config.DataMaskingPolicy {
+	return w.store.DataMaskingPolicy()
+}
+
+func (w *AppWorkspace) CycleDataMasking() config.DataMaskingMode {
+	return w.store.CycleDataMasking()
+}
+
 func (w *AppWorkspace) PermissionMode() permission.PermissionMode {
 	return w.app.Permissions.Mode()
 }

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"charm.land/fantasy"
 	"github.com/NaturalSelect/angela/internal/agent/prompt"
 	"github.com/NaturalSelect/angela/internal/config"
 )
@@ -22,13 +21,13 @@ import (
 // host is the instance this call runs on behalf of, and lets the
 // internal agent inherit that session's model where the two share a
 // model role. Callers outside any session pass the zero value.
-func (c *coordinator) resolveInternalAgent(ctx context.Context, agentID string, host config.ActiveAgent, promptOpts ...prompt.Option) (active config.ActiveAgent, model Model, systemPrompt string, err error) {
-	active, ok := c.cfg.Config().InstantiateFor(agentID, host)
+func (f modelFactory) resolveInternalAgent(ctx context.Context, agentID string, host config.ActiveAgent, promptOpts ...prompt.Option) (active config.ActiveAgent, model Model, systemPrompt string, err error) {
+	active, ok := f.cfg.Config().InstantiateFor(agentID, host)
 	if !ok {
 		return config.ActiveAgent{}, Model{}, "", fmt.Errorf("agent %q not configured", agentID)
 	}
 
-	model, err = c.models().buildModel(ctx, active, true)
+	model, err = f.buildModel(ctx, active, true)
 	if err != nil {
 		return config.ActiveAgent{}, Model{}, "", err
 	}
@@ -37,7 +36,7 @@ func (c *coordinator) resolveInternalAgent(ctx context.Context, agentID string, 
 	if err != nil {
 		return config.ActiveAgent{}, Model{}, "", err
 	}
-	systemPrompt, err = p.Build(ctx, model.Model.Provider(), model.Model.Model(), c.cfg)
+	systemPrompt, err = p.Build(ctx, model.Model.Provider(), model.Model.Model(), f.cfg)
 	if err != nil {
 		return config.ActiveAgent{}, Model{}, "", err
 	}
@@ -53,7 +52,8 @@ func (c *coordinator) resolveInternalAgent(ctx context.Context, agentID string, 
 // running without it. Callers check Available before using it.
 func (c *coordinator) buildCompactAgent(ctx context.Context, host config.ActiveAgent) resolvedAgent {
 	compactID := c.cfg.Config().CompactAgentIDFor(host.Agent)
-	active, model, systemPrompt, err := c.resolveInternalAgent(ctx, compactID, host)
+	factory := c.models()
+	active, model, systemPrompt, err := factory.resolveInternalAgent(ctx, compactID, host)
 	if err != nil {
 		slog.Error("Failed to resolve the compact agent", "error", err)
 		return resolvedAgent{Err: err}
@@ -68,13 +68,7 @@ func (c *coordinator) buildCompactAgent(ctx context.Context, host config.ActiveA
 		serverManagedContext: hasContextManagement(providerCfg.ExtraBody),
 		MaxTokens:            maxTokensFor(active.Agent, model),
 		Host:                 active,
-		RebuildModel: func(ctx context.Context) (fantasy.LanguageModel, error) {
-			_, rebuilt, _, err := c.resolveInternalAgent(ctx, compactID, host)
-			if err != nil {
-				return nil, err
-			}
-			return rebuilt.Model, nil
-		},
+		RebuildModel:         factory.rebuilder(active, true),
 	}
 }
 
@@ -85,7 +79,7 @@ func sameRequestModel(a, b Model) bool {
 	return a.ModelCfg.Provider == b.ModelCfg.Provider &&
 		a.ModelCfg.Model == b.ModelCfg.Model &&
 		a.Variants.Equal(b.Variants) &&
-		a.Think == b.Think
+		a.Think == b.Think && a.dataMasking == b.dataMasking
 }
 
 // shareHostPrefix turns a resolved compact agent into one that sends

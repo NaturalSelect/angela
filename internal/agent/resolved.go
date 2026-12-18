@@ -144,7 +144,8 @@ func (c *coordinator) resolveAgent(ctx context.Context, active config.ActiveAgen
 	agentCfg := active.Agent
 	isSubAgent := depth > 0
 
-	model, err := c.models().buildModel(ctx, active, isSubAgent)
+	factory := c.models()
+	model, err := factory.buildModel(ctx, active, isSubAgent)
 	if err != nil {
 		return resolvedAgent{}, err
 	}
@@ -178,14 +179,15 @@ func (c *coordinator) resolveAgent(ctx context.Context, active config.ActiveAgen
 		MaxTokens:            maxTokensFor(agentCfg, model),
 		MaxParallelToolCalls: c.cfg.Config().Options.MaxParallelToolCalls,
 		Host:                 active,
-		RebuildModel: func(ctx context.Context) (fantasy.LanguageModel, error) {
-			rebuilt, err := c.models().buildModel(ctx, active, isSubAgent)
-			if err != nil {
-				return nil, err
-			}
-			return rebuilt.Model, nil
-		},
+		RebuildModel:         factory.rebuilder(active, isSubAgent),
 	}, nil
+}
+
+func (f modelFactory) rebuilder(active config.ActiveAgent, isSubAgent bool) func(context.Context) (fantasy.LanguageModel, error) {
+	return func(ctx context.Context) (fantasy.LanguageModel, error) {
+		model, err := f.buildModel(ctx, active, isSubAgent)
+		return model.Model, err
+	}
 }
 
 // maxTokensFor picks the output cap for a turn: the agent's own

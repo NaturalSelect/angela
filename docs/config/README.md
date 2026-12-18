@@ -89,6 +89,48 @@ add any safety. A project config can still point an MCP or LSP server's
 `command` at anything, so the advice above stands: don't launch Angela in a
 directory whose config you haven't read.
 
+### Data masking
+
+Masking is off by default. To mask text for all models except an internal
+provider, and re-enable it for a model that provider forwards externally,
+merge these fields into your existing configuration:
+
+```json
+{
+  "options": { "data_masking": true },
+  "providers": {
+    "internal": {
+      "data_masking": false,
+      "models": [{ "id": "forwarded", "data_masking": true }]
+    }
+  }
+}
+```
+
+Angela checks the actual destination of each request, including title,
+summary, image prompt and decision calls. It does not infer trust from URLs.
+A model setting overrides the provider, which overrides the global default.
+`angela --data-masking` forces masking for every model, even when a project
+config disables it. `angela run --data-masking=false` forces it off.
+
+In the command palette, **Data Masking** cycles through **Inherit**,
+**Force on** and **Force off** for this workspace until exit. Forced modes
+override even the flag. Inherit restores the flag or file settings. Changes
+apply to the next turn or independent task, not an in-flight request or retry.
+
+Angela replaces recognized credentials, connection strings, mainland Chinese
+phone and ID numbers, IP addresses and selected time zones and locales with
+session-specific placeholders. It restores them before local tool execution
+and display. Detection is best effort. It does not inspect images, encrypt
+local data or filter a tool's own network traffic. Turning masking off can
+send earlier history in clear text. Turning it on cannot retract earlier calls.
+
+The local SQLite database stores the original values in **plain text**,
+including matches from prompts that may not appear in chat. Delete the session
+to delete its mapping, or trim the session with `angela vacuum --trim-session`.
+Deleting a single message or running ordinary vacuum does not remove it.
+Requests without a session keep mappings in memory for that request only.
+
 ## Where config lives
 
 Angela merges config from the following layers, with lower numbers taking
@@ -1127,6 +1169,7 @@ Some settings can also come from the environment or the command line.
 | `-y, --yolo`                          | Accepts every permission prompt. Dangerous.                              |
 | `--yolo-merge`                        | Lets yolo mode also approve the branch merge tool                        |
 | `--auto-accept-edits`                 | Accepts file edits and still asks about everything else                  |
+| `--data-masking[=false]`              | Force text masking on or off for all model requests                      |
 | `--enable-image-tools[=false]`        | Same as `options.enable_image_tools`                                     |
 | `--kitty-placeholders[=false]`        | Same as `options.tui.kitty_placeholders`                                 |
 | `--show-summary[=false]`              | Same as `options.tui.show_summary`                                       |

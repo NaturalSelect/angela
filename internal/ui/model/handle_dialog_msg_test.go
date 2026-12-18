@@ -131,6 +131,15 @@ func TestHandleDialogMsg_ActionOpenDialog(t *testing.T) {
 	require.True(t, m.dialog.ContainsDialog(dialog.QuitID))
 }
 
+func TestHandleDialogMsg_ActionCycleDataMasking(t *testing.T) {
+	t.Parallel()
+	ws := NewMockWorkspace(gomock.NewController(t))
+	ws.EXPECT().CycleDataMasking().Return(config.MaskingOn)
+	m := newHandleDialogUI(t, ws)
+	m.handleDialogMsg(dialog.ActionCycleDataMasking{})
+	require.False(t, m.dialog.HasDialogs())
+}
+
 func TestHandleDialogMsg_ActionCyclePermissionMode(t *testing.T) {
 	t.Parallel()
 

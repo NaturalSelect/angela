@@ -17,6 +17,7 @@ import (
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/datamasking"
 	"github.com/NaturalSelect/angela/internal/discover"
 	"github.com/NaturalSelect/angela/internal/log"
 	"github.com/NaturalSelect/angela/internal/oauth/copilot"
@@ -135,18 +136,18 @@ func effectiveReasoningEffort(model Model) string {
 	return ""
 }
 
-// modelFactory builds models and providers from the current config. It
-// holds only the config store and the provider cache, so it can be tested
-// without a coordinator. A nil providers builds every provider afresh.
+// NOTE: Freeze masking for a turn, even across credential refreshes.
 type modelFactory struct {
 	cfg       *config.ConfigStore
 	providers *providerCache
+	policy    config.DataMaskingPolicy
+	maskings  datamasking.Store
 }
 
 // models returns a factory over the coordinator's config. It is built per
 // call rather than embedded so cfg keeps a single source of truth.
 func (c *coordinator) models() modelFactory {
-	return modelFactory{cfg: c.cfg, providers: &c.providers}
+	return modelFactory{cfg: c.cfg, providers: &c.providers, policy: c.cfg.DataMaskingPolicy(), maskings: c.maskings}
 }
 
 // selectedModelDisplayName mirrors modelDisplayName for a model that
@@ -220,13 +221,18 @@ func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent,
 		return Model{}, err
 	}
 
+	masking := f.policy.EnabledFor(modelCfg)
+	if masking {
+		languageModel = maskingLanguageModel{LanguageModel: languageModel, store: f.maskings}
+	}
 	resolved := Model{
-		Model:      languageModel,
-		CatwalkCfg: resolvedCatwalk,
-		ModelCfg:   modelCfg,
-		FlatRate:   providerCfg.FlatRate,
-		Think:      think,
-		Variants:   variantsApplied,
+		dataMasking: masking,
+		Model:       languageModel,
+		CatwalkCfg:  resolvedCatwalk,
+		ModelCfg:    modelCfg,
+		FlatRate:    providerCfg.FlatRate,
+		Think:       think,
+		Variants:    variantsApplied,
 
 		PromptCacheTTL: promptCacheTTL,
 	}
@@ -512,6 +518,7 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 	baseURL, _ := f.cfg.ProviderFieldResolver(providerCfg.ID, "base_url").ResolveValue(providerCfg.BaseURL)
 
 	in := providerBuildInputs{
+		DataMasking:  f.policy.EnabledFor(config.SelectedModel{Provider: providerCfg.ID, Model: model.ID}),
 		ModelID:      model.ID,
 		UseResponses: effectiveUseResponses(providerCfg, model),
 		Continuation: continuationFor(providerCfg, model),
@@ -543,6 +550,7 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 // left out of the encoding on purpose, since only azure and vertex read it
 // and neither gets a continuation, so neither is ever cached.
 type providerBuildInputs struct {
+	DataMasking  bool
 	ProviderCfg  config.ProviderConfig
 	ModelID      string
 	UseResponses *bool

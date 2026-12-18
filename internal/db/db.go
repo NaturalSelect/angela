@@ -93,6 +93,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getSessionByIDStmt, err = db.PrepareContext(ctx, getSessionByID); err != nil {
 		return nil, fmt.Errorf("error preparing query GetSessionByID: %w", err)
 	}
+	if q.getSessionPlaceholderStmt, err = db.PrepareContext(ctx, getSessionPlaceholder); err != nil {
+		return nil, fmt.Errorf("error preparing query GetSessionPlaceholder: %w", err)
+	}
 	if q.getToolUsageStmt, err = db.PrepareContext(ctx, getToolUsage); err != nil {
 		return nil, fmt.Errorf("error preparing query GetToolUsage: %w", err)
 	}
@@ -110,6 +113,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.getUsageByModelStmt, err = db.PrepareContext(ctx, getUsageByModel); err != nil {
 		return nil, fmt.Errorf("error preparing query GetUsageByModel: %w", err)
+	}
+	if q.insertSessionMaskingStmt, err = db.PrepareContext(ctx, insertSessionMasking); err != nil {
+		return nil, fmt.Errorf("error preparing query InsertSessionMasking: %w", err)
 	}
 	if q.listAllUserMessagesStmt, err = db.PrepareContext(ctx, listAllUserMessages); err != nil {
 		return nil, fmt.Errorf("error preparing query ListAllUserMessages: %w", err)
@@ -146,6 +152,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.listSessionActivityStmt, err = db.PrepareContext(ctx, listSessionActivity); err != nil {
 		return nil, fmt.Errorf("error preparing query ListSessionActivity: %w", err)
+	}
+	if q.listSessionMaskingsStmt, err = db.PrepareContext(ctx, listSessionMaskings); err != nil {
+		return nil, fmt.Errorf("error preparing query ListSessionMaskings: %w", err)
 	}
 	if q.listSessionReadFilesStmt, err = db.PrepareContext(ctx, listSessionReadFiles); err != nil {
 		return nil, fmt.Errorf("error preparing query ListSessionReadFiles: %w", err)
@@ -309,6 +318,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getSessionByIDStmt: %w", cerr)
 		}
 	}
+	if q.getSessionPlaceholderStmt != nil {
+		if cerr := q.getSessionPlaceholderStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getSessionPlaceholderStmt: %w", cerr)
+		}
+	}
 	if q.getToolUsageStmt != nil {
 		if cerr := q.getToolUsageStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getToolUsageStmt: %w", cerr)
@@ -337,6 +351,11 @@ func (q *Queries) Close() error {
 	if q.getUsageByModelStmt != nil {
 		if cerr := q.getUsageByModelStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getUsageByModelStmt: %w", cerr)
+		}
+	}
+	if q.insertSessionMaskingStmt != nil {
+		if cerr := q.insertSessionMaskingStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing insertSessionMaskingStmt: %w", cerr)
 		}
 	}
 	if q.listAllUserMessagesStmt != nil {
@@ -397,6 +416,11 @@ func (q *Queries) Close() error {
 	if q.listSessionActivityStmt != nil {
 		if cerr := q.listSessionActivityStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listSessionActivityStmt: %w", cerr)
+		}
+	}
+	if q.listSessionMaskingsStmt != nil {
+		if cerr := q.listSessionMaskingsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listSessionMaskingsStmt: %w", cerr)
 		}
 	}
 	if q.listSessionReadFilesStmt != nil {
@@ -531,12 +555,14 @@ type Queries struct {
 	getMessageStmt                       *sql.Stmt
 	getRecentActivityStmt                *sql.Stmt
 	getSessionByIDStmt                   *sql.Stmt
+	getSessionPlaceholderStmt            *sql.Stmt
 	getToolUsageStmt                     *sql.Stmt
 	getTotalStatsStmt                    *sql.Stmt
 	getUsageByDayStmt                    *sql.Stmt
 	getUsageByDayOfWeekStmt              *sql.Stmt
 	getUsageByHourStmt                   *sql.Stmt
 	getUsageByModelStmt                  *sql.Stmt
+	insertSessionMaskingStmt             *sql.Stmt
 	listAllUserMessagesStmt              *sql.Stmt
 	listChildSessionsStmt                *sql.Stmt
 	listFilesByPathStmt                  *sql.Stmt
@@ -549,6 +575,7 @@ type Queries struct {
 	listMessagesBySessionTailStmt        *sql.Stmt
 	listNewFilesStmt                     *sql.Stmt
 	listSessionActivityStmt              *sql.Stmt
+	listSessionMaskingsStmt              *sql.Stmt
 	listSessionReadFilesStmt             *sql.Stmt
 	listSessionsStmt                     *sql.Stmt
 	listSessionsAfterStmt                *sql.Stmt
@@ -592,12 +619,14 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getMessageStmt:                       q.getMessageStmt,
 		getRecentActivityStmt:                q.getRecentActivityStmt,
 		getSessionByIDStmt:                   q.getSessionByIDStmt,
+		getSessionPlaceholderStmt:            q.getSessionPlaceholderStmt,
 		getToolUsageStmt:                     q.getToolUsageStmt,
 		getTotalStatsStmt:                    q.getTotalStatsStmt,
 		getUsageByDayStmt:                    q.getUsageByDayStmt,
 		getUsageByDayOfWeekStmt:              q.getUsageByDayOfWeekStmt,
 		getUsageByHourStmt:                   q.getUsageByHourStmt,
 		getUsageByModelStmt:                  q.getUsageByModelStmt,
+		insertSessionMaskingStmt:             q.insertSessionMaskingStmt,
 		listAllUserMessagesStmt:              q.listAllUserMessagesStmt,
 		listChildSessionsStmt:                q.listChildSessionsStmt,
 		listFilesByPathStmt:                  q.listFilesByPathStmt,
@@ -610,6 +639,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		listMessagesBySessionTailStmt:        q.listMessagesBySessionTailStmt,
 		listNewFilesStmt:                     q.listNewFilesStmt,
 		listSessionActivityStmt:              q.listSessionActivityStmt,
+		listSessionMaskingsStmt:              q.listSessionMaskingsStmt,
 		listSessionReadFilesStmt:             q.listSessionReadFilesStmt,
 		listSessionsStmt:                     q.listSessionsStmt,
 		listSessionsAfterStmt:                q.listSessionsAfterStmt,

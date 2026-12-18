@@ -49,7 +49,7 @@ func (c *coordinator) GenerateCommitMessage(ctx context.Context, sessionID, diff
 		slog.Warn("Failed to resolve the session's agent for commit message generation; using the configured commit model",
 			"sessionID", sessionID)
 	}
-	active, model, systemPrompt, err := c.resolveInternalAgent(ctx, config.AgentCommit, host)
+	active, model, systemPrompt, err := c.models().resolveInternalAgent(ctx, config.AgentCommit, host)
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve the commit agent: %w", err)
 	}
@@ -63,7 +63,7 @@ func (c *coordinator) GenerateCommitMessage(ctx context.Context, sessionID, diff
 		fantasy.WithUserAgent(userAgent),
 		fantasy.WithStreamIdleTimeout(streamIdleTimeout),
 	)
-	resp, err := agent.Stream(ctx, fantasy.AgentStreamCall{
+	resp, err := agent.Stream(withModelSession(ctx, sessionID), fantasy.AgentStreamCall{
 		Prompt:          fmt.Sprintf("Write a commit message for the following staged changes (git diff --cached):\n\n%s", diff),
 		Headers:         sessionHeaders(sessionID),
 		ProviderOptions: speedOnlyOptions(providerCfg, model.CatwalkCfg),

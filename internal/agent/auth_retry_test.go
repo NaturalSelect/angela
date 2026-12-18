@@ -11,7 +11,6 @@ import (
 	"charm.land/fantasy"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/config"
-	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/stretchr/testify/require"
 )
@@ -86,17 +85,12 @@ func TestAuthRefreshRetriesOnTheRebuiltModel(t *testing.T) {
 	broker := pubsub.NewBroker[notify.RunComplete]()
 	t.Cleanup(broker.Shutdown)
 
-	titles := &coordinator{sessions: env.sessions, cfg: config.NewTestStore(&config.Config{
-		Providers: csync.NewMap[string, config.ProviderConfig](),
-		Options:   &config.Options{},
-	})}
 	sa := NewSessionAgent(SessionAgentOptions{
-		IsYolo:        true,
-		Sessions:      env.sessions,
-		Messages:      env.messages,
-		RunComplete:   broker,
-		GenerateTitle: titles.generateSessionTitle,
-	}).(*sessionAgent)
+		IsYolo:      true,
+		Sessions:    env.sessions,
+		Messages:    env.messages,
+		RunComplete: broker,
+	})
 
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)

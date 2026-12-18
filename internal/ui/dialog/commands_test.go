@@ -43,13 +43,14 @@ func TestDataMaskingCommand(t *testing.T) {
 	t.Parallel()
 	for _, active := range []*workspace.ActiveAgent{nil, {ModelCfg: config.SelectedModel{Model: "test"}}} {
 		c := newTestCommands(t, nil, "", false, active, nil, nil)
-		item := findVisibleCommand(c, "cycle_data_masking")
+		item := findVisibleCommand(c, "select_data_masking")
 		require.NotNil(t, item)
-		require.Equal(t, ActionCycleDataMasking{}, item.Action())
-		require.Contains(t, item.Filter(), "next: Force on")
+		require.Equal(t, ActionOpenDialog{DialogID: DataMaskingID}, item.Action())
+		label := "Data Masking: Inherit"
 		if active != nil {
-			require.Contains(t, item.Filter(), "Inherit (off)")
+			label += " (off)"
 		}
+		require.Equal(t, label, item.Filter())
 	}
 }
 

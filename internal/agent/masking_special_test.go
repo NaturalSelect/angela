@@ -24,7 +24,7 @@ func TestMaskingInternalAgents(t *testing.T) {
 	ctx := t.Context()
 	coord, env := newModelPrefTestCoordinatorEnv(t, nil)
 	coord.maskings = datamasking.NewStore(env.conn)
-	coord.cfg.CycleDataMasking()
+	coord.cfg.SetDataMaskingMode(config.MaskingOn)
 	sess, err := env.sessions.Create(ctx, DefaultSessionName)
 	require.NoError(t, err)
 	const input = "192.0.2.37"
@@ -63,7 +63,7 @@ func TestMaskingChildSession(t *testing.T) {
 	ctx := t.Context()
 	coord, env := newModelPrefTestCoordinatorEnv(t, nil)
 	coord.maskings = datamasking.NewStore(env.conn)
-	coord.cfg.CycleDataMasking()
+	coord.cfg.SetDataMaskingMode(config.MaskingOn)
 	parent, err := env.sessions.Create(ctx, "parent")
 	require.NoError(t, err)
 	child, err := env.sessions.CreateTaskSession(ctx, "child", parent.ID, "child")
@@ -143,8 +143,7 @@ func TestMaskingImageRequests(t *testing.T) {
 	provider.DataMasking = new(true)
 	cfg.Providers.Set(defaultImageProvider, provider)
 	factory := coord.newImageClient(nil)
-	coord.cfg.CycleDataMasking()
-	coord.cfg.CycleDataMasking()
+	coord.cfg.SetDataMaskingMode(config.MaskingOff)
 	client, err := factory(t.Context())
 	require.NoError(t, err)
 	req := imagegen.Request{Prompt: "example 192.0.2.37"}

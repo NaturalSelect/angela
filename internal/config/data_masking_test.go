@@ -22,7 +22,7 @@ func TestDataMaskingReload(t *testing.T) {
 	require.False(t, policy.EnabledFor(SelectedModel{Provider: "local", Model: "other"}))
 	require.True(t, policy.EnabledFor(SelectedModel{Provider: "other", Model: "test"}))
 	store.Overrides().DataMasking = new(false)
-	store.CycleDataMasking()
+	store.SetDataMaskingMode(MaskingOn)
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for range 100 {
@@ -31,8 +31,7 @@ func TestDataMaskingReload(t *testing.T) {
 	})
 	require.NoError(t, store.ReloadFromDisk(t.Context()))
 	require.True(t, store.DataMaskingPolicy().EnabledFor(model))
-	store.CycleDataMasking()
-	store.CycleDataMasking()
+	store.SetDataMaskingMode(MaskingInherit)
 	require.False(t, store.DataMaskingPolicy().EnabledFor(model))
 	wg.Wait()
 }
@@ -74,13 +73,15 @@ func TestDataMaskingPolicy(t *testing.T) {
 	require.True(t, store.DataMaskingPolicy().EnabledFor(missing))
 	store.overrides.DataMasking = new(false)
 	require.False(t, store.DataMaskingPolicy().EnabledFor(main))
-	require.Equal(t, MaskingOn, store.CycleDataMasking())
+	store.SetDataMaskingMode(MaskingOn)
 	frozen := store.DataMaskingPolicy()
 	store.setConfig(activeTestConfig())
 	require.True(t, store.DataMaskingPolicy().EnabledFor(missing))
-	require.Equal(t, MaskingOff, store.CycleDataMasking())
+	store.SetDataMaskingMode(MaskingOff)
+	require.Equal(t, MaskingOff, store.DataMaskingPolicy().Mode)
 	require.False(t, store.DataMaskingPolicy().EnabledFor(main))
 	require.True(t, frozen.EnabledFor(main))
-	require.Equal(t, MaskingInherit, store.CycleDataMasking())
+	store.SetDataMaskingMode(MaskingInherit)
+	require.Equal(t, MaskingInherit, store.DataMaskingPolicy().Mode)
 	require.False(t, store.DataMaskingPolicy().EnabledFor(main))
 }

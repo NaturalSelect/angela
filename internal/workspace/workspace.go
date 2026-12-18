@@ -229,7 +229,7 @@ type Workspace interface {
 	PermissionGrantPersistent(perm permission.PermissionRequest) bool
 	PermissionDeny(perm permission.PermissionRequest) bool
 	DataMaskingPolicy() config.DataMaskingPolicy
-	CycleDataMasking() config.DataMaskingMode
+	SetDataMaskingMode(mode config.DataMaskingMode)
 	// PermissionMode reports the current permission mode.
 	PermissionMode() permission.PermissionMode
 	// PermissionSetMode changes the current permission mode.

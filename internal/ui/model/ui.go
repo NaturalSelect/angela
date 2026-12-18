@@ -1359,10 +1359,10 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		}
 
 	// Command dialog messages.
-	case dialog.ActionCycleDataMasking:
-		mode := m.com.Workspace.CycleDataMasking()
-		m.dialog.CloseDialog(dialog.CommandsID)
-		cmds = append(cmds, util.ReportInfo("Data masking: "+mode.String()+" for this workspace from the next turn or task"))
+	case dialog.ActionSelectDataMasking:
+		m.com.Workspace.SetDataMaskingMode(msg.Mode)
+		m.dialog.CloseDialog(dialog.DataMaskingID)
+		cmds = append(cmds, util.ReportInfo("Data masking: "+msg.Mode.String()+" for this workspace from the next turn or task"))
 	case dialog.ActionCyclePermissionMode:
 		m.cyclePermissionMode()
 		m.dialog.CloseDialog(dialog.CommandsID)

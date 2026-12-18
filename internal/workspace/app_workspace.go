@@ -459,8 +459,8 @@ func (w *AppWorkspace) DataMaskingPolicy() config.DataMaskingPolicy {
 	return w.store.DataMaskingPolicy()
 }
 
-func (w *AppWorkspace) CycleDataMasking() config.DataMaskingMode {
-	return w.store.CycleDataMasking()
+func (w *AppWorkspace) SetDataMaskingMode(mode config.DataMaskingMode) {
+	w.store.SetDataMaskingMode(mode)
 }
 
 func (w *AppWorkspace) PermissionMode() permission.PermissionMode {

@@ -109,6 +109,7 @@ func TestOpenDialog_RoutesEveryKnownID(t *testing.T) {
 		dialog.AgentsID,
 		dialog.AgentModelAgentsID,
 		dialog.NotificationsID,
+		dialog.DataMaskingID,
 		dialog.SessionsID,
 		dialog.FilePickerID,
 		dialog.SandboxID,

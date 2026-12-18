@@ -417,20 +417,6 @@ func (mr *MockWorkspaceMockRecorder) CreateSession(ctx, title any) *gomock.Call 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateSession", reflect.TypeOf((*MockWorkspace)(nil).CreateSession), ctx, title)
 }
 
-// CycleDataMasking mocks base method.
-func (m *MockWorkspace) CycleDataMasking() config.DataMaskingMode {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CycleDataMasking")
-	ret0, _ := ret[0].(config.DataMaskingMode)
-	return ret0
-}
-
-// CycleDataMasking indicates an expected call of CycleDataMasking.
-func (mr *MockWorkspaceMockRecorder) CycleDataMasking() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CycleDataMasking", reflect.TypeOf((*MockWorkspace)(nil).CycleDataMasking))
-}
-
 // DataMaskingPolicy mocks base method.
 func (m *MockWorkspace) DataMaskingPolicy() config.DataMaskingPolicy {
 	m.ctrl.T.Helper()
@@ -1354,6 +1340,18 @@ func (m *MockWorkspace) SetCurrentSession(ctx context.Context, sessionID string)
 func (mr *MockWorkspaceMockRecorder) SetCurrentSession(ctx, sessionID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetCurrentSession", reflect.TypeOf((*MockWorkspace)(nil).SetCurrentSession), ctx, sessionID)
+}
+
+// SetDataMaskingMode mocks base method.
+func (m *MockWorkspace) SetDataMaskingMode(mode config.DataMaskingMode) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "SetDataMaskingMode", mode)
+}
+
+// SetDataMaskingMode indicates an expected call of SetDataMaskingMode.
+func (mr *MockWorkspaceMockRecorder) SetDataMaskingMode(mode any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetDataMaskingMode", reflect.TypeOf((*MockWorkspace)(nil).SetDataMaskingMode), mode)
 }
 
 // SetEnv mocks base method.

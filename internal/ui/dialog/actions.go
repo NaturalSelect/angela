@@ -153,12 +153,14 @@ type (
 	ActionShowTreeUsage struct{}
 	// ActionShowTTFT reports the current session's time-to-first-token
 	// distribution across its qualifying assistant steps.
-	ActionShowTTFT                struct{}
-	ActionSuspend                 struct{}
-	ActionToggleThinking          struct{}
-	ActionExternalEditor          struct{}
-	ActionCyclePermissionMode     struct{}
-	ActionCycleDataMasking        struct{}
+	ActionShowTTFT            struct{}
+	ActionSuspend             struct{}
+	ActionToggleThinking      struct{}
+	ActionExternalEditor      struct{}
+	ActionCyclePermissionMode struct{}
+	ActionSelectDataMasking   struct {
+		Mode config.DataMaskingMode
+	}
 	ActionToggleNotifications     struct{}
 	ActionSelectNotificationStyle struct {
 		Style string

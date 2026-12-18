@@ -48,6 +48,12 @@ func (m *UI) openDialog(id string) tea.Cmd {
 		if cmd := m.openAgentModelTargetDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case dialog.DataMaskingID:
+		if m.dialog.ContainsDialog(id) {
+			m.dialog.BringToFront(id)
+		} else {
+			m.dialog.OpenDialog(dialog.NewDataMasking(m.com, m.com.Workspace.DataMaskingPolicy().Mode))
+		}
 	case dialog.NotificationsID:
 		if cmd := m.openNotificationsDialog(); cmd != nil {
 			cmds = append(cmds, cmd)

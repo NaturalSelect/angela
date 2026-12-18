@@ -8,8 +8,6 @@ const (
 	MaskingOff
 )
 
-func (m DataMaskingMode) Next() DataMaskingMode { return (m + 1) % 3 }
-
 func (m DataMaskingMode) String() string {
 	return [...]string{"Inherit", "Force on", "Force off"}[m]
 }
@@ -31,11 +29,10 @@ func (s *ConfigStore) ModelSnapshot() (*Config, DataMaskingPolicy) {
 	return s.config, DataMaskingPolicy{Mode: s.maskingMode, flag: s.overrides.DataMasking, cfg: s.config}
 }
 
-func (s *ConfigStore) CycleDataMasking() DataMaskingMode {
+func (s *ConfigStore) SetDataMaskingMode(mode DataMaskingMode) {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
-	s.maskingMode = s.maskingMode.Next()
-	return s.maskingMode
+	s.maskingMode = mode
 }
 
 func (p DataMaskingPolicy) EnabledFor(sel SelectedModel) bool {

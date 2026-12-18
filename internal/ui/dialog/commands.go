@@ -722,10 +722,9 @@ func (c *Commands) defaultCommands() []*CommandItem {
 			maskingLabel += " (off)"
 		}
 	}
-	maskingLabel += ", next: " + c.masking.Mode.Next().String()
 	commands = append(
 		commands,
-		NewCommandItem(c.com.Styles, "cycle_data_masking", maskingLabel, "", ActionCycleDataMasking{}),
+		NewCommandItem(c.com.Styles, "select_data_masking", maskingLabel, "", ActionOpenDialog{DialogID: DataMaskingID}),
 		NewCommandItem(c.com.Styles, "cycle_permission_mode", "Cycle Permission Mode", "shift+tab", ActionCyclePermissionMode{}),
 		NewCommandItem(c.com.Styles, "toggle_help", "Toggle Help", "ctrl+g", ActionToggleHelp{}),
 		NewCommandItem(c.com.Styles, "init", "Initialize Project", "", ActionInitializeProject{}),

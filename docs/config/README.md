@@ -113,8 +113,9 @@ A model setting overrides the provider, which overrides the global default.
 `angela --data-masking` forces masking for every model, even when a project
 config disables it. `angela run --data-masking=false` forces it off.
 
-In the command palette, **Data Masking** cycles through **Inherit**,
-**Force on** and **Force off** for this workspace until exit. Forced modes
+Open **Data Masking** in the command palette and choose **Inherit**,
+**Force on** or **Force off**. Press Enter to confirm or Esc to cancel.
+The choice applies to this workspace until exit. Forced modes
 override even the flag. Inherit restores the flag or file settings. Changes
 apply to the next turn or independent task, not an in-flight request or retry.
 

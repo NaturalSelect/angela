@@ -131,13 +131,30 @@ func TestHandleDialogMsg_ActionOpenDialog(t *testing.T) {
 	require.True(t, m.dialog.ContainsDialog(dialog.QuitID))
 }
 
-func TestHandleDialogMsg_ActionCycleDataMasking(t *testing.T) {
+func TestHandleDialogMsg_SelectDataMasking(t *testing.T) {
 	t.Parallel()
 	ws := NewMockWorkspace(gomock.NewController(t))
-	ws.EXPECT().CycleDataMasking().Return(config.MaskingOn)
 	m := newHandleDialogUI(t, ws)
-	m.handleDialogMsg(dialog.ActionCycleDataMasking{})
+	open := dialog.ActionOpenDialog{DialogID: dialog.DataMaskingID}
+	ws.EXPECT().DataMaskingPolicy().Return(config.DataMaskingPolicy{}).Times(2)
+	m.handleDialogMsg(open)
+	require.False(t, m.dialog.ContainsDialog(dialog.CommandsID))
+	require.True(t, m.dialog.ContainsDialog(dialog.DataMaskingID))
+	m.handleDialogMsg(tea.KeyPressMsg{Code: tea.KeyUp})
+	m.handleDialogMsg(tea.KeyPressMsg{Code: tea.KeyEscape})
 	require.False(t, m.dialog.HasDialogs())
+
+	m.dialog.OpenDialog(commandsPassThroughDialog{})
+	m.handleDialogMsg(open)
+	m.handleDialogMsg(tea.KeyPressMsg{Code: tea.KeyUp})
+	ws.EXPECT().SetDataMaskingMode(config.MaskingOff)
+	cmd := m.handleDialogMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.False(t, m.dialog.HasDialogs())
+	require.NotNil(t, cmd)
+
+	ws.EXPECT().DataMaskingPolicy().Return(config.DataMaskingPolicy{Mode: config.MaskingOff})
+	m.openDialog(dialog.DataMaskingID)
+	require.Equal(t, dialog.ActionSelectDataMasking{Mode: config.MaskingOff}, m.dialog.DialogLast().HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
 }
 
 func TestHandleDialogMsg_ActionCyclePermissionMode(t *testing.T) {

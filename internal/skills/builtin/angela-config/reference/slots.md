@@ -36,14 +36,21 @@ parameters, and variant presets live under `providers.<id>.models[]` (see
 | ---------- | ------------------------- | ----------------------------------------------------------------------- |
 | `provider` | string                    | Required for a direct selection. A key in `providers`. |
 | `model`    | string                    | Required for a direct selection. The provider's model ID. |
-| `variant`  | string or list of strings | Optional defaults for a direct selection, applied in order. |
-| `alias`    | string                    | Another slot's name. Use alone, without any other fields. |
+| `variant`  | string or list of strings | Optional presets applied in order. On an alias, `[]` clears inherited presets. |
+| `alias`    | string                    | Another slot's name. Only `variant` may appear alongside it. |
 
-Aliases follow the target's provider, model, and default variants. An agent's
-own `variant` replaces those defaults. Aliases may chain across config layers.
-The target must exist after merging, except that `main` and `chore` can use
-implicit defaults. Empty targets, `inherited`, and cycles are invalid. To
-replace an alias with a direct selection, set both `provider` and `model`.
+Aliases follow the target's provider and model. Omit `variant` to inherit the
+target's presets, supply a name or list to replace them in full, or use `[]`
+to run without presets. Following an alias chain from the requested slot,
+the first explicit `variant` wins, including `[]`. An agent's own `variant`
+replaces the slot defaults.
+
+Aliases may chain across config layers. To change an alias's presets in a
+higher layer, repeat `alias` alongside `variant`. Repeating `alias` alone
+restores inheritance even for the same target. To replace an alias with a
+direct selection, set both `provider` and `model`. The target must exist
+after merging, except that `main` and `chore` can use implicit defaults.
+Empty targets, `inherited`, and cycles are invalid.
 
 A slot unreachable from any agent, `main`, or `chore` logs a startup warning.
 `inherited` is reserved for agents ("run on the model that dispatched me") and
@@ -58,7 +65,7 @@ How `main` and `chore` are validated at load time:
   the ID against `providers.<id>.models` (or the provider's discovered models).
 - `variant` is kept through this resolution. When `chore` is not set and angela
   reuses `main` for it (custom/local providers), `main`'s `variant` is not
-  carried over. Explicitly aliasing `chore` to `main` does carry it over.
+  carried over. An explicit alias to `main` inherits it unless overridden.
 
 Only selections reached from `main` or `chore` are checked against the chat
 catalog. Other slots (e.g. `image`) may name models it does not list.
@@ -68,7 +75,7 @@ catalog. Other slots (e.g. `image`) may name models it does not list.
   "slots": {
     "main": { "provider": "anthropic", "model": "claude-sonnet-4-20250514" },
     "chore": { "provider": "anthropic", "model": "claude-haiku-4-20250514", "variant": "fast" },
-    "shared": { "alias": "chore" }
+    "shared": { "alias": "chore", "variant": ["low", "fast"] }
   },
   "agents": {
     "explore": { "slot": "shared" },

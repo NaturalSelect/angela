@@ -62,7 +62,11 @@ func (o SelectedModelOverride) clone() SelectedModelOverride {
 
 // clone returns a model config that shares nothing with m.
 func (m SelectedModel) clone() SelectedModel {
-	m.Variant = m.Variant.Clone()
+	if m.Alias != "" {
+		m.Variant = cloneSlice(m.Variant)
+	} else {
+		m.Variant = m.Variant.Clone()
+	}
 	return m
 }
 

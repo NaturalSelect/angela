@@ -141,17 +141,12 @@ const (
 
 type SelectedModel struct {
 	// NOTE: Only slot definitions carry aliases. ModelForSlot resolves them.
-	Alias    SlotName `json:"alias,omitempty" jsonschema:"minLength=1,description=Name of the slot whose model and default variants to use,example=chore"`
+	Alias    SlotName `json:"alias,omitempty" jsonschema:"minLength=1,description=Slot to inherit the provider and model from; only variant may be overridden,example=chore"`
 	Model    string   `json:"model,omitempty" jsonschema:"description=The model ID as used by the provider API,example=gpt-4o"`
 	Provider string   `json:"provider,omitempty" jsonschema:"description=The model provider ID that matches a key in the providers config,example=openai"`
 
-	// Variant names the parameter presets this slot defaults to, bottom
-	// first: a later one overrides an earlier one on every key both
-	// set. It only applies when the agent pointed at this slot does not
-	// name a variant of its own — Agent.Variant always wins when both
-	// are set, as a whole stack rather than name by name. Unknown names
-	// are skipped, the same way they are in Agent.Variant.
-	Variant VariantStack `json:"variant,omitempty" jsonschema:"description=Default variant name or ordered list of names for this slot\\, overridden by an agent's own variant"`
+	// NOTE: On an alias a nil stack inherits and an empty stack resets.
+	Variant VariantStack `json:"variant,omitempty" jsonschema:"description=Default preset name or ordered list. On an alias omit to inherit or use [] to clear. An agent's own variant replaces the entire list."`
 }
 
 // IsZero reports whether m names nothing. It also makes omitzero see an

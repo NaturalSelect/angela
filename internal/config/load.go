@@ -939,11 +939,11 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 	if err != nil {
 		return result, fmt.Errorf("failed to select default models: %w", err)
 	}
-	result.mainSlot, err = cfg.slotTarget(SlotMain)
+	result.mainSlot, _, err = cfg.slotTarget(SlotMain)
 	if err != nil {
 		return result, err
 	}
-	result.choreSlot, err = cfg.slotTarget(SlotChore)
+	result.choreSlot, _, err = cfg.slotTarget(SlotChore)
 	if err != nil {
 		return result, err
 	}

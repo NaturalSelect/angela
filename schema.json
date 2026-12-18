@@ -1174,7 +1174,20 @@
     "SelectedModel": {
       "oneOf": [
         {
-          "maxProperties": 1,
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "provider"
+                ]
+              },
+              {
+                "required": [
+                  "model"
+                ]
+              }
+            ]
+          },
           "required": [
             "alias"
           ]
@@ -1195,7 +1208,7 @@
         "alias": {
           "type": "string",
           "minLength": 1,
-          "description": "Name of the slot whose model and default variants to use",
+          "description": "Slot to inherit the provider and model from; only variant may be overridden",
           "examples": [
             "chore"
           ]
@@ -1216,7 +1229,7 @@
         },
         "variant": {
           "$ref": "#/$defs/VariantStack",
-          "description": "Default variant name or ordered list of names for this slot, overridden by an agent's own variant"
+          "description": "Default preset name or ordered list. On an alias omit to inherit or use [] to clear. An agent's own variant replaces the entire list."
         }
       },
       "additionalProperties": false,

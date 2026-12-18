@@ -461,8 +461,8 @@ catalog entry under `providers`. A slot's `variant` names those presets.
 | ---------- | ------------------------- | ----- |
 | `provider` | string                    | Required for a direct selection. A key in `providers`. |
 | `model`    | string                    | Required for a direct selection. The provider's model ID. |
-| `variant`  | string or list of strings | Optional defaults for a direct selection, applied in order. |
-| `alias`    | string                    | Another slot's name. Must be the only field in the slot. |
+| `variant`  | string or list of strings | Optional presets applied in order. On an alias, `[]` clears inherited presets. |
+| `alias`    | string                    | Another slot's name. Only `variant` may appear alongside it. |
 
 `main` and `chore` are the standard slots. An agent can also name any other
 key you add under `slots`, and `inherited` is reserved: an agent set to it
@@ -472,7 +472,7 @@ To switch a group of agents together, give them a shared slot:
 
 ```json
 {
-  "slots": { "shared": { "alias": "chore" } },
+  "slots": { "shared": { "alias": "chore", "variant": ["low", "fast"] } },
   "agents": {
     "explore": { "slot": "shared" },
     "general": { "slot": "shared" }
@@ -481,13 +481,18 @@ To switch a group of agents together, give them a shared slot:
 ```
 
 Change `slots.shared.alias` to `main` and run `/reload` to switch both agents.
-They use the target's provider, model, and default variants. An agent's own
-`variant` replaces those defaults. Explicit agent or session model choices
-still take priority.
+The agents use the target's provider and model. Here `shared` replaces the
+entire list of target presets with `low` followed by `fast`. Omit `variant`
+to inherit the target's presets, or set it to `[]` to use the model without
+presets. In an alias chain, the first explicit `variant` starting from the
+requested slot wins, including `[]`. An agent's own `variant` replaces the
+slot defaults. Explicit user choices still take priority.
 
-Aliases can point to other aliases, including slots defined later or in a
-higher-priority config file. A higher layer can replace a direct selection
-with an alias or replace an alias with a full `provider` and `model` pair.
+Aliases can point to slots defined later or in a higher-priority config file.
+To change an alias's presets in a higher layer, repeat `alias` alongside
+`variant`. Declaring just `alias` restores inheritance even if the target is
+the same. To replace an alias with a direct selection, set both `provider`
+and `model`. Neither switch carries over the previous slot's presets.
 Empty names, missing targets, `inherited` targets, and cycles are errors.
 
 Angela also ships a hidden `image` agent pointed at the `image` slot, which

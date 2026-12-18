@@ -2258,6 +2258,21 @@ func TestConfig_resolveSelectedModels_KeepsTheSlotVariant(t *testing.T) {
 		require.Equal(t, SelectedModel{Provider: "openai", Model: "large-model", Variant: VariantStack{"deep"}}, chore)
 	})
 
+	t.Run("aliases keep their variants separate from the shared target", func(t *testing.T) {
+		slots := map[SlotName]SelectedModel{
+			"shared":  {Provider: "openai", Model: "large-model", Variant: VariantStack{"base"}},
+			SlotMain:  {Alias: "shared", Variant: VariantStack{"deep"}},
+			SlotChore: {Alias: "shared", Variant: VariantStack{"quick"}},
+		}
+		cfg := &Config{Slots: slots}
+		resolve(t, slots).install(cfg)
+		for name, variant := range map[SlotName]string{SlotMain: "deep", SlotChore: "quick", "shared": "base"} {
+			model, ok := cfg.ModelForSlot(name)
+			require.True(t, ok)
+			require.Equal(t, SelectedModel{Provider: "openai", Model: "large-model", Variant: VariantStack{variant}}, model)
+		}
+	})
+
 	t.Run("a variant alone keeps the default model", func(t *testing.T) {
 		resolved := resolve(t, map[SlotName]SelectedModel{
 			SlotMain: {Variant: VariantStack{"deep"}},

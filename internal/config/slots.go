@@ -13,9 +13,27 @@ import (
 
 func (SelectedModel) JSONSchemaExtend(schema *jsonschema.Schema) {
 	schema.OneOf = []*jsonschema.Schema{
-		{Required: []string{"alias"}, MaxProperties: new(uint64(1))},
+		{
+			Required: []string{"alias"},
+			Not: &jsonschema.Schema{AnyOf: []*jsonschema.Schema{
+				{Required: []string{"provider"}},
+				{Required: []string{"model"}},
+			}},
+		},
 		{Required: []string{"provider", "model"}, Not: &jsonschema.Schema{Required: []string{"alias"}}},
 	}
+}
+
+func (m SelectedModel) MarshalJSON() ([]byte, error) {
+	type plain SelectedModel
+	if m.Alias != "" && m.Variant != nil && len(m.Variant) == 0 {
+		// NOTE: The workspace merge must not turn a reset into inheritance.
+		return json.Marshal(struct {
+			plain
+			Variant []string `json:"variant"`
+		}{plain(m), m.Variant})
+	}
+	return json.Marshal(plain(m))
 }
 
 var errInvalidSlotAlias = errors.New("invalid slot alias")
@@ -52,25 +70,52 @@ func mergeSlotLayers(layers [][]byte) (map[SlotName]SelectedModel, error) {
 	return slots, nil
 }
 
-func mergeSlot(base SelectedModel, entry gjson.Result) (SelectedModel, error) {
-	if alias := entry.Get("alias"); alias.Exists() {
-		if alias.Type != gjson.String || strings.TrimSpace(alias.Str) == "" {
-			return SelectedModel{}, fmt.Errorf("%w: expected a non-empty slot name", errInvalidSlotAlias)
-		}
-		if len(entry.Map()) != 1 {
-			return SelectedModel{}, fmt.Errorf("%w: alias cannot be combined with other fields", errInvalidSlotAlias)
-		}
-		return SelectedModel{Alias: SlotName(alias.Str)}, nil
+func parseSlotAlias(fields map[string]gjson.Result) (SelectedModel, error) {
+	alias := fields["alias"]
+	if alias.Type != gjson.String || strings.TrimSpace(alias.Str) == "" {
+		return SelectedModel{}, fmt.Errorf("%w: expected a non-empty slot name", errInvalidSlotAlias)
 	}
-	if base.Alias != "" && entry.IsObject() {
-		if len(entry.Map()) == 0 {
+	for key := range fields {
+		if key != "alias" && key != "variant" {
+			return SelectedModel{}, fmt.Errorf("%w: alias cannot be combined with %q", errInvalidSlotAlias, key)
+		}
+	}
+	slot := SelectedModel{Alias: SlotName(alias.Str)}
+	variant, ok := fields["variant"]
+	if !ok {
+		return slot, nil
+	}
+	// NOTE: JSON null would otherwise decode as an empty string and reset the stack.
+	if variant.Type == gjson.Null {
+		return SelectedModel{}, fmt.Errorf("%w: variant cannot be null", errInvalidSlotAlias)
+	}
+	for _, name := range variant.Array() {
+		if name.Type == gjson.Null {
+			return SelectedModel{}, fmt.Errorf("%w: variant names cannot be null", errInvalidSlotAlias)
+		}
+	}
+	if err := json.Unmarshal([]byte(variant.Raw), &slot.Variant); err != nil {
+		return SelectedModel{}, fmt.Errorf("%w: %w", errInvalidSlotAlias, err)
+	}
+	if slot.Variant == nil {
+		slot.Variant = VariantStack{}
+	}
+	return slot, nil
+}
+
+func mergeSlot(base SelectedModel, entry gjson.Result) (SelectedModel, error) {
+	if entry.Get("alias").Exists() {
+		return parseSlotAlias(entry.Map())
+	}
+	if base.Alias != "" {
+		if entry.IsObject() && len(entry.Map()) == 0 {
 			return base, nil
 		}
 		if !entry.Get("provider").Exists() || !entry.Get("model").Exists() {
-			return SelectedModel{}, fmt.Errorf("%w: replacing an alias requires provider and model", errInvalidSlotAlias)
+			return SelectedModel{}, fmt.Errorf("%w: repeat alias to set variant; replacing an alias requires provider and model", errInvalidSlotAlias)
 		}
+		base = SelectedModel{}
 	}
-	base.Alias = ""
 	if err := json.Unmarshal([]byte(entry.Raw), &base); err != nil {
 		return SelectedModel{}, err
 	}
@@ -82,37 +127,44 @@ func (c *Config) validateSlotAliases() error {
 		if slot.Alias == "" || name == SlotInherited {
 			continue
 		}
-		if _, err := c.slotTarget(name); err != nil {
+		if _, _, err := c.slotTarget(name); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (c *Config) slotTarget(slot SlotName) (SlotName, error) {
+func (c *Config) slotTarget(slot SlotName) (SlotName, VariantStack, error) {
 	name := slot
+	var override VariantStack
 	// NOTE: A longer chain must revisit a slot. Reads never mutate a snapshot.
 	for range len(c.Slots) + 1 {
 		entry, ok := c.Slots[name]
 		if !ok && name != slot && name != SlotMain && name != SlotChore {
-			return "", fmt.Errorf("slot %q: alias refers to unknown slot %q", slot, name)
+			return "", nil, fmt.Errorf("slot %q: alias refers to unknown slot %q", slot, name)
 		}
 		if entry.Alias == "" {
-			return name, nil
+			return name, override, nil
 		}
 		if entry.Alias == SlotInherited {
-			return "", fmt.Errorf("slot %q: alias cannot target reserved slot %q", name, SlotInherited)
+			return "", nil, fmt.Errorf("slot %q: alias cannot target reserved slot %q", name, SlotInherited)
+		}
+		if override == nil {
+			override = entry.Variant
 		}
 		name = entry.Alias
 	}
-	return "", fmt.Errorf("slot %q: alias cycle involving %q", slot, name)
+	return "", nil, fmt.Errorf("slot %q: alias cycle involving %q", slot, name)
 }
 
 func (c *Config) ModelForSlot(slot SlotName) (SelectedModel, bool) {
-	target, err := c.slotTarget(slot)
+	target, override, err := c.slotTarget(slot)
 	if err != nil {
 		return SelectedModel{}, false
 	}
 	model, ok := c.Slots[target]
+	if ok && override != nil {
+		model.Variant = override
+	}
 	return model, ok
 }

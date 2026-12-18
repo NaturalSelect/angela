@@ -48,7 +48,7 @@ func (c *coordinator) GenerateChangeDescription(ctx context.Context, sessionID, 
 		slog.Warn("Failed to resolve the session's agent for change description; using the configured describe model",
 			"sessionID", sessionID)
 	}
-	active, model, systemPrompt, err := c.resolveInternalAgent(ctx, config.AgentDescribe, host)
+	active, model, systemPrompt, err := c.models().resolveInternalAgent(ctx, config.AgentDescribe, host)
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve the describe agent: %w", err)
 	}
@@ -62,7 +62,7 @@ func (c *coordinator) GenerateChangeDescription(ctx context.Context, sessionID, 
 		fantasy.WithUserAgent(userAgent),
 		fantasy.WithStreamIdleTimeout(streamIdleTimeout),
 	)
-	resp, err := agent.Stream(ctx, fantasy.AgentStreamCall{
+	resp, err := agent.Stream(withModelSession(ctx, sessionID), fantasy.AgentStreamCall{
 		Prompt:          fmt.Sprintf("Write a description of the changes on %q relative to %q.\n\n%s", head, base, changes),
 		Headers:         sessionHeaders(sessionID),
 		ProviderOptions: speedOnlyOptions(providerCfg, model.CatwalkCfg),

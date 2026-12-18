@@ -146,6 +146,8 @@ func seedAgedSessions(t *testing.T, dataDir string, sessions ...agedSession) {
 			Title:           s.id,
 		})
 		require.NoError(t, err)
+		_, err = q.InsertSessionMasking(ctx, db.InsertSessionMaskingParams{SessionID: s.id, Placeholder: "test", Original: "example"})
+		require.NoError(t, err)
 		_, err = q.CreateMessage(ctx, db.CreateMessageParams{ID: s.id + "-msg", SessionID: s.id, Role: "user", Parts: "[]"})
 		require.NoError(t, err)
 	}
@@ -175,11 +177,15 @@ func openStoredDatabase(t *testing.T, dataDir string) *db.Queries {
 // sessions included.
 func storedSessionIDs(t *testing.T, dataDir string) []string {
 	t.Helper()
-	rows, err := openStoredDatabase(t, dataDir).ListSessionActivity(t.Context())
+	q := openStoredDatabase(t, dataDir)
+	rows, err := q.ListSessionActivity(t.Context())
 	require.NoError(t, err)
 	ids := make([]string, len(rows))
 	for i, row := range rows {
 		ids[i] = row.ID
+		maskings, err := q.ListSessionMaskings(t.Context(), row.ID)
+		require.NoError(t, err)
+		require.Len(t, maskings, 1)
 	}
 	return ids
 }
@@ -209,7 +215,13 @@ func TestRunVacuum_TrimSessionDeletesOnlySessionTreesUnusedForTheWholePeriod(t *
 	require.Contains(t, out.String(), "Deleted 1 session not used in the last 30 days.")
 	require.Contains(t, out.String(), "Vacuumed the database")
 
-	messages, err := openStoredDatabase(t, dataDir).ListMessagesBySession(t.Context(), "stale-grandchild")
+	q := openStoredDatabase(t, dataDir)
+	for _, id := range []string{"stale", "stale-child", "stale-grandchild"} {
+		maskings, err := q.ListSessionMaskings(t.Context(), id)
+		require.NoError(t, err)
+		require.Empty(t, maskings)
+	}
+	messages, err := q.ListMessagesBySession(t.Context(), "stale-grandchild")
 	require.NoError(t, err)
 	require.Empty(t, messages, "the messages of a deleted session go with it")
 }

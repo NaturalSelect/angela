@@ -183,6 +183,7 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 		HasParent:      m.hasParentSession(),
 		InVSCode:       m.inVSCode(),
 		Active:         m.activeAgent(),
+		Masking:        m.com.Workspace.DataMaskingPolicy(),
 		CustomCommands: m.customCommands,
 		MCPPrompts:     m.mcpPrompts,
 	})

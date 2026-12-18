@@ -44,6 +44,7 @@ func newDialogUI(t *testing.T, ws *MockWorkspace) *UI {
 
 	ws.EXPECT().IsInSandbox().Return(false).AnyTimes()
 	ws.EXPECT().PermissionYoloSkipMerge().Return(true).AnyTimes()
+	ws.EXPECT().DataMaskingPolicy().Return(config.DataMaskingPolicy{}).AnyTimes()
 
 	sty := styles.CharmtonePantera()
 	m := &UI{
@@ -370,6 +371,7 @@ func TestOpenCommandsDialog_OpensWithoutSession(t *testing.T) {
 	ws.EXPECT().Config().Return(&config.Config{}).AnyTimes()
 	ws.EXPECT().IsInSandbox().Return(false).AnyTimes()
 	ws.EXPECT().PermissionYoloSkipMerge().Return(true).AnyTimes()
+	ws.EXPECT().DataMaskingPolicy().Return(config.DataMaskingPolicy{}).AnyTimes()
 
 	m := newTestUI()
 	m.com = &common.Common{Workspace: ws, Styles: m.com.Styles}

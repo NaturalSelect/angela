@@ -592,7 +592,7 @@ func TestEnableImageToolsFlag(t *testing.T) {
 			if tt.set {
 				require.NoError(t, cmd.Flags().Set("enable-image-tools", tt.val))
 			}
-			got := enableImageToolsFlag(cmd)
+			got := optionalBoolFlag(cmd, "enable-image-tools")
 			if tt.want == nil {
 				require.Nil(t, got)
 				return
@@ -600,6 +600,23 @@ func TestEnableImageToolsFlag(t *testing.T) {
 			require.NotNil(t, got)
 			require.Equal(t, *tt.want, *got)
 		})
+	}
+}
+
+func TestDataMaskingFlag(t *testing.T) {
+	t.Parallel()
+	require.NotNil(t, rootCmd.PersistentFlags().Lookup("data-masking"))
+	for _, tc := range []struct {
+		args []string
+		want *bool
+	}{
+		{nil, nil}, {[]string{"--data-masking"}, new(true)}, {[]string{"--data-masking=false"}, new(false)},
+	} {
+		root, child := &cobra.Command{Use: "angela"}, &cobra.Command{Use: "run"}
+		root.PersistentFlags().Bool("data-masking", false, "")
+		root.AddCommand(child)
+		require.NoError(t, child.ParseFlags(tc.args))
+		require.Equal(t, tc.want, localWorkspaceOptionsFromFlags(child, "").DataMasking)
 	}
 }
 

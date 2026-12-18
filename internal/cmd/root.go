@@ -48,6 +48,7 @@ func init() {
 	rootCmd.PersistentFlags().StringP("cwd", "c", "", "Current working directory")
 	rootCmd.PersistentFlags().StringP("data-dir", "D", "", "Custom angela data directory")
 	rootCmd.PersistentFlags().BoolP("debug", "d", false, "Debug")
+	rootCmd.PersistentFlags().Bool("data-masking", false, "Force sensitive text masking for all models; use =false to disable or omit to inherit configuration")
 	rootCmd.Flags().BoolP("help", "h", false, "Help")
 	// Persistent so `angela run` and other subcommands can see it too:
 	// the permission ladder now has no other way to skip a prompt a
@@ -110,14 +111,11 @@ func showSummaryFlag(cmd *cobra.Command) *bool {
 	return &v
 }
 
-// enableImageToolsFlag returns the tri-state value of --enable-image-tools:
-// nil when the flag was not passed (defer to options.enable_image_tools or
-// auto-detection), or a pointer to the flag's boolean value when it was.
-func enableImageToolsFlag(cmd *cobra.Command) *bool {
-	if !cmd.Flags().Changed("enable-image-tools") {
+func optionalBoolFlag(cmd *cobra.Command, name string) *bool {
+	if !cmd.Flags().Changed(name) {
 		return nil
 	}
-	v, _ := cmd.Flags().GetBool("enable-image-tools")
+	v, _ := cmd.Flags().GetBool(name)
 	return &v
 }
 
@@ -411,6 +409,7 @@ type localWorkspaceOptions struct {
 	NoVSCodeDiff     bool
 	VSCodeContext    bool
 	EnableImageTools *bool
+	DataMasking      *bool
 	CommitDiffRunes  *int
 	NoDockerSandbox  bool
 	// SandboxAllowDockerSocket grants the detected container daemon
@@ -447,7 +446,8 @@ func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspa
 		YoloMerge:                yoloMerge,
 		NoVSCodeDiff:             noVSCodeDiff,
 		VSCodeContext:            vscodeContextFromFlags(cmd),
-		EnableImageTools:         enableImageToolsFlag(cmd),
+		EnableImageTools:         optionalBoolFlag(cmd, "enable-image-tools"),
+		DataMasking:              optionalBoolFlag(cmd, "data-masking"),
 		CommitDiffRunes:          commitDiffRunesFlag(cmd),
 		NoDockerSandbox:          noDockerSandbox,
 		SandboxAllowDockerSocket: allowDockerSocket,
@@ -497,6 +497,7 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (*workspac
 	overrides.NoVSCodeDiff = o.NoVSCodeDiff
 	overrides.VSCodeContext = o.VSCodeContext
 	overrides.EnableImageTools = o.EnableImageTools
+	overrides.DataMasking = o.DataMasking
 	overrides.SandboxAllowDockerSocket = o.SandboxAllowDockerSocket
 	overrides.CommitDiffRunes = o.CommitDiffRunes
 	overrides.NonInteractive = o.NonInteractive

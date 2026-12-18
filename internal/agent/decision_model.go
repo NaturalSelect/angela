@@ -98,11 +98,17 @@ func (c *coordinator) Decide(ctx context.Context, call fantasy.DecisionCall) (*f
 	if err != nil {
 		return nil, err
 	}
-	decisionModel, err := c.models().buildDecisionModel(ctx, model, providerCfg)
+	factory := c.models()
+	decisionModel, err := factory.buildDecisionModel(ctx, model, providerCfg)
 	if err != nil {
 		return nil, fmt.Errorf("build the decision model: %w", err)
 	}
 
+	if factory.policy.EnabledFor(model) {
+		if err := maskDecision(ctx, c.maskings, &call); err != nil {
+			return nil, err
+		}
+	}
 	call.UserAgent = cmp.Or(call.UserAgent, userAgent)
 	resp, err := decisionModel.Decide(ctx, call)
 	if err != nil {

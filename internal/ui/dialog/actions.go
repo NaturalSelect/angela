@@ -158,6 +158,7 @@ type (
 	ActionToggleThinking          struct{}
 	ActionExternalEditor          struct{}
 	ActionCyclePermissionMode     struct{}
+	ActionCycleDataMasking        struct{}
 	ActionToggleNotifications     struct{}
 	ActionSelectNotificationStyle struct {
 		Style string

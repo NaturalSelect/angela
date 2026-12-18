@@ -86,6 +86,7 @@ func (m ProviderModel) clone() ProviderModel {
 	m.Options.ProviderOptions = cloneJSONMap(m.Options.ProviderOptions)
 	m.ReasoningLevels = cloneSlice(m.ReasoningLevels)
 	m.UseResponses = clonePtr(m.UseResponses)
+	m.DataMasking = clonePtr(m.DataMasking)
 	m.AnthropicBeta = m.AnthropicBeta.clone()
 	if m.Variants != nil {
 		variants := make(map[string]SelectedModelOverride, len(m.Variants))

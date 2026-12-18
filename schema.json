@@ -619,6 +619,10 @@
     },
     "Options": {
       "properties": {
+        "data_masking": {
+          "type": "boolean",
+          "description": "Mask sensitive text in model requests by default (off when unset)"
+        },
         "context_paths": {
           "items": {
             "type": "string",
@@ -858,6 +862,10 @@
     },
     "ProviderConfig": {
       "properties": {
+        "data_masking": {
+          "type": "boolean",
+          "description": "Override the default text masking policy for this provider"
+        },
         "id": {
           "type": "string",
           "description": "Unique identifier for the provider",
@@ -1043,6 +1051,10 @@
         },
         "options": {
           "$ref": "#/$defs/ModelOptions"
+        },
+        "data_masking": {
+          "type": "boolean",
+          "description": "Override the provider text masking policy for this model"
         },
         "think": {
           "type": "boolean",

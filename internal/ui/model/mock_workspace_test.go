@@ -417,6 +417,34 @@ func (mr *MockWorkspaceMockRecorder) CreateSession(ctx, title any) *gomock.Call 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateSession", reflect.TypeOf((*MockWorkspace)(nil).CreateSession), ctx, title)
 }
 
+// CycleDataMasking mocks base method.
+func (m *MockWorkspace) CycleDataMasking() config.DataMaskingMode {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CycleDataMasking")
+	ret0, _ := ret[0].(config.DataMaskingMode)
+	return ret0
+}
+
+// CycleDataMasking indicates an expected call of CycleDataMasking.
+func (mr *MockWorkspaceMockRecorder) CycleDataMasking() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CycleDataMasking", reflect.TypeOf((*MockWorkspace)(nil).CycleDataMasking))
+}
+
+// DataMaskingPolicy mocks base method.
+func (m *MockWorkspace) DataMaskingPolicy() config.DataMaskingPolicy {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DataMaskingPolicy")
+	ret0, _ := ret[0].(config.DataMaskingPolicy)
+	return ret0
+}
+
+// DataMaskingPolicy indicates an expected call of DataMaskingPolicy.
+func (mr *MockWorkspaceMockRecorder) DataMaskingPolicy() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DataMaskingPolicy", reflect.TypeOf((*MockWorkspace)(nil).DataMaskingPolicy))
+}
+
 // DeleteSession mocks base method.
 func (m *MockWorkspace) DeleteSession(ctx context.Context, sessionID string) error {
 	m.ctrl.T.Helper()

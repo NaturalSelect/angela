@@ -198,7 +198,7 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 		}
 	}()
 	for attempt := 1; ; attempt++ {
-		resp, err = agent.Stream(genCtx, streamCall)
+		resp, err = agent.Stream(withModelSession(genCtx, sessionID), streamCall)
 		if err != nil {
 			isCancelErr := errors.Is(err, context.Canceled)
 			if isCancelErr {

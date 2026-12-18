@@ -131,6 +131,7 @@ func (c *coordinator) imageSelection(cfg *config.Config, picks map[string]config
 // picks is fixed when the turn's tools are built, so a pick made while
 // the turn streams applies from the next turn, like any other agent's.
 func (c *coordinator) newImageClient(picks map[string]config.AgentModelPick) tools.ImageClientFactory {
+	policy := c.cfg.DataMaskingPolicy()
 	return func(ctx context.Context) (imagegen.Client, error) {
 		model, providerCfg, err := c.imageSelection(c.cfg.Config(), picks)
 		if err != nil {
@@ -140,7 +141,7 @@ func (c *coordinator) newImageClient(picks map[string]config.AgentModelPick) too
 		apiKey, _ := c.cfg.ProviderFieldResolver(providerCfg.ID, "api_key").ResolveValue(providerCfg.APIKey)
 		baseURL, _ := c.cfg.ProviderFieldResolver(providerCfg.ID, "base_url").ResolveValue(providerCfg.BaseURL)
 
-		return imagegen.New(ctx, imagegen.Endpoint{
+		client, err := imagegen.New(ctx, imagegen.Endpoint{
 			ProviderID: providerCfg.ID,
 			Model:      model.Model,
 			BaseURL:    baseURL,
@@ -149,5 +150,9 @@ func (c *coordinator) newImageClient(picks map[string]config.AgentModelPick) too
 			Headers:    providerCfg.ExtraHeaders,
 			Timeout:    c.cfg.Config().Tools.Image.GetTimeout(),
 		})
+		if err != nil || !policy.EnabledFor(model) {
+			return client, err
+		}
+		return maskingImageClient{Client: client, store: c.maskings}, nil
 	}
 }

@@ -48,7 +48,7 @@ func (a *sessionAgent) SideQuestion(ctx context.Context, sessionID, question str
 	}
 	sideAgent := newRequestAgent(resolved, a.bindRequestTools(resolved), agentOpts...)
 
-	resp, err := sideAgent.Stream(ctx, fantasy.AgentStreamCall{
+	resp, err := sideAgent.Stream(withModelSession(ctx, sessionID), fantasy.AgentStreamCall{
 		Prompt:          resolved.composeUserPrompt(question),
 		Messages:        aiMsgs,
 		Headers:         sessionHeaders(sessionID),

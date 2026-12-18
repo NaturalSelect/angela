@@ -18,6 +18,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/browserhttp"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
+	"github.com/NaturalSelect/angela/internal/datamasking"
 	"github.com/NaturalSelect/angela/internal/filetracker"
 	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/history"
@@ -274,6 +275,7 @@ type coordinator struct {
 	// keeps buildTools from registering the two tools. See
 	// imageToolsAvailable.
 	images       images.Service
+	maskings     datamasking.Store
 	imageSupport func() bool
 
 	// reload backs the AngelaReload tool. Nil leaves the tool unregistered.
@@ -300,6 +302,7 @@ type CoordinatorOptions struct {
 	RunComplete  pubsub.Publisher[notify.RunComplete]
 	Skills       *skills.Manager
 	Images       images.Service
+	Maskings     datamasking.Store
 	ImageSupport func() bool
 	// Reload backs the AngelaReload tool. Nil leaves the tool unregistered.
 	Reload      func(context.Context) (string, error)
@@ -350,6 +353,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		skills:         skillsMgr,
 		skillTracker:   skillTracker,
 		images:         opts.Images,
+		maskings:       opts.Maskings,
 		imageSupport:   opts.ImageSupport,
 		reload:         opts.Reload,
 		editorContext:  opts.EditorContext,

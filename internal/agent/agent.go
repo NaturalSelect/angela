@@ -315,10 +315,11 @@ type SessionAgent interface {
 }
 
 type Model struct {
-	Model      fantasy.LanguageModel
-	CatwalkCfg config.ProviderModel
-	ModelCfg   config.SelectedModel
-	FlatRate   bool
+	dataMasking bool
+	Model       fantasy.LanguageModel
+	CatwalkCfg  config.ProviderModel
+	ModelCfg    config.SelectedModel
+	FlatRate    bool
 
 	// Think is the resolved thinking state for this run: the catalog/
 	// variant default, overridden by any explicit session pick.
@@ -813,7 +814,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// Idle: become the active run. Register the cancel func before dropping
 	// the lock so a Cancel that arrives between here and assistant creation
 	// is not lost.
-	runCtx := context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
+	runCtx := withModelSession(ctx, call.SessionID)
 	genCtx, cancel = context.WithCancel(runCtx)
 	ac := &activeCancel{cancel: cancel}
 	a.activeRequests.Set(call.SessionID, ac)
@@ -862,7 +863,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// Add the session to the context. The run context (genCtx) and its
 	// cancel func were already created and registered under the dispatch
 	// mutex above for both the accepted and in-process paths.
-	ctx = context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
+	ctx = withModelSession(ctx, call.SessionID)
 	// skipRunComplete is set just before the queued-recursion path so
 	// the outer Run doesn't publish a RunComplete that would race
 	// with — and be superseded by — the recursive call's own

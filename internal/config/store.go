@@ -87,6 +87,7 @@ type RuntimeOverrides struct {
 	// EnableImageTools is set by the --enable-image-tools flag. Nil means
 	// the flag was not passed, so options.enable_image_tools applies.
 	EnableImageTools *bool
+	DataMasking      *bool
 	// SandboxAllowDockerSocket is set by the --sandbox-allow-docker-socket
 	// flag. It grants the detected Docker/Podman daemon sockets to the
 	// sandbox, which are otherwise left out.
@@ -152,7 +153,8 @@ type ConfigStore struct {
 	// protects the pointer word only; the pointed-to Config is treated
 	// as immutable once published, since both reloads and typed mutators
 	// build a fresh Config rather than mutating the live one.
-	configMu sync.RWMutex
+	configMu    sync.RWMutex
+	maskingMode DataMaskingMode
 
 	mu      sync.Mutex   // serialises config file writes
 	writeMu sync.RWMutex // serialises in-memory config production (mutators + reload); RLock for readers

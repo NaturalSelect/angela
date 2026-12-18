@@ -80,7 +80,8 @@ type Commands struct {
 	// known yet. The model-dependent commands (thinking, variants, file
 	// picker) are gated on it rather than on the global config, so the
 	// menu offers what this session can actually do.
-	active *workspace.ActiveAgent
+	active  *workspace.ActiveAgent
+	masking config.DataMaskingPolicy
 
 	spinner spinner.Model
 	loading bool
@@ -114,6 +115,7 @@ type CommandsSpec struct {
 	HasParent      bool
 	InVSCode       bool
 	Active         *workspace.ActiveAgent
+	Masking        config.DataMaskingPolicy
 	CustomCommands []commands.CustomCommand
 	MCPPrompts     []commands.MCPPrompt
 }
@@ -132,6 +134,7 @@ func NewCommands(com *common.Common, sandboxState SandboxPermissionState, spec C
 		hasParent:      spec.HasParent,
 		inVSCode:       spec.InVSCode,
 		active:         spec.Active,
+		masking:        spec.Masking,
 		customCommands: spec.CustomCommands,
 		mcpPrompts:     spec.MCPPrompts,
 	}
@@ -711,8 +714,18 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	notificationLabel := "Notification Style"
 	commands = append(commands, NewCommandItem(c.com.Styles, "select_notifications", notificationLabel, "", ActionOpenDialog{DialogID: NotificationsID}))
 
+	maskingLabel := "Data Masking: " + c.masking.Mode.String()
+	if c.masking.Mode == config.MaskingInherit && c.active != nil {
+		if c.masking.EnabledFor(c.active.ModelCfg) {
+			maskingLabel += " (on)"
+		} else {
+			maskingLabel += " (off)"
+		}
+	}
+	maskingLabel += ", next: " + c.masking.Mode.Next().String()
 	commands = append(
 		commands,
+		NewCommandItem(c.com.Styles, "cycle_data_masking", maskingLabel, "", ActionCycleDataMasking{}),
 		NewCommandItem(c.com.Styles, "cycle_permission_mode", "Cycle Permission Mode", "shift+tab", ActionCyclePermissionMode{}),
 		NewCommandItem(c.com.Styles, "toggle_help", "Toggle Help", "ctrl+g", ActionToggleHelp{}),
 		NewCommandItem(c.com.Styles, "init", "Initialize Project", "", ActionInitializeProject{}),

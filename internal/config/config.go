@@ -164,6 +164,7 @@ func (m SelectedModel) IsZero() bool {
 const ProviderTypeTypeSafe catwalk.Type = "typesafe"
 
 type ProviderConfig struct {
+	DataMasking *bool `json:"data_masking,omitempty" jsonschema:"description=Override the default text masking policy for this provider"`
 	// The provider's id.
 	ID string `json:"id,omitempty" jsonschema:"description=Unique identifier for the provider,example=openai"`
 	// The provider's name, used for display purposes.
@@ -250,6 +251,7 @@ type ProviderConfig struct {
 // happens to point at it.
 type ProviderModel struct {
 	catwalk.Model
+	DataMasking *bool `json:"data_masking,omitempty" jsonschema:"description=Override the provider text masking policy for this model"`
 
 	// Think sets the default thinking mode for Anthropic-family
 	// models that support it. A session can still flip this with
@@ -582,6 +584,7 @@ func (a Attribution) CommitTrailer(modelName, coAuthoredByEmail string) string {
 }
 
 type Options struct {
+	DataMasking        *bool              `json:"data_masking,omitempty" jsonschema:"description=Mask sensitive text in model requests by default (off when unset)"`
 	ContextPaths       []string           `json:"context_paths,omitempty" jsonschema:"description=Paths to files containing context information for the AI,example=.cursorrules,example=ANGELA.md"`
 	GlobalContextPaths []string           `json:"global_context_paths,omitempty" jsonschema:"description=Paths to files containing global context information for the AI,default=~/.config/angela/ANGELA.md,default=~/.config/AGENTS.md"`
 	SkillsPaths        []string           `json:"skills_paths,omitempty" jsonschema:"description=Paths to directories containing Agent Skills (folders with SKILL.md files),example=~/.config/angela/skills,example=./skills"`

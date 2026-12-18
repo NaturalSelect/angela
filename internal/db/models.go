@@ -77,3 +77,9 @@ type Session struct {
 	TtftTotalMs         int64          `json:"ttft_total_ms"`
 	TtftStepCount       int64          `json:"ttft_step_count"`
 }
+
+type SessionMasking struct {
+	SessionID   string `json:"session_id"`
+	Placeholder string `json:"placeholder"`
+	Original    string `json:"original"`
+}

@@ -39,6 +39,20 @@ func newTestCommands(t *testing.T, cfg *config.Config, sessionID string, hasSess
 	return c
 }
 
+func TestDataMaskingCommand(t *testing.T) {
+	t.Parallel()
+	for _, active := range []*workspace.ActiveAgent{nil, {ModelCfg: config.SelectedModel{Model: "test"}}} {
+		c := newTestCommands(t, nil, "", false, active, nil, nil)
+		item := findVisibleCommand(c, "cycle_data_masking")
+		require.NotNil(t, item)
+		require.Equal(t, ActionCycleDataMasking{}, item.Action())
+		require.Contains(t, item.Filter(), "next: Force on")
+		if active != nil {
+			require.Contains(t, item.Filter(), "Inherit (off)")
+		}
+	}
+}
+
 // newCommandsForDefaults builds the menu the way the dialog does, with
 // only the fields defaultCommands's session-independent gates read.
 // Session/branch/parent gating is already covered by

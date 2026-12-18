@@ -301,7 +301,7 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPr
 		slog.Warn("Failed to resolve the session's agent for titling; using the configured title model",
 			"sessionID", sessionID)
 	}
-	active, model, systemPrompt, err := c.resolveInternalAgent(ctx, config.AgentTitle, host)
+	active, model, systemPrompt, err := c.models().resolveInternalAgent(ctx, config.AgentTitle, host)
 	if err != nil {
 		return sessionTitle{}, fmt.Errorf("resolve the title agent: %w", err)
 	}
@@ -325,7 +325,7 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPr
 		fantasy.WithUserAgent(userAgent),
 		fantasy.WithStreamIdleTimeout(streamIdleTimeout),
 	)
-	resp, err := agent.Stream(ctx, streamCall)
+	resp, err := agent.Stream(withModelSession(ctx, sessionID), streamCall)
 	if err != nil {
 		return sessionTitle{}, fmt.Errorf("generate the title: %w", err)
 	}

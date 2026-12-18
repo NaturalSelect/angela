@@ -82,6 +82,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig, promptCa
 	// effectiveReasoningEffort already applied the catalog rules, so a
 	// non-empty result is by itself the decision to send an effort.
 	shouldSetEffort := reasoningEffort != ""
+	speed := speedFor(providerCfg, model.CatwalkCfg)
 
 	switch providerCfg.Type {
 	case openai.Name, azure.Name:
@@ -97,16 +98,8 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig, promptCa
 				mergedOptions["reasoning_summary"] = "auto"
 				mergedOptions["include"] = []openai.IncludeType{openai.IncludeReasoningEncryptedContent}
 			}
-			parsed, err := openai.ParseResponsesOptions(mergedOptions)
-			if err == nil {
-				options[openai.Name] = parsed
-			}
-		} else {
-			parsed, err := openai.ParseOptions(mergedOptions)
-			if err == nil {
-				options[openai.Name] = parsed
-			}
 		}
+		return parseRequestOptions(providerCfg, model.CatwalkCfg, mergedOptions, speed)
 
 	case anthropic.Name, bedrock.Name:
 		var (
@@ -148,10 +141,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig, promptCa
 
 		requestVisibleThinking(mergedOptions)
 
-		parsed, err := anthropic.ParseOptions(mergedOptions)
-		if err == nil {
-			options[anthropic.Name] = parsed
-		}
+		return parseRequestOptions(providerCfg, model.CatwalkCfg, mergedOptions, speed)
 
 	case openrouter.Name:
 		_, hasReasoning := mergedOptions["reasoning"]
@@ -278,7 +268,41 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig, promptCa
 		}
 
 		mergedOptions["extra_body"] = withPromptCacheKey(extraBody, promptCacheKey)
+		return parseRequestOptions(providerCfg, model.CatwalkCfg, mergedOptions, speed)
 
+	default:
+		// Known custom providers (litellm, ollama, omlx) are
+		// openai-compat under the hood.
+		if discover.IsKnownCustomProvider(string(providerCfg.Type)) {
+			extraBody, _ := mergedOptions["extra_body"].(map[string]any)
+			mergedOptions["extra_body"] = withPromptCacheKey(extraBody, promptCacheKey)
+			parsed, err := openaicompat.ParseOptions(mergedOptions)
+			if err == nil {
+				options[openaicompat.Name] = parsed
+			}
+		}
+	}
+
+	return options
+}
+
+func parseRequestOptions(providerCfg config.ProviderConfig, model config.ProviderModel, mergedOptions map[string]any, speed requestSpeed) fantasy.ProviderOptions {
+	speed.applyTo(mergedOptions)
+	options := fantasy.ProviderOptions{}
+	switch providerCfg.Type {
+	case openai.Name, azure.Name:
+		if responsesAPIEnabled(providerCfg, model, model.ID) {
+			if parsed, err := openai.ParseResponsesOptions(mergedOptions); err == nil {
+				options[openai.Name] = parsed
+			}
+		} else if parsed, err := openai.ParseOptions(mergedOptions); err == nil {
+			options[openai.Name] = parsed
+		}
+	case anthropic.Name, bedrock.Name:
+		if parsed, err := anthropic.ParseOptions(mergedOptions); err == nil {
+			options[anthropic.Name] = parsed
+		}
+	case openaicompat.Name:
 		parsed, err := openaicompat.ParseOptions(mergedOptions)
 		if err == nil {
 			options[openaicompat.Name] = parsed
@@ -295,8 +319,8 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig, promptCa
 		// The top-level reasoning_effort is carried over as well, since
 		// it lives outside extra_body, together with the summary and
 		// encrypted content the openai branch asks for alongside it.
-		if openaiCompatUsesResponses(providerCfg, model.CatwalkCfg, model.CatwalkCfg.ID) {
-			responsesOpts := maps.Clone(extraBody)
+		if openaiCompatUsesResponses(providerCfg, model, model.ID) {
+			responsesOpts := maps.Clone(extraBodyOf(mergedOptions))
 			if effort, ok := mergedOptions["reasoning_effort"]; ok {
 				setDefaultOption(responsesOpts, "reasoning_effort", effort)
 				setDefaultOption(responsesOpts, "reasoning_summary", "auto")
@@ -304,18 +328,6 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig, promptCa
 			}
 			if respParsed, err := openai.ParseResponsesOptions(responsesOpts); err == nil {
 				options[openai.Name] = respParsed
-			}
-		}
-
-	default:
-		// Known custom providers (litellm, ollama, omlx) are
-		// openai-compat under the hood.
-		if discover.IsKnownCustomProvider(string(providerCfg.Type)) {
-			extraBody, _ := mergedOptions["extra_body"].(map[string]any)
-			mergedOptions["extra_body"] = withPromptCacheKey(extraBody, promptCacheKey)
-			parsed, err := openaicompat.ParseOptions(mergedOptions)
-			if err == nil {
-				options[openaicompat.Name] = parsed
 			}
 		}
 	}

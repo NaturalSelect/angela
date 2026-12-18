@@ -46,6 +46,7 @@ func cloneJSONMap(m map[string]any) map[string]any {
 // clone returns a preset that shares nothing with o.
 func (o SelectedModelOverride) clone() SelectedModelOverride {
 	o.ReasoningEffort = clonePtr(o.ReasoningEffort)
+	o.Speed = clonePtr(o.Speed)
 	o.Think = clonePtr(o.Think)
 	o.ContextWindow = clonePtr(o.ContextWindow)
 	o.MaxTokens = clonePtr(o.MaxTokens)

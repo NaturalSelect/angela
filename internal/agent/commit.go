@@ -64,8 +64,9 @@ func (c *coordinator) GenerateCommitMessage(ctx context.Context, sessionID, diff
 		fantasy.WithStreamIdleTimeout(streamIdleTimeout),
 	)
 	resp, err := agent.Stream(ctx, fantasy.AgentStreamCall{
-		Prompt:  fmt.Sprintf("Write a commit message for the following staged changes (git diff --cached):\n\n%s", diff),
-		Headers: sessionHeaders(sessionID),
+		Prompt:          fmt.Sprintf("Write a commit message for the following staged changes (git diff --cached):\n\n%s", diff),
+		Headers:         sessionHeaders(sessionID),
+		ProviderOptions: speedOnlyOptions(providerCfg, model.CatwalkCfg),
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
 			prepared.Messages = prependSystemPromptPrefix(opts.Messages, systemPromptPrefix)
 			return callCtx, prepared, nil

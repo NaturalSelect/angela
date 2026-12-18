@@ -135,6 +135,7 @@ func applyAnthropicBetas(headers map[string]string, providerCfg config.ProviderC
 
 	var auto []string
 	if merged, err := mergeProviderOptionMaps(model.Options.ProviderOptions, providerCfg.ProviderOptions); err == nil {
+		speedFor(providerCfg, model).applyTo(merged)
 		auto = autoAnthropicBetas(merged, think)
 	}
 

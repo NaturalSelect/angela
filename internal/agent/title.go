@@ -309,8 +309,9 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPr
 	systemPromptPrefix := providerCfg.SystemPromptPrefix
 
 	streamCall := fantasy.AgentStreamCall{
-		Prompt:  titleRequestPrompt(userPrompt, guidance),
-		Headers: sessionHeaders(sessionID),
+		Prompt:          titleRequestPrompt(userPrompt, guidance),
+		Headers:         sessionHeaders(sessionID),
+		ProviderOptions: speedOnlyOptions(providerCfg, model.CatwalkCfg),
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
 			prepared.Messages = prependSystemPromptPrefix(opts.Messages, systemPromptPrefix)
 			return callCtx, prepared, nil

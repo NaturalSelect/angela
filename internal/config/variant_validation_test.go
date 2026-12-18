@@ -30,6 +30,9 @@ func TestInvalidVariantsAreDroppedBeforeUse(t *testing.T) {
 		{"infinite presence penalty", SelectedModelOverride{PresencePenalty: ptr(math.Inf(-1))}, false},
 		{"negative context window", SelectedModelOverride{ContextWindow: tokens(-1)}, false},
 		{"negative max tokens", SelectedModelOverride{MaxTokens: tokens(-1)}, false},
+		{"invalid speed", SelectedModelOverride{Speed: new(Speed("quick"))}, false},
+		{"empty speed", SelectedModelOverride{Speed: new(Speed)}, false},
+		{"reset speed", SelectedModelOverride{Speed: new(SpeedAuto)}, true},
 
 		{"temperature at zero", SelectedModelOverride{Temperature: ptr(0)}, true},
 		{"temperature at one", SelectedModelOverride{Temperature: ptr(1)}, true},

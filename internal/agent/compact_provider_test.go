@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"charm.land/fantasy/providers/openai"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/stretchr/testify/require"
@@ -85,6 +86,10 @@ func newSplitProviderCoordinator(t *testing.T) *coordinator {
 // stayed stale.
 func TestCompactSettingsComeFromTheCompactProvider(t *testing.T) {
 	coord := newSplitProviderCoordinator(t)
+	other, ok := coord.cfg.Config().Providers.Get("other")
+	require.True(t, ok)
+	other.Speed = config.SpeedFlex
+	coord.cfg.Config().Providers.Set("other", other)
 
 	host := instantiate(t, coord, config.AgentCoder)
 	require.Equal(t, "mock", host.Model.Provider, "precondition: the turn runs on mock")
@@ -93,6 +98,7 @@ func TestCompactSettingsComeFromTheCompactProvider(t *testing.T) {
 	require.True(t, compact.ready, "the compact agent must resolve against its own provider")
 	require.Equal(t, "other", compact.agent.Model.ModelCfg.Provider,
 		"precondition: compaction runs on the other provider")
+	require.Equal(t, new("flex"), compact.options[openai.Name].(*openai.ProviderOptions).ServiceTier)
 	require.Equal(t, "other", compact.provider.ID,
 		"the options and auth refresh must come from the provider compaction actually talks to")
 

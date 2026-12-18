@@ -17,6 +17,7 @@ import (
 // absent — a variant is a different way to call the same model, not
 // a different model.
 type SelectedModelOverride struct {
+	Speed           *Speed  `json:"speed,omitempty" jsonschema:"description=Processing speed override; auto clears inherited settings,enum=auto,enum=standard,enum=fast,enum=flex"`
 	ReasoningEffort *string `json:"reasoning_effort,omitempty" jsonschema:"description=Reasoning effort override,enum=low,enum=medium,enum=high"`
 	Think           *bool   `json:"think,omitempty" jsonschema:"description=Thinking mode override for Anthropic models that can reason"`
 
@@ -39,6 +40,9 @@ type SelectedModelOverride struct {
 // apply overlays the override onto base and returns the result. base is
 // not modified.
 func (o SelectedModelOverride) apply(base ProviderModel) ProviderModel {
+	if o.Speed != nil {
+		base.Speed = *o.Speed
+	}
 	if o.ReasoningEffort != nil {
 		base.DefaultReasoningEffort = *o.ReasoningEffort
 	}
@@ -85,6 +89,9 @@ func (o SelectedModelOverride) apply(base ProviderModel) ProviderModel {
 // through surfaces much later as a provider error on some turn, with
 // nothing pointing back at the variant that caused it.
 func (o SelectedModelOverride) validate() error {
+	if o.Speed != nil && (*o.Speed == "" || !o.Speed.Valid()) {
+		return fmt.Errorf("speed %q must be auto, standard, fast or flex", *o.Speed)
+	}
 	if o.ContextWindow != nil && *o.ContextWindow < 0 {
 		return fmt.Errorf("context_window must not be negative, got %d", *o.ContextWindow)
 	}
@@ -211,6 +218,7 @@ func (m ProviderModel) WithVariants(stack VariantStack) (ProviderModel, VariantS
 // values are open-ended, so their keys carry the option name after the
 // prefix.
 const (
+	VariantKeySpeed                 = "speed"
 	VariantKeyReasoningEffort       = "reasoning_effort"
 	VariantKeyThink                 = "think"
 	VariantKeyContextWindow         = "context_window"
@@ -255,6 +263,9 @@ func (o SelectedModelOverride) settings() []VariantSetting {
 		if v != nil {
 			add(key, strconv.FormatFloat(*v, 'g', -1, 64))
 		}
+	}
+	if o.Speed != nil {
+		add(VariantKeySpeed, string(*o.Speed))
 	}
 	if o.ReasoningEffort != nil {
 		add(VariantKeyReasoningEffort, *o.ReasoningEffort)

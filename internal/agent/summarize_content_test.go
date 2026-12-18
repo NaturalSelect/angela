@@ -441,7 +441,8 @@ func TestSummarizeExtractsContentBetweenSummaryTags(t *testing.T) {
 	compactModel := newMockLanguageModel(t)
 	compactModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
 		Return(streamOf([]string{
-			"Sure, here it is.\n", summaryTagOpen, "the actual summary content", summaryTagClose, "\nHope that helps!",
+			"Sure, here it is.\n", summaryTagOpen, "\nAn exact `<summary>...",
+			"</summary>` example.\n", "Next steps.\n", summaryTagClose, "\nHope that helps!",
 		}, fantasy.FinishReasonStop), nil)
 
 	compact := resolvedAgent{
@@ -454,8 +455,15 @@ func TestSummarizeExtractsContentBetweenSummaryTags(t *testing.T) {
 	require.NoError(t, err)
 	summaryMsg, err := env.messages.Get(t.Context(), updated.SummaryMessageID)
 	require.NoError(t, err)
-	require.Equal(t, "the actual summary content", summaryMsg.Content().Text,
+	require.Equal(t, "An exact `<summary>...</summary>` example.\nNext steps.", summaryMsg.Content().Text,
 		"only the content between the tags must survive, not any preamble or trailing chatter around them")
+}
+
+func TestExtractSummaryTagRejectsMissingOuterClose(t *testing.T) {
+	t.Parallel()
+
+	_, ok := extractSummaryTag("<summary>An exact `<summary>...</summary>` example.\nNext steps.")
+	require.False(t, ok)
 }
 
 // TestSummarizeCarriesRunningBackgroundAgentsIntoThePrompt pins the wiring

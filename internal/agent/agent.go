@@ -1793,23 +1793,29 @@ func (a *sessionAgent) runQueued(ctx context.Context, call SessionAgentCall, cur
 	return a.runDequeued(ctx, handoff.next)
 }
 
-// extractSummaryTag pulls the content out of the first
-// summaryTagOpen/summaryTagClose pair in text, trimmed of surrounding
-// whitespace. It reports false when either tag is missing or the
-// close tag doesn't come after the open one, which is what lets
-// Summarize tell an actual summary apart from a model that answered
-// in plain prose instead of following the compact prompt.
 func extractSummaryTag(text string) (string, bool) {
-	start := strings.Index(text, summaryTagOpen)
-	if start == -1 {
+	_, body, ok := strings.Cut(text, summaryTagOpen)
+	if !ok {
 		return "", false
 	}
-	start += len(summaryTagOpen)
-	end := strings.Index(text[start:], summaryTagClose)
-	if end == -1 {
-		return "", false
+
+	// NOTE: The summary may quote its own wrapper as a format example.
+	depth := 1
+	for i, r := range body {
+		if r != '<' {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(body[i:], summaryTagOpen):
+			depth++
+		case strings.HasPrefix(body[i:], summaryTagClose):
+			depth--
+			if depth == 0 {
+				return strings.TrimSpace(body[:i]), true
+			}
+		}
 	}
-	return strings.TrimSpace(text[start : start+end]), true
+	return "", false
 }
 
 // finalizeTruncatedToolCalls closes out any tool call whose input was

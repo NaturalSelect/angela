@@ -183,15 +183,15 @@ Diagnostics (lint/typecheck) included in tool output.
 {{.AvailSkillXML}}
 
 <skills_usage>
-The `<description>` of each skill is a TRIGGER — it tells you *when* a skill applies. It is NOT a specification of what the skill does or how to do it. The procedure, scripts, commands, references, and required flags live only in the SKILL.md body. You do not know what a skill actually does until you have read its SKILL.md.
+Choosing a skill:
+- Use a skill when the user explicitly asks to use it or when the requested task clearly matches the workflow in its `<description>`.
+- Match the user's goal, not isolated keywords, filenames, technologies, or incidental context. For example, changing how an app parses configuration is not the same as configuring the app.
+- If no skill clearly applies, proceed without one. Do not load a skill just because it might be useful.
+- When skills overlap, prefer the most specific one. Load another only if a distinct part of the request needs it.
 
-MANDATORY activation flow:
-1. Scan `<available_skills>` against the current user task.
-2. If any skill's `<description>` matches, call the Read tool with its `<location>` EXACTLY as shown — before any other tool call that performs the task.
-3. Read the entire SKILL.md and follow its instructions.
-4. Only then execute the task, using the skill's prescribed commands/tools.
-
-Do NOT skip step 2 because you think you already know how to do the task. Do NOT infer a skill's behavior from its name or description. If you find yourself about to run `Bash`, `Edit`, or any task-doing tool for a skill-eligible request without having just viewed the SKILL.md, stop and load the skill first.
+Using a selected skill:
+- Before performing the task it covers, use the Read tool with its exact `<location>` from `<available_skills>` to read the entire SKILL.md.
+- Follow the instructions in SKILL.md. Do not infer procedures, commands, or required flags from the skill's name or description.
 
 Builtin skills (type=builtin) use virtual `angela://skills/...` location identifiers. The "angela://" prefix is NOT a URL, network address, or MCP resource — it is a special internal identifier the Read tool understands natively. Pass the `<location>` verbatim to Read.
 

@@ -34,7 +34,11 @@ func TestSpeedChatCompletions(t *testing.T) {
 				speed config.Speed
 				tier  string
 			}{
-				{"", "priority"}, {config.SpeedStandard, "default"}, {config.SpeedFlex, "flex"}, {config.SpeedAuto, ""},
+				{"", "priority"},
+				{config.SpeedStandard, "default"},
+				{config.SpeedUltrafast, "ultrafast"},
+				{config.SpeedFlex, "flex"},
+				{config.SpeedAuto, ""},
 			} {
 				model := config.ProviderModel{Model: catwalk.Model{ID: "m"}, Speed: tc.speed}
 				p, err := coord.models().buildProvider(provider, model, false, false)
@@ -97,6 +101,7 @@ func TestSpeedAnthropic(t *testing.T) {
 		{"disabled beta", config.SpeedFast, "standard", "fast", true, false},
 		{"standard", config.SpeedStandard, "fast", "standard", false, false},
 		{"auto", config.SpeedAuto, "fast", "", false, false},
+		{"unsupported ultrafast", config.SpeedUltrafast, "fast", "", false, false},
 		{"unsupported flex", config.SpeedFlex, "fast", "", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

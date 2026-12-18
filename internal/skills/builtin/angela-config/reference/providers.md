@@ -23,7 +23,7 @@ slot's `provider` field references.
 | `extra_headers`        | object            | Extra HTTP headers; values shell-expanded (empty ones dropped), `$(cmd)` only from system/global |
 | `extra_body`           | object            | Merged verbatim into OpenAI-compatible request bodies; **not** shell-expanded |
 | `provider_options`     | object            | Provider-specific options                                       |
-| `speed`                | string            | `auto`, `standard`, `fast` or `flex` for text calls; see below |
+| `speed`                | string            | `auto`, `standard`, `fast`, `ultrafast` or `flex` for text calls; see below |
 | `anthropic_beta`       | object            | `{"enable": [...], "disable": [...]}` of `anthropic-beta` values to force on or off; `type: anthropic` only, see below |
 | `request_compression`  | object            | `{"encoding": "gzip\|br\|zstd\|deflate", "level": "..."}` compresses request bodies of 1 KB or more; off unless set, see below |
 | `aws_auth_refresh`     | string            | Shell command run when Bedrock credentials expire               |
@@ -91,11 +91,15 @@ slot's `provider` field references.
 ## `speed`
 
 The last variant setting `speed` wins over the model, then the provider.
-On `openai` and `openai-compat`, `standard`, `fast` and `flex` send `service_tier`
-`default`, `priority` and `flex` respectively, including WebSocket frames.
+On `openai` and `openai-compat`, `speed` sets `service_tier` on HTTP requests
+and WebSocket frames. `standard` sends `default`, `fast` sends `priority`,
+and `ultrafast` and `flex` are sent unchanged.
+For OpenAI `ultrafast`, use an eligible model on the Responses API. Set
+`use_responses: true` for unrecognized model aliases. Angela passes the tier
+through to Chat Completions too, but OpenAI does not list it for that API.
 On `anthropic`, `standard` and `fast` set `speed` without changing the capacity
-field `service_tier`. `flex` warns and omits speed. Other types and OpenCode's
-Messages route ignore unsupported tiers with a warning.
+field `service_tier`. With `ultrafast` or `flex`, Angela warns and omits `speed`.
+Other types and OpenCode's Messages route ignore unsupported tiers with a warning.
 
 An explicit value overrides the equivalent native option, including a compat
 provider's HTTP-only `extra_body.service_tier`. `auto` clears that field and

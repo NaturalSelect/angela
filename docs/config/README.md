@@ -277,11 +277,16 @@ A few less common fields are not in the example:
 - `speed` requests a processing tier for text calls, including summaries,
   titles, commit messages, change descriptions and agent generation. A model
   overrides its provider, and the last selected variant that sets `speed` wins.
-  - `openai` and `openai-compat` send `standard`, `fast` and `flex` as
-    `service_tier` values `default`, `priority` and `flex` respectively, on
-    both HTTP and WebSocket requests.
+  - `openai` and `openai-compat` set `service_tier` on both HTTP and WebSocket
+    requests. `standard` sends `default`, `fast` sends `priority`, and
+    `ultrafast` and `flex` are sent unchanged.
+  - For [OpenAI Ultrafast mode](https://developers.openai.com/api/docs/guides/ultrafast-mode),
+    use an eligible model on the Responses API. Set `use_responses: true` if
+    Angela does not recognize a model alias. Angela also passes `ultrafast`
+    through to Chat Completions, but OpenAI does not list it for that API.
   - `anthropic` sends `speed: standard` or `speed: fast`. `fast` also requests
-    the fast-mode beta unless disabled. `flex` logs a warning and omits speed.
+    the fast-mode beta unless disabled. With `ultrafast` or `flex`, Angela
+    logs a warning and omits `speed`.
     Anthropic's separate capacity setting `service_tier` is not changed.
   - An explicit setting overrides the corresponding native field in
     `provider_options` or `extra_body`. `auto` clears it and lets the server

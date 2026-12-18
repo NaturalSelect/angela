@@ -231,6 +231,22 @@ A few less common fields are not in the example:
     builds a new one. A key or URL that resolves differently on every turn, for
     example a command that prints a fresh token, builds a new provider each
     turn and so never continues.
+- `speed` requests a processing tier for text calls, including summaries,
+  titles, commit messages, change descriptions and agent generation. A model
+  overrides its provider, and the last selected variant that sets `speed` wins.
+  - `openai` and `openai-compat` send `standard`, `fast` and `flex` as
+    `service_tier` values `default`, `priority` and `flex` respectively, on
+    both HTTP and WebSocket requests.
+  - `anthropic` sends `speed: standard` or `speed: fast`. `fast` also requests
+    the fast-mode beta unless disabled. `flex` logs a warning and omits speed.
+    Anthropic's separate capacity setting `service_tier` is not changed.
+  - An explicit setting overrides the corresponding native field in
+    `provider_options` or `extra_body`. `auto` clears it and lets the server
+    choose. Omitting `speed` at every level preserves native settings, including
+    the HTTP-only behavior of a provider's top-level `extra_body`.
+  - Other provider types and OpenCode's Messages route ignore explicit tiers
+    with a warning. Gateways can reject or ignore a tier. Providers may charge
+    different rates; Angela does not adjust its cost estimates for speed.
 - `prompt_cache_ttl` sets how long the prompt cache entries Angela writes
   live: `5m` or `1h`. It exists on providers and on individual models, and a
   model's value overrides its provider's. `5m` is the API default and leaves
@@ -290,7 +306,7 @@ and `x-api-key`. A provider with a credential of its own never sends the
 environment key.
 
 A model's `variants` are named parameter presets layered over its own
-defaults: each one overrides only the keys it names (`think`,
+defaults: each one overrides only the keys it names (`speed`, `think`,
 `reasoning_effort`, `context_window`, `max_tokens`, `temperature`, `top_p`,
 `top_k`, `frequency_penalty`, `presence_penalty`, `provider_options`,
 `anthropic_beta`), and an agent selects one via its `variant` field.
@@ -304,6 +320,11 @@ overrides an earlier one on every key both set, so `["high", "fast"]` and
 `["fast", "high"]` can resolve differently. A name the model does not offer is
 skipped. An agent's `variant` replaces its slot's list instead of extending
 it, and a variant stack picked in the TUI replaces both for that session.
+
+With `"variants": {"quick": {"speed": "fast"}, "reset": {"speed": "auto"}}`,
+`"variant": ["high", "quick"]` requests fast processing alongside high reasoning
+on a model that offers `high`. Adding `reset` last clears the speed request
+without changing the reasoning effort.
 
 For example, `"variants": { "short": { "context_window": 64000 } }` sets
 Angela's window for usage reporting and automatic compaction. It does not
@@ -375,7 +396,7 @@ reach an Anthropic request.
 | `interleaved-thinking-2025-05-14` | thinking is on for the session, or `provider_options.thinking` is set |
 | `context-management-2025-06-27` | `extra_body.context_management` is set |
 | `compact-2026-01-12` | a `context_management` edit has a `type` starting with `compact_` |
-| `fast-mode-2026-02-01` | `extra_body.speed` is `fast` |
+| `fast-mode-2026-02-01` | Effective `speed` is `fast`, including a native `extra_body.speed` when not overridden |
 | `task-budgets-2026-03-13` | `extra_body.output_config.task_budget` is set |
 | `thinking-display-updates-2026-08-18` | `provider_options.thinking_display` is `updates` |
 | `mcp-client-2025-11-20` | `extra_body.mcp_servers` is set |

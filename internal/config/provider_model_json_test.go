@@ -53,7 +53,8 @@ func TestProviderModelJSON_RoundTripKeepsEveryField(t *testing.T) {
 		Think:        true,
 		UseResponses: &useResponses,
 		Continuation: ContinuationWebSocket,
-		Variants:     map[string]SelectedModelOverride{"quick": {ReasoningEffort: &effort}},
+		Speed:        SpeedStandard,
+		Variants:     map[string]SelectedModelOverride{"quick": {ReasoningEffort: &effort, Speed: new(SpeedFast)}},
 	}
 
 	out, err := json.Marshal(want)
@@ -108,7 +109,32 @@ func TestLoadFromBytesReadsPromptCacheTTLOnBothLevels(t *testing.T) {
 	require.Equal(t, PromptCacheTTL5m, provider.Models[1].PromptCacheTTL)
 }
 
-func TestValidateProvidersRejectsUnknownContinuationAndPromptCacheTTL(t *testing.T) {
+func TestSpeedVariants(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := loadFromBytes([][]byte{[]byte(`{"providers":{"acme":{
+		"speed":"flex", "models":[{"id":"m", "speed":"standard", "variants":{
+			"quick":{"speed":"fast"}, "reset":{"speed":"auto"}, "deep":{"reasoning_effort":"high"}
+		}}]
+	}}}`)})
+	require.NoError(t, err)
+	require.NoError(t, cfg.ValidateProviders())
+	provider, ok := cfg.Providers.Get("acme")
+	require.True(t, ok)
+	require.Equal(t, SpeedFlex, provider.Speed)
+	model := provider.Models[0]
+	quick := model.Variants["quick"]
+	require.NotSame(t, quick.Speed, quick.clone().Speed)
+	fast, _ := model.WithVariants(VariantStack{"quick", "deep"})
+	require.Equal(t, SpeedFast, fast.Speed)
+	stack := VariantStack{"quick", "reset"}
+	reset, _ := model.WithVariants(stack)
+	require.Equal(t, SpeedAuto, reset.Speed)
+	require.Equal(t, SpeedStandard, model.Speed)
+	require.Equal(t, []VariantSetting{{Key: VariantKeySpeed, Value: "fast", OverriddenBy: "reset"}}, model.ExplainVariants(stack)[0].Settings)
+}
+
+func TestValidateProvidersRejectsUnknownSettings(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -116,6 +142,16 @@ func TestValidateProvidersRejectsUnknownContinuationAndPromptCacheTTL(t *testing
 		payload string
 		message string
 	}{
+		{
+			name:    "provider speed",
+			payload: `{"providers":{"acme":{"speed":"priority"}}}`,
+			message: `provider "acme": speed "priority"`,
+		},
+		{
+			name:    "model speed",
+			payload: `{"providers":{"acme":{"models":[{"id":"m","speed":"quick"}]}}}`,
+			message: `provider "acme" model "m": speed "quick"`,
+		},
 		{
 			name:    "provider continuation",
 			payload: `{"providers": {"acme": {"type": "azure", "continuation": "websockets"}}}`,

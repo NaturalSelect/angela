@@ -63,8 +63,9 @@ func (c *coordinator) GenerateChangeDescription(ctx context.Context, sessionID, 
 		fantasy.WithStreamIdleTimeout(streamIdleTimeout),
 	)
 	resp, err := agent.Stream(ctx, fantasy.AgentStreamCall{
-		Prompt:  fmt.Sprintf("Write a description of the changes on %q relative to %q.\n\n%s", head, base, changes),
-		Headers: sessionHeaders(sessionID),
+		Prompt:          fmt.Sprintf("Write a description of the changes on %q relative to %q.\n\n%s", head, base, changes),
+		Headers:         sessionHeaders(sessionID),
+		ProviderOptions: speedOnlyOptions(providerCfg, model.CatwalkCfg),
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
 			prepared.Messages = prependSystemPromptPrefix(opts.Messages, systemPromptPrefix)
 			return callCtx, prepared, nil

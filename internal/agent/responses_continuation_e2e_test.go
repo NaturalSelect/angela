@@ -21,6 +21,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/websocket"
 )
 
 // fakeResponsesServer answers each streamed POST to the Responses endpoint
@@ -43,13 +44,8 @@ func newFakeResponsesServer(t *testing.T, replies ...[]string) *fakeResponsesSer
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		s.mu.Lock()
-		index := len(s.bodies)
-		s.bodies = append(s.bodies, body)
-		s.mu.Unlock()
-
 		w.Header().Set("Content-Type", "text/event-stream")
-		for _, event := range s.replies[min(index, len(s.replies)-1)] {
+		for _, event := range s.recordAndReply(body) {
 			var typed struct {
 				Type string `json:"type"`
 			}
@@ -57,6 +53,37 @@ func newFakeResponsesServer(t *testing.T, replies ...[]string) *fakeResponsesSer
 			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", typed.Type, event)
 		}
 	}))
+	t.Cleanup(s.server.Close)
+	return s
+}
+
+func (s *fakeResponsesServer) recordAndReply(body map[string]any) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := len(s.bodies)
+	s.bodies = append(s.bodies, body)
+	return s.replies[min(index, len(s.replies)-1)]
+}
+
+func newFakeResponsesSocket(t *testing.T, replies ...[]string) *fakeResponsesServer {
+	t.Helper()
+	s := &fakeResponsesServer{replies: replies}
+	s.server = httptest.NewServer(websocket.Server{Handler: func(conn *websocket.Conn) {
+		for {
+			var body map[string]any
+			if err := websocket.JSON.Receive(conn, &body); err != nil {
+				return
+			}
+			for _, event := range s.recordAndReply(body) {
+				if err := websocket.Message.Send(conn, event); err != nil {
+					return
+				}
+			}
+			if len(s.recordedBodies()) >= len(replies) {
+				return
+			}
+		}
+	}})
 	t.Cleanup(s.server.Close)
 	return s
 }
@@ -147,6 +174,13 @@ type lookupSession struct {
 func newLookupSession(t *testing.T, languageModel fantasy.LanguageModel, ttl anthropic.CacheTTL, word string) *lookupSession {
 	t.Helper()
 
+	s := newLookupSessionIn(t, testEnv(t), languageModel, word)
+	s.resolved.Model.PromptCacheTTL = ttl
+	return s
+}
+
+func newLookupSessionIn(t *testing.T, env fakeEnv, languageModel fantasy.LanguageModel, word string) *lookupSession {
+	t.Helper()
 	s := &lookupSession{t: t}
 	type lookupInput struct{}
 	lookup := tools.NewTool("lookup", "Returns the secret word.", func(context.Context, lookupInput, fantasy.ToolCall) tools.Result {
@@ -154,9 +188,7 @@ func newLookupSession(t *testing.T, languageModel fantasy.LanguageModel, ttl ant
 		return tools.Ok(word)
 	})
 
-	env := testEnv(t)
 	s.agent, s.resolved = testSessionAgent(env, languageModel, nil, "You are a test assistant.", lookup)
-	s.resolved.Model.PromptCacheTTL = ttl
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 	s.sessionID = sess.ID
@@ -214,6 +246,67 @@ func TestResponsesContinuationSendsOnlyNewInputWithinATurn(t *testing.T) {
 	require.True(t, ok, "input is %T", bodies[1]["input"])
 	require.Len(t, input, 1)
 	require.Equal(t, "function_call_output", input[0].(map[string]any)["type"])
+}
+
+func TestSpeedResponsesContinuation(t *testing.T) {
+	t.Parallel()
+	for _, providerType := range []catwalk.Type{openai.Name, openaicompat.Name} {
+		for _, transport := range []config.Continuation{config.ContinuationHTTP, config.ContinuationWebSocket} {
+			t.Run(string(providerType)+"/"+string(transport), func(t *testing.T) {
+				t.Parallel()
+				newServer := newFakeResponsesServer
+				if transport == config.ContinuationWebSocket {
+					newServer = newFakeResponsesSocket
+				}
+				server := newServer(t, responsesToolCallEvents("resp_1", "call_1", "lookup", `{}`),
+					responsesTextEvents("resp_2", "done"), responsesTextEvents("resp_3", "reset"), responsesTextEvents("resp_4", "baseline"))
+				coord, env := newModelPrefTestCoordinatorEnv(t, nil)
+				cfg := coord.cfg.Config()
+				provider, ok := cfg.Providers.Get("mock")
+				require.True(t, ok)
+				provider.Type = providerType
+				provider.BaseURL = server.server.URL
+				provider.UseResponses = new(true)
+				provider.Continuation = transport
+				provider.Speed = config.SpeedStandard
+				provider.ExtraBody = map[string]any{"service_tier": "flex"}
+				provider.ProviderOptions = map[string]any{"service_tier": "flex", "extra_body": map[string]any{"service_tier": "flex"}}
+				cfg.Providers.Set("mock", provider)
+				setChoreVariants(t, coord, map[string]config.SelectedModelOverride{
+					"quick": {Speed: new(config.SpeedFast)}, "reset": {Speed: new(config.SpeedAuto)},
+				})
+				session := newLookupSessionIn(t, env, nil, "found")
+				sessionID := session.sessionID
+				for _, name := range []string{"quick", "reset", ""} {
+					require.NoError(t, coord.SwitchVariant(t.Context(), sessionID, name))
+					active, err := coord.activeAgentFor(t.Context(), sessionID)
+					require.NoError(t, err)
+					model, err := coord.models().buildModel(t.Context(), active, false)
+					require.NoError(t, err)
+					session.resolved.Model = model
+					session.resolved.Host = active
+					call, err := coord.configureCall(t.Context(), SessionAgentCall{SessionID: session.sessionID, Prompt: "go"}, session.resolved)
+					require.NoError(t, err)
+					_, err = session.agent.Run(t.Context(), call)
+					require.NoError(t, err)
+				}
+				require.EqualValues(t, 1, session.lookups.Load())
+				bodies := server.recordedBodies()
+				require.Len(t, bodies, 4)
+				if transport == config.ContinuationWebSocket {
+					for _, body := range bodies {
+						require.Equal(t, "response.create", body["type"])
+					}
+				}
+				require.NotContains(t, bodies[0], "previous_response_id")
+				require.Equal(t, "resp_1", bodies[1]["previous_response_id"])
+				require.Equal(t, "priority", bodies[0]["service_tier"])
+				require.Equal(t, "priority", bodies[1]["service_tier"])
+				require.NotContains(t, bodies[2], "service_tier")
+				require.Equal(t, "default", bodies[3]["service_tier"])
+			})
+		}
+	}
 }
 
 func TestResponsesContinuationOverWebSocketAsksForAnUpgrade(t *testing.T) {

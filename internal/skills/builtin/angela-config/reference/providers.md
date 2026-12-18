@@ -22,6 +22,7 @@ slot's `provider` field references.
 | `extra_headers`        | object            | Extra HTTP headers; values shell-expanded (empty ones dropped), `$(cmd)` only from system/global |
 | `extra_body`           | object            | Merged verbatim into OpenAI-compatible request bodies; **not** shell-expanded |
 | `provider_options`     | object            | Provider-specific options                                       |
+| `speed`                | string            | `auto`, `standard`, `fast` or `flex` for text calls; see below |
 | `anthropic_beta`       | object            | `{"enable": [...], "disable": [...]}` of `anthropic-beta` values to force on or off; `type: anthropic` only, see below |
 | `request_compression`  | object            | `{"encoding": "gzip\|br\|zstd\|deflate", "level": "..."}` compresses request bodies of 1 KB or more; off unless set, see below |
 | `aws_auth_refresh`     | string            | Shell command run when Bedrock credentials expire               |
@@ -82,7 +83,24 @@ slot's `provider` field references.
 | `continuation`                                    | string | `http`, `websocket` or `off`; overrides the provider-level setting for this model only, and `off` turns off what the provider turned on. It takes effect only when the model uses the Responses API, or on `anthropic` with `http`. A model on chat completions ignores it without a warning, and so does `http` when `provider_options` sets `store` to `false`. To make sure a model gets it, set `use_responses: true` on that model; unset, the model ID decides, and gateway aliases are often not recognized |
 | `prompt_cache_ttl`                                | string | `5m` or `1h`; overrides the provider-level setting for this model only, and `5m` turns off what the provider turned on |
 | `anthropic_beta`                                  | object | Layered over the provider's `anthropic_beta` for this model only |
+| `speed`                                           | string | Overrides the provider's processing tier for this model |
 | `variants`                                        | object | Named parameter presets, see below           |
+
+## `speed`
+
+The last variant setting `speed` wins over the model, then the provider.
+On `openai` and `openai-compat`, `standard`, `fast` and `flex` send `service_tier`
+`default`, `priority` and `flex` respectively, including WebSocket frames.
+On `anthropic`, `standard` and `fast` set `speed` without changing the capacity
+field `service_tier`. `flex` warns and omits speed. Other types and OpenCode's
+Messages route ignore unsupported tiers with a warning.
+
+An explicit value overrides the equivalent native option, including a compat
+provider's HTTP-only `extra_body.service_tier`. `auto` clears that field and
+lets the server choose. Omit `speed` everywhere to preserve native options.
+Gateways may ignore or reject a tier. Pricing can change for all text calls,
+including titles, summaries, commit messages, descriptions and agent generation.
+Angela does not adjust estimated costs for speed.
 
 ## variants
 
@@ -100,7 +118,7 @@ Variants stack. `variant` takes one name or an ordered list, such as
 earlier one on every key both set; there is no exclusivity. An agent's list
 replaces its slot's list, it does not extend it.
 
-Variant fields: `think`, `reasoning_effort`, `context_window`, `max_tokens`,
+Variant fields: `speed`, `think`, `reasoning_effort`, `context_window`, `max_tokens`,
 `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`,
 `provider_options`, `anthropic_beta`.
 
@@ -132,7 +150,8 @@ failing the whole config load.
           "supports_attachments": true,
           "variants": {
             "deep": { "think": true, "max_tokens": 32768 },
-            "fast": { "think": false, "temperature": 0 }
+            "fast": { "speed": "fast" },
+            "reset": { "speed": "auto" }
           }
         }
       ]
@@ -160,7 +179,7 @@ Automatic betas, each added only when its feature is configured:
 | `interleaved-thinking-2025-05-14` | thinking is on, or `provider_options.thinking` is set |
 | `context-management-2025-06-27` | `provider_options.extra_body.context_management` is set |
 | `compact-2026-01-12` | a context-management edit has a `type` starting with `compact_` |
-| `fast-mode-2026-02-01` | `extra_body.speed` is `fast` |
+| `fast-mode-2026-02-01` | Effective `speed` is `fast`, including native `extra_body.speed` when not overridden |
 | `task-budgets-2026-03-13` | `extra_body.output_config.task_budget` is set |
 | `thinking-display-updates-2026-08-18` | `provider_options.thinking_display` is `updates` |
 | `mcp-client-2025-11-20` | `extra_body.mcp_servers` is set |

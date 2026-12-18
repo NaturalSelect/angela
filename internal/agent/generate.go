@@ -49,7 +49,9 @@ func (c *coordinator) GenerateAgent(ctx context.Context, description string) (co
 	}
 
 	// Call the LLM for structured output.
+	providerCfg, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	resp, err := generateObjectWithDeadline(ctx, model.Model, fantasy.ObjectCall{
+		ProviderOptions: speedOnlyOptions(providerCfg, model.CatwalkCfg),
 		Prompt: fantasy.Prompt{
 			fantasy.NewSystemMessage(systemPrompt),
 			fantasy.NewUserMessage(fmt.Sprintf("Create an agent configuration based on this request: %q", description)),

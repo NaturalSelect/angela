@@ -915,6 +915,16 @@
           ],
           "description": "Send follow-ups as new input only; http continues server-stored Responses API responses or Anthropic message threads and websocket continues Responses API calls on a WebSocket connection; off or unset sends the full history; only for openai and openai-compat providers that use the Responses API and for anthropic providers, not copilot"
         },
+        "speed": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "standard",
+            "fast",
+            "flex"
+          ],
+          "description": "Processing speed for text requests; auto leaves the choice to the provider"
+        },
         "prompt_cache_ttl": {
           "type": "string",
           "enum": [
@@ -1050,6 +1060,16 @@
             "off"
           ],
           "description": "Send follow-ups as new input only for this model; overrides the provider-level setting"
+        },
+        "speed": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "standard",
+            "fast",
+            "flex"
+          ],
+          "description": "Processing speed for this model; overrides the provider setting"
         },
         "prompt_cache_ttl": {
           "type": "string",
@@ -1192,6 +1212,16 @@
     },
     "SelectedModelOverride": {
       "properties": {
+        "speed": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "standard",
+            "fast",
+            "flex"
+          ],
+          "description": "Processing speed override; auto clears inherited settings"
+        },
         "reasoning_effort": {
           "type": "string",
           "enum": [

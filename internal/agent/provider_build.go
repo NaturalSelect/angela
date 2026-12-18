@@ -68,6 +68,14 @@ var opencodeMessagesModels = map[string]bool{
 	"qwen3.7-max": true,
 }
 
+func usesOpenCodeMessages(providerID, modelID string) bool {
+	switch providerID {
+	case string(catwalk.InferenceProviderOpenCodeGo), string(catwalk.InferenceProviderOpenCodeZen):
+		return opencodeMessagesModels[modelID]
+	}
+	return false
+}
+
 // openaiCompatUsesResponses reports whether an openai-compat provider
 // dispatches this model to the Responses API. It mirrors the transport
 // choice made in buildOpenaiCompatProvider, where an explicit
@@ -488,8 +496,16 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 		headers = make(map[string]string)
 	}
 
-	if providerCfg.Type == anthropic.Name {
+	switch providerCfg.Type {
+	case anthropic.Name:
 		applyAnthropicBetas(headers, providerCfg, model, think)
+	case openaicompat.Name:
+		// NOTE: SDK body overrides would otherwise replace the tier only on HTTP.
+		speed := speedFor(providerCfg, model)
+		if _, ok := providerCfg.ExtraBody[speed.key]; speed.key != "" && ok {
+			providerCfg.ExtraBody = maps.Clone(providerCfg.ExtraBody)
+			delete(providerCfg.ExtraBody, speed.key)
+		}
 	}
 
 	apiKey, _ := f.cfg.ProviderFieldResolver(providerCfg.ID, "api_key").ResolveValue(providerCfg.APIKey)
@@ -561,12 +577,9 @@ func (f modelFactory) buildResolvedProvider(in providerBuildInputs) (fantasy.Pro
 	providerCfg := in.ProviderCfg
 	baseURL, apiKey, headers, compression := in.BaseURL, in.APIKey, in.Headers, in.Compression
 
-	switch providerCfg.ID {
-	case string(catwalk.InferenceProviderOpenCodeGo), string(catwalk.InferenceProviderOpenCodeZen):
-		if opencodeMessagesModels[in.ModelID] {
-			// NOTE: continuationFor judged this model as openai-compat, and the opencode gateway is not known to support message threads.
-			return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, compression, "")
-		}
+	if usesOpenCodeMessages(providerCfg.ID, in.ModelID) {
+		// NOTE: The OpenCode gateway is not known to support message threads.
+		return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, compression, "")
 	}
 
 	switch providerCfg.Type {

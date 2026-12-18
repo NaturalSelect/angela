@@ -39,12 +39,26 @@ func renderedSummary(item *AssistantMessageItem) string {
 	return ansi.Strip(item.RawRender(summaryTestWidth))
 }
 
+func TestSummaryProgressLinearThenSlows(t *testing.T) {
+	t.Parallel()
+
+	require.InDelta(t, 0.168, summaryProgress(2_800), 1e-9)
+	require.InDelta(t, 0.288, summaryProgress(4_800), 1e-9)
+	require.InDelta(t, 0.90, summaryProgress(15_000), 1e-9)
+
+	before := summaryProgress(15_000) - summaryProgress(14_999)
+	after := summaryProgress(15_001) - summaryProgress(15_000)
+	require.InDelta(t, before, after, 1e-7)
+	require.Less(t, summaryProgress(20_000)-summaryProgress(17_500),
+		summaryProgress(17_500)-summaryProgress(15_000))
+}
+
 func TestSummaryProgressGrowsButNeverCompletes(t *testing.T) {
 	t.Parallel()
 
 	require.Zero(t, summaryProgress(0))
 	prev := 0.0
-	for _, tokens := range []int{1, 100, 1500, 3000} {
+	for _, tokens := range []int{1, 100, 1_500, 3_000, 15_000, 17_500, 20_000, 25_000} {
 		got := summaryProgress(tokens)
 		require.Greater(t, got, prev, "progress must grow with tokens (%d)", tokens)
 		require.Less(t, got, summaryProgressCap)

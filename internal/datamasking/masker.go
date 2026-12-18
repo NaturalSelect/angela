@@ -9,8 +9,14 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+type mapping struct {
+	token      string
+	standalone bool
+}
+
 type Masker struct {
-	tokens    map[string]string
+	tokens    map[string]mapping
+	spans     map[string][]span
 	pending   []string
 	sent      map[string]string
 	bare      *strings.Replacer
@@ -20,34 +26,39 @@ type Masker struct {
 func (m *Masker) prepare() {
 	m.originals = make(map[string]string)
 	var bare []string
-	for value, token := range m.tokens {
-		m.originals[token] = value
-		// NOTE: Only context-dependent secrets should bypass word boundaries.
-		if hits := matches(value); len(hits) != 1 || hits[0] != (span{0, len(value)}) {
+	for value, entry := range m.tokens {
+		// NOTE: Older rows predate the standalone classification.
+		if !entry.standalone && !matchesStandalone(value) {
+			m.originals[entry.token] = value
 			bare = append(bare, value)
 		}
 	}
 	slices.SortFunc(bare, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	var pairs []string
 	for _, value := range bare {
-		pairs = append(pairs, value, m.tokens[value])
+		pairs = append(pairs, value, m.tokens[value].token)
 	}
 	if len(pairs) > 0 {
 		m.bare = strings.NewReplacer(pairs...)
 	}
 }
 
+func matchesStandalone(value string) bool {
+	hits := matches(value)
+	return len(hits) == 1 && hits[0] == (span{0, len(value)})
+}
+
 func (m *Masker) replace(value string) string {
-	token, ok := m.tokens[value]
-	if !ok {
-		m.tokens[value] = ""
-		m.pending = append(m.pending, value)
-	}
+	entry, ok := m.tokens[value]
 	if m.originals == nil {
+		if !ok {
+			m.tokens[value] = mapping{}
+			m.pending = append(m.pending, value)
+		}
 		return value
 	}
-	m.sent[token] = value
-	return token
+	m.sent[entry.token] = value
+	return entry.token
 }
 
 func (m *Masker) gap(s string) string {
@@ -74,7 +85,19 @@ func (m *Masker) Text(s string) string {
 }
 
 func (m *Masker) maskString(s string) string {
-	hits := matches(s)
+	hits, ok := m.spans[s]
+	if !ok {
+		hits = matches(s)
+		if m.originals == nil {
+			m.spans[s] = hits
+		}
+	}
+	if m.originals == nil {
+		for _, hit := range hits {
+			m.replace(s[hit.start:hit.end])
+		}
+		return s
+	}
 	if len(hits) == 0 {
 		return m.gap(s)
 	}

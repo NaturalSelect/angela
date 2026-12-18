@@ -109,20 +109,18 @@ func (l maskingLanguageModel) StreamObject(ctx context.Context, call fantasy.Obj
 		return nil, err
 	}
 	return func(yield func(fantasy.ObjectStreamPart) bool) {
-		var text strings.Builder
+		var text datamasking.JSONStream
 		flush := func() bool {
-			if text.Len() == 0 {
-				return true
-			}
-			s := m.RestoreJSON(text.String())
-			text.Reset()
-			return yield(fantasy.ObjectStreamPart{Type: fantasy.ObjectStreamPartTypeTextDelta, Delta: s})
+			tail := text.Flush()
+			return tail == "" || yield(fantasy.ObjectStreamPart{Type: fantasy.ObjectStreamPartTypeTextDelta, Delta: tail})
 		}
 		for part := range stream {
 			switch part.Type {
 			case fantasy.ObjectStreamPartTypeTextDelta:
-				text.WriteString(part.Delta)
-				continue
+				part.Delta = text.Restore(m, part.Delta)
+				if part.Delta == "" {
+					continue
+				}
 			case fantasy.ObjectStreamPartTypeFinish, fantasy.ObjectStreamPartTypeError:
 				if !flush() {
 					return

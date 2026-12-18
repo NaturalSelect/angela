@@ -120,26 +120,19 @@ func (c *coordinator) imageSelection(cfg *config.Config, picks map[string]config
 	return model, providerCfg, nil
 }
 
-// newImageClient returns the tools.ImageClientFactory passed to the
-// built-in image tools. The factory re-resolves imageSelection on every
-// call instead of caching it, which keeps it cheap, self-contained, and
-// safe to invoke concurrently. Only there, immediately before a tool
-// actually runs, are the provider's api_key and base_url resolved
-// through the shell-expansion-aware resolver — the same mechanism
-// buildProvider uses to build a real LLM client.
-//
-// picks is fixed when the turn's tools are built, so a pick made while
-// the turn streams applies from the next turn, like any other agent's.
+// NOTE: Pin the destination and policy together, but expand credentials on use.
 func (c *coordinator) newImageClient(picks map[string]config.AgentModelPick) tools.ImageClientFactory {
-	policy := c.cfg.DataMaskingPolicy()
+	cfg, policy := c.cfg.ModelSnapshot()
+	model, providerCfg, selectionErr := c.imageSelection(cfg, picks)
+	keyResolver := c.cfg.ProviderFieldResolver(providerCfg.ID, "api_key")
+	urlResolver := c.cfg.ProviderFieldResolver(providerCfg.ID, "base_url")
 	return func(ctx context.Context) (imagegen.Client, error) {
-		model, providerCfg, err := c.imageSelection(c.cfg.Config(), picks)
-		if err != nil {
-			return nil, err
+		if selectionErr != nil {
+			return nil, selectionErr
 		}
 
-		apiKey, _ := c.cfg.ProviderFieldResolver(providerCfg.ID, "api_key").ResolveValue(providerCfg.APIKey)
-		baseURL, _ := c.cfg.ProviderFieldResolver(providerCfg.ID, "base_url").ResolveValue(providerCfg.BaseURL)
+		apiKey, _ := keyResolver.ResolveValue(providerCfg.APIKey)
+		baseURL, _ := urlResolver.ResolveValue(providerCfg.BaseURL)
 
 		client, err := imagegen.New(ctx, imagegen.Endpoint{
 			ProviderID: providerCfg.ID,
@@ -148,7 +141,7 @@ func (c *coordinator) newImageClient(picks map[string]config.AgentModelPick) too
 			APIKey:     apiKey,
 			UserAgent:  userAgent,
 			Headers:    providerCfg.ExtraHeaders,
-			Timeout:    c.cfg.Config().Tools.Image.GetTimeout(),
+			Timeout:    cfg.Tools.Image.GetTimeout(),
 		})
 		if err != nil || !policy.EnabledFor(model) {
 			return client, err

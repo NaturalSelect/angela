@@ -183,6 +183,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.renameSessionStmt, err = db.PrepareContext(ctx, renameSession); err != nil {
 		return nil, fmt.Errorf("error preparing query RenameSession: %w", err)
 	}
+	if q.requestMaskingsStmt, err = db.PrepareContext(ctx, requestMaskings); err != nil {
+		return nil, fmt.Errorf("error preparing query RequestMaskings: %w", err)
+	}
 	if q.updateMessageStmt, err = db.PrepareContext(ctx, updateMessage); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateMessage: %w", err)
 	}
@@ -468,6 +471,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing renameSessionStmt: %w", cerr)
 		}
 	}
+	if q.requestMaskingsStmt != nil {
+		if cerr := q.requestMaskingsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing requestMaskingsStmt: %w", cerr)
+		}
+	}
 	if q.updateMessageStmt != nil {
 		if cerr := q.updateMessageStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing updateMessageStmt: %w", cerr)
@@ -585,6 +593,7 @@ type Queries struct {
 	maxFileVersionByPathStmt             *sql.Stmt
 	recordFileReadStmt                   *sql.Stmt
 	renameSessionStmt                    *sql.Stmt
+	requestMaskingsStmt                  *sql.Stmt
 	updateMessageStmt                    *sql.Stmt
 	updateSessionStmt                    *sql.Stmt
 	updateSessionActiveAgentStmt         *sql.Stmt
@@ -649,6 +658,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		maxFileVersionByPathStmt:             q.maxFileVersionByPathStmt,
 		recordFileReadStmt:                   q.recordFileReadStmt,
 		renameSessionStmt:                    q.renameSessionStmt,
+		requestMaskingsStmt:                  q.requestMaskingsStmt,
 		updateMessageStmt:                    q.updateMessageStmt,
 		updateSessionStmt:                    q.updateSessionStmt,
 		updateSessionActiveAgentStmt:         q.updateSessionActiveAgentStmt,

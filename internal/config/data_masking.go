@@ -21,11 +21,14 @@ type DataMaskingPolicy struct {
 }
 
 func (s *ConfigStore) DataMaskingPolicy() DataMaskingPolicy {
-	s.writeMu.RLock()
-	defer s.writeMu.RUnlock()
+	_, policy := s.ModelSnapshot()
+	return policy
+}
+
+func (s *ConfigStore) ModelSnapshot() (*Config, DataMaskingPolicy) {
 	s.configMu.RLock()
 	defer s.configMu.RUnlock()
-	return DataMaskingPolicy{Mode: s.maskingMode, flag: s.overrides.DataMasking, cfg: s.config}
+	return s.config, DataMaskingPolicy{Mode: s.maskingMode, flag: s.overrides.DataMasking, cfg: s.config}
 }
 
 func (s *ConfigStore) CycleDataMasking() DataMaskingMode {

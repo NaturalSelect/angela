@@ -208,6 +208,9 @@ func TestMaskingStructuredGeneration(t *testing.T) {
 	require.NoError(t, err)
 	var raw string
 	for part := range stream {
+		if raw == "" {
+			require.Equal(t, `{"address":"`, part.Delta)
+		}
 		raw += part.Delta
 		if part.Object != nil {
 			require.Equal(t, obj.Object, part.Object)

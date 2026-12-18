@@ -82,4 +82,5 @@ type SessionMasking struct {
 	SessionID   string `json:"session_id"`
 	Placeholder string `json:"placeholder"`
 	Original    string `json:"original"`
+	Standalone  bool   `json:"standalone"`
 }

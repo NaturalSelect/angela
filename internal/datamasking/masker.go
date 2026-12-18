@@ -160,9 +160,10 @@ func transformJSON(s string, transform func(string, string) string) string {
 	pos := 0
 	var walk func(gjson.Result, gjson.Result) bool
 	walk = func(key, v gjson.Result) bool {
-		if v.Type == gjson.JSON {
+		switch v.Type {
+		case gjson.JSON:
 			v.ForEach(walk)
-		} else if v.Type == gjson.String {
+		case gjson.String:
 			if next := transform(key.Str, v.Str); next != v.Str {
 				encoded, _ := json.Marshal(next)
 				out.WriteString(s[pos:v.Index])

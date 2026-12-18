@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	// NOTE: About 63% at 1.5k streamed tokens and 95% at 4.5k.
-	summaryProgressTokenScale = 1500.0
+	summaryExpectedTokens     = 15_000
+	summaryProgressAtEstimate = 0.90
 	// NOTE: Keeps the bar short of full until the summary has finished.
 	summaryProgressCap = 0.99
 	// NOTE: The bar shrinks toward the minimum on narrow terminals so the
@@ -156,9 +156,16 @@ func summaryStreamedTokens(msg *message.Message) int {
 		skills.ApproxTokenCount(msg.Content().Text)
 }
 
-// NOTE: The summary length is unknown, so the fraction approaches the cap.
 func summaryProgress(tokens int) float64 {
-	return min(summaryProgressCap, 1-math.Exp(-float64(tokens)/summaryProgressTokenScale))
+	linear := float64(tokens) * summaryProgressAtEstimate / summaryExpectedTokens
+	if tokens <= summaryExpectedTokens {
+		return linear
+	}
+
+	// NOTE: Match the linear slope at the estimate, then slow down.
+	const remaining = 1 - summaryProgressAtEstimate
+	excess := linear - summaryProgressAtEstimate
+	return min(summaryProgressCap, 1-remaining/(1+excess/remaining))
 }
 
 func renderSummaryProgressBar(sty *styles.Styles, fraction float64, cells int) string {

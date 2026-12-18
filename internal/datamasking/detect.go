@@ -12,6 +12,7 @@ const label = `(?i:password|passwd|pwd|secret|api_?key|secret_key|access_token)`
 
 var (
 	sensitiveKey = regexp.MustCompile(label + `$`)
+	ipv4         = regexp.MustCompile(`(?:\d{1,3}\.){3}\d{1,3}`)
 	marker       = regexp.MustCompile(`\[~M[A-Za-z0-9_-]{12}\]`)
 )
 
@@ -37,7 +38,7 @@ var rules = []rule{
 	{regexp.MustCompile(label + `["']?\s*[:=]\s*["']?(?P<value>[^\s"',;{}]{6,})`), ""},
 	{regexp.MustCompile(`[1-9]\d{5}(19|20)\d\d(0[1-9]|1[012])(0[1-9]|[12]\d|3[01])\d{3}[\dXx]`), digits},
 	{regexp.MustCompile(`1[3-9]\d{9}`), digits},
-	{regexp.MustCompile(`(?:\d{1,3}\.){3}\d{1,3}`), digits + "."},
+	{ipv4, digits},
 	{regexp.MustCompile(`[[:xdigit:]]{0,4}:[[:xdigit:]:]*:[[:xdigit:]:]*`), hexColon},
 	{marker, ""},
 }
@@ -61,32 +62,30 @@ func matches(s string) []span {
 			if i > 0 && strings.IndexByte(r.boundary, s[i-1]) >= 0 || j < len(s) && strings.IndexByte(r.boundary, s[j]) >= 0 || allowed(s[i:j]) {
 				continue
 			}
-			if r.boundary == digits+"." || r.boundary == hexColon {
+			if r.pattern == ipv4 {
+				// NOTE: A sentence-ending dot is not another octet.
+				if i >= 2 && s[i-1] == '.' && strings.IndexByte(digits, s[i-2]) >= 0 ||
+					j+1 < len(s) && s[j] == '.' && strings.IndexByte(digits, s[j+1]) >= 0 {
+					continue
+				}
+			}
+			if r.pattern == ipv4 || r.boundary == hexColon {
 				if _, err := netip.ParseAddr(s[i:j]); err != nil {
 					continue
 				}
 			}
-			// NOTE: Earlier rules win, including over lower-priority enclosing hits.
-			k, _ := slices.BinarySearchFunc(hits, i, func(h span, x int) int { return cmp.Compare(h.start, x) })
-			if r.pattern == marker {
-				// NOTE: A literal marker inside a secret must not expose its edges.
-				if k > 0 && hits[k-1].end > i {
-					k--
-				}
-				end := k
-				for end < len(hits) && hits[end].start < j {
-					i = min(i, hits[end].start)
-					j = max(j, hits[end].end)
-					end++
-				}
-				hits = slices.Replace(hits, k, end, span{i, j})
-				continue
-			}
-			if k > 0 && hits[k-1].end > i || k < len(hits) && hits[k].start < j {
-				continue
-			}
-			hits = slices.Insert(hits, k, span{i, j})
+			hits = append(hits, span{i, j})
 		}
 	}
-	return hits
+	// NOTE: A nested match must not expose the rest of a connection string.
+	slices.SortFunc(hits, func(a, b span) int { return cmp.Compare(a.start, b.start) })
+	merged := hits[:0]
+	for _, hit := range hits {
+		if n := len(merged); n > 0 && hit.start < merged[n-1].end {
+			merged[n-1].end = max(merged[n-1].end, hit.end)
+		} else {
+			merged = append(merged, hit)
+		}
+	}
+	return merged
 }

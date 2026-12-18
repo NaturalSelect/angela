@@ -335,20 +335,19 @@ interactions:
       why a skill isn&apos;t loading.</description>\n    <location>angela://skills/angela-skills/SKILL.md</location>\n    <type>builtin</type>\n  </skill>\n  <skill>\n    <name>jq</name>\n    <description>Use
       when the user needs to query, filter, reshape, extract, create, or construct
       JSON data — including API responses, config files, log output, or any structured
-      data — or when helping the user write or debug JSON transformations.</description>\n    <location>angela://skills/jq/SKILL.md</location>\n    <type>builtin</type>\n  </skill>\n</available_skills>\n\n<skills_usage>\nThe
-      `<description>` of each skill is a TRIGGER — it tells you *when* a skill applies.
-      It is NOT a specification of what the skill does or how to do it. The procedure,
-      scripts, commands, references, and required flags live only in the SKILL.md
-      body. You do not know what a skill actually does until you have read its SKILL.md.\n\nMANDATORY
-      activation flow:\n1. Scan `<available_skills>` against the current user task.\n2.
-      If any skill''s `<description>` matches, call the Read tool with its `<location>`
-      EXACTLY as shown — before any other tool call that performs the task.\n3. Read
-      the entire SKILL.md and follow its instructions.\n4. Only then execute the task,
-      using the skill''s prescribed commands/tools.\n\nDo NOT skip step 2 because
-      you think you already know how to do the task. Do NOT infer a skill''s behavior
-      from its name or description. If you find yourself about to run `Bash`, `Edit`,
-      or any task-doing tool for a skill-eligible request without having just viewed
-      the SKILL.md, stop and load the skill first.\n\nBuiltin skills (type=builtin)
+      data — or when helping the user write or debug JSON transformations.</description>\n    <location>angela://skills/jq/SKILL.md</location>\n    <type>builtin</type>\n  </skill>\n</available_skills>\n\n<skills_usage>\nChoosing a skill:\n- Use a skill when the user explicitly
+      asks to use it or when the requested task clearly matches the workflow in
+      its `<description>`.\n- Match the user''s goal, not isolated keywords,
+      filenames, technologies, or incidental context. For example, changing how
+      an app parses configuration is not the same as configuring the app.\n- If
+      no skill clearly applies, proceed without one. Do not load a skill just
+      because it might be useful.\n- When skills overlap, prefer the most
+      specific one. Load another only if a distinct part of the request needs
+      it.\n\nUsing a selected skill:\n- Before performing the task it covers,
+      use the Read tool with its exact `<location>` from `<available_skills>` to
+      read the entire SKILL.md.\n- Follow the instructions in SKILL.md. Do not
+      infer procedures, commands, or required flags from the skill''s name or
+      description.\n\nBuiltin skills (type=builtin)
       use virtual `angela://skills/...` location identifiers. The \"angela://\" prefix
       is NOT a URL, network address, or MCP resource — it is a special internal identifier
       the Read tool understands natively. Pass the `<location>` verbatim to Read.\n\nDo
@@ -1157,20 +1156,19 @@ interactions:
       why a skill isn&apos;t loading.</description>\n    <location>angela://skills/angela-skills/SKILL.md</location>\n    <type>builtin</type>\n  </skill>\n  <skill>\n    <name>jq</name>\n    <description>Use
       when the user needs to query, filter, reshape, extract, create, or construct
       JSON data — including API responses, config files, log output, or any structured
-      data — or when helping the user write or debug JSON transformations.</description>\n    <location>angela://skills/jq/SKILL.md</location>\n    <type>builtin</type>\n  </skill>\n</available_skills>\n\n<skills_usage>\nThe
-      `<description>` of each skill is a TRIGGER — it tells you *when* a skill applies.
-      It is NOT a specification of what the skill does or how to do it. The procedure,
-      scripts, commands, references, and required flags live only in the SKILL.md
-      body. You do not know what a skill actually does until you have read its SKILL.md.\n\nMANDATORY
-      activation flow:\n1. Scan `<available_skills>` against the current user task.\n2.
-      If any skill''s `<description>` matches, call the Read tool with its `<location>`
-      EXACTLY as shown — before any other tool call that performs the task.\n3. Read
-      the entire SKILL.md and follow its instructions.\n4. Only then execute the task,
-      using the skill''s prescribed commands/tools.\n\nDo NOT skip step 2 because
-      you think you already know how to do the task. Do NOT infer a skill''s behavior
-      from its name or description. If you find yourself about to run `Bash`, `Edit`,
-      or any task-doing tool for a skill-eligible request without having just viewed
-      the SKILL.md, stop and load the skill first.\n\nBuiltin skills (type=builtin)
+      data — or when helping the user write or debug JSON transformations.</description>\n    <location>angela://skills/jq/SKILL.md</location>\n    <type>builtin</type>\n  </skill>\n</available_skills>\n\n<skills_usage>\nChoosing a skill:\n- Use a skill when the user explicitly
+      asks to use it or when the requested task clearly matches the workflow in
+      its `<description>`.\n- Match the user''s goal, not isolated keywords,
+      filenames, technologies, or incidental context. For example, changing how
+      an app parses configuration is not the same as configuring the app.\n- If
+      no skill clearly applies, proceed without one. Do not load a skill just
+      because it might be useful.\n- When skills overlap, prefer the most
+      specific one. Load another only if a distinct part of the request needs
+      it.\n\nUsing a selected skill:\n- Before performing the task it covers,
+      use the Read tool with its exact `<location>` from `<available_skills>` to
+      read the entire SKILL.md.\n- Follow the instructions in SKILL.md. Do not
+      infer procedures, commands, or required flags from the skill''s name or
+      description.\n\nBuiltin skills (type=builtin)
       use virtual `angela://skills/...` location identifiers. The \"angela://\" prefix
       is NOT a URL, network address, or MCP resource — it is a special internal identifier
       the Read tool understands natively. Pass the `<location>` verbatim to Read.\n\nDo
@@ -1894,20 +1892,19 @@ interactions:
       why a skill isn&apos;t loading.</description>\n    <location>angela://skills/angela-skills/SKILL.md</location>\n    <type>builtin</type>\n  </skill>\n  <skill>\n    <name>jq</name>\n    <description>Use
       when the user needs to query, filter, reshape, extract, create, or construct
       JSON data — including API responses, config files, log output, or any structured
-      data — or when helping the user write or debug JSON transformations.</description>\n    <location>angela://skills/jq/SKILL.md</location>\n    <type>builtin</type>\n  </skill>\n</available_skills>\n\n<skills_usage>\nThe
-      `<description>` of each skill is a TRIGGER — it tells you *when* a skill applies.
-      It is NOT a specification of what the skill does or how to do it. The procedure,
-      scripts, commands, references, and required flags live only in the SKILL.md
-      body. You do not know what a skill actually does until you have read its SKILL.md.\n\nMANDATORY
-      activation flow:\n1. Scan `<available_skills>` against the current user task.\n2.
-      If any skill''s `<description>` matches, call the Read tool with its `<location>`
-      EXACTLY as shown — before any other tool call that performs the task.\n3. Read
-      the entire SKILL.md and follow its instructions.\n4. Only then execute the task,
-      using the skill''s prescribed commands/tools.\n\nDo NOT skip step 2 because
-      you think you already know how to do the task. Do NOT infer a skill''s behavior
-      from its name or description. If you find yourself about to run `Bash`, `Edit`,
-      or any task-doing tool for a skill-eligible request without having just viewed
-      the SKILL.md, stop and load the skill first.\n\nBuiltin skills (type=builtin)
+      data — or when helping the user write or debug JSON transformations.</description>\n    <location>angela://skills/jq/SKILL.md</location>\n    <type>builtin</type>\n  </skill>\n</available_skills>\n\n<skills_usage>\nChoosing a skill:\n- Use a skill when the user explicitly
+      asks to use it or when the requested task clearly matches the workflow in
+      its `<description>`.\n- Match the user''s goal, not isolated keywords,
+      filenames, technologies, or incidental context. For example, changing how
+      an app parses configuration is not the same as configuring the app.\n- If
+      no skill clearly applies, proceed without one. Do not load a skill just
+      because it might be useful.\n- When skills overlap, prefer the most
+      specific one. Load another only if a distinct part of the request needs
+      it.\n\nUsing a selected skill:\n- Before performing the task it covers,
+      use the Read tool with its exact `<location>` from `<available_skills>` to
+      read the entire SKILL.md.\n- Follow the instructions in SKILL.md. Do not
+      infer procedures, commands, or required flags from the skill''s name or
+      description.\n\nBuiltin skills (type=builtin)
       use virtual `angela://skills/...` location identifiers. The \"angela://\" prefix
       is NOT a URL, network address, or MCP resource — it is a special internal identifier
       the Read tool understands natively. Pass the `<location>` verbatim to Read.\n\nDo

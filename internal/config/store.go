@@ -87,7 +87,8 @@ type RuntimeOverrides struct {
 	// EnableImageTools is set by the --enable-image-tools flag. Nil means
 	// the flag was not passed, so options.enable_image_tools applies.
 	EnableImageTools *bool
-	DataMasking      *bool
+	// NOTE: Set only at startup. Policy readers never wait for reload I/O.
+	DataMasking *bool
 	// SandboxAllowDockerSocket is set by the --sandbox-allow-docker-socket
 	// flag. It grants the detected Docker/Podman daemon sockets to the
 	// sandbox, which are otherwise left out.
@@ -845,15 +846,12 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	}
 	cfg := loaded.cfg
 
-	// Preserve runtime overrides
-	overrides := s.overrides
-
 	// Reapply model choices made in this instance. The global config file is
 	// shared, so it may now name a model a sibling instance selected; a
 	// reload triggered by an unrelated write must not swap the user's model
 	// mid-session. An external edit to the config still takes effect for any
 	// model type this instance never chose.
-	maps.Copy(cfg.Slots, overrides.Slots)
+	maps.Copy(cfg.Slots, s.overrides.Slots)
 
 	// Reconfigure providers
 	dataTrust := computeDataFieldTrust(loaded.loadedPaths, loaded.layers, func(path string) bool {
@@ -902,7 +900,6 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	s.envOnlyResolver = NewEnvOnlyVariableResolver(liveEnv)
 	s.dataTrust = dataTrust
 	s.knownProviders = providers
-	s.overrides = overrides
 	s.workspacePath = loaded.workspacePath
 
 	// Rebuild staleness tracking. Track every discovered config path, not

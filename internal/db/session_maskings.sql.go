@@ -26,18 +26,24 @@ func (q *Queries) GetSessionPlaceholder(ctx context.Context, arg GetSessionPlace
 }
 
 const insertSessionMasking = `-- name: InsertSessionMasking :execrows
-INSERT INTO session_maskings (session_id, placeholder, original)
-VALUES (?, ?, ?) ON CONFLICT DO NOTHING
+INSERT INTO session_maskings (session_id, placeholder, original, standalone)
+VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
 `
 
 type InsertSessionMaskingParams struct {
 	SessionID   string `json:"session_id"`
 	Placeholder string `json:"placeholder"`
 	Original    string `json:"original"`
+	Standalone  bool   `json:"standalone"`
 }
 
 func (q *Queries) InsertSessionMasking(ctx context.Context, arg InsertSessionMaskingParams) (int64, error) {
-	result, err := q.exec(ctx, q.insertSessionMaskingStmt, insertSessionMasking, arg.SessionID, arg.Placeholder, arg.Original)
+	result, err := q.exec(ctx, q.insertSessionMaskingStmt, insertSessionMasking,
+		arg.SessionID,
+		arg.Placeholder,
+		arg.Original,
+		arg.Standalone,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -45,7 +51,7 @@ func (q *Queries) InsertSessionMasking(ctx context.Context, arg InsertSessionMas
 }
 
 const listSessionMaskings = `-- name: ListSessionMaskings :many
-SELECT session_id, placeholder, original FROM session_maskings WHERE session_id = ?
+SELECT session_id, placeholder, original, standalone FROM session_maskings WHERE session_id = ?
 `
 
 func (q *Queries) ListSessionMaskings(ctx context.Context, sessionID string) ([]SessionMasking, error) {
@@ -57,7 +63,54 @@ func (q *Queries) ListSessionMaskings(ctx context.Context, sessionID string) ([]
 	items := []SessionMasking{}
 	for rows.Next() {
 		var i SessionMasking
-		if err := rows.Scan(&i.SessionID, &i.Placeholder, &i.Original); err != nil {
+		if err := rows.Scan(
+			&i.SessionID,
+			&i.Placeholder,
+			&i.Original,
+			&i.Standalone,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const requestMaskings = `-- name: RequestMaskings :many
+SELECT session_id, placeholder, original, standalone FROM session_maskings
+WHERE session_maskings.session_id = ?1 AND session_maskings.standalone = FALSE
+UNION ALL
+SELECT session_id, placeholder, original, standalone FROM session_maskings
+WHERE session_maskings.session_id = ?1 AND session_maskings.standalone = TRUE
+  AND original IN (SELECT value FROM json_each(CAST(?2 AS TEXT)))
+`
+
+type RequestMaskingsParams struct {
+	SessionID string `json:"session_id"`
+	Originals string `json:"originals"`
+}
+
+func (q *Queries) RequestMaskings(ctx context.Context, arg RequestMaskingsParams) ([]SessionMasking, error) {
+	rows, err := q.query(ctx, q.requestMaskingsStmt, requestMaskings, arg.SessionID, arg.Originals)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SessionMasking{}
+	for rows.Next() {
+		var i SessionMasking
+		if err := rows.Scan(
+			&i.SessionID,
+			&i.Placeholder,
+			&i.Original,
+			&i.Standalone,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

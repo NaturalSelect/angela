@@ -4,6 +4,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -34,6 +35,22 @@ func TestDataMaskingReload(t *testing.T) {
 	store.CycleDataMasking()
 	require.False(t, store.DataMaskingPolicy().EnabledFor(model))
 	wg.Wait()
+}
+
+func TestDataMaskingPolicyDuringReload(t *testing.T) {
+	t.Parallel()
+	store := NewTestStore(activeTestConfig())
+	store.Overrides().DataMasking = new(true)
+	store.writeMu.Lock()
+	defer store.writeMu.Unlock()
+	ready := make(chan DataMaskingPolicy, 1)
+	go func() { ready <- store.DataMaskingPolicy() }()
+	select {
+	case policy := <-ready:
+		require.True(t, policy.EnabledFor(SelectedModel{}))
+	case <-time.After(time.Second):
+		t.Fatal("policy read blocked on config reload")
+	}
 }
 
 func TestDataMaskingPolicy(t *testing.T) {

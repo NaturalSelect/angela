@@ -2,9 +2,11 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -84,6 +86,37 @@ func TestMaskingChildSession(t *testing.T) {
 	rows, err = q.ListSessionMaskings(ctx, child.ID)
 	require.NoError(t, err)
 	require.Empty(t, rows)
+}
+
+func TestMaskingImageReload(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
+	t.Setenv("TEST_IMAGE_KEY", "dummy")
+	writeConfig := func(id string, masking bool) {
+		t.Helper()
+		raw := fmt.Sprintf(`{
+			"providers": {%[1]q: {"base_url":"http://localhost", "api_key":"$TEST_IMAGE_KEY", "data_masking":%[2]t, "models":[{"id":%[1]q}]}},
+			"slots": {"image": {"provider":%[1]q, "model":%[1]q}}
+		}`, id, masking)
+		require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(raw), 0o600))
+	}
+	writeConfig("original", false)
+	store, err := config.Load(t.TempDir(), t.TempDir(), false)
+	require.NoError(t, err)
+	coord := &coordinator{cfg: store}
+	current := coord.newImageClient(nil)
+	writeConfig("replacement", true)
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	client, err := current(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "original", client.Model())
+	_, masked := client.(maskingImageClient)
+	require.False(t, masked)
+	next, err := coord.newImageClient(nil)(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "replacement", next.Model())
+	require.IsType(t, maskingImageClient{}, next)
 }
 
 func TestMaskingImageRequests(t *testing.T) {

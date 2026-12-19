@@ -19,6 +19,8 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 )
 
+const remoteDraftLimit = 64 << 10
+
 type remoteState struct {
 	generation uint64
 	seq        uint64
@@ -107,6 +109,7 @@ func (m *UI) remoteScreen() remote.Screen {
 	s := remote.Screen{
 		Page: "landing", Width: m.width, Height: m.height, SessionID: m.currentSessionID(),
 		Focus: "none", PermissionMode: m.permissionModeCached().String(), Sandbox: m.sandboxActive, Busy: m.isSessionBusy(),
+		SupportsImages: m.currentModelSupportsImages(),
 	}
 	if m.state == uiChat {
 		s.Page = "chat"
@@ -133,8 +136,13 @@ func (m *UI) projectRemote(full bool, panel remote.Panel, draft string) remote.C
 		r.screen = screen
 		delta.Screen = &screen
 	}
-	editor := remote.Editor{Draft: draft, Line: m.textarea.Line(), Column: m.textarea.Column()}
-	if full || r.editor != editor {
+	atts := m.attachments.List()
+	names, _ := chat.RemoteAttachmentNames(atts, remoteDraftLimit)
+	editor := remote.Editor{
+		Draft: draft, Line: m.textarea.Line(), Column: m.textarea.Column(),
+		ShellMode: m.bangMode, AttachmentCount: len(atts), Attachments: names,
+	}
+	if full || !reflect.DeepEqual(r.editor, editor) {
 		r.editor = editor
 		delta.Editor = &editor
 	}
@@ -189,7 +197,7 @@ func (m *UI) publishRemoteEvent(msg tea.Msg) {
 		var draft string
 		if safe {
 			draft = m.textarea.Value()
-			safe = len(draft) <= 64<<10
+			safe = len(draft) <= remoteDraftLimit
 		}
 		switch {
 		case !safe:

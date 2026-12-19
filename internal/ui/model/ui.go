@@ -121,6 +121,7 @@ type shellResultMsg struct {
 	Command   string
 	Output    string
 	ExitCode  int
+	Err       error
 }
 
 // shellStreamMsg carries incremental output from a streaming shell command.
@@ -2076,7 +2077,7 @@ func (m *UI) isAgentBusy() bool {
 // branch itself read as working once its own turn has stopped. Like
 // isAgentBusy it only reads the memoized state.
 func (m *UI) isSessionBusy() bool {
-	if m.bangCancel != nil {
+	if m.shellForCurrentSession() {
 		return true
 	}
 	return m.sessionBusyCache.val

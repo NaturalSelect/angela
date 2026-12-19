@@ -8,6 +8,7 @@ import {
   ImagePlus,
   Keyboard,
   SendHorizontal,
+  Terminal,
 } from 'lucide-react'
 import { committedText, keyboardInput } from './keyboard'
 import type { Press, Send, View } from './protocol'
@@ -30,7 +31,8 @@ function activeText({ screen, editor, panel }: View) {
     }
   const lines = editor.draft.split('\n')
   const cursor = lines.slice(0, editor.line).reduce((n, line) => n + [...line].length + 1, editor.column)
-  return { text: editor.draft, cursor, hint: 'Message Angela or type / for commands' }
+  const hint = editor.shell_mode ? 'Enter a shell command' : 'Message Angela or type / for commands'
+  return { text: editor.draft, cursor, hint }
 }
 
 export function Composer({ view, send, press }: { view: View; send: Send; press: Press }) {
@@ -44,8 +46,27 @@ export function Composer({ view, send, press }: { view: View; send: Send; press:
   const { text, cursor, hint } = activeText(view)
   const chars = [...text]
   const editor = screen.focus === 'editor'
+  const shell = editor && view.editor.shell_mode
   const browsing = screen.focus === 'chat'
+  const { attachment_count: count, attachments = [] } = view.editor
+  const imageUnavailable = shell
+    ? 'Images can only be attached to messages.'
+    : screen.supports_images
+      ? ''
+      : 'This model does not support images.'
 
+  const focusedField = panel.fields?.findIndex((f) => f.focused) ?? -1
+  const question = panel.id === 'question' ? panel.title : undefined
+  useLayoutEffect(() => {
+    // NOTE: Keep the mobile keyboard open but discard commits for the previous input.
+    composing.current = false
+    setComposition('')
+    field.current!.value = sentinel
+    setError('')
+  }, [screen.session_id, screen.focus, panel.id, panel.request_id, focusedField, question, shell])
+  useEffect(() => {
+    setError('')
+  }, [imageUnavailable])
   useEffect(() => {
     setKeys(!!panel.id || screen.focus === 'chat')
   }, [panel.id, screen.focus])
@@ -89,6 +110,7 @@ export function Composer({ view, send, press }: { view: View; send: Send; press:
     send(paste ? { kind: 'paste', payload: { text: value } } : committedText(value))
   }
   function image(file: File) {
+    if (imageUnavailable) return setError(imageUnavailable)
     if (file.type !== 'image/png' || file.size > maxPaste) return setError('Choose a PNG up to 5 MiB.')
     const reader = new FileReader()
     reader.onload = () => {
@@ -102,6 +124,17 @@ export function Composer({ view, send, press }: { view: View; send: Send; press:
   const enter = panel.options?.[panel.selected]?.label
   return (
     <div className="composer">
+      {shell && (
+        <small className="shell-mode">
+          <Terminal /> Shell command
+        </small>
+      )}
+      {editor && !shell && count > 0 && (
+        <small className="attachments" role="status">
+          Attachments ({count}): {attachments.join(', ')}
+          {count > attachments.length && '…'}
+        </small>
+      )}
       {error && <p role="alert">{error}</p>}
       <div className="capture">
         <div className="draft">
@@ -114,31 +147,37 @@ export function Composer({ view, send, press }: { view: View; send: Send; press:
         <textarea
           ref={field}
           aria-label="Terminal input"
-          aria-description={text || hint}
+          aria-description={shell ? `Shell command: ${text || hint}` : text || hint}
           defaultValue={sentinel}
           autoCapitalize="off"
           autoCorrect="off"
           autoComplete="off"
           spellCheck={false}
-          enterKeyHint={editor ? 'send' : 'enter'}
+          enterKeyHint={shell ? 'go' : editor ? 'send' : 'enter'}
           onClick={(e) => e.currentTarget.setSelectionRange(1, 1)}
           onKeyDown={onKey}
           onKeyUp={onKey}
           onCompositionStart={() => {
             composing.current = true
           }}
-          onCompositionUpdate={(e) => setComposition(e.data)}
+          onCompositionUpdate={(e) => {
+            if (composing.current) setComposition(e.data)
+          }}
           onCompositionEnd={(e) => {
+            e.currentTarget.value = sentinel
+            if (!composing.current) return
             composing.current = false
             setComposition('')
             inputText(e.data)
-            e.currentTarget.value = sentinel
           }}
           onInput={(e) => {
             const event = e.nativeEvent as InputEvent
             if (event.isComposing || composing.current) return
             if (event.inputType === 'deleteContentBackward') press('backspace')
-            else if (event.inputType !== 'insertFromComposition')
+            else if (
+              event.inputType !== 'insertFromComposition' &&
+              event.inputType !== 'insertCompositionText'
+            )
               inputText(e.currentTarget.value.replace(sentinel, ''))
             e.currentTarget.value = sentinel
           }}
@@ -159,12 +198,17 @@ export function Composer({ view, send, press }: { view: View; send: Send; press:
         >
           <Keyboard />
         </button>
-        {editor && (
-          <label className="button" title="Attach PNG">
+        {editor && !shell && (
+          <label
+            className="button"
+            title={imageUnavailable || 'Attach PNG'}
+            aria-disabled={!!imageUnavailable}
+          >
             <ImagePlus />
             <input
               type="file"
               aria-label="Attach PNG"
+              disabled={!!imageUnavailable}
               accept="image/png"
               onChange={(e) => {
                 if (e.target.files?.[0]) image(e.target.files[0])
@@ -182,7 +226,11 @@ export function Composer({ view, send, press }: { view: View; send: Send; press:
           </span>
         )}
         <button className="primary" onClick={() => press('enter')}>
-          {editor ? (
+          {shell ? (
+            <>
+              <Terminal /> Run
+            </>
+          ) : editor ? (
             <>
               <SendHorizontal /> Send
             </>

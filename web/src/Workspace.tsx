@@ -1,4 +1,4 @@
-import { memo, useCallback, useLayoutEffect, useRef } from 'react'
+import { memo, useCallback, useImperativeHandle, useLayoutEffect, useRef, type Ref } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -68,13 +68,32 @@ const Message = memo(function Message({ item, selected }: { item: Item; selected
 
 function TerminalPanel({ panel, press }: { panel: Panel; press: Press }) {
   const current = useRef<HTMLButtonElement>(null)
+  const { selected, options = [] } = panel
+  const moving = useRef<{ destination: string; latest: string } | null>(null)
+
+  // NOTE: The terminal can slide the visible window while moving the selection.
+  const rows = options.map((option) => option.id || option.label)
+
   useLayoutEffect(() => {
     current.current?.scrollIntoView({ block: 'nearest' })
+    const move = moving.current
+    if (!move) return
+    if (rows[selected] !== move.destination && rows.includes(move.destination)) return
+    moving.current = null
+    if (rows[selected] !== move.destination || move.latest === move.destination) return
+    const next = rows.indexOf(move.latest)
+    if (next >= 0 && !options[next].disabled) choose(next)
   }, [panel])
 
   function choose(index: number) {
-    const { selected, options } = panel
-    if (!options?.[selected] || selected === index) return
+    if (!options[selected]) return
+    const destination = rows[index]
+    if (moving.current) {
+      moving.current.latest = destination
+      return
+    }
+    if (selected === index) return
+    moving.current = { destination, latest: destination }
     const horizontal = panel.id === 'permissions' || (options[0].id === 'yes' && options[1]?.id === 'no')
     const step = index > selected ? 1 : -1
     const key = horizontal ? (step > 0 ? 'right' : 'left') : step > 0 ? 'down' : 'up'
@@ -99,12 +118,12 @@ function TerminalPanel({ panel, press }: { panel: Panel; press: Press }) {
           <strong>{field.value}</strong>
         </div>
       ))}
-      {panel.options?.map((option, i) => (
+      {options.map((option, i) => (
         <button
           key={i}
           disabled={option.disabled}
-          ref={i === panel.selected ? current : null}
-          aria-current={i === panel.selected}
+          ref={i === selected ? current : null}
+          aria-current={i === selected}
           onClick={() => choose(i)}
         >
           <span>
@@ -118,15 +137,38 @@ function TerminalPanel({ panel, press }: { panel: Panel; press: Press }) {
   )
 }
 
-function Chat({ view, wheel }: { view: View; wheel: (direction: 'up' | 'down') => void }) {
+function Chat({
+  view,
+  wheel,
+  ref,
+}: {
+  view: View
+  wheel: (direction: 'up' | 'down') => void
+  ref: Ref<() => void>
+}) {
   const log = useRef<HTMLDivElement>(null)
   const { viewport, screen } = view
   const following = useRef(true)
   const lastWheel = useRef(0)
-  useLayoutEffect(() => {
+  function scrollToLatest() {
+    following.current = true
     const el = log.current!
-    if (viewport.follow && following.current) el.scrollTop = el.scrollHeight
-    else if (!viewport.follow) el.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
+    el.scrollTop = el.scrollHeight
+  }
+  useImperativeHandle(ref, () => scrollToLatest, [])
+  useLayoutEffect(() => {
+    if (!viewport.follow) return
+    // NOTE: The keypad and attachments can resize the log without a new viewport.
+    const observer = new ResizeObserver(() => {
+      if (following.current) scrollToLatest()
+    })
+    observer.observe(log.current!)
+    return () => observer.disconnect()
+  }, [viewport.follow])
+  useLayoutEffect(() => {
+    if (viewport.follow && following.current) scrollToLatest()
+    else if (!viewport.follow)
+      log.current!.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
   }, [viewport])
 
   return (
@@ -169,6 +211,7 @@ function Chat({ view, wheel }: { view: View; wheel: (direction: 'up' | 'down') =
 export function Workspace({ host, view, send }: { host: string; view: View; send: Send }) {
   const { screen, panel } = view
   const modal = !!panel.id && screen.focus !== 'chat'
+  const followLatest = useRef<() => void>(null)
   const press = useCallback<Press>((key, mods) => send({ kind: 'key', payload: { key, ...mods } }), [send])
   const wheel = (button: 'up' | 'down') =>
     send({
@@ -240,7 +283,13 @@ export function Workspace({ host, view, send }: { host: string; view: View; send
                 <ArrowDown />
               </button>
               {screen.focus === 'chat' && (
-                <button title="Follow latest" onClick={() => press('end', { ctrl: true })}>
+                <button
+                  title="Follow latest"
+                  onClick={() => {
+                    followLatest.current?.()
+                    press('end', { ctrl: true })
+                  }}
+                >
                   <ChevronsDown />
                 </button>
               )}
@@ -248,9 +297,13 @@ export function Workspace({ host, view, send }: { host: string; view: View; send
           )}
         </div>
         {modal ? (
-          <TerminalPanel key={panel.request_id || panel.id} panel={panel} press={press} />
+          <TerminalPanel
+            key={`${screen.session_id}:${panel.id}:${panel.request_id ?? ''}`}
+            panel={panel}
+            press={press}
+          />
         ) : (
-          <Chat key={screen.session_id} view={view} wheel={wheel} />
+          <Chat key={screen.session_id} ref={followLatest} view={view} wheel={wheel} />
         )}
         <Composer view={view} send={send} press={press} />
       </div>

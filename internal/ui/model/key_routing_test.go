@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"sync"
@@ -648,6 +649,123 @@ func TestLandingInputStartsSession(t *testing.T) {
 		}
 	})
 
+	queuedShells := func(t *testing.T) (*UI, *MockWorkspace, tea.Cmd) {
+		t.Helper()
+		m, ws := landing(t)
+		ws.EXPECT().CreateSession(gomock.Any(), "New Session").Return(session.Session{ID: "new"}, nil)
+		ws.EXPECT().SetCurrentSession(gomock.Any(), "new").Return(nil)
+		ws.EXPECT().ListUserMessages(gomock.Any(), "new").Return(nil, nil).AnyTimes()
+		submit := func(command string) tea.Cmd {
+			m.handleKeyPressMsg(keyMsg("!"))
+			m.textarea.SetValue(command)
+			return m.handleKeyPressMsg(keyMsg("enter"))
+		}
+		create := submit("first")
+		require.Nil(t, submit("second"))
+		require.False(t, m.hasSession())
+		_, cmd := m.Update(create())
+		require.Equal(t, 1, m.chat.Len(), "only the running command has a pending item")
+		return m, ws, cmd
+	}
+
+	oneResult := func(t *testing.T, msgs []tea.Msg) shellResultMsg {
+		t.Helper()
+		var results []shellResultMsg
+		for _, msg := range msgs {
+			if result, ok := msg.(shellResultMsg); ok {
+				results = append(results, result)
+			}
+		}
+		require.Len(t, results, 1)
+		return results[0]
+	}
+
+	t.Run("shells submitted before and after creation run one at a time", func(t *testing.T) {
+		t.Parallel()
+		m, ws, cmd := queuedShells(t)
+		require.Nil(t, m.submitInput(sessionInput{command: "third"}))
+		for i, command := range []string{"first", "second", "third"} {
+			ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", command, gomock.Any(), gomock.Not(nil), i == 0).
+				DoAndReturn(func(ctx context.Context, _, _ string, _ int, progress func(string), _ bool) (workspace.ShellCommandResponse, error) {
+					progress("streaming")
+					return workspace.ShellCommandResponse{Output: "done"}, ctx.Err()
+				})
+			require.Equal(t, i+1, m.chat.Len())
+			require.True(t, m.isSessionBusy())
+			msgs := runInputBatch(cmd)
+			result := oneResult(t, msgs)
+			require.Equal(t, command, result.Command)
+			require.Zero(t, result.ExitCode)
+			for _, msg := range msgs {
+				if chunk, ok := msg.(shellStreamMsg); ok {
+					m.Update(chunk)
+				}
+			}
+			item := m.chat.MessageItem(result.PendingID)
+			require.Contains(t, item.Render(80), "streaming")
+			_, cmd = m.Update(result)
+			require.Contains(t, item.Render(80), "done")
+		}
+		require.False(t, m.isAgentBusy())
+		require.False(t, m.isSessionBusy())
+	})
+
+	t.Run("cancel stops the batch and waits for the running shell to finish", func(t *testing.T) {
+		t.Parallel()
+		m, ws, cmd := queuedShells(t)
+		m.agentReady = false
+		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
+			Return(workspace.ShellCommandResponse{}, nil)
+		m.handleKeyPressMsg(keyMsg("esc"))
+		m.handleKeyPressMsg(keyMsg("esc"))
+		require.True(t, m.isSessionBusy())
+		require.Nil(t, m.submitInput(sessionInput{command: "after cancel"}))
+		result := oneResult(t, runInputBatch(cmd))
+		require.Equal(t, 130, result.ExitCode)
+		require.NoError(t, result.Err)
+		_, cmd = m.Update(result)
+		require.Contains(t, m.chat.MessageItem(result.PendingID).Render(80), "exit 130")
+		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "after cancel", gomock.Any(), gomock.Not(nil), false).
+			Return(workspace.ShellCommandResponse{}, nil)
+		m.Update(oneResult(t, runInputBatch(cmd)))
+		require.False(t, m.isSessionBusy())
+	})
+
+	t.Run("shell failure completes the item and advances the queue", func(t *testing.T) {
+		t.Parallel()
+		m, ws, cmd := queuedShells(t)
+		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
+			Return(workspace.ShellCommandResponse{}, errors.New("spawn failed"))
+		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "second", gomock.Any(), gomock.Not(nil), false).
+			Return(workspace.ShellCommandResponse{}, nil)
+		failed := oneResult(t, runInputBatch(cmd))
+		_, cmd = m.Update(failed)
+		require.Contains(t, m.chat.MessageItem(failed.PendingID).Render(80), "exit 1")
+		require.True(t, m.isSessionBusy())
+		msgs := runInputBatch(cmd)
+		require.Contains(t, msgs, util.NewErrorMsg(errors.New("shell: spawn failed")))
+		m.Update(oneResult(t, msgs))
+		require.False(t, m.isSessionBusy())
+	})
+
+	t.Run("a session switch cannot redirect queued shells or their output", func(t *testing.T) {
+		t.Parallel()
+		m, ws, cmd := queuedShells(t)
+		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
+			Return(workspace.ShellCommandResponse{Output: "old output"}, nil)
+		first := oneResult(t, runInputBatch(cmd))
+		m.session = &session.Session{ID: "other"}
+		m.chat.ClearMessages()
+		require.False(t, m.isSessionBusy())
+		require.Nil(t, m.submitInput(sessionInput{command: "other command"}))
+		_, cmd = m.Update(first)
+		require.Equal(t, 1, m.chat.Len())
+		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "other", "other command", gomock.Any(), gomock.Not(nil), false).
+			Return(workspace.ShellCommandResponse{}, nil)
+		m.Update(oneResult(t, runInputBatch(cmd)))
+		require.False(t, m.isSessionBusy())
+	})
+
 	t.Run("creation failure never executes the command", func(t *testing.T) {
 		t.Parallel()
 		m, ws := landing(t)
@@ -664,7 +782,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		require.Zero(t, m.chat.Len())
 	})
 
-	t.Run("a prompt and its attachment still start an agent turn", func(t *testing.T) {
+	t.Run("a prompt with an attachment and a shell start independently", func(t *testing.T) {
 		t.Parallel()
 		m, ws := landing(t)
 		att := message.Attachment{FileName: "note.txt", MimeType: "text/plain", Content: []byte("test")}
@@ -673,9 +791,14 @@ func TestLandingInputStartsSession(t *testing.T) {
 		ws.EXPECT().SetCurrentSession(gomock.Any(), "new").Return(nil)
 		ws.EXPECT().ListUserMessages(gomock.Any(), "new").Return(nil, nil)
 		ws.EXPECT().AgentRun(gomock.Any(), "new", "read this", att).Return(nil)
+		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "pwd", gomock.Any(), gomock.Not(nil), false).
+			Return(workspace.ShellCommandResponse{}, nil)
 		cmd := m.sendMessage("read this", att)
+		require.Nil(t, m.submitInput(sessionInput{command: "pwd"}))
 		_, cmd = m.Update(cmd())
-		require.Contains(t, runInputBatch(cmd), agentRunSubmittedMsg{})
+		msgs := runInputBatch(cmd)
+		require.Contains(t, msgs, agentRunSubmittedMsg{})
+		m.Update(oneResult(t, msgs))
 		require.Equal(t, "new", m.currentSessionID())
 	})
 }

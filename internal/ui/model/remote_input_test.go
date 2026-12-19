@@ -183,12 +183,28 @@ func TestRemoteEditorParity(t *testing.T) {
 	require.Equal(t, "输入法\none\ntwo?", m.textarea.Value())
 }
 
+func TestRemoteEditorShellMode(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	m.promptHistory.messages = []string{"!pwd"}
+	m.historyReset()
+	r := startControl(t, m)
+	require.False(t, r.attach().Editor.ShellMode)
+	require.True(t, r.key("!").Editor.ShellMode)
+	require.False(t, r.key("backspace").Editor.ShellMode)
+	recalled := r.key("up").Editor
+	require.Equal(t, "pwd", recalled.Draft)
+	require.True(t, recalled.ShellMode)
+	require.Equal(t, recalled, r.attach().Editor)
+	require.False(t, r.key("esc").Editor.ShellMode)
+}
+
 func TestRemotePasteUsesClientClipboard(t *testing.T) {
 	pinTTLs(t)
 	m, _ := remoteUI(t)
 	m.agentActive.CatwalkCfg.SupportsImages = true
 	r := startControl(t, m)
-	r.attach()
+	require.True(t, r.attach().Screen.SupportsImages)
 	for _, p := range []remote.Controls{
 		{Key: "v", Ctrl: true},
 		{Key: "v", Super: true},
@@ -214,11 +230,17 @@ func TestRemotePasteUsesClientClipboard(t *testing.T) {
 	require.NoError(t, png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1))))
 	imagePaste := remote.Input{Kind: "paste", Payload: remote.Controls{PNG: buf.Bytes()}}
 	r.apply(imagePaste)
-	require.Nil(t, r.receive("paste").Input)
+	added := r.receive("paste")
+	require.Nil(t, added.Input)
+	require.Equal(t, []string{"paste_1.png"}, added.Editor.Attachments)
+	require.Equal(t, 1, added.Editor.AttachmentCount)
+	require.Equal(t, added.Editor, r.attach().Editor)
 	require.Equal(t, []message.Attachment{{FileName: "paste_1.png", FilePath: "paste_1.png", MimeType: "image/png", Content: buf.Bytes()}}, m.attachments.List())
 	m.agentActive.CatwalkCfg.SupportsImages = false
 	r.apply(imagePaste)
-	r.receive("paste")
+	rejected := r.receive("paste")
+	require.False(t, rejected.Screen.SupportsImages)
+	require.Nil(t, rejected.Editor)
 	require.Len(t, m.attachments.List(), 1)
 }
 
@@ -231,5 +253,16 @@ func TestRemoteLargePaste(t *testing.T) {
 	cmd := r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: text}})
 	require.Nil(t, r.receive("paste").Input)
 	require.NotNil(t, cmd)
-	require.Equal(t, m.handlePasteMsg(tea.PasteMsg{Content: text})(), cmd())
+	attachment := cmd().(message.Attachment)
+	require.Equal(t, m.handlePasteMsg(tea.PasteMsg{Content: text})(), attachment)
+	m.Update(attachment)
+	require.Equal(t, []string{"paste_1.txt"}, r.receive("result").Editor.Attachments)
+	m.Update(message.Attachment{FileName: `C:\local\note.txt`, Content: []byte("not shared")})
+	draft := r.receive("result").Editor
+	require.Equal(t, []string{"paste_1.txt", "note.txt"}, draft.Attachments)
+	require.Equal(t, 2, draft.AttachmentCount)
+	m.attachments.Reset()
+	cleared := r.key("a").Editor
+	require.Empty(t, cleared.Attachments)
+	require.Zero(t, cleared.AttachmentCount)
 }

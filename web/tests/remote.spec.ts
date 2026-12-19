@@ -13,10 +13,11 @@ const screen: Screen = {
   permission_mode: 'manual',
   sandbox: false,
   busy: false,
+  supports_images: false,
 }
 const snapshot = {
   screen,
-  editor: { draft: '', line: 0, column: 0 },
+  editor: { draft: '', line: 0, column: 0, shell_mode: false, attachment_count: 0 },
   panel: { id: '', selected: 0, cursor: 0 },
   viewport: { follow: true, selected: '', offset: 0, ids: null },
 }
@@ -136,6 +137,36 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     publish('snapshot', snapshot)
     await expect(page.getByText('Connected', { exact: true })).toBeVisible()
     const field = page.getByLabel('Terminal input')
+    await test.step('only shell drafts offer Run instead of Send', async () => {
+      const draft = { ...snapshot.editor, draft: 'pwd' }
+      publish('key', { editor: { ...draft, shell_mode: true } })
+      await expect(page.getByText('Shell command', { exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toHaveCount(0)
+      publish('key', { editor: draft })
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
+      await expect(page.getByText('Shell command', { exact: true })).toHaveCount(0)
+      publish('key', { editor: snapshot.editor })
+    })
+    await test.step('the host controls image support and pending attachments', async () => {
+      const picker = page.getByLabel('Attach PNG')
+      await expect(picker).toBeDisabled()
+      await field.evaluate((el) => {
+        const data = new DataTransfer()
+        data.items.add(new File([], 'example.png', { type: 'image/png' }))
+        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }))
+      })
+      await expect(page.getByRole('alert')).toContainText('does not support images')
+      publish('result', { screen: { ...screen, supports_images: true } })
+      await expect(picker).toBeEnabled()
+      await expect(page.getByRole('alert')).toHaveCount(0)
+      publish('paste', {
+        editor: { ...snapshot.editor, attachments: ['paste_1.png', 'note.txt'], attachment_count: 2 },
+      })
+      await expect(page.locator('.attachments')).toHaveText('Attachments (2): paste_1.png, note.txt')
+      publish('result', { screen, editor: snapshot.editor })
+      await expect(page.locator('.attachments')).toHaveCount(0)
+    })
     const typing = page.keyboard.type('/sandbox')
     let filter = ''
     for (const key of '/sandbox') {
@@ -160,11 +191,21 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     publish('result', { panel: snapshot.panel, screen })
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
     const options = Array.from({ length: 64 }, (_, i) => ({ label: `Session ${i}` }))
-    publish('application', {
-      screen: { ...screen, focus: 'dialog' },
-      panel: { id: 'session', title: 'Sessions', selected: 0, options },
+    const sessions = { id: 'session', title: 'Sessions', selected: 0, options }
+    publish('application', { screen: { ...screen, focus: 'dialog' }, panel: sessions })
+    await test.step('rapid selection changes wait for the host and keep only the last target', async () => {
+      for (const i of [1, 5, 2]) await page.getByText(`Session ${i}`, { exact: true }).click()
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'down' } })
+      publish('key', { panel: { ...sessions, selected: 1 } })
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'down' } })
+      publish('key', { panel: { ...sessions, selected: 2 } })
+      await expect(page.locator('.chosen')).toHaveText('Session 2')
+      await page.getByRole('button', { name: 'Enter', exact: true }).click()
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'enter' } })
+      publish('key', { panel: sessions })
+      await expect(page.locator('.chosen')).toHaveText('Session 0')
     })
-    await page.getByText('Session 63', { exact: true }).click()
+    await page.getByText('Session 63', { exact: true }).dblclick()
     for (let i = 1; i < options.length; i++) {
       expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'down' } })
     }
@@ -186,10 +227,15 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'tab', shift: true } })
     await page.getByRole('button', { name: /Sessions/ }).click()
     expect(await next()).toMatchObject({ kind: 'key', payload: { key: 's', ctrl: true } })
+    await field.evaluate((el) => {
+      el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      el.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'ni', bubbles: true }))
+    })
+    await expect(page.locator('.composing')).toHaveText('ni')
     const chatScreen = { ...screen, page: 'chat', session_id: 'new' }
     publish('session', {
       screen: chatScreen,
-      editor: { draft: 'local draft', line: 0, column: 5 },
+      editor: { ...snapshot.editor, draft: 'local draft', column: 5 },
       viewport: {
         ...snapshot.viewport,
         ids: ['a', 'b', 'c', 'd'],
@@ -203,7 +249,43 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     })
     await expect(page.locator('article strong')).toHaveText('Reply')
     await expect(page.locator('article img')).toHaveCount(0)
-    await expect(page.locator('.draft')).toHaveText('local draft')
+    await test.step('ignore an old composition after changing sessions and accept a new one', async () => {
+      await expect(page.locator('.draft')).toHaveText('local draft')
+      await field.evaluate((el) => {
+        el.dispatchEvent(new CompositionEvent('compositionend', { data: '你', bubbles: true }))
+        el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        el.dispatchEvent(new CompositionEvent('compositionend', { data: '好', bubbles: true }))
+      })
+      expect(await next()).toMatchObject({ kind: 'key', payload: { text: '好' } })
+    })
+    await test.step('Follow latest restores local scrolling even if the terminal is at the bottom', async () => {
+      publish('key', { screen: { ...chatScreen, focus: 'chat' } })
+      const follow = page.getByTitle('Follow latest')
+      await expect(follow).toBeVisible()
+      const log = page.locator('.log')
+      const remaining = () => log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
+      await expect.poll(remaining).toBeLessThan(4)
+      await log.evaluate(
+        (el) =>
+          new Promise<void>((resolve) => {
+            el.addEventListener('scroll', () => resolve(), { once: true })
+            el.scrollTop = 0
+          }),
+      )
+      expect(await remaining()).toBeGreaterThan(100)
+      await follow.click()
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'end', ctrl: true } })
+      await expect.poll(remaining).toBeLessThan(4)
+      publish('message', {
+        viewport: {
+          ...snapshot.viewport,
+          ids: ['c', 'd', 'e'],
+          items: [{ id: 'e', role: 'user', text: 'Latest' }],
+        },
+      })
+      await expect(page.getByText('Latest', { exact: true })).toBeInViewport()
+      await expect.poll(remaining).toBeLessThan(4)
+    })
     await page.getByLabel('Scroll terminal up').click()
     expect(await next()).toMatchObject({ kind: 'wheel', payload: { x: 48, y: 15, button: 'up' } })
     const approval = {

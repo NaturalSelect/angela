@@ -56,6 +56,25 @@ func RemoteID(item MessageItem) string {
 	return id
 }
 
+const remoteAttachmentLimit = 32
+
+func remoteAttachmentName(path string, budget int) string {
+	name := path[strings.LastIndexAny(path, `/\`)+1:]
+	return remoteText(name, min(256, budget))
+}
+
+func RemoteAttachmentNames(atts []message.Attachment, budget int) ([]string, int) {
+	var names []string
+	for _, a := range atts[:min(remoteAttachmentLimit, len(atts))] {
+		name := remoteAttachmentName(cmp.Or(a.FileName, a.FilePath), budget)
+		if name != "" {
+			names = append(names, name)
+			budget -= len(name)
+		}
+	}
+	return names, budget
+}
+
 func RemoteItem(item MessageItem, budget int) remote.ChatItem {
 	id := RemoteID(item)
 	if id == "" {
@@ -63,14 +82,6 @@ func RemoteItem(item MessageItem, budget int) remote.ChatItem {
 	}
 	out := remote.ChatItem{ID: id, Version: item.Version()}
 	budget = min(budget, 32<<10)
-	addAttachment := func(path string) {
-		name := path[strings.LastIndexAny(path, `/\`)+1:]
-		name = remoteText(name, min(256, budget))
-		if name != "" {
-			out.Attachments = append(out.Attachments, name)
-			budget -= len(name)
-		}
-	}
 	var text string
 	switch m := item.(type) {
 	case *UserMessageItem:
@@ -80,19 +91,20 @@ func RemoteItem(item MessageItem, budget int) remote.ChatItem {
 			text = request
 		}
 		for _, part := range m.message.Parts {
-			if len(out.Attachments) >= 32 || budget <= 0 {
+			if len(out.Attachments) >= remoteAttachmentLimit || budget <= 0 {
 				break
 			}
 			if a, ok := part.(message.BinaryContent); ok {
-				addAttachment(a.Path)
+				if name := remoteAttachmentName(a.Path, budget); name != "" {
+					out.Attachments = append(out.Attachments, name)
+					budget -= len(name)
+				}
 			}
 		}
 	case *QueuedMessageItem:
 		out.Role, out.Status = "user", "queued"
 		text = m.prompt
-		for _, a := range m.atts[:min(32, len(m.atts))] {
-			addAttachment(cmp.Or(a.FileName, a.FilePath))
-		}
+		out.Attachments, budget = RemoteAttachmentNames(m.atts, budget)
 	case *AssistantMessageItem:
 		out.Role = "assistant"
 		if m.summaryFolded {

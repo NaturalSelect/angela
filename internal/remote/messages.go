@@ -21,12 +21,16 @@ type Screen struct {
 	PermissionMode string `json:"permission_mode"`
 	Sandbox        bool   `json:"sandbox"`
 	Busy           bool   `json:"busy"`
+	SupportsImages bool   `json:"supports_images"`
 }
 
 type Editor struct {
-	Draft  string `json:"draft"`
-	Line   int    `json:"line"`
-	Column int    `json:"column"`
+	Draft           string   `json:"draft"`
+	Line            int      `json:"line"`
+	Column          int      `json:"column"`
+	ShellMode       bool     `json:"shell_mode"`
+	AttachmentCount int      `json:"attachment_count"`
+	Attachments     []string `json:"attachments,omitempty"`
 }
 
 type Event struct {
@@ -169,7 +173,7 @@ func (e Event) weight() int {
 		n += len(s.SessionID) + len(s.Page) + len(s.Focus) + len(s.PermissionMode)
 	}
 	if d := p.Editor; d != nil {
-		n += len(d.Draft)
+		n += len(d.Draft) + attachmentWeight(d.Attachments)
 	}
 	if i := p.Input; i != nil {
 		n += len(i.Key) + len(i.Text) + len(i.Button) + len(i.PNG)
@@ -181,9 +185,7 @@ func (e Event) weight() int {
 		}
 		for _, item := range v.Items {
 			n += 128 + len(item.ID) + len(item.Role) + len(item.Text) + len(item.Tool) + len(item.Status)
-			for _, a := range item.Attachments {
-				n += 16 + len(a)
-			}
+			n += attachmentWeight(item.Attachments)
 		}
 	}
 	if d := p.Panel; d != nil {
@@ -194,6 +196,14 @@ func (e Event) weight() int {
 		for _, f := range d.Fields {
 			n += 48 + len(f.Label) + len(f.Value)
 		}
+	}
+	return n
+}
+
+func attachmentWeight(names []string) int {
+	n := 0
+	for _, name := range names {
+		n += 16 + len(name)
 	}
 	return n
 }

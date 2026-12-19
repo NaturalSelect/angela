@@ -24,11 +24,20 @@ type bangState struct {
 	bangMode     bool
 	bangWasEmpty bool // true when bang prompt became empty on last keystroke
 
-	// bangCancel cancels a running bang-mode shell command. Nil when no
-	// bang command is in progress. Set by runShellCommand, cleared by
-	// shellResultMsg. Checked by isAgentBusy and cancelAgent so that
-	// Escape works for bang commands the same way it does for agent runs.
+	// NOTE: The head owns cancellation until its result reaches Update.
+	bangQueue  []shellCommand
 	bangCancel context.CancelFunc
+}
+
+type shellCommand struct {
+	sessionID string
+	command   string
+	first     bool
+	pendingID string
+}
+
+func (m *UI) shellForCurrentSession() bool {
+	return len(m.bangQueue) > 0 && m.bangQueue[0].sessionID == m.currentSessionID()
 }
 
 // sendMessage sends a message with the given content and attachments.
@@ -92,7 +101,7 @@ func (m *UI) handleSessionCreated(msg sessionCreatedMsg) []tea.Cmd {
 
 func (m *UI) runInput(input sessionInput, first bool) tea.Cmd {
 	if input.command != "" {
-		return m.runShellCommand(input.command, first)
+		return m.enqueueShellCommand(input.command, first)
 	}
 	return m.runPrompt(input.prompt, input.attachments)
 }
@@ -142,14 +151,22 @@ func (m *UI) runPrompt(content string, attachments []message.Attachment) tea.Cmd
 	return tea.Batch(cmds...)
 }
 
-func (m *UI) runShellCommand(command string, first bool) tea.Cmd {
+func (m *UI) enqueueShellCommand(command string, first bool) tea.Cmd {
+	m.bangQueue = append(m.bangQueue, shellCommand{sessionID: m.session.ID, command: command, first: first})
+	if len(m.bangQueue) > 1 {
+		return nil
+	}
+	return m.startShellCommand()
+}
+
+func (m *UI) startShellCommand() tea.Cmd {
 	var cmds []tea.Cmd
 
-	sessionID := m.session.ID
+	run := m.bangQueue[0]
 	contentWidth := min(m.layout.main.Dx()-2, 120)
 
 	// Append a pending shell item immediately so the user sees feedback.
-	pendingItem := chat.NewPendingShellItem(m.com.Styles, command)
+	pendingItem := chat.NewPendingShellItem(m.com.Styles, run.command)
 	m.chat.AppendMessages(pendingItem)
 	if cmd := m.chat.ScrollToBottomAndAnimate(); cmd != nil {
 		cmds = append(cmds, cmd)
@@ -162,6 +179,7 @@ func (m *UI) runShellCommand(command string, first bool) tea.Cmd {
 	// to streamCh; a reader cmd converts them to shellStreamMsg values.
 	streamCh := make(chan string, 64)
 	pendingID := pendingItem.ID()
+	m.bangQueue[0].pendingID = pendingID
 
 	onProgress := func(chunk string) {
 		select {
@@ -183,24 +201,24 @@ func (m *UI) runShellCommand(command string, first bool) tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.bangCancel = cancel
 
+	ws := m.com.Workspace
 	cmds = append(cmds, func() tea.Msg {
-		resp, err := m.com.Workspace.AgentRunShellCommand(ctx, sessionID, command, contentWidth, onProgress, first)
-		close(streamCh)
-		if err != nil && !errors.Is(err, context.Canceled) {
-			return util.InfoMsg{
-				Type: util.InfoTypeError,
-				Msg:  fmt.Sprintf("shell: %v", err),
-			}
-		}
-		exitCode := resp.ExitCode
-		if errors.Is(err, context.Canceled) {
-			exitCode = 130 // conventional SIGINT exit code
+		defer close(streamCh)
+		resp, err := ws.AgentRunShellCommand(ctx, run.sessionID, run.command, contentWidth, onProgress, run.first)
+		// NOTE: The streaming runner may return nil error after cancellation.
+		switch {
+		case ctx.Err() != nil || errors.Is(err, context.Canceled):
+			resp.ExitCode = 130
+			err = nil
+		case err != nil && resp.ExitCode == 0:
+			resp.ExitCode = 1
 		}
 		return shellResultMsg{
 			PendingID: pendingID,
-			Command:   command,
+			Command:   run.command,
 			Output:    resp.Output,
-			ExitCode:  exitCode,
+			ExitCode:  resp.ExitCode,
+			Err:       err,
 		}
 	})
 	return tea.Batch(cmds...)
@@ -225,7 +243,7 @@ func (m *UI) cancelAgent() tea.Cmd {
 
 	// Gate on the memoized ready state: esc is a hot key and AgentIsReady
 	// may block.
-	if !m.agentReady {
+	if !m.agentReady && !m.shellForCurrentSession() {
 		return nil
 	}
 
@@ -233,10 +251,12 @@ func (m *UI) cancelAgent() tea.Cmd {
 		// Second escape press — actually cancel.
 		m.isCanceling = false
 
-		// Cancel a running bang command if one is in progress.
-		if m.bangCancel != nil {
+		if m.shellForCurrentSession() {
+			m.bangQueue = m.bangQueue[:1]
 			m.bangCancel()
-			m.bangCancel = nil
+			if !m.agentReady {
+				return nil
+			}
 		}
 
 		// NOTE: AgentCancel drops the backend queue, so the take must run
@@ -457,11 +477,39 @@ func (m *UI) handleShellStream(msg shellStreamMsg) []tea.Cmd {
 
 // handleShellResult handles shellResultMsg.
 func (m *UI) handleShellResult(msg shellResultMsg) []tea.Cmd {
+	if len(m.bangQueue) == 0 {
+		return m.finishShellItem(msg)
+	}
+	if m.bangQueue[0].pendingID != msg.PendingID {
+		return nil
+	}
+	m.bangCancel()
+	m.bangCancel = nil
+
 	var cmds []tea.Cmd
-	// Clear the bang cancel func — command is done.
-	if m.bangCancel != nil {
-		m.bangCancel()
-		m.bangCancel = nil
+	if m.shellForCurrentSession() {
+		cmds = m.finishShellItem(msg)
+	}
+	m.bangQueue = m.bangQueue[1:]
+	waiting := len(m.bangQueue)
+	for len(m.bangQueue) > 0 && !m.shellForCurrentSession() {
+		m.bangQueue = m.bangQueue[1:]
+	}
+	if len(m.bangQueue) < waiting {
+		cmds = append(cmds, util.ReportWarn("Session changed. Skipped queued shell commands from another session."))
+	}
+	if len(m.bangQueue) > 0 {
+		cmds = append(cmds, m.startShellCommand())
+	} else {
+		m.bangQueue = nil
+	}
+	return cmds
+}
+
+func (m *UI) finishShellItem(msg shellResultMsg) []tea.Cmd {
+	var cmds []tea.Cmd
+	if msg.Err != nil {
+		cmds = append(cmds, util.ReportError(fmt.Errorf("shell: %w", msg.Err)))
 	}
 	// Complete the pending shell item if it exists, otherwise create a new one.
 	completed := false

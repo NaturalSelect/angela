@@ -7,9 +7,17 @@ export type Screen = {
   permission_mode: string
   sandbox: boolean
   busy: boolean
+  supports_images: boolean
 }
 
-type Editor = { draft: string; line: number; column: number }
+type Editor = {
+  draft: string
+  line: number
+  column: number
+  shell_mode: boolean
+  attachment_count: number
+  attachments?: string[]
+}
 export type Item = {
   id: string
   role: string

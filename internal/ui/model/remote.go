@@ -14,6 +14,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/anim"
+	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 )
@@ -30,13 +31,54 @@ type remoteState struct {
 	chat       remoteChatCache
 }
 
+func (m *UI) applyRemoteChange(change dialog.RemoteChanged) tea.Cmd {
+	m.sharing.Apply(change)
+	m.header.sharing = change.Link != ""
+	cmd := m.hidePairing()
+	if change.Err != nil {
+		return cmd
+	}
+	m.dialog.CloseDialog(dialog.RemoteID)
+	if change.Link == "" {
+		return cmd
+	}
+	m.detailsOpen = false
+	m.chat.AppendMessages(chat.NewPairingItem(m.com.Styles, change.Link, change.QR))
+	return tea.Batch(cmd, m.chat.ScrollToBottomAndSelectLast())
+}
+
+func (m *UI) pairingVisible() bool {
+	return m.sharing != nil && m.chat.MessageItem(chat.PairingItemID) != nil
+}
+
+func (m *UI) chatVisible() bool {
+	return m.state == uiChat || m.state == uiLanding && m.pairingVisible()
+}
+
+func (m *UI) hidePairing() tea.Cmd {
+	if !m.pairingVisible() {
+		return nil
+	}
+	m.chat.ClearMouse()
+	m.chat.RemoveMessage(chat.PairingItemID)
+	if m.state == uiLanding && m.focus == uiFocusMain {
+		m.focus = uiFocusEditor
+		m.chat.Blur()
+		return m.textarea.Focus()
+	}
+	if m.chat.Follow() {
+		return m.chat.ScrollToBottomAndSelectLast()
+	}
+	return nil
+}
+
 func (m *UI) attachRemote(a remote.Attach) tea.Cmd {
 	if m.com.Remote == nil || !m.com.Remote.Connected(a.Generation) {
 		return nil
 	}
-	var cmd tea.Cmd
+	cmd := m.hidePairing()
 	if d := m.dialog.DialogLast(); a.First && d != nil && d.ID() == dialog.RemoteID {
-		cmd = m.handleClose()
+		cmd = tea.Batch(cmd, m.handleClose())
 	}
 	m.control = remoteState{generation: a.Generation, seq: m.control.seq}
 	m.publishRemoteEvent(a)
@@ -44,7 +86,7 @@ func (m *UI) attachRemote(a remote.Attach) tea.Cmd {
 }
 
 func (m *UI) remotePanel() (remote.Panel, bool) {
-	if m.state != uiChat && m.state != uiLanding {
+	if m.pairingVisible() || m.state != uiChat && m.state != uiLanding {
 		return remote.Panel{}, false
 	}
 	form, known := m.activeInline.(*dialog.QuestionForm)

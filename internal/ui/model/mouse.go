@@ -21,8 +21,7 @@ func (m *UI) handleMouseRelease(msg tea.MouseReleaseMsg) (cmds []tea.Cmd, skipTa
 		return cmds, true
 	}
 
-	switch m.state {
-	case uiChat:
+	if m.chatVisible() {
 		x, y := msg.X, msg.Y
 		// Adjust for chat area position
 		x -= m.layout.main.Min.X
@@ -64,14 +63,13 @@ func (m *UI) handleCoalescedWheel(msg common.CoalescedWheelMsg) (cmds []tea.Cmd,
 	// directly as the line count. Terminals like Ghostty send DeltaY=3
 	// per physical wheel tick (matching their native scrollback), while
 	// others send DeltaY=1.
-	switch m.state {
-	case uiChat:
+	if m.chatVisible() {
 		if msg.DeltaX != 0 {
 			m.chat.ScrollSelectedShellHorizontal(int(msg.DeltaX))
 		}
 		lines := int(msg.DeltaY)
 		if lines == 0 {
-			break
+			return cmds, false
 		}
 		if cmd := m.chat.ScrollByAndAnimate(lines); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -109,13 +107,12 @@ func (m *UI) handleMouseMotion(msg tea.MouseMotionMsg) (cmds []tea.Cmd, skipTail
 		}
 	}
 
-	switch m.state {
-	case uiChat:
+	if m.chatVisible() {
 		// Skip chat edge-scrolling when an inline editor is
 		// active to prevent accidental scrolling while hovering
 		// over question forms or other inline components.
 		if m.activeInline != nil && m.focus == uiFocusEditor {
-			break
+			return cmds, false
 		}
 		if msg.Y <= 0 {
 			if cmd := m.chat.ScrollByAndAnimate(-1); cmd != nil {
@@ -231,8 +228,7 @@ func (m *UI) handleMouseClick(msg tea.MouseClickMsg) (cmds []tea.Cmd, skipTail b
 		}
 	}
 
-	switch m.state {
-	case uiChat:
+	if m.chatVisible() {
 		x, y := msg.X, msg.Y
 		// Adjust for chat area position
 		x -= m.layout.main.Min.X

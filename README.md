@@ -266,26 +266,33 @@ attached once it is ready. Other editors see the summary as a thought.
 
 ## Remote control
 
-In the interactive terminal, open `/remote` and press Enter to start sharing.
-No session is required. Press `c` to copy the reusable pairing link and Esc to
-leave sharing on. The header shows `[Sharing]`. Open `/remote` locally and
-press `r` then Enter to replace the link, or `s` to stop. Exiting Angela also
-stops sharing. A new authenticated connection takes over from the previous one.
-Stopping or replacing a link does not undo work already accepted by the TUI.
+Open `/remote` in the local terminal, choose **Continue**, review the access
+warning and confirm **Start sharing**. No session is required. The dialog
+closes and the header shows `[Sharing]`. The QR code and reusable pairing link
+appear in separate Markdown code blocks in the chat. Use **Copy 2** to copy
+the full link, even if it wraps. By default, both work only on the same machine.
 
-**Treat the link like a password for this process.** Its holder can see chat
-and drafts across session switches, run commands, respond to approvals, change
-permission modes and enter the sandbox. Do not type secrets in shared drafts or
-chat. Sharing controls, credential entry, environment settings, onboarding and
-unrecognized dialogs pause both observation and remote input. Approval summaries
+The pairing blocks stay local and out of session history and model context.
+Press Esc to hide them without stopping sharing. A new authenticated connection
+also hides them and takes over from the previous one. Reopen `/remote` locally
+to show both blocks again (`q`), copy the link (`c`), replace it (`r`, then
+Enter), or stop sharing (`s`). Exiting Angela also stops sharing. Stopping or
+replacing a link does not undo work already accepted by the TUI.
+
+**Treat the QR code and link like a password for this process.** Anyone with
+either can see chats and drafts across sessions, run commands, respond to
+approvals, change permission modes and enter the sandbox. Do not type secrets
+in shared drafts or chat. While the dialog or pairing blocks are visible, clients
+cannot observe the screen or send input. Credential entry, environment settings,
+onboarding and unrecognized dialogs also pause remote control. Approval summaries
 omit raw commands, diffs and tool arguments. Review hidden details locally.
 
 Angela only listens on loopback, normally on an ephemeral port. For an existing
 trusted TLS reverse proxy, press `p` before starting and enter the public host
 and fixed local port separated by a space. Forward only the `/ws` upgrade to
 that port on `127.0.0.1`. Preserve the exact public Host and, if present, the
-matching HTTPS Origin. Forwarded headers are ignored. Press `q` for the QR code
-in proxy mode. There is no bundled remote frontend, web page, tunnel or HTTP API.
+matching HTTPS Origin. Forwarded headers are ignored. There is no bundled
+remote frontend, web page, tunnel or HTTP API.
 
 ### Wire protocol for clients
 

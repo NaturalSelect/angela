@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -55,13 +56,19 @@ func remoteUI(t *testing.T) (*UI, *MockWorkspace) {
 	return m, ws
 }
 
-func startControl(t *testing.T, m *UI) *testControl {
+func newTestControl(t *testing.T, m *UI) *testControl {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	r := &testControl{t: t, ctx: ctx, m: m, filter: NewFilter(), messages: make(chan any, 16)}
 	m.com.Remote = remote.New(func(v any) { r.messages <- v })
 	t.Cleanup(m.com.Remote.Close)
+	return r
+}
+
+func startControl(t *testing.T, m *UI) *testControl {
+	t.Helper()
+	r := newTestControl(t, m)
 	link, err := m.com.Remote.Start(remote.Proxy{})
 	require.NoError(t, err)
 	r.link = link
@@ -193,33 +200,122 @@ func TestRemoteProgram(t *testing.T) {
 	require.Equal(t, "ab", m.textarea.Value())
 }
 
+func (r *testControl) localKey(code rune) {
+	r.t.Helper()
+	_, cmd := r.m.Update(tea.KeyPressMsg{Code: code})
+	for _, result := range runCmds(r.m, cmd) {
+		if change, ok := result.(dialog.RemoteChanged); ok {
+			require.NoError(r.t, change.Err)
+			r.link = change.Link
+			r.m.Update(change)
+		}
+	}
+}
+
 func TestRemoteLocalCommand(t *testing.T) {
 	t.Parallel()
 	m, _ := remoteUI(t)
-	m.com.Remote = remote.New(func(any) {})
-	t.Cleanup(m.com.Remote.Close)
+	m.status = NewStatus(m.com, m)
+	m.height = 52
+	m.updateLayoutAndSize()
+	r := newTestControl(t, m)
 	for _, letter := range "/remote" {
 		m.Update(tea.KeyPressMsg{Code: letter, Text: string(letter)})
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	require.True(t, m.dialog.ContainsDialog(dialog.RemoteID))
 	require.False(t, m.header.sharing)
-	apply := func(code rune) {
-		_, cmd := m.Update(tea.KeyPressMsg{Code: code})
-		for _, result := range runCmds(m, cmd) {
-			if _, ok := result.(dialog.RemoteChanged); ok {
-				m.Update(result)
-			}
-		}
-	}
-	apply(tea.KeyEnter)
+	r.localKey(tea.KeyEnter)
+	require.False(t, m.header.sharing)
+	require.False(t, m.pairingVisible())
+	r.localKey(tea.KeyEnter)
 	require.True(t, m.header.sharing)
-	require.Contains(t, m.header.renderBar(nil, 100, 0, ""), "[Sharing]")
+	require.False(t, m.dialog.HasDialogs())
+	require.False(t, m.hasSession())
+	require.True(t, m.pairingVisible())
+	require.True(t, m.textarea.Focused())
+	frame := ansi.Strip(strings.Join(drawFrame(m, uiLanding), "\n"))
+	for _, part := range []string{"[Sharing]", "ws://127.0.0.1:", "Copy 1", "Copy 2", "▀", "Local connections only"} {
+		require.True(t, strings.Contains(frame, part), "missing %s", part)
+	}
+	row, col := visiblePosition(t, m, "Copy 2")
+	_, copyCmd := m.Update(tea.MouseClickMsg{X: m.layout.main.Min.X + col, Y: m.layout.main.Min.Y + row, Button: tea.MouseLeft})
+	require.NotNil(t, copyCmd)
+	require.True(t, strings.Contains(ansi.Strip(m.chat.list.Render()), "Copied"))
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	require.True(t, m.header.sharing)
+	require.False(t, m.pairingVisible())
+	require.Equal(t, uiFocusEditor, m.focus)
+	require.True(t, m.textarea.Focused())
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.openDialog(dialog.RemoteID)
-	apply('s')
+	r.localKey('q')
+	require.True(t, m.pairingVisible())
+	require.True(t, strings.Contains(ansi.Strip(m.chat.list.Render()), "Copy 2"))
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	require.Equal(t, uiFocusMain, m.focus)
+	m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+	require.True(t, strings.Contains(ansi.Strip(m.chat.list.Render()), "Copied"))
+	m.Update(common.CoalescedWheelMsg{DeltaY: -40})
+	require.True(t, strings.Contains(ansi.Strip(m.chat.list.Render()), "Copy 1"))
+	m.openDialog(dialog.RemoteID)
+	r.localKey('r')
+	r.localKey(tea.KeyEnter)
+	require.Equal(t, 1, m.chat.Len())
+	require.True(t, m.pairingVisible())
+	m.openDialog(dialog.RemoteID)
+	r.localKey('s')
 	require.False(t, m.header.sharing)
+	require.False(t, m.pairingVisible())
+	require.False(t, m.dialog.HasDialogs())
+}
+
+func TestRemotePairingPrivacy(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	m.state, m.session = uiChat, &session.Session{ID: "s1"}
+	m.updateLayoutAndSize()
+	public := chat.NewAssistantMessageItem(m.com.Styles, codeReplyMessage())
+	m.chat.SetMessages(public)
+	r := newTestControl(t, m)
+	m.openDialog(dialog.RemoteID)
+	r.localKey(tea.KeyEnter)
+	r.localKey(tea.KeyEnter)
+	require.True(t, m.pairingVisible())
+	_, safe := m.remotePanel()
+	require.False(t, safe)
+
+	checkSnapshot := func(snap remote.Changes) {
+		t.Helper()
+		require.False(t, m.pairingVisible())
+		require.Same(t, public, m.chat.MessageItem(public.ID()))
+		require.Equal(t, 1, m.chat.Len())
+		payload, err := json.Marshal(snap)
+		require.NoError(t, err)
+		_, token, _ := strings.Cut(r.link, "#")
+		for _, secret := range []string{token, chat.PairingItemID, "█", "▀", "▄"} {
+			require.False(t, strings.Contains(string(payload), secret))
+		}
+		require.NotNil(t, snap.Viewport)
+		require.Equal(t, []string{public.ID()}, snap.Viewport.IDs)
+		require.Len(t, snap.Viewport.Items, 1)
+		require.Equal(t, chat.RemoteItem(public, 32768), snap.Viewport.Items[0])
+	}
+	checkSnapshot(r.attach())
+	old := r.queue(remote.Input{Kind: "key", Payload: remote.Controls{Key: "x"}})
+	filtered := r.filter.Filter(m, old)
+	require.NotNil(t, filtered)
+	m.openDialog(dialog.RemoteID)
+	m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	require.False(t, m.dialog.HasDialogs())
+	require.True(t, m.pairingVisible())
+	require.Equal(t, remote.Changes{Paused: true}, r.receive("pause"))
+	require.Nil(t, r.filter.Filter(m, old))
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	checkSnapshot(r.receive("snapshot"))
+	require.Nil(t, r.filter.Filter(m, old))
+	m.Update(filtered)
+	require.Equal(t, "a", r.key("a").Editor.Draft)
 }
 
 func TestRemoteEventBoundary(t *testing.T) {

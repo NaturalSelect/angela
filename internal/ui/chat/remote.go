@@ -10,11 +10,30 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/remote"
+	"github.com/NaturalSelect/angela/internal/ui/styles"
 )
+
+const PairingItemID = "local:remote-pairing"
+
+// NOTE: Reuse Markdown and copy controls without publishing a chat message.
+type pairingItem struct{ *AssistantMessageItem }
+
+func NewPairingItem(sty *styles.Styles, link, qr string) MessageItem {
+	scope := "Trusted WSS proxy"
+	if strings.HasPrefix(link, "ws://") {
+		scope = "Local connections only"
+	}
+	text := "```qr\n" + qr + "\n```\n\n```text\n" + link + "\n```\n\n" +
+		"**Remote Control** · " + scope + " · Keep both private. Press Esc to hide and resume remote control."
+	msg := &message.Message{ID: PairingItemID, Role: message.System, Parts: []message.ContentPart{
+		message.TextContent{Text: text}, message.Finish{Reason: message.FinishReasonEndTurn},
+	}}
+	return &pairingItem{newAssistantMessageItem(sty, msg, false)}
+}
 
 func RemoteID(item MessageItem) string {
 	switch m := item.(type) {
-	case nil:
+	case nil, *pairingItem:
 		return ""
 	case *UserMessageItem:
 		if m.message.IsReminder() {

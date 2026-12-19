@@ -2,9 +2,11 @@ package chat
 
 import (
 	"image"
+	"image/color"
 	"strconv"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/list"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
@@ -134,10 +136,19 @@ func renderCodeBox(sty *styles.Styles, block markdownSegment, number, width int,
 	width = max(width, minCodeBoxWidth)
 
 	code := strings.ReplaceAll(block.text, "\t", codeBoxTabSpaces)
-	if highlighted, err := common.SyntaxHighlightLexerName(sty, code, block.language, nil); err == nil {
-		code = highlighted
+	bodyWidth := width - 2*codeBoxInset
+	qr := block.language == "qr" && strings.Trim(code, " ▀▄█\n") == ""
+	switch {
+	case !qr:
+		if highlighted, err := common.SyntaxHighlightLexerName(sty, code, block.language, nil); err == nil {
+			code = highlighted
+		}
+		code = ansi.Hardwrap(trimTrailingBlankLines(code), bodyWidth, true)
+	case lipgloss.Width(code) > bodyWidth:
+		// NOTE: A wrapped QR code cannot be scanned. Keep the original for copy.
+		code = ansi.Wrap("Widen the terminal to scan the QR code.", bodyWidth, "")
+		qr = false
 	}
-	code = ansi.Hardwrap(trimTrailingBlankLines(code), width-2*codeBoxInset, true)
 
 	height := countLines(code) + 2
 	buf := uv.NewScreenBuffer(width, height)
@@ -150,7 +161,14 @@ func renderCodeBox(sty *styles.Styles, block markdownSegment, number, width int,
 		common.SetSpan(&buf, 0, y, border, "│")
 		common.SetSpan(&buf, width-1, y, border, "│")
 	}
-	uv.NewStyledString(code).Draw(&buf, image.Rect(codeBoxInset, 1, width-codeBoxInset, height-1))
+	if qr {
+		pixels := uv.Style{Fg: color.White, Bg: color.Black}
+		for y, row := range strings.Split(code, "\n") {
+			common.SetSpan(&buf, codeBoxInset, y+1, pixels, row)
+		}
+	} else {
+		uv.NewStyledString(code).Draw(&buf, image.Rect(codeBoxInset, 1, width-codeBoxInset, height-1))
+	}
 
 	// NOTE: Labels pad themselves with spaces so they overwrite the border
 	// glyphs and read as inset into the border.

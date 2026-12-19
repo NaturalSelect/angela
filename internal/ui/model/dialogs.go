@@ -24,6 +24,10 @@ func (m *UI) openDialog(id string) tea.Cmd {
 		if m.com.Remote == nil {
 			return nil
 		}
+		if m.dialog.ContainsDialog(id) {
+			m.dialog.BringToFront(id)
+			return nil
+		}
 		if m.sharing == nil {
 			m.sharing = dialog.NewRemote(m.com)
 		}

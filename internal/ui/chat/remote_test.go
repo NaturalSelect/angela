@@ -1,10 +1,14 @@
 package chat
 
 import (
+	"image/color"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	qrcode "github.com/skip2/go-qrcode"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/message"
@@ -12,6 +16,49 @@ import (
 	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 )
+
+func TestRemotePairingIsLocalMarkdown(t *testing.T) {
+	t.Parallel()
+	sty := styles.AngelaTeal()
+	link := "ws://127.0.0.1:4567/ws#local-only"
+	symbol, err := qrcode.New(link, qrcode.Medium)
+	require.NoError(t, err)
+	qr := strings.TrimSuffix(symbol.ToSmallString(false), "\n")
+	item := NewPairingItem(&sty, link, qr).(*pairingItem)
+	require.Empty(t, RemoteID(item))
+	require.Empty(t, RemoteItem(item, 32768))
+	require.Contains(t, item.Message().Content().Text, "```qr\n"+qr+"\n```\n\n```text\n"+link+"\n```")
+	for _, width := range []int{100, 28, 100} {
+		rendered := item.Render(width)
+		view := ansi.Strip(rendered)
+		if width == 28 {
+			require.Contains(t, view, "Widen the terminal")
+			require.NotContains(t, view, "█")
+		} else {
+			lines := strings.Split(view, "\n")
+			rows := strings.Split(qr, "\n")
+			require.Greater(t, len(lines), len(rows))
+			prefix, _, found := strings.Cut(lines[1], "█")
+			require.True(t, found)
+			x := ansi.StringWidth(prefix)
+			for i, row := range rows {
+				require.Equal(t, row, ansi.Cut(lines[i+1], x, x+ansi.StringWidth(row)))
+			}
+			scr := uv.NewScreenBuffer(width, len(lines))
+			uv.NewStyledString(rendered).Draw(scr, scr.Bounds())
+			pixels := scr.CellAt(x, 1).Style
+			require.Equal(t, color.White, color.Gray16Model.Convert(pixels.Fg))
+			require.Equal(t, color.Black, color.Gray16Model.Convert(pixels.Bg))
+			require.Contains(t, view, link)
+		}
+		code, ok := item.reply.codeBlock(1)
+		require.True(t, ok)
+		require.Equal(t, qr, code)
+		code, ok = item.reply.codeBlock(2)
+		require.True(t, ok)
+		require.Equal(t, link, code)
+	}
+}
 
 func TestRemoteChatPublicFields(t *testing.T) {
 	t.Parallel()

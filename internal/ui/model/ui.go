@@ -688,8 +688,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case remote.Attach:
 		return m, m.attachRemote(v)
 	case dialog.RemoteChanged:
-		m.header.sharing = m.sharing.Apply(v)
-		return m, nil
+		return m, m.applyRemoteChange(v)
 	case remoteInputMsg:
 		if !m.acceptRemote(v.delivery) {
 			return m, nil
@@ -1309,7 +1308,7 @@ type undoResultMsg struct {
 
 func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (cmd tea.Cmd) {
 	switch {
-	case m.state != uiChat:
+	case !m.chatVisible():
 		return nil
 	case m.focus != uiFocusEditor && image.Pt(msg.X, msg.Y).In(m.layout.editor):
 		m.focus = uiFocusEditor
@@ -1338,6 +1337,8 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 	// Generic dialog messages
 	case dialog.ActionClose:
 		return m.handleClose()
+	case dialog.RemoteChanged:
+		return m.applyRemoteChange(msg)
 	case dialog.ActionCmd:
 		if msg.Cmd != nil {
 			cmds = append(cmds, msg.Cmd)
@@ -1653,6 +1654,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 		return m.handleDialogMsg(msg)
 	}
 
+	if m.pairingVisible() && key.Matches(msg, m.keyMap.Editor.Escape) {
+		return m.hidePairing()
+	}
+
 	// Tab always toggles focus between editor and chat, even when
 	// an inline editor is active. This lets users collapse the
 	// question form to view chat.
@@ -1796,7 +1801,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					cmds = append(cmds, cmd)
 				}
 			case key.Matches(msg, m.keyMap.Tab):
-				if m.state != uiLanding {
+				if m.chatVisible() {
 					m.setState(m.state, uiFocusMain)
 					m.textarea.Blur()
 					m.chat.Focus()

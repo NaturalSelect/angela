@@ -172,6 +172,9 @@ type UI struct {
 	control remoteState
 	sharing *dialog.Remote
 	session *session.Session
+
+	pendingSessionInputs []sessionInput
+
 	// sessionStack holds the levels drilled down from, root first. session
 	// is always the level in view, so everything reading it — the pubsub
 	// filter, the busy cache, the sidebar state — follows the stack top
@@ -894,8 +897,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.applyQueuedPromptsTaken(msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case sessionCreatedMsg:
+		cmds = append(cmds, m.handleSessionCreated(msg)...)
 	case loadSessionMsg:
-		cmds = append(cmds, m.handleLoadSession(msg)...)
+		cmds = append(cmds, m.activateSession(msg)...)
+		cmds = append(cmds, m.loadSessionMessagesCmd(msg.session.ID))
 
 	case sessionFilesUpdatesMsg:
 		m.sessionFiles = msg.sessionFiles
@@ -1774,10 +1780,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					m.setEditorPrompt(m.permissionModeCached())
 					m.textarea.Placeholder = m.editorPlaceholder()
 					m.historyReset()
-					if !m.hasSession() {
-						return util.ReportWarn("Start a session before running shell commands with !")
-					}
-					return tea.Batch(m.runShellCommand(value))
+					return m.submitInput(sessionInput{command: value})
 				}
 
 				attachments := m.attachments.List()
@@ -1788,7 +1791,11 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 				m.historyReset()
 
-				return tea.Batch(m.sendMessage(value, attachments...), m.loadPromptHistory())
+				cmd := m.sendMessage(value, attachments...)
+				if !m.hasSession() {
+					return cmd
+				}
+				return tea.Batch(cmd, m.loadPromptHistory())
 			case key.Matches(msg, m.keyMap.Chat.NewSession):
 				if !m.hasSession() {
 					break

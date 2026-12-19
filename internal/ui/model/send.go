@@ -9,7 +9,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/util"
@@ -38,7 +40,64 @@ func (m *UI) sendMessage(content string, attachments ...message.Attachment) tea.
 		return util.ReportError(err)
 	}
 
-	// Start the turn timer.
+	return m.submitInput(sessionInput{prompt: content, attachments: attachments})
+}
+
+type sessionInput struct {
+	command     string
+	prompt      string
+	attachments []message.Attachment
+}
+
+type sessionCreatedMsg struct {
+	session session.Session
+	err     error
+}
+
+func (m *UI) submitInput(input sessionInput) tea.Cmd {
+	if m.hasSession() {
+		return m.runInput(input, false)
+	}
+
+	// NOTE: Further submissions share the same in-flight session creation.
+	m.pendingSessionInputs = append(m.pendingSessionInputs, input)
+	if len(m.pendingSessionInputs) > 1 {
+		return nil
+	}
+	ws := m.com.Workspace
+	return func() tea.Msg {
+		sess, err := ws.CreateSession(context.Background(), "New Session")
+		return sessionCreatedMsg{session: sess, err: err}
+	}
+}
+
+func (m *UI) handleSessionCreated(msg sessionCreatedMsg) []tea.Cmd {
+	inputs := m.pendingSessionInputs
+	m.pendingSessionInputs = nil
+	if msg.err != nil {
+		return []tea.Cmd{util.ReportError(msg.err)}
+	}
+	if m.hasSession() {
+		return []tea.Cmd{util.ReportWarn("Session changed before the input could be submitted.")}
+	}
+
+	// NOTE: Reloading an empty transcript could erase live shell output.
+	cmds := m.activateSession(loadSessionMsg{session: &msg.session})
+	cmds = append(cmds, m.reportCurrentSession(msg.session.ID))
+	for i, input := range inputs {
+		cmds = append(cmds, m.runInput(input, i == 0))
+	}
+	return cmds
+}
+
+func (m *UI) runInput(input sessionInput, first bool) tea.Cmd {
+	if input.command != "" {
+		return m.runShellCommand(input.command, first)
+	}
+	return m.runPrompt(input.prompt, input.attachments)
+}
+
+func (m *UI) runPrompt(content string, attachments []message.Attachment) tea.Cmd {
 	common.StartTurn()
 
 	// Sending is an explicit "I am here now": drop whatever scrollback the
@@ -46,32 +105,17 @@ func (m *UI) sendMessage(content string, attachments ...message.Attachment) tea.
 	m.chat.ScrollToBottom()
 
 	var cmds []tea.Cmd
-	if !m.hasSession() {
-		newSession, err := m.com.Workspace.CreateSession(context.Background(), "New Session")
-		if err != nil {
-			return util.ReportError(err)
-		}
-		if m.forceCompactMode {
-			m.isCompact = true
-		}
-		if newSession.ID != "" {
-			m.session = &newSession
-			cmds = append(cmds, m.loadSession(newSession.ID))
-		}
-		m.setState(uiChat, m.focus)
-	}
-
+	sessionID := m.session.ID
+	paths := m.sessionFileReads
 	ctx := context.Background()
 	cmds = append(cmds, func() tea.Msg {
-		for _, path := range m.sessionFileReads {
-			m.com.Workspace.FileTrackerRecordRead(ctx, m.session.ID, path)
+		for _, path := range paths {
+			m.com.Workspace.FileTrackerRecordRead(ctx, sessionID, path)
 			m.com.Workspace.LSPStart(ctx, path)
 		}
 		return nil
 	})
 
-	// Capture session ID to avoid race with main goroutine updating m.session.
-	sessionID := m.session.ID
 	// Optimistically mark the agent busy: the prompt we are about to submit
 	// either starts a run or is enqueued behind one. This keeps esc pressed
 	// right after enter routing to cancelAgent instead of reading a stale
@@ -98,10 +142,7 @@ func (m *UI) sendMessage(content string, attachments ...message.Attachment) tea.
 	return tea.Batch(cmds...)
 }
 
-// runShellCommand executes a shell command without triggering the LLM. The
-// result is displayed as a tool-style item in the chat.
-// Callers must ensure a session already exists.
-func (m *UI) runShellCommand(command string) tea.Cmd {
+func (m *UI) runShellCommand(command string, first bool) tea.Cmd {
 	var cmds []tea.Cmd
 
 	sessionID := m.session.ID
@@ -143,7 +184,7 @@ func (m *UI) runShellCommand(command string) tea.Cmd {
 	m.bangCancel = cancel
 
 	cmds = append(cmds, func() tea.Msg {
-		resp, err := m.com.Workspace.AgentRunShellCommand(ctx, sessionID, command, contentWidth, onProgress, false)
+		resp, err := m.com.Workspace.AgentRunShellCommand(ctx, sessionID, command, contentWidth, onProgress, first)
 		close(streamCh)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			return util.InfoMsg{

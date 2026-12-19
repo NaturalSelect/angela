@@ -35,7 +35,8 @@ func (m *UI) loadSessionMessagesCmd(sessionID string) tea.Cmd {
 
 		start = time.Now()
 		items, lastUserMessageTime, outcomes := m.buildTranscriptItems(sessionID, page.Messages, page.PromptAt, true, nil)
-		slog.Debug("Loaded session transcript",
+		slog.Debug(
+			"Loaded session transcript",
 			"session_id", sessionID,
 			"messages", len(page.Messages),
 			"has_older", page.HasOlder,
@@ -670,8 +671,7 @@ func (m *UI) handleChildSessionMessage(event pubsub.Event[message.Message]) tea.
 	return tea.Sequence(cmds...)
 }
 
-// handleLoadSession handles loadSessionMsg.
-func (m *UI) handleLoadSession(msg loadSessionMsg) []tea.Cmd {
+func (m *UI) activateSession(msg loadSessionMsg) []tea.Cmd {
 	var cmds []tea.Cmd
 	// Sub-session navigation: push/pop deferred to here so a
 	// failed load (which sends ReportError, not loadSessionMsg)
@@ -740,7 +740,6 @@ func (m *UI) handleLoadSession(msg loadSessionMsg) []tea.Cmd {
 	}
 	cmds = append(cmds, m.startLSPs(msg.lspFilePaths()))
 	m.transcript = transcriptWindow{sessionID: m.session.ID}
-	cmds = append(cmds, m.loadSessionMessagesCmd(m.session.ID))
 	if cmd := m.syncTurnSpinner(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -762,7 +761,8 @@ func (m *UI) handleSessionMessages(msg sessionMessagesMsg) []tea.Cmd {
 	}
 	m.clearSessionLoading()
 	if !m.sessionLoadRequestedAt.IsZero() {
-		slog.Debug("Session transcript shown",
+		slog.Debug(
+			"Session transcript shown",
 			"session_id", msg.sessionID,
 			"since_request", time.Since(m.sessionLoadRequestedAt),
 		)

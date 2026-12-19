@@ -1,0 +1,213 @@
+package model
+
+import (
+	"reflect"
+	"slices"
+
+	"charm.land/bubbles/v2/spinner"
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/pubsub"
+	"github.com/NaturalSelect/angela/internal/question"
+	"github.com/NaturalSelect/angela/internal/remote"
+	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/ui/anim"
+	"github.com/NaturalSelect/angela/internal/ui/common"
+	"github.com/NaturalSelect/angela/internal/ui/dialog"
+)
+
+type remoteState struct {
+	generation uint64
+	seq        uint64
+	paused     bool
+	applying   *remote.Controls
+	screen     remote.Screen
+	editor     remote.Editor
+	panel      remote.Panel
+	viewport   remote.Viewport
+	chat       remoteChatCache
+}
+
+func (m *UI) attachRemote(a remote.Attach) tea.Cmd {
+	if m.com.Remote == nil || !m.com.Remote.Connected(a.Generation) {
+		return nil
+	}
+	var cmd tea.Cmd
+	if d := m.dialog.DialogLast(); a.First && d != nil && d.ID() == dialog.RemoteID {
+		cmd = m.handleClose()
+	}
+	m.control = remoteState{generation: a.Generation, seq: m.control.seq}
+	m.publishRemoteEvent(a)
+	return cmd
+}
+
+func (m *UI) remotePanel() (remote.Panel, bool) {
+	if m.state != uiChat && m.state != uiLanding {
+		return remote.Panel{}, false
+	}
+	form, known := m.activeInline.(*dialog.QuestionForm)
+	if m.activeInline != nil && !known {
+		return remote.Panel{}, false
+	}
+	if m.dialog.HasDialogs() {
+		return m.dialog.RemotePanel()
+	}
+	if known {
+		p := dialog.RemoteQuestion(form)
+		return p, p.ID != ""
+	}
+	return remote.Panel{}, true
+}
+
+func (m *UI) remoteScreen() remote.Screen {
+	s := remote.Screen{
+		Page: "landing", Width: m.width, Height: m.height, SessionID: m.currentSessionID(),
+		Focus: "none", PermissionMode: m.permissionModeCached().String(), Sandbox: m.sandboxActive, Busy: m.isSessionBusy(),
+	}
+	if m.state == uiChat {
+		s.Page = "chat"
+	}
+	switch {
+	case m.dialog.HasDialogs():
+		s.Focus = "dialog"
+	case m.focus == uiFocusMain:
+		s.Focus = "chat"
+	case m.focus == uiFocusEditor && m.activeInline != nil:
+		s.Focus = "question"
+	case m.focus == uiFocusEditor:
+		s.Focus = "editor"
+	}
+	return s
+}
+
+func (m *UI) projectRemote(full bool, panel remote.Panel, draft string) remote.Changes {
+	r := &m.control
+	var delta remote.Changes
+	screen := m.remoteScreen()
+	switchSession := screen.SessionID != r.screen.SessionID
+	if full || r.screen != screen {
+		r.screen = screen
+		delta.Screen = &screen
+	}
+	editor := remote.Editor{Draft: draft, Line: m.textarea.Line(), Column: m.textarea.Column()}
+	if full || r.editor != editor {
+		r.editor = editor
+		delta.Editor = &editor
+	}
+	if full || !reflect.DeepEqual(r.panel, panel) {
+		r.panel = panel
+		delta.Panel = &panel
+	}
+	delta.Viewport = m.remoteViewport(full || switchSession)
+	return delta
+}
+
+func (m *UI) remoteViewport(full bool) *remote.Viewport {
+	r := &m.control
+	var chat *Chat
+	if m.state == uiChat {
+		chat = m.chat
+	}
+	v := r.chat.viewport(chat, full)
+	old := r.viewport
+	if !full && len(v.Items) == 0 && old.Follow == v.Follow && old.Selected == v.Selected && old.Offset == v.Offset && slices.Equal(old.IDs, v.IDs) {
+		return nil
+	}
+	r.viewport = v
+	r.viewport.Items = nil
+	return &v
+}
+
+func (m *UI) publishRemoteEvent(msg tea.Msg) {
+	r := &m.control
+	c := m.com.Remote
+	if !c.Connected(r.generation) {
+		*r = remoteState{seq: r.seq}
+		return
+	}
+	_, attach := msg.(remote.Attach)
+	var e remote.Event
+	switch msg.(type) {
+	case spinner.TickMsg:
+		return
+	case anim.StepMsg:
+		if r.paused {
+			return
+		}
+		r.chat.advanceFrame()
+		e.Payload.Viewport = m.remoteViewport(false)
+		if e.Payload.Viewport == nil {
+			return
+		}
+		e.Kind = "result"
+	default:
+		panel, safe := m.remotePanel()
+		var draft string
+		if safe {
+			draft = m.textarea.Value()
+			safe = len(draft) <= 64<<10
+		}
+		switch {
+		case !safe:
+			if r.paused {
+				return
+			}
+			e.Kind = "pause"
+			if attach {
+				e.Kind = "snapshot"
+			}
+			e.Payload.Paused = true
+			*r = remoteState{generation: r.generation, seq: r.seq, paused: true}
+		case attach || r.paused:
+			r.paused = false
+			e.Kind = "snapshot"
+			e.Payload = m.projectRemote(true, panel, draft)
+		default:
+			e.Payload = m.projectRemote(false, panel, draft)
+			e.Kind, e.Payload.Input = remoteEventKind(msg)
+			if e.Payload == (remote.Changes{}) && e.Kind != "paste" {
+				return
+			}
+		}
+	}
+	e.Seq = r.seq
+	if !attach {
+		e.Seq++
+	}
+	if c.Publish(r.generation, e) {
+		r.seq = e.Seq
+	} else {
+		*r = remoteState{seq: r.seq}
+	}
+}
+
+func remoteEventKind(msg tea.Msg) (string, *remote.Controls) {
+	switch v := msg.(type) {
+	case tea.KeyPressMsg:
+		return "key", keyControls(v.Key())
+	case tea.KeyReleaseMsg:
+		return "key_release", keyControls(v.Key())
+	case tea.PasteMsg:
+		return "paste", nil
+	case tea.MouseClickMsg:
+		return "click", mouseControls(v.Mouse())
+	case tea.MouseReleaseMsg:
+		return "release", mouseControls(v.Mouse())
+	case tea.MouseMotionMsg:
+		return "motion", mouseControls(v.Mouse())
+	case common.CoalescedWheelMsg:
+		return "wheel", mouseControls(v.Mouse)
+	case tea.WindowSizeMsg:
+		return "resize", nil
+	case pubsub.Event[message.Message]:
+		return "message", nil
+	case pubsub.Event[session.Session], loadSessionMsg:
+		return "session", nil
+	case pubsub.Event[permission.PermissionRequest], pubsub.Event[permission.PermissionNotification], pubsub.Event[question.Request], pubsub.Event[question.Notification]:
+		return "application", nil
+	default:
+		return "result", nil
+	}
+}

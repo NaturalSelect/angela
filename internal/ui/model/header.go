@@ -30,7 +30,8 @@ const (
 
 type header struct {
 	// mark is the cached one-line wordmark.
-	mark string
+	mark    string
+	sharing bool
 
 	com *common.Common
 
@@ -155,7 +156,11 @@ func (h *header) renderBar(trail []string, width int, lspErrorCount int, editor 
 	t := h.com.Styles
 
 	inner := width - leftPadding - rightPadding
-	markWidth := lipgloss.Width(h.mark)
+	left := h.mark
+	if h.sharing {
+		left = t.Header.SessionTitle.Render("[Sharing] ") + left
+	}
+	markWidth := lipgloss.Width(left)
 
 	details := renderHeaderDetails(
 		h.com,
@@ -164,7 +169,6 @@ func (h *header) renderBar(trail []string, width int, lspErrorCount int, editor 
 		max(0, inner-markWidth-logoToDetailSpacing),
 	)
 
-	left := h.mark
 	h.bounds = nil
 	if len(trail) > 0 {
 		divider := t.Header.Separator.Render(headerDivider)

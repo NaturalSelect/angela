@@ -33,6 +33,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/profiling"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/question"
+	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/skills"
@@ -168,6 +169,8 @@ type (
 // UI represents the main user interface model.
 type UI struct {
 	com     *common.Common
+	control remoteState
+	sharing *dialog.Remote
 	session *session.Session
 	// sessionStack holds the levels drilled down from, root first. session
 	// is always the level in view, so everything reading it — the pubsub
@@ -681,6 +684,23 @@ func (m *UI) loadMCPrompts() tea.Msg {
 
 // Update handles updates to the UI model.
 func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch v := msg.(type) {
+	case remote.Attach:
+		return m, m.attachRemote(v)
+	case dialog.RemoteChanged:
+		m.header.sharing = m.sharing.Apply(v)
+		return m, nil
+	case remoteInputMsg:
+		if !m.acceptRemote(v.delivery) {
+			return m, nil
+		}
+		msg = v.msg
+		m.control.applying = &v.delivery.Input.Payload
+		defer func() { m.control.applying = nil }()
+	}
+	if m.control.generation != 0 {
+		defer m.publishRemoteEvent(msg)
+	}
 	var cmds []tea.Cmd
 	// Update terminal capabilities
 	m.caps.Update(msg)
@@ -1353,6 +1373,9 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 
 	// Open dialog message.
 	case dialog.ActionOpenDialog:
+		if msg.DialogID == dialog.RemoteID && m.control.applying != nil {
+			return nil
+		}
 		m.dialog.CloseDialog(dialog.CommandsID)
 		if cmd := m.openDialog(msg.DialogID); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -1610,6 +1633,10 @@ func substituteArgs(content string, args map[string]string) string {
 }
 
 func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
+	// NOTE: Both the editor and dialog inputs can read the host clipboard.
+	if m.control.applying != nil && m.remotePasteKey(msg) {
+		return nil
+	}
 	var cmds []tea.Cmd
 
 	if key.Matches(msg, m.keyMap.Quit) && !m.dialog.ContainsDialog(dialog.QuitID) {

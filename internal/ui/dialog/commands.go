@@ -533,6 +533,10 @@ func (c *Commands) defaultCommands() []*CommandItem {
 		NewCommandItem(c.com.Styles, "switch_session", "Sessions", "ctrl+s", ActionOpenDialog{SessionsID}),
 	}
 
+	if c.com.Remote != nil {
+		commands = append(commands, NewCommandItem(c.com.Styles, RemoteID, "Remote Control", "", ActionOpenDialog{DialogID: RemoteID}))
+	}
+
 	// A sub-agent runs on what its session tree gives it, so the commands
 	// that edit a session's own model are not offered there. Switch Agent
 	// Model is, since it edits the tree.

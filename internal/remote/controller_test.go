@@ -1,0 +1,248 @@
+package remote
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/remote/remotetest"
+)
+
+func startShare(t *testing.T) (*Controller, *url.URL, []byte, <-chan any) {
+	t.Helper()
+	messages := make(chan any, 16)
+	c := New(func(msg any) { messages <- msg })
+	t.Cleanup(c.Close)
+	link, err := c.Start(Proxy{})
+	require.NoError(t, err)
+	u, err := url.Parse(link)
+	require.NoError(t, err)
+	require.Equal(t, "127.0.0.1", u.Hostname())
+	key, err := base64.RawURLEncoding.DecodeString(u.Fragment)
+	require.NoError(t, err)
+	require.Len(t, key, 32)
+	u.Fragment = ""
+	return c, u, key, messages
+}
+
+func next[T any](t *testing.T, ch <-chan any) T {
+	t.Helper()
+	select {
+	case msg := <-ch:
+		require.IsType(t, *new(T), msg)
+		return msg.(T)
+	case <-time.After(ioTimeout):
+		t.Fatal("timed out waiting for TUI message")
+	}
+	return *new(T)
+}
+
+func dial(t *testing.T, ctx context.Context, addr string) *websocket.Conn {
+	t.Helper()
+	conn, _, err := websocket.Dial(ctx, addr, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { conn.CloseNow() })
+	return conn
+}
+
+func TestShareLifecycle(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c, u, key, messages := startShare(t)
+	addr := u.String()
+	first, err := remotetest.Handshake(ctx, dial(t, ctx, addr), key)
+	require.NoError(t, err)
+	a := next[Attach](t, messages)
+	require.True(t, a.First)
+	require.False(t, c.Accepts(Delivery{Generation: a.Generation, Epoch: 1}))
+	publish := func(seq uint64, kind string, paused bool) {
+		e := Event{Seq: seq, Kind: kind, Payload: Changes{Paused: paused}}
+		require.True(t, c.Publish(a.Generation, e))
+		var got Event
+		require.NoError(t, json.Unmarshal(first.Receive(t, ctx), &got))
+		require.Equal(t, e, got)
+	}
+	publish(9, "snapshot", false)
+	publish(10, "key", false)
+	send := func(client *remotetest.Client) Delivery {
+		wire, err := client.Send.Encrypt(nil, nil, []byte(`{"kind":"paste","payload":{"text":"draft"}}`))
+		require.NoError(t, err)
+		require.NoError(t, client.Write(ctx, websocket.MessageBinary, wire))
+		d := next[Delivery](t, messages)
+		require.Equal(t, "draft", d.Input.Payload.Text)
+		require.True(t, c.Accepts(d))
+		return d
+	}
+	old := send(first)
+	publish(11, "pause", true)
+	require.False(t, c.Accepts(old))
+	publish(12, "snapshot", false)
+	require.False(t, c.Accepts(old))
+	old = send(first)
+	bad := append([]byte(nil), key...)
+	bad[0] ^= 1
+	_, err = remotetest.Handshake(ctx, dial(t, ctx, addr), bad)
+	require.Error(t, err)
+	require.True(t, c.Accepts(old))
+	replayed := dial(t, ctx, addr)
+	require.NoError(t, replayed.Write(ctx, websocket.MessageBinary, first.First))
+	_, _, err = replayed.Read(ctx)
+	require.NoError(t, err)
+	require.NoError(t, replayed.Write(ctx, websocket.MessageBinary, first.Last))
+	_, _, err = replayed.Read(ctx)
+	require.Error(t, err)
+	require.True(t, c.Accepts(old))
+	second, err := remotetest.Handshake(ctx, dial(t, ctx, addr), key)
+	require.NoError(t, err)
+	b := next[Attach](t, messages)
+	require.False(t, b.First)
+	require.NotEqual(t, a.Generation, b.Generation)
+	require.False(t, c.Accepts(old))
+	require.False(t, c.Publish(a.Generation, Event{}))
+	_, _, err = first.Read(ctx)
+	require.Error(t, err)
+	require.True(t, c.Publish(b.Generation, Event{Kind: "snapshot"}))
+	second.Receive(t, ctx)
+	current := send(second)
+	pending := dial(t, ctx, addr)
+	c.Stop()
+	require.False(t, c.Accepts(current))
+	for _, conn := range []*websocket.Conn{second.Conn, pending} {
+		_, _, err := conn.Read(ctx)
+		require.Error(t, err)
+		require.NoError(t, ctx.Err())
+	}
+	listener, err := net.Listen("tcp4", u.Host)
+	require.NoError(t, err)
+	listener.Close()
+	link, err := c.Start(Proxy{})
+	require.NoError(t, err)
+	newAddr, newToken, _ := strings.Cut(link, "#")
+	require.False(t, newToken == base64.RawURLEncoding.EncodeToString(key))
+	_, err = remotetest.Handshake(ctx, dial(t, ctx, newAddr), key)
+	require.Error(t, err)
+	c.Close()
+	_, err = c.Start(Proxy{})
+	require.Error(t, err)
+}
+
+func TestTrustedProxy(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), ioTimeout)
+	defer cancel()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	local := listener.Addr().(*net.TCPAddr)
+	listener.Close()
+	c := New(func(any) {})
+	defer c.Close()
+	const host = "remote.invalid"
+	for _, bad := range []string{"user@host", "host/path", "host?param", "host#fragment", "wss://host"} {
+		_, err := c.Start(Proxy{Host: bad, Port: uint16(local.Port)})
+		require.Error(t, err)
+	}
+	link, err := c.Start(Proxy{Host: host, Port: uint16(local.Port)})
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(link, "wss://"+host+"/ws#"))
+	addr := "ws://" + local.String() + "/ws"
+	for _, opts := range []*websocket.DialOptions{
+		{HTTPHeader: http.Header{"X-Forwarded-Host": {host}}},
+		{Host: host, HTTPHeader: http.Header{"Origin": {"http://" + host}}},
+		{Host: host, HTTPHeader: http.Header{"Origin": {"https://" + host, "https://other.invalid"}}},
+	} {
+		_, _, err := websocket.Dial(ctx, addr, opts)
+		require.Error(t, err)
+	}
+	conn, _, err := websocket.Dial(ctx, addr, &websocket.DialOptions{Host: host, HTTPHeader: http.Header{"Origin": {"https://" + host}}})
+	require.NoError(t, err)
+	conn.CloseNow()
+}
+
+func TestUpgradeOnly(t *testing.T) {
+	t.Parallel()
+	_, u, _, messages := startShare(t)
+	ctx, cancel := context.WithTimeout(t.Context(), ioTimeout)
+	defer cancel()
+	for _, path := range []string{"/", "/ws", "/state", "/health", "/pair"} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+u.Host+path, nil)
+		require.NoError(t, err)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		require.NoError(t, err)
+		require.Equal(t, http.StatusNotFound, resp.StatusCode)
+		require.Empty(t, body)
+	}
+	for _, path := range []string{"/", "/ws?key=bad", "/%77s"} {
+		_, _, err := websocket.Dial(ctx, "ws://"+u.Host+path, nil)
+		require.Error(t, err)
+	}
+	for _, opts := range []*websocket.DialOptions{{Host: "other.invalid"}, {HTTPHeader: http.Header{"Origin": {"https://" + u.Host}}}} {
+		_, _, err := websocket.Dial(ctx, u.String(), opts)
+		require.Error(t, err)
+	}
+	conn := dial(t, ctx, u.String())
+	require.NoError(t, conn.Write(ctx, websocket.MessageText, []byte("not a handshake")))
+	_, _, err := conn.Read(ctx)
+	require.Error(t, err)
+	require.NoError(t, ctx.Err())
+	require.Empty(t, messages)
+}
+
+func TestSlowPeerRevoked(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []string{"bytes", "count"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		p := &peer{generation: 1, cancel: cancel, queue: make(chan Event, queueLimit)}
+		c := New(nil)
+		c.active.Store(p)
+		e := Event{Kind: "snapshot"}
+		if limit == "bytes" {
+			e.Payload.Editor = &Editor{Draft: strings.Repeat("x", 1<<20)}
+		}
+		for c.Publish(1, e) {
+		}
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+		require.False(t, c.Connected(1))
+		if limit == "bytes" {
+			require.Less(t, len(p.queue), queueLimit)
+		} else {
+			require.Len(t, p.queue, queueLimit)
+		}
+		cancel()
+	}
+}
+
+func TestInputWhitelist(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{
+		`{"kind":"resize"}`, `{"kind":"quit"}`, `{"kind":"snapshot"}`, `{"kind":"key"}`, `{"kind":"env"}`, `{"kind":"focus"}`,
+		`{"kind":"key","payload":{"key":"quit"}}`, `{"kind":"key","payload":{"key":"f64"}}`, `{"kind":"key_release","payload":{"key":"f01"}}`,
+		`{"kind":"key","payload":{"key":"extended"}}`, `{"kind":"key","payload":{"key":"extended","text":"\u001b[A"}}`,
+		`{"kind":"key","payload":{"key":"a","text":"x","no_text":true}}`, `{"kind":"key","payload":{"key":"x","base_code":-1}}`,
+		`{"kind":"key","payload":{"key":"a","shifted_code":1114112}}`, `{"kind":"key","payload":{"key":"enter","text":"x"}}`,
+		`{"kind":"key","payload":{"key":"a","button":"left"}}`, `{"kind":"key","payload":{"key":"v","ctrl":true,"png":"YQ=="}}`,
+		`{"kind":"key","payload":{"key":"extended","text":"` + strings.Repeat("x", 1025) + `"}}`,
+		`{"kind":"click","payload":{"button":"button12"}}`, `{"kind":"wheel","payload":{"button":"up","repeat":true}}`,
+		`{"kind":"paste","payload":{"text":""}}`, `{"kind":"paste","payload":{"text":"\u0000"}}`, `{"kind":"paste","payload":{"png":"YQ=="}}`,
+		`{"kind":"paste","payload":{"text":"x","super":true}}`, `{"kind":"paste","payload":{"text":"x","png":"YQ=="}}`,
+		`{"kind":"click","payload":{"x":-1,"button":"left"}}`, `{"kind":"motion","payload":{"y":100000}}`,
+		`{"kind":"paste","payload":{"text":"abc","msg":true}}`, `{"kind":"key","payload":{"key":"a"}}{}`,
+		`{"kind":"paste","payload":{"text":"` + strings.Repeat("x", maxPasteBytes+1) + `"}}`,
+	} {
+		_, err := decodeInput([]byte(raw))
+		require.Errorf(t, err, "unexpectedly accepted %.120s", raw)
+	}
+}

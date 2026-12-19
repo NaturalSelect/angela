@@ -1,0 +1,456 @@
+package dialog
+
+import (
+	"cmp"
+	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/textinput"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/question"
+	"github.com/NaturalSelect/angela/internal/remote"
+	"github.com/NaturalSelect/angela/internal/toolnames"
+	"github.com/NaturalSelect/angela/internal/ui/list"
+)
+
+const (
+	remoteRows       = 64
+	remoteLabelLimit = 512
+	remoteTextLimit  = 4096
+)
+
+func (d *Overlay) RemotePanel() (remote.Panel, bool) {
+	var front remote.Panel
+	for _, panel := range d.dialogs {
+		var ok bool
+		front, ok = RemotePanel(panel)
+		if !ok {
+			return remote.Panel{}, false
+		}
+	}
+	return front, true
+}
+
+func RemotePanel(d Dialog) (remote.Panel, bool) {
+	switch d := d.(type) {
+	case *Permissions:
+		return remotePermission(d)
+	case *Sandbox:
+		return remoteSandbox(d)
+	case *Commands:
+		if d.selected > MCPPrompts {
+			return remote.Panel{}, false
+		}
+		title := "Commands: " + d.selected.String()
+		if d.loading {
+			title += " (loading)"
+		}
+		return remotePicker(d.ID(), title, d.list.List, &d.input)
+	case *Session:
+		switch d.sessionsMode {
+		case sessionsModeNormal:
+			return remotePicker(d.ID(), "Sessions", d.list.List, &d.input)
+		case sessionsModeUpdating:
+			if item, ok := d.list.SelectedItem().(*SessionItem); ok {
+				return remotePicker(d.ID(), "Rename session", d.list.List, &item.updateTitleInput)
+			}
+		case sessionsModeDeleting:
+			return remotePicker(d.ID(), "Delete selected session? (y/n)", d.list.List, nil)
+		}
+	case *SubSessions:
+		title := "Sub-sessions"
+		if item, ok := d.list.SelectedItem().(*SubSessionItem); ok && d.stopFocused {
+			title += ": " + item.entry.End.actionHelp()
+		}
+		return remotePicker(d.ID(), title, d.list.List, &d.input)
+	case *Models:
+		if !d.isOnboarding {
+			title := "Switch Model"
+			if d.forAgent != "" {
+				title = "Model for " + remoteLabel(d.forAgent)
+			}
+			return remotePicker(d.ID(), title, d.list.List, &d.input)
+		}
+	case *Variants:
+		return remotePicker(d.ID(), "Select Variant", d.list.List, &d.input)
+	case *StackVariants:
+		return remotePicker(d.ID(), stackVariantsTitle, d.list.List, &d.input)
+	case *Agents:
+		title := "Switch Agent"
+		if d.ID() == AgentModelAgentsID {
+			title = "Switch Agent Model"
+		}
+		return remotePicker(d.ID(), title, d.list.List, &d.input)
+	case *Quit:
+		p := remote.Panel{ID: QuitID, Title: "Quit", Text: "Are you sure you want to quit?"}
+		remoteButtons(&p, "Yep!", "Nope", d.selectedNo)
+		return p, true
+	case *Undo:
+		v := d.preview
+		p := remote.Panel{ID: UndoID, Title: "Undo the last turn?"}
+		p.Text = fmt.Sprintf("Revert: %d. Delete: %d. Skipped: %d. Remove %d message(s). Other side effects are not reverted.",
+			len(v.Revert), len(v.Delete), len(v.Skipped), v.MessageCount)
+		for _, path := range v.Revert[:min(len(v.Revert), maxUndoListItems)] {
+			p.Fields = append(p.Fields, remote.Field{Label: "Revert", Value: remoteLabel(path)})
+		}
+		for _, path := range v.Delete[:min(len(v.Delete), maxUndoListItems)] {
+			p.Fields = append(p.Fields, remote.Field{Label: "Delete", Value: remoteLabel(path)})
+		}
+		for _, file := range v.Skipped[:min(len(v.Skipped), maxUndoListItems)] {
+			p.Fields = append(p.Fields, remote.Field{Label: "Skipped", Value: remoteLabel(file.Path)})
+		}
+		remoteButtons(&p, "Undo", "Cancel", d.selectedNo)
+		return p, true
+	}
+	return remote.Panel{}, false
+}
+
+func remoteText(s string, limit int) string {
+	if len(s) > limit {
+		limit -= len("…")
+		for limit > 0 && !utf8.RuneStart(s[limit]) {
+			limit--
+		}
+		s = s[:limit] + "…"
+	}
+	return strings.Map(func(r rune) rune {
+		if (unicode.IsControl(r) && r != '\n' && r != '\t') || unicode.Is(unicode.Bidi_Control, r) {
+			return -1
+		}
+		return r
+	}, ansi.Strip(s))
+}
+
+func remoteLabel(s string) string { return remoteText(s, remoteLabelLimit) }
+
+func remoteInput(input textinput.Model) (string, bool) {
+	// NOTE: Measure on a value copy before Value allocates the full string.
+	input.SetWidth(0)
+	input.CursorEnd()
+	if input.Position() > remoteTextLimit || input.EchoMode != textinput.EchoNormal {
+		return "", false
+	}
+	value := input.Value()
+	return value, remotePlainLine(value)
+}
+
+func remoteButtons(p *remote.Panel, yes, no string, selectedNo bool) {
+	p.Selected = 0
+	if selectedNo {
+		p.Selected = 1
+	}
+	p.Options = []remote.Option{{ID: "yes", Label: yes, Selected: !selectedNo}, {ID: "no", Label: no, Selected: selectedNo}}
+}
+
+func remotePicker(id, title string, rows *list.List, input *textinput.Model) (remote.Panel, bool) {
+	p := remote.Panel{ID: id, Title: title, Selected: -1}
+	if input != nil {
+		value, ok := remoteInput(*input)
+		if !ok {
+			return remote.Panel{}, false
+		}
+		p.Input, p.Cursor = value, input.Position()
+	}
+	// NOTE: FilteredItems would re-run the filter and mutate match state.
+	n, selected := rows.Len(), rows.Selected()
+	start := max(0, min(selected-remoteRows/2, n-remoteRows))
+	end := min(n, start+remoteRows)
+	if n > remoteRows {
+		p.Text = fmt.Sprintf("Rows %d–%d of %d", start+1, end, n)
+	}
+	for i := start; i < end; i++ {
+		o := remote.Option{Selected: i == selected}
+		switch item := rows.ItemAt(i).(type) {
+		case *CommandItem:
+			o.Label, o.Description = item.title, cmp.Or(item.description, item.shortcut)
+			if !strings.HasPrefix(item.id, "custom_") && !strings.HasPrefix(item.id, toolnames.MCPPrefix) {
+				o.ID = item.id
+			}
+		case *SessionItem:
+			o.ID, o.Label = item.ID(), item.Title
+		case *SubSessionItem:
+			o.ID, o.Label = item.ID(), remoteLabel(item.entry.Agent)+" — "+remoteLabel(item.entry.Task)
+			o.Description = item.entry.State.label()
+		case *ModelGroup:
+			o.Label, o.Disabled = item.Title, true
+		case *list.SpacerItem:
+			continue
+		case *ModelItem:
+			o.ID = modelKey(remoteLabel(string(item.prov.ID)), remoteLabel(item.model.ID))
+			o.Label, o.Description = item.model.Name, item.prov.Name
+		case *VariantItem:
+			o.ID, o.Label, o.Description = item.ID(), item.title, item.info
+			if item.isCurrent {
+				o.Description = strings.TrimSpace("Current " + remoteLabel(item.info))
+			}
+		case *StackVariantItem:
+			o.ID, o.Label = item.ID(), item.title()
+			o.Selected = item.ordinal > 0 || item.stackEmpty
+			if item.ordinal > 0 {
+				o.Description = fmt.Sprintf("Stack position %d", item.ordinal)
+			}
+		case *AgentItem:
+			o.ID, o.Label, o.Description = item.agentID, item.title, item.description
+		default:
+			return remote.Panel{}, false
+		}
+		if i == selected {
+			p.Selected = len(p.Options)
+		}
+		o.ID, o.Label, o.Description = remoteLabel(o.ID), remoteLabel(o.Label), remoteLabel(o.Description)
+		p.Options = append(p.Options, o)
+	}
+	return p, true
+}
+
+func remotePermission(d *Permissions) (remote.Panel, bool) {
+	r := d.permission
+	if r.ID == "" || len(r.ID) > remoteLabelLimit || !remotePlainLine(r.ID) || !remotePlainLine(r.ToolName) {
+		return remote.Panel{}, false
+	}
+	p := remote.Panel{ID: PermissionsID, RequestID: r.ID, Selected: d.selectedOption}
+	// NOTE: Only project review labels, never commands, file contents or arguments.
+	var path string
+	switch params := r.Params.(type) {
+	case tools.ReadPermissionsParams:
+		if r.ToolName != toolnames.Read || (r.Action != "" && r.Action != permission.ActionRead.String()) {
+			return remote.Panel{}, false
+		}
+		path = params.FilePath
+		p.Text = fmt.Sprintf("Offset: %d, limit: %d", params.Offset, params.Limit)
+	case tools.LSPermissionsParams:
+		if r.ToolName != toolnames.LS || (r.Action != "" && r.Action != permission.ActionList.String()) || len(params.Ignore) > remoteRows {
+			return remote.Panel{}, false
+		}
+		path = params.Path
+		p.Text = fmt.Sprintf("Depth: %d", params.Depth)
+		for _, pattern := range params.Ignore {
+			if !remotePlainLine(pattern) || len(p.Text)+len(pattern)+10 > remoteTextLimit {
+				return remote.Panel{}, false
+			}
+			p.Text += "\nIgnore: " + pattern
+		}
+	case tools.BashPermissionsParams:
+		p.Text = remoteLabel(params.Description) + "\nCommand hidden. Review it locally before allowing."
+	case tools.EditPermissionsParams:
+		path = params.FilePath
+	case tools.WritePermissionsParams:
+		path = params.FilePath
+	case tools.MultiEditPermissionsParams:
+		path = params.FilePath
+	case tools.ReplaceSymbolPermissionsParams:
+		path = params.FilePath
+	case tools.MergePermissionsParams:
+		path = params.Name
+	case tools.DownloadPermissionsParams:
+		path = params.FilePath
+	default:
+		if r.ToolName == toolnames.Read || r.ToolName == toolnames.LS {
+			return remote.Panel{}, false
+		}
+		p.Text = "Arguments hidden. Review them locally before allowing."
+	}
+	if p.Text == "" {
+		p.Text = "Content hidden. Review it locally before allowing."
+	}
+	if !remotePlainLine(path) || !remotePlainLine(r.Path) {
+		return remote.Panel{}, false
+	}
+	p.Title = "Permission: " + r.ToolName
+	if path != "" {
+		p.Text = r.ToolName + " " + path + "\n" + p.Text
+	}
+	if path != "" && r.Path != "" && r.Path != path {
+		p.Text += "\nResolved path: " + r.Path
+	}
+	if len(p.Text) > remoteTextLimit {
+		return remote.Panel{}, false
+	}
+	if d.denyReasonMode {
+		value, ok := remoteInput(d.denyReasonInput)
+		if !ok {
+			return remote.Panel{}, false
+		}
+		p.Title, p.Selected = "Deny with reason: "+r.ToolName, -1
+		p.Input, p.Cursor = value, d.denyReasonInput.Position()
+		p.Fields = []remote.Field{{Label: "Reason", Value: value, Cursor: p.Cursor, Focused: true}}
+	} else {
+		for i, opt := range d.options() {
+			p.Options = append(p.Options, remote.Option{ID: string(opt.action), Label: opt.label, Selected: i == p.Selected})
+		}
+	}
+	return p, true
+}
+
+func remotePlainLine(s string) bool {
+	return len(s) <= remoteTextLimit && utf8.ValidString(s) && strings.IndexFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
+	}) < 0
+}
+
+func remoteSandbox(d *Sandbox) (remote.Panel, bool) {
+	if d.stage != sandboxStageForm && d.stage != sandboxStageConfirm {
+		return remote.Panel{}, false
+	}
+	if len(d.rows)*sandboxColCount+len(d.sockets)+3 > remoteRows {
+		return remote.Panel{}, false
+	}
+	confirm := d.stage == sandboxStageConfirm
+	p := remote.Panel{ID: SandboxID, Title: "Sandbox", Selected: d.focused}
+	add := func(label string) {
+		p.Options = append(p.Options, remote.Option{Label: label, Selected: p.Selected == len(p.Options)})
+	}
+	for i, row := range d.rows {
+		value, ok := remoteInput(row.input)
+		if !ok {
+			return remote.Panel{}, false
+		}
+		access := "Read-write"
+		if row.readOnly {
+			access = "Read-only"
+		}
+		field := remote.Field{Label: access, Value: value}
+		if confirm {
+			field.Value = strings.TrimSpace(value)
+			if field.Value == "" {
+				continue
+			}
+		} else {
+			field.Cursor, field.Focused = row.input.Position(), d.focused == len(p.Options)
+			if field.Focused {
+				p.Input, p.Cursor = value, field.Cursor
+			}
+			add(fmt.Sprintf("Path %d", i+1))
+			add(fmt.Sprintf("%d: %s", i+1, access))
+			add(fmt.Sprintf("Remove path %d", i+1))
+		}
+		p.Fields = append(p.Fields, field)
+	}
+	if !confirm {
+		add("Add path")
+	}
+	grant := func(label string, allowed bool) {
+		status := "Blocked"
+		if allowed {
+			status = "Allowed"
+		}
+		if confirm {
+			p.Fields = append(p.Fields, remote.Field{Label: label, Value: status})
+		} else {
+			add(label + ": " + status)
+		}
+	}
+	grant("Network", d.allowNetwork)
+	for _, s := range d.sockets {
+		if !remotePlainLine(s.path) {
+			return remote.Panel{}, false
+		}
+		if !confirm || s.allowed {
+			grant("Unix socket: "+s.path, s.allowed)
+		}
+	}
+	if confirm {
+		p.Title = "Enter the sandbox with these restrictions?"
+		p.Text = "Permissions switch to yolo mode once inside. This cannot be undone for this process."
+		remoteButtons(&p, "Enter Sandbox", "Cancel", d.selectedNo)
+	} else {
+		add("Continue")
+	}
+	return p, true
+}
+
+func RemoteQuestion(form *QuestionForm) remote.Panel {
+	if form == nil || form.activeIdx < 0 || form.activeIdx >= len(form.labels) {
+		return remote.Panel{}
+	}
+	p := remote.Panel{ID: "question", RequestID: remoteLabel(form.BatchID), Selected: -1}
+	if form.isConfirmTab() {
+		c := form.confirmComp
+		p.Title, p.Text = remoteLabel(c.Title), remoteText(c.Description, remoteTextLimit)
+		for i, label := range c.QuestionLabels[:min(len(c.QuestionLabels), question.MaxQuestions)] {
+			p.Fields = append(p.Fields, remote.Field{Label: remoteLabel(label), Value: remoteText(c.answerSummary(i), remoteTextLimit)})
+		}
+		remoteButtons(&p, "Yup!", "Not yet", !c.confirmYes)
+		return p
+	}
+	idx := form.activeIdx
+	p.Title = fmt.Sprintf("Question %d/%d: %s", idx+1, form.numQuestions, remoteLabel(form.labels[idx]))
+	var req question.Question
+	var editor *questionEditor
+	switch q := form.questions[idx].(type) {
+	case *YesNo:
+		req, editor = q.Request, &q.questionEditor
+		remoteButtons(&p, "Yes", "No", q.selectedNo)
+	case *SingleChoice:
+		req, editor = q.Request, &q.questionEditor
+		remoteChoices(&p, &q.choiceList, nil)
+	case *MultiChoice:
+		req, editor = q.Request, &q.questionEditor
+		p.Title += " (multiple choice)"
+		remoteChoices(&p, &q.choiceList, q.selected)
+	case *FreeText:
+		req = q.Request
+		remoteAnswer(&p, "Answer", &q.editor, q.editor.Focused())
+	default:
+		return remote.Panel{}
+	}
+	p.Text = remoteText(req.Text, remoteTextLimit)
+	if req.Description != "" {
+		p.Text += "\n" + remoteText(req.Description, remoteTextLimit)
+	}
+	if editor != nil {
+		note := func(id, label string) {
+			if editor.activeNoteKey != "" && editor.activeNoteKey == id {
+				remoteAnswer(&p, label, &editor.noteEditor, editor.noteEditor.Focused())
+			} else if text := editor.notes[id]; text != "" {
+				p.Fields = append(p.Fields, remote.Field{Label: label, Value: remoteText(text, remoteTextLimit)})
+			}
+		}
+		note("_question", "Note")
+		for _, choice := range req.Choices[:min(len(req.Choices), question.MaxChoices)] {
+			note(choice.ID, "Note: "+remoteLabel(choice.Label))
+		}
+	}
+	return p
+}
+
+func remoteChoices(p *remote.Panel, q *choiceList, selected map[int]bool) {
+	p.Selected = q.cursorIdx
+	choices := q.Request.Choices
+	for i, choice := range choices[:min(len(choices), question.MaxChoices)] {
+		p.Options = append(p.Options, remote.Option{
+			ID: remoteLabel(choice.ID), Label: remoteLabel(choice.Label),
+			Description: remoteLabel(choice.Description),
+			Selected:    selected[i] || (selected == nil && i == q.cursorIdx),
+		})
+	}
+	const other = "Something else?"
+	value := remoteAnswer(p, other, &q.fillIn, q.isFillIn() && q.activeNoteKey == "" && q.fillIn.Focused())
+	p.Options = append(p.Options, remote.Option{Label: other, Selected: strings.TrimSpace(value) != ""})
+}
+
+func remoteAnswer(p *remote.Panel, label string, editor *textarea.Model, focused bool) string {
+	value := remoteText(editor.Value(), remoteTextLimit)
+	cursor := editor.Column()
+	rest := value
+	for range editor.Line() {
+		line, after, found := strings.Cut(rest, "\n")
+		if !found {
+			break
+		}
+		cursor += utf8.RuneCountInString(line) + 1
+		rest = after
+	}
+	cursor = min(cursor, utf8.RuneCountInString(value))
+	p.Fields = append(p.Fields, remote.Field{Label: label, Value: value, Focused: focused, Cursor: cursor})
+	if focused {
+		p.Input, p.Cursor = value, cursor
+	}
+	return value
+}

@@ -264,6 +264,81 @@ by `/compact` or by Angela when the context fills up, shows as its own entry
 that goes from in progress to completed, failed or cancelled, with the summary
 attached once it is ready. Other editors see the summary as a thought.
 
+## Remote control
+
+In the interactive terminal, open `/remote` and press Enter to start sharing.
+No session is required. Press `c` to copy the reusable pairing link and Esc to
+leave sharing on. The header shows `[Sharing]`. Open `/remote` locally and
+press `r` then Enter to replace the link, or `s` to stop. Exiting Angela also
+stops sharing. A new authenticated connection takes over from the previous one.
+Stopping or replacing a link does not undo work already accepted by the TUI.
+
+**Treat the link like a password for this process.** Its holder can see chat
+and drafts across session switches, run commands, respond to approvals, change
+permission modes and enter the sandbox. Do not type secrets in shared drafts or
+chat. Sharing controls, credential entry, environment settings, onboarding and
+unrecognized dialogs pause both observation and remote input. Approval summaries
+omit raw commands, diffs and tool arguments. Review hidden details locally.
+
+Angela only listens on loopback, normally on an ephemeral port. For an existing
+trusted TLS reverse proxy, press `p` before starting and enter the public host
+and fixed local port separated by a space. Forward only the `/ws` upgrade to
+that port on `127.0.0.1`. Preserve the exact public Host and, if present, the
+matching HTTPS Origin. Forwarded headers are ignored. Press `q` for the QR code
+in proxy mode. There is no bundled remote frontend, web page, tunnel or HTTP API.
+
+### Wire protocol for clients
+
+- Split `ws://host:port/ws#Token` or `wss://host/ws#Token` locally. Decode the
+  fragment as an unpadded Base64URL 32-byte pre-shared key. Never send or log the
+  fragment. Dial the URL **without** it. Use binary WebSocket messages only.
+- Use `Noise_XXpsk0_25519_AESGCM_SHA256` with the exact UTF-8 prologue
+  `angela-remote/v1 client-initiator tui-responder`. Generate fresh static and
+  ephemeral key pairs on both sides for every connection. The client writes,
+  reads, then writes three empty-payload handshake messages of 48, 96 and 64
+  bytes respectively within five seconds. The first split cipher sends client
+  input and the second sends TUI events. Use ordered Noise records with empty
+  associated data. Never reuse cipher state on reconnect.
+- Each subsequent binary message contains one UTF-8 JSON object encrypted in
+  consecutive Noise records. Split ciphertext at 65,535 bytes with no length
+  prefixes. The last record can be shorter. This applies in both directions.
+  Plaintext JSON is limited to 8 MiB per input and 4 MiB per event. A full queue
+  or protocol error disconnects the client. Reconnect for a new snapshot, never
+  replay inputs.
+- See `internal/remote/messages.go` for field types. The first event is
+  `snapshot` with `seq` and `payload`. Each following event increments `seq`.
+  Replace supplied screen, editor and panel sections. An empty panel ID closes
+  the panel. Viewport IDs replace the visible order. Upsert supplied items by
+  ID and discard items no longer visible. Never infer state by replaying keys.
+  On `pause` or a paused snapshot, clear shared state and wait for a fresh
+  snapshot. Drafts over 64 KiB also pause sharing.
+- Send inputs only after a non-paused snapshot. The limit is 120 messages per
+  second, burst 60. Only the local terminal controls dimensions and focus reports.
+  Keyboard and mouse payloads accept `ctrl`, `alt`, `shift`, `super`, `meta`,
+  `hyper`, `caps_lock`, `num_lock` and `scroll_lock` flags.
+- Use `key` for presses and `key_release` for releases. For example, send
+  `{"kind":"key","payload":{"key":"tab","shift":true}}` to cycle permission
+  mode. Use one printable character or a Bubble Tea key name such as `enter`,
+  `esc`, `space`, `pgup` or `f1` through `f63`. Prefix keypad names with `kp`,
+  as in `kpenter` or `kp7`. Optional `base_code` and `shifted_code` are Unicode
+  code points. Set `repeat` for auto-repeat.
+- Supply actual keyboard `text` for shifted symbols or non-default layouts.
+  Use `{"kind":"key","payload":{"key":"extended","text":"你好"}}` for a
+  multi-character input method commit. Key text is limited to 1 KiB without
+  control characters. Plain printable presses infer text unless `no_text` is
+  set. Releases never infer text.
+- Send `{"kind":"paste","payload":{"text":"hello"}}` for clipboard text,
+  including whitespace and line breaks. For an image, replace `text` with `png`
+  containing a Base64-encoded PNG. The main editor accepts images when the model
+  supports them. Paste content must be nonempty and at most 5 MiB before encoding.
+  Ctrl+V, Super+V and Shift+Insert can also carry short `text` as a paste.
+  Bare shortcuts never read the host clipboard. Paste events report the public
+  state change, not the clipboard payload.
+- Mouse kinds are `click`, `release`, `motion` and `wheel`. Use zero-based cell
+  coordinates `x`, `y` and `button`: `left`, `middle`, `right`, `backward`,
+  `forward`, `button10` or `button11`. Omit the button for unpressed motion or
+  an unspecified release. Wheel directions are `up`, `down`, `left` and `right`.
+
 ## Configuration
 
 Angela is configured with `angela.json`. No config is required to get started.

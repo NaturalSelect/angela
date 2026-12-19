@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/clipboard"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 	"github.com/NaturalSelect/angela/internal/workspace"
@@ -23,6 +24,7 @@ var AllowedImageTypes = []string{".jpg", ".jpeg", ".png"}
 // Common defines common UI options and configurations.
 type Common struct {
 	Workspace workspace.Workspace
+	Remote    *remote.Controller
 	Styles    *styles.Styles
 	// KittyPlaceholders is a per-launch override from --kitty-placeholders
 	// for Kitty graphics Unicode placeholder support; nil defers to

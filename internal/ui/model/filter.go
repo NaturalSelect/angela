@@ -4,6 +4,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 )
 
@@ -15,8 +16,12 @@ const inputFilterInterval = 16 * time.Millisecond
 // Filter coalesces high-frequency terminal mouse input before it reaches the
 // Bubble Tea update loop. It is safe for use with tea.WithFilter.
 type Filter struct {
-	now func() time.Time
+	now               func() time.Time
+	local, remote     mouseStream
+	generation, epoch uint64
+}
 
+type mouseStream struct {
 	lastMotion time.Time
 	lastWheel  time.Time
 	wheelDX    float64
@@ -33,33 +38,53 @@ func NewFilter() *Filter {
 // message to the model. Returning nil drops noisy samples at the input
 // boundary, which is early enough to keep later key presses from waiting
 // behind a mouse flood in the update queue.
-func (f *Filter) Filter(_ tea.Model, msg tea.Msg) tea.Msg {
+func (f *Filter) Filter(model tea.Model, msg tea.Msg) tea.Msg {
+	d, ok := msg.(remote.Delivery)
+	if !ok {
+		return f.coalesce(&f.local, msg)
+	}
+	m, ok := model.(*UI)
+	if !ok || !m.acceptRemote(d) {
+		return nil
+	}
+	if f.generation != d.Generation || f.epoch != d.Epoch {
+		f.generation, f.epoch = d.Generation, d.Epoch
+		f.remote = mouseStream{}
+	}
+	native := f.coalesce(&f.remote, m.remoteInput(d.Input))
+	if native == nil {
+		return nil
+	}
+	return remoteInputMsg{delivery: d, msg: native}
+}
+
+func (f *Filter) coalesce(stream *mouseStream, msg tea.Msg) tea.Msg {
 	switch typed := msg.(type) {
 	case tea.MouseWheelMsg:
 		mouse := typed.Mouse()
 		dx, dy := wheelDeltas(mouse)
-		if oppositeSign(f.wheelDX, dx) {
-			f.wheelDX = 0
+		if oppositeSign(stream.wheelDX, dx) {
+			stream.wheelDX = 0
 		}
-		if oppositeSign(f.wheelDY, dy) {
-			f.wheelDY = 0
+		if oppositeSign(stream.wheelDY, dy) {
+			stream.wheelDY = 0
 		}
-		f.wheelDX += dx
-		f.wheelDY += dy
-		if !f.allow(&f.lastWheel) {
+		stream.wheelDX += dx
+		stream.wheelDY += dy
+		if !f.allow(&stream.lastWheel) {
 			return nil
 		}
 		aggregated := common.CoalescedWheelMsg{
 			Mouse:  mouse,
-			DeltaX: f.wheelDX,
-			DeltaY: f.wheelDY,
+			DeltaX: stream.wheelDX,
+			DeltaY: stream.wheelDY,
 		}
-		f.wheelDX = 0
-		f.wheelDY = 0
+		stream.wheelDX = 0
+		stream.wheelDY = 0
 		return aggregated
 
 	case tea.MouseMotionMsg:
-		if !f.allow(&f.lastMotion) {
+		if !f.allow(&stream.lastMotion) {
 			return nil
 		}
 		return msg

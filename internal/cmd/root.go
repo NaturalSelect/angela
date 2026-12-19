@@ -25,6 +25,7 @@ import (
 	angelalog "github.com/NaturalSelect/angela/internal/log"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/projects"
+	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/skills"
@@ -221,6 +222,8 @@ angela --continue
 			tea.WithContext(cmd.Context()),
 			tea.WithFilter(inputFilter.Filter),
 		)
+		com.Remote = remote.New(func(msg any) { program.Send(msg) })
+		defer com.Remote.Close()
 		go ws.ForwardEvents(func(event any) { program.Send(event) }, program.Quit)
 
 		if _, err := program.Run(); err != nil {

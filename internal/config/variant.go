@@ -17,7 +17,7 @@ import (
 // absent — a variant is a different way to call the same model, not
 // a different model.
 type SelectedModelOverride struct {
-	Speed           *Speed  `json:"speed,omitempty" jsonschema:"description=Processing speed override; auto clears inherited settings,enum=auto,enum=standard,enum=fast,enum=flex"`
+	Speed           *Speed  `json:"speed,omitempty" jsonschema:"description=Processing speed override; auto clears inherited settings,enum=auto,enum=standard,enum=fast,enum=ultrafast,enum=flex"`
 	ReasoningEffort *string `json:"reasoning_effort,omitempty" jsonschema:"description=Reasoning effort override,enum=low,enum=medium,enum=high"`
 	Think           *bool   `json:"think,omitempty" jsonschema:"description=Thinking mode override for Anthropic models that can reason"`
 
@@ -90,7 +90,7 @@ func (o SelectedModelOverride) apply(base ProviderModel) ProviderModel {
 // nothing pointing back at the variant that caused it.
 func (o SelectedModelOverride) validate() error {
 	if o.Speed != nil && (*o.Speed == "" || !o.Speed.Valid()) {
-		return fmt.Errorf("speed %q must be auto, standard, fast or flex", *o.Speed)
+		return fmt.Errorf("speed %q must be auto, standard, fast, ultrafast or flex", *o.Speed)
 	}
 	if o.ContextWindow != nil && *o.ContextWindow < 0 {
 		return fmt.Errorf("context_window must not be negative, got %d", *o.ContextWindow)

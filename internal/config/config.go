@@ -182,7 +182,7 @@ type ProviderConfig struct {
 	// applies to the models of this provider that use the Responses API,
 	// and to every model of an anthropic provider.
 	Continuation Continuation `json:"continuation,omitempty" jsonschema:"description=Send follow-ups as new input only; http continues server-stored Responses API responses or Anthropic message threads and websocket continues Responses API calls on a WebSocket connection; off or unset sends the full history; only for openai and openai-compat providers that use the Responses API and for anthropic providers\\, not copilot,enum=http,enum=websocket,enum=off"`
-	Speed        Speed        `json:"speed,omitempty" jsonschema:"description=Processing speed for text requests; auto leaves the choice to the provider,enum=auto,enum=standard,enum=fast,enum=flex"`
+	Speed        Speed        `json:"speed,omitempty" jsonschema:"description=Processing speed for text requests; auto leaves the choice to the provider,enum=auto,enum=standard,enum=fast,enum=ultrafast,enum=flex"`
 	// PromptCacheTTL sets how long the prompt cache entries Angela writes
 	// live, for the provider types whose requests carry cache breakpoints
 	// in the Anthropic format.
@@ -267,7 +267,7 @@ type ProviderModel struct {
 	// only. "off" turns off what the provider turned on.
 	Continuation Continuation `json:"continuation,omitempty" jsonschema:"description=Send follow-ups as new input only for this model; overrides the provider-level setting,enum=http,enum=websocket,enum=off"`
 
-	Speed Speed `json:"speed,omitempty" jsonschema:"description=Processing speed for this model; overrides the provider setting,enum=auto,enum=standard,enum=fast,enum=flex"`
+	Speed Speed `json:"speed,omitempty" jsonschema:"description=Processing speed for this model; overrides the provider setting,enum=auto,enum=standard,enum=fast,enum=ultrafast,enum=flex"`
 
 	// PromptCacheTTL overrides the provider-level prompt_cache_ttl for this
 	// model only. "5m" turns off what the provider turned on.
@@ -696,7 +696,7 @@ func (c *Config) ValidateProviders() error {
 			return fmt.Errorf("provider %q: continuation %q must be http, websocket or off", id, provider.Continuation)
 		}
 		if !provider.Speed.Valid() {
-			return fmt.Errorf("provider %q: speed %q must be auto, standard, fast or flex", id, provider.Speed)
+			return fmt.Errorf("provider %q: speed %q must be auto, standard, fast, ultrafast or flex", id, provider.Speed)
 		}
 		if !provider.PromptCacheTTL.Valid() {
 			return fmt.Errorf("provider %q: prompt_cache_ttl %q must be 5m or 1h", id, provider.PromptCacheTTL)
@@ -706,7 +706,7 @@ func (c *Config) ValidateProviders() error {
 				return fmt.Errorf("provider %q model %q: continuation %q must be http, websocket or off", id, model.ID, model.Continuation)
 			}
 			if !model.Speed.Valid() {
-				return fmt.Errorf("provider %q model %q: speed %q must be auto, standard, fast or flex", id, model.ID, model.Speed)
+				return fmt.Errorf("provider %q model %q: speed %q must be auto, standard, fast, ultrafast or flex", id, model.ID, model.Speed)
 			}
 			if !model.PromptCacheTTL.Valid() {
 				return fmt.Errorf("provider %q model %q: prompt_cache_ttl %q must be 5m or 1h", id, model.ID, model.PromptCacheTTL)

@@ -929,6 +929,7 @@
             "auto",
             "standard",
             "fast",
+            "ultrafast",
             "flex"
           ],
           "description": "Processing speed for text requests; auto leaves the choice to the provider"
@@ -1079,6 +1080,7 @@
             "auto",
             "standard",
             "fast",
+            "ultrafast",
             "flex"
           ],
           "description": "Processing speed for this model; overrides the provider setting"
@@ -1179,6 +1181,7 @@
             "auto",
             "standard",
             "fast",
+            "ultrafast",
             "flex"
           ],
           "description": "Processing speed override; auto clears inherited settings"

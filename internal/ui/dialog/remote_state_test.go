@@ -1,0 +1,283 @@
+package dialog
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"charm.land/bubbles/v2/textinput"
+	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/question"
+	"github.com/NaturalSelect/angela/internal/remote"
+	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/toolnames"
+	"github.com/NaturalSelect/angela/internal/ui/list"
+	"github.com/NaturalSelect/angela/internal/ui/styles"
+	"github.com/NaturalSelect/angela/internal/undo"
+)
+
+func TestRemotePanelPrivate(t *testing.T) {
+	t.Parallel()
+	type unknown struct{ *Quit }
+	for _, d := range []Dialog{
+		&unknown{}, &APIKeyInput{}, &OAuth{}, &AWSSSO{}, &MCPAuth{}, &SetEnv{}, &CustomProvider{}, &Models{isOnboarding: true},
+	} {
+		p, ok := RemotePanel(d)
+		require.False(t, ok, "%T", d)
+		require.Empty(t, p)
+	}
+}
+
+func TestRemotePanelPermission(t *testing.T) {
+	t.Parallel()
+	d := newTestPermissions(t)
+	d.permission.ToolName = toolnames.Read
+	d.permission.Description = "private description"
+	d.permission.Params = tools.ReadPermissionsParams{FilePath: "foo.go", Offset: 12, Limit: 40}
+	d.permission.Path = "/project/foo.go"
+	d.permission.Forced = true
+	d.selectedOption = 1
+	p, ok := RemotePanel(d)
+	require.True(t, ok)
+	require.Equal(t, d.RequestID(), p.RequestID)
+	require.Contains(t, p.Text, "/project/foo.go")
+	require.Contains(t, p.Text, "12")
+	require.Contains(t, p.Text, "40")
+	require.NotContains(t, p.Text, "private")
+	require.Len(t, p.Options, 3)
+	require.Equal(t, string(PermissionDeny), p.Options[p.Selected].ID)
+	require.True(t, p.Options[p.Selected].Selected)
+
+	d.enterDenyReasonMode()
+	d.denyReasonInput.SetValue("请先问")
+	d.denyReasonInput.SetCursor(2)
+	p, ok = RemotePanel(d)
+	require.True(t, ok)
+	require.Empty(t, p.Options)
+	require.Equal(t, -1, p.Selected)
+	require.Equal(t, "请先问", p.Input)
+	require.Equal(t, 2, p.Cursor)
+	require.True(t, p.Fields[0].Focused)
+	require.Equal(t, 2, d.denyReasonInput.Position())
+	d.denyReasonInput.SetValue(strings.Repeat("a", remoteTextLimit+1))
+	d.denyReasonInput.CursorStart()
+	p, ok = RemotePanel(d)
+	require.False(t, ok)
+	require.Empty(t, p)
+}
+
+func TestRemotePanelListPermission(t *testing.T) {
+	t.Parallel()
+	d := newTestPermissions(t)
+	d.permission.ToolName = toolnames.LS
+	d.permission.Action = "list"
+	d.permission.Params = tools.LSPermissionsParams{Path: "/project", Depth: 3, Ignore: []string{"tmp"}}
+	p, ok := RemotePanel(d)
+	require.True(t, ok)
+	require.Contains(t, p.Text, "/project")
+	require.Contains(t, p.Text, "Depth: 3")
+	require.Contains(t, p.Text, "Ignore: tmp")
+	require.Equal(t, string(PermissionAllowForSession), p.Options[1].ID)
+	d.permission.Action = "edit"
+	p, ok = RemotePanel(d)
+	require.False(t, ok)
+	require.Empty(t, p)
+}
+
+func TestRemotePanelApprovalSummary(t *testing.T) {
+	t.Parallel()
+	d := newTestPermissions(t)
+	d.permission.ToolName = toolnames.Bash
+	d.permission.Params = tools.BashPermissionsParams{Command: "echo private", Description: "Check output"}
+	p, ok := RemotePanel(d)
+	require.True(t, ok)
+	require.Contains(t, p.Text, "Check output")
+	require.NotContains(t, p.Text, "private")
+	require.NotEmpty(t, p.Options)
+	d.permission.ToolName = toolnames.Edit
+	d.permission.Params = tools.EditPermissionsParams{FilePath: "foo.go"}
+	p, ok = RemotePanel(d)
+	require.True(t, ok)
+	require.Contains(t, p.Text, "foo.go")
+	require.NotEmpty(t, p.Options)
+}
+
+func TestRemotePanelUnreviewable(t *testing.T) {
+	t.Parallel()
+	d := newTestPermissions(t)
+	for _, tc := range []struct {
+		tool   string
+		params any
+	}{
+		{toolnames.Edit, tools.ReadPermissionsParams{FilePath: "file"}},
+		{toolnames.Read, `{"file_path":"private"}`},
+		{toolnames.Read, tools.ReadPermissionsParams{FilePath: "a\x1b[2Kb"}},
+		{toolnames.Read, tools.ReadPermissionsParams{FilePath: strings.Repeat("a", remoteTextLimit)}},
+		{toolnames.LS, tools.LSPermissionsParams{Path: "dir", Ignore: []string{"a\nb"}}},
+	} {
+		d.permission.ToolName, d.permission.Params = tc.tool, tc.params
+		p, ok := RemotePanel(d)
+		require.False(t, ok)
+		require.Empty(t, p)
+	}
+}
+
+func TestRemotePanelCommands(t *testing.T) {
+	t.Parallel()
+	items := make([]list.FilterableItem, 128)
+	for i := range items {
+		items[i] = NewCommandItem(nil, fmt.Sprintf("custom_/private/%d", i), fmt.Sprintf("Command %d", i), "", ActionRunCustomCommand{Content: "private"})
+	}
+	d := &Commands{list: list.NewFilterableList(items...), input: textinput.New(), selected: UserCommands}
+	d.list.SetSelected(len(items) - 1)
+	p, ok := RemotePanel(d)
+	require.True(t, ok)
+	require.Len(t, p.Options, remoteRows)
+	require.Equal(t, "Command 127", p.Options[p.Selected].Label)
+	require.NotContains(t, fmt.Sprint(p), "private")
+	d.input.SetValue("127")
+	d.list.SetFilter(d.input.Value())
+	d.list.SetSelected(0)
+	p, ok = RemotePanel(d)
+	require.True(t, ok)
+	require.Equal(t, "127", p.Input)
+	require.Len(t, p.Options, 1)
+	require.Equal(t, "Command 127", p.Options[0].Label)
+	p.Options[0].Label = "changed"
+	require.Equal(t, "Command 127", d.list.SelectedItem().(*CommandItem).title)
+}
+
+func TestRemotePanelPickers(t *testing.T) {
+	t.Parallel()
+	models := newTestModelsList(t)
+	models.SetSelectedItem("acme:b1")
+	p, ok := RemotePanel(&Models{list: models})
+	require.True(t, ok)
+	require.True(t, p.Options[0].Disabled)
+	require.Equal(t, "Model B1", p.Options[p.Selected].Label)
+	require.Equal(t, "Acme", p.Options[p.Selected].Description)
+
+	p, ok = RemotePanel(newTestVariants(t, "high"))
+	require.True(t, ok)
+	require.Equal(t, "high", p.Options[p.Selected].Label)
+
+	stack := newTestStackVariants(t, "high", "fast")
+	stack.list.SetSelected(0)
+	p, ok = RemotePanel(stack)
+	require.True(t, ok)
+	require.Equal(t, 0, p.Selected)
+	require.False(t, p.Options[0].Selected)
+	require.True(t, p.Options[1].Selected)
+	require.True(t, p.Options[2].Selected)
+
+	sty := styles.CharmtonePantera()
+	items := sessionItems(&sty, sessionsModeUpdating, session.Session{ID: "s", Title: "Old title"})
+	d := &Session{list: list.NewFilterableList(items...), sessionsMode: sessionsModeUpdating}
+	d.list.SetSelected(0)
+	d.selectedSessionItem().updateTitleInput.SetValue("New title")
+	p, ok = RemotePanel(d)
+	require.True(t, ok)
+	require.Equal(t, "New title", p.Input)
+	require.Equal(t, "Old title", p.Options[p.Selected].Label)
+}
+
+func TestRemotePanelSandbox(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	d := &Sandbox{
+		rows:    []sandboxPathRow{newSandboxRow(&sty, "/work", false), newSandboxRow(&sty, "/logs", true)},
+		sockets: []sandboxSocket{{path: "/socket", allowed: true}},
+		focused: sandboxColCount,
+	}
+	p, ok := RemotePanel(d)
+	require.True(t, ok)
+	require.Equal(t, "/logs", p.Input)
+	require.True(t, p.Fields[1].Focused)
+	require.True(t, p.Options[p.Selected].Selected)
+	d.stage, d.selectedNo = sandboxStageConfirm, true
+	p, ok = RemotePanel(d)
+	require.True(t, ok)
+	require.Equal(t, "Cancel", p.Options[p.Selected].Label)
+	require.Contains(t, p.Text, "cannot be undone")
+	require.Contains(t, p.Fields, remote.Field{Label: "Read-only", Value: "/logs"})
+	require.Contains(t, p.Fields, remote.Field{Label: "Network", Value: "Blocked"})
+	require.Contains(t, p.Fields, remote.Field{Label: "Unix socket: /socket", Value: "Allowed"})
+}
+
+func TestRemotePanelConfirmations(t *testing.T) {
+	t.Parallel()
+	p, ok := RemotePanel(NewQuit(nil))
+	require.True(t, ok)
+	require.Equal(t, "no", p.Options[p.Selected].ID)
+	p, ok = RemotePanel(NewUndo(nil, "session", undo.Preview{Delete: []string{"file.go"}, CutMessageID: "private"}))
+	require.True(t, ok)
+	require.Equal(t, "Cancel", p.Options[p.Selected].Label)
+	require.Equal(t, "file.go", p.Fields[0].Value)
+	require.NotContains(t, fmt.Sprint(p), "private")
+}
+
+func TestRemoteQuestionDraftsAndConfirm(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	form := NewQuestionForm(&sty, question.Request{
+		ID: "batch", ConfirmTitle: "Ready?",
+		Questions: []question.Question{
+			{ID: "a", Type: question.TypeMultiChoice, Label: "Pick", Text: "Pick colors", Description: "Several allowed", Choices: []question.Choice{
+				{ID: "red", Label: "Red"}, {ID: "blue", Label: "Blue"},
+			}},
+			{ID: "b", Type: question.TypeFreeText, Label: "Why", Text: "Why?"},
+		},
+	})
+	form.SetFocused(true)
+	q := form.questions[0].(*MultiChoice)
+	q.selected[0], q.cursorIdx = true, 1
+	q.openNote("blue")
+	q.noteEditor.SetValue("draft note")
+	p := RemoteQuestion(form)
+	require.Equal(t, "batch", p.RequestID)
+	require.Contains(t, p.Text, "Several allowed")
+	require.Equal(t, 1, p.Selected)
+	require.True(t, p.Options[0].Selected)
+	require.False(t, p.Options[1].Selected)
+	require.Equal(t, "draft note", p.Input)
+	require.Nil(t, form.answers[0])
+	require.Empty(t, q.notes)
+	q.closeNote("blue")
+	form.switchTab(1)
+	form.questions[1].(*FreeText).editor.SetValue("中文\nOK")
+	p = RemoteQuestion(form)
+	require.Equal(t, "中文\nOK", p.Input)
+	require.Equal(t, 5, p.Cursor)
+	form.switchTab(2)
+	p = RemoteQuestion(form)
+	require.Equal(t, "Ready?", p.Title)
+	require.Equal(t, "Red", p.Fields[0].Value)
+	require.Equal(t, "中文\nOK", p.Fields[1].Value)
+	require.Equal(t, "yes", p.Options[p.Selected].ID)
+}
+
+func TestRemoteQuestionSingleAndYesNo(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	form := NewQuestionForm(&sty, question.Request{Questions: []question.Question{
+		{Type: question.TypeSingleChoice, Text: "Pick", Choices: []question.Choice{{ID: "a", Label: "A"}, {ID: "b", Label: "B"}}},
+		{Type: question.TypeYesNo, Text: "Continue?", Label: strings.Repeat("界", remoteLabelLimit)},
+	}})
+	form.SetFocused(true)
+	q := form.questions[0].(*SingleChoice)
+	q.cursorIdx = len(q.Request.Choices)
+	q.fillIn.Focus()
+	q.fillIn.SetValue("custom")
+	p := RemoteQuestion(form)
+	require.Equal(t, "custom", p.Input)
+	require.Equal(t, 2, p.Selected)
+	require.True(t, p.Options[p.Selected].Selected)
+	form.switchTab(1)
+	p = RemoteQuestion(form)
+	require.True(t, utf8.ValidString(p.Title))
+	require.Less(t, len(p.Title), 2*remoteLabelLimit)
+	require.Equal(t, "No", p.Options[p.Selected].Label)
+}

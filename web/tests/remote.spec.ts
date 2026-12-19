@@ -1,0 +1,265 @@
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { expect, test, type Page } from '@playwright/test'
+import { parseLink, project, type Screen } from '../src/protocol'
+
+const site = 'https://naturalselect.github.io/angela/'
+const screen: Screen = {
+  page: 'landing',
+  width: 96,
+  height: 30,
+  focus: 'editor',
+  session_id: '',
+  permission_mode: 'manual',
+  sandbox: false,
+  busy: false,
+}
+const snapshot = {
+  screen,
+  editor: { draft: '', line: 0, column: 0 },
+  panel: { id: '', selected: 0, cursor: 0 },
+  viewport: { follow: true, selected: '', offset: 0, ids: null },
+}
+
+async function openClient(page: Page, entry = site) {
+  await page.route('**/*', (route) => {
+    const url = route.request().url()
+    if (!url.startsWith(site)) return route.abort()
+    return route.fulfill({ path: 'dist/' + (url.slice(site.length) || 'index.html') })
+  })
+  await page.goto(entry)
+}
+
+test('pairing requires a fragment and rejects insecure public endpoints', () => {
+  const fragment = '#' + 'A'.repeat(43)
+  const raw = 'wss://host.invalid/ws' + fragment
+  const direct = site + '#connect=wss://host.invalid/ws%23' + fragment.slice(1)
+  expect(parseLink(raw, site)?.address).toBe('wss://host.invalid/ws')
+  expect(parseLink(direct, site)).toEqual(parseLink(raw, site))
+  for (const invalid of [
+    'wss://host.invalid/ws',
+    'ws://host.invalid/ws' + fragment,
+    'wss://user@host.invalid/ws' + fragment,
+    'wss://host.invalid/ws?key=test' + fragment,
+    direct.replace('wss:', 'ws:'),
+    direct.replace(site, 'https://other.invalid/'),
+    direct.replace('/angela/', '/other/'),
+    direct.replace('#connect=', '?connect='),
+    direct.replace('%23', '%zz'),
+  ]) {
+    expect(parseLink(invalid, site)).toBeNull()
+  }
+})
+
+test('viewport deltas are ordered, evict invisible content and require a fresh snapshot on resume', () => {
+  const a = { id: 'a', role: 'assistant', text: 'old' }
+  const b = { id: 'b', role: 'tool' }
+  const first = project(undefined, {
+    seq: 8,
+    kind: 'snapshot',
+    payload: { ...snapshot, viewport: { ...snapshot.viewport, ids: ['a', 'b'], items: [a, b] } },
+  })
+  const next = project(first, {
+    seq: 9,
+    kind: 'result',
+    payload: {
+      viewport: { ...snapshot.viewport, ids: ['b', 'a'], items: [{ ...a, text: 'new' }] },
+    },
+  })
+  expect(next.view?.viewport.items).toEqual([b, { ...a, text: 'new' }])
+  const empty = project(next, { seq: 10, kind: 'result', payload: { viewport: snapshot.viewport } })
+  expect(empty.view?.viewport.items).toEqual([])
+  expect(() =>
+    project(empty, { seq: 11, kind: 'result', payload: { viewport: { ...snapshot.viewport, ids: ['a'] } } }),
+  ).toThrow()
+  expect(() => project(next, { seq: 12, kind: 'result', payload: {} })).toThrow()
+  const paused = project(next, { seq: 10, kind: 'pause', payload: { paused: true } })
+  expect(paused.view).toBeNull()
+  expect(() => project(paused, { seq: 11, kind: 'key', payload: snapshot })).toThrow()
+})
+
+test('mobile pairing screen keeps invalid links offline', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 700 })
+  const sockets: string[] = []
+  page.on('websocket', (socket) => sockets.push(socket.url()))
+  await openClient(page, site + '#connect=ws://host.invalid/ws%23' + 'A'.repeat(43))
+  await expect(page.getByRole('alert')).toContainText('full pairing link')
+  expect(page.url()).toBe(site)
+  expect(sockets).toHaveLength(0)
+  await page.getByLabel('Pairing link').fill('invalid')
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('full pairing link')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
+  await page.getByText('How to connect').first().click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+})
+
+test('Pages client pairs with the Go controller and follows terminal state', async ({ page, context }) => {
+  test.slow()
+  await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+  const host = spawn('go', ['run', './tests/testdata/host.go'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const lines = createInterface({ input: host.stdout })[Symbol.asyncIterator]()
+  const next = async () => JSON.parse((await lines.next()).value)
+  let seq = 10
+  function publish(kind: string, payload: object) {
+    host.stdin.write(JSON.stringify({ kind, seq: seq++, payload }) + '\n')
+  }
+  try {
+    await openClient(page, site + 'index.html')
+    const qr = Buffer.from(await next(), 'base64')
+    const sockets: string[] = []
+    page.on('websocket', (socket) => sockets.push(socket.url()))
+    async function scan() {
+      await page.getByText('Scan QR').click()
+      await page
+        .getByLabel('Choose QR image')
+        .setInputFiles({ name: 'pair.png', mimeType: 'image/png', buffer: qr })
+      await expect(page.locator('.host')).toContainText('127.0.0.1:')
+      expect(sockets).toHaveLength(0)
+    }
+    async function attached() {
+      await expect(page.getByText('Connecting securely')).toBeVisible()
+      expect(page.url() === site).toBe(true)
+      await expect.poll(() => sockets.length).toBe(1)
+      expect(sockets.every((url) => /^ws:\/\/127\.0\.0\.1:\d+\/ws$/.test(url))).toBeTruthy()
+      expect(await next()).toBe('attached')
+    }
+    async function openQR() {
+      await scan()
+      // NOTE: Keep the decoded URL inside the browser, out of test logs.
+      await page
+        .getByLabel('Pairing link')
+        .evaluate((input: HTMLInputElement) => location.assign(input.value))
+      await attached()
+    }
+    await openQR()
+    publish('snapshot', snapshot)
+    await expect(page.getByText('Connected', { exact: true })).toBeVisible()
+    const field = page.getByLabel('Terminal input')
+    const typing = page.keyboard.type('/sandbox')
+    let filter = ''
+    for (const key of '/sandbox') {
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key } })
+      if (key !== '/') filter += key
+      publish('key', {
+        screen: { ...screen, focus: 'dialog' },
+        panel: {
+          id: 'commands',
+          title: 'Commands',
+          input: filter,
+          cursor: filter.length,
+          selected: 0,
+          options: [{ id: 'sandbox', label: 'Enter Sandbox' }],
+        },
+      })
+      expect(await next()).toMatchObject({ kind: 'key_release', payload: { key } })
+    }
+    await typing
+    await expect(page.locator('.draft')).toHaveText('sandbox')
+    await expect(field).toBeFocused()
+    publish('result', { panel: snapshot.panel, screen })
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
+    const options = Array.from({ length: 64 }, (_, i) => ({ label: `Session ${i}` }))
+    publish('application', {
+      screen: { ...screen, focus: 'dialog' },
+      panel: { id: 'session', title: 'Sessions', selected: 0, options },
+    })
+    await page.getByText('Session 63', { exact: true }).click()
+    for (let i = 1; i < options.length; i++) {
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'down' } })
+    }
+    publish('result', { panel: snapshot.panel, screen })
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
+    await field.press('a')
+    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'a', text: 'a' } })
+    expect(await next()).toMatchObject({ kind: 'key_release', payload: { key: 'a' } })
+    await field.focus()
+    await page.keyboard.insertText('你好')
+    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'extended', text: '你好' } })
+    await field.evaluate((el) => {
+      const data = new DataTransfer()
+      data.setData('text/plain', 'X'.repeat(80000))
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }))
+    })
+    expect((await next()).payload.text.length).toBe(80000)
+    await page.getByText('manual').click()
+    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'tab', shift: true } })
+    await page.getByRole('button', { name: /Sessions/ }).click()
+    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 's', ctrl: true } })
+    const chatScreen = { ...screen, page: 'chat', session_id: 'new' }
+    publish('session', {
+      screen: chatScreen,
+      editor: { draft: 'local draft', line: 0, column: 5 },
+      viewport: {
+        ...snapshot.viewport,
+        ids: ['a', 'b', 'c', 'd'],
+        items: [
+          { id: 'a', role: 'user', text: 'Hello' },
+          { id: 'b', role: 'assistant', text: '**Reply** ![hidden](https://example.invalid/tracker)' },
+          { id: 'c', role: 'user', text: 'A'.repeat(32000) },
+          { id: 'd', role: 'user', text: 'B'.repeat(32000) + 'C'.repeat(2000) },
+        ],
+      },
+    })
+    await expect(page.locator('article strong')).toHaveText('Reply')
+    await expect(page.locator('article img')).toHaveCount(0)
+    await expect(page.locator('.draft')).toHaveText('local draft')
+    await page.getByLabel('Scroll terminal up').click()
+    expect(await next()).toMatchObject({ kind: 'wheel', payload: { x: 48, y: 15, button: 'up' } })
+    const approval = {
+      id: 'permissions',
+      title: 'Permission: Bash',
+      request_id: 'test',
+      selected: 0,
+      text: 'Command hidden. Review it locally before allowing.',
+      options: [{ label: 'Allow' }, { label: 'Deny' }],
+    }
+    publish('application', { screen: { ...chatScreen, focus: 'dialog' }, panel: approval })
+    await page.setViewportSize({ width: 375, height: 720 })
+    await page.getByText('Deny', { exact: true }).click()
+    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'right' } })
+    publish('key', { panel: { ...approval, selected: 1 } })
+    await expect(page.locator('.chosen')).toHaveText('Deny')
+    await page.getByRole('button', { name: 'Enter', exact: true }).click()
+    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'enter' } })
+    await field.evaluate((el) => {
+      for (let i = 0; i < 52; i++)
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    })
+    publish('pause', { paused: true })
+    await expect(page.getByText('Sharing paused')).toBeVisible()
+    await expect(field).toHaveCount(0)
+    await expect(page.getByText('Permission: Bash')).toHaveCount(0)
+    publish('snapshot', snapshot)
+    await expect(field).toBeVisible()
+    await expect(page.locator('article')).toHaveCount(0)
+    await field.press('z')
+    let received = 0
+    while (true) {
+      const input = await next()
+      if (input.payload.key === 'z') break
+      expect(input.payload.key).toBe('down')
+      received++
+    }
+    expect(received).toBeLessThan(52)
+    expect(await next()).toMatchObject({ kind: 'key_release', payload: { key: 'z' } })
+    await page.getByLabel('Disconnect').click()
+    await expect(page.getByLabel('Pairing link')).toHaveValue('')
+    sockets.length = 0
+    await scan()
+    await page.getByRole('button', { name: 'Connect', exact: true }).click()
+    await attached()
+    publish('snapshot', { paused: true })
+    await expect(page.getByText('Sharing paused')).toBeVisible()
+    await page.getByLabel('Disconnect').click()
+    sockets.length = 0
+    // NOTE: Opening the same link on the client page changes only the fragment.
+    await openQR()
+    publish('snapshot', snapshot)
+    await expect(page.getByText('Connected', { exact: true })).toBeVisible()
+    await page.getByLabel('Disconnect').click()
+    expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0])
+  } finally {
+    host.stdin.end()
+  }
+})

@@ -20,6 +20,18 @@ import (
 func (m *UI) openDialog(id string) tea.Cmd {
 	var cmds []tea.Cmd
 	switch id {
+	case dialog.RemoteID:
+		if m.com.Remote == nil {
+			return nil
+		}
+		if m.dialog.ContainsDialog(id) {
+			m.dialog.BringToFront(id)
+			return nil
+		}
+		if m.sharing == nil {
+			m.sharing = dialog.NewRemote(m.com)
+		}
+		m.dialog.OpenDialog(m.sharing)
 	case dialog.SessionsID:
 		if cmd := m.openSessionsDialog(); cmd != nil {
 			cmds = append(cmds, cmd)

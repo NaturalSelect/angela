@@ -33,6 +33,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/profiling"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/question"
+	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/skills"
@@ -168,7 +169,12 @@ type (
 // UI represents the main user interface model.
 type UI struct {
 	com     *common.Common
+	control remoteState
+	sharing *dialog.Remote
 	session *session.Session
+
+	pendingSessionInputs []sessionInput
+
 	// sessionStack holds the levels drilled down from, root first. session
 	// is always the level in view, so everything reading it — the pubsub
 	// filter, the busy cache, the sidebar state — follows the stack top
@@ -681,6 +687,22 @@ func (m *UI) loadMCPrompts() tea.Msg {
 
 // Update handles updates to the UI model.
 func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch v := msg.(type) {
+	case remote.Attach:
+		return m, m.attachRemote(v)
+	case dialog.RemoteChanged:
+		return m, m.applyRemoteChange(v)
+	case remoteInputMsg:
+		if !m.acceptRemote(v.delivery) {
+			return m, nil
+		}
+		msg = v.msg
+		m.control.applying = &v.delivery.Input.Payload
+		defer func() { m.control.applying = nil }()
+	}
+	if m.control.generation != 0 {
+		defer m.publishRemoteEvent(msg)
+	}
 	var cmds []tea.Cmd
 	// Update terminal capabilities
 	m.caps.Update(msg)
@@ -875,8 +897,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.applyQueuedPromptsTaken(msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case sessionCreatedMsg:
+		cmds = append(cmds, m.handleSessionCreated(msg)...)
 	case loadSessionMsg:
-		cmds = append(cmds, m.handleLoadSession(msg)...)
+		cmds = append(cmds, m.activateSession(msg)...)
+		cmds = append(cmds, m.loadSessionMessagesCmd(msg.session.ID))
 
 	case sessionFilesUpdatesMsg:
 		m.sessionFiles = msg.sessionFiles
@@ -1289,7 +1314,7 @@ type undoResultMsg struct {
 
 func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (cmd tea.Cmd) {
 	switch {
-	case m.state != uiChat:
+	case !m.chatVisible():
 		return nil
 	case m.focus != uiFocusEditor && image.Pt(msg.X, msg.Y).In(m.layout.editor):
 		m.focus = uiFocusEditor
@@ -1318,6 +1343,8 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 	// Generic dialog messages
 	case dialog.ActionClose:
 		return m.handleClose()
+	case dialog.RemoteChanged:
+		return m.applyRemoteChange(msg)
 	case dialog.ActionCmd:
 		if msg.Cmd != nil {
 			cmds = append(cmds, msg.Cmd)
@@ -1353,6 +1380,9 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 
 	// Open dialog message.
 	case dialog.ActionOpenDialog:
+		if msg.DialogID == dialog.RemoteID && m.control.applying != nil {
+			return nil
+		}
 		m.dialog.CloseDialog(dialog.CommandsID)
 		if cmd := m.openDialog(msg.DialogID); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -1610,6 +1640,10 @@ func substituteArgs(content string, args map[string]string) string {
 }
 
 func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
+	// NOTE: Both the editor and dialog inputs can read the host clipboard.
+	if m.control.applying != nil && m.remotePasteKey(msg) {
+		return nil
+	}
 	var cmds []tea.Cmd
 
 	if key.Matches(msg, m.keyMap.Quit) && !m.dialog.ContainsDialog(dialog.QuitID) {
@@ -1624,6 +1658,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	// Route all messages to dialog if one is open.
 	if m.dialog.HasDialogs() {
 		return m.handleDialogMsg(msg)
+	}
+
+	if m.pairingVisible() && key.Matches(msg, m.keyMap.Editor.Escape) {
+		return m.hidePairing()
 	}
 
 	// Tab always toggles focus between editor and chat, even when
@@ -1742,10 +1780,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					m.setEditorPrompt(m.permissionModeCached())
 					m.textarea.Placeholder = m.editorPlaceholder()
 					m.historyReset()
-					if !m.hasSession() {
-						return util.ReportWarn("Start a session before running shell commands with !")
-					}
-					return tea.Batch(m.runShellCommand(value))
+					return m.submitInput(sessionInput{command: value})
 				}
 
 				attachments := m.attachments.List()
@@ -1756,7 +1791,11 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 				m.historyReset()
 
-				return tea.Batch(m.sendMessage(value, attachments...), m.loadPromptHistory())
+				cmd := m.sendMessage(value, attachments...)
+				if !m.hasSession() {
+					return cmd
+				}
+				return tea.Batch(cmd, m.loadPromptHistory())
 			case key.Matches(msg, m.keyMap.Chat.NewSession):
 				if !m.hasSession() {
 					break
@@ -1769,7 +1808,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					cmds = append(cmds, cmd)
 				}
 			case key.Matches(msg, m.keyMap.Tab):
-				if m.state != uiLanding {
+				if m.chatVisible() {
 					m.setState(m.state, uiFocusMain)
 					m.textarea.Blur()
 					m.chat.Focus()

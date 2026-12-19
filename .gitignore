@@ -37,6 +37,10 @@ Thumbs.db
 # Binary output directory
 /bin/
 /dist/
+/web/dist/
+/web/generated/
+/web/node_modules/
+/web/test-results/
 
 # Local environment variables
 .env

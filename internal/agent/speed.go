@@ -35,8 +35,8 @@ func speedFor(provider config.ProviderConfig, model config.ProviderModel) reques
 			tier.value = "priority"
 		case config.SpeedStandard:
 			tier.value = "default"
-		case config.SpeedFlex:
-			tier.value = "flex"
+		case config.SpeedUltrafast, config.SpeedFlex:
+			tier.value = string(speed)
 		}
 		return tier
 	case anthropic.Name:

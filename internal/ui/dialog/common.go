@@ -28,6 +28,17 @@ func dialogInputTextWidth(t *styles.Styles, input textinput.Model, contentWidth 
 		cursorPadding)
 }
 
+func setInputWidth(input *textinput.Model, width int) {
+	if input.Width() == width {
+		return
+	}
+	// NOTE: SetWidth alone does not re-clip text until the cursor moves.
+	pos := input.Position()
+	input.SetWidth(width)
+	input.CursorEnd()
+	input.SetCursor(pos)
+}
+
 // sizer is satisfied by any list type that can report its total content
 // height and accept a viewport size. Both *list.List and *list.FilterableList
 // (and wrappers embedding them) implement this.

@@ -1,6 +1,9 @@
 package model
 
 import (
+	"errors"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -576,6 +579,104 @@ func TestHandleKeyPressMsg_SendMessage(t *testing.T) {
 
 		require.NotNil(t, cmd)
 		require.Empty(t, m.textarea.Value())
+	})
+}
+
+// NOTE: The shell stream reader waits for a sibling command in the batch.
+func runInputBatch(cmd tea.Cmd) []tea.Msg {
+	msg := cmd()
+	batch, ok := msg.(tea.BatchMsg)
+	if !ok {
+		return []tea.Msg{msg}
+	}
+	var wg sync.WaitGroup
+	results := make([][]tea.Msg, len(batch))
+	for i, c := range batch {
+		wg.Go(func() { results[i] = runInputBatch(c) })
+	}
+	wg.Wait()
+	return slices.Concat(results...)
+}
+
+func TestLandingInputStartsSession(t *testing.T) {
+	t.Parallel()
+
+	landing := func(t *testing.T) (*UI, *MockWorkspace) {
+		t.Helper()
+		m, ws := newKeyRoutingUI(t)
+		m.session, m.state = nil, uiLanding
+		m.textarea.Focus()
+		warmCaches(m, false)
+		ws.EXPECT().AgentIsReady().Return(false).AnyTimes()
+		ws.EXPECT().PermissionMode().Return(permission.ModeManual).AnyTimes()
+		ws.EXPECT().LSPGetStates().Return(nil).AnyTimes()
+		return m, ws
+	}
+
+	t.Run("only the opening shell command requests a title", func(t *testing.T) {
+		t.Parallel()
+		m, ws := landing(t)
+		m.forceCompactMode = true
+		ws.EXPECT().CreateSession(gomock.Any(), "New Session").Return(session.Session{ID: "new"}, nil)
+		ws.EXPECT().SetCurrentSession(gomock.Any(), "new").Return(nil)
+		ws.EXPECT().ListUserMessages(gomock.Any(), "new").Return(nil, nil)
+
+		for i, command := range []string{"pwd", "echo next"} {
+			ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", command, gomock.Any(), gomock.Not(nil), i == 0).
+				Return(workspace.ShellCommandResponse{Output: "done"}, nil)
+			m.handleKeyPressMsg(keyMsg("!"))
+			m.textarea.SetValue(command)
+			cmd := m.handleKeyPressMsg(keyMsg("enter"))
+			require.False(t, m.bangMode)
+			if i == 0 {
+				require.False(t, m.hasSession())
+				_, cmd = m.Update(cmd())
+			}
+			require.Equal(t, uiChat, m.state)
+			require.Equal(t, "new", m.currentSessionID())
+			require.True(t, m.isCompact)
+			require.True(t, m.isSessionBusy())
+			for _, msg := range runInputBatch(cmd) {
+				if result, ok := msg.(shellResultMsg); ok {
+					require.NotNil(t, m.chat.MessageItem(result.PendingID))
+					m.Update(result)
+					require.Contains(t, m.chat.MessageItem(result.PendingID).Render(80), "done")
+				}
+			}
+			require.False(t, m.isSessionBusy())
+			require.Equal(t, i+1, m.chat.Len())
+		}
+	})
+
+	t.Run("creation failure never executes the command", func(t *testing.T) {
+		t.Parallel()
+		m, ws := landing(t)
+		ws.EXPECT().CreateSession(gomock.Any(), "New Session").Return(session.Session{}, errors.New("disk full"))
+		m.handleKeyPressMsg(keyMsg("!"))
+		m.textarea.SetValue("pwd")
+		cmd := m.handleKeyPressMsg(keyMsg("enter"))
+		_, cmd = m.Update(cmd())
+		require.Contains(t, collectInfoMsgs(cmd)[0].Msg, "disk full")
+		require.Equal(t, uiLanding, m.state)
+		require.False(t, m.hasSession())
+		require.False(t, m.isSessionBusy())
+		require.Empty(t, m.pendingSessionInputs)
+		require.Zero(t, m.chat.Len())
+	})
+
+	t.Run("a prompt and its attachment still start an agent turn", func(t *testing.T) {
+		t.Parallel()
+		m, ws := landing(t)
+		att := message.Attachment{FileName: "note.txt", MimeType: "text/plain", Content: []byte("test")}
+		ws.EXPECT().AgentReadyErr().Return(nil)
+		ws.EXPECT().CreateSession(gomock.Any(), "New Session").Return(session.Session{ID: "new"}, nil)
+		ws.EXPECT().SetCurrentSession(gomock.Any(), "new").Return(nil)
+		ws.EXPECT().ListUserMessages(gomock.Any(), "new").Return(nil, nil)
+		ws.EXPECT().AgentRun(gomock.Any(), "new", "read this", att).Return(nil)
+		cmd := m.sendMessage("read this", att)
+		_, cmd = m.Update(cmd())
+		require.Contains(t, runInputBatch(cmd), agentRunSubmittedMsg{})
+		require.Equal(t, "new", m.currentSessionID())
 	})
 }
 

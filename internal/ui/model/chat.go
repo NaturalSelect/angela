@@ -1212,10 +1212,15 @@ func (m *Chat) MessageItem(id string) chat.MessageItem {
 	return item
 }
 
+type codeBlockCopier interface {
+	CopyCodeBlockAt(x, y int) tea.Cmd
+	ExpireCodeBlockCopied(seq int)
+}
+
 // ExpireCodeBlockCopied turns a "Copied" code box button back into "Copy N".
 // The message may arrive after its item left the transcript, which is a no-op.
 func (m *Chat) ExpireCodeBlockCopied(msg chat.CodeBlockCopiedExpiredMsg) {
-	if item, ok := m.MessageItem(msg.ItemID).(*chat.AssistantMessageItem); ok {
+	if item, ok := m.MessageItem(msg.ItemID).(codeBlockCopier); ok {
 		item.ExpireCodeBlockCopied(msg.Seq)
 	}
 }
@@ -1314,8 +1319,8 @@ func (m *Chat) HandleMouseDown(x, y int) (bool, tea.Cmd) {
 	m.list.SetSelected(itemIdx)
 
 	// A click on a Copy label acts at once: no selection drag, no delayed click.
-	if assistant, ok := m.list.SelectedItem().(*chat.AssistantMessageItem); ok {
-		if copyCmd := assistant.CopyCodeBlockAt(x, itemY); copyCmd != nil {
+	if item, ok := m.list.SelectedItem().(codeBlockCopier); ok {
+		if copyCmd := item.CopyCodeBlockAt(x, itemY); copyCmd != nil {
 			m.clickCount = 0
 			return true, copyCmd
 		}

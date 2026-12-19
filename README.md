@@ -264,6 +264,142 @@ by `/compact` or by Angela when the context fills up, shows as its own entry
 that goes from in progress to completed, failed or cancelled, with the summary
 attached once it is ready. Other editors see the summary as a thought.
 
+## Remote control
+
+Open `/remote` in the local terminal, choose **Continue**, review the access
+warning and confirm **Start sharing**. No session is required. The dialog
+closes and the header shows `[Sharing]`. The chat shows a QR code and two
+reusable links. Both work only on the same machine by default.
+
+- Open the **Browser** link or scan the QR code with your device's camera to
+  open the GitHub Pages client and connect automatically. The QR code contains
+  the same URL. Use **Copy 3** if your terminal cannot open the link.
+- Use **Copy 2** for the raw **WebSocket** link to pair manually or use another
+  client. Both copy buttons copy the full URL even when it wraps.
+
+The pairing blocks stay local and out of session history and model context.
+Press Esc to hide them without stopping sharing. A new authenticated connection
+also hides them and takes over from the previous one. Reopen `/remote` locally
+to show the blocks again (`q`), copy the browser link (`w`) or WebSocket link
+(`c`), replace both links and the QR code (`r`, then Enter), or stop sharing
+(`s`). Exiting Angela also stops sharing. Stopping or replacing a link does not
+undo work already accepted by the TUI.
+
+**Treat the QR code and both links like a password for this process.** Anyone
+with one of them can see chats and drafts across sessions, run commands, respond to
+approvals, change permission modes and enter the sandbox. Do not type secrets
+in shared drafts or chat. While the dialog or pairing blocks are visible, clients
+cannot observe the screen or send input. Credential entry, environment settings,
+onboarding and unrecognized dialogs also pause remote control. Approval summaries
+omit raw commands, diffs and tool arguments. Review hidden details locally.
+
+Angela only listens on loopback, normally on an ephemeral port. For an existing
+trusted TLS reverse proxy, press `p` before starting and enter the public host
+and fixed local port separated by a space. Forward only the `/ws` upgrade to
+that port on `127.0.0.1`. Preserve the exact public Host and the browser's
+Origin header. Angela accepts the matching origin or the official Pages origin
+`https://naturalselect.github.io`, not arbitrary web origins. Forwarded headers
+are ignored. The terminal does not serve a web page, tunnel or HTTP API.
+
+### Browser client
+
+Once Pages is deployed, open the **Browser** link from your own terminal for
+direct access. The client reads the WebSocket address and key from the URL
+fragment and removes it from the address bar before connecting. The fragment
+is not sent to GitHub or the WebSocket server. GitHub Pages serves static
+assets, not terminal traffic.
+
+To check the host before connecting, open the
+[Remote Control client](https://naturalselect.github.io/angela/) without a
+fragment. Paste either link or use **Scan QR** to read the code with the
+camera or from an image. Verify the displayed host and choose **Connect**.
+Only use a client you trust. The client does not save the link or chat in
+browser storage.
+
+A browser may ask for local network access or block loopback WebSockets from
+an HTTPS page. For cross-device access use a reachable trusted WSS proxy.
+Disconnecting leaves sharing active. Use the same link to reconnect.
+
+The page follows the running terminal, including its current chat viewport,
+draft, dialogs and approval summaries. Focus the input to send terminal keys,
+including `/` for commands, Shift+Tab to cycle permissions and Shift+Enter for
+a newline. Use **Commands** to find Sandbox. Click a row to move the selection,
+check the highlighted option, then press Enter. On mobile, use the keyboard
+button for navigation. Browser-reserved shortcuts may require the on-screen
+controls. The terminal owns the viewport size, session and input focus.
+
+To develop locally, use Go from `go.mod` and Node.js 24. Run these commands in
+separate terminals from the repository root. The link-time override replaces
+the Pages origin and points the browser link and QR code at the development
+server's root for this build only.
+
+```sh
+npm --prefix web ci && npm --prefix web run dev
+```
+
+```sh
+go run -ldflags='-X github.com/NaturalSelect/angela/internal/remote.webOrigin=http://127.0.0.1:5173' .
+```
+
+Open `http://127.0.0.1:5173` and pair with that process. To publish, set
+**Settings / Pages / Source** to **GitHub Actions**. The Remote client workflow
+builds the shared Go Noise code as WebAssembly, type-checks TypeScript, bundles
+with Vite and tests the static build in Chromium. Pull requests only build and
+test. Relevant pushes to `main` or a manual run on `main` publish `web/dist`
+without a deployment branch.
+
+### Wire protocol for clients
+
+- Split `ws://host:port/ws#Token` or `wss://host/ws#Token` locally. Decode the
+  fragment as an unpadded Base64URL 32-byte pre-shared key. Never send or log the
+  fragment. Dial the URL **without** it. Use binary WebSocket messages only.
+- Use `Noise_XXpsk0_25519_AESGCM_SHA256` with the exact UTF-8 prologue
+  `angela-remote/v1 client-initiator tui-responder`. Generate fresh static and
+  ephemeral key pairs on both sides for every connection. The client writes,
+  reads, then writes three empty-payload handshake messages of 48, 96 and 64
+  bytes respectively within five seconds. The first split cipher sends client
+  input and the second sends TUI events. Use ordered Noise records with empty
+  associated data. Never reuse cipher state on reconnect.
+- Each subsequent binary message contains one UTF-8 JSON object encrypted in
+  consecutive Noise records. Split ciphertext at 65,535 bytes with no length
+  prefixes. The last record can be shorter. This applies in both directions.
+  Plaintext JSON is limited to 8 MiB per input and 4 MiB per event. A full queue
+  or protocol error disconnects the client. Reconnect for a new snapshot, never
+  replay inputs.
+- See `internal/remote/messages.go` for field types. The first event is
+  `snapshot` with `seq` and `payload`. Each following event increments `seq`.
+  Replace supplied screen, editor and panel sections. An empty panel ID closes
+  the panel. Viewport IDs replace the visible order. Upsert supplied items by
+  ID and discard items no longer visible. Never infer state by replaying keys.
+  On `pause` or a paused snapshot, clear shared state and wait for a fresh
+  snapshot. Drafts over 64 KiB also pause sharing.
+- Send inputs only after a non-paused snapshot. The limit is 120 messages per
+  second, burst 60. Only the local terminal controls dimensions and focus reports.
+  Keyboard and mouse payloads accept `ctrl`, `alt`, `shift`, `super`, `meta`,
+  `hyper`, `caps_lock`, `num_lock` and `scroll_lock` flags.
+- Use `key` for presses and `key_release` for releases. For example, send
+  `{"kind":"key","payload":{"key":"tab","shift":true}}` to cycle permission
+  mode. Use one printable character or a Bubble Tea key name such as `enter`,
+  `esc`, `space`, `pgup` or `f1` through `f63`. Prefix keypad names with `kp`,
+  as in `kpenter` or `kp7`. Optional `base_code` and `shifted_code` are Unicode
+  code points. Set `repeat` for auto-repeat.
+- Supply actual keyboard `text` for shifted symbols or non-default layouts.
+  Use `{"kind":"key","payload":{"key":"extended","text":"你好"}}` for a
+  multi-character input method commit. Key text is limited to 1 KiB without
+  control characters. Plain printable presses infer text unless `no_text` is
+  set. Releases never infer text.
+- Send `{"kind":"paste","payload":{"text":"hello"}}` for clipboard text,
+  including whitespace and line breaks. For an image, replace `text` with `png`
+  containing a Base64-encoded PNG. The main editor accepts images when the model
+  supports them. Paste content must be nonempty and at most 5 MiB before encoding.
+  Ctrl+V, Super+V and Shift+Insert can also carry short `text` as a paste.
+  Bare shortcuts never read the host clipboard. Paste events report the public
+  state change, not the clipboard payload.
+- Mouse kinds are `click`, `release`, `motion` and `wheel`. Use zero-based cell
+  coordinates `x`, `y` and `button`: `left`, `middle`, `right`, `backward`,
+  `forward`, `button10` or `button11`. Omit the button for unpressed motion or
+  an unspecified release. Wheel directions are `up`, `down`, `left` and `right`.
+
 ## Configuration
 
 Angela is configured with `angela.json`. No config is required to get started.

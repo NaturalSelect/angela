@@ -204,23 +204,6 @@ func newSandboxRow(t *styles.Styles, path string, readOnly bool) sandboxPathRow 
 	return sandboxPathRow{input: input, readOnly: readOnly}
 }
 
-// setSandboxInputWidth resizes a row's input and re-clips its visible
-// window.
-//
-// NOTE: textinput only recomputes the window when the cursor moves or the
-// value changes, so a value set while the width was still zero would
-// render in full and overflow the row. Jumping the cursor to the end and
-// back forces the recompute and leaves the cursor where it was.
-func setSandboxInputWidth(input *textinput.Model, width int) {
-	if input.Width() == width {
-		return
-	}
-	pos := input.Position()
-	input.SetWidth(width)
-	input.CursorEnd()
-	input.SetCursor(pos)
-}
-
 // sandboxDefaultConfig builds the sandbox.Config NewSandbox pre-fills
 // the form with, sourced from the current workspace and config. Any
 // directory a filesystem allow rule in the config already covers (see
@@ -672,7 +655,7 @@ func (m *Sandbox) drawForm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	inputWidth := max(0, innerWidth-rowLeftPad-toggleWidth-removeWidth-rowGaps-cursorPad-scrollbarWidth)
 	for i := range m.rows {
-		setSandboxInputWidth(&m.rows[i].input, inputWidth)
+		setInputWidth(&m.rows[i].input, inputWidth)
 	}
 
 	assemble := func(rowsBlock, tail, continueBlock string) string {

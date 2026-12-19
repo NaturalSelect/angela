@@ -58,7 +58,7 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 	// PasteImage key chord. An image-only clipboard has no text form, so
 	// it arrives here as empty content; fall back to reading the image
 	// directly instead of silently doing nothing.
-	if strings.TrimSpace(msg.Content) == "" && m.currentModelSupportsImages() {
+	if m.control.applying == nil && strings.TrimSpace(msg.Content) == "" && m.currentModelSupportsImages() {
 		return m.pasteImageFromClipboard
 	}
 
@@ -179,14 +179,8 @@ func (m *UI) pasteImageFromClipboard() tea.Msg {
 			Msg:  "File too large, max 5MB",
 		}
 	}
-	name := fmt.Sprintf("paste_%d.png", m.pasteIdx())
 	if err == nil {
-		return message.Attachment{
-			FilePath: name,
-			FileName: name,
-			MimeType: mimeOf(imageData),
-			Content:  imageData,
-		}
+		return m.pastedImage(imageData)
 	}
 
 	textData, textErr := clipboard.Read(clipboard.FormatText)
@@ -242,6 +236,11 @@ func (m *UI) pasteImageFromClipboard() tea.Msg {
 	}
 }
 
+func (m *UI) pastedImage(content []byte) message.Attachment {
+	name := fmt.Sprintf("paste_%d.png", m.pasteIdx())
+	return message.Attachment{FilePath: name, FileName: name, MimeType: mimeOf(content), Content: content}
+}
+
 var pasteRE = regexp.MustCompile(`^paste_(\d+)\.\w+$`)
 
 func (m *UI) pasteIdx() int {
@@ -262,7 +261,13 @@ func (m *UI) pasteIdx() int {
 // routePasteMsg handles tea.PasteMsg for Update. skipTail reports that
 // Update must return right away instead of running its shared tail.
 func (m *UI) routePasteMsg(msg tea.PasteMsg) (cmds []tea.Cmd, skipTail bool) {
-	if m.activeInline != nil && m.focus == uiFocusEditor {
+	if p := m.control.applying; p != nil && p.PNG != nil {
+		if !m.dialog.HasDialogs() && m.activeInline == nil && m.focus == uiFocusEditor && m.currentModelSupportsImages() {
+			m.attachments.Update(m.pastedImage(p.PNG))
+		}
+		return nil, false
+	}
+	if !m.dialog.HasDialogs() && m.activeInline != nil && m.focus == uiFocusEditor {
 		if p, ok := m.activeInline.(dialog.PasteableEditor); ok {
 			if cmd := p.HandlePaste(msg); cmd != nil {
 				cmds = append(cmds, cmd)

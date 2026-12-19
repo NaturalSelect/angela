@@ -1,0 +1,235 @@
+package model
+
+import (
+	"bytes"
+	"image"
+	"image/png"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/remote"
+	"github.com/NaturalSelect/angela/internal/ui/common"
+	"github.com/NaturalSelect/angela/internal/ui/completions"
+)
+
+func (r *testControl) nativeInput(in remote.Input) tea.Msg {
+	r.t.Helper()
+	msg := r.filter.Filter(r.m, r.queue(in))
+	require.IsType(r.t, remoteInputMsg{}, msg, "input: %+v", in)
+	return msg.(remoteInputMsg).msg
+}
+
+func TestRemoteKeyBindings(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	r := startControl(t, m)
+	strokes := map[string]string{}
+	for _, km := range []any{DefaultKeyMap(), completions.DefaultKeyMap(), textarea.DefaultKeyMap(), textinput.DefaultKeyMap()} {
+		for name, binding := range bindingsIn(reflect.ValueOf(km), "") {
+			for _, stroke := range binding.Keys() {
+				strokes[stroke] = name
+			}
+		}
+	}
+	require.Contains(t, strokes, "super+v")
+	for i, stroke := range slices.Sorted(maps.Keys(strokes)) {
+		// NOTE: Stay below the per-connection burst without timer sleeps.
+		if i%50 == 0 {
+			r.attach()
+		}
+		p := remote.Controls{Key: stroke}
+		for len(p.Key) > 1 && strings.Contains(p.Key, "+") {
+			var mod string
+			mod, p.Key, _ = strings.Cut(p.Key, "+")
+			switch mod {
+			case "ctrl":
+				p.Ctrl = true
+			case "shift":
+				p.Shift = true
+			case "alt":
+				p.Alt = true
+			case "super":
+				p.Super = true
+			case "hyper":
+				p.Hyper = true
+			case "meta":
+				p.Meta = true
+			default:
+				t.Fatalf("%s: unsupported modifier in %q", strokes[stroke], stroke)
+			}
+		}
+		got := r.nativeInput(remote.Input{Kind: "key", Payload: p}).(tea.KeyPressMsg)
+		want := stroke
+		if stroke == " " {
+			want = tea.KeyPressMsg{Code: ' ', Text: " "}.String()
+		}
+		require.Equal(t, want, got.String(), "%s binding %q", strokes[stroke], stroke)
+	}
+}
+
+func TestRemoteSpecialKeys(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	r := startControl(t, m)
+	codes := []rune{tea.KeyTab, tea.KeyEsc, tea.KeyEnter, tea.KeyBackspace}
+	for code := tea.KeyUp; code <= tea.KeyIsoLevel5Shift; code++ {
+		codes = append(codes, code)
+	}
+	for i, code := range codes {
+		if i%50 == 0 {
+			r.attach()
+		}
+		local := tea.KeyPressMsg{Code: code}
+		kind, p := remoteEventKind(local)
+		require.NotEmpty(t, p.Key)
+		got := r.nativeInput(remote.Input{Kind: kind, Payload: *p})
+		require.Equal(t, local, got, "key %q", p.Key)
+	}
+}
+
+func TestRemoteKeyboardParity(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	for _, tc := range []struct {
+		wire  remote.Controls
+		local tea.KeyPressMsg
+	}{
+		{remote.Controls{Key: "a", Shift: true}, tea.KeyPressMsg{Code: 'a', Mod: tea.ModShift, Text: "A"}},
+		{remote.Controls{Key: "a", NoText: true}, tea.KeyPressMsg{Code: 'a'}},
+		{remote.Controls{Key: "a", CapsLock: true}, tea.KeyPressMsg{Code: 'a', Mod: tea.ModCapsLock, Text: "A"}},
+		{remote.Controls{Key: "1", Shift: true, ShiftedCode: '!'}, tea.KeyPressMsg{Code: '1', ShiftedCode: '!', Mod: tea.ModShift, Text: "!"}},
+		{remote.Controls{Key: "2", Shift: true, Text: "@"}, tea.KeyPressMsg{Code: '2', Mod: tea.ModShift, Text: "@"}},
+		{remote.Controls{Key: "q", Ctrl: true, Alt: true, Text: "@"}, tea.KeyPressMsg{Code: 'q', Mod: tea.ModCtrl | tea.ModAlt, Text: "@"}},
+		{remote.Controls{Key: "ф", BaseCode: 'a', Ctrl: true}, tea.KeyPressMsg{Code: 'ф', BaseCode: 'a', Mod: tea.ModCtrl}},
+		{remote.Controls{Key: "extended", Text: "e\u0301中文"}, tea.KeyPressMsg{Code: tea.KeyExtended, Text: "e\u0301中文"}},
+		{remote.Controls{Key: "kp7", NumLock: true, Text: "7"}, tea.KeyPressMsg{Code: tea.KeyKp7, Mod: tea.ModNumLock, Text: "7"}},
+		{remote.Controls{Key: "f63", Super: true, Meta: true, Hyper: true, ScrollLock: true, Repeat: true}, tea.KeyPressMsg{Code: tea.KeyF63, Mod: tea.ModSuper | tea.ModMeta | tea.ModHyper | tea.ModScrollLock, IsRepeat: true}},
+	} {
+		got := r.nativeInput(remote.Input{Kind: "key", Payload: tc.wire})
+		require.Equal(t, r.filter.Filter(m, tc.local), got)
+	}
+	up := remote.Input{Kind: "key_release", Payload: remote.Controls{Key: "v", Super: true}}
+	require.Equal(t, tea.KeyReleaseMsg{Code: 'v', Mod: tea.ModSuper}, r.nativeInput(up))
+}
+
+func TestRemoteMouseParity(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	filter, now := newTestFilter(t)
+	r.filter = filter
+	check := func(kind, button string, local tea.Msg) {
+		t.Helper()
+		*now = now.Add(inputFilterInterval)
+		p := remote.Controls{X: 4, Y: 3, Shift: true, Meta: true, Button: button}
+		want := filter.Filter(m, local)
+		got := r.nativeInput(remote.Input{Kind: kind, Payload: p})
+		require.Equal(t, want, got)
+		outKind, out := remoteEventKind(got)
+		require.Equal(t, kind, outKind)
+		require.Equal(t, &p, out)
+	}
+	mouse := tea.Mouse{X: 4, Y: 3, Mod: tea.ModShift | tea.ModMeta}
+	for b := tea.MouseNone; b <= ansi.MouseButton11; b++ {
+		mouse.Button = b
+		if b >= tea.MouseWheelUp && b <= tea.MouseWheelRight {
+			check("wheel", strings.TrimPrefix(b.String(), "wheel"), tea.MouseWheelMsg(mouse))
+			continue
+		}
+		name := ""
+		if b != tea.MouseNone {
+			name = b.String()
+			check("click", name, tea.MouseClickMsg(mouse))
+		}
+		check("motion", name, tea.MouseMotionMsg(mouse))
+		check("release", name, tea.MouseReleaseMsg(mouse))
+	}
+}
+
+func TestRemoteEditorParity(t *testing.T) {
+	t.Parallel()
+	local, _ := remoteUI(t)
+	m, _ := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	for _, tc := range []struct {
+		in    remote.Input
+		local tea.Msg
+	}{
+		{remote.Input{Kind: "key", Payload: remote.Controls{Key: "extended", Text: "输入法"}}, tea.KeyPressMsg{Code: tea.KeyExtended, Text: "输入法"}},
+		{remote.Input{Kind: "key", Payload: remote.Controls{Key: "/", Shift: true, Text: "?"}}, tea.KeyPressMsg{Code: '/', Mod: tea.ModShift, Text: "?"}},
+		{remote.Input{Kind: "key", Payload: remote.Controls{Key: "left"}}, tea.KeyPressMsg{Code: tea.KeyLeft}},
+		{remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter", Shift: true}}, tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift}},
+		{remote.Input{Kind: "paste", Payload: remote.Controls{Text: "one\r\ntwo"}}, tea.PasteMsg{Content: "one\r\ntwo"}},
+	} {
+		local.Update(tc.local)
+		r.apply(tc.in)
+		delta := r.receive(tc.in.Kind)
+		require.Equal(t, &remote.Editor{Draft: local.textarea.Value(), Line: local.textarea.Line(), Column: local.textarea.Column()}, delta.Editor)
+	}
+	require.Equal(t, "输入法\none\ntwo?", m.textarea.Value())
+}
+
+func TestRemotePasteUsesClientClipboard(t *testing.T) {
+	pinTTLs(t)
+	m, _ := remoteUI(t)
+	m.agentActive.CatwalkCfg.SupportsImages = true
+	r := startControl(t, m)
+	r.attach()
+	for _, p := range []remote.Controls{
+		{Key: "v", Ctrl: true},
+		{Key: "v", Super: true},
+		{Key: "insert", Shift: true},
+		{Key: "м", BaseCode: 'v', Ctrl: true},
+		{Key: "extended", Text: "ctrl+v"},
+	} {
+		require.Nil(t, r.apply(remote.Input{Kind: "key", Payload: p}), "must not schedule a host clipboard read")
+		require.Empty(t, r.receive("key").Input.Text)
+	}
+	require.Empty(t, m.textarea.Value())
+	for _, in := range []remote.Input{
+		{Kind: "paste", Payload: remote.Controls{Text: "  "}},
+		{Kind: "key", Payload: remote.Controls{Key: "v", Ctrl: true, Text: "abc"}},
+		{Kind: "key", Payload: remote.Controls{Key: "v", Super: true, Text: "def"}},
+		{Kind: "key", Payload: remote.Controls{Key: "insert", Shift: true, Text: "ghi"}},
+	} {
+		r.apply(in)
+		require.Nil(t, r.receive("paste").Input)
+	}
+	require.Equal(t, "  abcdefghi", m.textarea.Value())
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1))))
+	imagePaste := remote.Input{Kind: "paste", Payload: remote.Controls{PNG: buf.Bytes()}}
+	r.apply(imagePaste)
+	require.Nil(t, r.receive("paste").Input)
+	require.Equal(t, []message.Attachment{{FileName: "paste_1.png", FilePath: "paste_1.png", MimeType: "image/png", Content: buf.Bytes()}}, m.attachments.List())
+	m.agentActive.CatwalkCfg.SupportsImages = false
+	r.apply(imagePaste)
+	r.receive("paste")
+	require.Len(t, m.attachments.List(), 1)
+}
+
+func TestRemoteLargePaste(t *testing.T) {
+	pinTTLs(t)
+	m, _ := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	text := strings.Repeat("x", int(common.MaxAttachmentSize))
+	cmd := r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: text}})
+	require.Nil(t, r.receive("paste").Input)
+	require.NotNil(t, cmd)
+	require.Equal(t, m.handlePasteMsg(tea.PasteMsg{Content: text})(), cmd())
+}

@@ -527,17 +527,41 @@ func (l *List) ScrollBy(lines int) {
 // VisibleItemIndices finds the range of items that are visible in the viewport.
 // This is used for checking if selected item is in view.
 func (l *List) VisibleItemIndices() (startIdx, endIdx int) {
+	return l.visibleItemIndices(false)
+}
+
+// NOTE: Stop at the first unmeasured row to avoid triggering a render.
+func (l *List) CachedVisibleItemIndices() (startIdx, endIdx, offset int) {
+	if l.height <= 0 || len(l.items) == 0 {
+		return 0, -1, 0
+	}
+	startIdx, endIdx = l.visibleItemIndices(true)
+	return startIdx, endIdx, l.offsetLine
+}
+
+func (l *List) visibleItemIndices(cachedOnly bool) (startIdx, endIdx int) {
 	if len(l.items) == 0 {
 		return 0, 0
 	}
 
 	startIdx = l.offsetIdx
+	if cachedOnly {
+		startIdx = max(startIdx, 0)
+	}
 	currentIdx := startIdx
 	visibleHeight := -l.offsetLine
 
 	for currentIdx < len(l.items) {
-		item := l.getItem(currentIdx)
-		visibleHeight += item.height
+		if cachedOnly {
+			entry := l.cache[l.ItemAt(currentIdx)]
+			if entry == nil {
+				break
+			}
+			// NOTE: A stale offset cannot consume rows past the anchor's gap.
+			visibleHeight = max(visibleHeight+entry.height, -l.gap)
+		} else {
+			visibleHeight += l.getItem(currentIdx).height
+		}
 		if l.gap > 0 {
 			visibleHeight += l.gap
 		}

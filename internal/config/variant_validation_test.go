@@ -33,6 +33,7 @@ func TestInvalidVariantsAreDroppedBeforeUse(t *testing.T) {
 		{"invalid speed", SelectedModelOverride{Speed: new(Speed("quick"))}, false},
 		{"empty speed", SelectedModelOverride{Speed: new(Speed)}, false},
 		{"reset speed", SelectedModelOverride{Speed: new(SpeedAuto)}, true},
+		{"ultrafast speed", SelectedModelOverride{Speed: new(SpeedUltrafast)}, true},
 
 		{"temperature at zero", SelectedModelOverride{Temperature: ptr(0)}, true},
 		{"temperature at one", SelectedModelOverride{Temperature: ptr(1)}, true},

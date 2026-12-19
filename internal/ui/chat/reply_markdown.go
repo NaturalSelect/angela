@@ -17,6 +17,8 @@ type replyMarkdown struct {
 	trailingProse streamingMarkdown
 	segments      []renderedSegment
 	boxes         []codeBoxLayout
+	// NOTE: Only a locally supplied URL may make a code block clickable.
+	pairingURL string
 	// copied is the number of the box whose button reads "Copied", or 0.
 	copied int
 }
@@ -56,6 +58,11 @@ func (r *replyMarkdown) Render(sty *styles.Styles, content string, width int, re
 		r.segments = append(r.segments, make([]renderedSegment, grow)...)
 	}
 	r.boxes = r.boxes[:0]
+	gap := 1
+	if r.pairingURL != "" {
+		// NOTE: Keep both pairing links visible in short terminals.
+		gap = 0
+	}
 	parts := make([]string, len(segments))
 	row, number := 0, 0
 	for i, segment := range segments {
@@ -78,9 +85,9 @@ func (r *replyMarkdown) Render(sty *styles.Styles, content string, width int, re
 		if rendered != nil {
 			parts[i] = rendered.out
 		}
-		row += countLines(parts[i]) + 1
+		row += countLines(parts[i]) + gap
 	}
-	return strings.Join(parts, "\n\n")
+	return strings.Join(parts, strings.Repeat("\n", gap+1))
 }
 
 func (r *replyMarkdown) cachedCodeBox(i int, sty *styles.Styles, segment markdownSegment, number, width int) *renderedSegment {
@@ -93,6 +100,7 @@ func (r *replyMarkdown) cachedCodeBox(i int, sty *styles.Styles, segment markdow
 		extra = 2
 	}
 	if !rendered.hit(width, key, extra) {
+		segment.hyperlink = r.pairingURL != "" && segment.text == r.pairingURL
 		box, start, end := renderCodeBox(sty, segment, number, width, copied)
 		rendered.store(width, key, extra, box, 0)
 		rendered.copyStart, rendered.copyEnd = start, end

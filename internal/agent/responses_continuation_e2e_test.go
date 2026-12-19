@@ -259,7 +259,8 @@ func TestSpeedResponsesContinuation(t *testing.T) {
 					newServer = newFakeResponsesSocket
 				}
 				server := newServer(t, responsesToolCallEvents("resp_1", "call_1", "lookup", `{}`),
-					responsesTextEvents("resp_2", "done"), responsesTextEvents("resp_3", "reset"), responsesTextEvents("resp_4", "baseline"))
+					responsesTextEvents("resp_2", "done"), responsesTextEvents("resp_3", "reset"),
+					responsesTextEvents("resp_4", "baseline"), responsesTextEvents("resp_5", "ultrafast"))
 				coord, env := newModelPrefTestCoordinatorEnv(t, nil)
 				cfg := coord.cfg.Config()
 				provider, ok := cfg.Providers.Get("mock")
@@ -273,11 +274,13 @@ func TestSpeedResponsesContinuation(t *testing.T) {
 				provider.ProviderOptions = map[string]any{"service_tier": "flex", "extra_body": map[string]any{"service_tier": "flex"}}
 				cfg.Providers.Set("mock", provider)
 				setChoreVariants(t, coord, map[string]config.SelectedModelOverride{
-					"quick": {Speed: new(config.SpeedFast)}, "reset": {Speed: new(config.SpeedAuto)},
+					"quick": {Speed: new(config.SpeedFast)},
+					"reset": {Speed: new(config.SpeedAuto)},
+					"ultra": {Speed: new(config.SpeedUltrafast)},
 				})
 				session := newLookupSessionIn(t, env, nil, "found")
 				sessionID := session.sessionID
-				for _, name := range []string{"quick", "reset", ""} {
+				for _, name := range []string{"quick", "reset", "", "ultra"} {
 					require.NoError(t, coord.SwitchVariant(t.Context(), sessionID, name))
 					active, err := coord.activeAgentFor(t.Context(), sessionID)
 					require.NoError(t, err)
@@ -292,7 +295,7 @@ func TestSpeedResponsesContinuation(t *testing.T) {
 				}
 				require.EqualValues(t, 1, session.lookups.Load())
 				bodies := server.recordedBodies()
-				require.Len(t, bodies, 4)
+				require.Len(t, bodies, 5)
 				if transport == config.ContinuationWebSocket {
 					for _, body := range bodies {
 						require.Equal(t, "response.create", body["type"])
@@ -304,6 +307,7 @@ func TestSpeedResponsesContinuation(t *testing.T) {
 				require.Equal(t, "priority", bodies[1]["service_tier"])
 				require.NotContains(t, bodies[2], "service_tier")
 				require.Equal(t, "default", bodies[3]["service_tier"])
+				require.Equal(t, "ultrafast", bodies[4]["service_tier"])
 			})
 		}
 	}

@@ -68,8 +68,11 @@ func (m *UI) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	case uiLanding:
 		m.drawHeader(scr, layout.header)
-		main := uv.NewStyledString(m.landingView())
-		main.Draw(scr, layout.main)
+		if m.chatVisible() {
+			m.chat.Draw(scr, layout.main)
+		} else {
+			uv.NewStyledString(m.landingView()).Draw(scr, layout.main)
+		}
 
 		m.drawEditor(scr, layout)
 

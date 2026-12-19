@@ -290,9 +290,50 @@ omit raw commands, diffs and tool arguments. Review hidden details locally.
 Angela only listens on loopback, normally on an ephemeral port. For an existing
 trusted TLS reverse proxy, press `p` before starting and enter the public host
 and fixed local port separated by a space. Forward only the `/ws` upgrade to
-that port on `127.0.0.1`. Preserve the exact public Host and, if present, the
-matching HTTPS Origin. Forwarded headers are ignored. There is no bundled
-remote frontend, web page, tunnel or HTTP API.
+that port on `127.0.0.1`. Preserve the exact public Host and the browser's
+Origin header. Angela accepts the matching origin or the official Pages origin
+`https://naturalselect.github.io`, not arbitrary web origins. Forwarded headers
+are ignored. The terminal does not serve a web page, tunnel or HTTP API.
+
+### Browser client
+
+Open the [Remote Control client](https://naturalselect.github.io/angela/) after
+Pages has been deployed. Paste the full pairing link or use **Scan QR** to read
+it with the camera or from an image. Verify the displayed host and choose
+**Connect**. Only use a client you trust. The page handles the key in memory,
+never sends the fragment to the server and does not save the link or chat in
+browser storage. GitHub Pages serves static assets, not terminal traffic.
+
+A browser may ask for local network access or block loopback WebSockets from
+an HTTPS page. For cross-device access use a reachable trusted WSS proxy.
+Disconnecting leaves sharing active. Use the same link to reconnect.
+
+The page follows the running terminal, including its current chat viewport,
+draft, dialogs and approval summaries. Focus the input to send terminal keys,
+including `/` for commands, Shift+Tab to cycle permissions and Shift+Enter for
+a newline. Use **Commands** to find Sandbox. Click a row to move the selection,
+check the highlighted option, then press Enter. On mobile, use the keyboard
+button for navigation. Browser-reserved shortcuts may require the on-screen
+controls. The terminal owns the viewport size, session and input focus.
+
+To develop locally, use Go from `go.mod` and Node.js 24. Run these commands in
+separate terminals from the repository root. The link-time override replaces
+the Pages origin for this development build only.
+
+```sh
+npm --prefix web ci && npm --prefix web run dev
+```
+
+```sh
+go run -ldflags='-X github.com/NaturalSelect/angela/internal/remote.webOrigin=http://127.0.0.1:5173' .
+```
+
+Open `http://127.0.0.1:5173` and pair with that process. To publish, set
+**Settings / Pages / Source** to **GitHub Actions**. The Remote client workflow
+builds the shared Go Noise code as WebAssembly, type-checks TypeScript, bundles
+with Vite and tests the static build in Chromium. Pull requests only build and
+test. Relevant pushes to `main` or a manual run on `main` publish `web/dist`
+without a deployment branch.
 
 ### Wire protocol for clients
 

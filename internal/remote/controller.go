@@ -28,6 +28,9 @@ const (
 	queueBytes = 8 << 20
 )
 
+// NOTE: Override at link time for a separately hosted client.
+var webOrigin = "https://naturalselect.github.io"
+
 type Proxy struct {
 	Host string
 	Port uint16
@@ -174,7 +177,7 @@ func (c *Controller) Publish(generation uint64, event Event) bool {
 func (s *share) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	origins := r.Header.Values("Origin")
 	if r.Method != http.MethodGet || r.RequestURI != "/ws" || r.Host != s.host ||
-		(len(origins) != 0 && (len(origins) != 1 || origins[0] != s.origin)) ||
+		(len(origins) != 0 && (len(origins) != 1 || origins[0] != s.origin && origins[0] != webOrigin)) ||
 		!strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || !s.attempts.Allow() {
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -187,7 +190,7 @@ func (s *share) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.workers.Add(1)
 	s.mu.Unlock()
 	defer s.workers.Done()
-	conn, err := websocket.Accept(w, r, nil)
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{webOrigin}})
 	if err != nil {
 		return
 	}

@@ -169,6 +169,24 @@ func TestTrustedProxy(t *testing.T) {
 	conn.CloseNow()
 }
 
+func TestBrowserOrigin(t *testing.T) {
+	t.Parallel()
+	_, u, key, messages := startShare(t)
+	ctx, cancel := context.WithTimeout(t.Context(), ioTimeout)
+	defer cancel()
+	for _, origin := range []string{"http://naturalselect.github.io", "https://other.github.io", webOrigin + ".invalid", webOrigin + "/angela", "null"} {
+		_, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {origin}}})
+		require.Error(t, err)
+	}
+	conn, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {webOrigin}}})
+	require.NoError(t, err)
+	defer conn.CloseNow()
+	require.Empty(t, messages)
+	_, err = remotetest.Handshake(ctx, conn, key)
+	require.NoError(t, err)
+	require.True(t, next[Attach](t, messages).First)
+}
+
 func TestUpgradeOnly(t *testing.T) {
 	t.Parallel()
 	_, u, _, messages := startShare(t)

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/remote/remotetest"
+	"github.com/NaturalSelect/angela/internal/remote/wire"
 )
 
 func TestNoiseVector(t *testing.T) {
@@ -24,6 +25,7 @@ func TestNoiseVector(t *testing.T) {
 		require.NoError(t, err)
 		return b
 	}
+	suite := wire.Suite()
 	key, err := suite.GenerateKeypair(bytes.NewReader(decode("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20")))
 	require.NoError(t, err)
 	hs, err := noise.NewHandshakeState(noise.Config{

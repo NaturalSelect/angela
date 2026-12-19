@@ -21,21 +21,35 @@ func TestRemotePairingIsLocalMarkdown(t *testing.T) {
 	t.Parallel()
 	sty := styles.AngelaTeal()
 	link := "ws://127.0.0.1:4567/ws#local-only"
-	symbol, err := qrcode.New(link, qrcode.Medium)
+	browser := remote.BrowserLink(link)
+	symbol, err := qrcode.New(browser, qrcode.Medium)
 	require.NoError(t, err)
 	qr := strings.TrimSuffix(symbol.ToSmallString(false), "\n")
 	item := NewPairingItem(&sty, link, qr).(*pairingItem)
 	require.Empty(t, RemoteID(item))
 	require.Empty(t, RemoteItem(item, 32768))
-	require.Contains(t, item.Message().Content().Text, "```qr\n"+qr+"\n```\n\n```text\n"+link+"\n```")
+	require.Contains(t, item.Message().Content().Text, "```qr\n"+qr+"\n```\n\n```WebSocket\n"+link+"\n```\n\n```Browser\n"+browser+"\n```")
 	for _, width := range []int{100, 28, 100} {
 		rendered := item.Render(width)
 		view := ansi.Strip(rendered)
+		lines := strings.Split(view, "\n")
+		scr := uv.NewScreenBuffer(width, len(lines))
+		uv.NewStyledString(rendered).Draw(scr, scr.Bounds())
+		var clickable strings.Builder
+		for y := range lines {
+			for x := range width {
+				cell := scr.CellAt(x, y)
+				if cell.Link.URL != "" {
+					require.Equal(t, browser, cell.Link.URL)
+					clickable.WriteString(cell.Content)
+				}
+			}
+		}
+		require.Equal(t, browser, clickable.String())
 		if width == 28 {
 			require.Contains(t, view, "Widen the terminal")
 			require.NotContains(t, view, "█")
 		} else {
-			lines := strings.Split(view, "\n")
 			rows := strings.Split(qr, "\n")
 			require.Greater(t, len(lines), len(rows))
 			prefix, _, found := strings.Cut(lines[1], "█")
@@ -44,8 +58,6 @@ func TestRemotePairingIsLocalMarkdown(t *testing.T) {
 			for i, row := range rows {
 				require.Equal(t, row, ansi.Cut(lines[i+1], x, x+ansi.StringWidth(row)))
 			}
-			scr := uv.NewScreenBuffer(width, len(lines))
-			uv.NewStyledString(rendered).Draw(scr, scr.Bounds())
 			pixels := scr.CellAt(x, 1).Style
 			require.Equal(t, color.White, color.Gray16Model.Convert(pixels.Fg))
 			require.Equal(t, color.Black, color.Gray16Model.Convert(pixels.Bg))
@@ -57,6 +69,9 @@ func TestRemotePairingIsLocalMarkdown(t *testing.T) {
 		code, ok = item.reply.codeBlock(2)
 		require.True(t, ok)
 		require.Equal(t, link, code)
+		code, ok = item.reply.codeBlock(3)
+		require.True(t, ok)
+		require.Equal(t, browser, code)
 	}
 }
 

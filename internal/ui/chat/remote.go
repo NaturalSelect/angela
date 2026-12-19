@@ -23,12 +23,17 @@ func NewPairingItem(sty *styles.Styles, link, qr string) MessageItem {
 	if strings.HasPrefix(link, "ws://") {
 		scope = "Local connections only"
 	}
-	text := "```qr\n" + qr + "\n```\n\n```text\n" + link + "\n```\n\n" +
-		"**Remote Control** · " + scope + " · Keep both private. Press Esc to hide and resume remote control."
+	browser := remote.BrowserLink(link)
+	text := "```qr\n" + qr + "\n```\n\n" +
+		"```WebSocket\n" + link + "\n```\n\n" +
+		"```Browser\n" + browser + "\n```\n\n" +
+		"**" + scope + "** · Keep private · Esc to hide and resume control"
 	msg := &message.Message{ID: PairingItemID, Role: message.System, Parts: []message.ContentPart{
 		message.TextContent{Text: text}, message.Finish{Reason: message.FinishReasonEndTurn},
 	}}
-	return &pairingItem{newAssistantMessageItem(sty, msg, false)}
+	item := newAssistantMessageItem(sty, msg, false)
+	item.reply.pairingURL = browser
+	return &pairingItem{item}
 }
 
 func RemoteID(item MessageItem) string {

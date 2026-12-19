@@ -86,11 +86,14 @@ export type Input =
 export type Send = (input: Input) => void
 export type Press = (key: string, mods?: Modifiers) => void
 
-export function parseLink(value: string) {
-  const match = /^(wss?:\/\/[^/?#@\\\s]+\/ws)#([\w-]{43})$/.exec(value.trim())
-  if (!match) return null
-  const [, address, token] = match
+export function parseLink(value: string, site: string) {
+  const link = value.trim()
+  const prefix = site + '#connect='
   try {
+    const socket = link.startsWith(prefix) ? decodeURIComponent(link.slice(prefix.length)) : link
+    const match = /^(wss?:\/\/[^/?#@\\\s]+\/ws)#([\w-]{43})$/.exec(socket)
+    if (!match) return null
+    const [, address, token] = match
     const url = new URL(address)
     if (url.protocol === 'ws:' && url.hostname !== '127.0.0.1') return null
     const raw = atob(token.replaceAll('-', '+').replaceAll('_', '/'))

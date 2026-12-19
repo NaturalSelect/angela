@@ -27,7 +27,7 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	qr, err := qrcode.Encode(link, qrcode.Medium, 384)
+	qr, err := qrcode.Encode(remote.BrowserLink(link), qrcode.Medium, 384)
 	if err != nil {
 		panic(err)
 	}

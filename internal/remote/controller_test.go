@@ -55,6 +55,20 @@ func dial(t *testing.T, ctx context.Context, addr string) *websocket.Conn {
 	return conn
 }
 
+func TestBrowserLink(t *testing.T) {
+	for _, link := range []string{"ws://127.0.0.1:4567/ws#local-only", "wss://share.invalid:443/ws#proxy-only"} {
+		u, err := url.Parse(BrowserLink(link))
+		require.NoError(t, err)
+		require.Equal(t, "connect="+link, u.Fragment)
+		u.Fragment = ""
+		require.Equal(t, "https://naturalselect.github.io/angela/", u.String())
+	}
+
+	t.Cleanup(func() { webOrigin = pagesOrigin })
+	webOrigin = "http://127.0.0.1:5173"
+	require.True(t, strings.HasPrefix(BrowserLink("ws://127.0.0.1:4567/ws#local-only"), webOrigin+"/#connect="))
+}
+
 func TestShareLifecycle(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

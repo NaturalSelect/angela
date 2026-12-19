@@ -21,25 +21,33 @@ const snapshot = {
   viewport: { follow: true, selected: '', offset: 0, ids: null },
 }
 
-async function openClient(page: Page) {
+async function openClient(page: Page, entry = site) {
   await page.route('**/*', (route) => {
     const url = route.request().url()
     if (!url.startsWith(site)) return route.abort()
     return route.fulfill({ path: 'dist/' + (url.slice(site.length) || 'index.html') })
   })
-  await page.goto(site)
+  await page.goto(entry)
 }
 
 test('pairing requires a fragment and rejects insecure public endpoints', () => {
   const fragment = '#' + 'A'.repeat(43)
-  expect(parseLink('wss://host.invalid/ws' + fragment)?.address).toBe('wss://host.invalid/ws')
+  const raw = 'wss://host.invalid/ws' + fragment
+  const direct = site + '#connect=wss://host.invalid/ws%23' + fragment.slice(1)
+  expect(parseLink(raw, site)?.address).toBe('wss://host.invalid/ws')
+  expect(parseLink(direct, site)).toEqual(parseLink(raw, site))
   for (const invalid of [
     'wss://host.invalid/ws',
     'ws://host.invalid/ws' + fragment,
     'wss://user@host.invalid/ws' + fragment,
     'wss://host.invalid/ws?key=test' + fragment,
+    direct.replace('wss:', 'ws:'),
+    direct.replace(site, 'https://other.invalid/'),
+    direct.replace('/angela/', '/other/'),
+    direct.replace('#connect=', '?connect='),
+    direct.replace('%23', '%zz'),
   ]) {
-    expect(parseLink(invalid)).toBeNull()
+    expect(parseLink(invalid, site)).toBeNull()
   }
 })
 
@@ -72,7 +80,12 @@ test('viewport deltas are ordered, evict invisible content and require a fresh s
 
 test('mobile pairing screen keeps invalid links offline', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 700 })
-  await openClient(page)
+  const sockets: string[] = []
+  page.on('websocket', (socket) => sockets.push(socket.url()))
+  await openClient(page, site + '#connect=ws://host.invalid/ws%23' + 'A'.repeat(43))
+  await expect(page.getByRole('alert')).toContainText('full pairing link')
+  expect(page.url()).toBe(site)
+  expect(sockets).toHaveLength(0)
   await page.getByLabel('Pairing link').fill('invalid')
   await page.getByRole('button', { name: 'Connect', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('full pairing link')
@@ -92,23 +105,34 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     host.stdin.write(JSON.stringify({ kind, seq: seq++, payload }) + '\n')
   }
   try {
-    await openClient(page)
+    await openClient(page, site + 'index.html')
     const qr = Buffer.from(await next(), 'base64')
     const sockets: string[] = []
     page.on('websocket', (socket) => sockets.push(socket.url()))
-    async function pair() {
+    async function scan() {
       await page.getByText('Scan QR').click()
       await page
         .getByLabel('Choose QR image')
         .setInputFiles({ name: 'pair.png', mimeType: 'image/png', buffer: qr })
       await expect(page.locator('.host')).toContainText('127.0.0.1:')
-      await page.getByRole('button', { name: 'Connect', exact: true }).click()
+      expect(sockets).toHaveLength(0)
+    }
+    async function attached() {
       await expect(page.getByText('Connecting securely')).toBeVisible()
+      expect(page.url() === site).toBe(true)
       await expect.poll(() => sockets.length).toBe(1)
       expect(sockets.every((url) => /^ws:\/\/127\.0\.0\.1:\d+\/ws$/.test(url))).toBeTruthy()
       expect(await next()).toBe('attached')
     }
-    await pair()
+    async function openQR() {
+      await scan()
+      // NOTE: Keep the decoded URL inside the browser, out of test logs.
+      await page
+        .getByLabel('Pairing link')
+        .evaluate((input: HTMLInputElement) => location.assign(input.value))
+      await attached()
+    }
+    await openQR()
     publish('snapshot', snapshot)
     await expect(page.getByText('Connected', { exact: true })).toBeVisible()
     const field = page.getByLabel('Terminal input')
@@ -222,9 +246,17 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     await page.getByLabel('Disconnect').click()
     await expect(page.getByLabel('Pairing link')).toHaveValue('')
     sockets.length = 0
-    await pair()
+    await scan()
+    await page.getByRole('button', { name: 'Connect', exact: true }).click()
+    await attached()
     publish('snapshot', { paused: true })
     await expect(page.getByText('Sharing paused')).toBeVisible()
+    await page.getByLabel('Disconnect').click()
+    sockets.length = 0
+    // NOTE: Opening the same link on the client page changes only the fragment.
+    await openQR()
+    publish('snapshot', snapshot)
+    await expect(page.getByText('Connected', { exact: true })).toBeVisible()
     await page.getByLabel('Disconnect').click()
     expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0])
   } finally {

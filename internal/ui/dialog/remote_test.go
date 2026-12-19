@@ -29,7 +29,7 @@ func TestRemoteLocalSharing(t *testing.T) {
 		d.Apply(a.Cmd().(RemoteChanged))
 		require.NoError(t, d.current.Err)
 		if d.current.Link != "" {
-			code, err := qrcode.New(d.current.Link, qrcode.Medium)
+			code, err := qrcode.New(remote.BrowserLink(d.current.Link), qrcode.Medium)
 			require.NoError(t, err)
 			require.True(t, d.current.QR == strings.TrimSuffix(code.ToSmallString(false), "\n"))
 		}
@@ -40,6 +40,7 @@ func TestRemoteLocalSharing(t *testing.T) {
 			scr := uv.NewScreenBuffer(width, 40)
 			d.Draw(scr, scr.Bounds())
 			require.False(t, strings.Contains(ansi.Strip(scr.Render()), "/ws#"))
+			require.False(t, strings.Contains(ansi.Strip(scr.Render()), "#connect="))
 		}
 	}
 	paint()
@@ -52,6 +53,7 @@ func TestRemoteLocalSharing(t *testing.T) {
 	require.NotEmpty(t, d.current.QR)
 	paint()
 	require.IsType(t, ActionCmd{}, key('c'))
+	require.IsType(t, ActionCmd{}, key('w'))
 	require.IsType(t, ActionClose{}, key(tea.KeyEsc))
 	require.True(t, link == d.current.Link)
 	require.Nil(t, key('r'))
@@ -124,8 +126,9 @@ func TestRemoteDialogNavigation(t *testing.T) {
 	d.Apply(RemoteChanged{Link: "local-only"})
 	for _, width := range []int{24, 40, 85} {
 		scr = uv.NewScreenBuffer(width, 24)
-		require.IsType(t, RemoteChanged{}, click("Show QR & link"))
-		require.IsType(t, ActionCmd{}, click("Copy link"))
+		require.IsType(t, RemoteChanged{}, click("Show QR & links"))
+		require.IsType(t, ActionCmd{}, click("Copy WS"))
+		require.IsType(t, ActionCmd{}, click("Copy web"))
 		click("Replace")
 		require.Equal(t, remoteConfirm, d.stage)
 		click("Cancel")

@@ -95,7 +95,7 @@ func (d *Remote) change(start bool) Action {
 		if err != nil {
 			return RemoteChanged{Err: err}
 		}
-		code, err := qrcode.New(link, qrcode.Medium)
+		code, err := qrcode.New(remote.BrowserLink(link), qrcode.Medium)
 		if err != nil {
 			controller.Stop()
 			return RemoteChanged{Err: err}
@@ -139,12 +139,18 @@ type remoteButton struct {
 func (d *Remote) buttons() []remoteButton {
 	if d.stage == remoteConfirm {
 		if d.current.Link != "" {
-			return []remoteButton{{"Replace link", "", true}, {"Cancel", "esc", false}}
+			return []remoteButton{{"Replace links", "", true}, {"Cancel", "esc", false}}
 		}
 		return []remoteButton{{"Start sharing", "", false}, {"Cancel", "esc", false}}
 	}
 	if d.current.Link != "" {
-		return []remoteButton{{"Show QR & link", "q", false}, {"Copy link", "c", false}, {"Replace", "r", true}, {"Stop", "s", true}}
+		return []remoteButton{
+			{"Show QR & links", "q", false},
+			{"Copy WS", "c", false},
+			{"Copy web", "w", false},
+			{"Replace", "r", true},
+			{"Stop", "s", true},
+		}
 	}
 	return []remoteButton{{"Continue", "", false}, {"Proxy", "p", false}, {"Cancel", "esc", false}}
 }
@@ -161,7 +167,9 @@ func (d *Remote) activate(b remoteButton) Action {
 	case "q":
 		return d.current
 	case "c":
-		return ActionCmd{Cmd: common.CopyToClipboard(d.current.Link, "Remote link copied")}
+		return ActionCmd{Cmd: common.CopyToClipboard(d.current.Link, "WebSocket link copied")}
+	case "w":
+		return ActionCmd{Cmd: common.CopyToClipboard(remote.BrowserLink(d.current.Link), "Browser link copied")}
 	case "s":
 		return d.change(false)
 	case "esc":
@@ -276,13 +284,13 @@ func (d *Remote) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	switch {
 	case d.stage == remoteConfirm && d.current.Link != "":
-		parts = append(parts, warning.Render("Replace this link? The old link will stop working and the current controller will disconnect."))
+		parts = append(parts, warning.Render("Replace both links? The old links and QR code will stop working and the current controller will disconnect."))
 	case d.stage == remoteConfirm:
-		parts = append(parts, warning.Render("Anyone with this link can read chats, run commands, approve edits and change permissions across sessions."))
+		parts = append(parts, warning.Render("Anyone with either link can read chats, run commands, approve edits and change permissions across sessions."))
 	case d.current.Link != "":
-		parts = append(parts, t.Dialog.SecondaryText.Width(width).Render("Show the reusable pairing link in this chat. Keep it private."))
+		parts = append(parts, t.Dialog.SecondaryText.Width(width).Render("Open the web link or scan the QR code to connect. Keep both links private."))
 	default:
-		parts = append(parts, t.Dialog.SecondaryText.Width(width).Render("Share this Angela process across all sessions. The QR code and link will appear in this chat."))
+		parts = append(parts, t.Dialog.SecondaryText.Width(width).Render("Share this Angela process across all sessions. The QR code and both links will appear in this chat."))
 	}
 	if d.notice != "" {
 		parts = append(parts, warning.Render(d.notice))

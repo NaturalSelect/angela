@@ -28,8 +28,20 @@ const (
 	queueBytes = 8 << 20
 )
 
-// NOTE: Override at link time for a separately hosted client.
-var webOrigin = "https://naturalselect.github.io"
+const pagesOrigin = "https://naturalselect.github.io"
+
+// NOTE: Override at link time for a client hosted at the origin root.
+var webOrigin = pagesOrigin
+
+func BrowserLink(link string) string {
+	base := webOrigin + "/"
+	if webOrigin == pagesOrigin {
+		base += "angela/"
+	}
+	// NOTE: The entire pairing link must stay out of the HTTP request.
+	fragment := url.URL{Fragment: link}
+	return base + "#connect=" + fragment.EscapedFragment()
+}
 
 type Proxy struct {
 	Host string

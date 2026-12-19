@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import {
@@ -21,6 +21,9 @@ import { Workspace } from './Workspace'
 import './style.css'
 
 const Scanner = lazy(() => import('./Scanner'))
+const site = new URL('.', window.location.href).href
+const invalidLink = 'Use the full pairing link from /remote, including the part after #.'
+type PairingLink = NonNullable<ReturnType<typeof parseLink>>
 
 function Guide() {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -44,8 +47,8 @@ function Guide() {
             Review the access warning and choose <strong>Start sharing</strong>.
           </li>
           <li>
-            Use <strong>Copy 2</strong> to copy the link, or scan the QR code here. Check the host before
-            connecting.
+            Open the <strong>Browser</strong> link or scan the QR code with your camera to connect directly.
+            You can also paste either link or scan here, check the host and choose <strong>Connect</strong>.
           </li>
         </ol>
         <p>
@@ -53,8 +56,8 @@ function Guide() {
           terminal first.
         </p>
         <p>
-          Keep the link private. It controls the entire process, including approvals. Disconnecting does not
-          stop sharing. Use <code>/remote</code> locally to replace or revoke it.
+          Keep both links private. Either controls the entire process, including approvals. Disconnecting does
+          not stop sharing. Use <code>/remote</code> locally to replace or revoke both links.
         </p>
       </dialog>
     </>
@@ -62,23 +65,27 @@ function Guide() {
 }
 
 function Pairing({
-  error,
+  notice,
+  setNotice,
   start,
 }: {
-  error: string
-  start: (pair: NonNullable<ReturnType<typeof parseLink>>) => void
+  notice: string
+  setNotice: (value: string) => void
+  start: (pair: PairingLink) => void
 }) {
   const [scan, setScan] = useState(false)
-  const [notice, setNotice] = useState(error)
   const [host, setHost] = useState('')
   const input = useRef<HTMLInputElement>(null)
-  const fill = useCallback((value: string) => {
-    const pair = parseLink(value)
-    setScan(false)
-    setNotice(pair ? '' : 'Use the full pairing link from /remote, including the part after #.')
-    setHost(pair?.host ?? '')
-    if (input.current) input.current.value = pair ? value.trim() : ''
-  }, [])
+  const fill = useCallback(
+    (value: string) => {
+      const pair = parseLink(value, site)
+      setScan(false)
+      setNotice(pair ? '' : invalidLink)
+      setHost(pair?.host ?? '')
+      if (input.current) input.current.value = pair ? value.trim() : ''
+    },
+    [setNotice],
+  )
 
   return (
     <main className="landing">
@@ -96,7 +103,7 @@ function Pairing({
         <form
           onSubmit={(e) => {
             e.preventDefault()
-            const pair = parseLink(input.current!.value)
+            const pair = parseLink(input.current!.value, site)
             if (!pair) return fill('')
             input.current!.value = ''
             start(pair)
@@ -144,7 +151,7 @@ function Pairing({
                 placeholder="Paste pairing link"
                 onInput={(e) => {
                   setNotice('')
-                  setHost(parseLink(e.currentTarget.value)?.host ?? '')
+                  setHost(parseLink(e.currentTarget.value, site)?.host ?? '')
                 }}
               />
               <button
@@ -185,16 +192,44 @@ function App() {
   const connection = useRef<Connection | null>(null)
   const [host, setHost] = useState('')
   const [view, setView] = useState<View | null>()
-  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const status = !host ? 'Offline' : view ? 'Connected' : view === null ? 'Paused' : 'Connecting'
-  useEffect(() => {
+
+  const start = useCallback((pair: PairingLink) => {
+    setHost(pair.host)
+    // NOTE: Commit the input target before the next browser key event.
+    connection.current = connect(
+      pair,
+      (next) => flushSync(() => setView(next)),
+      (reason) => {
+        connection.current = null
+        setView(undefined)
+        setHost('')
+        setNotice(reason)
+      },
+    )
+  }, [])
+
+  useLayoutEffect(() => {
+    function openLink() {
+      if (!location.hash) return
+      const link = location.href
+      history.replaceState(null, '', location.pathname + location.search)
+      if (connection.current) return
+      const pair = parseLink(link, site)
+      if (pair) start(pair)
+      else setNotice(invalidLink)
+    }
+    openLink()
     const leave = () => connection.current?.close()
+    window.addEventListener('hashchange', openLink)
     window.addEventListener('pagehide', leave)
     return () => {
+      window.removeEventListener('hashchange', openLink)
       window.removeEventListener('pagehide', leave)
       leave()
     }
-  }, [])
+  }, [start])
 
   return (
     <>
@@ -219,23 +254,7 @@ function App() {
         </div>
       </header>
       {!host ? (
-        <Pairing
-          error={error}
-          start={(pair) => {
-            setHost(pair.host)
-            // NOTE: Commit the input target before the next browser key event.
-            connection.current = connect(
-              pair,
-              (next) => flushSync(() => setView(next)),
-              (reason) => {
-                connection.current = null
-                setView(undefined)
-                setHost('')
-                setError(reason)
-              },
-            )
-          }}
-        />
+        <Pairing notice={notice} setNotice={setNotice} start={start} />
       ) : view ? (
         <Workspace host={host} view={view} send={(input) => connection.current?.send(input, view)} />
       ) : (

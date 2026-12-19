@@ -235,10 +235,13 @@ func TestRemoteLocalCommand(t *testing.T) {
 	require.True(t, m.pairingVisible())
 	require.True(t, m.textarea.Focused())
 	frame := ansi.Strip(strings.Join(drawFrame(m, uiLanding), "\n"))
-	for _, part := range []string{"[Sharing]", "ws://127.0.0.1:", "Copy 1", "Copy 2", "▀", "Local connections only"} {
+	for _, part := range []string{
+		"[Sharing]", "ws://127.0.0.1:", "https://naturalselect.github.io/angela/#connect=",
+		"Copy 1", "Copy 2", "Copy 3", "▀", "Local connections only",
+	} {
 		require.True(t, strings.Contains(frame, part), "missing %s", part)
 	}
-	row, col := visiblePosition(t, m, "Copy 2")
+	row, col := visiblePosition(t, m, "Copy 3")
 	_, copyCmd := m.Update(tea.MouseClickMsg{X: m.layout.main.Min.X + col, Y: m.layout.main.Min.Y + row, Button: tea.MouseLeft})
 	require.NotNil(t, copyCmd)
 	require.True(t, strings.Contains(ansi.Strip(m.chat.list.Render()), "Copied"))
@@ -251,7 +254,12 @@ func TestRemoteLocalCommand(t *testing.T) {
 	m.openDialog(dialog.RemoteID)
 	r.localKey('q')
 	require.True(t, m.pairingVisible())
-	require.True(t, strings.Contains(ansi.Strip(m.chat.list.Render()), "Copy 2"))
+	rendered := strings.Join(drawFrame(m, uiLanding), "\n")
+	require.True(t, strings.Contains(rendered, remote.BrowserLink(r.link)))
+	short := ansi.Strip(rendered)
+	for _, part := range []string{"Copy 2", "Copy 3", "WebSocket", "Browser"} {
+		require.True(t, strings.Contains(short, part), "missing %s in %v", part, m.layout.main)
+	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	require.Equal(t, uiFocusMain, m.focus)
 	m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
@@ -293,7 +301,7 @@ func TestRemotePairingPrivacy(t *testing.T) {
 		payload, err := json.Marshal(snap)
 		require.NoError(t, err)
 		_, token, _ := strings.Cut(r.link, "#")
-		for _, secret := range []string{token, chat.PairingItemID, "█", "▀", "▄"} {
+		for _, secret := range []string{token, "#connect=", chat.PairingItemID, "█", "▀", "▄"} {
 			require.False(t, strings.Contains(string(payload), secret))
 		}
 		require.NotNil(t, snap.Viewport)

@@ -268,19 +268,25 @@ attached once it is ready. Other editors see the summary as a thought.
 
 Open `/remote` in the local terminal, choose **Continue**, review the access
 warning and confirm **Start sharing**. No session is required. The dialog
-closes and the header shows `[Sharing]`. The QR code and reusable pairing link
-appear in separate Markdown code blocks in the chat. Use **Copy 2** to copy
-the full link, even if it wraps. By default, both work only on the same machine.
+closes and the header shows `[Sharing]`. The chat shows a QR code and two
+reusable links. Both work only on the same machine by default.
+
+- Open the **Browser** link or scan the QR code with your device's camera to
+  open the GitHub Pages client and connect automatically. The QR code contains
+  the same URL. Use **Copy 3** if your terminal cannot open the link.
+- Use **Copy 2** for the raw **WebSocket** link to pair manually or use another
+  client. Both copy buttons copy the full URL even when it wraps.
 
 The pairing blocks stay local and out of session history and model context.
 Press Esc to hide them without stopping sharing. A new authenticated connection
 also hides them and takes over from the previous one. Reopen `/remote` locally
-to show both blocks again (`q`), copy the link (`c`), replace it (`r`, then
-Enter), or stop sharing (`s`). Exiting Angela also stops sharing. Stopping or
-replacing a link does not undo work already accepted by the TUI.
+to show the blocks again (`q`), copy the browser link (`w`) or WebSocket link
+(`c`), replace both links and the QR code (`r`, then Enter), or stop sharing
+(`s`). Exiting Angela also stops sharing. Stopping or replacing a link does not
+undo work already accepted by the TUI.
 
-**Treat the QR code and link like a password for this process.** Anyone with
-either can see chats and drafts across sessions, run commands, respond to
+**Treat the QR code and both links like a password for this process.** Anyone
+with one of them can see chats and drafts across sessions, run commands, respond to
 approvals, change permission modes and enter the sandbox. Do not type secrets
 in shared drafts or chat. While the dialog or pairing blocks are visible, clients
 cannot observe the screen or send input. Credential entry, environment settings,
@@ -297,12 +303,18 @@ are ignored. The terminal does not serve a web page, tunnel or HTTP API.
 
 ### Browser client
 
-Open the [Remote Control client](https://naturalselect.github.io/angela/) after
-Pages has been deployed. Paste the full pairing link or use **Scan QR** to read
-it with the camera or from an image. Verify the displayed host and choose
-**Connect**. Only use a client you trust. The page handles the key in memory,
-never sends the fragment to the server and does not save the link or chat in
-browser storage. GitHub Pages serves static assets, not terminal traffic.
+Once Pages is deployed, open the **Browser** link from your own terminal for
+direct access. The client reads the WebSocket address and key from the URL
+fragment and removes it from the address bar before connecting. The fragment
+is not sent to GitHub or the WebSocket server. GitHub Pages serves static
+assets, not terminal traffic.
+
+To check the host before connecting, open the
+[Remote Control client](https://naturalselect.github.io/angela/) without a
+fragment. Paste either link or use **Scan QR** to read the code with the
+camera or from an image. Verify the displayed host and choose **Connect**.
+Only use a client you trust. The client does not save the link or chat in
+browser storage.
 
 A browser may ask for local network access or block loopback WebSockets from
 an HTTPS page. For cross-device access use a reachable trusted WSS proxy.
@@ -318,7 +330,8 @@ controls. The terminal owns the viewport size, session and input focus.
 
 To develop locally, use Go from `go.mod` and Node.js 24. Run these commands in
 separate terminals from the repository root. The link-time override replaces
-the Pages origin for this development build only.
+the Pages origin and points the browser link and QR code at the development
+server's root for this build only.
 
 ```sh
 npm --prefix web ci && npm --prefix web run dev

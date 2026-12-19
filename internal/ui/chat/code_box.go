@@ -33,9 +33,10 @@ const (
 // glamour, or the body of a fenced code block.
 type markdownSegment struct {
 	// NOTE: For code, text excludes the fences and the trailing newlines.
-	text     string
-	language string
-	isCode   bool
+	text      string
+	language  string
+	isCode    bool
+	hyperlink bool
 }
 
 type codeFence struct {
@@ -139,6 +140,9 @@ func renderCodeBox(sty *styles.Styles, block markdownSegment, number, width int,
 	bodyWidth := width - 2*codeBoxInset
 	qr := block.language == "qr" && strings.Trim(code, " ▀▄█\n") == ""
 	switch {
+	case block.hyperlink:
+		link := lipgloss.NewStyle().Underline(true).Hyperlink(code)
+		code = link.Render(ansi.Hardwrap(code, bodyWidth, true))
 	case !qr:
 		if highlighted, err := common.SyntaxHighlightLexerName(sty, code, block.language, nil); err == nil {
 			code = highlighted

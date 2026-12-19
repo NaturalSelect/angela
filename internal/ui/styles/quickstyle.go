@@ -641,6 +641,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Header.Wrapper = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Header.Band = lipgloss.NewStyle().Background(o.bgHeader)
 	s.Header.SessionTitle = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Header.Sharing = lipgloss.NewStyle().Foreground(o.success).Bold(true)
 	s.Header.Breadcrumb = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Header.LogoGradCanvas = lipgloss.NewStyle()
 	s.Header.LogoGradFromColor = o.fgSubtle

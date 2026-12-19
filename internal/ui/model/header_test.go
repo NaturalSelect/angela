@@ -76,6 +76,32 @@ func TestUpdate_EditorContextEvent_SetsSnapshot(t *testing.T) {
 	require.Equal(t, snap, m.vscode)
 }
 
+func TestHeaderSharingAtRightEdge(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	h := m.header
+	trail := []string{"Parent", "技术路线"}
+	h.sharing = true
+	bar := h.renderBar(trail, 100, 0, "remote.go")
+	plain := ansi.Strip(bar)
+	require.True(t, strings.HasPrefix(plain, ansi.Strip(h.mark)))
+	require.True(t, strings.HasSuffix(plain, "remote.go • /work  [Sharing]"))
+	styles := m.com.Styles.Header
+	require.NotEqual(t, styles.SessionTitle.GetForeground(), styles.Sharing.GetForeground())
+	require.Contains(t, bar, styles.Sharing.Render("[Sharing]"))
+	parentX := ansi.StringWidth(ansi.Strip(h.mark) + headerDivider)
+	_, hit := h.HitTestBreadcrumb(parentX)
+	require.True(t, hit)
+
+	for width := len("[Sharing]"); width <= 100; width++ {
+		bar = h.renderBar(trail, width, 1, "a-long-file-name.go")
+		require.Equal(t, width, ansi.StringWidth(bar))
+		require.True(t, strings.HasSuffix(ansi.Strip(bar), "[Sharing]"), "width %d", width)
+	}
+	h.sharing = false
+	require.NotContains(t, h.renderBar(trail, 100, 0, "remote.go"), "[Sharing]")
+}
+
 func TestHeaderShowsTheVSCodeFile(t *testing.T) {
 	pinTTLs(t)
 

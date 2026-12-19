@@ -155,21 +155,31 @@ func (h *header) HitTestBreadcrumb(x int) (int, bool) {
 func (h *header) renderBar(trail []string, width int, lspErrorCount int, editor string) string {
 	t := h.com.Styles
 
+	h.bounds = nil
 	inner := width - leftPadding - rightPadding
 	left := h.mark
-	if h.sharing {
-		left = t.Header.SessionTitle.Render("[Sharing] ") + left
-	}
 	markWidth := lipgloss.Width(left)
+	detailWidth := inner - markWidth - logoToDetailSpacing
+	const badgeGap = "  "
+	var badge string
+	if h.sharing {
+		badge = t.Header.Sharing.Render("[Sharing]")
+		badgeWidth := lipgloss.Width(badge)
+		if detailWidth < badgeWidth {
+			return strings.Repeat(" ", max(0, inner-badgeWidth)) + ansi.Truncate(badge, max(0, inner), "")
+		}
+		detailWidth -= badgeWidth + len(badgeGap)
+	}
 
-	details := renderHeaderDetails(
-		h.com,
-		lspErrorCount,
-		editor,
-		max(0, inner-markWidth-logoToDetailSpacing),
-	)
+	var details string
+	if detailWidth > 0 {
+		details = renderHeaderDetails(h.com, lspErrorCount, editor, detailWidth)
+	}
+	if details != "" && badge != "" {
+		details += badgeGap
+	}
+	details += badge
 
-	h.bounds = nil
 	if len(trail) > 0 {
 		divider := t.Header.Separator.Render(headerDivider)
 		avail := inner - markWidth - lipgloss.Width(details) -

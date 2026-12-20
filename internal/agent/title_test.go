@@ -111,6 +111,52 @@ func TestGenerateSessionTitleFallsBackWhenTheProviderIsUnreachable(t *testing.T)
 	require.Equal(t, DefaultSessionName, after.Title)
 }
 
+func TestFirstPromptTitleAfterShell(t *testing.T) {
+	t.Parallel()
+
+	sa, env, resolved := newStreamTestAgent(t)
+	coord := &coordinator{sessions: env.sessions, rootExecutor: sa}
+	shell := []message.Message{userMessage(message.ShellCommand{Command: "pwd"})}
+	require.False(t, sa.shouldGenerateTitle("Manual name", shell))
+	require.True(t, sa.shouldGenerateTitle(DefaultSessionName, shell))
+
+	for _, tc := range []struct {
+		name   string
+		rename bool
+		title  *sessionTitle
+		want   string
+	}{
+		{"success", false, &sessionTitle{text: "Generated"}, "Generated"},
+		{"fallback", false, nil, DefaultSessionName},
+		{"rename before success", true, &sessionTitle{text: "Generated"}, "Manual name"},
+		{"rename before fallback", true, nil, "Manual name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			sess, err := env.sessions.Create(ctx, NewSessionTitle)
+			require.NoError(t, err)
+			_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{Role: message.User, Parts: shell[0].Parts})
+			require.NoError(t, err)
+			requested := make(chan context.Context, 1)
+			sa.generateTitle = func(ctx context.Context, _, _ string) { requested <- ctx }
+			_, err = sa.Run(ctx, SessionAgentCall{SessionID: sess.ID, Prompt: "Explain the output", Agent: resolved})
+			require.NoError(t, err)
+			select {
+			case titleCtx := <-requested:
+				if tc.rename {
+					require.NoError(t, env.sessions.Rename(ctx, sess.ID, "Manual name"))
+				}
+				require.NoError(t, coord.saveAutomaticTitle(titleCtx, sess.ID, tc.title))
+			case <-time.After(5 * time.Second):
+				t.Fatal("first prompt did not request a title")
+			}
+			after, err := env.sessions.Get(ctx, sess.ID)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, after.Title)
+		})
+	}
+}
+
 func TestShellTitleRespectsRenameWhileGenerating(t *testing.T) {
 	t.Parallel()
 

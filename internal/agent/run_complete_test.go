@@ -2,13 +2,17 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
 
+	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/NaturalSelect/angela/internal/agent/notify"
+	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/reminder"
@@ -253,6 +257,21 @@ func TestQueuedPromptWriteFailure(t *testing.T) {
 				inputs = inputs[1:]
 			}
 			require.Equal(t, wantStored, storedUserPrompts(t, env, sess.ID))
+			if !tc.handoff {
+				msgs, err := env.messages.List(t.Context(), sess.ID)
+				require.NoError(t, err)
+				var notices []string
+				for _, msg := range msgs {
+					if msg.IsReminder() {
+						notices = append(notices, msg.Content().Text)
+					}
+				}
+				if tc.text == "C" {
+					require.Equal(t, []string{reminder.Wrap(foldedPromptStatement), editorText}, notices)
+				} else {
+					require.Empty(t, notices)
+				}
+			}
 			require.Equal(t, inputs, sa.TakeQueuedPrompts(sess.ID))
 			require.Empty(t, sa.TakeQueuedPrompts(sess.ID))
 			require.False(t, sa.IsSessionBusy(sess.ID))
@@ -306,6 +325,56 @@ func TestDispatchOrderFailedInitialWrite(t *testing.T) {
 	require.Equal(t, []message.QueuedPrompt{{Prompt: "later"}}, sa.TakeQueuedPrompts(sess.ID))
 }
 
+type promptRowBarrier struct {
+	*sql.DB
+	beforeScan func(context.Context)
+}
+
+func (b promptRowBarrier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	row := b.DB.QueryRowContext(ctx, query, args...)
+	b.beforeScan(ctx)
+	return row
+}
+
+func TestQueuedPromptTakeBeforeRowScan(t *testing.T) {
+	t.Parallel()
+	sa, env, resolved := newStreamTestAgent(t)
+	sess, err := env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	// NOTE: Subsequent folds use SQLite autocommit.
+	sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "first"})
+	sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "B"})
+	sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "C"})
+	taken := make(chan []message.QueuedPrompt, 1)
+	sa.messages = promptWriteProbe{Service: env.messages, text: "B", write: func(ctx context.Context, id string, params message.CreateMessageParams) (message.Message, error) {
+		gate := promptRowBarrier{DB: env.conn, beforeScan: func(sqlCtx context.Context) {
+			go func() { taken <- sa.TakeQueuedPrompts(id) }()
+			select {
+			case <-ctx.Done():
+			case <-time.After(5 * time.Second):
+				t.Fatal("take did not reach the pending write")
+			}
+			if sqlCtx.Err() != nil {
+				// NOTE: Wait for database/sql to close the canceled rows before Scan.
+				probe, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				require.NoError(t, env.conn.PingContext(probe))
+			}
+		}}
+		return message.NewService(db.New(gate)).Create(ctx, id, params)
+	}}
+	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Agent: resolved, Prompt: "A"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"A", "first", "B"}, storedUserPrompts(t, env, sess.ID))
+	select {
+	case prompts := <-taken:
+		require.Equal(t, []message.QueuedPrompt{{Prompt: "C"}}, prompts)
+	case <-time.After(5 * time.Second):
+		t.Fatal("take did not finish after the write")
+	}
+	require.Empty(t, sa.TakeQueuedPrompts(sess.ID))
+}
+
 func TestQueuedPromptTakeDuringWrite(t *testing.T) {
 	t.Parallel()
 	for _, committed := range []bool{false, true} {
@@ -321,6 +390,20 @@ func TestQueuedPromptTakeDuringWrite(t *testing.T) {
 			att := message.Attachment{FileName: "b.txt", MimeType: "text/plain", Content: []byte("bytes")}
 			sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "B", Attachments: []message.Attachment{att}})
 			sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "C"})
+			editor := &editorSequence{states: []reminder.EditorContext{editorOn("a.go"), editorOn("b.go")}}
+			sa.editorContext = editor.next
+			var sent []string
+			model := newMockLanguageModel(t)
+			model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+				sent = userTexts(call.Prompt)
+				return streamOf([]string{"done"}, fantasy.FinishReasonStop), nil
+			})
+			resolved.Model.Model = model
+			var path string
+			require.NoError(t, env.conn.QueryRowContext(t.Context(), "SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&path))
+			reader, err := db.ConnectReadOnly(t.Context(), path)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, reader.Close()) })
 			writing := make(chan struct{})
 			sa.messages = promptWriteProbe{Service: env.messages, text: "B", write: func(ctx context.Context, id string, params message.CreateMessageParams) (message.Message, error) {
 				var msg message.Message
@@ -350,16 +433,30 @@ func TestQueuedPromptTakeDuringWrite(t *testing.T) {
 				t.Fatal("never reached B's write")
 			}
 			require.Equal(t, 2, sa.QueuedPrompts(sess.ID))
+			// NOTE: A concurrent reader must not see a reminder without its prompt.
+			visible, err := message.NewService(db.New(reader)).List(t.Context(), sess.ID)
+			require.NoError(t, err)
+			before, _ := sa.preparePrompt(visible, true)
+			wantTexts := []string{reminder.Wrap(reminder.EditorNotice(editorOn("a.go"), "")), "A"}
+			require.Equal(t, wantTexts, userTexts(before))
 			taken := sa.TakeQueuedPrompts(sess.ID)
 			require.NoError(t, <-done)
 			want := []message.QueuedPrompt{{Prompt: "B", Attachments: []message.Attachment{att}}, {Prompt: "C"}}
 			stored := []string{"A"}
 			if committed {
+				wantTexts = append(wantTexts, reminder.Wrap(foldedPromptStatement),
+					reminder.Wrap(reminder.EditorNotice(editorOn("b.go"), "")),
+					message.PromptWithTextAttachments("B", want[0].Attachments))
 				want = want[1:]
 				stored = append(stored, "B")
 			}
 			require.Equal(t, want, taken)
 			require.Equal(t, stored, storedUserPrompts(t, env, sess.ID))
+			msgs, err := env.messages.List(t.Context(), sess.ID)
+			require.NoError(t, err)
+			history, _ := sa.preparePrompt(msgs, true)
+			require.Equal(t, wantTexts, userTexts(history))
+			require.Equal(t, wantTexts, sent)
 			require.Empty(t, sa.TakeQueuedPrompts(sess.ID))
 		})
 	}

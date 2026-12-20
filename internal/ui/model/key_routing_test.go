@@ -916,6 +916,52 @@ func TestLandingInputStartsSession(t *testing.T) {
 		require.False(t, m.isSessionBusy())
 		require.Empty(t, m.pendingSessionInputs)
 		require.Zero(t, m.chat.Len())
+		require.Equal(t, editorText{text: "pwd", shell: true}, m.currentEditorText())
+	})
+
+	t.Run("failed creation restores the batch ahead of the new draft", func(t *testing.T) {
+		t.Parallel()
+		m, ws := landing(t)
+		ws.EXPECT().AgentReadyErr().Return(nil).Times(2)
+		ws.EXPECT().CreateSession(gomock.Any(), "New Session").Return(session.Session{}, errors.New("disk full"))
+		m.handleKeyPressMsg(keyMsg("!"))
+		m.textarea.SetValue("pwd")
+		create := m.handleKeyPressMsg(keyMsg("enter"))
+		att := message.Attachment{FileName: "first.txt", Content: []byte("first")}
+		m.attachments.Update(att)
+		m.textarea.SetValue("one")
+		m.handleKeyPressMsg(keyMsg("enter"))
+		m.textarea.SetValue("two")
+		m.handleKeyPressMsg(keyMsg("enter"))
+		draft := message.Attachment{FileName: "draft.txt", Content: []byte("draft")}
+		m.attachments.Update(draft)
+		m.textarea.SetValue("typing")
+		m.Update(create())
+		require.Equal(t, editorText{text: "!pwd\n\none\n\ntwo\n\ntyping"}, m.currentEditorText())
+		require.Equal(t, []message.Attachment{att, draft}, m.attachments.List())
+		require.Empty(t, m.pendingSessionInputs)
+		require.Empty(t, m.bangQueues)
+	})
+
+	t.Run("late creation cannot consume a new batch after switching away and back", func(t *testing.T) {
+		t.Parallel()
+		m, ws := landing(t)
+		att := message.Attachment{FileName: "first.txt", Content: []byte("first")}
+		ws.EXPECT().CreateSession(gomock.Any(), "New Session").Return(session.Session{ID: "old"}, nil)
+		create := m.submitInput(sessionInput{prompt: "!literal", attachments: []message.Attachment{att}})
+		m.Update(loadSessionMsg{session: &session.Session{ID: "other"}, draftAfter: &editorDraft{}})
+		require.Empty(t, m.textarea.Value())
+		require.Empty(t, m.attachments.List())
+		m.newSession()
+		require.Equal(t, editorText{text: "!literal"}, m.currentEditorText())
+		require.Equal(t, []message.Attachment{att}, m.attachments.List())
+		ws.EXPECT().AgentReadyErr().Return(nil)
+		next := m.handleKeyPressMsg(keyMsg("enter"))
+		require.NotNil(t, next)
+		m.Update(create())
+		require.False(t, m.hasSession())
+		require.Equal(t, []sessionInput{{prompt: "!literal", attachments: []message.Attachment{att}}}, m.pendingSessionInputs)
+		require.Empty(t, m.interruptedInputs)
 	})
 
 	t.Run("a prompt with an attachment and a shell start independently", func(t *testing.T) {
@@ -937,6 +983,42 @@ func TestLandingInputStartsSession(t *testing.T) {
 		m.Update(oneResult(t, msgs))
 		require.Equal(t, "new", m.currentSessionID())
 	})
+}
+
+func TestFailedLiteralPromptRetriesAsPrompt(t *testing.T) {
+	t.Parallel()
+	m, ws := newKeyRoutingUI(t)
+	m.textarea.Focus()
+	warmCaches(m, false)
+	ws.EXPECT().AgentReadyErr().Return(nil).Times(2)
+	ws.EXPECT().ListUserMessages(gomock.Any(), "s1").Return(nil, nil).Times(2)
+	ws.EXPECT().AgentRun(gomock.Any(), "s1", "!pwd").Return(errors.New("not configured"))
+	m.Update(tea.KeyPressMsg{Code: tea.KeyExtended, Text: "!pwd"})
+	require.Equal(t, editorText{text: "!pwd"}, m.currentEditorText())
+	for _, msg := range runInputBatch(m.handleKeyPressMsg(keyMsg("enter"))) {
+		if failed, ok := msg.(promptFailedMsg); ok {
+			m.Update(failed)
+		}
+	}
+	require.Equal(t, editorText{text: "!pwd"}, m.currentEditorText())
+	ws.EXPECT().AgentRun(gomock.Any(), "s1", "!pwd").Return(nil)
+	require.Contains(t, runInputBatch(m.handleKeyPressMsg(keyMsg("enter"))), agentRunSubmittedMsg{})
+	require.Empty(t, m.bangQueues)
+}
+
+func TestLiteralBangSurvivesDraftEdits(t *testing.T) {
+	t.Parallel()
+	m, _ := newKeyRoutingUI(t)
+	m.textarea.Focus()
+	warmCaches(m, false)
+	m.setEditorText(editorText{text: "!pwd"})
+	m.Update(tea.PasteMsg{Content: " output"})
+	require.Equal(t, editorText{text: "!pwd output"}, m.currentEditorText())
+	m.Update(openEditorMsg{Text: "!pwd edited"})
+	require.Equal(t, editorText{text: "!pwd edited"}, m.currentEditorText())
+	m.setEditorText(editorText{})
+	m.Update(openEditorMsg{Text: "!pwd"})
+	require.Equal(t, editorText{text: "pwd", shell: true}, m.currentEditorText())
 }
 
 func TestHandleKeyPressMsg_NewSession(t *testing.T) {
@@ -1014,7 +1096,7 @@ func TestHandleKeyPressMsg_HistoryNavigation(t *testing.T) {
 	t.Parallel()
 
 	m, _ := newMockBusyUI(t)
-	m.promptHistory.messages = []string{"first", "second"}
+	m.promptHistory.messages = []editorText{{text: "first"}, {text: "second"}}
 	m.promptHistory.index = -1
 
 	m.handleKeyPressMsg(keyMsg("up"))
@@ -1032,7 +1114,7 @@ func TestHandleKeyPressMsg_EditorEscapeRestoresDraft(t *testing.T) {
 	t.Parallel()
 
 	m, _ := newMockBusyUI(t)
-	m.promptHistory.messages = []string{"first"}
+	m.promptHistory.messages = []editorText{{text: "first"}}
 	m.promptHistory.index = -1
 	m.handleKeyPressMsg(keyMsg("up"))
 	require.Equal(t, "first", m.textarea.Value())

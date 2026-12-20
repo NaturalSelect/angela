@@ -29,6 +29,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/completions"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
+	"github.com/NaturalSelect/angela/internal/undo"
 )
 
 type testControl struct {
@@ -146,7 +147,15 @@ func (r *testControl) key(name string) remote.Changes {
 	return r.receive("key")
 }
 
-func (r *testControl) command(name string) {
+func panelKey(panel *remote.Panel, key string) remote.Input {
+	p := remote.Controls{Key: key, RequestID: panel.RequestID}
+	if panel.Selected >= 0 {
+		p.OptionID = panel.Options[panel.Selected].ID
+	}
+	return remote.Input{Kind: "key", Payload: p}
+}
+
+func (r *testControl) command(name string) *remote.Panel {
 	r.t.Helper()
 	r.key("/")
 	var p *remote.Panel
@@ -155,6 +164,7 @@ func (r *testControl) command(name string) {
 	}
 	require.NotNil(r.t, p)
 	require.Equal(r.t, name, p.Options[p.Selected].ID)
+	return p
 }
 
 func TestRemoteProgram(t *testing.T) {
@@ -533,8 +543,8 @@ func TestRemotePrivateAndRevocation(t *testing.T) {
 	m, _ := remoteUI(t)
 	r := startControl(t, m)
 	r.attach()
-	r.command("remote")
-	r.key("enter")
+	r.apply(panelKey(r.command("remote"), "enter"))
+	r.receive("key")
 	require.False(t, m.dialog.ContainsDialog(dialog.RemoteID))
 	input := remote.Input{Kind: "key", Payload: remote.Controls{Key: "x"}}
 	old := r.queue(input)
@@ -589,16 +599,23 @@ func TestRemotePermissionAndSandbox(t *testing.T) {
 	r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Key: "tab", Shift: true}})
 	require.Equal(t, permission.ModeManual.Next().String(), r.receive("key").Screen.PermissionMode)
 	ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{})
-	r.command("sandbox")
-	panel := r.key("enter").Panel
+	r.apply(panelKey(r.command("sandbox"), "enter"))
+	panel := r.receive("key").Panel
 	require.Equal(t, dialog.SandboxID, panel.ID)
 	for i := 0; i < len(panel.Options) && panel.Options[panel.Selected].Label != "Continue"; i++ {
 		panel = r.key("tab").Panel
 	}
-	require.Contains(t, r.key("enter").Panel.Title, "Enter the sandbox")
+	proceed := panelKey(panel, "enter")
+	r.apply(proceed)
+	panel = r.receive("key").Panel
+	require.Contains(t, panel.Title, "Enter the sandbox")
+	require.NotEqual(t, proceed.Payload.RequestID, panel.RequestID)
+	require.Nil(t, r.filter.Filter(m, r.queue(proceed)))
+	require.Nil(t, r.filter.Filter(m, r.queue(remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter"}})))
+	require.Nil(t, r.filter.Filter(m, r.queue(remote.Input{Kind: "click", Payload: remote.Controls{Button: "left"}})))
 	ws.EXPECT().EnterSandbox(gomock.Any(), gomock.Any()).Return(nil)
 	ws.EXPECT().PermissionSetMode(permission.ModeYolo)
-	cmd := r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter"}})
+	cmd := r.apply(panelKey(panel, "enter"))
 	require.Empty(t, r.receive("key").Panel.ID)
 	for _, msg := range runCmds(m, cmd) {
 		if _, ok := msg.(sandboxEnteredMsg); ok {
@@ -608,6 +625,169 @@ func TestRemotePermissionAndSandbox(t *testing.T) {
 	screen := r.receive("result").Screen
 	require.True(t, screen.Sandbox)
 	require.Equal(t, permission.ModeYolo.String(), screen.PermissionMode)
+}
+
+func TestRemoteUndoConfirmation(t *testing.T) {
+	t.Parallel()
+	m, ws := remoteUI(t)
+	m.state, m.session = uiChat, &session.Session{ID: "s1"}
+	r := startControl(t, m)
+	r.attach()
+	unbound := remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter"}}
+	editorEnter := r.filter.Filter(m, r.queue(unbound))
+	require.NotNil(t, editorEnter)
+	preview := undoPreviewMsg{sessionID: "s1", preview: undo.Preview{CutMessageID: "cut", MessageCount: 2}}
+	m.Update(preview)
+	panel := r.receive("result").Panel
+	require.NotEmpty(t, panel.RequestID)
+	cancel := panelKey(panel, "enter")
+	require.Equal(t, "no", cancel.Payload.OptionID)
+	stale := r.filter.Filter(m, r.queue(cancel))
+	require.NotNil(t, stale)
+	panel = r.key("left").Panel
+	confirm := panelKey(panel, "enter")
+	require.Equal(t, "yes", confirm.Payload.OptionID)
+	for _, msg := range []tea.Msg{editorEnter, stale} {
+		_, cmd := m.Update(msg)
+		require.Nil(t, cmd)
+		require.True(t, m.dialog.ContainsDialog(dialog.UndoID))
+	}
+	for _, key := range []string{"enter", "kpenter", "space", " "} {
+		require.Nil(t, r.filter.Filter(m, r.queue(remote.Input{Kind: "key", Payload: remote.Controls{Key: key}})))
+	}
+	require.Nil(t, r.filter.Filter(m, r.queue(cancel)))
+	stale = r.filter.Filter(m, r.queue(confirm))
+	require.NotNil(t, stale)
+	r.key("esc")
+	m.Update(preview)
+	r.receive("result")
+	panel = r.key("left").Panel
+	require.NotEqual(t, confirm.Payload.RequestID, panel.RequestID)
+	require.Nil(t, r.filter.Filter(m, r.queue(confirm)))
+	_, cmd := m.Update(stale)
+	require.Nil(t, cmd)
+	require.True(t, m.dialog.ContainsDialog(dialog.UndoID))
+	ws.EXPECT().AgentIsSessionBusy("s1").Return(false)
+	ws.EXPECT().Undo(gomock.Any(), "s1", "cut").Return(undo.Result{}, nil)
+	runInputBatch(r.apply(panelKey(panel, "enter")))
+	require.Empty(t, r.receive("key").Panel.ID)
+}
+
+func TestRemoteQuestionSubmissionPreservesDraft(t *testing.T) {
+	t.Parallel()
+	for _, closeBy := range []string{"submit", "dismiss", "cancel"} {
+		t.Run(closeBy, func(t *testing.T) {
+			t.Parallel()
+			m, ws := remoteUI(t)
+			m.state, m.session = uiChat, &session.Session{ID: "s1"}
+			m.textarea.SetValue("unsent draft")
+			r := startControl(t, m)
+			r.attach()
+			unbound := remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter"}}
+			editorEnter := r.filter.Filter(m, r.queue(unbound))
+			require.NotNil(t, editorEnter)
+			m.Update(pubsub.Event[question.Request]{Payload: question.Request{ID: "b1", Questions: []question.Question{{ID: "q", Type: question.TypeFreeText, Text: "Ready?"}}}})
+			r.receive("application")
+			r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: "yes"}})
+			panel := r.receive("paste").Panel
+			require.Equal(t, "yes", panel.Input)
+			m.Update(editorEnter)
+			require.NotNil(t, m.activeInline)
+			require.Nil(t, r.filter.Filter(m, r.queue(unbound)))
+			enter := panelKey(panel, "enter")
+			require.NotEmpty(t, enter.Payload.RequestID)
+			require.Empty(t, enter.Payload.OptionID)
+			late := r.filter.Filter(m, r.queue(enter))
+			require.NotNil(t, late)
+			switch closeBy {
+			case "submit":
+				ws.EXPECT().QuestionAnswer("b1", []question.Answer{{QuestionID: "q", FillInText: "yes"}}).Return(true)
+				r.apply(enter)
+			case "dismiss":
+				m.Update(pubsub.Event[question.Notification]{Payload: question.Notification{BatchID: "b1"}})
+			case "cancel":
+				ws.EXPECT().QuestionCancel("b1").Return(true)
+				r.apply(panelKey(panel, "esc"))
+			}
+			require.Nil(t, m.activeInline)
+			require.Nil(t, r.filter.Filter(m, r.queue(enter)))
+			_, cmd := m.Update(late)
+			require.Nil(t, cmd)
+			require.Equal(t, "unsent draft", m.textarea.Value())
+			require.NotNil(t, r.filter.Filter(m, r.queue(unbound)))
+		})
+	}
+}
+
+func TestRemoteQuestionPageBinding(t *testing.T) {
+	t.Parallel()
+	m, ws := remoteUI(t)
+	m.state, m.session = uiChat, &session.Session{ID: "s1"}
+	m.openBatchFormDialog(question.Request{ID: "batch", Questions: []question.Question{
+		{ID: "q1", Type: question.TypeYesNo, Text: "Proceed?"},
+		{ID: "q2", Type: question.TypeYesNo, Text: "Proceed?"},
+	}})
+	r := startControl(t, m)
+	first := r.attach().Panel
+	for _, key := range []string{"enter", "kpenter", "y", "Y", "n", "N"} {
+		require.Nil(t, r.filter.Filter(m, r.queue(remote.Input{Kind: "key", Payload: remote.Controls{Key: key}})))
+	}
+	enter := panelKey(first, "enter")
+	late := r.filter.Filter(m, r.queue(enter))
+	require.NotNil(t, late)
+	r.apply(panelKey(first, "y"))
+	second := r.receive("key").Panel
+	require.NotEqual(t, first.RequestID, second.RequestID)
+	require.Equal(t, first.Options, second.Options)
+	m.Update(late)
+	require.Nil(t, r.filter.Filter(m, r.queue(enter)))
+	require.Nil(t, r.filter.Filter(m, r.queue(panelKey(first, "y"))))
+	require.Equal(t, "chat", r.key("tab").Screen.Focus)
+	require.Nil(t, r.filter.Filter(m, r.queue(panelKey(second, "enter"))))
+	back := r.key("tab")
+	require.Equal(t, "question", back.Screen.Focus)
+	require.Contains(t, back.Panel.Title, "2/2")
+	second = r.key("left").Panel
+	enter = panelKey(second, "enter")
+	require.Equal(t, "yes", enter.Payload.OptionID)
+	late = r.filter.Filter(m, r.queue(enter))
+	require.NotNil(t, late)
+	r.apply(enter)
+	confirm := r.receive("key").Panel
+	require.NotEqual(t, second.RequestID, confirm.RequestID)
+	require.Equal(t, "yes", confirm.Options[confirm.Selected].ID)
+	m.Update(late)
+	require.Nil(t, r.filter.Filter(m, r.queue(enter)))
+	require.NotNil(t, m.activeInline)
+	ws.EXPECT().QuestionAnswer("batch", []question.Answer{{QuestionID: "q1", Yes: new(true)}, {QuestionID: "q2", Yes: new(true)}}).Return(true)
+	r.apply(panelKey(confirm, "kpenter"))
+	require.Nil(t, m.activeInline)
+}
+
+func TestRemoteQuestionCustomAnswer(t *testing.T) {
+	t.Parallel()
+	m, ws := remoteUI(t)
+	m.openBatchFormDialog(question.Request{ID: "batch", Questions: []question.Question{{
+		ID: "pick", Type: question.TypeMultiChoice, Text: "Pick",
+		Choices: []question.Choice{{ID: "a", Label: "Alpha"}, {ID: "b", Label: "Beta"}},
+	}}})
+	r := startControl(t, m)
+	panel := r.attach().Panel
+	space := panelKey(panel, "space")
+	require.Nil(t, r.filter.Filter(m, r.queue(remote.Input{Kind: "key", Payload: remote.Controls{Key: "space"}})))
+	r.apply(space)
+	require.True(t, r.receive("key").Panel.Options[0].Selected)
+	panel = r.key("up").Panel
+	require.Nil(t, r.filter.Filter(m, r.queue(space)))
+	require.True(t, panel.Fields[0].Focused)
+	require.NotEmpty(t, panel.Options[panel.Selected].ID)
+	r.key("y")
+	r.key("space")
+	panel = r.key("1").Panel
+	require.Equal(t, "y 1", panel.Input)
+	ws.EXPECT().QuestionAnswer("batch", []question.Answer{{QuestionID: "pick", SelectedIDs: []string{"a"}, FillInText: "y 1"}}).Return(true)
+	r.apply(panelKey(panel, "enter"))
+	require.Nil(t, m.activeInline)
 }
 
 func TestRemoteQuestionAndMouse(t *testing.T) {

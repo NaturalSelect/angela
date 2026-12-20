@@ -76,6 +76,7 @@ type sessionInput struct {
 }
 
 type sessionCreatedMsg struct {
+	gen     uint64
 	session session.Session
 	err     error
 }
@@ -91,20 +92,40 @@ func (m *UI) submitInput(input sessionInput) tea.Cmd {
 		return nil
 	}
 	ws := m.com.Workspace
+	gen := m.sessionCreateGen
 	return func() tea.Msg {
 		sess, err := ws.CreateSession(context.Background(), agent.NewSessionTitle)
-		return sessionCreatedMsg{session: sess, err: err}
+		return sessionCreatedMsg{gen: gen, session: sess, err: err}
 	}
 }
 
+func (m *UI) restoreLandingInputs(inputs []sessionInput) tea.Cmd {
+	if len(inputs) == 1 && inputs[0].command != "" && m.unsentEditorText() == (editorText{}) {
+		prevHeight := m.textarea.Height()
+		m.historyReset()
+		m.setEditorText(editorText{text: inputs[0].command, shell: true})
+		return m.updateTextareaWithPrevHeight(nil, prevHeight)
+	}
+	prompts := make([]message.QueuedPrompt, 0, len(inputs))
+	for _, input := range inputs {
+		text := input.prompt
+		if input.command != "" {
+			// NOTE: Never execute a batch of recovered drafts as one command.
+			text = "!" + input.command
+		}
+		prompts = append(prompts, message.QueuedPrompt{Prompt: text, Attachments: input.attachments})
+	}
+	return m.prependPrompts(prompts)
+}
+
 func (m *UI) handleSessionCreated(msg sessionCreatedMsg) []tea.Cmd {
+	if msg.gen != m.sessionCreateGen {
+		return nil
+	}
 	inputs := m.pendingSessionInputs
 	m.pendingSessionInputs = nil
 	if msg.err != nil {
-		return []tea.Cmd{util.ReportError(msg.err)}
-	}
-	if m.hasSession() {
-		return []tea.Cmd{util.ReportWarn("Session changed before the input could be submitted.")}
+		return []tea.Cmd{util.ReportError(msg.err), m.restoreLandingInputs(inputs)}
 	}
 
 	// NOTE: Reloading an empty transcript could erase live shell output.
@@ -506,13 +527,15 @@ func (m *UI) prependAttachments(atts []message.Attachment) {
 // so a half-typed follow-up is never clobbered.
 func (m *UI) prependToEditor(text string) tea.Cmd {
 	prevHeight := m.textarea.Height()
-	restored := text
-	if draft := m.textarea.Value(); draft != "" {
-		restored += "\n\n" + draft
+	draft := m.unsentEditorText()
+	if draft.shell {
+		draft.text = "!" + draft.text
 	}
-	m.textarea.SetValue(restored)
-	m.textarea.MoveToEnd()
-	m.syncBangModeFromTextarea()
+	if draft.text != "" {
+		text += "\n\n" + draft.text
+	}
+	m.historyReset()
+	m.setEditorText(editorText{text: text})
 	return m.updateTextareaWithPrevHeight(nil, prevHeight)
 }
 

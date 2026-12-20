@@ -1,5 +1,6 @@
 import '../generated/wasm_exec.js'
 import noiseUrl from '../generated/remote.wasm?url'
+import { editingDraft } from './keyboard'
 import { project, type Input, type Projection, type parseLink, type View } from './protocol'
 
 type Noise = {
@@ -26,6 +27,10 @@ export type Connection = {
   send(input: Input, view: View): void
 }
 
+function isPNG(input: Input) {
+  return input.kind === 'paste' && 'png' in input.payload
+}
+
 export function connect(
   pairing: NonNullable<ReturnType<typeof parseLink>>,
   update: (view: View | null) => void,
@@ -36,7 +41,7 @@ export function connect(
   let closed = false
   let state: Projection | undefined
   let handshake = true
-  const pending: Input[] = []
+  let pending: Input[] = []
   let timer: number | undefined
   let nextSlot = 0
 
@@ -91,14 +96,24 @@ export function connect(
       if (!plain) throw new Error()
       const previous = state?.view
       state = project(state, JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain)))
+      const current = state.view
       if (
-        !state.view ||
-        previous?.screen.session_id !== state.view.screen.session_id ||
-        previous?.screen.focus !== state.view.screen.focus ||
-        previous?.panel.id !== state.view.panel.id ||
-        previous?.panel.request_id !== state.view.panel.request_id
-      )
+        !current ||
+        previous?.screen.session_id !== current.screen.session_id ||
+        previous.editor.shell_mode !== current.editor.shell_mode ||
+        (!current.screen.supports_images && pending.some(isPNG))
+      ) {
         pending.length = 0
+      } else if (
+        previous.screen.focus !== current.screen.focus ||
+        previous.panel.id !== current.panel.id ||
+        previous.panel.request_id !== current.panel.request_id
+      ) {
+        // NOTE: Only literal draft input can follow a completion popup, never Enter or Tab.
+        pending = editingDraft(previous) && editingDraft(current)
+          ? pending.filter((input) => isPNG(input) || (input.kind === 'key' && input.payload.key === 'extended'))
+          : []
+      }
       clearTimeout(timeout)
       update(state.view)
     } catch {

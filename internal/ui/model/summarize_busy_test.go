@@ -4,11 +4,16 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 
+	"github.com/NaturalSelect/angela/internal/agent"
+	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
+	"github.com/NaturalSelect/angela/internal/workspace"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -66,28 +71,56 @@ func TestSummarizeCancelledIsNotAnError(t *testing.T) {
 
 	m := newSummarizeGateUI(t, ws)
 
-	cmd := m.handleDialogMsg(dialog.ActionSummarize{SessionID: "current"})
-	require.NotNil(t, cmd)
-	require.Nil(t, cmd(), "a cancelled compact must not report a failure")
+	synctest.Test(t, func(t *testing.T) {
+		prior := m.promptDispatch.Reserve("current")
+		defer prior.Release()
+		cmd := m.handleDialogMsg(dialog.ActionSummarize{SessionID: "current"})
+		require.NotNil(t, cmd)
+		next := m.promptDispatch.Reserve("current")
+		defer next.Release()
+
+		done := make(chan any, 1)
+		go func() { done <- cmd() }()
+		synctest.Wait()
+		require.Empty(t, done, "a summary cannot overtake an earlier submission")
+		prior.Release()
+		require.Nil(t, <-done, "a cancelled compact must not report a failure")
+		next.Wait(t.Context())
+	})
 }
 
-// TestSummarizeFailureIsReported is the counterpart: a genuine failure
-// still surfaces as an agent failure so the queue is handed back.
-func TestSummarizeFailureIsReported(t *testing.T) {
-	t.Parallel()
+func TestSummarizeFailureBeforeRegistrationLeavesActiveQueueAlone(t *testing.T) {
+	pinTTLs(t)
+	for _, failure := range []error{agent.ErrSessionBusy, errors.New("resolve the compact agent")} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			m, ws := newMockBusyUI(t)
+			m.dialog = dialog.NewOverlay(passThroughDialog{})
+			warmCaches(m, false)
+			ws.EXPECT().AgentIsSessionBusy("s1").Return(false)
+			ws.EXPECT().AgentSummarize(gomock.Any(), "s1").Return(failure)
+			cmd := m.handleDialogMsg(dialog.ActionSummarize{SessionID: "s1"})
+			require.NotNil(t, cmd)
 
-	ctrl := gomock.NewController(t)
-	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().AgentIsSessionBusy("current").Return(false)
-	ws.EXPECT().AgentSummarize(gomock.Any(), "current").Return(errors.New("boom"))
+			// NOTE: Another turn won the session after the UI's busy check.
+			warmCaches(m, true)
+			queued := []message.QueuedPrompt{{Prompt: "queued for the other turn"}}
+			m.promptQueue, m.promptQueueItems = len(queued), queued
+			m.textarea.SetValue("draft")
+			stubBusyProbe(ws, true, true, permission.ModeManual, &workspace.ActiveAgent{})
+			ws.EXPECT().AgentQueuedPromptsList("s1").Return(queued)
 
-	m := newSummarizeGateUI(t, ws)
-
-	cmd := m.handleDialogMsg(dialog.ActionSummarize{SessionID: "current"})
-	require.NotNil(t, cmd)
-	failed, ok := cmd().(agentRunFailedMsg)
-	require.True(t, ok, "a real failure must reach agentRunFailedMsg")
-	require.Equal(t, "current", failed.sessionID)
+			failed, ok := cmd().(promptFailedMsg)
+			require.True(t, ok)
+			require.Equal(t, "s1", failed.sessionID)
+			require.ErrorIs(t, failed.err, failure)
+			require.Empty(t, failed.prompts)
+			_, refresh := m.Update(failed)
+			require.Contains(t, runCmds(m, refresh), util.NewErrorMsg(failure))
+			require.Equal(t, "draft", m.textarea.Value())
+			require.Equal(t, 1, m.promptQueue)
+			require.Equal(t, queued, m.promptQueueItems)
+		})
+	}
 }
 
 // TestSummarizeRefusesItsOwnSessionBusy pins the other half: a summarize

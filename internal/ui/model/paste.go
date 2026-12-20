@@ -109,8 +109,12 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 	}
 	if !allExistsAndValid() {
 		prevHeight := m.textarea.Height()
+		before := m.currentEditorText()
 		cmd := m.updateTextareaWithPrevHeight(msg, prevHeight)
-		m.checkBangModeAfterPaste()
+		if !before.hasLiteralBang() {
+			m.checkBangModeAfterPaste()
+		}
+		m.updateHistoryDraft(before.text)
 		return cmd
 	}
 
@@ -262,7 +266,7 @@ func (m *UI) pasteIdx() int {
 // Update must return right away instead of running its shared tail.
 func (m *UI) routePasteMsg(msg tea.PasteMsg) (cmds []tea.Cmd, skipTail bool) {
 	if p := m.control.applying; p != nil && p.PNG != nil {
-		if !m.dialog.HasDialogs() && m.activeInline == nil && m.focus == uiFocusEditor && m.currentModelSupportsImages() {
+		if !m.dialog.HasDialogs() && m.activeInline == nil && m.focus == uiFocusEditor && !m.bangMode && m.currentModelSupportsImages() {
 			m.attachments.Update(m.pastedImage(p.PNG))
 		}
 		return nil, false

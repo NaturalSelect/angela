@@ -30,31 +30,82 @@ func (m *UI) acceptRemote(d remote.Delivery) bool {
 		return false
 	}
 	if d.Input.Kind != "key" {
-		// NOTE: Clicks cannot carry a permission request binding.
-		return panel.ID != dialog.PermissionsID || d.Input.Kind != "click"
+		// NOTE: Clicks cannot carry a binding for a button or choice.
+		buttons := m.dialog.HasDialogs() || panel.ID == "question" && len(panel.Options) > 0
+		return d.Input.Kind != "click" || !buttons
 	}
 	p := d.Input.Payload
+	// NOTE: A parked question does not own the chat's keyboard.
+	if panel.ID == "" || panel.ID == "question" && m.focus != uiFocusEditor {
+		return p.RequestID == ""
+	}
 	switch panel.ID {
 	case dialog.PermissionsID:
 		// NOTE: Even a single letter can grant permission.
-		if p.RequestID == "" || p.RequestID != panel.RequestID || strings.HasPrefix(p.RequestID, "completions:") {
-			return false
-		}
-		if panel.Selected < 0 {
-			return p.OptionID == "" // Denial reason input.
-		}
-		return panel.Selected < len(panel.Options) && panel.Options[panel.Selected].ID == p.OptionID
+		return !strings.HasPrefix(p.RequestID, "completions:") && !strings.HasPrefix(p.RequestID, "panel:") && matchesPanel(panel, p)
 	case "completions":
 		k, ok := m.remoteInput(d.Input).(tea.KeyPressMsg)
 		if ok && !isCommittedText(k) && key.Matches(k, completionSelect) {
-			if panel.Selected < 0 || panel.Selected >= len(panel.Options) {
+			return panel.Selected >= 0 && matchesPanel(panel, p)
+		}
+		return p.RequestID == ""
+	default:
+		if p.RequestID != "" {
+			return matchesPanel(panel, p)
+		}
+		k, ok := m.remoteInput(d.Input).(tea.KeyPressMsg)
+		return !ok || isCommittedText(k) || !panelConfirmation(panel, k)
+	}
+}
+
+func matchesPanel(panel remote.Panel, p remote.Controls) bool {
+	if p.RequestID == "" || p.RequestID != panel.RequestID {
+		return false
+	}
+	if panel.Selected < 0 {
+		return p.OptionID == ""
+	}
+	if panel.Selected >= len(panel.Options) || p.OptionID == "" {
+		return false
+	}
+	option := panel.Options[panel.Selected]
+	return !option.Disabled && option.ID == p.OptionID
+}
+
+func panelConfirmation(panel remote.Panel, k tea.KeyPressMsg) bool {
+	stroke := k.String()
+	if stroke == "enter" || stroke == "ctrl+y" {
+		return true
+	}
+	space := stroke == "space" || stroke == " "
+	yesNo := stroke == "y" || stroke == "Y" || stroke == "n" || stroke == "N"
+	switch panel.ID {
+	case dialog.UndoID, dialog.StackVariantsID, dialog.AgentModelStackVariantsID:
+		return space
+	case dialog.SandboxID:
+		return space && len(panel.Options) == 2
+	case dialog.QuitID:
+		return space || yesNo || stroke == "ctrl+c"
+	case dialog.SessionsID:
+		return yesNo || stroke == "tab" || stroke == "ctrl+r" || stroke == "ctrl+x"
+	case dialog.SubSessionsID:
+		return stroke == "ctrl+x"
+	case dialog.ModelsID, dialog.AgentModelModelsID:
+		return stroke == "ctrl+e"
+	case "question":
+		switch stroke {
+		case "esc", "alt+esc", "[", "]", "ctrl+left", "ctrl+right":
+			return true
+		}
+		for _, field := range panel.Fields {
+			if field.Focused {
 				return false
 			}
-			return p.RequestID == panel.RequestID && p.OptionID == panel.Options[panel.Selected].ID
 		}
+		number := len(k.Text) == 1 && k.Text[0] >= '1' && k.Text[0] <= '9'
+		return space || number || yesNo && len(panel.Options) == 2
 	}
-	// NOTE: A second Insert must not become Send or Run.
-	return p.RequestID == ""
+	return false
 }
 
 func remoteKeyName(code rune) string {

@@ -426,11 +426,11 @@ func TestUpdate_PromptHistoryLoadedMsg_SetsFields(t *testing.T) {
 
 	m, _ := newMockBusyUI(t)
 	m.promptHistory.index = 3
-	m.promptHistory.draft = "unsent"
+	m.promptHistory.draft = editorText{text: "unsent"}
 
-	m.Update(promptHistoryLoadedMsg{sessionID: "s1", messages: []string{"one", "two"}})
+	m.Update(promptHistoryLoadedMsg{sessionID: "s1", messages: []editorText{{text: "one"}, {text: "two"}}})
 
-	require.Equal(t, []string{"one", "two"}, m.promptHistory.messages)
+	require.Equal(t, []editorText{{text: "one"}, {text: "two"}}, m.promptHistory.messages)
 	require.Equal(t, -1, m.promptHistory.index)
 	require.Empty(t, m.promptHistory.draft)
 }

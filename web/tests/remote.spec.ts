@@ -240,6 +240,82 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       publish('result', { screen, editor: snapshot.editor })
       await expect(page.locator('.attachments')).toHaveCount(0)
     })
+    await test.step('PNG reads preserve paste and picker order and block every submit path', async () => {
+      const picker = page.getByLabel('Attach PNG')
+      const send = page.getByRole('button', { name: 'Send', exact: true })
+      const images = { ...screen, supports_images: true }
+      publish('result', { screen: images })
+      await expect(picker).toBeEnabled()
+      const [first, second] = await page.evaluate(() => [1, 2].map((width) => {
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = 1
+        return canvas.toDataURL().split(',')[1]
+      }))
+      const file = { name: 'second.png', mimeType: 'image/png', buffer: Buffer.from(second, 'base64') }
+      function holdRead() {
+        return page.evaluateHandle(() => {
+          const read = FileReader.prototype.readAsDataURL
+          let resume: (fail: boolean) => void | Promise<void>
+          FileReader.prototype.readAsDataURL = function (blob) {
+            FileReader.prototype.readAsDataURL = read
+            resume = (fail) => {
+              if (fail) {
+                this.dispatchEvent(new ProgressEvent('error'))
+                return
+              }
+              return new Promise<void>((resolve) => {
+                this.addEventListener('loadend', () => resolve(), { once: true })
+                read.call(this, blob)
+              })
+            }
+          }
+          return (fail = false) => resume(fail)
+        })
+      }
+      const held = await holdRead()
+      await field.evaluate((el, png) => {
+        const data = new DataTransfer()
+        const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0))
+        data.items.add(new File([bytes], 'first.png', { type: 'image/png' }))
+        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }))
+        document.querySelector<HTMLButtonElement>('.composer .primary')!.click()
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      }, first)
+      await picker.setInputFiles(file)
+      await expect(send).toBeDisabled()
+      await field.press('Enter')
+      await field.press('NumpadEnter')
+      await field.evaluate((el) => {
+        for (const inputType of ['insertLineBreak', 'insertParagraph'])
+          el.dispatchEvent(new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true }))
+      })
+      publish('result', { screen: { ...images, busy: true }, panel: snapshot.panel })
+      await expect(page.getByText('Working', { exact: true })).toBeVisible()
+      await held.evaluate((resume) => resume())
+      await send.click()
+      for (const png of [first, second]) expect(await next()).toEqual({ kind: 'paste', payload: { png } })
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter' } })
+
+      const failed = await holdRead()
+      await picker.setInputFiles(file)
+      await failed.evaluate((resume) => resume(true))
+      await expect(page.getByRole('alert')).toContainText('Could not read')
+      await expect(send).toBeEnabled()
+
+      const stale = await holdRead()
+      await picker.setInputFiles(file)
+      await expect(send).toBeDisabled()
+      publish('key', { editor: { ...snapshot.editor, shell_mode: true } })
+      await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeEnabled()
+      publish('key', { editor: snapshot.editor })
+      await expect(send).toBeEnabled()
+      await stale.evaluate((resume) => resume())
+      await send.click()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter' } })
+      publish('result', { screen })
+      await expect(picker).toBeDisabled()
+    })
     const typing = page.keyboard.type('/sandbox')
     let filter = ''
     for (const key of '/sandbox') {
@@ -250,6 +326,7 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
         panel: {
           id: 'commands',
           title: 'Commands',
+          request_id: 'panel:1',
           input: filter,
           cursor: filter.length,
           selected: 0,
@@ -263,18 +340,25 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     await expect(field).toBeFocused()
     publish('result', { panel: snapshot.panel, screen })
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
-    const options = Array.from({ length: 64 }, (_, i) => ({ label: `Session ${i}` }))
-    const sessions = { id: 'session', title: 'Sessions', selected: 0, options }
+    const options = Array.from({ length: 64 }, (_, i) => ({ id: `s${i}`, label: `Session ${i}` }))
+    const sessions = { id: 'session', request_id: 'panel:2', title: 'Sessions', selected: 0, options }
     publish('application', { screen: { ...screen, focus: 'dialog' }, panel: sessions })
     await test.step('rapid selection changes wait for the host and keep only the last target', async () => {
+      const enter = page.getByRole('button', { name: 'Enter', exact: true })
+      await expect(page.locator('.hint')).toHaveText('Type to filter or use the arrow keys')
       for (const i of [1, 5, 2]) await page.getByText(`Session ${i}`, { exact: true }).click()
       expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'down' } })
+      await expect(enter).toBeDisabled()
+      await field.press('Tab')
+      await field.press('Control+y')
       publish('key', { panel: { ...sessions, selected: 1 } })
       expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'down' } })
+      await expect(enter).toBeDisabled()
+      await field.press('Enter')
       publish('key', { panel: { ...sessions, selected: 2 } })
       await expect(page.locator('.chosen')).toHaveText('Session 2')
-      await page.getByRole('button', { name: 'Enter', exact: true }).click()
-      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'enter' } })
+      await enter.click()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter', request_id: 'panel:2', option_id: 's2' } })
       publish('key', { panel: sessions })
       await expect(page.locator('.chosen')).toHaveText('Session 0')
     })
@@ -282,7 +366,108 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     for (let i = 1; i < options.length; i++) {
       expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'down' } })
     }
-    publish('result', { panel: snapshot.panel, screen })
+    await test.step('Undo then Cancel blocks every confirmation until Cancel is echoed', async () => {
+      const undo = {
+        id: 'undo', title: 'Undo the last turn?', request_id: 'panel:3', selected: 1,
+        options: [{ id: 'yes', label: 'Undo' }, { id: 'no', label: 'Cancel' }],
+      }
+      publish('application', { panel: undo })
+      const enter = page.getByRole('button', { name: 'Enter', exact: true })
+      await expect(page.locator('.chosen')).toHaveText('Cancel')
+      await field.evaluate((el) => {
+        const buttons = document.querySelectorAll<HTMLButtonElement>('.panel > button')
+        buttons[0].click()
+        buttons[1].click()
+        document.querySelector<HTMLButtonElement>('.composer .primary')!.click()
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        el.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertLineBreak', bubbles: true }))
+      })
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'left' } })
+      await expect(enter).toBeDisabled()
+      await field.press('NumpadEnter')
+      await field.press('Space')
+      publish('key', { panel: { ...undo, selected: 0 } })
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'right' } })
+      await expect(page.locator('.chosen')).toHaveText('Undo')
+      await expect(enter).toBeDisabled()
+      await page.getByRole('button', { name: 'space', exact: true }).click()
+      await field.press('Enter')
+      publish('key', { panel: undo })
+      await expect(page.locator('.chosen')).toHaveText('Cancel')
+      await enter.click()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter', request_id: 'panel:3', option_id: 'no' } })
+
+      await field.press('ArrowLeft')
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'left' } })
+      expect(await next()).toEqual({ kind: 'key_release', payload: { key: 'left' } })
+      await expect(enter).toBeDisabled()
+      await field.press('Enter')
+      // NOTE: A lost echo permits a retry, not a blind confirmation.
+      await page.getByRole('button', { name: 'Undo', exact: true }).click({ delay: 1100 })
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'left' } })
+      await expect(enter).toBeDisabled()
+      publish('key', { panel: { ...undo, selected: 0 } })
+      await expect(enter).toBeEnabled()
+      await field.press('Space')
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'space', request_id: 'panel:3', option_id: 'yes' } })
+      expect(await next()).toEqual({ kind: 'key_release', payload: { key: 'space' } })
+    })
+    await test.step('question submissions carry the displayed page and choice, never the editor draft', async () => {
+      const question = { id: 'question', request_id: 'panel:4', title: 'Question 1/2', selected: -1, input: 'yes', cursor: 3 }
+      const focus = { ...screen, focus: 'question' }
+      publish('application', { screen: focus, panel: question, editor: { ...snapshot.editor, draft: 'unsent' } })
+      await expect(page.locator('.draft')).toHaveText('yes')
+      await field.evaluate((el) => {
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        document.querySelector<HTMLButtonElement>('.composer .primary')!.click()
+        el.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertParagraph', bubbles: true, cancelable: true }))
+      })
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter', request_id: 'panel:4' } })
+      const choices = {
+        id: 'question', request_id: 'panel:5', title: 'Question 2/2', selected: 1,
+        options: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }],
+      }
+      publish('key', { panel: choices })
+      await expect(page.locator('.chosen')).toHaveText('No')
+      await field.press('y')
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'y', request_id: 'panel:5', option_id: 'no' } })
+      expect(await next()).toEqual({ kind: 'key_release', payload: { key: 'y' } })
+      publish('key', { panel: { ...choices, request_id: 'panel:6', title: 'Confirm', selected: 0 } })
+      await expect(page.locator('.chosen')).toHaveText('Yes')
+      await field.press('Tab')
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'tab' } })
+      expect(await next()).toEqual({ kind: 'key_release', payload: { key: 'tab' } })
+      publish('key', { screen: { ...screen, focus: 'chat' } })
+      await expect(page.locator('.panel')).toHaveCount(0)
+      await page.getByRole('button', { name: 'Tab', exact: true }).click()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'tab' } })
+      publish('key', { screen: focus, panel: { ...choices, request_id: 'panel:7', title: 'Confirm', selected: 0 } })
+      await expect(page.locator('.chosen')).toHaveText('Yes')
+      await field.evaluate((el) => el.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertParagraph', bubbles: true })))
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter', request_id: 'panel:7', option_id: 'yes' } })
+
+      const multi = {
+        id: 'question', request_id: 'panel:8', title: 'Pick colors', selected: 0,
+        options: [{ id: 'red', label: 'Red' }, { id: 'blue', label: 'Blue' }, { id: ':custom', label: 'Other' }],
+      }
+      publish('application', { panel: multi })
+      await page.getByRole('button', { name: 'Blue', exact: true }).click()
+      await field.press('Space')
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'down' } })
+      publish('key', { panel: { ...multi, selected: 1 } })
+      await expect(page.locator('.chosen')).toHaveText('Blue')
+      await page.getByRole('button', { name: 'space', exact: true }).click()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'space', request_id: 'panel:8', option_id: 'blue' } })
+      publish('motion', { panel: { ...multi, selected: 2, fields: [{ label: 'Other', value: '', focused: true, cursor: 0 }] } })
+      await expect(page.locator('.chosen')).toHaveText('Other')
+      await field.press('1')
+      expect(await next()).toEqual({ kind: 'key', payload: { key: '1', text: '1' } })
+      expect(await next()).toEqual({ kind: 'key_release', payload: { key: '1' } })
+      await field.press('NumpadEnter')
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'kpenter', request_id: 'panel:8', option_id: ':custom' } })
+      expect(await next()).toEqual({ kind: 'key_release', payload: { key: 'kpenter' } })
+    })
+    publish('result', { panel: snapshot.panel, screen, editor: snapshot.editor })
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
     await field.press('a')
     expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'a', text: 'a' } })
@@ -292,6 +477,41 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       await page.keyboard.insertText(text)
       expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'extended', text } })
     }
+    await test.step('opening and closing completions preserves draft composition', async () => {
+      const start = () => field.evaluate((el) => {
+        el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        el.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'wen', bubbles: true }))
+      })
+      const commit = async () => {
+        await expect(page.locator('.composing')).toHaveText('wen')
+        await field.evaluate((el) => {
+          el.dispatchEvent(new CompositionEvent('compositionend', { data: '文档', bubbles: true }))
+        })
+        expect(await next()).toEqual({ kind: 'key', payload: { key: 'extended', text: '文档' } })
+      }
+      await start()
+      publish('key', {
+        screen: { ...screen, focus: 'dialog' },
+        panel: { id: 'completions', request_id: 'completions:3', title: 'Files', selected: -1 },
+      })
+      await expect(page.getByRole('heading', { name: 'Files' })).toBeVisible()
+      await commit()
+      await start()
+      publish('key', { screen, panel: snapshot.panel })
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
+      await commit()
+    })
+    await test.step('single-character IME commits stay literal without changing plain input', async () => {
+      for (const text of ['!', '/', '好']) {
+        await field.evaluate((el, data) => {
+          el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+          el.dispatchEvent(new CompositionEvent('compositionend', { data, bubbles: true }))
+        }, text)
+        expect(await next()).toEqual({ kind: 'key', payload: { key: 'extended', text } })
+        await page.keyboard.insertText(text)
+        expect(await next()).toEqual({ kind: 'key', payload: { key: text, text } })
+      }
+    })
     await test.step('a long IME commit stays literal even when its last chunk is a single key', async () => {
       const chunk = '!' + '界'.repeat(341)
       await field.evaluate((el, data) => {
@@ -341,7 +561,7 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
         el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
         el.dispatchEvent(new CompositionEvent('compositionend', { data: '好', bubbles: true }))
       })
-      expect(await next()).toMatchObject({ kind: 'key', payload: { text: '好' } })
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'extended', text: '好' } })
     })
     await test.step('Follow latest restores local scrolling even if the terminal is at the bottom', async () => {
       publish('key', { screen: { ...chatScreen, focus: 'chat' } })

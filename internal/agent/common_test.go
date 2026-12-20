@@ -133,6 +133,7 @@ func testSessionAgent(env fakeEnv, large, small fantasy.LanguageModel, systemPro
 		Messages:      env.messages,
 		GenerateTitle: titles.generateSessionTitle,
 	})
+	titles.rootExecutor = agent
 	return agent, resolvedAgent{
 		ID:           config.AgentCoder,
 		Model:        largeModel,

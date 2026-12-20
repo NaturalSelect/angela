@@ -148,7 +148,8 @@ func (m *UI) loadSession(sessionID string, opts ...loadSessionOpt) tea.Cmd {
 
 		start = time.Now()
 		isBranch := m.com.Workspace.AgentIsSessionBranch(sessionID)
-		slog.Debug("Loaded session metadata",
+		slog.Debug(
+			"Loaded session metadata",
 			"session_id", sessionID,
 			"files", len(sessionFiles),
 			"get", getDur,
@@ -351,26 +352,24 @@ func (m *UI) startLSPs(paths []string) tea.Cmd {
 
 // handleSummarize handles dialog.ActionSummarize.
 func (m *UI) handleSummarize(msg dialog.ActionSummarize) tea.Cmd {
-	var cmds []tea.Cmd
+	ws := m.com.Workspace
 	// Session-scoped, not the busy cache: that cache answers for the
 	// whole process, so another session's run would block this one's
 	// compact even while it sits idle.
-	if m.com.Workspace.AgentIsSessionBusy(msg.SessionID) {
-		cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before summarizing session..."))
-		return tea.Batch(cmds...)
+	if ws.AgentIsSessionBusy(msg.SessionID) {
+		return util.ReportWarn("Agent is busy, please wait before summarizing session...")
 	}
-	cmds = append(cmds, func() tea.Msg {
-		err := m.com.Workspace.AgentSummarize(context.Background(), msg.SessionID)
-		// NOTE: A cancelled compact is the user's choice, not a failure.
-		if err != nil && !errors.Is(err, context.Canceled) {
-			// Routed through agentRunFailedMsg (rather than a plain
-			// ReportError) so restoreQueueOnAgentError also fires and
-			// hands back whatever the user had queued behind this
-			// compact.
-			return agentRunFailedMsg{sessionID: msg.SessionID, err: err}
+	m.dialog.CloseDialog(dialog.CommandsID)
+	slot := m.promptDispatch.Reserve(msg.SessionID)
+	return func() tea.Msg {
+		ctx := slot.Wait(context.Background())
+		defer slot.Release()
+		err := ws.AgentSummarize(ctx, msg.SessionID)
+		// NOTE: Even an empty session can gain prompts during the lookup.
+		prompts := slot.UnsavedPrompts()
+		if len(prompts) > 0 || (err != nil && !errors.Is(err, context.Canceled)) {
+			return promptFailedMsg{sessionID: msg.SessionID, err: err, prompts: prompts}
 		}
 		return nil
-	})
-	m.dialog.CloseDialog(dialog.CommandsID)
-	return tea.Batch(cmds...)
+	}
 }

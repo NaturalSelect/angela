@@ -1,5 +1,5 @@
 import type { KeyboardEvent } from 'react'
-import type { Input, Modifiers } from './protocol'
+import type { Input, Modifiers, View } from './protocol'
 
 const namedKeys: Record<string, string> = {
   Escape: 'esc',
@@ -65,10 +65,15 @@ export function keyboardInput(e: KeyboardEvent): Input | null {
   return { kind: release ? 'key_release' : 'key', payload: { key, ...mods, text, repeat: e.repeat } }
 }
 
-export function committedText(text: string): Input {
+// NOTE: Completions change the available commands, not the draft being edited.
+export function editingDraft({ screen, panel }: View) {
+  return panel.id === 'completions' ? screen.focus === 'dialog' : !panel.id && screen.focus === 'editor'
+}
+
+export function committedText(text: string, source: 'input' | 'composition'): Input {
   if (/[\p{Cc}]/u.test(text) || new TextEncoder().encode(text).length > 1024) {
     return { kind: 'paste', payload: { text } }
   }
-  const key = isPrintable(text) ? text : 'extended'
+  const key = source === 'input' && isPrintable(text) ? text : 'extended'
   return { kind: 'key', payload: { key, text } }
 }

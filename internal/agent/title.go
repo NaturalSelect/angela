@@ -18,6 +18,13 @@ import (
 
 const NewSessionTitle = "New Session"
 
+func (a *sessionAgent) shouldGenerateTitle(title string, msgs []message.Message) bool {
+	if !a.isSubAgent && title != NewSessionTitle && title != DefaultSessionName {
+		return false
+	}
+	return a.generateTitle != nil && !hasUserTextMessage(msgs)
+}
+
 type initialTitleKey struct{}
 
 // NOTE: The fallback must respect manual renames too.

@@ -1108,6 +1108,11 @@ func TestRun_CancelDuringSummarizeEmitsOneRunComplete(t *testing.T) {
 		t.Fatal("summarize never entered Stream")
 	}
 
+	msgs, err := env.messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, msgs)
+	require.True(t, msgs[len(msgs)-1].IsSummaryMessage)
+
 	// The second esc press: cancel while summarize is still running.
 	// This cancels Summarize's own genCtx, which unblocks compactModel
 	// via its ctx.Done() branch instead of the gate.
@@ -1119,7 +1124,13 @@ func TestRun_CancelDuringSummarizeEmitsOneRunComplete(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run never returned after Cancel")
 	}
-	require.Error(t, runErr, "a cancelled summarize must surface as an error from Run")
+	require.ErrorIs(t, runErr, context.Canceled)
+	msgs, err = env.messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, msgs)
+	for _, msg := range msgs {
+		require.False(t, msg.IsSummaryMessage, "the cancelled summary must be deleted from the transcript")
+	}
 
 	require.Zero(t, sa.QueuedPrompts(sess.ID))
 	_, queued := sa.messageQueue.Get(sess.ID)

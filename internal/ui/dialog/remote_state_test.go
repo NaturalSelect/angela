@@ -307,6 +307,46 @@ func TestRemotePanelConfirmations(t *testing.T) {
 	require.NotContains(t, fmt.Sprint(p), "private")
 }
 
+func TestRemotePanelBindingFollowsFrontDialog(t *testing.T) {
+	t.Parallel()
+	overlay := NewOverlay(NewUndo(nil, "session", undo.Preview{}))
+	undoPanel, ok := overlay.RemotePanel()
+	require.True(t, ok)
+	require.NotEmpty(t, undoPanel.RequestID)
+	overlay.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	moved, ok := overlay.RemotePanel()
+	require.True(t, ok)
+	require.Equal(t, undoPanel.RequestID, moved.RequestID)
+	overlay.OpenDialog(NewQuit(nil))
+	quit, ok := overlay.RemotePanel()
+	require.True(t, ok)
+	require.NotEqual(t, moved.RequestID, quit.RequestID)
+	overlay.CloseFrontDialog()
+	back, ok := overlay.RemotePanel()
+	require.True(t, ok)
+	require.NotEqual(t, moved.RequestID, back.RequestID)
+	require.Equal(t, moved.Options, back.Options)
+}
+
+func TestRemoteQuestionOptionBindings(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("界", remoteLabelLimit)
+	form := NewQuestionForm(testStyles(), question.Request{ID: long, Questions: []question.Question{{
+		ID: long, Type: question.TypeSingleChoice, Text: "Pick",
+		Choices: []question.Choice{{ID: long + "a"}, {ID: long + "b"}, {ID: ":custom"}},
+	}}})
+	panel := RemoteQuestion(form)
+	require.NotEmpty(t, panel.RequestID)
+	require.LessOrEqual(t, len(panel.RequestID), remoteLabelLimit)
+	seen := make(map[string]bool)
+	for _, opt := range panel.Options {
+		require.NotEmpty(t, opt.ID)
+		require.LessOrEqual(t, len(opt.ID), remoteLabelLimit)
+		require.False(t, seen[opt.ID])
+		seen[opt.ID] = true
+	}
+}
+
 func remoteChoiceForm(t *testing.T, kind question.Type) *QuestionForm {
 	t.Helper()
 	return newTestQuestionForm(t, question.Request{Questions: []question.Question{{
@@ -492,6 +532,7 @@ func TestRemoteQuestionHoverWhileEditing(t *testing.T) {
 	p = RemoteQuestion(form)
 	require.Equal(t, 2, p.Selected)
 	require.False(t, p.Fields[0].Focused, "hover alone does not focus the fill-in")
+	focusID := p.Options[p.Selected].ID
 	done, _ = form.HandleKey(enterKey)
 	require.False(t, done)
 	form.HandlePaste(tea.PasteMsg{Content: "custom"})
@@ -499,6 +540,7 @@ func TestRemoteQuestionHoverWhileEditing(t *testing.T) {
 	p = RemoteQuestion(form)
 	require.Equal(t, 2, p.Selected)
 	require.True(t, p.Fields[0].Focused)
+	require.NotEqual(t, focusID, p.Options[p.Selected].ID)
 	require.Equal(t, "custom", p.Input)
 	done, _ = form.HandleKey(enterKey)
 	require.True(t, done)
@@ -524,7 +566,8 @@ func TestRemoteQuestionDraftsAndConfirm(t *testing.T) {
 	q.openNote("blue")
 	q.noteEditor.SetValue("draft note")
 	p := RemoteQuestion(form)
-	require.Equal(t, "batch", p.RequestID)
+	require.NotEmpty(t, p.RequestID)
+	note := p.RequestID
 	require.Contains(t, p.Text, "Several allowed")
 	require.Equal(t, 1, p.Selected)
 	require.True(t, p.Options[0].Selected)
@@ -533,14 +576,20 @@ func TestRemoteQuestionDraftsAndConfirm(t *testing.T) {
 	require.Nil(t, form.answers[0])
 	require.Empty(t, q.notes)
 	q.closeNote("blue")
+	first := RemoteQuestion(form).RequestID
+	require.NotEqual(t, note, first)
 	form.switchTab(1)
 	form.questions[1].(*FreeText).editor.SetValue("中文\nOK")
 	p = RemoteQuestion(form)
 	require.Equal(t, "中文\nOK", p.Input)
 	require.Equal(t, 5, p.Cursor)
+	second := p.RequestID
+	require.NotEqual(t, first, second)
 	form.switchTab(2)
 	p = RemoteQuestion(form)
 	require.Equal(t, "Ready?", p.Title)
+	require.NotEqual(t, first, p.RequestID)
+	require.NotEqual(t, second, p.RequestID)
 	require.Equal(t, "Red", p.Fields[0].Value)
 	require.Equal(t, "中文\nOK", p.Fields[1].Value)
 	require.Equal(t, "yes", p.Options[p.Selected].ID)

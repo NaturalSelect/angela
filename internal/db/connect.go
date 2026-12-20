@@ -17,6 +17,20 @@ import (
 
 var ErrSessionNotFound = errors.New("session not found")
 
+func BeginTx(ctx context.Context, queries Querier) (*sql.Tx, error) {
+	q, ok := queries.(*Queries)
+	if !ok {
+		return nil, errors.New("transactions require database queries")
+	}
+	conn, ok := q.db.(interface {
+		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+	})
+	if !ok {
+		return nil, errors.New("queries are not backed by a database connection")
+	}
+	return conn.BeginTx(ctx, nil)
+}
+
 var (
 	pragmas = map[string]string{
 		"foreign_keys":  "ON",

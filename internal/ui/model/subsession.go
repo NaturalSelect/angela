@@ -12,24 +12,16 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/util"
 )
 
-// sessionStackFrame remembers a level the view drilled down from. The title is
-// captured on the way in because popping reloads the parent asynchronously, and
-// the breadcrumb has to name the level before that load lands. The compose box
-// at that moment is captured too — draftText and draftAttachments — so
-// drilling back out returns it exactly as it was left instead of leaving it
-// sitting in the child session's box.
+// NOTE: The breadcrumb needs the title before the parent reloads.
 type sessionStackFrame struct {
 	id    string
 	title string
 
-	draftText        string
-	draftAttachments []message.Attachment
+	draft editorDraft
 }
 
-// editorDraft snapshots the compose box: the logical text (with a leading
-// "!" reinstated if bang mode was active) plus the attachment list.
 type editorDraft struct {
-	text        string
+	editorText
 	attachments []message.Attachment
 }
 
@@ -38,20 +30,14 @@ type editorDraft struct {
 // since m.attachments.List() aliases the live slice, which keeps changing
 // after this snapshot is taken.
 func (m *UI) captureDraft() editorDraft {
-	text := m.textarea.Value()
-	if m.bangMode {
-		text = "!" + text
-	}
-	return editorDraft{text: text, attachments: slices.Clone(m.attachments.List())}
+	return editorDraft{editorText: m.unsentEditorText(), attachments: slices.Clone(m.attachments.List())}
 }
 
 // applyDraft replaces the compose box with a captured draft. The zero
 // value clears it, which is what a session with nothing saved to return
 // to — a fresh drill-down, or a load with no matching frame — wants.
 func (m *UI) applyDraft(d editorDraft) {
-	m.textarea.Reset()
-	m.textarea.InsertString(d.text)
-	m.syncBangModeFromTextarea()
+	m.setEditorText(d.editorText)
 	m.attachments.SetList(d.attachments)
 }
 
@@ -160,13 +146,7 @@ func (m *UI) enterSubSessionByID(childID string) tea.Cmd {
 	if m.session == nil {
 		return nil
 	}
-	draft := m.captureDraft()
-	frame := sessionStackFrame{
-		id:               m.session.ID,
-		title:            m.session.Title,
-		draftText:        draft.text,
-		draftAttachments: draft.attachments,
-	}
+	frame := sessionStackFrame{id: m.session.ID, title: m.session.Title, draft: m.captureDraft()}
 	// The child starts with an empty box: whatever the parent's held
 	// belongs to the parent, and comes back on the way out rather than
 	// sitting in a transcript it was never composed for.
@@ -261,8 +241,7 @@ func subSessionEnd(sub agenttools.SubSession) dialog.SubSessionEnd {
 func (m *UI) leaveSubSession() tea.Cmd {
 	if top := len(m.sessionStack) - 1; top >= 0 {
 		parent := m.sessionStack[top]
-		draft := editorDraft{text: parent.draftText, attachments: parent.draftAttachments}
-		return tea.Batch(m.showSessionLoading(), m.loadSession(parent.id, loadSessionOpt{leaveLevel: true, draftAfter: &draft}))
+		return tea.Batch(m.showSessionLoading(), m.loadSession(parent.id, loadSessionOpt{leaveLevel: true, draftAfter: &parent.draft}))
 	}
 	// No frame to restore from: whatever is in the box was typed for the
 	// session being left, not the parent about to come into view, so
@@ -279,8 +258,7 @@ func (m *UI) goToBreadcrumbLevel(index int) tea.Cmd {
 		return nil
 	}
 	frame := m.sessionStack[index]
-	draft := editorDraft{text: frame.draftText, attachments: frame.draftAttachments}
-	return tea.Batch(m.showSessionLoading(), m.loadSession(frame.id, loadSessionOpt{truncateStackTo: &index, draftAfter: &draft}))
+	return tea.Batch(m.showSessionLoading(), m.loadSession(frame.id, loadSessionOpt{truncateStackTo: &index, draftAfter: &frame.draft}))
 }
 
 // escapeCancels reports whether the escape key means "stop what is running"

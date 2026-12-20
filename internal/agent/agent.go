@@ -921,8 +921,11 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	if err != nil {
 		return nil, fmt.Errorf("failed to get session messages: %w", err)
 	}
-	if !hasUserTextMessage(msgs) && a.generateTitle != nil {
+	if a.shouldGenerateTitle(currentSession.Title, msgs) {
 		titleCtx := context.WithoutCancel(ctx)
+		if !a.isSubAgent {
+			titleCtx = WithInitialTitle(titleCtx, currentSession.Title)
+		}
 		go a.generateTitle(titleCtx, call.SessionID, callTitlePrompt(call))
 	}
 
@@ -1001,7 +1004,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	// Add the user message to the session, after any reminders above
 	// so replay next turn sees them in the same order they were
 	// actually sent this turn.
-	_, userMsgCreated, err = a.storePrompt(ctx, call)
+	_, userMsgCreated, err = a.storePrompt(ctx, call, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1097,30 +1100,37 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 			// RunComplete) via the recursive run path below.
 			fold, canceledRunIDs := a.drainQueueForStep(call.SessionID)
 			a.publishCanceledQueueDrops(canceledRunIDs)
-			if len(fold) > 0 {
-				announceMsg, createErr := a.messages.Create(callContext, call.SessionID, message.CreateMessageParams{
+			// NOTE: Only the first committed follow-up owns the reminders.
+			var intro []fantasy.Message
+			var notice string
+			introduce := func(ctx context.Context) error {
+				announceMsg, err := a.messages.Create(ctx, call.SessionID, message.CreateMessageParams{
 					Role:  message.User,
 					Parts: []message.ContentPart{message.TextContent{Text: reminder.Wrap(foldedPromptStatement)}},
 				})
-				if createErr != nil {
-					return callContext, prepared, createErr
+				if err != nil {
+					return err
 				}
-				prepared.Messages = append(prepared.Messages, announceMsg.ToAIMessage()...)
-
-				editorMsgs, notice, createErr := a.createEditorNotice(callContext, call.SessionID, sentEditorNotice)
-				if createErr != nil {
-					return callContext, prepared, createErr
+				editorMsgs, text, err := a.createEditorNotice(ctx, call.SessionID, sentEditorNotice)
+				if err != nil {
+					return err
 				}
-				prepared.Messages = append(prepared.Messages, editorMsgs...)
-				sentEditorNotice = notice
+				intro = append(announceMsg.ToAIMessage(), editorMsgs...)
+				notice = text
+				return nil
 			}
 			for _, queued := range fold {
-				userMessage, stored, createErr := a.storePrompt(callContext, queued)
+				userMessage, stored, createErr := a.storePrompt(callContext, queued, introduce)
 				if createErr != nil {
 					return callContext, prepared, createErr
 				}
 				if !stored {
 					continue
+				}
+				if introduce != nil {
+					prepared.Messages = append(prepared.Messages, intro...)
+					sentEditorNotice = notice
+					introduce = nil
 				}
 				prepared.Messages = append(prepared.Messages, userMessage.ToAIMessage()...)
 				latestFolded = &queued
@@ -1883,7 +1893,7 @@ func (a *sessionAgent) runDequeued(ctx context.Context, handoff *queuedHandoff) 
 }
 
 // NOTE: A concurrent take owns the input only if the write did not commit.
-func (a *sessionAgent) storePrompt(ctx context.Context, call SessionAgentCall) (message.Message, bool, error) {
+func (a *sessionAgent) storePrompt(ctx context.Context, call SessionAgentCall, introduce func(context.Context) error) (message.Message, bool, error) {
 	if call.pending == nil {
 		msg, err := a.createUserMessage(ctx, call)
 		return msg, err == nil, err
@@ -1892,7 +1902,9 @@ func (a *sessionAgent) storePrompt(ctx context.Context, call SessionAgentCall) (
 	if !ok {
 		return message.Message{}, false, nil
 	}
-	msg, err := a.createUserMessage(writeCtx, call)
+	msg, err := message.WriteQueuedPrompt(writeCtx, introduce, func(ctx context.Context) (message.Message, error) {
+		return a.createUserMessage(ctx, call)
+	})
 	withdrawn := a.finishQueuedWrite(call, err == nil)
 	if withdrawn && errors.Is(err, context.Canceled) {
 		return message.Message{}, false, nil

@@ -262,7 +262,7 @@ func TestRemotePermissionSelectionGuard(t *testing.T) {
 func TestRemoteEditorShellMode(t *testing.T) {
 	t.Parallel()
 	m, _ := remoteUI(t)
-	m.promptHistory.messages = []string{"!pwd"}
+	m.promptHistory.messages = []editorText{{text: "pwd", shell: true}}
 	m.historyReset()
 	r := startControl(t, m)
 	require.False(t, r.attach().Editor.ShellMode)
@@ -287,6 +287,7 @@ func TestCommittedTextStaysLiteral(t *testing.T) {
 			r.attach()
 			var draft string
 			for _, k := range []tea.KeyPressMsg{
+				{Code: tea.KeyExtended, Text: "!"},
 				{Code: tea.KeyExtended, Text: "  !pwd"},
 				{Code: 'e', Text: "enter"},
 				{Code: tea.KeyExtended, Text: "ctrl+c"},
@@ -304,7 +305,7 @@ func TestCommittedTextStaysLiteral(t *testing.T) {
 				require.NotNil(t, event.Editor)
 				require.Equal(t, draft, event.Editor.Draft)
 				require.False(t, event.Editor.ShellMode)
-				require.Equal(t, draft, m.promptHistory.draft)
+				require.Equal(t, editorText{text: draft}, m.promptHistory.draft)
 				require.Equal(t, []message.Attachment{attachment}, m.attachments.List())
 				require.Empty(t, m.pendingSessionInputs)
 				require.False(t, m.dialog.HasDialogs())
@@ -407,6 +408,11 @@ func TestRemotePasteUsesClientClipboard(t *testing.T) {
 	require.False(t, rejected.Screen.SupportsImages)
 	require.Nil(t, rejected.Editor)
 	require.Len(t, m.attachments.List(), 1)
+	m.agentActive.CatwalkCfg.SupportsImages = true
+	m.setEditorText(editorText{text: "pwd", shell: true})
+	r.apply(imagePaste)
+	require.True(t, r.receive("paste").Editor.ShellMode)
+	require.Len(t, m.attachments.List(), 1, "a late PNG cannot attach to a shell draft")
 }
 
 func TestRemoteLargePaste(t *testing.T) {

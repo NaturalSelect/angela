@@ -689,6 +689,13 @@ func (m *UI) handleChildSessionMessage(event pubsub.Event[message.Message]) tea.
 
 func (m *UI) activateSession(msg loadSessionMsg) []tea.Cmd {
 	var cmds []tea.Cmd
+	if len(m.pendingSessionInputs) > 0 {
+		// NOTE: A late creation must not consume the next landing page's inputs.
+		m.sessionCreateGen++
+		m.interruptedInputs = m.pendingSessionInputs
+		m.pendingSessionInputs = nil
+		cmds = append(cmds, util.ReportWarn("Session changed. Start a new session to recover your unsent input."))
+	}
 	// Sub-session navigation: push/pop deferred to here so a
 	// failed load (which sends ReportError, not loadSessionMsg)
 	// never touches the stack.
@@ -704,6 +711,7 @@ func (m *UI) activateSession(msg loadSessionMsg) []tea.Cmd {
 	if msg.clearStack {
 		m.sessionStack = nil
 	}
+	m.historyReset()
 	if msg.draftAfter != nil {
 		m.applyDraft(*msg.draftAfter)
 	}
@@ -765,7 +773,6 @@ func (m *UI) activateSession(msg loadSessionMsg) []tea.Cmd {
 		cmds = append(cmds, cmd)
 	}
 	// Reload prompt history for the new session.
-	m.historyReset()
 	cmds = append(cmds, m.loadPromptHistory())
 	m.updateLayoutAndSize()
 	return cmds

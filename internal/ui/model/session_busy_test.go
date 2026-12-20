@@ -10,12 +10,15 @@ import (
 
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/lsp"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
@@ -832,31 +835,94 @@ func TestQueuedPromptsTakenForOtherSessionAreHeldUntilItIsShown(t *testing.T) {
 	require.Empty(t, m.textarea.Value(), "held prompts must be restored only once")
 }
 
-// TestAgentRunFailedMsgRestoresQueuedPrompts pins the local (AppWorkspace)
-// counterpart to TestAgentErrorNotificationRestoresQueuedPrompts:
-// AgentRun's in-process path reports a turn failure synchronously as
-// agentRunFailedMsg rather than through a pubsub notification, and that
-// path must restore the queue exactly the same way, ahead of whatever
-// draft the user was already composing.
-func TestAgentRunFailedMsgRestoresQueuedPrompts(t *testing.T) {
+type failingCompactModel struct {
+	fantasy.LanguageModel
+	fail func(context.Context) error
+}
+
+func (failingCompactModel) Provider() string { return "test" }
+func (failingCompactModel) Model() string    { return "compact" }
+
+func (m failingCompactModel) Stream(ctx context.Context, _ fantasy.Call) (fantasy.StreamResponse, error) {
+	return nil, m.fail(ctx)
+}
+
+func TestSummarizeFailureRestoresOnlyItsQueuedPrompts(t *testing.T) {
 	pinTTLs(t)
+	dir := t.TempDir()
+	conn, err := db.Connect(t.Context(), dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Release(dir)) })
+	q := db.New(conn)
+	sessions, messages := session.NewService(q, conn), message.NewService(q)
+	sa := agent.NewSessionAgent(agent.SessionAgentOptions{Sessions: sessions, Messages: messages})
 
-	m, ws := newMockBusyUI(t)
-	warmCaches(m, true)
-	m.promptQueue = 2
-	m.promptQueueItems = []message.QueuedPrompt{{Prompt: "first queued"}, {Prompt: "second queued"}}
-	m.textarea.SetValue("still typing this")
+	failure := errors.New("summary failed")
+	for _, tc := range []struct {
+		name  string
+		err   error
+		later []message.QueuedPrompt
+	}{
+		{name: "failure", err: failure},
+		{name: "later turn", err: failure, later: []message.QueuedPrompt{{Prompt: "queued for later"}}},
+		{name: "submitted after cancel", err: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess, err := sessions.Create(t.Context(), "session")
+			require.NoError(t, err)
+			_, err = messages.Create(t.Context(), sess.ID, message.CreateMessageParams{
+				Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "seed"}},
+			})
+			require.NoError(t, err)
+			m, ws := newMockBusyUI(t)
+			m.session = &sess
+			warmCaches(m, false)
+			ws.EXPECT().AgentIsSessionBusy(sess.ID).Return(false)
+			att := message.Attachment{FileName: "note.txt", MimeType: "text/plain", Content: []byte("bytes")}
+			queued := []message.QueuedPrompt{{Prompt: "first queued"}, {Prompt: "second queued", Attachments: []message.Attachment{att}}}
+			compact := agent.SessionAgentCall{}.Compact
+			compact.Model.Model = failingCompactModel{fail: func(ctx context.Context) error {
+				if errors.Is(tc.err, context.Canceled) {
+					sa.Cancel(sess.ID)
+					require.ErrorIs(t, ctx.Err(), context.Canceled)
+				}
+				for _, p := range queued {
+					_, err := sa.Run(t.Context(), agent.SessionAgentCall{SessionID: sess.ID, Prompt: p.Prompt, Attachments: p.Attachments})
+					require.NoError(t, err)
+				}
+				require.Equal(t, len(queued), sa.QueuedPrompts(sess.ID))
+				return tc.err
+			}}
+			ws.EXPECT().AgentSummarize(gomock.Any(), sess.ID).DoAndReturn(func(ctx context.Context, id string) error {
+				return sa.Summarize(ctx, id, compact, nil, nil)
+			})
+			cmd := m.handleSummarize(dialog.ActionSummarize{SessionID: sess.ID})
+			failed, ok := cmd().(promptFailedMsg)
+			require.True(t, ok)
+			require.ErrorIs(t, failed.err, tc.err)
+			require.Equal(t, queued, failed.prompts)
+			require.Zero(t, sa.QueuedPrompts(sess.ID))
 
-	ws.EXPECT().AgentTakeQueuedPrompts(gomock.Any()).
-		Return([]message.QueuedPrompt{{Prompt: "first queued"}, {Prompt: "second queued"}}, nil)
-
-	_, cmd := m.Update(agentRunFailedMsg{sessionID: "s1", err: errors.New("500 Internal Server Error")})
-	runCmds(m, cmd)
-
-	require.Zero(t, m.promptQueue)
-	require.Empty(t, m.promptQueueItems)
-	require.Equal(t, "first queued\n\nsecond queued\n\nstill typing this", m.textarea.Value(),
-		"prompts queued behind the failed turn must lead, with the half-typed draft kept intact after them")
+			m.promptQueue, m.promptQueueItems = len(queued), queued
+			if tc.later != nil {
+				m.promptQueue, m.promptQueueItems = len(tc.later), tc.later
+			}
+			m.textarea.SetValue("still typing this")
+			stubBusyProbe(ws, true, tc.later != nil, permission.ModeManual, &workspace.ActiveAgent{})
+			ws.EXPECT().AgentQueuedPromptsList(sess.ID).Return(tc.later)
+			_, refresh := m.Update(failed)
+			msgs := runCmds(m, refresh)
+			if errors.Is(tc.err, context.Canceled) {
+				require.NotContains(t, msgs, util.NewErrorMsg(failed.err))
+			} else {
+				require.Contains(t, msgs, util.NewErrorMsg(failed.err))
+			}
+			require.Equal(t, len(tc.later), m.promptQueue)
+			require.Equal(t, tc.later, m.promptQueueItems)
+			require.Equal(t, "first queued\n\nsecond queued\n\nstill typing this", m.textarea.Value())
+			require.Equal(t, []message.Attachment{att}, m.attachments.List())
+		})
+	}
 }
 
 // TestCancelAgentKeepsMirrorWhenTakeFails pins that a failed take must not

@@ -64,14 +64,7 @@ func TestYesNo_EnterConfirmsCurrentToggleState(t *testing.T) {
 	require.True(t, *d.Response().Yes)
 }
 
-// TestYesNo_YShortcutBug_ResponseContradictsThePressedKey documents a
-// real bug: the Y/N keyboard shortcuts call answer(), which only writes
-// to the lastResponse field. Response() never reads lastResponse - it
-// always recomputes live from the left/right toggle (selectedNo). So
-// pressing "y" while the toggle is still on its default "No" position
-// returns done=true (as if an answer were recorded) but Response()
-// reports Yes=false, the opposite of the key the user pressed.
-func TestYesNo_YShortcutBug_ResponseContradictsThePressedKey(t *testing.T) {
+func TestYesNo_YShortcutOverridesDefault(t *testing.T) {
 	t.Parallel()
 
 	d := newTestYesNo(t)
@@ -80,14 +73,10 @@ func TestYesNo_YShortcutBug_ResponseContradictsThePressedKey(t *testing.T) {
 
 	resp := d.Response()
 	require.NotNil(t, resp.Yes)
-	require.False(t, *resp.Yes, "current (buggy) behavior: pressing Y is silently overridden by the untouched toggle state")
+	require.True(t, *resp.Yes)
 }
 
-// TestYesNo_NShortcutBug_ResponseContradictsThePressedKeyAfterToggle is
-// the symmetric case: once the toggle has been moved to Yes, pressing
-// "n" is likewise overridden by the (now Yes) toggle state instead of
-// recording No.
-func TestYesNo_NShortcutBug_ResponseContradictsThePressedKeyAfterToggle(t *testing.T) {
+func TestYesNo_NShortcutOverridesToggle(t *testing.T) {
 	t.Parallel()
 
 	d := newTestYesNo(t)
@@ -98,7 +87,7 @@ func TestYesNo_NShortcutBug_ResponseContradictsThePressedKeyAfterToggle(t *testi
 
 	resp := d.Response()
 	require.NotNil(t, resp.Yes)
-	require.True(t, *resp.Yes, "current (buggy) behavior: pressing N is silently overridden by the toggled Yes state")
+	require.False(t, *resp.Yes)
 }
 
 func TestYesNo_NoteKeyOpensNoteEditor(t *testing.T) {

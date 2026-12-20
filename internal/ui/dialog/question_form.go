@@ -43,6 +43,8 @@ type QuestionForm struct {
 	numQuestions int               // real question count (excludes confirm tab)
 	confirmComp  *ConfirmComponent // nil when no confirm tab
 
+	remoteRequest string
+
 	keyPrevTab  key.Binding
 	keyNextTab  key.Binding
 	keyClose    key.Binding
@@ -129,6 +131,8 @@ func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 		showTabs:     showTabs,
 		numQuestions: numQuestions,
 		confirmComp:  confirmComp,
+
+		remoteRequest: newRemoteRequest(),
 		keyPrevTab: key.NewBinding(
 			key.WithKeys("[", "ctrl+left"),
 			key.WithHelp("[", "prev tab"),
@@ -295,6 +299,7 @@ func (f *QuestionForm) switchTab(idx int) {
 		idx = 0
 	}
 	f.activeIdx = idx
+	f.remoteRequest = newRemoteRequest()
 	// Focus new.
 	if f.isConfirmTab() {
 		f.syncConfirmAnswers()
@@ -717,6 +722,9 @@ func (f *QuestionForm) HeightChanged() bool {
 
 // SetFocused updates focus state for the active tab.
 func (f *QuestionForm) SetFocused(focused bool) {
+	if f.focused != focused {
+		f.remoteRequest = newRemoteRequest()
+	}
 	f.focused = focused
 	if f.isConfirmTab() {
 		f.confirmComp.SetFocused(focused)

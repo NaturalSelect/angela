@@ -2,8 +2,11 @@ package dialog
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"fmt"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -25,6 +28,13 @@ const (
 	remoteTextLimit  = 4096
 )
 
+// NOTE: Bind each visit, even when a dialog or question is reopened.
+var remoteRequests atomic.Uint64
+
+func newRemoteRequest() string {
+	return "panel:" + strconv.FormatUint(remoteRequests.Add(1), 10)
+}
+
 func (d *Overlay) RemotePanel() (remote.Panel, bool) {
 	var front remote.Panel
 	for _, panel := range d.dialogs {
@@ -33,6 +43,27 @@ func (d *Overlay) RemotePanel() (remote.Panel, bool) {
 		if !ok {
 			return remote.Panel{}, false
 		}
+	}
+	if front.ID == "" || front.ID == PermissionsID {
+		return front, true
+	}
+	front.RequestID = d.remoteRequest
+	// NOTE: A single dialog can change the action behind the same row.
+	switch panel := d.DialogLast().(type) {
+	case *Sandbox:
+		if panel.stage == sandboxStageConfirm {
+			front.RequestID += ":confirm"
+		}
+	case *Session:
+		if panel.sessionsMode != sessionsModeNormal {
+			front.RequestID += fmt.Sprintf(":%d", panel.sessionsMode)
+		}
+	case *SubSessions:
+		if panel.stopFocused {
+			front.RequestID += ":stop"
+		}
+	case *Commands:
+		front.RequestID += fmt.Sprintf(":%d", panel.selected)
 	}
 	return front, true
 }
@@ -132,6 +163,14 @@ func remoteText(s string, limit int) string {
 
 func remoteLabel(s string) string { return remoteText(s, remoteLabelLimit) }
 
+// NOTE: Truncated or sanitized IDs must not alias another option.
+func remoteOptionID(id string) string {
+	if id != "" && len(id) <= remoteLabelLimit && !strings.HasPrefix(id, ":") && remotePlainLine(id) {
+		return id
+	}
+	return fmt.Sprintf(":%x", sha256.Sum256([]byte(id)))
+}
+
 func remoteInput(input textinput.Model) (string, bool) {
 	// NOTE: Measure on a value copy before Value allocates the full string.
 	input.SetWidth(0)
@@ -176,8 +215,9 @@ func remotePickerAt(id, title string, rows *list.List, input *textinput.Model, s
 		switch item := rows.ItemAt(i).(type) {
 		case *CommandItem:
 			o.Label, o.Description = item.title, cmp.Or(item.description, item.shortcut)
-			if !strings.HasPrefix(item.id, "custom_") && !strings.HasPrefix(item.id, toolnames.MCPPrefix) {
-				o.ID = item.id
+			o.ID = item.id
+			if strings.HasPrefix(item.id, "custom_") || strings.HasPrefix(item.id, toolnames.MCPPrefix) {
+				o.ID = fmt.Sprintf("command:%x", sha256.Sum256([]byte(item.id)))
 			}
 		case *SessionItem:
 			o.ID, o.Label = item.ID(), item.Title
@@ -189,7 +229,7 @@ func remotePickerAt(id, title string, rows *list.List, input *textinput.Model, s
 		case *list.SpacerItem:
 			continue
 		case *ModelItem:
-			o.ID = modelKey(remoteLabel(string(item.prov.ID)), remoteLabel(item.model.ID))
+			o.ID = modelKey(string(item.prov.ID), item.model.ID)
 			o.Label, o.Description = item.model.Name, item.prov.Name
 		case *VariantItem:
 			o.ID, o.Label, o.Description = item.ID(), item.title, item.info
@@ -210,7 +250,7 @@ func remotePickerAt(id, title string, rows *list.List, input *textinput.Model, s
 		if i == selected {
 			p.Selected = len(p.Options)
 		}
-		o.ID, o.Label, o.Description = remoteLabel(o.ID), remoteLabel(o.Label), remoteLabel(o.Description)
+		o.ID, o.Label, o.Description = remoteOptionID(o.ID), remoteLabel(o.Label), remoteLabel(o.Description)
 		p.Options = append(p.Options, o)
 	}
 	return p, true
@@ -311,7 +351,7 @@ func remoteSandbox(d *Sandbox) (remote.Panel, bool) {
 	confirm := d.stage == sandboxStageConfirm
 	p := remote.Panel{ID: SandboxID, Title: "Sandbox", Selected: d.focused}
 	add := func(label string) {
-		p.Options = append(p.Options, remote.Option{Label: label, Selected: p.Selected == len(p.Options)})
+		p.Options = append(p.Options, remote.Option{ID: strconv.Itoa(len(p.Options)), Label: label, Selected: p.Selected == len(p.Options)})
 	}
 	for i, row := range d.rows {
 		value, ok := remoteInput(row.input)
@@ -376,7 +416,7 @@ func RemoteQuestion(form *QuestionForm) remote.Panel {
 	if form == nil || form.activeIdx < 0 || form.activeIdx >= len(form.labels) {
 		return remote.Panel{}
 	}
-	p := remote.Panel{ID: "question", RequestID: remoteLabel(form.BatchID), Selected: -1}
+	p := remote.Panel{ID: "question", RequestID: form.remoteRequest, Selected: -1}
 	if form.isConfirmTab() {
 		c := form.confirmComp
 		p.Title, p.Text = remoteLabel(c.Title), remoteText(c.Description, remoteTextLimit)
@@ -412,6 +452,9 @@ func RemoteQuestion(form *QuestionForm) remote.Panel {
 		p.Text += "\n" + remoteText(req.Description, remoteTextLimit)
 	}
 	if editor != nil {
+		if editor.activeNoteKey != "" {
+			p.RequestID += ":note"
+		}
 		note := func(id, label string) {
 			if editor.activeNoteKey != "" && editor.activeNoteKey == id {
 				remoteAnswer(&p, label, &editor.noteEditor, editor.noteEditor.Focused())
@@ -432,15 +475,21 @@ func remoteChoices(p *remote.Panel, q *choiceList, selected map[int]bool) {
 	choices := q.Request.Choices
 	for i, choice := range choices[:min(len(choices), question.MaxChoices)] {
 		p.Options = append(p.Options, remote.Option{
-			ID: remoteLabel(choice.ID), Label: remoteLabel(choice.Label),
+			ID: remoteOptionID(choice.ID), Label: remoteLabel(choice.Label),
 			Description: remoteLabel(choice.Description),
 			Selected:    selected[i] || (selected == nil && i == p.Selected),
 		})
 	}
 	const other = "Something else?"
 	onFillIn := p.Selected == len(choices)
-	value := remoteAnswer(p, other, &q.fillIn, onFillIn && q.activeNoteKey == "" && q.fillIn.Focused())
-	p.Options = append(p.Options, remote.Option{Label: other, Selected: (selected != nil || onFillIn) && strings.TrimSpace(value) != ""})
+	focused := onFillIn && q.activeNoteKey == "" && q.fillIn.Focused()
+	value := remoteAnswer(p, other, &q.fillIn, focused)
+	id := ":custom"
+	// NOTE: Enter on a hover focuses the field, not its saved draft.
+	if onFillIn && !focused {
+		id = ":focus"
+	}
+	p.Options = append(p.Options, remote.Option{ID: id, Label: other, Selected: (selected != nil || onFillIn) && strings.TrimSpace(value) != ""})
 }
 
 func remoteAnswer(p *remote.Panel, label string, editor *textarea.Model, focused bool) string {

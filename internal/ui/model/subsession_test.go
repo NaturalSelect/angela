@@ -293,29 +293,31 @@ func TestCaptureDraftClonesTextAndAttachments(t *testing.T) {
 	require.Len(t, d.attachments, 1, "captureDraft must clone, not alias, the attachment list")
 }
 
-// TestCaptureDraftReinstatesTheBangPrefix pins that a draft captured while
-// in bang mode round-trips through the same "!" convention used
-// everywhere else a draft is stored (prompt history, external editor).
-func TestCaptureDraftReinstatesTheBangPrefix(t *testing.T) {
+func TestCaptureDraftDistinguishesLiteralBangFromShell(t *testing.T) {
 	t.Parallel()
 	m := newSubSessionUI(t)
 	m.textarea.SetValue("ls -la")
 	m.bangMode = true
 
 	d := m.captureDraft()
-	require.Equal(t, "!ls -la", d.text)
+	require.Equal(t, editorText{text: "ls -la", shell: true}, d.editorText)
+	m.bangMode = false
+	m.textarea.SetValue("!ls -la")
+	literal := m.captureDraft()
+	m.applyDraft(d)
+	require.True(t, m.bangMode)
+	m.applyDraft(literal)
+	require.False(t, m.bangMode)
+	require.Equal(t, "!ls -la", m.textarea.Value())
 }
 
-// TestApplyDraftRestoresTextAttachmentsAndBangMode pins applyDraft as the
-// inverse of captureDraft: a leading "!" re-derives bang mode the same way
-// syncBangModeFromTextarea does for prompt-history navigation.
 func TestApplyDraftRestoresTextAttachmentsAndBangMode(t *testing.T) {
 	t.Parallel()
 	m := newSubSessionUI(t)
 	m.attachments.Update(message.Attachment{FileName: "stale.txt"})
 
 	m.applyDraft(editorDraft{
-		text:        "!git status",
+		editorText:  editorText{text: "git status", shell: true},
 		attachments: []message.Attachment{{FileName: "notes.txt"}},
 	})
 
@@ -377,9 +379,9 @@ func TestEnterSubSessionCmdCarriesTheCapturedDraft(t *testing.T) {
 	}
 	require.True(t, found, "enterSubSession's command must produce a loadSessionMsg")
 	require.NotNil(t, loaded.enterFrame)
-	require.Equal(t, "what does this do?", loaded.enterFrame.draftText)
-	require.Len(t, loaded.enterFrame.draftAttachments, 1)
-	require.Equal(t, "notes.txt", loaded.enterFrame.draftAttachments[0].FileName)
+	require.Equal(t, "what does this do?", loaded.enterFrame.draft.text)
+	require.Len(t, loaded.enterFrame.draft.attachments, 1)
+	require.Equal(t, "notes.txt", loaded.enterFrame.draft.attachments[0].FileName)
 	require.NotNil(t, loaded.draftAfter, "the child must start from a cleared box")
 	require.Equal(t, editorDraft{}, *loaded.draftAfter)
 }
@@ -399,7 +401,7 @@ func TestSubSessionNavigationPushesAndPopsTheDraft(t *testing.T) {
 		session: &session.Session{ID: "msg-1$$call-1", Title: "explore", ParentSessionID: "root"},
 		enterFrame: &sessionStackFrame{
 			id: "root", title: "Root task",
-			draftText: draft.text, draftAttachments: draft.attachments,
+			draft: draft,
 		},
 		draftAfter: &editorDraft{},
 	})
@@ -409,7 +411,7 @@ func TestSubSessionNavigationPushesAndPopsTheDraft(t *testing.T) {
 	require.Empty(t, m.attachments.List(), "the child sub-session must not inherit the parent's attachments")
 
 	parent := m.sessionStack[len(m.sessionStack)-1]
-	restore := editorDraft{text: parent.draftText, attachments: parent.draftAttachments}
+	restore := parent.draft
 	m.Update(loadSessionMsg{
 		session:    &session.Session{ID: "root", Title: "Root task"},
 		leaveLevel: true,
@@ -432,7 +434,7 @@ func TestGoToBreadcrumbLevelRestoresThatLevelsDraft(t *testing.T) {
 	m.textarea.SetValue("root draft")
 	m.Update(loadSessionMsg{
 		session:    &session.Session{ID: "level-1", Title: "level 1", ParentSessionID: "root"},
-		enterFrame: &sessionStackFrame{id: "root", title: "Root task", draftText: "root draft"},
+		enterFrame: &sessionStackFrame{id: "root", title: "Root task", draft: m.captureDraft()},
 		draftAfter: &editorDraft{},
 	})
 	m.session = &session.Session{ID: "level-1", Title: "level 1", ParentSessionID: "root"}
@@ -440,7 +442,7 @@ func TestGoToBreadcrumbLevelRestoresThatLevelsDraft(t *testing.T) {
 	m.textarea.SetValue("level 1 draft")
 	m.Update(loadSessionMsg{
 		session:    &session.Session{ID: "level-2", Title: "level 2", ParentSessionID: "level-1"},
-		enterFrame: &sessionStackFrame{id: "level-1", title: "level 1", draftText: "level 1 draft"},
+		enterFrame: &sessionStackFrame{id: "level-1", title: "level 1", draft: m.captureDraft()},
 		draftAfter: &editorDraft{},
 	})
 	m.session = &session.Session{ID: "level-2", Title: "level 2", ParentSessionID: "level-1"}
@@ -451,7 +453,7 @@ func TestGoToBreadcrumbLevelRestoresThatLevelsDraft(t *testing.T) {
 	m.Update(loadSessionMsg{
 		session:         &session.Session{ID: "root", Title: "Root task"},
 		truncateStackTo: &[]int{0}[0],
-		draftAfter:      &editorDraft{text: wantFrame.draftText, attachments: wantFrame.draftAttachments},
+		draftAfter:      &wantFrame.draft,
 	})
 
 	require.Equal(t, "root draft", m.textarea.Value(),

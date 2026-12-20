@@ -10,11 +10,40 @@ import (
 	"github.com/NaturalSelect/angela/internal/message"
 )
 
+// NOTE: Literal prompts can start with the same prefix as shell commands.
+type editorText struct {
+	text  string
+	shell bool
+}
+
+func (v editorText) hasLiteralBang() bool {
+	return !v.shell && strings.HasPrefix(strings.TrimSpace(v.text), "!")
+}
+
+func (m *UI) unsentEditorText() editorText {
+	if m.promptHistory.browsing != nil {
+		return m.promptHistory.draft
+	}
+	return m.currentEditorText()
+}
+
+func (m *UI) currentEditorText() editorText {
+	return editorText{text: m.textarea.Value(), shell: m.bangMode}
+}
+
+func (m *UI) setEditorText(value editorText) {
+	m.textarea.SetValue(value.text)
+	m.textarea.MoveToEnd()
+	m.bangMode = value.shell
+	m.bangWasEmpty = value.shell && value.text == ""
+	m.setEditorPrompt(m.permissionModeCached())
+}
+
 // promptHistoryLoadedMsg is sent when prompt history is loaded.
 type promptHistoryLoadedMsg struct {
 	sessionID string
 	gen       uint64
-	messages  []string
+	messages  []editorText
 }
 
 func (m *UI) applyPromptHistory(msg promptHistoryLoadedMsg) {
@@ -22,7 +51,9 @@ func (m *UI) applyPromptHistory(msg promptHistoryLoadedMsg) {
 		return
 	}
 	m.promptHistory.messages = msg.messages
-	m.historyReset()
+	if m.promptHistory.browsing == nil {
+		m.historyReset()
+	}
 }
 
 // loadPromptHistory loads user messages for history navigation.
@@ -51,13 +82,13 @@ func (m *UI) loadPromptHistory() tea.Cmd {
 			return promptHistoryLoadedMsg{sessionID: sessionID, gen: gen}
 		}
 
-		texts := make([]string, 0, len(messages))
+		texts := make([]editorText, 0, len(messages))
 		for _, msg := range messages {
 			if text := msg.Content().Text; text != "" {
-				texts = append(texts, text)
+				texts = append(texts, editorText{text: text})
 			}
 			for _, sc := range msg.ShellCommands() {
-				texts = append(texts, "!"+sc.Command)
+				texts = append(texts, editorText{text: sc.Command, shell: true})
 			}
 		}
 		return promptHistoryLoadedMsg{sessionID: sessionID, gen: gen, messages: texts}
@@ -117,11 +148,8 @@ func (m *UI) handleHistoryDown(msg tea.Msg) tea.Cmd {
 func (m *UI) handleHistoryEscape(msg tea.Msg) tea.Cmd {
 	prevHeight := m.textarea.Height()
 	// Return to current draft when browsing history.
-	if m.promptHistory.index >= 0 {
-		m.promptHistory.index = -1
-		m.textarea.Reset()
-		m.textarea.InsertString(m.promptHistory.draft)
-		m.syncBangModeFromTextarea()
+	if m.promptHistory.browsing != nil {
+		m.restoreHistoryDraft()
 		return m.updateTextareaWithPrevHeight(nil, prevHeight)
 	}
 
@@ -132,71 +160,51 @@ func (m *UI) handleHistoryEscape(msg tea.Msg) tea.Cmd {
 // updateHistoryDraft updates history state when text is modified.
 func (m *UI) updateHistoryDraft(oldValue string) {
 	if m.textarea.Value() != oldValue {
-		m.promptHistory.draft = m.textarea.Value()
-		m.promptHistory.index = -1
+		m.historyReset()
+		m.promptHistory.draft = m.currentEditorText()
 	}
 }
 
-// syncBangModeFromTextarea engages or disengages bang mode based on
-// whether the current textarea value starts with "!". The "!" prefix
-// is stripped when entering bang mode and re-added when leaving it so
-// the visible text always reflects the correct state.
-func (m *UI) syncBangModeFromTextarea() {
-	val := m.textarea.Value()
-	hasBang := strings.HasPrefix(val, "!")
-	if hasBang {
-		if !m.bangMode {
-			m.bangMode = true
-			m.bangWasEmpty = false
-		}
-		m.textarea.SetValue(strings.TrimPrefix(val, "!"))
-		m.textarea.MoveToBegin()
-	} else if m.bangMode {
-		m.bangMode = false
-		m.bangWasEmpty = false
-	}
-	m.setEditorPrompt(m.permissionModeCached())
+func (m *UI) restoreHistoryDraft() {
+	m.setEditorText(m.promptHistory.draft)
+	m.historyReset()
 }
 
 // historyPrev changes the text area content to the previous message in the history
 // it returns false if it could not find the previous message.
 func (m *UI) historyPrev() bool {
-	if len(m.promptHistory.messages) == 0 {
+	h := &m.promptHistory
+	if h.browsing == nil {
+		if len(h.messages) == 0 {
+			return false
+		}
+		// NOTE: A shell can refresh history while we browse the old list.
+		h.browsing = h.messages
+		h.index = -1
+		h.draft = m.currentEditorText()
+	}
+	if h.index+1 >= len(h.browsing) {
 		return false
 	}
-	if m.promptHistory.index == -1 {
-		m.promptHistory.draft = m.textarea.Value()
-	}
-	nextIndex := m.promptHistory.index + 1
-	if nextIndex >= len(m.promptHistory.messages) {
-		return false
-	}
-	m.promptHistory.index = nextIndex
-	m.textarea.Reset()
-	m.textarea.InsertString(m.promptHistory.messages[nextIndex])
+	h.index++
+	m.setEditorText(h.browsing[h.index])
 	m.textarea.MoveToBegin()
-	m.syncBangModeFromTextarea()
 	return true
 }
 
 // historyNext changes the text area content to the next message in the history
 // it returns false if it could not find the next message.
 func (m *UI) historyNext() bool {
-	if m.promptHistory.index < 0 {
+	h := &m.promptHistory
+	if h.browsing == nil {
 		return false
 	}
-	nextIndex := m.promptHistory.index - 1
-	if nextIndex < 0 {
-		m.promptHistory.index = -1
-		m.textarea.Reset()
-		m.textarea.InsertString(m.promptHistory.draft)
-		m.syncBangModeFromTextarea()
+	if h.index == 0 {
+		m.restoreHistoryDraft()
 		return true
 	}
-	m.promptHistory.index = nextIndex
-	m.textarea.Reset()
-	m.textarea.InsertString(m.promptHistory.messages[nextIndex])
-	m.syncBangModeFromTextarea()
+	h.index--
+	m.setEditorText(h.browsing[h.index])
 	return true
 }
 
@@ -204,7 +212,8 @@ func (m *UI) historyNext() bool {
 // it just sets the current draft to empty and the position in the history.
 func (m *UI) historyReset() {
 	m.promptHistory.index = -1
-	m.promptHistory.draft = ""
+	m.promptHistory.browsing = nil
+	m.promptHistory.draft = editorText{}
 }
 
 // isAtEditorStart returns true if we are at the 0 line and 0 col in the

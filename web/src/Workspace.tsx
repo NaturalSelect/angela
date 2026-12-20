@@ -20,7 +20,7 @@ import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import portrait from '../../docs/assets/angela.png'
 import { Composer } from './Composer'
-import type { Item, Panel, Press, Send, View } from './protocol'
+import type { Input, Item, Panel, Press, Send, View } from './protocol'
 
 const Message = memo(function Message({ item, selected }: { item: Item; selected: boolean }) {
   const { role, text, status, attachments } = item
@@ -66,13 +66,89 @@ const Message = memo(function Message({ item, selected }: { item: Item; selected
   )
 })
 
-function usePanelKeys(panel: Panel, send: Send) {
+const moveRetryMs = 1000
+
+function usePanelMovement({ panel, screen }: View, send: Send) {
+  const { options = [], selected } = panel
+  const rows = options.map((option) => option.id || option.label)
+  const horizontal = options.length === 2 && options[0].id === 'yes' && options[1].id === 'no'
+  const moving = useRef<{ destination: string; latest: string; started: number; from?: string } | null>(null)
+  const [pending, setPending] = useState(false)
+
+  function stop() {
+    moving.current = null
+    setPending(false)
+  }
+
+  useLayoutEffect(stop, [screen.session_id, screen.focus, panel.id, panel.request_id])
+
+  // NOTE: A timeout permits a new choice, never an unacknowledged Enter.
+  function inFlight() {
+    const move = moving.current
+    return move && performance.now() - move.started < moveRetryMs && rows.includes(move.destination) ? move : null
+  }
+
+  function choose(index: number, input?: Input) {
+    if (!options[selected] || !options[index] || options[index].disabled) return
+    const destination = rows[index]
+    const move = inFlight()
+    if (move) {
+      move.latest = destination
+      return
+    }
+    if (index === selected) return stop()
+    moving.current = { destination, latest: destination, started: performance.now(), from: input && rows[selected] }
+    setPending(true)
+    if (input) return send(input)
+    const step = index > selected ? 1 : -1
+    const key = horizontal ? (step > 0 ? 'right' : 'left') : step > 0 ? 'down' : 'up'
+    for (let i = selected + step; i !== index + step; i += step) {
+      if (!options[i].disabled) send({ kind: 'key', payload: { key } })
+    }
+  }
+
+  function navigate(input: Input, step: number) {
+    const move = inFlight()
+    const start = move ? rows.indexOf(move.latest) : selected
+    if (start < 0 || options.length < 2) return send(input)
+    let index = start
+    do {
+      index = (index + step + options.length) % options.length
+      if (index === start) return send(input)
+    } while (options[index].disabled)
+    choose(index, input)
+  }
+
+  useLayoutEffect(() => {
+    const move = moving.current
+    if (!move) return
+    if (panel.id === 'completions' && !rows.includes(move.destination)) return stop()
+    // NOTE: One arrow can wrap to a row outside the previous window.
+    const wrapped = move.from && rows[selected] !== move.from && !rows.includes(move.destination)
+    if (!rows[selected] || (!wrapped && rows[selected] !== move.destination)) return
+    if (move.latest === move.destination) return stop()
+    const next = rows.indexOf(move.latest)
+    if (next < 0 || options[next].disabled) return
+    moving.current = null
+    choose(next)
+  }, [panel])
+
+  return { pending, moving, choose, navigate, horizontal }
+}
+
+function usePanelKeys(view: View, send: Send) {
+  const { panel, screen } = view
+  const movement = usePanelMovement(view, send)
   const [target, setTarget] = useState<{ request: string; index: number } | null>(null)
   const { selected, options = [] } = panel
   const completing = panel.id === 'completions'
   const option = options[selected]
   const [inserting, setInserting] = useState(false)
   const insertSent = useRef(false)
+  const retryQuestionAt = useRef(0)
+  useLayoutEffect(() => {
+    retryQuestionAt.current = 0
+  }, [panel])
   // NOTE: A second key can arrive before React disables the button.
   useLayoutEffect(() => {
     insertSent.current = false
@@ -103,7 +179,9 @@ function usePanelKeys(panel: Panel, send: Send) {
     const { key, ctrl, alt, shift, super: meta } = input.payload
     const enter = key === 'enter' || key === 'kpenter'
     const insert = !alt && !shift && !meta && (ctrl ? key === 'y' : enter || key === 'tab')
-    if (completing && input.kind === 'key' && insert) {
+    if (completing) {
+      if (movement.moving.current && insert) return
+      if (input.kind === 'key_release' || !insert) return send(input)
       if (!panel.request_id || !option?.id || option.disabled || insertSent.current || input.payload.repeat) return
       insertSent.current = true
       setInserting(true)
@@ -112,65 +190,82 @@ function usePanelKeys(panel: Panel, send: Send) {
         payload: { ...input.payload, request_id: panel.request_id, option_id: option.id },
       })
     }
-    if (!request) return send(input)
-    if (pending && (enter || (ctrl && key === 'y'))) return
+    if (request) {
+      if (pending && (enter || (ctrl && key === 'y'))) return
+      if (input.kind === 'key_release') return send(input)
+      if (option && !ctrl && !alt && !shift && !meta) {
+        if (key === 'left' || key === 'h' || key === 'right' || key === 'l' || key === 'tab') {
+          const step = key === 'left' || key === 'h' ? -1 : 1
+          setTarget({ request, index: (selected + step + options.length) % options.length })
+        }
+      }
+      return send({ kind: 'key', payload: { ...input.payload, request_id: request, option_id: option?.id } })
+    }
+
+    const question = panel.id === 'question'
+    const session = panel.id === 'session'
+    const editing = panel.fields?.some((field) => field.focused)
+    const shortcut = key === 'extended' || ctrl || alt || meta ? '' : (input.payload.text || key).toLowerCase()
+    const arrow = key.replace(/^kp/, '')
+    const sideways = arrow === 'left' || arrow === 'right'
+    const space = key === 'space' || key === ' '
+    const confirm =
+      enter ||
+      (question && (shortcut === '[' || shortcut === ']' || (ctrl && sideways))) ||
+      (ctrl && ['y', 'x', 'r', 'c', 'e'].includes(key)) ||
+      (session && key === 'tab') ||
+      ((session || panel.id === 'quit' || (question && movement.horizontal && !editing)) &&
+        (shortcut === 'y' || shortcut === 'n')) ||
+      (question && !editing && /^[1-9]$/.test(shortcut)) ||
+      (space && (movement.horizontal || panel.id.endsWith('stack-variants') || (question && !editing)))
+    if (movement.moving.current && (confirm || space)) return
     if (input.kind === 'key_release') return send(input)
-    if (options[selected] && !ctrl && !alt && !shift && !meta) {
-      if (key === 'left' || key === 'h' || key === 'right' || key === 'l' || key === 'tab') {
-        const step = key === 'left' || key === 'h' ? -1 : 1
-        setTarget({ request, index: (selected + step + options.length) % options.length })
+    if (confirm || (question && key === 'esc')) {
+      if (!panel.request_id || option?.disabled || (enter && input.payload.repeat)) return
+      if (question && enter && !alt && !shift && !ctrl && !meta) {
+        const now = performance.now()
+        if (now < retryQuestionAt.current) return
+        retryQuestionAt.current = now + moveRetryMs
+      }
+      return send({
+        kind: 'key',
+        payload: { ...input.payload, request_id: panel.request_id, option_id: option?.id },
+      })
+    }
+    if (!option || alt || meta) return send(input)
+    const plain = !ctrl && !shift
+    if (movement.horizontal) {
+      const toggle = sideways || (key === 'tab' && ['quit', 'undo'].includes(panel.id)) ||
+        (question && !panel.fields?.length && (key === 'h' || key === 'l'))
+      if (plain && !editing && toggle) return movement.navigate(input, 1)
+    } else {
+      if (plain && (arrow === 'up' || arrow === 'down')) return movement.navigate(input, arrow === 'up' ? -1 : 1)
+      if (key === 'tab' && !ctrl && panel.id === 'sandbox') return movement.navigate(input, shift ? -1 : 1)
+      if (question && plain && !editing && (key === 'j' || key === 'k'))
+        return movement.navigate(input, key === 'j' ? 1 : -1)
+      if (ctrl && !shift && !question && panel.id !== 'sandbox') {
+        if (key === 'p' || (key === 'n' && panel.id !== 'commands')) return movement.navigate(input, key === 'n' ? 1 : -1)
       }
     }
-    send({ kind: 'key', payload: { ...input.payload, request_id: request, option_id: options[selected]?.id } })
+    send(input)
   }
   return {
-    pending: completing ? inserting : pending,
-    choose: request ? choose : undefined,
-    send: request || completing ? sendKey : send,
+    pending: movement.pending || (completing ? inserting : pending),
+    choose: request ? choose : movement.choose,
+    send: panel.id && screen.focus !== 'chat' ? sendKey : send,
   }
 }
 
-function TerminalPanel({ panel, press, choosePermission }: {
+function TerminalPanel({ panel, press, choose }: {
   panel: Panel
   press: Press
-  choosePermission?: (index: number) => void
+  choose: (index: number) => void
 }) {
   const current = useRef<HTMLButtonElement>(null)
   const { selected, options = [] } = panel
-  const moving = useRef<{ destination: string; latest: string } | null>(null)
-
-  // NOTE: The terminal can slide the visible window while moving the selection.
-  const rows = options.map((option) => option.id || option.label)
-
   useLayoutEffect(() => {
     current.current?.scrollIntoView({ block: 'nearest' })
-    const move = moving.current
-    if (!move) return
-    if (rows[selected] !== move.destination && rows.includes(move.destination)) return
-    moving.current = null
-    if (rows[selected] !== move.destination || move.latest === move.destination) return
-    const next = rows.indexOf(move.latest)
-    if (next >= 0 && !options[next].disabled) choose(next)
   }, [panel])
-
-  function choose(index: number) {
-    if (!options[selected]) return
-    if (choosePermission) return choosePermission(index)
-    const destination = rows[index]
-    if (moving.current) {
-      moving.current.latest = destination
-      return
-    }
-    if (selected === index) return
-    moving.current = { destination, latest: destination }
-    const horizontal = options.length === 2 && options[0].id === 'yes' && options[1].id === 'no'
-    const step = index > selected ? 1 : -1
-    const key = horizontal ? (step > 0 ? 'right' : 'left') : step > 0 ? 'down' : 'up'
-    // NOTE: Move the host selection only. Confirmation is a separate Enter.
-    for (let i = selected + step; i !== index + step; i += step) {
-      if (!options[i].disabled) press(key)
-    }
-  }
 
   return (
     <section className="panel" aria-label={panel.title}>
@@ -281,7 +376,7 @@ export function Workspace({ host, view, send }: { host: string; view: View; send
   const { screen, panel } = view
   const modal = !!panel.id && screen.focus !== 'chat'
   const followLatest = useRef<() => void>(null)
-  const keys = usePanelKeys(panel, send)
+  const keys = usePanelKeys(view, send)
   const press = useCallback<Press>(
     (key, mods) => keys.send({ kind: 'key', payload: { key, ...mods } }),
     [keys.send],
@@ -374,7 +469,7 @@ export function Workspace({ host, view, send }: { host: string; view: View; send
             key={`${screen.session_id}:${panel.id}:${panel.request_id ?? ''}`}
             panel={panel}
             press={press}
-            choosePermission={keys.choose}
+            choose={keys.choose}
           />
         ) : (
           <Chat key={screen.session_id} ref={followLatest} view={view} wheel={wheel} />

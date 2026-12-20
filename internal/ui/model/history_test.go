@@ -42,26 +42,63 @@ func TestPromptHistoryIgnoresLateLoads(t *testing.T) {
 	latest := m.loadPromptHistory()().(promptHistoryLoadedMsg)
 	require.Equal(t, "s1", latest.sessionID)
 	m.applyPromptHistory(latest)
-	require.Equal(t, []string{"!pwd"}, m.promptHistory.messages)
+	require.Equal(t, []editorText{{text: "pwd", shell: true}}, m.promptHistory.messages)
 	m.promptHistory.index = 0
-	m.promptHistory.draft = "keep"
+	m.promptHistory.draft = editorText{text: "keep"}
 	for _, stale := range []promptHistoryLoadedMsg{prior, other, old, {sessionID: "s2", gen: latest.gen}} {
 		m.applyPromptHistory(stale)
-		require.Equal(t, []string{"!pwd"}, m.promptHistory.messages)
+		require.Equal(t, []editorText{{text: "pwd", shell: true}}, m.promptHistory.messages)
 		require.Equal(t, 0, m.promptHistory.index)
-		require.Equal(t, "keep", m.promptHistory.draft)
+		require.Equal(t, "keep", m.promptHistory.draft.text)
 	}
 	m.session = nil
 	m.loadPromptHistory()
 	require.Empty(t, m.promptHistory.messages, "session history must not leak onto the landing page")
 }
 
-func TestHistoryBangCommandStripsPrefixWhileAlreadyInBangMode(t *testing.T) {
+func TestShellHistoryRefreshKeepsNavigationAndDraft(t *testing.T) {
+	t.Parallel()
+	m, ws := newMockBusyUI(t)
+	warmCaches(m, false)
+	ws.EXPECT().ListUserMessages(gomock.Any(), "s1").Return([]message.Message{
+		{Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "!literal"}}},
+		{Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "older"}}},
+	}, nil)
+	m.Update(m.loadPromptHistory()())
+	m.enqueueShellCommand("pwd", false)
+	m.setEditorText(editorText{text: "!unsent"})
+	m.textarea.MoveToBegin()
+	m.handleKeyPressMsg(keyMsg("up"))
+	require.Equal(t, editorText{text: "!literal"}, m.currentEditorText())
+
+	ws.EXPECT().ListUserMessages(gomock.Any(), "s1").Return([]message.Message{{
+		Role: message.User, Parts: []message.ContentPart{message.ShellCommand{Command: "pwd"}},
+	}}, nil)
+	q := m.bangQueues["s1"]
+	for _, cmd := range m.handleShellResult(shellResultMsg{SessionID: "s1", PendingID: q.pending.ID()}) {
+		if cmd != nil {
+			if msg, ok := cmd().(promptHistoryLoadedMsg); ok {
+				m.Update(msg)
+			}
+		}
+	}
+	require.True(t, m.historyPrev())
+	require.Equal(t, "older", m.textarea.Value())
+	require.Equal(t, editorText{text: "!unsent"}, m.captureDraft().editorText)
+	m.handleKeyPressMsg(keyMsg("esc"))
+	require.Equal(t, editorText{text: "!unsent"}, m.currentEditorText())
+	require.True(t, m.historyPrev())
+	require.Equal(t, editorText{text: "pwd", shell: true}, m.currentEditorText())
+	require.True(t, m.historyNext())
+	require.Equal(t, editorText{text: "!unsent"}, m.currentEditorText())
+}
+
+func TestHistoryRecallsConsecutiveShellCommands(t *testing.T) {
 	t.Parallel()
 
 	u := newTestUI()
 	u.com.Workspace = newHistoryTestWorkspace(t)
-	u.promptHistory.messages = []string{"!echo one", "!echo two"}
+	u.promptHistory.messages = []editorText{{text: "echo one", shell: true}, {text: "echo two", shell: true}}
 	u.promptHistory.index = -1
 
 	require.True(t, u.historyPrev())
@@ -87,7 +124,7 @@ func TestHandleHistoryUpDownNavigateWithinWrappedLine(t *testing.T) {
 	u.com.Workspace = newHistoryTestWorkspace(t)
 	u.textarea.SetWidth(20)
 	u.textarea.SetValue(strings.Repeat("word ", 60))
-	u.promptHistory.messages = []string{"previous message"}
+	u.promptHistory.messages = []editorText{{text: "previous message"}}
 	u.promptHistory.index = -1
 
 	require.Greater(t, u.textarea.LineInfo().Height, 2,

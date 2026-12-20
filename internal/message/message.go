@@ -218,10 +218,64 @@ func (s *service) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
+type promptWriteKey struct{}
+
+type promptWrite struct {
+	withReminders bool
+	tx            *sql.Tx
+	store         *service
+	messages      []Message
+}
+
+func (b *promptWrite) queries(ctx context.Context, s *service) (db.Querier, error) {
+	if !b.withReminders {
+		return s.q, nil
+	}
+	if b.tx == nil {
+		tx, err := db.BeginTx(ctx, s.q)
+		if err != nil {
+			return nil, err
+		}
+		b.tx, b.store = tx, s
+	}
+	return db.New(b.tx), nil
+}
+
+// NOTE: Publish a queued prompt and its reminders only if the prompt commits.
+func WriteQueuedPrompt(ctx context.Context, introduce func(context.Context) error, write func(context.Context) (Message, error)) (Message, error) {
+	batch := &promptWrite{withReminders: introduce != nil}
+	ctx = context.WithValue(ctx, promptWriteKey{}, batch)
+	if introduce != nil {
+		defer func() {
+			if batch.tx != nil {
+				_ = batch.tx.Rollback()
+			}
+		}()
+		if err := introduce(ctx); err != nil {
+			return Message{}, err
+		}
+	}
+	msg, err := write(ctx)
+	if err != nil || batch.tx == nil {
+		return msg, err
+	}
+	if err := batch.tx.Commit(); err != nil {
+		return Message{}, err
+	}
+	for _, row := range batch.messages {
+		batch.store.publishSnapshot(ctx, pubsub.CreatedEvent, row, false)
+	}
+	return msg, nil
+}
+
 func (s *service) Create(ctx context.Context, sessionID string, params CreateMessageParams) (Message, error) {
 	message, err := s.insert(ctx, sessionID, params)
 	if err != nil {
 		return Message{}, err
+	}
+	if batch, ok := ctx.Value(promptWriteKey{}).(*promptWrite); ok && batch.tx != nil {
+		batch.messages = append(batch.messages, message.Clone())
+		return message, nil
 	}
 	// Clone the message before publishing to avoid race conditions with
 	// concurrent modifications to the Parts slice.
@@ -247,7 +301,22 @@ func (s *service) insert(ctx context.Context, sessionID string, params CreateMes
 	if params.IsSummaryMessage {
 		isSummary = 1
 	}
-	dbMessage, err := s.q.CreateMessage(ctx, db.CreateMessageParams{
+	batch, _ := ctx.Value(promptWriteKey{}).(*promptWrite)
+	if batch != nil || params.IsSummaryMessage {
+		// NOTE: Canceling Scan can hide a successful INSERT RETURNING.
+		if err := ctx.Err(); err != nil {
+			return Message{}, err
+		}
+		ctx = context.WithoutCancel(ctx)
+	}
+	q := s.q
+	if batch != nil {
+		q, err = batch.queries(ctx, s)
+		if err != nil {
+			return Message{}, err
+		}
+	}
+	dbMessage, err := q.CreateMessage(ctx, db.CreateMessageParams{
 		ID:               uuid.New().String(),
 		SessionID:        sessionID,
 		Role:             string(params.Role),

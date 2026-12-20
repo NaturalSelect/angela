@@ -179,6 +179,8 @@ type UI struct {
 	session *session.Session
 
 	pendingSessionInputs []sessionInput
+	interruptedInputs    []sessionInput
+	sessionCreateGen     uint64
 	promptDispatch       agent.DispatchOrder
 
 	// sessionStack holds the levels drilled down from, root first. session
@@ -353,9 +355,10 @@ type UI struct {
 
 	// Prompt history for up/down navigation through previous messages.
 	promptHistory struct {
-		messages []string
+		messages []editorText
+		browsing []editorText
 		index    int
-		draft    string
+		draft    editorText
 	}
 }
 
@@ -894,7 +897,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 	case promptFailedMsg:
-		if !errors.Is(msg.err, context.Canceled) {
+		if msg.err != nil && !errors.Is(msg.err, context.Canceled) {
 			cmds = append(cmds, util.ReportError(msg.err))
 		}
 		if msg.sessionID == m.currentSessionID() {
@@ -905,11 +908,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.invalidateBusyCaches()
 		m.invalidatePromptQueue()
 		cmds = append(cmds, m.dispatchBusyRefresh(), m.dispatchPromptQueueRefresh())
-	case agentRunFailedMsg:
-		cmds = append(cmds, util.ReportError(msg.err))
-		if cmd := m.restoreQueueOnAgentError(msg.sessionID); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
 	case queuedPromptsTakenMsg:
 		if cmd := m.applyQueuedPromptsTaken(msg); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -1158,9 +1156,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case openEditorMsg:
 		prevHeight := m.textarea.Height()
-		m.textarea.SetValue(msg.Text)
-		m.textarea.MoveToEnd()
-		m.syncBangModeFromTextarea()
+		edited := editorText{text: msg.Text}
+		if !m.currentEditorText().hasLiteralBang() {
+			edited.text, edited.shell = strings.CutPrefix(msg.Text, "!")
+		}
+		m.historyReset()
+		m.setEditorText(edited)
 		cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
 	case shellStreamMsg:
 		cmds = append(cmds, m.handleShellStream(msg)...)
@@ -2153,12 +2154,15 @@ func (m *UI) newSession() tea.Cmd {
 	m.invalidatePromptQueue()
 	m.historyReset()
 	agenttools.ResetCache()
+	inputs := m.interruptedInputs
+	m.interruptedInputs = nil
 	return tea.Batch(
 		func() tea.Msg {
 			m.com.Workspace.LSPStopAll(context.Background())
 			return nil
 		},
 		m.loadPromptHistory(),
+		m.restoreLandingInputs(inputs),
 		m.reportCurrentSession(""),
 	)
 }

@@ -192,12 +192,6 @@ type promptQueueMsg struct {
 // be re-fetched.
 type agentRunSubmittedMsg struct{}
 
-// NOTE: Manual compaction has no prompt dispatch slot for recovery.
-type agentRunFailedMsg struct {
-	sessionID string
-	err       error
-}
-
 // queuedPromptsTakenMsg carries the result of taking a session's queued
 // prompts off the Update goroutine, either after its turn failed or when
 // the user pressed esc.

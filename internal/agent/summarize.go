@@ -31,7 +31,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, compact 
 // when nothing was queued. That run belongs to its own caller unless it
 // is the resume of the turn that asked for the compaction, so a caller
 // adopts the result only when it queued that resume itself.
-func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string, compact resolvedAgent, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error, owner *activeCancel) (*fantasy.AgentResult, error) {
+func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string, compact resolvedAgent, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error, owner *activeCancel) (result *fantasy.AgentResult, retErr error) {
 	if !compact.Available() {
 		if compact.Err != nil {
 			return nil, fmt.Errorf("compact agent unavailable: %w", compact.Err)
@@ -49,6 +49,7 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 		}
 		owner = a.registerTurn(ctx, sessionID)
 		unlock()
+		signalDispatched(ctx, sessionID)
 		defer a.releaseWithoutHandoff(sessionID, owner)
 		defer owner.cancel()
 	}
@@ -78,7 +79,9 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	a.skillIndex(compact, opts).prepare(aiMsgs)
 
 	defer func() {
-		if flushErr := a.messages.FlushAll(ctx); flushErr != nil {
+		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if flushErr := a.messages.FlushAll(flushCtx); flushErr != nil {
 			slog.Error("Failed to flush pending message updates after summarize", "error", flushErr)
 		}
 	}()
@@ -105,6 +108,16 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	if err != nil {
 		return nil, err
 	}
+
+	// NOTE: Cancellation can also interrupt a retry or the final message update.
+	finished := false
+	defer func() {
+		if !finished && errors.Is(retErr, context.Canceled) {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			retErr = errors.Join(retErr, a.messages.Delete(cleanupCtx, summaryMessage.ID))
+		}
+	}()
 
 	summaryPromptText := buildSummaryPrompt(currentSession.Todos)
 	if a.runningBackgroundAgents != nil {
@@ -195,18 +208,8 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	for attempt := 1; ; attempt++ {
 		resp, err = agent.Stream(withModelSession(genCtx, sessionID), streamCall)
 		if err != nil {
-			isCancelErr := errors.Is(err, context.Canceled)
-			if isCancelErr {
-				// User cancelled summarize we need to remove the summary
-				// message. Return the cancellation itself (joined with any
-				// delete failure) rather than swallowing it as success:
-				// the caller (Run, for the auto-compaction path) needs a
-				// non-nil, context.Canceled-wrapping error so it (a) drops
-				// the internal resume entry instead of treating it as
-				// still pending, and (b) reports this turn's RunComplete
-				// as cancelled instead of a silent success.
-				deleteErr := a.messages.Delete(ctx, summaryMessage.ID)
-				return nil, errors.Join(context.Canceled, deleteErr)
+			if errors.Is(err, context.Canceled) {
+				return nil, err
 			}
 			// Mark the summary message as finished with an error so the UI
 			// stops spinning.
@@ -281,6 +284,8 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	if err != nil {
 		return nil, err
 	}
+
+	finished = true
 
 	// NOTE: The row read before the stream is stale by now, and Save writes
 	// the whole row back. Re-read it so cost added meanwhile, such as a

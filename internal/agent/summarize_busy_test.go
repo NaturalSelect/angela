@@ -2,16 +2,20 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/fantasy"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 func summarizeTestAgent(t *testing.T, model *gatedStreamModel) (*sessionAgent, fakeEnv, Model) {
@@ -75,10 +79,82 @@ func TestSummarizeRefusesWhileATurnIsActive(t *testing.T) {
 	}
 
 	compact := resolvedAgent{Model: resolvedModel, SystemPrompt: "summarize"}
-	require.ErrorIs(t, sa.Summarize(t.Context(), sess.ID, compact, nil, nil), ErrSessionBusy)
+	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "queued for main"})
+	require.NoError(t, err)
+	var order DispatchOrder
+	slot := order.Reserve(sess.ID)
+	defer slot.Release()
+	require.ErrorIs(t, sa.Summarize(slot.Wait(t.Context()), sess.ID, compact, nil, nil), ErrSessionBusy)
+	require.False(t, slot.Registered())
+	require.Empty(t, slot.UnsavedPrompts())
+	require.Equal(t, []message.QueuedPrompt{{Prompt: "queued for main"}}, sa.TakeQueuedPrompts(sess.ID))
 
 	close(turn.gate)
 	require.NoError(t, <-mainDone)
+}
+
+type cancelSummaryOnFinish struct {
+	message.Service
+	cancel context.CancelFunc
+}
+
+func (m cancelSummaryOnFinish) Update(ctx context.Context, msg message.Message) error {
+	if msg.IsSummaryMessage && msg.FinishPart() != nil {
+		m.cancel()
+		return ctx.Err()
+	}
+	return m.Service.Update(ctx, msg)
+}
+
+func TestSummarizeCancelOnFinalUpdate(t *testing.T) {
+	t.Parallel()
+	sa, env := summarizeGomockEnv(t)
+	id := seedSession(t, sa, env)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sa.messages = cancelSummaryOnFinish{env.messages, cancel}
+	compact := resolvedAgent{Model: Model{Model: &finishStreamModel{text: "<summary>done</summary>"}}, SystemPrompt: "summarize"}
+	require.ErrorIs(t, sa.Summarize(ctx, id, compact, nil, nil), context.Canceled)
+	msgs, err := env.messages.List(t.Context(), id)
+	require.NoError(t, err)
+	require.NotEmpty(t, msgs)
+	for _, msg := range msgs {
+		require.False(t, msg.IsSummaryMessage)
+	}
+}
+
+func TestSummarizeDispatchScopesRecoveryToEachOwner(t *testing.T) {
+	t.Parallel()
+	sa, env := summarizeGomockEnv(t)
+	id := seedSession(t, sa, env)
+	var order DispatchOrder
+	failSummary := func(prompt string) DispatchSlot {
+		t.Helper()
+		owner := order.Reserve(id)
+		defer owner.Release()
+		followUp := order.Reserve(id)
+		defer followUp.Release()
+		failure := errors.New("summary failed")
+		model := newMockLanguageModel(t)
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
+			require.True(t, owner.Registered())
+			_, err := sa.Run(followUp.Wait(t.Context()), SessionAgentCall{SessionID: id, Prompt: prompt})
+			require.NoError(t, err)
+			require.True(t, followUp.Registered())
+			require.Equal(t, 1, sa.QueuedPrompts(id))
+			return nil, failure
+		})
+		compact := resolvedAgent{Model: Model{Model: model}, SystemPrompt: "summarize"}
+		require.ErrorIs(t, sa.Summarize(owner.Wait(t.Context()), id, compact, nil, nil), failure)
+		require.False(t, sa.IsSessionBusy(id))
+		require.Zero(t, sa.QueuedPrompts(id))
+		return owner
+	}
+
+	first := failSummary("first")
+	later := failSummary("later")
+	require.Equal(t, []message.QueuedPrompt{{Prompt: "first"}}, first.UnsavedPrompts())
+	require.Equal(t, []message.QueuedPrompt{{Prompt: "later"}}, later.UnsavedPrompts())
 }
 
 // TestConcurrentSummarizeElectsOneWinner covers the window the busy

@@ -63,7 +63,8 @@ const (
 
 // Overlay manages multiple dialogs as an overlay.
 type Overlay struct {
-	dialogs []Dialog
+	dialogs       []Dialog
+	remoteRequest string
 
 	// Grace period state for the front dialog. Only active when the
 	// dialog was opened via OpenDialogWithGrace.
@@ -81,7 +82,8 @@ type Overlay struct {
 // NewOverlay creates a new [Overlay] instance.
 func NewOverlay(dialogs ...Dialog) *Overlay {
 	return &Overlay{
-		dialogs: dialogs,
+		dialogs:       dialogs,
+		remoteRequest: newRemoteRequest(),
 	}
 }
 
@@ -103,6 +105,7 @@ func (d *Overlay) ContainsDialog(dialogID string) bool {
 // OpenDialog opens a new dialog to the stack.
 func (d *Overlay) OpenDialog(dialog Dialog) {
 	d.dialogs = append(d.dialogs, dialog)
+	d.remoteRequest = newRemoteRequest()
 	d.graceOpenedAt = time.Time{}
 	d.graceLastInputAt = time.Time{}
 }
@@ -119,12 +122,10 @@ func (d *Overlay) OpenDialog(dialog Dialog) {
 // dialog type and rapid successive prompts should not eat keystrokes.
 func (d *Overlay) OpenDialogWithGrace(dialog Dialog) {
 	now := time.Now()
-	d.dialogs = append(d.dialogs, dialog)
+	d.OpenDialog(dialog)
 
 	// Skip grace when reopening the same dialog type immediately.
 	if dialog.ID() == d.lastClosedID && now.Sub(d.lastClosedAt) < reopenGraceWindow {
-		d.graceOpenedAt = time.Time{}
-		d.graceLastInputAt = time.Time{}
 		return
 	}
 
@@ -177,6 +178,7 @@ func (d *Overlay) removeDialog(idx int) {
 	d.dialogs = append(d.dialogs[:idx], d.dialogs[idx+1:]...)
 	// Clear grace state when the front dialog changes.
 	if idx == len(d.dialogs) {
+		d.remoteRequest = newRemoteRequest()
 		d.graceOpenedAt = time.Time{}
 		d.graceLastInputAt = time.Time{}
 	}
@@ -207,6 +209,7 @@ func (d *Overlay) BringToFront(dialogID string) {
 			// Move the dialog to the end of the slice
 			d.dialogs = append(d.dialogs[:i], d.dialogs[i+1:]...)
 			d.dialogs = append(d.dialogs, dialog)
+			d.remoteRequest = newRemoteRequest()
 			return
 		}
 	}

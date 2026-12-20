@@ -91,8 +91,10 @@ nfpms:
     homepage: "https://github.com/NaturalSelect/angela"
     maintainer: "TODO: Your Name <you@example.com>"
     description: "A powerful terminal-based AI assistant for developers, providing intelligent coding assistance directly in your terminal."
-    license: "FSL-1.1-MIT"
+    license: "LicenseRef-MITNC-1.0 AND FSL-1.1-MIT AND MIT"
     contents:
+      - src: ./LICENSE.md
+        dst: '{{ if eq .Format "deb" }}/usr/share/doc/angela/copyright{{ else }}/usr/share/licenses/angela/LICENSE.md{{ end }}'
       - src: ./completions/angela.bash
         dst: '{{ if eq .Format "termux.deb" }}/data/data/com.termux/files/usr{{ end }}/etc/bash_completion.d/angela'
       - src: ./completions/angela.fish

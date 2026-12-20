@@ -743,8 +743,11 @@ To opt out, set `"options": { "disable_metrics": true }`, export
 
 ## License
 
+NaturalSelect's original work in Angela is licensed under **MIT + NO CLAUDE
+(MITNC-1.0)**. This source-available license grants MIT-style permissions
+except to Anthropic and the other parties defined in the license.
+
 Code inherited from [charmbracelet/crush](https://github.com/charmbracelet/crush)
-is [FSL-1.1-MIT](https://github.com/NaturalSelect/angela/raw/main/LICENSE.md);
-original work added since is MIT. See
-[LICENSE.md](https://github.com/NaturalSelect/angela/raw/main/LICENSE.md)
-for the exact split.
+remains under FSL-1.1-MIT. Existing contributions from other copyright holders
+and third-party components retain their original licenses. See
+[LICENSE.md](./LICENSE.md) for the full terms and prior MIT notice.

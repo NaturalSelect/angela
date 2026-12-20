@@ -230,13 +230,10 @@ func (v *StackVariants) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, v.keyMap.Select):
 			return v.apply()
 		default:
-			var cmd tea.Cmd
-			v.input, cmd = v.input.Update(msg)
-			v.list.SetFilter(v.input.Value())
-			v.list.ScrollToTop()
-			v.list.SetSelected(0)
-			return ActionCmd{cmd}
+			return ActionCmd{updatePickerFilter(&v.input, v.list, msg)}
 		}
+	case tea.PasteMsg:
+		return ActionCmd{updatePickerFilter(&v.input, v.list, msg)}
 	}
 	return nil
 }

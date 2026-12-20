@@ -19,6 +19,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/lipgloss/v2"
+	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	agenttools "github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
@@ -117,6 +118,7 @@ type openEditorMsg struct {
 }
 
 type shellResultMsg struct {
+	SessionID string
 	PendingID string // ID of the pending ShellItem to update.
 	Command   string
 	Output    string
@@ -126,6 +128,7 @@ type shellResultMsg struct {
 
 // shellStreamMsg carries incremental output from a streaming shell command.
 type shellStreamMsg struct {
+	SessionID string
 	PendingID string
 	Chunk     string
 	streamCh  <-chan string // unexported; used to continue draining
@@ -133,7 +136,7 @@ type shellStreamMsg struct {
 
 type (
 	// cancelTimerExpiredMsg is sent when the cancel timer expires.
-	cancelTimerExpiredMsg struct{}
+	cancelTimerExpiredMsg struct{ sessionID string }
 	// userCommandsLoadedMsg is sent when user commands are loaded.
 
 	userCommandsLoadedMsg struct {
@@ -175,6 +178,7 @@ type UI struct {
 	session *session.Session
 
 	pendingSessionInputs []sessionInput
+	promptDispatch       agent.DispatchOrder
 
 	// sessionStack holds the levels drilled down from, root first. session
 	// is always the level in view, so everything reading it — the pubsub
@@ -961,6 +965,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case pubsub.Event[session.Session]:
 		if msg.Type == pubsub.DeletedEvent {
+			if q := m.bangQueues[msg.Payload.ID]; q != nil {
+				q.cancel()
+				delete(m.bangQueues, msg.Payload.ID)
+			}
 			if m.session != nil && m.session.ID == msg.Payload.ID {
 				if cmd := m.newSession(); cmd != nil {
 					cmds = append(cmds, cmd)
@@ -1031,7 +1039,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case pubsub.Event[question.Notification]:
 		m.handleQuestionNotification(msg.Payload)
 	case cancelTimerExpiredMsg:
-		m.isCanceling = false
+		if msg.sessionID == m.currentSessionID() {
+			m.isCanceling = false
+		}
 	case tea.TerminalVersionMsg:
 		cmds = append(cmds, m.handleTerminalVersion(msg)...)
 	case tea.WindowSizeMsg:
@@ -1126,6 +1136,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.KeyPressMsg:
+		if m.control.applying != nil && isCommittedText(msg) {
+			return m, m.handleCommittedText(msg.Text)
+		}
 		if cmd := m.handleKeyPressMsg(msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -1195,7 +1208,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case util.ClearStatusMsg:
 		m.status.ClearInfoMsg()
 	case completions.CompletionItemsLoadedMsg:
-		if m.completionsOpen {
+		if m.completionsOpen && m.completionsTrigger == "#" {
 			m.completions.SetItems(msg.Files, msg.Resources)
 		}
 	case uv.KittyGraphicsEvent:
@@ -1640,6 +1653,40 @@ func substituteArgs(content string, args map[string]string) string {
 	return content
 }
 
+func (m *UI) editDraft(msg tea.Msg, before string, justOpened bool) tea.Cmd {
+	if m.detailsOpen {
+		m.detailsOpen = false
+		m.updateLayoutAndSize()
+	}
+	cmd := m.updateTextarea(msg)
+	value := m.textarea.Value()
+	trimmed := strings.TrimLeftFunc(value, unicode.IsSpace)
+	if !m.bangMode && strings.HasPrefix(trimmed, "!") && !strings.HasPrefix(strings.TrimLeftFunc(before, unicode.IsSpace), "!") {
+		m.bangMode = true
+		m.bangWasEmpty = strings.TrimSpace(before) == ""
+		col := m.textarea.Column()
+		stripped := trimmed[1:]
+		m.textarea.SetValue(stripped)
+		m.textarea.SetCursorColumn(max(0, col-(len(value)-len(stripped))))
+		m.setEditorPrompt(m.permissionModeCached())
+	} else if m.bangMode && (value != "" || before != "") {
+		m.bangWasEmpty = value == ""
+	}
+	m.updateHistoryDraft(before)
+
+	if m.completionsOpen && !justOpened {
+		key, _ := msg.(tea.KeyPressMsg)
+		query, ok := strings.CutPrefix(m.textareaWord(), m.completionsTrigger)
+		if len(m.textarea.Value()) <= m.completionsStartIndex || key.Code == tea.KeySpace || !ok {
+			m.closeCompletions()
+		} else {
+			m.completionsQuery = query
+			m.completions.Filter(query)
+		}
+	}
+	return cmd
+}
+
 func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	// NOTE: Both the editor and dialog inputs can read the host clipboard.
 	if m.control.applying != nil && m.remotePasteKey(msg) {
@@ -1897,68 +1944,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					}
 				}
 
-				// remove the details if they are open when user starts typing
-				if m.detailsOpen {
-					m.detailsOpen = false
-					m.updateLayoutAndSize()
-				}
-
-				prevHeight := m.textarea.Height()
-				cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
-
-				// Bang mode: enter when "!" is typed at the start of the
-				// prompt, optionally preceded by whitespace (either on an
-				// empty/whitespace-only prompt or prepended to existing text).
-				// Exit on backspace clearing the last character.
-				newVal := m.textarea.Value()
-				trimmedNew := strings.TrimLeftFunc(newVal, unicode.IsSpace)
-				trimmedCur := strings.TrimLeftFunc(curValue, unicode.IsSpace)
-				if !m.bangMode && strings.HasPrefix(trimmedNew, "!") && !strings.HasPrefix(trimmedCur, "!") {
-					m.bangMode = true
-					m.bangWasEmpty = len(strings.TrimSpace(curValue)) == 0
-					// Strip leading whitespace and the "!" from the textarea
-					// while preserving the cursor position relative to the
-					// command text.
-					col := m.textarea.Column()
-					line := m.textarea.Line()
-					stripped := trimmedNew[1:]
-					m.textarea.SetValue(stripped)
-					m.textarea.SetCursorColumn(max(0, col-(len(newVal)-len(stripped))))
-					_ = line // cursor line doesn't change; prefix removed
-					m.setEditorPrompt(m.permissionModeCached())
-				} else if m.bangMode && newVal == "" && curValue != "" {
-					// Just cleared last character; mark empty, stay in bang mode.
-					m.bangWasEmpty = true
-				} else if m.bangMode && newVal != "" {
-					m.bangWasEmpty = false
-				}
-
-				// Any text modification becomes the current draft.
-				m.updateHistoryDraft(curValue)
-
-				// After updating textarea, check if we need to filter completions.
-				// The keystroke that opened the popup carries no query yet.
-				if m.completionsOpen && !justOpened {
-					newValue := m.textarea.Value()
-					newIdx := len(newValue)
-
-					// Close completions if cursor moved before start.
-					if newIdx <= m.completionsStartIndex {
-						m.closeCompletions()
-					} else if msg.String() == "space" {
-						// Close on space.
-						m.closeCompletions()
-					} else {
-						// Extract current word and filter.
-						word := m.textareaWord()
-						if strings.HasPrefix(word, m.completionsTrigger) {
-							m.completionsQuery = word[len(m.completionsTrigger):]
-							m.completions.Filter(m.completionsQuery)
-						} else if m.completionsOpen {
-							m.closeCompletions()
-						}
-					}
-				}
+				cmds = append(cmds, m.editDraft(msg, curValue, justOpened))
 			}
 		case uiFocusMain:
 			switch {
@@ -2059,16 +2045,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	return tea.Sequence(cmds...)
 }
 
-// isAgentBusy returns true if the agent coordinator exists and is currently
-// busy processing a request. It only reads the memoized state (it runs in
-// per-message paths like the textarea placeholder, where a workspace probe
-// would block on every keystroke); the
-// value is refreshed off-thread, see workspace_cache.go.
+// NOTE: Use the cache here to avoid a workspace probe on every key.
 func (m *UI) isAgentBusy() bool {
-	if m.bangCancel != nil {
-		return true
-	}
-	return m.agentBusyCache.val
+	return len(m.bangQueues) > 0 || m.agentBusyCache.val
 }
 
 // isSessionBusy reports whether the session on screen has a turn running.
@@ -2077,10 +2056,7 @@ func (m *UI) isAgentBusy() bool {
 // branch itself read as working once its own turn has stopped. Like
 // isAgentBusy it only reads the memoized state.
 func (m *UI) isSessionBusy() bool {
-	if m.shellForCurrentSession() {
-		return true
-	}
-	return m.sessionBusyCache.val
+	return m.bangQueues[m.currentSessionID()] != nil || m.sessionBusyCache.val
 }
 
 // hasSession returns true if there is an active session with a valid ID.
@@ -2148,6 +2124,7 @@ func (m *UI) newSession() tea.Cmd {
 	}
 
 	m.session = nil
+	m.isCanceling = false
 	m.transcript = transcriptWindow{}
 	m.sessionFiles = nil
 	m.sessionFileReads = nil

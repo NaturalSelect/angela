@@ -68,7 +68,19 @@ func (p *filterPicker[T]) setItems(items []T, selected int) {
 	p.list.ScrollToSelected()
 }
 
+func updatePickerFilter(input *textinput.Model, rows *list.FilterableList, msg tea.Msg) tea.Cmd {
+	var cmd tea.Cmd
+	*input, cmd = input.Update(msg)
+	rows.SetFilter(input.Value())
+	rows.ScrollToTop()
+	rows.SetSelected(0)
+	return cmd
+}
+
 func (p *filterPicker[T]) HandleMsg(msg tea.Msg) Action {
+	if _, ok := msg.(tea.PasteMsg); ok {
+		return ActionCmd{updatePickerFilter(&p.input, p.list, msg)}
+	}
 	press, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return nil
@@ -97,12 +109,7 @@ func (p *filterPicker[T]) HandleMsg(msg tea.Msg) Action {
 			return p.confirm(item)
 		}
 	default:
-		var cmd tea.Cmd
-		p.input, cmd = p.input.Update(press)
-		p.list.SetFilter(p.input.Value())
-		p.list.ScrollToTop()
-		p.list.SetSelected(0)
-		return ActionCmd{cmd}
+		return ActionCmd{updatePickerFilter(&p.input, p.list, press)}
 	}
 	return nil
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/ui/completions"
@@ -614,6 +615,29 @@ func TestLandingInputStartsSession(t *testing.T) {
 		return m, ws
 	}
 
+	t.Run("pending prompts precede the first prompt after activation", func(t *testing.T) {
+		t.Parallel()
+		m, ws := landing(t)
+		ws.EXPECT().CreateSession(gomock.Any(), "New Session").Return(session.Session{ID: "new"}, nil)
+		ws.EXPECT().SetCurrentSession(gomock.Any(), "new").Return(nil)
+		ws.EXPECT().ListUserMessages(gomock.Any(), "new").Return(nil, nil)
+		att := message.Attachment{FileName: "note.txt", Content: []byte("test")}
+		failed := errors.New("preparation failed")
+		gomock.InOrder(
+			ws.EXPECT().AgentRun(gomock.Any(), "new", "first").Return(nil),
+			ws.EXPECT().AgentRun(gomock.Any(), "new", "second", att).Return(failed),
+			ws.EXPECT().AgentRun(gomock.Any(), "new", "third").Return(nil),
+			ws.EXPECT().AgentRun(gomock.Any(), "new", "fourth").Return(nil),
+		)
+		create := m.submitInput(sessionInput{prompt: "first"})
+		require.Nil(t, m.submitInput(sessionInput{prompt: "second", attachments: []message.Attachment{att}}))
+		require.Nil(t, m.submitInput(sessionInput{prompt: "third"}))
+		_, pending := m.Update(create())
+		last := m.submitInput(sessionInput{prompt: "fourth"})
+		msgs := runInputBatch(tea.Batch(last, pending))
+		require.Contains(t, msgs, agentRunFailedMsg{sessionID: "new", err: failed})
+	})
+
 	t.Run("only the opening shell command requests a title", func(t *testing.T) {
 		t.Parallel()
 		m, ws := landing(t)
@@ -748,22 +772,120 @@ func TestLandingInputStartsSession(t *testing.T) {
 		require.False(t, m.isSessionBusy())
 	})
 
-	t.Run("a session switch cannot redirect queued shells or their output", func(t *testing.T) {
+	t.Run("sessions start independently and advance their own shells in order", func(t *testing.T) {
+		t.Parallel()
+		m, ws, firstCmd := queuedShells(t)
+		ws.EXPECT().ListUserMessages(gomock.Any(), "other").Return(nil, nil).AnyTimes()
+		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
+			Return(workspace.ShellCommandResponse{Output: "old output"}, nil)
+		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "second", gomock.Any(), gomock.Not(nil), false).
+			DoAndReturn(func(ctx context.Context, _, _ string, _ int, progress func(string), _ bool) (workspace.ShellCommandResponse, error) {
+				progress("offscreen chunk")
+				return workspace.ShellCommandResponse{Output: "second output"}, ctx.Err()
+			})
+		for _, command := range []string{"other first", "other second"} {
+			ws.EXPECT().AgentRunShellCommand(gomock.Any(), "other", command, gomock.Any(), gomock.Not(nil), false).
+				Return(workspace.ShellCommandResponse{Output: command}, nil)
+		}
+
+		m.Update(loadSessionMsg{session: &session.Session{ID: "other"}})
+		require.False(t, m.isSessionBusy())
+		require.True(t, m.isAgentBusy())
+		otherCmd := m.submitInput(sessionInput{command: "other first"})
+		require.NotNil(t, otherCmd, "the new session must not wait for the old shell")
+		require.True(t, m.isSessionBusy())
+		require.Nil(t, m.submitInput(sessionInput{command: "other second"}))
+		other := oneResult(t, runInputBatch(otherCmd))
+		require.Equal(t, "other first", other.Command)
+
+		first := oneResult(t, runInputBatch(firstCmd))
+		_, secondCmd := m.Update(first)
+		require.NotNil(t, secondCmd, "the old queue must keep moving off screen")
+		msgs := runInputBatch(secondCmd)
+		second := oneResult(t, msgs)
+		require.Equal(t, "second", second.Command)
+		for _, msg := range msgs {
+			if chunk, ok := msg.(shellStreamMsg); ok {
+				m.Update(chunk)
+			}
+		}
+		require.Equal(t, 1, m.chat.Len())
+		require.NotContains(t, m.chat.MessageItem(other.PendingID).Render(80), "offscreen chunk")
+		_, otherCmd = m.Update(other)
+		last := oneResult(t, runInputBatch(otherCmd))
+		require.Equal(t, "other second", last.Command)
+		m.Update(last)
+		require.Equal(t, 2, m.chat.Len())
+		require.False(t, m.isSessionBusy())
+		require.True(t, m.isAgentBusy(), "the first session still has a running shell")
+
+		m.Update(loadSessionMsg{session: &session.Session{ID: "new"}})
+		items, _ := m.buildSessionItems("new", []message.Message{{
+			Role: message.User, Parts: []message.ContentPart{message.ShellCommand{Command: first.Command, Output: first.Output}},
+		}})
+		m.Update(sessionMessagesMsg{sessionID: "new", items: items})
+		require.True(t, m.isSessionBusy())
+		require.Equal(t, 2, m.chat.Len(), "the persisted result and the live shell must both be present")
+		item := m.chat.MessageItem(second.PendingID)
+		require.NotNil(t, item)
+		require.Contains(t, item.Render(80), "offscreen chunk")
+		m.Update(second)
+		require.Contains(t, item.Render(80), "second output")
+		require.Equal(t, 2, m.chat.Len())
+		require.False(t, m.isAgentBusy())
+	})
+
+	t.Run("cancel only stops the visible session and clears its waiting commands", func(t *testing.T) {
+		t.Parallel()
+		m, ws, firstCmd := queuedShells(t)
+		m.agentReady = false
+		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
+			Return(workspace.ShellCommandResponse{}, nil)
+		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "second", gomock.Any(), gomock.Not(nil), false).
+			Return(workspace.ShellCommandResponse{}, nil)
+		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "other", "cancel me", gomock.Any(), gomock.Not(nil), false).
+			Return(workspace.ShellCommandResponse{}, nil)
+
+		m.handleKeyPressMsg(keyMsg("esc"))
+		m.Update(loadSessionMsg{session: &session.Session{ID: "other"}})
+		require.False(t, m.isCanceling, "the first escape belongs to the previous session")
+		otherCmd := m.submitInput(sessionInput{command: "cancel me"})
+		require.NotNil(t, otherCmd)
+		require.Nil(t, m.submitInput(sessionInput{command: "never run"}))
+		m.handleKeyPressMsg(keyMsg("esc"))
+		m.Update(cancelTimerExpiredMsg{sessionID: "new"})
+		require.True(t, m.isCanceling)
+		m.handleKeyPressMsg(keyMsg("esc"))
+		other := oneResult(t, runInputBatch(otherCmd))
+		require.Equal(t, 130, other.ExitCode)
+		m.Update(other)
+		require.False(t, m.isSessionBusy())
+		require.True(t, m.isAgentBusy())
+
+		first := oneResult(t, runInputBatch(firstCmd))
+		require.Zero(t, first.ExitCode)
+		_, next := m.Update(first)
+		require.NotNil(t, next)
+		second := oneResult(t, runInputBatch(next))
+		require.Zero(t, second.ExitCode)
+		m.Update(second)
+		require.Equal(t, 1, m.chat.Len())
+		require.False(t, m.isAgentBusy())
+	})
+
+	t.Run("deleting an offscreen session stops its queue and ignores its late result", func(t *testing.T) {
 		t.Parallel()
 		m, ws, cmd := queuedShells(t)
 		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
-			Return(workspace.ShellCommandResponse{Output: "old output"}, nil)
-		first := oneResult(t, runInputBatch(cmd))
-		m.session = &session.Session{ID: "other"}
-		m.chat.ClearMessages()
-		require.False(t, m.isSessionBusy())
-		require.Nil(t, m.submitInput(sessionInput{command: "other command"}))
-		_, cmd = m.Update(first)
-		require.Equal(t, 1, m.chat.Len())
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "other", "other command", gomock.Any(), gomock.Not(nil), false).
-			Return(workspace.ShellCommandResponse{}, nil)
-		m.Update(oneResult(t, runInputBatch(cmd)))
-		require.False(t, m.isSessionBusy())
+			Return(workspace.ShellCommandResponse{Output: "discard me"}, nil)
+		m.Update(loadSessionMsg{session: &session.Session{ID: "other"}})
+		m.Update(pubsub.Event[session.Session]{Type: pubsub.DeletedEvent, Payload: session.Session{ID: "new"}})
+		require.False(t, m.isAgentBusy())
+		result := oneResult(t, runInputBatch(cmd))
+		require.Equal(t, 130, result.ExitCode)
+		m.Update(result)
+		require.False(t, m.isAgentBusy())
+		require.Zero(t, m.chat.Len())
 	})
 
 	t.Run("creation failure never executes the command", func(t *testing.T) {

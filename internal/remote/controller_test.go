@@ -261,6 +261,8 @@ func TestInputWhitelist(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{
 		`{"kind":"resize"}`, `{"kind":"quit"}`, `{"kind":"snapshot"}`, `{"kind":"key"}`, `{"kind":"env"}`, `{"kind":"focus"}`,
+		`{"kind":"key","payload":{"key":"enter","option_id":"deny"}}`,
+		`{"kind":"paste","payload":{"text":"x","request_id":"test"}}`,
 		`{"kind":"key","payload":{"key":"quit"}}`, `{"kind":"key","payload":{"key":"f64"}}`, `{"kind":"key_release","payload":{"key":"f01"}}`,
 		`{"kind":"key","payload":{"key":"extended"}}`, `{"kind":"key","payload":{"key":"extended","text":"\u001b[A"}}`,
 		`{"kind":"key","payload":{"key":"a","text":"x","no_text":true}}`, `{"kind":"key","payload":{"key":"x","base_code":-1}}`,

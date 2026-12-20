@@ -421,13 +421,13 @@ func RemoteQuestion(form *QuestionForm) remote.Panel {
 }
 
 func remoteChoices(p *remote.Panel, q *choiceList, selected map[int]bool) {
-	p.Selected = q.cursorIdx
+	p.Selected = q.effectiveCursor()
 	choices := q.Request.Choices
 	for i, choice := range choices[:min(len(choices), question.MaxChoices)] {
 		p.Options = append(p.Options, remote.Option{
 			ID: remoteLabel(choice.ID), Label: remoteLabel(choice.Label),
 			Description: remoteLabel(choice.Description),
-			Selected:    selected[i] || (selected == nil && i == q.cursorIdx),
+			Selected:    selected[i] || (selected == nil && i == p.Selected),
 		})
 	}
 	const other = "Something else?"

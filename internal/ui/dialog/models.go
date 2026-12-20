@@ -284,18 +284,24 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 				ReAuthenticate: isEdit,
 			}
 		default:
-			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(msg)
-			value := m.input.Value()
-			m.list.Focus()
-			m.list.SetFilter(value)
-			m.syncCustomItem(value)
-			m.list.SelectFirst()
-			m.list.ScrollToTop()
-			return ActionCmd{cmd}
+			return m.updateFilter(msg)
 		}
+	case tea.PasteMsg:
+		return m.updateFilter(msg)
 	}
 	return nil
+}
+
+func (m *Models) updateFilter(msg tea.Msg) Action {
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	value := m.input.Value()
+	m.list.Focus()
+	m.list.SetFilter(value)
+	m.syncCustomItem(value)
+	m.list.SelectFirst()
+	m.list.ScrollToTop()
+	return ActionCmd{cmd}
 }
 
 // Cursor returns the cursor for the dialog.

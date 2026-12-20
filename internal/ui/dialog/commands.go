@@ -261,7 +261,6 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 				c.setCommandItems(c.selected)
 			}
 		default:
-			var cmd tea.Cmd
 			for _, item := range c.list.FilteredItems() {
 				if item, ok := item.(*CommandItem); ok && item != nil {
 					if msg.String() == item.Shortcut() {
@@ -269,13 +268,10 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 					}
 				}
 			}
-			c.input, cmd = c.input.Update(msg)
-			value := c.input.Value()
-			c.list.SetFilter(value)
-			c.list.ScrollToTop()
-			c.list.SetSelected(0)
-			return ActionCmd{cmd}
+			return ActionCmd{updatePickerFilter(&c.input, c.list, msg)}
 		}
+	case tea.PasteMsg:
+		return ActionCmd{updatePickerFilter(&c.input, c.list, msg)}
 	}
 	return nil
 }

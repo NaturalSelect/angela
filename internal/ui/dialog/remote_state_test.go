@@ -7,6 +7,8 @@ import (
 	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/agent/tools"
@@ -184,6 +186,94 @@ func TestRemotePanelPickers(t *testing.T) {
 	require.Equal(t, "Old title", p.Options[p.Selected].Label)
 }
 
+func TestRemotePickerPaste(t *testing.T) {
+	t.Parallel()
+	sessions, _ := newTestSessionsPage(t, pageOf(twoTestSessions(), true), "s2")
+	subs := newTestSubSessions(t, backgroundSubSessions())
+	subs.HandleMsg(keyDown)
+	subs.HandleMsg(tab())
+	require.True(t, subs.stopFocused)
+	models := newModelsDialog(t, &configWorkspace{cfg: modelsConfig(t)}, nil)
+	models.SetProviders(catalogFor())
+
+	for _, tc := range []struct {
+		dialog Dialog
+		query  string
+		wantID string
+	}{
+		{newTestCommands(t, nil, "", false, nil, nil, nil), "quit", "quit"},
+		{sessions, "First", "s1"},
+		{subs, "login", "plain-run"},
+		{models, "session", modelKey(testProviderID, sessionModelID)},
+		{newTestVariants(t, "high"), "fast", "fast"},
+		{newTestStackVariants(t, "high"), "fast", "fast"},
+		{newTestAgents(t, ""), "review", "reviewer"},
+	} {
+		t.Run(tc.dialog.ID(), func(t *testing.T) {
+			t.Parallel()
+			action, ok := tc.dialog.HandleMsg(tea.PasteMsg{Content: tc.query}).(ActionCmd)
+			require.True(t, ok)
+			p, ok := RemotePanel(tc.dialog)
+			require.True(t, ok)
+			require.Equal(t, tc.query, p.Input)
+			require.Equal(t, utf8.RuneCountInString(tc.query), p.Cursor)
+			var ids []string
+			for _, option := range p.Options {
+				if !option.Disabled {
+					ids = append(ids, option.ID)
+				}
+			}
+			require.Equal(t, []string{tc.wantID}, ids)
+			require.GreaterOrEqual(t, p.Selected, 0)
+			require.Equal(t, tc.wantID, p.Options[p.Selected].ID)
+			switch d := tc.dialog.(type) {
+			case *Session:
+				require.True(t, d.loadingPage)
+				require.NotNil(t, action.Cmd)
+			case *SubSessions:
+				require.False(t, d.stopFocused)
+			}
+		})
+	}
+}
+
+func TestRemotePickerPasteIsNotAShortcut(t *testing.T) {
+	t.Parallel()
+	commands := newTestCommands(t, nil, "", false, nil, nil, nil)
+	require.IsType(t, ActionCmd{}, commands.HandleMsg(tea.PasteMsg{Content: "ctrl+n"}))
+	require.Equal(t, "ctrl+n", commands.input.Value())
+
+	stack := newTestStackVariants(t, "high")
+	stack.HandleMsg(tea.PasteMsg{Content: " "})
+	require.Equal(t, " ", stack.input.Value())
+	require.Equal(t, []string{"high"}, []string(stack.staged))
+
+	sessions, _ := newTestSessions(t, twoTestSessions(), "s1")
+	sessions.HandleMsg(ctrlX())
+	require.Nil(t, sessions.HandleMsg(tea.PasteMsg{Content: "y"}))
+	require.Equal(t, sessionsModeDeleting, sessions.sessionsMode)
+	require.Empty(t, sessions.input.Value())
+}
+
+func TestRemoteSessionRenamePaste(t *testing.T) {
+	t.Parallel()
+	d, ws := newTestSessions(t, twoTestSessions(), "s1")
+	d.HandleMsg(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	d.HandleMsg(keyMsg('!'))
+	d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
+	d.HandleMsg(tea.PasteMsg{Content: "新标题"})
+	p, ok := RemotePanel(d)
+	require.True(t, ok)
+	require.Equal(t, "新标题!", p.Input)
+	require.Equal(t, 3, p.Cursor)
+	require.Empty(t, d.input.Value())
+	require.Len(t, p.Options, 2)
+	action, ok := d.HandleMsg(enterKey).(ActionCmd)
+	require.True(t, ok)
+	action.Cmd()
+	require.Equal(t, map[string]string{"s1": p.Input}, ws.renamed)
+}
+
 func TestRemotePanelSandbox(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
@@ -217,6 +307,101 @@ func TestRemotePanelConfirmations(t *testing.T) {
 	require.Equal(t, "Cancel", p.Options[p.Selected].Label)
 	require.Equal(t, "file.go", p.Fields[0].Value)
 	require.NotContains(t, fmt.Sprint(p), "private")
+}
+
+func remoteChoiceForm(t *testing.T, kind question.Type) *QuestionForm {
+	t.Helper()
+	return newTestQuestionForm(t, question.Request{Questions: []question.Question{{
+		ID: "pick", Type: kind, Text: "Pick",
+		Choices: []question.Choice{{ID: "a", Label: "Alpha"}, {ID: "b", Label: "Beta"}},
+	}}})
+}
+
+func hoverRemoteChoice(t *testing.T, form *QuestionForm, q *choiceList, idx int) {
+	t.Helper()
+	const w, h = 40, 20
+	form.Draw(uv.NewScreenBuffer(w, h), uv.Rect(0, 0, w, h))
+	form.SetHover(choiceHitPos(t, q.choiceCompositor, idx, w, h))
+	require.Equal(t, idx, q.hoveredChoice)
+}
+
+func TestRemoteQuestionHover(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []question.Type{question.TypeSingleChoice, question.TypeMultiChoice} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			form := remoteChoiceForm(t, kind)
+			var answers []question.Answer
+			form.OnAnswer = func(a []question.Answer) { answers = a }
+			var q *choiceList
+			if kind == question.TypeSingleChoice {
+				q = &form.questions[0].(*SingleChoice).choiceList
+			} else {
+				q = &form.questions[0].(*MultiChoice).choiceList
+			}
+			hoverRemoteChoice(t, form, q, 1)
+			p := RemoteQuestion(form)
+			require.Equal(t, 1, p.Selected)
+			require.False(t, p.Options[0].Selected)
+			require.Equal(t, kind == question.TypeSingleChoice, p.Options[1].Selected)
+			require.Zero(t, q.cursorIdx, "projecting a hover must not commit it")
+			require.True(t, q.mouseActive)
+			if kind == question.TypeMultiChoice {
+				form.HandleKey(spaceKey)
+				require.True(t, RemoteQuestion(form).Options[p.Selected].Selected)
+			}
+			done, _ := form.HandleKey(enterKey)
+			require.True(t, done)
+			require.Len(t, answers, 1)
+			require.Equal(t, []string{p.Options[p.Selected].ID}, answers[0].SelectedIDs)
+		})
+	}
+}
+
+func TestRemoteQuestionHoverEndsOnBlur(t *testing.T) {
+	t.Parallel()
+	form := remoteChoiceForm(t, question.TypeSingleChoice)
+	q := &form.questions[0].(*SingleChoice).choiceList
+	hoverRemoteChoice(t, form, q, 1)
+	form.SetFocused(false)
+	require.Equal(t, 0, RemoteQuestion(form).Selected)
+	form.SetFocused(true)
+	done, _ := form.HandleKey(enterKey)
+	require.True(t, done)
+	require.Equal(t, []string{"a"}, form.answers[0].SelectedIDs)
+}
+
+func TestRemoteQuestionHoverWhileEditing(t *testing.T) {
+	t.Parallel()
+	form := remoteChoiceForm(t, question.TypeSingleChoice)
+	q := &form.questions[0].(*SingleChoice).choiceList
+	form.HandleKey(tea.KeyPressMsg{Code: 'n', Mod: tea.ModAlt})
+	form.HandlePaste(tea.PasteMsg{Content: "note"})
+	hoverRemoteChoice(t, form, q, 1)
+	p := RemoteQuestion(form)
+	require.Equal(t, 0, p.Selected)
+	require.True(t, p.Options[0].Selected)
+	require.Equal(t, "note", p.Input)
+	done, _ := form.HandleKey(enterKey)
+	require.False(t, done)
+	require.Equal(t, "note", q.notes["a"])
+
+	hoverRemoteChoice(t, form, q, 2)
+	p = RemoteQuestion(form)
+	require.Equal(t, 2, p.Selected)
+	require.False(t, p.Fields[0].Focused, "hover alone does not focus the fill-in")
+	done, _ = form.HandleKey(enterKey)
+	require.False(t, done)
+	form.HandlePaste(tea.PasteMsg{Content: "custom"})
+	hoverRemoteChoice(t, form, q, 1)
+	p = RemoteQuestion(form)
+	require.Equal(t, 2, p.Selected)
+	require.True(t, p.Fields[0].Focused)
+	require.Equal(t, "custom", p.Input)
+	done, _ = form.HandleKey(enterKey)
+	require.True(t, done)
+	require.Empty(t, form.answers[0].SelectedIDs)
+	require.Equal(t, p.Input, form.answers[0].FillInText)
 }
 
 func TestRemoteQuestionDraftsAndConfirm(t *testing.T) {

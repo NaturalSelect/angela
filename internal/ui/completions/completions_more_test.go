@@ -3,7 +3,10 @@ package completions
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -17,6 +20,34 @@ func threeFileCompletions(t *testing.T) *Completions {
 	c := newTestCompletions()
 	c.SetItems([]FileCompletionValue{{Path: "a.go"}, {Path: "b.go"}, {Path: "c.go"}}, nil)
 	return c
+}
+
+func TestRemotePanelFollowsReversedWindow(t *testing.T) {
+	t.Parallel()
+	c := newTestCompletions()
+	files := make([]FileCompletionValue, maxHeight*2)
+	for i := range files {
+		files[i].Path = strconv.Itoa(i) + ".go"
+	}
+	files[0].Path = "\x1b[31mred\x1b[0m\u202e\n" + strings.Repeat("界", 512)
+	c.SetItems(files, nil)
+	first := c.RemotePanel()
+	require.Len(t, first.Options, maxHeight)
+	require.Equal(t, maxHeight-1, first.Selected)
+	label := first.Options[first.Selected].Label
+	require.True(t, strings.HasPrefix(label, "red界"))
+	require.True(t, utf8.ValidString(label))
+	require.LessOrEqual(t, len(label), 512)
+	for range maxHeight {
+		c.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	}
+	scrolled := c.RemotePanel()
+	require.Len(t, scrolled.Options, maxHeight)
+	require.Equal(t, first.Options[0].ID, scrolled.Options[1].ID)
+	require.Equal(t, 0, scrolled.Selected)
+	require.True(t, scrolled.Options[0].Selected)
+	msg, _ := c.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.Equal(t, scrolled.Options[0].Label, msg.(SelectionMsg[FileCompletionValue]).Value.Path)
 }
 
 func TestUpdate_NotOpenReturnsFalse(t *testing.T) {

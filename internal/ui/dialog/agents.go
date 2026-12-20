@@ -204,13 +204,10 @@ func (a *Agents) HandleMsg(msg tea.Msg) Action {
 			}
 			return a.onSelect(agentItem.agentID)
 		default:
-			var cmd tea.Cmd
-			a.input, cmd = a.input.Update(msg)
-			a.list.SetFilter(a.input.Value())
-			a.list.ScrollToTop()
-			a.list.SetSelected(0)
-			return ActionCmd{cmd}
+			return ActionCmd{updatePickerFilter(&a.input, a.list, msg)}
 		}
+	case tea.PasteMsg:
+		return ActionCmd{updatePickerFilter(&a.input, a.list, msg)}
 	}
 	return nil
 }

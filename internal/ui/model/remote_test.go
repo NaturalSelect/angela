@@ -24,8 +24,10 @@ import (
 	"github.com/NaturalSelect/angela/internal/remote/remotetest"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/common"
+	"github.com/NaturalSelect/angela/internal/ui/completions"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 )
 
@@ -364,6 +366,106 @@ func TestRemoteEventBoundary(t *testing.T) {
 	require.Equal(t, "other", delta.Screen.SessionID)
 	require.Empty(t, delta.Viewport.IDs)
 	require.Equal(t, delta.Screen, r.attach().Screen)
+}
+
+func TestRemoteCompletions(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	m.com.Config().Agents = mentionConfig().Agents
+	m.skillEntries = []skills.CatalogEntry{{Name: "jq", Description: "private"}, {Name: "setup"}}
+	m.textarea.SetValue("ask ")
+	m.textarea.MoveToEnd()
+	r := startControl(t, m)
+	r.attach()
+
+	opened := r.key("@")
+	require.Equal(t, "dialog", opened.Screen.Focus)
+	require.Equal(t, "ask @", opened.Editor.Draft)
+	require.Equal(t, 5, opened.Editor.Column)
+	require.Equal(t, "completions", opened.Panel.ID)
+	require.Equal(t, "deep-research", opened.Panel.Options[opened.Panel.Selected].Label)
+	m.Update(completions.CompletionItemsLoadedMsg{Files: []completions.FileCompletionValue{{Path: "late.go"}}})
+	moved := r.key("up")
+	require.Nil(t, moved.Editor)
+	require.Equal(t, opened.Panel.Selected-1, moved.Panel.Selected)
+	require.Equal(t, "explore", moved.Panel.Options[moved.Panel.Selected].Label)
+	accepted := r.key("enter")
+	require.Empty(t, accepted.Panel.ID)
+	require.Equal(t, "editor", accepted.Screen.Focus)
+	require.Equal(t, "ask @explore ", accepted.Editor.Draft)
+
+	require.Equal(t, "completions", r.key("&").Panel.ID)
+	require.Empty(t, r.key("z").Panel.Options)
+	require.Len(t, r.key("backspace").Panel.Options, 2)
+	filtered := r.key("j").Panel
+	require.Len(t, filtered.Options, 1)
+	require.Equal(t, "jq", filtered.Options[filtered.Selected].Label)
+	require.Empty(t, filtered.Options[0].Description)
+	empty := r.key("z").Panel
+	require.Equal(t, "completions", empty.ID)
+	require.Equal(t, -1, empty.Selected)
+	require.Empty(t, empty.Options)
+	require.Contains(t, empty.Text, "Esc")
+	require.Nil(t, r.key("enter").Editor)
+	require.True(t, m.completionsOpen)
+	closed := r.key("esc")
+	require.Empty(t, closed.Panel.ID)
+	require.Equal(t, "editor", closed.Screen.Focus)
+	require.Equal(t, "ask @explore &jz", m.textarea.Value())
+}
+
+func TestRemoteShellFileCompletions(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	m.bangMode = true
+	r := startControl(t, m)
+	r.attach()
+	loading := r.key("#")
+	require.Equal(t, "dialog", loading.Screen.Focus)
+	require.True(t, loading.Editor.ShellMode)
+	require.Equal(t, "completions", loading.Panel.ID)
+	require.Empty(t, loading.Panel.Options)
+	require.Equal(t, -1, loading.Panel.Selected)
+	require.Equal(t, "editor", r.key("esc").Screen.Focus)
+	r.key("backspace")
+	r.key("#")
+	r.key("m")
+	m.Update(completions.CompletionItemsLoadedMsg{
+		Files:     []completions.FileCompletionValue{{Path: "main.go"}, {Path: "other.go"}},
+		Resources: []completions.ResourceCompletionValue{{MCPName: "docs", Title: "Manual", URI: "private"}},
+	})
+	p := r.receive("result").Panel
+	require.Equal(t, "completions", p.ID)
+	require.Len(t, p.Options, 2)
+	require.ElementsMatch(t, []string{"main.go", "docs/Manual"}, []string{p.Options[0].Label, p.Options[1].Label})
+	require.Equal(t, "editor", r.key("esc").Screen.Focus)
+	require.True(t, m.bangMode)
+	require.Equal(t, "#m", m.textarea.Value())
+}
+
+func TestRemoteCompletionsYieldToOtherFocus(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	m.completionsOpen = true
+	m.completions.SetAgents([]completions.AgentCompletionValue{{ID: "explore"}})
+	m.focus = uiFocusMain
+	p, safe := m.remotePanel()
+	require.True(t, safe)
+	require.Empty(t, p.ID)
+	require.Equal(t, "chat", m.remoteScreen().Focus)
+	m.focus = uiFocusEditor
+	m.activeInline = dialog.NewQuestionForm(m.com.Styles, question.Request{
+		ID: "b1", Questions: []question.Question{{ID: "q", Type: question.TypeFreeText, Text: "Ready?"}},
+	})
+	p, safe = m.remotePanel()
+	require.True(t, safe)
+	require.Equal(t, "question", p.ID)
+	require.Equal(t, "question", m.remoteScreen().Focus)
+	m.dialog.OpenDialog(dialog.NewQuit(m.com))
+	p, safe = m.remotePanel()
+	require.True(t, safe)
+	require.Equal(t, dialog.QuitID, p.ID)
+	require.Equal(t, "dialog", m.remoteScreen().Focus)
 }
 
 func TestRemotePrivateAndRevocation(t *testing.T) {

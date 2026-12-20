@@ -219,10 +219,8 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 		slog.Error("Failed to persist shell command output", "error", err, "command", command)
 	}
 
-	// Generate a title from the shell command if it was the first message.
-	if isFirstMessage && w.app.AgentCoordinator != nil {
-		titleCtx := context.WithoutCancel(ctx)
-		w.app.AgentCoordinator.GenerateTitle(titleCtx, sessionID, "$ "+command)
+	if isFirstMessage {
+		w.app.GenerateShellTitle(sessionID, command)
 	}
 
 	return ShellCommandResponse{

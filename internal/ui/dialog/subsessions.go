@@ -299,14 +299,10 @@ func (s *SubSessions) HandleMsg(msg tea.Msg) Action {
 				s.setStopFocus(!s.stopFocused)
 			}
 		default:
-			s.setStopFocus(false)
-			var cmd tea.Cmd
-			s.input, cmd = s.input.Update(msg)
-			s.list.SetFilter(s.input.Value())
-			s.list.ScrollToTop()
-			s.list.SetSelected(0)
-			return ActionCmd{cmd}
+			return s.updateFilter(msg)
 		}
+	case tea.PasteMsg:
+		return s.updateFilter(msg)
 	case tea.MouseClickMsg:
 		if msg.Button == uv.MouseLeft {
 			return s.click(msg.X, msg.Y)
@@ -315,6 +311,11 @@ func (s *SubSessions) HandleMsg(msg tea.Msg) Action {
 		s.hover(msg.X, msg.Y)
 	}
 	return nil
+}
+
+func (s *SubSessions) updateFilter(msg tea.Msg) Action {
+	s.setStopFocus(false)
+	return ActionCmd{updatePickerFilter(&s.input, s.list, msg)}
 }
 
 // click selects the row under the pointer and ends its agent when the

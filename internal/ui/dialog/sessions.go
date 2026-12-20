@@ -205,13 +205,7 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 				s.sessionsMode = sessionsModeNormal
 				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeNormal, s.sessions...)...)
 			default:
-				item := s.list.SelectedItem()
-				if item == nil {
-					return nil
-				}
-				if sessionItem, ok := item.(*SessionItem); ok {
-					return sessionItem.HandleInput(msg)
-				}
+				return s.handleInput(msg)
 			}
 		default:
 			switch {
@@ -251,14 +245,23 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 					return ActionSelectSession{sessionItem.Session}
 				}
 			default:
-				var cmd tea.Cmd
-				s.input, cmd = s.input.Update(msg)
-				value := s.input.Value()
-				s.list.SetFilter(value)
-				s.list.ScrollToTop()
-				s.list.SetSelected(0)
-				return ActionCmd{tea.Batch(cmd, s.maybeLoadNextPage())}
+				return s.handleInput(msg)
 			}
+		}
+	case tea.PasteMsg:
+		return s.handleInput(msg)
+	}
+	return nil
+}
+
+func (s *Session) handleInput(msg tea.Msg) Action {
+	switch s.sessionsMode {
+	case sessionsModeNormal:
+		cmd := updatePickerFilter(&s.input, s.list, msg)
+		return ActionCmd{tea.Batch(cmd, s.maybeLoadNextPage())}
+	case sessionsModeUpdating:
+		if item := s.selectedSessionItem(); item != nil {
+			return item.HandleInput(msg)
 		}
 	}
 	return nil

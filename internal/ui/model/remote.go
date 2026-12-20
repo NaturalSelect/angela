@@ -102,6 +102,9 @@ func (m *UI) remotePanel() (remote.Panel, bool) {
 		p := dialog.RemoteQuestion(form)
 		return p, p.ID != ""
 	}
+	if m.focus == uiFocusEditor && m.completionsOpen {
+		return m.completions.RemotePanel(), true
+	}
 	return remote.Panel{}, true
 }
 
@@ -121,6 +124,8 @@ func (m *UI) remoteScreen() remote.Screen {
 		s.Focus = "chat"
 	case m.focus == uiFocusEditor && m.activeInline != nil:
 		s.Focus = "question"
+	case m.focus == uiFocusEditor && m.completionsOpen:
+		s.Focus = "dialog"
 	case m.focus == uiFocusEditor:
 		s.Focus = "editor"
 	}

@@ -17,9 +17,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/pubsub"
+	"github.com/NaturalSelect/angela/internal/question"
 	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/completions"
+	"github.com/NaturalSelect/angela/internal/ui/dialog"
 )
 
 func (r *testControl) nativeInput(in remote.Input) tea.Msg {
@@ -183,6 +187,44 @@ func TestRemoteEditorParity(t *testing.T) {
 	require.Equal(t, "输入法\none\ntwo?", m.textarea.Value())
 }
 
+func TestRemotePermissionSelectionGuard(t *testing.T) {
+	t.Parallel()
+	m, ws := remoteUI(t)
+	r := startControl(t, m)
+	req := permission.PermissionRequest{ID: "review", ToolName: "Bash"}
+	m.openPermissionsDialog(req)
+	panel := r.attach().Panel
+	require.Equal(t, "allow", panel.Options[panel.Selected].ID)
+	move := remote.Input{Kind: "key", Payload: remote.Controls{Key: "right", RequestID: req.ID, OptionID: "allow"}}
+	r.apply(move)
+	require.Nil(t, r.receive("key").Panel)
+	deny := remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter", RequestID: req.ID, OptionID: "deny"}}
+	require.Nil(t, r.filter.Filter(m, r.queue(deny)))
+
+	m.dialog.CloseFrontDialog()
+	m.dialog.OpenDialog(dialog.NewPermissions(m.com, ws, req))
+	for _, option := range panel.Options {
+		if option.ID == "deny" {
+			break
+		}
+		move.Payload.OptionID = option.ID
+		r.apply(move)
+		r.receive("key")
+	}
+	require.Nil(t, r.filter.Filter(m, r.queue(move)))
+	stale := r.filter.Filter(m, r.queue(deny))
+	require.NotNil(t, stale)
+	m.dialog.CloseFrontDialog()
+	req.ID = "next"
+	m.dialog.OpenDialog(dialog.NewPermissions(m.com, ws, req))
+	m.Update(stale)
+	require.True(t, m.dialog.HasDialogs())
+	require.Nil(t, r.filter.Filter(m, r.queue(deny)))
+	ws.EXPECT().PermissionGrant(req).Return(true)
+	r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter", RequestID: req.ID, OptionID: "allow"}})
+	require.Empty(t, r.receive("key").Panel.ID)
+}
+
 func TestRemoteEditorShellMode(t *testing.T) {
 	t.Parallel()
 	m, _ := remoteUI(t)
@@ -199,6 +241,51 @@ func TestRemoteEditorShellMode(t *testing.T) {
 	require.False(t, r.key("esc").Editor.ShellMode)
 }
 
+func TestRemoteCommittedTextIsNotAKeyBinding(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	r.key("!")
+	draft := r.key("a").Editor.Draft
+	for _, p := range []remote.Controls{
+		{Key: "extended", Text: "enter"},
+		{Key: "extended", Text: "ctrl+v"},
+		{Key: "extended", Text: "ctrl+c"},
+		{Key: "e", Text: "enter"},
+		{Key: "extended", Text: strings.Repeat("x", pasteColsThreshold+1)},
+	} {
+		r.apply(remote.Input{Kind: "key", Payload: p})
+		draft += p.Text
+		event := r.receive("key")
+		require.Empty(t, event.Input.Text)
+		require.NotNil(t, event.Editor)
+		require.Equal(t, draft, event.Editor.Draft)
+		require.True(t, event.Editor.ShellMode)
+		require.Empty(t, m.pendingSessionInputs)
+		require.False(t, m.dialog.HasDialogs())
+	}
+	r.key("enter")
+	require.Equal(t, []sessionInput{{command: draft}}, m.pendingSessionInputs)
+}
+
+func TestRemoteCommittedTextInPanel(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	r.key("/")
+	commit := remote.Input{Kind: "key", Payload: remote.Controls{Key: "extended", Text: "enter"}}
+	r.apply(commit)
+	require.Equal(t, "enter", r.receive("key").Panel.Input)
+	r.key("esc")
+	m.Update(pubsub.Event[question.Request]{Payload: question.Request{ID: "b1", Questions: []question.Question{{ID: "q", Type: question.TypeFreeText, Text: "Ready?"}}}})
+	require.Equal(t, "Ready?", r.receive("application").Panel.Text)
+	r.apply(commit)
+	require.Equal(t, "enter", r.receive("key").Panel.Input)
+	require.Empty(t, m.textarea.Value())
+}
+
 func TestRemotePasteUsesClientClipboard(t *testing.T) {
 	pinTTLs(t)
 	m, _ := remoteUI(t)
@@ -210,7 +297,6 @@ func TestRemotePasteUsesClientClipboard(t *testing.T) {
 		{Key: "v", Super: true},
 		{Key: "insert", Shift: true},
 		{Key: "м", BaseCode: 'v', Ctrl: true},
-		{Key: "extended", Text: "ctrl+v"},
 	} {
 		require.Nil(t, r.apply(remote.Input{Kind: "key", Payload: p}), "must not schedule a host clipboard read")
 		require.Empty(t, r.receive("key").Input.Text)

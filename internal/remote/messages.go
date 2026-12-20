@@ -57,6 +57,8 @@ const maxPasteBytes = 5 << 20
 
 type Controls struct {
 	Key         string `json:"key,omitempty"`
+	RequestID   string `json:"request_id,omitempty"`
+	OptionID    string `json:"option_id,omitempty"`
 	Text        string `json:"text,omitempty"`
 	NoText      bool   `json:"no_text,omitempty"`
 	BaseCode    rune   `json:"base_code,omitempty"`
@@ -89,6 +91,11 @@ func decodeInput(data []byte) (Input, error) {
 
 func (in Input) valid() bool {
 	p := in.Payload
+	if p.RequestID != "" || p.OptionID != "" {
+		if in.Kind != "key" || p.RequestID == "" || len(p.RequestID) > 512 || len(p.OptionID) > 512 {
+			return false
+		}
+	}
 	hasKey := p.Key != "" || p.Repeat || p.NoText || p.BaseCode != 0 || p.ShiftedCode != 0
 	hasMouse := p.Button != "" || p.X != 0 || p.Y != 0
 	if in.Kind == "paste" {

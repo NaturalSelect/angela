@@ -643,7 +643,7 @@ func TestSendMessageSetsOptimisticBusy(t *testing.T) {
 	ws.EXPECT().AgentReadyErr().Return(nil) // workspace still reports ready
 
 	require.False(t, m.isAgentBusy())
-	cmd := m.sendMessage("hello") // returned cmds (AgentRun etc.) deliberately not run
+	cmd := m.sendMessage("hello")
 	require.NotNil(t, cmd)
 	require.True(t, m.isAgentBusy(),
 		"sendMessage must optimistically mark the agent busy")
@@ -654,11 +654,13 @@ func TestSendMessageSetsOptimisticBusy(t *testing.T) {
 	m.cancelAgent()
 	require.True(t, m.isCanceling, "first esc press must arm cancellation")
 
-	// Second press must actually cancel.
-	ws.EXPECT().AgentTakeQueuedPrompts(gomock.Any()).Return(nil, nil)
-	ws.EXPECT().AgentCancel(gomock.Any())
-	stubBusyProbe(ws, true, false, permission.ModeManual, &workspace.ActiveAgent{})
-	runCmds(m, m.cancelAgent())
+	cancel := m.cancelAgent()
+	gomock.InOrder(
+		ws.EXPECT().AgentRun(gomock.Any(), "s1", "hello").Return(nil),
+		ws.EXPECT().AgentTakeQueuedPrompts("s1").Return(nil, nil),
+		ws.EXPECT().AgentCancel("s1"),
+	)
+	runInputBatch(tea.Batch(cancel, cmd))
 }
 
 // TestCancelAgentClearsQueueFromCachedCount: the queue-clear decision must

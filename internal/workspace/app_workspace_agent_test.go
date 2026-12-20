@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
@@ -474,6 +475,50 @@ func TestAppWorkspace_AgentRunShellCommand(t *testing.T) {
 		resp, err := fx.ws.AgentRunShellCommand(t.Context(), "sess-1", "echo persisted", 80, nil, true)
 		require.NoError(t, err)
 		require.Contains(t, resp.Output, "persisted")
+	})
+
+	t.Run("a blocked title does not delay shell completion", func(t *testing.T) {
+		local := newAWFixture(t)
+		local.ws.store = fx.ws.store
+		local.messages.EXPECT().Create(gomock.Any(), "blocked", gomock.Any()).Return(message.Message{}, nil)
+		started := make(chan context.Context, 1)
+		release := make(chan struct{})
+		defer close(release)
+		local.coord.EXPECT().GenerateTitle(gomock.Any(), "blocked", "$ echo ready").Do(func(ctx context.Context, _, _ string) {
+			started <- ctx
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		returned := make(chan struct{})
+		var resp ShellCommandResponse
+		var err error
+		go func() {
+			defer close(returned)
+			resp, err = local.ws.AgentRunShellCommand(ctx, "blocked", "echo ready", 80, func(string) {}, true)
+		}()
+		var titleCtx context.Context
+		select {
+		case titleCtx = <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("title generation did not start")
+		}
+		select {
+		case <-returned:
+			require.NoError(t, err)
+			require.Zero(t, resp.ExitCode)
+			require.Contains(t, resp.Output, "ready")
+		case <-time.After(5 * time.Second):
+			t.Fatal("shell result waited for title generation")
+		}
+		cancel()
+		require.NoError(t, titleCtx.Err(), "the UI releases the shell context as soon as it gets the result")
+		local.app.ShutdownForTest()
+		require.ErrorIs(t, titleCtx.Err(), context.Canceled)
 	})
 
 	t.Run("streams progress and still persists exactly once after completion", func(t *testing.T) {

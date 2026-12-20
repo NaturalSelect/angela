@@ -786,6 +786,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			call.Accepted.Close()
 		}
 		sessMu.Unlock()
+		signalDispatched(ctx, call.SessionID)
 		return nil, nil
 	}
 
@@ -825,6 +826,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// internal marker no longer applies.
 	call.internal = false
 	sessMu.Unlock()
+	signalDispatched(ctx, call.SessionID)
 
 	defer cancel()
 	// Conditional cleanup: only remove our entry if it hasn't been replaced

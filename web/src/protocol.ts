@@ -88,7 +88,10 @@ export function project(previous: Projection | undefined, event: RemoteEvent): P
 
 export type Modifiers = { ctrl?: boolean; alt?: boolean; shift?: boolean; super?: boolean }
 export type Input =
-  | { kind: 'key' | 'key_release'; payload: Modifiers & { key: string; text?: string; repeat?: boolean } }
+  | {
+      kind: 'key' | 'key_release'
+      payload: Modifiers & { key: string; text?: string; repeat?: boolean; request_id?: string; option_id?: string }
+    }
   | { kind: 'paste'; payload: { text: string } | { png: string } }
   | { kind: 'wheel'; payload: { x: number; y: number; button: 'up' | 'down' } }
 export type Send = (input: Input) => void

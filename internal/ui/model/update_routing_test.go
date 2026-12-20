@@ -1140,29 +1140,36 @@ func TestUpdate_OpenEditorMsg_SetsTextareaValue(t *testing.T) {
 	require.Equal(t, "edited content", m.textarea.Value())
 }
 
+func newRunningShell(t *testing.T) (*UI, *chat.ShellItem) {
+	t.Helper()
+	m, _ := newMockBusyUI(t)
+	warmCaches(m, false)
+	m.enqueueShellCommand("ls", false)
+	q := m.bangQueues[m.currentSessionID()]
+	t.Cleanup(q.cancel)
+	return m, q.pending
+}
+
 func TestUpdate_ShellStreamMsg(t *testing.T) {
 	t.Parallel()
 
 	t.Run("appends output to an existing pending item", func(t *testing.T) {
 		t.Parallel()
-		m, _ := newMockBusyUI(t)
-		item := chat.NewPendingShellItem(m.com.Styles, "ls")
-		m.chat.AppendMessages(item)
-
-		m.Update(shellStreamMsg{PendingID: item.ID(), Chunk: "output chunk"})
-
-		require.NotPanics(t, func() {})
+		m, item := newRunningShell(t)
+		m.Update(shellStreamMsg{SessionID: "s1", PendingID: item.ID(), Chunk: "output chunk"})
+		require.Contains(t, item.Render(80), "output chunk")
 	})
 
 	t.Run("continues draining the stream channel", func(t *testing.T) {
 		t.Parallel()
-		m, _ := newMockBusyUI(t)
+		m, item := newRunningShell(t)
 		ch := make(chan string, 1)
 		ch <- "next"
+		close(ch)
 
-		_, cmd := m.Update(shellStreamMsg{PendingID: "missing", Chunk: "chunk", streamCh: ch})
-
+		_, cmd := m.Update(shellStreamMsg{SessionID: "s1", PendingID: item.ID(), Chunk: "chunk", streamCh: ch})
 		require.NotNil(t, cmd)
+		require.Contains(t, runInputBatch(cmd), shellStreamMsg{SessionID: "s1", PendingID: item.ID(), Chunk: "next", streamCh: ch})
 	})
 }
 
@@ -1171,23 +1178,22 @@ func TestUpdate_ShellResultMsg(t *testing.T) {
 
 	t.Run("completes an existing pending item", func(t *testing.T) {
 		t.Parallel()
-		m, _ := newMockBusyUI(t)
-		item := chat.NewPendingShellItem(m.com.Styles, "ls")
-		m.chat.AppendMessages(item)
-
-		m.Update(shellResultMsg{PendingID: item.ID(), Command: "ls", Output: "done", ExitCode: 0})
-
-		require.NotPanics(t, func() {})
+		m, item := newRunningShell(t)
+		m.Update(shellResultMsg{SessionID: "s1", PendingID: item.ID(), Command: "ls", Output: "done"})
+		require.True(t, item.Finished())
+		require.Contains(t, item.Render(80), "done")
+		require.Equal(t, 1, m.chat.Len())
 	})
 
-	t.Run("creates a new item when nothing was pending", func(t *testing.T) {
+	t.Run("restores the result once if navigation cleared the pending item", func(t *testing.T) {
 		t.Parallel()
-		m, _ := newMockBusyUI(t)
-		before := m.chat.Len()
-
-		m.Update(shellResultMsg{Command: "ls", Output: "done", ExitCode: 0})
-
-		require.Greater(t, m.chat.Len(), before)
+		m, item := newRunningShell(t)
+		m.chat.ClearMessages()
+		result := shellResultMsg{SessionID: "s1", PendingID: item.ID(), Command: "ls", Output: "done"}
+		m.Update(result)
+		m.Update(result)
+		require.Equal(t, 1, m.chat.Len())
+		require.Contains(t, m.chat.MessageItem(item.ID()).Render(80), "done")
 	})
 }
 

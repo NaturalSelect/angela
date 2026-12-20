@@ -145,15 +145,24 @@ func (c *choiceList) moveDown() {
 	}
 }
 
+// NOTE: A focused editor takes keys before the hovered choice.
+func (c *choiceList) effectiveCursor() int {
+	if (c.isFillIn() && c.fillIn.Focused()) || (c.activeNoteKey != "" && c.noteEditor.Focused()) {
+		return c.cursorIdx
+	}
+	if c.mouseActive && c.hoveredChoice >= 0 && c.hoveredChoice < c.itemCount() {
+		return c.hoveredChoice
+	}
+	return c.cursorIdx
+}
+
 // adoptHover moves the cursor onto the hovered item and leaves
 // hover mode. Call it before a non-directional keyboard action that
 // operates on the current cursor (select, toggle, note) so the key
 // acts on the item under the mouse rather than a stale cursor.
 // Arrow keys handle the hover handoff themselves via moveUp/moveDown.
 func (c *choiceList) adoptHover() {
-	if c.mouseActive && c.hoveredChoice >= 0 {
-		c.cursorIdx = c.hoveredChoice
-	}
+	c.cursorIdx = c.effectiveCursor()
 	c.mouseActive = false
 }
 
@@ -431,6 +440,9 @@ func (c *choiceList) heightChanged() bool {
 
 func (c *choiceList) setFocused(focused bool) {
 	c.focused = focused
+	if !focused {
+		c.mouseActive = false
+	}
 }
 
 // setHover updates the hover position and resolves which choice

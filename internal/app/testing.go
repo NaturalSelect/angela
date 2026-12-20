@@ -55,12 +55,7 @@ func NewForTest(ctx context.Context) *App {
 		app.agentNotifications.Subscribe, app.events)
 	setupSubscriber(eventsCtx, app.serviceEventsWG, "run-completions",
 		app.runCompletions.Subscribe, app.events)
-	app.cleanupFuncs = append(app.cleanupFuncs, func(context.Context) error {
-		cancel()
-		app.serviceEventsWG.Wait()
-		app.events.Shutdown()
-		return nil
-	})
+	app.cleanupFuncs = append(app.cleanupFuncs, app.eventCleanup(cancel))
 	return app
 }
 

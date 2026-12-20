@@ -716,6 +716,7 @@ func (m *UI) activateSession(msg loadSessionMsg) []tea.Cmd {
 	// session instead of a stale one.
 	m.invalidateBusyCaches()
 	if switched {
+		m.isCanceling = false
 		// NOTE: Invalidating keeps the value, and the probe for the new
 		// session may be a cycle away. Until it lands the old session's
 		// answer would gate the new transcript's animations.
@@ -773,6 +774,10 @@ func (m *UI) handleSessionMessages(msg sessionMessagesMsg) []tea.Cmd {
 		oldestID:  msg.oldestID,
 		hasOlder:  msg.hasOlder && msg.oldestID != "",
 		outcomes:  msg.outcomes,
+	}
+	// NOTE: A running shell isn't in the persisted transcript yet.
+	if q := m.bangQueues[msg.sessionID]; q != nil {
+		msg.items = append(msg.items, q.pending)
 	}
 	if cmd := m.applySessionItems(msg.items); cmd != nil {
 		cmds = append(cmds, cmd)

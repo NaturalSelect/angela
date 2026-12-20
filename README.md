@@ -383,6 +383,10 @@ without a deployment branch.
   `esc`, `space`, `pgup` or `f1` through `f63`. Prefix keypad names with `kp`,
   as in `kpenter` or `kp7`. Optional `base_code` and `shifted_code` are Unicode
   code points. Set `repeat` for auto-repeat.
+- For permission dialogs, include the current `request_id` and selected
+  `option_id` on each `key` press. Omit `option_id` in the denial reason
+  field. The terminal ignores these keys if the request or selection changed.
+  Wait for the terminal to show the intended option before confirming.
 - Supply actual keyboard `text` for shifted symbols or non-default layouts.
   Use `{"kind":"key","payload":{"key":"extended","text":"你好"}}` for a
   multi-character input method commit. Key text is limited to 1 KiB without

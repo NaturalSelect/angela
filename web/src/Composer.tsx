@@ -19,7 +19,7 @@ const sentinel = '\u200b'
 function activeText({ screen, editor, panel }: View) {
   if (screen.focus === 'chat')
     return { text: '', cursor: 0, hint: 'Browsing chat · Tab to return to the editor' }
-  if (panel.id)
+  if (panel.id && panel.id !== 'completions')
     return {
       text: panel.input ?? '',
       cursor: panel.cursor,
@@ -31,11 +31,18 @@ function activeText({ screen, editor, panel }: View) {
     }
   const lines = editor.draft.split('\n')
   const cursor = lines.slice(0, editor.line).reduce((n, line) => n + [...line].length + 1, editor.column)
-  const hint = editor.shell_mode ? 'Enter a shell command' : 'Message Angela or type / for commands'
+  const hint = panel.id === 'completions'
+    ? 'Type to filter or press Esc to dismiss'
+    : editor.shell_mode ? 'Enter a shell command' : 'Message Angela or type / for commands'
   return { text: editor.draft, cursor, hint }
 }
 
-export function Composer({ view, send, press }: { view: View; send: Send; press: Press }) {
+export function Composer({ view, send, press, selectionPending }: {
+  view: View
+  send: Send
+  press: Press
+  selectionPending: boolean
+}) {
   const { panel, screen } = view
   const field = useRef<HTMLTextAreaElement>(null)
   const caret = useRef<HTMLSpanElement>(null)
@@ -46,8 +53,9 @@ export function Composer({ view, send, press }: { view: View; send: Send; press:
   const { text, cursor, hint } = activeText(view)
   const chars = [...text]
   const editor = screen.focus === 'editor'
-  const shell = editor && view.editor.shell_mode
   const browsing = screen.focus === 'chat'
+  const completing = panel.id === 'completions' && !browsing
+  const shell = (editor || completing) && view.editor.shell_mode
   const { attachment_count: count, attachments = [] } = view.editor
   const imageUnavailable = shell
     ? 'Images can only be attached to messages.'
@@ -76,7 +84,7 @@ export function Composer({ view, send, press }: { view: View; send: Send; press:
   useLayoutEffect(() => {
     if (matchMedia('(pointer: fine)').matches) field.current?.focus({ preventScroll: true })
   }, [])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = field.current!
     const before = (e: InputEvent) => {
       if (e.isComposing || composing.current) return
@@ -136,6 +144,7 @@ export function Composer({ view, send, press }: { view: View; send: Send; press:
         </small>
       )}
       {error && <p role="alert">{error}</p>}
+      {selectionPending && <p role="status">Selection not confirmed. Choose the option again to retry.</p>}
       <div className="capture">
         <div className="draft">
           {chars.slice(0, cursor).join('')}
@@ -153,7 +162,7 @@ export function Composer({ view, send, press }: { view: View; send: Send; press:
           autoCorrect="off"
           autoComplete="off"
           spellCheck={false}
-          enterKeyHint={shell ? 'go' : editor ? 'send' : 'enter'}
+          enterKeyHint={editor ? (shell ? 'go' : 'send') : 'enter'}
           onClick={(e) => e.currentTarget.setSelectionRange(1, 1)}
           onKeyDown={onKey}
           onKeyUp={onKey}
@@ -225,8 +234,16 @@ export function Composer({ view, send, press }: { view: View; send: Send; press:
             {enter}
           </span>
         )}
-        <button className="primary" onClick={() => press('enter')}>
-          {shell ? (
+        <button
+          className="primary"
+          disabled={selectionPending || (completing && !enter)}
+          onClick={() => press('enter')}
+        >
+          {completing ? (
+            <>
+              <CornerDownLeft /> Insert
+            </>
+          ) : shell ? (
             <>
               <Terminal /> Run
             </>

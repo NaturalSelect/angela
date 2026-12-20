@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/NaturalSelect/angela/internal/remote"
+	"github.com/NaturalSelect/angela/internal/ui/dialog"
 )
 
 type remoteInputMsg struct {
@@ -21,8 +22,19 @@ func (m *UI) acceptRemote(d remote.Delivery) bool {
 	if m.control.generation != d.Generation || m.control.paused || m.com.Remote == nil || !m.com.Remote.Accepts(d) {
 		return false
 	}
-	_, safe := m.remotePanel()
-	return safe
+	panel, safe := m.remotePanel()
+	p := d.Input.Payload
+	if !safe || p.RequestID == "" {
+		return safe
+	}
+	// NOTE: A delayed confirmation must not act on a different selection.
+	if panel.ID != dialog.PermissionsID || panel.RequestID != p.RequestID {
+		return false
+	}
+	if panel.Selected < 0 {
+		return p.OptionID == ""
+	}
+	return panel.Options[panel.Selected].ID == p.OptionID
 }
 
 func remoteKeyName(code rune) string {
@@ -109,6 +121,28 @@ func mouseControls(mouse tea.Mouse) *remote.Controls {
 		p.Button = strings.TrimPrefix(mouse.Button.String(), "wheel")
 	}
 	return &p
+}
+
+// NOTE: Key bindings compare the entire text to names like "enter".
+func isCommittedText(k tea.KeyPressMsg) bool {
+	return k.Text != "" && (k.Code == tea.KeyExtended || utf8.RuneCountInString(k.Text) > 1)
+}
+
+func (m *UI) handleCommittedText(text string) tea.Cmd {
+	msg := tea.PasteMsg{Content: text}
+	if m.dialog.HasDialogs() {
+		return m.handleDialogMsg(msg)
+	}
+	if m.focus != uiFocusEditor {
+		return nil
+	}
+	if m.activeInline != nil {
+		if editor, ok := m.activeInline.(dialog.PasteableEditor); ok {
+			return editor.HandlePaste(msg)
+		}
+		return nil
+	}
+	return m.editDraft(msg, m.textarea.Value(), false)
 }
 
 func (m *UI) remotePasteKey(k tea.KeyPressMsg) bool {

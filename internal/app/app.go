@@ -618,6 +618,19 @@ func (app *App) installedCoordinator() agent.Coordinator {
 	return app.AgentCoordinator
 }
 
+// NOTE: A title belongs to the app, not the completed command's context.
+func (app *App) GenerateShellTitle(sessionID, command string) {
+	app.coordinatorMu.Lock()
+	defer app.coordinatorMu.Unlock()
+	coord := app.AgentCoordinator
+	if coord == nil || app.eventsCtx.Err() != nil {
+		return
+	}
+	app.serviceEventsWG.Go(func() {
+		coord.GenerateTitle(app.eventsCtx, sessionID, "$ "+command)
+	})
+}
+
 func (app *App) UpdateAgentModel(ctx context.Context) error {
 	coord := app.installedCoordinator()
 	if coord == nil {
@@ -698,13 +711,19 @@ func (app *App) setupEvents() {
 	if app.editorContext != nil {
 		setupSubscriber(ctx, app.serviceEventsWG, "vscode-context", app.editorContext.Subscribe, app.events)
 	}
-	cleanupFunc := func(context.Context) error {
+	app.cleanupFuncs = append(app.cleanupFuncs, app.eventCleanup(cancel))
+}
+
+func (app *App) eventCleanup(cancel context.CancelFunc) func(context.Context) error {
+	return func(context.Context) error {
+		// NOTE: Prevent shell titles from joining after Wait starts.
+		app.coordinatorMu.Lock()
 		cancel()
+		app.coordinatorMu.Unlock()
 		app.serviceEventsWG.Wait()
 		app.events.Shutdown()
 		return nil
 	}
-	app.cleanupFuncs = append(app.cleanupFuncs, cleanupFunc)
 }
 
 // mcpListRefreshTimeout bounds one list refresh, because a server that

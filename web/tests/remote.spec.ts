@@ -148,6 +148,53 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       await expect(page.getByText('Shell command', { exact: true })).toHaveCount(0)
       publish('key', { editor: snapshot.editor })
     })
+    await test.step('completions keep the draft and insert or dismiss instead of sending', async () => {
+      const popup = { ...screen, focus: 'dialog' }
+      const agents = {
+        id: 'completions',
+        title: 'Agents',
+        selected: 1,
+        options: [{ id: '1', label: 'general' }, { id: '0', label: 'explore' }],
+      }
+      const insert = page.getByRole('button', { name: 'Insert', exact: true })
+      const submit = page.getByRole('button', { name: /^(Send|Run)$/ })
+      publish('key', {
+        screen: popup,
+        panel: agents,
+        editor: { ...snapshot.editor, draft: 'ask @', column: 5 },
+      })
+      await expect(page.locator('.draft')).toHaveText('ask @')
+      await expect(field).toHaveAttribute('enterkeyhint', 'enter')
+      await expect(page.locator('.chosen')).toHaveText('explore')
+      await expect(submit).toHaveCount(0)
+      await page.getByRole('button', { name: 'general' }).click()
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'up' } })
+      publish('key', { panel: { ...agents, selected: 0 } })
+      await expect(page.locator('.chosen')).toHaveText('general')
+      await insert.click()
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'enter' } })
+      publish('key', {
+        screen,
+        panel: snapshot.panel,
+        editor: { ...snapshot.editor, draft: 'ask @general ', column: 13 },
+      })
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
+
+      publish('key', {
+        screen: popup,
+        editor: { ...snapshot.editor, shell_mode: true, draft: 'cat #z', column: 6 },
+        panel: { id: 'completions', title: 'Files and resources', selected: -1, text: 'No matches. Esc to dismiss.' },
+      })
+      await expect(page.locator('.draft')).toHaveText('cat #z')
+      await expect(page.getByText('Shell command', { exact: true })).toBeVisible()
+      await expect(submit).toHaveCount(0)
+      await expect(insert).toBeDisabled()
+      await page.getByRole('button', { name: 'Close panel' }).click()
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'esc' } })
+      publish('key', { screen, panel: snapshot.panel })
+      await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeVisible()
+      publish('key', { editor: snapshot.editor })
+    })
     await test.step('the host controls image support and pending attachments', async () => {
       const picker = page.getByLabel('Attach PNG')
       await expect(picker).toBeDisabled()
@@ -215,8 +262,10 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'a', text: 'a' } })
     expect(await next()).toMatchObject({ kind: 'key_release', payload: { key: 'a' } })
     await field.focus()
-    await page.keyboard.insertText('你好')
-    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'extended', text: '你好' } })
+    for (const text of ['你好', 'enter', 'ctrl+v']) {
+      await page.keyboard.insertText(text)
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'extended', text } })
+    }
     await field.evaluate((el) => {
       const data = new DataTransfer()
       data.setData('text/plain', 'X'.repeat(80000))
@@ -294,16 +343,44 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       request_id: 'test',
       selected: 0,
       text: 'Command hidden. Review it locally before allowing.',
-      options: [{ label: 'Allow' }, { label: 'Deny' }],
+      options: [
+        { id: 'allow', label: 'Allow' },
+        { id: 'allow_session', label: 'Allow for Session' },
+        { id: 'deny', label: 'Deny' },
+        { id: 'deny_with_reason', label: 'Reason' },
+      ],
     }
     publish('application', { screen: { ...chatScreen, focus: 'dialog' }, panel: approval })
     await page.setViewportSize({ width: 375, height: 720 })
-    await page.getByText('Deny', { exact: true }).click()
-    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'right' } })
-    publish('key', { panel: { ...approval, selected: 1 } })
-    await expect(page.locator('.chosen')).toHaveText('Deny')
-    await page.getByRole('button', { name: 'Enter', exact: true }).click()
-    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'enter' } })
+    await test.step('retry ignored permission moves without confirming the previous choice', async () => {
+      const deny = page.getByText('Deny', { exact: true })
+      const enter = page.getByRole('button', { name: 'Enter', exact: true })
+      async function chooseDeny() {
+        await deny.click()
+        for (const option_id of ['allow', 'allow_session']) {
+          expect(await next()).toMatchObject({
+            kind: 'key', payload: { key: 'right', request_id: 'test', option_id },
+          })
+        }
+      }
+      await chooseDeny()
+      publish('key', { input: { key: 'right' } })
+      await expect(enter).toBeDisabled()
+      await expect(page.locator('.chosen')).toHaveText('Allow')
+      await field.press('Enter')
+      await field.press('Control+y')
+      await chooseDeny()
+      publish('key', { panel: { ...approval, selected: 1 } })
+      await expect(page.locator('.chosen')).toHaveText('Allow for Session')
+      await expect(enter).toBeDisabled()
+      publish('key', { panel: { ...approval, selected: 2 } })
+      await expect(page.locator('.chosen')).toHaveText('Deny')
+      await expect(enter).toBeEnabled()
+      await enter.click()
+      expect(await next()).toMatchObject({
+        kind: 'key', payload: { key: 'enter', request_id: 'test', option_id: 'deny' },
+      })
+    })
     await field.evaluate((el) => {
       for (let i = 0; i < 52; i++)
         el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))

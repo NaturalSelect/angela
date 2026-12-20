@@ -1,4 +1,4 @@
-import { memo, useCallback, useImperativeHandle, useLayoutEffect, useRef, type Ref } from 'react'
+import { memo, useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -66,7 +66,49 @@ const Message = memo(function Message({ item, selected }: { item: Item; selected
   )
 })
 
-function TerminalPanel({ panel, press }: { panel: Panel; press: Press }) {
+function usePermissionSelection(panel: Panel, send: Send) {
+  const [target, setTarget] = useState<{ request: string; index: number } | null>(null)
+  const { selected, options = [] } = panel
+  const request = panel.id === 'permissions' ? panel.request_id : undefined
+  const pending = !!target && target.request === request && selected >= 0 && target.index !== selected
+  useLayoutEffect(() => {
+    if (!pending) setTarget(null)
+  }, [pending])
+
+  function choose(index: number) {
+    if (!request || !options[selected]) return
+    setTarget(index === selected ? null : { request, index })
+    const step = index > selected ? 1 : -1
+    // NOTE: The host may ignore keys while a new permission dialog settles.
+    for (let i = selected; i !== index; i += step) {
+      send({
+        kind: 'key',
+        payload: { key: step > 0 ? 'right' : 'left', request_id: request, option_id: options[i].id },
+      })
+    }
+  }
+
+  const sendKey: Send = (input) => {
+    if (!request || (input.kind !== 'key' && input.kind !== 'key_release')) return send(input)
+    const { key, ctrl, alt, shift, super: meta } = input.payload
+    if (pending && (key === 'enter' || key === 'kpenter' || (ctrl && key === 'y'))) return
+    if (input.kind === 'key_release') return send(input)
+    if (options[selected] && !ctrl && !alt && !shift && !meta) {
+      if (key === 'left' || key === 'h' || key === 'right' || key === 'l' || key === 'tab') {
+        const step = key === 'left' || key === 'h' ? -1 : 1
+        setTarget({ request, index: (selected + step + options.length) % options.length })
+      }
+    }
+    send({ kind: 'key', payload: { ...input.payload, request_id: request, option_id: options[selected]?.id } })
+  }
+  return { pending, choose: request ? choose : undefined, send: request ? sendKey : send }
+}
+
+function TerminalPanel({ panel, press, choosePermission }: {
+  panel: Panel
+  press: Press
+  choosePermission?: (index: number) => void
+}) {
   const current = useRef<HTMLButtonElement>(null)
   const { selected, options = [] } = panel
   const moving = useRef<{ destination: string; latest: string } | null>(null)
@@ -87,6 +129,7 @@ function TerminalPanel({ panel, press }: { panel: Panel; press: Press }) {
 
   function choose(index: number) {
     if (!options[selected]) return
+    if (choosePermission) return choosePermission(index)
     const destination = rows[index]
     if (moving.current) {
       moving.current.latest = destination
@@ -94,7 +137,7 @@ function TerminalPanel({ panel, press }: { panel: Panel; press: Press }) {
     }
     if (selected === index) return
     moving.current = { destination, latest: destination }
-    const horizontal = panel.id === 'permissions' || (options[0].id === 'yes' && options[1]?.id === 'no')
+    const horizontal = options.length === 2 && options[0].id === 'yes' && options[1].id === 'no'
     const step = index > selected ? 1 : -1
     const key = horizontal ? (step > 0 ? 'right' : 'left') : step > 0 ? 'down' : 'up'
     // NOTE: Move the host selection only. Confirmation is a separate Enter.
@@ -212,7 +255,11 @@ export function Workspace({ host, view, send }: { host: string; view: View; send
   const { screen, panel } = view
   const modal = !!panel.id && screen.focus !== 'chat'
   const followLatest = useRef<() => void>(null)
-  const press = useCallback<Press>((key, mods) => send({ kind: 'key', payload: { key, ...mods } }), [send])
+  const permission = usePermissionSelection(panel, send)
+  const press = useCallback<Press>(
+    (key, mods) => permission.send({ kind: 'key', payload: { key, ...mods } }),
+    [permission.send],
+  )
   const wheel = (button: 'up' | 'down') =>
     send({
       kind: 'wheel',
@@ -301,11 +348,12 @@ export function Workspace({ host, view, send }: { host: string; view: View; send
             key={`${screen.session_id}:${panel.id}:${panel.request_id ?? ''}`}
             panel={panel}
             press={press}
+            choosePermission={permission.choose}
           />
         ) : (
           <Chat key={screen.session_id} ref={followLatest} view={view} wheel={wheel} />
         )}
-        <Composer view={view} send={send} press={press} />
+        <Composer view={view} send={permission.send} press={press} selectionPending={permission.pending} />
       </div>
     </main>
   )

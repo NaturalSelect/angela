@@ -5,14 +5,17 @@ import (
 	"iter"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/fsext"
+	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/ui/list"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/ordered"
@@ -63,9 +66,10 @@ type Completions struct {
 	height int
 
 	// State
-	open  bool
-	query string
-	kind  completionKind
+	open    bool
+	loading bool
+	query   string
+	kind    completionKind
 
 	// Key bindings
 	keyMap KeyMap
@@ -158,6 +162,9 @@ func (c *Completions) KeyMap() KeyMap {
 
 // Open opens the completions with file items from the filesystem.
 func (c *Completions) Open(depth, limit int) tea.Cmd {
+	// NOTE: Claim Enter and Esc before any file rows arrive.
+	c.setItems(nil, kindFile)
+	c.loading = true
 	return func() tea.Msg {
 		var msg CompletionItemsLoadedMsg
 		var wg sync.WaitGroup
@@ -200,7 +207,13 @@ func (c *Completions) SetItems(files []FileCompletionValue, resources []Resource
 		items = append(items, item)
 	}
 
+	// NOTE: The query can change while files are loading.
+	var query string
+	if c.loading {
+		query = c.query
+	}
 	c.setItems(items, kindFile)
+	c.Filter(query)
 }
 
 // SetAgents sets the mentionable agents and rebuilds the list. Unlike
@@ -245,6 +258,7 @@ func (c *Completions) SetSkills(skills []SkillCompletionValue) {
 
 func (c *Completions) setItems(items []list.FilterableItem, kind completionKind) {
 	c.open = true
+	c.loading = false
 	c.query = ""
 	c.kind = kind
 	c.allItems = items
@@ -265,6 +279,7 @@ func (c *Completions) setItems(items []list.FilterableItem, kind completionKind)
 // Close closes the completions popup.
 func (c *Completions) Close() {
 	c.open = false
+	c.loading = false
 }
 
 // Filter filters the completions with the given query.
@@ -359,6 +374,57 @@ func (c *Completions) updateSize() {
 // HasItems returns whether there are visible items.
 func (c *Completions) HasItems() bool {
 	return len(c.filtered) > 0
+}
+
+// NOTE: Only share display labels, not the values behind them.
+func (c *Completions) RemotePanel() remote.Panel {
+	p := remote.Panel{ID: "completions", Selected: -1}
+	switch c.kind {
+	case kindAgent:
+		p.Title = "Agents"
+	case kindSkill:
+		p.Title = "Skills"
+	case kindFile:
+		p.Title = "Files and resources"
+	}
+	if c.loading {
+		p.Text = "Loading… Esc to dismiss."
+		return p
+	}
+	if !c.open || !c.HasItems() {
+		p.Text = "No matches. Esc to dismiss."
+		return p
+	}
+
+	// NOTE: Reverse the rows so Up moves toward the top in both clients.
+	start := max(0, c.list.OffsetIndex())
+	end := min(len(c.filtered), start+maxHeight)
+	selected := c.list.Selected()
+	p.Text = "Enter to insert · Esc to dismiss"
+	p.Options = make([]remote.Option, 0, end-start)
+	for i := end - 1; i >= start; i-- {
+		if i == selected {
+			p.Selected = len(p.Options)
+		}
+		p.Options = append(p.Options, remote.Option{
+			ID: strconv.Itoa(i), Label: remoteLabel(c.filtered[i].Filter()), Selected: i == selected,
+		})
+	}
+	return p
+}
+
+func remoteLabel(label string) string {
+	const limit = 512
+	label = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			return -1
+		}
+		return r
+	}, ansi.Strip(label))
+	if len(label) > limit {
+		return strings.ToValidUTF8(label[:limit-len("…")], "") + "…"
+	}
+	return cmp.Or(label, "…")
 }
 
 // Update handles key events for the completions.

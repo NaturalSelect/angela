@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"charm.land/fantasy"
@@ -96,6 +97,79 @@ func (fastModel) GenerateObject(context.Context, fantasy.ObjectCall) (*fantasy.O
 
 func (fastModel) StreamObject(context.Context, fantasy.ObjectCall) (fantasy.ObjectStreamResponse, error) {
 	return nil, errors.New("not implemented")
+}
+
+func TestDispatchOrderIsPerSession(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var order DispatchOrder
+		first := order.Reserve("a")
+		second := order.Reserve("a")
+		other := order.Reserve("b")
+		var started bool
+		go func() {
+			second.Wait(t.Context())
+			defer second.Release()
+			started = true
+		}()
+		other.Wait(t.Context())
+		other.Release()
+		synctest.Wait()
+		require.False(t, started)
+		first.Release()
+		synctest.Wait()
+		require.True(t, started)
+	})
+}
+
+func TestDispatchOrderQueuesBeforeTurnFinishes(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	model := &concurrencyProbeModel{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	sa, resolved := testSessionAgent(env, model, fastModel{}, "system")
+	sess, err := env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	var order DispatchOrder
+	first := order.Reserve(sess.ID)
+	second := order.Reserve(sess.ID)
+	third := order.Reserve(sess.ID)
+	run := func(slot DispatchSlot, prompt string) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			ctx := slot.Wait(t.Context())
+			defer slot.Release()
+			_, err := sa.Run(ctx, SessionAgentCall{Agent: resolved, SessionID: sess.ID, Prompt: prompt})
+			done <- err
+		}()
+		return done
+	}
+	release := sync.OnceFunc(func() { close(model.release) })
+	defer release()
+	firstDone := run(first, "first")
+	select {
+	case <-model.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first turn never reached the model")
+	}
+	thirdDone := run(third, "third")
+	secondDone := run(second, "second")
+	for _, done := range []<-chan error{secondDone, thirdDone} {
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("follow-up waited for the active turn to finish")
+		}
+	}
+	queued := sa.TakeQueuedPrompts(sess.ID)
+	require.Len(t, queued, 2)
+	require.Equal(t, "second", queued[0].Prompt)
+	require.Equal(t, "third", queued[1].Prompt)
+	require.True(t, sa.IsSessionBusy(sess.ID))
+	_, pending := order.tails.Load(sess.ID)
+	require.False(t, pending)
+	release()
+	require.NoError(t, <-firstDone)
 }
 
 // TestRun_ConcurrentInProcessDispatchStartsOneRun fires a burst of concurrent

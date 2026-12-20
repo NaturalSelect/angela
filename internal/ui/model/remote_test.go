@@ -11,7 +11,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
@@ -83,7 +82,7 @@ func dialControl(t *testing.T, ctx context.Context, link string) *remotetest.Cli
 	addr, token, _ := strings.Cut(link, "#")
 	key, err := base64.RawURLEncoding.DecodeString(token)
 	require.NoError(t, err)
-	conn, _, err := websocket.Dial(ctx, addr, nil)
+	conn, err := remotetest.Dial(ctx, addr, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { conn.CloseNow() })
 	client, err := remotetest.Handshake(ctx, conn, key)

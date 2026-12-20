@@ -83,7 +83,7 @@ func TestChannel(t *testing.T) {
 	defer server.Close()
 	var previous []byte
 	for _, mode := range []string{"repeat", "old connection", "modified", "out of order"} {
-		conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		conn, err := remotetest.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
 		require.NoError(t, err)
 		c, err := remotetest.Handshake(ctx, conn, key[:])
 		require.NoError(t, err)

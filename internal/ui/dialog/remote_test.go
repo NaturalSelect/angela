@@ -67,7 +67,8 @@ func TestRemoteLocalSharing(t *testing.T) {
 	require.Empty(t, p)
 	require.False(t, run('s'))
 	require.Empty(t, d.current.Link)
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	var lc net.ListenConfig
+	listener, err := lc.Listen(t.Context(), "tcp4", "127.0.0.1:0")
 	require.NoError(t, err)
 	port := listener.Addr().(*net.TCPAddr).Port
 	t.Cleanup(func() { listener.Close() })

@@ -49,7 +49,7 @@ func next[T any](t *testing.T, ch <-chan any) T {
 
 func dial(t *testing.T, ctx context.Context, addr string) *websocket.Conn {
 	t.Helper()
-	conn, _, err := websocket.Dial(ctx, addr, nil)
+	conn, err := remotetest.Dial(ctx, addr, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { conn.CloseNow() })
 	return conn
@@ -137,7 +137,8 @@ func TestShareLifecycle(t *testing.T) {
 		require.Error(t, err)
 		require.NoError(t, ctx.Err())
 	}
-	listener, err := net.Listen("tcp4", u.Host)
+	var lc net.ListenConfig
+	listener, err := lc.Listen(ctx, "tcp4", u.Host)
 	require.NoError(t, err)
 	listener.Close()
 	link, err := c.Start(Proxy{})
@@ -155,7 +156,8 @@ func TestTrustedProxy(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), ioTimeout)
 	defer cancel()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	var lc net.ListenConfig
+	listener, err := lc.Listen(ctx, "tcp4", "127.0.0.1:0")
 	require.NoError(t, err)
 	local := listener.Addr().(*net.TCPAddr)
 	listener.Close()
@@ -175,10 +177,10 @@ func TestTrustedProxy(t *testing.T) {
 		{Host: host, HTTPHeader: http.Header{"Origin": {"http://" + host}}},
 		{Host: host, HTTPHeader: http.Header{"Origin": {"https://" + host, "https://other.invalid"}}},
 	} {
-		_, _, err := websocket.Dial(ctx, addr, opts)
+		_, err := remotetest.Dial(ctx, addr, opts)
 		require.Error(t, err)
 	}
-	conn, _, err := websocket.Dial(ctx, addr, &websocket.DialOptions{Host: host, HTTPHeader: http.Header{"Origin": {"https://" + host}}})
+	conn, err := remotetest.Dial(ctx, addr, &websocket.DialOptions{Host: host, HTTPHeader: http.Header{"Origin": {"https://" + host}}})
 	require.NoError(t, err)
 	conn.CloseNow()
 }
@@ -189,10 +191,10 @@ func TestBrowserOrigin(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), ioTimeout)
 	defer cancel()
 	for _, origin := range []string{"http://naturalselect.github.io", "https://other.github.io", webOrigin + ".invalid", webOrigin + "/angela", "null"} {
-		_, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {origin}}})
+		_, err := remotetest.Dial(ctx, u.String(), &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {origin}}})
 		require.Error(t, err)
 	}
-	conn, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {webOrigin}}})
+	conn, err := remotetest.Dial(ctx, u.String(), &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {webOrigin}}})
 	require.NoError(t, err)
 	defer conn.CloseNow()
 	require.Empty(t, messages)
@@ -218,11 +220,11 @@ func TestUpgradeOnly(t *testing.T) {
 		require.Empty(t, body)
 	}
 	for _, path := range []string{"/", "/ws?key=bad", "/%77s"} {
-		_, _, err := websocket.Dial(ctx, "ws://"+u.Host+path, nil)
+		_, err := remotetest.Dial(ctx, "ws://"+u.Host+path, nil)
 		require.Error(t, err)
 	}
 	for _, opts := range []*websocket.DialOptions{{Host: "other.invalid"}, {HTTPHeader: http.Header{"Origin": {"https://" + u.Host}}}} {
-		_, _, err := websocket.Dial(ctx, u.String(), opts)
+		_, err := remotetest.Dial(ctx, u.String(), opts)
 		require.Error(t, err)
 	}
 	conn := dial(t, ctx, u.String())

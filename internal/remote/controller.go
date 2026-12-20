@@ -104,12 +104,14 @@ func (c *Controller) Start(proxy Proxy) (string, error) {
 			return "", errors.New("expected a public WSS host and a local port")
 		}
 	}
-	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(proxy.Port))))
+	ctx, cancel := context.WithCancel(context.Background())
+	var lc net.ListenConfig
+	listener, err := lc.Listen(ctx, "tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(proxy.Port))))
 	if err != nil {
+		cancel()
 		return "", err
 	}
-	s := &share{owner: c, host: listener.Addr().String(), attempts: rate.NewLimiter(2, 8)}
-	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s := &share{owner: c, host: listener.Addr().String(), attempts: rate.NewLimiter(2, 8), ctx: ctx, cancel: cancel}
 	scheme := "ws"
 	s.origin = "http://" + s.host
 	if proxy.Host != "" {

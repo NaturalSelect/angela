@@ -114,11 +114,13 @@ func TestGenerateSessionTitleFallsBackWhenTheProviderIsUnreachable(t *testing.T)
 func TestFirstPromptTitleAfterShell(t *testing.T) {
 	t.Parallel()
 
-	sa, env, resolved := newStreamTestAgent(t)
-	coord := &coordinator{sessions: env.sessions, rootExecutor: sa}
 	shell := []message.Message{userMessage(message.ShellCommand{Command: "pwd"})}
-	require.False(t, sa.shouldGenerateTitle("Manual name", shell))
-	require.True(t, sa.shouldGenerateTitle(DefaultSessionName, shell))
+	t.Run("existing title", func(t *testing.T) {
+		t.Parallel()
+		sa, _, _ := newStreamTestAgent(t)
+		require.False(t, sa.shouldGenerateTitle("Manual name", shell))
+		require.True(t, sa.shouldGenerateTitle(DefaultSessionName, shell))
+	})
 
 	for _, tc := range []struct {
 		name   string
@@ -132,6 +134,9 @@ func TestFirstPromptTitleAfterShell(t *testing.T) {
 		{"rename before fallback", true, nil, "Manual name"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sa, env, resolved := newStreamTestAgent(t)
+			coord := &coordinator{sessions: env.sessions, rootExecutor: sa}
 			ctx := t.Context()
 			sess, err := env.sessions.Create(ctx, NewSessionTitle)
 			require.NoError(t, err)

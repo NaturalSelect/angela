@@ -16,6 +16,15 @@ type Client struct {
 	First, Last   []byte
 }
 
+func Dial(ctx context.Context, addr string, opts *websocket.DialOptions) (*websocket.Conn, error) {
+	conn, resp, err := websocket.Dial(ctx, addr, opts)
+	// NOTE: A successful upgrade transfers the body to the connection.
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+	return conn, err
+}
+
 func Handshake(ctx context.Context, conn *websocket.Conn, key []byte) (*Client, error) {
 	static, err := noise.DH25519.GenerateKeypair(nil)
 	if err != nil {

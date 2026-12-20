@@ -44,6 +44,18 @@ export function connect(
   let pending: Input[] = []
   let timer: number | undefined
   let nextSlot = 0
+  let historyTimeout: number | undefined
+
+  function requestHistory(cursor: string) {
+    pending.push({ kind: 'history', payload: { history_cursor: cursor } })
+    historyTimeout = window.setTimeout(() => {
+      const view = state?.view
+      if (!state || !view?.history || view.history.next !== cursor) return
+      state.view = { ...view, history: { ...view.history, status: 'error' } }
+      update(state.view)
+    }, 15000)
+    if (timer === undefined) drain()
+  }
 
   // NOTE: A click across a 64-row picker can exceed the host's 60-input burst.
   function drain() {
@@ -72,6 +84,7 @@ export function connect(
     closed = true
     clearTimeout(timeout)
     clearTimeout(timer)
+    clearTimeout(historyTimeout)
     pending.length = 0
     pairing.key.fill(0)
     noise?.call('close')
@@ -95,27 +108,39 @@ export function connect(
       const plain = noise.call('decrypt', new Uint8Array(data))
       if (!plain) throw new Error()
       const previous = state?.view
-      state = project(state, JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain)))
+      const event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain))
+      state = project(state, event)
       const current = state.view
-      if (
-        !current ||
-        previous?.screen.session_id !== current.screen.session_id ||
+      const reset = event.kind === 'snapshot' || previous?.screen.session_id !== current?.screen.session_id
+      const newHistory = reset || previous?.screen.history_cursor !== current?.screen.history_cursor
+      if (newHistory || current?.history?.status !== 'loading') {
+        clearTimeout(historyTimeout)
+        pending = pending.filter((input) => input.kind !== 'history')
+      }
+      if (!current || !previous || reset) {
+        pending.length = 0
+      } else if (
         previous.editor.shell_mode !== current.editor.shell_mode ||
         (!current.screen.supports_images && pending.some(isPNG))
       ) {
-        pending.length = 0
+        pending = pending.filter((input) => input.kind === 'history')
       } else if (
         previous.screen.focus !== current.screen.focus ||
         previous.panel.id !== current.panel.id ||
         previous.panel.request_id !== current.panel.request_id
       ) {
         // NOTE: Only literal draft input can follow a completion popup, never Enter or Tab.
-        pending = editingDraft(previous) && editingDraft(current)
-          ? pending.filter((input) => isPNG(input) || (input.kind === 'key' && input.payload.key === 'extended'))
-          : []
+        const draft = editingDraft(previous) && editingDraft(current)
+        pending = pending.filter(
+          (input) =>
+            input.kind === 'history' ||
+            (draft && (isPNG(input) || (input.kind === 'key' && input.payload.key === 'extended'))),
+        )
       }
       clearTimeout(timeout)
-      update(state.view)
+      update(current)
+      if (newHistory && current?.history?.status === 'loading' && current.history.next)
+        requestHistory(current.history.next)
     } catch {
       close('Could not verify the terminal response. Check your pairing link and reconnect.')
     }
@@ -157,6 +182,13 @@ export function connect(
         state.view.panel !== view.panel
       )
         return
+      if (input.kind === 'history') {
+        const { history } = state.view
+        if (!history || history.status === 'loading' || input.payload.history_cursor !== history.next) return
+        state.view = { ...state.view, history: { ...history, status: 'loading' } }
+        update(state.view)
+        return requestHistory(input.payload.history_cursor)
+      }
       if (pending.length >= 64) return close('Too many pending inputs. Reconnect to continue.')
       pending.push(input)
       if (timer === undefined) drain()

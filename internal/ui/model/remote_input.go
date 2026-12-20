@@ -29,6 +29,10 @@ func (m *UI) acceptRemote(d remote.Delivery) bool {
 	if !safe {
 		return false
 	}
+	if d.Input.Kind == "history" {
+		h := &m.control.history
+		return m.historyAvailable() && h.sessionID == m.currentSessionID() && h.accepts(d.Input.Payload.HistoryCursor)
+	}
 	if d.Input.Kind != "key" {
 		// NOTE: Clicks cannot carry a binding for a button or choice.
 		buttons := m.dialog.HasDialogs() || panel.ID == "question" && len(panel.Options) > 0

@@ -14,7 +14,6 @@ import {
   SquareTerminal,
   X,
 } from 'lucide-react'
-import portrait from '../../docs/assets/angela.png'
 import { connect, type Connection } from './connection'
 import { parseLink, type View } from './protocol'
 import { Workspace } from './Workspace'
@@ -29,7 +28,7 @@ function Guide() {
   const dialog = useRef<HTMLDialogElement>(null)
   return (
     <>
-      <button className="quiet" onClick={() => dialog.current?.showModal()}>
+      <button type="button" onClick={() => dialog.current?.showModal()}>
         <CircleHelp /> How to connect
       </button>
       <dialog ref={dialog} aria-label="How to connect">
@@ -90,16 +89,7 @@ function Pairing({
   return (
     <main className="landing">
       <section className="pairing">
-        <div className="art" aria-hidden="true">
-          <div className="orbit">
-            <div className="portrait">
-              <img src={portrait} alt="" />
-            </div>
-          </div>
-          <span className="spark first" />
-          <span className="spark second" />
-          <span className="spark third" />
-        </div>
+        <SquareTerminal className="mark" />
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -183,6 +173,7 @@ function Pairing({
             <LockKeyhole /> End-to-end encrypted · Link not saved
           </small>
         </form>
+        <Guide />
       </section>
     </main>
   )
@@ -193,7 +184,6 @@ function App() {
   const [host, setHost] = useState('')
   const [view, setView] = useState<View | null>()
   const [notice, setNotice] = useState('')
-  const status = !host ? 'Offline' : view ? 'Connected' : view === null ? 'Paused' : 'Connecting'
 
   const start = useCallback((pair: PairingLink) => {
     setHost(pair.host)
@@ -231,50 +221,45 @@ function App() {
     }
   }, [start])
 
+  if (!host) return <Pairing notice={notice} setNotice={setNotice} start={start} />
+  const disconnect = (
+    <button
+      className="disconnect"
+      aria-label="Disconnect"
+      title="Disconnect"
+      onClick={() => connection.current?.close()}
+    >
+      <Power /> <span>Disconnect</span>
+    </button>
+  )
+  if (view)
+    return (
+      <Workspace
+        host={host}
+        view={view}
+        disconnect={disconnect}
+        send={(input) => connection.current?.send(input, view)}
+      />
+    )
   return (
-    <>
-      <header>
-        <div className="brand">
-          <SquareTerminal />
-          <strong>Angela</strong>
-          <span>Remote Control</span>
-        </div>
-        <div className="row">
-          <span className="status" data-status={status}>
-            {status}
-          </span>
-          {host ? (
-            <button className="quiet" aria-label="Disconnect" onClick={() => connection.current?.close()}>
-              <Power />
-              <span>Disconnect</span>
-            </button>
-          ) : (
-            <Guide />
-          )}
-        </div>
-      </header>
-      {!host ? (
-        <Pairing notice={notice} setNotice={setNotice} start={start} />
-      ) : view ? (
-        <Workspace host={host} view={view} send={(input) => connection.current?.send(input, view)} />
-      ) : (
-        <main className="waiting" role="status">
-          {view === null ? (
-            <>
-              <ShieldCheck />
-              <h2>Sharing paused</h2>
-              <p>Close the private screen on the host to resume control.</p>
-            </>
-          ) : (
-            <>
-              <LoaderCircle className="spin" />
-              <h2>Connecting securely</h2>
-              <p>{host}</p>
-            </>
-          )}
-        </main>
-      )}
-    </>
+    <main className="waiting">
+      <div role="status">
+        {view === null ? (
+          <>
+            <ShieldCheck />
+            <h2>Sharing paused</h2>
+            <p>Close the private screen on the host to resume control.</p>
+          </>
+        ) : (
+          <>
+            <LoaderCircle className="spin" />
+            <h2>Connecting securely</h2>
+            <p>{host}</p>
+          </>
+        )}
+      </div>
+      {disconnect}
+    </main>
   )
 }
 

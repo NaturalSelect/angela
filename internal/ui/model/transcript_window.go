@@ -31,7 +31,8 @@ const (
 // transcriptWindow tracks what is left to read of the open session's
 // transcript, of which only the newest messages are in the chat.
 type transcriptWindow struct {
-	sessionID string
+	sessionID   string
+	unavailable bool
 
 	// NOTE: The cursor is a message ID, not a position. Positions shift
 	// when messages are deleted or the database is compacted.
@@ -59,6 +60,7 @@ type transcriptWindow struct {
 // olderMessagesMsg carries one earlier page of the open session's
 // transcript, already built into chat items.
 type olderMessagesMsg struct {
+	seq       uint64
 	sessionID string
 	beforeID  string
 	items     []chat.MessageItem
@@ -75,13 +77,23 @@ func (m *UI) maybeLoadOlderMessages() tea.Cmd {
 	if m.state != uiChat || m.session == nil || w.sessionID != m.session.ID {
 		return nil
 	}
-	if !w.hasOlder || w.loading || w.stale || time.Now().Before(w.retryAt) {
+	if !w.hasOlder || time.Now().Before(w.retryAt) {
 		return nil
 	}
 	if m.chat.FirstVisibleIndex() > m.chat.Len()/transcriptPreloadDivisor {
 		return nil
 	}
+	return m.readOlderMessages()
+}
+
+// NOTE: Only automatic preloads wait for the retry timer.
+func (m *UI) readOlderMessages() tea.Cmd {
+	w := &m.transcript
+	if w.loading || w.stale || !w.hasOlder || w.sessionID != m.currentSessionID() {
+		return nil
+	}
 	w.loading = true
+	m.olderReadSeq++
 	return tea.Batch(
 		m.showPending(olderMessagesInfo),
 		m.loadOlderMessagesCmd(w.sessionID, w.oldestID, maps.Clone(w.outcomes)),
@@ -89,13 +101,15 @@ func (m *UI) maybeLoadOlderMessages() tea.Cmd {
 }
 
 func (m *UI) loadOlderMessagesCmd(sessionID, beforeID string, seen map[string]agenttools.BackgroundAgentStatus) tea.Cmd {
+	seq := m.olderReadSeq
 	return func() tea.Msg {
 		page, err := m.com.Workspace.ListMessagePage(context.Background(), sessionID, beforeID, transcriptPageSize)
 		if err != nil {
-			return olderMessagesMsg{sessionID: sessionID, beforeID: beforeID, err: err}
+			return olderMessagesMsg{seq: seq, sessionID: sessionID, beforeID: beforeID, err: err}
 		}
 		items, _, outcomes := m.buildTranscriptItems(sessionID, page.Messages, page.PromptAt, false, seen)
 		msg := olderMessagesMsg{
+			seq:       seq,
 			sessionID: sessionID,
 			beforeID:  beforeID,
 			items:     items,
@@ -115,7 +129,7 @@ func (m *UI) handleOlderMessages(msg olderMessagesMsg) []tea.Cmd {
 	// NOTE: Anything but the page that was asked for is dropped: the user
 	// may have switched sessions, or an undo may have reloaded the tail,
 	// while the read was in flight.
-	if msg.sessionID != m.currentSessionID() || msg.sessionID != w.sessionID || !w.loading || msg.beforeID != w.oldestID {
+	if msg.seq != m.olderReadSeq || msg.sessionID != m.currentSessionID() || msg.sessionID != w.sessionID || !w.loading || msg.beforeID != w.oldestID {
 		// NOTE: A read for the new window may be in flight; its notice is
 		// not this message's to clear.
 		if !w.loading {
@@ -133,8 +147,10 @@ func (m *UI) handleOlderMessages(msg olderMessagesMsg) []tea.Cmd {
 			// An undo deletes the cursor before its result reloads the tail.
 			// That is no fault to report, and no retry can read before it.
 			w.stale = true
+			m.control.history = remoteHistory{}
 			return nil
 		}
+		m.fulfillRemoteHistory(msg.err)
 		w.failures++
 		w.retryAt = time.Now().Add(olderRetryBase << min(w.failures-1, 4))
 		// NOTE: Only the first failure of a run is reported; the retries that
@@ -171,6 +187,7 @@ func (m *UI) handleOlderMessages(msg olderMessagesMsg) []tea.Cmd {
 			}
 		}
 	}
+	follow := m.chat.Follow()
 	m.chat.PrependMessages(msg.items...)
 	if cmd := m.chat.ImageTransmitCmds(); cmd != nil {
 		cmds = append(cmds, cmd)
@@ -178,7 +195,11 @@ func (m *UI) handleOlderMessages(msg olderMessagesMsg) []tea.Cmd {
 	// NOTE: Same order as for a freshly loaded transcript: the layout runs
 	// first so the list takes the scrollbar-adjusted width before warming.
 	m.updateLayoutAndSize()
+	m.chat.follow = follow
 	cmds = append(cmds, m.chat.BeginWarm())
+	if cmd := m.fulfillRemoteHistory(nil); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
 	return cmds
 }
 

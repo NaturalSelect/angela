@@ -208,6 +208,7 @@ type UI struct {
 	// to be read.
 	transcript        transcriptWindow
 	loadingTranscript *transcriptRead
+	olderReadSeq      uint64
 
 	// The width and height of the terminal in cells.
 	width  int
@@ -705,6 +706,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case remoteInputMsg:
 		if !m.acceptRemote(v.delivery) {
 			return m, nil
+		}
+		if v.delivery.Input.Kind == "history" {
+			defer m.publishRemoteEvent(v)
+			m.control.history.pending = v.delivery.Input.Payload.HistoryCursor
+			return m, m.fulfillRemoteHistory(nil)
 		}
 		msg = v.msg
 		m.control.applying = &v.delivery.Input.Payload

@@ -1,14 +1,22 @@
 package model
 
 import (
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/reminder"
 	"github.com/NaturalSelect/angela/internal/remote"
+	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
+	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/list"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 )
@@ -134,4 +142,381 @@ func TestRemoteChatViewportBudget(t *testing.T) {
 	}
 	require.Equal(t, 256<<10, total)
 	require.Empty(t, c.viewport(m, false).Items)
+}
+
+func TestRemoteHistoryPrivacy(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	m := NewChat(nil, "")
+	m.list.RegisterRenderCallback(func(_, _ int, item list.Item) list.Item {
+		t.Fatal("history rendered a terminal item")
+		return item
+	})
+	user := &message.Message{ID: "u", Role: message.User, Parts: []message.ContentPart{
+		message.TextContent{Text: "hello\x1b[0m" + reminder.Wrap("secret")},
+		message.BinaryContent{Path: "/secret/photo.png", Data: []byte("secret")},
+	}}
+	hidden := &message.Message{ID: "secret-reminder", Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: reminder.Wrap("secret")}}}
+	assistant := &message.Message{ID: "a", Role: message.Assistant, Parts: []message.ContentPart{
+		message.ReasoningContent{Thinking: "secret"}, message.TextContent{Text: "answer"},
+	}}
+	tool := chat.NewToolMessageItem(&sty, "a", message.ToolCall{ID: "call", Name: "Read", Input: "secret"}, nil, false, "")
+	tool.SetResult(&message.ToolResult{Content: "secret"})
+	shell := chat.NewShellItem(&sty, "secret-command", "secret-result", 0)
+	m.AppendMessages(chat.NewUserMessageItem(&sty, user, nil), chat.NewUserMessageItem(&sty, hidden, nil),
+		chat.NewPairingItem(&sty, "secret-link", "secret-qr"), chat.NewAssistantMessageItem(&sty, assistant), tool, shell,
+		testMessageItem{id: "\x00secret"})
+	p := m.remotePage(m.Len(), remoteChatCache{}, nil)
+	require.Equal(t, []string{"u", "a", "call", chat.RemoteID(shell)}, p.IDs)
+	require.Len(t, p.Items, 4)
+	require.Equal(t, "hello", p.Items[0].Text)
+	require.Equal(t, []string{"photo.png"}, p.Items[0].Attachments)
+	require.Equal(t, "answer", p.Items[1].Text)
+	require.Equal(t, "success", p.Items[2].Status)
+	require.Equal(t, "shell", p.Items[3].Tool)
+	data, err := json.Marshal(p.History)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "secret")
+}
+
+func TestRemoteHistoryBudgetAndCache(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	m := NewChat(nil, "")
+	msgs := userMessages("large", 16)
+	for i := range msgs {
+		msgs[i].Parts[0] = message.TextContent{Text: strings.Repeat("界", 12000)}
+		m.AppendMessages(chat.NewUserMessageItem(&sty, &msgs[i], nil))
+	}
+	end := m.Len()
+	for end > 0 {
+		page := m.remotePage(end, remoteChatCache{}, nil)
+		require.NotEmpty(t, page.Items)
+		require.Less(t, len(page.Items), len(msgs))
+		start := end - len(page.Items)
+		require.Equal(t, start > 0, page.more)
+		require.Equal(t, start, m.remoteIndex(page.first))
+		var size int
+		for i, item := range page.Items {
+			require.Equal(t, msgs[start+i].ID, item.ID)
+			require.Equal(t, item.ID, page.IDs[i])
+			require.InDelta(t, 32<<10, len(item.Text), 2)
+			size += item.Weight() + 16 + len(item.ID)
+		}
+		require.LessOrEqual(t, size, 256<<10)
+		delta := m.remotePage(end, page.cache, nil)
+		require.Equal(t, page.IDs, delta.IDs)
+		require.Empty(t, delta.Items)
+		end = start
+	}
+}
+
+func historyRequest(cursor string) remote.Input {
+	return remote.Input{Kind: "history", Payload: remote.Controls{HistoryCursor: cursor}}
+}
+
+func (r *testControl) history(cursor string) *remote.History {
+	r.t.Helper()
+	r.apply(historyRequest(cursor))
+	page := r.receive("result").History
+	require.NotNil(r.t, page)
+	require.Equal(r.t, cursor, page.Cursor)
+	return page
+}
+
+func TestRemoteHistoryPagesAndLiveTail(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	m.state, m.session = uiChat, &session.Session{ID: "s1"}
+	m.transcript = transcriptWindow{sessionID: "s1"}
+	m.chat.SetMessages(testItems("m", 99)...)
+	tool := chat.NewToolMessageItem(m.com.Styles, "a", message.ToolCall{ID: "call", Name: "Read"}, nil, false, "")
+	m.chat.AppendMessages(tool)
+	m.updateLayoutAndSize()
+	m.chat.ScrollToIndex(10)
+	m.chat.list.SetSelected(12)
+	r := startControl(t, m)
+	snap := r.attach()
+	cursor := snap.Screen.HistoryCursor
+	require.NotEmpty(t, cursor)
+	require.Nil(t, snap.History)
+	require.Nil(t, r.key("x").History)
+	require.Nil(t, r.filter.Filter(m, r.queue(historyRequest("unknown"))))
+	tail := r.history(cursor)
+	require.Equal(t, "tail", tail.Mode)
+	require.Len(t, tail.Items, 40)
+	require.Equal(t, "m-60", tail.IDs[0])
+	require.Equal(t, "call", tail.IDs[39])
+	require.NotEmpty(t, tail.NextCursor)
+	require.NotEqual(t, cursor, tail.NextCursor)
+	require.Equal(t, tail, r.history(cursor))
+	require.Nil(t, r.key("y").History)
+	tool.SetResult(&message.ToolResult{Content: "private"})
+	m.Update(plainMsg{})
+	change := r.receive("result")
+	require.Nil(t, change.Screen)
+	require.Nil(t, change.Viewport)
+	require.Equal(t, cursor, change.History.Cursor)
+	require.Equal(t, tail.IDs, change.History.IDs)
+	require.Empty(t, change.History.NextCursor)
+	require.Len(t, change.History.Items, 1)
+	require.Equal(t, "success", change.History.Items[0].Status)
+	m.chat.AppendMessages(testItems("new", 1)...)
+	m.Update(plainMsg{})
+	delta := r.receive("result").History
+	require.Equal(t, cursor, delta.Cursor)
+	require.Equal(t, "m-61", delta.IDs[0])
+	require.Equal(t, "new-0", delta.IDs[39])
+	require.Len(t, delta.Items, 1)
+	require.Empty(t, delta.NextCursor)
+
+	older := r.history(tail.NextCursor)
+	require.Equal(t, "older", older.Mode)
+	require.Len(t, older.Items, 40)
+	require.Equal(t, "m-20", older.IDs[0])
+	require.Equal(t, "m-59", older.IDs[39])
+	require.Equal(t, older, r.history(tail.NextCursor))
+	last := r.history(older.NextCursor)
+	require.Len(t, last.Items, 20)
+	require.Equal(t, "m-0", last.IDs[0])
+	require.Equal(t, "m-19", last.IDs[19])
+	require.Empty(t, last.NextCursor)
+	require.Nil(t, r.filter.Filter(m, r.queue(historyRequest(tail.NextCursor))))
+	require.Equal(t, 10, m.chat.FirstVisibleIndex())
+	require.Equal(t, "m-12", m.chat.SelectedItem().ID())
+	require.False(t, m.chat.Follow())
+
+	m.chat.AppendMessages(testItems("burst", 41)...)
+	m.Update(plainMsg{})
+	reset := r.receive("result")
+	require.Nil(t, reset.History)
+	require.NotEmpty(t, reset.Screen.HistoryCursor)
+	require.NotEqual(t, cursor, reset.Screen.HistoryCursor)
+	require.Nil(t, r.filter.Filter(m, r.queue(historyRequest(older.NextCursor))))
+	require.Equal(t, "burst-1", r.history(reset.Screen.HistoryCursor).IDs[0])
+	for _, text := range []string{"prompt", "replacement"} {
+		m.chat.SetQueued(chat.NewQueuedMessageItem(m.com.Styles, text, nil, 0))
+		m.Update(plainMsg{})
+		update := r.receive("result").History
+		require.Equal(t, reset.Screen.HistoryCursor, update.Cursor)
+		require.Len(t, update.Items, 1)
+		require.Equal(t, text, update.Items[0].Text)
+	}
+}
+
+func TestRemoteHistoryScope(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	r := startControl(t, m)
+	require.Empty(t, r.attach().Screen.HistoryCursor)
+	install := func(id string) string {
+		t.Helper()
+		m.Update(loadSessionMsg{session: &session.Session{ID: id}})
+		loading := r.receive("session")
+		require.Empty(t, loading.Screen.HistoryCursor)
+		require.Nil(t, loading.History)
+		m.Update(sessionMessagesMsg{transcriptRead: m.loadingTranscript, items: testItems(id, 45)})
+		installed := r.receive("result")
+		require.NotEmpty(t, installed.Screen.HistoryCursor)
+		require.Nil(t, installed.History)
+		return installed.Screen.HistoryCursor
+	}
+	cursor := install("s1")
+	first := r.history(cursor)
+	queued := r.filter.Filter(m, r.queue(historyRequest(first.NextCursor)))
+	require.NotNil(t, queued)
+	reloaded := install("s1")
+	require.NotEqual(t, cursor, reloaded)
+	m.Update(queued)
+	require.Nil(t, r.filter.Filter(m, r.queue(historyRequest(first.NextCursor))))
+	other := install("s2")
+	require.NotEqual(t, reloaded, other)
+	require.Nil(t, r.filter.Filter(m, r.queue(historyRequest(reloaded))))
+	require.Equal(t, "s2-5", r.history(other).IDs[0])
+	m.Update(undoResultMsg{sessionID: "s2"})
+	undo := r.receive("result")
+	require.Nil(t, undo.History)
+	require.NotEqual(t, other, undo.Screen.HistoryCursor)
+	fresh := r.history(undo.Screen.HistoryCursor)
+	m.chat.RemoveMessage(fresh.IDs[0])
+	m.Update(plainMsg{})
+	reset := r.receive("result")
+	require.Nil(t, reset.History)
+	require.NotEqual(t, undo.Screen.HistoryCursor, reset.Screen.HistoryCursor)
+	require.Nil(t, r.filter.Filter(m, r.queue(historyRequest(fresh.NextCursor))))
+	pending := r.filter.Filter(m, r.queue(historyRequest(reset.Screen.HistoryCursor)))
+	require.NotNil(t, pending)
+	m.openDialog(dialog.RemoteID)
+	m.Update(plainMsg{})
+	require.Equal(t, remote.Changes{Paused: true}, r.receive("pause"))
+	m.dialog.CloseDialog(dialog.RemoteID)
+	m.Update(plainMsg{})
+	resume := r.receive("snapshot")
+	require.Nil(t, resume.History)
+	require.NotEqual(t, reset.Screen.HistoryCursor, resume.Screen.HistoryCursor)
+	m.Update(pending)
+	require.Nil(t, r.filter.Filter(m, r.queue(historyRequest(reset.Screen.HistoryCursor))))
+	r.history(resume.Screen.HistoryCursor)
+	reconnected := r.attach()
+	require.Nil(t, reconnected.History)
+	require.NotEqual(t, resume.Screen.HistoryCursor, reconnected.Screen.HistoryCursor)
+	require.Nil(t, r.filter.Filter(m, r.queue(historyRequest(resume.Screen.HistoryCursor))))
+}
+
+func remoteWindow(t *testing.T) (*UI, *MockWorkspace) {
+	t.Helper()
+	pinTTLs(t)
+	m, ws := remoteUI(t)
+	m.state, m.session = uiChat, &session.Session{ID: "s1"}
+	m.transcript = transcriptWindow{sessionID: "s1", oldestID: "m-0", hasOlder: true}
+	m.chat.SetMessages(testItems("m", 40)...)
+	m.updateLayoutAndSize()
+	warmCaches(m, false)
+	return m, ws
+}
+
+func TestRemoteHistoryWalksStoredSession(t *testing.T) {
+	pinTTLs(t)
+	dir := t.TempDir()
+	conn, err := db.Connect(t.Context(), dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Release(dir)) })
+	q := db.New(conn)
+	sess, err := session.NewService(q, conn).Create(t.Context(), "History")
+	require.NoError(t, err)
+	messages := message.NewService(q)
+	var want []string
+	for _, msg := range userMessages("stored", transcriptPageSize+remoteHistoryLimit+1) {
+		created, err := messages.Create(t.Context(), sess.ID, message.CreateMessageParams{Role: msg.Role, Parts: msg.Parts})
+		require.NoError(t, err)
+		want = append(want, created.ID)
+	}
+	m, ws := remoteUI(t)
+	m.state, m.session = uiChat, &sess
+	ws.EXPECT().ListMessagePage(gomock.Any(), sess.ID, gomock.Any(), transcriptPageSize).DoAndReturn(messages.ListPage).Times(2)
+	m.Update(m.loadSessionMessagesCmd(sess.ID)())
+	require.Equal(t, transcriptPageSize, m.chat.Len())
+	m.chat.ScrollToIndex(100)
+	m.chat.list.SetSelected(101)
+	first := m.chat.list.ItemAt(m.chat.FirstVisibleIndex())
+	selected, focus := m.chat.SelectedItem(), m.focus
+	r := startControl(t, m)
+	var got []string
+	for cursor := r.attach().Screen.HistoryCursor; cursor != ""; {
+		if cmd := r.apply(historyRequest(cursor)); cmd != nil {
+			page, ok := olderMessagesIn(runCmds(m, cmd))
+			require.True(t, ok)
+			m.Update(page)
+		}
+		page := r.receive("result").History
+		require.NotNil(t, page)
+		require.NotEmpty(t, page.IDs)
+		got = append(page.IDs, got...)
+		cursor = page.NextCursor
+	}
+	require.Equal(t, want, got)
+	require.Same(t, first, m.chat.list.ItemAt(m.chat.FirstVisibleIndex()))
+	require.Same(t, selected, m.chat.SelectedItem())
+	require.Equal(t, focus, m.focus)
+	require.False(t, m.chat.Follow())
+}
+
+func TestRemoteHistoryDatabaseBoundary(t *testing.T) {
+	m, ws := remoteWindow(t)
+	m.transcript.oldestID = "private-boundary"
+	m.chat.ScrollToIndex(10)
+	m.chat.list.SetSelected(12)
+	r := startControl(t, m)
+	cursor := r.attach().Screen.HistoryCursor
+	tail := r.history(cursor)
+	require.NotEmpty(t, tail.NextCursor)
+	require.NotContains(t, tail.NextCursor, "private")
+	require.Nil(t, m.maybeLoadOlderMessages())
+	hidden := userMessages("private", 1)
+	hidden[0].Parts = []message.ContentPart{message.TextContent{Text: reminder.Wrap("private")}}
+	gomock.InOrder(
+		ws.EXPECT().ListMessagePage(gomock.Any(), "s1", "private-boundary", transcriptPageSize).Return(message.Page{Messages: hidden, HasOlder: true}, nil),
+		ws.EXPECT().ListMessagePage(gomock.Any(), "s1", "private-0", transcriptPageSize).Return(message.Page{}, errors.New("private database details")),
+		ws.EXPECT().ListMessagePage(gomock.Any(), "s1", "private-0", transcriptPageSize).Return(message.Page{Messages: userMessages("old", 41)}, nil),
+	)
+	land := func(cmd tea.Cmd) tea.Cmd {
+		t.Helper()
+		page, ok := olderMessagesIn(runCmds(m, cmd))
+		require.True(t, ok)
+		_, next := m.Update(page)
+		return next
+	}
+	request := historyRequest(tail.NextCursor)
+	cmd := r.apply(request)
+	require.True(t, m.transcript.loading)
+	require.Nil(t, r.filter.Filter(m, r.queue(request)))
+	cmd = land(cmd)
+	require.True(t, m.transcript.loading, "skip a reminder-only page")
+	land(cmd)
+	failure := r.receive("result").History
+	require.Equal(t, &remote.History{Mode: "error", Cursor: tail.NextCursor}, failure)
+	require.False(t, m.transcript.loading)
+	land(r.apply(request))
+	response := r.receive("result")
+	require.Nil(t, response.Viewport)
+	older := response.History
+	require.Equal(t, tail.NextCursor, older.Cursor)
+	require.Equal(t, "older", older.Mode)
+	require.Len(t, older.Items, 40)
+	require.Equal(t, "old-1", older.Items[0].Text)
+	require.Equal(t, "old-40", older.Items[39].Text)
+	require.Equal(t, []string{"old-0"}, r.history(older.NextCursor).IDs)
+	require.Equal(t, "m-10", m.chat.list.ItemAt(m.chat.FirstVisibleIndex()).(chat.MessageItem).ID())
+	require.Equal(t, "m-12", m.chat.SelectedItem().ID())
+	require.False(t, m.chat.Follow())
+	require.Equal(t, cursor, m.control.screen.HistoryCursor)
+}
+
+func TestRemoteHistoryJoinsLocalRead(t *testing.T) {
+	m, ws := remoteWindow(t)
+	m.chat.ScrollToTop()
+	r := startControl(t, m)
+	tail := r.history(r.attach().Screen.HistoryCursor)
+	ws.EXPECT().ListMessagePage(gomock.Any(), "s1", "m-0", transcriptPageSize).Return(message.Page{Messages: userMessages("old", 3)}, nil)
+	cmd := m.maybeLoadOlderMessages()
+	require.NotNil(t, cmd)
+	require.Nil(t, r.apply(historyRequest(tail.NextCursor)))
+	page, ok := olderMessagesIn(runCmds(m, cmd))
+	require.True(t, ok)
+	m.Update(page)
+	response := r.receive("result")
+	require.Equal(t, []string{"old-0", "old-1", "old-2"}, response.History.IDs)
+	require.Empty(t, response.History.NextCursor)
+	require.Equal(t, 3, m.chat.FirstVisibleIndex())
+}
+
+func TestRemoteHistoryReadDoesNotFollowReconnect(t *testing.T) {
+	m, ws := remoteWindow(t)
+	m.chat.list.SetSelected(39)
+	r := startControl(t, m)
+	tail := r.history(r.attach().Screen.HistoryCursor)
+	ws.EXPECT().ListMessagePage(gomock.Any(), "s1", "m-0", transcriptPageSize).Return(message.Page{Messages: userMessages("old", 3), HasOlder: true}, nil)
+	cmd := r.apply(historyRequest(tail.NextCursor))
+	page, ok := olderMessagesIn(runCmds(m, cmd))
+	require.True(t, ok)
+	reconnected := r.attach()
+	require.Nil(t, reconnected.History)
+	m.Update(page)
+	require.Equal(t, 43, m.chat.Len())
+	require.True(t, m.chat.Follow())
+	require.Equal(t, "m-39", m.chat.SelectedItem().ID())
+	require.Nil(t, r.key("a").History)
+	require.Nil(t, r.filter.Filter(m, r.queue(historyRequest(tail.NextCursor))))
+	fresh := r.history(reconnected.Screen.HistoryCursor)
+	older := r.history(fresh.NextCursor)
+	require.Equal(t, []string{"old-0", "old-1", "old-2"}, older.IDs)
+	ws.EXPECT().ListMessagePage(gomock.Any(), "s1", "old-0", transcriptPageSize).Return(message.Page{}, message.ErrCursorNotFound)
+	missing, ok := olderMessagesIn(runCmds(m, r.apply(historyRequest(older.NextCursor))))
+	require.True(t, ok)
+	m.Update(missing)
+	reset := r.receive("result")
+	require.Nil(t, reset.History)
+	require.NotEmpty(t, reset.Screen.HistoryCursor)
+	require.NotEqual(t, fresh.Cursor, reset.Screen.HistoryCursor)
+	require.Nil(t, r.filter.Filter(m, r.queue(historyRequest(older.NextCursor))))
 }

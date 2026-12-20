@@ -95,9 +95,7 @@ test('mobile pairing screen keeps invalid links offline', async ({ page }) => {
   await expect(page.getByRole('dialog')).toBeVisible()
 })
 
-test('Pages client pairs with the Go controller and follows terminal state', async ({ page, context }) => {
-  test.slow()
-  await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+function startHost() {
   const host = spawn('go', ['run', './tests/testdata/host.go'], { stdio: ['pipe', 'pipe', 'inherit'] })
   const lines = createInterface({ input: host.stdout })[Symbol.asyncIterator]()
   const next = async () => JSON.parse((await lines.next()).value)
@@ -105,6 +103,13 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
   function publish(kind: string, payload: object) {
     host.stdin.write(JSON.stringify({ kind, seq: seq++, payload }) + '\n')
   }
+  return { next, publish, stop: () => host.stdin.end() }
+}
+
+test('Pages client pairs with the Go controller and follows terminal state', async ({ page, context }) => {
+  test.slow()
+  await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+  const { next, publish, stop } = startHost()
   try {
     await openClient(page, site + 'index.html')
     const qr = Buffer.from(await next(), 'base64')
@@ -375,7 +380,7 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       const enter = page.getByRole('button', { name: 'Enter', exact: true })
       await expect(page.locator('.chosen')).toHaveText('Cancel')
       await field.evaluate((el) => {
-        const buttons = document.querySelectorAll<HTMLButtonElement>('.panel > button')
+        const buttons = document.querySelectorAll<HTMLButtonElement>('.panel .option')
         buttons[0].click()
         buttons[1].click()
         document.querySelector<HTMLButtonElement>('.composer .primary')!.click()
@@ -390,7 +395,7 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'right' } })
       await expect(page.locator('.chosen')).toHaveText('Undo')
       await expect(enter).toBeDisabled()
-      await page.getByRole('button', { name: 'space', exact: true }).click()
+      await page.getByRole('button', { name: 'Space', exact: true }).click()
       await field.press('Enter')
       publish('key', { panel: undo })
       await expect(page.locator('.chosen')).toHaveText('Cancel')
@@ -456,7 +461,7 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'down' } })
       publish('key', { panel: { ...multi, selected: 1 } })
       await expect(page.locator('.chosen')).toHaveText('Blue')
-      await page.getByRole('button', { name: 'space', exact: true }).click()
+      await page.getByRole('button', { name: 'Space', exact: true }).click()
       expect(await next()).toEqual({ kind: 'key', payload: { key: 'space', request_id: 'panel:8', option_id: 'blue' } })
       publish('motion', { panel: { ...multi, selected: 2, fields: [{ label: 'Other', value: '', focused: true, cursor: 0 }] } })
       await expect(page.locator('.chosen')).toHaveText('Other')
@@ -530,6 +535,13 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     expect((await next()).payload.text.length).toBe(80000)
     await page.getByText('manual').click()
     expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'tab', shift: true } })
+    const menu = page.getByRole('button', { name: 'Actions' })
+    await menu.click()
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toBeHidden()
+    await expect(field).toBeFocused()
+    await menu.click()
     await page.getByRole('button', { name: /Sessions/ }).click()
     expect(await next()).toMatchObject({ kind: 'key', payload: { key: 's', ctrl: true } })
     await field.evaluate((el) => {
@@ -690,6 +702,265 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     await page.getByLabel('Disconnect').click()
     expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0])
   } finally {
-    host.stdin.end()
+    stop()
+  }
+})
+
+async function pair(page: Page, qr: Buffer, next: () => Promise<unknown>) {
+  await page.getByText('Scan QR').click()
+  await page
+    .getByLabel('Choose QR image')
+    .setInputFiles({ name: 'qr.png', mimeType: 'image/png', buffer: qr })
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  expect(await next()).toBe('attached')
+}
+
+test('mobile panels keep the current row visible and bind Sandbox controls to their paths', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+  await page.setViewportSize({ width: 360, height: 700 })
+  await openClient(page)
+  const { next, publish, stop } = startHost()
+  try {
+    await pair(page, Buffer.from(await next(), 'base64'), next)
+    const rows = Array.from({ length: 30 }, (_, i) => ({ id: String(i), role: 'user', text: `Message ${i}` }))
+    const chat = { ...screen, page: 'chat', session_id: 'example' }
+    publish('snapshot', {
+      ...snapshot,
+      screen: chat,
+      viewport: { ...snapshot.viewport, ids: rows.map((r) => r.id), items: rows },
+    })
+    const log = page.locator('.log')
+    await expect(page.getByText('Message 29')).toBeInViewport()
+    await log.evaluate((node) => {
+      node.scrollTop = 200
+    })
+    await expect(page.getByTitle('Follow latest')).toBeVisible()
+    const actions = page.getByRole('button', { name: 'Actions' })
+    await actions.click()
+    await expect(page.getByRole('dialog', { name: 'Actions' })).toBeVisible()
+    const commands = {
+      id: 'commands',
+      title: 'Commands: System',
+      selected: 1,
+      request_id: 'list',
+      options: [
+        { id: 'help', label: 'Help' },
+        { id: 'sandbox', label: 'Enter Sandbox', description: 'Long description '.repeat(8) },
+      ],
+    }
+    publish('application', { screen: { ...chat, focus: 'dialog' }, panel: commands })
+    await expect(page.getByRole('dialog', { name: 'Actions' })).toBeHidden()
+    const enter = page.getByRole('button', { name: 'Enter', exact: true })
+    await expect(page.getByRole('button', { name: /Enter Sandbox/ })).toBeInViewport()
+    await expect(page.locator('.conversation')).toHaveAttribute('inert', '')
+    await page.setViewportSize({ width: 720, height: 360 })
+    await expect(enter).toBeInViewport()
+    await expect(page.getByLabel('Disconnect')).toBeInViewport()
+    await expect(page.getByLabel('Terminal input')).toBeInViewport()
+    publish('key', { panel: { ...commands, options: [], selected: -1 } })
+    await expect(page.getByText('No matches')).toBeInViewport()
+    await expect(enter).toBeDisabled()
+    await page.setViewportSize({ width: 360, height: 700 })
+    const fields = ['work', 'logs'].map((name, i) => ({
+      label: i ? 'Read-only' : 'Read-write',
+      value: `/${name}/` + 'file'.repeat(14),
+    }))
+    const form = {
+      id: 'sandbox',
+      title: 'Sandbox',
+      request_id: 'form',
+      selected: 3,
+      fields,
+      options: [
+        ...fields.flatMap((_, field_index) => [
+          { field_index, control: 'path', label: `Path ${field_index + 1}` },
+          { field_index, control: 'access', label: `Access ${field_index + 1}` },
+          { field_index, control: 'remove', label: `Remove path ${field_index + 1}` },
+        ]),
+        { control: 'add', label: 'Add path' },
+        { control: 'network', label: 'Network: Blocked' },
+        { control: 'socket', label: `Unix socket: /${'socket'.repeat(25)}: Allowed` },
+        { control: 'continue', label: 'Continue' },
+      ].map((option, i) => ({ ...option, id: String(i) })),
+    }
+    publish('application', { panel: form })
+    const second = page.getByRole('group', { name: 'Path 2' })
+    await expect(second).toContainText(fields[1].value)
+    await expect(second).toContainText('Read-only')
+    await expect(second).not.toContainText(fields[0].value)
+    await second.getByRole('button', { name: 'Access 2' }).click()
+    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'down' } })
+    await expect(enter).toBeDisabled()
+    publish('key', { panel: { ...form, selected: 4 } })
+    await enter.click()
+    expect(await next()).toMatchObject({
+      kind: 'key',
+      payload: { key: 'enter', request_id: 'form', option_id: '4' },
+    })
+    publish('key', { panel: { ...form, selected: 9 } })
+    await expect(page.getByRole('button', { name: 'Continue' })).toBeInViewport()
+    expect(await page.locator('.panel-body').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await enter.click()
+    expect(await next()).toMatchObject({ kind: 'key', payload: { request_id: 'form', option_id: '9' } })
+    const confirm = {
+      id: 'sandbox',
+      title: 'Enter the sandbox?',
+      request_id: 'confirm',
+      selected: 1,
+      fields,
+      text: 'Permissions switch to yolo mode. This cannot be undone.',
+      options: [
+        { id: 'yes', label: 'Enter Sandbox' },
+        { id: 'no', label: 'Cancel' },
+      ],
+    }
+    publish('application', { panel: confirm })
+    await expect(page.getByText(/Permissions switch/)).toBeInViewport()
+    await page.setViewportSize({ width: 720, height: 360 })
+    await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport()
+    await expect(page.getByText(/Permissions switch/)).toBeInViewport({ ratio: 1 })
+    await page.setViewportSize({ width: 360, height: 700 })
+    await expect(page.locator('.chosen')).toHaveText('Cancel')
+    await expect(second).toHaveCount(0)
+    await enter.click()
+    expect(await next()).toMatchObject({ kind: 'key', payload: { request_id: 'confirm', option_id: 'no' } })
+    publish('application', { screen: chat, panel: snapshot.panel })
+    await expect(actions).toBeEnabled()
+    await expect.poll(() => log.evaluate((node) => node.scrollTop)).toBe(200)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
+  } finally {
+    stop()
+  }
+})
+
+test('history restores after reconnect, paginates locally and ignores stale responses', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+  await openClient(page)
+  const { next, publish, stop } = startHost()
+  try {
+    const qr = Buffer.from(await next(), 'base64')
+    const connect = () => pair(page, qr, next)
+    const request = async (history_cursor: string) => {
+      expect(await next()).toEqual({ kind: 'history', payload: { history_cursor } })
+    }
+    const chat = (session_id: string, history_cursor: string) => ({
+      ...screen,
+      page: 'chat',
+      session_id,
+      history_cursor,
+    })
+    const item = (id: string) => ({ id, role: 'assistant', text: `Message ${id}` })
+    const rows = Array.from({ length: 30 }, (_, i) => item(String(i + 1)))
+    const ids = rows.map((row) => row.id)
+    const log = page.locator('.log')
+    const anchor = page.getByText('Message 1', { exact: true })
+    const top = () => anchor.evaluate((node) => node.getBoundingClientRect().top)
+    const session = chat('a', 'first')
+    await connect()
+    publish('snapshot', {
+      ...snapshot,
+      screen: session,
+      viewport: { ...snapshot.viewport, ids: ['live'], items: [item('live')] },
+    })
+    await request('first')
+    await expect(page.getByText('Message live')).toBeVisible()
+    publish('history', {
+      history: { mode: 'tail', cursor: 'first', next_cursor: 'before', ids, items: rows },
+    })
+    await expect(page.getByText('Message 30')).toBeInViewport()
+    await expect(page.getByText('Message live')).toHaveCount(0)
+    await log.evaluate((node) => {
+      node.scrollTop = 0
+    })
+    await request('before')
+    const offset = await top()
+    await log.hover()
+    await page.mouse.wheel(0, -200)
+    publish('history', {
+      history: { mode: 'tail', cursor: 'first', ids: ids.slice(1).concat('31'), items: [item('31')] },
+    })
+    await expect(page.getByText('Message 31')).not.toBeInViewport()
+    publish('history', {
+      history: {
+        mode: 'older',
+        cursor: 'before',
+        ids: ['0', '1'],
+        items: [item('0'), item('1')],
+        next_cursor: 'more',
+      },
+    })
+    await expect(page.getByText('Message 0', { exact: true })).toHaveCount(1)
+    await expect(anchor).toHaveCount(1)
+    await expect.poll(top).toBeCloseTo(offset, 0)
+    publish('history', {
+      history: { mode: 'older', cursor: 'before', ids: ['stale'], items: [item('stale')] },
+    })
+    publish('history', {
+      history: {
+        mode: 'tail',
+        cursor: 'first',
+        ids: ids.slice(1).concat('31'),
+        items: [{ ...item('31'), text: 'Updated' }],
+      },
+    })
+    await expect(page.getByText('Updated')).toHaveCount(1)
+    await expect(page.getByText('Message stale')).toHaveCount(0)
+    await expect.poll(top).toBeCloseTo(offset, 0)
+    await page.getByText('Load earlier messages').click()
+    await request('more')
+    publish('history', { history: { mode: 'error', cursor: 'more' } })
+    await page.getByText(/Retry/).click()
+    await request('more')
+    publish('history', { history: { mode: 'older', cursor: 'more', ids: ['start'], items: [item('start')] } })
+    await expect(page.getByText('Start of conversation')).toBeVisible()
+    await page.getByTitle('Follow latest').click()
+    await expect(page.getByText('Updated')).toBeInViewport()
+    await page.getByLabel('Scroll terminal up').click()
+    expect(await next()).toMatchObject({ kind: 'wheel', payload: { button: 'up' } })
+    await expect(page.getByText('Message live')).toBeInViewport()
+    await page.getByTitle('Follow latest').click()
+    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'end', ctrl: true } })
+    await expect(page.getByText('Updated')).toBeInViewport()
+    publish('session', { screen: chat('b', 'second'), viewport: snapshot.viewport })
+    await request('second')
+    await expect(anchor).toHaveCount(0)
+    publish('history', { history: { mode: 'tail', cursor: 'first', ids: ['stale'], items: [item('stale')] } })
+    publish('history', {
+      history: { mode: 'tail', cursor: 'second', ids: ['other'], items: [item('other')] },
+    })
+    await expect(page.getByText('Message other')).toBeVisible()
+    await expect(page.getByText('Message stale')).toHaveCount(0)
+    publish('session', { screen: chat('a', 'back'), viewport: snapshot.viewport })
+    await request('back')
+    await expect(page.getByText('Message other')).toHaveCount(0)
+    publish('pause', { paused: true })
+    await expect(page.getByText('Sharing paused')).toBeVisible()
+    publish('snapshot', { ...snapshot, screen: chat('a', 'resumed') })
+    await request('resumed')
+    publish('history', { history: { mode: 'tail', cursor: 'resumed', ids: ['30'], items: [item('30')] } })
+    await expect(page.getByText('Message 30')).toBeVisible()
+    await page.getByLabel('Disconnect').click()
+    await connect()
+    publish('snapshot', { ...snapshot, screen: chat('a', 'reconnected') })
+    await request('reconnected')
+    publish('history', {
+      history: {
+        mode: 'tail',
+        cursor: 'reconnected',
+        ids: ['30', 'offline'],
+        items: [item('30'), item('offline')],
+      },
+    })
+    await expect(page.getByText('Message offline')).toBeInViewport()
+    await expect(page.locator('article')).toHaveCount(2)
+    expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0])
+  } finally {
+    stop()
   }
 })

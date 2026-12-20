@@ -31,6 +31,7 @@ type remoteState struct {
 	panel      remote.Panel
 	viewport   remote.Viewport
 	chat       remoteChatCache
+	history    remoteHistory
 }
 
 func (m *UI) applyRemoteChange(change dialog.RemoteChanged) tea.Cmd {
@@ -136,6 +137,7 @@ func (m *UI) projectRemote(full bool, panel remote.Panel, draft string) remote.C
 	r := &m.control
 	var delta remote.Changes
 	screen := m.remoteScreen()
+	delta.History = m.projectRemoteHistory(&screen)
 	switchSession := screen.SessionID != r.screen.SessionID
 	if full || r.screen != screen {
 		r.screen = screen
@@ -192,6 +194,7 @@ func (m *UI) publishRemoteEvent(msg tea.Msg) {
 			return
 		}
 		r.chat.advanceFrame()
+		r.history.tail.advanceFrame()
 		e.Payload.Viewport = m.remoteViewport(false)
 		if e.Payload.Viewport == nil {
 			return

@@ -259,6 +259,55 @@ func TestSlowPeerRevoked(t *testing.T) {
 	}
 }
 
+func TestHistoryInput(t *testing.T) {
+	t.Parallel()
+	in, err := decodeInput([]byte(`{"kind":"history","payload":{"history_cursor":"a-0_Z"}}`))
+	require.NoError(t, err)
+	require.Equal(t, Input{Kind: "history", Payload: Controls{HistoryCursor: "a-0_Z"}}, in)
+	for _, raw := range []string{
+		`{"kind":"history"}`, `{"kind":"history","payload":{}}`,
+		`{"kind":"history","payload":{"history_cursor":""}}`,
+		`{"kind":"history","payload":{"history_cursor":"a\u0000b"}}`,
+		`{"kind":"history","payload":{"history_cursor":"` + strings.Repeat("x", 129) + `"}}`,
+		`{"kind":"history","payload":{"history_cursor":"a","key":"enter"}}`,
+		`{"kind":"history","payload":{"history_cursor":"a","x":0}}`,
+		`{"kind":"history","payload":{"history_cursor":"a","ctrl":false}}`,
+		`{"kind":"history","payload":{"history_cursor":"a","text":"draft"}}`,
+		`{"kind":"history","payload":{"history_cursor":"a","png":null}}`,
+		`{"kind":"history","payload":{"history_cursor":"a","request_id":"p"}}`,
+		`{"kind":"history","payload":{"history_cursor":"a","option_id":"o"}}`,
+		`{"kind":"key","payload":{"key":"x","history_cursor":"a"}}`,
+		`{"kind":"paste","payload":{"text":"x","history_cursor":""}}`,
+		`{"kind":"motion","payload":{"history_cursor":null}}`,
+	} {
+		_, err := decodeInput([]byte(raw))
+		require.Errorf(t, err, "unexpectedly accepted %s", raw)
+	}
+}
+
+func TestHistoryWireAndQueueWeight(t *testing.T) {
+	t.Parallel()
+	index := 0
+	opt := Option{Label: "value", Control: "field", FieldIndex: &index}
+	data, err := json.Marshal(opt)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"label":"value","control":"field","field_index":0}`, string(data))
+	e := Event{Kind: "result", Payload: Changes{History: &History{Mode: "error", Cursor: "c"}}}
+	data, err = json.Marshal(e.Payload)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"history":{"mode":"error","cursor":"c","ids":null}}`, string(data))
+	base := e.weight()
+	field := strings.Repeat("x", 1024)
+	e.Payload.Screen = &Screen{HistoryCursor: field}
+	e.Payload.Input = &Controls{HistoryCursor: field, RequestID: field, OptionID: field}
+	e.Payload.Panel = &Panel{Options: []Option{{Control: field}}}
+	e.Payload.History = &History{Mode: "older", Cursor: field, NextCursor: field, IDs: []string{field}, Items: []ChatItem{{ID: field, Role: field, Text: field, Tool: field, Status: field, Attachments: []string{field}}}}
+	require.GreaterOrEqual(t, e.weight()-base, 14*len(field))
+	before := e.weight()
+	e.Payload.Panel.Options[0].FieldIndex = &index
+	require.Greater(t, e.weight(), before)
+}
+
 func TestInputWhitelist(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{

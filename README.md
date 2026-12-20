@@ -320,13 +320,26 @@ A browser may ask for local network access or block loopback WebSockets from
 an HTTPS page. For cross-device access use a reachable trusted WSS proxy.
 Disconnecting leaves sharing active. Use the same link to reconnect.
 
-The page follows the running terminal, including its current chat viewport,
-draft, dialogs and approval summaries. Focus the input to send terminal keys,
-including `/` for commands, Shift+Tab to cycle permissions and Shift+Enter for
-a newline. Use **Commands** to find Sandbox. Click a row to move the selection,
-check the highlighted option, then press Enter. On mobile, use the keyboard
-button for navigation. Browser-reserved shortcuts may require the on-screen
-controls. The terminal owns the viewport size, session and input focus.
+The page follows the terminal's active session, draft, dialogs and approval
+summaries. **Actions** opens the session and model pickers, commands and host
+details. Focus the input to send terminal keys, including `/` for commands,
+Shift+Tab to cycle permissions and Shift+Enter for a newline. Use the keyboard
+button for extra keys. In **Commands**, use Tab to change categories or type
+to filter. Choose a row, check the terminal's highlighted selection, then
+press Enter. This also applies to each path and access control in Sandbox.
+
+On connection, resume or session change, the browser requests the latest
+shareable messages. Scroll up or choose **Load earlier messages** to read
+older pages without moving the terminal. The arrows beside **Terminal**
+control the terminal viewport instead. **Follow latest** returns to the end.
+Older hosts share only their visible viewport, so scrolling past its edge
+also scrolls the terminal.
+
+History uses the same filtered text, attachment names and tool statuses as
+the live view. Anyone with the link can read shareable messages from before
+pairing. The browser keeps them in memory only and clears them on pause,
+disconnect or session change. Reconnecting fetches fresh messages and does
+not replay input.
 
 To develop locally, use Go from `go.mod` and Node.js 24. Run these commands in
 separate terminals from the repository root. The link-time override replaces
@@ -373,6 +386,20 @@ without a deployment branch.
   ID and discard items no longer visible. Never infer state by replaying keys.
   On `pause` or a paused snapshot, clear shared state and wait for a fresh
   snapshot. Drafts over 64 KiB also pause sharing.
+- History is optional and independent of the viewport. Only when the screen
+  supplies `history_cursor`, send `{"kind":"history","payload":{"history_cursor":"…"}}`
+  with that opaque value to subscribe. `payload.history` contains `mode`,
+  `cursor`, ordered `ids`, optional `items` and optional `next_cursor`.
+  The first `tail` is the recent page. Subsequent `tail` updates refer to the
+  same screen cursor. Keep the prefix before the first overlap, replace the
+  suffix in ID order and update changed items. Keep the pagination cursor.
+  Request `next_cursor` to prepend an `older` page. A missing next cursor
+  ends pagination. Match replies to the requested cursor and retry `error`
+  only for that cursor. Discard history and outstanding requests on a new
+  snapshot, screen cursor change, session change, pause or disconnect.
+- Sandbox options may include `control` and a zero-based `field_index`.
+  Group path, access and remove controls by field, but preserve the original
+  option indices and IDs for selection and confirmation.
 - Send inputs only after a non-paused snapshot. The limit is 120 messages per
   second, burst 60. Only the local terminal controls dimensions and focus reports.
   Keyboard and mouse payloads accept `ctrl`, `alt`, `shift`, `super`, `meta`,

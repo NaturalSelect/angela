@@ -8,6 +8,7 @@ import {
   ImagePlus,
   Keyboard,
   SendHorizontal,
+  Shield,
   Terminal,
 } from 'lucide-react'
 import { committedText, editingDraft, keyboardInput } from './keyboard'
@@ -27,25 +28,38 @@ function readPNG(reader: FileReader, file: File) {
 function activeText({ screen, editor, panel }: View) {
   if (screen.focus === 'chat')
     return { text: '', cursor: 0, hint: 'Browsing chat · Tab to return to the editor' }
-  if (panel.id && panel.id !== 'completions')
+  if (panel.id && panel.id !== 'completions') {
+    const field = panel.fields?.find((f) => f.focused)
+    const choice =
+      !field &&
+      !panel.input &&
+      (['sandbox', 'permissions', 'question'].includes(panel.id) || panel.options?.[0]?.id === 'yes')
     return {
       text: panel.input ?? '',
       cursor: panel.cursor,
+      choice,
       hint:
-        panel.fields?.find((f) => f.focused)?.label ??
-        (panel.id === 'permissions' || panel.id === 'question' || panel.options?.[0]?.id === 'yes'
-          ? 'Use the arrow keys to choose an option'
-          : 'Type to filter or use the arrow keys'),
+        field?.label ??
+        (choice ? 'Choose an option, then press Enter' : 'Type to filter or use the arrow keys'),
     }
+  }
   const lines = editor.draft.split('\n')
   const cursor = lines.slice(0, editor.line).reduce((n, line) => n + [...line].length + 1, editor.column)
-  const hint = panel.id === 'completions'
-    ? 'Type to filter or press Esc to dismiss'
-    : editor.shell_mode ? 'Enter a shell command' : 'Message Angela or type / for commands'
+  const hint =
+    panel.id === 'completions'
+      ? 'Type to filter or press Esc to dismiss'
+      : editor.shell_mode
+        ? 'Enter a shell command'
+        : 'Message Angela or type / for commands'
   return { text: editor.draft, cursor, hint }
 }
 
-export function Composer({ view, send, press, selectionPending }: {
+export function Composer({
+  view,
+  send,
+  press,
+  selectionPending,
+}: {
   view: View
   send: Send
   press: Press
@@ -59,9 +73,9 @@ export function Composer({ view, send, press, selectionPending }: {
   const latestSend = useRef(send)
   const [reading, setReading] = useState(false)
   const [composition, setComposition] = useState('')
-  const [keys, setKeys] = useState(!!panel.id || screen.focus === 'chat')
+  const [keys, setKeys] = useState(false)
   const [error, setError] = useState('')
-  const { text, cursor, hint } = activeText(view)
+  const { text, cursor, hint, choice } = activeText(view)
   const chars = [...text]
   const editor = screen.focus === 'editor'
   const browsing = screen.focus === 'chat'
@@ -100,7 +114,7 @@ export function Composer({ view, send, press, selectionPending }: {
     }
   }, [screen.session_id, draft, imageUnavailable])
   useEffect(() => {
-    setKeys(!!panel.id || screen.focus === 'chat')
+    setKeys(screen.focus === 'chat')
   }, [panel.id, screen.focus])
   useLayoutEffect(() => {
     caret.current?.scrollIntoView({ block: 'nearest' })
@@ -108,9 +122,12 @@ export function Composer({ view, send, press, selectionPending }: {
   useLayoutEffect(() => {
     if (matchMedia('(pointer: fine)').matches) field.current?.focus({ preventScroll: true })
   }, [])
-  const pressEnter = useCallback((shift = false) => {
-    if (!images.current) press('enter', shift ? { shift: true } : undefined)
-  }, [press])
+  const pressEnter = useCallback(
+    (shift = false) => {
+      if (!images.current) press('enter', shift ? { shift: true } : undefined)
+    },
+    [press],
+  )
   useLayoutEffect(() => {
     const el = field.current!
     const before = (e: InputEvent) => {
@@ -188,7 +205,14 @@ export function Composer({ view, send, press, selectionPending }: {
   }
   const selected = panel.options?.[panel.selected]
   const enter = selected?.label
-  const disabled = selectionPending || (completing && (!panel.request_id || !selected?.id || selected.disabled))
+  const modal = !!panel.id && !browsing
+  const disabled =
+    selectionPending ||
+    (modal &&
+      (!panel.request_id ||
+        selected?.disabled ||
+        (completing && !selected?.id) ||
+        (panel.id === 'commands' && !selected)))
   return (
     <div className="composer">
       {shell && (
@@ -204,10 +228,8 @@ export function Composer({ view, send, press, selectionPending }: {
       )}
       {reading && <p role="status">Reading PNG…</p>}
       {error && <p role="alert">{error}</p>}
-      {selectionPending && !completing && (
-        <p role="status">Selection not confirmed. Choose the option again to retry.</p>
-      )}
-      <div className="capture">
+      {selectionPending && !completing && <p role="status">Waiting for selection. Choose again to retry.</p>}
+      <div className="capture" data-choice={choice}>
         <div className="draft">
           {chars.slice(0, cursor).join('')}
           <span className="composing">{composition}</span>
@@ -262,92 +284,122 @@ export function Composer({ view, send, press, selectionPending }: {
           }}
         />
       </div>
-      <div className="actions">
-        <button
-          title="Terminal keys"
-          aria-label="Terminal keys"
-          aria-pressed={keys}
-          onClick={() => setKeys(!keys)}
-        >
-          <Keyboard />
-        </button>
-        {editor && !shell && (
-          <label
-            className="button"
-            title={imageUnavailable || 'Attach PNG'}
-            aria-disabled={!!imageUnavailable}
+      <div className="controls">
+        <div className="actions">
+          <button
+            title="Terminal keys"
+            aria-label="Terminal keys"
+            aria-pressed={keys}
+            onClick={() => setKeys(!keys)}
           >
-            <ImagePlus />
-            <input
-              type="file"
-              aria-label="Attach PNG"
-              disabled={!!imageUnavailable}
-              accept="image/png"
-              multiple
-              onChange={(e) => {
-                if (e.target.files) void attach(e.target.files)
-                e.target.value = ''
-              }}
-            />
-          </label>
-        )}
-        <button onClick={() => press('esc')}>Esc</button>
-        <button disabled={completing && disabled} onClick={() => press('tab')}>Tab</button>
-        <span className="spacer" />
-        {panel.id && !browsing && enter && (
-          <span className="chosen" title={enter}>
-            {enter}
-          </span>
-        )}
-        <button className="primary" disabled={disabled || reading} onClick={() => pressEnter()}>
-          {completing ? (
-            <>
-              <CornerDownLeft /> Insert
-            </>
-          ) : shell ? (
-            <>
-              <Terminal /> Run
-            </>
-          ) : editor ? (
-            <>
-              <SendHorizontal /> Send
-            </>
-          ) : (
-            <>
-              <CornerDownLeft /> Enter
-            </>
+            <Keyboard />
+          </button>
+          {editor && !shell && (
+            <label
+              className="button"
+              title={imageUnavailable || 'Attach PNG'}
+              aria-disabled={!!imageUnavailable}
+            >
+              <ImagePlus />
+              <input
+                type="file"
+                aria-label="Attach PNG"
+                disabled={!!imageUnavailable}
+                accept="image/png"
+                multiple
+                onChange={(e) => {
+                  if (e.target.files) void attach(e.target.files)
+                  e.target.value = ''
+                }}
+              />
+            </label>
           )}
-        </button>
-      </div>
-      {keys && (
-        <div className="keypad">
-          <button aria-label="Left" onClick={() => press('left')}>
-            <ArrowLeft />
-          </button>
-          <button aria-label="Up" onClick={() => press('up')}>
-            <ArrowUp />
-          </button>
-          <button aria-label="Down" onClick={() => press('down')}>
-            <ArrowDown />
-          </button>
-          <button aria-label="Right" onClick={() => press('right')}>
-            <ArrowRight />
-          </button>
-          {['space', 'backspace', 'pgup', 'pgdown', 'home', 'end'].map((key) => (
-            <button key={key} onClick={() => press(key)}>
-              {key}
+          {!modal && (
+            <button
+              className="permission"
+              title="Cycle permission mode · Shift Tab"
+              disabled={screen.sandbox}
+              onClick={() => press('tab', { shift: true })}
+            >
+              <Shield /> <span>{screen.permission_mode}</span>
             </button>
-          ))}
-          <button disabled={reading} onClick={() => pressEnter(true)}>New line</button>
-          {panel.id === 'question' && (
+          )}
+          {(modal || browsing) && (
             <>
-              <button onClick={() => press('left', { ctrl: true })}>Previous</button>
-              <button onClick={() => press('right', { ctrl: true })}>Next</button>
-              <button onClick={() => press('n', { alt: true })}>Note</button>
+              <button onClick={() => press('esc')}>Esc</button>
+              <button disabled={completing && disabled} onClick={() => press('tab')}>
+                Tab
+              </button>
             </>
           )}
+          <span className="spacer" />
+          {panel.id && !browsing && enter && (
+            <span className="chosen" title={enter}>
+              {enter}
+            </span>
+          )}
+          <button className="primary" disabled={disabled || reading} onClick={() => pressEnter()}>
+            {completing ? (
+              <>
+                <CornerDownLeft /> Insert
+              </>
+            ) : shell ? (
+              <>
+                <Terminal /> Run
+              </>
+            ) : editor ? (
+              <>
+                <SendHorizontal /> Send
+              </>
+            ) : (
+              <>
+                <CornerDownLeft /> Enter
+              </>
+            )}
+          </button>
         </div>
-      )}
+        {(keys || modal) && (
+          <div className="keypad" data-expanded={keys || panel.id === 'question'}>
+            {!modal && !browsing && (
+              <>
+                <button onClick={() => press('esc')}>Esc</button>
+                <button onClick={() => press('tab')}>Tab</button>
+              </>
+            )}
+            <button aria-label="Left" onClick={() => press('left')}>
+              <ArrowLeft />
+            </button>
+            <button aria-label="Up" onClick={() => press('up')}>
+              <ArrowUp />
+            </button>
+            <button aria-label="Down" onClick={() => press('down')}>
+              <ArrowDown />
+            </button>
+            <button aria-label="Right" onClick={() => press('right')}>
+              <ArrowRight />
+            </button>
+            <button onClick={() => press('space')}>Space</button>
+            {keys &&
+              ['backspace', 'pgup', 'pgdown', 'home', 'end'].map((key) => (
+                <button key={key} onClick={() => press(key)}>
+                  {key}
+                </button>
+              ))}
+            {keys && (
+              <button disabled={reading} onClick={() => pressEnter(true)}>
+                New line
+              </button>
+            )}
+            {panel.id === 'question' && (
+              <>
+                <button onClick={() => press('left', { ctrl: true })}>Previous</button>
+                <button onClick={() => press('right', { ctrl: true })}>Next</button>
+                <button onClick={() => press('n', { alt: true })}>Note</button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

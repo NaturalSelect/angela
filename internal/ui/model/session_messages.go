@@ -42,6 +42,7 @@ func (m *UI) loadSessionMessagesCmd(sessionID string) tea.Cmd {
 		read.completed = prev.completed
 	}
 	m.loadingTranscript = read
+	m.control.history = remoteHistory{}
 	return func() tea.Msg {
 		start := time.Now()
 		page, err := m.com.Workspace.ListMessagePage(context.Background(), sessionID, "", transcriptPageSize)
@@ -814,8 +815,10 @@ func (m *UI) handleSessionMessages(msg sessionMessagesMsg) []tea.Cmd {
 		return nil
 	}
 	m.loadingTranscript = nil
+	m.control.history = remoteHistory{}
 	m.clearSessionLoading()
 	if msg.err != nil {
+		m.transcript.unavailable = true
 		return []tea.Cmd{util.ReportError(msg.err)}
 	}
 	var cmds []tea.Cmd
@@ -881,6 +884,8 @@ func (m *UI) handleMessageEvent(msg pubsub.Event[message.Message]) []tea.Cmd {
 	case pubsub.UpdatedEvent:
 		cmds = append(cmds, m.updateSessionMessage(msg.Payload))
 	case pubsub.DeletedEvent:
+		// NOTE: A deletion can invalidate older pages in the browser.
+		m.control.history = remoteHistory{}
 		if msg.Payload.ID == m.transcript.oldestID {
 			m.transcript.stale = true
 		}

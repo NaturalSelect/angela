@@ -350,8 +350,12 @@ func remoteSandbox(d *Sandbox) (remote.Panel, bool) {
 	}
 	confirm := d.stage == sandboxStageConfirm
 	p := remote.Panel{ID: SandboxID, Title: "Sandbox", Selected: d.focused}
-	add := func(label string) {
-		p.Options = append(p.Options, remote.Option{ID: strconv.Itoa(len(p.Options)), Label: label, Selected: p.Selected == len(p.Options)})
+	add := func(control, label string, field *int) {
+		idx := len(p.Options)
+		p.Options = append(p.Options, remote.Option{
+			ID: strconv.Itoa(idx), Label: label, Selected: p.Selected == idx,
+			Control: control, FieldIndex: field,
+		})
 	}
 	for i, row := range d.rows {
 		value, ok := remoteInput(row.input)
@@ -373,16 +377,16 @@ func remoteSandbox(d *Sandbox) (remote.Panel, bool) {
 			if field.Focused {
 				p.Input, p.Cursor = value, field.Cursor
 			}
-			add(fmt.Sprintf("Path %d", i+1))
-			add(fmt.Sprintf("%d: %s", i+1, access))
-			add(fmt.Sprintf("Remove path %d", i+1))
+			add("path", fmt.Sprintf("Path %d", i+1), &i)
+			add("access", fmt.Sprintf("%d: %s", i+1, access), &i)
+			add("remove", fmt.Sprintf("Remove path %d", i+1), &i)
 		}
 		p.Fields = append(p.Fields, field)
 	}
 	if !confirm {
-		add("Add path")
+		add("add", "Add path", nil)
 	}
-	grant := func(label string, allowed bool) {
+	grant := func(control, label string, allowed bool) {
 		status := "Blocked"
 		if allowed {
 			status = "Allowed"
@@ -390,16 +394,16 @@ func remoteSandbox(d *Sandbox) (remote.Panel, bool) {
 		if confirm {
 			p.Fields = append(p.Fields, remote.Field{Label: label, Value: status})
 		} else {
-			add(label + ": " + status)
+			add(control, label+": "+status, nil)
 		}
 	}
-	grant("Network", d.allowNetwork)
+	grant("network", "Network", d.allowNetwork)
 	for _, s := range d.sockets {
 		if !remotePlainLine(s.path) {
 			return remote.Panel{}, false
 		}
 		if !confirm || s.allowed {
-			grant("Unix socket: "+s.path, s.allowed)
+			grant("socket", "Unix socket: "+s.path, s.allowed)
 		}
 	}
 	if confirm {
@@ -407,7 +411,7 @@ func remoteSandbox(d *Sandbox) (remote.Panel, bool) {
 		p.Text = "Permissions switch to yolo mode once inside. This cannot be undone for this process."
 		remoteButtons(&p, "Enter Sandbox", "Cancel", d.selectedNo)
 	} else {
-		add("Continue")
+		add("continue", "Continue", nil)
 	}
 	return p, true
 }

@@ -18,6 +18,7 @@ type Screen struct {
 	Height         int    `json:"height"`
 	Focus          string `json:"focus"`
 	SessionID      string `json:"session_id"`
+	HistoryCursor  string `json:"history_cursor,omitempty"`
 	PermissionMode string `json:"permission_mode"`
 	Sandbox        bool   `json:"sandbox"`
 	Busy           bool   `json:"busy"`
@@ -44,6 +45,7 @@ type Changes struct {
 	Screen   *Screen   `json:"screen,omitempty"`
 	Editor   *Editor   `json:"editor,omitempty"`
 	Viewport *Viewport `json:"viewport,omitempty"`
+	History  *History  `json:"history,omitempty"`
 	Panel    *Panel    `json:"panel,omitempty"`
 	Input    *Controls `json:"input,omitempty"`
 }
@@ -56,41 +58,72 @@ type Input struct {
 const maxPasteBytes = 5 << 20
 
 type Controls struct {
-	Key         string `json:"key,omitempty"`
-	RequestID   string `json:"request_id,omitempty"`
-	OptionID    string `json:"option_id,omitempty"`
-	Text        string `json:"text,omitempty"`
-	NoText      bool   `json:"no_text,omitempty"`
-	BaseCode    rune   `json:"base_code,omitempty"`
-	ShiftedCode rune   `json:"shifted_code,omitempty"`
-	Repeat      bool   `json:"repeat,omitempty"`
-	Ctrl        bool   `json:"ctrl,omitempty"`
-	Shift       bool   `json:"shift,omitempty"`
-	Alt         bool   `json:"alt,omitempty"`
-	Meta        bool   `json:"meta,omitempty"`
-	Hyper       bool   `json:"hyper,omitempty"`
-	Super       bool   `json:"super,omitempty"`
-	CapsLock    bool   `json:"caps_lock,omitempty"`
-	NumLock     bool   `json:"num_lock,omitempty"`
-	ScrollLock  bool   `json:"scroll_lock,omitempty"`
-	Button      string `json:"button,omitempty"`
-	X           int    `json:"x,omitempty"`
-	Y           int    `json:"y,omitempty"`
-	PNG         []byte `json:"png,omitempty"`
+	HistoryCursor string `json:"history_cursor,omitempty"`
+	Key           string `json:"key,omitempty"`
+	RequestID     string `json:"request_id,omitempty"`
+	OptionID      string `json:"option_id,omitempty"`
+	Text          string `json:"text,omitempty"`
+	NoText        bool   `json:"no_text,omitempty"`
+	BaseCode      rune   `json:"base_code,omitempty"`
+	ShiftedCode   rune   `json:"shifted_code,omitempty"`
+	Repeat        bool   `json:"repeat,omitempty"`
+	Ctrl          bool   `json:"ctrl,omitempty"`
+	Shift         bool   `json:"shift,omitempty"`
+	Alt           bool   `json:"alt,omitempty"`
+	Meta          bool   `json:"meta,omitempty"`
+	Hyper         bool   `json:"hyper,omitempty"`
+	Super         bool   `json:"super,omitempty"`
+	CapsLock      bool   `json:"caps_lock,omitempty"`
+	NumLock       bool   `json:"num_lock,omitempty"`
+	ScrollLock    bool   `json:"scroll_lock,omitempty"`
+	Button        string `json:"button,omitempty"`
+	X             int    `json:"x,omitempty"`
+	Y             int    `json:"y,omitempty"`
+	PNG           []byte `json:"png,omitempty"`
 }
 
 func decodeInput(data []byte) (Input, error) {
-	var in Input
+	// NOTE: Detect null cursors without copying large paste payloads.
+	var packet struct {
+		Kind    string `json:"kind"`
+		Payload struct {
+			Controls
+			Cursor json.RawMessage `json:"history_cursor"`
+		} `json:"payload"`
+	}
+	invalid := errors.New("invalid remote input")
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if utf8.Valid(data) && d.Decode(&in) == nil && d.Decode(new(any)) == io.EOF && in.valid() {
-		return in, nil
+	if !utf8.Valid(data) || d.Decode(&packet) != nil || d.Decode(new(any)) != io.EOF {
+		return Input{}, invalid
 	}
-	return Input{}, errors.New("invalid remote input")
+	in := Input{Kind: packet.Kind, Payload: packet.Payload.Controls}
+	if packet.Payload.Cursor != nil {
+		// NOTE: Even zero-valued input fields must be absent from a request.
+		var request struct {
+			Kind    string `json:"kind"`
+			Payload struct {
+				Cursor string `json:"history_cursor"`
+			} `json:"payload"`
+		}
+		d = json.NewDecoder(bytes.NewReader(data))
+		d.DisallowUnknownFields()
+		if in.Kind != "history" || d.Decode(&request) != nil {
+			return Input{}, invalid
+		}
+		in.Payload.HistoryCursor = request.Payload.Cursor
+	}
+	if !in.valid() {
+		return Input{}, invalid
+	}
+	return in, nil
 }
 
 func (in Input) valid() bool {
 	p := in.Payload
+	if p.HistoryCursor != "" && in.Kind != "history" {
+		return false
+	}
 	if p.RequestID != "" || p.OptionID != "" {
 		if in.Kind != "key" || p.RequestID == "" || len(p.RequestID) > 512 || len(p.OptionID) > 512 {
 			return false
@@ -98,9 +131,14 @@ func (in Input) valid() bool {
 	}
 	hasKey := p.Key != "" || p.Repeat || p.NoText || p.BaseCode != 0 || p.ShiftedCode != 0
 	hasMouse := p.Button != "" || p.X != 0 || p.Y != 0
-	if in.Kind == "paste" {
+	if in.Kind == "paste" || in.Kind == "history" {
 		if hasKey || hasMouse || p.Ctrl || p.Alt || p.Shift || p.Meta || p.Hyper || p.Super || p.CapsLock || p.NumLock || p.ScrollLock {
 			return false
+		}
+		if in.Kind == "history" {
+			const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+			return p.Text == "" && p.PNG == nil && p.HistoryCursor != "" && len(p.HistoryCursor) <= 128 &&
+				strings.Trim(p.HistoryCursor, alphabet) == ""
 		}
 		if p.PNG == nil {
 			return p.Text != "" && len(p.Text) <= maxPasteBytes && !strings.ContainsRune(p.Text, 0)
@@ -177,28 +215,33 @@ func (e Event) weight() int {
 	p := e.Payload
 	n := 512 + len(e.Kind)
 	if s := p.Screen; s != nil {
-		n += len(s.SessionID) + len(s.Page) + len(s.Focus) + len(s.PermissionMode)
+		n += len(s.SessionID) + len(s.HistoryCursor) + len(s.Page) + len(s.Focus) + len(s.PermissionMode)
 	}
 	if d := p.Editor; d != nil {
-		n += len(d.Draft) + attachmentWeight(d.Attachments)
+		n += len(d.Draft) + stringsWeight(d.Attachments)
 	}
 	if i := p.Input; i != nil {
-		n += len(i.Key) + len(i.Text) + len(i.Button) + len(i.PNG)
+		n += len(i.Key) + len(i.Text) + len(i.Button) + len(i.PNG) + len(i.RequestID) + len(i.OptionID) + len(i.HistoryCursor)
 	}
 	if v := p.Viewport; v != nil {
-		n += len(v.Selected)
-		for _, id := range v.IDs {
-			n += 16 + len(id)
-		}
+		n += len(v.Selected) + stringsWeight(v.IDs)
 		for _, item := range v.Items {
-			n += 128 + len(item.ID) + len(item.Role) + len(item.Text) + len(item.Tool) + len(item.Status)
-			n += attachmentWeight(item.Attachments)
+			n += item.Weight()
+		}
+	}
+	if h := p.History; h != nil {
+		n += 96 + len(h.Mode) + len(h.Cursor) + len(h.NextCursor) + stringsWeight(h.IDs)
+		for _, item := range h.Items {
+			n += item.Weight()
 		}
 	}
 	if d := p.Panel; d != nil {
 		n += len(d.ID) + len(d.Title) + len(d.Text) + len(d.Input) + len(d.RequestID)
 		for _, o := range d.Options {
-			n += 64 + len(o.ID) + len(o.Label) + len(o.Description)
+			n += 88 + len(o.ID) + len(o.Label) + len(o.Description) + len(o.Control)
+			if o.FieldIndex != nil {
+				n += 8
+			}
 		}
 		for _, f := range d.Fields {
 			n += 48 + len(f.Label) + len(f.Value)
@@ -207,7 +250,7 @@ func (e Event) weight() int {
 	return n
 }
 
-func attachmentWeight(names []string) int {
+func stringsWeight(names []string) int {
 	n := 0
 	for _, name := range names {
 		n += 16 + len(name)
@@ -221,6 +264,8 @@ type Option struct {
 	Description string `json:"description,omitempty"`
 	Selected    bool   `json:"selected,omitempty"`
 	Disabled    bool   `json:"disabled,omitempty"`
+	Control     string `json:"control,omitempty"`
+	FieldIndex  *int   `json:"field_index,omitempty"`
 }
 
 type Field struct {
@@ -250,6 +295,19 @@ type ChatItem struct {
 	Tool        string   `json:"tool,omitempty"`
 	Status      string   `json:"status,omitempty"`
 	Attachments []string `json:"attachments,omitempty"`
+}
+
+// NOTE: Queue and page budgets use the same estimate, not JSON length.
+func (item ChatItem) Weight() int {
+	return 128 + len(item.ID) + len(item.Role) + len(item.Text) + len(item.Tool) + len(item.Status) + stringsWeight(item.Attachments)
+}
+
+type History struct {
+	Mode       string     `json:"mode"`
+	Cursor     string     `json:"cursor"`
+	NextCursor string     `json:"next_cursor,omitempty"`
+	IDs        []string   `json:"ids"`
+	Items      []ChatItem `json:"items,omitempty"`
 }
 
 type Viewport struct {

@@ -285,6 +285,18 @@ func TestRemotePanelSandbox(t *testing.T) {
 	require.Equal(t, "/logs", p.Input)
 	require.True(t, p.Fields[1].Focused)
 	require.True(t, p.Options[p.Selected].Selected)
+	controls := []string{"path", "access", "remove", "path", "access", "remove", "add", "network", "socket", "continue"}
+	require.Len(t, p.Options, len(controls))
+	for i, opt := range p.Options {
+		require.Equal(t, controls[i], opt.Control)
+		require.Equal(t, fmt.Sprint(i), opt.ID)
+		if i < len(d.rows)*sandboxColCount {
+			require.NotNil(t, opt.FieldIndex)
+			require.Equal(t, i/sandboxColCount, *opt.FieldIndex)
+		} else {
+			require.Nil(t, opt.FieldIndex)
+		}
+	}
 	d.stage, d.selectedNo = sandboxStageConfirm, true
 	p, ok = RemotePanel(d)
 	require.True(t, ok)

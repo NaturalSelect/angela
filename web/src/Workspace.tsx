@@ -1,70 +1,23 @@
-import { memo, useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  ArrowDown,
-  ArrowUp,
   Box,
   Check,
-  ChevronsDown,
-  CircleCheck,
+  ChevronDown,
+  ChevronRight,
   Command,
   Cpu,
-  File,
+  Folder,
+  Globe,
   History,
-  LockKeyhole,
   Plus,
-  Shield,
-  Terminal,
+  SquareTerminal,
+  Trash2,
+  Unplug,
   X,
 } from 'lucide-react'
-import Markdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import portrait from '../../docs/assets/angela.png'
+import { Chat } from './Chat'
 import { Composer } from './Composer'
-import type { Input, Item, Panel, Press, Send, View } from './protocol'
-
-const Message = memo(function Message({ item, selected }: { item: Item; selected: boolean }) {
-  const { role, text, status, attachments } = item
-  if (role === 'tool')
-    return (
-      <div className="tool" aria-current={selected}>
-        {status === 'success' ? <CircleCheck /> : <Terminal />} {item.tool} <small>{status}</small>
-      </div>
-    )
-  return (
-    <article aria-current={selected} className={role === 'user' ? 'user' : ''}>
-      <div className="byline">
-        {role === 'assistant' ? 'Angela' : role === 'user' ? 'You' : role.replace('_', ' ')}{' '}
-        {status && <small>{status}</small>}
-      </div>
-      {role === 'assistant' ? (
-        <Markdown
-          remarkPlugins={[remarkGfm]}
-          skipHtml
-          components={{
-            img: ({ alt }) => <span>{alt || 'Image'}</span>,
-            a: ({ href, children }) =>
-              href && /^https?:\/\//i.test(href) ? (
-                <a href={href} target="_blank" rel="noopener noreferrer">
-                  {children}
-                </a>
-              ) : (
-                <span>{children}</span>
-              ),
-          }}
-        >
-          {text}
-        </Markdown>
-      ) : (
-        <div className="plain">{text}</div>
-      )}
-      {attachments?.map((name, i) => (
-        <small key={i}>
-          <File /> {name}
-        </small>
-      ))}
-    </article>
-  )
-})
+import type { Input, Panel, Press, Screen, Send, View } from './protocol'
 
 const moveRetryMs = 1000
 
@@ -85,7 +38,9 @@ function usePanelMovement({ panel, screen }: View, send: Send) {
   // NOTE: A timeout permits a new choice, never an unacknowledged Enter.
   function inFlight() {
     const move = moving.current
-    return move && performance.now() - move.started < moveRetryMs && rows.includes(move.destination) ? move : null
+    return move && performance.now() - move.started < moveRetryMs && rows.includes(move.destination)
+      ? move
+      : null
   }
 
   function choose(index: number, input?: Input) {
@@ -97,7 +52,12 @@ function usePanelMovement({ panel, screen }: View, send: Send) {
       return
     }
     if (index === selected) return stop()
-    moving.current = { destination, latest: destination, started: performance.now(), from: input && rows[selected] }
+    moving.current = {
+      destination,
+      latest: destination,
+      started: performance.now(),
+      from: input && rows[selected],
+    }
     setPending(true)
     if (input) return send(input)
     const step = index > selected ? 1 : -1
@@ -182,7 +142,8 @@ function usePanelKeys(view: View, send: Send) {
     if (completing) {
       if (movement.moving.current && insert) return
       if (input.kind === 'key_release' || !insert) return send(input)
-      if (!panel.request_id || !option?.id || option.disabled || insertSent.current || input.payload.repeat) return
+      if (!panel.request_id || !option?.id || option.disabled || insertSent.current || input.payload.repeat)
+        return
       insertSent.current = true
       setInserting(true)
       return send({
@@ -205,7 +166,8 @@ function usePanelKeys(view: View, send: Send) {
     const question = panel.id === 'question'
     const session = panel.id === 'session'
     const editing = panel.fields?.some((field) => field.focused)
-    const shortcut = key === 'extended' || ctrl || alt || meta ? '' : (input.payload.text || key).toLowerCase()
+    const shortcut =
+      key === 'extended' || ctrl || alt || meta ? '' : (input.payload.text || key).toLowerCase()
     const arrow = key.replace(/^kp/, '')
     const sideways = arrow === 'left' || arrow === 'right'
     const space = key === 'space' || key === ' '
@@ -235,16 +197,20 @@ function usePanelKeys(view: View, send: Send) {
     if (!option || alt || meta) return send(input)
     const plain = !ctrl && !shift
     if (movement.horizontal) {
-      const toggle = sideways || (key === 'tab' && ['quit', 'undo'].includes(panel.id)) ||
+      const toggle =
+        sideways ||
+        (key === 'tab' && ['quit', 'undo'].includes(panel.id)) ||
         (question && !panel.fields?.length && (key === 'h' || key === 'l'))
       if (plain && !editing && toggle) return movement.navigate(input, 1)
     } else {
-      if (plain && (arrow === 'up' || arrow === 'down')) return movement.navigate(input, arrow === 'up' ? -1 : 1)
+      if (plain && (arrow === 'up' || arrow === 'down'))
+        return movement.navigate(input, arrow === 'up' ? -1 : 1)
       if (key === 'tab' && !ctrl && panel.id === 'sandbox') return movement.navigate(input, shift ? -1 : 1)
       if (question && plain && !editing && (key === 'j' || key === 'k'))
         return movement.navigate(input, key === 'j' ? 1 : -1)
       if (ctrl && !shift && !question && panel.id !== 'sandbox') {
-        if (key === 'p' || (key === 'n' && panel.id !== 'commands')) return movement.navigate(input, key === 'n' ? 1 : -1)
+        if (key === 'p' || (key === 'n' && panel.id !== 'commands'))
+          return movement.navigate(input, key === 'n' ? 1 : -1)
       }
     }
     send(input)
@@ -256,136 +222,210 @@ function usePanelKeys(view: View, send: Send) {
   }
 }
 
-function TerminalPanel({ panel, press, choose }: {
+function TerminalPanel({
+  panel,
+  press,
+  choose,
+}: {
   panel: Panel
   press: Press
   choose: (index: number) => void
 }) {
   const current = useRef<HTMLButtonElement>(null)
+  const body = useRef<HTMLDivElement>(null)
   const { selected, options = [] } = panel
   useLayoutEffect(() => {
-    current.current?.scrollIntoView({ block: 'nearest' })
+    const reveal = () => current.current?.scrollIntoView({ block: 'nearest' })
+    reveal()
+    const observer = new ResizeObserver(reveal)
+    observer.observe(body.current!)
+    return () => observer.disconnect()
   }, [panel])
 
+  const form = panel.id === 'sandbox' && options.some((o) => o.control)
+  const warning = panel.id === 'permissions' || panel.id === 'undo'
+  function row(option: (typeof options)[number], i: number) {
+    const { control, label, description, field_index } = option
+    const field = field_index === undefined ? undefined : panel.fields?.[field_index]
+    return (
+      <button
+        className="option"
+        key={i}
+        data-control={control}
+        disabled={option.disabled}
+        ref={i === selected ? current : null}
+        aria-current={i === selected}
+        aria-label={control ? label : undefined}
+        title={control ? label : undefined}
+        onClick={() => choose(i)}
+      >
+        {control === 'path' && (
+          <>
+            <Folder />
+            <code>{field?.value || label}</code>
+          </>
+        )}
+        {control === 'remove' && <Trash2 />}
+        {control === 'access' && (field?.label ?? label)}
+        {control === 'add' && <Plus />}
+        {control === 'network' && <Globe />}
+        {control === 'socket' && <Unplug />}
+        {field_index === undefined && (
+          <>
+            <span className="option-text">
+              <span>{label}</span>
+              {description && <small>{description}</small>}
+            </span>
+            {control === 'continue' && <ChevronRight />}
+            {!control && option.selected && <Check aria-label="Selected" />}
+          </>
+        )}
+      </button>
+    )
+  }
+  const paths = new Map<number, ReactNode[]>()
+  const actions: ReactNode[] = []
+  options.forEach((option, i) => {
+    const index = option.field_index
+    if (!form || index === undefined) actions.push(row(option, i))
+    else {
+      if (!paths.has(index)) paths.set(index, [])
+      paths.get(index)!.push(row(option, i))
+    }
+  })
   return (
-    <section className="panel" aria-label={panel.title}>
-      <div className="row">
+    <>
+      <div className="panel-title row">
         <h2>{panel.title}</h2>
+        {panel.id === 'commands' && <small>Tab to switch</small>}
         <button aria-label="Close panel" onClick={() => press('esc')}>
           <X />
         </button>
       </div>
-      {panel.text && <p className="plain">{panel.text}</p>}
-      {panel.fields?.map((field, i) => (
-        <div key={i} className="field" aria-current={field.focused}>
-          <span>{field.label}</span>
-          <strong>{field.value}</strong>
-        </div>
-      ))}
-      {options.map((option, i) => (
-        <button
-          key={i}
-          disabled={option.disabled}
-          ref={i === selected ? current : null}
-          aria-current={i === selected}
-          onClick={() => choose(i)}
-        >
-          <span>
-            {option.label}
-            {option.description && <small>{option.description}</small>}
-          </span>
-          {option.selected && <Check />}
-        </button>
-      ))}
-    </section>
+      {panel.id === 'sandbox' && panel.text && <p className="warning">{panel.text}</p>}
+      <div className="panel-body" ref={body}>
+        {panel.id !== 'sandbox' && panel.text && (
+          <p className={warning ? 'plain warning' : 'plain'}>{panel.text}</p>
+        )}
+        {form ? (
+          <>
+            <small>Folder access</small>
+            {Array.from(paths, ([index, controls]) => (
+              <div key={index} className="path-row" role="group" aria-label={`Path ${index + 1}`}>
+                {controls}
+              </div>
+            ))}
+          </>
+        ) : (
+          panel.fields?.map((field, i) => (
+            <div key={i} className="field" aria-current={field.focused}>
+              <span>{field.label}</span>
+              <strong>{field.value}</strong>
+            </div>
+          ))
+        )}
+        {actions}
+        {!options.length && !panel.fields?.length && !panel.text && (
+          <p className="empty">{panel.title?.endsWith('(loading)') ? 'Loading…' : 'No matches'}</p>
+        )}
+      </div>
+    </>
   )
 }
 
-function Chat({
-  view,
-  wheel,
-  ref,
+const actions = [
+  { label: 'New session', icon: Plus, key: 'n' },
+  { label: 'Sessions', icon: History, key: 's' },
+  { label: 'Commands', icon: Command, key: 'p' },
+  { label: 'Models', icon: Cpu, key: 'l' },
+]
+
+function Actions({
+  screen,
+  host,
+  modal,
+  press,
 }: {
-  view: View
-  wheel: (direction: 'up' | 'down') => void
-  ref: Ref<() => void>
+  screen: Screen
+  host: string
+  modal: boolean
+  press: Press
 }) {
-  const log = useRef<HTMLDivElement>(null)
-  const { viewport, screen } = view
-  const following = useRef(true)
-  const lastWheel = useRef(0)
-  function scrollToLatest() {
-    following.current = true
-    const el = log.current!
-    el.scrollTop = el.scrollHeight
-  }
-  useImperativeHandle(ref, () => scrollToLatest, [])
+  const menu = useRef<HTMLDialogElement>(null)
+  const activation = useRef<EventTarget | null>(null)
   useLayoutEffect(() => {
-    if (!viewport.follow) return
-    // NOTE: The keypad and attachments can resize the log without a new viewport.
-    const observer = new ResizeObserver(() => {
-      if (following.current) scrollToLatest()
-    })
-    observer.observe(log.current!)
-    return () => observer.disconnect()
-  }, [viewport.follow])
-  useLayoutEffect(() => {
-    if (viewport.follow && following.current) scrollToLatest()
-    else if (!viewport.follow)
-      log.current!.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
-  }, [viewport])
-
+    if (modal) menu.current?.close()
+  }, [modal])
   return (
-    <div
-      className="log"
-      ref={log}
-      onScroll={(e) => {
-        const el = e.currentTarget
-        following.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 4
-      }}
-      onWheel={(e) => {
-        const el = e.currentTarget
-        if (!e.deltaY || e.ctrlKey || performance.now() - lastWheel.current < 40) return
-        if (e.deltaY < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1) return
-        lastWheel.current = performance.now()
-        wheel(e.deltaY < 0 ? 'up' : 'down')
-      }}
-    >
-      {screen.page === 'landing' ? (
-        <div className="welcome">
-          <img src={portrait} alt="" />
-          <h1>What are we working on?</h1>
-          <p>Send a message to start, or open a session from the terminal.</p>
+    <>
+      <button disabled={modal} aria-haspopup="dialog" onClick={() => menu.current?.showModal()}>
+        Actions <ChevronDown />
+      </button>
+      <dialog
+        className="menu"
+        ref={menu}
+        aria-label="Actions"
+        onKeyDown={(e) => {
+          // NOTE: Restore terminal focus after keyup so the host gets neither half of a menu key.
+          if (e.key === 'Enter') activation.current = e.target
+          if (e.key === 'Escape' || e.key === 'Enter') e.preventDefault()
+        }}
+        onKeyUp={(e) => {
+          if (e.key === 'Escape') menu.current?.close()
+          if (e.key === 'Enter' && activation.current === e.target && e.target instanceof HTMLButtonElement)
+            e.target.click()
+          activation.current = null
+        }}
+      >
+        <div className="row">
+          <h2>Actions</h2>
+          <button aria-label="Close actions" onClick={() => menu.current?.close()}>
+            <X />
+          </button>
         </div>
-      ) : (
-        <div className="messages">
-          {viewport.items.map((item) => (
-            <Message
-              key={item.id}
-              item={item}
-              selected={screen.focus === 'chat' && viewport.selected === item.id}
-            />
+        <nav>
+          {actions.map(({ label, key, icon: Icon }) => (
+            <button
+              key={key}
+              disabled={modal}
+              onClick={() => {
+                menu.current?.close()
+                press(key, { ctrl: true })
+              }}
+            >
+              <Icon /> {label} <kbd>Ctrl {key.toUpperCase()}</kbd>
+            </button>
           ))}
+        </nav>
+        <div className="details">
+          <strong>{host}</strong>
+          <small>
+            {screen.width} × {screen.height} · Focus: {screen.focus} · Sandbox {screen.sandbox ? 'on' : 'off'}
+          </small>
         </div>
-      )}
-    </div>
+      </dialog>
+    </>
   )
 }
 
-export function Workspace({ host, view, send }: { host: string; view: View; send: Send }) {
+export function Workspace({
+  host,
+  view,
+  send,
+  disconnect,
+}: {
+  host: string
+  view: View
+  send: Send
+  disconnect: ReactNode
+}) {
   const { screen, panel } = view
   const modal = !!panel.id && screen.focus !== 'chat'
-  const followLatest = useRef<() => void>(null)
   const keys = usePanelKeys(view, send)
   const press = useCallback<Press>(
     (key, mods) => keys.send({ kind: 'key', payload: { key, ...mods } }),
     [keys.send],
   )
-  const wheel = (button: 'up' | 'down') =>
-    send({
-      kind: 'wheel',
-      payload: { x: Math.floor(screen.width / 2), y: Math.floor(screen.height / 2), button },
-    })
   return (
     <main
       className="workspace"
@@ -393,88 +433,45 @@ export function Workspace({ host, view, send }: { host: string; view: View; send
         if ((e.target as HTMLElement).closest('button')) e.preventDefault()
       }}
     >
-      <aside>
-        <div className="machine">
-          <LockKeyhole />
-          <span title={host}>{host}</span>
-        </div>
-        <nav>
-          <button disabled={modal} onClick={() => press('n', { ctrl: true })}>
-            <Plus />
-            New session<kbd>Ctrl N</kbd>
-          </button>
-          <button disabled={modal} onClick={() => press('s', { ctrl: true })}>
-            <History />
-            Sessions<kbd>Ctrl S</kbd>
-          </button>
-          <button disabled={modal} onClick={() => press('p', { ctrl: true })}>
-            <Command />
-            Commands<kbd>Ctrl P</kbd>
-          </button>
-          <button disabled={modal} onClick={() => press('l', { ctrl: true })}>
-            <Cpu />
-            Models<kbd>Ctrl L</kbd>
-          </button>
-        </nav>
-        <div className="details">
-          <small>Terminal</small>
-          <span>
-            {screen.width} × {screen.height}
-          </span>
-          <span>
-            <Box /> Sandbox {screen.sandbox ? 'on' : 'off'}
-          </span>
-        </div>
-      </aside>
-      <div className="surface">
-        <div className="bar">
-          <span className="activity" data-busy={screen.busy}>
-            {screen.busy ? 'Working' : 'Ready'}
-          </span>
-          <span className="focus">{screen.focus}</span>
-          {screen.sandbox && <Box aria-label="Sandbox active" />}
-          <span className="spacer" />
-          <button
-            title="Cycle permission mode · Shift Tab"
-            disabled={modal || screen.sandbox}
-            onClick={() => press('tab', { shift: true })}
+      <header>
+        <SquareTerminal className="brand" />
+        <strong>Angela</strong>
+        <span className="machine" title={host}>
+          {host}
+        </span>
+        <span className="activity" role="status" data-busy={screen.busy}>
+          {screen.busy ? 'Working' : 'Connected'}
+        </span>
+        {screen.sandbox && <Box aria-label="Sandbox active" />}
+        <span className="spacer" />
+        <Actions host={host} screen={screen} modal={modal} press={press} />
+        {disconnect}
+      </header>
+      <div className="stage">
+        <Chat
+          key={`${screen.session_id}:${screen.history_cursor ?? ''}`}
+          view={view}
+          send={send}
+          press={press}
+          modal={modal}
+        />
+        <div className={modal ? 'overlay' : 'dock'}>
+          <section
+            className={modal ? 'panel' : undefined}
+            role={modal ? 'dialog' : undefined}
+            aria-label={modal ? panel.title : undefined}
           >
-            <Shield />
-            {screen.permission_mode}
-          </button>
-          {!modal && screen.page === 'chat' && (
-            <>
-              <button aria-label="Scroll terminal up" onClick={() => wheel('up')}>
-                <ArrowUp />
-              </button>
-              <button aria-label="Scroll terminal down" onClick={() => wheel('down')}>
-                <ArrowDown />
-              </button>
-              {screen.focus === 'chat' && (
-                <button
-                  title="Follow latest"
-                  onClick={() => {
-                    followLatest.current?.()
-                    press('end', { ctrl: true })
-                  }}
-                >
-                  <ChevronsDown />
-                </button>
-              )}
-            </>
-          )}
+            {modal && (
+              <TerminalPanel
+                key={`${screen.session_id}:${panel.id}:${panel.request_id ?? ''}`}
+                panel={panel}
+                press={press}
+                choose={keys.choose}
+              />
+            )}
+            <Composer view={view} send={keys.send} press={press} selectionPending={keys.pending} />
+          </section>
         </div>
-        {modal ? (
-          <TerminalPanel
-            key={`${screen.session_id}:${panel.id}:${panel.request_id ?? ''}`}
-            panel={panel}
-            press={press}
-            choose={keys.choose}
-          />
-        ) : (
-          <Chat key={screen.session_id} ref={followLatest} view={view} wheel={wheel} />
-        )}
-        <Composer view={view} send={keys.send} press={press} selectionPending={keys.pending} />
       </div>
     </main>
   )

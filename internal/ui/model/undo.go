@@ -76,6 +76,7 @@ func (m *UI) handleUndoResult(msg undoResultMsg) []tea.Cmd {
 			}})
 		}
 	} else {
+		m.control.history = remoteHistory{}
 		m.prependAttachments(msg.result.PoppedAttachments)
 		if msg.result.PoppedText != "" {
 			if cmd := m.prependToEditor(msg.result.PoppedText); cmd != nil {

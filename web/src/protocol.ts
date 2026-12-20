@@ -4,6 +4,7 @@ export type Screen = {
   height: number
   focus: 'editor' | 'chat' | 'dialog' | 'question' | 'none'
   session_id: string
+  history_cursor?: string
   permission_mode: string
   sandbox: boolean
   busy: boolean
@@ -35,12 +36,23 @@ export type Panel = {
   input?: string
   cursor: number
   selected: number
-  options?: { id?: string; label: string; description?: string; selected?: boolean; disabled?: boolean }[]
+  options?: {
+    id?: string
+    label: string
+    description?: string
+    selected?: boolean
+    disabled?: boolean
+    control?: 'path' | 'access' | 'remove' | 'add' | 'network' | 'socket' | 'continue'
+    field_index?: number
+  }[]
   fields?: { label: string; value: string; focused: boolean; cursor: number }[]
 }
 
 type Viewport = { follow: boolean; selected: string; offset: number; items: Item[] }
-export type View = { screen: Screen; editor: Editor; panel: Panel; viewport: Viewport }
+type ItemDelta = { ids: string[] | null; items?: Item[] }
+type HistoryPage = ItemDelta & { mode: 'tail' | 'older' | 'error'; cursor: string; next_cursor?: string }
+type History = { items?: Item[]; next?: string; status: 'loading' | 'ready' | 'error' }
+export type View = { screen: Screen; editor: Editor; panel: Panel; viewport: Viewport; history?: History }
 export type Projection = { seq: number; view: View | null }
 type RemoteEvent = {
   seq: number
@@ -50,8 +62,40 @@ type RemoteEvent = {
     screen?: Screen
     editor?: Editor
     panel?: Panel
-    viewport?: Omit<Viewport, 'items'> & { ids: string[] | null; items?: Item[] }
+    viewport?: Omit<Viewport, 'items'> & ItemDelta
+    history?: HistoryPage
   }
+}
+
+function orderedItems(previous: Item[] = [], { ids, items }: ItemDelta) {
+  const index = new Map(previous.map((item) => [item.id, item]))
+  for (const item of items ?? []) index.set(item.id, item)
+  return (ids ?? []).map((id) => {
+    const item = index.get(id)
+    if (!item) throw new Error('Missing message')
+    return item
+  })
+}
+
+function projectHistory(cursor: string, history: History, page?: HistoryPage): History {
+  if (!page) return history
+  if (page.mode === 'tail') {
+    if (page.cursor !== cursor) return history
+    const tail = orderedItems(history.items, page)
+    if (!history.items) return { items: tail, next: page.next_cursor, status: 'ready' }
+
+    // NOTE: The live window replaces the old suffix, including transient queued messages.
+    const ids = new Set(page.ids)
+    const start = history.items.findIndex((item) => ids.has(item.id))
+    const prefix = start < 0 ? [] : history.items.slice(0, start).filter((item) => item.status !== 'queued')
+    return { ...history, items: prefix.concat(tail) }
+  }
+  if (page.cursor !== history.next || history.status === 'ready') return history
+  if (page.mode === 'error') return { ...history, status: 'error' }
+  if (!history.items) return history
+  const seen = new Set(history.items.map((item) => item.id))
+  const older = orderedItems([], page).filter((item) => !seen.has(item.id))
+  return { items: older.concat(history.items), next: page.next_cursor, status: 'ready' }
 }
 
 export function project(previous: Projection | undefined, event: RemoteEvent): Projection {
@@ -70,28 +114,35 @@ export function project(previous: Projection | undefined, event: RemoteEvent): P
   const screen = payload.screen ?? base?.screen
   const editor = payload.editor ?? base?.editor
   const panel = payload.panel ?? base?.panel
-  let viewport = screen?.session_id === base?.screen.session_id ? base?.viewport : undefined
+  const session = screen?.session_id === base?.screen.session_id ? base : null
+  let viewport = session?.viewport
   if (payload.viewport) {
-    const { ids, items, follow, selected, offset } = payload.viewport
-    const index = new Map(viewport?.items.map((item) => [item.id, item]))
-    for (const item of items ?? []) index.set(item.id, item)
-    const ordered = (ids ?? []).map((id) => {
-      const item = index.get(id)
-      if (!item) throw new Error('Missing visible message')
-      return item
-    })
-    viewport = { follow, selected, offset, items: ordered }
+    const { follow, selected, offset } = payload.viewport
+    viewport = { follow, selected, offset, items: orderedItems(viewport?.items, payload.viewport) }
   }
   if (!screen || !editor || !panel || !viewport) throw new Error('Incomplete snapshot')
-  return { seq, view: { screen, editor, panel, viewport } }
+  const cursor = screen.history_cursor
+  let history: History | undefined
+  if (cursor) {
+    const prior = session?.screen.history_cursor === cursor ? session.history : undefined
+    history = projectHistory(cursor, prior ?? { next: cursor, status: 'loading' }, payload.history)
+  }
+  return { seq, view: { screen, editor, panel, viewport, history } }
 }
 
 export type Modifiers = { ctrl?: boolean; alt?: boolean; shift?: boolean; super?: boolean }
 export type Input =
   | {
       kind: 'key' | 'key_release'
-      payload: Modifiers & { key: string; text?: string; repeat?: boolean; request_id?: string; option_id?: string }
+      payload: Modifiers & {
+        key: string
+        text?: string
+        repeat?: boolean
+        request_id?: string
+        option_id?: string
+      }
     }
+  | { kind: 'history'; payload: { history_cursor: string } }
   | { kind: 'paste'; payload: { text: string } | { png: string } }
   | { kind: 'wheel'; payload: { x: number; y: number; button: 'up' | 'down' } }
 export type Send = (input: Input) => void

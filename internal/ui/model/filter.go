@@ -47,6 +47,10 @@ func (f *Filter) Filter(model tea.Model, msg tea.Msg) tea.Msg {
 	if !ok || !m.acceptRemote(d) {
 		return nil
 	}
+	// NOTE: History must not affect mouse streams.
+	if d.Input.Kind == "history" {
+		return remoteInputMsg{delivery: d}
+	}
 	if f.generation != d.Generation || f.epoch != d.Epoch {
 		f.generation, f.epoch = d.Generation, d.Epoch
 		f.remote = mouseStream{}

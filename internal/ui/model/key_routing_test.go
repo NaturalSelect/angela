@@ -635,7 +635,21 @@ func TestLandingInputStartsSession(t *testing.T) {
 		_, pending := m.Update(create())
 		last := m.submitInput(sessionInput{prompt: "fourth"})
 		msgs := runInputBatch(tea.Batch(last, pending))
-		require.Contains(t, msgs, agentRunFailedMsg{sessionID: "new", err: failed})
+		// NOTE: The error arrives after the next submission has registered.
+		rejected := promptFailedMsg{
+			sessionID: "new", err: failed,
+			prompts: []message.QueuedPrompt{{Prompt: "second", Attachments: []message.Attachment{att}}},
+		}
+		require.Contains(t, msgs, rejected)
+		m.promptQueue = 2
+		m.promptQueueItems = []message.QueuedPrompt{{Prompt: "third"}, {Prompt: "fourth"}}
+		m.textarea.SetValue("draft")
+		_, cmd := m.Update(rejected)
+		runCmds(m, cmd)
+		require.Equal(t, "second\n\ndraft", m.textarea.Value())
+		require.Equal(t, []message.Attachment{att}, m.attachments.List())
+		require.Equal(t, 2, m.promptQueue)
+		require.Equal(t, []message.QueuedPrompt{{Prompt: "third"}, {Prompt: "fourth"}}, m.promptQueueItems)
 	})
 
 	t.Run("only the opening shell command requests a title", func(t *testing.T) {
@@ -823,7 +837,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		items, _ := m.buildSessionItems("new", []message.Message{{
 			Role: message.User, Parts: []message.ContentPart{message.ShellCommand{Command: first.Command, Output: first.Output}},
 		}})
-		m.Update(sessionMessagesMsg{sessionID: "new", items: items})
+		m.Update(sessionMessagesMsg{transcriptRead: m.loadingTranscript, items: items})
 		require.True(t, m.isSessionBusy())
 		require.Equal(t, 2, m.chat.Len(), "the persisted result and the live shell must both be present")
 		item := m.chat.MessageItem(second.PendingID)

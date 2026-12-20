@@ -19,17 +19,34 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/util"
 )
 
+// NOTE: A snapshot may predate the shell results delivered during its load.
+type transcriptRead struct {
+	sessionID string
+	completed []*shellExecution
+}
+
+// NOTE: A reloaded row gets a new display ID, but keeps its message ID.
+type storedShell struct {
+	*chat.ShellItem
+	messageID string
+}
+
 // loadSessionMessagesCmd fetches the newest page of a session's transcript
 // and builds its chat items off the Update goroutine. Both halves belong
 // here: the fetch may block, and resolving nested agent tool calls costs one
 // more call per nested tool, so doing it inline stalls the render loop for
 // the whole tree. Earlier pages come on demand, see loadOlderMessagesCmd.
 func (m *UI) loadSessionMessagesCmd(sessionID string) tea.Cmd {
+	read := &transcriptRead{sessionID: sessionID}
+	if prev := m.loadingTranscript; prev != nil && prev.sessionID == sessionID {
+		read.completed = prev.completed
+	}
+	m.loadingTranscript = read
 	return func() tea.Msg {
 		start := time.Now()
 		page, err := m.com.Workspace.ListMessagePage(context.Background(), sessionID, "", transcriptPageSize)
 		if err != nil {
-			return util.ReportError(err)()
+			return sessionMessagesMsg{transcriptRead: read, err: err}
 		}
 		listDur := time.Since(start)
 
@@ -45,7 +62,7 @@ func (m *UI) loadSessionMessagesCmd(sessionID string) tea.Cmd {
 			"build", time.Since(start),
 		)
 		msg := sessionMessagesMsg{
-			sessionID:           sessionID,
+			transcriptRead:      read,
 			items:               items,
 			lastUserMessageTime: lastUserMessageTime,
 			hasOlder:            page.HasOlder,
@@ -170,7 +187,13 @@ func (m *UI) buildTranscriptItems(
 				continue
 			}
 			lastUserMessageTime = msg.CreatedAt
-			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir(), msgRunActive)...)
+			parts := chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir(), msgRunActive)
+			if latest && len(parts) == 1 && msg.ID != "" {
+				if item, ok := parts[0].(*chat.ShellItem); ok {
+					parts[0] = &storedShell{ShellItem: item, messageID: msg.ID}
+				}
+			}
+			items = append(items, parts...)
 		case message.Assistant:
 			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir(), msgRunActive)...)
 			if showsAssistantInfo(msg) {
@@ -390,14 +413,7 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 		}
 		// Shell commands are rendered live via shellResultMsg; skip
 		// the persisted duplicate.
-		hasShellCmd := false
-		for _, part := range msg.Parts {
-			if _, ok := part.(message.ShellCommand); ok {
-				hasShellCmd = true
-				break
-			}
-		}
-		if hasShellCmd {
+		if msg.HasShellCommand() {
 			return nil
 		}
 		m.lastUserMessageTime = msg.CreatedAt
@@ -725,6 +741,10 @@ func (m *UI) activateSession(msg loadSessionMsg) []tea.Cmd {
 		// NOTE: The previous transcript would otherwise stay on screen,
 		// and be laid out at the new size, until the new one arrives.
 		m.chat.ClearMessages()
+		if q := m.bangQueues[m.session.ID]; q != nil {
+			m.chat.AppendMessages(q.pending)
+			cmds = append(cmds, q.pending.StartAnimation())
+		}
 	}
 	m.invalidatePromptQueue()
 	m.promptQueue = 0
@@ -751,16 +771,47 @@ func (m *UI) activateSession(msg loadSessionMsg) []tea.Cmd {
 	return cmds
 }
 
+// NOTE: Consecutive commands can have identical text and output.
+func mergeShellItems(items []chat.MessageItem, completed []*shellExecution, q *shellQueue) []chat.MessageItem {
+	var positions map[string]int
+	for i, item := range items {
+		if stored, ok := item.(*storedShell); ok {
+			if positions == nil {
+				positions = make(map[string]int)
+			}
+			positions[stored.messageID] = i
+			items[i] = stored.ShellItem
+		}
+	}
+	merge := func(run *shellExecution) {
+		if id := run.messageID.Load(); id != nil {
+			if i, ok := positions[*id]; ok {
+				items[i] = run.pending
+				return
+			}
+		}
+		items = append(items, run.pending)
+	}
+	for _, run := range completed {
+		merge(run)
+	}
+	if q != nil {
+		merge(q.shellExecution)
+	}
+	return items
+}
+
 // handleSessionMessages handles sessionMessagesMsg.
 func (m *UI) handleSessionMessages(msg sessionMessagesMsg) []tea.Cmd {
-	var cmds []tea.Cmd
-	// Drop a load the user has already navigated away from,
-	// otherwise the previous session's transcript lands in the
-	// chat that replaced it.
-	if msg.sessionID != m.currentSessionID() {
-		return cmds
+	if msg.transcriptRead != m.loadingTranscript || msg.sessionID != m.currentSessionID() {
+		return nil
 	}
+	m.loadingTranscript = nil
 	m.clearSessionLoading()
+	if msg.err != nil {
+		return []tea.Cmd{util.ReportError(msg.err)}
+	}
+	var cmds []tea.Cmd
 	if !m.sessionLoadRequestedAt.IsZero() {
 		slog.Debug(
 			"Session transcript shown",
@@ -775,10 +826,7 @@ func (m *UI) handleSessionMessages(msg sessionMessagesMsg) []tea.Cmd {
 		hasOlder:  msg.hasOlder && msg.oldestID != "",
 		outcomes:  msg.outcomes,
 	}
-	// NOTE: A running shell isn't in the persisted transcript yet.
-	if q := m.bangQueues[msg.sessionID]; q != nil {
-		msg.items = append(msg.items, q.pending)
-	}
+	msg.items = mergeShellItems(msg.items, msg.completed, m.bangQueues[msg.sessionID])
 	if cmd := m.applySessionItems(msg.items); cmd != nil {
 		cmds = append(cmds, cmd)
 	}

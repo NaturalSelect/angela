@@ -6,15 +6,18 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/util"
+	"github.com/NaturalSelect/angela/internal/workspace"
 )
 
 // bangState is the editor's bang (!) shell mode. It is plain state embedded
@@ -26,13 +29,27 @@ type bangState struct {
 
 	// NOTE: Only sessions with a running shell have an entry.
 	bangQueues map[string]*shellQueue
+
+	cancelGesture  cancelGesture
+	historyGen     uint64
+	historySession string
 }
 
 // NOTE: The head owns its live item even while the session is off screen.
 type shellQueue struct {
 	commands []shellCommand
-	pending  *chat.ShellItem
-	cancel   context.CancelFunc
+	*shellExecution
+	cancel context.CancelFunc
+}
+
+// NOTE: Only the message ID is shared with the workspace writer.
+type shellExecution struct {
+	pending   *chat.ShellItem
+	messageID atomic.Pointer[string]
+}
+
+func (s *shellExecution) persisted(id string) {
+	s.messageID.Store(&id)
 }
 
 type shellCommand struct {
@@ -46,7 +63,7 @@ func (m *UI) sendMessage(content string, attachments ...message.Attachment) tea.
 		return util.ReportWarn("This is a sub-agent's transcript. Press ctrl+up to go back and reply there.")
 	}
 	if err := m.com.Workspace.AgentReadyErr(); err != nil {
-		return util.ReportError(err)
+		return tea.Batch(util.ReportError(err), m.prependPrompts([]message.QueuedPrompt{{Prompt: content, Attachments: attachments}}))
 	}
 
 	return m.submitInput(sessionInput{prompt: content, attachments: attachments})
@@ -75,7 +92,7 @@ func (m *UI) submitInput(input sessionInput) tea.Cmd {
 	}
 	ws := m.com.Workspace
 	return func() tea.Msg {
-		sess, err := ws.CreateSession(context.Background(), "New Session")
+		sess, err := ws.CreateSession(context.Background(), agent.NewSessionTitle)
 		return sessionCreatedMsg{session: sess, err: err}
 	}
 }
@@ -103,7 +120,15 @@ func (m *UI) runInput(input sessionInput, first bool) tea.Cmd {
 	if input.command != "" {
 		return m.enqueueShellCommand(input.command, first)
 	}
+	// NOTE: An earlier Esc cannot authorize cancelling this submission.
+	m.isCanceling = false
 	return m.runPrompt(input.prompt, input.attachments)
+}
+
+type promptFailedMsg struct {
+	sessionID string
+	err       error
+	prompts   []message.QueuedPrompt
 }
 
 func (m *UI) runPrompt(content string, attachments []message.Attachment) tea.Cmd {
@@ -116,11 +141,12 @@ func (m *UI) runPrompt(content string, attachments []message.Attachment) tea.Cmd
 	var cmds []tea.Cmd
 	sessionID := m.session.ID
 	paths := m.sessionFileReads
+	ws := m.com.Workspace
 	ctx := context.Background()
 	cmds = append(cmds, func() tea.Msg {
 		for _, path := range paths {
-			m.com.Workspace.FileTrackerRecordRead(ctx, sessionID, path)
-			m.com.Workspace.LSPStart(ctx, path)
+			ws.FileTrackerRecordRead(ctx, sessionID, path)
+			ws.LSPStart(ctx, path)
 		}
 		return nil
 	})
@@ -137,17 +163,17 @@ func (m *UI) runPrompt(content string, attachments []message.Attachment) tea.Cmd
 	m.invalidatePromptQueue()
 	slot := m.promptDispatch.Reserve(sessionID)
 	cmds = append(cmds, func() tea.Msg {
-		// AgentRun blocks for the whole turn and reports a terminal
-		// failure right here. A failure outside a turn this UI started
-		// arrives as a TypeAgentError notification
-		// (handleAgentNotification). Either way a terminal failure must
-		// restore whatever this session still has queued behind it, so
-		// both paths funnel through restoreQueueOnAgentError.
 		runCtx := slot.Wait(ctx)
 		defer slot.Release()
-		err := m.com.Workspace.AgentRun(runCtx, sessionID, content, attachments...)
-		if err != nil && !errors.Is(err, context.Canceled) {
-			return agentRunFailedMsg{sessionID: sessionID, err: err}
+		err := ws.AgentRun(runCtx, sessionID, content, attachments...)
+		if err != nil {
+			prompts := slot.UnsavedPrompts()
+			if !slot.Registered() {
+				prompts = []message.QueuedPrompt{{Prompt: content, Attachments: attachments}}
+			}
+			if len(prompts) > 0 || !errors.Is(err, context.Canceled) {
+				return promptFailedMsg{sessionID: sessionID, err: err, prompts: prompts}
+			}
 		}
 		return agentRunSubmittedMsg{}
 	})
@@ -177,9 +203,10 @@ func (m *UI) startShellCommand(sessionID string, q *shellQueue) tea.Cmd {
 	run := q.commands[0]
 	contentWidth := min(m.layout.main.Dx()-2, 120)
 
-	q.pending = chat.NewPendingShellItem(m.com.Styles, run.command)
+	q.shellExecution = &shellExecution{pending: chat.NewPendingShellItem(m.com.Styles, run.command)}
 	pendingID := q.pending.ID()
 	if sessionID == m.currentSessionID() {
+		m.isCanceling = false
 		m.chat.AppendMessages(q.pending)
 		cmds = append(cmds, m.chat.ScrollToBottomAndAnimate(), q.pending.StartAnimation(), m.syncTurnSpinner())
 	}
@@ -199,6 +226,7 @@ func (m *UI) startShellCommand(sessionID string, q *shellQueue) tea.Cmd {
 	cmds = append(cmds, readShellStream(sessionID, pendingID, streamCh))
 
 	ctx, cancel := context.WithCancel(context.Background())
+	ctx = workspace.WithShellMessageID(ctx, q.persisted)
 	q.cancel = cancel
 
 	ws := m.com.Workspace
@@ -227,11 +255,19 @@ func (m *UI) startShellCommand(sessionID string, q *shellQueue) tea.Cmd {
 
 const cancelTimerDuration = 2 * time.Second
 
-// cancelTimerCmd creates a command that expires the cancel timer.
-func cancelTimerCmd(sessionID string) tea.Cmd {
-	return tea.Tick(cancelTimerDuration, func(time.Time) tea.Msg {
-		return cancelTimerExpiredMsg{sessionID: sessionID}
-	})
+// NOTE: Returning to the same running command starts a new gesture.
+type cancelGesture struct {
+	sessionID string
+	pendingID string
+	agentBusy bool
+	gen       uint64
+	deadline  time.Time
+}
+
+func (m *UI) expireCancel(msg cancelGesture) {
+	if msg.sessionID == m.currentSessionID() && msg == m.cancelGesture {
+		m.isCanceling = false
+	}
 }
 
 // cancelAgent handles the cancel key press. The first press sets isCanceling to true
@@ -249,6 +285,16 @@ func (m *UI) cancelAgent() tea.Cmd {
 		return nil
 	}
 
+	var pendingID string
+	if q != nil {
+		pendingID = q.pending.ID()
+	}
+	gesture := m.cancelGesture
+	if m.isCanceling && gesture.gen != 0 && (gesture.sessionID != m.session.ID ||
+		gesture.pendingID != pendingID || gesture.agentBusy != m.sessionBusyCache.val ||
+		!time.Now().Before(gesture.deadline)) {
+		m.isCanceling = false
+	}
 	if m.isCanceling {
 		// Second escape press — actually cancel.
 		m.isCanceling = false
@@ -256,7 +302,7 @@ func (m *UI) cancelAgent() tea.Cmd {
 		if q != nil {
 			q.commands = q.commands[:1]
 			q.cancel()
-			if !m.agentReady {
+			if !m.agentReady || !m.sessionBusyCache.val {
 				return nil
 			}
 		}
@@ -277,7 +323,15 @@ func (m *UI) cancelAgent() tea.Cmd {
 
 	// First escape press - set canceling state and start timer.
 	m.isCanceling = true
-	return cancelTimerCmd(m.session.ID)
+	gesture = cancelGesture{
+		sessionID: m.session.ID,
+		pendingID: pendingID,
+		agentBusy: m.sessionBusyCache.val,
+		gen:       gesture.gen + 1,
+		deadline:  time.Now().Add(cancelTimerDuration),
+	}
+	m.cancelGesture = gesture
+	return tea.Tick(cancelTimerDuration, func(time.Time) tea.Msg { return gesture })
 }
 
 // takeQueuedPromptsToEditorCmd takes every user-queued prompt behind
@@ -330,6 +384,10 @@ func (m *UI) restoreQueuedPrompts(items []message.QueuedPrompt) tea.Cmd {
 		m.updateLayoutAndSize()
 	}
 
+	return m.prependPrompts(items)
+}
+
+func (m *UI) prependPrompts(items []message.QueuedPrompt) tea.Cmd {
 	if len(items) == 0 {
 		return nil
 	}
@@ -370,7 +428,10 @@ func (m *UI) restoreQueueOnAgentError(sessionID string) tea.Cmd {
 
 func (m *UI) takeQueuedPromptsCmd(sessionID string) tea.Cmd {
 	ws := m.com.Workspace
+	slot := m.promptDispatch.Reserve(sessionID)
 	return func() tea.Msg {
+		slot.Wait(context.Background())
+		defer slot.Release()
 		prompts, err := ws.AgentTakeQueuedPrompts(sessionID)
 		return queuedPromptsTakenMsg{sessionID: sessionID, prompts: prompts, err: err}
 	}
@@ -487,6 +548,10 @@ func (m *UI) handleShellResult(msg shellResultMsg) []tea.Cmd {
 		return nil
 	}
 	q.cancel()
+	q.pending.Complete(msg.Output, msg.ExitCode)
+	if read := m.loadingTranscript; read != nil && read.sessionID == msg.SessionID {
+		read.completed = append(read.completed, q.shellExecution)
+	}
 	q.commands = q.commands[1:]
 	if len(q.commands) == 0 {
 		delete(m.bangQueues, msg.SessionID)
@@ -497,7 +562,7 @@ func (m *UI) handleShellResult(msg shellResultMsg) []tea.Cmd {
 		if msg.Err != nil {
 			cmds = append(cmds, util.ReportError(fmt.Errorf("shell: %w", msg.Err)))
 		}
-		q.pending.Complete(msg.Output, msg.ExitCode)
+		m.isCanceling = false
 		if m.chat.MessageItem(msg.PendingID) == nil {
 			m.chat.AppendMessages(q.pending)
 		}

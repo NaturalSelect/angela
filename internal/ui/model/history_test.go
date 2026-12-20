@@ -5,7 +5,9 @@ import (
 	"testing"
 
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -21,6 +23,37 @@ func newHistoryTestWorkspace(t *testing.T) *MockWorkspace {
 	ws.EXPECT().Config().Return(&config.Config{}).AnyTimes()
 	ws.EXPECT().PermissionMode().Return(permission.ModeManual).AnyTimes()
 	return ws
+}
+
+func TestPromptHistoryIgnoresLateLoads(t *testing.T) {
+	t.Parallel()
+	m, ws := newMockBusyUI(t)
+	ws.EXPECT().ListUserMessages(gomock.Any(), "s1").Return([]message.Message{prompt("old", 1)}, nil)
+	old := m.loadPromptHistory()().(promptHistoryLoadedMsg)
+	m.session = &session.Session{ID: "s2"}
+	ws.EXPECT().ListUserMessages(gomock.Any(), "s2").Return([]message.Message{prompt("other", 2)}, nil)
+	other := m.loadPromptHistory()().(promptHistoryLoadedMsg)
+	m.session = &session.Session{ID: "s1"}
+	ws.EXPECT().ListUserMessages(gomock.Any(), "s1").Return([]message.Message{prompt("prior", 3)}, nil)
+	prior := m.loadPromptHistory()().(promptHistoryLoadedMsg)
+	ws.EXPECT().ListUserMessages(gomock.Any(), "s1").Return([]message.Message{{
+		Role: message.User, Parts: []message.ContentPart{message.ShellCommand{Command: "pwd"}},
+	}}, nil)
+	latest := m.loadPromptHistory()().(promptHistoryLoadedMsg)
+	require.Equal(t, "s1", latest.sessionID)
+	m.applyPromptHistory(latest)
+	require.Equal(t, []string{"!pwd"}, m.promptHistory.messages)
+	m.promptHistory.index = 0
+	m.promptHistory.draft = "keep"
+	for _, stale := range []promptHistoryLoadedMsg{prior, other, old, {sessionID: "s2", gen: latest.gen}} {
+		m.applyPromptHistory(stale)
+		require.Equal(t, []string{"!pwd"}, m.promptHistory.messages)
+		require.Equal(t, 0, m.promptHistory.index)
+		require.Equal(t, "keep", m.promptHistory.draft)
+	}
+	m.session = nil
+	m.loadPromptHistory()
+	require.Empty(t, m.promptHistory.messages, "session history must not leak onto the landing page")
 }
 
 func TestHistoryBangCommandStripsPrefixWhileAlreadyInBangMode(t *testing.T) {

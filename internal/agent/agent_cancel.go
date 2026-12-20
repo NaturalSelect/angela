@@ -7,10 +7,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/message"
 )
 
-// Cancel stops the session's active run and discards anything queued
-// behind it, publishing a terminal cancelled RunComplete for every
-// dropped prompt that carried a RunID so callers waiting on those
-// RunIDs (e.g. `angela run`) are not left hanging.
+// NOTE: In-flight writes remain recoverable until they commit.
 func (a *sessionAgent) Cancel(sessionID string) {
 	a.publishCanceledQueueDrops(a.cancelAndTakeQueue(sessionID))
 }
@@ -98,9 +95,15 @@ func (a *sessionAgent) TakeQueuedPrompts(sessionID string) []message.QueuedPromp
 
 	a.publishCanceledQueueDrops(taken)
 
-	prompts := make([]message.QueuedPrompt, len(taken))
-	for i, call := range taken {
-		prompts[i] = message.QueuedPrompt{Prompt: call.Prompt, Attachments: call.Attachments}
+	prompts := make([]message.QueuedPrompt, 0, len(taken))
+	for _, call := range taken {
+		if w := call.pending; w != nil && w.done != nil {
+			<-w.done
+			if w.stored {
+				continue
+			}
+		}
+		prompts = append(prompts, message.QueuedPrompt{Prompt: call.Prompt, Attachments: call.Attachments})
 	}
 	return prompts
 }

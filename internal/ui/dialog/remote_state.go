@@ -53,15 +53,18 @@ func RemotePanel(d Dialog) (remote.Panel, bool) {
 		}
 		return remotePicker(d.ID(), title, d.list.List, &d.input)
 	case *Session:
-		switch d.sessionsMode {
-		case sessionsModeNormal:
+		if d.sessionsMode == sessionsModeNormal {
 			return remotePicker(d.ID(), "Sessions", d.list.List, &d.input)
+		}
+		idx := d.targetIndex()
+		if idx < 0 {
+			return remote.Panel{}, false
+		}
+		switch d.sessionsMode {
 		case sessionsModeUpdating:
-			if item, ok := d.list.SelectedItem().(*SessionItem); ok {
-				return remotePicker(d.ID(), "Rename session", d.list.List, &item.updateTitleInput)
-			}
+			return remotePickerAt(d.ID(), "Rename session", d.list.List, &d.renameItem.updateTitleInput, idx)
 		case sessionsModeDeleting:
-			return remotePicker(d.ID(), "Delete selected session? (y/n)", d.list.List, nil)
+			return remotePickerAt(d.ID(), "Delete selected session? (y/n)", d.list.List, nil, idx)
 		}
 	case *SubSessions:
 		title := "Sub-sessions"
@@ -149,6 +152,10 @@ func remoteButtons(p *remote.Panel, yes, no string, selectedNo bool) {
 }
 
 func remotePicker(id, title string, rows *list.List, input *textinput.Model) (remote.Panel, bool) {
+	return remotePickerAt(id, title, rows, input, rows.Selected())
+}
+
+func remotePickerAt(id, title string, rows *list.List, input *textinput.Model, selected int) (remote.Panel, bool) {
 	p := remote.Panel{ID: id, Title: title, Selected: -1}
 	if input != nil {
 		value, ok := remoteInput(*input)
@@ -158,7 +165,7 @@ func remotePicker(id, title string, rows *list.List, input *textinput.Model) (re
 		p.Input, p.Cursor = value, input.Position()
 	}
 	// NOTE: FilteredItems would re-run the filter and mutate match state.
-	n, selected := rows.Len(), rows.Selected()
+	n := rows.Len()
 	start := max(0, min(selected-remoteRows/2, n-remoteRows))
 	end := min(n, start+remoteRows)
 	if n > remoteRows {
@@ -431,8 +438,9 @@ func remoteChoices(p *remote.Panel, q *choiceList, selected map[int]bool) {
 		})
 	}
 	const other = "Something else?"
-	value := remoteAnswer(p, other, &q.fillIn, q.isFillIn() && q.activeNoteKey == "" && q.fillIn.Focused())
-	p.Options = append(p.Options, remote.Option{Label: other, Selected: strings.TrimSpace(value) != ""})
+	onFillIn := p.Selected == len(choices)
+	value := remoteAnswer(p, other, &q.fillIn, onFillIn && q.activeNoteKey == "" && q.fillIn.Focused())
+	p.Options = append(p.Options, remote.Option{Label: other, Selected: (selected != nil || onFillIn) && strings.TrimSpace(value) != ""})
 }
 
 func remoteAnswer(p *remote.Panel, label string, editor *textarea.Model, focused bool) string {

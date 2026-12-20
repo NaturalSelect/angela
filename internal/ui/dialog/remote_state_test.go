@@ -175,11 +175,9 @@ func TestRemotePanelPickers(t *testing.T) {
 	require.True(t, p.Options[1].Selected)
 	require.True(t, p.Options[2].Selected)
 
-	sty := styles.CharmtonePantera()
-	items := sessionItems(&sty, sessionsModeUpdating, session.Session{ID: "s", Title: "Old title"})
-	d := &Session{list: list.NewFilterableList(items...), sessionsMode: sessionsModeUpdating}
-	d.list.SetSelected(0)
-	d.selectedSessionItem().updateTitleInput.SetValue("New title")
+	d, _ := newTestSessions(t, []session.Session{{ID: "s", Title: "Old title"}}, "s")
+	d.HandleMsg(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	d.HandleMsg(tea.PasteMsg{Content: "New title"})
 	p, ok = RemotePanel(d)
 	require.True(t, ok)
 	require.Equal(t, "New title", p.Input)
@@ -356,6 +354,110 @@ func TestRemoteQuestionHover(t *testing.T) {
 			require.Equal(t, []string{p.Options[p.Selected].ID}, answers[0].SelectedIDs)
 		})
 	}
+}
+
+func TestRemoteQuestionArrowsAfterHoverMiss(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []question.Type{question.TypeSingleChoice, question.TypeMultiChoice} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			form := remoteChoiceForm(t, kind)
+			form.HandleKey(keyDown)
+			form.Draw(uv.NewScreenBuffer(40, 20), uv.Rect(0, 0, 40, 20))
+			form.SetHover(0, 0) // The question header has no choice.
+			require.Equal(t, 1, RemoteQuestion(form).Selected)
+			form.HandleKey(keyUp)
+			require.Equal(t, 0, RemoteQuestion(form).Selected)
+			form.SetHover(0, 0)
+			form.HandleKey(keyDown)
+			require.Equal(t, 1, RemoteQuestion(form).Selected)
+			if kind == question.TypeMultiChoice {
+				form.HandleKey(spaceKey)
+			}
+			done, _ := form.HandleKey(enterKey)
+			require.True(t, done)
+			require.Equal(t, []string{"b"}, form.answers[0].SelectedIDs)
+		})
+	}
+}
+
+func TestRemoteQuestionHoverNextAndConfirm(t *testing.T) {
+	t.Parallel()
+	choices := []question.Choice{{ID: "a", Label: "Alpha"}, {ID: "b", Label: "Beta"}, {ID: "c", Label: "Gamma"}}
+	form := newTestQuestionForm(t, question.Request{Questions: []question.Question{
+		{ID: "q1", Type: question.TypeSingleChoice, Text: "Pick one", Choices: choices},
+		{ID: "q2", Type: question.TypeMultiChoice, Text: "Pick some", Choices: choices},
+	}})
+	var answers []question.Answer
+	form.OnAnswer = func(a []question.Answer) { answers = a }
+	single := form.questions[0].(*SingleChoice)
+	hoverRemoteChoice(t, form, &single.choiceList, 1)
+	p := RemoteQuestion(form)
+	require.Equal(t, "b", p.Options[p.Selected].ID)
+	require.Equal(t, []string{"b"}, single.Response().SelectedIDs)
+	require.Zero(t, single.cursorIdx, "reading the live answer must not commit hover")
+	form.HandleKey(keyMsg(']'))
+	require.Equal(t, []string{"b"}, form.answers[0].SelectedIDs)
+	form.HandleKey(keyMsg('['))
+	require.Equal(t, 1, RemoteQuestion(form).Selected, "returning must restore the saved answer")
+	form.HandleKey(keyMsg(']'))
+
+	multi := form.questions[1].(*MultiChoice)
+	form.HandleKey(spaceKey)
+	hoverRemoteChoice(t, form, &multi.choiceList, 2)
+	p = RemoteQuestion(form)
+	require.Equal(t, 2, p.Selected)
+	require.False(t, p.Options[2].Selected)
+	form.HandleKey(keyMsg(']'))
+	require.True(t, form.isConfirmTab())
+	p = RemoteQuestion(form)
+	require.Equal(t, "Beta", p.Fields[0].Value)
+	require.Equal(t, "Alpha", p.Fields[1].Value)
+	form.HandleKey(keyMsg('['))
+	require.Equal(t, 2, RemoteQuestion(form).Selected)
+	form.HandleKey(keyMsg(']'))
+	done, _ := form.HandleKey(enterKey)
+	require.True(t, done)
+	require.Len(t, answers, 2)
+	require.Equal(t, []string{"b"}, answers[0].SelectedIDs)
+	require.Equal(t, []string{"a"}, answers[1].SelectedIDs)
+}
+
+func TestRemoteQuestionSingleKeepsDraftSeparateFromChoice(t *testing.T) {
+	t.Parallel()
+	form := remoteChoiceForm(t, question.TypeSingleChoice)
+	q := form.questions[0].(*SingleChoice)
+	form.HandleKey(keyUp)
+	form.HandlePaste(tea.PasteMsg{Content: "draft"})
+	form.HandleKey(keyDown)
+	hoverRemoteChoice(t, form, &q.choiceList, 1)
+	p := RemoteQuestion(form)
+	require.Equal(t, 1, p.Selected)
+	require.True(t, p.Options[1].Selected)
+	require.False(t, p.Options[2].Selected)
+	require.Equal(t, "draft", p.Fields[0].Value)
+	done, _ := form.HandleKey(enterKey)
+	require.True(t, done)
+	require.Equal(t, []string{"b"}, form.answers[0].SelectedIDs)
+	require.Empty(t, form.answers[0].FillInText)
+}
+
+func TestRemoteQuestionMultiEnterFollowsHover(t *testing.T) {
+	t.Parallel()
+	form := remoteChoiceForm(t, question.TypeMultiChoice)
+	q := form.questions[0].(*MultiChoice)
+	form.HandleKey(spaceKey)
+	hoverRemoteChoice(t, form, &q.choiceList, len(q.Request.Choices))
+	done, _ := form.HandleKey(enterKey)
+	require.False(t, done)
+	require.True(t, RemoteQuestion(form).Fields[0].Focused)
+	form.HandlePaste(tea.PasteMsg{Content: "also this"})
+	hoverRemoteChoice(t, form, &q.choiceList, 1)
+	require.Equal(t, len(q.Request.Choices), RemoteQuestion(form).Selected)
+	done, _ = form.HandleKey(enterKey)
+	require.True(t, done)
+	require.Equal(t, []string{"a"}, form.answers[0].SelectedIDs)
+	require.Equal(t, "also this", form.answers[0].FillInText)
 }
 
 func TestRemoteQuestionHoverEndsOnBlur(t *testing.T) {

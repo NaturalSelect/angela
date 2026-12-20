@@ -11,6 +11,8 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/message"
 )
 
 // concurrencyProbeModel records the maximum number of Stream iterators in
@@ -170,6 +172,98 @@ func TestDispatchOrderQueuesBeforeTurnFinishes(t *testing.T) {
 	require.False(t, pending)
 	release()
 	require.NoError(t, <-firstDone)
+}
+
+func TestDispatchOrderHandoffDuringResolve(t *testing.T) {
+	t.Parallel()
+	for _, take := range []bool{false, true} {
+		name := "run"
+		if take {
+			name = "take and cancel"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			model := newStagedStreamModel(1)
+			sa, resolved := testSessionAgent(env, model, fastModel{}, "system")
+			sess, err := env.sessions.Create(t.Context(), "session")
+			require.NoError(t, err)
+			var order DispatchOrder
+			run := func(slot DispatchSlot, call SessionAgentCall) error {
+				call.Agent, call.SessionID = resolved, sess.ID
+				defer slot.Release()
+				_, err := sa.Run(slot.Wait(t.Context()), call)
+				return err
+			}
+			first := order.Reserve(sess.ID)
+			done := make(chan error, 1)
+			go func() { done <- run(first, SessionAgentCall{Prompt: "A"}) }()
+			select {
+			case <-model.entered[0]:
+			case <-time.After(5 * time.Second):
+				t.Fatal("A never started")
+			}
+			require.True(t, first.Registered())
+			resolving, resume := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(resume) })
+			defer release()
+			att := message.Attachment{FileName: "b.txt", MimeType: "text/plain", Content: []byte("bytes")}
+			second := order.Reserve(sess.ID)
+			require.NoError(t, run(second, SessionAgentCall{
+				Prompt: "B", Attachments: []message.Attachment{att},
+				Resolve: func(_ context.Context, call SessionAgentCall) (SessionAgentCall, error) {
+					close(resolving)
+					<-resume
+					return call, nil
+				},
+			}))
+			require.True(t, second.Registered())
+			close(model.gates[0])
+			select {
+			case <-resolving:
+			case <-time.After(5 * time.Second):
+				t.Fatal("B never reached Resolve")
+			}
+			require.True(t, sa.IsSessionBusy(sess.ID))
+			if take {
+				require.Equal(t, []message.QueuedPrompt{{Prompt: "B", Attachments: []message.Attachment{att}}}, sa.TakeQueuedPrompts(sess.ID))
+				sa.Cancel(sess.ID)
+			}
+			third := order.Reserve(sess.ID)
+			require.NoError(t, run(third, SessionAgentCall{Prompt: "C"}))
+			require.True(t, third.Registered())
+			queued := sa.QueuedPromptsList(sess.ID)
+			require.NotEmpty(t, queued)
+			require.Equal(t, "C", queued[len(queued)-1].Prompt)
+			release()
+			select {
+			case err := <-done:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("handoff stalled")
+			}
+			want := []string{"A", "B", "C"}
+			if take {
+				want = []string{"A", "C"}
+			}
+			require.Equal(t, want, storedUserPrompts(t, env, sess.ID))
+			require.False(t, sa.IsSessionBusy(sess.ID))
+			require.Empty(t, sa.TakeQueuedPrompts(sess.ID))
+		})
+	}
+}
+
+func storedUserPrompts(t *testing.T, env fakeEnv, sessionID string) []string {
+	t.Helper()
+	msgs, err := env.messages.List(t.Context(), sessionID)
+	require.NoError(t, err)
+	var prompts []string
+	for _, msg := range msgs {
+		if msg.Role == message.User && !msg.IsReminder() {
+			prompts = append(prompts, msg.Content().Text)
+		}
+	}
+	return prompts
 }
 
 // TestRun_ConcurrentInProcessDispatchStartsOneRun fires a burst of concurrent

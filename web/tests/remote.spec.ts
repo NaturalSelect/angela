@@ -153,6 +153,7 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       const agents = {
         id: 'completions',
         title: 'Agents',
+        request_id: 'completions:1',
         selected: 1,
         options: [{ id: '1', label: 'general' }, { id: '0', label: 'explore' }],
       }
@@ -172,7 +173,20 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       publish('key', { panel: { ...agents, selected: 0 } })
       await expect(page.locator('.chosen')).toHaveText('general')
       await insert.click()
-      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'enter' } })
+      expect(await next()).toMatchObject({
+        kind: 'key', payload: { key: 'enter', request_id: 'completions:1', option_id: '1' },
+      })
+      await expect(insert).toBeDisabled()
+      await expect(page.getByRole('button', { name: 'Tab', exact: true })).toBeDisabled()
+      publish('result', { screen: { ...popup, busy: true } })
+      await expect(page.getByText('Working', { exact: true })).toBeVisible()
+      await expect(insert).toBeDisabled()
+      await field.evaluate((el) => {
+        for (const key of ['Enter', 'Tab', 'y']) {
+          el.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: key === 'y', bubbles: true }))
+        }
+        el.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertLineBreak', bubbles: true }))
+      })
       publish('key', {
         screen,
         panel: snapshot.panel,
@@ -183,11 +197,23 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       publish('key', {
         screen: popup,
         editor: { ...snapshot.editor, shell_mode: true, draft: 'cat #z', column: 6 },
-        panel: { id: 'completions', title: 'Files and resources', selected: -1, text: 'No matches. Esc to dismiss.' },
+        panel: { id: 'completions', title: 'Files and resources', request_id: 'completions:2', selected: -1, text: 'No matches. Esc to dismiss.' },
       })
       await expect(page.locator('.draft')).toHaveText('cat #z')
       await expect(page.getByText('Shell command', { exact: true })).toBeVisible()
       await expect(submit).toHaveCount(0)
+      await expect(insert).toBeDisabled()
+      publish('result', {
+        panel: {
+          id: 'completions', title: 'Files and resources', request_id: 'completions:2', selected: 0, options: [{ id: '0', label: 'z.go' }],
+        },
+      })
+      await expect(insert).toBeEnabled()
+      await field.press('Enter')
+      expect(await next()).toMatchObject({
+        kind: 'key', payload: { key: 'enter', request_id: 'completions:2', option_id: '0' },
+      })
+      expect(await next()).toEqual({ kind: 'key_release', payload: { key: 'enter' } })
       await expect(insert).toBeDisabled()
       await page.getByRole('button', { name: 'Close panel' }).click()
       expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'esc' } })
@@ -262,10 +288,20 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'a', text: 'a' } })
     expect(await next()).toMatchObject({ kind: 'key_release', payload: { key: 'a' } })
     await field.focus()
-    for (const text of ['你好', 'enter', 'ctrl+v']) {
+    for (const text of ['你好', '!pwd', 'enter', 'ctrl+v']) {
       await page.keyboard.insertText(text)
       expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'extended', text } })
     }
+    await test.step('a long IME commit stays literal even when its last chunk is a single key', async () => {
+      const chunk = '!' + '界'.repeat(341)
+      await field.evaluate((el, data) => {
+        el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        el.dispatchEvent(new CompositionEvent('compositionend', { data, bubbles: true }))
+      }, chunk + '/')
+      for (const text of [chunk, '/']) {
+        expect(await next()).toEqual({ kind: 'key', payload: { key: 'extended', text } })
+      }
+    })
     await field.evaluate((el) => {
       const data = new DataTransfer()
       data.setData('text/plain', 'X'.repeat(80000))
@@ -380,6 +416,21 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       expect(await next()).toMatchObject({
         kind: 'key', payload: { key: 'enter', request_id: 'test', option_id: 'deny' },
       })
+    })
+    await test.step('the denial editor binds the request without a selected option', async () => {
+      publish('key', {
+        panel: {
+          id: 'permissions', title: 'Deny with reason: Bash', request_id: 'test', selected: -1,
+          fields: [{ label: 'Reason', value: '', cursor: 0, focused: true }],
+        },
+      })
+      await expect(page.getByText('Deny with reason: Bash')).toBeVisible()
+      await page.keyboard.insertText('not yet')
+      expect(await next()).toEqual({
+        kind: 'key', payload: { key: 'extended', text: 'not yet', request_id: 'test' },
+      })
+      await page.getByRole('button', { name: 'Enter', exact: true }).click()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter', request_id: 'test' } })
     })
     await field.evaluate((el) => {
       for (let i = 0; i < 52; i++)

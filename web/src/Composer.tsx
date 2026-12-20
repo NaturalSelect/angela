@@ -110,12 +110,27 @@ export function Composer({ view, send, press, selectionPending }: {
   }
   function inputText(value: string, paste = false) {
     if (!value) return
-    if (value.includes('\0') || new TextEncoder().encode(value).length > maxPaste) {
+    const encoder = new TextEncoder()
+    const size = encoder.encode(value).length
+    if (value.includes('\0') || size > maxPaste) {
       setError('Paste text without NUL characters, up to 5 MiB.')
       return
     }
     setError('')
-    send(paste ? { kind: 'paste', payload: { text: value } } : committedText(value))
+    if (paste) return send({ kind: 'paste', payload: { text: value } })
+    const input = committedText(value)
+    if (input.kind === 'key') return send(input)
+
+    // NOTE: Sending a commit as a paste could attach a file or enter shell mode.
+    if (/\p{Cc}/u.test(value) || size > 60 * 1024) {
+      return setError('Use Paste for control characters or text over 60 KiB.')
+    }
+    const buffer = new Uint8Array(1024)
+    while (value) {
+      const { read } = encoder.encodeInto(value, buffer)
+      send({ kind: 'key', payload: { key: 'extended', text: value.slice(0, read) } })
+      value = value.slice(read)
+    }
   }
   function image(file: File) {
     if (imageUnavailable) return setError(imageUnavailable)
@@ -129,7 +144,9 @@ export function Composer({ view, send, press, selectionPending }: {
     }
     reader.readAsDataURL(file)
   }
-  const enter = panel.options?.[panel.selected]?.label
+  const selected = panel.options?.[panel.selected]
+  const enter = selected?.label
+  const disabled = selectionPending || (completing && (!panel.request_id || !selected?.id || selected.disabled))
   return (
     <div className="composer">
       {shell && (
@@ -144,7 +161,9 @@ export function Composer({ view, send, press, selectionPending }: {
         </small>
       )}
       {error && <p role="alert">{error}</p>}
-      {selectionPending && <p role="status">Selection not confirmed. Choose the option again to retry.</p>}
+      {selectionPending && !completing && (
+        <p role="status">Selection not confirmed. Choose the option again to retry.</p>
+      )}
       <div className="capture">
         <div className="draft">
           {chars.slice(0, cursor).join('')}
@@ -187,7 +206,7 @@ export function Composer({ view, send, press, selectionPending }: {
               event.inputType !== 'insertFromComposition' &&
               event.inputType !== 'insertCompositionText'
             )
-              inputText(e.currentTarget.value.replace(sentinel, ''))
+              inputText(e.currentTarget.value.replace(sentinel, ''), event.inputType === 'insertFromPaste')
             e.currentTarget.value = sentinel
           }}
           onPaste={(e) => {
@@ -227,18 +246,14 @@ export function Composer({ view, send, press, selectionPending }: {
           </label>
         )}
         <button onClick={() => press('esc')}>Esc</button>
-        <button onClick={() => press('tab')}>Tab</button>
+        <button disabled={completing && disabled} onClick={() => press('tab')}>Tab</button>
         <span className="spacer" />
         {panel.id && !browsing && enter && (
           <span className="chosen" title={enter}>
             {enter}
           </span>
         )}
-        <button
-          className="primary"
-          disabled={selectionPending || (completing && !enter)}
-          onClick={() => press('enter')}
-        >
+        <button className="primary" disabled={disabled} onClick={() => press('enter')}>
           {completing ? (
             <>
               <CornerDownLeft /> Insert

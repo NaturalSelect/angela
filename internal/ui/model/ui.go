@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"log/slog"
@@ -136,7 +137,7 @@ type shellStreamMsg struct {
 
 type (
 	// cancelTimerExpiredMsg is sent when the cancel timer expires.
-	cancelTimerExpiredMsg struct{ sessionID string }
+	cancelTimerExpiredMsg = cancelGesture
 	// userCommandsLoadedMsg is sent when user commands are loaded.
 
 	userCommandsLoadedMsg struct {
@@ -203,7 +204,8 @@ type UI struct {
 
 	// transcript tracks the part of the open session's transcript still
 	// to be read.
-	transcript transcriptWindow
+	transcript        transcriptWindow
+	loadingTranscript *transcriptRead
 
 	// The width and height of the terminal in cells.
 	width  int
@@ -732,6 +734,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case busyStateMsg:
 		cmds = append(cmds, m.applyBusyState(msg)...)
+		if !m.isSessionBusy() {
+			m.isCanceling = false
+		}
 	case sandboxEnteredMsg:
 		m.sandboxActive = true
 		m.permissionModeCache.set(permission.ModeYolo)
@@ -888,12 +893,19 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.dispatchPromptQueueRefresh(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case promptFailedMsg:
+		if !errors.Is(msg.err, context.Canceled) {
+			cmds = append(cmds, util.ReportError(msg.err))
+		}
+		if msg.sessionID == m.currentSessionID() {
+			cmds = append(cmds, m.prependPrompts(msg.prompts))
+		} else {
+			m.stashRestoredPrompts(msg.sessionID, msg.prompts)
+		}
+		m.invalidateBusyCaches()
+		m.invalidatePromptQueue()
+		cmds = append(cmds, m.dispatchBusyRefresh(), m.dispatchPromptQueueRefresh())
 	case agentRunFailedMsg:
-		// AgentRun blocks for the whole turn and reports a terminal failure
-		// right here. A failure that happens outside a turn this UI
-		// started arrives instead through handleAgentNotification's
-		// TypeAgentError case. Both restore whatever this session still
-		// has queued behind the failed turn.
 		cmds = append(cmds, util.ReportError(msg.err))
 		if cmd := m.restoreQueueOnAgentError(msg.sessionID); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -956,9 +968,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case promptHistoryLoadedMsg:
-		m.promptHistory.messages = msg.messages
-		m.promptHistory.index = -1
-		m.promptHistory.draft = ""
+		m.applyPromptHistory(msg)
 
 	case closeDialogMsg:
 		m.dialog.CloseFrontDialog()
@@ -1039,9 +1049,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case pubsub.Event[question.Notification]:
 		m.handleQuestionNotification(msg.Payload)
 	case cancelTimerExpiredMsg:
-		if msg.sessionID == m.currentSessionID() {
-			m.isCanceling = false
-		}
+		m.expireCancel(msg)
 	case tea.TerminalVersionMsg:
 		cmds = append(cmds, m.handleTerminalVersion(msg)...)
 	case tea.WindowSizeMsg:
@@ -1136,7 +1144,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.KeyPressMsg:
-		if m.control.applying != nil && isCommittedText(msg) {
+		if isCommittedText(msg) {
 			return m, m.handleCommittedText(msg.Text)
 		}
 		if cmd := m.handleKeyPressMsg(msg); cmd != nil {
@@ -1209,7 +1217,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status.ClearInfoMsg()
 	case completions.CompletionItemsLoadedMsg:
 		if m.completionsOpen && m.completionsTrigger == "#" {
-			m.completions.SetItems(msg.Files, msg.Resources)
+			m.completions.SetLoadedItems(msg)
 		}
 	case uv.KittyGraphicsEvent:
 		if !bytes.HasPrefix(msg.Payload, []byte("OK")) {
@@ -1271,7 +1279,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // sessionMessagesMsg carries a session's chat items, already built and
 // with nested agent tool calls resolved, back to Update.
 type sessionMessagesMsg struct {
-	sessionID           string
+	*transcriptRead
+	err                 error
 	items               []chat.MessageItem
 	lastUserMessageTime int64
 
@@ -1660,8 +1669,10 @@ func (m *UI) editDraft(msg tea.Msg, before string, justOpened bool) tea.Cmd {
 	}
 	cmd := m.updateTextarea(msg)
 	value := m.textarea.Value()
+	// NOTE: An IME commit is not a bang keystroke.
+	key, pressed := msg.(tea.KeyPressMsg)
 	trimmed := strings.TrimLeftFunc(value, unicode.IsSpace)
-	if !m.bangMode && strings.HasPrefix(trimmed, "!") && !strings.HasPrefix(strings.TrimLeftFunc(before, unicode.IsSpace), "!") {
+	if pressed && !m.bangMode && strings.HasPrefix(trimmed, "!") && !strings.HasPrefix(strings.TrimLeftFunc(before, unicode.IsSpace), "!") {
 		m.bangMode = true
 		m.bangWasEmpty = strings.TrimSpace(before) == ""
 		col := m.textarea.Column()
@@ -1675,7 +1686,6 @@ func (m *UI) editDraft(msg tea.Msg, before string, justOpened bool) tea.Cmd {
 	m.updateHistoryDraft(before)
 
 	if m.completionsOpen && !justOpened {
-		key, _ := msg.(tea.KeyPressMsg)
 		query, ok := strings.CutPrefix(m.textareaWord(), m.completionsTrigger)
 		if len(m.textarea.Value()) <= m.completionsStartIndex || key.Code == tea.KeySpace || !ok {
 			m.closeCompletions()
@@ -2126,6 +2136,7 @@ func (m *UI) newSession() tea.Cmd {
 	m.session = nil
 	m.isCanceling = false
 	m.transcript = transcriptWindow{}
+	m.loadingTranscript = nil
 	m.sessionFiles = nil
 	m.sessionFileReads = nil
 	m.sessionStack = nil

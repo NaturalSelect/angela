@@ -248,9 +248,6 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		slog.Warn("Clipboard initialization failed", "error", err)
 	}
 
-	// Check for updates in the background.
-	go app.checkForUpdates(ctx)
-
 	// Arm initialization synchronously before launching it so WaitForInit
 	// blocks for the in-flight init instead of racing the goroutine and
 	// returning before any MCP tools register.
@@ -275,13 +272,18 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		app.MCPClients.Close,
 	)
 
-	// TODO: remove the concept of agent config, most likely.
-	if !cfg.IsConfigured() {
+	configured := cfg.IsConfigured()
+	if configured {
+		if err := app.initCoderAgent(ctx, !store.Overrides().NonInteractive); err != nil {
+			return nil, fmt.Errorf("failed to initialize coder agent: %w", err)
+		}
+	}
+
+	// NOTE: Only a successful New has a caller to shut down the check.
+	app.serviceEventsWG.Go(func() { app.checkForUpdates(app.eventsCtx) })
+	if !configured {
 		slog.Warn("No agent configuration found")
 		return app, nil
-	}
-	if err := app.initCoderAgent(ctx, !store.Overrides().NonInteractive); err != nil {
-		return nil, fmt.Errorf("failed to initialize coder agent: %w", err)
 	}
 
 	// Set up callback for LSP state updates.
@@ -618,6 +620,16 @@ func (app *App) installedCoordinator() agent.Coordinator {
 	return app.AgentCoordinator
 }
 
+// NOTE: Serialize manual renames with the automatic title's final check.
+func (app *App) RenameSession(ctx context.Context, sessionID, title string) error {
+	if coord := app.installedCoordinator(); coord != nil {
+		if unlock, ok := coord.LockSession(ctx, sessionID); ok {
+			defer unlock()
+		}
+	}
+	return app.Sessions.Rename(ctx, sessionID, title)
+}
+
 // NOTE: A title belongs to the app, not the completed command's context.
 func (app *App) GenerateShellTitle(sessionID, command string) {
 	app.coordinatorMu.Lock()
@@ -627,7 +639,8 @@ func (app *App) GenerateShellTitle(sessionID, command string) {
 		return
 	}
 	app.serviceEventsWG.Go(func() {
-		coord.GenerateTitle(app.eventsCtx, sessionID, "$ "+command)
+		ctx := agent.WithInitialTitle(app.eventsCtx, agent.NewSessionTitle)
+		coord.GenerateTitle(ctx, sessionID, "$ "+command)
 	})
 }
 

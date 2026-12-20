@@ -11,6 +11,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -454,7 +455,7 @@ func TestAppWorkspace_AgentRunShellCommand(t *testing.T) {
 	fx.ws.store = newTestConfigStore(t)
 
 	t.Run("captures output without persisting when sessionID is empty", func(t *testing.T) {
-		resp, err := fx.ws.AgentRunShellCommand(t.Context(), "", "echo hello", 80, nil, false)
+		resp, err := fx.ws.AgentRunShellCommand(t.Context(), "", "echo hello", 80, nil, true)
 		require.NoError(t, err)
 		require.Contains(t, resp.Output, "hello")
 		require.Equal(t, 0, resp.ExitCode)
@@ -535,9 +536,22 @@ func TestAppWorkspace_AgentRunShellCommand(t *testing.T) {
 
 	t.Run("storage errors do not discard the command result", func(t *testing.T) {
 		fx.messages.EXPECT().Create(gomock.Any(), "sess-3", gomock.Any()).Return(message.Message{}, errors.New("disk full"))
-		resp, err := fx.ws.AgentRunShellCommand(t.Context(), "sess-3", "exit 7", 80, nil, false)
+		resp, err := fx.ws.AgentRunShellCommand(t.Context(), "sess-3", "exit 7", 80, nil, true)
 		require.NoError(t, err)
 		require.Equal(t, 7, resp.ExitCode)
+	})
+
+	t.Run("deleted session does not get titled", func(t *testing.T) {
+		fx.messages.EXPECT().Create(gomock.Any(), "gone", gomock.Any()).Return(message.Message{}, session.ErrSessionNotFound)
+		resp, err := fx.ws.AgentRunShellCommand(t.Context(), "gone", "echo gone", 80, nil, true)
+		require.NoError(t, err)
+		require.Contains(t, resp.Output, "gone")
+	})
+
+	t.Run("cancelled stream never schedules an unsaved title", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, _ = fx.ws.AgentRunShellCommand(ctx, "cancelled", "echo cancelled", 80, func(string) {}, true)
 	})
 
 	t.Run("malformed command surfaces as a non-zero exit code, not a Go error", func(t *testing.T) {

@@ -28,17 +28,22 @@ func TestPersistShellOutput(t *testing.T) {
 
 	const command = "exit 17"
 	result := shell.CaptureResult{Output: "output", ExitCode: 17}
+	var messageID string
+	ctx = WithShellMessageID(ctx, func(id string) { messageID = id })
 	require.NoError(t, ws.persistShellOutput(ctx, sess.ID, command, result))
 	stored, err := messages.List(ctx, sess.ID)
 	require.NoError(t, err)
 	require.Len(t, stored, 1)
+	require.NotEmpty(t, messageID)
+	require.Equal(t, stored[0].ID, messageID)
 	require.Equal(t, message.User, stored[0].Role)
 	require.Equal(t, []message.ShellCommand{{Command: command, Output: result.Output, ExitCode: 17}}, stored[0].ShellCommands())
 
 	require.NoError(t, sessions.Delete(ctx, sess.ID))
 	_, err = messages.Create(ctx, sess.ID, message.CreateMessageParams{Role: message.User})
 	require.ErrorIs(t, err, session.ErrSessionNotFound)
-	require.NoError(t, ws.persistShellOutput(ctx, sess.ID, command, result))
+	require.ErrorIs(t, ws.persistShellOutput(ctx, sess.ID, command, result), session.ErrSessionNotFound)
+	require.Equal(t, stored[0].ID, messageID)
 	stored, err = messages.List(ctx, sess.ID)
 	require.NoError(t, err)
 	require.Empty(t, stored)

@@ -12,25 +12,43 @@ import (
 
 // promptHistoryLoadedMsg is sent when prompt history is loaded.
 type promptHistoryLoadedMsg struct {
-	messages []string
+	sessionID string
+	gen       uint64
+	messages  []string
+}
+
+func (m *UI) applyPromptHistory(msg promptHistoryLoadedMsg) {
+	if msg.sessionID != m.currentSessionID() || msg.gen != m.historyGen {
+		return
+	}
+	m.promptHistory.messages = msg.messages
+	m.historyReset()
 }
 
 // loadPromptHistory loads user messages for history navigation.
 func (m *UI) loadPromptHistory() tea.Cmd {
 	sessionID := m.currentSessionID()
+	if sessionID != m.historySession {
+		m.historySession = sessionID
+		m.promptHistory.messages = nil
+		m.historyReset()
+	}
+	m.historyGen++
+	gen := m.historyGen
+	ws := m.com.Workspace
 	return func() tea.Msg {
 		ctx := context.Background()
 		var messages []message.Message
 		var err error
 
 		if sessionID != "" {
-			messages, err = m.com.Workspace.ListUserMessages(ctx, sessionID)
+			messages, err = ws.ListUserMessages(ctx, sessionID)
 		} else {
-			messages, err = m.com.Workspace.ListAllUserMessages(ctx)
+			messages, err = ws.ListAllUserMessages(ctx)
 		}
 		if err != nil {
 			slog.Error("Failed to load prompt history", "error", err)
-			return promptHistoryLoadedMsg{messages: nil}
+			return promptHistoryLoadedMsg{sessionID: sessionID, gen: gen}
 		}
 
 		texts := make([]string, 0, len(messages))
@@ -42,7 +60,7 @@ func (m *UI) loadPromptHistory() tea.Cmd {
 				texts = append(texts, "!"+sc.Command)
 			}
 		}
-		return promptHistoryLoadedMsg{messages: texts}
+		return promptHistoryLoadedMsg{sessionID: sessionID, gen: gen, messages: texts}
 	}
 }
 

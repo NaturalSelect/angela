@@ -106,14 +106,7 @@ func (c *choiceList) isFillIn() bool {
 // note editor since the note context changes with the cursor.
 func (c *choiceList) moveUp() {
 	c.wheelActive = false
-	if c.mouseActive {
-		// Adopt the hovered item as the anchor so the first arrow
-		// press moves one step above it (hoveredChoice-1). When no
-		// choice is hovered, hoveredChoice is -1, so anchor at 0 and
-		// wrap to the last item.
-		c.cursorIdx = max(c.hoveredChoice, 0)
-	}
-	c.mouseActive = false
+	c.adoptHover()
 	c.fillIn.Blur()
 	if c.activeNoteKey != "" {
 		c.closeNote(c.noteKey())
@@ -128,13 +121,7 @@ func (c *choiceList) moveUp() {
 // active note editor since the note context changes with the cursor.
 func (c *choiceList) moveDown() {
 	c.wheelActive = false
-	if c.mouseActive {
-		// Adopt the hovered item as the anchor so the first arrow
-		// press moves one step below it (hoveredChoice+1). When no
-		// choice is hovered, hoveredChoice is -1, which advances to 0.
-		c.cursorIdx = c.hoveredChoice
-	}
-	c.mouseActive = false
+	c.adoptHover()
 	c.fillIn.Blur()
 	if c.activeNoteKey != "" {
 		c.closeNote(c.noteKey())
@@ -145,22 +132,21 @@ func (c *choiceList) moveDown() {
 	}
 }
 
-// NOTE: A focused editor takes keys before the hovered choice.
-func (c *choiceList) effectiveCursor() int {
+// NOTE: A focused editor takes precedence over the pointer.
+func (c *choiceList) hoveringChoice() bool {
 	if (c.isFillIn() && c.fillIn.Focused()) || (c.activeNoteKey != "" && c.noteEditor.Focused()) {
-		return c.cursorIdx
+		return false
 	}
-	if c.mouseActive && c.hoveredChoice >= 0 && c.hoveredChoice < c.itemCount() {
+	return c.mouseActive && c.hoveredChoice >= 0 && c.hoveredChoice < c.itemCount()
+}
+
+func (c *choiceList) effectiveCursor() int {
+	if c.hoveringChoice() {
 		return c.hoveredChoice
 	}
 	return c.cursorIdx
 }
 
-// adoptHover moves the cursor onto the hovered item and leaves
-// hover mode. Call it before a non-directional keyboard action that
-// operates on the current cursor (select, toggle, note) so the key
-// acts on the item under the mouse rather than a stale cursor.
-// Arrow keys handle the hover handoff themselves via moveUp/moveDown.
 func (c *choiceList) adoptHover() {
 	c.cursorIdx = c.effectiveCursor()
 	c.mouseActive = false
@@ -175,10 +161,6 @@ func (c *choiceList) handleFillInKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		c.fillIn.Blur()
 		return nil, true
 	case key.Matches(msg, c.navUp):
-		// Arrows move relative to the fill-in the user is editing,
-		// not a choice the mouse happens to hover, so drop hover mode
-		// before navigating.
-		c.mouseActive = false
 		c.moveUp()
 		if c.isFillIn() {
 			c.fillIn.Focus()
@@ -186,7 +168,6 @@ func (c *choiceList) handleFillInKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		}
 		return nil, true
 	case key.Matches(msg, c.navDown):
-		c.mouseActive = false
 		c.moveDown()
 		if c.isFillIn() {
 			c.fillIn.Focus()
@@ -326,32 +307,24 @@ func (c *choiceList) buildLines(innerWidth int, fillInPrefix string, itemFn choi
 	}
 
 	// Choices: label row(s), optional wrapped description, note, blank.
+	cursor := c.effectiveCursor()
 	for i, ch := range c.Request.Choices {
-		active := i == c.cursorIdx && !c.mouseActive
-		hovered := i == c.hoveredChoice && c.mouseActive
+		active := i == cursor
 		bar := barInactive
-		if active || hovered {
+		if active {
 			bar = barActive
 		}
 		content := itemFn(i, ch, active, innerWidth)
 		// Prepend bar to every line so continuation lines also
 		// show the selection indicator.
-		for j, ln := range strings.Split(content, "\n") {
-			b := bar
-			if j > 0 && !active {
-				b = barInactive
-			}
-			lines = append(lines, contentLine{text: b + ln, cursorItem: active, choiceIdx: i})
+		for ln := range strings.SplitSeq(content, "\n") {
+			lines = append(lines, contentLine{text: bar + ln, cursorItem: active, choiceIdx: i})
 		}
 
 		if ch.Description != "" {
 			descContent := bodyStyle.Render(wrapIndent(ch.Description, innerWidth-lipgloss.Width(bar), ""))
-			for j, ln := range strings.Split(descContent, "\n") {
-				b := bar
-				if j > 0 && !active {
-					b = barInactive
-				}
-				lines = append(lines, contentLine{text: b + ln, cursorItem: active, choiceIdx: i})
+			for ln := range strings.SplitSeq(descContent, "\n") {
+				lines = append(lines, contentLine{text: bar + ln, cursorItem: active, choiceIdx: i})
 			}
 		}
 
@@ -369,14 +342,13 @@ func (c *choiceList) buildLines(innerWidth int, fillInPrefix string, itemFn choi
 	// state, like choices, rather than staying lit whenever the
 	// fill-in merely holds text.
 	fillInIdx := len(c.Request.Choices)
-	fillActive := c.isFillIn() && !c.mouseActive
-	fillHovered := c.mouseActive && c.hoveredChoice == fillInIdx
+	fillActive := cursor == fillInIdx
 	fillBar := barInactive
-	if fillActive || fillHovered {
+	if fillActive {
 		fillBar = barActive
 	}
 	linesBeforeFillIn := len(lines)
-	c.drawFillIn(&lines, innerWidth, fillBar, barInactive, fillInPrefix, c.isFillIn(), false)
+	c.drawFillIn(&lines, innerWidth, fillBar, barInactive, fillInPrefix, fillActive, false)
 
 	// Record fill-in row range for wheel-scroll bounds checking.
 	c.fillInTop = -1
@@ -445,13 +417,6 @@ func (c *choiceList) setFocused(focused bool) {
 	}
 }
 
-// setHover updates the hover position and resolves which choice
-// is under the cursor using the compositor. Hover feedback stays
-// live even while a textarea (fill-in or note) is focused so the
-// user can still see what the mouse is pointing at; the effects
-// that would disrupt editing are suppressed elsewhere (keyboard
-// nav ignores hover while editing, and the committed selection is
-// not re-styled).
 func (c *choiceList) setHover(x, y int) {
 	c.hoverX = x
 	c.hoverY = y
@@ -627,7 +592,7 @@ func (c *choiceList) clampToBounds(lines []contentLine, viewport int) {
 	c.scrollOffset = min(max(0, c.scrollOffset), limit)
 	// When fill-in is active, ensure at least one fill-in line
 	// remains visible in the viewport.
-	if c.isFillIn() && c.fillInTop >= 0 {
+	if c.effectiveCursor() == len(c.Request.Choices) && c.fillInTop >= 0 {
 		fillInBottom := c.fillInBottom
 		if fillInBottom < 0 {
 			fillInBottom = c.fillInTop
@@ -655,9 +620,8 @@ func (c *choiceList) clampScroll(lines []contentLine, viewport int) {
 		c.suppressScroll = false
 		return
 	}
-	// After wheel scroll, only enforce bounds instead of snapping
-	// to cursor. Wheel mode persists until the next keyboard nav.
-	if c.wheelActive {
+	// NOTE: Snapping could move the hovered row away from the pointer.
+	if c.wheelActive || c.hoveringChoice() {
 		c.clampToBounds(lines, viewport)
 		return
 	}
@@ -701,7 +665,7 @@ func (c *choiceList) clampScroll(lines []contentLine, viewport int) {
 	// On the first selectable item, prefer the top so the header
 	// and description (nothing selectable sits above them) come
 	// into view.
-	if c.cursorIdx == 0 {
+	if c.effectiveCursor() == 0 {
 		c.scrollOffset = 0
 	}
 	// Push the window down if the cursor's bottom fell below it.

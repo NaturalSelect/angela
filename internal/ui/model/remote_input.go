@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/NaturalSelect/angela/internal/remote"
+	"github.com/NaturalSelect/angela/internal/ui/completions"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 )
 
@@ -18,23 +19,42 @@ type remoteInputMsg struct {
 	msg      tea.Msg
 }
 
+var completionSelect = completions.DefaultKeyMap().Select
+
 func (m *UI) acceptRemote(d remote.Delivery) bool {
 	if m.control.generation != d.Generation || m.control.paused || m.com.Remote == nil || !m.com.Remote.Accepts(d) {
 		return false
 	}
 	panel, safe := m.remotePanel()
-	p := d.Input.Payload
-	if !safe || p.RequestID == "" {
-		return safe
-	}
-	// NOTE: A delayed confirmation must not act on a different selection.
-	if panel.ID != dialog.PermissionsID || panel.RequestID != p.RequestID {
+	if !safe {
 		return false
 	}
-	if panel.Selected < 0 {
-		return p.OptionID == ""
+	if d.Input.Kind != "key" {
+		// NOTE: Clicks cannot carry a permission request binding.
+		return panel.ID != dialog.PermissionsID || d.Input.Kind != "click"
 	}
-	return panel.Options[panel.Selected].ID == p.OptionID
+	p := d.Input.Payload
+	switch panel.ID {
+	case dialog.PermissionsID:
+		// NOTE: Even a single letter can grant permission.
+		if p.RequestID == "" || p.RequestID != panel.RequestID || strings.HasPrefix(p.RequestID, "completions:") {
+			return false
+		}
+		if panel.Selected < 0 {
+			return p.OptionID == "" // Denial reason input.
+		}
+		return panel.Selected < len(panel.Options) && panel.Options[panel.Selected].ID == p.OptionID
+	case "completions":
+		k, ok := m.remoteInput(d.Input).(tea.KeyPressMsg)
+		if ok && !isCommittedText(k) && key.Matches(k, completionSelect) {
+			if panel.Selected < 0 || panel.Selected >= len(panel.Options) {
+				return false
+			}
+			return p.RequestID == panel.RequestID && p.OptionID == panel.Options[panel.Selected].ID
+		}
+	}
+	// NOTE: A second Insert must not become Send or Run.
+	return p.RequestID == ""
 }
 
 func remoteKeyName(code rune) string {

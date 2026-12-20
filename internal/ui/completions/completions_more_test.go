@@ -380,3 +380,23 @@ func TestOpen(t *testing.T) {
 	require.Equal(t, "f.txt", loaded.Files[0].Path)
 	require.Empty(t, loaded.Resources)
 }
+
+func TestSetLoadedItemsRejectsPreviousPopup(t *testing.T) {
+	t.Chdir(t.TempDir())
+	c := newTestCompletions()
+	old := c.Open(1, 10)
+	c.Close()
+	current := c.Open(1, 10)
+	c.Filter("new")
+	stale := old().(CompletionItemsLoadedMsg)
+	stale.Files = []FileCompletionValue{{Path: "old.go"}}
+	c.SetLoadedItems(stale)
+	require.True(t, c.loading)
+	loaded := current().(CompletionItemsLoadedMsg)
+	loaded.Files = []FileCompletionValue{{Path: "new.go"}, {Path: "other.go"}}
+	c.SetLoadedItems(loaded)
+	c.SetLoadedItems(stale)
+	require.Equal(t, "new", c.Query())
+	require.Len(t, c.RemotePanel().Options, 1)
+	require.Equal(t, "new.go", c.RemotePanel().Options[0].Label)
+}

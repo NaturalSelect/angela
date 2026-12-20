@@ -215,7 +215,7 @@ func (r *testControl) localKey(code rune) {
 }
 
 func TestRemoteLocalCommand(t *testing.T) {
-	t.Parallel()
+	pinTTLs(t)
 	m, _ := remoteUI(t)
 	m.status = NewStatus(m.com, m)
 	m.height = 52
@@ -355,8 +355,8 @@ func TestRemoteEventBoundary(t *testing.T) {
 	require.Equal(t, "async", r.receive("result").Editor.Draft)
 	m.Update(loadSessionMsg{session: &session.Session{ID: "next"}})
 	require.Equal(t, "next", r.receive("session").Screen.SessionID)
-	m.Update(sessionMessagesMsg{sessionID: "other", items: []chat.MessageItem{chat.NewQueuedMessageItem(m.com.Styles, "wrong", nil, 0)}})
-	m.Update(sessionMessagesMsg{sessionID: "next", items: []chat.MessageItem{chat.NewQueuedMessageItem(m.com.Styles, "right", nil, 0)}})
+	m.Update(sessionMessagesMsg{transcriptRead: &transcriptRead{sessionID: "other"}, items: []chat.MessageItem{chat.NewQueuedMessageItem(m.com.Styles, "wrong", nil, 0)}})
+	m.Update(sessionMessagesMsg{transcriptRead: m.loadingTranscript, items: []chat.MessageItem{chat.NewQueuedMessageItem(m.com.Styles, "right", nil, 0)}})
 	v := r.receive("result").Viewport
 	require.Equal(t, "right", v.Items[0].Text)
 	m.Update(pubsub.Event[message.Message]{Type: pubsub.CreatedEvent, Payload: message.Message{ID: "added", SessionID: "next", Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "added"}}}})
@@ -366,6 +366,63 @@ func TestRemoteEventBoundary(t *testing.T) {
 	require.Equal(t, "other", delta.Screen.SessionID)
 	require.Empty(t, delta.Viewport.IDs)
 	require.Equal(t, delta.Screen, r.attach().Screen)
+}
+
+func completionInsert(panel *remote.Panel) remote.Input {
+	option := panel.Options[panel.Selected]
+	return remote.Input{Kind: "key", Payload: remote.Controls{
+		Key: "enter", RequestID: panel.RequestID, OptionID: option.ID,
+	}}
+}
+
+func TestRemoteCompletionInsertIsSingleUse(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"message", "shell"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			m, _ := remoteUI(t)
+			m.bangMode = mode == "shell"
+			r := startControl(t, m)
+			r.attach()
+			r.key("#")
+			m.Update(completions.CompletionItemsLoadedMsg{Generation: 1, Files: []completions.FileCompletionValue{
+				{Path: "a.go"}, {Path: "b.go"},
+			}})
+			initial := completionInsert(r.receive("result").Panel)
+			stale := r.filter.Filter(m, r.queue(initial))
+			require.NotNil(t, stale)
+			current := completionInsert(r.key("b").Panel)
+			require.Equal(t, initial.Payload.RequestID, current.Payload.RequestID)
+			require.NotEqual(t, initial.Payload.OptionID, current.Payload.OptionID)
+			m.Update(stale)
+			require.True(t, m.completionsOpen)
+			for _, p := range []remote.Controls{{Key: "enter"}, {Key: "kpenter"}, {Key: "tab"}, {Key: "y", Ctrl: true}} {
+				require.Nil(t, r.filter.Filter(m, r.queue(remote.Input{Kind: "key", Payload: p})), "%+v", p)
+			}
+			literal := remote.Input{Kind: "key", Payload: remote.Controls{Key: "extended", Text: "enter"}}
+			require.NotNil(t, r.filter.Filter(m, r.queue(literal)))
+
+			first := r.filter.Filter(m, r.queue(current))
+			second := r.filter.Filter(m, r.queue(current))
+			require.NotNil(t, first)
+			require.NotNil(t, second)
+			m.Update(first)
+			require.Empty(t, r.receive("key").Panel.ID)
+			m.Update(second)
+			require.Nil(t, r.filter.Filter(m, r.queue(current)))
+			require.Equal(t, "b.go ", m.textarea.Value())
+			require.Equal(t, mode == "shell", m.bangMode)
+			require.Empty(t, m.pendingSessionInputs)
+
+			r.key("#")
+			m.Update(completions.CompletionItemsLoadedMsg{Generation: 2, Files: []completions.FileCompletionValue{{Path: "b.go"}}})
+			reopened := completionInsert(r.receive("result").Panel)
+			require.NotEqual(t, current.Payload.RequestID, reopened.Payload.RequestID)
+			m.Update(second)
+			require.True(t, m.completionsOpen)
+			require.Equal(t, "b.go #", m.textarea.Value())
+		})
+	}
 }
 
 func TestRemoteCompletions(t *testing.T) {
@@ -389,7 +446,9 @@ func TestRemoteCompletions(t *testing.T) {
 	require.Nil(t, moved.Editor)
 	require.Equal(t, opened.Panel.Selected-1, moved.Panel.Selected)
 	require.Equal(t, "explore", moved.Panel.Options[moved.Panel.Selected].Label)
-	accepted := r.key("enter")
+	require.Nil(t, r.filter.Filter(m, r.queue(completionInsert(opened.Panel))))
+	r.apply(completionInsert(moved.Panel))
+	accepted := r.receive("key")
 	require.Empty(t, accepted.Panel.ID)
 	require.Equal(t, "editor", accepted.Screen.Focus)
 	require.Equal(t, "ask @explore ", accepted.Editor.Draft)
@@ -406,7 +465,7 @@ func TestRemoteCompletions(t *testing.T) {
 	require.Equal(t, -1, empty.Selected)
 	require.Empty(t, empty.Options)
 	require.Contains(t, empty.Text, "Esc")
-	require.Nil(t, r.key("enter").Editor)
+	require.Nil(t, r.filter.Filter(m, r.queue(remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter"}})))
 	require.True(t, m.completionsOpen)
 	closed := r.key("esc")
 	require.Empty(t, closed.Panel.ID)
@@ -431,8 +490,9 @@ func TestRemoteShellFileCompletions(t *testing.T) {
 	r.key("#")
 	r.key("m")
 	m.Update(completions.CompletionItemsLoadedMsg{
-		Files:     []completions.FileCompletionValue{{Path: "main.go"}, {Path: "other.go"}},
-		Resources: []completions.ResourceCompletionValue{{MCPName: "docs", Title: "Manual", URI: "private"}},
+		Generation: 2,
+		Files:      []completions.FileCompletionValue{{Path: "main.go"}, {Path: "other.go"}},
+		Resources:  []completions.ResourceCompletionValue{{MCPName: "docs", Title: "Manual", URI: "private"}},
 	})
 	p := r.receive("result").Panel
 	require.Equal(t, "completions", p.ID)
@@ -512,12 +572,18 @@ func TestRemotePermissionAndSandbox(t *testing.T) {
 	first := r.attach()
 	require.Equal(t, "approve", first.Panel.RequestID)
 	require.NotContains(t, first.Panel.Text, "private")
-	require.Equal(t, 1, r.key("tab").Panel.Selected)
-	require.Equal(t, -1, r.key("r").Panel.Selected)
-	require.Equal(t, "n", r.key("n").Panel.Input)
+	permissionKey := func(key, option string) remote.Changes {
+		t.Helper()
+		r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Key: key, RequestID: p.ID, OptionID: option}})
+		return r.receive("key")
+	}
+	require.Equal(t, 1, permissionKey("tab", "allow").Panel.Selected)
+	require.Equal(t, -1, permissionKey("r", "allow_session").Panel.Selected)
+	require.Equal(t, "n", permissionKey("n", "").Panel.Input)
+	require.Nil(t, r.filter.Filter(m, r.queue(remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter", RequestID: p.ID, OptionID: "allow_session"}})))
 	p.DenyReason = "n"
 	ws.EXPECT().PermissionDeny(p).Return(true)
-	require.Empty(t, r.key("enter").Panel.ID)
+	require.Empty(t, permissionKey("enter", "").Panel.ID)
 	ws.EXPECT().PermissionMode().Return(permission.ModeManual)
 	ws.EXPECT().PermissionSetMode(permission.ModeManual.Next())
 	r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Key: "tab", Shift: true}})

@@ -57,6 +57,7 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	}
 
 	if done, cmd, handled := d.handleFillInFocused(msg, d.keyEnter, func() (bool, tea.Cmd) {
+		d.adoptHover()
 		d.fillIn.Blur()
 		d.answer(d.respond())
 		return true, nil
@@ -79,11 +80,9 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		// In hover mode, act on the item under the mouse. Landing on
 		// the fill-in focuses it (mirroring a click) instead of
 		// submitting an empty answer.
-		if d.mouseActive {
-			d.adoptHover()
-			if d.isFillIn() {
-				return false, d.fillIn.Focus()
-			}
+		d.adoptHover()
+		if d.isFillIn() {
+			return false, d.fillIn.Focus()
 		}
 		d.answer(d.respond())
 		return true, nil
@@ -101,10 +100,6 @@ func (d *SingleChoice) answer(resp question.Answer) {
 	d.lastResponse = resp
 }
 
-// Response returns the last response. Used by QuestionForm to
-// collect answers from child components.
-// Response returns the current answer, reflecting live cursor
-// and fill-in state so that tabbing away preserves selections.
 func (d *SingleChoice) Response() question.Answer { return d.respond() }
 
 // GetRequest returns the underlying question request.
@@ -112,11 +107,11 @@ func (d *SingleChoice) GetRequest() question.Question { return d.Request }
 
 func (d *SingleChoice) respond() question.Answer {
 	resp := question.Answer{QuestionID: d.Request.ID}
-	if !d.isFillIn() && len(d.Request.Choices) > 0 {
-		resp.SelectedIDs = []string{d.Request.Choices[d.cursorIdx].ID}
-	}
-	if val := strings.TrimSpace(d.fillIn.Value()); val != "" {
-		resp.FillInText = val
+	cursor := d.effectiveCursor()
+	if cursor == len(d.Request.Choices) {
+		resp.FillInText = strings.TrimSpace(d.fillIn.Value())
+	} else if cursor >= 0 && cursor < len(d.Request.Choices) {
+		resp.SelectedIDs = []string{d.Request.Choices[cursor].ID}
 	}
 	if len(d.notes) > 0 {
 		resp.Notes = make(map[string]string, len(d.notes))
@@ -203,7 +198,7 @@ func (d *SingleChoice) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// lets the pink prompt carry the selection so the gutter bar
 	// doesn't have to stay lit for it.
 	fillPrefix := d.Styles.Editor.QuestionBody.Render("> ")
-	if d.isFillIn() {
+	if d.effectiveCursor() == len(d.Request.Choices) {
 		fillPrefix = d.Styles.Editor.QuestionSelected.Render("> ")
 	}
 
@@ -211,17 +206,8 @@ func (d *SingleChoice) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	selectedStyle := d.Styles.Editor.QuestionSelected
 
 	return d.drawContent(scr, area, fillPrefix, func(i int, ch question.Choice, active bool, innerWidth int) string {
-		isSelected := false
-		if len(d.lastResponse.SelectedIDs) > 0 {
-			isSelected = d.lastResponse.SelectedIDs[0] == ch.ID
-		}
 		style := unselectedHeader
-		// In hover mode the committed choice stays pink so the user
-		// can see their selection while the bar tracks the mouse.
-		// While the fill-in is focused, though, the fill-in is the
-		// active answer, so suppress the choice pink to avoid the
-		// selection appearing to jump onto a choice mid-edit.
-		if active || (isSelected && d.mouseActive && !d.fillIn.Focused()) {
+		if active {
 			style = selectedStyle
 		}
 		barWidth := 2 // "┃ " or "  ", applied by buildLines

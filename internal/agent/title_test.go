@@ -111,6 +111,51 @@ func TestGenerateSessionTitleFallsBackWhenTheProviderIsUnreachable(t *testing.T)
 	require.Equal(t, DefaultSessionName, after.Title)
 }
 
+func TestShellTitleRespectsRenameWhileGenerating(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		rename bool
+		fail   bool
+		want   string
+	}{
+		{"success", false, false, "Shell title"},
+		{"fallback", false, true, DefaultSessionName},
+		{"rename before success", true, false, "My title"},
+		{"rename before fallback", true, true, "My title"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			coord := newModelPrefTestCoordinator(t, nil)
+			sess, err := coord.sessions.Create(t.Context(), NewSessionTitle)
+			require.NoError(t, err)
+			var requested atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requested.Store(true)
+				// NOTE: Rename while the model response is still in flight.
+				if tc.rename {
+					if err := coord.sessions.Rename(t.Context(), sess.ID, "My title"); err != nil {
+						t.Error(err)
+					}
+				}
+				if tc.fail {
+					http.Error(w, "failed", http.StatusBadRequest)
+					return
+				}
+				writeTitleCompletion(w, "Shell title", 1, 1)
+			}))
+			defer server.Close()
+			setMockProviderBaseURL(t, coord, server.URL)
+			coord.GenerateTitle(WithInitialTitle(t.Context(), NewSessionTitle), sess.ID, "$ pwd")
+			require.True(t, requested.Load())
+			after, err := coord.sessions.Get(t.Context(), sess.ID)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, after.Title)
+		})
+	}
+}
+
 func userMessage(parts ...message.ContentPart) message.Message {
 	return message.Message{Role: message.User, Parts: parts}
 }

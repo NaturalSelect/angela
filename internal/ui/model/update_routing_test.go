@@ -129,7 +129,8 @@ func TestUpdate_SessionMessagesMsg(t *testing.T) {
 		m, _ := newMockBusyUI(t)
 		m.session = &session.Session{ID: "s1"}
 
-		m.Update(sessionMessagesMsg{sessionID: "s1", lastUserMessageTime: 42})
+		m.loadSessionMessagesCmd("s1")
+		m.Update(sessionMessagesMsg{transcriptRead: m.loadingTranscript, lastUserMessageTime: 42})
 
 		require.EqualValues(t, 42, m.lastUserMessageTime)
 	})
@@ -140,7 +141,8 @@ func TestUpdate_SessionMessagesMsg(t *testing.T) {
 		m.session = &session.Session{ID: "s1"}
 		m.lastUserMessageTime = 7
 
-		m.Update(sessionMessagesMsg{sessionID: "some-other-session", lastUserMessageTime: 99})
+		m.loadSessionMessagesCmd("some-other-session")
+		m.Update(sessionMessagesMsg{transcriptRead: m.loadingTranscript, lastUserMessageTime: 99})
 
 		require.EqualValues(t, 7, m.lastUserMessageTime,
 			"a load for a session the user navigated away from must not overwrite state")
@@ -426,7 +428,7 @@ func TestUpdate_PromptHistoryLoadedMsg_SetsFields(t *testing.T) {
 	m.promptHistory.index = 3
 	m.promptHistory.draft = "unsent"
 
-	m.Update(promptHistoryLoadedMsg{messages: []string{"one", "two"}})
+	m.Update(promptHistoryLoadedMsg{sessionID: "s1", messages: []string{"one", "two"}})
 
 	require.Equal(t, []string{"one", "two"}, m.promptHistory.messages)
 	require.Equal(t, -1, m.promptHistory.index)
@@ -1148,6 +1150,48 @@ func newRunningShell(t *testing.T) (*UI, *chat.ShellItem) {
 	q := m.bangQueues[m.currentSessionID()]
 	t.Cleanup(q.cancel)
 	return m, q.pending
+}
+
+func TestShellCancelGestureDoesNotFollowQueueHead(t *testing.T) {
+	t.Parallel()
+	m, first := newRunningShell(t)
+	m.enqueueShellCommand("ls", false)
+	m.cancelAgent()
+	old := m.cancelGesture
+	require.True(t, m.isCanceling)
+	m.Update(shellResultMsg{SessionID: "s1", PendingID: first.ID()})
+	require.False(t, m.isCanceling, "natural completion ends the gesture")
+	q := m.bangQueues["s1"]
+	defer q.cancel()
+	m.cancelAgent()
+	require.True(t, m.isCanceling)
+	require.NotEqual(t, old.pendingID, m.cancelGesture.pendingID)
+	m.expireCancel(old)
+	require.True(t, m.isCanceling)
+	m.expireCancel(m.cancelGesture)
+	require.False(t, m.isCanceling)
+}
+
+func TestShellCancelGestureDoesNotFollowSessionRoundTrip(t *testing.T) {
+	t.Parallel()
+	m, item := newRunningShell(t)
+	m.cancelAgent()
+	old := m.cancelGesture
+	m.activateSession(loadSessionMsg{session: &session.Session{ID: "s2"}})
+	m.activateSession(loadSessionMsg{session: &session.Session{ID: "s1"}})
+	require.Same(t, item, m.chat.MessageItem(item.ID()))
+	require.False(t, m.isCanceling)
+	m.cancelAgent()
+	require.Equal(t, item.ID(), m.cancelGesture.pendingID)
+	require.Greater(t, m.cancelGesture.gen, old.gen)
+	m.expireCancel(old)
+	require.True(t, m.isCanceling)
+	// NOTE: An overdue timer cannot extend the gesture.
+	m.cancelGesture.deadline = time.Time{}
+	m.cancelAgent()
+	require.True(t, m.isCanceling)
+	require.Nil(t, m.cancelAgent(), "shell-only cancel must not send a delayed agent cancellation")
+	require.False(t, m.isCanceling)
 }
 
 func TestUpdate_ShellStreamMsg(t *testing.T) {

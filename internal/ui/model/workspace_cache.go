@@ -192,11 +192,7 @@ type promptQueueMsg struct {
 // be re-fetched.
 type agentRunSubmittedMsg struct{}
 
-// agentRunFailedMsg reports that a prompt submitted through AgentRun's
-// synchronous in-process path (AppWorkspace) ended in an error. It is
-// kept distinct from util.InfoMsg — which also carries unrelated
-// errors such as LSP or git failures — so only an agent turn's own
-// failure can trigger a queue restore (see restoreQueueOnAgentError).
+// NOTE: Manual compaction has no prompt dispatch slot for recovery.
 type agentRunFailedMsg struct {
 	sessionID string
 	err       error

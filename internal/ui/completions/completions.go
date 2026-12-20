@@ -44,8 +44,9 @@ type ClosedMsg struct{}
 
 // CompletionItemsLoadedMsg is sent when files have been loaded for completions.
 type CompletionItemsLoadedMsg struct {
-	Files     []FileCompletionValue
-	Resources []ResourceCompletionValue
+	Generation uint64
+	Files      []FileCompletionValue
+	Resources  []ResourceCompletionValue
 }
 
 // completionKind tells the popup what its current items are, which is
@@ -86,6 +87,9 @@ type Completions struct {
 
 	allItems []list.FilterableItem
 	filtered []list.FilterableItem
+
+	generation    uint64
+	filterVersion uint64
 }
 
 type namePriorityRule struct {
@@ -163,10 +167,12 @@ func (c *Completions) KeyMap() KeyMap {
 // Open opens the completions with file items from the filesystem.
 func (c *Completions) Open(depth, limit int) tea.Cmd {
 	// NOTE: Claim Enter and Esc before any file rows arrive.
+	c.generation++
+	generation := c.generation
 	c.setItems(nil, kindFile)
 	c.loading = true
 	return func() tea.Msg {
-		var msg CompletionItemsLoadedMsg
+		msg := CompletionItemsLoadedMsg{Generation: generation}
 		var wg sync.WaitGroup
 		wg.Go(func() {
 			msg.Files = loadFiles(depth, limit)
@@ -257,6 +263,9 @@ func (c *Completions) SetSkills(skills []SkillCompletionValue) {
 }
 
 func (c *Completions) setItems(items []list.FilterableItem, kind completionKind) {
+	if kind != kindFile {
+		c.generation++
+	}
 	c.open = true
 	c.loading = false
 	c.query = ""
@@ -282,6 +291,12 @@ func (c *Completions) Close() {
 	c.loading = false
 }
 
+func (c *Completions) SetLoadedItems(msg CompletionItemsLoadedMsg) {
+	if c.loading && msg.Generation == c.generation {
+		c.SetItems(msg.Files, msg.Resources)
+	}
+}
+
 // Filter filters the completions with the given query.
 func (c *Completions) Filter(query string) {
 	if !c.open {
@@ -293,6 +308,7 @@ func (c *Completions) Filter(query string) {
 	}
 
 	c.query = query
+	c.filterVersion++
 	c.applyFilter(query)
 
 	c.updateSize()
@@ -378,7 +394,7 @@ func (c *Completions) HasItems() bool {
 
 // NOTE: Only share display labels, not the values behind them.
 func (c *Completions) RemotePanel() remote.Panel {
-	p := remote.Panel{ID: "completions", Selected: -1}
+	p := remote.Panel{ID: "completions", RequestID: "completions:" + strconv.FormatUint(c.generation, 10), Selected: -1}
 	switch c.kind {
 	case kindAgent:
 		p.Title = "Agents"
@@ -407,7 +423,7 @@ func (c *Completions) RemotePanel() remote.Panel {
 			p.Selected = len(p.Options)
 		}
 		p.Options = append(p.Options, remote.Option{
-			ID: strconv.Itoa(i), Label: remoteLabel(c.filtered[i].Filter()), Selected: i == selected,
+			ID: strconv.FormatUint(c.filterVersion, 10) + ":" + strconv.Itoa(i), Label: remoteLabel(c.filtered[i].Filter()), Selected: i == selected,
 		})
 	}
 	return p

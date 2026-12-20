@@ -16,6 +16,15 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+const NewSessionTitle = "New Session"
+
+type initialTitleKey struct{}
+
+// NOTE: The fallback must respect manual renames too.
+func WithInitialTitle(ctx context.Context, title string) context.Context {
+	return context.WithValue(ctx, initialTitleKey{}, title)
+}
+
 // ErrNoTitlePrompt reports that a session holds no user prompt or shell
 // command to derive a title from.
 var ErrNoTitlePrompt = errors.New("session has no prompt to title")
@@ -123,7 +132,7 @@ func (c *coordinator) generateSessionTitle(ctx context.Context, sessionID, userP
 		}
 		fallbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if err := c.sessions.Rename(fallbackCtx, sessionID, DefaultSessionName); err != nil {
+		if err := c.saveAutomaticTitle(fallbackCtx, sessionID, nil); err != nil {
 			slog.Error("Failed to save fallback session title", "error", err)
 		}
 	}()
@@ -136,11 +145,36 @@ func (c *coordinator) generateSessionTitle(ctx context.Context, sessionID, userP
 
 	// Atomically update only title and usage fields to avoid overriding other
 	// concurrent session updates.
-	if err := c.sessions.UpdateTitleAndUsage(ctx, sessionID, title.text, title.promptTokens, title.completionTokens, title.cost); err != nil {
+	if err := c.saveAutomaticTitle(ctx, sessionID, &title); err != nil {
 		slog.Error("Failed to save session title and usage", "error", err)
 		return
 	}
 	titleSaved = true
+}
+
+// NOTE: Only the final check and write need to exclude manual renames.
+func (c *coordinator) saveAutomaticTitle(ctx context.Context, sessionID string, title *sessionTitle) error {
+	if initial, guarded := ctx.Value(initialTitleKey{}).(string); guarded {
+		unlock, ok := c.LockSession(ctx, sessionID)
+		if !ok {
+			return ErrSessionBusy
+		}
+		defer unlock()
+		sess, err := c.sessions.Get(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+		if sess.Title != initial {
+			if title != nil && title.cost != 0 {
+				return c.sessions.AddCost(ctx, sessionID, title.cost)
+			}
+			return nil
+		}
+	}
+	if title == nil {
+		return c.sessions.Rename(ctx, sessionID, DefaultSessionName)
+	}
+	return c.sessions.UpdateTitleAndUsage(ctx, sessionID, title.text, title.promptTokens, title.completionTokens, title.cost)
 }
 
 // RegenerateTitle names a session again from the prompt that opened it.

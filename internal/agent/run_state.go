@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"sync"
 
 	"github.com/NaturalSelect/angela/internal/csync"
@@ -172,6 +173,12 @@ func (s *runState) enqueueResumeBeforeSummarize(call SessionAgentCall) {
 	// expectation that summarize-then-resume is a single atomic,
 	// invisible step.
 	call.internal = true
+	s.prependCall(call)
+}
+
+func (s *runState) prependCall(call SessionAgentCall) {
+	call.pending = nil
+	call.Accepted = nil
 	mu := s.sessionMu(call.SessionID)
 	mu.Lock()
 	defer mu.Unlock()
@@ -220,7 +227,13 @@ func (s *runState) popResumeOnSummarizeFailure(sessionID string) {
 // must hold the session's dispatch mutex (s.sessionMu(sessionID)) so
 // this is atomic against a concurrent enqueue or drain.
 func (s *runState) takeUserQueue(sessionID string) []SessionAgentCall {
-	return s.takeQueuedCalls(sessionID, func(call SessionAgentCall) bool { return !call.internal })
+	taken := s.takeQueuedCalls(sessionID, func(call SessionAgentCall) bool { return !call.internal })
+	for _, call := range taken {
+		if call.pending != nil {
+			call.pending.withdraw()
+		}
+	}
+	return taken
 }
 
 func (s *runState) takeQueuedCalls(sessionID string, take func(SessionAgentCall) bool) []SessionAgentCall {
@@ -242,6 +255,58 @@ func (s *runState) takeQueuedCalls(sessionID string, take func(SessionAgentCall)
 		s.messageQueue.Set(sessionID, kept)
 	}
 	return taken
+}
+
+// NOTE: A take waits outside the session lock for a concurrent commit.
+type queuedWrite struct {
+	withdrawn bool
+	cancel    context.CancelFunc
+	done      chan struct{}
+	stored    bool
+}
+
+func (w *queuedWrite) withdraw() {
+	w.withdrawn = true
+	if w.cancel != nil {
+		w.cancel()
+	}
+}
+
+// NOTE: A withdrawn prompt can be recovered but must never run.
+func (call SessionAgentCall) withdrawn() bool {
+	return call.pending != nil && call.pending.withdrawn
+}
+
+func (s *runState) beginQueuedWrite(ctx context.Context, call SessionAgentCall) (context.Context, bool) {
+	unlock := s.LockSession(call.SessionID)
+	defer unlock()
+	w := call.pending
+	if w.withdrawn {
+		return ctx, false
+	}
+	ctx, w.cancel = context.WithCancel(ctx)
+	w.done = make(chan struct{})
+	return ctx, true
+}
+
+func (s *runState) finishQueuedWrite(call SessionAgentCall, stored bool) (withdrawn bool) {
+	unlock := s.LockSession(call.SessionID)
+	defer unlock()
+	w := call.pending
+	w.cancel()
+	w.cancel = nil
+	w.stored = stored
+	if stored {
+		// NOTE: A RunID-bearing call may precede the first folded prompt.
+		queue, _ := s.messageQueue.Get(call.SessionID)
+		if len(queue) > 1 && queue[0].pending == w {
+			s.messageQueue.Set(call.SessionID, queue[1:])
+		} else {
+			s.takeQueuedCalls(call.SessionID, func(q SessionAgentCall) bool { return q.pending == w })
+		}
+	}
+	close(w.done)
+	return w.withdrawn
 }
 
 // drainQueueForStep partitions the session's queued calls for the current
@@ -282,17 +347,22 @@ func (s *runState) drainQueueForStep(sessionID string) (fold, canceledWithRunID 
 			keep = append(keep, queued)
 			continue
 		}
+		if queued.withdrawn() {
+			keep = append(keep, queued)
+			continue
+		}
 		if s.canceledBySeq(sessionID, queued.acceptSeq) {
 			if queued.RunID != "" {
 				canceledWithRunID = append(canceledWithRunID, queued)
 			}
 			continue
 		}
-		if queued.RunID != "" {
-			keep = append(keep, queued)
-			continue
+		if queued.RunID == "" {
+			// NOTE: Keep folded prompts queued until their user messages commit.
+			queued.pending = &queuedWrite{}
+			fold = append(fold, queued)
 		}
-		fold = append(fold, queued)
+		keep = append(keep, queued)
 	}
 	if len(keep) == 0 {
 		s.messageQueue.Del(sessionID)

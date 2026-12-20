@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -116,6 +117,8 @@ func NewRenderer(normalStyle, deletingStyle, imageStyle, textStyle, skillStyle, 
 
 // SetStyles updates the renderer styles in place.
 func (r *Renderer) SetStyles(normalStyle, deletingStyle, imageStyle, textStyle, skillStyle, removeStyle lipgloss.Style) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.normalStyle = normalStyle
 	r.textStyle = textStyle
 	r.imageStyle = imageStyle
@@ -125,6 +128,8 @@ func (r *Renderer) SetStyles(normalStyle, deletingStyle, imageStyle, textStyle, 
 }
 
 type Renderer struct {
+	mu sync.RWMutex
+
 	normalStyle, textStyle, imageStyle, skillStyle, removeStyle, deletingStyle lipgloss.Style
 	// bounds stores the X-coordinate ranges of each chip's remove
 	// button from the most recent Render call, for mouse hit-testing.
@@ -145,6 +150,8 @@ type chipBounds struct {
 // should be false for attachments on already-posted messages, where
 // removal is not possible.
 func (r *Renderer) Render(attachments []message.Attachment, deleting, showRemove bool, width int) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	var chips []string
 	r.bounds = r.bounds[:0]
 
@@ -215,6 +222,8 @@ func (r *Renderer) Render(attachments []message.Attachment, deleting, showRemove
 // HitTestRemove returns the index of the attachment whose remove button
 // contains the given x coordinate, or -1 if none.
 func (r *Renderer) HitTestRemove(_ []message.Attachment, x int) int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	for i, b := range r.bounds {
 		if x >= b.startX && x < b.removeEnd {
 			return i

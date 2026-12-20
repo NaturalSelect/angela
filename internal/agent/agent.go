@@ -232,6 +232,7 @@ type SessionAgentCall struct {
 	NonInteractive         bool
 	onComplete             func(RunResult)
 	queuedCtx              context.Context
+	pending                *queuedWrite
 	// Accepted, when non-nil, is the accept reservation taken by
 	// BeginAccepted before the call was dispatched onto a goroutine.
 	// Run consumes it under dispatchMu[SessionID] once the accepted ->
@@ -342,7 +343,16 @@ type Model struct {
 // entry — not a newer run's entry that was installed in the window between
 // the explicit Del and the function return.
 type activeCancel struct {
+	ctx    context.Context
 	cancel context.CancelFunc
+}
+
+// NOTE: Hold the dispatch lock until the new owner is visible.
+func (s *runState) registerTurn(ctx context.Context, sessionID string) *activeCancel {
+	genCtx, cancel := context.WithCancel(withModelSession(ctx, sessionID))
+	ac := &activeCancel{ctx: genCtx, cancel: cancel}
+	s.activeRequests.Set(sessionID, ac)
+	return ac
 }
 
 // setThinkingStart records when the model began the step now running in the
@@ -614,24 +624,28 @@ func (a *sessionAgent) releaseWithoutHandoff(sessionID string, owner *activeCanc
 	unlock := a.LockSession(sessionID)
 	var dropped []SessionAgentCall
 	if a.activeRequests.CompareAndDelete(sessionID, owner) {
-		// NOTE: Leave TUI prompts available to restore to the editor.
 		dropped = a.takeQueuedCalls(sessionID, func(call SessionAgentCall) bool { return !call.internal && call.onComplete != nil })
+		// NOTE: A later UI error handler cannot tell whose queue it sees.
+		if slot, ok := owner.ctx.Value(dispatchKey(sessionID)).(DispatchSlot); ok {
+			unsaved := a.takeQueuedCalls(sessionID, func(call SessionAgentCall) bool { return !call.internal && call.RunID == "" })
+			for _, call := range unsaved {
+				slot.result.unsaved = append(slot.result.unsaved, message.QueuedPrompt{Prompt: call.Prompt, Attachments: call.Attachments})
+			}
+		}
 	}
 	unlock()
 	a.publishCanceledQueueDrops(dropped)
 }
 
-// takeQueue removes the session's queued prompts and returns them. The
-// removal has to be one operation: a Get followed by a Del lets a
-// prompt enqueued in between vanish without the cancelled RunComplete
-// its caller is blocking on.
-//
-// Callers hold the session's dispatch mutex across this so it is also
-// atomic against Run's enqueue, and publish the result afterwards —
-// delivery is must-deliver and would otherwise stall every dispatch on
-// the session behind a slow subscriber.
+// NOTE: A pending write can still commit after cancellation.
 func (a *sessionAgent) takeQueue(sessionID string) []SessionAgentCall {
-	dropped, _ := a.messageQueue.Take(sessionID)
+	dropped := a.takeQueuedCalls(sessionID, func(call SessionAgentCall) bool {
+		if call.pending == nil {
+			return true
+		}
+		call.pending.withdraw()
+		return false
+	})
 	if len(dropped) > 0 {
 		slog.Debug("Clearing queued prompts", "session_id", sessionID, "count", len(dropped))
 	}
@@ -717,19 +731,10 @@ func ValidateCall(call SessionAgentCall) error {
 	return nil
 }
 
-func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *fantasy.AgentResult, retErr error) {
+func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
 	if err := ValidateCall(call); err != nil {
 		return nil, err
 	}
-
-	// genCtx/cancel are the run context and its cancel func, created under
-	// the per-session dispatch mutex below so a concurrent Cancel can observe
-	// the activeRequests entry before the assistant message exists.
-	var (
-		genCtx         context.Context
-		cancel         context.CancelFunc
-		userMsgCreated bool
-	)
 
 	// Serialize the dispatch decision (cancel-on-entry | queued | active)
 	// against a concurrent Cancel. Cancel takes the same per-session lock, so
@@ -793,12 +798,6 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// A wake turn's prompt is the notices themselves. They are taken
 	// under the lock so the decision to run and the claim on them are one
 	// step.
-	//
-	// NOTE: Both markers are cleared below, so whether the user's own
-	// words start this turn has to be read first. A wake or a resume
-	// after compaction is the harness talking, and the editor state would
-	// only be noise there.
-	startsFromUser := !call.noticeWake && !call.internal
 	var wakeNotices []string
 	if call.noticeWake {
 		wakeNotices = a.notices.Take(call.SessionID)
@@ -815,19 +814,20 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// Idle: become the active run. Register the cancel func before dropping
 	// the lock so a Cancel that arrives between here and assistant creation
 	// is not lost.
-	runCtx := withModelSession(ctx, call.SessionID)
-	genCtx, cancel = context.WithCancel(runCtx)
-	ac := &activeCancel{cancel: cancel}
-	a.activeRequests.Set(call.SessionID, ac)
+	ac := a.registerTurn(ctx, call.SessionID)
 	if call.Accepted != nil {
 		call.Accepted.Close()
 	}
-	// This call is now the active turn rather than a queue entry, so the
-	// internal marker no longer applies.
-	call.internal = false
 	sessMu.Unlock()
 	signalDispatched(ctx, call.SessionID)
+	return a.runActive(ctx, call, ac, wakeNotices)
+}
 
+func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac *activeCancel, wakeNotices []string) (result *fantasy.AgentResult, retErr error) {
+	genCtx, cancel := ac.ctx, ac.cancel
+	startsFromUser := len(wakeNotices) == 0 && !call.internal
+	call.internal = false
+	var userMsgCreated bool
 	defer cancel()
 	// Conditional cleanup: only remove our entry if it hasn't been replaced
 	// by a newer run. Without this guard, the deferred Del fires after a
@@ -840,6 +840,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	defer func() {
 		if !userMsgCreated {
 			a.notices.Requeue(call.SessionID, wakeNotices)
+			// NOTE: The initial prompt has no queue entry until its write fails.
+			if retErr != nil && startsFromUser && call.pending == nil && call.RunID == "" && ctx.Value(dispatchKey(call.SessionID)) != nil {
+				a.prependCall(call)
+			}
 		}
 	}()
 
@@ -997,11 +1001,19 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// Add the user message to the session, after any reminders above
 	// so replay next turn sees them in the same order they were
 	// actually sent this turn.
-	_, err = a.createUserMessage(ctx, call)
+	_, userMsgCreated, err = a.storePrompt(ctx, call)
 	if err != nil {
 		return nil, err
 	}
-	userMsgCreated = true
+	if !userMsgCreated {
+		// NOTE: Esc reclaimed this prompt before its turn could start.
+		skipRunComplete = true
+		if next := a.dequeueNext(ctx, call, ac, false); next != nil {
+			return a.runDequeued(ctx, next)
+		}
+		return nil, nil
+	}
+	call.pending = nil
 
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID, runModel)
@@ -1103,9 +1115,12 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				sentEditorNotice = notice
 			}
 			for _, queued := range fold {
-				userMessage, createErr := a.createUserMessage(callContext, queued)
+				userMessage, stored, createErr := a.storePrompt(callContext, queued)
 				if createErr != nil {
 					return callContext, prepared, createErr
+				}
+				if !stored {
+					continue
 				}
 				prepared.Messages = append(prepared.Messages, userMessage.ToAIMessage()...)
 				latestFolded = &queued
@@ -1443,15 +1458,12 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		// normal finish. A cancelled ctx is workspace shutdown, not a user
 		// cancel: nothing may start then.
 		handOffAfterCancel := func(res *fantasy.AgentResult) (*fantasy.AgentResult, error) {
-			if !isCancelErr || ctx.Err() != nil {
+			if !isCancelErr || ctx.Err() != nil || genCtx.Err() == nil {
 				return res, err
 			}
-			// Release the session first so the queued prompt's Run does not
-			// see it busy and re-queue itself.
 			a.endThinking(ctx, call.SessionID, ac)
-			a.activeRequests.CompareAndDelete(call.SessionID, ac)
+			handoff := a.dequeueNext(ctx, call, ac, false)
 			cancel()
-			handoff := a.dequeueNext(call)
 			if handoff == nil {
 				return res, err
 			}
@@ -1591,11 +1603,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// of a result that is about to be returned anyway.
 	nothingLeftToCompact := sessionEnded || (call.NonInteractive && !pendingToolUse)
 	if shouldSummarize && !nothingLeftToCompact {
-		// Release only our own entry, for the same reason the deferred
-		// cleanup above is conditional: a plain Del here would drop
-		// whatever a concurrent run has since registered.
 		a.endThinking(ctx, call.SessionID, ac)
-		a.activeRequests.CompareAndDelete(call.SessionID, ac)
 		// If the agent wasn't done, queue its resume ahead of Summarize
 		// so Summarize's own post-summary queue drain (which recurses
 		// into Run for the queue's head) resumes this turn before any
@@ -1620,7 +1628,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			call.Attachments = resumeAttachments
 			a.enqueueResumeBeforeSummarize(call)
 		}
-		resumed, summarizeErr := a.summarizeAndResume(genCtx, call.SessionID, call.Compact, call.SummarizeProviderOptions, call.SummarizeOnAuthRefresh, true)
+		resumed, summarizeErr := a.summarizeAndResume(genCtx, call.SessionID, call.Compact, call.SummarizeProviderOptions, call.SummarizeOnAuthRefresh, ac)
 		if summarizeErr != nil {
 			// Summarize failed before reaching its own queue drain, so
 			// the resume call just prepended above would otherwise be
@@ -1650,7 +1658,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// would cancel whichever run took it over.
 	turnCanceled := genCtx.Err() != nil
 	a.endThinking(ctx, call.SessionID, ac)
-	a.activeRequests.CompareAndDelete(call.SessionID, ac)
+	handoff := a.dequeueNext(ctx, call, ac, false)
 	cancel()
 
 	// Send notification that agent has finished its turn (skip for
@@ -1664,7 +1672,6 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		})
 	}
 
-	handoff := a.dequeueNext(call)
 	if handoff == nil {
 		// NOTE: Only a turn that ended normally gets here. A cancelled or
 		// failed turn leaves its notices for the next turn, so Esc is never
@@ -1690,31 +1697,28 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 
 // queuedHandoff is the next prompt a finished turn passes the session to.
 type queuedHandoff struct {
-	next SessionAgentCall
+	next  SessionAgentCall
+	owner *activeCancel
 	// ownerOwesRunComplete reports that the finished turn has not published
 	// its own terminal RunComplete and must do so before next runs.
 	ownerOwesRunComplete bool
 }
 
-// dequeueNext pops the next prompt to run once call's turn has released
-// the session, or returns nil when nothing is left to run.
-//
-// It hands off under dispatchMu so the transition from this finished run
-// to the queued run is atomic against a concurrent Cancel. activeRequests
-// for this session was just deleted by the caller, so without the lock
-// there is a window in which the session looks idle and a cancel becomes
-// a no-op that fails to stop the queued prompt. Holding the lock lets us
-// observe a pending cancel recorded against the session and drop the
-// queue instead of running it, and (for the recursion) hand a fresh
-// accept reservation to the dequeued call so acceptedRuns stays > 0
-// across the recursive Run's own dispatch handoff — keeping the
-// session observable to Cancel for the entire transition and
-// closing the dequeue -> re-register window.
-func (a *sessionAgent) dequeueNext(call SessionAgentCall) *queuedHandoff {
-	mu := a.sessionMu(call.SessionID)
-	mu.Lock()
-	defer mu.Unlock()
+// NOTE: Claim the next turn before unlocking so Resolve cannot be overtaken.
+func (a *sessionAgent) dequeueNext(ctx context.Context, call SessionAgentCall, owner *activeCancel, resumeOnly bool) *queuedHandoff {
+	unlock := a.LockSession(call.SessionID)
+	var canceledRunIDDrops []SessionAgentCall
+	defer func() {
+		unlock()
+		a.publishCanceledQueueDrops(canceledRunIDDrops)
+	}()
+	if current, ok := a.activeRequests.Get(call.SessionID); !ok || current != owner {
+		return nil
+	}
 	queuedMessages, _ := a.messageQueue.Get(call.SessionID)
+	if resumeOnly && (len(queuedMessages) == 0 || !queuedMessages[0].internal) {
+		return nil
+	}
 	if mark, ok := a.cancelMark.Get(call.SessionID); ok && mark > 0 && len(queuedMessages) > 0 {
 		// A cancel was recorded for this session (e.g. it arrived while
 		// this run was active and follow-ups had been queued). Drop the
@@ -1722,9 +1726,8 @@ func (a *sessionAgent) dequeueNext(call SessionAgentCall) *queuedHandoff {
 		// mark, or untracked); keep any queued after the cancel (higher
 		// sequence) so they still run.
 		var kept []SessionAgentCall
-		var canceledRunIDDrops []SessionAgentCall
 		for _, q := range queuedMessages {
-			if q.acceptSeq == 0 || q.acceptSeq <= mark {
+			if !q.internal && !q.withdrawn() && (q.acceptSeq == 0 || q.acceptSeq <= mark) {
 				if q.RunID != "" {
 					canceledRunIDDrops = append(canceledRunIDDrops, q)
 				}
@@ -1734,19 +1737,19 @@ func (a *sessionAgent) dequeueNext(call SessionAgentCall) *queuedHandoff {
 		}
 		queuedMessages = kept
 		a.messageQueue.Set(call.SessionID, kept)
-		// A dropped prompt carrying a RunID must still publish its
-		// terminal cancelled RunComplete so a caller waiting on that
-		// RunID does not hang.
-		a.publishCanceledQueueDrops(canceledRunIDDrops)
 	}
-	if len(queuedMessages) == 0 {
+	index := slices.IndexFunc(queuedMessages, func(q SessionAgentCall) bool { return !q.withdrawn() })
+	if index == -1 {
+		a.activeRequests.CompareAndDelete(call.SessionID, owner)
 		// No queued work. Clear the cancel mark only when no accepted
 		// run remains in flight that it might still cover; otherwise a
 		// sibling prompt (sequence at or below the mark) waiting to
 		// enter Run would lose its cancellation. When accepted runs are
 		// gone, this also clears a stale mark so it can't catch a
 		// future run.
-		a.messageQueue.Del(call.SessionID)
+		if len(queuedMessages) == 0 {
+			a.messageQueue.Del(call.SessionID)
+		}
 		a.acceptedMu.Lock()
 		inFlight, _ := a.acceptedRuns.Get(call.SessionID)
 		a.acceptedMu.Unlock()
@@ -1773,16 +1776,24 @@ func (a *sessionAgent) dequeueNext(call SessionAgentCall) *queuedHandoff {
 			}
 		}
 	}
-	next := queuedMessages[0]
-	a.messageQueue.Set(call.SessionID, queuedMessages[1:])
-	// Reserve a fresh accept for the dequeued prompt before dropping the
-	// lock so acceptedRuns > 0 across the handoff into the recursive
-	// Run. This closes the window between this dequeue and the recursive
-	// Run registering its activeRequests entry: a cancel arriving in
-	// that window now records a pending cancel (acceptedRuns > 0) that
-	// the recursive Run's accepted path observes as cancel-on-entry.
-	next.Accepted = a.BeginAccepted(call.SessionID)
-	return &queuedHandoff{next: next, ownerOwesRunComplete: ownerOwesRunComplete}
+	next := queuedMessages[index]
+	// NOTE: Only editor prompts need recovery if the first write fails.
+	if next.RunID == "" && !next.internal {
+		next.pending = &queuedWrite{}
+		queuedMessages = slices.Clone(queuedMessages)
+		queuedMessages[index] = next
+	} else {
+		queuedMessages = append(queuedMessages[:index:index], queuedMessages[index+1:]...)
+	}
+	a.messageQueue.Set(call.SessionID, queuedMessages)
+	if next.queuedCtx != nil {
+		ctx = next.queuedCtx
+	}
+	return &queuedHandoff{
+		next:                 next,
+		owner:                a.registerTurn(ctx, call.SessionID),
+		ownerOwesRunComplete: ownerOwesRunComplete,
+	}
 }
 
 // runQueued publishes the terminal RunComplete call's own turn still owes,
@@ -1792,7 +1803,7 @@ func (a *sessionAgent) runQueued(ctx context.Context, call SessionAgentCall, cur
 	if handoff.ownerOwesRunComplete {
 		a.completeTurn(ctx, call, currentAssistant, turnResult, turnErr)
 	}
-	return a.runDequeued(ctx, handoff.next)
+	return a.runDequeued(ctx, handoff)
 }
 
 func extractSummaryTag(text string) (string, bool) {
@@ -1861,12 +1872,32 @@ func reresolve(ctx context.Context, call SessionAgentCall) SessionAgentCall {
 	return resolved
 }
 
-func (a *sessionAgent) runDequeued(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+func (a *sessionAgent) runDequeued(ctx context.Context, handoff *queuedHandoff) (*fantasy.AgentResult, error) {
+	call := handoff.next
 	if call.queuedCtx != nil {
 		ctx = call.queuedCtx
 		call.queuedCtx = nil
 	}
-	return a.Run(ctx, reresolve(ctx, call))
+	call = reresolve(handoff.owner.ctx, call)
+	return a.runActive(ctx, call, handoff.owner, nil)
+}
+
+// NOTE: A concurrent take owns the input only if the write did not commit.
+func (a *sessionAgent) storePrompt(ctx context.Context, call SessionAgentCall) (message.Message, bool, error) {
+	if call.pending == nil {
+		msg, err := a.createUserMessage(ctx, call)
+		return msg, err == nil, err
+	}
+	writeCtx, ok := a.beginQueuedWrite(ctx, call)
+	if !ok {
+		return message.Message{}, false, nil
+	}
+	msg, err := a.createUserMessage(writeCtx, call)
+	withdrawn := a.finishQueuedWrite(call, err == nil)
+	if withdrawn && errors.Is(err, context.Canceled) {
+		return message.Message{}, false, nil
+	}
+	return msg, err == nil, err
 }
 
 func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentCall) (message.Message, error) {

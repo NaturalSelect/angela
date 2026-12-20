@@ -71,13 +71,23 @@ func TestMoveDownFromHoverIsSymmetric(t *testing.T) {
 		require.False(t, d.mouseActive, "keyboard nav must exit hover mode")
 	})
 
-	t.Run("down with no hovered choice lands on first", func(t *testing.T) {
+	t.Run("no hovered choice keeps the keyboard anchor", func(t *testing.T) {
 		t.Parallel()
 		d := newTestSingleChoice(t)
+		d.cursorIdx = 1
 		d.mouseActive = true
 		d.hoveredChoice = -1
+		lines := d.buildLines(40, "> ", placeholderItem)
+		var marked []int
+		for _, line := range lines {
+			if line.cursorItem {
+				marked = append(marked, line.choiceIdx)
+			}
+		}
+		require.Equal(t, []int{1}, marked)
 		d.moveDown()
-		require.Equal(t, 0, d.cursorIdx)
+		require.Equal(t, 2, d.cursorIdx)
+		require.False(t, d.mouseActive)
 	})
 }
 

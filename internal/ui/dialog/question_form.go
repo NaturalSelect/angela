@@ -277,9 +277,14 @@ func (f *QuestionForm) switchTab(idx int) {
 	}
 	// Snapshot and unfocus current.
 	if !f.isConfirmTab() && f.activeIdx < f.numQuestions {
-		resp := f.questions[f.activeIdx].Response()
+		current := f.questions[f.activeIdx]
+		// NOTE: Changing tabs commits the hover, unlike blurring the form.
+		if choices, ok := current.(interface{ adoptHover() }); ok {
+			choices.adoptHover()
+		}
+		resp := current.Response()
 		f.answers[f.activeIdx] = &resp
-		f.questions[f.activeIdx].SetFocused(false)
+		current.SetFocused(false)
 	} else if f.isConfirmTab() {
 		f.confirmComp.SetFocused(false)
 	}

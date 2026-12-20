@@ -364,7 +364,8 @@ func TestSelectSession_ShowsLoadingNoticeUntilTranscriptLands(t *testing.T) {
 	require.NotNil(t, m.status.msgAnim, "the notice animates so it does not read as frozen")
 
 	m.session = &session.Session{ID: "other"}
-	m.Update(sessionMessagesMsg{sessionID: "other"})
+	m.loadSessionMessagesCmd("other")
+	m.Update(sessionMessagesMsg{transcriptRead: m.loadingTranscript})
 	require.True(t, m.status.msg.IsEmpty(), "the notice must end once the transcript is shown")
 }
 
@@ -375,7 +376,8 @@ func TestSelectSession_StaleTranscriptKeepsLoadingNotice(t *testing.T) {
 	selectSessionFromSwitcher(m)
 	m.session = &session.Session{ID: "other"}
 
-	m.Update(sessionMessagesMsg{sessionID: "s1"})
+	m.loadSessionMessagesCmd("s1")
+	m.Update(sessionMessagesMsg{transcriptRead: m.loadingTranscript})
 	require.Equal(t, sessionLoadingInfo, m.status.msg,
 		"a dropped transcript for another session says nothing about this load")
 }
@@ -389,7 +391,8 @@ func TestSelectSession_LoadingNoticeDoesNotEraseAnError(t *testing.T) {
 	m.status.SetInfoMsg(failure)
 	m.session = &session.Session{ID: "other"}
 
-	m.Update(sessionMessagesMsg{sessionID: "other"})
+	m.loadSessionMessagesCmd("other")
+	m.Update(sessionMessagesMsg{transcriptRead: m.loadingTranscript})
 	require.Equal(t, failure, m.status.msg)
 }
 

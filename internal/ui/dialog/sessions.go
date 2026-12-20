@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"context"
+	"image"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -55,13 +56,13 @@ type SessionsPageMsg struct {
 
 // Session is a session selector dialog.
 type Session struct {
-	com                *common.Common
-	editor             SessionEditor
-	help               help.Model
-	list               *list.FilterableList
-	input              textinput.Model
-	selectedSessionInx int
-	sessions           []session.Session
+	com      *common.Common
+	editor   SessionEditor
+	help     help.Model
+	list     *list.FilterableList
+	input    textinput.Model
+	listRect image.Rectangle
+	sessions []session.Session
 
 	// next is where the page after the loaded sessions starts.
 	next        session.PageCursor
@@ -69,6 +70,8 @@ type Session struct {
 	loadingPage bool
 
 	sessionsMode sessionsMode
+	targetID     string       // Fixed for the duration of a delete or rename.
+	renameItem   *SessionItem // Holds the draft even when rows are replaced.
 
 	frame   *Frame
 	metrics FrameMetrics
@@ -107,12 +110,6 @@ func NewSessions(com *common.Common, editor SessionEditor, selectedSessionID str
 	s.sessions = first.Sessions
 	s.next = first.Next
 	s.hasMore = first.HasMore
-	for i, sess := range first.Sessions {
-		if sess.ID == selectedSessionID {
-			s.selectedSessionInx = i
-			break
-		}
-	}
 
 	help := help.New()
 	help.Styles = com.Styles.DialogHelpStyles()
@@ -120,7 +117,7 @@ func NewSessions(com *common.Common, editor SessionEditor, selectedSessionID str
 	s.help = help
 	s.list = list.NewFilterableList(sessionItems(com.Styles, sessionsModeNormal, first.Sessions...)...)
 	s.list.Focus()
-	s.list.SetSelected(s.selectedSessionInx)
+	s.selectSession(selectedSessionID)
 
 	s.input = textinput.New()
 	s.input.SetVirtualCursor(false)
@@ -180,30 +177,28 @@ func (s *Session) ID() string {
 
 // HandleMsg implements Dialog.
 func (s *Session) HandleMsg(msg tea.Msg) Action {
+	if !s.syncTarget() {
+		return nil
+	}
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		switch s.sessionsMode {
 		case sessionsModeDeleting:
 			switch {
 			case key.Matches(msg, s.keyMap.ConfirmDelete):
-				action := s.confirmDeleteSession()
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeNormal, s.sessions...)...)
-				s.list.SelectFirst()
-				s.list.ScrollToSelected()
-				return action
+				id := s.targetID
+				s.removeSession(id)
+				s.endEdit()
+				return ActionCmd{s.deleteSessionCmd(id)}
 			case key.Matches(msg, s.keyMap.CancelDelete):
-				s.sessionsMode = sessionsModeNormal
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeNormal, s.sessions...)...)
+				s.endEdit()
 			}
 		case sessionsModeUpdating:
 			switch {
 			case key.Matches(msg, s.keyMap.ConfirmRename):
-				action := s.confirmRenameSession()
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeNormal, s.sessions...)...)
-				return action
+				return s.confirmRenameSession()
 			case key.Matches(msg, s.keyMap.CancelRename):
-				s.sessionsMode = sessionsModeNormal
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeNormal, s.sessions...)...)
+				s.endEdit()
 			default:
 				return s.handleInput(msg)
 			}
@@ -212,14 +207,9 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 			case key.Matches(msg, s.keyMap.Close):
 				return ActionClose{}
 			case key.Matches(msg, s.keyMap.Rename):
-				s.sessionsMode = sessionsModeUpdating
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeUpdating, s.sessions...)...)
+				return s.beginEdit(sessionsModeUpdating)
 			case key.Matches(msg, s.keyMap.Delete):
-				if s.isCurrentSessionBusy() {
-					return ActionCmd{util.ReportWarn("Agent is busy, please wait...")}
-				}
-				s.sessionsMode = sessionsModeDeleting
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeDeleting, s.sessions...)...)
+				return s.beginEdit(sessionsModeDeleting)
 			case key.Matches(msg, s.keyMap.Previous):
 				s.list.Focus()
 				if s.list.IsSelectedFirst() {
@@ -240,9 +230,8 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 				s.list.ScrollToSelected()
 				return s.loadMoreAction()
 			case key.Matches(msg, s.keyMap.Select):
-				if item := s.list.SelectedItem(); item != nil {
-					sessionItem := item.(*SessionItem)
-					return ActionSelectSession{sessionItem.Session}
+				if item := s.selectedSessionItem(); item != nil {
+					return ActionSelectSession{item.Session}
 				}
 			default:
 				return s.handleInput(msg)
@@ -250,6 +239,18 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 		}
 	case tea.PasteMsg:
 		return s.handleInput(msg)
+	case tea.MouseClickMsg:
+		if s.sessionsMode != sessionsModeNormal || msg.Button != tea.MouseLeft || s.list.Len() == 0 {
+			return nil
+		}
+		if !image.Pt(msg.X, msg.Y).In(s.listRect) {
+			return nil
+		}
+		idx, _ := s.list.ItemIndexAtPosition(msg.X-s.listRect.Min.X, msg.Y-s.listRect.Min.Y)
+		if item, ok := s.list.ItemAt(idx).(*SessionItem); ok {
+			s.list.SetSelected(idx)
+			return ActionSelectSession{item.Session}
+		}
 	}
 	return nil
 }
@@ -260,9 +261,7 @@ func (s *Session) handleInput(msg tea.Msg) Action {
 		cmd := updatePickerFilter(&s.input, s.list, msg)
 		return ActionCmd{tea.Batch(cmd, s.maybeLoadNextPage())}
 	case sessionsModeUpdating:
-		if item := s.selectedSessionItem(); item != nil {
-			return item.HandleInput(msg)
-		}
+		return s.renameItem.HandleInput(msg)
 	}
 	return nil
 }
@@ -285,16 +284,18 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := s.com.Styles
 	s.metrics = s.frame.Measure(area)
 	s.input.SetWidth(s.frame.InputTextWidth(s.input, s.metrics.ContentWidth))
+
+	// NOTE: Position the editor and draw using the same filtered order.
+	rows := s.list.FilteredItems()
+	s.list.List.SetItems(rows...)
+	if !s.syncTarget() {
+		rows = s.list.FilteredItems()
+	}
 	listHeight, listTotalHeight, listWidth := s.frame.SizeList(s.list, s.metrics)
-
-	// Hide the timestamps uniformly when the widest would crowd the title.
-	applyInfoColumnVisibility(s.list.FilteredItems(), listWidth, sessionInfoMaxPercent)
-
-	// This makes it so we do not scroll the list if we don't have to
-	start, end := s.list.VisibleItemIndices()
-
-	// if selected index is outside visible range, scroll to it
-	if s.selectedSessionInx < start || s.selectedSessionInx > end {
+	applyInfoColumnVisibility(rows, listWidth, sessionInfoMaxPercent)
+	if listTotalHeight <= listHeight {
+		s.list.ScrollToTop()
+	} else {
 		s.list.ScrollToSelected()
 	}
 
@@ -312,77 +313,124 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		rc.TitleGradientFromColor = t.Dialog.Sessions.RenamingTitleGradientFromColor
 		rc.TitleGradientToColor = t.Dialog.Sessions.RenamingTitleGradientToColor
 		rc.ViewStyle = t.Dialog.Sessions.RenamingView
-		message := t.Dialog.Sessions.RenamingingMessage.Render("Rename this session?")
-		rc.AddPart(message)
-		item := s.selectedSessionItem()
-		if item == nil {
-			return nil
-		}
-		cur = item.Cursor()
-		if cur == nil {
-			break
-		}
-
-		start, end := s.list.VisibleItemIndices()
-		selectedIndex := s.list.Selected()
-
-		titleStyle := t.Dialog.Sessions.RenamingingTitle
-		dialogStyle := t.Dialog.Sessions.RenamingView
-		inputStyle := t.Dialog.InputPrompt
-
-		// Adjust cursor position to account for dialog layout + message
-		cur.X += inputStyle.GetBorderLeftSize() +
-			inputStyle.GetMarginLeft() +
-			inputStyle.GetPaddingLeft() +
-			dialogStyle.GetBorderLeftSize() +
-			dialogStyle.GetPaddingLeft() +
-			dialogStyle.GetMarginLeft()
-		cur.Y += titleStyle.GetVerticalFrameSize() +
-			inputStyle.GetBorderTopSize() +
-			inputStyle.GetMarginTop() +
-			inputStyle.GetPaddingTop() +
-			inputStyle.GetBorderBottomSize() +
-			inputStyle.GetMarginBottom() +
-			inputStyle.GetPaddingBottom() +
-			dialogStyle.GetPaddingTop() +
-			dialogStyle.GetBorderTopSize() +
-			lipgloss.Height(message) - 1
-
-		// move the cursor by one down until we see the selectedIndex
-		for ; start <= end && start != selectedIndex && selectedIndex > -1; start++ {
-			cur.Y += 1
-		}
+		rc.AddPart(t.Dialog.Sessions.RenamingingMessage.Render("Rename this session?"))
 	default:
 		inputView := t.Dialog.InputPrompt.Render(s.input.View())
 		cur = s.Cursor()
 		rc.AddPart(inputView)
 	}
-	listView := t.Dialog.List.Height(s.list.Height()).Render(s.list.Render())
+	listView := t.Dialog.List.Height(s.list.Height()).Render(s.list.List.Render())
 	listView = s.frame.JoinScrollbar(listView, listHeight, listTotalHeight, listHeight, s.list.Offset())
 	rc.AddPart(listView)
 	rc.Help = s.frame.RenderHelp(&s.help, s, s.metrics.ContentWidth)
 
 	view := rc.Render()
-
+	x := rc.ViewStyle.GetBorderLeftSize() + rc.ViewStyle.GetPaddingLeft() +
+		rc.ViewStyle.GetMarginLeft() + t.Dialog.List.GetMarginLeft()
+	y := rc.ViewStyle.GetBorderTopSize() + rc.ViewStyle.GetPaddingTop() + rc.ViewStyle.GetMarginTop() +
+		rc.TitleStyle.GetVerticalFrameSize() + titleContentHeight + lipgloss.Height(rc.Parts[0]) + t.Dialog.List.GetMarginTop()
+	vw, vh := lipgloss.Size(view)
+	center := common.CenterRect(area, min(vw, area.Dx()), min(vh, area.Dy()))
+	s.listRect = image.Rect(x, y, x+listWidth, y+listHeight).Add(center.Min).Intersect(center)
+	if s.sessionsMode == sessionsModeUpdating && listHeight > 0 {
+		cur = s.renameItem.Cursor()
+		if cur != nil {
+			cur.X += x + t.Dialog.Sessions.RenamingingItemFocused.GetPaddingLeft()
+			cur.Y += y + s.list.Selected() - s.list.OffsetIndex()
+		}
+	}
 	return s.frame.Draw(scr, area, view, cur)
 }
 
 func (s *Session) selectedSessionItem() *SessionItem {
-	if item := s.list.SelectedItem(); item != nil {
-		return item.(*SessionItem)
+	item, _ := s.list.SelectedItem().(*SessionItem)
+	return item
+}
+
+func (s *Session) sessionIndex(id string) int {
+	if item := s.selectedSessionItem(); item != nil && item.ID() == id {
+		return s.list.Selected()
 	}
+	for i := range s.list.Len() {
+		if item, ok := s.list.ItemAt(i).(*SessionItem); ok && item.ID() == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (s *Session) selectSession(id string) {
+	if idx := s.sessionIndex(id); idx >= 0 {
+		s.list.SetSelected(idx)
+	} else {
+		s.list.SelectFirst()
+		s.list.ScrollToTop()
+	}
+}
+
+func (s *Session) beginEdit(mode sessionsMode) Action {
+	item := s.selectedSessionItem()
+	if item == nil || item.ID() == "" {
+		return nil
+	}
+	if mode == sessionsModeDeleting && s.editor.AgentIsReady() && s.editor.AgentIsSessionBusy(item.ID()) {
+		return ActionCmd{util.ReportWarn("Agent is busy, please wait...")}
+	}
+	s.targetID = item.ID()
+	s.sessionsMode = mode
+	s.rebuildRows()
+	s.syncTarget()
 	return nil
 }
 
-func (s *Session) confirmDeleteSession() Action {
-	sessionItem := s.selectedSessionItem()
+func (s *Session) endEdit() {
+	id := s.targetID
+	s.targetID = ""
+	s.renameItem = nil
 	s.sessionsMode = sessionsModeNormal
-	if sessionItem == nil {
-		return nil
-	}
+	s.rebuildRows()
+	s.selectSession(id)
+}
 
-	s.removeSession(sessionItem.ID())
-	return ActionCmd{s.deleteSessionCmd(sessionItem.ID())}
+func (s *Session) rebuildRows() {
+	s.list.SetItems(sessionItems(s.com.Styles, s.sessionsMode, s.sessions...)...)
+	// NOTE: A remote snapshot can precede the next render.
+	s.list.SetFilter(s.input.Value())
+}
+
+// NOTE: The target must still be both loaded and visible.
+func (s *Session) targetIndex() int {
+	if s.targetID == "" {
+		return -1
+	}
+	for i := range s.sessions {
+		if s.sessions[i].ID == s.targetID {
+			return s.sessionIndex(s.targetID)
+		}
+	}
+	return -1
+}
+
+func (s *Session) syncTarget() bool {
+	if s.sessionsMode == sessionsModeNormal {
+		return true
+	}
+	idx := s.targetIndex()
+	if idx < 0 {
+		s.endEdit()
+		return false
+	}
+	s.list.SetSelected(idx)
+	item := s.selectedSessionItem()
+	if s.sessionsMode == sessionsModeUpdating && item != s.renameItem {
+		if s.renameItem != nil {
+			item.updateTitleInput = s.renameItem.updateTitleInput
+			item.sessionsMode = sessionsModeUpdating
+			item.Bump()
+		}
+		s.renameItem = item
+	}
+	return true
 }
 
 func (s *Session) removeSession(id string) {
@@ -407,24 +455,19 @@ func (s *Session) deleteSessionCmd(id string) tea.Cmd {
 }
 
 func (s *Session) confirmRenameSession() Action {
-	sessionItem := s.selectedSessionItem()
-	s.sessionsMode = sessionsModeNormal
-	if sessionItem == nil {
-		return nil
-	}
-
-	newTitle := strings.TrimSpace(sessionItem.InputValue())
+	defer s.endEdit()
+	id := s.targetID
+	newTitle := strings.TrimSpace(s.renameItem.InputValue())
 	if newTitle == "" {
 		return nil
 	}
-	id := sessionItem.ID()
 	for i, sess := range s.sessions {
 		if sess.ID == id {
 			s.sessions[i].Title = newTitle
-			break
+			return ActionCmd{s.renameSessionCmd(id, newTitle)}
 		}
 	}
-	return ActionCmd{s.renameSessionCmd(id, newTitle)}
+	return nil
 }
 
 func (s *Session) renameSessionCmd(id, title string) tea.Cmd {
@@ -435,19 +478,6 @@ func (s *Session) renameSessionCmd(id, title string) tea.Cmd {
 		}
 		return nil
 	}
-}
-
-func (s *Session) isCurrentSessionBusy() bool {
-	sessionItem := s.selectedSessionItem()
-	if sessionItem == nil {
-		return false
-	}
-
-	if !s.editor.AgentIsReady() {
-		return false
-	}
-
-	return s.editor.AgentIsSessionBusy(sessionItem.ID())
 }
 
 // loadMoreAction reads the next page when the selection calls for it.
@@ -496,6 +526,12 @@ func (s *Session) AppendPage(msg SessionsPageMsg) tea.Cmd {
 	s.next = msg.Page.Next
 	s.hasMore = msg.Page.HasMore
 	s.list.AppendItems(sessionItems(s.com.Styles, s.sessionsMode, msg.Page.Sessions...)...)
+	if s.sessionsMode != sessionsModeNormal {
+		s.syncTarget()
+	} else if s.list.Selected() < 0 && s.list.SelectFirst() {
+		// NOTE: An empty result can leave the scroll offset at -1.
+		s.list.ScrollToTop()
+	}
 	return s.maybeLoadNextPage()
 }
 

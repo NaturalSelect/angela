@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -116,7 +117,7 @@ func TestNewSessions_SelectsRequestedSession(t *testing.T) {
 	t.Run("a known id", func(t *testing.T) {
 		t.Parallel()
 		d, _ := newTestSessions(t, twoTestSessions(), "s2")
-		require.Equal(t, 1, d.selectedSessionInx)
+		require.Equal(t, 1, d.list.Selected())
 		item, ok := d.list.SelectedItem().(*SessionItem)
 		require.True(t, ok)
 		require.Equal(t, "s2", item.ID())
@@ -125,13 +126,13 @@ func TestNewSessions_SelectsRequestedSession(t *testing.T) {
 	t.Run("an unknown id falls back to the first session", func(t *testing.T) {
 		t.Parallel()
 		d, _ := newTestSessions(t, twoTestSessions(), "missing")
-		require.Equal(t, 0, d.selectedSessionInx)
+		require.Equal(t, 0, d.list.Selected())
 	})
 
 	t.Run("no sessions at all", func(t *testing.T) {
 		t.Parallel()
 		d, _ := newTestSessions(t, nil, "")
-		require.Equal(t, 0, d.selectedSessionInx)
+		require.Equal(t, -1, d.list.Selected())
 		require.Nil(t, d.list.SelectedItem())
 	})
 }
@@ -297,6 +298,176 @@ func TestSessions_Paging_FilterSurvivesAnAppendedPage(t *testing.T) {
 	resp, ok := d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}).(ActionSelectSession)
 	require.True(t, ok)
 	require.Equal(t, "b2", resp.Session.ID)
+}
+
+func TestSessions_PasteFirstMatchOnLaterPage(t *testing.T) {
+	t.Parallel()
+	first := pageOf(twoTestSessions(), true)
+	d, _ := newTestSessionsPage(t, first, "s2")
+	d.HandleMsg(tea.PasteMsg{Content: "needle"})
+	require.True(t, d.loadingPage)
+	require.Nil(t, d.list.SelectedItem())
+	const w, h = 80, 24
+	area := uv.Rect(2, 1, w-4, h-2)
+	d.Draw(uv.NewScreenBuffer(w, h), area)
+
+	match := session.Session{ID: "later", Title: "needle found"}
+	d.AppendPage(SessionsPageMsg{After: first.Next, Page: pageOf([]session.Session{match}, false)})
+	p, ok := RemotePanel(d)
+	require.True(t, ok)
+	require.Len(t, p.Options, 1)
+	require.Equal(t, 0, p.Selected)
+	require.True(t, p.Options[0].Selected)
+	require.Equal(t, match.ID, p.Options[0].ID)
+	require.Equal(t, ActionSelectSession{match}, d.HandleMsg(enterKey))
+
+	scr := uv.NewScreenBuffer(w, h)
+	d.Draw(scr, area)
+	for y, line := range strings.Split(ansi.Strip(scr.Render()), "\n") {
+		if before, _, found := strings.Cut(line, match.Title); found {
+			click := tea.MouseClickMsg{Button: tea.MouseLeft, X: ansi.StringWidth(before), Y: y}
+			require.Equal(t, ActionSelectSession{match}, d.HandleMsg(click))
+			return
+		}
+	}
+	t.Fatal("the first match was not drawn")
+}
+
+func TestSessions_FilteredConfirmationPinsID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		start, confirm tea.KeyPressMsg
+	}{
+		{"delete", ctrlX(), keyMsg('y')},
+		{"rename", tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl}, enterKey},
+	} {
+		for _, refresh := range []string{"before draw", "page", "replace rows"} {
+			t.Run(tc.name+"/"+refresh, func(t *testing.T) {
+				t.Parallel()
+				first := pageOf([]session.Session{
+					{ID: "unrelated", Title: "Other"},
+					{ID: "target", Title: "big eta"},
+				}, true)
+				d, ws := newTestSessionsPage(t, first, "unrelated")
+				d.HandleMsg(tea.PasteMsg{Content: "beta"})
+				require.Equal(t, "target", d.selectedSessionItem().ID())
+				d.HandleMsg(tc.start)
+				p, ok := RemotePanel(d)
+				require.True(t, ok)
+				require.Len(t, p.Options, 1)
+				require.Equal(t, "target", p.Options[p.Selected].ID)
+				d.HandleMsg(tea.PasteMsg{Content: "new"})
+
+				if refresh != "before draw" {
+					better := session.Session{ID: "better", Title: "beta"}
+					d.AppendPage(SessionsPageMsg{After: first.Next, Page: pageOf([]session.Session{better}, false)})
+					require.Equal(t, []string{"better", "target"}, visibleSessionIDs(d))
+					require.Equal(t, "target", d.selectedSessionItem().ID())
+					if refresh == "replace rows" {
+						d.list.SetItems(sessionItems(d.com.Styles, d.sessionsMode, d.sessions...)...)
+						d.list.SetSelected(0)
+					}
+					d.HandleMsg(keyMsg('!'))
+					d.list.SetSelected(0)
+					scr := uv.NewScreenBuffer(64, 18)
+					cur := d.Draw(scr, uv.Rect(0, 0, 64, 18))
+					require.Equal(t, "target", d.selectedSessionItem().ID())
+					require.True(t, d.selectedSessionItem().focused)
+					if tc.name == "rename" {
+						require.NotNil(t, cur)
+						require.Contains(t, strings.Split(ansi.Strip(scr.Render()), "\n")[cur.Y], "new!")
+					}
+					// NOTE: A stale selection must not redirect the command.
+					d.list.SetSelected(0)
+				}
+				p, ok = RemotePanel(d)
+				require.True(t, ok)
+				require.Equal(t, "target", p.Options[p.Selected].ID)
+				require.True(t, p.Options[p.Selected].Selected)
+				require.Zero(t, d.list.Selected(), "projection must not move the cursor")
+				action, ok := d.HandleMsg(tc.confirm).(ActionCmd)
+				require.True(t, ok)
+				require.Nil(t, action.Cmd())
+				require.Equal(t, sessionsModeNormal, d.sessionsMode)
+				if tc.name == "delete" {
+					require.Equal(t, []string{"target"}, ws.deletedIDs)
+				} else {
+					want := "new"
+					if refresh != "before draw" {
+						want += "!"
+					}
+					require.Equal(t, want, p.Input)
+					require.Equal(t, map[string]string{"target": want}, ws.renamed)
+				}
+				require.Equal(t, "Other", d.sessions[0].Title)
+				require.Equal(t, "beta", d.input.Value())
+				require.NotContains(t, visibleSessionIDs(d), "target")
+				require.Equal(t, len(visibleSessionIDs(d)), d.list.Len())
+			})
+		}
+	}
+}
+
+func TestSessions_ConfirmationNeedsExistingTarget(t *testing.T) {
+	t.Parallel()
+	for _, start := range []tea.KeyPressMsg{ctrlX(), {Code: 'r', Mod: tea.ModCtrl}} {
+		t.Run(start.String(), func(t *testing.T) {
+			t.Parallel()
+			d, _ := newTestSessions(t, twoTestSessions(), "s1")
+			d.HandleMsg(tea.PasteMsg{Content: "missing"})
+			require.Nil(t, d.HandleMsg(start))
+			require.Equal(t, sessionsModeNormal, d.sessionsMode)
+
+			for _, removeRow := range []bool{false, true} {
+				d, ws := newTestSessions(t, twoTestSessions(), "s1")
+				d.HandleMsg(start)
+				d.HandleMsg(tea.PasteMsg{Content: "replacement"})
+				if removeRow {
+					d.list.SetItems(sessionItems(d.com.Styles, d.sessionsMode, d.sessions[1])...)
+				} else {
+					d.removeSession("s1")
+				}
+				_, ok := RemotePanel(d)
+				require.False(t, ok, "never project a confirmation for a replacement row")
+				confirm := enterKey
+				if start == ctrlX() {
+					confirm = keyMsg('y')
+				}
+				require.Nil(t, d.HandleMsg(confirm))
+				require.Equal(t, sessionsModeNormal, d.sessionsMode)
+				require.Empty(t, ws.deletedIDs)
+				require.Empty(t, ws.renamed)
+				require.Contains(t, visibleSessionIDs(d), "s2")
+			}
+		})
+	}
+}
+
+func TestSessions_RenameScrollsToReorderedTarget(t *testing.T) {
+	t.Parallel()
+	first := pageOf([]session.Session{{ID: "target", Title: "big eta"}}, true)
+	d, _ := newTestSessionsPage(t, first, "target")
+	d.HandleMsg(tea.PasteMsg{Content: "beta"})
+	d.HandleMsg(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	d.HandleMsg(tea.PasteMsg{Content: "draft"})
+	better := numberedSessions(1, remoteRows+1)
+	for i := range better {
+		better[i].Title = "beta"
+	}
+	d.AppendPage(SessionsPageMsg{After: first.Next, Page: pageOf(better, false)})
+	scr := uv.NewScreenBuffer(60, 14)
+	cur := d.Draw(scr, uv.Rect(0, 0, 60, 14))
+	require.NotNil(t, cur)
+	require.Positive(t, d.list.OffsetIndex())
+	require.Contains(t, strings.Split(ansi.Strip(scr.Render()), "\n")[cur.Y], "draft")
+	p, ok := RemotePanel(d)
+	require.True(t, ok)
+	require.Equal(t, "target", p.Options[p.Selected].ID)
+	require.Equal(t, "draft", p.Input)
+	d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEscape})
+	require.Equal(t, "target", d.selectedSessionItem().ID())
+	require.Equal(t, "beta", d.input.Value())
 }
 
 // TestSessions_Paging_DropsStalePages verifies a page that no longer matches
@@ -545,9 +716,6 @@ func TestSessionsRenamePreservesBackgroundUpdates(t *testing.T) {
 	require.Equal(t, before.Todos, after.Todos)
 }
 
-// TestSessions_Draw covers the visible content in every mode: normal,
-// deleting, and updating (including the no-selection guard when the
-// dialog has no sessions at all).
 func TestSessions_Draw(t *testing.T) {
 	t.Parallel()
 
@@ -582,13 +750,12 @@ func TestSessions_Draw(t *testing.T) {
 		require.Contains(t, content, "Rename this session?")
 	})
 
-	t.Run("updating mode with no sessions draws nothing and does not panic", func(t *testing.T) {
+	t.Run("rename without a session keeps the filter visible", func(t *testing.T) {
 		t.Parallel()
 		d, _ := newTestSessions(t, nil, "")
 		d.HandleMsg(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
-		scr := uv.NewScreenBuffer(60, 20)
-		cur := d.Draw(scr, uv.Rect(0, 0, 60, 20))
-		require.Nil(t, cur)
+		require.Equal(t, sessionsModeNormal, d.sessionsMode)
+		require.Contains(t, draw(d), "Enter session name")
 	})
 }
 

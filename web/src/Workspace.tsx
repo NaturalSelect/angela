@@ -66,9 +66,19 @@ const Message = memo(function Message({ item, selected }: { item: Item; selected
   )
 })
 
-function usePermissionSelection(panel: Panel, send: Send) {
+function usePanelKeys(panel: Panel, send: Send) {
   const [target, setTarget] = useState<{ request: string; index: number } | null>(null)
   const { selected, options = [] } = panel
+  const completing = panel.id === 'completions'
+  const option = options[selected]
+  const [inserting, setInserting] = useState(false)
+  const insertSent = useRef(false)
+  // NOTE: A second key can arrive before React disables the button.
+  useLayoutEffect(() => {
+    insertSent.current = false
+    setInserting(false)
+  }, [completing, panel.request_id, option?.id])
+
   const request = panel.id === 'permissions' ? panel.request_id : undefined
   const pending = !!target && target.request === request && selected >= 0 && target.index !== selected
   useLayoutEffect(() => {
@@ -89,9 +99,21 @@ function usePermissionSelection(panel: Panel, send: Send) {
   }
 
   const sendKey: Send = (input) => {
-    if (!request || (input.kind !== 'key' && input.kind !== 'key_release')) return send(input)
+    if (input.kind !== 'key' && input.kind !== 'key_release') return send(input)
     const { key, ctrl, alt, shift, super: meta } = input.payload
-    if (pending && (key === 'enter' || key === 'kpenter' || (ctrl && key === 'y'))) return
+    const enter = key === 'enter' || key === 'kpenter'
+    const insert = !alt && !shift && !meta && (ctrl ? key === 'y' : enter || key === 'tab')
+    if (completing && input.kind === 'key' && insert) {
+      if (!panel.request_id || !option?.id || option.disabled || insertSent.current || input.payload.repeat) return
+      insertSent.current = true
+      setInserting(true)
+      return send({
+        kind: 'key',
+        payload: { ...input.payload, request_id: panel.request_id, option_id: option.id },
+      })
+    }
+    if (!request) return send(input)
+    if (pending && (enter || (ctrl && key === 'y'))) return
     if (input.kind === 'key_release') return send(input)
     if (options[selected] && !ctrl && !alt && !shift && !meta) {
       if (key === 'left' || key === 'h' || key === 'right' || key === 'l' || key === 'tab') {
@@ -101,7 +123,11 @@ function usePermissionSelection(panel: Panel, send: Send) {
     }
     send({ kind: 'key', payload: { ...input.payload, request_id: request, option_id: options[selected]?.id } })
   }
-  return { pending, choose: request ? choose : undefined, send: request ? sendKey : send }
+  return {
+    pending: completing ? inserting : pending,
+    choose: request ? choose : undefined,
+    send: request || completing ? sendKey : send,
+  }
 }
 
 function TerminalPanel({ panel, press, choosePermission }: {
@@ -255,10 +281,10 @@ export function Workspace({ host, view, send }: { host: string; view: View; send
   const { screen, panel } = view
   const modal = !!panel.id && screen.focus !== 'chat'
   const followLatest = useRef<() => void>(null)
-  const permission = usePermissionSelection(panel, send)
+  const keys = usePanelKeys(panel, send)
   const press = useCallback<Press>(
-    (key, mods) => permission.send({ kind: 'key', payload: { key, ...mods } }),
-    [permission.send],
+    (key, mods) => keys.send({ kind: 'key', payload: { key, ...mods } }),
+    [keys.send],
   )
   const wheel = (button: 'up' | 'down') =>
     send({
@@ -348,12 +374,12 @@ export function Workspace({ host, view, send }: { host: string; view: View; send
             key={`${screen.session_id}:${panel.id}:${panel.request_id ?? ''}`}
             panel={panel}
             press={press}
-            choosePermission={permission.choose}
+            choosePermission={keys.choose}
           />
         ) : (
           <Chat key={screen.session_id} ref={followLatest} view={view} wheel={wheel} />
         )}
-        <Composer view={view} send={permission.send} press={press} selectionPending={permission.pending} />
+        <Composer view={view} send={keys.send} press={press} selectionPending={keys.pending} />
       </div>
     </main>
   )

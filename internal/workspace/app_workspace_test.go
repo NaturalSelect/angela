@@ -324,13 +324,22 @@ func TestAppWorkspace_RenameSession(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		t.Parallel()
 		fx := newAWFixture(t)
-		fx.sessions.EXPECT().Rename(gomock.Any(), "s1", "new").Return(nil)
+		var locked bool
+		fx.coord.EXPECT().LockSession(gomock.Any(), "s1").DoAndReturn(func(context.Context, string) (func(), bool) {
+			locked = true
+			return func() { locked = false }, true
+		})
+		fx.sessions.EXPECT().Rename(gomock.Any(), "s1", "new").Do(func(context.Context, string, string) {
+			require.True(t, locked)
+		}).Return(nil)
 		require.NoError(t, fx.ws.RenameSession(t.Context(), "s1", "new"))
+		require.False(t, locked)
 	})
 
 	t.Run("propagates service error", func(t *testing.T) {
 		t.Parallel()
 		fx := newAWFixture(t)
+		fx.app.AgentCoordinator = nil
 		boom := errors.New("rename failed")
 		fx.sessions.EXPECT().Rename(gomock.Any(), "s1", "new").Return(boom)
 

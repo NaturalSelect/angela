@@ -2,12 +2,16 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
-	"github.com/NaturalSelect/angela/internal/agent/notify"
-	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/agent/notify"
+	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/pubsub"
+	"github.com/NaturalSelect/angela/internal/reminder"
 )
 
 func TestSessionAgentRun_QueuePreservesCompletion(t *testing.T) {
@@ -48,14 +52,7 @@ func TestSessionAgentRun_QueuePreservesCompletion(t *testing.T) {
 			"RunComplete still correlates with the originating SendMessage")
 }
 
-// TestDrainQueueForStep_FiltersUnderDispatchLock verifies that the queue
-// drain evaluates the per-session cancel mark while holding the dispatch
-// mutex (canceledBySeq's documented precondition). Queued calls at or
-// below the cancel high-water mark are dropped, calls queued after the
-// cancel (higher seq) are folded, untracked enqueues (seq == 0) are
-// dropped whenever any mark is present, and the queue is cleared. These
-// calls carry no RunID, so all foldable survivors are returned for
-// folding (the existing follow-up behavior).
+// NOTE: A cancel covers untracked calls but not later accept sequences.
 func TestDrainQueueForStep_FiltersUnderDispatchLock(t *testing.T) {
 	t.Parallel()
 
@@ -83,8 +80,8 @@ func TestDrainQueueForStep_FiltersUnderDispatchLock(t *testing.T) {
 	require.Empty(t, canceledWithRunID,
 		"no dropped call carried a RunID, so none need a terminal RunComplete")
 
-	_, ok := a.messageQueue.Get(sessionID)
-	require.False(t, ok, "drain must clear the session message queue when nothing is kept")
+	kept, _ := a.messageQueue.Get(sessionID)
+	require.Equal(t, fold, kept, "unwritten prompts must still be recoverable")
 }
 
 // TestDrainQueueForStep_NoMarkFoldsAllNonRunID verifies that with no
@@ -140,9 +137,10 @@ func TestDrainQueueForStep_KeepsRunIDPromptsQueued(t *testing.T) {
 
 	kept, ok := a.messageQueue.Get(sessionID)
 	require.True(t, ok, "RunID-bearing prompts must remain queued for the recursive run path")
-	require.Len(t, kept, 2)
-	require.Equal(t, "run-a", kept[0].RunID)
-	require.Equal(t, "run-b", kept[1].RunID)
+	require.Len(t, kept, 3)
+	require.Equal(t, "fold-me", kept[0].Prompt)
+	require.Equal(t, "run-a", kept[1].RunID)
+	require.Equal(t, "run-b", kept[2].RunID)
 }
 
 // TestDrainQueueForStep_ReportsCanceledRunIDDrops verifies that a queued
@@ -178,6 +176,193 @@ func TestDrainQueueForStep_ReportsCanceledRunIDDrops(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, kept, 1, "the uncanceled RunID prompt stays queued")
 	require.Equal(t, "run-survives", kept[0].RunID)
+}
+
+type promptWriteProbe struct {
+	message.Service
+	text  string
+	write func(context.Context, string, message.CreateMessageParams) (message.Message, error)
+}
+
+func (p promptWriteProbe) Create(ctx context.Context, id string, params message.CreateMessageParams) (message.Message, error) {
+	if params.Role == message.User && len(params.Parts) > 0 {
+		if content, ok := params.Parts[0].(message.TextContent); ok && content.Text == p.text {
+			return p.write(ctx, id, params)
+		}
+	}
+	return p.Service.Create(ctx, id, params)
+}
+
+func TestQueuedPromptWriteFailure(t *testing.T) {
+	t.Parallel()
+	failed := errors.New("write failed")
+	editorText := reminder.Wrap(reminder.EditorNotice(editorOn("b.go"), ""))
+	for _, tc := range []struct {
+		name, text string
+		handoff    bool
+		err        error
+	}{
+		{"fold reminder", reminder.Wrap(foldedPromptStatement), false, failed},
+		{"fold editor", editorText, false, failed},
+		{"fold first user", "B", false, failed},
+		{"fold second user", "C", false, failed},
+		{"fold cancelled", "B", false, context.Canceled},
+		{"handoff editor", editorText, true, failed},
+		{"handoff user", "B", true, failed},
+		{"handoff cancelled", "B", true, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sa, env, resolved := newStreamTestAgent(t)
+			sess, err := env.sessions.Create(t.Context(), "session")
+			require.NoError(t, err)
+			inputs := []message.QueuedPrompt{
+				{Prompt: "B", Attachments: []message.Attachment{{FileName: "b.txt", MimeType: "text/plain", Content: []byte("B bytes")}}},
+				{Prompt: "C", Attachments: []message.Attachment{{FileName: "c.txt", MimeType: "text/plain", Content: []byte("C bytes")}}},
+			}
+			for _, input := range inputs {
+				sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Agent: resolved, Prompt: input.Prompt, Attachments: input.Attachments})
+			}
+			sa.messages = promptWriteProbe{Service: env.messages, text: tc.text, write: func(context.Context, string, message.CreateMessageParams) (message.Message, error) {
+				return message.Message{}, tc.err
+			}}
+			wantStored := []string{"A"}
+			call := SessionAgentCall{SessionID: sess.ID, Agent: resolved, Prompt: "A"}
+			if tc.handoff {
+				wantStored = nil
+				sa.editorContext = func() (reminder.EditorContext, bool) { return editorOn("b.go"), true }
+				owner := sa.registerTurn(t.Context(), sess.ID)
+				defer owner.cancel()
+				handoff := sa.dequeueNext(t.Context(), call, owner, false)
+				require.NotNil(t, handoff)
+				_, err = sa.runDequeued(t.Context(), handoff)
+			} else {
+				var first bool
+				sa.editorContext = func() (reminder.EditorContext, bool) {
+					if !first {
+						first = true
+						return reminder.EditorContext{}, false
+					}
+					return editorOn("b.go"), true
+				}
+				_, err = sa.Run(t.Context(), call)
+			}
+			require.ErrorIs(t, err, tc.err)
+			if tc.text == "C" {
+				wantStored = append(wantStored, "B")
+				inputs = inputs[1:]
+			}
+			require.Equal(t, wantStored, storedUserPrompts(t, env, sess.ID))
+			require.Equal(t, inputs, sa.TakeQueuedPrompts(sess.ID))
+			require.Empty(t, sa.TakeQueuedPrompts(sess.ID))
+			require.False(t, sa.IsSessionBusy(sess.ID))
+		})
+	}
+}
+
+func TestQueuedPromptCancelDuringFold(t *testing.T) {
+	t.Parallel()
+	sa, env, resolved := newStreamTestAgent(t)
+	sess, err := env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	att := message.Attachment{FileName: "b.txt", MimeType: "text/plain", Content: []byte("bytes")}
+	sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "B", Attachments: []message.Attachment{att}})
+	sa.messages = promptWriteProbe{Service: env.messages, text: "B", write: func(ctx context.Context, id string, _ message.CreateMessageParams) (message.Message, error) {
+		// NOTE: Only C was submitted after cancellation.
+		sa.Cancel(id)
+		_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: id, Agent: resolved, Prompt: "C"})
+		require.NoError(t, err)
+		return message.Message{}, ctx.Err()
+	}}
+	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Agent: resolved, Prompt: "A"})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, []string{"A", "C"}, storedUserPrompts(t, env, sess.ID))
+	require.Equal(t, []message.QueuedPrompt{{Prompt: "B", Attachments: []message.Attachment{att}}}, sa.TakeQueuedPrompts(sess.ID))
+}
+
+func TestDispatchOrderFailedInitialWrite(t *testing.T) {
+	t.Parallel()
+	sa, env, resolved := newStreamTestAgent(t)
+	sess, err := env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	var order DispatchOrder
+	first := order.Reserve(sess.ID)
+	defer first.Release()
+	second := order.Reserve(sess.ID)
+	defer second.Release()
+	failed := errors.New("write failed")
+	sa.messages = promptWriteProbe{Service: env.messages, text: "A", write: func(context.Context, string, message.CreateMessageParams) (message.Message, error) {
+		require.True(t, first.Registered())
+		_, err := sa.Run(second.Wait(t.Context()), SessionAgentCall{SessionID: sess.ID, Agent: resolved, Prompt: "B"})
+		require.NoError(t, err)
+		return message.Message{}, failed
+	}}
+	att := message.Attachment{FileName: "a.txt", MimeType: "text/plain", Content: []byte("bytes")}
+	_, err = sa.Run(first.Wait(t.Context()), SessionAgentCall{SessionID: sess.ID, Agent: resolved, Prompt: "A", Attachments: []message.Attachment{att}})
+	require.ErrorIs(t, err, failed)
+	require.Empty(t, sa.QueuedPromptsList(sess.ID))
+	sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "later"})
+	require.Equal(t, []message.QueuedPrompt{{Prompt: "A", Attachments: []message.Attachment{att}}, {Prompt: "B"}}, first.UnsavedPrompts())
+	require.Equal(t, []message.QueuedPrompt{{Prompt: "later"}}, sa.TakeQueuedPrompts(sess.ID))
+}
+
+func TestQueuedPromptTakeDuringWrite(t *testing.T) {
+	t.Parallel()
+	for _, committed := range []bool{false, true} {
+		name := "before commit"
+		if committed {
+			name = "after commit"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sa, env, resolved := newStreamTestAgent(t)
+			sess, err := env.sessions.Create(t.Context(), "session")
+			require.NoError(t, err)
+			att := message.Attachment{FileName: "b.txt", MimeType: "text/plain", Content: []byte("bytes")}
+			sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "B", Attachments: []message.Attachment{att}})
+			sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "C"})
+			writing := make(chan struct{})
+			sa.messages = promptWriteProbe{Service: env.messages, text: "B", write: func(ctx context.Context, id string, params message.CreateMessageParams) (message.Message, error) {
+				var msg message.Message
+				var err error
+				if committed {
+					msg, err = env.messages.Create(ctx, id, params)
+				}
+				close(writing)
+				select {
+				case <-ctx.Done():
+				case <-time.After(5 * time.Second):
+					return message.Message{}, errors.New("take did not interrupt the write")
+				}
+				if !committed {
+					return message.Message{}, ctx.Err()
+				}
+				return msg, err
+			}}
+			done := make(chan error, 1)
+			go func() {
+				_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Agent: resolved, Prompt: "A"})
+				done <- err
+			}()
+			select {
+			case <-writing:
+			case <-time.After(5 * time.Second):
+				t.Fatal("never reached B's write")
+			}
+			require.Equal(t, 2, sa.QueuedPrompts(sess.ID))
+			taken := sa.TakeQueuedPrompts(sess.ID)
+			require.NoError(t, <-done)
+			want := []message.QueuedPrompt{{Prompt: "B", Attachments: []message.Attachment{att}}, {Prompt: "C"}}
+			stored := []string{"A"}
+			if committed {
+				want = want[1:]
+				stored = append(stored, "B")
+			}
+			require.Equal(t, want, taken)
+			require.Equal(t, stored, storedUserPrompts(t, env, sess.ID))
+			require.Empty(t, sa.TakeQueuedPrompts(sess.ID))
+		})
+	}
 }
 
 // TestRunCompletePublisher_MustDeliverOverTakesPublish exercises the

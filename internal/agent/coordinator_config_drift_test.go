@@ -149,11 +149,10 @@ func TestQueuedTurnRefreshesProviderSettingsAfterModelSwitch(t *testing.T) {
 
 	_, err := coord.EditActiveAgent(ctx, sessionID, config.ActiveAgentEdit{Model: &config.SelectedModel{Provider: "next", Model: model.ID}})
 	require.NoError(t, err)
-	sa.activeRequests.Del(sessionID)
-	handoff := sa.dequeueNext(SessionAgentCall{SessionID: sessionID})
+	owner, _ := sa.activeRequests.Get(sessionID)
+	handoff := sa.dequeueNext(ctx, SessionAgentCall{SessionID: sessionID}, owner, false)
 	require.NotNil(t, handoff)
-	queued := handoff.next
-	defer queued.Accepted.Close()
+	queued := &handoff.next
 	require.Equal(t, "small-model", queued.Agent.Model.ModelCfg.Model)
 	require.NotEqual(t, model.DefaultMaxTokens, queued.MaxOutputTokens)
 	require.Contains(t, queued.ProviderOptions, "openai")
@@ -181,7 +180,7 @@ func TestQueuedTurnRefreshesProviderSettingsAfterModelSwitch(t *testing.T) {
 		got.Agent.Model.Model = transport
 		return got, nil
 	}
-	_, err = sa.runDequeued(ctx, queued)
+	_, err = sa.runDequeued(ctx, handoff)
 	require.NoError(t, err)
 	select {
 	case result := <-done:

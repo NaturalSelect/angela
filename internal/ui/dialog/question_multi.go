@@ -84,8 +84,8 @@ func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		d.answer(question.Answer{QuestionID: d.Request.ID})
 		return true, nil
 	case key.Matches(msg, d.keyDone):
-		if d.isFillIn() && !d.fillIn.Focused() {
-			d.fillIn.Focus()
+		d.adoptHover()
+		if d.isFillIn() {
 			return false, d.fillIn.Focus()
 		}
 		d.answer(d.respond())

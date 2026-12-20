@@ -42,6 +42,9 @@ type AppWorkspace struct {
 
 	envOverrides env.Overrides
 
+	// NOTE: Record the live ID before transcript readers see the row.
+	shellMu sync.RWMutex
+
 	attachMCPMu sync.Mutex
 	editorMCP   config.MCPs
 }
@@ -93,7 +96,7 @@ func (w *AppWorkspace) ListSessionPage(ctx context.Context, after session.PageCu
 }
 
 func (w *AppWorkspace) RenameSession(ctx context.Context, sessionID, title string) error {
-	return w.app.Sessions.Rename(ctx, sessionID, title)
+	return w.app.RenameSession(ctx, sessionID, title)
 }
 
 func (w *AppWorkspace) DeleteSession(ctx context.Context, sessionID string) error {
@@ -157,6 +160,8 @@ func (w *AppWorkspace) ListMessagePage(ctx context.Context, sessionID, beforeMes
 	if err := w.app.Messages.FlushAll(ctx); err != nil {
 		return message.Page{}, err
 	}
+	w.shellMu.RLock()
+	defer w.shellMu.RUnlock()
 	return w.app.Messages.ListPage(ctx, sessionID, beforeMessageID, limit)
 }
 
@@ -195,6 +200,13 @@ func (w *AppWorkspace) AgentSubmit(ctx context.Context, accept *agent.AcceptedRu
 	return w.app.AgentCoordinator.Submit(ctx, accept, sessionID, prompt, attachments...), nil
 }
 
+type shellMessageKey struct{}
+
+// NOTE: The callback runs under the shell writer lock and must not block.
+func WithShellMessageID(ctx context.Context, record func(string)) context.Context {
+	return context.WithValue(ctx, shellMessageKey{}, record)
+}
+
 func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (ShellCommandResponse, error) {
 	opts := shell.RunOptions{
 		Command:   command,
@@ -215,12 +227,16 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 		return ShellCommandResponse{}, err
 	}
 
-	if err := w.persistShellOutput(ctx, sessionID, command, result); err != nil {
-		slog.Error("Failed to persist shell command output", "error", err, "command", command)
-	}
-
-	if isFirstMessage {
-		w.app.GenerateShellTitle(sessionID, command)
+	if sessionID != "" && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+		err := w.persistShellOutput(ctx, sessionID, command, result)
+		switch {
+		case errors.Is(err, session.ErrSessionNotFound):
+			slog.Debug("Skipping shell command persistence: session no longer exists", "session_id", sessionID)
+		case err != nil:
+			slog.Error("Failed to persist shell command output", "error", err, "command", command)
+		case isFirstMessage:
+			w.app.GenerateShellTitle(sessionID, command)
+		}
 	}
 
 	return ShellCommandResponse{
@@ -230,18 +246,16 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 }
 
 func (w *AppWorkspace) persistShellOutput(ctx context.Context, sessionID, command string, result shell.CaptureResult) error {
-	if sessionID == "" {
-		return nil
-	}
-	_, err := w.app.Messages.Create(ctx, sessionID, message.CreateMessageParams{
+	w.shellMu.Lock()
+	defer w.shellMu.Unlock()
+	msg, err := w.app.Messages.Create(ctx, sessionID, message.CreateMessageParams{
 		Role: message.User,
 		Parts: []message.ContentPart{message.ShellCommand{
 			Command: command, Output: result.Output, ExitCode: result.ExitCode,
 		}},
 	})
-	if errors.Is(err, session.ErrSessionNotFound) {
-		slog.Debug("Skipping shell command persistence: session no longer exists", "session_id", sessionID)
-		return nil
+	if record, ok := ctx.Value(shellMessageKey{}).(func(string)); ok && err == nil {
+		record(msg.ID)
 	}
 	return err
 }

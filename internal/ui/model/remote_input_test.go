@@ -187,6 +187,40 @@ func TestRemoteEditorParity(t *testing.T) {
 	require.Equal(t, "输入法\none\ntwo?", m.textarea.Value())
 }
 
+func TestRemotePermissionRejectsUnboundKeys(t *testing.T) {
+	t.Parallel()
+	m, ws := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	enter := remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter"}}
+	queued := r.filter.Filter(m, r.queue(enter))
+	require.NotNil(t, queued)
+
+	// NOTE: Simulate delivery after the grace period expires.
+	req := permission.PermissionRequest{ID: "review", ToolName: "Bash"}
+	m.dialog.OpenDialog(dialog.NewPermissions(m.com, ws, req))
+	m.Update(queued)
+	require.True(t, m.dialog.ContainsDialog(dialog.PermissionsID))
+	for _, p := range []remote.Controls{
+		{Key: "enter"},
+		{Key: "kpenter"},
+		{Key: "y", Ctrl: true},
+		{Key: "a"},
+		{Key: "s", Ctrl: true},
+		{Key: "enter", RequestID: req.ID},
+		{Key: "enter", RequestID: "previous", OptionID: "allow"},
+	} {
+		require.Nil(t, r.filter.Filter(m, r.queue(remote.Input{Kind: "key", Payload: p})), "%+v", p)
+	}
+	click := remote.Input{Kind: "click", Payload: remote.Controls{Button: "left"}}
+	require.Nil(t, r.filter.Filter(m, r.queue(click)))
+	require.NotNil(t, r.filter.Filter(m, r.queue(remote.Input{Kind: "key_release", Payload: enter.Payload})))
+	ws.EXPECT().PermissionGrant(req).Return(true)
+	r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Key: "y", Ctrl: true, RequestID: req.ID, OptionID: "allow"}})
+	require.Equal(t, "y", r.receive("key").Input.Key)
+	require.False(t, m.dialog.HasDialogs())
+}
+
 func TestRemotePermissionSelectionGuard(t *testing.T) {
 	t.Parallel()
 	m, ws := remoteUI(t)
@@ -241,6 +275,47 @@ func TestRemoteEditorShellMode(t *testing.T) {
 	require.False(t, r.key("esc").Editor.ShellMode)
 }
 
+func TestCommittedTextStaysLiteral(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"local", "remote"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			m, ws := remoteUI(t)
+			attachment := message.Attachment{FileName: "note.txt"}
+			m.attachments.SetList([]message.Attachment{attachment})
+			r := startControl(t, m)
+			r.attach()
+			var draft string
+			for _, k := range []tea.KeyPressMsg{
+				{Code: tea.KeyExtended, Text: "  !pwd"},
+				{Code: 'e', Text: "enter"},
+				{Code: tea.KeyExtended, Text: "ctrl+c"},
+				{Code: tea.KeyExtended, Text: "ctrl+v"},
+				{Code: tea.KeyExtended, Text: strings.Repeat("a", pasteColsThreshold+1)},
+			} {
+				if source == "local" {
+					m.Update(k)
+				} else {
+					r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Key: remoteKeyName(k.Code), Text: k.Text}})
+				}
+				draft += k.Text
+				event := r.receive("key")
+				require.Equal(t, &remote.Controls{Key: remoteKeyName(k.Code)}, event.Input)
+				require.NotNil(t, event.Editor)
+				require.Equal(t, draft, event.Editor.Draft)
+				require.False(t, event.Editor.ShellMode)
+				require.Equal(t, draft, m.promptHistory.draft)
+				require.Equal(t, []message.Attachment{attachment}, m.attachments.List())
+				require.Empty(t, m.pendingSessionInputs)
+				require.False(t, m.dialog.HasDialogs())
+			}
+			ws.EXPECT().AgentReadyErr().Return(nil)
+			r.key("enter")
+			require.Equal(t, []sessionInput{{prompt: strings.TrimSpace(draft), attachments: []message.Attachment{attachment}}}, m.pendingSessionInputs)
+		})
+	}
+}
+
 func TestRemoteCommittedTextIsNotAKeyBinding(t *testing.T) {
 	t.Parallel()
 	m, _ := remoteUI(t)
@@ -248,6 +323,10 @@ func TestRemoteCommittedTextIsNotAKeyBinding(t *testing.T) {
 	r.attach()
 	r.key("!")
 	draft := r.key("a").Editor.Draft
+	m.Update(tea.KeyPressMsg{Code: tea.KeyExtended, Text: "enter"})
+	draft += "enter"
+	require.Empty(t, m.pendingSessionInputs)
+	require.Equal(t, draft, r.receive("key").Editor.Draft)
 	for _, p := range []remote.Controls{
 		{Key: "extended", Text: "enter"},
 		{Key: "extended", Text: "ctrl+v"},

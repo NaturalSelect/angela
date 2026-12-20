@@ -445,12 +445,13 @@ func TestSessionMessagesOpenTheWindowAtTheOldestLoadedMessage(t *testing.T) {
 	m, _ := newBackgroundTranscriptUI(t)
 	outcomes := map[string]agenttools.BackgroundAgentStatus{bgAgentID: agenttools.BackgroundAgentCompleted}
 
+	m.loadSessionMessagesCmd("s1")
 	m.handleSessionMessages(sessionMessagesMsg{
-		sessionID: "s1",
-		items:     testItems("m", 3),
-		oldestID:  "m-0",
-		hasOlder:  true,
-		outcomes:  outcomes,
+		transcriptRead: m.loadingTranscript,
+		items:          testItems("m", 3),
+		oldestID:       "m-0",
+		hasOlder:       true,
+		outcomes:       outcomes,
 	})
 
 	require.Equal(t, transcriptWindow{sessionID: "s1", oldestID: "m-0", hasOlder: true, outcomes: outcomes}, m.transcript)
@@ -459,7 +460,8 @@ func TestSessionMessagesOpenTheWindowAtTheOldestLoadedMessage(t *testing.T) {
 func TestSessionMessagesOfAShortSessionLeaveNothingToPage(t *testing.T) {
 	m, _ := newBackgroundTranscriptUI(t)
 
-	m.handleSessionMessages(sessionMessagesMsg{sessionID: "s1", items: testItems("m", 3), hasOlder: true})
+	m.loadSessionMessagesCmd("s1")
+	m.handleSessionMessages(sessionMessagesMsg{transcriptRead: m.loadingTranscript, items: testItems("m", 3), hasOlder: true})
 
 	require.False(t, m.transcript.hasOlder, "a page with no oldest message has no cursor to read before")
 }

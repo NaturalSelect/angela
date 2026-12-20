@@ -44,7 +44,7 @@ func TestSessionSwitchToABusySessionStartsItsAnimations(t *testing.T) {
 	require.True(t, m.busyFetchInFlight, "the old session's probe is still the one in flight")
 
 	item := &testAnimatableItem{testMessageItem: testMessageItem{id: "running", text: "r"}}
-	m.Update(sessionMessagesMsg{sessionID: "s2", items: []chat.MessageItem{item}})
+	m.Update(sessionMessagesMsg{transcriptRead: m.loadingTranscript, items: []chat.MessageItem{item}})
 	require.Zero(t, item.startAnimationCalls, "the busy answer has not landed yet")
 
 	// The old probe lands, is discarded for its stale generation, and
@@ -73,7 +73,7 @@ func TestSessionSwitchDropsThePreviousSessionsBusyAnswer(t *testing.T) {
 	require.False(t, m.isSessionBusy(), "s1's answer says nothing about s2")
 
 	item := &testAnimatableItem{testMessageItem: testMessageItem{id: "killed", text: "k"}}
-	m.Update(sessionMessagesMsg{sessionID: "s2", items: []chat.MessageItem{item}})
+	m.Update(sessionMessagesMsg{transcriptRead: m.loadingTranscript, items: []chat.MessageItem{item}})
 	require.Zero(t, item.startAnimationCalls)
 }
 
@@ -161,7 +161,8 @@ func TestSessionLoadWarmSurvivesTheCompletionLayoutPass(t *testing.T) {
 		}
 	}
 
-	_, cmd := m.Update(sessionMessagesMsg{sessionID: "s1", items: items})
+	m.loadSessionMessagesCmd("s1")
+	_, cmd := m.Update(sessionMessagesMsg{transcriptRead: m.loadingTranscript, items: items})
 	settleWarm(t, m, cmd)
 
 	require.True(t, m.chat.list.Overflows(m.layout.main.Dy()), "the transcript must overflow for the scrollbar to claim a column")

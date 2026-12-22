@@ -223,6 +223,7 @@ type SessionAgentCall struct {
 	// leaving the actual failure in place.
 	SummarizeOnAuthRefresh func(context.Context, *fantasy.ProviderError) error
 	Attachments            []message.Attachment
+	PromptContext          message.PromptContext
 	MaxOutputTokens        int64
 	Temperature            *float64
 	TopP                   *float64
@@ -233,7 +234,6 @@ type SessionAgentCall struct {
 	onComplete             func(RunResult)
 	queuedCtx              context.Context
 	pending                *queuedWrite
-	editor                 reminder.EditorContext
 	// Accepted, when non-nil, is the accept reservation taken by
 	// BeginAccepted before the call was dispatched onto a goroutine.
 	// Run consumes it under dispatchMu[SessionID] once the accepted ->
@@ -402,10 +402,6 @@ type sessionAgent struct {
 	// when the agent is built, the same way compaction is.
 	reminders []string
 
-	// editorContext reports what the user's VS Code window shows, and false
-	// when no window is connected. Nil means the feature is off.
-	editorContext func() (reminder.EditorContext, bool)
-
 	// NOTE: Read per request so a config change lands on the next one; nil allows the image.
 	imageToolContext func() bool
 
@@ -447,10 +443,6 @@ type SessionAgentOptions struct {
 	// Reminders holds the user's standing notices from config.
 	Reminders []string
 
-	// EditorContext reports what the user's VS Code window shows, and
-	// false when no window is connected. Nil means the feature is off.
-	EditorContext func() (reminder.EditorContext, bool)
-
 	// NOTE: Nil means the preview image of an image tool result may go to the model.
 	ImageToolContext func() bool
 
@@ -484,7 +476,6 @@ func NewSessionAgent(
 		generateTitle:    opts.GenerateTitle,
 		skillTracker:     opts.SkillTracker,
 		reminders:        opts.Reminders,
-		editorContext:    opts.EditorContext,
 		imageToolContext: opts.ImageToolContext,
 		inSandbox:        opts.InSandbox,
 		notices:          opts.Notices,
@@ -737,11 +728,6 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 		return nil, err
 	}
 
-	// NOTE: The editor can change while this prompt waits in the queue.
-	if !call.noticeWake && !call.internal {
-		call.editor = a.snapshotEditor()
-	}
-
 	// Serialize the dispatch decision (cancel-on-entry | queued | active)
 	// against a concurrent Cancel. Cancel takes the same per-session lock, so
 	// every cancel observes at least one of: a cancel mark, an activeRequests
@@ -977,14 +963,10 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 		history = append(history, reminderMsg.ToAIMessage()...)
 	}
 
-	// The notice of the user's editor is the one reminder that is not
-	// recomputed every turn: it is sent when it differs from the last one
-	// in the conversation. Reading that one from history, instead of
-	// remembering it, makes compaction and undo reset it correctly.
-	sentEditorNotice := lastEditorNotice(msgs)
+	lastContext := message.LastPromptContext(msgs)
 	var promptNotices []string
 	if startsFromUser {
-		promptNotices, sentEditorNotice = call.appendEditorNotice(promptNotices, sentEditorNotice)
+		promptNotices, lastContext = call.PromptContext.AppendTo(promptNotices, lastContext)
 	}
 
 	// Background-agent notices that arrived while the session was idle or
@@ -1104,7 +1086,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 				if announce {
 					notices = append(notices, reminder.Wrap(foldedPromptStatement))
 				}
-				notices, nextEditorNotice := queued.appendEditorNotice(notices, sentEditorNotice)
+				notices, nextContext := queued.PromptContext.AppendTo(notices, lastContext)
 				stored, createErr := a.storePrompt(callContext, queued, notices)
 				if createErr != nil {
 					return callContext, prepared, createErr
@@ -1113,7 +1095,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 					continue
 				}
 				announce = false
-				sentEditorNotice = nextEditorNotice
+				lastContext = nextContext
 				prepared.Messages = append(prepared.Messages, stored.intro...)
 				prepared.Messages = append(prepared.Messages, stored.user.ToAIMessage()...)
 				latestFolded = &queued

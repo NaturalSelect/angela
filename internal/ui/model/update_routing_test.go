@@ -331,7 +331,7 @@ func TestUpdate_SendMessageMsg_RoutesToSendMessage(t *testing.T) {
 	m := newBusyUIWithWorkspace(ws)
 	warmCaches(m, false)
 
-	_, cmd := m.Update(sendMessageMsg{Content: "hello"})
+	_, cmd := m.Update(sendMessageMsg{Prompt: "hello"})
 
 	require.NotNil(t, cmd)
 	found := false

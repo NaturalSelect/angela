@@ -200,18 +200,18 @@ func (p promptWriteProbe) Create(ctx context.Context, id string, params message.
 func TestQueuedPromptWriteFailure(t *testing.T) {
 	t.Parallel()
 	failed := errors.New("write failed")
-	editorText := reminder.Wrap(reminder.EditorNotice(editorOn("b.go"), ""))
+	contextText := reminder.Wrap("context B")
 	for _, tc := range []struct {
 		name, text string
 		handoff    bool
 		err        error
 	}{
 		{"fold reminder", reminder.Wrap(foldedPromptStatement), false, failed},
-		{"fold editor", editorText, false, failed},
+		{"fold context", contextText, false, failed},
 		{"fold first user", "B", false, failed},
 		{"fold second user", "C", false, failed},
 		{"fold cancelled", "B", false, context.Canceled},
-		{"handoff editor", editorText, true, failed},
+		{"handoff context", contextText, true, failed},
 		{"handoff user", "B", true, failed},
 		{"handoff cancelled", "B", true, context.Canceled},
 	} {
@@ -224,13 +224,13 @@ func TestQueuedPromptWriteFailure(t *testing.T) {
 				{Prompt: "B", Attachments: []message.Attachment{{FileName: "b.txt", MimeType: "text/plain", Content: []byte("B bytes")}}},
 				{Prompt: "C", Attachments: []message.Attachment{{FileName: "c.txt", MimeType: "text/plain", Content: []byte("C bytes")}}},
 			}
-			for i, file := range []string{"b.go", "c.go"} {
+			for _, input := range inputs {
 				sa.enqueueCall(SessionAgentCall{
-					SessionID:   sess.ID,
-					Agent:       resolved,
-					Prompt:      inputs[i].Prompt,
-					Attachments: inputs[i].Attachments,
-					editor:      editorOn(file),
+					SessionID:     sess.ID,
+					Agent:         resolved,
+					Prompt:        input.Prompt,
+					Attachments:   input.Attachments,
+					PromptContext: message.PromptContext("context " + input.Prompt),
 				})
 			}
 			sa.messages = promptWriteProbe{Service: env.messages, text: tc.text, write: func(context.Context, string, message.CreateMessageParams) (message.Message, error) {
@@ -263,7 +263,7 @@ func TestQueuedPromptWriteFailure(t *testing.T) {
 				}
 			}
 			if tc.text == "C" {
-				require.Equal(t, []string{reminder.Wrap(foldedPromptStatement), editorText}, notices)
+				require.Equal(t, []string{reminder.Wrap(foldedPromptStatement), contextText}, notices)
 			} else {
 				require.Empty(t, notices)
 			}
@@ -383,9 +383,8 @@ func TestQueuedPromptTakeDuringWrite(t *testing.T) {
 			sess, err := env.sessions.Create(t.Context(), "session")
 			require.NoError(t, err)
 			att := message.Attachment{FileName: "b.txt", MimeType: "text/plain", Content: []byte("bytes")}
-			sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "B", Attachments: []message.Attachment{att}, editor: editorOn("b.go")})
+			sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "B", Attachments: []message.Attachment{att}, PromptContext: "context B"})
 			sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "C"})
-			sa.editorContext = func() (reminder.EditorContext, bool) { return editorOn("a.go"), true }
 			var sent []string
 			model := newMockLanguageModel(t)
 			model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
@@ -418,7 +417,7 @@ func TestQueuedPromptTakeDuringWrite(t *testing.T) {
 			}}
 			done := make(chan error, 1)
 			go func() {
-				_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Agent: resolved, Prompt: "A"})
+				_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Agent: resolved, Prompt: "A", PromptContext: "context A"})
 				done <- err
 			}()
 			select {
@@ -431,7 +430,7 @@ func TestQueuedPromptTakeDuringWrite(t *testing.T) {
 			visible, err := message.NewService(db.New(reader)).List(t.Context(), sess.ID)
 			require.NoError(t, err)
 			before, _ := sa.preparePrompt(visible, true)
-			wantTexts := []string{reminder.Wrap(reminder.EditorNotice(editorOn("a.go"), "")), "A"}
+			wantTexts := []string{reminder.Wrap("context A"), "A"}
 			require.Equal(t, wantTexts, userTexts(before))
 			taken := sa.TakeQueuedPrompts(sess.ID)
 			require.NoError(t, <-done)
@@ -439,7 +438,7 @@ func TestQueuedPromptTakeDuringWrite(t *testing.T) {
 			stored := []string{"A"}
 			if committed {
 				wantTexts = append(wantTexts, reminder.Wrap(foldedPromptStatement),
-					reminder.Wrap(reminder.EditorNotice(editorOn("b.go"), "")),
+					reminder.Wrap("context B"),
 					message.PromptWithTextAttachments("B", want[0].Attachments))
 				want = want[1:]
 				stored = append(stored, "B")

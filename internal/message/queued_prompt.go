@@ -1,8 +1,8 @@
 package message
 
-// QueuedPrompt is a prompt waiting in a session's turn queue, together
-// with the attachments it was submitted with.
+// NOTE: Context travels with the submission, not with a recovered draft.
 type QueuedPrompt struct {
 	Prompt      string
 	Attachments []Attachment
+	Context     PromptContext
 }

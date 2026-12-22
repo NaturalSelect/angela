@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"text/template"
-	"unicode/utf8"
 )
 
 const (
@@ -16,9 +15,7 @@ const (
 	maxSelectionLines = 50
 	maxSelectionRunes = 2000
 
-	// editorNoticeHeading opens every editor notice. Recognizing a
-	// persisted notice by it is what lets the agent compare a new one
-	// against the last one sent.
+	// NOTE: The heading also identifies context in saved conversations.
 	editorNoticeHeading = "The user's VS Code editor as of the message that follows:"
 )
 
@@ -58,16 +55,8 @@ type selectionView struct {
 	Truncated          bool
 }
 
-// EditorNotice tells the model what the user is looking at in VS Code.
-// Without it the model cannot resolve "this function" or "the selected
-// code" without asking.
-//
-// Unlike the sources in DefaultSources, it is not collected every turn: the
-// agent asks for it when a user message starts, and it returns "" when the
-// notice would repeat previous, the text of the last one sent, so a long
-// stretch in one file costs tokens once. It also returns "" when the editor
-// shows no file.
-func EditorNotice(editor EditorContext, previous string) string {
+// NOTE: Render at submission so the queue never holds an unbounded selection.
+func EditorNotice(editor EditorContext) string {
 	if editor.ActiveFile == "" {
 		return ""
 	}
@@ -75,16 +64,10 @@ func EditorNotice(editor EditorContext, previous string) string {
 	if err := editorContextTmpl.Execute(&out, newEditorNoticeView(editor)); err != nil {
 		return ""
 	}
-	text := strings.TrimSpace(out.String())
-	if text == previous {
-		return ""
-	}
-	return text
+	return strings.TrimSpace(out.String())
 }
 
-// PersistedEditorNotice returns the text of an editor notice from the
-// text of a persisted reminder. It reports false for any other reminder.
-func PersistedEditorNotice(persisted string) (string, bool) {
+func PersistedPromptContext(persisted string) (string, bool) {
 	if !IsWrapped(persisted) {
 		return "", false
 	}
@@ -116,13 +99,20 @@ func newEditorNoticeView(editor EditorContext) editorNoticeView {
 }
 
 func newSelectionView(sel EditorSelection) *selectionView {
-	lines := strings.Split(strings.TrimSuffix(sel.Text, "\n"), "\n")
-	shown := lines[:min(len(lines), maxSelectionLines)]
-	text := strings.Join(shown, "\n")
-	truncated := len(shown) < len(lines)
-	if utf8.RuneCountInString(text) > maxSelectionRunes {
-		text = string([]rune(text)[:maxSelectionRunes])
-		truncated = true
+	// NOTE: Submission runs on the input loop, so scan only what we can show.
+	text := strings.TrimSuffix(sel.Text, "\n")
+	truncated := false
+	lines, runes := 1, 0
+	for i, r := range text {
+		if r == '\n' {
+			lines++
+		}
+		if lines > maxSelectionLines || runes == maxSelectionRunes {
+			text = text[:i]
+			truncated = true
+			break
+		}
+		runes++
 	}
 	text = Escape(text)
 	return &selectionView{

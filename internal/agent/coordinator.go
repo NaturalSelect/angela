@@ -29,7 +29,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/question"
-	"github.com/NaturalSelect/angela/internal/reminder"
 	"github.com/NaturalSelect/angela/internal/scratch"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/skills"
@@ -68,7 +67,7 @@ var (
 type Coordinator interface {
 	// INFO: (kujtim) this is not used yet we will use this when we have multiple agents
 	// SetMainAgent(string)
-	Run(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error)
+	Run(ctx context.Context, sessionID string, prompt message.QueuedPrompt) (*fantasy.AgentResult, error)
 	// NOTE: Submit owns the reservation and returns one terminal result even if the prompt queues.
 	Submit(ctx context.Context, accept *AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) <-chan RunResult
 	// BeginAccepted reserves the accept slot the handle above carries.
@@ -229,10 +228,6 @@ type coordinator struct {
 	background *backgroundAgents
 	notices    *noticeInbox
 
-	// editorContext reports what the user's VS Code window shows, and false
-	// when no window is connected. Nil leaves the editor out of every turn.
-	editorContext func() (reminder.EditorContext, bool)
-
 	// inSandbox reports whether the process is confined. Nil leaves the
 	// sandbox notice out of every turn.
 	inSandbox func() bool
@@ -307,9 +302,6 @@ type CoordinatorOptions struct {
 	// Reload backs the AngelaReload tool. Nil leaves the tool unregistered.
 	Reload      func(context.Context) (string, error)
 	Interactive bool
-	// EditorContext reports what the user's VS Code window shows, and false
-	// when no window is connected. Nil leaves the editor out of every turn.
-	EditorContext func() (reminder.EditorContext, bool)
 	// InSandbox reports whether the process is confined. Nil leaves the
 	// sandbox notice out of every turn.
 	InSandbox func() bool
@@ -356,7 +348,6 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		maskings:       opts.Maskings,
 		imageSupport:   opts.ImageSupport,
 		reload:         opts.Reload,
-		editorContext:  opts.EditorContext,
 		inSandbox:      opts.InSandbox,
 		interactive:    opts.Interactive,
 		noBranchAgents: opts.NoBranchAgents,
@@ -415,13 +406,13 @@ func (c *coordinator) forgetDeletedSessions(ctx context.Context, events <-chan p
 }
 
 // Run implements Coordinator.
-func (c *coordinator) Run(ctx context.Context, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+func (c *coordinator) Run(ctx context.Context, sessionID string, prompt message.QueuedPrompt) (*fantasy.AgentResult, error) {
 	return c.run(ctx, SessionAgentCall{
-		SessionID:   sessionID,
-		RunID:       RunIDFromContext(ctx),
-		Prompt:      prompt,
-		Attachments: attachments,
-		noticeWake:  noticeWakeFromContext(ctx),
+		SessionID:     sessionID,
+		RunID:         RunIDFromContext(ctx),
+		Prompt:        prompt.Prompt,
+		Attachments:   prompt.Attachments,
+		PromptContext: prompt.Context,
 	})
 }
 
@@ -582,11 +573,6 @@ func (c *coordinator) compactFor(ctx context.Context, sessionID string, host res
 // a label — the primary executor serves whichever agent the session is
 // currently pointed at.
 func (c *coordinator) buildAgent(agentID string, isSubAgent bool) SessionAgent {
-	// NOTE: A subagent's prompt is written by a model, not typed by the user.
-	var editorContext func() (reminder.EditorContext, bool)
-	if !isSubAgent {
-		editorContext = c.editorContext
-	}
 	return NewSessionAgent(SessionAgentOptions{
 		IsSubAgent:    isSubAgent,
 		MCPClients:    c.mcpClients,
@@ -600,7 +586,6 @@ func (c *coordinator) buildAgent(agentID string, isSubAgent bool) SessionAgent {
 		GenerateTitle: c.generateSessionTitle,
 		SkillTracker:  c.skillTracker,
 		Reminders:     c.cfg.Config().Options.Reminders,
-		EditorContext: editorContext,
 		ImageToolContext: func() bool {
 			return c.cfg.Config().Options.ImageToolContextEnabled()
 		},

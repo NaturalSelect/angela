@@ -57,22 +57,31 @@ type shellCommand struct {
 	first   bool
 }
 
-// sendMessage sends a message with the given content and attachments.
+func (m *UI) promptContext() message.PromptContext {
+	if m.control.applying != nil {
+		return ""
+	}
+	return message.PromptContext(m.vscode.Notice())
+}
+
 func (m *UI) sendMessage(content string, attachments ...message.Attachment) tea.Cmd {
+	return m.submitMessage(message.QueuedPrompt{Prompt: content, Attachments: attachments, Context: m.promptContext()})
+}
+
+func (m *UI) submitMessage(prompt message.QueuedPrompt) tea.Cmd {
 	if m.viewingSubAgent() {
 		return util.ReportWarn("This is a sub-agent's transcript. Press ctrl+up to go back and reply there.")
 	}
 	if err := m.com.Workspace.AgentReadyErr(); err != nil {
-		return tea.Batch(util.ReportError(err), m.prependPrompts([]message.QueuedPrompt{{Prompt: content, Attachments: attachments}}))
+		return tea.Batch(util.ReportError(err), m.prependPrompts([]message.QueuedPrompt{prompt}))
 	}
 
-	return m.submitInput(sessionInput{prompt: content, attachments: attachments})
+	return m.submitInput(sessionInput{prompt: prompt})
 }
 
 type sessionInput struct {
-	command     string
-	prompt      string
-	attachments []message.Attachment
+	command string
+	prompt  message.QueuedPrompt
 }
 
 type sessionCreatedMsg struct {
@@ -108,12 +117,12 @@ func (m *UI) restoreLandingInputs(inputs []sessionInput) tea.Cmd {
 	}
 	prompts := make([]message.QueuedPrompt, 0, len(inputs))
 	for _, input := range inputs {
-		text := input.prompt
+		prompt := input.prompt
 		if input.command != "" {
 			// NOTE: Never execute a batch of recovered drafts as one command.
-			text = "!" + input.command
+			prompt.Prompt = "!" + input.command
 		}
-		prompts = append(prompts, message.QueuedPrompt{Prompt: text, Attachments: input.attachments})
+		prompts = append(prompts, prompt)
 	}
 	return m.prependPrompts(prompts)
 }
@@ -143,7 +152,7 @@ func (m *UI) runInput(input sessionInput, first bool) tea.Cmd {
 	}
 	// NOTE: An earlier Esc cannot authorize cancelling this submission.
 	m.isCanceling = false
-	return m.runPrompt(input.prompt, input.attachments)
+	return m.runPrompt(input.prompt)
 }
 
 type promptFailedMsg struct {
@@ -152,7 +161,7 @@ type promptFailedMsg struct {
 	prompts   []message.QueuedPrompt
 }
 
-func (m *UI) runPrompt(content string, attachments []message.Attachment) tea.Cmd {
+func (m *UI) runPrompt(prompt message.QueuedPrompt) tea.Cmd {
 	common.StartTurn()
 
 	// Sending is an explicit "I am here now": drop whatever scrollback the
@@ -186,11 +195,11 @@ func (m *UI) runPrompt(content string, attachments []message.Attachment) tea.Cmd
 	cmds = append(cmds, func() tea.Msg {
 		runCtx := slot.Wait(ctx)
 		defer slot.Release()
-		err := ws.AgentRun(runCtx, sessionID, content, attachments...)
+		err := ws.AgentRun(runCtx, sessionID, prompt)
 		if err != nil {
 			prompts := slot.UnsavedPrompts()
 			if !slot.Registered() {
-				prompts = []message.QueuedPrompt{{Prompt: content, Attachments: attachments}}
+				prompts = []message.QueuedPrompt{prompt}
 			}
 			if len(prompts) > 0 || !errors.Is(err, context.Canceled) {
 				return promptFailedMsg{sessionID: sessionID, err: err, prompts: prompts}

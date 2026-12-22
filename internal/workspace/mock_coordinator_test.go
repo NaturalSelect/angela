@@ -370,23 +370,18 @@ func (mr *MockCoordinatorMockRecorder) RegenerateTitle(ctx, sessionID, guidance 
 }
 
 // Run mocks base method.
-func (m *MockCoordinator) Run(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+func (m *MockCoordinator) Run(ctx context.Context, sessionID string, prompt message.QueuedPrompt) (*fantasy.AgentResult, error) {
 	m.ctrl.T.Helper()
-	varargs := []any{ctx, sessionID, prompt}
-	for _, a := range attachments {
-		varargs = append(varargs, a)
-	}
-	ret := m.ctrl.Call(m, "Run", varargs...)
+	ret := m.ctrl.Call(m, "Run", ctx, sessionID, prompt)
 	ret0, _ := ret[0].(*fantasy.AgentResult)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // Run indicates an expected call of Run.
-func (mr *MockCoordinatorMockRecorder) Run(ctx, sessionID, prompt any, attachments ...any) *gomock.Call {
+func (mr *MockCoordinatorMockRecorder) Run(ctx, sessionID, prompt any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	varargs := append([]any{ctx, sessionID, prompt}, attachments...)
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Run", reflect.TypeOf((*MockCoordinator)(nil).Run), varargs...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Run", reflect.TypeOf((*MockCoordinator)(nil).Run), ctx, sessionID, prompt)
 }
 
 // SeedDraft mocks base method.

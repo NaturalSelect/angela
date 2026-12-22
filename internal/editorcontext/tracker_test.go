@@ -13,6 +13,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSnapshotNotice(t *testing.T) {
+	t.Parallel()
+
+	snap := editorcontext.Snapshot{ActiveFile: "a.go"}
+	require.Empty(t, snap.Notice())
+	snap = editorcontext.Snapshot{Connected: true}
+	require.Empty(t, snap.Notice())
+	snap.ActiveFile = "a.go"
+	snap.RecentFiles = []string{"a.go", "b.go"}
+	bare := snap.Notice()
+	require.Contains(t, bare, "Active file: a.go")
+	require.Contains(t, bare, "- b.go")
+	require.NotContains(t, bare, "Selected line")
+	snap.Selection = &editorcontext.Selection{StartLine: 3, EndLine: 5, Text: "body"}
+	selected := snap.Notice()
+	require.Contains(t, selected, "Selected lines 3-5:")
+	require.Contains(t, selected, "body")
+}
+
 type fixture struct {
 	srv        *vscodemcptest.Server
 	tracker    *editorcontext.Tracker

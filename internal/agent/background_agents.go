@@ -469,7 +469,7 @@ func (c *coordinator) wakeForNotices(sessionID string) {
 		return
 	}
 	go func() {
-		_, err := c.Run(withNoticeWake(c.lifetime), sessionID, "")
+		_, err := c.run(c.lifetime, SessionAgentCall{SessionID: sessionID, noticeWake: true})
 		if err != nil && !errors.Is(err, context.Canceled) {
 			slog.Warn("Failed to deliver background agent notices", "session", sessionID, "error", err)
 		}

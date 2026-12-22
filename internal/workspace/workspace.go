@@ -126,7 +126,7 @@ type Workspace interface {
 	ListAllUserMessages(ctx context.Context) ([]message.Message, error)
 
 	// Agent
-	AgentRun(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) error
+	AgentRun(ctx context.Context, sessionID string, prompt message.QueuedPrompt) error
 	AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (ShellCommandResponse, error)
 	// AgentCancel interrupts a running turn. On a conversation suspended
 	// waiting on one or more branches it reaches through and interrupts

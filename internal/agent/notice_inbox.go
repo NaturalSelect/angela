@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"sync"
@@ -105,17 +104,4 @@ const noticeSourceStatement = "Automated notification from the background agents
 // sees, so a burst of finished agents costs one message.
 func wrapNotices(notices []string) string {
 	return reminder.Wrap(noticeSourceStatement + "\n\n" + strings.Join(notices, "\n\n"))
-}
-
-type noticeWakeKey struct{}
-
-// withNoticeWake marks ctx as a run that exists only to deliver pending
-// notices, with no prompt of its own.
-func withNoticeWake(ctx context.Context) context.Context {
-	return context.WithValue(ctx, noticeWakeKey{}, true)
-}
-
-func noticeWakeFromContext(ctx context.Context) bool {
-	wake, _ := ctx.Value(noticeWakeKey{}).(bool)
-	return wake
 }

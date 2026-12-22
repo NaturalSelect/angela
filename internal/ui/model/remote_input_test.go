@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/NaturalSelect/angela/internal/editorcontext"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
@@ -311,8 +312,10 @@ func TestCommittedTextStaysLiteral(t *testing.T) {
 				require.False(t, m.dialog.HasDialogs())
 			}
 			ws.EXPECT().AgentReadyErr().Return(nil)
+			m.vscode = editorcontext.Snapshot{Connected: true, ActiveFile: "local.go"}
 			r.key("enter")
-			require.Equal(t, []sessionInput{{prompt: strings.TrimSpace(draft), attachments: []message.Attachment{attachment}}}, m.pendingSessionInputs)
+			want := message.QueuedPrompt{Prompt: strings.TrimSpace(draft), Attachments: []message.Attachment{attachment}}
+			require.Equal(t, []sessionInput{{prompt: want}}, m.pendingSessionInputs)
 		})
 	}
 }

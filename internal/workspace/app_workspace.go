@@ -175,11 +175,11 @@ func (w *AppWorkspace) ListAllUserMessages(ctx context.Context) ([]message.Messa
 
 // -- Agent --
 
-func (w *AppWorkspace) AgentRun(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) error {
+func (w *AppWorkspace) AgentRun(ctx context.Context, sessionID string, prompt message.QueuedPrompt) error {
 	if w.app.AgentCoordinator == nil {
 		return errors.New("agent coordinator not initialized")
 	}
-	_, err := w.app.AgentCoordinator.Run(ctx, sessionID, prompt, attachments...)
+	_, err := w.app.AgentCoordinator.Run(ctx, sessionID, prompt)
 	return err
 }
 

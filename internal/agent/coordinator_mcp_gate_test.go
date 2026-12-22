@@ -10,6 +10,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/stretchr/testify/require"
 )
 
@@ -112,7 +113,7 @@ func TestRunWaitsForMCPOnlyWhenNonInteractive(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
 
-		_, err := coord.Run(ctx, "test-session", "hello")
+		_, err := coord.Run(ctx, "test-session", message.QueuedPrompt{Prompt: "hello"})
 		require.ErrorContains(t, err, "MCP initialization",
 			"non-interactive run must block on MCP initialization")
 	})
@@ -125,7 +126,7 @@ func TestRunWaitsForMCPOnlyWhenNonInteractive(t *testing.T) {
 
 		done := make(chan error, 1)
 		go func() {
-			_, err := coord.Run(context.Background(), "test-session", "hello")
+			_, err := coord.Run(context.Background(), "test-session", message.QueuedPrompt{Prompt: "hello"})
 			done <- err
 		}()
 

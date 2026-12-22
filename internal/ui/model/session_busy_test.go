@@ -659,7 +659,7 @@ func TestSendMessageSetsOptimisticBusy(t *testing.T) {
 
 	cancel := m.cancelAgent()
 	gomock.InOrder(
-		ws.EXPECT().AgentRun(gomock.Any(), "s1", "hello").Return(nil),
+		ws.EXPECT().AgentRun(gomock.Any(), "s1", message.QueuedPrompt{Prompt: "hello"}).Return(nil),
 		ws.EXPECT().AgentTakeQueuedPrompts("s1").Return(nil, nil),
 		ws.EXPECT().AgentCancel("s1"),
 	)

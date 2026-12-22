@@ -184,6 +184,7 @@ func (m *UI) initializeProject() tea.Cmd {
 	if cmd := m.newSession(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
+	promptContext := m.promptContext()
 	initialize := func() tea.Msg {
 		initPrompt, err := m.com.Workspace.InitializePrompt()
 		if err != nil {
@@ -192,7 +193,7 @@ func (m *UI) initializeProject() tea.Cmd {
 				Msg:  fmt.Sprintf("Failed to initialize project: %v", err),
 			}
 		}
-		return sendMessageMsg{Content: initPrompt}
+		return sendMessageMsg{Prompt: initPrompt, Context: promptContext}
 	}
 	// Mark the project as initialized
 	cmds = append(cmds, initialize, m.markProjectInitializedCmd())

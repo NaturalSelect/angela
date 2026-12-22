@@ -268,22 +268,17 @@ func (mr *MockWorkspaceMockRecorder) AgentRegenerateTitle(ctx, sessionID, guidan
 }
 
 // AgentRun mocks base method.
-func (m *MockWorkspace) AgentRun(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) error {
+func (m *MockWorkspace) AgentRun(ctx context.Context, sessionID string, prompt message.QueuedPrompt) error {
 	m.ctrl.T.Helper()
-	varargs := []any{ctx, sessionID, prompt}
-	for _, a := range attachments {
-		varargs = append(varargs, a)
-	}
-	ret := m.ctrl.Call(m, "AgentRun", varargs...)
+	ret := m.ctrl.Call(m, "AgentRun", ctx, sessionID, prompt)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // AgentRun indicates an expected call of AgentRun.
-func (mr *MockWorkspaceMockRecorder) AgentRun(ctx, sessionID, prompt any, attachments ...any) *gomock.Call {
+func (mr *MockWorkspaceMockRecorder) AgentRun(ctx, sessionID, prompt any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	varargs := append([]any{ctx, sessionID, prompt}, attachments...)
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentRun", reflect.TypeOf((*MockWorkspace)(nil).AgentRun), varargs...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentRun", reflect.TypeOf((*MockWorkspace)(nil).AgentRun), ctx, sessionID, prompt)
 }
 
 // AgentRunShellCommand mocks base method.

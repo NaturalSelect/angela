@@ -12,6 +12,7 @@ import (
 	"charm.land/catwalk/pkg/catwalk"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
+	"github.com/NaturalSelect/angela/internal/editorcontext"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
@@ -623,22 +624,36 @@ func TestLandingInputStartsSession(t *testing.T) {
 		ws.EXPECT().ListUserMessages(gomock.Any(), "new").Return(nil, nil)
 		att := message.Attachment{FileName: "note.txt", Content: []byte("test")}
 		failed := errors.New("preparation failed")
-		gomock.InOrder(
-			ws.EXPECT().AgentRun(gomock.Any(), "new", "first").Return(nil),
-			ws.EXPECT().AgentRun(gomock.Any(), "new", "second", att).Return(failed),
-			ws.EXPECT().AgentRun(gomock.Any(), "new", "third").Return(nil),
-			ws.EXPECT().AgentRun(gomock.Any(), "new", "fourth").Return(nil),
-		)
-		create := m.submitInput(sessionInput{prompt: "first"})
-		require.Nil(t, m.submitInput(sessionInput{prompt: "second", attachments: []message.Attachment{att}}))
-		require.Nil(t, m.submitInput(sessionInput{prompt: "third"}))
+		ws.EXPECT().AgentReadyErr().Return(nil).Times(4)
+		m.vscode = editorcontext.Snapshot{
+			Connected: true, ActiveFile: "a.go", RecentFiles: []string{"old.go"},
+			Selection: &editorcontext.Selection{StartLine: 3, EndLine: 4, Text: "selected"},
+		}
+		first := message.QueuedPrompt{Prompt: "first", Context: message.PromptContext(m.vscode.Notice())}
+		require.NotEmpty(t, first.Context)
+		create := m.sendMessage("first")
+		m.vscode.Selection.Text = "changed"
+		m.vscode.RecentFiles[0] = "new.go"
+		require.Nil(t, m.sendMessage("second", att))
+		second := message.QueuedPrompt{Prompt: "second", Attachments: []message.Attachment{att}, Context: message.PromptContext(m.vscode.Notice())}
+		m.vscode = editorcontext.Snapshot{}
+		require.Nil(t, m.sendMessage("third"))
 		_, pending := m.Update(create())
-		last := m.submitInput(sessionInput{prompt: "fourth"})
+		m.vscode = editorcontext.Snapshot{Connected: true, ActiveFile: "b.go"}
+		last := m.sendMessage("fourth")
+		fourth := message.QueuedPrompt{Prompt: "fourth", Context: message.PromptContext(m.vscode.Notice())}
+		m.vscode.ActiveFile = "not-submitted.go"
+		gomock.InOrder(
+			ws.EXPECT().AgentRun(gomock.Any(), "new", first).Return(nil),
+			ws.EXPECT().AgentRun(gomock.Any(), "new", second).Return(failed),
+			ws.EXPECT().AgentRun(gomock.Any(), "new", message.QueuedPrompt{Prompt: "third"}).Return(nil),
+			ws.EXPECT().AgentRun(gomock.Any(), "new", fourth).Return(nil),
+		)
 		msgs := runInputBatch(tea.Batch(last, pending))
 		// NOTE: The error arrives after the next submission has registered.
 		rejected := promptFailedMsg{
 			sessionID: "new", err: failed,
-			prompts: []message.QueuedPrompt{{Prompt: "second", Attachments: []message.Attachment{att}}},
+			prompts: []message.QueuedPrompt{second},
 		}
 		require.Contains(t, msgs, rejected)
 		m.promptQueue = 2
@@ -948,7 +963,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		m, ws := landing(t)
 		att := message.Attachment{FileName: "first.txt", Content: []byte("first")}
 		ws.EXPECT().CreateSession(gomock.Any(), "New Session").Return(session.Session{ID: "old"}, nil)
-		create := m.submitInput(sessionInput{prompt: "!literal", attachments: []message.Attachment{att}})
+		create := m.submitInput(sessionInput{prompt: message.QueuedPrompt{Prompt: "!literal", Attachments: []message.Attachment{att}}})
 		m.Update(loadSessionMsg{session: &session.Session{ID: "other"}, draftAfter: &editorDraft{}})
 		require.Empty(t, m.textarea.Value())
 		require.Empty(t, m.attachments.List())
@@ -960,7 +975,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		require.NotNil(t, next)
 		m.Update(create())
 		require.False(t, m.hasSession())
-		require.Equal(t, []sessionInput{{prompt: "!literal", attachments: []message.Attachment{att}}}, m.pendingSessionInputs)
+		require.Equal(t, []sessionInput{{prompt: message.QueuedPrompt{Prompt: "!literal", Attachments: []message.Attachment{att}}}}, m.pendingSessionInputs)
 		require.Empty(t, m.interruptedInputs)
 	})
 
@@ -972,7 +987,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		ws.EXPECT().CreateSession(gomock.Any(), "New Session").Return(session.Session{ID: "new"}, nil)
 		ws.EXPECT().SetCurrentSession(gomock.Any(), "new").Return(nil)
 		ws.EXPECT().ListUserMessages(gomock.Any(), "new").Return(nil, nil)
-		ws.EXPECT().AgentRun(gomock.Any(), "new", "read this", att).Return(nil)
+		ws.EXPECT().AgentRun(gomock.Any(), "new", message.QueuedPrompt{Prompt: "read this", Attachments: []message.Attachment{att}}).Return(nil)
 		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "pwd", gomock.Any(), gomock.Not(nil), false).
 			Return(workspace.ShellCommandResponse{}, nil)
 		cmd := m.sendMessage("read this", att)
@@ -992,7 +1007,7 @@ func TestFailedLiteralPromptRetriesAsPrompt(t *testing.T) {
 	warmCaches(m, false)
 	ws.EXPECT().AgentReadyErr().Return(nil).Times(2)
 	ws.EXPECT().ListUserMessages(gomock.Any(), "s1").Return(nil, nil).Times(2)
-	ws.EXPECT().AgentRun(gomock.Any(), "s1", "!pwd").Return(errors.New("not configured"))
+	ws.EXPECT().AgentRun(gomock.Any(), "s1", message.QueuedPrompt{Prompt: "!pwd"}).Return(errors.New("not configured"))
 	m.Update(tea.KeyPressMsg{Code: tea.KeyExtended, Text: "!pwd"})
 	require.Equal(t, editorText{text: "!pwd"}, m.currentEditorText())
 	for _, msg := range runInputBatch(m.handleKeyPressMsg(keyMsg("enter"))) {
@@ -1001,7 +1016,7 @@ func TestFailedLiteralPromptRetriesAsPrompt(t *testing.T) {
 		}
 	}
 	require.Equal(t, editorText{text: "!pwd"}, m.currentEditorText())
-	ws.EXPECT().AgentRun(gomock.Any(), "s1", "!pwd").Return(nil)
+	ws.EXPECT().AgentRun(gomock.Any(), "s1", message.QueuedPrompt{Prompt: "!pwd"}).Return(nil)
 	require.Contains(t, runInputBatch(m.handleKeyPressMsg(keyMsg("enter"))), agentRunSubmittedMsg{})
 	require.Empty(t, m.bangQueues)
 }

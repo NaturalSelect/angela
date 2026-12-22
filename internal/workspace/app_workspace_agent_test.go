@@ -25,7 +25,7 @@ func TestAppWorkspace_Agent_NilCoordinator(t *testing.T) {
 	fx := newAWFixture(t)
 	fx.app.AgentCoordinator = nil
 
-	require.Error(t, fx.ws.AgentRun(t.Context(), "sess-1", "hi"))
+	require.Error(t, fx.ws.AgentRun(t.Context(), "sess-1", message.QueuedPrompt{Prompt: "hi"}))
 
 	fx.ws.AgentCancel("sess-1")
 	fx.ws.AgentAbandonBranch("sess-1")
@@ -67,22 +67,23 @@ func TestAppWorkspace_Agent_NilCoordinator(t *testing.T) {
 
 func TestAppWorkspace_AgentRun(t *testing.T) {
 	t.Parallel()
+	prompt := message.QueuedPrompt{Prompt: "hello", Context: "submitted context"}
 
 	t.Run("success", func(t *testing.T) {
 		t.Parallel()
 		fx := newAWFixture(t)
-		fx.coord.EXPECT().Run(gomock.Any(), "sess-1", "hello").Return(&fantasy.AgentResult{}, nil)
+		fx.coord.EXPECT().Run(gomock.Any(), "sess-1", prompt).Return(&fantasy.AgentResult{}, nil)
 
-		require.NoError(t, fx.ws.AgentRun(t.Context(), "sess-1", "hello"))
+		require.NoError(t, fx.ws.AgentRun(t.Context(), "sess-1", prompt))
 	})
 
 	t.Run("propagates coordinator error", func(t *testing.T) {
 		t.Parallel()
 		fx := newAWFixture(t)
 		boom := errors.New("run failed")
-		fx.coord.EXPECT().Run(gomock.Any(), "sess-1", "hello").Return(nil, boom)
+		fx.coord.EXPECT().Run(gomock.Any(), "sess-1", prompt).Return(nil, boom)
 
-		require.ErrorIs(t, fx.ws.AgentRun(t.Context(), "sess-1", "hello"), boom)
+		require.ErrorIs(t, fx.ws.AgentRun(t.Context(), "sess-1", prompt), boom)
 	})
 }
 

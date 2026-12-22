@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/stretchr/testify/require"
 )
 
@@ -34,7 +35,7 @@ func TestRunKeepsWebFetchPagesAcrossTurns(t *testing.T) {
 	defer cancel()
 	// The turn itself fails (the provider port is closed); only what it
 	// leaves behind matters here.
-	_, _ = coord.Run(ctx, sess.ID, "hello")
+	_, _ = coord.Run(ctx, sess.ID, message.QueuedPrompt{Prompt: "hello"})
 
 	require.FileExists(t, page)
 }

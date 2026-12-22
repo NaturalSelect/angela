@@ -9,59 +9,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/editorcontext"
 	"github.com/NaturalSelect/angela/internal/pubsub"
-	"github.com/NaturalSelect/angela/internal/reminder"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/stretchr/testify/require"
 )
-
-func TestReminderEditor(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name   string
-		snap   editorcontext.Snapshot
-		want   reminder.EditorContext
-		wantOK bool
-	}{
-		{"no window", editorcontext.Snapshot{ActiveFile: "a.go"}, reminder.EditorContext{}, false},
-		{"a window without a file", editorcontext.Snapshot{Connected: true}, reminder.EditorContext{}, false},
-		{
-			"a file with a bare cursor",
-			editorcontext.Snapshot{Connected: true, ActiveFile: "a.go", RecentFiles: []string{"a.go", "b.go"}},
-			reminder.EditorContext{ActiveFile: "a.go", RecentFiles: []string{"a.go", "b.go"}},
-			true,
-		},
-		{
-			"a file with a selection",
-			editorcontext.Snapshot{
-				Connected:  true,
-				ActiveFile: "a.go",
-				Selection:  &editorcontext.Selection{StartLine: 3, EndLine: 5, Text: "body"},
-			},
-			reminder.EditorContext{
-				ActiveFile: "a.go",
-				Selection:  &reminder.EditorSelection{StartLine: 3, EndLine: 5, Text: "body"},
-			},
-			true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			got, ok := reminderEditor(tt.snap)
-			require.Equal(t, tt.wantOK, ok)
-			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestAgentEditorContext_IsOffWithoutATracker(t *testing.T) {
-	t.Parallel()
-
-	require.Nil(t, (&App{}).agentEditorContext())
-}
 
 // TestNew_FollowsTheVSCodeWindowOnlyWhenAsked pins both switches: the front
 // end that wants the connection, and the user's option that vetoes it.

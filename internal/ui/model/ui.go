@@ -152,12 +152,7 @@ type (
 	mcpStateChangedMsg struct {
 		states map[string]mcp.ClientInfo
 	}
-	// sendMessageMsg is sent to send a message.
-	// currently only used for mcp prompts.
-	sendMessageMsg struct {
-		Content     string
-		Attachments []message.Attachment
-	}
+	sendMessageMsg message.QueuedPrompt
 
 	// closeDialogMsg is sent to close the current dialog.
 	closeDialogMsg struct{}
@@ -933,7 +928,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.startLSPs(paths))
 
 	case sendMessageMsg:
-		cmds = append(cmds, m.sendMessage(msg.Content, msg.Attachments...))
+		cmds = append(cmds, m.submitMessage(message.QueuedPrompt(msg)))
 
 	case userCommandsLoadedMsg:
 		m.customCommands = msg.Commands
@@ -2246,6 +2241,7 @@ func (m *UI) drawSessionDetails(scr uv.Screen, area uv.Rectangle) {
 }
 
 func (m *UI) runMCPPrompt(clientID, promptID string, arguments map[string]string) tea.Cmd {
+	promptContext := m.promptContext()
 	load := func() tea.Msg {
 		prompt, err := m.com.Workspace.GetMCPPrompt(clientID, promptID, arguments)
 		if err != nil {
@@ -2256,9 +2252,7 @@ func (m *UI) runMCPPrompt(clientID, promptID string, arguments map[string]string
 		if prompt == "" {
 			return nil
 		}
-		return sendMessageMsg{
-			Content: prompt,
-		}
+		return sendMessageMsg{Prompt: prompt, Context: promptContext}
 	}
 
 	var cmds []tea.Cmd

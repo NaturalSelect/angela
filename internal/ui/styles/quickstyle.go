@@ -970,10 +970,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	// NOTE: The request is the user's own words, so it stays legible like QueuedText.
 	s.Messages.SummaryResumeRequest = lipgloss.NewStyle().Foreground(o.fgSubtle)
 
-	// Thinking section styles. The PaddingLeft nudges thinking text past
-	// the rest of the message so it reads as nested under the reply
-	// rather than level with it; thinkingBoxIndent (chat package) must
-	// match it so the pre-wrapped text still fits.
+	// NOTE: The thinking box's left padding also sets the Markdown inset.
 	s.Messages.ThinkingBox = subtle.Background(o.bgLeastVisible).PaddingLeft(2)
 	s.Messages.ThinkingTruncationHint = muted
 	// The marker is a label and can stay one ramp step dimmer, but the

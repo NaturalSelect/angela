@@ -95,6 +95,37 @@ func BenchmarkStreamingThinkingSteadyState(b *testing.B) {
 	}
 }
 
+func BenchmarkAssistantThinking(b *testing.B) {
+	const width = 100
+	sty := styles.CharmtonePantera()
+	for _, size := range []int{25, 80} {
+		base := buildThinkingBlock(size) + "Another observation"
+		for _, tc := range []struct {
+			name string
+			mode thinkingViewMode
+		}{
+			{"collapsed", thinkingCollapsed},
+			{"tail", thinkingTailWindow},
+			{"full", thinkingFullExpanded},
+		} {
+			b.Run(fmt.Sprintf("%d/%s", size, tc.name), func(b *testing.B) {
+				item := NewAssistantMessageItem(&sty, thinkingMessage("bench", base, "")).(*AssistantMessageItem)
+				item.thinkingViewMode = tc.mode
+				item.Render(width)
+				updates := make([]string, 40)
+				for i := range updates {
+					updates[i] = base + strings.Repeat(" more", i+1)
+				}
+				b.ReportAllocs()
+				for i := 0; b.Loop(); i++ {
+					item.SetMessage(thinkingMessage("bench", updates[i%len(updates)], ""))
+					_ = item.Render(width)
+				}
+			})
+		}
+	}
+}
+
 // BenchmarkFindBoundaryAfter benchmarks the incremental boundary
 // search vs the old full-scan approach on a large document.
 func BenchmarkFindBoundaryAfter(b *testing.B) {

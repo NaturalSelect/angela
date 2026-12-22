@@ -57,11 +57,6 @@ type CodeBlockCopiedExpiredMsg struct {
 // content preview), keeping the collapsed state a single line.
 const maxCollapsedThinkingHeight = 1
 
-// thinkingBoxIndent is the extra left indent that sets thinking text apart
-// from the reply. Must match Messages.ThinkingBox's PaddingLeft, since the
-// text is wrapped to width-thinkingBoxIndent before that padding is added.
-const thinkingBoxIndent = 2
-
 // Default copy for a provider-refusal banner. The agent persists only
 // the FinishReasonContentFilter reason; the TUI owns this text and
 // fills it in when the finish part carries no message/details (the
@@ -160,16 +155,7 @@ func fnv64(s string) uint64 {
 // newline-separated segments). Equivalent to len(strings.Split(s,
 // "\n")) but allocates nothing. See CHARM-1785.
 func countLines(s string) int {
-	if s == "" {
-		return 1
-	}
-	n := 1
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' {
-			n++
-		}
-	}
-	return n
+	return 1 + strings.Count(s, "\n")
 }
 
 // tailLines returns the last n lines of s and the count of hidden
@@ -272,6 +258,7 @@ type AssistantMessageItem struct {
 	// thinking text, which burns CPU and starves the terminal emulator
 	// during long reasoning traces.
 	streamingThinking streamingMarkdown
+	thinkingRows      map[string]string
 }
 
 var _ Expandable = (*AssistantMessageItem)(nil)
@@ -377,10 +364,10 @@ func (a *AssistantMessageItem) RawRender(width int) string {
 	content, height := a.renderMessageContent(cappedWidth)
 	highlightedContent := a.renderHighlighted(content, cappedWidth, height)
 	if spinner != "" {
-		if highlightedContent != "" {
-			highlightedContent += "\n\n"
+		if highlightedContent == "" {
+			return spinner
 		}
-		return highlightedContent + spinner
+		return highlightedContent + "\n\n" + spinner
 	}
 
 	return highlightedContent
@@ -388,40 +375,28 @@ func (a *AssistantMessageItem) RawRender(width int) string {
 
 // Render implements MessageItem.
 func (a *AssistantMessageItem) Render(width int) string {
-	// XXX: Here, we're manually applying the focused/blurred styles because
-	// using lipgloss.Render can degrade performance for long messages due to
-	// it's wrapping logic.
-	// We already know that the content is wrapped to the correct width in
-	// RawRender, so we can just apply the styles directly to each line.
-	//
-	// The split + per-line prefix loop is O(L); cache the result keyed
-	// by (width, focused, sectionsFingerprint) so steady-state Render
-	// becomes a pointer return. The sectionsFingerprint folds in the
-	// per-section srcHash/extra so that any sub-cache change
-	// invalidates this prefix cache without requiring an explicit
-	// drop. Bypass the cache while spinning (RawRender's spinner
-	// suffix changes every animation frame) or while a highlight
-	// range is active (selection drag).
+	// NOTE: Spinner frames and live selections are not part of the cache key.
 	useCache := !a.isSpinning() && !a.isHighlighted()
-	cappedWidth := cappedMessageWidth(width)
-	key := a.prefixCacheKey(cappedWidth)
+	var key uint64
 	if useCache {
+		key = a.prefixCacheKey(cappedMessageWidth(width))
 		if cached, ok := a.getCachedPrefixedRender(width, key); ok {
 			return cached
 		}
 	}
-	focused := a.sty.Messages.AssistantFocused.Render()
-	blurred := a.sty.Messages.AssistantBlurred.Render()
-	rendered := a.RawRender(width)
-	lines := strings.Split(rendered, "\n")
-	for i, line := range lines {
-		if a.focused {
-			lines[i] = focused + line
-		} else {
-			lines[i] = blurred + line
-		}
+	style := a.sty.Messages.AssistantBlurred
+	if a.focused {
+		style = a.sty.Messages.AssistantFocused
 	}
-	out := strings.Join(lines, "\n")
+	prefix := style.Render()
+	rendered := a.RawRender(width)
+	var buf strings.Builder
+	buf.Grow(len(rendered) + len(prefix)*countLines(rendered))
+	for line := range strings.SplitAfterSeq(rendered, "\n") {
+		buf.WriteString(prefix)
+		buf.WriteString(line)
+	}
+	out := buf.String()
 	if useCache {
 		a.setCachedPrefixedRender(out, width, key)
 	}
@@ -645,15 +620,9 @@ func (a *AssistantMessageItem) cachedError(width int) string {
 	return out
 }
 
-// renderThinking renders the thinking/reasoning content with footer.
-//
-// Slicing happens AFTER glamour rendering so fenced code blocks, list
-// continuations, and tables are not split mid-block — the same
-// boundary problem §4.4 of the design note flags. The bordered
-// ThinkingBox style is applied on top of the (already-windowed)
-// lines so the visual box matches what the user sees today.
+// NOTE: Window after Markdown layout so a cut never changes block parsing.
 func (a *AssistantMessageItem) renderThinking(thinking string, width int) string {
-	contentWidth := width - thinkingBoxIndent
+	contentWidth := max(1, width-a.sty.Messages.ThinkingBox.GetPaddingLeft())
 	renderer := common.QuietMarkdownRenderer(a.sty, contentWidth)
 	var rendered string
 	if a.message.IsFinished() {
@@ -696,13 +665,12 @@ func (a *AssistantMessageItem) renderThinking(thinking string, width int) string
 		lines = strings.Split(rendered, "\n")
 	}
 
-	thinkingStyle := a.sty.Messages.ThinkingBox.Width(width)
-	result := thinkingStyle.Render(strings.Join(lines, "\n"))
+	result := a.renderThinkingRows(lines, width, contentWidth)
 	a.thinkingBoxHeight = lipgloss.Height(result)
 
 	var footer string
-	// if thinking is done add the thought for footer
 	if !a.message.IsThinking() || len(a.message.ToolCalls()) > 0 {
+		a.thinkingRows = nil
 		duration := a.message.ThinkingDuration()
 		if duration.String() != "0s" {
 			footer = a.sty.Messages.ThinkingFooterTitle.Render("Thought · ") +
@@ -715,6 +683,35 @@ func (a *AssistantMessageItem) renderThinking(thinking string, width int) string
 	}
 
 	return result
+}
+
+// NOTE: Key by styled text, not position, so a sliding tail reuses its rows.
+func (a *AssistantMessageItem) renderThinkingRows(lines []string, width, contentWidth int) string {
+	if a.thinkingSec.width != width {
+		a.thinkingRows = nil
+	}
+	base := list.ToStyle(a.sty.Messages.ThinkingBox)
+	indent := strings.Repeat(" ", max(0, width-contentWidth))
+	rows := make(map[string]string, len(lines))
+	for i, line := range lines {
+		row, ok := a.thinkingRows[line]
+		if !ok {
+			row, ok = rows[line]
+		}
+		if !ok {
+			// NOTE: Glamour already wraps prose, but hints and code can overflow.
+			text := line
+			if ansi.StringWidth(text) > contentWidth {
+				text = ansi.Wrap(text, contentWidth, "")
+				text = strings.ReplaceAll(text, "\n", "\n"+indent)
+			}
+			row = common.RenderSurface(width, countLines(text), base, indent+text)
+		}
+		rows[line] = row
+		lines[i] = row
+	}
+	a.thinkingRows = rows
+	return strings.Join(lines, "\n")
 }
 
 // renderMarkdown renders content as markdown. F8 routes the prose
@@ -822,6 +819,7 @@ func (a *AssistantMessageItem) Finished() bool {
 func (a *AssistantMessageItem) clearCache() {
 	a.cachedMessageItem.clearCache()
 	a.thinkingSec.reset()
+	a.thinkingRows = nil
 	a.contentSec.reset()
 	a.errorSec.reset()
 	a.reply.Reset()

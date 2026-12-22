@@ -7,6 +7,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -230,6 +231,86 @@ func TestThinkingWindow_TailWindowed(t *testing.T) {
 	require.Equal(t, fullTail, tailTail,
 		"tail-windowed render's last %d lines must byte-equal the unwindowed render's last %d lines (true tail -K relationship)",
 		K, K)
+}
+
+func TestThinkingWindow_StreamingTail(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := NewAssistantMessageItem(&sty, thinkingMessageWithLines("tail", 120)).(*AssistantMessageItem)
+	require.True(t, item.ToggleExpanded())
+	const width = 82
+	before := item.cachedThinking(width)
+	require.Contains(t, ansi.Strip(before), "ln30 ")
+
+	msg := thinkingMessageWithLines("tail", 160)
+	item.SetMessage(msg)
+	after := item.cachedThinking(width)
+	require.NotContains(t, ansi.Strip(after), "ln30 ")
+	require.Contains(t, ansi.Strip(after), "ln160 ")
+	require.NotEmpty(t, item.thinkingRows)
+	require.LessOrEqual(t, len(item.thinkingRows), maxExpandedThinkingTailLines+2)
+
+	// NOTE: Keep the same Markdown seams when comparing cold and cached rows.
+	item.thinkingRows = nil
+	require.Equal(t, after, item.renderThinking(msg.ReasoningContent().Thinking, width))
+	require.True(t, item.ToggleExpanded())
+	require.Contains(t, ansi.Strip(item.cachedThinking(width)), "ln1 ")
+
+	msg.AppendContent("Answer")
+	item.SetMessage(msg)
+	item.cachedThinking(width)
+	require.Empty(t, item.thinkingRows)
+}
+
+func TestThinkingWindow_StreamingStyleAndWidth(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	const start = "**中文** mixed\n\nNext"
+	item := NewAssistantMessageItem(&sty, thinkingMessage("live", start, "")).(*AssistantMessageItem)
+	require.True(t, item.ToggleExpanded())
+	item.cachedThinking(40)
+	item.SetMessage(thinkingMessage("live", start+" paragraph", ""))
+	for _, width := range []int{40, 22} {
+		out := item.cachedThinking(width)
+		require.Contains(t, ansi.Strip(out), "Next paragraph")
+		require.True(t, strings.HasPrefix(ansi.Strip(out), "  中文 mixed"))
+		for line := range strings.SplitSeq(out, "\n") {
+			require.Equal(t, width, ansi.StringWidth(line))
+		}
+		buf := uv.NewScreenBuffer(width, item.thinkingBoxHeight)
+		uv.NewStyledString(out).Draw(&buf, buf.Bounds())
+		require.NotZero(t, buf.CellAt(2, 0).Style.Attrs&uv.AttrBold)
+		for y := range item.thinkingBoxHeight {
+			for x := range width {
+				if cell := buf.CellAt(x, y); cell.Width > 0 {
+					require.NotNil(t, cell.Style.Bg, "missing background at %d,%d", x, y)
+				}
+			}
+		}
+	}
+
+	sty.Messages.ThinkingBox = sty.Messages.ThinkingBox.PaddingLeft(4)
+	ClearItemCaches([]MessageItem{item})
+	require.Empty(t, item.thinkingRows)
+	require.True(t, strings.HasPrefix(ansi.Strip(item.cachedThinking(22)), "    中文 mixed"))
+}
+
+func TestThinkingWindow_NarrowHintWraps(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := NewAssistantMessageItem(&sty, thinkingMessageWithLines("hint", 10)).(*AssistantMessageItem)
+	const width = 20
+	out := item.cachedThinking(width)
+	require.Greater(t, item.thinkingBoxHeight, 1)
+	require.Equal(t, countLines(out), item.thinkingBoxHeight)
+	require.Contains(t, strings.Join(strings.Fields(ansi.Strip(out)), " "), "[click or space to expand]")
+	for line := range strings.SplitSeq(out, "\n") {
+		require.Equal(t, width, ansi.StringWidth(line))
+		require.True(t, strings.HasPrefix(ansi.Strip(line), "  "))
+	}
 }
 
 // TestThinkingWindow_PromoteToFull verifies the cycle continues from

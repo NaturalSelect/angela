@@ -15,7 +15,8 @@ import {
 } from 'lucide-react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { Item, Press, Send, View } from './protocol'
+import { chatKeyAction } from './keyboard'
+import type { Item, Send, View } from './protocol'
 
 const toolStates = {
   success: [Check, 'Done'],
@@ -74,35 +75,93 @@ const Message = memo(function Message({ item, selected }: { item: Item; selected
   )
 })
 
-export function Chat({ view, send, press, modal }: { view: View; send: Send; press: Press; modal: boolean }) {
-  const { viewport, screen, history } = view
+export function useChatNavigation(view: View, send: Send) {
+  const { screen, viewport } = view
   const log = useRef<HTMLDivElement>(null)
+  const [terminal, setTerminal] = useState(false)
+  const navigating = useRef(false)
+  useLayoutEffect(() => {
+    setTerminal(false)
+  }, [screen.session_id, screen.history_cursor])
+  useLayoutEffect(() => {
+    navigating.current = false
+  }, [screen.session_id, screen.history_cursor, screen.focus, view.inputSeq, viewport.selected])
+
+  function showTerminal() {
+    if (view.history) setTerminal(true)
+    navigating.current = true
+  }
+
+  function selectionVisible() {
+    const el = log.current!
+    const selected = el.querySelector<HTMLElement>('[aria-current=true]')
+    if (!selected || selected.dataset.id !== viewport.selected) {
+      if (view.history) setTerminal(true)
+      return false
+    }
+    const row = selected.getBoundingClientRect()
+    const bounds = el.getBoundingClientRect()
+    if (row.bottom > bounds.top && row.top < bounds.bottom) return true
+    selected.scrollIntoView({ block: 'nearest' })
+    return false
+  }
+
+  const route: Send = (input) => {
+    if (input.kind === 'wheel') showTerminal()
+    if (screen.focus === 'chat') {
+      const action = chatKeyAction(input)
+      if (action === 'navigate') showTerminal()
+      if (action === 'selection' && (navigating.current || !selectionVisible())) return
+    }
+    send(input)
+  }
+
+  function latest() {
+    setTerminal(false)
+    if (!view.history || terminal || screen.focus === 'chat') {
+      navigating.current = true
+      send({ kind: 'key', payload: { key: 'end', ctrl: true } })
+    }
+  }
+
+  return { log, terminal, send: route, latest }
+}
+
+export function Chat({
+  view,
+  navigation,
+  modal,
+}: {
+  view: View
+  navigation: ReturnType<typeof useChatNavigation>
+  modal: boolean
+}) {
+  const { viewport, screen, history } = view
+  const { log, terminal, send } = navigation
   const lastWheel = useRef(0)
   const lastTop = useRef(0)
-  const [terminal, setTerminal] = useState(false)
   const [following, setFollowing] = useState(true)
   const anchor = useRef<{ node: Element; top: number } | null>(null)
   const local = !!history && !terminal
   const items = local && history.items ? history.items : viewport.items
-  const follow = local || viewport.follow
   const selected = screen.focus === 'chat' ? viewport.selected : undefined
+  const follow = local || (viewport.follow && (!terminal || !selected || selected === items.at(-1)?.id))
   const messages = useMemo(
     () => items.map((item) => <Message key={item.id} item={item} selected={selected === item.id} />),
     [items, selected],
   )
 
   function wheel(button: 'up' | 'down') {
-    if (history) setTerminal(true)
     send({
       kind: 'wheel',
       payload: { x: Math.floor(screen.width / 2), y: Math.floor(screen.height / 2), button },
     })
   }
   function latest() {
-    setTerminal(false)
+    anchor.current = null
     setFollowing(true)
     log.current!.scrollTop = log.current!.scrollHeight
-    if (!local || screen.focus === 'chat') press('end', { ctrl: true })
+    navigation.latest()
   }
   function rememberPosition() {
     const el = log.current!

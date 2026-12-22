@@ -6,6 +6,8 @@ on:
     paths: &client-paths
       - web/**
       - internal/remote/**
+      - internal/ui/chat/remote.go
+      - internal/ui/model/remote*.go
       - docs/assets/angela.png
       - go.mod
       - go.sum

@@ -15,7 +15,7 @@ import {
   Unplug,
   X,
 } from 'lucide-react'
-import { Chat } from './Chat'
+import { Chat, useChatNavigation } from './Chat'
 import { Composer } from './Composer'
 import type { Input, Panel, Press, Screen, Send, View } from './protocol'
 
@@ -421,7 +421,8 @@ export function Workspace({
 }) {
   const { screen, panel } = view
   const modal = !!panel.id && screen.focus !== 'chat'
-  const keys = usePanelKeys(view, send)
+  const navigation = useChatNavigation(view, send)
+  const keys = usePanelKeys(view, navigation.send)
   const press = useCallback<Press>(
     (key, mods) => keys.send({ kind: 'key', payload: { key, ...mods } }),
     [keys.send],
@@ -451,8 +452,7 @@ export function Workspace({
         <Chat
           key={`${screen.session_id}:${screen.history_cursor ?? ''}`}
           view={view}
-          send={send}
-          press={press}
+          navigation={navigation}
           modal={modal}
         />
         <div className={modal ? 'overlay' : 'dock'}>

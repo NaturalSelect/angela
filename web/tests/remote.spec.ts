@@ -79,6 +79,38 @@ test('viewport deltas are ordered, evict invisible content and require a fresh s
   expect(() => project(paused, { seq: 11, kind: 'key', payload: snapshot })).toThrow()
 })
 
+test('tail patches update shared messages without replacing pagination or adding unknown IDs', () => {
+  const running = { id: 'agent', role: 'tool', status: 'running' }
+  const latest = { id: 'latest', role: 'assistant', text: 'Latest' }
+  const initial = project(undefined, {
+    seq: 1,
+    kind: 'snapshot',
+    payload: {
+      ...snapshot,
+      screen: { ...screen, page: 'chat', session_id: 's', history_cursor: 'sub' },
+      history: {
+        mode: 'tail',
+        cursor: 'sub',
+        ids: ['agent', 'latest'],
+        items: [running, latest],
+        next_cursor: 'first',
+      },
+    },
+  })
+  const done = { ...running, status: 'success' }
+  const tail = { mode: 'tail' as const, cursor: 'sub', ids: ['latest'], items: [done, { ...done, id: 'unknown' }] }
+  const shifted = project(initial, { seq: 2, kind: 'result', payload: { history: tail } })
+  expect(shifted.view?.history?.items).toEqual([done, latest])
+  expect(initial.view?.history?.items).toEqual([running, latest])
+  const retried = project(shifted, {
+    seq: 3,
+    kind: 'result',
+    payload: { history: { ...tail, items: [latest], next_cursor: 'replacement' } },
+  })
+  expect(retried.view?.history?.next).toBe('first')
+  expect(retried.view?.history?.items).toEqual([done, latest])
+})
+
 test('mobile pairing screen keeps invalid links offline', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 700 })
   const sockets: string[] = []
@@ -831,6 +863,68 @@ test('mobile panels keep the current row visible and bind Sandbox controls to th
     await expect(actions).toBeEnabled()
     await expect.poll(() => log.evaluate((node) => node.scrollTop)).toBe(200)
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
+  } finally {
+    stop()
+  }
+})
+
+test('chat navigation reveals the terminal selection before opening it', async ({ page, context }) => {
+  await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+  await openClient(page)
+  const { next, publish, stop } = startHost()
+  try {
+    await pair(page, Buffer.from(await next(), 'base64'), next)
+    const cursor = 'chat-navigation'
+    const item = (id: string) => ({ id, role: 'tool', tool: id, status: 'success' })
+    const viewport = (selected: string) => ({
+      follow: false,
+      selected,
+      offset: 0,
+      ids: [selected],
+      items: [item(selected)],
+    })
+    publish('snapshot', {
+      ...snapshot,
+      screen: { ...screen, page: 'chat', session_id: 's', focus: 'chat', history_cursor: cursor },
+      viewport: viewport('outside'),
+    })
+    expect(await next()).toEqual({ kind: 'history', payload: { history_cursor: cursor } })
+    publish('history', { history: { mode: 'tail', cursor, ids: ['recent'], items: [item('recent')] } })
+    const field = page.getByLabel('Terminal input')
+    const enter = page.getByRole('button', { name: 'Enter', exact: true })
+    const recent = page.locator('[data-id="recent"]')
+    const selected = page.locator('.messages [aria-current=true]')
+    await expect(recent).toBeInViewport()
+    await enter.click()
+    await expect(selected).toHaveAttribute('data-id', 'outside')
+    await expect(selected).toBeInViewport()
+    await field.press('PageUp')
+    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'pgup' } })
+    expect(await next()).toMatchObject({ kind: 'key_release', payload: { key: 'pgup' } })
+    publish('message', {
+      screen: { ...screen, page: 'chat', session_id: 's', focus: 'chat', history_cursor: cursor, busy: true },
+    })
+    await expect(page.getByText('Working', { exact: true })).toBeVisible()
+    await enter.click()
+    publish('key', { viewport: viewport('earlier') })
+    await expect(selected).toHaveAttribute('data-id', 'earlier')
+    await expect(selected).toBeInViewport()
+    await enter.click()
+    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'enter' } })
+    for (const physical of [true, false]) {
+      await page.getByTitle('Follow latest').click()
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'end', ctrl: true } })
+      await expect(recent).toBeInViewport()
+      if (physical) await field.press('PageUp')
+      else await page.getByRole('button', { name: /^pgup$/i }).click()
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'pgup' } })
+      if (physical) expect(await next()).toMatchObject({ kind: 'key_release', payload: { key: 'pgup' } })
+      const id = physical ? 'keyboard' : 'button'
+      publish('key', { viewport: viewport(id) })
+      await expect(selected).toHaveAttribute('data-id', id)
+      await expect(selected).toBeInViewport()
+      await expect(recent).toHaveCount(0)
+    }
   } finally {
     stop()
   }

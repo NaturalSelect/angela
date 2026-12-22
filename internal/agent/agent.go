@@ -936,6 +936,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	// turn will send for it — required both for providers with
 	// explicit cache breakpoints and ones (e.g. the OpenAI SDK) that
 	// cache purely on prefix identity with no breakpoints to anchor.
+	var promptNotices []string
 	for _, notice := range reminder.Collect(reminder.DefaultSources(), reminder.State{
 		IsSubAgent:           a.isSubAgent,
 		TurnsSinceTodos:      turnsSinceTodosCall(msgs),
@@ -953,18 +954,10 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 		RunningBackgroundAgents: runningBackground,
 	}) {
 		slog.Debug("Injecting system reminder", "source", notice.Source, "session_id", call.SessionID)
-		reminderMsg, createErr := a.messages.Create(ctx, call.SessionID, message.CreateMessageParams{
-			Role:  message.User,
-			Parts: []message.ContentPart{message.TextContent{Text: reminder.Wrap(notice.Text)}},
-		})
-		if createErr != nil {
-			return nil, fmt.Errorf("failed to persist system reminder: %w", createErr)
-		}
-		history = append(history, reminderMsg.ToAIMessage()...)
+		promptNotices = append(promptNotices, reminder.Wrap(notice.Text))
 	}
 
 	lastContext := message.LastPromptContext(msgs)
-	var promptNotices []string
 	if startsFromUser {
 		promptNotices, lastContext = call.PromptContext.AppendTo(promptNotices, lastContext)
 	}

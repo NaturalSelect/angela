@@ -194,7 +194,7 @@ func (m *UI) publishRemoteEvent(msg tea.Msg) {
 			return
 		}
 		r.chat.advanceFrame()
-		r.history.tail.advanceFrame()
+		r.history.advanceFrame()
 		e.Payload.Viewport = m.remoteViewport(false)
 		if e.Payload.Viewport == nil {
 			return

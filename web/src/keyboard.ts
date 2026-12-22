@@ -70,6 +70,18 @@ export function editingDraft({ screen, panel }: View) {
   return panel.id === 'completions' ? screen.focus === 'dialog' : !panel.id && screen.focus === 'editor'
 }
 
+export function chatKeyAction(input: Input) {
+  if (input.kind !== 'key' || input.payload.alt || input.payload.super) return
+  const key = input.payload.key.replace(/^kp/, '').toLowerCase()
+  if (input.payload.ctrl) {
+    if (key === 'j' || key === 'k' || key === 'down' || key === 'end') return 'navigate'
+    return
+  }
+  if (['up', 'down', 'pgup', 'pgdown', 'home', 'end', 'j', 'k', 'u', 'd', 'b', 'f', 'g'].includes(key))
+    return 'navigate'
+  if (['enter', 'space', ' ', 'c', 'y'].includes(key) || /^[1-9]$/.test(key)) return 'selection'
+}
+
 export function committedText(text: string, source: 'input' | 'composition'): Input {
   if (/[\p{Cc}]/u.test(text) || new TextEncoder().encode(text).length > 1024) {
     return { kind: 'paste', payload: { text } }

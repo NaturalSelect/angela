@@ -52,7 +52,14 @@ type Viewport = { follow: boolean; selected: string; offset: number; items: Item
 type ItemDelta = { ids: string[] | null; items?: Item[] }
 type HistoryPage = ItemDelta & { mode: 'tail' | 'older' | 'error'; cursor: string; next_cursor?: string }
 type History = { items?: Item[]; next?: string; status: 'loading' | 'ready' | 'error' }
-export type View = { screen: Screen; editor: Editor; panel: Panel; viewport: Viewport; history?: History }
+export type View = {
+  screen: Screen
+  editor: Editor
+  panel: Panel
+  viewport: Viewport
+  history?: History
+  inputSeq?: number
+}
 export type Projection = { seq: number; view: View | null }
 type RemoteEvent = {
   seq: number
@@ -70,31 +77,36 @@ type RemoteEvent = {
 function orderedItems(previous: Item[] = [], { ids, items }: ItemDelta) {
   const index = new Map(previous.map((item) => [item.id, item]))
   for (const item of items ?? []) index.set(item.id, item)
-  return (ids ?? []).map((id) => {
+  const ordered = (ids ?? []).map((id) => {
     const item = index.get(id)
     if (!item) throw new Error('Missing message')
     return item
   })
+  return { ordered, index }
 }
 
 function projectHistory(cursor: string, history: History, page?: HistoryPage): History {
   if (!page) return history
   if (page.mode === 'tail') {
     if (page.cursor !== cursor) return history
-    const tail = orderedItems(history.items, page)
+    const { ordered: tail, index } = orderedItems(history.items, page)
     if (!history.items) return { items: tail, next: page.next_cursor, status: 'ready' }
 
     // NOTE: The live window replaces the old suffix, including transient queued messages.
     const ids = new Set(page.ids)
     const start = history.items.findIndex((item) => ids.has(item.id))
-    const prefix = start < 0 ? [] : history.items.slice(0, start).filter((item) => item.status !== 'queued')
+    const prefix: Item[] = []
+    for (let i = 0; i < start; i++) {
+      const item = history.items[i]
+      if (item.status !== 'queued') prefix.push(index.get(item.id)!)
+    }
     return { ...history, items: prefix.concat(tail) }
   }
   if (page.cursor !== history.next || history.status === 'ready') return history
   if (page.mode === 'error') return { ...history, status: 'error' }
   if (!history.items) return history
   const seen = new Set(history.items.map((item) => item.id))
-  const older = orderedItems([], page).filter((item) => !seen.has(item.id))
+  const older = orderedItems([], page).ordered.filter((item) => !seen.has(item.id))
   return { items: older.concat(history.items), next: page.next_cursor, status: 'ready' }
 }
 
@@ -118,7 +130,7 @@ export function project(previous: Projection | undefined, event: RemoteEvent): P
   let viewport = session?.viewport
   if (payload.viewport) {
     const { follow, selected, offset } = payload.viewport
-    viewport = { follow, selected, offset, items: orderedItems(viewport?.items, payload.viewport) }
+    viewport = { follow, selected, offset, items: orderedItems(viewport?.items, payload.viewport).ordered }
   }
   if (!screen || !editor || !panel || !viewport) throw new Error('Incomplete snapshot')
   const cursor = screen.history_cursor
@@ -127,7 +139,9 @@ export function project(previous: Projection | undefined, event: RemoteEvent): P
     const prior = session?.screen.history_cursor === cursor ? session.history : undefined
     history = projectHistory(cursor, prior ?? { next: cursor, status: 'loading' }, payload.history)
   }
-  return { seq, view: { screen, editor, panel, viewport, history } }
+  // NOTE: A key at the scroll boundary can be acknowledged without a viewport delta.
+  const inputSeq = kind === 'key' || kind === 'wheel' ? seq : session?.inputSeq
+  return { seq, view: { screen, editor, panel, viewport, history, inputSeq } }
 }
 
 export type Modifiers = { ctrl?: boolean; alt?: boolean; shift?: boolean; super?: boolean }

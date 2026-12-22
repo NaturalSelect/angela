@@ -73,17 +73,19 @@ func (c *remoteChatCache) viewport(m *Chat, full bool) remote.Viewport {
 }
 
 const (
-	remoteHistoryLimit  = 40
-	remoteHistoryBudget = 256 << 10
+	remoteHistoryItemBudget = 32 << 10
+	remoteHistoryLimit      = 40
+	remoteHistoryBudget     = 256 << 10
 )
 
 // NOTE: Cursors belong to one peer, not to the shared transcript window.
 type remoteHistory struct {
-	sessionID string
-	cursor    string
-	tail      remoteChatCache
-	ids       []string
-	length    int
+	sessionID  string
+	cursor     string
+	tail       remoteChatCache
+	unfinished remoteChatCache
+	ids        []string
+	length     int
 
 	// NOTE: The initial floor keeps local preloads out of live updates.
 	floor   chat.MessageItem
@@ -143,13 +145,13 @@ func (h *remoteHistory) failRequest() {
 }
 
 func (h *remoteHistory) completePage(page remoteHistoryPage, end int, hasOlder bool) {
-	if page.more || hasOlder {
-		if h.before != page.first || h.next == "" {
-			h.next = rand.Text()
+	// NOTE: A subscription retry refreshes the tail, not its paging boundary.
+	if !h.requestingTail() || h.tail.visible == nil {
+		if page.more || hasOlder {
+			h.before, h.next = page.first, rand.Text()
+		} else {
+			h.before, h.next = nil, ""
 		}
-		h.before = page.first
-	} else {
-		h.before, h.next = nil, ""
 	}
 	// NOTE: Keep private chat references out of the reply queue.
 	reply := page.History
@@ -161,7 +163,26 @@ func (h *remoteHistory) completePage(page remoteHistoryPage, end int, hasOlder b
 	} else {
 		reply.Mode = "older"
 	}
+	h.trackUnfinished(page.cache)
 	h.finishRequest(reply)
+}
+
+func (h *remoteHistory) trackUnfinished(page remoteChatCache) {
+	for item, stamp := range page.visible {
+		if item.Finished() {
+			delete(h.unfinished.visible, item)
+			continue
+		}
+		if h.unfinished.visible == nil {
+			h.unfinished.visible = make(map[chat.MessageItem]remoteChatStamp)
+		}
+		h.unfinished.visible[item] = stamp
+	}
+}
+
+func (h *remoteHistory) advanceFrame() {
+	h.tail.advanceFrame()
+	h.unfinished.advanceFrame()
 }
 
 func (m *UI) historyAvailable() bool {
@@ -209,7 +230,7 @@ func (m *Chat) remotePage(end int, previous remoteChatCache, floor chat.MessageI
 		stamp, seen := previous.visible[item]
 		var update remote.ChatItem
 		if !seen || stamp.version != item.Version() {
-			update = chat.RemoteItem(item, 32<<10)
+			update = chat.RemoteItem(item, remoteHistoryItemBudget)
 			if update.ID == "" {
 				continue
 			}
@@ -256,7 +277,7 @@ func (m *UI) fulfillRemoteHistory(err error) tea.Cmd {
 			return nil
 		}
 	}
-	page := m.chat.remotePage(end, remoteChatCache{}, nil)
+	page := m.chat.remotePage(end, remoteChatCache{}, h.floor)
 	older := m.transcript.hasOlder && !m.transcript.stale
 	if len(page.IDs) == 0 && older {
 		return m.readOlderMessages()
@@ -288,6 +309,7 @@ func (h *remoteHistory) updateTail(page remoteHistoryPage, end int) {
 		return
 	}
 	old := h.ids
+	h.trackUnfinished(page.cache)
 	h.tail, h.ids, h.length = page.cache, page.IDs, end
 	if len(page.Items) == 0 && slices.Equal(old, page.IDs) {
 		return
@@ -318,5 +340,29 @@ func (m *UI) projectRemoteHistory(screen *remote.Screen) *remote.History {
 func (h *remoteHistory) takeReply() *remote.History {
 	reply := h.reply
 	h.reply = nil
+	if reply != nil && reply.Mode != "tail" {
+		return reply
+	}
+	// NOTE: IDs describe the live suffix, but items can also patch its prefix.
+	for item, stamp := range h.unfinished.visible {
+		if item.Version() == stamp.version {
+			continue
+		}
+		update := chat.RemoteItem(item, remoteHistoryItemBudget)
+		if update.ID != stamp.id {
+			delete(h.unfinished.visible, item)
+			continue
+		}
+		if item.Finished() {
+			delete(h.unfinished.visible, item)
+		} else {
+			stamp.version = update.Version
+			h.unfinished.visible[item] = stamp
+		}
+		if reply == nil {
+			reply = &remote.History{Mode: "tail", Cursor: h.cursor, IDs: h.ids}
+		}
+		reply.Items = append(reply.Items, update)
+	}
 	return reply
 }

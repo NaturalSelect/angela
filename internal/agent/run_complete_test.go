@@ -201,6 +201,7 @@ func TestQueuedPromptWriteFailure(t *testing.T) {
 	t.Parallel()
 	failed := errors.New("write failed")
 	contextText := reminder.Wrap("context B")
+	const notice = "<agent-notification>background result</agent-notification>"
 	for _, tc := range []struct {
 		name, text string
 		handoff    bool
@@ -217,7 +218,10 @@ func TestQueuedPromptWriteFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			sa, env, resolved := newStreamTestAgent(t)
+			e := newNoticeAgentEnv(t)
+			sa, env := e.sa, e.env
+			model := newMockLanguageModel(t)
+			resolved := largeWindowAgent(model)
 			sess, err := env.sessions.Create(t.Context(), "session")
 			require.NoError(t, err)
 			inputs := []message.QueuedPrompt{
@@ -234,12 +238,17 @@ func TestQueuedPromptWriteFailure(t *testing.T) {
 				})
 			}
 			sa.messages = promptWriteProbe{Service: env.messages, text: tc.text, write: func(context.Context, string, message.CreateMessageParams) (message.Message, error) {
+				if tc.handoff {
+					require.False(t, e.inbox.Has(sess.ID), "the handoff must claim the notice before writing")
+				}
 				return message.Message{}, tc.err
 			}}
 			wantStored := []string{"A"}
 			call := SessionAgentCall{SessionID: sess.ID, Agent: resolved, Prompt: "A"}
 			if tc.handoff {
 				wantStored = nil
+				sa.reminders = []string{"standing reminder"}
+				require.True(t, e.inbox.Post(sess.ID, notice))
 				owner := sa.registerTurn(t.Context(), sess.ID)
 				defer owner.cancel()
 				handoff := sa.dequeueNext(t.Context(), call, owner, false)
@@ -250,28 +259,73 @@ func TestQueuedPromptWriteFailure(t *testing.T) {
 			}
 			require.ErrorIs(t, err, tc.err)
 			if tc.text == "C" {
-				wantStored = append(wantStored, "B")
+				wantStored = append(wantStored, reminder.Wrap(foldedPromptStatement), contextText, "B")
 				inputs = inputs[1:]
 			}
-			require.Equal(t, wantStored, storedUserPrompts(t, env, sess.ID))
-			msgs, err := env.messages.List(t.Context(), sess.ID)
-			require.NoError(t, err)
-			var notices []string
-			for _, msg := range msgs {
-				if msg.IsReminder() {
-					notices = append(notices, msg.Content().Text)
-				}
-			}
-			if tc.text == "C" {
-				require.Equal(t, []string{reminder.Wrap(foldedPromptStatement), contextText}, notices)
-			} else {
-				require.Empty(t, notices)
-			}
-			require.Equal(t, inputs, sa.TakeQueuedPrompts(sess.ID))
+			require.Equal(t, wantStored, e.userTexts(t, sess.ID))
+			taken := sa.TakeQueuedPrompts(sess.ID)
+			require.Equal(t, inputs, taken)
 			require.Empty(t, sa.TakeQueuedPrompts(sess.ID))
 			require.False(t, sa.IsSessionBusy(sess.ID))
+			if !tc.handoff {
+				return
+			}
+
+			require.True(t, e.inbox.Has(sess.ID), "a failed handoff must requeue the notice")
+			sa.messages = env.messages
+			var sent []string
+			model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+				sent = userTexts(call.Prompt)
+				return streamOf([]string{"done"}, fantasy.FinishReasonStop), nil
+			})
+			retry := taken[0]
+			_, err = sa.Run(t.Context(), SessionAgentCall{
+				SessionID:     sess.ID,
+				Agent:         resolved,
+				Prompt:        retry.Prompt,
+				Attachments:   retry.Attachments,
+				PromptContext: "context B",
+			})
+			require.NoError(t, err)
+			require.False(t, e.inbox.Has(sess.ID))
+			require.Len(t, sent, 4)
+			require.True(t, reminder.IsWrapped(sent[0]))
+			require.Contains(t, sent[0], "standing reminder")
+			require.Equal(t, []string{
+				contextText,
+				wrapNotices([]string{notice}),
+				message.PromptWithTextAttachments("B", retry.Attachments),
+			}, sent[1:])
+			history, err := env.messages.List(t.Context(), sess.ID)
+			require.NoError(t, err)
+			replay, _ := sa.preparePrompt(history, true)
+			require.Equal(t, sent, userTexts(replay))
 		})
 	}
+}
+
+func TestQueuedPromptTakeBeforeHandoffWrite(t *testing.T) {
+	t.Parallel()
+	e := newNoticeAgentEnv(t)
+	e.sa.reminders = []string{"standing reminder"}
+	sess, err := e.env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	e.sa.enqueueCall(SessionAgentCall{
+		SessionID:     sess.ID,
+		Agent:         largeWindowAgent(newMockLanguageModel(t)),
+		Prompt:        "B",
+		PromptContext: "context B",
+	})
+	owner := e.sa.registerTurn(t.Context(), sess.ID)
+	defer owner.cancel()
+	handoff := e.sa.dequeueNext(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "A"}, owner, false)
+	require.NotNil(t, handoff)
+	require.Equal(t, []message.QueuedPrompt{{Prompt: "B"}}, e.sa.TakeQueuedPrompts(sess.ID))
+
+	_, err = e.sa.runDequeued(t.Context(), handoff)
+	require.NoError(t, err)
+	require.Empty(t, e.userTexts(t, sess.ID))
+	require.False(t, e.sa.IsSessionBusy(sess.ID))
 }
 
 func TestQueuedPromptCancelDuringFold(t *testing.T) {

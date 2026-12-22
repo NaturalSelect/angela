@@ -10,8 +10,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	agenttools "github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/reminder"
 	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/session"
@@ -302,6 +304,88 @@ func TestRemoteHistoryPagesAndLiveTail(t *testing.T) {
 		require.Len(t, update.Items, 1)
 		require.Equal(t, text, update.Items[0].Text)
 	}
+}
+
+func TestRemoteHistoryUpdatesSharedItemsOutsideTail(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	m.state, m.session = uiChat, &session.Session{ID: "s1"}
+	agent := backgroundAgentItem(t, m, "launch", "call", bgAgentID)
+	question := chat.NewPendingSideQuestionItem(m.com.Styles, "question")
+	m.chat.SetMessages(question, agent)
+	m.chat.AppendMessages(testItems("m", remoteHistoryLimit-1)...)
+	m.updateLayoutAndSize()
+	r := startControl(t, m)
+	tail := r.history(r.attach().Screen.HistoryCursor)
+	require.Equal(t, agent.ID(), tail.IDs[0])
+	require.Equal(t, "running", tail.Items[0].Status)
+	require.NotContains(t, tail.IDs, question.ID())
+	m.chat.AppendMessages(testItems("new", 1)...)
+	m.Update(plainMsg{})
+	shifted := r.receive("result").History
+	require.NotContains(t, shifted.IDs, agent.ID())
+
+	m.Update(pubsub.Event[message.Message]{
+		Type:    pubsub.CreatedEvent,
+		Payload: noticeMessage("notice", endedNotice(bgAgentID, agenttools.BackgroundAgentCompleted)),
+	})
+	change := r.receive("message")
+	require.NotNil(t, change.History)
+	require.Equal(t, tail.Cursor, change.History.Cursor)
+	require.Equal(t, "tail", change.History.Mode)
+	require.Equal(t, shifted.IDs, change.History.IDs)
+	require.Empty(t, change.History.NextCursor)
+	require.Len(t, change.History.Items, 1)
+	require.Equal(t, agent.ID(), change.History.Items[0].ID)
+	require.Equal(t, "success", change.History.Items[0].Status)
+	require.Nil(t, r.key("b").History)
+
+	older := r.history(tail.NextCursor)
+	require.Equal(t, []string{question.ID()}, older.IDs)
+	require.Equal(t, "running", older.Items[0].Status)
+	m.Update(sideQuestionAnsweredMsg{sessionID: "s1", pendingID: question.ID(), answer: "resolved"})
+	answer := r.receive("result").History
+	require.NotNil(t, answer)
+	require.Equal(t, tail.Cursor, answer.Cursor)
+	require.Equal(t, shifted.IDs, answer.IDs)
+	require.Len(t, answer.Items, 1)
+	require.Equal(t, question.ID(), answer.Items[0].ID)
+	require.Equal(t, "question\nresolved", answer.Items[0].Text)
+	require.Nil(t, r.key("c").History)
+}
+
+func TestRemoteHistorySubscriptionRetryPreservesBoundary(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	m.state, m.session = uiChat, &session.Session{ID: "s1"}
+	m.chat.SetMessages(testItems("m", remoteHistoryLimit+1)...)
+	m.updateLayoutAndSize()
+	r := startControl(t, m)
+	cursor := r.attach().Screen.HistoryCursor
+	r.apply(historyRequest(cursor))
+	m.chat.AppendMessages(testItems("new", 1)...)
+	m.Update(plainMsg{})
+	r.apply(historyRequest(cursor))
+	first := r.receive("result").History
+	delta := r.receive("result").History
+	retry := r.receive("result").History
+	require.NotEmpty(t, first.NextCursor)
+	require.NotEqual(t, first.IDs, delta.IDs)
+	require.Equal(t, delta.IDs, retry.IDs)
+	require.Equal(t, first.NextCursor, retry.NextCursor)
+	require.Equal(t, []string{"m-0"}, r.history(first.NextCursor).IDs)
+}
+
+func TestRemoteHistorySubscriptionRetryAfterLocalPreload(t *testing.T) {
+	m, _ := remoteWindow(t)
+	m.chat.SetMessages(testItems("m", 2)...)
+	m.updateLayoutAndSize()
+	r := startControl(t, m)
+	first := r.history(r.attach().Screen.HistoryCursor)
+	m.chat.PrependMessages(testItems("old", 1)...)
+	m.transcript.hasOlder = false
+	require.Equal(t, first, r.history(first.Cursor))
+	require.Equal(t, []string{"old-0"}, r.history(first.NextCursor).IDs)
 }
 
 func TestRemoteHistoryScope(t *testing.T) {

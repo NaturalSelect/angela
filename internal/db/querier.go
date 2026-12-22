@@ -55,6 +55,8 @@ type Querier interface {
 	ListSessionActivity(ctx context.Context) ([]ListSessionActivityRow, error)
 	ListSessionMaskings(ctx context.Context, sessionID string) ([]SessionMasking, error)
 	ListSessionReadFiles(ctx context.Context, sessionID string) ([]ReadFile, error)
+	// NOTE: Split ranges let SQLite seek by ID within the cursor's second.
+	ListSessionSummaries(ctx context.Context, arg ListSessionSummariesParams) ([]ListSessionSummariesRow, error)
 	ListSessions(ctx context.Context) ([]Session, error)
 	ListSessionsAfter(ctx context.Context, arg ListSessionsAfterParams) ([]Session, error)
 	ListSessionsHead(ctx context.Context, lim int64) ([]Session, error)

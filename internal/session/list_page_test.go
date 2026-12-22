@@ -164,6 +164,55 @@ func TestListPageContinuesAfterTheCursorSessionIsDeleted(t *testing.T) {
 	require.Equal(t, []string{"b", "a"}, pageIDs(next))
 }
 
+func TestListSummaryPageOrdersRootSessionsWithoutDecodingState(t *testing.T) {
+	t.Parallel()
+
+	svc, conn := newPagingService(t)
+	insertSessionAt(t, conn, "b", 10)
+	insertSessionAt(t, conn, "a", 10)
+	insertSessionAt(t, conn, "new", 99)
+	insertSessionAt(t, conn, "mid", 5)
+	// NOTE: Neither cursor range may count children toward the page limit.
+	_, err := conn.ExecContext(t.Context(), `INSERT INTO sessions
+		(id, parent_session_id, title, updated_at, created_at, active_agent, todos) VALUES
+		('ab', 'new', 'Child', 10, 10, NULL, NULL),
+		('child', 'new', 'Child', 9, 9, NULL, NULL),
+		('old', NULL, 'Older session', 1, 1, '{', '[')`)
+	require.NoError(t, err)
+
+	first, err := svc.ListSummaryPage(t.Context(), PageCursor{}, 2)
+	require.NoError(t, err)
+	require.Equal(t, []Summary{
+		{ID: "new", Title: "new", UpdatedAt: 99},
+		{ID: "a", Title: "a", UpdatedAt: 10},
+	}, first.Sessions)
+	require.Equal(t, PageCursor{UpdatedAt: 10, ID: "a"}, first.Next)
+
+	last, err := svc.ListSummaryPage(t.Context(), first.Next, 3)
+	require.NoError(t, err)
+	require.Equal(t, []Summary{
+		{ID: "b", Title: "b", UpdatedAt: 10},
+		{ID: "mid", Title: "mid", UpdatedAt: 5},
+		{ID: "old", Title: "Older session", UpdatedAt: 1},
+	}, last.Sessions)
+	require.Zero(t, last.Next, "an exact final page has no cursor")
+
+	empty, err := svc.ListSummaryPage(t.Context(), PageCursor{UpdatedAt: 1, ID: "old"}, 2)
+	require.NoError(t, err)
+	require.Empty(t, empty.Sessions)
+	require.Zero(t, empty.Next)
+}
+
+func TestListSummaryPageRejectsANonPositiveLimit(t *testing.T) {
+	t.Parallel()
+
+	svc, _ := newPagingService(t)
+	for _, limit := range []int{0, -1} {
+		_, err := svc.ListSummaryPage(t.Context(), PageCursor{}, limit)
+		require.Error(t, err, "limit %d", limit)
+	}
+}
+
 func TestListPageRejectsANonPositiveLimit(t *testing.T) {
 	t.Parallel()
 

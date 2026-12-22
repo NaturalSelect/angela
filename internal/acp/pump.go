@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 
 	"github.com/NaturalSelect/angela/internal/acp/protocol"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
@@ -27,6 +28,7 @@ type pump struct {
 	ws         Workspace
 	client     protocol.Client
 	reg        *registry
+	catalog    *commandCatalog
 	cwd        string
 	elicitForm bool
 	compaction bool
@@ -36,20 +38,26 @@ type pump struct {
 }
 
 // startPump returns a channel that closes once the event stream has ended.
-func startPump(ctx context.Context, ws Workspace, c protocol.Client, reg *registry, completions <-chan turnEnd, cwd string, elicitForm, compaction bool) <-chan struct{} {
+func (a *Agent) startPump(elicitForm bool) <-chan struct{} {
 	p := &pump{
-		ws:         ws,
-		client:     c,
-		reg:        reg,
-		cwd:        cwd,
+		ws:         a.ws,
+		client:     a.client,
+		reg:        a.reg,
+		catalog:    a.catalog,
+		cwd:        a.cwd,
 		elicitForm: elicitForm,
-		compaction: compaction,
+		compaction: a.compaction.Load(),
 		rootOf:     make(map[string]string),
 	}
-	events := ws.Events(ctx)
+	ctx, cancel := context.WithCancel(a.ctx)
+	events := p.ws.Events(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		var commands sync.WaitGroup
+		commands.Go(func() { p.catalog.advertiseChanges(ctx, p.client, p.reg) })
+		defer commands.Wait()
+		defer cancel()
 		for {
 			select {
 			case ev, ok := <-events:
@@ -57,7 +65,7 @@ func startPump(ctx context.Context, ws Workspace, c protocol.Client, reg *regist
 					return
 				}
 				p.handle(ctx, ev.Payload)
-			case end := <-completions:
+			case end := <-a.completions:
 				p.onRunComplete(ctx, end)
 			case <-ctx.Done():
 				return
@@ -81,12 +89,15 @@ func (p *pump) handle(ctx context.Context, payload any) {
 		p.onQuestion(ctx, e.Payload)
 	case pubsub.Event[question.Notification]:
 		p.questions.dismissed(e.Payload.BatchID)
+	case pubsub.Event[notify.RunComplete]:
+		p.onChildComplete(ctx, e.Payload)
 	case pubsub.Event[notify.Notification]:
 		p.onNotice(ctx, e.Payload)
 	case pubsub.Event[mcp.Event]:
-		p.onMCP(ctx, e.Payload)
+		p.onMCP(e.Payload)
 	case pubsub.Event[skills.Event]:
-		p.onSkills(ctx)
+		p.reg.invalidateAgents()
+		p.catalog.invalidateLocal()
 	}
 }
 
@@ -95,21 +106,11 @@ func (p *pump) handle(ctx context.Context, payload any) {
 // separate event, so the state change covers that too.
 //
 // NOTE: Tool and resource changes do not affect the list.
-func (p *pump) onMCP(ctx context.Context, e mcp.Event) {
+func (p *pump) onMCP(e mcp.Event) {
 	if e.Type != mcp.EventStateChanged && e.Type != mcp.EventPromptsListChanged {
 		return
 	}
-	for _, s := range p.reg.all() {
-		refreshCommands(ctx, p.client, s, commandsOf(ctx, p.ws))
-	}
-}
-
-// onSkills re-sends the command list after the skill set changes, so a
-// reload shows up in the editor's slash menu.
-func (p *pump) onSkills(ctx context.Context) {
-	for _, s := range p.reg.all() {
-		refreshCommands(ctx, p.client, s, commandsOf(ctx, p.ws))
-	}
+	p.catalog.invalidatePrompts()
 }
 
 func (p *pump) send(ctx context.Context, sessionID string, u protocol.SessionUpdate) {
@@ -135,6 +136,11 @@ func (p *pump) onMessage(ctx context.Context, e pubsub.Event[message.Message]) {
 	s, ok := p.route(ctx, m.SessionID)
 	if !ok {
 		return
+	}
+	if m.SessionID != s.id {
+		if _, seen := s.history(m.SessionID).sent[m.ID]; !seen {
+			s.pendingChildren[m.SessionID] = struct{}{}
+		}
 	}
 	p.emit(ctx, s, m)
 }
@@ -193,7 +199,7 @@ func prefixToolCall(u protocol.SessionUpdate, childSessionID string) (protocol.S
 	}
 }
 
-func (p *pump) reconcile(ctx context.Context, s *liveSession, sessionID string) {
+func (p *pump) reconcile(ctx context.Context, s *liveSession, sessionID string) bool {
 	h := s.history(sessionID)
 	stable := true
 	err := h.walk(ctx, p.ws, func(m message.Message) error {
@@ -212,6 +218,7 @@ func (p *pump) reconcile(ctx context.Context, s *liveSession, sessionID string) 
 	if err != nil {
 		slog.Warn("Failed to list messages for reconcile", "session_id", sessionID, "error", err)
 	}
+	return err == nil && stable
 }
 
 // onRunComplete sends whatever the editor missed and only then wakes the
@@ -226,20 +233,33 @@ func (p *pump) onRunComplete(ctx context.Context, end turnEnd) {
 		return
 	}
 	p.reconcile(ctx, s, s.id)
-	for _, child := range p.childrenOf(s.id) {
-		p.reconcile(ctx, s, child)
+	for child := range s.pendingChildren {
+		// NOTE: A child that finishes during this read still owes a final scan.
+		busy := p.ws.AgentIsSessionBusy(child)
+		if p.reconcile(ctx, s, child) && !busy {
+			delete(s.pendingChildren, child)
+		}
 	}
 	t.deliver(end)
 }
 
-func (p *pump) childrenOf(rootID string) []string {
-	var children []string
-	for id, root := range p.rootOf {
-		if root == rootID && id != rootID {
-			children = append(children, id)
+// NOTE: Background children can finish after the parent prompt returns.
+func (p *pump) onChildComplete(ctx context.Context, end notify.RunComplete) {
+	id := end.SessionID
+	s, ok := p.route(ctx, id)
+	if !ok || s.id == id {
+		return
+	}
+	if _, pending := s.pendingChildren[id]; !pending {
+		if _, seen := s.history(id).sent[end.MessageID]; seen || end.MessageID == "" {
+			return
 		}
 	}
-	return children
+	if p.reconcile(ctx, s, id) {
+		delete(s.pendingChildren, id)
+	} else {
+		s.pendingChildren[id] = struct{}{}
+	}
 }
 
 // route finds the registered session an event belongs to, walking up from
@@ -248,14 +268,27 @@ func (p *pump) route(ctx context.Context, sessionID string) (*liveSession, bool)
 	if s, ok := p.reg.get(sessionID); ok {
 		return s, true
 	}
-	root, ok := p.rootOf[sessionID]
+	root, cached := p.rootOf[sessionID]
+	if !cached {
+		root = p.findRoot(ctx, sessionID)
+		if root == "" || root == sessionID {
+			return nil, false
+		}
+	}
+	s, ok := p.reg.get(root)
 	if !ok {
-		if root = p.findRoot(ctx, sessionID); root == "" {
+		return nil, false
+	}
+	if s.histories[sessionID] == nil {
+		// NOTE: Do not replay a previous registration's child on a late event.
+		if cached && !p.ws.AgentIsSessionBusy(sessionID) {
 			return nil, false
 		}
 		p.rootOf[sessionID] = root
+		s.history(sessionID)
+		s.pendingChildren[sessionID] = struct{}{}
 	}
-	return p.reg.get(root)
+	return s, true
 }
 
 // findRoot returns "" when the chain cannot be followed. Failures are not
@@ -271,6 +304,9 @@ func (p *pump) findRoot(ctx context.Context, sessionID string) string {
 			return sess.ID
 		}
 		id = sess.ParentSessionID
+		if _, ok := p.reg.get(id); ok {
+			return id
+		}
 	}
 	return ""
 }
@@ -280,14 +316,20 @@ func (p *pump) findRoot(ctx context.Context, sessionID string) string {
 // repeats are filtered out.
 func (p *pump) onSession(ctx context.Context, e pubsub.Event[session.Session]) {
 	if e.Type == pubsub.DeletedEvent {
+		id := e.Payload.ID
+		if s, ok := p.reg.get(p.rootOf[id]); ok {
+			delete(s.pendingChildren, id)
+			delete(s.histories, id)
+		}
+		delete(p.rootOf, id)
 		return
 	}
 	s, ok := p.reg.get(e.Payload.ID)
 	if !ok {
 		return
 	}
-	active, _ := p.ws.AgentActive(ctx, s.id)
-	for _, u := range sessionStateUpdates(e.Payload, active) {
+	s.observeSelection(e.Payload.ActiveAgent)
+	for _, u := range sessionStateUpdates(e.Payload, s.activeAgent(ctx, p.ws)) {
 		if s.alreadySent(u) {
 			continue
 		}

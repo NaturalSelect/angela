@@ -16,11 +16,14 @@ import (
 	"github.com/NaturalSelect/angela/internal/acp/protocol"
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
+	"github.com/NaturalSelect/angela/internal/app"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/workspace"
 )
 
@@ -398,7 +401,11 @@ func TestListSessions(t *testing.T) {
 	t.Run("opens the project named by the request", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
-		h.ws.addSession(session.Session{ID: "x", Title: "Existing", UpdatedAt: 1700000000})
+		h.ws.listSessionSummaryPage = func(_ context.Context, after session.PageCursor, limit int) (session.SummaryPage, error) {
+			require.Zero(t, after)
+			require.Equal(t, 50, limit)
+			return session.SummaryPage{Sessions: []session.Summary{{ID: "x", Title: "Existing", UpdatedAt: 1700000000}}}, nil
+		}
 		resp, err := h.agent.ListSessions(t.Context(), protocol.ListSessionsRequest{Cwd: testCwd})
 		require.NoError(t, err)
 		require.Equal(t, []protocol.SessionInfo{{
@@ -409,36 +416,47 @@ func TestListSessions(t *testing.T) {
 	t.Run("pages chain through the cursor", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
-		const total = 120
-		for i := range total {
-			h.ws.addSession(session.Session{ID: fmt.Sprintf("s-%03d", i), UpdatedAt: int64(i)})
+		dir := t.TempDir()
+		conn, err := db.Connect(t.Context(), dir)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Release(dir)) })
+		ws := workspace.NewAppWorkspace(&app.App{Sessions: session.NewService(db.New(conn), conn)}, nil)
+		h.ws.listSessionSummaryPage = ws.ListSessionSummaryPage
+
+		// NOTE: Both page boundaries fall inside a single second.
+		for i := 119; i >= 0; i-- {
+			_, err := conn.ExecContext(t.Context(), `INSERT INTO sessions (id, title, updated_at, created_at)
+				VALUES (?, 'Existing', 10, 10)`, fmt.Sprintf("s-%03d", i))
+			require.NoError(t, err)
 		}
 
-		seen := make(map[string]bool)
-		cursor := ""
-		pages := 0
-		for {
-			resp, err := h.agent.ListSessions(t.Context(), protocol.ListSessionsRequest{Cwd: testCwd, Cursor: cursor})
+		req := protocol.ListSessionsRequest{Cwd: testCwd}
+		for page, size := range []int{50, 50, 20} {
+			resp, err := h.agent.ListSessions(t.Context(), req)
 			require.NoError(t, err)
-			pages++
-			for _, s := range resp.Sessions {
-				require.False(t, seen[s.SessionID], "repeated %s", s.SessionID)
-				seen[s.SessionID] = true
+			require.Len(t, resp.Sessions, size)
+			for i, s := range resp.Sessions {
+				require.Equal(t, fmt.Sprintf("s-%03d", page*50+i), s.SessionID)
 			}
-			if resp.NextCursor == "" {
-				break
+			if page < 2 {
+				last := resp.Sessions[size-1].SessionID
+				require.Equal(t, encodeCursor(10, last), resp.NextCursor)
+				require.NoError(t, ws.DeleteSession(t.Context(), last))
 			}
-			cursor = resp.NextCursor
+			req = protocol.ListSessionsRequest{Cursor: resp.NextCursor}
 		}
-		require.Len(t, seen, total)
-		require.Equal(t, 3, pages)
+		require.Empty(t, req.Cursor)
 	})
 
-	t.Run("bad cursor", func(t *testing.T) {
+	t.Run("query error", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
-		_, err := h.agent.ListSessions(t.Context(), protocol.ListSessionsRequest{Cwd: testCwd, Cursor: "!!!"})
-		requireCode(t, err, protocol.CodeInvalidParams)
+		h.ws.listSessionSummaryPage = func(context.Context, session.PageCursor, int) (session.SummaryPage, error) {
+			return session.SummaryPage{}, errors.New("query failed")
+		}
+		_, err := h.agent.ListSessions(t.Context(), protocol.ListSessionsRequest{Cwd: testCwd})
+		requireCode(t, err, protocol.CodeInternal)
+		require.ErrorContains(t, err, "list sessions: query failed")
 	})
 }
 
@@ -574,6 +592,85 @@ func TestCloseSession(t *testing.T) {
 		h := newHarness(t)
 		require.NoError(t, h.agent.CloseSession(t.Context(), protocol.CloseSessionRequest{SessionID: "x"}))
 	})
+}
+
+func TestActiveAgentReusedUntilSelectionOrConfigChanges(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := t.Context()
+	var lookups atomic.Int32
+	h.ws.onActive = func() { lookups.Add(1) }
+	h.ws.cfg = twoProviders()
+	h.ws.active = activeOn("openai", "gpt-5", providerModel("gpt-5", "GPT-5"))
+	h.ws.active.CatwalkCfg.ContextWindow = 1000
+	sess := session.Session{ID: "old", Title: "Old"}
+	h.ws.addSession(sess)
+	_, err := h.agent.ResumeSession(ctx, protocol.ResumeSessionRequest{SessionID: sess.ID, Cwd: testCwd})
+	require.NoError(t, err)
+	publish := func() { h.ws.publish(pubsub.Event[session.Session]{Type: pubsub.UpdatedEvent, Payload: sess}) }
+	for range 32 {
+		publish()
+	}
+	_, err = h.agent.Prompt(ctx, textPrompt(sess.ID, "hi"))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, lookups.Load())
+
+	h.ws.snapshot(func() {
+		h.ws.active = activeOn("anthropic", "sonnet", providerModel("sonnet", "Sonnet"))
+		h.ws.active.CatwalkCfg.ContextWindow = 2000
+	})
+	resp, err := h.agent.SetConfigOption(ctx, protocol.SetConfigOptionRequest{SessionID: sess.ID, ConfigID: optModel, Value: modelValue("anthropic", "sonnet")})
+	require.NoError(t, err)
+	require.Equal(t, modelValue("anthropic", "sonnet"), requireOption(t, resp.ConfigOptions, optModel).CurrentValue)
+	checkWindow := func(size int64) {
+		publish()
+		eventually(t, func() bool {
+			for _, u := range h.client.updates(sess.ID) {
+				if usage, ok := u.(protocol.UsageUpdate); ok && usage.Size == size {
+					return true
+				}
+			}
+			return false
+		})
+	}
+	checkWindow(2000)
+	require.EqualValues(t, 1, lookups.Load())
+	h.ws.snapshot(func() { h.ws.active.CatwalkCfg.ContextWindow = 3000 })
+	h.ws.publish(pubsub.Event[skills.Event]{})
+	checkWindow(3000)
+	h.ws.snapshot(func() { h.ws.active.CatwalkCfg.ContextWindow = 4000 })
+	sess.ActiveAgent.Agent = "different"
+	checkWindow(4000)
+	require.EqualValues(t, 3, lookups.Load())
+}
+
+func TestActiveAgentRetriesFailedResolution(t *testing.T) {
+	t.Parallel()
+	ws := newFakeWorkspace()
+	s := newLiveSession("session")
+	ws.activeErr = errors.New("model unavailable")
+	require.Zero(t, s.activeAgent(t.Context(), ws))
+	ws.activeErr = nil
+	ws.active.CatwalkCfg.SupportsImages = true
+	require.True(t, s.activeAgent(t.Context(), ws).CatwalkCfg.SupportsImages)
+}
+
+func TestActiveAgentInvalidationDuringResolution(t *testing.T) {
+	t.Parallel()
+	ws := newFakeWorkspace()
+	reg := newRegistry()
+	s := reg.add("session")
+	ws.active.AgentID = "old"
+	ws.onActive = func() {
+		ws.onActive = nil
+		ws.active.AgentID = "new"
+		reg.invalidateAgents()
+	}
+	s.activeAgent(t.Context(), ws)
+	require.Equal(t, "new", s.activeAgent(t.Context(), ws).AgentID)
+	ws.cfg = twoProviders()
+	ws.active.AgentID = "reloaded"
+	require.Equal(t, "reloaded", s.activeAgent(t.Context(), ws).AgentID)
 }
 
 func TestSetConfigOption(t *testing.T) {
@@ -960,6 +1057,7 @@ func TestCancel(t *testing.T) {
 		h := newHarness(t)
 		sid := h.newSession(t)
 
+		h.agent.reg.invalidateAgents()
 		inSetup := make(chan struct{})
 		release := make(chan struct{})
 		var once sync.Once

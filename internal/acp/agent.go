@@ -1,13 +1,11 @@
 package acp
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,6 +68,7 @@ type Agent struct {
 	client      protocol.Client
 	open        OpenWorkspace
 	reg         *registry
+	catalog     *commandCatalog
 	completions chan turnEnd
 
 	elicitForm      atomic.Bool
@@ -140,7 +139,8 @@ func (a *Agent) workspaceFor(cwd string) (Workspace, error) {
 		return nil, internalError("open workspace: %v", err)
 	}
 	a.ws, a.cwd = ws, cwd
-	a.pumpDone = startPump(a.ctx, ws, a.client, a.reg, a.completions, cwd, elicitation, a.compaction.Load())
+	a.catalog = newCommandCatalog(ws)
+	a.pumpDone = a.startPump(elicitation)
 	return ws, nil
 }
 
@@ -191,12 +191,14 @@ func (a *Agent) NewSession(ctx context.Context, req protocol.NewSessionRequest) 
 		return protocol.NewSessionResponse{}, internalError("create session: %v", err)
 	}
 	wait()
-	s := a.reg.add(sess.ID)
+	s := newLiveSession(sess.ID)
+	s.lastSelection = sess.ActiveAgent
+	a.reg.put(s)
 	return protocol.NewSessionResponse{
 		SessionID:     sess.ID,
-		ConfigOptions: a.configOptions(ctx, ws, sess.ID),
+		ConfigOptions: s.configOptions(ctx, ws),
 		AfterSent: func(ctx context.Context) {
-			openCommands(ctx, a.client, s, commandsOf(ctx, ws))
+			a.catalog.openCommands(ctx, a.client, s)
 		},
 	}, nil
 }
@@ -264,8 +266,8 @@ func (a *Agent) restoreSession(ctx context.Context, sessionID, cwd string, serve
 		return nil, internalError("%v", err)
 	}
 
-	active, _ := ws.AgentActive(ctx, sess.ID)
-	state := sessionStateUpdates(sess, active)
+	s.lastSelection = sess.ActiveAgent
+	state := sessionStateUpdates(sess, s.activeAgent(ctx, ws))
 	for _, u := range state {
 		if err := a.client.SessionUpdate(ctx, protocol.SessionNotification{SessionID: sess.ID, Update: u}); err != nil {
 			return nil, internalError("send session state: %v", err)
@@ -274,14 +276,14 @@ func (a *Agent) restoreSession(ctx context.Context, sessionID, cwd string, serve
 
 	s.lastState = state
 	a.reg.put(s)
-	openCommands(ctx, a.client, s, commandsOf(ctx, ws))
+	a.catalog.openCommands(ctx, a.client, s)
 
 	// NOTE: The wait comes last. Once the session is registered a prompt may
 	// start, so nothing that follows the busy check may block before the
 	// registry is rebuilt. Prompts of servers that connect later reach the
 	// editor through the command refresh.
 	wait()
-	return a.configOptions(ctx, ws, sess.ID), nil
+	return s.configOptions(ctx, ws), nil
 }
 
 func (a *Agent) ListSessions(ctx context.Context, req protocol.ListSessionsRequest) (protocol.ListSessionsResponse, error) {
@@ -297,18 +299,21 @@ func (a *Agent) ListSessions(ctx context.Context, req protocol.ListSessionsReque
 	if err != nil {
 		return protocol.ListSessionsResponse{}, err
 	}
-	sessions, err := ws.ListSessions(ctx)
+	var after session.PageCursor
+	if req.Cursor != "" {
+		after.UpdatedAt, after.ID, err = decodeCursor(req.Cursor)
+		if err != nil {
+			return protocol.ListSessionsResponse{}, invalidParams("invalid cursor")
+		}
+	}
+	page, err := ws.ListSessionSummaryPage(ctx, after, sessionPageSize)
 	if err != nil {
 		return protocol.ListSessionsResponse{}, internalError("list sessions: %v", err)
 	}
-	page, next, err := paginateSessions(sessions, req.Cursor, sessionPageSize)
-	if err != nil {
-		return protocol.ListSessionsResponse{}, err
-	}
 
 	_, root := a.current()
-	infos := make([]protocol.SessionInfo, 0, len(page))
-	for _, s := range page {
+	infos := make([]protocol.SessionInfo, 0, len(page.Sessions))
+	for _, s := range page.Sessions {
 		infos = append(infos, protocol.SessionInfo{
 			SessionID: s.ID,
 			Cwd:       root,
@@ -316,34 +321,11 @@ func (a *Agent) ListSessions(ctx context.Context, req protocol.ListSessionsReque
 			UpdatedAt: time.Unix(s.UpdatedAt, 0),
 		})
 	}
+	var next string
+	if page.Next != (session.PageCursor{}) {
+		next = encodeCursor(page.Next.UpdatedAt, page.Next.ID)
+	}
 	return protocol.ListSessionsResponse{Sessions: infos, NextCursor: next}, nil
-}
-
-// paginateSessions orders sessions newest first, breaking ties by ID, and
-// returns the page that follows cursor. The cursor names the last session of
-// the previous page, so it stays valid when sessions are added or removed.
-func paginateSessions(sessions []session.Session, cursor string, size int) ([]session.Session, string, error) {
-	sorted := slices.Clone(sessions)
-	slices.SortFunc(sorted, func(a, b session.Session) int {
-		return cmp.Or(cmp.Compare(b.UpdatedAt, a.UpdatedAt), cmp.Compare(a.ID, b.ID))
-	})
-
-	if cursor != "" {
-		updatedAt, id, err := decodeCursor(cursor)
-		if err != nil {
-			return nil, "", invalidParams("invalid cursor")
-		}
-		sorted = slices.DeleteFunc(sorted, func(s session.Session) bool {
-			return cmp.Or(cmp.Compare(s.UpdatedAt, updatedAt), cmp.Compare(id, s.ID)) >= 0
-		})
-	}
-
-	if len(sorted) <= size {
-		return sorted, "", nil
-	}
-	page := sorted[:size]
-	last := page[len(page)-1]
-	return page, encodeCursor(last.UpdatedAt, last.ID), nil
 }
 
 func encodeCursor(updatedAt int64, id string) string {
@@ -408,11 +390,12 @@ func (a *Agent) CloseSession(_ context.Context, req protocol.CloseSessionRequest
 }
 
 func (a *Agent) SetConfigOption(ctx context.Context, req protocol.SetConfigOptionRequest) (protocol.SetConfigOptionResponse, error) {
-	if _, ok := a.reg.get(req.SessionID); !ok {
+	s, ok := a.reg.get(req.SessionID)
+	if !ok {
 		return protocol.SetConfigOptionResponse{}, notFound("session %s not found", req.SessionID)
 	}
 	ws, _ := a.current()
-	change, err := parseConfigChange(a.configOptions(ctx, ws, req.SessionID), req.ConfigID, req.Value)
+	change, err := parseConfigChange(s.configOptions(ctx, ws), req.ConfigID, req.Value)
 	if err != nil {
 		return protocol.SetConfigOptionResponse{}, err
 	}
@@ -422,29 +405,30 @@ func (a *Agent) SetConfigOption(ctx context.Context, req protocol.SetConfigOptio
 		a.broadcastConfig(ctx, ws, req.SessionID)
 	}
 	if !change.edit.IsZero() {
-		if _, err := ws.AgentEditActive(ctx, req.SessionID, change.edit); err != nil {
+		if err := s.editActive(ctx, ws, change.edit); err != nil {
 			if errors.Is(err, agent.ErrAgentNotAvailable) || errors.Is(err, agent.ErrVariantNotAvailable) {
 				return protocol.SetConfigOptionResponse{}, invalidParams("%v", err)
 			}
 			return protocol.SetConfigOptionResponse{}, internalError("change %s: %v", req.ConfigID, err)
 		}
 	}
-	return protocol.SetConfigOptionResponse{ConfigOptions: a.configOptions(ctx, ws, req.SessionID)}, nil
+	return protocol.SetConfigOptionResponse{ConfigOptions: s.configOptions(ctx, ws)}, nil
 }
 
 // NOTE: The permission mode is process-wide, so every other session shows a
 // stale value until it is told.
 func (a *Agent) broadcastConfig(ctx context.Context, ws Workspace, except string) {
 	for _, id := range a.reg.ids() {
-		if id == except {
+		s, ok := a.reg.get(id)
+		if !ok || id == except {
 			continue
 		}
-		update := protocol.ConfigOptionUpdate{ConfigOptions: a.configOptions(ctx, ws, id)}
-		_ = a.client.SessionUpdate(ctx, protocol.SessionNotification{SessionID: id, Update: update})
+		update := protocol.ConfigOptionUpdate{ConfigOptions: s.configOptions(ctx, ws)}
+		_ = a.client.SessionUpdate(ctx, protocol.SessionNotification{SessionID: s.id, Update: update})
 	}
 }
 
-func (a *Agent) configOptions(ctx context.Context, ws Workspace, sessionID string) []protocol.ConfigOption {
-	active, _ := ws.AgentActive(ctx, sessionID)
+func (s *liveSession) configOptions(ctx context.Context, ws Workspace) []protocol.ConfigOption {
+	active := s.activeAgent(ctx, ws)
 	return buildConfigOptions(ws.Config(), active, ws.PermissionMode())
 }

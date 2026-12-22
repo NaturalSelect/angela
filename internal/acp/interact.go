@@ -41,6 +41,7 @@ func (p *pump) onPermission(ctx context.Context, req permission.PermissionReques
 
 	toolCallID := req.ToolCallID
 	if req.SessionID != s.id {
+		s.pendingChildren[req.SessionID] = struct{}{}
 		toolCallID = childToolCallID(req.SessionID, req.ToolCallID)
 	}
 	if _, announced := s.history(req.SessionID).lookupCall(req.ToolCallID); !announced {

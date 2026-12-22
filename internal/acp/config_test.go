@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"context"
 	"testing"
 
 	"charm.land/catwalk/pkg/catwalk"
@@ -378,82 +379,37 @@ func TestParseConfigChange(t *testing.T) {
 	})
 }
 
-func TestPaginateSessions(t *testing.T) {
+func TestListSessionsCursor(t *testing.T) {
 	t.Parallel()
 
-	sessions := []session.Session{
-		{ID: "b", UpdatedAt: 10},
-		{ID: "a", UpdatedAt: 10},
-		{ID: "old", UpdatedAt: 1},
-		{ID: "new", UpdatedAt: 99},
-		{ID: "mid", UpdatedAt: 5},
-	}
-	ids := func(ss []session.Session) []string {
-		out := make([]string, len(ss))
-		for i, s := range ss {
-			out[i] = s.ID
+	t.Run("uses the legacy cursor and preserves workspace order", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		input := []session.Summary{{ID: "b", UpdatedAt: 1}, {ID: "a", UpdatedAt: 2}}
+		h.ws.listSessionSummaryPage = func(_ context.Context, after session.PageCursor, limit int) (session.SummaryPage, error) {
+			require.Equal(t, session.PageCursor{UpdatedAt: 10, ID: "a"}, after)
+			require.Equal(t, 50, limit)
+			return session.SummaryPage{Sessions: input}, nil
 		}
-		return out
-	}
-
-	t.Run("newest first and ties by id", func(t *testing.T) {
-		t.Parallel()
-		page, next, err := paginateSessions(sessions, "", 10)
+		resp, err := h.agent.ListSessions(t.Context(), protocol.ListSessionsRequest{Cwd: testCwd, Cursor: "MTA6YQ"})
 		require.NoError(t, err)
-		require.Equal(t, []string{"new", "a", "b", "mid", "old"}, ids(page))
-		require.Empty(t, next)
-	})
-
-	t.Run("exactly one page has no cursor", func(t *testing.T) {
-		t.Parallel()
-		page, next, err := paginateSessions(sessions, "", 5)
-		require.NoError(t, err)
-		require.Len(t, page, 5)
-		require.Empty(t, next)
-	})
-
-	t.Run("pages chain without gaps or repeats", func(t *testing.T) {
-		t.Parallel()
-		var got []string
-		cursor := ""
-		for range 10 {
-			page, next, err := paginateSessions(sessions, cursor, 2)
-			require.NoError(t, err)
-			got = append(got, ids(page)...)
-			if next == "" {
-				break
-			}
-			cursor = next
-		}
-		require.Equal(t, []string{"new", "a", "b", "mid", "old"}, got)
-	})
-
-	t.Run("cursor survives the removal of its session", func(t *testing.T) {
-		t.Parallel()
-		_, next, err := paginateSessions(sessions, "", 2)
-		require.NoError(t, err)
-
-		remaining := []session.Session{{ID: "b", UpdatedAt: 10}, {ID: "old", UpdatedAt: 1}, {ID: "mid", UpdatedAt: 5}}
-		page, _, err := paginateSessions(remaining, next, 10)
-		require.NoError(t, err)
-		require.Equal(t, []string{"b", "mid", "old"}, ids(page))
-	})
-
-	t.Run("does not reorder the caller's slice", func(t *testing.T) {
-		t.Parallel()
-		input := []session.Session{{ID: "b", UpdatedAt: 1}, {ID: "a", UpdatedAt: 2}}
-		_, _, err := paginateSessions(input, "", 10)
-		require.NoError(t, err)
+		require.Len(t, resp.Sessions, 2)
 		require.Equal(t, "b", input[0].ID)
+		require.Equal(t, "b", resp.Sessions[0].SessionID)
+		require.Empty(t, resp.NextCursor)
 	})
 
-	t.Run("invalid cursors", func(t *testing.T) {
+	t.Run("rejects invalid cursors before querying", func(t *testing.T) {
 		t.Parallel()
-		for _, cursor := range []string{"!!!", "bm90LWEtY3Vyc29y", encodeCursor(1, "x")[:3]} {
-			_, _, err := paginateSessions(sessions, cursor, 2)
-			var perr protocol.Error
-			require.ErrorAs(t, err, &perr, cursor)
-			require.Equal(t, protocol.CodeInvalidParams, perr.Code, cursor)
+		h := newHarness(t)
+		h.ws.listSessionSummaryPage = func(context.Context, session.PageCursor, int) (session.SummaryPage, error) {
+			t.Fatal("unexpected session query")
+			return session.SummaryPage{}, nil
+		}
+		for _, cursor := range []string{"!!!", "bm90LWEtY3Vyc29y", encodeCursor(1, "x")[:3], "eDp5"} {
+			_, err := h.agent.ListSessions(t.Context(), protocol.ListSessionsRequest{Cwd: testCwd, Cursor: cursor})
+			requireCode(t, err, protocol.CodeInvalidParams)
+			require.ErrorContains(t, err, "invalid cursor")
 		}
 	})
 }

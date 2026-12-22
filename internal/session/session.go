@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -149,6 +150,17 @@ type Page struct {
 	Next PageCursor
 }
 
+type Summary struct {
+	ID        string
+	Title     string
+	UpdatedAt int64
+}
+
+type SummaryPage struct {
+	Sessions []Summary
+	Next     PageCursor
+}
+
 type Service interface {
 	pubsub.Subscriber[Session]
 	Create(ctx context.Context, title string) (Session, error)
@@ -161,6 +173,9 @@ type Service interface {
 	// cursor, most recently updated first. A zero cursor starts at the
 	// newest session. limit must be positive.
 	ListPage(ctx context.Context, after PageCursor, limit int) (Page, error)
+
+	// NOTE: ACP cursors break ties by ascending ID, unlike ListPage.
+	ListSummaryPage(ctx context.Context, after PageCursor, limit int) (SummaryPage, error)
 
 	// ListChildren returns the direct children of parentSessionID in
 	// creation order.
@@ -579,6 +594,36 @@ func (s *service) ListPage(ctx context.Context, after PageCursor, limit int) (Pa
 	if len(rows) > 0 {
 		last := rows[len(rows)-1]
 		page.Next = PageCursor{UpdatedAt: last.UpdatedAt, ID: last.ID}
+	}
+	return page, nil
+}
+
+func (s *service) ListSummaryPage(ctx context.Context, after PageCursor, limit int) (SummaryPage, error) {
+	if limit <= 0 {
+		return SummaryPage{}, fmt.Errorf("page limit must be positive, got %d", limit)
+	}
+	if after == (PageCursor{}) {
+		// NOTE: The empty ID precedes every session at this timestamp.
+		after.UpdatedAt = math.MaxInt64
+	}
+	rows, err := s.q.ListSessionSummaries(ctx, db.ListSessionSummariesParams{
+		AfterUpdatedAt: after.UpdatedAt,
+		AfterID:        after.ID,
+		Lim:            int64(limit) + 1,
+	})
+	if err != nil {
+		return SummaryPage{}, err
+	}
+
+	var page SummaryPage
+	if len(rows) > limit {
+		rows = rows[:limit]
+		last := rows[limit-1]
+		page.Next = PageCursor{UpdatedAt: last.UpdatedAt, ID: last.ID}
+	}
+	page.Sessions = make([]Summary, len(rows))
+	for i, row := range rows {
+		page.Sessions[i] = Summary(row)
 	}
 	return page, nil
 }

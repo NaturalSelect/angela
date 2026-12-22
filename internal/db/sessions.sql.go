@@ -335,6 +335,55 @@ func (q *Queries) ListSessionActivity(ctx context.Context) ([]ListSessionActivit
 	return items, nil
 }
 
+const listSessionSummaries = `-- name: ListSessionSummaries :many
+SELECT id, title, updated_at
+FROM sessions AS tied
+WHERE tied.parent_session_id IS NULL
+  AND tied.updated_at = ?2 AND tied.id > ?3
+UNION ALL
+SELECT id, title, updated_at
+FROM sessions AS older
+WHERE older.parent_session_id IS NULL AND older.updated_at < ?2
+ORDER BY updated_at DESC, id ASC
+LIMIT ?1
+`
+
+type ListSessionSummariesParams struct {
+	Lim            int64  `json:"lim"`
+	AfterUpdatedAt int64  `json:"after_updated_at"`
+	AfterID        string `json:"after_id"`
+}
+
+type ListSessionSummariesRow struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+// NOTE: Split ranges let SQLite seek by ID within the cursor's second.
+func (q *Queries) ListSessionSummaries(ctx context.Context, arg ListSessionSummariesParams) ([]ListSessionSummariesRow, error) {
+	rows, err := q.query(ctx, q.listSessionSummariesStmt, listSessionSummaries, arg.Lim, arg.AfterUpdatedAt, arg.AfterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSessionSummariesRow{}
+	for rows.Next() {
+		var i ListSessionSummariesRow
+		if err := rows.Scan(&i.ID, &i.Title, &i.UpdatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSessions = `-- name: ListSessions :many
 SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count
 FROM sessions

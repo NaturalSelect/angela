@@ -29,12 +29,15 @@ import (
 type fakeWorkspace struct {
 	mu sync.Mutex
 
-	cfg      *config.Config
-	cwd      string
-	active   workspace.ActiveAgent
-	mode     permission.PermissionMode
-	readyErr error
-	editErr  error
+	cfg       *config.Config
+	cwd       string
+	active    workspace.ActiveAgent
+	activeErr error
+	mode      permission.PermissionMode
+	readyErr  error
+	editErr   error
+
+	listSessionSummaryPage func(context.Context, session.PageCursor, int) (session.SummaryPage, error)
 
 	sessions map[string]session.Session
 	messages map[string][]message.Message
@@ -130,6 +133,10 @@ func (f *fakeWorkspace) GetSession(_ context.Context, id string) (session.Sessio
 	return s, nil
 }
 
+func (f *fakeWorkspace) ListSessionSummaryPage(ctx context.Context, after session.PageCursor, limit int) (session.SummaryPage, error) {
+	return f.listSessionSummaryPage(ctx, after, limit)
+}
+
 func (f *fakeWorkspace) ListSessions(context.Context) ([]session.Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -187,12 +194,12 @@ func (f *fakeWorkspace) ListMessagePageSince(_ context.Context, id, since string
 func (f *fakeWorkspace) AgentActive(context.Context, string) (workspace.ActiveAgent, error) {
 	f.mu.Lock()
 	hook := f.onActive
-	active := f.active
+	active, err := f.active, f.activeErr
 	f.mu.Unlock()
 	if hook != nil {
 		hook()
 	}
-	return active, nil
+	return active, err
 }
 
 func (f *fakeWorkspace) AgentEditActive(_ context.Context, _ string, edit config.ActiveAgentEdit) (workspace.ActiveAgent, error) {

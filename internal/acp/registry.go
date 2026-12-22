@@ -1,13 +1,17 @@
 package acp
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/NaturalSelect/angela/internal/acp/protocol"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/workspace"
 )
 
 // liveSession is a session this connection created or loaded.
@@ -16,8 +20,15 @@ import (
 type liveSession struct {
 	id string
 
-	histories map[string]*messageHistory
-	lastState []protocol.SessionUpdate
+	histories       map[string]*messageHistory
+	pendingChildren map[string]struct{}
+	lastState       []protocol.SessionUpdate
+	lastSelection   config.ActiveAgentState
+
+	activeMu     sync.Mutex
+	activeDirty  atomic.Bool
+	activeConfig *config.Config
+	active       *workspace.ActiveAgent
 
 	// cancels counts session/cancel requests, so a built-in command can tell
 	// that one arrived before it registered as a turn.
@@ -34,9 +45,10 @@ type liveSession struct {
 
 func newLiveSession(id string) *liveSession {
 	return &liveSession{
-		id:        id,
-		histories: make(map[string]*messageHistory),
-		turns:     make(map[string]*turn),
+		id:              id,
+		histories:       make(map[string]*messageHistory),
+		pendingChildren: make(map[string]struct{}),
+		turns:           make(map[string]*turn),
 	}
 }
 
@@ -51,6 +63,43 @@ func (s *liveSession) history(sessionID string) *messageHistory {
 		s.histories[sessionID] = h
 	}
 	return h
+}
+
+func (s *liveSession) activeAgent(ctx context.Context, ws Workspace) workspace.ActiveAgent {
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	cfg := ws.Config()
+	if !s.activeDirty.Swap(false) && s.active != nil && s.activeConfig == cfg {
+		return *s.active
+	}
+	active, err := ws.AgentActive(ctx, s.id)
+	if err != nil {
+		s.active = nil
+		return workspace.ActiveAgent{}
+	}
+	s.active, s.activeConfig = &active, cfg
+	return active
+}
+
+// NOTE: Serialize edits with cache misses, independently of cancellation.
+func (s *liveSession) editActive(ctx context.Context, ws Workspace, edit config.ActiveAgentEdit) error {
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	cfg := ws.Config()
+	active, err := ws.AgentEditActive(ctx, s.id, edit)
+	if err != nil {
+		s.active = nil
+		return err
+	}
+	s.active, s.activeConfig = &active, cfg
+	return nil
+}
+
+func (s *liveSession) observeSelection(selection config.ActiveAgentState) {
+	if !reflect.DeepEqual(s.lastSelection, selection) {
+		s.lastSelection = selection
+		s.activeDirty.Store(true)
+	}
 }
 
 func (s *liveSession) alreadySent(u protocol.SessionUpdate) bool {
@@ -185,6 +234,12 @@ func (r *registry) get(id string) (*liveSession, bool) {
 	defer r.mu.Unlock()
 	s, ok := r.sessions[id]
 	return s, ok
+}
+
+func (r *registry) invalidateAgents() {
+	for _, s := range r.all() {
+		s.activeDirty.Store(true)
+	}
 }
 
 func (r *registry) ids() []string {

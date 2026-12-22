@@ -60,6 +60,19 @@ WHERE parent_session_id IS NULL
 ORDER BY updated_at DESC, id DESC
 LIMIT sqlc.arg(lim);
 
+-- name: ListSessionSummaries :many
+-- NOTE: Split ranges let SQLite seek by ID within the cursor's second.
+SELECT id, title, updated_at
+FROM sessions AS tied
+WHERE tied.parent_session_id IS NULL
+  AND tied.updated_at = sqlc.arg(after_updated_at) AND tied.id > sqlc.arg(after_id)
+UNION ALL
+SELECT id, title, updated_at
+FROM sessions AS older
+WHERE older.parent_session_id IS NULL AND older.updated_at < sqlc.arg(after_updated_at)
+ORDER BY updated_at DESC, id ASC
+LIMIT sqlc.arg(lim);
+
 -- name: ListChildSessions :many
 SELECT *
 FROM sessions

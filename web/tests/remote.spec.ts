@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { expect, test, type Page } from '@playwright/test'
-import { parseLink, project, type Screen } from '../src/protocol'
+import { parseLink, project, type HistoryPage, type Item, type Projection, type Screen } from '../src/protocol'
 
 const site = 'https://naturalselect.github.io/angela/'
 const screen: Screen = {
@@ -79,10 +79,8 @@ test('viewport deltas are ordered, evict invisible content and require a fresh s
   expect(() => project(paused, { seq: 11, kind: 'key', payload: snapshot })).toThrow()
 })
 
-test('tail patches update shared messages without replacing pagination or adding unknown IDs', () => {
-  const running = { id: 'agent', role: 'tool', status: 'running' }
-  const latest = { id: 'latest', role: 'assistant', text: 'Latest' }
-  const initial = project(undefined, {
+function historySnapshot(items: Item[]) {
+  return project(undefined, {
     seq: 1,
     kind: 'snapshot',
     payload: {
@@ -91,24 +89,157 @@ test('tail patches update shared messages without replacing pagination or adding
       history: {
         mode: 'tail',
         cursor: 'sub',
-        ids: ['agent', 'latest'],
-        items: [running, latest],
+        ids: items.map((item) => item.id),
+        items,
         next_cursor: 'first',
       },
     },
   })
+}
+
+function loading(state: Projection): Projection {
+  const view = state.view!
+  return { ...state, view: { ...view, history: { ...view.history!, status: 'loading' } } }
+}
+
+function historyEvent(state: Projection, history: HistoryPage) {
+  return project(state, { seq: state.seq + 1, kind: 'history', payload: { history } })
+}
+
+function historyItems(state: Projection) {
+  const { pages, tail } = state.view!.history!
+  return pages.flatMap((page) => [...page.values()]).concat(tail!)
+}
+
+test('tail patches update shared messages without replacing pagination or adding unknown IDs', () => {
+  const running = { id: 'agent', role: 'tool', status: 'running' }
+  const latest = { id: 'latest', role: 'assistant', text: 'Latest' }
+  const initial = historySnapshot([running, latest])
   const done = { ...running, status: 'success' }
   const tail = { mode: 'tail' as const, cursor: 'sub', ids: ['latest'], items: [done, { ...done, id: 'unknown' }] }
   const shifted = project(initial, { seq: 2, kind: 'result', payload: { history: tail } })
-  expect(shifted.view?.history?.items).toEqual([done, latest])
-  expect(initial.view?.history?.items).toEqual([running, latest])
+  expect(historyItems(shifted)).toEqual([done, latest])
+  expect(historyItems(initial)).toEqual([running, latest])
   const retried = project(shifted, {
     seq: 3,
     kind: 'result',
     payload: { history: { ...tail, items: [latest], next_cursor: 'replacement' } },
   })
   expect(retried.view?.history?.next).toBe('first')
-  expect(retried.view?.history?.items).toEqual([done, latest])
+  expect(historyItems(retried)).toEqual([done, latest])
+})
+
+test('long history reuses pages while streaming and patches only pages with shared IDs', () => {
+  const latest = { id: 'latest', role: 'assistant', text: 'First' }
+  const running = { id: 'agent', role: 'tool', status: 'running' }
+  const question = { id: 'side', role: 'side_question', text: 'Waiting' }
+  let state = historySnapshot([latest])
+  for (let i = 0; i < 128; i++) {
+    const items: Item[] = Array.from({ length: 64 }, (_, j) => ({ id: `${i}:${j}`, role: 'user' }))
+    if (i === 0) items[0] = running
+    if (i === 127) items[0] = question
+    state = historyEvent(loading(state), {
+      mode: 'older',
+      cursor: state.view!.history!.next!,
+      next_cursor: `before:${i}`,
+      ids: items.map((item) => item.id),
+      items,
+    })
+  }
+  const before = state.view!.history!
+  const tail = { mode: 'tail' as const, cursor: 'sub', ids: ['latest'] }
+  const update = { ...latest, text: 'Streaming' }
+  const streamed = historyEvent(state, { ...tail, items: [update] })
+  expect(streamed.view!.history!.pages).toBe(before.pages)
+  expect(streamed.view!.history!.tail).toEqual([update])
+  expect(before.tail).toEqual([latest])
+
+  const done = { ...running, status: 'success' }
+  const answered = { ...question, text: 'Answered' }
+  const unknown = { ...done, id: 'unknown' }
+  const patched = historyEvent(streamed, { ...tail, items: [done, unknown, answered] })
+  const { pages, tail: live } = patched.view!.history!
+  expect(pages).toHaveLength(128)
+  expect(pages[0].get('side')).toBe(answered)
+  expect(pages[127].get('agent')).toBe(done)
+  expect(pages[0].get('127:1')).toBe(before.pages[0].get('127:1'))
+  expect(pages.slice(1, -1).every((page, i) => page === before.pages[i + 1])).toBe(true)
+  expect(before.pages[0].get('side')).toBe(question)
+  expect(before.pages[127].get('agent')).toBe(running)
+  expect(pages.some((page) => page.has('unknown'))).toBe(false)
+  expect(live).toEqual([update])
+})
+
+test('ordinary text updates and appends never search older pages', () => {
+  const first = { id: 'first', role: 'assistant', text: 'start' }
+  const second = { id: 'second', role: 'user', text: 'question' }
+  const initial = historySnapshot([first])
+  const pages = new Proxy(initial.view!.history!.pages, {
+    get() { throw new Error('Unexpected older page access') },
+  })
+  initial.view!.history!.pages = pages
+  const tail = { mode: 'tail' as const, cursor: 'sub' }
+  const streamed = historyEvent(initial, { ...tail, ids: ['first'], items: [{ ...first, text: 'finished' }] })
+  const appended = historyEvent(streamed, { ...tail, ids: ['first', 'second'], items: [second] })
+  expect(appended.view!.history!.pages === pages).toBe(true)
+  expect(appended.view!.history!.tail).toEqual([{ ...first, text: 'finished' }, second])
+})
+
+test('tail slides batch displaced messages, drop queued items and reclaim a page on expansion', () => {
+  const items = Array.from({ length: 133 }, (_, i) => ({ id: String(i), role: 'assistant' }))
+  const queued = { id: 'queued', role: 'user', status: 'queued' }
+  const initial = historySnapshot([queued, ...items.slice(0, 3)])
+  let state = initial
+  for (let i = 3; i < items.length; i++) {
+    state = historyEvent(state, {
+      mode: 'tail',
+      cursor: 'sub',
+      ids: items.slice(i - 2, i + 1).map((item) => item.id),
+      items: [items[i]],
+    })
+  }
+  const { pages, tail } = state.view!.history!
+  expect(pages.map((page) => page.size)).toEqual([64, 64])
+  expect(tail).toEqual(items.slice(128))
+  expect(historyItems(state)).toEqual(items)
+  expect(historyItems(initial)).toEqual([queued, ...items.slice(0, 3)])
+
+  const wider = historyEvent(state, {
+    mode: 'tail', cursor: 'sub', ids: items.slice(126).map((item) => item.id),
+  })
+  expect(wider.view!.history!.pages).toHaveLength(1)
+  expect(wider.view!.history!.pages[0]).toBe(pages[0])
+  expect(historyItems(wider)).toEqual(items)
+  expect(pages[1].get('126')).toBe(items[126])
+})
+
+test('history retries keep the pending cursor and ignore duplicate or stale pages', () => {
+  const latest = { id: 'latest', role: 'assistant', text: 'Latest' }
+  const older = { id: 'older', role: 'user', text: 'Earlier' }
+  const initial = historySnapshot([latest])
+  const error = historyEvent(loading(initial), { mode: 'error', cursor: 'first', ids: null })
+  const retry = historyEvent(loading(error), {
+    mode: 'tail', cursor: 'sub', next_cursor: 'replacement', ids: ['latest'], items: [latest],
+  })
+  expect(error.view!.history!.status).toBe('error')
+  expect(retry.view!.history!.status).toBe('loading')
+  expect(retry.view!.history!.next).toBe('first')
+  const page = {
+    mode: 'older' as const, cursor: 'first', next_cursor: 'more', ids: ['older', 'older', 'latest'],
+    items: [older, { ...latest, text: 'Stale' }],
+  }
+  const loaded = historyEvent(retry, page)
+  expect(historyItems(loaded)).toEqual([older, latest])
+  expect(loaded.view!.history!.tail).toBe(retry.view!.history!.tail)
+  expect(historyEvent(loaded, page).view!.history).toBe(loaded.view!.history)
+  const pending = loading(loaded)
+  expect(historyEvent(pending, page).view!.history).toBe(pending.view!.history)
+  const stale = historyEvent(pending, { ...page, mode: 'tail', cursor: 'expired' })
+  expect(stale.view!.history).toBe(pending.view!.history)
+  const overlap = historyEvent(pending, { ...page, cursor: 'more', next_cursor: undefined })
+  expect(overlap.view!.history!.pages).toBe(loaded.view!.history!.pages)
+  expect(overlap.view!.history!.next).toBeUndefined()
+  expect(overlap.view!.history!.status).toBe('ready')
 })
 
 test('mobile pairing screen keeps invalid links offline', async ({ page }) => {

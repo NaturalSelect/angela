@@ -157,6 +157,75 @@ func TestPumpSubAgent(t *testing.T) {
 	require.Empty(t, h.client.updates("child"))
 }
 
+func TestPumpReconcilesOnlyPendingChildren(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	ws := newFakeWorkspace()
+	client := &fakeClient{}
+	p := pump{ws: ws, reg: newRegistry(), client: client, rootOf: make(map[string]string)}
+	ws.addSession(session.Session{ID: "root"})
+	ws.addSession(session.Session{ID: "child", ParentSessionID: "root"})
+	s := p.reg.add("root")
+	finishParent := func() {
+		turn := s.expect("run")
+		p.onRunComplete(ctx, turnEnd{rc: notify.RunComplete{SessionID: s.id, RunID: "run"}})
+		require.Len(t, turn.done, 1)
+		s.forget("run")
+	}
+	call := assistantMsg("start", message.ToolCall{ID: "c", Name: toolnames.Bash, Finished: true}, message.Finish{Reason: message.FinishReasonToolUse})
+	call.SessionID = "child"
+	result := toolMsg("done", message.ToolResult{ToolCallID: "c", Name: toolnames.Bash, Content: "ok"})
+	result.SessionID = "child"
+	ws.setMessages("child", call)
+	ws.busy["child"] = true
+	event := pubsub.Event[message.Message]{Payload: call}
+	p.handle(ctx, event)
+	finishParent()
+	ws.busy["child"] = false
+	ws.setMessages("child", call, result)
+	p.ws = failingPageWorkspace{ws}
+	finishParent()
+	require.Contains(t, s.pendingChildren, "child")
+	p.ws = ws
+	finishParent()
+	require.Empty(t, s.pendingChildren)
+	require.Equal(t, messageRead{sessionID: "child", since: call.ID, limit: messagePageSize}, ws.reads[len(ws.reads)-1])
+	updates := client.updates(s.id)
+	require.Len(t, updates, 2)
+	require.Equal(t, "child/c", updates[1].(protocol.ToolCallUpdate).ID)
+
+	ws.reads = nil
+	late := pubsub.Event[notify.RunComplete]{Payload: notify.RunComplete{SessionID: "child", MessageID: call.ID}}
+	for range 2 {
+		p.handle(ctx, event)
+		p.handle(ctx, late)
+		finishParent()
+		p.reg.remove(s.id)
+		s = p.reg.add("root")
+	}
+	require.Equal(t, []messageRead{{sessionID: "root", limit: messagePageSize}, {sessionID: "root", limit: messagePageSize}}, ws.reads)
+	require.Equal(t, updates, client.updates(s.id))
+}
+
+func TestPumpChildCompletionWithoutMessageEvents(t *testing.T) {
+	t.Parallel()
+	ws := newFakeWorkspace()
+	client := &fakeClient{}
+	p := pump{ws: ws, reg: newRegistry(), client: client, rootOf: make(map[string]string)}
+	s := p.reg.add("root")
+	ws.addSession(session.Session{ID: s.id})
+	ws.addSession(session.Session{ID: "child", ParentSessionID: s.id})
+	call := assistantMsg("start", message.ToolCall{ID: "c", Name: toolnames.Bash, Finished: true}, message.Finish{Reason: message.FinishReasonToolUse})
+	call.SessionID = "child"
+	result := toolMsg("done", message.ToolResult{ToolCallID: "c", Name: toolnames.Bash, Content: "ok"})
+	result.SessionID = "child"
+	ws.setMessages("child", call, result)
+	p.handle(t.Context(), pubsub.Event[notify.RunComplete]{Payload: notify.RunComplete{SessionID: "child", MessageID: call.ID}})
+	require.Empty(t, s.pendingChildren)
+	require.Len(t, client.updates(s.id), 2)
+	require.Equal(t, "child/c", client.updates(s.id)[1].(protocol.ToolCallUpdate).ID)
+}
+
 func TestPumpSessionState(t *testing.T) {
 	t.Parallel()
 

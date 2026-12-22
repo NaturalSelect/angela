@@ -8,6 +8,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
 
 	"github.com/NaturalSelect/angela/internal/acp/protocol"
@@ -83,14 +85,72 @@ func (c slashCommand) inputHint() string {
 	}
 }
 
-// loadCommands gathers everything the editor's "/" menu offers: the built-in
-// commands, custom command files, user-invocable skills and MCP prompts. The
-// first command with a given name wins, and names the editor could not type
-// are skipped.
-//
-// NOTE: MCP prompts come out of a map, so they are sorted. Otherwise every
-// load would look like a change and the list would be sent again.
-func loadCommands(ctx context.Context, ws Workspace) []slashCommand {
+type commandSnapshot struct {
+	commands  []slashCommand
+	available []protocol.AvailableCommand
+}
+
+// NOTE: Invalidations never wait for a filesystem walk or an editor write.
+type commandCatalog struct {
+	ws           Workspace
+	changed      chan struct{}
+	localDirty   atomic.Bool
+	promptsDirty atomic.Bool
+
+	mu      sync.Mutex
+	local   []commands.CustomCommand
+	current commandSnapshot
+}
+
+func newCommandCatalog(ws Workspace) *commandCatalog {
+	return &commandCatalog{ws: ws, changed: make(chan struct{}, 1)}
+}
+
+func (c *commandCatalog) invalidateLocal() {
+	c.localDirty.Store(true)
+	c.invalidatePrompts()
+}
+
+func (c *commandCatalog) invalidatePrompts() {
+	c.promptsDirty.Store(true)
+	select {
+	case c.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (c *commandCatalog) snapshot(ctx context.Context) commandSnapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.promptsDirty.Swap(false) && c.current.commands != nil {
+		return c.current
+	}
+	if c.localDirty.Swap(false) || c.current.commands == nil {
+		custom, err := c.ws.ListCustomCommands(ctx)
+		if err != nil {
+			slog.Warn("Failed to load custom commands", "error", err)
+		}
+		entries, skillsErr := c.ws.ListSkills(ctx)
+		if skillsErr != nil {
+			slog.Warn("Failed to load skill commands", "error", skillsErr)
+		}
+		if err != nil || skillsErr != nil {
+			c.localDirty.Store(true)
+			c.promptsDirty.Store(true)
+		}
+		c.local = append(custom, commands.FromSkillCatalog(entries)...)
+	}
+	prompts, err := c.ws.ListMCPPrompts(ctx)
+	if err != nil {
+		slog.Warn("Failed to load MCP prompts", "error", err)
+		c.promptsDirty.Store(true)
+	}
+	cmds := mergeCommands(c.local, prompts)
+	c.current = commandSnapshot{commands: cmds, available: availableCommands(cmds)}
+	return c.current
+}
+
+func mergeCommands(custom []commands.CustomCommand, prompts []commands.MCPPrompt) []slashCommand {
 	var out []slashCommand
 	seen := make(map[string]struct{})
 	add := func(c slashCommand) {
@@ -107,23 +167,11 @@ func loadCommands(ctx context.Context, ws Workspace) []slashCommand {
 	for _, c := range builtinCommands() {
 		add(c)
 	}
-	custom, err := ws.ListCustomCommands(ctx)
-	if err != nil {
-		slog.Warn("Failed to load custom commands", "error", err)
-	}
-	entries, err := ws.ListSkills(ctx)
-	if err != nil {
-		slog.Warn("Failed to load skill commands", "error", err)
-	}
-	custom = append(custom, commands.FromSkillCatalog(entries)...)
 	for i := range custom {
 		add(slashCommand{name: custom[i].Name, custom: &custom[i]})
 	}
 
-	prompts, err := ws.ListMCPPrompts(ctx)
-	if err != nil {
-		slog.Warn("Failed to load MCP prompts", "error", err)
-	}
+	// NOTE: Stable order prevents spurious updates for map-backed prompts.
 	slices.SortFunc(prompts, func(a, b commands.MCPPrompt) int { return cmp.Compare(a.ID, b.ID) })
 	for i := range prompts {
 		add(slashCommand{name: prompts[i].ID, prompt: &prompts[i]})
@@ -139,10 +187,25 @@ func availableCommands(cmds []slashCommand) []protocol.AvailableCommand {
 	return out
 }
 
-type commandLoader func() []protocol.AvailableCommand
-
-func commandsOf(ctx context.Context, ws Workspace) commandLoader {
-	return func() []protocol.AvailableCommand { return availableCommands(loadCommands(ctx, ws)) }
+func (c *commandCatalog) advertiseChanges(ctx context.Context, client protocol.Client, reg *registry) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-c.changed:
+			for _, s := range reg.all() {
+				s.cmdMu.Lock()
+				if s.cmdOpen {
+					list := c.snapshot(ctx).available
+					// NOTE: Reloading a session can replace it during the scan.
+					if current, _ := reg.get(s.id); current == s {
+						sendCommands(ctx, client, s, list)
+					}
+				}
+				s.cmdMu.Unlock()
+			}
+		}
+	}
 }
 
 // openCommands makes a session eligible for command updates and sends it
@@ -153,20 +216,11 @@ func commandsOf(ctx context.Context, ws Workspace) commandLoader {
 // that lands earlier must not send, or the update would be dropped and
 // remembered as delivered. The list is read under the lock, so a change
 // between reading and sending cannot leave an older list behind.
-func openCommands(ctx context.Context, c protocol.Client, s *liveSession, load commandLoader) {
+func (c *commandCatalog) openCommands(ctx context.Context, client protocol.Client, s *liveSession) {
 	s.cmdMu.Lock()
 	defer s.cmdMu.Unlock()
 	s.cmdOpen = true
-	sendCommands(ctx, c, s, load())
-}
-
-// refreshCommands sends the list again if it changed since the last one.
-func refreshCommands(ctx context.Context, c protocol.Client, s *liveSession, load commandLoader) {
-	s.cmdMu.Lock()
-	defer s.cmdMu.Unlock()
-	if s.cmdOpen {
-		sendCommands(ctx, c, s, load())
-	}
+	sendCommands(ctx, client, s, c.snapshot(ctx).available)
 }
 
 // sendCommands needs s.cmdMu. An empty list is only sent to replace a
@@ -190,17 +244,17 @@ func sendCommands(ctx context.Context, c protocol.Client, s *liveSession, list [
 // the TUI would have sent for it, plus any files the command attaches.
 // Anything else is returned unchanged, because a leading slash is as likely
 // to be a path.
-func expandCommand(ctx context.Context, ws Workspace, sessionID, text string) (expansion, error) {
+func (c *commandCatalog) expandCommand(ctx context.Context, sessionID, text string) (expansion, error) {
 	name, input, ok := splitCommand(text)
 	if !ok {
 		return expansion{text: text}, nil
 	}
-	cmds := loadCommands(ctx, ws)
+	cmds := c.snapshot(ctx).commands
 	i := slices.IndexFunc(cmds, func(c slashCommand) bool { return c.name == name })
 	if i < 0 {
 		return expansion{text: text}, nil
 	}
-	return cmds[i].expand(ctx, ws, sessionID, input)
+	return cmds[i].expand(ctx, c.ws, sessionID, input)
 }
 
 func splitCommand(text string) (name, input string, ok bool) {

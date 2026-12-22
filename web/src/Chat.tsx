@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -16,7 +16,7 @@ import {
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { chatKeyAction } from './keyboard'
-import type { Item, Send, View } from './protocol'
+import type { Item, MessagePage, Send, View } from './protocol'
 
 const toolStates = {
   success: [Check, 'Done'],
@@ -73,6 +73,34 @@ const Message = memo(function Message({ item, selected }: { item: Item; selected
       {status && <small>{status === 'summary' ? 'Conversation summary folded' : status}</small>}
     </article>
   )
+})
+
+const Messages = memo(function Messages({
+  items,
+  selected,
+}: {
+  items: Item[] | MessagePage
+  selected?: string
+}) {
+  return Array.from(items.values(), (item) => (
+    <Message key={item.id} item={item} selected={selected === item.id} />
+  ))
+})
+
+const EarlierMessages = memo(function EarlierMessages({
+  pages,
+  selected,
+}: {
+  pages: MessagePage[]
+  selected?: string
+}) {
+  return pages.map((items) => (
+    <Messages
+      key={items.keys().next().value}
+      items={items}
+      selected={selected && items.has(selected) ? selected : undefined}
+    />
+  ))
 })
 
 export function useChatNavigation(view: View, send: Send) {
@@ -141,15 +169,12 @@ export function Chat({
   const lastWheel = useRef(0)
   const lastTop = useRef(0)
   const [following, setFollowing] = useState(true)
-  const anchor = useRef<{ node: Element; top: number } | null>(null)
+  const anchor = useRef<{ id: string; top: number } | null>(null)
   const local = !!history && !terminal
-  const items = local && history.items ? history.items : viewport.items
+  const pages = local ? history.pages : undefined
+  const items = local && history.tail ? history.tail : viewport.items
   const selected = screen.focus === 'chat' ? viewport.selected : undefined
   const follow = local || (viewport.follow && (!terminal || !selected || selected === items.at(-1)?.id))
-  const messages = useMemo(
-    () => items.map((item) => <Message key={item.id} item={item} selected={selected === item.id} />),
-    [items, selected],
-  )
 
   function wheel(button: 'up' | 'down') {
     send({
@@ -168,7 +193,9 @@ export function Chat({
     const top = el.getBoundingClientRect().top
     let node = el.querySelector('[data-id]')
     while (node && node.getBoundingClientRect().bottom <= top) node = node.nextElementSibling
-    anchor.current = node ? { node, top: node.getBoundingClientRect().top - top } : null
+    anchor.current = node
+      ? { id: node.getAttribute('data-id')!, top: node.getBoundingClientRect().top - top }
+      : null
   }
   function earlier() {
     if (!history?.next || history.status === 'loading') return
@@ -193,13 +220,14 @@ export function Chat({
     const el = log.current!
     const saved = anchor.current
     if (local && saved && history.status === 'ready') {
-      if (saved.node.isConnected)
-        el.scrollTop += saved.node.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.top
+      // NOTE: The anchor may have moved from the live window to an older page.
+      const node = el.querySelector(`[data-id="${CSS.escape(saved.id)}"]`)
+      if (node) el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.top
       anchor.current = null
     } else if (follow && following) el.scrollTop = el.scrollHeight
     else if (!follow) el.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
     lastTop.current = el.scrollTop
-  }, [items, follow, following, local, history?.status, modal, viewport.selected])
+  }, [pages, items, follow, following, local, history?.status, modal, viewport.selected])
 
   return (
     <div className="conversation" inert={modal}>
@@ -250,7 +278,8 @@ export function Chat({
                 )}
               </div>
             )}
-            {messages}
+            {pages && <EarlierMessages pages={pages} selected={selected} />}
+            <Messages items={items} selected={selected} />
           </div>
         )}
       </div>

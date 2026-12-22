@@ -50,8 +50,14 @@ export type Panel = {
 
 type Viewport = { follow: boolean; selected: string; offset: number; items: Item[] }
 type ItemDelta = { ids: string[] | null; items?: Item[] }
-type HistoryPage = ItemDelta & { mode: 'tail' | 'older' | 'error'; cursor: string; next_cursor?: string }
-type History = { items?: Item[]; next?: string; status: 'loading' | 'ready' | 'error' }
+export type HistoryPage = ItemDelta & { mode: 'tail' | 'older' | 'error'; cursor: string; next_cursor?: string }
+export type MessagePage = ReadonlyMap<string, Item>
+type History = {
+  pages: MessagePage[]
+  tail?: Item[]
+  next?: string
+  status: 'loading' | 'ready' | 'error'
+}
 export type View = {
   screen: Screen
   editor: Editor
@@ -74,40 +80,98 @@ type RemoteEvent = {
   }
 }
 
-function orderedItems(previous: Item[] = [], { ids, items }: ItemDelta) {
-  const index = new Map(previous.map((item) => [item.id, item]))
+function itemIndex(items: Item[] = []) {
+  const index = new Map<string, Item>()
+  for (const item of items) index.set(item.id, item)
+  return index
+}
+
+function orderedItems(index: Map<string, Item>, { ids, items }: ItemDelta) {
   for (const item of items ?? []) index.set(item.id, item)
-  const ordered = (ids ?? []).map((id) => {
+  return (ids ?? []).map((id) => {
     const item = index.get(id)
     if (!item) throw new Error('Missing message')
     return item
   })
-  return { ordered, index }
+}
+
+function patchPages(pages: MessagePage[], patches: Item[]) {
+  let result = pages
+  for (const [i, page] of pages.entries()) {
+    let copy: Map<string, Item> | undefined
+    for (const item of patches) {
+      if (!page.has(item.id)) continue
+      copy ??= new Map(page)
+      copy.set(item.id, item)
+    }
+    if (copy) {
+      if (result === pages) result = pages.slice()
+      result[i] = copy
+    }
+  }
+  return result
+}
+
+// NOTE: Batch displaced messages so a single append rarely changes pages.
+const pageSize = 64
+
+function projectTail(history: History, page: HistoryPage): History {
+  let { pages, tail: previous = [] } = history
+  let index = itemIndex(previous)
+  if (!history.tail) {
+    return { pages, tail: orderedItems(index, page), next: page.next_cursor, status: 'ready' }
+  }
+
+  // NOTE: Only a wider prefix can reclaim older rows. Appends never search pages.
+  const order = page.ids ?? []
+  const overlap = order.findIndex((id) => index.has(id))
+  if (overlap > 0) {
+    const entering = order.slice(0, overlap)
+    const from = pages.findIndex((p) => entering.some((id) => p.has(id)))
+    if (from >= 0) {
+      previous = pages.slice(from).flatMap((p) => [...p.values()]).concat(previous)
+      pages = pages.slice(0, from)
+      index = itemIndex(previous)
+    }
+  }
+
+  const ids = new Set(order)
+  const patches = page.items?.filter((item) => !ids.has(item.id) && !index.has(item.id))
+  const tail = orderedItems(index, page)
+  const start = previous.findIndex((item) => ids.has(item.id))
+  if (start < 0) return { ...history, pages: [], tail }
+  if (patches?.length) pages = patchPages(pages, patches)
+  if (!start) return { ...history, pages, tail }
+
+  // NOTE: Queued prompts may vanish or reuse an ID before persistence.
+  const prefix: Item[] = []
+  for (let i = 0; i < start; i++) {
+    const item = previous[i]
+    if (item.status === 'queued') continue
+    prefix.push(index.get(item.id)!)
+    if (prefix.length === pageSize) {
+      if (pages === history.pages) pages = pages.slice()
+      pages.push(itemIndex(prefix))
+      prefix.length = 0
+    }
+  }
+  return { ...history, pages, tail: prefix.concat(tail) }
 }
 
 function projectHistory(cursor: string, history: History, page?: HistoryPage): History {
   if (!page) return history
-  if (page.mode === 'tail') {
-    if (page.cursor !== cursor) return history
-    const { ordered: tail, index } = orderedItems(history.items, page)
-    if (!history.items) return { items: tail, next: page.next_cursor, status: 'ready' }
-
-    // NOTE: The live window replaces the old suffix, including transient queued messages.
-    const ids = new Set(page.ids)
-    const start = history.items.findIndex((item) => ids.has(item.id))
-    const prefix: Item[] = []
-    for (let i = 0; i < start; i++) {
-      const item = history.items[i]
-      if (item.status !== 'queued') prefix.push(index.get(item.id)!)
-    }
-    return { ...history, items: prefix.concat(tail) }
-  }
+  if (page.mode === 'tail') return page.cursor === cursor ? projectTail(history, page) : history
   if (page.cursor !== history.next || history.status === 'ready') return history
   if (page.mode === 'error') return { ...history, status: 'error' }
-  if (!history.items) return history
-  const seen = new Set(history.items.map((item) => item.id))
-  const older = orderedItems([], page).ordered.filter((item) => !seen.has(item.id))
-  return { items: older.concat(history.items), next: page.next_cursor, status: 'ready' }
+  if (!history.tail) return history
+  const seen = itemIndex(history.tail)
+  const older = new Map<string, Item>()
+  for (const item of orderedItems(new Map(), page)) {
+    if (item.status === 'queued' || seen.has(item.id) || history.pages.some((p) => p.has(item.id))) continue
+    older.set(item.id, item)
+  }
+  const pages = older.size ? [older, ...history.pages] : history.pages
+  return { pages, tail: history.tail, next: page.next_cursor, status: 'ready' }
 }
 
 export function project(previous: Projection | undefined, event: RemoteEvent): Projection {
@@ -130,14 +194,14 @@ export function project(previous: Projection | undefined, event: RemoteEvent): P
   let viewport = session?.viewport
   if (payload.viewport) {
     const { follow, selected, offset } = payload.viewport
-    viewport = { follow, selected, offset, items: orderedItems(viewport?.items, payload.viewport).ordered }
+    viewport = { follow, selected, offset, items: orderedItems(itemIndex(viewport?.items), payload.viewport) }
   }
   if (!screen || !editor || !panel || !viewport) throw new Error('Incomplete snapshot')
   const cursor = screen.history_cursor
   let history: History | undefined
   if (cursor) {
     const prior = session?.screen.history_cursor === cursor ? session.history : undefined
-    history = projectHistory(cursor, prior ?? { next: cursor, status: 'loading' }, payload.history)
+    history = projectHistory(cursor, prior ?? { pages: [], next: cursor, status: 'loading' }, payload.history)
   }
   // NOTE: A key at the scroll boundary can be acknowledged without a viewport delta.
   const inputSeq = kind === 'key' || kind === 'wheel' ? seq : session?.inputSeq

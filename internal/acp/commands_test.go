@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -170,7 +171,7 @@ func TestLoadCommands(t *testing.T) {
 			{ID: "srv:alpha", PromptID: "alpha", ClientID: "srv", Title: "Alpha"},
 		}
 
-		got := availableCommands(loadCommands(t.Context(), ws))
+		got := availableCommands(newCommandCatalog(ws).snapshot(t.Context()).commands)
 
 		require.Equal(t, withBuiltins(
 			protocol.AvailableCommand{Name: "user:review", Description: "Custom command", InputHint: "FILE"},
@@ -186,7 +187,7 @@ func TestLoadCommands(t *testing.T) {
 		ws := newFakeWorkspace()
 		ws.customCommands = []commands.CustomCommand{{ID: "compact", Name: "compact", Content: "mine"}}
 
-		cmds := loadCommands(t.Context(), ws)
+		cmds := newCommandCatalog(ws).snapshot(t.Context()).commands
 
 		require.Len(t, cmds, len(builtinAdverts))
 		require.NotNil(t, cmds[0].builtin)
@@ -198,7 +199,7 @@ func TestLoadCommands(t *testing.T) {
 		ws.customCommands = []commands.CustomCommand{reviewCommand()}
 		ws.skillEntries = []skills.CatalogEntry{{ID: "/skills/review/SKILL.md", Name: "review", Label: "user:review", UserInvocable: true}}
 
-		cmds := beyondBuiltins(loadCommands(t.Context(), ws))
+		cmds := beyondBuiltins(newCommandCatalog(ws).snapshot(t.Context()).commands)
 
 		require.Len(t, cmds, 1)
 		require.False(t, cmds[0].skill())
@@ -209,7 +210,7 @@ func TestLoadCommands(t *testing.T) {
 		ws := newFakeWorkspace()
 		ws.mcpPrompts = []commands.MCPPrompt{{ID: "my server:greet"}, {ID: "srv:greet"}}
 
-		cmds := beyondBuiltins(loadCommands(t.Context(), ws))
+		cmds := beyondBuiltins(newCommandCatalog(ws).snapshot(t.Context()).commands)
 
 		require.Len(t, cmds, 1)
 		require.Equal(t, "srv:greet", cmds[0].name)
@@ -220,7 +221,7 @@ func TestLoadCommands(t *testing.T) {
 		ws := newFakeWorkspace()
 		ws.mcpPrompts = []commands.MCPPrompt{{ID: "srv:p", Arguments: []commands.Argument{{ID: "A"}, {ID: "B"}}}}
 
-		got := availableCommands(beyondBuiltins(loadCommands(t.Context(), ws)))
+		got := availableCommands(beyondBuiltins(newCommandCatalog(ws).snapshot(t.Context()).commands))
 
 		require.Equal(t, "A=value B=value", got[0].InputHint)
 	})
@@ -359,6 +360,129 @@ func TestCommandsAreAdvertised(t *testing.T) {
 
 		require.Equal(t, [][]protocol.AvailableCommand{withBuiltins(protocol.AvailableCommand{Name: "srv:greet", Description: "Greet"})}, commandLists(h.client, resp.SessionID))
 	})
+}
+
+type countingCatalogWorkspace struct {
+	Workspace
+	custom, skills, prompts atomic.Int32
+	onRefresh               func()
+}
+
+func (w *countingCatalogWorkspace) ListCustomCommands(ctx context.Context) ([]commands.CustomCommand, error) {
+	custom, err := w.Workspace.ListCustomCommands(ctx)
+	if w.custom.Add(1) == 2 && w.onRefresh != nil {
+		w.onRefresh()
+	}
+	return custom, err
+}
+
+func (w *countingCatalogWorkspace) ListSkills(ctx context.Context) ([]skills.CatalogEntry, error) {
+	w.skills.Add(1)
+	return w.Workspace.ListSkills(ctx)
+}
+
+func (w *countingCatalogWorkspace) ListMCPPrompts(ctx context.Context) ([]commands.MCPPrompt, error) {
+	w.prompts.Add(1)
+	return w.Workspace.ListMCPPrompts(ctx)
+}
+
+func TestCommandCatalogSharedAcrossSessions(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ws := &countingCatalogWorkspace{Workspace: h.ws}
+	h.agent.open = func(context.Context, string, ClientCaps) (Workspace, error) { return ws, nil }
+	h.ws.customCommands = []commands.CustomCommand{reviewCommand()}
+	ctx := t.Context()
+	var ids []string
+	for range 3 {
+		resp, err := h.agent.NewSession(ctx, protocol.NewSessionRequest{Cwd: testCwd})
+		require.NoError(t, err)
+		resp.AfterSent(ctx)
+		ids = append(ids, resp.SessionID)
+	}
+	got := h.capturePrompt()
+	for _, id := range ids {
+		_, err := h.agent.Prompt(ctx, textPrompt(id, "/user:review a.go"))
+		require.NoError(t, err)
+		require.Equal(t, "Review a.go carefully", got.text)
+	}
+	require.EqualValues(t, 1, ws.prompts.Load())
+	h.ws.setMCPPrompts(commands.MCPPrompt{ID: "srv:greet"})
+	h.ws.publish(pubsub.Event[mcp.Event]{Payload: mcp.Event{Type: mcp.EventStateChanged}})
+	for _, id := range ids {
+		eventually(t, func() bool { return len(commandLists(h.client, id)) == 2 })
+	}
+	require.EqualValues(t, 1, ws.custom.Load())
+	require.EqualValues(t, 1, ws.skills.Load())
+	require.EqualValues(t, 2, ws.prompts.Load())
+
+	h.ws.snapshot(func() { h.ws.skillEntries = []skills.CatalogEntry{skillEntry("new")} })
+	h.ws.publish(pubsub.Event[skills.Event]{})
+	for _, id := range ids {
+		eventually(t, func() bool { return len(commandLists(h.client, id)) == 3 })
+	}
+	require.EqualValues(t, 2, ws.custom.Load())
+	require.EqualValues(t, 2, ws.skills.Load())
+
+	h.ws.reload = func(context.Context) (string, error) {
+		h.ws.snapshot(func() { h.ws.customCommands[0].Content = "New body $FILE" })
+		return "reloaded", nil
+	}
+	_, err := h.agent.Prompt(ctx, textPrompt(ids[0], "/reload"))
+	require.NoError(t, err)
+	_, err = h.agent.Prompt(ctx, textPrompt(ids[1], "/user:review a.go"))
+	require.NoError(t, err)
+	require.Equal(t, "New body a.go", got.text)
+	require.EqualValues(t, 3, ws.custom.Load())
+	require.Len(t, commandLists(h.client, ids[1]), 3)
+}
+
+func TestCommandRefreshLeavesPumpResponsive(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	release := make(chan struct{})
+	ws := &countingCatalogWorkspace{Workspace: h.ws, onRefresh: func() { <-release }}
+	h.agent.open = func(context.Context, string, ClientCaps) (Workspace, error) { return ws, nil }
+	resp, err := h.agent.NewSession(t.Context(), protocol.NewSessionRequest{Cwd: testCwd})
+	require.NoError(t, err)
+	resp.AfterSent(t.Context())
+	func() {
+		defer close(release)
+		h.ws.publish(pubsub.Event[skills.Event]{})
+		eventually(t, func() bool { return ws.custom.Load() == 2 })
+		h.ws.snapshot(func() { h.ws.customCommands = []commands.CustomCommand{reviewCommand()} })
+		h.ws.publish(pubsub.Event[skills.Event]{})
+		h.ws.publish(pubsub.Event[session.Session]{Payload: session.Session{ID: resp.SessionID, Title: "Marker"}})
+		eventually(t, func() bool {
+			for _, u := range h.client.updates(resp.SessionID) {
+				if info, ok := u.(protocol.SessionInfoUpdate); ok && *info.Title == "Marker" {
+					return true
+				}
+			}
+			return false
+		})
+	}()
+	eventually(t, func() bool { return len(commandLists(h.client, resp.SessionID)) == 2 })
+	require.Equal(t, withBuiltins(reviewAdvert), commandLists(h.client, resp.SessionID)[1])
+}
+
+func TestCommandCatalogExpandsDynamicContentAtInvocation(t *testing.T) {
+	t.Parallel()
+	ws := newFakeWorkspace()
+	entry := skillEntry("jq")
+	ws.skillEntries = []skills.CatalogEntry{entry}
+	ws.setMCPPrompts(commands.MCPPrompt{ID: "srv:greet", PromptID: "greet"})
+	catalog := newCommandCatalog(ws)
+	for _, body := range []string{"first", "second"} {
+		ws.skillBodies = map[string][]byte{entry.ID: []byte(body)}
+		ws.promptText = func(string, string, map[string]string) (string, error) { return body, nil }
+		skill, err := catalog.expandCommand(t.Context(), "s", "/user:jq")
+		require.NoError(t, err)
+		require.Equal(t, body, string(skill.attachments[0].Content))
+		prompt, err := catalog.expandCommand(t.Context(), "s", "/srv:greet")
+		require.NoError(t, err)
+		require.Equal(t, body, prompt.text)
+	}
 }
 
 type promptCapture struct {

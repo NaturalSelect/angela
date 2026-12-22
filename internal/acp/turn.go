@@ -53,13 +53,13 @@ func (a *Agent) runTurn(ctx context.Context, ws Workspace, s *liveSession, req p
 	accept := ws.AgentBeginAccepted(ctx, s.id)
 	cancelsBefore := s.cancelCount()
 
-	active, _ := ws.AgentActive(ctx, s.id)
+	active := s.activeAgent(ctx, ws)
 	text, attachments, err := promptInput(req.Prompt, active.CatwalkCfg.SupportsImages)
 	if err != nil {
 		accept.Close()
 		return protocol.PromptResponse{}, err
 	}
-	exp, err := expandCommand(ctx, ws, s.id, text)
+	exp, err := a.catalog.expandCommand(ctx, s.id, text)
 	if err != nil {
 		accept.Close()
 		return protocol.PromptResponse{}, err
@@ -67,6 +67,10 @@ func (a *Agent) runTurn(ctx context.Context, ws Workspace, s *liveSession, req p
 	if exp.act != nil {
 		accept.Close()
 		resp, err := runAction(ctx, a.client, s, exp, cancelsBefore)
+		if err == nil && exp.command == "reload" && resp.StopReason == protocol.StopReasonEndTurn {
+			a.reg.invalidateAgents()
+			a.catalog.invalidateLocal()
+		}
 		// NOTE: A failed action never hands off to its queue. If the
 		// session is still busy the action did not own it, so the run that
 		// does will hand off to those prompts and they must stay.

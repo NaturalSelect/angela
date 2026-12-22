@@ -383,7 +383,7 @@ func TestCancellingABuiltinCommand(t *testing.T) {
 
 	t.Run("a cancel that arrived before it registered keeps it from starting", func(t *testing.T) {
 		t.Parallel()
-		s := newLiveSession("s1", nil, nil)
+		s := newLiveSession("s1")
 		before := s.cancelCount()
 		s.signalCancelled()
 		ran := false
@@ -401,7 +401,7 @@ func TestCancellingABuiltinCommand(t *testing.T) {
 
 	t.Run("a cancel from before the prompt does not stop it", func(t *testing.T) {
 		t.Parallel()
-		s := newLiveSession("s1", nil, nil)
+		s := newLiveSession("s1")
 		s.signalCancelled()
 		before := s.cancelCount()
 		exp := expansion{command: "compact", act: func(context.Context) (string, error) { return "done", nil }}

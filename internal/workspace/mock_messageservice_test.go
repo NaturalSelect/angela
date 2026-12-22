@@ -248,6 +248,37 @@ func (mr *MockMessageServiceMockRecorder) ListSince(ctx, sessionID, sinceMessage
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListSince", reflect.TypeOf((*MockMessageService)(nil).ListSince), ctx, sessionID, sinceMessageID)
 }
 
+// ListSincePage mocks base method.
+func (m *MockMessageService) ListSincePage(ctx context.Context, sessionID, sinceMessageID string, limit int) ([]message.Message, string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListSincePage", ctx, sessionID, sinceMessageID, limit)
+	ret0, _ := ret[0].([]message.Message)
+	ret1, _ := ret[1].(string)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// ListSincePage indicates an expected call of ListSincePage.
+func (mr *MockMessageServiceMockRecorder) ListSincePage(ctx, sessionID, sinceMessageID, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListSincePage", reflect.TypeOf((*MockMessageService)(nil).ListSincePage), ctx, sessionID, sinceMessageID, limit)
+}
+
+// ListTail mocks base method.
+func (m *MockMessageService) ListTail(ctx context.Context, sessionID string, limit int) (message.Page, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListTail", ctx, sessionID, limit)
+	ret0, _ := ret[0].(message.Page)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListTail indicates an expected call of ListTail.
+func (mr *MockMessageServiceMockRecorder) ListTail(ctx, sessionID, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListTail", reflect.TypeOf((*MockMessageService)(nil).ListTail), ctx, sessionID, limit)
+}
+
 // ListUserMessages mocks base method.
 func (m *MockMessageService) ListUserMessages(ctx context.Context, sessionID string) ([]message.Message, error) {
 	m.ctrl.T.Helper()

@@ -523,12 +523,10 @@ func TestIndexToolCalls(t *testing.T) {
 	announced := message.ToolCall{ID: "c1", Name: toolnames.Edit}
 	finished := message.ToolCall{ID: "c1", Name: toolnames.Edit, Input: "{}", Finished: true}
 	other := message.ToolCall{ID: "c2", Name: toolnames.Bash}
-	lookup := indexToolCalls([]message.Message{
-		{ID: "u1", Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "hi"}}},
-		assistantMsg("a1", announced, other),
-		assistantMsg("a1", finished),
-		toolMsg("t1", message.ToolResult{ToolCallID: "c1"}),
-	})
+	h := newLiveSession("s").history("s")
+	h.record(assistantMsg("a1", announced, other))
+	h.record(assistantMsg("a1", finished))
+	lookup := h.lookupCall
 
 	got, ok := lookup("c1")
 	require.True(t, ok)
@@ -541,7 +539,8 @@ func TestIndexToolCalls(t *testing.T) {
 	_, ok = lookup("missing")
 	require.False(t, ok)
 
-	_, ok = indexToolCalls(nil)("c1")
+	h.record(toolMsg("t1", message.ToolResult{ToolCallID: "c1"}))
+	_, ok = lookup("c1")
 	require.False(t, ok)
 }
 
@@ -592,10 +591,10 @@ func TestDiffReplay(t *testing.T) {
 		}},
 	}
 
-	dc := DiffContext{Cwd: testCwd, ToolCall: indexToolCalls(history)}
+	h := newLiveSession("s").history("s")
 	var got []protocol.SessionUpdate
 	for _, m := range history {
-		got = append(got, Diff(message.Message{}, m, dc)...)
+		got = append(got, h.updates(m, DiffContext{Cwd: testCwd})...)
 	}
 
 	require.Equal(t, []protocol.SessionUpdate{

@@ -22,9 +22,7 @@ const maxSessionDepth = 8
 // pump turns workspace events into editor notifications for the whole life
 // of the connection. Titles, for one, arrive after a turn has ended.
 //
-// NOTE: Only the pump goroutine writes liveSession.sent, started and
-// lastState, and rootOf. The pump never waits for the editor to answer a
-// request: permission and question round trips run on their own goroutines.
+// NOTE: Permission and question round trips run outside the pump.
 type pump struct {
 	ws         Workspace
 	client     protocol.Client
@@ -138,9 +136,6 @@ func (p *pump) onMessage(ctx context.Context, e pubsub.Event[message.Message]) {
 	if !ok {
 		return
 	}
-	if previous := s.sent[m.ID]; previous.IsFinished() && !m.IsFinished() {
-		return
-	}
 	p.emit(ctx, s, m)
 }
 
@@ -152,11 +147,12 @@ func (p *pump) onSummaryDeleted(ctx context.Context, m message.Message) {
 	if !ok || s.id != m.SessionID {
 		return
 	}
-	prev, seen := s.sent[m.ID]
-	if !seen || prev.IsFinished() {
+	h := s.history(m.SessionID)
+	prev := h.sent[m.ID]
+	if prev == nil || prev.IsFinished() {
 		return
 	}
-	delete(s.sent, m.ID)
+	delete(h.sent, m.ID)
 	p.send(ctx, s.id, protocol.CompactionUpdate{ID: m.ID, Status: protocol.CompactionCancelled})
 }
 
@@ -168,26 +164,16 @@ func (p *pump) onSummaryDeleted(ctx context.Context, m message.Message) {
 // seen. Its text and reasoning are dropped to keep them out of the answer.
 func (p *pump) emit(ctx context.Context, s *liveSession, m message.Message) {
 	child := m.SessionID != s.id
-	dc := DiffContext{
-		Cwd:        p.cwd,
-		Compaction: p.compaction,
-		ToolCall: func(id string) (message.ToolCall, bool) {
-			return s.lookupCall(m.SessionID, id)
-		},
-	}
-	for _, u := range Diff(s.sent[m.ID], m, dc) {
+	dc := DiffContext{Cwd: p.cwd, Compaction: p.compaction}
+	for _, u := range s.history(m.SessionID).updates(m, dc) {
 		if child {
 			var ok bool
 			if u, ok = prefixToolCall(u, m.SessionID); !ok {
 				continue
 			}
 		}
-		if start, ok := u.(protocol.ToolCallStart); ok {
-			s.started[start.ID] = struct{}{}
-		}
 		p.send(ctx, s.id, u)
 	}
-	s.sent[m.ID] = m
 }
 
 func childToolCallID(childSessionID, toolCallID string) string {
@@ -207,22 +193,24 @@ func prefixToolCall(u protocol.SessionUpdate, childSessionID string) (protocol.S
 	}
 }
 
-// reconcile re-reads a session's messages from the database and sends what
-// the editor has not seen. Message events can be dropped or arrive late, but
-// the database always has the messages first.
-//
-// NOTE: Repeating it is harmless, because an unchanged message yields no
-// update.
 func (p *pump) reconcile(ctx context.Context, s *liveSession, sessionID string) {
-	msgs, err := p.ws.ListMessages(ctx, sessionID)
-	if err != nil {
-		slog.Warn("Failed to list messages for reconcile", "session_id", sessionID, "error", err)
-		return
-	}
-	for _, m := range msgs {
+	h := s.history(sessionID)
+	stable := true
+	err := h.walk(ctx, p.ws, func(m message.Message) error {
 		if m.Role != message.User {
 			p.emit(ctx, s, m)
 		}
+		// NOTE: A permission request can race the assistant's final write.
+		if m.ID != h.since && m.Role == message.Assistant && !m.IsFinished() {
+			stable = false
+		}
+		if stable {
+			h.advance(m.ID)
+		}
+		return nil
+	})
+	if err != nil {
+		slog.Warn("Failed to list messages for reconcile", "session_id", sessionID, "error", err)
 	}
 }
 

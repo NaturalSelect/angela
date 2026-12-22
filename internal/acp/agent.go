@@ -16,7 +16,6 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/acp/protocol"
 	"github.com/NaturalSelect/angela/internal/agent"
-	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/version"
 	"github.com/NaturalSelect/angela/internal/workspace"
@@ -226,9 +225,6 @@ func (a *Agent) ResumeSession(ctx context.Context, req protocol.ResumeSessionReq
 	return protocol.ResumeSessionResponse{ConfigOptions: opts}, nil
 }
 
-// restoreSession registers an existing session with the event pump. Either
-// way the pump must know the messages that already exist, or it would send
-// them to the editor again as if they were new.
 func (a *Agent) restoreSession(ctx context.Context, sessionID, cwd string, servers []protocol.MCPServer, replay bool) ([]protocol.ConfigOption, error) {
 	ws, err := a.workspaceFor(cwd)
 	if err != nil {
@@ -258,22 +254,14 @@ func (a *Agent) restoreSession(ctx context.Context, sessionID, cwd string, serve
 		return nil, invalidParams("session %s is running", sess.ID)
 	}
 	a.reg.remove(sess.ID)
-	msgs, err := ws.ListMessages(ctx, sess.ID)
-	if err != nil {
-		return nil, internalError("list messages: %v", err)
+	s := newLiveSession(sess.ID)
+	if replay {
+		err = a.replay(ctx, ws, s)
+	} else {
+		err = s.history(sess.ID).resume(ctx, ws)
 	}
-
-	dc := DiffContext{Cwd: ws.WorkingDir(), ToolCall: indexToolCalls(msgs), Compaction: a.compaction.Load()}
-	sent := make(map[string]message.Message, len(msgs))
-	for _, m := range msgs {
-		if replay {
-			for _, u := range Diff(message.Message{}, m, dc) {
-				if err := a.client.SessionUpdate(ctx, protocol.SessionNotification{SessionID: sess.ID, Update: u}); err != nil {
-					return nil, internalError("replay history: %v", err)
-				}
-			}
-		}
-		sent[m.ID] = m
+	if err != nil {
+		return nil, internalError("%v", err)
 	}
 
 	active, _ := ws.AgentActive(ctx, sess.ID)
@@ -284,7 +272,8 @@ func (a *Agent) restoreSession(ctx context.Context, sessionID, cwd string, serve
 		}
 	}
 
-	s := a.reg.addLoaded(sess.ID, sent, state)
+	s.lastState = state
+	a.reg.put(s)
 	openCommands(ctx, a.client, s, commandsOf(ctx, ws))
 
 	// NOTE: The wait comes last. Once the session is registered a prompt may

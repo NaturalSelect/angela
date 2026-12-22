@@ -43,7 +43,7 @@ func (p *pump) onPermission(ctx context.Context, req permission.PermissionReques
 	if req.SessionID != s.id {
 		toolCallID = childToolCallID(req.SessionID, req.ToolCallID)
 	}
-	if !s.announced(toolCallID) {
+	if _, announced := s.history(req.SessionID).lookupCall(req.ToolCallID); !announced {
 		p.reconcile(ctx, s, req.SessionID)
 	}
 

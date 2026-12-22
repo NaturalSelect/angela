@@ -66,6 +66,10 @@ type Service interface {
 	// to the end, in insertion order. An empty sinceMessageID, or one that
 	// is not in sessionID, lists the whole session, same as List.
 	ListSince(ctx context.Context, sessionID, sinceMessageID string) ([]Message, error)
+	// NOTE: The next cursor names the first unread message, inclusive.
+	ListSincePage(ctx context.Context, sessionID, sinceMessageID string, limit int) ([]Message, string, error)
+	// NOTE: ListTail skips the search for a prompt before the page.
+	ListTail(ctx context.Context, sessionID string, limit int) (Page, error)
 
 	// ListPage returns up to limit messages of sessionID that come before
 	// beforeMessageID (exclusive), oldest first. An empty beforeMessageID
@@ -700,11 +704,44 @@ func (s *service) ListSince(ctx context.Context, sessionID, sinceMessageID strin
 	dbMessages, err := s.q.ListMessagesBySessionSince(ctx, db.ListMessagesBySessionSinceParams{
 		SessionID: sessionID,
 		SinceID:   sinceMessageID,
+		Lim:       -1,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return s.fromDBItems(dbMessages)
+}
+
+func (s *service) ListSincePage(ctx context.Context, sessionID, sinceMessageID string, limit int) ([]Message, string, error) {
+	if limit <= 0 {
+		return nil, "", fmt.Errorf("page limit must be positive, got %d", limit)
+	}
+	rows, err := s.q.ListMessagesBySessionSince(ctx, db.ListMessagesBySessionSinceParams{
+		SessionID: sessionID,
+		SinceID:   sinceMessageID,
+		Lim:       int64(limit) + 1,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	// NOTE: Falling back to the start here would repeat earlier pages.
+	if sinceMessageID != "" && (len(rows) == 0 || rows[0].ID != sinceMessageID) {
+		return nil, "", fmt.Errorf("message %q: %w", sinceMessageID, ErrCursorNotFound)
+	}
+	var next string
+	if len(rows) > limit {
+		next = rows[limit].ID
+		rows = rows[:limit]
+	}
+	msgs, err := s.fromDBItems(rows)
+	if err != nil {
+		return nil, "", err
+	}
+	return msgs, next, nil
+}
+
+func (s *service) ListTail(ctx context.Context, sessionID string, limit int) (Page, error) {
+	return s.readPage(ctx, sessionID, "", limit)
 }
 
 // ListPage returns one page of a session's transcript. See
@@ -714,6 +751,20 @@ func (s *service) ListSince(ctx context.Context, sessionID, sinceMessageID strin
 // A rowid kept on the caller's side would not survive VACUUM, which may
 // renumber the rowids of a table without an integer primary key.
 func (s *service) ListPage(ctx context.Context, sessionID, beforeMessageID string, limit int) (Page, error) {
+	page, err := s.readPage(ctx, sessionID, beforeMessageID, limit)
+	if err != nil {
+		return Page{}, err
+	}
+	if page.HasOlder && !isPrompt(&page.Messages[0]) {
+		page.PromptAt, err = s.lastPromptBefore(ctx, sessionID, page.Messages[0].ID)
+		if err != nil {
+			return Page{}, err
+		}
+	}
+	return page, nil
+}
+
+func (s *service) readPage(ctx context.Context, sessionID, beforeMessageID string, limit int) (Page, error) {
 	if limit <= 0 {
 		return Page{}, fmt.Errorf("page limit must be positive, got %d", limit)
 	}
@@ -787,14 +838,7 @@ func (s *service) ListPage(ctx context.Context, sessionID, beforeMessageID strin
 	if err != nil {
 		return Page{}, err
 	}
-	page := Page{Messages: messages, HasOlder: hasOlder}
-	if hasOlder && !isPrompt(&messages[0]) {
-		page.PromptAt, err = s.lastPromptBefore(ctx, sessionID, messages[0].ID)
-		if err != nil {
-			return Page{}, err
-		}
-	}
-	return page, nil
+	return Page{Messages: messages, HasOlder: hasOlder}, nil
 }
 
 func isPrompt(m *Message) bool {

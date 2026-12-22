@@ -17,7 +17,8 @@ WHERE messages.session_id = sqlc.arg(session_id)
     (SELECT m.rowid FROM messages m
      WHERE m.id = sqlc.arg(since_id) AND m.session_id = sqlc.arg(session_id)),
     0)
-ORDER BY rowid ASC;
+ORDER BY rowid ASC
+LIMIT sqlc.arg(lim);
 
 -- name: ListMessagesBySessionTail :many
 SELECT *

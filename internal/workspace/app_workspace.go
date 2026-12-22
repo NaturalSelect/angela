@@ -165,6 +165,24 @@ func (w *AppWorkspace) ListMessagePage(ctx context.Context, sessionID, beforeMes
 	return w.app.Messages.ListPage(ctx, sessionID, beforeMessageID, limit)
 }
 
+func (w *AppWorkspace) ListMessageTail(ctx context.Context, sessionID string, limit int) (message.Page, error) {
+	if err := w.app.Messages.FlushAll(ctx); err != nil {
+		return message.Page{}, err
+	}
+	w.shellMu.RLock()
+	defer w.shellMu.RUnlock()
+	return w.app.Messages.ListTail(ctx, sessionID, limit)
+}
+
+func (w *AppWorkspace) ListMessagePageSince(ctx context.Context, sessionID, sinceMessageID string, limit int) ([]message.Message, string, error) {
+	if err := w.app.Messages.FlushAll(ctx); err != nil {
+		return nil, "", err
+	}
+	w.shellMu.RLock()
+	defer w.shellMu.RUnlock()
+	return w.app.Messages.ListSincePage(ctx, sessionID, sinceMessageID, limit)
+}
+
 func (w *AppWorkspace) ListUserMessages(ctx context.Context, sessionID string) ([]message.Message, error) {
 	return w.app.Messages.ListUserMessages(ctx, sessionID)
 }

@@ -38,6 +38,7 @@ type fakeWorkspace struct {
 
 	sessions map[string]session.Session
 	messages map[string][]message.Message
+	reads    []messageRead
 	busy     map[string]bool
 	nextID   int
 
@@ -147,10 +148,40 @@ func (f *fakeWorkspace) DeleteSession(_ context.Context, id string) error {
 	return nil
 }
 
-func (f *fakeWorkspace) ListMessages(_ context.Context, id string) ([]message.Message, error) {
+type messageRead struct {
+	sessionID string
+	since     string
+	tail      bool
+	limit     int
+}
+
+func (f *fakeWorkspace) ListMessageTail(_ context.Context, id string, limit int) (message.Page, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]message.Message(nil), f.messages[id]...), nil
+	f.reads = append(f.reads, messageRead{sessionID: id, tail: true, limit: limit})
+	msgs := f.messages[id]
+	start := max(0, len(msgs)-limit)
+	return message.Page{Messages: slices.Clone(msgs[start:]), HasOlder: start > 0}, nil
+}
+
+func (f *fakeWorkspace) ListMessagePageSince(_ context.Context, id, since string, limit int) ([]message.Message, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads = append(f.reads, messageRead{sessionID: id, since: since, limit: limit})
+	msgs := f.messages[id]
+	if since != "" {
+		start := slices.IndexFunc(msgs, func(m message.Message) bool { return m.ID == since })
+		if start < 0 {
+			return nil, "", message.ErrCursorNotFound
+		}
+		msgs = msgs[start:]
+	}
+	var next string
+	if len(msgs) > limit {
+		next = msgs[limit].ID
+		msgs = msgs[:limit]
+	}
+	return slices.Clone(msgs), next, nil
 }
 
 func (f *fakeWorkspace) AgentActive(context.Context, string) (workspace.ActiveAgent, error) {

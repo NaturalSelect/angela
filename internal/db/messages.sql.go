@@ -283,15 +283,17 @@ WHERE messages.session_id = ?1
      WHERE m.id = ?2 AND m.session_id = ?1),
     0)
 ORDER BY rowid ASC
+LIMIT ?3
 `
 
 type ListMessagesBySessionSinceParams struct {
 	SessionID string `json:"session_id"`
 	SinceID   string `json:"since_id"`
+	Lim       int64  `json:"lim"`
 }
 
 func (q *Queries) ListMessagesBySessionSince(ctx context.Context, arg ListMessagesBySessionSinceParams) ([]Message, error) {
-	rows, err := q.query(ctx, q.listMessagesBySessionSinceStmt, listMessagesBySessionSince, arg.SessionID, arg.SinceID)
+	rows, err := q.query(ctx, q.listMessagesBySessionSinceStmt, listMessagesBySessionSince, arg.SessionID, arg.SinceID, arg.Lim)
 	if err != nil {
 		return nil, err
 	}

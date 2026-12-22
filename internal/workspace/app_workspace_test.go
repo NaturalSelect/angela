@@ -487,6 +487,37 @@ func TestAppWorkspace_ListMessagePage_Success(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
+func TestAppWorkspace_ListMessageTail(t *testing.T) {
+	t.Parallel()
+	fx := newAWFixture(t)
+	want := message.Page{Messages: []message.Message{{ID: "m2"}}, HasOlder: true}
+	gomock.InOrder(
+		fx.messages.EXPECT().FlushAll(gomock.Any()).Return(nil),
+		fx.messages.EXPECT().ListTail(gomock.Any(), "sess-1", 1).Return(want, nil),
+	)
+	got, err := fx.ws.ListMessageTail(t.Context(), "sess-1", 1)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
+
+func TestAppWorkspace_ListMessagePageSince(t *testing.T) {
+	t.Parallel()
+	fx := newAWFixture(t)
+	want := []message.Message{{ID: "m2"}}
+	boom := errors.New("flush failed")
+	gomock.InOrder(
+		fx.messages.EXPECT().FlushAll(gomock.Any()).Return(boom),
+		fx.messages.EXPECT().FlushAll(gomock.Any()).Return(nil),
+		fx.messages.EXPECT().ListSincePage(gomock.Any(), "sess-1", "m2", 1).Return(want, "m3", nil),
+	)
+	_, _, err := fx.ws.ListMessagePageSince(t.Context(), "sess-1", "m2", 1)
+	require.ErrorIs(t, err, boom)
+	got, next, err := fx.ws.ListMessagePageSince(t.Context(), "sess-1", "m2", 1)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	require.Equal(t, "m3", next)
+}
+
 func TestAppWorkspace_ListUserMessages(t *testing.T) {
 	t.Parallel()
 

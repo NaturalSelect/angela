@@ -30,7 +30,8 @@ type Workspace interface {
 	GetSession(ctx context.Context, sessionID string) (session.Session, error)
 	ListSessions(ctx context.Context) ([]session.Session, error)
 	DeleteSession(ctx context.Context, sessionID string) error
-	ListMessages(ctx context.Context, sessionID string) ([]message.Message, error)
+	ListMessageTail(ctx context.Context, sessionID string, limit int) (message.Page, error)
+	ListMessagePageSince(ctx context.Context, sessionID, sinceMessageID string, limit int) ([]message.Message, string, error)
 
 	InitializePrompt() (string, error)
 	MarkProjectInitialized() error

@@ -47,21 +47,6 @@ func Diff(prev, next message.Message, dc DiffContext) []protocol.SessionUpdate {
 	}
 }
 
-// indexToolCalls builds the lookup for replaying a whole history. A later
-// snapshot of a call replaces an earlier one.
-func indexToolCalls(msgs []message.Message) func(string) (message.ToolCall, bool) {
-	calls := make(map[string]message.ToolCall)
-	for _, m := range msgs {
-		for _, call := range m.ToolCalls() {
-			calls[call.ID] = call
-		}
-	}
-	return func(id string) (message.ToolCall, bool) {
-		call, ok := calls[id]
-		return call, ok
-	}
-}
-
 // NOTE: Editors cannot retract a chunk. A rewritten text is therefore sent
 // whole, which duplicates what was shown, and a shortened text sends nothing.
 func textDelta(sent, next string) string {

@@ -12,15 +12,11 @@ import (
 
 // liveSession is a session this connection created or loaded.
 //
-// NOTE: sent, started and lastState belong to the event pump once the
-// session is registered. Loading fills them before registering.
+// NOTE: Only the pump writes history and lastState after registration.
 type liveSession struct {
 	id string
 
-	// sent holds the last snapshot of every message shown to the editor.
-	sent map[string]message.Message
-	// started holds the editor-facing IDs of announced tool calls.
-	started   map[string]struct{}
+	histories map[string]*messageHistory
 	lastState []protocol.SessionUpdate
 
 	// cancels counts session/cancel requests, so a built-in command can tell
@@ -36,45 +32,25 @@ type liveSession struct {
 	commands []protocol.AvailableCommand
 }
 
-func newLiveSession(id string, sent map[string]message.Message, state []protocol.SessionUpdate) *liveSession {
-	if sent == nil {
-		sent = make(map[string]message.Message)
-	}
-	s := &liveSession{
+func newLiveSession(id string) *liveSession {
+	return &liveSession{
 		id:        id,
-		sent:      sent,
-		started:   make(map[string]struct{}),
-		lastState: state,
+		histories: make(map[string]*messageHistory),
 		turns:     make(map[string]*turn),
 	}
-	for _, m := range sent {
-		for _, call := range m.ToolCalls() {
-			s.started[call.ID] = struct{}{}
-		}
-	}
-	return s
 }
 
-// lookupCall finds a tool call among the messages already sent for one
-// session. Providers do not promise tool call IDs are unique across
-// sessions, so the session narrows the search.
-func (s *liveSession) lookupCall(sessionID, toolCallID string) (message.ToolCall, bool) {
-	for _, m := range s.sent {
-		if m.Role != message.Assistant || m.SessionID != sessionID {
-			continue
+func (s *liveSession) history(sessionID string) *messageHistory {
+	h := s.histories[sessionID]
+	if h == nil {
+		h = &messageHistory{
+			sessionID: sessionID,
+			sent:      make(map[string]*message.Message),
+			calls:     make(map[string]message.ToolCall),
 		}
-		for _, call := range m.ToolCalls() {
-			if call.ID == toolCallID {
-				return call, true
-			}
-		}
+		s.histories[sessionID] = h
 	}
-	return message.ToolCall{}, false
-}
-
-func (s *liveSession) announced(toolCallID string) bool {
-	_, ok := s.started[toolCallID]
-	return ok
+	return h
 }
 
 func (s *liveSession) alreadySent(u protocol.SessionUpdate) bool {
@@ -188,11 +164,7 @@ func newRegistry() *registry {
 }
 
 func (r *registry) add(id string) *liveSession {
-	return r.put(newLiveSession(id, nil, nil))
-}
-
-func (r *registry) addLoaded(id string, sent map[string]message.Message, state []protocol.SessionUpdate) *liveSession {
-	return r.put(newLiveSession(id, sent, state))
+	return r.put(newLiveSession(id))
 }
 
 func (r *registry) put(s *liveSession) *liveSession {

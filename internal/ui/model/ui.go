@@ -704,7 +704,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if v.delivery.Input.Kind == "history" {
 			defer m.publishRemoteEvent(v)
-			m.control.history.pending = v.delivery.Input.Payload.HistoryCursor
+			m.control.history.beginRequest(v.delivery.Input.Payload.HistoryCursor)
 			return m, m.fulfillRemoteHistory(nil)
 		}
 		msg = v.msg

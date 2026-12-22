@@ -250,10 +250,14 @@ func (e Event) weight() int {
 	return n
 }
 
+func stringEntryWeight(s string) int {
+	return 16 + len(s)
+}
+
 func stringsWeight(names []string) int {
 	n := 0
 	for _, name := range names {
-		n += 16 + len(name)
+		n += stringEntryWeight(name)
 	}
 	return n
 }
@@ -300,6 +304,10 @@ type ChatItem struct {
 // NOTE: Queue and page budgets use the same estimate, not JSON length.
 func (item ChatItem) Weight() int {
 	return 128 + len(item.ID) + len(item.Role) + len(item.Text) + len(item.Tool) + len(item.Status) + stringsWeight(item.Attachments)
+}
+
+func (item ChatItem) HistoryEntryWeight() int {
+	return item.Weight() + stringEntryWeight(item.ID)
 }
 
 type History struct {

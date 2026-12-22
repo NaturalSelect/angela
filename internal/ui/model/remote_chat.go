@@ -94,6 +94,10 @@ type remoteHistory struct {
 	last    *remote.History
 }
 
+func (h *remoteHistory) restart(sessionID string) {
+	*h = remoteHistory{sessionID: sessionID, cursor: rand.Text()}
+}
+
 func (h *remoteHistory) accepts(cursor string) bool {
 	if cursor == "" || h.pending != "" {
 		return false
@@ -102,6 +106,62 @@ func (h *remoteHistory) accepts(cursor string) bool {
 		return cursor == h.next || cursor == h.last.Cursor
 	}
 	return cursor == h.next || cursor == h.cursor
+}
+
+func (h *remoteHistory) beginRequest(cursor string) {
+	if h.last != nil && h.last.Mode == "older" && cursor == h.last.Cursor {
+		h.reply = h.last
+		return
+	}
+	h.pending = cursor
+}
+
+func (h *remoteHistory) requestingTail() bool {
+	return h.pending == h.cursor
+}
+
+func (h *remoteHistory) pendingRequest(sessionID string) (before chat.MessageItem, ok bool) {
+	if h.pending == "" || h.sessionID != sessionID {
+		return nil, false
+	}
+	if h.requestingTail() {
+		return nil, true
+	}
+	return h.before, true
+}
+
+func (h *remoteHistory) finishRequest(reply remote.History) {
+	reply.Cursor = h.pending
+	if !h.requestingTail() {
+		h.last = &reply
+	}
+	h.pending, h.reply = "", &reply
+}
+
+func (h *remoteHistory) failRequest() {
+	h.finishRequest(remote.History{Mode: "error"})
+}
+
+func (h *remoteHistory) completePage(page remoteHistoryPage, end int, hasOlder bool) {
+	if page.more || hasOlder {
+		if h.before != page.first || h.next == "" {
+			h.next = rand.Text()
+		}
+		h.before = page.first
+	} else {
+		h.before, h.next = nil, ""
+	}
+	// NOTE: Keep private chat references out of the reply queue.
+	reply := page.History
+	reply.NextCursor = h.next
+	if h.requestingTail() {
+		reply.Mode = "tail"
+		h.tail, h.ids, h.length = page.cache, page.IDs, end
+		h.floor = h.before
+	} else {
+		reply.Mode = "older"
+	}
+	h.finishRequest(reply)
 }
 
 func (m *UI) historyAvailable() bool {
@@ -153,7 +213,7 @@ func (m *Chat) remotePage(end int, previous remoteChatCache, floor chat.MessageI
 			if update.ID == "" {
 				continue
 			}
-			stamp = remoteChatStamp{id: update.ID, version: update.Version, weight: update.Weight() + 16 + len(update.ID)}
+			stamp = remoteChatStamp{id: update.ID, version: update.Version, weight: update.HistoryEntryWeight()}
 		}
 		if stamp.weight > budget {
 			page.more = true
@@ -179,28 +239,20 @@ func (m *Chat) remotePage(end int, previous remoteChatCache, floor chat.MessageI
 // NOTE: A request can span several pages if none contain public items.
 func (m *UI) fulfillRemoteHistory(err error) tea.Cmd {
 	h := &m.control.history
-	cursor := h.pending
-	if cursor == "" || !m.historyAvailable() || h.sessionID != m.currentSessionID() ||
-		!m.com.Remote.Connected(m.control.generation) {
+	sessionID := m.currentSessionID()
+	before, pending := h.pendingRequest(sessionID)
+	if !pending || !m.historyAvailable() || !m.com.Remote.Connected(m.control.generation) {
 		return nil
 	}
 	if err != nil {
-		h.reply = &remote.History{Mode: "error", Cursor: cursor}
-		if cursor != h.cursor {
-			h.last = h.reply
-		}
-		h.pending = ""
-		return nil
-	}
-	if h.last != nil && h.last.Mode == "older" && cursor == h.last.Cursor {
-		h.reply, h.pending = h.last, ""
+		h.failRequest()
 		return nil
 	}
 	end := m.chat.Len()
-	if cursor != h.cursor {
-		end = m.chat.remoteIndex(h.before)
+	if before != nil {
+		end = m.chat.remoteIndex(before)
 		if end < 0 {
-			*h = remoteHistory{}
+			h.restart(sessionID)
 			return nil
 		}
 	}
@@ -209,32 +261,15 @@ func (m *UI) fulfillRemoteHistory(err error) tea.Cmd {
 	if len(page.IDs) == 0 && older {
 		return m.readOlderMessages()
 	}
-	if page.more || older {
-		if h.before != page.first || h.next == "" {
-			h.next = rand.Text()
-		}
-		h.before = page.first
-		page.NextCursor = h.next
-	} else {
-		h.before, h.next = nil, ""
-	}
-	// NOTE: Keep private chat references out of the reply queue.
-	reply := page.History
-	reply.Cursor = cursor
-	if cursor == h.cursor {
-		reply.Mode = "tail"
-		h.tail, h.ids, h.length = page.cache, page.IDs, end
-		h.floor = h.before
-	} else {
-		reply.Mode = "older"
-		h.last = &reply
-	}
-	h.pending, h.reply = "", &reply
+	h.completePage(page, end, older)
 	return nil
 }
 
 // NOTE: Draft edits should never walk the full transcript.
-func (h *remoteHistory) changed(m *Chat) bool {
+func (h *remoteHistory) needsTailUpdate(m *Chat) bool {
+	if h.reply != nil || h.tail.visible == nil {
+		return false
+	}
 	if m.Len() != h.length {
 		return true
 	}
@@ -246,6 +281,22 @@ func (h *remoteHistory) changed(m *Chat) bool {
 	return false
 }
 
+func (h *remoteHistory) updateTail(page remoteHistoryPage, end int) {
+	if (len(h.ids) > 0 || page.more) && !slices.ContainsFunc(page.IDs, func(id string) bool { return slices.Contains(h.ids, id) }) {
+		// NOTE: A delta cannot bridge disjoint tails.
+		h.restart(h.sessionID)
+		return
+	}
+	old := h.ids
+	h.tail, h.ids, h.length = page.cache, page.IDs, end
+	if len(page.Items) == 0 && slices.Equal(old, page.IDs) {
+		return
+	}
+	delta := page.History
+	delta.Mode, delta.Cursor = "tail", h.cursor
+	h.reply = &delta
+}
+
 func (m *UI) projectRemoteHistory(screen *remote.Screen) *remote.History {
 	h := &m.control.history
 	if !m.historyAvailable() {
@@ -254,29 +305,18 @@ func (m *UI) projectRemoteHistory(screen *remote.Screen) *remote.History {
 	}
 	if h.sessionID != screen.SessionID || h.before != nil && m.chat.remoteIndex(h.before) < 0 ||
 		h.floor != nil && h.floor != h.before && m.chat.remoteIndex(h.floor) < 0 {
-		*h = remoteHistory{sessionID: screen.SessionID, cursor: rand.Text()}
+		h.restart(screen.SessionID)
+	}
+	if h.needsTailUpdate(m.chat) {
+		end := m.chat.Len()
+		h.updateTail(m.chat.remotePage(end, h.tail, h.floor), end)
 	}
 	screen.HistoryCursor = h.cursor
-	if reply := h.reply; reply != nil {
-		h.reply = nil
-		return reply
-	}
-	if h.tail.visible == nil || !h.changed(m.chat) {
-		return nil
-	}
-	page := m.chat.remotePage(m.chat.Len(), h.tail, h.floor)
-	if (len(h.ids) > 0 || page.more) && !slices.ContainsFunc(page.IDs, func(id string) bool { return slices.Contains(h.ids, id) }) {
-		// NOTE: A delta cannot bridge disjoint tails.
-		*h = remoteHistory{sessionID: screen.SessionID, cursor: rand.Text()}
-		screen.HistoryCursor = h.cursor
-		return nil
-	}
-	old := h.ids
-	h.tail, h.ids, h.length = page.cache, page.IDs, m.chat.Len()
-	if len(page.Items) == 0 && slices.Equal(old, page.IDs) {
-		return nil
-	}
-	delta := page.History
-	delta.Mode, delta.Cursor = "tail", h.cursor
-	return &delta
+	return h.takeReply()
+}
+
+func (h *remoteHistory) takeReply() *remote.History {
+	reply := h.reply
+	h.reply = nil
+	return reply
 }

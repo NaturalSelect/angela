@@ -201,7 +201,7 @@ func TestRemoteHistoryBudgetAndCache(t *testing.T) {
 			require.Equal(t, msgs[start+i].ID, item.ID)
 			require.Equal(t, item.ID, page.IDs[i])
 			require.InDelta(t, 32<<10, len(item.Text), 2)
-			size += item.Weight() + 16 + len(item.ID)
+			size += item.HistoryEntryWeight()
 		}
 		require.LessOrEqual(t, size, 256<<10)
 		delta := m.remotePage(end, page.cache, nil)
@@ -470,6 +470,40 @@ func TestRemoteHistoryDatabaseBoundary(t *testing.T) {
 	require.Equal(t, "m-12", m.chat.SelectedItem().ID())
 	require.False(t, m.chat.Follow())
 	require.Equal(t, cursor, m.control.screen.HistoryCursor)
+}
+
+func TestRemoteHistoryLiveTailDuringOlderRead(t *testing.T) {
+	m, ws := remoteWindow(t)
+	m.chat.SetMessages(testItems("m", 2)...)
+	m.updateLayoutAndSize()
+	r := startControl(t, m)
+	tail := r.history(r.attach().Screen.HistoryCursor)
+	ws.EXPECT().ListMessagePage(gomock.Any(), "s1", "m-0", transcriptPageSize).Return(message.Page{Messages: userMessages("old", 2)}, nil)
+	cmd := r.apply(historyRequest(tail.NextCursor))
+	require.True(t, m.transcript.loading)
+
+	appendLive := func(prefix string) *remote.History {
+		t.Helper()
+		m.chat.AppendMessages(testItems(prefix, 1)...)
+		m.Update(plainMsg{})
+		delta := r.receive("result").History
+		require.NotNil(t, delta)
+		require.Equal(t, "tail", delta.Mode)
+		require.Equal(t, tail.Cursor, delta.Cursor)
+		require.Empty(t, delta.NextCursor)
+		return delta
+	}
+	require.Equal(t, []string{"m-0", "m-1", "a-0"}, appendLive("a").IDs)
+	page, ok := olderMessagesIn(runCmds(m, cmd))
+	require.True(t, ok)
+	m.Update(page)
+	older := r.receive("result").History
+	require.NotNil(t, older)
+	require.Equal(t, tail.NextCursor, older.Cursor)
+	require.Equal(t, []string{"old-0", "old-1"}, older.IDs)
+	require.Empty(t, older.NextCursor)
+	require.Equal(t, []string{"m-0", "m-1", "a-0", "b-0"}, appendLive("b").IDs)
+	require.Equal(t, older, r.history(tail.NextCursor))
 }
 
 func TestRemoteHistoryJoinsLocalRead(t *testing.T) {

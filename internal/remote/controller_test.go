@@ -308,6 +308,20 @@ func TestHistoryWireAndQueueWeight(t *testing.T) {
 	require.Greater(t, e.weight(), before)
 }
 
+func TestHistoryEntryWeight(t *testing.T) {
+	t.Parallel()
+	item := ChatItem{ID: "msg-1", Role: "user", Text: "hello", Attachments: []string{"photo.png"}}
+	history := &History{Mode: "tail", Cursor: "cursor"}
+	event := Event{Kind: "result", Payload: Changes{History: history}}
+	base := event.weight()
+	history.IDs = []string{item.ID}
+	delta := event.weight()
+	require.Equal(t, stringsWeight(history.IDs), delta-base)
+	history.Items = []ChatItem{item}
+	require.Equal(t, item.Weight(), event.weight()-delta)
+	require.Equal(t, item.HistoryEntryWeight(), event.weight()-base)
+}
+
 func TestInputWhitelist(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{

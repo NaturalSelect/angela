@@ -778,3 +778,16 @@ Code inherited from [charmbracelet/crush](https://github.com/charmbracelet/crush
 remains under FSL-1.1-MIT. Existing contributions from other copyright holders
 and third-party components retain their original licenses. See
 [LICENSE.md](./LICENSE.md) for the full terms and prior MIT notice.
+
+### Planned switch to the GNU GPL
+
+We will switch Angela to the GNU General Public License as soon as the
+licenses of all included code permit it. Our earliest target is
+**August 13, 2028**. We will use **GPLv3** or **newer**.
+
+Crush [commit `051955a8`](https://github.com/charmbracelet/crush/commit/051955a84c14550254d7929b4f27d01b84b4fdde),
+the version Angela forked from, was public on August 13, 2026. Under the
+[FSL future license grant](./LICENSE.md#grant-of-future-license), we can use
+that version under MIT two years later. Incorporating newer FSL-covered code
+could move the date back. This announcement does not change the licenses of
+existing releases.

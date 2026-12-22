@@ -44,6 +44,9 @@ name: docs
 #   - ANGELA_DOCS_PROVIDER_TYPE (optional) provider type passed to
 #     `provider add --type` (openai, openai-compat, anthropic, ...).
 #     Defaults to "anthropic".
+#   - ANGELA_DOCS_USE_RESPONSES (optional) for openai and openai-compat,
+#     set true for Responses or false for Chat Completions. Leave unset
+#     to keep the provider default for each model, including explore.
 #   - ANGELA_DOCS_BASE_URL      (optional) API base URL. Defaults to
 #     the official Anthropic endpoint. Point this at a third-party relay
 #     / proxy's URL to route documentation calls through it.
@@ -110,6 +113,7 @@ jobs:
         env:
           PROVIDER_TYPE: ${{ secrets.ANGELA_DOCS_PROVIDER_TYPE || 'anthropic' }}
           BASE_URL: ${{ secrets.ANGELA_DOCS_BASE_URL || 'https://api.anthropic.com' }}
+          USE_RESPONSES: ${{ secrets.ANGELA_DOCS_USE_RESPONSES }}
           DOCS_MODEL: ${{ secrets.ANGELA_DOCS_MODEL }}
           EXPLORE_MODEL: ${{ secrets.ANGELA_DOCS_EXPLORE_MODEL || secrets.ANGELA_DOCS_MODEL }}
           ANGELA_DOCS_API_KEY: ${{ secrets.ANGELA_DOCS_API_KEY }}
@@ -152,6 +156,7 @@ jobs:
           # backslash cannot break out of the JSON string.
           jq -n \
             --arg type "${PROVIDER_TYPE}" \
+            --arg use_responses "${USE_RESPONSES}" \
             --arg base_url "${BASE_URL}" \
             --arg api_key "${ANGELA_DOCS_API_KEY}" \
             --arg main_model "${MODEL_ID}" \
@@ -202,6 +207,11 @@ jobs:
                 progress: false
               }
             }
+            | if $use_responses == "" then .
+              elif $use_responses == "true" then .providers.docs.use_responses = true
+              elif $use_responses == "false" then .providers.docs.use_responses = false
+              else error("ANGELA_DOCS_USE_RESPONSES must be true or false")
+              end
             ' > "${RUNNER_TEMP}/angela-config/angela.json"
           echo "ANGELA_GLOBAL_CONFIG=${RUNNER_TEMP}/angela-config" >> "$GITHUB_ENV"
 

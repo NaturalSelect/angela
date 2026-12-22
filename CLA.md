@@ -1,18 +1,69 @@
-# Contributor License Agreement
+# Angela Contributor License Agreement
 
-Thank you for your interest in the open source project(s) managed by Charmbracelet, Inc. ("Company"). In order to clarify the intellectual property license granted with Contributions from any person or entity, Company must have a Contributor License Agreement ("CLA") on file that has been signed by each contributor, indicating agreement to the license terms below. This license is for your protection as a contributor as well as the protection of Company and its other contributors and users; it does not change your rights to use your own Contributions for any other purpose.
-By submitting a contribution to this repository (e.g. opening a pull request) or otherwise agreeing in writing, You accept and agree to these terms and conditions for Your present and future Contributions submitted to Company. In return, Company shall consider Your Contributions for addition to the official Company open source project(s) for which they were submitted. Except for the license granted herein to Company and recipients of software distributed by Company, You reserve all right, title, and interest in and to Your Contributions.
+This agreement is between you and **NaturalSelect**, the maintainer of
+[Angela](https://github.com/NaturalSelect/angela). It lets NaturalSelect
+include your work in Angela and distribute it under current and future terms.
+**You keep your copyright** and may use and license your work elsewhere.
 
-1. Definitions.
-   - "You" (or "Your") shall mean the copyright owner or legal entity authorized by the copyright owner that is entering into this CLA with Company. For legal entities, the entity making a Contribution and all other entities that control, are controlled by, or are under common control with that entity are considered to be a single Contributor. For the purposes of this definition, "control" means (i) the power, direct or indirect, to cause the direction or management of such entity, whether by contract or otherwise, or (ii) ownership of fifty percent (50%) or more of the outstanding shares, or (iii) beneficial ownership of such entity.
-   - "Contribution" shall mean any code, documentation or other original works of authorship, including any modifications or additions to an existing work, that are intentionally submitted by You to Company for inclusion in, or documentation of, any of the products owned or managed by Company (the "Work"). For the purposes of this definition, "submitted" means any form of electronic, verbal, or written communication sent to Company or its representatives, including but not limited to communication on electronic mailing lists, source code control systems, and issue tracking systems that are managed by, or on behalf of, Company for the purpose of discussing and improving the Work, but excluding communication that is conspicuously marked or otherwise designated in writing by You as "Not a Contribution."
-2. Grant of Copyright License. Subject to the terms and conditions of this CLA, You hereby grant to Company and to recipients of software distributed by Company a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute Your Contributions and such derivative works.
-3. Grant of Patent License. Subject to the terms and conditions of this CLA, You hereby grant to Company and to recipients of software distributed by Company a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable (except as stated in this section) patent license to make, have made, use, offer to sell, sell, import, and otherwise transfer the Work, where such license applies only to those patent claims licensable by You that are necessarily infringed by Your Contribution(s) alone or by combination of Your Contribution(s) with the Work to which such Contribution(s) were submitted. If any entity institutes patent litigation against You or any other entity (including a cross-claim or counterclaim in a lawsuit) alleging that Your Contribution, or the Work to which You have contributed, constitutes direct or contributory patent infringement, then any patent licenses granted to that entity under this CLA for that Contribution or Work shall terminate as of the date such litigation is filed.
-4. You represent and warrant that You are legally entitled to grant the above license. If You are an individual and Your employer(s) has rights to intellectual property that You create that includes Your Contributions, You represent that You have received permission to make Contributions on behalf of that employer, that Your employer has waived such rights for Your Contributions to Company, or that Your employer has entered into a separate CLA with Company covering Your Contributions. If You are a company, You represent further that each employee making a Contribution to Company under the company’s name is authorized to submit Contributions on behalf of the company.
-5. You represent and warrant that each of Your Contributions is Your original creation (see section 7 for submissions on behalf of others). You represent and warrant that, to Your knowledge, none of Your Contributions infringe, violate, or misappropriate any third party intellectual property or other proprietary rights.
-6. You are not expected to provide support for Your Contributions, except to the extent You desire to provide support. You may provide support for free, for a fee, or not at all. Unless required by applicable law or agreed to in writing, except for the warranties set forth above, You provide Your Contributions on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied, including, without limitation, any warranties or conditions of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A PARTICULAR PURPOSE.
-7. Should You wish to submit work that is not Your original creation, You may submit it to Company separately from any Contribution, identifying the complete details of its source and of any license or other restriction (including, but not limited to, related patents, trademarks, and license agreements) of which You are personally aware, and conspicuously marking the work as "Submitted on behalf of a third-party: [named here]".
-8. You agree to notify Company of any facts or circumstances of which You become aware that would make the above representations and warranties inaccurate in any respect.
-9. If You are entering into this CLA as a company, You represent and warrant that the individual accepting this CLA is duly authorized to enter into this CLA on the company’s behalf.
+## What you sign
 
-For any copyright notices or other communications, please contact us at [vt100@charm.land](mailto:vt100@charm.land).
+“You” means the individual signing or the legal entity that the signer is
+contributing for and is authorized to bind. A “Contribution” is code,
+documentation or other work you intentionally submit for inclusion in Angela.
+This agreement covers your Contributions pending in open pull requests when
+you sign and those you subsequently submit for inclusion in Angela. It does
+not change earlier licenses or grant rights in other people's work.
+
+To sign, read the version linked by the Angela workflow and post the exact
+signing sentence it supplies as a new comment from your own GitHub account on
+the pull request. The sentence identifies this version by the Git blob ID of
+`CLA.md`. By posting it you affirmatively agree to this version. Opening a pull
+request, approving it or adding a sign-off to a commit does not constitute
+acceptance. Each contributor signs separately, once per version. A change to
+this agreement requires a new signature and does not revoke prior grants.
+
+The project keeps a public record on the `cla-signatures` branch with your
+GitHub account ID and login, pull request number, comment ID and link, signing
+time, agreement blob ID and permanent agreement link. The record does not
+include your email address.
+
+## Rights you grant
+
+**Copyright.** You grant NaturalSelect a perpetual, worldwide, non-exclusive,
+no-charge, royalty-free, irrevocable copyright license to reproduce, modify,
+prepare derivative works of, publicly display, publicly perform, distribute,
+sublicense and relicense your Contributions and derivative works as part of
+Angela or its derivatives. NaturalSelect may do so under Angela's current or
+future license terms, including but not limited to MIT variants, GNU GPLv3 or
+a future GNU GPLv4. This agreement does not itself change Angela's
+[distribution license](./LICENSE.md) or override third-party terms.
+
+**Patents.** You grant NaturalSelect a perpetual, worldwide, non-exclusive,
+no-charge, royalty-free, irrevocable patent license, except as stated below,
+to make, have made, use, offer to sell, sell, import and otherwise transfer
+Angela and to sublicense those rights to recipients. This grant covers only
+claims you can license that are necessarily infringed by your Contribution
+alone or in combination with the version of Angela to which you submit it.
+If a licensee initiates patent litigation, including a cross-claim or
+counterclaim, alleging that your Contribution or Angela incorporating it
+infringes a patent, the patent rights granted under this agreement to that
+licensee for that Contribution or work terminate on the filing date.
+
+## Your assurances
+
+You have the authority to submit each Contribution and grant these rights.
+If an employer or another party has rights in your work, you have obtained
+all necessary permissions or waivers. If you sign for a legal entity, you
+are authorized to bind it.
+
+Your Contributions are your original work except for third-party material
+you clearly identify when submitting it. Disclose its source, license and
+any known restrictions separately. You have permission to submit that
+material under the disclosed terms. To your knowledge your Contributions do
+not infringe anyone else's rights. Notify NaturalSelect promptly if you learn
+that any of these assurances are inaccurate.
+
+You have no obligation to provide support. Except for these assurances, or
+as required by law or separately agreed in writing, you provide Contributions
+as is, without express or implied warranties, including warranties of
+merchantability or fitness for a particular purpose.

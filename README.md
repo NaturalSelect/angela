@@ -768,6 +768,16 @@ reported as well. The code that sends them is in
 To opt out, set `"options": { "disable_metrics": true }`, export
 `ANGELA_DISABLE_METRICS=1`, or export `DO_NOT_TRACK=1`.
 
+## Contributing
+
+For pull requests from forks, the person opening the PR and every commit
+author and co-author must sign the [Contributor License Agreement](./CLA.md).
+Make sure GitHub links your commits to your account. Read the agreement linked
+in the bot's PR comment, then post the exact signing sentence as a new comment
+from your own account. You sign once per version, not once per PR. Signatures
+are recorded publicly on the `cla-signatures` branch. After fixing an account
+association, comment `recheck` to refresh the check.
+
 ## License
 
 NaturalSelect's original work in Angela is licensed under **MIT + NO CLAUDE

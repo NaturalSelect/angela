@@ -1,0 +1,63 @@
+name: Contributor License Agreement
+
+# Require the cla/angela commit status on protected branches, not these jobs.
+# Allow both events and restrict writes to cla-signatures to the signing workflow.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  register:
+    if: >-
+      github.repository == 'NaturalSelect/angela' &&
+      github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+      github.event.issue.state == 'open' && github.event.comment.user.type == 'User' &&
+      startsWith(github.event.comment.body, 'I agree to the Angela CLA (version ') &&
+      endsWith(github.event.comment.body, ').')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - &trusted-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /CLA.md
+            /scripts/check_cla.sh
+      - run: bash scripts/check_cla.sh register
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  report:
+    needs: register
+    if: >-
+      !cancelled() && github.repository == 'NaturalSelect/angela' &&
+      (github.event_name == 'pull_request_target' ||
+       (github.event.issue.pull_request && github.event.issue.state == 'open' &&
+        github.event.comment.user.type == 'User' &&
+        (github.event.comment.body == 'recheck' || needs.register.result != 'skipped')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only reports can be coalesced. Each signing comment must reach the ledger.
+    concurrency:
+      group: cla-report-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - *trusted-checkout
+      - run: bash scripts/check_cla.sh report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTER_RESULT: ${{ needs.register.result }}

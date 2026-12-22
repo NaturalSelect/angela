@@ -219,63 +219,113 @@ func TestRun_EditorNoticeIsLeftOutWithoutAWindow(t *testing.T) {
 	}
 }
 
-func TestRun_QueuedPromptFoldedIntoATurnCarriesTheCurrentEditor(t *testing.T) {
+func TestRun_FoldedPromptsKeepTheirOwnEditorSnapshots(t *testing.T) {
 	t.Parallel()
 
-	editor := &editorSequence{states: []reminder.EditorContext{editorOn("a.go"), editorOn("b.go")}}
-	e := newEditorAgentEnv(t, editor.next)
+	current := editorOn("a.go")
+	e := newEditorAgentEnv(t, func() (reminder.EditorContext, bool) { return current, true })
 	sess, err := e.env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 
-	e.sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "queued-followup"})
-
-	var steps []fantasy.Call
+	first := editorOn("b.go")
+	first.RecentFiles = []string{"a.go"}
+	second := editorOn("b.go")
+	second.Selection = &reminder.EditorSelection{StartLine: 12, EndLine: 12, Text: "another selection"}
+	second.RecentFiles = []string{"a.go"}
 	model := newMockLanguageModel(t)
-	model.EXPECT().Stream(gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-			steps = append(steps, call)
-			return streamOf([]string{"done"}, fantasy.FinishReasonStop), nil
-		})
-
-	runEditorTurn(t, e, model, SessionAgentCall{SessionID: sess.ID, Prompt: "go"})
-
-	require.Len(t, steps, 1)
-	require.Equal(t, []string{
-		reminder.Wrap(reminder.EditorNotice(editorOn("a.go"), "")),
-		"go",
-		reminder.Wrap(foldedPromptStatement),
-		reminder.Wrap(reminder.EditorNotice(editorOn("b.go"), "")),
-		"queued-followup",
-	}, userTexts(steps[0].Prompt), "the queued prompt is introduced with what the user's window showed when it was folded in")
-}
-
-func TestRun_QueuedPromptFoldedIntoATurnSkipsAnUnchangedEditor(t *testing.T) {
-	t.Parallel()
-
-	editor := &editorSequence{states: []reminder.EditorContext{editorOn("a.go")}}
-	e := newEditorAgentEnv(t, editor.next)
-	sess, err := e.env.sessions.Create(t.Context(), "session")
-	require.NoError(t, err)
-
-	e.sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "queued-followup"})
-
-	type noParams struct{}
-	step := tools.NewTool("some_tool", "does nothing", func(_ context.Context, _ noParams, _ fantasy.ToolCall) tools.Result {
-		return tools.Ok("tool done")
-	})
-	model := newMockLanguageModel(t)
+	var sent []string
 	gomock.InOrder(
-		model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(toolCallStream("call-1"), nil),
-		model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(streamOf([]string{"done"}, fantasy.FinishReasonStop), nil),
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
+			for _, input := range []struct {
+				prompt string
+				editor reminder.EditorContext
+			}{
+				{"same file", current},
+				{"first selection", first},
+				{"same selection", first},
+				{"second selection", second},
+				{"another file", editorOn("c.go")},
+			} {
+				current = input.editor
+				runEditorTurn(t, e, model, SessionAgentCall{SessionID: sess.ID, Prompt: input.prompt})
+			}
+			current = editorOn("not-submitted.go")
+			return toolCallStream("call-1"), nil
+		}),
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+			sent = userTexts(call.Prompt)
+			return streamOf([]string{"done"}, fantasy.FinishReasonStop), nil
+		}),
 	)
 	agent := largeWindowAgent(model)
-	agent.FormalTools = []fantasy.AgentTool{step}
+	agent.FormalTools = []fantasy.AgentTool{tools.NewTool("some_tool", "does nothing", func(context.Context, struct{}, fantasy.ToolCall) tools.Result {
+		return tools.Ok("tool done")
+	})}
 	agent.ActualTools = agent.FormalTools
-
 	_, err = e.sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: "go"})
 	require.NoError(t, err)
 
-	require.Len(t, editorNoticeTexts(t, e, sess.ID), 1, "the editor did not change between the start of the turn and the fold")
+	want := []string{
+		reminder.Wrap(reminder.EditorNotice(editorOn("a.go"), "")), "go",
+		reminder.Wrap(foldedPromptStatement), "same file",
+		reminder.Wrap(reminder.EditorNotice(first, "")), "first selection", "same selection",
+		reminder.Wrap(reminder.EditorNotice(second, "")), "second selection",
+		reminder.Wrap(reminder.EditorNotice(editorOn("c.go"), "")), "another file",
+	}
+	require.Equal(t, want, sent)
+	require.Equal(t, want, e.userTexts(t, sess.ID))
+}
+
+func TestRun_QueuedTurnKeepsTheEditorAtSubmission(t *testing.T) {
+	t.Parallel()
+
+	for _, connected := range []bool{true, false} {
+		name := "without a window"
+		if connected {
+			name = "with a selection"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var current reminder.EditorContext
+			e := newEditorAgentEnv(t, func() (reminder.EditorContext, bool) { return current, current.ActiveFile != "" })
+			sess, err := e.env.sessions.Create(t.Context(), "session")
+			require.NoError(t, err)
+			model := newMockLanguageModel(t)
+			var sent []string
+			gomock.InOrder(
+				model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
+					if connected {
+						current = editorOn("queued.go")
+						current.RecentFiles = []string{"before.go"}
+					}
+					runEditorTurn(t, e, model, SessionAgentCall{SessionID: sess.ID, RunID: "next", Prompt: "follow-up"})
+					if connected {
+						current.Selection.Text = "later selection"
+						current.RecentFiles[0] = "later.go"
+					} else {
+						current = editorOn("not-submitted.go")
+					}
+					return streamOf([]string{"done"}, fantasy.FinishReasonStop), nil
+				}),
+				model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+					sent = userTexts(call.Prompt)
+					return streamOf([]string{"done"}, fantasy.FinishReasonStop), nil
+				}),
+			)
+			runEditorTurn(t, e, model, SessionAgentCall{SessionID: sess.ID, Prompt: "go"})
+
+			want := []string{"go"}
+			if connected {
+				queued := editorOn("queued.go")
+				queued.RecentFiles = []string{"before.go"}
+				want = append(want, reminder.Wrap(reminder.EditorNotice(queued, "")))
+			}
+			want = append(want, "follow-up")
+			require.Equal(t, want, sent)
+			require.Equal(t, want, e.userTexts(t, sess.ID))
+		})
+	}
 }
 
 func TestBuildAgentGivesTheEditorOnlyToPrimaryExecutors(t *testing.T) {

@@ -233,6 +233,7 @@ type SessionAgentCall struct {
 	onComplete             func(RunResult)
 	queuedCtx              context.Context
 	pending                *queuedWrite
+	editor                 reminder.EditorContext
 	// Accepted, when non-nil, is the accept reservation taken by
 	// BeginAccepted before the call was dispatched onto a goroutine.
 	// Run consumes it under dispatchMu[SessionID] once the accepted ->
@@ -736,6 +737,11 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 		return nil, err
 	}
 
+	// NOTE: The editor can change while this prompt waits in the queue.
+	if !call.noticeWake && !call.internal {
+		call.editor = a.snapshotEditor()
+	}
+
 	// Serialize the dispatch decision (cancel-on-entry | queued | active)
 	// against a concurrent Cancel. Cancel takes the same per-session lock, so
 	// every cancel observes at least one of: a cancel mark, an activeRequests
@@ -976,39 +982,29 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	// in the conversation. Reading that one from history, instead of
 	// remembering it, makes compaction and undo reset it correctly.
 	sentEditorNotice := lastEditorNotice(msgs)
+	var promptNotices []string
 	if startsFromUser {
-		editorMsgs, notice, createErr := a.createEditorNotice(ctx, call.SessionID, sentEditorNotice)
-		if createErr != nil {
-			return nil, createErr
-		}
-		history = append(history, editorMsgs...)
-		sentEditorNotice = notice
+		promptNotices, sentEditorNotice = call.appendEditorNotice(promptNotices, sentEditorNotice)
 	}
 
 	// Background-agent notices that arrived while the session was idle or
 	// between turns go in one reminder ahead of the prompt, for the same
 	// replay-stability reason as the reminders above. A wake turn already
 	// carries its notices as the prompt, so this finds nothing for it.
-	if pending := a.notices.Take(call.SessionID); len(pending) > 0 {
-		noticeMsg, createErr := a.messages.Create(ctx, call.SessionID, message.CreateMessageParams{
-			Role:  message.User,
-			Parts: []message.ContentPart{message.TextContent{Text: wrapNotices(pending)}},
-		})
-		if createErr != nil {
-			a.notices.Requeue(call.SessionID, pending)
-			return nil, fmt.Errorf("failed to persist background agent notices: %w", createErr)
-		}
-		history = append(history, noticeMsg.ToAIMessage()...)
+	pending := a.notices.Take(call.SessionID)
+	if len(pending) > 0 {
+		promptNotices = append(promptNotices, wrapNotices(pending))
 	}
 
 	// Add the user message to the session, after any reminders above
 	// so replay next turn sees them in the same order they were
 	// actually sent this turn.
-	_, userMsgCreated, err = a.storePrompt(ctx, call, nil)
-	if err != nil {
-		return nil, err
-	}
-	if !userMsgCreated {
+	stored, err := a.storePrompt(ctx, call, promptNotices)
+	if stored == nil {
+		a.notices.Requeue(call.SessionID, pending)
+		if err != nil {
+			return nil, err
+		}
 		// NOTE: Esc reclaimed this prompt before its turn could start.
 		skipRunComplete = true
 		if next := a.dequeueNext(ctx, call, ac, false); next != nil {
@@ -1016,6 +1012,8 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 		}
 		return nil, nil
 	}
+	userMsgCreated = true
+	history = append(history, stored.intro...)
 	call.pending = nil
 
 	startTime := time.Now()
@@ -1100,39 +1098,24 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 			// RunComplete) via the recursive run path below.
 			fold, canceledRunIDs := a.drainQueueForStep(call.SessionID)
 			a.publishCanceledQueueDrops(canceledRunIDs)
-			// NOTE: Only the first committed follow-up owns the reminders.
-			var intro []fantasy.Message
-			var notice string
-			introduce := func(ctx context.Context) error {
-				announceMsg, err := a.messages.Create(ctx, call.SessionID, message.CreateMessageParams{
-					Role:  message.User,
-					Parts: []message.ContentPart{message.TextContent{Text: reminder.Wrap(foldedPromptStatement)}},
-				})
-				if err != nil {
-					return err
-				}
-				editorMsgs, text, err := a.createEditorNotice(ctx, call.SessionID, sentEditorNotice)
-				if err != nil {
-					return err
-				}
-				intro = append(announceMsg.ToAIMessage(), editorMsgs...)
-				notice = text
-				return nil
-			}
+			announce := true
 			for _, queued := range fold {
-				userMessage, stored, createErr := a.storePrompt(callContext, queued, introduce)
+				var notices []string
+				if announce {
+					notices = append(notices, reminder.Wrap(foldedPromptStatement))
+				}
+				notices, nextEditorNotice := queued.appendEditorNotice(notices, sentEditorNotice)
+				stored, createErr := a.storePrompt(callContext, queued, notices)
 				if createErr != nil {
 					return callContext, prepared, createErr
 				}
-				if !stored {
+				if stored == nil {
 					continue
 				}
-				if introduce != nil {
-					prepared.Messages = append(prepared.Messages, intro...)
-					sentEditorNotice = notice
-					introduce = nil
-				}
-				prepared.Messages = append(prepared.Messages, userMessage.ToAIMessage()...)
+				announce = false
+				sentEditorNotice = nextEditorNotice
+				prepared.Messages = append(prepared.Messages, stored.intro...)
+				prepared.Messages = append(prepared.Messages, stored.user.ToAIMessage()...)
 				latestFolded = &queued
 			}
 
@@ -1892,24 +1875,58 @@ func (a *sessionAgent) runDequeued(ctx context.Context, handoff *queuedHandoff) 
 	return a.runActive(ctx, call, handoff.owner, nil)
 }
 
+type storedPrompt struct {
+	intro []fantasy.Message
+	user  message.Message
+}
+
 // NOTE: A concurrent take owns the input only if the write did not commit.
-func (a *sessionAgent) storePrompt(ctx context.Context, call SessionAgentCall, introduce func(context.Context) error) (message.Message, bool, error) {
+func (a *sessionAgent) storePrompt(ctx context.Context, call SessionAgentCall, notices []string) (*storedPrompt, error) {
 	if call.pending == nil {
-		msg, err := a.createUserMessage(ctx, call)
-		return msg, err == nil, err
+		return a.writePrompt(ctx, call, notices)
 	}
 	writeCtx, ok := a.beginQueuedWrite(ctx, call)
 	if !ok {
-		return message.Message{}, false, nil
+		return nil, nil
 	}
-	msg, err := message.WriteQueuedPrompt(writeCtx, introduce, func(ctx context.Context) (message.Message, error) {
-		return a.createUserMessage(ctx, call)
-	})
+	stored, err := a.writePrompt(writeCtx, call, notices)
 	withdrawn := a.finishQueuedWrite(call, err == nil)
 	if withdrawn && errors.Is(err, context.Canceled) {
-		return message.Message{}, false, nil
+		return nil, nil
 	}
-	return msg, err == nil, err
+	return stored, err
+}
+
+func (a *sessionAgent) writePrompt(ctx context.Context, call SessionAgentCall, notices []string) (*storedPrompt, error) {
+	var stored storedPrompt
+	var introduce func(context.Context) error
+	if len(notices) > 0 {
+		introduce = func(ctx context.Context) error {
+			for _, text := range notices {
+				msg, err := a.messages.Create(ctx, call.SessionID, message.CreateMessageParams{
+					Role:  message.User,
+					Parts: []message.ContentPart{message.TextContent{Text: text}},
+				})
+				if err != nil {
+					return fmt.Errorf("failed to persist prompt reminder: %w", err)
+				}
+				stored.intro = append(stored.intro, msg.ToAIMessage()...)
+			}
+			return nil
+		}
+	}
+	var err error
+	if call.pending == nil && introduce == nil {
+		stored.user, err = a.createUserMessage(ctx, call)
+	} else {
+		stored.user, err = message.WriteQueuedPrompt(ctx, introduce, func(ctx context.Context) (message.Message, error) {
+			return a.createUserMessage(ctx, call)
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &stored, nil
 }
 
 func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentCall) (message.Message, error) {

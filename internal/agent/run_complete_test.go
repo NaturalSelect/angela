@@ -224,8 +224,14 @@ func TestQueuedPromptWriteFailure(t *testing.T) {
 				{Prompt: "B", Attachments: []message.Attachment{{FileName: "b.txt", MimeType: "text/plain", Content: []byte("B bytes")}}},
 				{Prompt: "C", Attachments: []message.Attachment{{FileName: "c.txt", MimeType: "text/plain", Content: []byte("C bytes")}}},
 			}
-			for _, input := range inputs {
-				sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Agent: resolved, Prompt: input.Prompt, Attachments: input.Attachments})
+			for i, file := range []string{"b.go", "c.go"} {
+				sa.enqueueCall(SessionAgentCall{
+					SessionID:   sess.ID,
+					Agent:       resolved,
+					Prompt:      inputs[i].Prompt,
+					Attachments: inputs[i].Attachments,
+					editor:      editorOn(file),
+				})
 			}
 			sa.messages = promptWriteProbe{Service: env.messages, text: tc.text, write: func(context.Context, string, message.CreateMessageParams) (message.Message, error) {
 				return message.Message{}, tc.err
@@ -234,21 +240,12 @@ func TestQueuedPromptWriteFailure(t *testing.T) {
 			call := SessionAgentCall{SessionID: sess.ID, Agent: resolved, Prompt: "A"}
 			if tc.handoff {
 				wantStored = nil
-				sa.editorContext = func() (reminder.EditorContext, bool) { return editorOn("b.go"), true }
 				owner := sa.registerTurn(t.Context(), sess.ID)
 				defer owner.cancel()
 				handoff := sa.dequeueNext(t.Context(), call, owner, false)
 				require.NotNil(t, handoff)
 				_, err = sa.runDequeued(t.Context(), handoff)
 			} else {
-				var first bool
-				sa.editorContext = func() (reminder.EditorContext, bool) {
-					if !first {
-						first = true
-						return reminder.EditorContext{}, false
-					}
-					return editorOn("b.go"), true
-				}
 				_, err = sa.Run(t.Context(), call)
 			}
 			require.ErrorIs(t, err, tc.err)
@@ -257,20 +254,18 @@ func TestQueuedPromptWriteFailure(t *testing.T) {
 				inputs = inputs[1:]
 			}
 			require.Equal(t, wantStored, storedUserPrompts(t, env, sess.ID))
-			if !tc.handoff {
-				msgs, err := env.messages.List(t.Context(), sess.ID)
-				require.NoError(t, err)
-				var notices []string
-				for _, msg := range msgs {
-					if msg.IsReminder() {
-						notices = append(notices, msg.Content().Text)
-					}
+			msgs, err := env.messages.List(t.Context(), sess.ID)
+			require.NoError(t, err)
+			var notices []string
+			for _, msg := range msgs {
+				if msg.IsReminder() {
+					notices = append(notices, msg.Content().Text)
 				}
-				if tc.text == "C" {
-					require.Equal(t, []string{reminder.Wrap(foldedPromptStatement), editorText}, notices)
-				} else {
-					require.Empty(t, notices)
-				}
+			}
+			if tc.text == "C" {
+				require.Equal(t, []string{reminder.Wrap(foldedPromptStatement), editorText}, notices)
+			} else {
+				require.Empty(t, notices)
 			}
 			require.Equal(t, inputs, sa.TakeQueuedPrompts(sess.ID))
 			require.Empty(t, sa.TakeQueuedPrompts(sess.ID))
@@ -388,10 +383,9 @@ func TestQueuedPromptTakeDuringWrite(t *testing.T) {
 			sess, err := env.sessions.Create(t.Context(), "session")
 			require.NoError(t, err)
 			att := message.Attachment{FileName: "b.txt", MimeType: "text/plain", Content: []byte("bytes")}
-			sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "B", Attachments: []message.Attachment{att}})
+			sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "B", Attachments: []message.Attachment{att}, editor: editorOn("b.go")})
 			sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "C"})
-			editor := &editorSequence{states: []reminder.EditorContext{editorOn("a.go"), editorOn("b.go")}}
-			sa.editorContext = editor.next
+			sa.editorContext = func() (reminder.EditorContext, bool) { return editorOn("a.go"), true }
 			var sent []string
 			model := newMockLanguageModel(t)
 			model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {

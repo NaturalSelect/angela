@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"image"
+	"strings"
 	"testing"
 
 	"charm.land/bubbles/v2/spinner"
@@ -311,6 +312,46 @@ func TestArguments_PasteForwardsToFocusedInput(t *testing.T) {
 	action := a.HandleMsg(tea.PasteMsg{Content: "pasted"})
 	require.IsType(t, ActionCmd{}, action)
 	require.Equal(t, "pasted", a.inputs[0].Value())
+}
+
+// TestArguments_LongInputKeepsTheCursorInsideTheDialog verifies that text
+// wider than the field, double-width runes included, scrolls under a cursor
+// that stays on the rune being edited.
+func TestArguments_LongInputKeepsTheCursorInsideTheDialog(t *testing.T) {
+	t.Parallel()
+
+	for _, width := range []int{100, 30} {
+		a := newTestArguments(t, testArgumentList(commands.Argument{ID: "q", Title: "Question"}), nil)
+		requireCursorOnRune := func() {
+			t.Helper()
+			scr := uv.NewScreenBuffer(width, 20)
+			cur := a.Draw(scr, scr.Bounds())
+
+			want := " "
+			if value := []rune(a.inputs[0].Value()); a.inputs[0].Position() < len(value) {
+				want = string(value[a.inputs[0].Position()])
+			}
+			require.Equal(t, want, scr.CellAt(cur.X, cur.Y).Content)
+			require.Contains(t, ansi.Strip(scr.Render()), "╮", "the right border must stay on screen")
+		}
+		press := func(code rune, times int) {
+			for range times {
+				a.HandleMsg(tea.KeyPressMsg{Code: code})
+				requireCursorOnRune()
+			}
+		}
+
+		a.HandleMsg(tea.PasteMsg{Content: strings.Repeat("abc这是一个很长的问题", 8) + "end"})
+		requireCursorOnRune()
+
+		press(tea.KeyLeft, 40)
+		a.HandleMsg(tea.PasteMsg{Content: "插入中文"})
+		requireCursorOnRune()
+		press(tea.KeyHome, 1)
+		press(tea.KeyRight, 40)
+		press(tea.KeyEnd, 1)
+		press(tea.KeyBackspace, 40)
+	}
 }
 
 // TestArguments_StartLoadingIsIdempotentUntilStopped verifies the

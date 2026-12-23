@@ -19,6 +19,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // ArgumentsID is the identifier for the arguments dialog.
@@ -38,6 +39,7 @@ type Arguments struct {
 	title     string
 	arguments []commands.Argument
 	inputs    []textinput.Model
+	offsets   []int // NOTE: First rune shown by each input.
 	focused   int
 	spinner   spinner.Model
 	loading   bool
@@ -89,6 +91,7 @@ func NewArguments(com *common.Common, title, description string, arguments []com
 
 	// Create input fields for each argument.
 	a.inputs = make([]textinput.Model, len(arguments))
+	a.offsets = make([]int, len(arguments))
 	for i, arg := range arguments {
 		input := textinput.New()
 		input.SetVirtualCursor(false)
@@ -313,15 +316,42 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
+// windowInput returns a copy of input i holding only the part of its value
+// that fits the field, scrolled so the cursor stays inside.
+// NOTE: textinput ignores its own scroll when placing a real cursor and lets
+// double-width runes overrun the field, so it must never have to scroll.
+func (a *Arguments) windowInput(i int) textinput.Model {
+	shown := a.inputs[i]
+	value := []rune(shown.Value())
+	width, pos := shown.Width(), shown.Position()
+
+	// The rune under the cursor must fit too.
+	start := min(a.offsets[i], pos)
+	used := lipgloss.Width(string(value[start:min(pos+1, len(value))]))
+	for ; start < pos && used > width; start++ {
+		used -= lipgloss.Width(string(value[start]))
+	}
+	// Deleting text must not leave the field half empty.
+	for start > 0 && lipgloss.Width(string(value[start-1:])) <= width {
+		start--
+	}
+	a.offsets[i] = start
+
+	shown.SetValue(ansi.Truncate(string(value[start:]), width, ""))
+	shown.SetCursor(pos - start)
+	return shown
+}
+
 // Cursor returns the cursor position relative to the dialog.
 // we pass the description height to offset the cursor correctly.
 func (a *Arguments) Cursor(descriptionHeight int) *tea.Cursor {
-	cursor := a.inputs[a.focused].Cursor()
+	shown := a.windowInput(a.focused)
+	cursor := shown.Cursor()
 	if cursor != nil {
 		// textinput.Cursor() offsets X by rune count, not display width;
 		// correct for double-width runes (CJK).
-		value := []rune(a.inputs[a.focused].Value())
-		n := a.inputs[a.focused].Position()
+		value := []rune(shown.Value())
+		n := shown.Position()
 		cursor.X += lipgloss.Width(string(value[:n])) - n
 	}
 	cursor = InputCursor(a.com.Styles, cursor)
@@ -370,10 +400,11 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		placeholderWidth := lipgloss.Width(a.inputs[i].Placeholder)
 
 		inputWidth := max(placeholderWidth, labelWidth, minInputWidth)
-		inputWidth = min(inputWidth, min(possibleWidth, maxInputWidth))
+		inputWidth = min(inputWidth, maxInputWidth, dialogInputTextWidth(s, a.inputs[i], possibleWidth))
 		a.inputs[i].SetWidth(inputWidth)
 
-		inputLine := a.inputs[i].View()
+		shown := a.windowInput(i)
+		inputLine := shown.View()
 
 		field := lipgloss.JoinVertical(lipgloss.Left, label, inputLine, "")
 		fields = append(fields, field)

@@ -172,7 +172,12 @@ func (s *SideQuestionItem) RawRender(width int) string {
 	} else {
 		prompt = s.sty.Messages.ShellPromptBlurred.Render("?")
 	}
-	header := prompt + " " + s.sty.Messages.ShellCommand.Render(q)
+	// NOTE: Continuation lines indent past the two-cell "? " prompt.
+	lines := strings.Split(ansi.Wrap(q, max(1, cappedWidth-2), ""), "\n")
+	for i, line := range lines {
+		lines[i] = s.sty.Messages.ShellCommand.Render(line)
+	}
+	header := prompt + " " + strings.Join(lines, "\n  ")
 
 	if s.pending {
 		return header + "\n" + s.anim.Render()

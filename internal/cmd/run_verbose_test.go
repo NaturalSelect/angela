@@ -55,8 +55,8 @@ func TestLogToStderrWritesDebugRecords(t *testing.T) {
 
 	var buf bytes.Buffer
 	slog.SetDefault(slog.New(log.NewWithOptions(&buf, log.Options{Level: log.DebugLevel})))
-	slog.Debug("turn started", "session", "s1")
+	slog.Debug("Turn started", "session", "s1")
 
-	require.Contains(t, buf.String(), "turn started")
+	require.Contains(t, buf.String(), "Turn started")
 	require.Contains(t, buf.String(), "s1")
 }

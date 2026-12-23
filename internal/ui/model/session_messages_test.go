@@ -12,6 +12,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 )
@@ -112,6 +113,28 @@ func TestUpdateSessionMessageRefreshesTranslation(t *testing.T) {
 		m.chat.SetShowTranslation(true)
 		require.Contains(t, renderedItem(item), msg.Translation)
 	}
+}
+
+func TestLateTranslationOnlyUpdatesVisibleReply(t *testing.T) {
+	t.Parallel()
+	m := newDurationUI(t)
+	m.chat.SetSize(90, 25)
+	m.chat.SetShowTranslation(true)
+	reply := endOfTurnReply("reply", 2, 3)
+	m.appendSessionMessage(reply)
+	old := reply.Clone()
+	old.Translation = "完成"
+	old.Parts = append(old.Parts, message.ToolCall{ID: "old-tool", Name: "Read"})
+	ev := pubsub.Event[message.Message]{Type: message.TranslationEvent, Payload: old}
+	m.handleMessageEvent(ev)
+	require.Contains(t, renderedItem(m.chat.MessageItem(reply.ID)), old.Translation)
+	require.Nil(t, m.chat.MessageItem("old-tool"))
+	require.Nil(t, m.activeTool)
+	m.chat.RemoveMessageWithToolCalls(reply.ID)
+	m.handleMessageEvent(ev)
+	require.Nil(t, m.chat.MessageItem(reply.ID))
+	require.Nil(t, m.chat.MessageItem(chat.AssistantInfoID(reply.ID)))
+	require.Nil(t, m.chat.MessageItem("old-tool"))
 }
 
 func TestShellTranscriptInterleavings(t *testing.T) {

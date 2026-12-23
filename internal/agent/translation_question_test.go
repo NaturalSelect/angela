@@ -1,18 +1,22 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/question"
 )
 
@@ -46,7 +50,8 @@ func TestTranslationQuestionFields(t *testing.T) {
 		{ID: "first", Type: question.TypeSingleChoice, Label: "label", Text: "Which?", Description: "description", Choices: []question.Choice{{ID: "pick_id", Label: "one", Description: "help"}, {ID: "other", Label: "two"}}},
 		{Type: question.TypeFreeText, Text: "Note?", Description: "details"},
 	}}
-	display, ok := c.TranslateQuestions(t.Context(), original)
+	translator := c.questionTranslator()
+	display, ok := translator.TranslateQuestions(t.Context(), original)
 	require.True(t, ok)
 	require.Equal(t, "first", display.Questions[0].ID)
 	require.Equal(t, "标签", display.Questions[0].Label)
@@ -56,19 +61,88 @@ func TestTranslationQuestionFields(t *testing.T) {
 	require.Equal(t, "确认？", display.ConfirmTitle)
 	require.Equal(t, "复核", display.ConfirmDescription)
 	answers := []question.Answer{{SelectedIDs: []string{"pick_id"}, FillInText: "原文", Notes: map[string]string{"pick_id": "注释"}}}
-	working, ok := c.TranslateAnswers(t.Context(), id, answers)
+	require.NoError(t, c.cfg.SetTranslationEnabled(false))
+	require.Nil(t, c.questionTranslator())
+	working, ok := translator.TranslateAnswers(t.Context(), id, answers)
 	require.True(t, ok)
 	require.Equal(t, []string{"pick_id"}, working[0].SelectedIDs)
 	require.Equal(t, "original", working[0].FillInText)
 	require.Equal(t, "note", working[0].Notes["pick_id"])
 	require.Equal(t, "注释", answers[0].Notes["pick_id"])
-	_, ok = c.TranslateAnswers(t.Context(), id, []question.Answer{{SelectedIDs: []string{"pick_id"}}})
+	_, ok = translator.TranslateAnswers(t.Context(), id, []question.Answer{{SelectedIDs: []string{"pick_id"}}})
 	require.False(t, ok)
 	sess, err := c.sessions.Get(t.Context(), id)
 	require.NoError(t, err)
 	require.InDelta(t, 0.03, sess.Cost, 1e-8)
 	require.Zero(t, sess.PromptTokens)
 	require.Zero(t, sess.CompletionTokens)
+}
+
+func TestQuestionTranslationIsLocalOnContinuationAndReplay(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	provider, ok := c.cfg.Config().Providers.Get("mock")
+	require.True(t, ok)
+	for i := range provider.Models {
+		provider.Models[i].ContextWindow = 128000
+	}
+	c.cfg.Config().Providers.Set("mock", provider)
+	c.questions = question.NewService()
+	requests := c.questions.Subscribe(ctx)
+	var mainCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		last := gjson.GetBytes(body, "messages|@reverse|0.content").String()
+		if gjson.GetBytes(body, "model").String() == "small-model" {
+			if strings.Contains(last, "Translate each JSON array entry") {
+				fields := []string{"为什么？", "请说明"}
+				if strings.Contains(last, "Target language: English") {
+					assert.Contains(t, last, "用户原因")
+					fields = []string{"user reason"}
+				}
+				content, _ := json.Marshal(translatedFields{Translations: fields})
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, content)
+				return
+			}
+			writeTitleCompletion(w, "translated", 1, 1)
+			return
+		}
+		assert.NotContains(t, string(body), "为什么？")
+		assert.NotContains(t, string(body), "用户原因")
+		assert.NotContains(t, string(body), "client_metadata")
+		if mainCalls.Add(1) == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			args := `{"questions":[{"type":"free_text","question":"Why?","description":"Explain"}]}`
+			fmt.Fprintf(w, `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_q","type":"function","function":{"name":"Question","arguments":%q}}]}}]}`+"\n\n", args)
+			fmt.Fprint(w, `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		assert.Contains(t, string(body), "User provided: user reason")
+		writeTitleCompletion(w, "done", 1, 1)
+	}))
+	defer server.Close()
+	setMockProviderBaseURL(t, c, server.URL)
+	done := c.Submit(ctx, c.BeginAccepted(ctx, id), id, "提问")
+	select {
+	case ev := <-requests:
+		require.NotEmpty(t, ev.Payload.Questions)
+		require.Equal(t, "为什么？", ev.Payload.Questions[0].Text)
+		require.True(t, c.questions.Answer(ev.Payload.ID, []question.Answer{{FillInText: "用户原因"}}))
+	case result := <-done:
+		t.Fatalf("expected a question before completion: %v", result.Err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.NoError(t, (<-done).Err)
+	require.NoError(t, c.WaitForTranslations(ctx, id))
+	_, err := c.Run(ctx, id, message.QueuedPrompt{Prompt: "继续"})
+	require.NoError(t, err)
+	require.NoError(t, c.WaitForTranslations(ctx, id))
+	require.EqualValues(t, 3, mainCalls.Load())
 }
 
 func TestTranslationQuestionInvalidResponseFallsBack(t *testing.T) {
@@ -82,7 +156,7 @@ func TestTranslationQuestionInvalidResponseFallsBack(t *testing.T) {
 		}))
 		setMockProviderBaseURL(t, c, server.URL)
 		original := question.Request{SessionID: id, Questions: []question.Question{{Type: question.TypeFreeText, Text: "Why?", Description: "Explain"}}}
-		display, ok := c.TranslateQuestions(t.Context(), original)
+		display, ok := c.questionTranslator().TranslateQuestions(t.Context(), original)
 		server.Close()
 		require.False(t, ok)
 		require.Equal(t, original, display)

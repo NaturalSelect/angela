@@ -15,8 +15,7 @@ import (
 func Translate(ev any) Event {
 	switch e := ev.(type) {
 	case pubsub.Event[message.Message]:
-		// NOTE: A late translation must not restart a finished turn.
-		if !e.Payload.IsSummaryMessage && e.Payload.IsFinished() {
+		if e.Type == message.TranslationEvent {
 			return nil
 		}
 		return translateMessage(

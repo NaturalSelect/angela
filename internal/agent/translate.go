@@ -93,7 +93,11 @@ func (c *coordinator) translateReply(reply message.Message) {
 		if err == nil {
 			err = c.messages.SetTranslation(c.lifetime, req.before, translation)
 		}
-		if err != nil && c.lifetime.Err() == nil && !errors.Is(err, session.ErrSessionNotFound) && !errors.Is(err, sql.ErrNoRows) {
+		if err == nil || c.lifetime.Err() != nil || errors.Is(err, session.ErrSessionNotFound) || errors.Is(err, sql.ErrNoRows) {
+			return
+		}
+		// NOTE: Undo can remove the reply while the model is translating it.
+		if _, lookupErr := c.messages.Get(c.lifetime, req.before); !errors.Is(lookupErr, sql.ErrNoRows) && c.lifetime.Err() == nil {
 			notifyTranslationFailed(c.notify, req.sessionID, "Reply", err)
 		}
 	})

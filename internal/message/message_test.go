@@ -245,10 +245,11 @@ func TestSetTranslationDrainsPendingContentAndPublishes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, msg.Parts, stored.Parts)
 	require.Equal(t, "你好", stored.Translation)
+	types := []pubsub.EventType{pubsub.UpdatedEvent, TranslationEvent, pubsub.UpdatedEvent}
 	for i, want := range []string{"", "你好", "你好"} {
 		select {
 		case event := <-sub:
-			require.Equal(t, pubsub.UpdatedEvent, event.Type)
+			require.Equal(t, types[i], event.Type)
 			require.Equal(t, msg.ID, event.Payload.ID)
 			require.Equal(t, "Hello", event.Payload.Content().Text)
 			require.Equal(t, want, event.Payload.Translation)

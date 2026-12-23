@@ -22,6 +22,9 @@ import (
 // debounce and flush synchronously.
 const defaultUpdateDebounce = 33 * time.Millisecond
 
+// NOTE: Only display text changed, not the stream or its tool calls.
+const TranslationEvent pubsub.EventType = "translation"
+
 // ErrCursorNotFound is wrapped by the error [Service.ListPage] returns for a
 // cursor that is not a message of the session. Reading again cannot help.
 var ErrCursorNotFound = errors.New("page cursor is not a message of the session")
@@ -498,7 +501,7 @@ func (s *service) SetTranslation(ctx context.Context, id, translation string) er
 		msg, err = s.fromDBItem(row)
 	}
 	if err == nil {
-		s.publishSnapshot(ctx, pubsub.UpdatedEvent, msg.Clone(), true)
+		s.publishSnapshot(ctx, TranslationEvent, msg.Clone(), true)
 	}
 
 	s.mu.Lock()

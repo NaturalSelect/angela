@@ -5,8 +5,24 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/question"
 )
+
+type questionTranslator struct {
+	coord  *coordinator
+	policy config.TranslationPolicy
+}
+
+// NOTE: A reload while the dialog is open must not change the answer language.
+func (c *coordinator) questionTranslator() tools.QuestionTranslator {
+	policy := c.cfg.TranslationPolicy()
+	if !policy.Enabled {
+		return nil
+	}
+	return questionTranslator{coord: c, policy: policy}
+}
 
 type questionFields struct {
 	texts  []string
@@ -26,8 +42,9 @@ func (f *questionFields) include(fields ...*string) {
 	}
 }
 
-func (c *coordinator) translateFields(ctx context.Context, req translationRequest, fields questionFields) error {
-	translations, err := c.translateTexts(ctx, req, fields.texts)
+func (t questionTranslator) translateFields(ctx context.Context, sessionID string, direction translationDirection, fields questionFields) error {
+	req := translationRequest{sessionID: sessionID, direction: direction, policy: t.policy}
+	translations, err := t.coord.translateTexts(ctx, req, fields.texts)
 	if err != nil {
 		return err
 	}
@@ -37,11 +54,7 @@ func (c *coordinator) translateFields(ctx context.Context, req translationReques
 	return nil
 }
 
-func (c *coordinator) TranslateQuestions(ctx context.Context, original question.Request) (question.Request, bool) {
-	req := translationRequest{sessionID: original.SessionID, direction: toCommunicationLanguage, policy: c.cfg.TranslationPolicy()}
-	if !req.policy.Enabled {
-		return original, false
-	}
+func (t questionTranslator) TranslateQuestions(ctx context.Context, original question.Request) (question.Request, bool) {
 	display := original.WithDefaults()
 	display.Questions = slices.Clone(original.Questions)
 	var fields questionFields
@@ -55,24 +68,20 @@ func (c *coordinator) TranslateQuestions(ctx context.Context, original question.
 		}
 	}
 	fields.include(&display.ConfirmTitle, &display.ConfirmDescription)
-	err := c.translateFields(ctx, req, fields)
+	err := t.translateFields(ctx, original.SessionID, toCommunicationLanguage, fields)
 	if err == nil {
 		err = display.Validate()
 	}
 	if err != nil {
 		if ctx.Err() == nil {
-			notifyTranslationFailed(c.notify, req.sessionID, "Question", err)
+			notifyTranslationFailed(t.coord.notify, original.SessionID, "Question", err)
 		}
 		return original, false
 	}
 	return display, true
 }
 
-func (c *coordinator) TranslateAnswers(ctx context.Context, sessionID string, original []question.Answer) ([]question.Answer, bool) {
-	req := translationRequest{sessionID: sessionID, direction: toWorkingLanguage, policy: c.cfg.TranslationPolicy()}
-	if !req.policy.Enabled {
-		return original, false
-	}
+func (t questionTranslator) TranslateAnswers(ctx context.Context, sessionID string, original []question.Answer) ([]question.Answer, bool) {
 	answers := slices.Clone(original)
 	var fields questionFields
 	for i := range answers {
@@ -86,9 +95,9 @@ func (c *coordinator) TranslateAnswers(ctx context.Context, sessionID string, or
 	if len(fields.texts) == 0 {
 		return original, false
 	}
-	if err := c.translateFields(ctx, req, fields); err != nil {
+	if err := t.translateFields(ctx, sessionID, toWorkingLanguage, fields); err != nil {
 		if ctx.Err() == nil {
-			notifyTranslationFailed(c.notify, sessionID, "Answer", err)
+			notifyTranslationFailed(t.coord.notify, sessionID, "Answer", err)
 		}
 		return original, false
 	}

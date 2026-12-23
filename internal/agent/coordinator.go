@@ -692,7 +692,7 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 	)
 
 	if c.shouldEnableQuestionTool(agent, isSubAgent) {
-		allTools = append(allTools, tools.NewQuestionTool(c.questions, c))
+		allTools = append(allTools, tools.NewQuestionTool(c.questions, c.questionTranslator))
 	}
 
 	if c.reload != nil {

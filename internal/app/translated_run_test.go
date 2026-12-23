@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -80,6 +81,9 @@ func TestTranslatedRunOutputRecoversMissedEventsInOrder(t *testing.T) {
 	out := translatedRunOutput{output: &stdout, warnings: &warnings, sessionID: sess.ID, messages: app.Messages, after: old.ID}
 	require.NoError(t, out.flush(t.Context(), middle.ID, false))
 	require.Equal(t, "first\n中间", stdout.String())
+	out.endID = last.ID
+	require.NoError(t, out.flush(t.Context(), old.ID, false))
+	require.Equal(t, "first\n中间", stdout.String())
 	coord := NewMockCoordinator(gomock.NewController(t))
 	coord.EXPECT().WaitForTranslations(gomock.Any(), sess.ID).Return(nil)
 	done := make(chan agent.RunResult, 1)
@@ -94,12 +98,68 @@ func TestTranslatedRunOutputRecoversMissedEventsInOrder(t *testing.T) {
 	require.Equal(t, 1, strings.Count(warnings.String(), "Reply translation failed"))
 }
 
+func TestTranslatedRunStreamsWhileWaitingAndReusesLastText(t *testing.T) {
+	app := newRunApp(t, newModelServer(t, "unused", nil).URL+"/v1")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	sess, err := app.Sessions.Create(ctx, "run")
+	require.NoError(t, err)
+	reply, err := app.Messages.Create(ctx, sess.ID, message.CreateMessageParams{Role: message.Assistant, Parts: []message.ContentPart{message.TextContent{Text: "answer"}}, Translation: "答案"})
+	require.NoError(t, err)
+	last, err := app.Messages.Create(ctx, sess.ID, message.CreateMessageParams{Role: message.Assistant, Parts: []message.ContentPart{message.ToolCall{ID: "tool", Name: "Read"}}})
+	require.NoError(t, err)
+	var stdout, warnings bytes.Buffer
+	out := translatedRunOutput{output: &stdout, warnings: &warnings, sessionID: sess.ID, messages: app.Messages}
+	events := make(chan pubsub.Event[message.Message])
+	coord := NewMockCoordinator(gomock.NewController(t))
+	coord.EXPECT().WaitForTranslations(gomock.Any(), sess.ID).DoAndReturn(func(ctx context.Context, _ string) error {
+		// NOTE: An unbuffered second send completes only after the first flush.
+		for range 2 {
+			select {
+			case events <- pubsub.Event[message.Message]{Type: message.TranslationEvent, Payload: reply}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		assert.Equal(t, "答案", stdout.String())
+		return nil
+	})
+	done := make(chan agent.RunResult, 1)
+	result := completedReply("answer")
+	result.MessageID, result.Text = last.ID, ""
+	done <- result
+	close(done)
+	final, err := out.stream(ctx, coord, events, done, func() {}, false)
+	require.NoError(t, err)
+	require.Equal(t, "答案", final)
+	require.Equal(t, "答案\n", stdout.String())
+	require.Empty(t, warnings.String())
+}
+
+func TestTranslatedRunWithoutTranscriptUsesModelResponse(t *testing.T) {
+	app := newRunApp(t, newModelServer(t, "unused", nil).URL+"/v1")
+	sess, err := app.Sessions.Create(t.Context(), "run")
+	require.NoError(t, err)
+	var stdout bytes.Buffer
+	out := translatedRunOutput{output: &stdout, warnings: io.Discard, sessionID: sess.ID, messages: app.Messages}
+	coord := NewMockCoordinator(gomock.NewController(t))
+	coord.EXPECT().WaitForTranslations(gomock.Any(), sess.ID).Return(nil)
+	done := make(chan agent.RunResult, 1)
+	done <- completedReply("answer")
+	final, err := out.stream(t.Context(), coord, nil, done, func() {}, false)
+	require.NoError(t, err)
+	require.Equal(t, "answer", final)
+	require.Equal(t, "answer\n", stdout.String())
+}
+
 func TestTranslatedRunOutputCancelDoesNotWaitOrWarn(t *testing.T) {
 	app := newRunApp(t, newModelServer(t, "unused", nil).URL+"/v1")
 	sess, err := app.Sessions.Create(t.Context(), "run")
 	require.NoError(t, err)
-	_, err = app.Messages.Create(t.Context(), sess.ID, message.CreateMessageParams{Role: message.Assistant, Parts: []message.ContentPart{message.TextContent{Text: "partial"}}})
+	partial, err := app.Messages.Create(t.Context(), sess.ID, message.CreateMessageParams{Role: message.Assistant})
 	require.NoError(t, err)
+	partial.AppendContent("partial")
+	require.NoError(t, app.Messages.Update(t.Context(), partial))
 	var stdout, warnings bytes.Buffer
 	out := translatedRunOutput{output: &stdout, warnings: &warnings, sessionID: sess.ID, messages: app.Messages}
 	ctx, cancel := context.WithCancel(t.Context())

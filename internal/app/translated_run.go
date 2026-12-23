@@ -27,33 +27,41 @@ func writeRunOutput(output io.Writer, text string) error {
 }
 
 type translatedRunOutput struct {
-	output, warnings io.Writer
-	messages         message.Service
-	sessionID, after string
-	lastID, lastText string
+	output, warnings              io.Writer
+	messages                      message.Service
+	sessionID, after, endID       string
+	lastID, lastText, lastWorking string
 }
 
 // NOTE: Events can be dropped. The ordered transcript is authoritative.
-func (o *translatedRunOutput) flush(ctx context.Context, through string, cancelled bool) error {
-	if through != "" && through == o.after {
-		return nil
+func (o *translatedRunOutput) pending(ctx context.Context, through string) ([]message.Message, error) {
+	if o.after != "" && (o.after == through || o.after == o.endID) {
+		return nil, nil
 	}
 	rows, err := o.messages.ListSince(ctx, o.sessionID, o.after)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if o.after != "" {
 		if len(rows) == 0 || rows[0].ID != o.after {
-			return message.ErrCursorNotFound
+			return nil, message.ErrCursorNotFound
 		}
 		rows = rows[1:]
 	}
-	if through != "" {
-		end := slices.IndexFunc(rows, func(m message.Message) bool { return m.ID == through })
-		if end < 0 {
-			return nil
-		}
-		rows = rows[:end+1]
+	if through == "" {
+		return rows, nil
+	}
+	end := slices.IndexFunc(rows, func(m message.Message) bool { return m.ID == through || m.ID == o.endID })
+	if end < 0 || rows[end].ID != through {
+		return nil, nil
+	}
+	return rows[:end+1], nil
+}
+
+func (o *translatedRunOutput) flush(ctx context.Context, through string, cancelled bool) error {
+	rows, err := o.pending(ctx, through)
+	if err != nil {
+		return err
 	}
 	for _, msg := range rows {
 		o.after = msg.ID
@@ -78,7 +86,7 @@ func (o *translatedRunOutput) flush(ctx context.Context, through string, cancell
 			if err := writeRunOutput(o.output, text); err != nil {
 				return err
 			}
-			o.lastID, o.lastText = msg.ID, text
+			o.lastID, o.lastText, o.lastWorking = msg.ID, text, msg.Content().Text
 		}
 	}
 	return nil
@@ -94,7 +102,11 @@ func (o *translatedRunOutput) stream(ctx context.Context, coord agent.Coordinato
 			final, err = "", writeErr
 		}
 	}()
+	waitCtx, stopWaiting := context.WithCancel(ctx)
+	defer stopWaiting()
 	var result agent.RunResult
+	var settled chan error
+	var cancelled bool
 loop:
 	for {
 		select {
@@ -104,7 +116,7 @@ loop:
 				continue
 			}
 			msg := ev.Payload
-			if msg.SessionID == o.sessionID && msg.Role == message.Assistant && msg.Translation != "" && !msg.IsSummaryMessage && ctx.Err() == nil {
+			if ev.Type == message.TranslationEvent && msg.SessionID == o.sessionID && msg.Role == message.Assistant && msg.Translation != "" && ctx.Err() == nil {
 				stopSpinner()
 				// NOTE: FIFO means every preceding reply has settled, even on failure.
 				if err := o.flush(ctx, msg.ID, false); err != nil {
@@ -112,19 +124,36 @@ loop:
 				}
 			}
 		case result = <-done:
+			done = nil
+			o.endID = result.MessageID
+			if result.Cancelled || errors.Is(result.Err, context.Canceled) || errors.Is(result.Err, agent.ErrRequestCancelled) || ctx.Err() != nil {
+				cancelled = true
+				break loop
+			}
+			// NOTE: Keep streaming earlier replies while the last one translates.
+			settled = make(chan error, 1)
+			go func() { settled <- coord.WaitForTranslations(waitCtx, o.sessionID) }()
+		case waitErr := <-settled:
+			cancelled = waitErr != nil || ctx.Err() != nil
 			break loop
 		case <-ctx.Done():
+			cancelled = true
 			break loop
 		}
 	}
-	cancelled := result.Cancelled || errors.Is(result.Err, context.Canceled) || errors.Is(result.Err, agent.ErrRequestCancelled) || ctx.Err() != nil
-	if !cancelled {
-		cancelled = coord.WaitForTranslations(ctx, o.sessionID) != nil
-	}
 	stopSpinner()
+	return o.finish(ctx, result, cancelled)
+}
+
+func (o *translatedRunOutput) finish(ctx context.Context, result agent.RunResult, cancelled bool) (string, error) {
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := o.flush(readCtx, result.MessageID, cancelled); err != nil {
+	if cancelled {
+		if err := o.messages.FlushAll(readCtx); err != nil {
+			return "", err
+		}
+	}
+	if err := o.flush(readCtx, o.endID, cancelled); err != nil {
 		return "", err
 	}
 	if cancelled {
@@ -133,9 +162,18 @@ loop:
 	if result.Truncated && result.Err == nil {
 		return "", agent.ErrOutputTruncated
 	}
-	final, err = finalResponseText(result.Result, result.Err)
-	if err == nil && o.lastID != "" && (o.lastID == result.MessageID || result.MessageID == "") {
-		final = o.lastText
+	final, err := finalResponseText(result.Result, result.Err)
+	if err != nil {
+		return "", err
 	}
-	return final, err
+	// NOTE: A tool-only last step can return the previous step's text.
+	if o.lastID != "" && (o.lastID == o.endID || final == o.lastWorking) {
+		return o.lastText, nil
+	}
+	if o.lastID == "" && final != "" {
+		if err := writeRunOutput(o.output, final); err != nil {
+			return "", err
+		}
+	}
+	return final, nil
 }

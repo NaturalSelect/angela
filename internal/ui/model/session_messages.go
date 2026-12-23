@@ -862,6 +862,14 @@ func (m *UI) handleMessageEvent(msg pubsub.Event[message.Message]) []tea.Cmd {
 	if m.session == nil {
 		return cmds
 	}
+	if msg.Type == message.TranslationEvent {
+		if msg.Payload.SessionID == m.session.ID {
+			if cmd := m.chat.updateTranslation(msg.Payload.ID, msg.Payload.Translation); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+		}
+		return cmds
+	}
 	if msg.Payload.SessionID != m.session.ID {
 		// This might be a child session message from an agent tool.
 		if cmd := m.handleChildSessionMessage(msg); cmd != nil {

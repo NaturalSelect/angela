@@ -400,6 +400,28 @@ func TestTranslationBillsRejectedResponse(t *testing.T) {
 	require.Zero(t, sess.CompletionTokens)
 }
 
+func TestTranslationFailureAfterUndoIsSilent(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	broker := pubsub.NewBroker[notify.Notification]()
+	defer broker.Shutdown()
+	events := broker.Subscribe(ctx)
+	c.notify = broker
+	reply, err := c.messages.Create(ctx, id, message.CreateMessageParams{Role: message.Assistant, Parts: []message.ContentPart{message.TextContent{Text: "answer"}}})
+	require.NoError(t, err)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, c.messages.Delete(r.Context(), reply.ID))
+		writeTitleCompletion(w, " ", 1, 1)
+	}))
+	defer server.Close()
+	setMockProviderBaseURL(t, c, server.URL)
+	c.translateReply(reply)
+	require.NoError(t, c.WaitForTranslations(ctx, id))
+	require.Empty(t, events)
+}
+
 func TestTranslationReplyQueueOutlivesTurn(t *testing.T) {
 	t.Parallel()
 	c, id := translationCoordinator(t)

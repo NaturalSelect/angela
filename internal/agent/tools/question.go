@@ -87,7 +87,7 @@ type QuestionResponseMetadata struct {
 	Display string `json:"display"`
 }
 
-func NewQuestionTool(svc question.Service, translator QuestionTranslator) fantasy.AgentTool {
+func NewQuestionTool(svc question.Service, newTranslator func() QuestionTranslator) fantasy.AgentTool {
 	return NewTool(
 		toolnames.Question,
 		questionDescription,
@@ -130,6 +130,10 @@ func NewQuestionTool(svc question.Service, translator QuestionTranslator) fantas
 
 			if err := req.Validate(); err != nil {
 				return Fail(err.Error())
+			}
+			var translator QuestionTranslator
+			if newTranslator != nil {
+				translator = newTranslator()
 			}
 			var translated bool
 			if translator != nil {

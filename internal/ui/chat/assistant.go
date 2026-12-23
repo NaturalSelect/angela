@@ -360,6 +360,13 @@ func (a *AssistantMessageItem) SetShowTranslation(show bool) {
 	a.Bump()
 }
 
+func (a *AssistantMessageItem) SetTranslation(text string) {
+	msg := *a.message
+	msg.Translation = text
+	a.message = &msg
+	a.Bump()
+}
+
 func (a *AssistantMessageItem) displayText() string {
 	return a.message.DisplayText(a.showTranslation)
 }

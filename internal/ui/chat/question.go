@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/toolnames"
@@ -24,6 +25,17 @@ func (q *QuestionToolMessageItem) SetShowTranslation(show bool) {
 		q.clearCache()
 		q.Bump()
 	}
+}
+
+func (q *QuestionToolMessageItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
+	return handleToolCopy(key, q.formatToolForCopy)
+}
+
+func (q *QuestionToolMessageItem) formatToolForCopy() string {
+	if display := q.view.translatedResult(q.result); display != "" {
+		return display
+	}
+	return q.baseToolMessageItem.formatToolForCopy()
 }
 
 var _ ToolMessageItem = (*QuestionToolMessageItem)(nil)

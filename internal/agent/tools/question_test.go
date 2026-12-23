@@ -30,7 +30,7 @@ func TestQuestionTranslationSeparatesDisplayFromModel(t *testing.T) {
 		require.Equal(t, "为什么？", req.Questions[0].Text)
 		return []question.Answer{{FillInText: "原因"}}, nil
 	})
-	tool := NewQuestionTool(svc, testQuestionTranslator{})
+	tool := NewQuestionTool(svc, func() QuestionTranslator { return testQuestionTranslator{} })
 	resp, err := tool.Run(t.Context(), fantasy.ToolCall{Input: `{"questions":[{"type":"free_text","question":"Why?","description":"Explain"}]}`})
 	require.NoError(t, err)
 	require.Equal(t, "Q1: Why?\nUser provided: reason", resp.Content)

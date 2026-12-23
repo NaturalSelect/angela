@@ -101,6 +101,13 @@ func TestCache_GetInvalidJSON(t *testing.T) {
 	require.Contains(t, err.Error(), "failed to unmarshal provider data from cache")
 }
 
+func TestGlobalDataDirIsIndependentOfCacheAndProject(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", root)
+	t.Setenv("ANGELA_CACHE_DIR", t.TempDir())
+	require.Equal(t, filepath.Join(root, "angela"), GlobalDataDir())
+}
+
 func TestCachePathFor(t *testing.T) {
 	tests := []struct {
 		name           string

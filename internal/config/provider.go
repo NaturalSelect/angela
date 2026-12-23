@@ -36,9 +36,13 @@ func cachePathFor(name string) string {
 		return filepath.Join(angelaCache, name+".json")
 	}
 
+	return filepath.Join(GlobalDataDir(), name+".json")
+}
+
+func GlobalDataDir() string {
 	xdgDataHome := os.Getenv("XDG_DATA_HOME")
 	if xdgDataHome != "" {
-		return filepath.Join(xdgDataHome, appName, name+".json")
+		return filepath.Join(xdgDataHome, appName)
 	}
 
 	// return the path to the main data directory
@@ -49,10 +53,10 @@ func cachePathFor(name string) string {
 		if localAppData == "" {
 			localAppData = filepath.Join(os.Getenv("USERPROFILE"), "AppData", "Local")
 		}
-		return filepath.Join(localAppData, appName, name+".json")
+		return filepath.Join(localAppData, appName)
 	}
 
-	return filepath.Join(home.Dir(), ".local", "share", appName, name+".json")
+	return filepath.Join(home.Dir(), ".local", "share", appName)
 }
 
 // UpdateProviders updates the Catwalk providers list from a specified source.

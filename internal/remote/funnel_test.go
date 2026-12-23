@@ -8,6 +8,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestFunnelProgressOnlyOffersTailscaleHTTPSLinks(t *testing.T) {
+	t.Parallel()
+	var got Progress
+	report := func(p Progress) { got = p }
+	for _, raw := range []string{"file://local/path", "https://tailscale.com.invalid/login", "https://evil@tailscale.com/", "http://tailscale.com/"} {
+		reportProgress(report, "login", raw)
+		require.Empty(t, got.URL)
+	}
+	const login = "https://login.tailscale.com/a/test"
+	reportLogf(report, "Login: (%s)", login)
+	reportLogf(report, "Waiting for authentication")
+	require.Equal(t, login, got.URL)
+}
+
 func TestAllocateFunnelNodeUsesIndependentDirectories(t *testing.T) {
 	stateDir := t.TempDir()
 

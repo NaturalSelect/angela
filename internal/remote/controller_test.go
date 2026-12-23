@@ -152,6 +152,32 @@ func TestShareLifecycle(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestCancelShareReleasesListener(t *testing.T) {
+	t.Parallel()
+	c := New(nil, t.TempDir())
+	t.Cleanup(c.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	link, err := c.Start(ctx, Connection{Mode: Local})
+	require.NoError(t, err)
+	u, err := url.Parse(link)
+	require.NoError(t, err)
+	cancel()
+	require.Eventually(t, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.sharing == nil
+	}, time.Second, time.Millisecond)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp4", u.Host)
+	require.NoError(t, err)
+	require.NoError(t, ln.Close())
+	_, err = c.Start(ctx, Connection{Mode: Local})
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = c.Start(t.Context(), Connection{Mode: Local})
+	require.NoError(t, err)
+}
+
 func TestTrustedProxy(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), ioTimeout)
@@ -164,13 +190,12 @@ func TestTrustedProxy(t *testing.T) {
 	c := New(func(any) {}, t.TempDir())
 	defer c.Close()
 	const host = "remote.invalid"
-	for _, bad := range []string{"user@host", "host/path", "host?param", "host#fragment", "wss://host"} {
-		_, err := ParseProxy(Proxy{Host: bad, Port: uint16(local.Port)})
+	for _, bad := range []string{"", "user@host", "host/path", "host?param", "host#fragment", "wss://host", "host:", "host:65536"} {
+		_, err := c.Start(ctx, Connection{Mode: ProxyMode, Proxy: Proxy{Host: bad, Port: uint16(local.Port)}})
 		require.Error(t, err)
 	}
-	proxy, err := ParseProxy(Proxy{Host: host, Port: uint16(local.Port)})
-	require.NoError(t, err)
-	link, err := c.Start(ctx, Connection{Mode: ModeProxy, Proxy: proxy})
+	proxy := Proxy{Host: host, Port: uint16(local.Port)}
+	link, err := c.Start(ctx, Connection{Mode: ProxyMode, Proxy: proxy})
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(link, "wss://"+host+"/ws#"))
 	addr := "ws://" + local.String() + "/ws"

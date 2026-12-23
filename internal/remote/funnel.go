@@ -4,7 +4,6 @@ package remote
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -12,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"tailscale.com/tsnet"
 
@@ -21,8 +21,8 @@ import (
 const funnelSupported = true
 
 func openFunnel(ctx context.Context, stateDir string, report func(Progress)) (endpoint, error) {
-	if stateDir == "" {
-		return endpoint{}, errors.New("remote Funnel requires a state directory")
+	if !filepath.IsAbs(stateDir) {
+		return endpoint{}, errors.New("remote Funnel requires an absolute state directory")
 	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return endpoint{}, fmt.Errorf("create Funnel state directory: %w", err)
@@ -37,14 +37,11 @@ func openFunnel(ctx context.Context, stateDir string, report func(Progress)) (en
 		Dir:      nodeDir,
 		Hostname: filepath.Base(nodeDir),
 		Logf:     func(string, ...any) {},
-		UserLogf: func(format string, args ...any) { reportLog(report, format, args...) },
-	}
-	closeServer := func() {
-		_ = srv.Close()
-		unlock()
+		UserLogf: func(format string, args ...any) { reportLogf(report, format, args...) },
 	}
 	fail := func(err error) (endpoint, error) {
-		closeServer()
+		_ = srv.Close()
+		unlock()
 		return endpoint{}, err
 	}
 
@@ -56,19 +53,22 @@ func openFunnel(ctx context.Context, stateDir string, report func(Progress)) (en
 	if status, statusErr := lc.Status(ctx); statusErr == nil {
 		reportProgress(report, "Tailscale: "+status.BackendState, status.AuthURL)
 	}
-	if _, err := srv.Up(ctx); err != nil {
+	status, err := srv.Up(ctx)
+	if err != nil {
 		return fail(fmt.Errorf("connect to Tailscale: %w", err))
 	}
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
 
-	domains := srv.CertDomains()
+	domains := status.CertDomains
 	if len(domains) == 0 || domains[0] == "" {
-		return fail(errors.New("Tailscale did not provide a Funnel hostname"))
+		return fail(errors.New("missing Tailscale Funnel hostname"))
 	}
 	host := strings.TrimSuffix(domains[0], ".")
-	if _, err := lc.GetCertificate(&tls.ClientHelloInfo{ServerName: host}); err != nil {
+	certCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if _, _, err := lc.CertPair(certCtx, host); err != nil {
 		return fail(fmt.Errorf("prewarm Tailscale certificate: %w", err))
 	}
 	reportProgress(report, "Enabling Tailscale Funnel", "")
@@ -103,11 +103,11 @@ func openFunnel(ctx context.Context, stateDir string, report func(Progress)) (en
 			listener: res.listener,
 			scheme:   "wss",
 			host:     host,
-			release: releaseOnce(func() {
+			release: func() {
 				_ = res.listener.Close()
 				_ = srv.Close()
 				unlock()
-			}),
+			},
 		}, nil
 	}
 }
@@ -136,22 +136,32 @@ func reportProgress(report func(Progress), text, rawURL string) {
 	if report == nil {
 		return
 	}
-	report(Progress{Text: text, URL: rawURL})
+	report(Progress{Text: text, URL: funnelURL(rawURL)})
 }
 
-func reportLog(report func(Progress), format string, args ...any) {
+func funnelURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "tailscale.com" && !strings.HasSuffix(host, ".tailscale.com") {
+		return ""
+	}
+	return raw
+}
+
+func reportLogf(report func(Progress), format string, args ...any) {
 	text := fmt.Sprintf(format, args...)
 	if report == nil || text == "" {
 		return
 	}
-	progress := Progress{Text: text}
+	// NOTE: Ordinary status logs must not overwrite a pending sign-in link.
 	for _, field := range strings.Fields(text) {
 		field = strings.Trim(field, "()[]{}<>,.;")
-		u, err := url.Parse(field)
-		if err == nil && u.IsAbs() && u.Host != "" {
-			progress.URL = field
-			break
+		if link := funnelURL(field); link != "" {
+			report(Progress{Text: text, URL: link})
+			return
 		}
 	}
-	report(progress)
 }

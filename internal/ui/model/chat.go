@@ -148,7 +148,8 @@ type Chat struct {
 
 	// summaryFolded folds every summary message to its header line. See
 	// SetSummaryFolded.
-	summaryFolded bool
+	summaryFolded   bool
+	showTranslation bool
 }
 
 // scrollbarHideDuration is how long the scrollbar remains visible after scroll activity.
@@ -455,10 +456,7 @@ func (m *Chat) SetMessages(msgs ...chat.MessageItem) tea.Cmd {
 				m.idInxMap[nested.ID()] = i
 			}
 		}
-		if item, ok := msg.(chat.ImageItem); ok {
-			item.SetImageCaps(m.imageCaps)
-		}
-		m.applySummaryFolded(msg)
+		m.applyDisplaySettings(msg)
 		items[i] = msg
 	}
 	m.list.SetItems(items...)
@@ -483,10 +481,7 @@ func (m *Chat) AppendMessages(msgs ...chat.MessageItem) {
 				m.idInxMap[nested.ID()] = indexOffset + i
 			}
 		}
-		if item, ok := msg.(chat.ImageItem); ok {
-			item.SetImageCaps(m.imageCaps)
-		}
-		m.applySummaryFolded(msg)
+		m.applyDisplaySettings(msg)
 		items[i] = msg
 	}
 	m.list.AppendItems(items...)
@@ -529,13 +524,45 @@ func (m *Chat) PrependMessages(msgs ...chat.MessageItem) {
 				m.idInxMap[nested.ID()] = i
 			}
 		}
-		if item, ok := msg.(chat.ImageItem); ok {
-			item.SetImageCaps(m.imageCaps)
-		}
-		m.applySummaryFolded(msg)
+		m.applyDisplaySettings(msg)
 		items[i] = msg
 	}
 	m.list.PrependItems(items...)
+}
+
+// Apply display settings on insertion, even for pages built off-thread
+// before the most recent toggle.
+func (m *Chat) applyDisplaySettings(msg chat.MessageItem) {
+	if item, ok := msg.(chat.ImageItem); ok {
+		item.SetImageCaps(m.imageCaps)
+	}
+	m.applySummaryFolded(msg)
+	m.applyShowTranslation(msg)
+}
+
+// SetShowTranslation selects the text for existing and future messages.
+func (m *Chat) SetShowTranslation(show bool) {
+	if m.showTranslation == show {
+		return
+	}
+	m.showTranslation = show
+	for i := range m.list.Len() {
+		m.applyShowTranslation(m.list.ItemAt(i))
+	}
+	if m.follow {
+		m.ScrollToBottom()
+	}
+}
+
+// ShowTranslation reports whether the chat prefers translated text.
+func (m *Chat) ShowTranslation() bool {
+	return m.showTranslation
+}
+
+func (m *Chat) applyShowTranslation(item list.Item) {
+	if translatable, ok := item.(chat.TranslationShowable); ok {
+		translatable.SetShowTranslation(m.showTranslation)
+	}
 }
 
 // SetSummaryFolded folds or expands every summary message in the chat, and

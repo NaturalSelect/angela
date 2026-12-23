@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/stretchr/testify/require"
 )
@@ -139,8 +141,12 @@ func TestApp_Reload_WithoutSkillsManager(t *testing.T) {
 func TestApp_ReloadForTool_ReturnsSummary(t *testing.T) {
 	fx := newReloadFixture(t)
 
+	fx.app.agentNotifications = pubsub.NewBroker[notify.Notification]()
+	t.Cleanup(fx.app.agentNotifications.Shutdown)
+	events := fx.app.agentNotifications.Subscribe(t.Context())
 	summary, err := fx.app.reloadForTool(t.Context())
 	require.NoError(t, err)
+	require.Equal(t, notify.TypeConfigReloaded, (<-events).Payload.Type)
 	require.Contains(t, summary, "Reloaded from disk.")
 
 	require.NoError(t, os.WriteFile(

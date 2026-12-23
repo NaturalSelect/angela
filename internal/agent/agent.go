@@ -135,9 +135,7 @@ func (a *sessionAgent) finalizeStepMessages(msgs []fantasy.Message, model Model,
 	}
 	msgs = a.workaroundProviderMediaLimitations(msgs, model)
 
-	for _, idx := range cacheBreakpointIndices(msgs) {
-		msgs[idx].ProviderOptions = a.getCacheControlOptions(model.PromptCacheTTL)
-	}
+	applyCacheBreakpoints(msgs, model)
 
 	return prependSystemPromptPrefix(msgs, promptPrefix)
 }
@@ -156,7 +154,7 @@ func prependSystemPromptPrefix(msgs []fantasy.Message, prefix string) []fantasy.
 func (a *sessionAgent) bindRequestTools(r resolvedAgent) []fantasy.AgentTool {
 	bound := r.bindTools()
 	if len(bound) > 0 {
-		bound[len(bound)-1].SetProviderOptions(a.getCacheControlOptions(r.Model.PromptCacheTTL))
+		bound[len(bound)-1].SetProviderOptions(getCacheControlOptions(r.Model.PromptCacheTTL))
 	}
 	return bound
 }
@@ -263,6 +261,9 @@ type SessionAgentCall struct {
 	// fantasy retries the stream transparently. Returning an error
 	// surfaces the original auth error without retry.
 	OnAuthRefresh func(ctx context.Context, err *fantasy.ProviderError) error
+	// typed distinguishes user input from tool dispatches and generated
+	// prompts. Only the typed text, never attachments, is translated.
+	typed bool
 	// internal marks a queue entry synthesized by the harness itself
 	// (currently only the resume-after-summarize continuation enqueued
 	// by enqueueResumeBeforeSummarize) rather than submitted by a user
@@ -396,6 +397,9 @@ type sessionAgent struct {
 	// caller owns which model and prompt produce it.
 	generateTitle func(ctx context.Context, sessionID, userPrompt string)
 
+	translateInput func(ctx context.Context, user message.Message) (string, error)
+	translateReply func(reply message.Message)
+
 	skillTracker *skills.Tracker
 
 	// reminders holds the user's standing notices from config, snapshotted
@@ -438,6 +442,9 @@ type SessionAgentOptions struct {
 	// first user prompt.
 	GenerateTitle func(ctx context.Context, sessionID, userPrompt string)
 
+	TranslateInput func(ctx context.Context, user message.Message) (string, error)
+	TranslateReply func(reply message.Message)
+
 	SkillTracker *skills.Tracker
 
 	// Reminders holds the user's standing notices from config.
@@ -474,6 +481,8 @@ func NewSessionAgent(
 		notify:           opts.Notify,
 		runComplete:      opts.RunComplete,
 		generateTitle:    opts.GenerateTitle,
+		translateInput:   opts.TranslateInput,
+		translateReply:   opts.TranslateReply,
 		skillTracker:     opts.SkillTracker,
 		reminders:        opts.Reminders,
 		imageToolContext: opts.ImageToolContext,
@@ -909,7 +918,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	if err != nil {
 		return nil, fmt.Errorf("failed to get session: %w", err)
 	}
-	msgs, err := a.getSessionMessages(ctx, currentSession)
+	msgs, err := getSessionMessages(ctx, a.messages, currentSession)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get session messages: %w", err)
 	}
@@ -990,6 +999,9 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	userMsgCreated = true
 	history = append(history, stored.intro...)
 	call.pending = nil
+	if startsFromUser {
+		a.translateStoredInput(genCtx, &call, &stored.user)
+	}
 
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID, runModel)
@@ -1087,6 +1099,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 				if stored == nil {
 					continue
 				}
+				a.translateStoredInput(callContext, &queued, &stored.user)
 				announce = false
 				lastContext = nextContext
 				prepared.Messages = append(prepared.Messages, stored.intro...)
@@ -1287,9 +1300,13 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 			}
 			return toolResultWriteErr
 		},
-		OnStreamFinish: func(usage fantasy.Usage, _ fantasy.FinishReason, _ fantasy.ProviderMetadata) error {
+		OnStreamFinish: func(_ fantasy.Usage, reason fantasy.FinishReason, _ fantasy.ProviderMetadata) error {
 			if !stepStart.IsZero() {
 				stepGenDuration = time.Since(stepStart)
+			}
+			// NOTE: OnStepFinish would wait for tools before translating.
+			if a.translateReply != nil && !call.NonInteractive && genCtx.Err() == nil && reason != fantasy.FinishReasonError {
+				a.translateReply(*currentAssistant)
 			}
 			return nil
 		},
@@ -1344,9 +1361,11 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 			sessionLock.Lock()
 			defer sessionLock.Unlock()
 
-			updatedSession, getSessionErr := a.sessions.Get(ctx, call.SessionID)
-			if getSessionErr != nil {
-				return getSessionErr
+			step := session.Session{
+				ID:               call.SessionID,
+				PromptTokens:     currentSession.PromptTokens,
+				CompletionTokens: currentSession.CompletionTokens,
+				EstimatedUsage:   currentSession.EstimatedUsage,
 			}
 			usage, estimated := fallbackStepUsage(stepMessages, stepResult)
 			// NOTE: set after the fact rather than passed to AddFinish
@@ -1359,11 +1378,11 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 				// cache-hit step instead of "unknown".
 				currentAssistant.SetFinishCacheUsage(usage.InputTokens, usage.CacheReadTokens, usage.CacheCreationTokens)
 			}
-			a.updateSessionUsage(runModel, &updatedSession, usage, openrouterCost(stepResult.ProviderMetadata), estimated)
-			addLifetimeUsage(&updatedSession, usage, stepGenDuration)
+			a.updateSessionUsage(runModel, &step, usage, openrouterCost(stepResult.ProviderMetadata), estimated)
+			addLifetimeUsage(&step, usage, stepGenDuration)
 			if ttftMs := stepTTFT.Milliseconds(); ttftMs > 0 {
-				updatedSession.TTFTTotalMs += ttftMs
-				updatedSession.TTFTStepCount++
+				step.TTFTTotalMs += ttftMs
+				step.TTFTStepCount++
 			}
 			slog.Info(
 				"Model response received",
@@ -1375,7 +1394,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 				"cache_creation_tokens", usage.CacheCreationTokens,
 				"estimated_usage", estimated,
 			)
-			_, sessionErr := a.sessions.Save(ctx, updatedSession)
+			updatedSession, sessionErr := a.sessions.SaveStep(ctx, step)
 			if sessionErr != nil {
 				return sessionErr
 			}

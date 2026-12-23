@@ -410,7 +410,7 @@ func (s *service) plan(ctx context.Context, sessionID string, reserve *sessionRe
 	for _, m := range toDelete {
 		deletedIDs[m.ID] = true
 		if m.Role == message.User && !m.IsReminder() {
-			poppedTexts = append(poppedTexts, m.Content().Text)
+			poppedTexts = append(poppedTexts, m.TypedText())
 			for _, bc := range m.BinaryContent() {
 				att := message.Attachment{FilePath: bc.Path, MimeType: bc.MIMEType, Content: bc.Data}
 				if bc.Path != "" {

@@ -59,6 +59,9 @@ func TestAssistantMessageItem_MutatorsBumpVersion(t *testing.T) {
 	requireBump(t, "SetMessage", item, func() {
 		item.SetMessage(build("thinking", "more content"))
 	})
+	requireBump(t, "SetShowTranslation", item, func() {
+		item.SetShowTranslation(true)
+	})
 	requireBump(t, "SetFocused", item, func() {
 		item.SetFocused(true)
 	})
@@ -95,6 +98,14 @@ func TestUserMessageItem_MutatorsBumpVersion(t *testing.T) {
 	}
 	item := NewUserMessageItem(&sty, msg, r).(*UserMessageItem)
 
+	requireBump(t, "SetMessage", item, func() {
+		updated := *msg
+		updated.Translation = "你好"
+		item.SetMessage(&updated)
+	})
+	requireBump(t, "SetShowTranslation", item, func() {
+		item.SetShowTranslation(true)
+	})
 	requireBump(t, "SetFocused", item, func() {
 		item.SetFocused(true)
 	})

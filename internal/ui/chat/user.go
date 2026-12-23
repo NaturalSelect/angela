@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/ui/attachments"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/list"
@@ -62,7 +63,8 @@ type UserMessageItem struct {
 	sty         *styles.Styles
 
 	// NOTE: Zero means expanded, so only model.Chat folds the resume prompt.
-	summaryFolded bool
+	summaryFolded   bool
+	showTranslation bool
 }
 
 // NewUserMessageItem creates a new UserMessageItem.
@@ -79,8 +81,29 @@ func NewUserMessageItem(sty *styles.Styles, message *message.Message, attachment
 	}
 }
 
-// Finished implements list.Item. User messages are immutable once
-// submitted, so the entry is always safe to freeze.
+// SetMessage refreshes the prompt when its translation arrives.
+func (m *UserMessageItem) SetMessage(msg *message.Message) {
+	m.message = msg
+	m.clearCache()
+	m.Bump()
+}
+
+// SetShowTranslation implements [TranslationShowable].
+func (m *UserMessageItem) SetShowTranslation(show bool) {
+	if m.showTranslation == show {
+		return
+	}
+	m.showTranslation = show
+	m.clearCache()
+	m.Bump()
+}
+
+func (m *UserMessageItem) displayText() string {
+	return m.message.DisplayText(m.showTranslation)
+}
+
+// Finished implements list.Item. A translation update bumps the version,
+// so the list can freeze the entry between updates.
 func (m *UserMessageItem) Finished() bool {
 	return true
 }
@@ -103,10 +126,9 @@ func (m *UserMessageItem) renderBody(width int) string {
 		return m.renderHighlighted(content, width, height)
 	}
 
-	msgContent := strings.TrimSpace(m.message.Content().Text)
+	msgContent := strings.TrimSpace(m.displayText())
 
-	// Check if this is a skill invocation (loaded_skill XML)
-	if strings.HasPrefix(msgContent, "<loaded_skill>") {
+	if skills.IsInvocation(msgContent) {
 		content = m.renderSkillInvocation(msgContent, width)
 		height = lipgloss.Height(content)
 		m.setCachedRender(content, width, height)
@@ -275,7 +297,7 @@ func (m *UserMessageItem) renderAttachments(width int) string {
 // HandleKeyEvent implements KeyEventHandler.
 func (m *UserMessageItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
 	if k := key.String(); k == "c" || k == "y" {
-		text := m.message.Content().Text
+		text := m.displayText()
 		return true, common.CopyToClipboard(text, "Message copied to clipboard")
 	}
 	return false, nil

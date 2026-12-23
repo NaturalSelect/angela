@@ -54,7 +54,8 @@ func builtinCommands() []slashCommand {
 			args:        []commands.Argument{question},
 			run: func(ws Workspace, sessionID string, values map[string]string) (expansion, error) {
 				return expansion{act: func(ctx context.Context) (string, error) {
-					return ws.AgentAskSideQuestion(ctx, sessionID, values[question.ID])
+					exchange, err := ws.AgentAskSideQuestion(ctx, sessionID, values[question.ID])
+					return exchange.Answer.Working, err
 				}}, nil
 			},
 		}},

@@ -145,10 +145,16 @@ func newRealUIWithTUI(t *testing.T, sandboxActive bool, tui config.TUIOptions, s
 	ws.EXPECT().IsInSandbox().Return(sandboxActive).AnyTimes()
 	ws.EXPECT().AgentIsReady().Return(false).AnyTimes()
 	ws.EXPECT().SkillStates().Return(realUISkillStates).AnyTimes()
+	ws.EXPECT().TranslationPolicy().Return(config.TranslationPolicy{Enabled: true})
 
 	sty := styles.CharmtonePantera()
 	com := &common.Common{Workspace: ws, Styles: &sty, ShowSummary: showSummaryFlag}
 	return New(com, "", false)
+}
+
+func TestNew_SeedsTranslationFromWorkspace(t *testing.T) {
+	t.Parallel()
+	require.True(t, newRealUI(t, false).chat.ShowTranslation())
 }
 
 // TestNew_SummaryFoldPrecedence pins that --show-summary wins over

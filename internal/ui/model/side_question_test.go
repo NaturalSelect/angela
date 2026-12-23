@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 	"github.com/charmbracelet/x/ansi"
@@ -48,7 +49,7 @@ func TestAskSideQuestion_CompletesChatItemOnSuccess(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().AgentAskSideQuestion(gomock.Any(), "s1", "what now?").Return("the answer", nil)
+	ws.EXPECT().AgentAskSideQuestion(gomock.Any(), "s1", "what now?").Return(message.SideExchange{Question: message.BilingualText{Working: "what now?"}, Answer: message.BilingualText{Working: "the answer"}}, nil)
 
 	m := newBusyUIWithWorkspace(ws)
 	busyBefore := m.isAgentBusy()
@@ -59,7 +60,7 @@ func TestAskSideQuestion_CompletesChatItemOnSuccess(t *testing.T) {
 
 	answered := drainForSideQuestionAnswered(t, cmd)
 	require.NoError(t, answered.err)
-	require.Equal(t, "the answer", answered.answer)
+	require.Equal(t, "the answer", answered.exchange.Answer.Working)
 
 	m.Update(answered)
 
@@ -77,7 +78,7 @@ func TestAskSideQuestion_FailsChatItemOnError(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().AgentAskSideQuestion(gomock.Any(), "s1", "what now?").Return("", errors.New("boom"))
+	ws.EXPECT().AgentAskSideQuestion(gomock.Any(), "s1", "what now?").Return(message.SideExchange{}, errors.New("boom"))
 
 	m := newBusyUIWithWorkspace(ws)
 

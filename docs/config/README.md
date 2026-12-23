@@ -835,6 +835,12 @@ A rule's `mode` chooses how `pattern` is compared:
     "subagent_depth": 2,              // max nesting for agent tool dispatches
     "commit_diff_runes": 48000,       // characters of the staged diff `angela commit` and /commit send to the model; `angela describe` and /describe apply it to the branch comparison
 
+    "translation": {
+      "enabled": false,
+      "working_language": "English",
+      "communication_language": "Simplified Chinese"
+    },
+
     // Attribution
     "attribution": {
       "trailer_style": "assisted-by", // none, co-authored-by, or assisted-by
@@ -1154,6 +1160,33 @@ requests to the official endpoint.
 > `timeout` is parsed as a plain JSON number of nanoseconds, so a string such
 > as `"45s"` is rejected when the config loads. `45000000000` is 45 seconds.
 
+### Translation
+
+`options.translation.enabled` defaults to `false`. Set `communication_language`
+to the language you read and write. `working_language` defaults to `English`.
+Both take language names as free text. `--translate` or `--translate=false`
+overrides the config for the TUI or `angela run`. An explicit request to enable
+translation without a communication language fails. An incomplete config alone
+leaves translation off and issues a warning. ACP never enables translation.
+
+The **Enable Translation** and **Disable Translation** commands apply to all
+sessions in this process without writing the config. They switch both sides of
+the conversation between the saved texts. Old messages are never translated
+retroactively. Changing languages does not replace earlier translations.
+Undo, prompt history and session titles use what you actually typed.
+
+The hidden `translate` agent uses the `chore` slot by default. It receives the
+text to translate and a limited text history from the latest accepted summary.
+It adds model calls, latency and potentially cost. The main model receives the
+translated prompt. Replies stream in the working language and are replaced in
+place by plain-language translations. On failure Angela warns and keeps the
+original text. Tool output, reasoning, attachments and summaries are not translated.
+Question forms translate in both directions. `/btw` translations stay in memory.
+
+`angela run` prints translated replies in order, not token by token. `--output`
+saves the final reply. With both piped input and a prompt argument, the piped
+content is a text attachment. With no argument, stdin is the prompt.
+
 ## Environment variables and flags
 
 Some settings can also come from the environment or the command line.
@@ -1183,6 +1216,7 @@ Some settings can also come from the environment or the command line.
 | `--data-masking[=false]`              | Force text masking on or off for all model requests                      |
 | `--enable-image-tools[=false]`        | Same as `options.enable_image_tools`                                     |
 | `--kitty-placeholders[=false]`        | Same as `options.tui.kitty_placeholders`                                 |
+| `--translate[=false]`                 | Override translation for this TUI or `angela run` invocation            |
 | `--show-summary[=false]`              | Same as `options.tui.show_summary`                                       |
 | `--sandbox`                           | Restricts Angela and its commands at the OS level                        |
 | `--sandbox-rw`, `--sandbox-ro`        | Extra read-write or read-only directories for `--sandbox`                |

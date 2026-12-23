@@ -294,6 +294,20 @@ func (mr *MockMessageServiceMockRecorder) ListUserMessages(ctx, sessionID any) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListUserMessages", reflect.TypeOf((*MockMessageService)(nil).ListUserMessages), ctx, sessionID)
 }
 
+// SetTranslation mocks base method.
+func (m *MockMessageService) SetTranslation(ctx context.Context, id, translation string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetTranslation", ctx, id, translation)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetTranslation indicates an expected call of SetTranslation.
+func (mr *MockMessageServiceMockRecorder) SetTranslation(ctx, id, translation any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetTranslation", reflect.TypeOf((*MockMessageService)(nil).SetTranslation), ctx, id, translation)
+}
+
 // Subscribe mocks base method.
 func (m *MockMessageService) Subscribe(arg0 context.Context) <-chan pubsub.Event[message.Message] {
 	m.ctrl.T.Helper()

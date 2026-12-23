@@ -89,6 +89,16 @@ func (m Model) usageCost(usage fantasy.Usage) float64 {
 		rates.CostPer1MOut/1e6*float64(usage.OutputTokens)
 }
 
+func (m Model) billedCost(catalog float64, override *float64) float64 {
+	if m.FlatRate {
+		return 0
+	}
+	if override != nil {
+		return *override
+	}
+	return catalog
+}
+
 func (a *sessionAgent) updateSessionUsage(model Model, session *session.Session, usage fantasy.Usage, overrideCost *float64, estimated bool) {
 	if !usageIsZero(usage) {
 		session.EstimatedUsage = estimated
@@ -98,23 +108,8 @@ func (a *sessionAgent) updateSessionUsage(model Model, session *session.Session,
 
 	if !estimated {
 		a.eventTokensUsed(session.ID, model, usage, cost)
+		session.Cost += model.billedCost(cost, overrideCost)
 	}
-
-	if estimated {
-		cost = 0
-	} else {
-		// Use override cost if available (e.g., from OpenRouter).
-		if overrideCost != nil {
-			cost = *overrideCost
-		}
-
-		// Skip cost accumulation
-		if model.FlatRate {
-			cost = 0
-		}
-	}
-
-	session.Cost += cost
 	updateSessionTokenCounters(session, usage)
 }
 

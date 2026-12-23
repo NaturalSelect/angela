@@ -319,7 +319,11 @@ func TestOpenACPWorkspace(t *testing.T) {
 			project := t.TempDir()
 			writeModelsFixtureConfig(t, project)
 
-			ws, err := openACPWorkspace(t.Context(), acpTestBase(t), project, tt.caps)
+			cfg := `{"options":{"translation":{"enabled":true,"working_language":"English","communication_language":"French"}}}`
+			require.NoError(t, os.WriteFile(filepath.Join(project, ".angela.json"), []byte(cfg), 0o600))
+			base := acpTestBase(t)
+			base.Translate = new(true)
+			ws, err := openACPWorkspace(t.Context(), base, project, tt.caps)
 			require.NoError(t, err)
 			t.Cleanup(ws.Shutdown)
 
@@ -327,6 +331,8 @@ func TestOpenACPWorkspace(t *testing.T) {
 			require.Equal(t, tt.wantNonInteractive, overrides.NonInteractive)
 			require.True(t, overrides.NoBranchAgents, "ACP has no way to hand a conversation to a branch")
 			require.True(t, overrides.NoVSCodeDiff, "the editor reviews edits through the ACP permission prompt")
+			require.True(t, ws.Config().Options.Translation.Enabled)
+			require.False(t, ws.TranslationPolicy().Enabled, "ACP ignores both configured and requested translation")
 
 			cwd, err := os.Getwd()
 			require.NoError(t, err)

@@ -66,6 +66,8 @@ type Querier interface {
 	RecordFileRead(ctx context.Context, arg RecordFileReadParams) error
 	RenameSession(ctx context.Context, arg RenameSessionParams) (int64, error)
 	RequestMaskings(ctx context.Context, arg RequestMaskingsParams) ([]SessionMasking, error)
+	SaveSessionStep(ctx context.Context, arg SaveSessionStepParams) (Session, error)
+	SetMessageTranslation(ctx context.Context, arg SetMessageTranslationParams) (Message, error)
 	UpdateMessage(ctx context.Context, arg UpdateMessageParams) error
 	UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error)
 	UpdateSessionActiveAgent(ctx context.Context, arg UpdateSessionActiveAgentParams) (int64, error)

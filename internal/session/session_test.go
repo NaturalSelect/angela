@@ -434,6 +434,26 @@ func TestThinkingStartedAtSurvivesSaveOfStaleCopy(t *testing.T) {
 	require.Equal(t, startedAt.UnixMilli(), fetched.ThinkingStartedAt)
 }
 
+func TestSaveStepPreservesBackgroundCharges(t *testing.T) {
+	t.Parallel()
+	sessions := newThinkingTestService(t)
+	ctx := t.Context()
+	sess, err := sessions.Create(ctx, "test")
+	require.NoError(t, err)
+	step := Session{ID: sess.ID, Cost: 0.25, PromptTokens: 10, CompletionTokens: 4, GenOutputTokens: 4}
+	require.NoError(t, sessions.AddCost(ctx, sess.ID, 0.5))
+	require.NoError(t, sessions.UpdateTitleAndUsage(ctx, sess.ID, "new title", 1, 1, 0.125))
+	_, err = sessions.SaveStep(ctx, step)
+	require.NoError(t, err)
+	got, err := sessions.SaveStep(ctx, step)
+	require.NoError(t, err)
+	require.Equal(t, "new title", got.Title)
+	require.Equal(t, 1.125, got.Cost)
+	require.EqualValues(t, 8, got.GenOutputTokens)
+	require.EqualValues(t, 10, got.PromptTokens)
+	require.EqualValues(t, 4, got.CompletionTokens)
+}
+
 func TestSetThinkingStartedAtPublishesTheSession(t *testing.T) {
 	sessions := newThinkingTestService(t)
 	created, err := sessions.Create(t.Context(), "test")

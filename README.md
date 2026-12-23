@@ -450,6 +450,12 @@ without a deployment branch.
 
 Angela is configured with `angela.json`. No config is required to get started.
 
+To chat in a different language from the model, set
+`options.translation.communication_language` to the language you use, then
+start `angela --translate` or `angela run --translate`. The working language
+defaults to English. Translation is off by default and uses the `chore` model.
+See [translation settings](docs/config/README.md#translation) for costs and behavior.
+
 ```jsonc
 {
   "$schema": "https://raw.githubusercontent.com/NaturalSelect/angela/main/schema.json",

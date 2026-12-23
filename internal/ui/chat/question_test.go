@@ -15,6 +15,22 @@ import (
 // Question Tool renderer
 // -----------------------------------------------------------------------------
 
+func TestQuestionToolTranslationAndCopy(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	call := message.ToolCall{ID: "q", Name: toolnames.Question, Input: `{"questions":[{"type":"free_text","question":"Why?"}]}`, Finished: true}
+	result := &message.ToolResult{ToolCallID: "q", Content: "Q1: Why?\nUser provided: reason", Metadata: `{"display":"Q1: 为什么？\nUser provided: 原因"}`}
+	item := NewQuestionToolMessageItem(&sty, call, result, false).(*QuestionToolMessageItem)
+	require.Contains(t, ansi.Strip(item.Render(100)), "Why?")
+	item.SetShowTranslation(true)
+	require.Contains(t, ansi.Strip(item.Render(100)), "为什么？")
+	require.Contains(t, item.formatToolForCopy(), "原因")
+	require.NotContains(t, item.formatToolForCopy(), "reason")
+	item.SetShowTranslation(false)
+	require.Contains(t, item.formatToolForCopy(), "reason")
+	require.NotContains(t, ansi.Strip(item.Render(100)), "为什么？")
+}
+
 func TestQuestionToolPending(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()

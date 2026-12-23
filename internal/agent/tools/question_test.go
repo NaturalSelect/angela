@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -10,6 +11,33 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
+
+type testQuestionTranslator struct{}
+
+func (testQuestionTranslator) TranslateQuestions(_ context.Context, req question.Request) (question.Request, bool) {
+	req.Questions = []question.Question{{Type: question.TypeFreeText, Text: "为什么？", Description: "请说明"}}
+	return req, true
+}
+
+func (testQuestionTranslator) TranslateAnswers(context.Context, string, []question.Answer) ([]question.Answer, bool) {
+	return []question.Answer{{FillInText: "reason"}}, true
+}
+
+func TestQuestionTranslationSeparatesDisplayFromModel(t *testing.T) {
+	t.Parallel()
+	svc := NewMockQuestionService(gomock.NewController(t))
+	svc.EXPECT().Ask(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req question.Request) ([]question.Answer, error) {
+		require.Equal(t, "为什么？", req.Questions[0].Text)
+		return []question.Answer{{FillInText: "原因"}}, nil
+	})
+	tool := NewQuestionTool(svc, testQuestionTranslator{})
+	resp, err := tool.Run(t.Context(), fantasy.ToolCall{Input: `{"questions":[{"type":"free_text","question":"Why?","description":"Explain"}]}`})
+	require.NoError(t, err)
+	require.Equal(t, "Q1: Why?\nUser provided: reason", resp.Content)
+	var meta QuestionResponseMetadata
+	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+	require.Equal(t, "Q1: 为什么？\nUser provided: 原因", meta.Display)
+}
 
 func TestQuestionParamsUnmarshalJSON_NativeArray(t *testing.T) {
 	t.Parallel()
@@ -193,7 +221,7 @@ func TestFormatAnswers_MultipleQuestions(t *testing.T) {
 func TestNewQuestionTool_RequiresAtLeastOneQuestion(t *testing.T) {
 	t.Parallel()
 
-	tool := NewQuestionTool(NewMockQuestionService(gomock.NewController(t)))
+	tool := NewQuestionTool(NewMockQuestionService(gomock.NewController(t)), nil)
 
 	resp, err := tool.Run(t.Context(), fantasy.ToolCall{Input: `{"questions":[]}`})
 	require.NoError(t, err)
@@ -208,7 +236,7 @@ func TestNewQuestionTool_RequiresAtLeastOneQuestion(t *testing.T) {
 func TestNewQuestionTool_RejectsTooManyQuestions(t *testing.T) {
 	t.Parallel()
 
-	tool := NewQuestionTool(NewMockQuestionService(gomock.NewController(t)))
+	tool := NewQuestionTool(NewMockQuestionService(gomock.NewController(t)), nil)
 
 	items := make([]QuestionItem, question.MaxQuestions+1)
 	for i := range items {
@@ -229,7 +257,7 @@ func TestNewQuestionTool_RejectsTooManyQuestions(t *testing.T) {
 func TestNewQuestionTool_RejectsInvalidType(t *testing.T) {
 	t.Parallel()
 
-	tool := NewQuestionTool(NewMockQuestionService(gomock.NewController(t)))
+	tool := NewQuestionTool(NewMockQuestionService(gomock.NewController(t)), nil)
 
 	input, err := json.Marshal(QuestionParams{Questions: []QuestionItem{
 		{Type: "not-a-type", Question: "Ready?", Description: "d"},
@@ -253,7 +281,7 @@ func TestNewQuestionTool_Success(t *testing.T) {
 	yes := true
 	svc.EXPECT().Ask(gomock.Any(), gomock.Any()).Return([]question.Answer{{Yes: &yes}}, nil)
 
-	tool := NewQuestionTool(svc)
+	tool := NewQuestionTool(svc, nil)
 	input, err := json.Marshal(QuestionParams{Questions: []QuestionItem{
 		{Type: "yes_no", Question: "Ready?", Description: "d"},
 	}})
@@ -275,7 +303,7 @@ func TestNewQuestionTool_Cancelled(t *testing.T) {
 	svc := NewMockQuestionService(gomock.NewController(t))
 	svc.EXPECT().Ask(gomock.Any(), gomock.Any()).Return(nil, question.ErrCancelled)
 
-	tool := NewQuestionTool(svc)
+	tool := NewQuestionTool(svc, nil)
 	input, err := json.Marshal(QuestionParams{Questions: []QuestionItem{
 		{Type: "yes_no", Question: "Ready?", Description: "d"},
 	}})
@@ -297,7 +325,7 @@ func TestNewQuestionTool_AskError(t *testing.T) {
 	svc := NewMockQuestionService(gomock.NewController(t))
 	svc.EXPECT().Ask(gomock.Any(), gomock.Any()).Return(nil, errors.New("boom"))
 
-	tool := NewQuestionTool(svc)
+	tool := NewQuestionTool(svc, nil)
 	input, err := json.Marshal(QuestionParams{Questions: []QuestionItem{
 		{Type: "yes_no", Question: "Ready?", Description: "d"},
 	}})

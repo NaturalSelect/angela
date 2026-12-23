@@ -55,6 +55,20 @@ func (m *UI) toggleSummaryDisplayCmd(show bool) tea.Cmd {
 	}
 }
 
+type translationToggledMsg struct{}
+
+// toggleTranslationCmd changes only the runtime override. It can wait on a
+// config reload, so apply it off-thread and update the chat only on success.
+func (m *UI) toggleTranslationCmd(show bool) tea.Cmd {
+	ws := m.com.Workspace
+	return func() tea.Msg {
+		if err := ws.SetTranslationEnabled(show); err != nil {
+			return util.NewErrorMsg(err)
+		}
+		return translationToggledMsg{}
+	}
+}
+
 // toggleThinkingCmd flips the thinking flag on the active agent
 // instance: the session's, or — with no session yet — the landing
 // screen's draft, which the first message turns into the session's.

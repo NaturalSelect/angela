@@ -499,15 +499,20 @@ func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
 	var cmds []tea.Cmd
 	existingItem := m.chat.MessageItem(msg.ID)
 
-	if existingItem != nil {
-		if assistantItem, ok := existingItem.(*chat.AssistantMessageItem); ok {
-			// SetMessage returns a StartAnimation Cmd when the message
-			// transitions back to spinning (e.g. its streamed content was
-			// reset for a retry). Propagate it so the spinner re-arms
-			// instead of freezing.
-			if cmd := assistantItem.SetMessage(&msg); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
+	switch item := existingItem.(type) {
+	case *chat.UserMessageItem:
+		item.SetMessage(&msg)
+		if m.chat.Follow() {
+			return m.chat.ScrollToBottom()
+		}
+		return nil
+	case *chat.AssistantMessageItem:
+		// SetMessage returns a StartAnimation Cmd when the message
+		// transitions back to spinning (e.g. its streamed content was
+		// reset for a retry). Propagate it so the spinner re-arms
+		// instead of freezing.
+		if cmd := item.SetMessage(&msg); cmd != nil {
+			cmds = append(cmds, cmd)
 		}
 	}
 

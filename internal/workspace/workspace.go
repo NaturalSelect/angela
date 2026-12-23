@@ -181,7 +181,7 @@ type Workspace interface {
 	// session's existing context, concurrently with any turn
 	// already running on it, without adding the question or its
 	// answer to the session's message history.
-	AgentAskSideQuestion(ctx context.Context, sessionID, question string) (string, error)
+	AgentAskSideQuestion(ctx context.Context, sessionID, question string) (message.SideExchange, error)
 	// AgentGenerateCommitMessage writes a commit message describing
 	// diff (expected to be the output of `git diff --cached`) using a
 	// tool-free internal agent, without reading or writing the
@@ -193,7 +193,9 @@ type Workspace interface {
 	// internal agent, without reading or writing the session's message
 	// history.
 	AgentGenerateChangeDescription(ctx context.Context, sessionID, base, head, changes string) (string, error)
-	AgentTranslateText(ctx context.Context, sessionID, text string) (string, error)
+	TranslationPolicy() config.TranslationPolicy
+	// SetTranslationEnabled overrides translation for this workspace only.
+	SetTranslationEnabled(enabled bool) error
 
 	// AgentActive reports what a session is running, with its
 	// parameter preset already folded into the model. An empty

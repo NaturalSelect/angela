@@ -421,15 +421,16 @@ func (f *fakeWorkspace) AgentRegenerateTitle(ctx context.Context, sessionID, gui
 	return do(ctx, sessionID, guidance)
 }
 
-func (f *fakeWorkspace) AgentAskSideQuestion(ctx context.Context, sessionID, question string) (string, error) {
+func (f *fakeWorkspace) AgentAskSideQuestion(ctx context.Context, sessionID, question string) (message.SideExchange, error) {
 	f.mu.Lock()
 	f.trace = append(f.trace, "btw")
 	do := f.sideQuestion
 	f.mu.Unlock()
 	if do == nil {
-		return "", nil
+		return message.SideExchange{}, nil
 	}
-	return do(ctx, sessionID, question)
+	answer, err := do(ctx, sessionID, question)
+	return message.SideExchange{Answer: message.BilingualText{Working: answer}}, err
 }
 
 func (f *fakeWorkspace) Reload(ctx context.Context) (string, error) {

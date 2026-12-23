@@ -61,7 +61,7 @@ func TestShellHistoryRefreshKeepsNavigationAndDraft(t *testing.T) {
 	m, ws := newMockBusyUI(t)
 	warmCaches(m, false)
 	ws.EXPECT().ListUserMessages(gomock.Any(), "s1").Return([]message.Message{
-		{Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "!literal"}}},
+		{Role: message.User, Translation: "!literal", Parts: []message.ContentPart{message.TextContent{Text: "working"}}},
 		{Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "older"}}},
 	}, nil)
 	m.Update(m.loadPromptHistory()())

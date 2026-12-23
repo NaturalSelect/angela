@@ -76,7 +76,7 @@ func (a *AssistantMessageItem) renderSummary(width int) string {
 	case !failed && !canceled:
 		sections = append(sections, a.renderSummaryHeader(width))
 	}
-	if !a.summaryFolded && strings.TrimSpace(a.message.Content().Text) != "" {
+	if !a.summaryFolded && strings.TrimSpace(a.displayText()) != "" {
 		a.contentTop = 0
 		if len(sections) > 0 {
 			// NOTE: The blank row joining the header to the body is part of the offset.

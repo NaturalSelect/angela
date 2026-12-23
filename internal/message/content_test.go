@@ -28,6 +28,35 @@ func makeTestAttachments(n int, contentSize int) []Attachment {
 	return attachments
 }
 
+func TestBilingualTextViews(t *testing.T) {
+	t.Parallel()
+
+	const working, communication = "Hello", "  你好\n"
+	text := BilingualText{Working: working}
+	require.Equal(t, working, text.Shown(true))
+	text.Communication = communication
+	require.Equal(t, working, text.Shown(false))
+	require.Equal(t, communication, text.Shown(true))
+
+	for _, role := range []MessageRole{User, Assistant} {
+		m := Message{Role: role, Parts: []ContentPart{TextContent{Text: working}}}
+		require.Equal(t, working, m.DisplayText(true))
+		require.Equal(t, working, m.TypedText())
+		m.Translation = communication
+		require.Equal(t, working, m.DisplayText(false))
+		require.Equal(t, communication, m.DisplayText(true))
+		if role == User {
+			require.Equal(t, communication, m.TypedText())
+		} else {
+			require.Equal(t, working, m.TypedText())
+		}
+		require.Equal(t, working, m.Content().Text)
+		ai := m.ToAIMessage()
+		require.Len(t, ai, 1)
+		require.Equal(t, []fantasy.MessagePart{fantasy.TextPart{Text: working}}, ai[0].Content)
+	}
+}
+
 func TestToAIMessage_CorruptedMediaData(t *testing.T) {
 	t.Parallel()
 

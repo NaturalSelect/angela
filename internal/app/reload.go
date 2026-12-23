@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/NaturalSelect/angela/internal/agent/notify"
+	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/skills"
 )
 
@@ -61,6 +63,10 @@ func (app *App) Reload(ctx context.Context) (ReloadReport, error) {
 		MCPServers:  len(app.config.Config().MCP),
 	}
 
+	if warning := app.config.TranslationPolicy().Warning; warning != "" {
+		report.Warnings = append(report.Warnings, warning)
+	}
+
 	if app.Skills != nil {
 		diff, err := app.Skills.Reload()
 		if err != nil {
@@ -92,5 +98,6 @@ func (app *App) reloadForTool(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	app.agentNotifications.Publish(pubsub.UpdatedEvent, notify.Notification{Type: notify.TypeConfigReloaded})
 	return report.String(), nil
 }

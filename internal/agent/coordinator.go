@@ -128,7 +128,7 @@ type Coordinator interface {
 	// existing context, concurrently with any turn already running on
 	// it, without adding the question or its answer to the session's
 	// message history.
-	AskSideQuestion(ctx context.Context, sessionID, question string) (string, error)
+	AskSideQuestion(ctx context.Context, sessionID, question string) (message.SideExchange, error)
 	// GenerateCommitMessage writes a commit message describing diff
 	// (the output of `git diff --cached`), using a tool-free internal
 	// agent. It never reads or writes sessionID's message history.
@@ -139,7 +139,9 @@ type Coordinator interface {
 	// internal agent. It never reads or writes sessionID's message
 	// history.
 	GenerateChangeDescription(ctx context.Context, sessionID, base, head, changes string) (string, error)
-	TranslateText(ctx context.Context, sessionID, text string) (string, error)
+	// WaitForTranslations waits for reply translations already queued for
+	// this session. A failed translation leaves the original text in place.
+	WaitForTranslations(ctx context.Context, sessionID string) error
 	// Decide asks the decision model in the "decision" slot the typed
 	// questions in call. It returns ErrDecisionModelNotConfigured when
 	// that slot is not configured; it never falls back to another model.
@@ -255,6 +257,9 @@ type coordinator struct {
 	// titles serializes the automatic and the manual title writers per
 	// session. The zero value is ready to use.
 	titles titleClaims
+
+	// Keep reply translations in order across turns and executor changes.
+	translations replyTranslations
 
 	// providers keeps the providers whose Responses continuation state has
 	// to outlive a turn. The zero value is ready to use.
@@ -412,6 +417,7 @@ func (c *coordinator) Run(ctx context.Context, sessionID string, prompt message.
 		SessionID:     sessionID,
 		RunID:         RunIDFromContext(ctx),
 		Prompt:        prompt.Prompt,
+		typed:         true,
 		Attachments:   prompt.Attachments,
 		PromptContext: prompt.Context,
 	})
@@ -435,6 +441,7 @@ func (c *coordinator) Submit(ctx context.Context, accept *AcceptedRun, sessionID
 		_, err := c.run(ctx, SessionAgentCall{
 			SessionID:   sessionID,
 			Prompt:      prompt,
+			typed:       true,
 			Attachments: attachments,
 			Accepted:    accept,
 			RunID:       runID,
@@ -575,18 +582,20 @@ func (c *coordinator) compactFor(ctx context.Context, sessionID string, host res
 // currently pointed at.
 func (c *coordinator) buildAgent(agentID string, isSubAgent bool) SessionAgent {
 	return NewSessionAgent(SessionAgentOptions{
-		IsSubAgent:    isSubAgent,
-		MCPClients:    c.mcpClients,
-		AgentID:       agentID,
-		Compaction:    c.cfg.Config().Options.Compaction,
-		IsYolo:        c.permissions.Mode() == permission.ModeYolo,
-		Sessions:      c.sessions,
-		Messages:      c.messages,
-		Notify:        c.notify,
-		RunComplete:   c.runComplete,
-		GenerateTitle: c.generateSessionTitle,
-		SkillTracker:  c.skillTracker,
-		Reminders:     c.cfg.Config().Options.Reminders,
+		IsSubAgent:     isSubAgent,
+		MCPClients:     c.mcpClients,
+		AgentID:        agentID,
+		Compaction:     c.cfg.Config().Options.Compaction,
+		IsYolo:         c.permissions.Mode() == permission.ModeYolo,
+		Sessions:       c.sessions,
+		Messages:       c.messages,
+		Notify:         c.notify,
+		RunComplete:    c.runComplete,
+		GenerateTitle:  c.generateSessionTitle,
+		TranslateInput: c.translateInput,
+		TranslateReply: c.translateReply,
+		SkillTracker:   c.skillTracker,
+		Reminders:      c.cfg.Config().Options.Reminders,
 		ImageToolContext: func() bool {
 			return c.cfg.Config().Options.ImageToolContextEnabled()
 		},
@@ -683,7 +692,7 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 	)
 
 	if c.shouldEnableQuestionTool(agent, isSubAgent) {
-		allTools = append(allTools, tools.NewQuestionTool(c.questions))
+		allTools = append(allTools, tools.NewQuestionTool(c.questions, c))
 	}
 
 	if c.reload != nil {

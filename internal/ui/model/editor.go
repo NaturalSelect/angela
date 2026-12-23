@@ -88,7 +88,14 @@ func (m *UI) editorCaption(width int) string {
 	if len(parts) == 0 {
 		return ""
 	}
-	return ansi.Truncate(strings.Join(parts, " · "), width, "…")
+	caption := strings.Join(parts, " · ")
+	if m.translation.Enabled && !m.bangMode && width >= narrowWidthBreakpoint {
+		pair := m.translation.CommunicationLanguage + " ↔ " + m.translation.WorkingLanguage
+		if full := caption + " · " + pair; ansi.StringWidth(full) <= width {
+			return full
+		}
+	}
+	return ansi.Truncate(caption, width, "…")
 }
 
 // variantStackCaption names a stack that holds a variant other than a

@@ -343,7 +343,7 @@ func TestRemoteHistoryUpdatesSharedItemsOutsideTail(t *testing.T) {
 	older := r.history(tail.NextCursor)
 	require.Equal(t, []string{question.ID()}, older.IDs)
 	require.Equal(t, "running", older.Items[0].Status)
-	m.Update(sideQuestionAnsweredMsg{sessionID: "s1", pendingID: question.ID(), answer: "resolved"})
+	m.Update(sideQuestionAnsweredMsg{sessionID: "s1", pendingID: question.ID(), exchange: message.SideExchange{Question: message.BilingualText{Working: "question"}, Answer: message.BilingualText{Working: "resolved"}}})
 	answer := r.receive("result").History
 	require.NotNil(t, answer)
 	require.Equal(t, tail.Cursor, answer.Cursor)

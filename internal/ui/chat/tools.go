@@ -1186,6 +1186,11 @@ func toolOutputMarkdownContent(sty *styles.Styles, content string, width int, ex
 
 // formatToolForCopy formats the tool call for clipboard copying.
 func (t *baseToolMessageItem) formatToolForCopy() string {
+	if q, ok := t.toolRenderer.(*QuestionToolRenderContext); ok {
+		if display := q.translatedResult(t.result); display != "" {
+			return display
+		}
+	}
 	var parts []string
 
 	toolName := prettifyToolName(t.toolCall.Name)

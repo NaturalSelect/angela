@@ -603,6 +603,86 @@ func TestEnableImageToolsFlag(t *testing.T) {
 	}
 }
 
+func TestTranslateFlag(t *testing.T) {
+	t.Parallel()
+	for _, cmd := range []*cobra.Command{rootCmd, runCmd} {
+		flag := cmd.Flags().Lookup("translate")
+		require.NotNil(t, flag, cmd.Name())
+		require.Equal(t, "bool", flag.Value.Type())
+	}
+	require.Nil(t, acpCmd.Flags().Lookup("translate"))
+	for _, tc := range []struct {
+		args []string
+		want *bool
+	}{
+		{nil, nil},
+		{[]string{"--translate"}, new(true)},
+		{[]string{"--translate=false"}, new(false)},
+	} {
+		cmd := &cobra.Command{}
+		addTranslationFlag(cmd)
+		require.NoError(t, cmd.ParseFlags(tc.args))
+		require.Equal(t, tc.want, localWorkspaceOptionsFromFlags(cmd, "").Translate)
+	}
+}
+
+func TestSetupLocalWorkspace_TranslateFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured bool
+		args       []string
+		want       bool
+	}{
+		{"inherit", true, nil, true},
+		{"enable", false, []string{"--translate"}, true},
+		{"disable", true, []string{"--translate=false"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateSessionEnv(t)
+			body := `{"options":{"translation":{"enabled":` + strconv.FormatBool(tc.configured) + `,"communication_language":"French"}}}`
+			require.NoError(t, os.WriteFile("angela.json", []byte(body), 0o600))
+			cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+			cmd.SetContext(t.Context())
+			addTranslationFlag(cmd)
+			require.NoError(t, cmd.ParseFlags(tc.args))
+			ws, cleanup, err := setupLocalWorkspace(cmd)
+			require.NoError(t, err)
+			t.Cleanup(cleanup)
+			require.Equal(t, tc.want, ws.TranslationPolicy().Enabled)
+			require.Equal(t, tc.configured, ws.Config().Options.Translation.Enabled)
+			data, err := os.ReadFile("angela.json")
+			require.NoError(t, err)
+			require.JSONEq(t, body, string(data))
+		})
+	}
+}
+
+func TestSetupLocalWorkspace_TranslateNeedsLanguages(t *testing.T) {
+	isolateSessionEnv(t)
+	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd.SetContext(t.Context())
+	addTranslationFlag(cmd)
+	require.NoError(t, cmd.ParseFlags([]string{"--translate"}))
+	_, cleanup, err := setupLocalWorkspace(cmd)
+	if cleanup != nil {
+		cleanup()
+	}
+	require.ErrorContains(t, err, "options.translation.communication_language")
+}
+
+func TestSetupLocalWorkspace_IncompleteTranslationConfigWarns(t *testing.T) {
+	isolateSessionEnv(t)
+	require.NoError(t, os.WriteFile("angela.json", []byte(`{"options":{"translation":{"enabled":true}}}`), 0o600))
+	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd.SetContext(t.Context())
+	addTranslationFlag(cmd)
+	ws, cleanup, err := setupLocalWorkspace(cmd)
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	require.False(t, ws.TranslationPolicy().Enabled)
+	require.Contains(t, ws.TranslationPolicy().Warning, "options.translation.communication_language")
+}
+
 func TestDataMaskingFlag(t *testing.T) {
 	t.Parallel()
 	require.NotNil(t, rootCmd.PersistentFlags().Lookup("data-masking"))

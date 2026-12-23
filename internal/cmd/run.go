@@ -13,6 +13,7 @@ import (
 	"charm.land/log/v2"
 	"github.com/NaturalSelect/angela/internal/app"
 	"github.com/NaturalSelect/angela/internal/event"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/ui/anim"
 	"github.com/NaturalSelect/angela/internal/ui/spinner"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
@@ -86,13 +87,13 @@ angela run --continue "Follow up on your last response"
 
 		prompt := strings.Join(args, " ")
 
-		prompt, err := MaybePrependStdin(prompt)
+		input, err := readRunStdin()
 		if err != nil {
 			slog.Error("Failed to read from stdin", "error", err)
 			return err
 		}
 
-		if prompt == "" {
+		if prompt == "" && input == nil {
 			return fmt.Errorf("no prompt provided")
 		}
 
@@ -156,9 +157,27 @@ angela run --continue "Follow up on your last response"
 			}
 		}
 
-		final, err := ws.App().RunNonInteractive(ctx, os.Stdout, prompt, largeModel, smallModel, newSpinner, sessionID, useLast)
+		policy := ws.TranslationPolicy()
+		if policy.Warning != "" {
+			fmt.Fprintln(cmd.ErrOrStderr(), policy.Warning)
+		}
+		prompt, attachments := runPrompt(prompt, input, policy.Enabled)
+		final, err := ws.App().RunNonInteractive(ctx, os.Stdout, prompt, largeModel, smallModel, newSpinner, sessionID, useLast, attachments...)
 		return saveRunResult(resultFile, final, err, cmd.ErrOrStderr())
 	},
+}
+
+func runPrompt(prompt string, input []byte, translate bool) (string, []message.Attachment) {
+	if input == nil {
+		return prompt, nil
+	}
+	if !translate {
+		return string(input) + "\n\n" + prompt, nil
+	}
+	if prompt == "" {
+		return string(input), nil
+	}
+	return prompt, []message.Attachment{{FileName: "stdin", MimeType: "text/plain", Content: input}}
 }
 
 func init() {
@@ -171,6 +190,7 @@ func init() {
 	runCmd.Flags().BoolP("continue", "C", false, "Continue the most recent session")
 	runCmd.MarkFlagsMutuallyExclusive("session", "continue")
 	addSandboxFlags(runCmd)
+	addTranslationFlag(runCmd)
 }
 
 // saveRunResult replaces the contents of f with a successful run's final

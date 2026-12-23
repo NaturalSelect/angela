@@ -47,7 +47,7 @@ type Workspace interface {
 	AgentCancel(sessionID string)
 	AgentSummarize(ctx context.Context, sessionID string) error
 	AgentRegenerateTitle(ctx context.Context, sessionID, guidance string) error
-	AgentAskSideQuestion(ctx context.Context, sessionID, question string) (string, error)
+	AgentAskSideQuestion(ctx context.Context, sessionID, question string) (message.SideExchange, error)
 	// AgentBeginAccepted reserves a run so an early cancellation is not lost.
 	AgentBeginAccepted(ctx context.Context, sessionID string) *agent.AcceptedRun
 	// NOTE: Only a successful submission takes ownership of the reservation.

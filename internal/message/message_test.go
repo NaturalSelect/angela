@@ -2,6 +2,7 @@ package message
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -186,6 +187,180 @@ func TestCreate_EmptyAgentStaysEmpty(t *testing.T) {
 	fetched, err := svc.Get(t.Context(), created.ID)
 	require.NoError(t, err)
 	require.Empty(t, fetched.Agent)
+}
+
+func TestTranslationRoundTripAndFork(t *testing.T) {
+	t.Parallel()
+
+	svc, src, dst := forkFixture(t)
+	ctx := t.Context()
+	prompt, err := svc.Create(ctx, src, CreateMessageParams{
+		Role: User, Parts: []ContentPart{TextContent{Text: "Hello"}}, Translation: "你好",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "你好", prompt.TypedText())
+	reply, err := svc.CreateUnpublished(ctx, src, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+	require.Empty(t, reply.Translation)
+	reply.AppendContent("Welcome")
+	reply.Translation = "欢迎"
+	reply.AddFinish(FinishReasonEndTurn, "", "")
+	require.NoError(t, svc.Update(ctx, reply))
+	stored, err := svc.Get(ctx, reply.ID)
+	require.NoError(t, err)
+	require.Equal(t, reply.Translation, stored.Translation)
+
+	cut, err := svc.Create(ctx, src, CreateMessageParams{Role: User})
+	require.NoError(t, err)
+	_, err = svc.ForkSession(ctx, src, dst, "", cut.ID)
+	require.NoError(t, err)
+	forked, err := svc.List(ctx, dst)
+	require.NoError(t, err)
+	require.Len(t, forked, 2)
+	require.Equal(t, []string{"Hello", "Welcome"}, texts(forked))
+	require.Equal(t, prompt.Translation, forked[0].Translation)
+	require.Equal(t, reply.Translation, forked[1].Translation)
+}
+
+func TestSetTranslationDrainsPendingContentAndPublishes(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	svc, sessionID := newTestService(t, WithDebounce(time.Hour))
+	msg, err := svc.Create(ctx, sessionID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+	msg.AppendContent("Hello")
+	require.NoError(t, svc.Update(ctx, msg))
+	sub := svc.Subscribe(ctx)
+	require.NoError(t, svc.SetTranslation(ctx, msg.ID, "你好"))
+	stored, err := svc.Get(ctx, msg.ID)
+	require.NoError(t, err)
+	require.Equal(t, msg.Parts, stored.Parts)
+	require.Equal(t, "你好", stored.Translation)
+
+	// The stream still holds its own copy without the translation.
+	msg.AddFinish(FinishReasonEndTurn, "", "")
+	require.NoError(t, svc.Update(ctx, msg))
+	stored, err = svc.Get(ctx, msg.ID)
+	require.NoError(t, err)
+	require.Equal(t, msg.Parts, stored.Parts)
+	require.Equal(t, "你好", stored.Translation)
+	for i, want := range []string{"", "你好", "你好"} {
+		select {
+		case event := <-sub:
+			require.Equal(t, pubsub.UpdatedEvent, event.Type)
+			require.Equal(t, msg.ID, event.Payload.ID)
+			require.Equal(t, "Hello", event.Payload.Content().Text)
+			require.Equal(t, want, event.Payload.Translation)
+			require.Equal(t, i == 2, event.Payload.IsFinished())
+		case <-time.After(time.Second):
+			t.Fatalf("missing update %d", i)
+		}
+	}
+
+	require.NoError(t, svc.SetTranslation(ctx, msg.ID, ""))
+	cleared, err := svc.Get(ctx, msg.ID)
+	require.NoError(t, err)
+	require.Empty(t, cleared.Translation)
+	require.Equal(t, stored.Parts, cleared.Parts)
+	require.ErrorIs(t, svc.SetTranslation(ctx, "missing", "你好"), sql.ErrNoRows)
+}
+
+func TestFailedTranslationDoesNotLeakIntoRetriedPrompt(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	q := &erroringQuerier{updateMessageErr: errQuerierBoom}
+	svc, sessionID := newTestService(t, func(s *service) {
+		q.Querier = s.q
+		s.q = q
+	})
+	original, err := svc.Create(ctx, sessionID, CreateMessageParams{
+		Role: User, Parts: []ContentPart{TextContent{Text: "你好"}},
+	})
+	require.NoError(t, err)
+	translated := original.Clone()
+	translated.SetContent("Hello")
+	translated.Translation = original.Content().Text
+	require.ErrorIs(t, svc.Update(ctx, translated), errQuerierBoom)
+
+	q.updateMessageErr = nil
+	require.NoError(t, svc.Update(ctx, original))
+	stored, err := svc.Get(ctx, original.ID)
+	require.NoError(t, err)
+	require.Equal(t, original.Parts, stored.Parts)
+	require.Empty(t, stored.Translation)
+}
+
+type slowTranslationQuerier struct {
+	db.Querier
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *slowTranslationQuerier) SetMessageTranslation(ctx context.Context, arg db.SetMessageTranslationParams) (db.Message, error) {
+	close(s.started)
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+		return db.Message{}, ctx.Err()
+	}
+	return s.Querier.SetMessageTranslation(ctx, arg)
+}
+
+func TestSetTranslationSerializesWithFlushAndUpdate(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	write := &slowUpdateQuerier{started: make(chan struct{}), release: make(chan struct{})}
+	translation := &slowTranslationQuerier{Querier: write, started: make(chan struct{}), release: make(chan struct{})}
+	svc, sessionID := newTestService(t, WithDebounce(time.Hour), func(s *service) {
+		write.Querier = s.q
+		s.q = translation
+	})
+	msg, err := svc.Create(ctx, sessionID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+	msg.AppendContent("Hello")
+	require.NoError(t, svc.Update(ctx, msg))
+	flushed := make(chan error, 1)
+	go func() { flushed <- svc.Flush(ctx, msg.ID) }()
+	select {
+	case <-write.started:
+	case <-time.After(time.Second):
+		t.Fatal("flush did not start")
+	}
+
+	translated := make(chan error, 1)
+	go func() { translated <- svc.SetTranslation(ctx, msg.ID, "你好") }()
+	select {
+	case <-translation.started:
+		t.Fatal("translation overtook an in-flight flush")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(write.release)
+	require.NoError(t, <-flushed)
+	select {
+	case <-translation.started:
+	case <-time.After(time.Second):
+		t.Fatal("translation did not start")
+	}
+
+	// A new delta must be accepted while the translation write is blocked.
+	msg.AppendContent("!")
+	require.NoError(t, svc.Update(ctx, msg))
+	go func() { flushed <- svc.FlushAll(ctx) }()
+	select {
+	case err := <-flushed:
+		t.Fatalf("FlushAll returned %v before the translation landed", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(translation.release)
+	require.NoError(t, <-translated)
+	require.NoError(t, <-flushed)
+	stored, err := svc.Get(ctx, msg.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Hello!", stored.Content().Text)
+	require.Equal(t, "你好", stored.Translation)
 }
 
 func TestUpdate_DebouncesTextDeltas(t *testing.T) {

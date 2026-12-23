@@ -61,7 +61,7 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	if err != nil {
 		return nil, fmt.Errorf("failed to get session: %w", err)
 	}
-	msgs, err := a.getSessionMessages(ctx, currentSession)
+	msgs, err := getSessionMessages(ctx, a.messages, currentSession)
 	if err != nil {
 		return nil, err
 	}
@@ -287,23 +287,16 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 
 	finished = true
 
-	// NOTE: The row read before the stream is stale by now, and Save writes
-	// the whole row back. Re-read it so cost added meanwhile, such as a
-	// background agent finishing, is not overwritten.
-	currentSession, err = a.sessions.Get(genCtx, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get session: %w", err)
-	}
-	a.updateSessionUsage(compact.Model, &currentSession, spentUsage, spentCost, false)
-	addLifetimeUsage(&currentSession, spentUsage, genDuration)
+	step := session.Session{ID: sessionID, SummaryMessageID: summaryMessage.ID}
+	a.updateSessionUsage(compact.Model, &step, spentUsage, spentCost, false)
+	addLifetimeUsage(&step, spentUsage, genDuration)
 
 	// Just in case, get just the last usage info.
 	usage := resp.Response.Usage
-	currentSession.SummaryMessageID = summaryMessage.ID
-	currentSession.CompletionTokens = summaryCompletionTokens(usage, summaryMessage)
-	currentSession.PromptTokens = 0
-	currentSession.EstimatedUsage = usageIsZero(usage)
-	_, err = a.sessions.Save(genCtx, currentSession)
+	step.CompletionTokens = summaryCompletionTokens(usage, summaryMessage)
+	step.PromptTokens = 0
+	step.EstimatedUsage = usageIsZero(usage)
+	_, err = a.sessions.SaveStep(genCtx, step)
 	if err != nil {
 		return nil, err
 	}

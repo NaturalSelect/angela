@@ -392,7 +392,7 @@ func TestAskSideQuestionOnAChildSessionUsesTheSubAgentIdentity(t *testing.T) {
 
 	answer, err := coord.AskSideQuestion(t.Context(), childID, "what now?")
 	require.NoError(t, err)
-	require.Equal(t, "the answer", answer)
+	require.Equal(t, "the answer", answer.Answer.Working)
 
 	require.Equal(t, config.AgentGeneral, got.ID, "the side question ran as the wrong agent")
 	require.NotEqual(t, config.AgentCoder, got.ID,

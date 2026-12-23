@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -47,6 +48,69 @@ func prompt(id string, createdAt int64) message.Message {
 		Role:      message.User,
 		CreatedAt: createdAt,
 		Parts:     []message.ContentPart{message.TextContent{Text: "go"}},
+	}
+}
+
+func TestChatShowTranslationAppliesToAllPages(t *testing.T) {
+	t.Parallel()
+	m := newTestUI()
+	m.chat.SetSize(90, 25)
+	m.chat.SetShowTranslation(true)
+	p := prompt("prompt", 1)
+	p.Translation = "开始"
+	reply := endOfTurnReply("reply", 2, 3)
+	reply.Translation = "完成"
+	older := prompt("older", 0)
+	older.Parts = []message.ContentPart{message.TextContent{Text: "previous"}}
+	older.Translation = "上一条"
+	m.chat.SetMessages(chat.NewUserMessageItem(m.com.Styles, &p, nil))
+	m.chat.AppendMessages(chat.NewAssistantMessageItem(m.com.Styles, &reply))
+	m.chat.PrependMessages(chat.NewUserMessageItem(m.com.Styles, &older, nil))
+	m.chat.ScrollToBottom()
+
+	for _, show := range []bool{true, false, true} {
+		m.chat.SetShowTranslation(show)
+		require.Equal(t, show, m.chat.ShowTranslation())
+		view := ansi.Strip(m.chat.list.Render())
+		for _, msg := range []*message.Message{&p, &reply, &older} {
+			item := m.chat.MessageItem(msg.ID)
+			require.Contains(t, view, msg.DisplayText(show))
+			require.NotContains(t, view, msg.DisplayText(!show))
+			require.Contains(t, ansi.Strip(item.RawRender(90)), msg.DisplayText(show))
+			require.Equal(t, msg.DisplayText(show), chat.RemoteItem(item, 1024).Text)
+
+			// Inspect the OSC 52 message without writing to the native clipboard.
+			handled, cmd := item.(chat.KeyEventHandler).HandleKeyEvent(tea.KeyPressMsg{Code: 'y', Text: "y"})
+			require.True(t, handled)
+			require.NotNil(t, cmd)
+			seq := sequencedCmds(cmd())
+			require.NotEmpty(t, seq)
+			require.Equal(t, tea.SetClipboard(msg.DisplayText(show))(), seq[0]())
+		}
+	}
+}
+
+func TestUpdateSessionMessageRefreshesTranslation(t *testing.T) {
+	t.Parallel()
+	m := newDurationUI(t)
+	m.chat.SetSize(90, 25)
+	m.chat.SetShowTranslation(true)
+	for _, msg := range []message.Message{prompt("prompt", 1), endOfTurnReply("reply", 2, 3)} {
+		m.appendSessionMessage(msg)
+		item := m.chat.MessageItem(msg.ID)
+		require.Contains(t, renderedItem(item), msg.Content().Text)
+		msg.Translation = "新译文"
+		m.updateSessionMessage(msg)
+		require.Same(t, item, m.chat.MessageItem(msg.ID))
+		require.Contains(t, renderedItem(item), msg.Translation)
+		require.NotContains(t, renderedItem(item), msg.Content().Text)
+
+		m.chat.SetShowTranslation(false)
+		msg.Translation = "更新后的译文"
+		m.updateSessionMessage(msg)
+		require.Contains(t, renderedItem(item), msg.Content().Text)
+		m.chat.SetShowTranslation(true)
+		require.Contains(t, renderedItem(item), msg.Translation)
 	}
 }
 

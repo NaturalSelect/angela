@@ -114,6 +114,8 @@ func openACPWorkspace(ctx context.Context, base localWorkspaceOptions, cwd strin
 	o.NonInteractive = !caps.Elicitation
 	o.NoBranchAgents = true
 	o.RequireProvider = true
+	// ACP exchanges the original messages with the editor.
+	o.Translate = new(false)
 	// NOTE: The editor already reviews edits through the ACP permission
 	// prompt, and acp has no --no-vscode-diff flag to opt out of a second
 	// review.

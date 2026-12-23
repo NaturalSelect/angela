@@ -15,6 +15,15 @@ import (
 // QuestionToolMessageItem renders question tool calls in the chat.
 type QuestionToolMessageItem struct {
 	*baseToolMessageItem
+	view *QuestionToolRenderContext
+}
+
+func (q *QuestionToolMessageItem) SetShowTranslation(show bool) {
+	if q.view.showTranslation != show {
+		q.view.showTranslation = show
+		q.clearCache()
+		q.Bump()
+	}
 }
 
 var _ ToolMessageItem = (*QuestionToolMessageItem)(nil)
@@ -26,11 +35,23 @@ func NewQuestionToolMessageItem(
 	result *message.ToolResult,
 	canceled bool,
 ) ToolMessageItem {
-	return newBaseToolMessageItem(sty, toolCall, result, &QuestionToolRenderContext{}, canceled)
+	view := &QuestionToolRenderContext{}
+	return &QuestionToolMessageItem{baseToolMessageItem: newBaseToolMessageItem(sty, toolCall, result, view, canceled), view: view}
 }
 
 // QuestionToolRenderContext renders question tool messages.
-type QuestionToolRenderContext struct{}
+type QuestionToolRenderContext struct{ showTranslation bool }
+
+func (q *QuestionToolRenderContext) translatedResult(result *message.ToolResult) string {
+	if !q.showTranslation || result == nil || result.Metadata == "" {
+		return ""
+	}
+	var meta tools.QuestionResponseMetadata
+	if json.Unmarshal([]byte(result.Metadata), &meta) != nil {
+		return ""
+	}
+	return meta.Display
+}
 
 // RenderTool implements the [ToolRenderer] interface.
 func (q *QuestionToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
@@ -44,6 +65,12 @@ func (q *QuestionToolRenderContext) RenderTool(sty *styles.Styles, width int, op
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, cappedWidth)
 	}
 
+	display := q.translatedResult(opts.Result)
+	if display != "" && len(params.Questions) > 0 {
+		if blocks := parseQuestionBlocks(display); len(blocks) > 0 {
+			params.Questions[0].Question = blocks[0].question
+		}
+	}
 	headerText := questionSummary(params)
 	header := toolHeader(sty, opts.Status, toolnames.Question, cappedWidth, opts, headerText)
 	if opts.Compact {
@@ -58,7 +85,10 @@ func (q *QuestionToolRenderContext) RenderTool(sty *styles.Styles, width int, op
 		return header
 	}
 
-	body := formatQuestionAnswers(sty, opts.Result.Content, cappedWidth-toolBodyLeftPaddingTotal)
+	if display == "" {
+		display = opts.Result.Content
+	}
+	body := formatQuestionAnswers(sty, display, cappedWidth-toolBodyLeftPaddingTotal)
 	if body == "" {
 		return header
 	}

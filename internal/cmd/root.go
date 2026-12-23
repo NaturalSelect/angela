@@ -70,6 +70,7 @@ func init() {
 	rootCmd.Flags().BoolP("continue", "C", false, "Continue the most recent session")
 	rootCmd.MarkFlagsMutuallyExclusive("session", "continue")
 	addSandboxFlags(rootCmd)
+	addTranslationFlag(rootCmd)
 
 	rootCmd.AddCommand(
 		runCmd,
@@ -110,6 +111,10 @@ func showSummaryFlag(cmd *cobra.Command) *bool {
 	}
 	v, _ := cmd.Flags().GetBool("show-summary")
 	return &v
+}
+
+func addTranslationFlag(cmd *cobra.Command) {
+	cmd.Flags().Bool("translate", false, "Enable translation for this run (requires options.translation.communication_language); use =false to disable or omit to inherit options.translation.enabled")
 }
 
 func optionalBoolFlag(cmd *cobra.Command, name string) *bool {
@@ -413,6 +418,7 @@ type localWorkspaceOptions struct {
 	VSCodeContext    bool
 	EnableImageTools *bool
 	DataMasking      *bool
+	Translate        *bool
 	CommitDiffRunes  *int
 	NoDockerSandbox  bool
 	// SandboxAllowDockerSocket grants the detected container daemon
@@ -451,6 +457,7 @@ func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspa
 		VSCodeContext:            vscodeContextFromFlags(cmd),
 		EnableImageTools:         optionalBoolFlag(cmd, "enable-image-tools"),
 		DataMasking:              optionalBoolFlag(cmd, "data-masking"),
+		Translate:                optionalBoolFlag(cmd, "translate"),
 		CommitDiffRunes:          commitDiffRunesFlag(cmd),
 		NoDockerSandbox:          noDockerSandbox,
 		SandboxAllowDockerSocket: allowDockerSocket,
@@ -490,6 +497,12 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (*workspac
 	// starts MCP servers.
 	if o.RequireProvider && !cfg.IsConfigured() {
 		return nil, nil, workspace.ErrAgentNotInitialized
+	}
+
+	if o.Translate != nil {
+		if err := store.SetTranslationEnabled(*o.Translate); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	overrides := store.Overrides()
@@ -619,22 +632,27 @@ func shouldEnableMetrics(cfg *config.Config) bool {
 }
 
 func MaybePrependStdin(prompt string) (string, error) {
+	input, err := readRunStdin()
+	if input == nil || err != nil {
+		return prompt, err
+	}
+	combined, _ := runPrompt(prompt, input, false)
+	return combined, nil
+}
+
+func readRunStdin() ([]byte, error) {
 	if term.IsTerminal(os.Stdin.Fd()) {
-		return prompt, nil
+		return nil, nil
 	}
 	fi, err := os.Stdin.Stat()
 	if err != nil {
-		return prompt, err
+		return nil, err
 	}
 	// Check if stdin is a named pipe ( | ) or regular file ( < ).
 	if fi.Mode()&os.ModeNamedPipe == 0 && !fi.Mode().IsRegular() {
-		return prompt, nil
+		return nil, nil
 	}
-	bts, err := io.ReadAll(os.Stdin)
-	if err != nil {
-		return prompt, err
-	}
-	return string(bts) + "\n\n" + prompt, nil
+	return io.ReadAll(os.Stdin)
 }
 
 type sessionLookup interface {

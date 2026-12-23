@@ -24,7 +24,8 @@ func TestCloneForWrite_Isolation(t *testing.T) {
 		MCP:       MCPs{"a": {}},
 		Providers: csync.NewMap[string, ProviderConfig](),
 		Options: &Options{
-			TUI: &TUIOptions{CompactMode: false},
+			TUI:         &TUIOptions{CompactMode: false},
+			Translation: &TranslationOptions{WorkingLanguage: "English"},
 		},
 	}
 
@@ -35,6 +36,7 @@ func TestCloneForWrite_Isolation(t *testing.T) {
 	clone.RecentModels[SlotMain] = []SelectedModel{{Provider: "anthropic", Model: "claude"}}
 	clone.MCP["b"] = MCPConfig{}
 	clone.Options.TUI.CompactMode = true
+	clone.Options.Translation.WorkingLanguage = "French"
 	enabled := true
 	clone.Options.TUI.Transparent = &enabled
 
@@ -44,6 +46,7 @@ func TestCloneForWrite_Isolation(t *testing.T) {
 	require.NotContains(t, orig.MCP, "b", "MCP leaked")
 	require.False(t, orig.Options.TUI.CompactMode, "Options.TUI.CompactMode leaked")
 	require.Nil(t, orig.Options.TUI.Transparent, "Options.TUI.Transparent leaked")
+	require.Equal(t, "English", orig.Options.Translation.WorkingLanguage)
 }
 
 // TestActiveAgentCloneSharesNothing pins C2. A session's instance is

@@ -302,7 +302,7 @@ func callTitlePrompt(call SessionAgentCall) string {
 // messageTitleText returns what a user message offers a title: its typed
 // text, or the opening of its first text attachment.
 func messageTitleText(msg message.Message) string {
-	if text := strings.TrimSpace(msg.Content().Text); text != "" {
+	if text := strings.TrimSpace(msg.TypedText()); text != "" {
 		return text
 	}
 	for _, binary := range msg.BinaryContent() {
@@ -393,30 +393,7 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPr
 		title = cmp.Or(fallback, DefaultSessionName)
 	}
 
-	// Calculate usage and cost.
-	var costOverride *float64
-	for _, step := range resp.Steps {
-		stepCost := openrouterCost(step.ProviderMetadata)
-		if stepCost != nil {
-			newCost := *stepCost
-			if costOverride != nil {
-				newCost += *costOverride
-			}
-			costOverride = &newCost
-		}
-	}
-
-	cost := model.usageCost(resp.TotalUsage)
-
-	// Use override cost if available (e.g., from OpenRouter).
-	if costOverride != nil {
-		cost = *costOverride
-	}
-
-	// Skip cost accumulation
-	if model.FlatRate {
-		cost = 0
-	}
+	cost := model.billedCost(model.usageCost(resp.TotalUsage), addOpenrouterCosts(nil, resp.Steps))
 
 	return sessionTitle{
 		text:             title,

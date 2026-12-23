@@ -43,6 +43,7 @@ func (m *UI) reloadCmd() tea.Cmd {
 // bar joins lines and truncates to the terminal width, which would cut off
 // the skill changes, warnings and the "not reloaded" note.
 func (m *UI) handleReloadDone(msg reloadDoneMsg) []tea.Cmd {
+	m.syncTranslationPolicy()
 	warnings := reloadWarnings(msg.summary)
 	showNotice := m.hasSession()
 

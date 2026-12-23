@@ -51,6 +51,18 @@ Note the negative phrasing: `disable_metrics: true` turns metrics **off**.
 | `reserved`                | int    | `20000`   | Tokens kept free for the next turn on a large window          |
 | `small_context_ratio`     | number | `0.2`     | Proportion of a small window kept free — a fixed 20k reserve would swallow most of a 32k window |
 
+## `options.translation`
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | Translate user prompts and model replies through the hidden `translate` agent on the `chore` slot. Extra calls add latency and may incur charges. |
+| `working_language` | string | `English` | Language used by the main model. |
+| `communication_language` | string | unset | Required to enable translation. Use a language name such as `Simplified Chinese`. |
+
+`--translate[=false]` overrides the config for the TUI and `angela run`.
+Enable Translation and Disable Translation switch the entire TUI process
+without writing to disk. Existing messages never get retranslated. ACP ignores this setting.
+
 ## `options.tui`
 
 | Field                    | Type   | Default   | Notes                            |

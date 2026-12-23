@@ -26,6 +26,13 @@ func TestTranslateDomainAssistantMessage(t *testing.T) {
 	assert.Equal(t, AssistantMessage{SessionID: "s1"}, Translate(ev))
 }
 
+func TestTranslationAfterRunDoesNotResumeWork(t *testing.T) {
+	t.Parallel()
+	msg := message.Message{Role: message.Assistant, Translation: "完成"}
+	msg.AddFinish(message.FinishReasonEndTurn, "", "")
+	require.Nil(t, Translate(pubsub.Event[message.Message]{Type: pubsub.UpdatedEvent, Payload: msg}))
+}
+
 func TestTranslateDomainSummaryMessage(t *testing.T) {
 	t.Parallel()
 	ev := pubsub.Event[message.Message]{

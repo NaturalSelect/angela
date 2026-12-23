@@ -188,6 +188,11 @@ func TestEditorCaptionDegradesWithWidth(t *testing.T) {
 	require.NotContains(t, narrow, "coder",
 		"narrow captions drop the agent name and keep the model")
 	require.Contains(t, narrow, "claude-sonnet-4-5")
+	m.translation = config.TranslationPolicy{Enabled: true, CommunicationLanguage: "中文", WorkingLanguage: "English"}
+	require.Contains(t, m.editorCaption(200), "中文 ↔ English")
+	require.Equal(t, narrow, m.editorCaption(60))
+	m.bangMode = true
+	require.NotContains(t, m.editorCaption(200), "English")
 }
 
 // TestEditorCaptionShowsReasoningEffort pins that a model with graduated

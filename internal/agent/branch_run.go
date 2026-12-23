@@ -79,6 +79,9 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 		)
 	}
 
+	if err := c.WaitForTranslations(ctx, params.SessionID); err != nil {
+		return forkedBranch{}, err
+	}
 	parentSession, err := c.sessions.Get(ctx, params.SessionID)
 	if err != nil {
 		return forkedBranch{}, fmt.Errorf("look up parent session: %w", err)
@@ -238,11 +241,12 @@ func (c *coordinator) seedForkingStep(ctx context.Context, branchSessionID strin
 	step := forking.Clone()
 	step.AddFinish(message.FinishReasonToolUse, "", "")
 	if _, err := c.messages.CreateUnpublished(ctx, branchSessionID, message.CreateMessageParams{
-		Role:     message.Assistant,
-		Parts:    step.Parts,
-		Model:    step.Model,
-		Provider: step.Provider,
-		Agent:    step.Agent,
+		Role:        message.Assistant,
+		Parts:       step.Parts,
+		Translation: step.Translation,
+		Model:       step.Model,
+		Provider:    step.Provider,
+		Agent:       step.Agent,
 	}); err != nil {
 		return fmt.Errorf("copy forking message: %w", err)
 	}

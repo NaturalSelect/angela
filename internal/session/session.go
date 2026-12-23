@@ -185,6 +185,8 @@ type Service interface {
 	// top-level session.
 	GetTree(ctx context.Context, sessionID string) (Tree, error)
 	Save(ctx context.Context, session Session) (Session, error)
+	// NOTE: Context counts are absolute. Cost and lifetime counts are deltas.
+	SaveStep(ctx context.Context, step Session) (Session, error)
 	UpdateTodos(ctx context.Context, id string, todos []Todo) error
 	ClearSummaryIfMatches(ctx context.Context, id, summaryMessageID string) error
 	UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error
@@ -391,9 +393,34 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	estimatedUsage := session.EstimatedUsage
-	s.setEstimatedUsageState(session.ID, estimatedUsage)
-	session, err = s.fromDBItem(dbSession)
+	return s.publishSaved(dbSession, session.EstimatedUsage)
+}
+
+func (s *service) SaveStep(ctx context.Context, step Session) (Session, error) {
+	// NOTE: A full Save would overwrite concurrent translation and title costs.
+	row, err := s.q.SaveSessionStep(ctx, db.SaveSessionStepParams{
+		ID:                  step.ID,
+		PromptTokens:        step.PromptTokens,
+		CompletionTokens:    step.CompletionTokens,
+		SummaryMessageID:    sql.NullString{String: step.SummaryMessageID, Valid: step.SummaryMessageID != ""},
+		Cost:                step.Cost,
+		GenOutputTokens:     step.GenOutputTokens,
+		GenDurationMs:       step.GenDurationMs,
+		TtftTotalMs:         step.TTFTTotalMs,
+		TtftStepCount:       step.TTFTStepCount,
+		CacheReadTokens:     step.CacheReadTokens,
+		CacheCreationTokens: step.CacheCreationTokens,
+		UncachedInputTokens: step.UncachedInputTokens,
+	})
+	if err != nil {
+		return Session{}, err
+	}
+	return s.publishSaved(row, step.EstimatedUsage)
+}
+
+func (s *service) publishSaved(dbSession db.Session, estimatedUsage bool) (Session, error) {
+	s.setEstimatedUsageState(dbSession.ID, estimatedUsage)
+	session, err := s.fromDBItem(dbSession)
 	if err != nil {
 		return Session{}, err
 	}

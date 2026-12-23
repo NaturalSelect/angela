@@ -36,6 +36,7 @@ func TestCreateMessage(t *testing.T) {
 				require.False(t, got.Model.Valid)
 				require.False(t, got.Provider.Valid)
 				require.False(t, got.Agent.Valid)
+				require.False(t, got.Translation.Valid)
 				require.False(t, got.FinishedAt.Valid)
 				require.Zero(t, got.IsSummaryMessage)
 				require.Positive(t, got.CreatedAt)
@@ -52,6 +53,7 @@ func TestCreateMessage(t *testing.T) {
 					Model:            sql.NullString{String: "claude-sonnet", Valid: true},
 					Provider:         sql.NullString{String: "anthropic", Valid: true},
 					Agent:            sql.NullString{String: "coder", Valid: true},
+					Translation:      sql.NullString{String: "你好", Valid: true},
 					IsSummaryMessage: 1,
 				}
 			},
@@ -60,6 +62,7 @@ func TestCreateMessage(t *testing.T) {
 				require.Equal(t, "claude-sonnet", got.Model.String)
 				require.Equal(t, "anthropic", got.Provider.String)
 				require.Equal(t, "coder", got.Agent.String)
+				require.Equal(t, sql.NullString{String: "你好", Valid: true}, got.Translation)
 				require.EqualValues(t, 1, got.IsSummaryMessage)
 			},
 		},
@@ -232,9 +235,10 @@ func TestUpdateMessage(t *testing.T) {
 
 	finishedAt := created.CreatedAt + 42
 	require.NoError(t, q.UpdateMessage(t.Context(), UpdateMessageParams{
-		ID:         created.ID,
-		Parts:      `[{"type":"text","data":{"text":"done"}}]`,
-		FinishedAt: sql.NullInt64{Int64: finishedAt, Valid: true},
+		ID:          created.ID,
+		Parts:       `[{"type":"text","data":{"text":"done"}}]`,
+		FinishedAt:  sql.NullInt64{Int64: finishedAt, Valid: true},
+		Translation: sql.NullString{String: "完成", Valid: true},
 	}))
 
 	got, err := q.GetMessage(t.Context(), created.ID)
@@ -242,6 +246,21 @@ func TestUpdateMessage(t *testing.T) {
 	require.Equal(t, `[{"type":"text","data":{"text":"done"}}]`, got.Parts)
 	require.True(t, got.FinishedAt.Valid)
 	require.Equal(t, finishedAt, got.FinishedAt.Int64)
+	require.Equal(t, sql.NullString{String: "完成", Valid: true}, got.Translation)
+
+	// An update from a caller unaware of translations must not erase one.
+	require.NoError(t, q.UpdateMessage(t.Context(), UpdateMessageParams{
+		ID: got.ID, Parts: got.Parts, FinishedAt: got.FinishedAt,
+	}))
+	updated, err := q.GetMessage(t.Context(), got.ID)
+	require.NoError(t, err)
+	require.Equal(t, got.Translation, updated.Translation)
+
+	cleared, err := q.SetMessageTranslation(t.Context(), SetMessageTranslationParams{ID: got.ID})
+	require.NoError(t, err)
+	require.False(t, cleared.Translation.Valid)
+	require.Equal(t, got.Parts, cleared.Parts)
+	require.Equal(t, got.FinishedAt, cleared.FinishedAt)
 }
 
 func TestDeleteMessage(t *testing.T) {

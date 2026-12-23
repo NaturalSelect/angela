@@ -110,6 +110,7 @@ const (
 	AgentInitialize    string = "initialize"
 	AgentCommit        string = "commit"
 	AgentDescribe      string = "describe"
+	AgentTranslate     string = "translate"
 	AgentImage         string = "image"
 	AgentDecision      string = "decision"
 )
@@ -1681,6 +1682,17 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Hidden:       new(true),
 			Slot:         SlotChore,
 			MaxTokens:    new(int64(1500)),
+			ContextPaths: contextPaths,
+			AllowedTools: &AllowedToolSet{Kind: ToolSetScope},
+			AllowedMCP:   &AllowedMCPSet{Kind: ToolSetScope},
+		},
+		AgentTranslate: {
+			ID:           AgentTranslate,
+			Name:         "Translate",
+			Description:  "Rewrites assistant messages in simpler plain English.",
+			Mode:         AgentModeSubagent,
+			Hidden:       new(true),
+			Slot:         SlotChore,
 			ContextPaths: contextPaths,
 			AllowedTools: &AllowedToolSet{Kind: ToolSetScope},
 			AllowedMCP:   &AllowedMCPSet{Kind: ToolSetScope},

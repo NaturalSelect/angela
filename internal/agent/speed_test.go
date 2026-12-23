@@ -131,7 +131,7 @@ func TestSpeedAnthropic(t *testing.T) {
 
 func TestSpeedInternalAgents(t *testing.T) {
 	t.Parallel()
-	for _, id := range []string{config.AgentCommit, config.AgentDescribe, config.AgentTitle, config.AgentGenerateAgent} {
+	for _, id := range []string{config.AgentCommit, config.AgentDescribe, config.AgentTranslate, config.AgentTitle, config.AgentGenerateAgent} {
 		t.Run(id, func(t *testing.T) {
 			t.Parallel()
 			var body map[string]any
@@ -156,6 +156,8 @@ func TestSpeedInternalAgents(t *testing.T) {
 				_, err = coord.GenerateCommitMessage(t.Context(), "", "diff")
 			case config.AgentDescribe:
 				_, err = coord.GenerateChangeDescription(t.Context(), "", "main", "feature", "diff")
+			case config.AgentTranslate:
+				_, err = coord.TranslateText(t.Context(), "", "text")
 			case config.AgentTitle:
 				_, err = coord.requestSessionTitle(t.Context(), "", "question", "")
 			case config.AgentGenerateAgent:

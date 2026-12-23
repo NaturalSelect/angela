@@ -451,6 +451,13 @@ func (w *AppWorkspace) AgentGenerateChangeDescription(ctx context.Context, sessi
 	return w.app.AgentCoordinator.GenerateChangeDescription(ctx, sessionID, base, head, changes)
 }
 
+func (w *AppWorkspace) AgentTranslateText(ctx context.Context, sessionID, text string) (string, error) {
+	if w.app.AgentCoordinator == nil {
+		return "", errors.New("agent coordinator not initialized")
+	}
+	return w.app.AgentCoordinator.TranslateText(ctx, sessionID, text)
+}
+
 func (w *AppWorkspace) UpdateAgentModel(ctx context.Context) error {
 	return w.app.UpdateAgentModel(ctx)
 }

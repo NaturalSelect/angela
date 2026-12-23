@@ -67,7 +67,7 @@ The `agent` tool accepts these parameters:
 }
 ```
 
-- `subagent_type` selects which agent to use. Defaults to `explore` if omitted.
+- `subagent_type` is required and selects which agent to use.
 - `run_in_background` is optional and only offered where background agents are
   available. See [Background Agents](#background-agents).
 - The tool description dynamically lists all available sub-agents.

@@ -12,6 +12,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMapValueSchemaAlias(t *testing.T) {
+	t.Parallel()
+
+	var alias interface{ JSONSchemaAlias() any } = Map[string, int]{}
+	require.IsType(t, map[string]int{}, alias.JSONSchemaAlias())
+}
+
 func TestNewMap(t *testing.T) {
 	t.Parallel()
 

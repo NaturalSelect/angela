@@ -369,6 +369,21 @@ func (mr *MockWorkspaceMockRecorder) AgentTakeQueuedPrompts(sessionID any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentTakeQueuedPrompts", reflect.TypeOf((*MockWorkspace)(nil).AgentTakeQueuedPrompts), sessionID)
 }
 
+// AgentTranslateText mocks base method.
+func (m *MockWorkspace) AgentTranslateText(ctx context.Context, sessionID, text string) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AgentTranslateText", ctx, sessionID, text)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AgentTranslateText indicates an expected call of AgentTranslateText.
+func (mr *MockWorkspaceMockRecorder) AgentTranslateText(ctx, sessionID, text any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentTranslateText", reflect.TypeOf((*MockWorkspace)(nil).AgentTranslateText), ctx, sessionID, text)
+}
+
 // Config mocks base method.
 func (m *MockWorkspace) Config() *config.Config {
 	m.ctrl.T.Helper()

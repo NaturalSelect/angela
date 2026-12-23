@@ -193,6 +193,7 @@ type Workspace interface {
 	// internal agent, without reading or writing the session's message
 	// history.
 	AgentGenerateChangeDescription(ctx context.Context, sessionID, base, head, changes string) (string, error)
+	AgentTranslateText(ctx context.Context, sessionID, text string) (string, error)
 
 	// AgentActive reports what a session is running, with its
 	// parameter preset already folded into the model. An empty

@@ -310,6 +310,30 @@ func TestAppWorkspace_AgentGenerateCommitMessage(t *testing.T) {
 // TestAppWorkspace_AgentActive verifies the ActiveAgent -> ActiveAgent
 // field mapping, since a swapped field here would silently show the
 // wrong model or agent name in the UI.
+func TestAppWorkspace_AgentTranslateText(t *testing.T) {
+	t.Parallel()
+
+	t.Run("success", func(t *testing.T) {
+		t.Parallel()
+		fx := newAWFixture(t)
+		fx.coord.EXPECT().TranslateText(gomock.Any(), "sess-1", "Rewrite this").Return("Simpler text", nil)
+
+		got, err := fx.ws.AgentTranslateText(t.Context(), "sess-1", "Rewrite this")
+		require.NoError(t, err)
+		require.Equal(t, "Simpler text", got)
+	})
+
+	t.Run("propagates coordinator error", func(t *testing.T) {
+		t.Parallel()
+		fx := newAWFixture(t)
+		boom := errors.New("translation failed")
+		fx.coord.EXPECT().TranslateText(gomock.Any(), "sess-1", "Rewrite this").Return("", boom)
+
+		_, err := fx.ws.AgentTranslateText(t.Context(), "sess-1", "Rewrite this")
+		require.ErrorIs(t, err, boom)
+	})
+}
+
 func TestAppWorkspace_AgentActive(t *testing.T) {
 	t.Parallel()
 

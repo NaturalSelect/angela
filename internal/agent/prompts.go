@@ -35,6 +35,9 @@ var commitPromptTmpl []byte
 //go:embed templates/describe.md
 var describePromptTmpl []byte
 
+//go:embed templates/translate.md
+var translatePromptTmpl []byte
+
 //go:embed templates/title.md
 var titlePromptTmpl []byte
 
@@ -120,6 +123,10 @@ func describePrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
 	return prompt.NewPrompt(config.AgentDescribe, string(describePromptTmpl), opts...)
 }
 
+func translatePrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
+	return prompt.NewPrompt(config.AgentTranslate, string(translatePromptTmpl), opts...)
+}
+
 // builtinPromptForAgent returns the built-in prompt for a known agent
 // ID. Returns nil for unknown IDs — the caller falls back to the
 // general template.
@@ -137,6 +144,7 @@ var builtinPromptForAgent = map[string]func(...prompt.Option) (*prompt.Prompt, e
 	config.AgentInitialize:    initializePrompt,
 	config.AgentCommit:        commitPrompt,
 	config.AgentDescribe:      describePrompt,
+	config.AgentTranslate:     translatePrompt,
 }
 
 // builtinPromptTemplateFile names the template each built-in prompt is
@@ -158,6 +166,7 @@ var builtinPromptTemplateFile = map[string]string{
 	config.AgentInitialize:    "initialize.md.tpl",
 	config.AgentCommit:        "commit.md",
 	config.AgentDescribe:      "describe.md",
+	config.AgentTranslate:     "translate.md",
 }
 
 // agentPrompt resolves the system prompt for an agent. If the agent

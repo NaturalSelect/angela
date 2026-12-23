@@ -139,6 +139,7 @@ type Coordinator interface {
 	// internal agent. It never reads or writes sessionID's message
 	// history.
 	GenerateChangeDescription(ctx context.Context, sessionID, base, head, changes string) (string, error)
+	TranslateText(ctx context.Context, sessionID, text string) (string, error)
 	// Decide asks the decision model in the "decision" slot the typed
 	// questions in call. It returns ErrDecisionModelNotConfigured when
 	// that slot is not configured; it never falls back to another model.

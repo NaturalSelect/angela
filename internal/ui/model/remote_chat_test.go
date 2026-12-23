@@ -166,7 +166,7 @@ func TestRemoteHistoryPrivacy(t *testing.T) {
 	tool.SetResult(&message.ToolResult{Content: "secret"})
 	shell := chat.NewShellItem(&sty, "secret-command", "secret-result", 0)
 	m.AppendMessages(chat.NewUserMessageItem(&sty, user, nil), chat.NewUserMessageItem(&sty, hidden, nil),
-		chat.NewPairingItem(&sty, "secret-link", "secret-qr"), chat.NewAssistantMessageItem(&sty, assistant), tool, shell,
+		chat.NewPairingItem(&sty, "secret-link", "secret-qr", remote.Local), chat.NewAssistantMessageItem(&sty, assistant), tool, shell,
 		testMessageItem{id: "\x00secret"})
 	p := m.remotePage(m.Len(), remoteChatCache{}, nil)
 	require.Equal(t, []string{"u", "a", "call", chat.RemoteID(shell)}, p.IDs)

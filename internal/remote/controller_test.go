@@ -21,9 +21,9 @@ import (
 func startShare(t *testing.T) (*Controller, *url.URL, []byte, <-chan any) {
 	t.Helper()
 	messages := make(chan any, 16)
-	c := New(func(msg any) { messages <- msg })
+	c := New(func(msg any) { messages <- msg }, t.TempDir())
 	t.Cleanup(c.Close)
-	link, err := c.Start(Proxy{})
+	link, err := c.Start(context.Background(), Connection{Mode: Local})
 	require.NoError(t, err)
 	u, err := url.Parse(link)
 	require.NoError(t, err)
@@ -141,14 +141,14 @@ func TestShareLifecycle(t *testing.T) {
 	listener, err := lc.Listen(ctx, "tcp4", u.Host)
 	require.NoError(t, err)
 	listener.Close()
-	link, err := c.Start(Proxy{})
+	link, err := c.Start(context.Background(), Connection{Mode: Local})
 	require.NoError(t, err)
 	newAddr, newToken, _ := strings.Cut(link, "#")
 	require.False(t, newToken == base64.RawURLEncoding.EncodeToString(key))
 	_, err = remotetest.Handshake(ctx, dial(t, ctx, newAddr), key)
 	require.Error(t, err)
 	c.Close()
-	_, err = c.Start(Proxy{})
+	_, err = c.Start(context.Background(), Connection{Mode: Local})
 	require.Error(t, err)
 }
 
@@ -161,14 +161,16 @@ func TestTrustedProxy(t *testing.T) {
 	require.NoError(t, err)
 	local := listener.Addr().(*net.TCPAddr)
 	listener.Close()
-	c := New(func(any) {})
+	c := New(func(any) {}, t.TempDir())
 	defer c.Close()
 	const host = "remote.invalid"
 	for _, bad := range []string{"user@host", "host/path", "host?param", "host#fragment", "wss://host"} {
-		_, err := c.Start(Proxy{Host: bad, Port: uint16(local.Port)})
+		_, err := ParseProxy(Proxy{Host: bad, Port: uint16(local.Port)})
 		require.Error(t, err)
 	}
-	link, err := c.Start(Proxy{Host: host, Port: uint16(local.Port)})
+	proxy, err := ParseProxy(Proxy{Host: host, Port: uint16(local.Port)})
+	require.NoError(t, err)
+	link, err := c.Start(ctx, Connection{Mode: ModeProxy, Proxy: proxy})
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(link, "wss://"+host+"/ws#"))
 	addr := "ws://" + local.String() + "/ws"
@@ -240,7 +242,7 @@ func TestSlowPeerRevoked(t *testing.T) {
 	for _, limit := range []string{"bytes", "count"} {
 		ctx, cancel := context.WithCancel(t.Context())
 		p := &peer{generation: 1, cancel: cancel, queue: make(chan Event, queueLimit)}
-		c := New(nil)
+		c := New(nil, t.TempDir())
 		c.active.Store(p)
 		e := Event{Kind: "snapshot"}
 		if limit == "bytes" {

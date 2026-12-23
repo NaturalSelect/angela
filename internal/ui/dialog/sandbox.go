@@ -818,32 +818,15 @@ func (m *Sandbox) rowsView(rowLeftPad, hoverIdx int) (string, []sandboxHitTarget
 // flush right. width is the space after the left inset. When the right
 // side would crowd the rule below a few cells it is truncated instead.
 func (m *Sandbox) headingRow(rowLeftPad, width int, title, right string) string {
-	const minRule = 3
-	t := m.com.Styles
-	titleWidth := lipgloss.Width(title)
-	ruleWidth := width - titleWidth - 2 - lipgloss.Width(right) // two spaces around the rule
-	if ruleWidth < minRule {
-		right = ansi.Truncate(right, max(0, lipgloss.Width(right)-(minRule-ruleWidth)), "…")
-		ruleWidth = max(minRule, width-titleWidth-2-lipgloss.Width(right))
-	}
-	return strings.Repeat(" ", rowLeftPad) + t.Section.Title.Render(title) + " " +
-		t.Section.Line.Render(strings.Repeat(styles.SectionSeparator, ruleWidth)) + " " + right
+	return headingRow(m.com.Styles, rowLeftPad, width, title, right)
 }
 
 // toggleRow renders one setting as a label on the left and a toggle
-// button flush right, the same shape as a path row's RW and remove
-// buttons. width is the space after the left inset. The returned target
-// spans the whole line and is relative to it, so a click anywhere on the
-// line flips the setting.
+// button flush right. width is the space after the left inset. The returned
+// target spans the whole line and is relative to it.
 func (m *Sandbox) toggleRow(rowLeftPad, width int, label string, labelStyle lipgloss.Style, btn common.ButtonOpts) (string, sandboxHitTarget) {
-	btn.UnderlineIndex = -1
-	btn.Padding = 1
-	button := common.Button(m.com.Styles, btn)
-	labelWidth := max(1, width-lipgloss.Width(button)-1)
-	label = ansi.Truncate(label, labelWidth, "…")
-	gap := strings.Repeat(" ", max(0, labelWidth-lipgloss.Width(label))+1)
-	line := strings.Repeat(" ", rowLeftPad) + labelStyle.Render(label) + gap + button
-	return line, sandboxHitTarget{rect: image.Rect(rowLeftPad, 0, lipgloss.Width(line), 1)}
+	line, rect := toggleRow(m.com.Styles, rowLeftPad, width, label, labelStyle, btn)
+	return line, sandboxHitTarget{rect: rect}
 }
 
 // networkView renders the network toggle on its own section heading, as

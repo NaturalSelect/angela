@@ -266,10 +266,19 @@ attached once it is ready. Other editors see the summary as a thought.
 
 ## Remote control
 
-Open `/remote` in the local terminal, choose **Continue**, review the access
-warning and confirm **Start sharing**. No session is required. The dialog
-closes and the header shows `[Sharing]`. The chat shows a QR code and two
-reusable links. Both work only on the same machine by default.
+Open `/remote` in the local terminal, choose a connection mode, review the
+access warning and confirm **Start sharing**. No session is required. The
+dialog closes and the header shows `[Sharing]`. The chat shows a QR code and
+two reusable links.
+
+- **Local only** listens on loopback and works when the browser can reach the
+  same machine.
+- **Custom WSS proxy** listens on loopback and expects an existing trusted
+  reverse proxy to forward the public `/ws` endpoint.
+- **Tailscale Funnel** embeds Tailscale in Angela and exposes the listener over
+  an automatically managed HTTPS domain. The first use may show a Tailscale
+  login or Funnel authorization URL. Open it locally and wait for the dialog to
+  report that sharing is ready.
 
 - Open the **Browser** link or scan the QR code with your device's camera to
   open the GitHub Pages client and connect automatically. The QR code contains
@@ -293,13 +302,19 @@ cannot observe the screen or send input. Credential entry, environment settings,
 onboarding and unrecognized dialogs also pause remote control. Approval summaries
 omit raw commands, diffs and tool arguments. Review hidden details locally.
 
-Angela only listens on loopback, normally on an ephemeral port. For an existing
-trusted TLS reverse proxy, press `p` before starting and enter the public host
-and fixed local port separated by a space. Forward only the `/ws` upgrade to
-that port on `127.0.0.1`. Preserve the exact public Host and the browser's
-Origin header. Angela accepts the matching origin or the official Pages origin
-`https://naturalselect.github.io`, not arbitrary web origins. Forwarded headers
-are ignored. The terminal does not serve a web page, tunnel or HTTP API.
+Local and Custom WSS proxy modes listen on loopback. For a Custom WSS proxy,
+enter the public host and fixed local port in `/remote`, then forward only the
+`/ws` upgrade to that port on `127.0.0.1`. Preserve the exact public Host and
+the browser's Origin header. Angela accepts the matching origin or the official
+Pages origin `https://naturalselect.github.io`, not arbitrary web origins.
+Forwarded headers are ignored. Funnel mode handles the public listener inside
+Angela and does not require a local `tailscale` command. The terminal does not
+serve a web page or HTTP API.
+
+Funnel state is stored below Angela's global data directory. It contains
+Tailscale node credentials, so do not sync or commit it. Each concurrent Angela
+process uses its own node directory. Stop sharing to close the listener; the
+Tailscale device can be removed later from the Tailscale admin console.
 
 ### Browser client
 

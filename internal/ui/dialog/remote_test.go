@@ -19,34 +19,48 @@ import (
 func TestRemoteLocalSharing(t *testing.T) {
 	t.Parallel()
 	com := common.DefaultCommon(nil)
-	com.Remote = remote.New(func(any) {})
+	com.Remote = remote.New(func(any) {}, t.TempDir())
 	t.Cleanup(com.Remote.Close)
 	d := NewRemote(com)
 	key := func(code rune) Action { return d.HandleMsg(tea.KeyPressMsg{Code: code}) }
 	run := func(code rune) bool {
 		a := key(code).(ActionCmd)
-		require.Nil(t, key(code))
-		d.Apply(a.Cmd().(RemoteChanged))
-		require.NoError(t, d.current.Err)
+		var change RemoteChanged
+		switch msg := a.Cmd().(type) {
+		case tea.BatchMsg:
+			for _, cmd := range msg {
+				if result, ok := cmd().(RemoteChanged); ok {
+					change = result
+				}
+			}
+		default:
+			change = msg.(RemoteChanged)
+		}
+		d.Apply(change)
 		if d.current.Link != "" {
 			code, err := qrcode.New(remote.BrowserLink(d.current.Link), qrcode.Medium)
 			require.NoError(t, err)
-			require.True(t, d.current.QR == strings.TrimSuffix(code.ToSmallString(false), "\n"))
+			require.Equal(t, d.current.QR, strings.TrimSuffix(code.ToSmallString(false), "\n"))
 		}
 		return d.current.Link != ""
+	}
+	continueForm := func() {
+		for i := 0; i < d.formContinueIndex(); i++ {
+			key(tea.KeyTab)
+		}
+		require.Nil(t, key(tea.KeyEnter))
+		require.Equal(t, remoteStageConfirm, d.stage)
 	}
 	paint := func() {
 		for _, width := range []int{16, 60, 110} {
 			scr := uv.NewScreenBuffer(width, 40)
 			d.Draw(scr, scr.Bounds())
-			require.False(t, strings.Contains(ansi.Strip(scr.Render()), "/ws#"))
-			require.False(t, strings.Contains(ansi.Strip(scr.Render()), "#connect="))
+			require.NotContains(t, ansi.Strip(scr.Render()), "/ws#")
+			require.NotContains(t, ansi.Strip(scr.Render()), "#connect=")
 		}
 	}
 	paint()
-	require.Nil(t, key(tea.KeyEnter))
-	require.Equal(t, remoteConfirm, d.stage)
-	paint()
+	continueForm()
 	require.True(t, run(tea.KeyEnter))
 	link := d.current.Link
 	require.True(t, strings.HasPrefix(link, "ws://127.0.0.1:"))
@@ -55,13 +69,11 @@ func TestRemoteLocalSharing(t *testing.T) {
 	require.IsType(t, ActionCmd{}, key('c'))
 	require.IsType(t, ActionCmd{}, key('w'))
 	require.IsType(t, ActionClose{}, key(tea.KeyEsc))
-	require.True(t, link == d.current.Link)
-	require.Nil(t, key('r'))
-	require.Nil(t, key(tea.KeyEsc))
-	require.True(t, link == d.current.Link)
+	require.Equal(t, link, d.current.Link)
 	key('r')
+	require.Equal(t, remoteStageConfirm, d.stage)
 	require.True(t, run(tea.KeyEnter))
-	require.False(t, link == d.current.Link)
+	require.NotEqual(t, link, d.current.Link)
 	p, ok := NewOverlay(d, NewQuit(com)).RemotePanel()
 	require.False(t, ok)
 	require.Empty(t, p)
@@ -72,20 +84,24 @@ func TestRemoteLocalSharing(t *testing.T) {
 	require.NoError(t, err)
 	port := listener.Addr().(*net.TCPAddr).Port
 	t.Cleanup(func() { listener.Close() })
-	key('p')
-	d.HandleMsg(tea.PasteMsg{Content: "share.invalid " + strconv.Itoa(port)})
-	paint()
+	key(tea.KeyTab)
+	key(tea.KeyTab)
 	key(tea.KeyEnter)
-	key(tea.KeyEnter)
-	d.Apply(key(tea.KeyEnter).(ActionCmd).Cmd().(RemoteChanged))
-	require.Equal(t, remoteMenu, d.stage)
+	key(tea.KeyTab)
+	d.HandleMsg(tea.PasteMsg{Content: "share.invalid"})
+	key(tea.KeyTab)
+	d.HandleMsg(tea.PasteMsg{Content: strconv.Itoa(port)})
+	key(tea.KeyTab)
+	require.Nil(t, key(tea.KeyEnter))
+	require.Equal(t, remoteStageConfirm, d.stage)
+	require.False(t, run(tea.KeyEnter))
 	require.NotEmpty(t, d.notice)
 	require.Empty(t, d.current.Link)
 	require.NoError(t, listener.Close())
-	key(tea.KeyEnter)
+	continueForm()
 	require.True(t, run(tea.KeyEnter))
 	require.True(t, strings.HasPrefix(d.current.Link, "wss://share.invalid/ws#"))
-	require.True(t, key('q') == d.current)
+	require.Equal(t, d.current, key('q'))
 	paint()
 	require.False(t, run('s'))
 	require.Empty(t, d.current.QR)
@@ -94,7 +110,6 @@ func TestRemoteLocalSharing(t *testing.T) {
 func TestRemoteDialogNavigation(t *testing.T) {
 	t.Parallel()
 	d := NewRemote(common.DefaultCommon(nil))
-	key := func(code rune) Action { return d.HandleMsg(tea.KeyPressMsg{Code: code}) }
 	scr := uv.NewScreenBuffer(85, 24)
 	click := func(label string) Action {
 		t.Helper()
@@ -102,38 +117,31 @@ func TestRemoteDialogNavigation(t *testing.T) {
 		d.Draw(scr, scr.Bounds())
 		for y, line := range strings.Split(ansi.Strip(scr.Render()), "\n") {
 			if i := strings.Index(line, label); i >= 0 {
-				return d.HandleMsg(tea.MouseClickMsg{Button: tea.MouseLeft, X: ansi.StringWidth(line[:i]), Y: y})
+				return d.HandleMsg(tea.MouseClickMsg{Button: tea.MouseLeft, X: i, Y: y})
 			}
 		}
 		t.Fatalf("button %s not found", label)
 		return nil
 	}
-	key(tea.KeyTab)
-	key(tea.KeyEnter)
-	require.Equal(t, remoteProxy, d.stage)
-	d.HandleMsg(tea.PasteMsg{Content: "missing-port"})
-	key(tea.KeyEnter)
-	require.NotEmpty(t, d.notice)
-	key(tea.KeyEsc)
-	click("Continue")
-	require.Equal(t, remoteConfirm, d.stage)
+	require.Nil(t, click("Tailscale Funnel"))
+	require.Nil(t, click("Continue"))
+	require.Equal(t, remoteStageConfirm, d.stage)
 	require.Empty(t, d.current.Link)
-	key(tea.KeyRight)
-	key(tea.KeyEnter)
-	require.Equal(t, remoteMenu, d.stage)
-	click("Continue")
+	require.Nil(t, click("Cancel"))
+	require.Equal(t, remoteStageForm, d.stage)
+	require.Nil(t, click("Continue"))
 	require.IsType(t, ActionCmd{}, click("Start sharing"))
-	require.Equal(t, remotePending, d.stage)
-	d.Apply(RemoteChanged{Link: "local-only"})
+	require.Equal(t, remoteStageWaiting, d.stage)
+	d.Apply(RemoteChanged{Link: "local-only", Mode: remote.Local})
 	for _, width := range []int{24, 40, 85} {
 		scr = uv.NewScreenBuffer(width, 24)
 		require.IsType(t, RemoteChanged{}, click("Show QR & links"))
 		require.IsType(t, ActionCmd{}, click("Copy WS"))
 		require.IsType(t, ActionCmd{}, click("Copy web"))
 		click("Replace")
-		require.Equal(t, remoteConfirm, d.stage)
+		require.Equal(t, remoteStageConfirm, d.stage)
 		click("Cancel")
-		require.Equal(t, remoteMenu, d.stage)
+		require.Equal(t, remoteStageSharing, d.stage)
 	}
 	require.IsType(t, ActionCmd{}, click("Stop"))
 }

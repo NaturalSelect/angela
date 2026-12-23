@@ -63,7 +63,7 @@ func newTestControl(t *testing.T, m *UI) *testControl {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	r := &testControl{t: t, ctx: ctx, m: m, filter: NewFilter(), messages: make(chan any, 16)}
-	m.com.Remote = remote.New(func(v any) { r.messages <- v })
+	m.com.Remote = remote.New(func(v any) { r.messages <- v }, t.TempDir())
 	t.Cleanup(m.com.Remote.Close)
 	return r
 }
@@ -71,7 +71,7 @@ func newTestControl(t *testing.T, m *UI) *testControl {
 func startControl(t *testing.T, m *UI) *testControl {
 	t.Helper()
 	r := newTestControl(t, m)
-	link, err := m.com.Remote.Start(remote.Proxy{})
+	link, err := m.com.Remote.Start(context.Background(), remote.Connection{Mode: remote.Local})
 	require.NoError(t, err)
 	r.link = link
 	return r
@@ -185,9 +185,9 @@ func TestRemoteProgram(t *testing.T) {
 		tea.WithoutRenderer(), tea.WithoutSignalHandler(),
 		tea.WithWindowSize(m.width, m.height), tea.WithFilter(NewFilter().Filter),
 	)
-	m.com.Remote = remote.New(func(msg any) { program.Send(msg) })
+	m.com.Remote = remote.New(func(msg any) { program.Send(msg) }, t.TempDir())
 	t.Cleanup(m.com.Remote.Close)
-	link, err := m.com.Remote.Start(remote.Proxy{})
+	link, err := m.com.Remote.Start(context.Background(), remote.Connection{Mode: remote.Local})
 	require.NoError(t, err)
 	finished := make(chan error, 1)
 	go func() { _, err := program.Run(); finished <- err }()
@@ -236,6 +236,9 @@ func TestRemoteLocalCommand(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	require.True(t, m.dialog.ContainsDialog(dialog.RemoteID))
 	require.False(t, m.header.sharing)
+	for range remote.Modes() {
+		r.localKey(tea.KeyTab)
+	}
 	r.localKey(tea.KeyEnter)
 	require.False(t, m.header.sharing)
 	require.False(t, m.pairingVisible())
@@ -248,7 +251,7 @@ func TestRemoteLocalCommand(t *testing.T) {
 	frame := ansi.Strip(strings.Join(drawFrame(m, uiLanding), "\n"))
 	for _, part := range []string{
 		"[Sharing]", "ws://127.0.0.1:", "https://naturalselect.github.io/angela/#connect=",
-		"Copy 1", "Copy 2", "Copy 3", "▀", "Local connections only",
+		"Copy 1", "Copy 2", "Copy 3", "▀", "Local only",
 	} {
 		require.True(t, strings.Contains(frame, part), "missing %s", part)
 	}
@@ -298,6 +301,9 @@ func TestRemotePairingPrivacy(t *testing.T) {
 	m.chat.SetMessages(public)
 	r := newTestControl(t, m)
 	m.openDialog(dialog.RemoteID)
+	for range remote.Modes() {
+		r.localKey(tea.KeyTab)
+	}
 	r.localKey(tea.KeyEnter)
 	r.localKey(tea.KeyEnter)
 	require.True(t, m.pairingVisible())
@@ -557,6 +563,7 @@ func TestRemotePrivateAndRevocation(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	require.Empty(t, r.receive("snapshot").Editor.Draft)
+	r.receive("key")
 	require.Nil(t, r.filter.Filter(m, old))
 	old = r.queue(input)
 	filtered := r.filter.Filter(m, old)
@@ -791,7 +798,7 @@ func TestRemoteQuestionCustomAnswer(t *testing.T) {
 
 func TestRemoteQuestionAndMouse(t *testing.T) {
 	t.Parallel()
-	m, _ := remoteUI(t)
+	m, ws := remoteUI(t)
 	m.state, m.session = uiChat, &session.Session{ID: "s1"}
 	r := startControl(t, m)
 	r.attach()
@@ -803,9 +810,11 @@ func TestRemoteQuestionAndMouse(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
 	require.True(t, r.receive("pause").Paused)
 	m.Update(tea.PasteMsg{Content: "private"})
+	ws.EXPECT().QuestionCancel("b1").Return(true)
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	require.Equal(t, "yes", r.receive("snapshot").Panel.Input)
+	r.receive("key")
 	for _, kind := range []string{"click", "motion", "release", "wheel"} {
 		in := remote.Input{Kind: kind, Payload: remote.Controls{X: 1, Y: 3, Button: "left"}}
 		if kind == "wheel" {

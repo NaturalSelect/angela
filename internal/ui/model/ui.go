@@ -696,6 +696,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
 	case remote.Attach:
 		return m, m.attachRemote(v)
+	case remote.Progress:
+		if m.sharing != nil {
+			m.sharing.ShowProgress(v)
+		}
+		return m, nil
 	case dialog.RemoteChanged:
 		return m, m.applyRemoteChange(v)
 	case remoteInputMsg:

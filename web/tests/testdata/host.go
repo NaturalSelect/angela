@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"sync/atomic"
@@ -21,9 +22,9 @@ func main() {
 		case remote.Delivery:
 			output.Encode(value.Input)
 		}
-	})
+	}, "")
 	defer controller.Close()
-	link, err := controller.Start(remote.Proxy{})
+	link, err := controller.Start(context.Background(), remote.Connection{Mode: remote.Local})
 	if err != nil {
 		panic(err)
 	}

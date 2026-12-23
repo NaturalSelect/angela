@@ -222,7 +222,7 @@ angela --continue
 			tea.WithContext(cmd.Context()),
 			tea.WithFilter(inputFilter.Filter),
 		)
-		com.Remote = remote.New(func(msg any) { program.Send(msg) })
+		com.Remote = remote.New(func(msg any) { program.Send(msg) }, ws.Config().Options.DataDirectory)
 		defer com.Remote.Close()
 		go ws.ForwardEvents(func(event any) { program.Send(event) }, program.Quit)
 

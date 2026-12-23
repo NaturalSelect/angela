@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"cmp"
+	"image"
 	"image/color"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/list"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // dialogInputTextWidth returns the text-area width for a dialog input so
@@ -37,6 +39,29 @@ func setInputWidth(input *textinput.Model, width int) {
 	input.SetWidth(width)
 	input.CursorEnd()
 	input.SetCursor(pos)
+}
+
+func headingRow(t *styles.Styles, rowLeftPad, width int, title, right string) string {
+	const minRule = 3
+	titleWidth := lipgloss.Width(title)
+	ruleWidth := width - titleWidth - 2 - lipgloss.Width(right)
+	if ruleWidth < minRule {
+		right = ansi.Truncate(right, max(0, lipgloss.Width(right)-(minRule-ruleWidth)), "…")
+		ruleWidth = max(minRule, width-titleWidth-2-lipgloss.Width(right))
+	}
+	return strings.Repeat(" ", rowLeftPad) + t.Section.Title.Render(title) + " " +
+		t.Section.Line.Render(strings.Repeat(styles.SectionSeparator, ruleWidth)) + " " + right
+}
+
+func toggleRow(t *styles.Styles, rowLeftPad, width int, label string, labelStyle lipgloss.Style, btn common.ButtonOpts) (string, image.Rectangle) {
+	btn.UnderlineIndex = -1
+	btn.Padding = 1
+	button := common.Button(t, btn)
+	labelWidth := max(1, width-lipgloss.Width(button)-1-labelStyle.GetHorizontalFrameSize())
+	label = ansi.Truncate(label, labelWidth, "…")
+	gap := strings.Repeat(" ", max(0, labelWidth-lipgloss.Width(label))+1)
+	line := strings.Repeat(" ", rowLeftPad) + labelStyle.Render(label) + gap + button
+	return line, image.Rect(rowLeftPad, 0, lipgloss.Width(line), 1)
 }
 
 // sizer is satisfied by any list type that can report its total content

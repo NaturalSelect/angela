@@ -74,19 +74,13 @@ func NewRemote(com *common.Common) *Remote {
 	}
 	h := help.New()
 	h.Styles = t.DialogHelpStyles()
-	modes := remote.Modes()
-	mode := remote.Local
-	if len(modes) > 0 {
-		mode = modes[0]
-	}
-	m := &Remote{
-		com: com, help: h, modes: modes, mode: mode,
+	return &Remote{
+		com: com, help: h, modes: remote.Modes(), mode: remote.Local,
 		proxyHost: newInput("Public WSS host", 260),
 		proxyPort: newInput("Local port", 5),
 		frame:     NewFrame(t, FrameSpec{Title: "Remote Control", MaxWidth: 64, HeightRatio: 1}),
 		spinner:   spinner.New(spinner.WithSpinner(spinner.Dot), spinner.WithStyle(t.Dialog.OAuth.Spinner)),
 	}
-	return m
 }
 
 func (*Remote) ID() string { return RemoteID }
@@ -98,7 +92,12 @@ func (d *Remote) setStage(stage remoteStage) {
 	d.proxyPort.Blur()
 }
 
-func (d *Remote) Apply(change RemoteChanged) {
+func (d *Remote) Apply(change RemoteChanged) RemoteChanged {
+	// NOTE: Esc may arrive after startup succeeds but before its result is handled.
+	if d.cancelling {
+		change = RemoteChanged{}
+	}
+	d.progress = remote.Progress{}
 	d.startCancel = nil
 	d.cancelling = false
 	d.current = change
@@ -111,6 +110,7 @@ func (d *Remote) Apply(change RemoteChanged) {
 	if change.Err != nil {
 		d.notice = change.Err.Error()
 	}
+	return change
 }
 
 func (d *Remote) ShowProgress(progress remote.Progress) {
@@ -119,32 +119,25 @@ func (d *Remote) ShowProgress(progress remote.Progress) {
 	}
 }
 
-func (d *Remote) connection() (remote.Connection, error) {
+func (d *Remote) prepareConnection() error {
 	if d.mode != remote.ProxyMode {
-		return remote.Connection{Mode: d.mode}, nil
+		d.proxy = remote.Proxy{}
+		return nil
 	}
 	port, err := strconv.ParseUint(strings.TrimSpace(d.proxyPort.Value()), 10, 16)
-	if err != nil || port == 0 {
-		return remote.Connection{}, fmt.Errorf("expected a public WSS host and a local port")
-	}
-	proxy, err := remote.ParseProxy(remote.Proxy{Host: strings.TrimSpace(d.proxyHost.Value()), Port: uint16(port)})
 	if err != nil {
-		return remote.Connection{}, err
+		return errors.New("invalid local port")
+	}
+	proxy := remote.Proxy{Host: strings.TrimSpace(d.proxyHost.Value()), Port: uint16(port)}
+	if err := proxy.Validate(); err != nil {
+		return err
 	}
 	d.proxy = proxy
-	return remote.Connection{Mode: d.mode, Proxy: proxy}, nil
+	return nil
 }
 
 func (d *Remote) change(start bool) Action {
 	connection := remote.Connection{Mode: d.mode, Proxy: d.proxy}
-	if start {
-		var err error
-		connection, err = d.connection()
-		if err != nil {
-			d.notice = err.Error()
-			return nil
-		}
-	}
 	d.setStage(remoteStageWaiting)
 	d.progress = remote.Progress{}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -224,17 +217,14 @@ func (d *Remote) focusForm(index int) tea.Cmd {
 func (d *Remote) activateForm(index int) Action {
 	switch {
 	case index < len(d.modes):
+		d.focusForm(index)
+		d.notice = ""
 		d.mode = d.modes[index]
-		if d.mode != remote.ProxyMode {
-			d.proxy = remote.Proxy{}
-		}
 		return nil
-	case d.mode == remote.ProxyMode && index == len(d.modes):
-		return ActionCmd{Cmd: d.focusForm(index)}
-	case d.mode == remote.ProxyMode && index == len(d.modes)+1:
+	case index < d.formContinueIndex():
 		return ActionCmd{Cmd: d.focusForm(index)}
 	case index == d.formContinueIndex():
-		if _, err := d.connection(); err != nil {
+		if err := d.prepareConnection(); err != nil {
 			d.notice = err.Error()
 			return nil
 		}
@@ -267,7 +257,7 @@ func (d *Remote) handleForm(msg tea.Msg) Action {
 			return ActionCmd{Cmd: d.focusForm((d.focused + 1) % d.formFocusCount())}
 		case "shift+tab", "left", "up":
 			return ActionCmd{Cmd: d.focusForm((d.focused + d.formFocusCount() - 1) % d.formFocusCount())}
-		case "enter", " ":
+		case "enter", "space", " ":
 			if d.focused >= len(d.modes) && d.focused < d.formContinueIndex() {
 				return ActionCmd{Cmd: d.focusForm((d.focused + 1) % d.formFocusCount())}
 			}
@@ -341,8 +331,8 @@ func (d *Remote) HandleMsg(msg tea.Msg) Action {
 			case "esc", "alt+esc":
 				return d.cancel()
 			case "enter":
-				if d.progress.URL != "" {
-					return ActionCmd{Cmd: func() tea.Msg { browser.OpenURL(d.progress.URL); return nil }}
+				if link := d.progress.URL; link != "" && !d.cancelling {
+					return ActionCmd{Cmd: func() tea.Msg { _ = browser.OpenURL(link); return nil }}
 				}
 			case "c":
 				if d.progress.URL != "" {
@@ -395,11 +385,6 @@ func (d *Remote) ShortHelp() []key.Binding {
 		return []key.Binding{
 			key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "open url")),
 			key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "copy url")), CloseKey,
-		}
-	case remoteStageForm:
-		return []key.Binding{
-			key.NewBinding(key.WithKeys("tab", "left", "right"), key.WithHelp("←/→/tab", "select")),
-			key.NewBinding(key.WithKeys("enter", "space"), key.WithHelp("enter", "confirm")), CloseKey,
 		}
 	default:
 		return []key.Binding{
@@ -488,11 +473,10 @@ func (d *Remote) drawForm(scr uv.Screen, area uv.Rectangle, m FrameMetrics, widt
 			status = "Used"
 		}
 		line, target := toggleRow(t, 0, width, mode.String(), t.Dialog.SecondaryText, common.ButtonOpts{
-			Text: status, Selected: mode == d.mode,
+			Text: status, Selected: i == d.focused, Hovered: i < len(d.targets) && d.hover.In(d.targets[i]),
 		})
 		lines = append(lines, line)
 		relative = append(relative, target.Add(image.Pt(0, len(lines)-1)))
-		_ = i
 	}
 	cursorOffset := -1
 	if d.mode == remote.ProxyMode {
@@ -545,11 +529,13 @@ func (d *Remote) positionTargets(view, block string, area uv.Rectangle) {
 	for y := 0; y+len(blockLines) <= len(viewLines); y++ {
 		if strings.Contains(viewLines[y], blockLines[0]) {
 			startY = y
-			startX = strings.Index(viewLines[y], blockLines[0])
+			prefix, _, _ := strings.Cut(viewLines[y], blockLines[0])
+			startX = ansi.StringWidth(prefix)
 			break
 		}
 	}
 	if startY < 0 {
+		d.targets = nil
 		return
 	}
 	vw, vh := lipgloss.Size(view)

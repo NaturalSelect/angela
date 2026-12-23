@@ -84,8 +84,12 @@ func TestRemoteLocalSharing(t *testing.T) {
 	require.NoError(t, err)
 	port := listener.Addr().(*net.TCPAddr).Port
 	t.Cleanup(func() { listener.Close() })
-	key(tea.KeyTab)
-	key(tea.KeyTab)
+	for _, mode := range d.modes {
+		if mode == remote.ProxyMode {
+			break
+		}
+		key(tea.KeyTab)
+	}
 	key(tea.KeyEnter)
 	key(tea.KeyTab)
 	d.HandleMsg(tea.PasteMsg{Content: "share.invalid"})
@@ -107,6 +111,17 @@ func TestRemoteLocalSharing(t *testing.T) {
 	require.Empty(t, d.current.QR)
 }
 
+func TestRemoteCancelDiscardsLateStartup(t *testing.T) {
+	t.Parallel()
+	d := NewRemote(common.DefaultCommon(nil))
+	d.change(true)
+	d.cancel()
+	change := d.Apply(RemoteChanged{Link: "stale", QR: "stale"})
+	require.Empty(t, change.Link)
+	require.Empty(t, d.current.Link)
+	require.Equal(t, remoteStageForm, d.stage)
+}
+
 func TestRemoteDialogNavigation(t *testing.T) {
 	t.Parallel()
 	d := NewRemote(common.DefaultCommon(nil))
@@ -117,13 +132,16 @@ func TestRemoteDialogNavigation(t *testing.T) {
 		d.Draw(scr, scr.Bounds())
 		for y, line := range strings.Split(ansi.Strip(scr.Render()), "\n") {
 			if i := strings.Index(line, label); i >= 0 {
-				return d.HandleMsg(tea.MouseClickMsg{Button: tea.MouseLeft, X: i, Y: y})
+				return d.HandleMsg(tea.MouseClickMsg{Button: tea.MouseLeft, X: ansi.StringWidth(line[:i]), Y: y})
 			}
 		}
 		t.Fatalf("button %s not found", label)
 		return nil
 	}
-	require.Nil(t, click("Tailscale Funnel"))
+	require.Nil(t, click(d.modes[1].String()))
+	require.Equal(t, d.modes[1], d.mode)
+	require.Nil(t, click(remote.Local.String()))
+	require.Equal(t, remote.Local, d.mode)
 	require.Nil(t, click("Continue"))
 	require.Equal(t, remoteStageConfirm, d.stage)
 	require.Empty(t, d.current.Link)

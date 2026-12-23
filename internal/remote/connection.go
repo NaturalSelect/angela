@@ -3,19 +3,16 @@ package remote
 import (
 	"errors"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
 type ConnectionMode uint8
 
 const (
-	ModeLocal ConnectionMode = iota
-	ModeFunnel
-	ModeProxy
-
-	Local     = ModeLocal
-	Funnel    = ModeFunnel
-	ProxyMode = ModeProxy
+	Local ConnectionMode = iota
+	Funnel
+	ProxyMode
 )
 
 func (m ConnectionMode) String() string {
@@ -54,14 +51,15 @@ type Progress struct {
 	URL  string
 }
 
-func ParseProxy(proxy Proxy) (Proxy, error) {
-	if proxy.Host == "" {
-		return proxy, nil
+func (p Proxy) Validate() error {
+	u, err := url.Parse("wss://" + p.Host)
+	if err != nil || u.Hostname() == "" || u.Host != p.Host || u.User != nil || p.Port == 0 || strings.ContainsAny(p.Host, "/?#@%\\") || strings.HasSuffix(p.Host, ":") {
+		return errors.New("expected a public WSS host and a local port")
 	}
-
-	u, err := url.Parse("wss://" + proxy.Host)
-	if err != nil || u.Hostname() == "" || u.Host != proxy.Host || u.User != nil || proxy.Port == 0 || strings.ContainsAny(proxy.Host, "/?#@%\\") {
-		return Proxy{}, errors.New("expected a public WSS host and a local port")
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return errors.New("invalid public WSS port")
+		}
 	}
-	return proxy, nil
+	return nil
 }

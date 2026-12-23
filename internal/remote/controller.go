@@ -88,6 +88,7 @@ type share struct {
 	cancel       context.CancelFunc
 	mu           sync.Mutex
 	workers      sync.WaitGroup
+	stopOnce     sync.Once
 	paired       bool
 }
 
@@ -108,16 +109,6 @@ func (c *Controller) Start(ctx context.Context, conn Connection) (string, error)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if conn.Mode == ProxyMode {
-		proxy, err := ParseProxy(conn.Proxy)
-		if err != nil {
-			return "", err
-		}
-		conn.Proxy = proxy
-		if proxy.Host == "" {
-			conn.Mode = Local
-		}
-	}
 
 	runctx, cancel := context.WithCancel(ctx)
 	attempt := &startup{cancel: cancel, done: make(chan struct{})}
@@ -130,16 +121,7 @@ func (c *Controller) Start(ctx context.Context, conn Connection) (string, error)
 	c.starting = attempt
 	c.mu.Unlock()
 
-	var s *share
-	committed := false
 	defer func() {
-		if !committed {
-			if s != nil {
-				stopShare(s)
-			} else {
-				cancel()
-			}
-		}
 		c.mu.Lock()
 		if c.starting == attempt {
 			c.starting = nil
@@ -150,14 +132,10 @@ func (c *Controller) Start(ctx context.Context, conn Connection) (string, error)
 
 	ep, err := c.openEndpoint(runctx, conn)
 	if err != nil {
+		cancel()
 		return "", err
 	}
-	if err := runctx.Err(); err != nil {
-		ep.release()
-		return "", err
-	}
-
-	s = &share{
+	s := &share{
 		owner: c, endpoint: ep, host: ep.host, attempts: rate.NewLimiter(2, 8),
 		ctx: runctx, cancel: cancel,
 	}
@@ -166,86 +144,50 @@ func (c *Controller) Start(ctx context.Context, conn Connection) (string, error)
 		originScheme = "https"
 	}
 	s.origin = originScheme + "://" + s.host
-	if _, err := io.ReadFull(rand.Reader, s.key[:]); err != nil {
-		return "", err
-	}
+	rand.Read(s.key[:])
 	s.server = &http.Server{
 		Handler: s, ReadHeaderTimeout: ioTimeout, WriteTimeout: ioTimeout, IdleTimeout: ioTimeout,
 		MaxHeaderBytes: 8 << 10, ErrorLog: log.New(io.Discard, "", 0),
 	}
-	s.workers.Go(func() { _ = s.server.Serve(netutil.LimitListener(ep.listener, 8)) })
-
 	c.mu.Lock()
-	if c.closed || c.starting != attempt || runctx.Err() != nil {
+	if c.closed || runctx.Err() != nil {
 		c.mu.Unlock()
-		return "", startCanceled(runctx, c)
+		cancel()
+		ep.release()
+		return "", runctx.Err()
 	}
 	c.sharing = s
 	c.starting = nil
+	s.workers.Go(func() { _ = s.server.Serve(netutil.LimitListener(ep.listener, 8)) })
+	context.AfterFunc(runctx, s.stop)
 	c.mu.Unlock()
-	committed = true
 	return ep.scheme + "://" + ep.host + "/ws#" + base64.RawURLEncoding.EncodeToString(s.key[:]), nil
 }
 
-func startCanceled(ctx context.Context, c *Controller) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed || c.starting == nil {
-		return errors.New("remote control is not available")
-	}
-	return errors.New("remote control is not available")
-}
-
 func (c *Controller) openEndpoint(ctx context.Context, conn Connection) (endpoint, error) {
+	var port uint16
 	switch conn.Mode {
-	case Local:
-		var lc net.ListenConfig
-		listener, err := lc.Listen(ctx, "tcp4", "127.0.0.1:0")
-		if err != nil {
-			return endpoint{}, err
-		}
-		return endpoint{
-			listener: listener,
-			scheme:   "ws",
-			host:     listener.Addr().String(),
-			release:  releaseOnce(func() { _ = listener.Close() }),
-		}, nil
-	case ProxyMode:
-		proxy, err := ParseProxy(conn.Proxy)
-		if err != nil {
-			return endpoint{}, err
-		}
-		if proxy.Host == "" {
-			return c.openEndpoint(ctx, Connection{Mode: Local})
-		}
-		var lc net.ListenConfig
-		listener, err := lc.Listen(ctx, "tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(proxy.Port))))
-		if err != nil {
-			return endpoint{}, err
-		}
-		return endpoint{
-			listener: listener,
-			scheme:   "wss",
-			host:     proxy.Host,
-			release:  releaseOnce(func() { _ = listener.Close() }),
-		}, nil
 	case Funnel:
-		return openFunnel(ctx, c.stateDir, func(progress Progress) {
-			if c.send != nil {
-				c.send(progress)
-			}
-		})
+		return openFunnel(ctx, c.stateDir, func(progress Progress) { c.notify(progress) })
+	case ProxyMode:
+		if err := conn.Proxy.Validate(); err != nil {
+			return endpoint{}, err
+		}
+		port = conn.Proxy.Port
+	case Local:
 	default:
 		return endpoint{}, errors.New("unknown remote connection mode")
 	}
-}
-
-func releaseOnce(release func()) func() {
-	var once sync.Once
-	return func() { once.Do(release) }
+	var lc net.ListenConfig
+	listener, err := lc.Listen(ctx, "tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
+	if err != nil {
+		return endpoint{}, err
+	}
+	ep := endpoint{listener: listener, scheme: "ws", host: listener.Addr().String(), release: func() { _ = listener.Close() }}
+	if conn.Mode == ProxyMode {
+		ep.scheme, ep.host = "wss", conn.Proxy.Host
+	}
+	return ep, nil
 }
 
 func (c *Controller) Stop() {
@@ -262,28 +204,33 @@ func (c *Controller) Close() {
 func (c *Controller) stop() {
 	c.mu.Lock()
 	s := c.sharing
-	c.sharing = nil
 	attempt := c.starting
 	if attempt != nil {
 		attempt.cancel()
 	}
 	c.mu.Unlock()
 	if s != nil {
-		stopShare(s)
+		s.stop()
 	}
 	if attempt != nil {
 		<-attempt.done
 	}
 }
 
-func stopShare(s *share) {
-	s.mu.Lock()
-	s.owner.active.Store(nil)
-	s.cancel()
-	s.mu.Unlock()
-	_ = s.server.Close()
-	s.workers.Wait()
-	s.endpoint.release()
+func (s *share) stop() {
+	s.stopOnce.Do(func() {
+		s.mu.Lock()
+		s.owner.active.Store(nil)
+		s.cancel()
+		s.mu.Unlock()
+		_ = s.server.Close()
+		s.workers.Wait()
+		s.endpoint.release()
+		// NOTE: Do not admit a replacement until the previous listener is gone.
+		s.owner.mu.Lock()
+		s.owner.sharing = nil
+		s.owner.mu.Unlock()
+	})
 }
 
 func (c *Controller) notify(message any) {

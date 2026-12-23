@@ -35,7 +35,7 @@ type remoteState struct {
 }
 
 func (m *UI) applyRemoteChange(change dialog.RemoteChanged) tea.Cmd {
-	m.sharing.Apply(change)
+	change = m.sharing.Apply(change)
 	m.header.sharing = change.Link != ""
 	cmd := m.hidePairing()
 	if change.Err != nil {

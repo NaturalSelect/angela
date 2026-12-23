@@ -50,6 +50,11 @@ type Expandable interface {
 	ToggleExpanded() bool
 }
 
+// TranslationShowable follows the chat's choice of original or translated text.
+type TranslationShowable interface {
+	SetShowTranslation(show bool)
+}
+
 // KeyEventHandler is an interface for items that can handle key events.
 type KeyEventHandler interface {
 	HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd)

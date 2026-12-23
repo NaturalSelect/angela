@@ -103,6 +103,23 @@ SET
 WHERE id = ?
 RETURNING *;
 
+-- name: SaveSessionStep :one
+UPDATE sessions
+SET
+    prompt_tokens = ?,
+    completion_tokens = ?,
+    summary_message_id = COALESCE(?, summary_message_id),
+    cost = cost + ?,
+    gen_output_tokens = gen_output_tokens + ?,
+    gen_duration_ms = gen_duration_ms + ?,
+    ttft_total_ms = ttft_total_ms + ?,
+    ttft_step_count = ttft_step_count + ?,
+    cache_read_tokens = cache_read_tokens + ?,
+    cache_creation_tokens = cache_creation_tokens + ?,
+    uncached_input_tokens = uncached_input_tokens + ?
+WHERE id = ?
+RETURNING *;
+
 -- name: UpdateSessionTitleAndUsage :exec
 UPDATE sessions
 SET

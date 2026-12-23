@@ -86,10 +86,10 @@ func (mr *MockWorkspaceMockRecorder) AgentActive(ctx, sessionID any) *gomock.Cal
 }
 
 // AgentAskSideQuestion mocks base method.
-func (m *MockWorkspace) AgentAskSideQuestion(ctx context.Context, sessionID, arg2 string) (string, error) {
+func (m *MockWorkspace) AgentAskSideQuestion(ctx context.Context, sessionID, arg2 string) (message.SideExchange, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "AgentAskSideQuestion", ctx, sessionID, arg2)
-	ret0, _ := ret[0].(string)
+	ret0, _ := ret[0].(message.SideExchange)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -367,21 +367,6 @@ func (m *MockWorkspace) AgentTakeQueuedPrompts(sessionID string) ([]message.Queu
 func (mr *MockWorkspaceMockRecorder) AgentTakeQueuedPrompts(sessionID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentTakeQueuedPrompts", reflect.TypeOf((*MockWorkspace)(nil).AgentTakeQueuedPrompts), sessionID)
-}
-
-// AgentTranslateText mocks base method.
-func (m *MockWorkspace) AgentTranslateText(ctx context.Context, sessionID, text string) (string, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "AgentTranslateText", ctx, sessionID, text)
-	ret0, _ := ret[0].(string)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// AgentTranslateText indicates an expected call of AgentTranslateText.
-func (mr *MockWorkspaceMockRecorder) AgentTranslateText(ctx, sessionID, text any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentTranslateText", reflect.TypeOf((*MockWorkspace)(nil).AgentTranslateText), ctx, sessionID, text)
 }
 
 // Config mocks base method.
@@ -1392,6 +1377,20 @@ func (mr *MockWorkspaceMockRecorder) SetProviderAPIKey(scope, providerID, apiKey
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetProviderAPIKey", reflect.TypeOf((*MockWorkspace)(nil).SetProviderAPIKey), scope, providerID, apiKey)
 }
 
+// SetTranslationEnabled mocks base method.
+func (m *MockWorkspace) SetTranslationEnabled(enabled bool) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetTranslationEnabled", enabled)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetTranslationEnabled indicates an expected call of SetTranslationEnabled.
+func (mr *MockWorkspaceMockRecorder) SetTranslationEnabled(enabled any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetTranslationEnabled", reflect.TypeOf((*MockWorkspace)(nil).SetTranslationEnabled), enabled)
+}
+
 // SkillStates mocks base method.
 func (m *MockWorkspace) SkillStates() []*skills.SkillState {
 	m.ctrl.T.Helper()
@@ -1404,6 +1403,20 @@ func (m *MockWorkspace) SkillStates() []*skills.SkillState {
 func (mr *MockWorkspaceMockRecorder) SkillStates() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SkillStates", reflect.TypeOf((*MockWorkspace)(nil).SkillStates))
+}
+
+// TranslationPolicy mocks base method.
+func (m *MockWorkspace) TranslationPolicy() config.TranslationPolicy {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TranslationPolicy")
+	ret0, _ := ret[0].(config.TranslationPolicy)
+	return ret0
+}
+
+// TranslationPolicy indicates an expected call of TranslationPolicy.
+func (mr *MockWorkspaceMockRecorder) TranslationPolicy() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TranslationPolicy", reflect.TypeOf((*MockWorkspace)(nil).TranslationPolicy))
 }
 
 // Undo mocks base method.

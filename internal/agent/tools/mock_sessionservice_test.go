@@ -308,6 +308,21 @@ func (mr *MockSessionServiceMockRecorder) Save(ctx, arg1 any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Save", reflect.TypeOf((*MockSessionService)(nil).Save), ctx, arg1)
 }
 
+// SaveStep mocks base method.
+func (m *MockSessionService) SaveStep(ctx context.Context, step session.Session) (session.Session, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SaveStep", ctx, step)
+	ret0, _ := ret[0].(session.Session)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SaveStep indicates an expected call of SaveStep.
+func (mr *MockSessionServiceMockRecorder) SaveStep(ctx, step any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SaveStep", reflect.TypeOf((*MockSessionService)(nil).SaveStep), ctx, step)
+}
+
 // SetThinkingStartedAt mocks base method.
 func (m *MockSessionService) SetThinkingStartedAt(ctx context.Context, id string, at time.Time) error {
 	m.ctrl.T.Helper()

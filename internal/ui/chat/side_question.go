@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/ui/anim"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/list"
@@ -29,13 +30,13 @@ type SideQuestionItem struct {
 	*cachedMessageItem
 	*focusableMessageItem
 
-	id       string
-	question string
-	answer   string
-	err      error
-	pending  bool
-	sty      *styles.Styles
-	anim     *anim.Anim
+	id              string
+	exchange        message.SideExchange
+	showTranslation bool
+	err             error
+	pending         bool
+	sty             *styles.Styles
+	anim            *anim.Anim
 }
 
 var (
@@ -55,7 +56,7 @@ func NewPendingSideQuestionItem(sty *styles.Styles, question string) *SideQuesti
 		cachedMessageItem:        &cachedMessageItem{},
 		focusableMessageItem:     newFocusableMessageItem(v),
 		id:                       id,
-		question:                 question,
+		exchange:                 message.SideExchange{Question: message.BilingualText{Working: question}},
 		sty:                      sty,
 		pending:                  true,
 	}
@@ -72,8 +73,8 @@ func NewPendingSideQuestionItem(sty *styles.Styles, question string) *SideQuesti
 
 // Complete transitions a pending SideQuestionItem to a finished state with
 // the answer.
-func (s *SideQuestionItem) Complete(answer string) {
-	s.answer = answer
+func (s *SideQuestionItem) Complete(exchange message.SideExchange) {
+	s.exchange = exchange
 	s.err = nil
 	s.pending = false
 	s.clearCache()
@@ -89,9 +90,25 @@ func (s *SideQuestionItem) Fail(err error) {
 	s.Bump()
 }
 
-func (s *SideQuestionItem) ID() string          { return s.id }
-func (s *SideQuestionItem) FilterValue() string { return s.question }
-func (s *SideQuestionItem) Finished() bool      { return !s.pending }
+func (s *SideQuestionItem) ID() string { return s.id }
+
+func (s *SideQuestionItem) FilterValue() string {
+	return s.exchange.Question.Shown(s.showTranslation)
+}
+
+func (s *SideQuestionItem) answer() string {
+	return s.exchange.Answer.Shown(s.showTranslation)
+}
+
+func (s *SideQuestionItem) SetShowTranslation(show bool) {
+	if s.showTranslation != show {
+		s.showTranslation = show
+		s.clearCache()
+		s.Bump()
+	}
+}
+
+func (s *SideQuestionItem) Finished() bool { return !s.pending }
 
 // StartAnimation starts the spinner animation while the answer is pending.
 func (s *SideQuestionItem) StartAnimation() tea.Cmd {
@@ -154,7 +171,7 @@ func (s *SideQuestionItem) HandleMouseClick(btn ansi.MouseButton, x, y int) bool
 func (s *SideQuestionItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
 	switch key.String() {
 	case "c", "y":
-		text := "? " + s.question + "\n" + ansi.Strip(s.answer)
+		text := "? " + s.FilterValue() + "\n" + ansi.Strip(s.answer())
 		return true, common.CopyToClipboard(text, "Side question copied to clipboard")
 	}
 	return false, nil
@@ -163,7 +180,7 @@ func (s *SideQuestionItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
 func (s *SideQuestionItem) RawRender(width int) string {
 	cappedWidth := cappedMessageWidth(width)
 
-	q := strings.ReplaceAll(s.question, "\n", " ")
+	q := strings.ReplaceAll(s.FilterValue(), "\n", " ")
 	q = strings.ReplaceAll(q, "\t", "    ")
 
 	var prompt string
@@ -199,10 +216,10 @@ func (s *SideQuestionItem) renderAnswer(width int) string {
 	renderer := common.MarkdownRenderer(s.sty, width)
 	mu := common.LockMarkdownRenderer(renderer)
 	mu.Lock()
-	rendered, err := renderer.Render(s.answer)
+	rendered, err := renderer.Render(s.answer())
 	mu.Unlock()
 	if err != nil {
-		return s.answer
+		return s.answer()
 	}
 	return strings.TrimSuffix(rendered, "\n")
 }

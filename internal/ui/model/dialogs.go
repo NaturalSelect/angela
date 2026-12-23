@@ -193,17 +193,18 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 	hasQueue := m.promptQueue > 0
 
 	commands, err := dialog.NewCommands(m.com, m.com.Workspace, dialog.CommandsSpec{
-		SessionID:      sessionID,
-		HasSession:     hasSession,
-		HasTodos:       hasTodos,
-		HasQueue:       hasQueue,
-		InBranch:       m.viewingBranch(),
-		HasParent:      m.hasParentSession(),
-		InVSCode:       m.inVSCode(),
-		Active:         m.activeAgent(),
-		Masking:        m.com.Workspace.DataMaskingPolicy(),
-		CustomCommands: m.customCommands,
-		MCPPrompts:     m.mcpPrompts,
+		SessionID:          sessionID,
+		HasSession:         hasSession,
+		HasTodos:           hasTodos,
+		HasQueue:           hasQueue,
+		InBranch:           m.viewingBranch(),
+		HasParent:          m.hasParentSession(),
+		InVSCode:           m.inVSCode(),
+		Active:             m.activeAgent(),
+		Masking:            m.com.Workspace.DataMaskingPolicy(),
+		TranslationEnabled: m.translation.Enabled,
+		CustomCommands:     m.customCommands,
+		MCPPrompts:         m.mcpPrompts,
 	})
 	if err != nil {
 		return util.ReportError(err)

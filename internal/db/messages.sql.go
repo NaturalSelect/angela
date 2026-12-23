@@ -20,12 +20,13 @@ INSERT INTO messages (
     provider,
     agent,
     is_summary_message,
+    translation,
     created_at,
     updated_at
 ) VALUES (
-    ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s', 'now'), strftime('%s', 'now')
+    ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s', 'now'), strftime('%s', 'now')
 )
-RETURNING id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent
+RETURNING id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent, translation
 `
 
 type CreateMessageParams struct {
@@ -37,10 +38,12 @@ type CreateMessageParams struct {
 	Provider         sql.NullString `json:"provider"`
 	Agent            sql.NullString `json:"agent"`
 	IsSummaryMessage int64          `json:"is_summary_message"`
+	Translation      sql.NullString `json:"translation"`
 }
 
 func (q *Queries) CreateMessage(ctx context.Context, arg CreateMessageParams) (Message, error) {
-	row := q.queryRow(ctx, q.createMessageStmt, createMessage,
+	row := q.queryRow(
+		ctx, q.createMessageStmt, createMessage,
 		arg.ID,
 		arg.SessionID,
 		arg.Role,
@@ -49,6 +52,7 @@ func (q *Queries) CreateMessage(ctx context.Context, arg CreateMessageParams) (M
 		arg.Provider,
 		arg.Agent,
 		arg.IsSummaryMessage,
+		arg.Translation,
 	)
 	var i Message
 	err := row.Scan(
@@ -63,6 +67,7 @@ func (q *Queries) CreateMessage(ctx context.Context, arg CreateMessageParams) (M
 		&i.Provider,
 		&i.IsSummaryMessage,
 		&i.Agent,
+		&i.Translation,
 	)
 	return i, err
 }
@@ -88,7 +93,7 @@ func (q *Queries) DeleteSessionMessages(ctx context.Context, sessionID string) e
 }
 
 const getLastAssistantMessageBySession = `-- name: GetLastAssistantMessageBySession :one
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent, translation
 FROM messages
 WHERE session_id = ? AND role = 'assistant' AND is_summary_message = 0
 ORDER BY rowid DESC
@@ -110,12 +115,13 @@ func (q *Queries) GetLastAssistantMessageBySession(ctx context.Context, sessionI
 		&i.Provider,
 		&i.IsSummaryMessage,
 		&i.Agent,
+		&i.Translation,
 	)
 	return i, err
 }
 
 const getMessage = `-- name: GetMessage :one
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent, translation
 FROM messages
 WHERE id = ? LIMIT 1
 `
@@ -135,12 +141,13 @@ func (q *Queries) GetMessage(ctx context.Context, id string) (Message, error) {
 		&i.Provider,
 		&i.IsSummaryMessage,
 		&i.Agent,
+		&i.Translation,
 	)
 	return i, err
 }
 
 const listAllUserMessages = `-- name: ListAllUserMessages :many
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent, translation
 FROM messages
 WHERE role = 'user'
 ORDER BY rowid DESC
@@ -167,6 +174,7 @@ func (q *Queries) ListAllUserMessages(ctx context.Context) ([]Message, error) {
 			&i.Provider,
 			&i.IsSummaryMessage,
 			&i.Agent,
+			&i.Translation,
 		); err != nil {
 			return nil, err
 		}
@@ -182,7 +190,7 @@ func (q *Queries) ListAllUserMessages(ctx context.Context) ([]Message, error) {
 }
 
 const listMessagesBySession = `-- name: ListMessagesBySession :many
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent, translation
 FROM messages
 WHERE session_id = ?
 ORDER BY rowid ASC
@@ -209,6 +217,7 @@ func (q *Queries) ListMessagesBySession(ctx context.Context, sessionID string) (
 			&i.Provider,
 			&i.IsSummaryMessage,
 			&i.Agent,
+			&i.Translation,
 		); err != nil {
 			return nil, err
 		}
@@ -224,7 +233,7 @@ func (q *Queries) ListMessagesBySession(ctx context.Context, sessionID string) (
 }
 
 const listMessagesBySessionBefore = `-- name: ListMessagesBySessionBefore :many
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent, translation
 FROM messages
 WHERE messages.session_id = ?1
   AND messages.rowid < (SELECT m.rowid FROM messages m
@@ -260,6 +269,7 @@ func (q *Queries) ListMessagesBySessionBefore(ctx context.Context, arg ListMessa
 			&i.Provider,
 			&i.IsSummaryMessage,
 			&i.Agent,
+			&i.Translation,
 		); err != nil {
 			return nil, err
 		}
@@ -275,7 +285,7 @@ func (q *Queries) ListMessagesBySessionBefore(ctx context.Context, arg ListMessa
 }
 
 const listMessagesBySessionSince = `-- name: ListMessagesBySessionSince :many
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent, translation
 FROM messages
 WHERE messages.session_id = ?1
   AND messages.rowid >= COALESCE(
@@ -313,6 +323,7 @@ func (q *Queries) ListMessagesBySessionSince(ctx context.Context, arg ListMessag
 			&i.Provider,
 			&i.IsSummaryMessage,
 			&i.Agent,
+			&i.Translation,
 		); err != nil {
 			return nil, err
 		}
@@ -328,7 +339,7 @@ func (q *Queries) ListMessagesBySessionSince(ctx context.Context, arg ListMessag
 }
 
 const listMessagesBySessionTail = `-- name: ListMessagesBySessionTail :many
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent, translation
 FROM messages
 WHERE session_id = ?1
 ORDER BY rowid DESC
@@ -361,6 +372,7 @@ func (q *Queries) ListMessagesBySessionTail(ctx context.Context, arg ListMessage
 			&i.Provider,
 			&i.IsSummaryMessage,
 			&i.Agent,
+			&i.Translation,
 		); err != nil {
 			return nil, err
 		}
@@ -376,7 +388,7 @@ func (q *Queries) ListMessagesBySessionTail(ctx context.Context, arg ListMessage
 }
 
 const listUserMessagesBySession = `-- name: ListUserMessagesBySession :many
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent, translation
 FROM messages
 WHERE session_id = ? AND role = 'user'
 ORDER BY rowid DESC
@@ -403,6 +415,7 @@ func (q *Queries) ListUserMessagesBySession(ctx context.Context, sessionID strin
 			&i.Provider,
 			&i.IsSummaryMessage,
 			&i.Agent,
+			&i.Translation,
 		); err != nil {
 			return nil, err
 		}
@@ -418,7 +431,7 @@ func (q *Queries) ListUserMessagesBySession(ctx context.Context, sessionID strin
 }
 
 const listUserMessagesBySessionBefore = `-- name: ListUserMessagesBySessionBefore :many
-SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent
+SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent, translation
 FROM messages
 WHERE messages.session_id = ?1
   AND messages.role = 'user'
@@ -455,6 +468,7 @@ func (q *Queries) ListUserMessagesBySessionBefore(ctx context.Context, arg ListU
 			&i.Provider,
 			&i.IsSummaryMessage,
 			&i.Agent,
+			&i.Translation,
 		); err != nil {
 			return nil, err
 		}
@@ -469,22 +483,64 @@ func (q *Queries) ListUserMessagesBySessionBefore(ctx context.Context, arg ListU
 	return items, nil
 }
 
+const setMessageTranslation = `-- name: SetMessageTranslation :one
+UPDATE messages
+SET
+    translation = ?,
+    updated_at = strftime('%s', 'now')
+WHERE id = ?
+RETURNING id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent, translation
+`
+
+type SetMessageTranslationParams struct {
+	Translation sql.NullString `json:"translation"`
+	ID          string         `json:"id"`
+}
+
+func (q *Queries) SetMessageTranslation(ctx context.Context, arg SetMessageTranslationParams) (Message, error) {
+	row := q.queryRow(ctx, q.setMessageTranslationStmt, setMessageTranslation, arg.Translation, arg.ID)
+	var i Message
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.Role,
+		&i.Parts,
+		&i.Model,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.FinishedAt,
+		&i.Provider,
+		&i.IsSummaryMessage,
+		&i.Agent,
+		&i.Translation,
+	)
+	return i, err
+}
+
 const updateMessage = `-- name: UpdateMessage :exec
 UPDATE messages
 SET
-    parts = ?,
-    finished_at = ?,
+    parts = ?1,
+    finished_at = ?2,
+    translation = COALESCE(?3, translation),
     updated_at = strftime('%s', 'now')
-WHERE id = ?
+WHERE id = ?4
 `
 
 type UpdateMessageParams struct {
-	Parts      string        `json:"parts"`
-	FinishedAt sql.NullInt64 `json:"finished_at"`
-	ID         string        `json:"id"`
+	Parts       string         `json:"parts"`
+	FinishedAt  sql.NullInt64  `json:"finished_at"`
+	Translation sql.NullString `json:"translation"`
+	ID          string         `json:"id"`
 }
 
 func (q *Queries) UpdateMessage(ctx context.Context, arg UpdateMessageParams) error {
-	_, err := q.exec(ctx, q.updateMessageStmt, updateMessage, arg.Parts, arg.FinishedAt, arg.ID)
+	_, err := q.exec(
+		ctx, q.updateMessageStmt, updateMessage,
+		arg.Parts,
+		arg.FinishedAt,
+		arg.Translation,
+		arg.ID,
+	)
 	return err
 }

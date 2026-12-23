@@ -167,6 +167,7 @@ type (
 	}
 	ActionToggleTransparentBackground struct{}
 	ActionToggleSummaryDisplay        struct{}
+	ActionToggleTranslation           struct{}
 	ActionInitializeProject           struct{}
 	ActionSummarize                   struct {
 		SessionID string

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -28,7 +29,7 @@ func TestSideQuestionItemWrapsLongQuestion(t *testing.T) {
 	sty := styles.CharmtonePantera()
 	question := strings.Repeat("这是一个很长的问题", 8)
 	item := NewPendingSideQuestionItem(&sty, question)
-	item.Complete("ok")
+	item.Complete(message.SideExchange{Question: message.BilingualText{Working: question}, Answer: message.BilingualText{Working: "ok"}})
 
 	rendered := ansi.Strip(item.Render(60))
 	for _, line := range strings.Split(rendered, "\n") {
@@ -42,10 +43,17 @@ func TestSideQuestionItemCompleteRendersMarkdownAnswer(t *testing.T) {
 
 	sty := styles.CharmtonePantera()
 	item := NewPendingSideQuestionItem(&sty, "why?")
-	item.Complete("**bold** answer")
+	item.Complete(message.SideExchange{Question: message.BilingualText{Working: "why?", Communication: "为什么？"}, Answer: message.BilingualText{Working: "**bold** answer", Communication: "回答"}})
 
 	rendered := ansi.Strip(item.Render(80))
 	require.Contains(t, rendered, "bold")
+	item.SetShowTranslation(true)
+	rendered = ansi.Strip(item.Render(80))
+	require.Contains(t, rendered, "为什么？")
+	require.Contains(t, rendered, "回答")
+	require.NotContains(t, rendered, "bold")
+	item.SetShowTranslation(false)
+	require.Contains(t, ansi.Strip(item.Render(80)), "bold")
 	require.True(t, item.Finished())
 }
 
@@ -66,7 +74,7 @@ func TestSideQuestionItemHandleKeyEventCopiesToClipboard(t *testing.T) {
 
 	sty := styles.CharmtonePantera()
 	item := NewPendingSideQuestionItem(&sty, "why?")
-	item.Complete("because")
+	item.Complete(message.SideExchange{Question: message.BilingualText{Working: "why?"}, Answer: message.BilingualText{Working: "because"}})
 
 	handled, cmd := item.HandleKeyEvent(tea.KeyPressMsg{Code: 'c', Text: "c"})
 	require.True(t, handled)

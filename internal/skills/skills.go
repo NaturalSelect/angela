@@ -289,6 +289,10 @@ func ToPromptXML(skills []*Skill) string {
 	return sb.String()
 }
 
+func IsInvocation(text string) bool {
+	return strings.HasPrefix(strings.TrimSpace(text), "<loaded_skill>")
+}
+
 // FormatInvocation generates XML for a skill when invoked as a user command.
 func (s *Skill) FormatInvocation() string {
 	var sb strings.Builder

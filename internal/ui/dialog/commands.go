@@ -80,8 +80,9 @@ type Commands struct {
 	// known yet. The model-dependent commands (thinking, variants, file
 	// picker) are gated on it rather than on the global config, so the
 	// menu offers what this session can actually do.
-	active  *workspace.ActiveAgent
-	masking config.DataMaskingPolicy
+	active             *workspace.ActiveAgent
+	masking            config.DataMaskingPolicy
+	translationEnabled bool
 
 	spinner spinner.Model
 	loading bool
@@ -107,36 +108,38 @@ var _ Dialog = (*Commands)(nil)
 // CommandsSpec is the state [NewCommands] gates and fills the palette
 // from. Each field maps to the Commands field of the same name.
 type CommandsSpec struct {
-	SessionID      string
-	HasSession     bool
-	HasTodos       bool
-	HasQueue       bool
-	InBranch       bool
-	HasParent      bool
-	InVSCode       bool
-	Active         *workspace.ActiveAgent
-	Masking        config.DataMaskingPolicy
-	CustomCommands []commands.CustomCommand
-	MCPPrompts     []commands.MCPPrompt
+	SessionID          string
+	HasSession         bool
+	HasTodos           bool
+	HasQueue           bool
+	InBranch           bool
+	HasParent          bool
+	InVSCode           bool
+	Active             *workspace.ActiveAgent
+	Masking            config.DataMaskingPolicy
+	TranslationEnabled bool
+	CustomCommands     []commands.CustomCommand
+	MCPPrompts         []commands.MCPPrompt
 }
 
 // NewCommands creates a new commands dialog.
 func NewCommands(com *common.Common, sandboxState SandboxPermissionState, spec CommandsSpec) (*Commands, error) {
 	c := &Commands{
-		com:            com,
-		sandboxState:   sandboxState,
-		selected:       SystemCommands,
-		sessionID:      spec.SessionID,
-		hasSession:     spec.HasSession,
-		hasTodos:       spec.HasTodos,
-		hasQueue:       spec.HasQueue,
-		inBranch:       spec.InBranch,
-		hasParent:      spec.HasParent,
-		inVSCode:       spec.InVSCode,
-		active:         spec.Active,
-		masking:        spec.Masking,
-		customCommands: spec.CustomCommands,
-		mcpPrompts:     spec.MCPPrompts,
+		com:                com,
+		sandboxState:       sandboxState,
+		selected:           SystemCommands,
+		sessionID:          spec.SessionID,
+		hasSession:         spec.HasSession,
+		hasTodos:           spec.HasTodos,
+		hasQueue:           spec.HasQueue,
+		inBranch:           spec.InBranch,
+		hasParent:          spec.HasParent,
+		inVSCode:           spec.InVSCode,
+		active:             spec.Active,
+		masking:            spec.Masking,
+		translationEnabled: spec.TranslationEnabled,
+		customCommands:     spec.CustomCommands,
+		mcpPrompts:         spec.MCPPrompts,
 	}
 
 	help := help.New()
@@ -729,6 +732,12 @@ func (c *Commands) defaultCommands() []*CommandItem {
 		NewCommandItem(c.com.Styles, "toggle_help", "Toggle Help", "ctrl+g", ActionToggleHelp{}),
 		NewCommandItem(c.com.Styles, "init", "Initialize Project", "", ActionInitializeProject{}),
 	)
+
+	translationLabel := "Enable Translation"
+	if c.translationEnabled {
+		translationLabel = "Disable Translation"
+	}
+	commands = append(commands, NewCommandItem(c.com.Styles, "toggle_translation", translationLabel, "", ActionToggleTranslation{}))
 
 	// Add transparent background toggle.
 	transparentLabel := "Disable Background Color"

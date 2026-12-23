@@ -544,6 +544,7 @@ it a different slot or prompt, or set `"hidden": false` to show it.
 | ID               | Slot    | What it does                                                   |
 |------------------|---------|----------------------------------------------------------------|
 | `title`          | `chore` | Names a session from its first prompt. Output is capped at 40 tokens. |
+| `translate`      | `chore` | Translates prompts and replies when [translation](../config/README.md#translation) is enabled. Reuses conversation text without a separate session or tools. |
 | `compact`        | `inherited` | Summarizes a conversation on the model of the agent it summarizes. Mode `compact`; see above. |
 | `generate-agent` | `main`  | Writes the definition for `angela agent create`.               |
 | `initialize`     | none    | Makes no model call of its own. Its prompt is injected into an ordinary session when you run `/init`. |

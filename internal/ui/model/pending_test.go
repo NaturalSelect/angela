@@ -532,6 +532,7 @@ func TestToastNotices_ReloadEndsWithItsResultToast(t *testing.T) {
 	stubBusyProbe(ws, true, false, permission.ModeManual, &workspace.ActiveAgent{})
 	ws.EXPECT().LSPGetStates().Return(nil).AnyTimes()
 	ws.EXPECT().Reload(gomock.Any()).Return("Reloaded", nil)
+	ws.EXPECT().TranslationPolicy().Return(config.TranslationPolicy{})
 	m := newHandleDialogUI(t, ws)
 	m.session = nil
 

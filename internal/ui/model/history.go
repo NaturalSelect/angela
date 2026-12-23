@@ -84,7 +84,7 @@ func (m *UI) loadPromptHistory() tea.Cmd {
 
 		texts := make([]editorText, 0, len(messages))
 		for _, msg := range messages {
-			if text := msg.Content().Text; text != "" {
+			if text := msg.TypedText(); text != "" {
 				texts = append(texts, editorText{text: text})
 			}
 			for _, sc := range msg.ShellCommands() {

@@ -89,6 +89,9 @@ type RuntimeOverrides struct {
 	EnableImageTools *bool
 	// NOTE: Set only at startup. Policy readers never wait for reload I/O.
 	DataMasking *bool
+	// TranslationEnabled overrides options.translation.enabled for this
+	// process. Access it via TranslationPolicy and SetTranslationEnabled.
+	TranslationEnabled *bool
 	// SandboxAllowDockerSocket is set by the --sandbox-allow-docker-socket
 	// flag. It grants the detected Docker/Podman daemon sockets to the
 	// sandbox, which are otherwise left out.
@@ -149,9 +152,8 @@ type ConfigStore struct {
 	trackedConfigPaths []string                // unique, normalized config file paths
 	snapshots          map[string]fileSnapshot // path -> snapshot at last capture
 
-	// configMu guards the config pointer field against concurrent
-	// readers (Config) and the writeMu-serialised swap (setConfig). It
-	// protects the pointer word only; the pointed-to Config is treated
+	// configMu guards the config pointer, maskingMode and the translation
+	// override against concurrent reads and writes. The Config is treated
 	// as immutable once published, since both reloads and typed mutators
 	// build a fresh Config rather than mutating the live one.
 	configMu    sync.RWMutex
@@ -841,6 +843,12 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		return fmt.Errorf("failed to reload config: %w", err)
 	}
 	cfg := loaded.cfg
+	// An active override still needs both languages after a reload.
+	if s.overrides.TranslationEnabled != nil {
+		if _, err := cfg.ResolveTranslationPolicy(s.overrides.TranslationEnabled); err != nil {
+			return fmt.Errorf("failed to reload config: %w", err)
+		}
+	}
 
 	// Reapply model choices made in this instance. The global config file is
 	// shared, so it may now name a model a sibling instance selected; a

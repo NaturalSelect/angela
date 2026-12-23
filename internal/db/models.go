@@ -46,6 +46,7 @@ type Message struct {
 	Provider         sql.NullString `json:"provider"`
 	IsSummaryMessage int64          `json:"is_summary_message"`
 	Agent            sql.NullString `json:"agent"`
+	Translation      sql.NullString `json:"translation"`
 }
 
 type ReadFile struct {

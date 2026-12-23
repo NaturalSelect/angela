@@ -90,10 +90,10 @@ func (mr *MockCoordinatorMockRecorder) AdoptDraft(ctx, sessionID any) *gomock.Ca
 }
 
 // AskSideQuestion mocks base method.
-func (m *MockCoordinator) AskSideQuestion(ctx context.Context, sessionID, question string) (string, error) {
+func (m *MockCoordinator) AskSideQuestion(ctx context.Context, sessionID, question string) (message.SideExchange, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "AskSideQuestion", ctx, sessionID, question)
-	ret0, _ := ret[0].(string)
+	ret0, _ := ret[0].(message.SideExchange)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -488,21 +488,6 @@ func (mr *MockCoordinatorMockRecorder) TakeQueuedPrompts(sessionID any) *gomock.
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TakeQueuedPrompts", reflect.TypeOf((*MockCoordinator)(nil).TakeQueuedPrompts), sessionID)
 }
 
-// TranslateText mocks base method.
-func (m *MockCoordinator) TranslateText(ctx context.Context, sessionID, text string) (string, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "TranslateText", ctx, sessionID, text)
-	ret0, _ := ret[0].(string)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// TranslateText indicates an expected call of TranslateText.
-func (mr *MockCoordinatorMockRecorder) TranslateText(ctx, sessionID, text any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TranslateText", reflect.TypeOf((*MockCoordinator)(nil).TranslateText), ctx, sessionID, text)
-}
-
 // UpdateModels mocks base method.
 func (m *MockCoordinator) UpdateModels(ctx context.Context) error {
 	m.ctrl.T.Helper()
@@ -515,4 +500,18 @@ func (m *MockCoordinator) UpdateModels(ctx context.Context) error {
 func (mr *MockCoordinatorMockRecorder) UpdateModels(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateModels", reflect.TypeOf((*MockCoordinator)(nil).UpdateModels), ctx)
+}
+
+// WaitForTranslations mocks base method.
+func (m *MockCoordinator) WaitForTranslations(ctx context.Context, sessionID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WaitForTranslations", ctx, sessionID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// WaitForTranslations indicates an expected call of WaitForTranslations.
+func (mr *MockCoordinatorMockRecorder) WaitForTranslations(ctx, sessionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WaitForTranslations", reflect.TypeOf((*MockCoordinator)(nil).WaitForTranslations), ctx, sessionID)
 }

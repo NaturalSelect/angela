@@ -56,21 +56,30 @@ INSERT INTO messages (
     provider,
     agent,
     is_summary_message,
+    translation,
     created_at,
     updated_at
 ) VALUES (
-    ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s', 'now'), strftime('%s', 'now')
+    ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s', 'now'), strftime('%s', 'now')
 )
 RETURNING *;
 
 -- name: UpdateMessage :exec
 UPDATE messages
 SET
-    parts = ?,
-    finished_at = ?,
+    parts = sqlc.arg(parts),
+    finished_at = sqlc.narg(finished_at),
+    translation = COALESCE(sqlc.narg(translation), translation),
     updated_at = strftime('%s', 'now')
-WHERE id = ?;
+WHERE id = sqlc.arg(id);
 
+-- name: SetMessageTranslation :one
+UPDATE messages
+SET
+    translation = ?,
+    updated_at = strftime('%s', 'now')
+WHERE id = ?
+RETURNING *;
 
 -- name: DeleteMessage :exec
 DELETE FROM messages

@@ -265,18 +265,18 @@ func TestAppWorkspace_AgentAskSideQuestion(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		t.Parallel()
 		fx := newAWFixture(t)
-		fx.coord.EXPECT().AskSideQuestion(gomock.Any(), "sess-1", "what now?").Return("here's the answer", nil)
+		fx.coord.EXPECT().AskSideQuestion(gomock.Any(), "sess-1", "what now?").Return(message.SideExchange{Answer: message.BilingualText{Working: "here's the answer"}}, nil)
 
 		got, err := fx.ws.AgentAskSideQuestion(t.Context(), "sess-1", "what now?")
 		require.NoError(t, err)
-		require.Equal(t, "here's the answer", got)
+		require.Equal(t, "here's the answer", got.Answer.Working)
 	})
 
 	t.Run("propagates coordinator error", func(t *testing.T) {
 		t.Parallel()
 		fx := newAWFixture(t)
 		boom := errors.New("side question failed")
-		fx.coord.EXPECT().AskSideQuestion(gomock.Any(), "sess-1", "what now?").Return("", boom)
+		fx.coord.EXPECT().AskSideQuestion(gomock.Any(), "sess-1", "what now?").Return(message.SideExchange{}, boom)
 
 		_, err := fx.ws.AgentAskSideQuestion(t.Context(), "sess-1", "what now?")
 		require.ErrorIs(t, err, boom)
@@ -310,30 +310,6 @@ func TestAppWorkspace_AgentGenerateCommitMessage(t *testing.T) {
 // TestAppWorkspace_AgentActive verifies the ActiveAgent -> ActiveAgent
 // field mapping, since a swapped field here would silently show the
 // wrong model or agent name in the UI.
-func TestAppWorkspace_AgentTranslateText(t *testing.T) {
-	t.Parallel()
-
-	t.Run("success", func(t *testing.T) {
-		t.Parallel()
-		fx := newAWFixture(t)
-		fx.coord.EXPECT().TranslateText(gomock.Any(), "sess-1", "Rewrite this").Return("Simpler text", nil)
-
-		got, err := fx.ws.AgentTranslateText(t.Context(), "sess-1", "Rewrite this")
-		require.NoError(t, err)
-		require.Equal(t, "Simpler text", got)
-	})
-
-	t.Run("propagates coordinator error", func(t *testing.T) {
-		t.Parallel()
-		fx := newAWFixture(t)
-		boom := errors.New("translation failed")
-		fx.coord.EXPECT().TranslateText(gomock.Any(), "sess-1", "Rewrite this").Return("", boom)
-
-		_, err := fx.ws.AgentTranslateText(t.Context(), "sess-1", "Rewrite this")
-		require.ErrorIs(t, err, boom)
-	})
-}
-
 func TestAppWorkspace_AgentActive(t *testing.T) {
 	t.Parallel()
 

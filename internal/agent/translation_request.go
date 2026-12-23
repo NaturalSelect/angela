@@ -1,0 +1,170 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"strings"
+	"time"
+
+	"charm.land/fantasy"
+	"charm.land/fantasy/schema"
+	"github.com/NaturalSelect/angela/internal/agent/prompt"
+	"github.com/NaturalSelect/angela/internal/config"
+)
+
+const translationTimeout = time.Minute
+
+type translationCall struct {
+	model     Model
+	system    string
+	prefix    string
+	history   []fantasy.Message
+	request   string
+	options   fantasy.ProviderOptions
+	maxTokens int64
+}
+
+func (c *coordinator) prepareTranslation(ctx context.Context, req translationRequest, text string) (translationCall, error) {
+	host := c.instanceFor(ctx, req.sessionID)
+	active, model, system, err := c.models().resolveInternalAgent(ctx, config.AgentTranslate, host, prompt.WithExtra(map[string]any{
+		"WorkingLanguage":       req.policy.WorkingLanguage,
+		"CommunicationLanguage": req.policy.CommunicationLanguage,
+	}))
+	if err != nil {
+		return translationCall{}, fmt.Errorf("failed to resolve the translate agent: %w", err)
+	}
+	history, request, err := c.translationPrompt(ctx, req, text, int64(model.CatwalkCfg.ContextWindow))
+	if err != nil {
+		return translationCall{}, err
+	}
+	provider, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
+	return translationCall{
+		model:     model,
+		system:    system,
+		prefix:    provider.SystemPromptPrefix,
+		history:   history,
+		request:   request,
+		options:   speedOnlyOptions(provider, model.CatwalkCfg),
+		maxTokens: maxTokensFor(active.Agent, model),
+	}, nil
+}
+
+func (call translationCall) prepareMessages(messages []fantasy.Message) []fantasy.Message {
+	applyCacheBreakpoints(messages, call.model)
+	return prependSystemPromptPrefix(messages, call.prefix)
+}
+
+func (c *coordinator) chargeTranslation(ctx context.Context, id string, model Model, usage fantasy.Usage, override *float64) {
+	if id == "" {
+		return
+	}
+	cost := model.billedCost(model.usageCost(usage), override)
+	if cost != 0 {
+		if err := c.sessions.AddCost(context.WithoutCancel(ctx), id, cost); err != nil {
+			slog.Warn("Failed to record translation cost", "session_id", id, "error", err)
+		}
+	}
+}
+
+func (c *coordinator) translateText(ctx context.Context, req translationRequest, text string) (string, error) {
+	if strings.TrimSpace(text) == "" {
+		return "", errors.New("no text to translate")
+	}
+	ctx, cancel := context.WithTimeout(withModelSession(ctx, req.sessionID), translationTimeout)
+	defer cancel()
+	call, err := c.prepareTranslation(ctx, req, text)
+	if err != nil {
+		return "", err
+	}
+	translator := fantasy.NewAgent(call.model.Model, fantasy.WithSystemPrompt(call.system),
+		fantasy.WithMaxOutputTokens(call.maxTokens), fantasy.WithUserAgent(userAgent), fantasy.WithStreamIdleTimeout(streamIdleTimeout))
+	resp, err := translator.Stream(ctx, fantasy.AgentStreamCall{
+		Prompt:          call.request,
+		Messages:        call.history,
+		Headers:         sessionHeaders(req.sessionID),
+		ProviderOptions: call.options,
+		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (context.Context, fantasy.PrepareStepResult, error) {
+			return callCtx, fantasy.PrepareStepResult{Messages: call.prepareMessages(opts.Messages)}, nil
+		},
+	})
+	if resp != nil {
+		c.chargeTranslation(ctx, req.sessionID, call.model, resp.TotalUsage, addOpenrouterCosts(nil, resp.Steps))
+	}
+	if err != nil {
+		return "", err
+	}
+	if OutputTruncated(resp) {
+		return "", errors.New("translation was truncated")
+	}
+	translation := strings.TrimSpace(resp.Response.Content.Text())
+	if translation == "" {
+		return "", errors.New("translation returned an empty message")
+	}
+	return translation, nil
+}
+
+type translatedFields struct {
+	Translations []string `json:"translations" description:"One translation per input string in the same order"`
+}
+
+func (c *coordinator) translateTexts(ctx context.Context, req translationRequest, texts []string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(withModelSession(ctx, req.sessionID), translationTimeout)
+	defer cancel()
+	input, err := json.Marshal(texts)
+	if err != nil {
+		return nil, err
+	}
+	call, err := c.prepareTranslation(ctx, req, string(input))
+	if err != nil {
+		return nil, err
+	}
+	messages := append([]fantasy.Message{fantasy.NewSystemMessage(call.system)}, call.history...)
+	messages = append(messages, fantasy.NewUserMessage("Translate each JSON array entry independently. Return a translations array in the same order.\n"+call.request))
+	obj := fantasy.ObjectCall{
+		Prompt:          call.prepareMessages(messages),
+		Schema:          schema.Generate(reflect.TypeOf(translatedFields{})),
+		SchemaName:      "translation",
+		Headers:         sessionHeaders(req.sessionID),
+		UserAgent:       userAgent,
+		ProviderOptions: call.options,
+	}
+	if call.maxTokens > 0 {
+		obj.MaxOutputTokens = &call.maxTokens
+	}
+	resp, err := generateObjectWithDeadline(ctx, call.model.Model, obj)
+	if resp != nil {
+		c.chargeTranslation(ctx, req.sessionID, call.model, resp.Usage, openrouterCost(resp.ProviderMetadata))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if resp.FinishReason == fantasy.FinishReasonLength {
+		return nil, errors.New("translation was truncated")
+	}
+	return decodeTranslations(resp.Object, len(texts))
+}
+
+func decodeTranslations(object any, count int) ([]string, error) {
+	raw, err := json.Marshal(object)
+	if err != nil {
+		return nil, err
+	}
+	var fields translatedFields
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	if len(fields.Translations) != count {
+		return nil, fmt.Errorf("expected %d translations, got %d", count, len(fields.Translations))
+	}
+	for i, value := range fields.Translations {
+		fields.Translations[i] = strings.TrimSpace(value)
+		if fields.Translations[i] == "" {
+			return nil, errors.New("translation returned an empty field")
+		}
+	}
+	return fields.Translations, nil
+}

@@ -189,6 +189,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.requestMaskingsStmt, err = db.PrepareContext(ctx, requestMaskings); err != nil {
 		return nil, fmt.Errorf("error preparing query RequestMaskings: %w", err)
 	}
+	if q.saveSessionStepStmt, err = db.PrepareContext(ctx, saveSessionStep); err != nil {
+		return nil, fmt.Errorf("error preparing query SaveSessionStep: %w", err)
+	}
+	if q.setMessageTranslationStmt, err = db.PrepareContext(ctx, setMessageTranslation); err != nil {
+		return nil, fmt.Errorf("error preparing query SetMessageTranslation: %w", err)
+	}
 	if q.updateMessageStmt, err = db.PrepareContext(ctx, updateMessage); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateMessage: %w", err)
 	}
@@ -484,6 +490,16 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing requestMaskingsStmt: %w", cerr)
 		}
 	}
+	if q.saveSessionStepStmt != nil {
+		if cerr := q.saveSessionStepStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing saveSessionStepStmt: %w", cerr)
+		}
+	}
+	if q.setMessageTranslationStmt != nil {
+		if cerr := q.setMessageTranslationStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setMessageTranslationStmt: %w", cerr)
+		}
+	}
 	if q.updateMessageStmt != nil {
 		if cerr := q.updateMessageStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing updateMessageStmt: %w", cerr)
@@ -603,6 +619,8 @@ type Queries struct {
 	recordFileReadStmt                   *sql.Stmt
 	renameSessionStmt                    *sql.Stmt
 	requestMaskingsStmt                  *sql.Stmt
+	saveSessionStepStmt                  *sql.Stmt
+	setMessageTranslationStmt            *sql.Stmt
 	updateMessageStmt                    *sql.Stmt
 	updateSessionStmt                    *sql.Stmt
 	updateSessionActiveAgentStmt         *sql.Stmt
@@ -669,6 +687,8 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		recordFileReadStmt:                   q.recordFileReadStmt,
 		renameSessionStmt:                    q.renameSessionStmt,
 		requestMaskingsStmt:                  q.requestMaskingsStmt,
+		saveSessionStepStmt:                  q.saveSessionStepStmt,
+		setMessageTranslationStmt:            q.setMessageTranslationStmt,
 		updateMessageStmt:                    q.updateMessageStmt,
 		updateSessionStmt:                    q.updateSessionStmt,
 		updateSessionActiveAgentStmt:         q.updateSessionActiveAgentStmt,

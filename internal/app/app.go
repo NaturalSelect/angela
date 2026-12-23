@@ -409,7 +409,7 @@ type SpinnerFunc func(ctx context.Context, cancel context.CancelFunc) Spinner
 // text of the run's final response. A run that was cancelled, or that ended
 // without a result, is an error, so a caller never mistakes it for a run
 // that completed with nothing to say.
-func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt, largeModel, smallModel string, newSpinner SpinnerFunc, continueSessionID string, useLast bool) (string, error) {
+func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt, largeModel, smallModel string, newSpinner SpinnerFunc, continueSessionID string, useLast bool, attachments ...message.Attachment) (string, error) {
 	slog.Info("Running in non-interactive mode")
 
 	// Re-initialize the coder agent without interactive-only tools.
@@ -497,22 +497,23 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	app.ReportCurrentSession(sess.ID)
 
 	messageEvents := app.Messages.Subscribe(ctx)
-	done := app.AgentCoordinator.Submit(ctx, nil, sess.ID, prompt)
+	if app.config.TranslationPolicy().Enabled {
+		tail, err := app.Messages.ListTail(ctx, sess.ID, 1)
+		if err != nil {
+			return "", err
+		}
+		out := translatedRunOutput{output: output, warnings: os.Stderr, messages: app.Messages, sessionID: sess.ID}
+		if len(tail.Messages) > 0 {
+			out.after = tail.Messages[0].ID
+		}
+		done := app.AgentCoordinator.Submit(ctx, nil, sess.ID, prompt, attachments...)
+		return out.stream(ctx, app.AgentCoordinator, messageEvents, done, stopSpinner, progress && stderrTTY)
+	}
+	done := app.AgentCoordinator.Submit(ctx, nil, sess.ID, prompt, attachments...)
 	return streamRunOutput(ctx, output, sess.ID, messageEvents, done, stopSpinner, progress && stderrTTY)
 }
 
 func streamRunOutput(ctx context.Context, output io.Writer, sessionID string, messageEvents <-chan pubsub.Event[message.Message], done <-chan agent.RunResult, stopSpinner func(), progress bool) (final string, err error) {
-	write := func(text string) error {
-		n, err := fmt.Fprint(output, text)
-		if err == nil && n != len(text) {
-			err = io.ErrShortWrite
-		}
-		if err != nil {
-			return fmt.Errorf("failed to write run output: %w", err)
-		}
-		return nil
-	}
-
 	previous := make(map[string]string)
 	var printed bool
 	writeSnapshot := func(id, content string) error {
@@ -530,7 +531,7 @@ func streamRunOutput(ctx context.Context, output io.Writer, sessionID string, me
 			return nil
 		}
 		printed = true
-		return write(part)
+		return writeRunOutput(output, part)
 	}
 
 	defer func() {
@@ -540,7 +541,7 @@ func streamRunOutput(ctx context.Context, output io.Writer, sessionID string, me
 
 		// Always print a newline at the end. If output is a TTY this will
 		// prevent the prompt from overwriting the last line of output.
-		if writeErr := write("\n"); err == nil && writeErr != nil {
+		if writeErr := writeRunOutput(output, "\n"); err == nil && writeErr != nil {
 			final, err = "", writeErr
 		}
 	}()

@@ -301,11 +301,11 @@ func toolResultsForCalls(m message.Message, results map[string][]fantasy.ToolRes
 	}, true
 }
 
-func (a *sessionAgent) getSessionMessages(ctx context.Context, session session.Session) ([]message.Message, error) {
+func getSessionMessages(ctx context.Context, messages message.Service, session session.Session) ([]message.Message, error) {
 	// NOTE: Reading from the adopted summary on skips everything the model
 	// no longer sees. Without a summary, or with one that is gone, the
 	// whole session comes back.
-	msgs, err := a.messages.ListSince(ctx, session.ID, session.SummaryMessageID)
+	msgs, err := messages.ListSince(ctx, session.ID, session.SummaryMessageID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list messages: %w", err)
 	}

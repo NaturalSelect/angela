@@ -80,8 +80,18 @@ func (r Request) Resolved() bool {
 	}
 }
 
-// Validate checks that a Request has valid fields. For multiple
-// questions, ConfirmTitle and ConfirmDescription are required.
+func (r Request) WithDefaults() Request {
+	if len(r.Questions) >= 2 {
+		if r.ConfirmTitle == "" {
+			r.ConfirmTitle = "Ready to go?"
+		}
+		if r.ConfirmDescription == "" {
+			r.ConfirmDescription = "Review your answers above and confirm."
+		}
+	}
+	return r
+}
+
 func (r Request) Validate() error {
 	if len(r.Questions) == 0 {
 		return fmt.Errorf("at least one question is required")
@@ -243,15 +253,7 @@ func (s *questionService) Ask(ctx context.Context, req Request) ([]Answer, error
 		}
 	}
 
-	// Apply defaults for multi-question confirm fields.
-	if len(req.Questions) >= 2 {
-		if req.ConfirmTitle == "" {
-			req.ConfirmTitle = "Ready to go?"
-		}
-		if req.ConfirmDescription == "" {
-			req.ConfirmDescription = "Review your answers above and confirm."
-		}
-	}
+	req = req.WithDefaults()
 
 	if err := req.Validate(); err != nil {
 		return nil, err

@@ -377,9 +377,10 @@ func TestUndoPopsAttachmentsWithTheText(t *testing.T) {
 
 	f.userMessage(t, sessionID, "first turn")
 	_, err := f.messages.Create(ctx, sessionID, message.CreateMessageParams{
-		Role: message.User,
+		Role:        message.User,
+		Translation: "look at these",
 		Parts: []message.ContentPart{
-			message.TextContent{Text: "look at these"},
+			message.TextContent{Text: "working language"},
 			message.BinaryContent{Path: "/work/notes.txt", MIMEType: "text/plain", Data: []byte("notes")},
 			message.BinaryContent{Path: "paste_1.png", MIMEType: "image/png", Data: []byte{0x89, 0x50}},
 		},

@@ -47,7 +47,9 @@ const (
 	// SessionTitle name the branch itself. Published after the rendezvous
 	// has been cleared so a subscriber re-probing branch status sees it as
 	// ended.
-	TypeBranchEnded Type = "branch_ended"
+	TypeBranchEnded       Type = "branch_ended"
+	TypeTranslationFailed Type = "translation_failed"
+	TypeConfigReloaded    Type = "config_reloaded"
 )
 
 // Notification represents a domain event published by the agent.

@@ -53,7 +53,8 @@ type AddSessionUsageParams struct {
 }
 
 func (q *Queries) AddSessionUsage(ctx context.Context, arg AddSessionUsageParams) (int64, error) {
-	result, err := q.exec(ctx, q.addSessionUsageStmt, addSessionUsage,
+	result, err := q.exec(
+		ctx, q.addSessionUsageStmt, addSessionUsage,
 		arg.Cost,
 		arg.CacheReadTokens,
 		arg.CacheCreationTokens,
@@ -130,7 +131,8 @@ type CreateSessionParams struct {
 }
 
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error) {
-	row := q.queryRow(ctx, q.createSessionStmt, createSession,
+	row := q.queryRow(
+		ctx, q.createSessionStmt, createSession,
 		arg.ID,
 		arg.ParentSessionID,
 		arg.Title,
@@ -570,6 +572,82 @@ func (q *Queries) RenameSession(ctx context.Context, arg RenameSessionParams) (i
 	return result.RowsAffected()
 }
 
+const saveSessionStep = `-- name: SaveSessionStep :one
+UPDATE sessions
+SET
+    prompt_tokens = ?,
+    completion_tokens = ?,
+    summary_message_id = COALESCE(?, summary_message_id),
+    cost = cost + ?,
+    gen_output_tokens = gen_output_tokens + ?,
+    gen_duration_ms = gen_duration_ms + ?,
+    ttft_total_ms = ttft_total_ms + ?,
+    ttft_step_count = ttft_step_count + ?,
+    cache_read_tokens = cache_read_tokens + ?,
+    cache_creation_tokens = cache_creation_tokens + ?,
+    uncached_input_tokens = uncached_input_tokens + ?
+WHERE id = ?
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count
+`
+
+type SaveSessionStepParams struct {
+	PromptTokens        int64          `json:"prompt_tokens"`
+	CompletionTokens    int64          `json:"completion_tokens"`
+	SummaryMessageID    sql.NullString `json:"summary_message_id"`
+	Cost                float64        `json:"cost"`
+	GenOutputTokens     int64          `json:"gen_output_tokens"`
+	GenDurationMs       int64          `json:"gen_duration_ms"`
+	TtftTotalMs         int64          `json:"ttft_total_ms"`
+	TtftStepCount       int64          `json:"ttft_step_count"`
+	CacheReadTokens     int64          `json:"cache_read_tokens"`
+	CacheCreationTokens int64          `json:"cache_creation_tokens"`
+	UncachedInputTokens int64          `json:"uncached_input_tokens"`
+	ID                  string         `json:"id"`
+}
+
+func (q *Queries) SaveSessionStep(ctx context.Context, arg SaveSessionStepParams) (Session, error) {
+	row := q.queryRow(
+		ctx, q.saveSessionStepStmt, saveSessionStep,
+		arg.PromptTokens,
+		arg.CompletionTokens,
+		arg.SummaryMessageID,
+		arg.Cost,
+		arg.GenOutputTokens,
+		arg.GenDurationMs,
+		arg.TtftTotalMs,
+		arg.TtftStepCount,
+		arg.CacheReadTokens,
+		arg.CacheCreationTokens,
+		arg.UncachedInputTokens,
+		arg.ID,
+	)
+	var i Session
+	err := row.Scan(
+		&i.ID,
+		&i.ParentSessionID,
+		&i.Title,
+		&i.MessageCount,
+		&i.PromptTokens,
+		&i.CompletionTokens,
+		&i.Cost,
+		&i.UpdatedAt,
+		&i.CreatedAt,
+		&i.SummaryMessageID,
+		&i.Todos,
+		&i.Agent,
+		&i.ActiveAgent,
+		&i.GenOutputTokens,
+		&i.GenDurationMs,
+		&i.CacheReadTokens,
+		&i.CacheCreationTokens,
+		&i.UncachedInputTokens,
+		&i.BaseMessageID,
+		&i.TtftTotalMs,
+		&i.TtftStepCount,
+	)
+	return i, err
+}
+
 const updateSession = `-- name: UpdateSession :one
 UPDATE sessions
 SET
@@ -610,7 +688,8 @@ type UpdateSessionParams struct {
 }
 
 func (q *Queries) UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error) {
-	row := q.queryRow(ctx, q.updateSessionStmt, updateSession,
+	row := q.queryRow(
+		ctx, q.updateSessionStmt, updateSession,
 		arg.Title,
 		arg.PromptTokens,
 		arg.CompletionTokens,
@@ -697,7 +776,8 @@ type UpdateSessionTitleAndUsageParams struct {
 }
 
 func (q *Queries) UpdateSessionTitleAndUsage(ctx context.Context, arg UpdateSessionTitleAndUsageParams) error {
-	_, err := q.exec(ctx, q.updateSessionTitleAndUsageStmt, updateSessionTitleAndUsage,
+	_, err := q.exec(
+		ctx, q.updateSessionTitleAndUsageStmt, updateSessionTitleAndUsage,
 		arg.Title,
 		arg.PromptTokens,
 		arg.CompletionTokens,

@@ -252,6 +252,15 @@ Code's plain status word omits.
   compresses itself to a minimal signal. Consistent with this design
   language; no change needed.
 
+### Translation display
+
+Show only one language per message. Keep the same item while a reply streams
+in the working language and when the translation replaces it. Switching the
+process-wide translation toggle changes both prompts and replies, including
+completed questions and side questions. Copy the visible text. When no second
+version exists, leave the original visible. Do not translate thinking or tool
+output. Show the active language pair in the editor footer only when it fits.
+
 ## 4. Unified interaction model
 
 Every collapsible component shares **one** expand/collapse mechanism — no

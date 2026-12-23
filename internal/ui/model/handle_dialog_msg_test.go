@@ -293,7 +293,7 @@ func TestHandleDialogMsg_ActionAskSideQuestion_DispatchesAndAnswers(t *testing.T
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().AgentAskSideQuestion(gomock.Any(), "current", "what now?").Return("the answer", nil)
+	ws.EXPECT().AgentAskSideQuestion(gomock.Any(), "current", "what now?").Return(message.SideExchange{Answer: message.BilingualText{Working: "the answer"}}, nil)
 
 	m := newHandleDialogUI(t, ws)
 
@@ -303,7 +303,7 @@ func TestHandleDialogMsg_ActionAskSideQuestion_DispatchesAndAnswers(t *testing.T
 
 	answered := drainForSideQuestionAnswered(t, cmd)
 	require.NoError(t, answered.err)
-	require.Equal(t, "the answer", answered.answer)
+	require.Equal(t, "the answer", answered.exchange.Answer.Working)
 
 	item, ok := m.chat.MessageItem(answered.pendingID).(*chat.SideQuestionItem)
 	require.True(t, ok, "handleDialogMsg must append a pending *chat.SideQuestionItem for the question")
@@ -610,7 +610,8 @@ func TestHandleDialogMsg_ActionImportReport_ImportsAnExportedFile(t *testing.T) 
 		func(_ context.Context, _ string, report agenttools.Report) (agenttools.ImportResult, error) {
 			got = report
 			return agenttools.ImportResult{Report: agenttools.Report{ID: report.ID}}, nil
-		})
+		},
+	)
 
 	m := newHandleDialogUI(t, ws)
 	m.session = &session.Session{ID: "s1"}
@@ -653,7 +654,8 @@ func TestHandleDialogMsg_ActionImportReport_ReadsARelativePathFromTheWorkingDire
 		func(_ context.Context, _ string, report agenttools.Report) (agenttools.ImportResult, error) {
 			got = report
 			return agenttools.ImportResult{Report: agenttools.Report{ID: "rpt_5e6f7a8b"}}, nil
-		})
+		},
+	)
 
 	m := newHandleDialogUI(t, ws)
 	m.session = &session.Session{ID: "s1"}
@@ -1262,6 +1264,40 @@ func TestHandleDialogMsg_ActionToggleTransparentBackground(t *testing.T) {
 	msg := cmd().(transparentToggledMsg)
 	require.True(t, msg.on)
 	require.False(t, m.dialog.HasDialogs())
+}
+
+func TestHandleDialogMsg_ActionToggleTranslation(t *testing.T) {
+	t.Parallel()
+	for _, show := range []bool{true, false} {
+		m, ws := newMockBusyUI(t)
+		warmCaches(m, false)
+		m.dialog.OpenDialog(commandsPassThroughDialog{})
+		m.chat.SetShowTranslation(!show)
+		ws.EXPECT().SetTranslationEnabled(show).Return(nil)
+
+		cmd := m.handleDialogMsg(dialog.ActionToggleTranslation{})
+		require.False(t, m.dialog.HasDialogs())
+		require.NotNil(t, cmd)
+		result := cmd()
+		require.Equal(t, translationToggledMsg{}, result)
+		ws.EXPECT().TranslationPolicy().Return(config.TranslationPolicy{Enabled: show})
+		require.Equal(t, !show, m.chat.ShowTranslation(), "only Update may change the chat")
+		m.Update(result)
+		require.Equal(t, show, m.chat.ShowTranslation())
+	}
+}
+
+func TestHandleDialogMsg_TranslationRejected(t *testing.T) {
+	t.Parallel()
+	ws := NewMockWorkspace(gomock.NewController(t))
+	m := newHandleDialogUI(t, ws)
+	failure := errors.New("translation languages required")
+	ws.EXPECT().SetTranslationEnabled(true).Return(failure)
+
+	cmd := m.handleDialogMsg(dialog.ActionToggleTranslation{})
+	require.NotNil(t, cmd)
+	require.Equal(t, util.NewErrorMsg(failure), cmd())
+	require.False(t, m.chat.ShowTranslation())
 }
 
 func TestHandleDialogMsg_ActionToggleSummaryDisplay(t *testing.T) {

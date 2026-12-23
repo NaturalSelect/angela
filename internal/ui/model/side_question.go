@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/NaturalSelect/angela/internal/commands"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
@@ -17,8 +18,7 @@ import (
 type sideQuestionAnsweredMsg struct {
 	pendingID string
 	sessionID string
-	question  string
-	answer    string
+	exchange  message.SideExchange
 	err       error
 }
 
@@ -45,8 +45,8 @@ func (m *UI) askSideQuestion(sessionID, question string) tea.Cmd {
 
 	pendingID := pendingItem.ID()
 	cmds = append(cmds, func() tea.Msg {
-		answer, err := m.com.Workspace.AgentAskSideQuestion(context.Background(), sessionID, question)
-		return sideQuestionAnsweredMsg{pendingID: pendingID, sessionID: sessionID, question: question, answer: answer, err: err}
+		exchange, err := m.com.Workspace.AgentAskSideQuestion(context.Background(), sessionID, question)
+		return sideQuestionAnsweredMsg{pendingID: pendingID, sessionID: sessionID, exchange: exchange, err: err}
 	})
 
 	return tea.Batch(cmds...)
@@ -81,7 +81,7 @@ func (m *UI) handleSideQuestionAnswered(msg sideQuestionAnsweredMsg) []tea.Cmd {
 			if msg.err != nil {
 				sq.Fail(msg.err)
 			} else {
-				sq.Complete(msg.answer)
+				sq.Complete(msg.exchange)
 			}
 			if m.chat.Follow() {
 				if cmd := m.chat.ScrollToBottomAndAnimate(); cmd != nil {
@@ -97,8 +97,8 @@ func (m *UI) handleSideQuestionAnswered(msg sideQuestionAnsweredMsg) []tea.Cmd {
 			return cmds
 		}
 		if m.hasSession() && m.session.ID == msg.sessionID {
-			item := chat.NewPendingSideQuestionItem(m.com.Styles, msg.question)
-			item.Complete(msg.answer)
+			item := chat.NewPendingSideQuestionItem(m.com.Styles, msg.exchange.Question.Working)
+			item.Complete(msg.exchange)
 			m.chat.AppendMessages(item)
 			if cmd := m.chat.ScrollToBottomAndAnimate(); cmd != nil {
 				cmds = append(cmds, cmd)

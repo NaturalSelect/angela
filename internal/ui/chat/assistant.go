@@ -215,7 +215,8 @@ type AssistantMessageItem struct {
 	thinkingBoxHeight int // Tracks the rendered thinking box height for click detection.
 
 	// NOTE: The zero value shows the body, which non-chat consumers want.
-	summaryFolded bool
+	summaryFolded   bool
+	showTranslation bool
 
 	// NOTE: Set for a summary whose run is gone before it finished; it will never stream again.
 	summaryInterrupted bool
@@ -349,6 +350,20 @@ func (a *AssistantMessageItem) Message() *message.Message {
 	return a.message
 }
 
+// SetShowTranslation implements [TranslationShowable]. The content and
+// prefix caches both key on the displayed text, leaving thinking intact.
+func (a *AssistantMessageItem) SetShowTranslation(show bool) {
+	if a.showTranslation == show {
+		return
+	}
+	a.showTranslation = show
+	a.Bump()
+}
+
+func (a *AssistantMessageItem) displayText() string {
+	return a.message.DisplayText(a.showTranslation)
+}
+
 // RawRender implements [MessageItem].
 func (a *AssistantMessageItem) RawRender(width int) string {
 	cappedWidth := cappedMessageWidth(width)
@@ -467,7 +482,7 @@ func (a *AssistantMessageItem) compositionKey() uint64 {
 func (a *AssistantMessageItem) renderMessageContent(width int) (string, int) {
 	var messageParts []string
 	thinking := strings.TrimSpace(a.message.ReasoningContent().Thinking)
-	content := strings.TrimSpace(a.message.Content().Text)
+	content := strings.TrimSpace(a.displayText())
 
 	a.contentTop = 0
 	if thinking != "" {
@@ -562,7 +577,7 @@ func (a *AssistantMessageItem) thinkingHashIncremental(thinking string) uint64 {
 // contentKey returns the (srcHash, extra) cache key components for the
 // main content section.
 func (a *AssistantMessageItem) contentKey() (uint64, uint64) {
-	return fnv64(a.message.Content().Text), uint64(a.reply.copied)
+	return fnv64(a.displayText()), uint64(a.reply.copied)
 }
 
 // errorKey returns the (srcHash, extra) cache key components for the
@@ -604,7 +619,7 @@ func (a *AssistantMessageItem) cachedContent(width int) string {
 	if a.contentSec.hit(width, srcHash, extra) {
 		return a.contentSec.out
 	}
-	out := a.renderMarkdown(a.message.Content().Text, width)
+	out := a.renderMarkdown(a.displayText(), width)
 	a.contentSec.store(width, srcHash, extra, out, 0)
 	return out
 }
@@ -771,7 +786,7 @@ func (a *AssistantMessageItem) isSpinning() bool {
 	}
 	isThinking := a.message.IsThinking()
 	isFinished := a.message.IsFinished()
-	hasContent := strings.TrimSpace(a.message.Content().Text) != ""
+	hasContent := strings.TrimSpace(a.displayText()) != ""
 	hasToolCalls := len(a.message.ToolCalls()) > 0
 	return (isThinking || !isFinished) && !hasContent && !hasToolCalls
 }
@@ -961,7 +976,7 @@ func (a *AssistantMessageItem) ExpireCodeBlockCopied(seq int) {
 func (a *AssistantMessageItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
 	k := key.String()
 	if k == "c" || k == "y" {
-		text := a.message.Content().Text
+		text := a.displayText()
 		return true, common.CopyToClipboard(text, "Message copied to clipboard")
 	}
 	if len(k) == 1 && k[0] >= '1' && k[0] <= '9' {

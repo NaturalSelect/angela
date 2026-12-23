@@ -29,6 +29,7 @@ var ErrCursorNotFound = errors.New("page cursor is not a message of the session"
 type CreateMessageParams struct {
 	Role             MessageRole
 	Parts            []ContentPart
+	Translation      string
 	Model            string
 	Provider         string
 	Agent            string
@@ -59,6 +60,9 @@ type Service interface {
 	// must not be announced.
 	CreateUnpublished(ctx context.Context, sessionID string, params CreateMessageParams) (Message, error)
 	Update(ctx context.Context, message Message) error
+	// SetTranslation synchronously stores the user-facing text and publishes
+	// the updated message. An empty translation clears it.
+	SetTranslation(ctx context.Context, id, translation string) error
 	Get(ctx context.Context, id string) (Message, error)
 	List(ctx context.Context, sessionID string) ([]Message, error)
 
@@ -325,6 +329,7 @@ func (s *service) insert(ctx context.Context, sessionID string, params CreateMes
 		SessionID:        sessionID,
 		Role:             string(params.Role),
 		Parts:            string(partsJSON),
+		Translation:      sql.NullString{String: params.Translation, Valid: params.Translation != ""},
 		Model:            sql.NullString{String: string(params.Model), Valid: true},
 		Provider:         sql.NullString{String: params.Provider, Valid: params.Provider != ""},
 		Agent:            sql.NullString{String: params.Agent, Valid: params.Agent != ""},
@@ -366,6 +371,7 @@ func (s *service) ForkSession(ctx context.Context, srcSessionID, dstSessionID, s
 			SessionID:        dstSessionID,
 			Role:             row.Role,
 			Parts:            row.Parts,
+			Translation:      row.Translation,
 			Model:            row.Model,
 			Provider:         row.Provider,
 			Agent:            row.Agent,
@@ -415,34 +421,25 @@ func (s *service) DeleteFrom(ctx context.Context, sessionID, fromMessageID strin
 	return len(toDelete), nil
 }
 
+// Pending state is shared by stream updates and translation writes. The
+// caller must hold s.mu.
+func (s *service) pendingLocked(id string) *pendingState {
+	p := s.pending[id]
+	if p == nil {
+		p = &pendingState{}
+		s.pending[id] = p
+	}
+	return p
+}
+
 // Update accepts a new state for a message and either flushes
 // synchronously (terminal updates, debounce <= 0) or buffers it until
 // the next debounce tick. See [Service] for the contract.
 func (s *service) Update(ctx context.Context, msg Message) error {
 	cloned := msg.Clone()
 
-	// Zero or negative debounce: flush every update synchronously. This
-	// preserves the pre-coalescing behaviour for tests and any caller
-	// that explicitly opted out via [WithDebounce].
-	if s.debounce <= 0 {
-		s.mu.Lock()
-		p, ok := s.pending[msg.ID]
-		if !ok {
-			p = &pendingState{}
-			s.pending[msg.ID] = p
-		}
-		p.latest = cloned
-		p.dirty = true
-		s.mu.Unlock()
-		return s.flushOne(ctx, msg.ID, true)
-	}
-
 	s.mu.Lock()
-	p, ok := s.pending[msg.ID]
-	if !ok {
-		p = &pendingState{}
-		s.pending[msg.ID] = p
-	}
+	p := s.pendingLocked(msg.ID)
 	p.latest = cloned
 	p.dirty = true
 
@@ -450,9 +447,7 @@ func (s *service) Update(ctx context.Context, msg Message) error {
 	if p.hasFlushed {
 		prev = &p.lastFlushed
 	}
-	terminal := shouldFlushNow(prev, &cloned)
-
-	if terminal {
+	if s.debounce <= 0 || shouldFlushNow(prev, &cloned) {
 		if p.timer != nil {
 			p.timer.Stop()
 			p.timer = nil
@@ -461,19 +456,70 @@ func (s *service) Update(ctx context.Context, msg Message) error {
 		return s.flushOne(ctx, msg.ID, true)
 	}
 
-	// Debounce: schedule a single flush per pending state. If a flush
-	// is already running we let it finish; the trailing dirty bit will
-	// be picked up by the next Update or by Flush.
+	s.scheduleFlushLocked(msg.ID, p)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *service) scheduleFlushLocked(id string, p *pendingState) {
 	if p.timer == nil && !p.flushing {
-		id := msg.ID
 		p.timer = time.AfterFunc(s.debounce, func() {
 			// Detached from caller ctx so a cancelled stream context
 			// does not strand the buffered write.
 			_ = s.flushOne(context.Background(), id, false)
 		})
 	}
+}
+
+func (s *service) SetTranslation(ctx context.Context, id, translation string) error {
+	// Claim the same per-message writer through publication. Drain buffered
+	// content first and recheck, since an Update can race with Flush.
+	var p *pendingState
+	for {
+		s.mu.Lock()
+		p = s.pendingLocked(id)
+		if !p.dirty && !p.flushing {
+			p.flushing = true
+			s.mu.Unlock()
+			break
+		}
+		s.mu.Unlock()
+		if err := s.Flush(ctx, id); err != nil {
+			return err
+		}
+	}
+
+	var msg Message
+	row, err := s.q.SetMessageTranslation(ctx, db.SetMessageTranslationParams{
+		ID:          id,
+		Translation: sql.NullString{String: translation, Valid: translation != ""},
+	})
+	if err == nil {
+		msg, err = s.fromDBItem(row)
+	}
+	if err == nil {
+		s.publishSnapshot(ctx, pubsub.UpdatedEvent, msg.Clone(), true)
+	}
+
+	s.mu.Lock()
+	p.flushing = false
+	if err == nil {
+		p.lastFlushed = msg
+		p.hasFlushed = true
+		// Merge into any delta that arrived while SQL was in flight.
+		if p.dirty {
+			p.latest.Translation = translation
+		} else {
+			p.latest = msg
+		}
+	}
+	if p.dirty {
+		s.scheduleFlushLocked(id, p)
+	} else if !p.hasFlushed && s.pending[id] == p {
+		delete(s.pending, id)
+	}
 	s.mu.Unlock()
-	return nil
+	return err
 }
 
 // Flush implements [Service.Flush].
@@ -529,6 +575,9 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 				return nil
 			}
 			s.mu.Unlock()
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			// Brief yield; in-flight write should land in <1ms typical.
 			time.Sleep(time.Millisecond)
 			continue
@@ -541,6 +590,11 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 		if p.timer != nil {
 			p.timer.Stop()
 			p.timer = nil
+		}
+		// A stream can still hold a copy from before SetTranslation. Mirror
+		// SQL's COALESCE in the event, never inheriting a failed write.
+		if p.latest.Translation == "" {
+			p.latest.Translation = p.lastFlushed.Translation
 		}
 		snap := p.latest
 		// Decide whether this snapshot represents a terminal event
@@ -612,9 +666,10 @@ func (s *service) write(ctx context.Context, msg Message) error {
 		finishedAt.Valid = true
 	}
 	if err := s.q.UpdateMessage(ctx, db.UpdateMessageParams{
-		ID:         msg.ID,
-		Parts:      string(parts),
-		FinishedAt: finishedAt,
+		ID:          msg.ID,
+		Parts:       string(parts),
+		Translation: sql.NullString{String: msg.Translation, Valid: msg.Translation != ""},
+		FinishedAt:  finishedAt,
 	}); err != nil {
 		return err
 	}
@@ -948,6 +1003,7 @@ func (s *service) fromDBItem(item db.Message) (Message, error) {
 		SessionID:        item.SessionID,
 		Role:             MessageRole(item.Role),
 		Parts:            parts,
+		Translation:      item.Translation.String,
 		Model:            item.Model.String,
 		Provider:         item.Provider.String,
 		Agent:            item.Agent.String,

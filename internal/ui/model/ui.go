@@ -279,7 +279,8 @@ type UI struct {
 	completionPopup
 
 	// Chat components
-	chat *Chat
+	chat        *Chat
+	translation config.TranslationPolicy
 
 	// onboarding state
 	onboarding struct {
@@ -500,13 +501,22 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		showSummary = *com.ShowSummary
 	}
 	ui.chat.SetSummaryFolded(!showSummary)
+	ui.syncTranslationPolicy()
 
 	return ui
+}
+
+func (m *UI) syncTranslationPolicy() {
+	m.translation = m.com.Workspace.TranslationPolicy()
+	m.chat.SetShowTranslation(m.translation.Enabled)
 }
 
 // Init initializes the UI model.
 func (m *UI) Init() tea.Cmd {
 	var cmds []tea.Cmd
+	if m.translation.Warning != "" {
+		cmds = append(cmds, util.ReportWarn(m.translation.Warning))
+	}
 	if m.state == uiOnboarding {
 		if cmd := m.openOnboardingStep(onboardingStepProvider); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -883,6 +893,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			status = "enabled"
 		}
 		cmds = append(cmds, util.ReportInfo("Transparent background "+status))
+	case translationToggledMsg:
+		m.syncTranslationPolicy()
+		status := "disabled"
+		if m.translation.Enabled {
+			status = "enabled"
+		}
+		cmds = append(cmds, util.ReportInfo("Translation "+status+" for this workspace"))
 	case summaryDisplayToggledMsg:
 		m.chat.SetSummaryFolded(!msg.show)
 		status := "folded"
@@ -1548,6 +1565,9 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionToggleTransparentBackground:
 		cmds = append(cmds, m.toggleTransparentCmd())
+		m.dialog.CloseDialog(dialog.CommandsID)
+	case dialog.ActionToggleTranslation:
+		cmds = append(cmds, m.toggleTranslationCmd(!m.chat.ShowTranslation()))
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionToggleSummaryDisplay:
 		cmds = append(cmds, m.toggleSummaryDisplayCmd(m.chat.SummaryFolded()))

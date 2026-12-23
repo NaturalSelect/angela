@@ -64,6 +64,22 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 		if cmd := m.restoreQueueOnAgentError(n.SessionID); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case notify.TypeConfigReloaded:
+		m.syncTranslationPolicy()
+		if m.translation.Warning != "" {
+			return util.ReportWarn(m.translation.Warning)
+		}
+		return nil
+	case notify.TypeTranslationFailed:
+		// Translation can fail while a turn is still running or after it
+		// finishes. Neither case changes the busy state or prompt queue.
+		if n.SessionID != "" && n.SessionID != m.currentSessionID() {
+			return nil
+		}
+		if n.Message != "" {
+			return util.ReportWarn(n.Message)
+		}
+		return util.ReportWarn("Translation failed; showing original text")
 	case notify.TypeAgentRetrying:
 		m.setRetryStatus(n)
 		return nil

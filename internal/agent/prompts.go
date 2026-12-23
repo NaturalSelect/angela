@@ -35,7 +35,7 @@ var commitPromptTmpl []byte
 //go:embed templates/describe.md
 var describePromptTmpl []byte
 
-//go:embed templates/translate.md
+//go:embed templates/translate.md.tpl
 var translatePromptTmpl []byte
 
 //go:embed templates/title.md
@@ -166,7 +166,7 @@ var builtinPromptTemplateFile = map[string]string{
 	config.AgentInitialize:    "initialize.md.tpl",
 	config.AgentCommit:        "commit.md",
 	config.AgentDescribe:      "describe.md",
-	config.AgentTranslate:     "translate.md",
+	config.AgentTranslate:     "translate.md.tpl",
 }
 
 // agentPrompt resolves the system prompt for an agent. If the agent

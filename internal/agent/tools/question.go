@@ -78,8 +78,16 @@ type QuestionChoice struct {
 	Description string `json:"description,omitempty" description:"Optional description for this choice"`
 }
 
-// NewQuestionTool creates a new question tool.
-func NewQuestionTool(svc question.Service) fantasy.AgentTool {
+type QuestionTranslator interface {
+	TranslateQuestions(context.Context, question.Request) (question.Request, bool)
+	TranslateAnswers(context.Context, string, []question.Answer) ([]question.Answer, bool)
+}
+
+type QuestionResponseMetadata struct {
+	Display string `json:"display"`
+}
+
+func NewQuestionTool(svc question.Service, translator QuestionTranslator) fantasy.AgentTool {
 	return NewTool(
 		toolnames.Question,
 		questionDescription,
@@ -120,6 +128,16 @@ func NewQuestionTool(svc question.Service) fantasy.AgentTool {
 				ConfirmDescription: params.ConfirmDescription,
 			}
 
+			if err := req.Validate(); err != nil {
+				return Fail(err.Error())
+			}
+			var translated bool
+			if translator != nil {
+				req, translated = translator.TranslateQuestions(ctx, req)
+			}
+			if ctx.Err() != nil {
+				return Halt("User cancelled this question")
+			}
 			answers, err := svc.Ask(ctx, req)
 			if err != nil {
 				if errors.Is(err, question.ErrCancelled) {
@@ -128,8 +146,18 @@ func NewQuestionTool(svc question.Service) fantasy.AgentTool {
 				return Fail(err.Error())
 			}
 
+			original := answers
+			if translator != nil {
+				var changed bool
+				answers, changed = translator.TranslateAnswers(ctx, sessionID, answers)
+				translated = translated || changed
+			}
 			resp, _ := formatAnswers(answers, questions)
-			return FromResponse(resp)
+			if !translated {
+				return FromResponse(resp)
+			}
+			display, _ := formatAnswers(original, req.Questions)
+			return FromResponse(resp).WithMetadata(QuestionResponseMetadata{Display: display.Content})
 		},
 	)
 }

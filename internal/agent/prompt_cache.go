@@ -94,7 +94,13 @@ func promptCacheTTLFor(providerCfg config.ProviderConfig, model config.ProviderM
 	return "", nil
 }
 
-func (a *sessionAgent) getCacheControlOptions(ttl anthropic.CacheTTL) fantasy.ProviderOptions {
+func applyCacheBreakpoints(msgs []fantasy.Message, model Model) {
+	for _, idx := range cacheBreakpointIndices(msgs) {
+		msgs[idx].ProviderOptions = getCacheControlOptions(model.PromptCacheTTL)
+	}
+}
+
+func getCacheControlOptions(ttl anthropic.CacheTTL) fantasy.ProviderOptions {
 	if t, _ := strconv.ParseBool(os.Getenv("ANGELA_DISABLE_ANTHROPIC_CACHE")); t {
 		return fantasy.ProviderOptions{}
 	}

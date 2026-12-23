@@ -350,7 +350,7 @@ func TestRejectedSummaryIsExcludedFromModelContext(t *testing.T) {
 
 	sess, err := env.sessions.Get(t.Context(), sessID)
 	require.NoError(t, err)
-	msgs, err := sa.getSessionMessages(t.Context(), sess)
+	msgs, err := getSessionMessages(t.Context(), sa.messages, sess)
 	require.NoError(t, err)
 	require.NotEmpty(t, msgs)
 	for _, m := range msgs {
@@ -389,7 +389,7 @@ func TestGetSessionMessagesStartsAtTheAdoptedSummary(t *testing.T) {
 	sess, err = env.sessions.Save(t.Context(), sess)
 	require.NoError(t, err)
 
-	msgs, err := sa.getSessionMessages(t.Context(), sess)
+	msgs, err := getSessionMessages(t.Context(), sa.messages, sess)
 	require.NoError(t, err)
 	require.Len(t, msgs, 3)
 	require.Equal(t, "the summary", msgs[0].Content().Text)
@@ -420,7 +420,7 @@ func TestGetSessionMessagesKeepsEverythingWhenTheSummaryIsGone(t *testing.T) {
 	sess, err = env.sessions.Save(t.Context(), sess)
 	require.NoError(t, err)
 
-	msgs, err := sa.getSessionMessages(t.Context(), sess)
+	msgs, err := getSessionMessages(t.Context(), sa.messages, sess)
 	require.NoError(t, err)
 	require.Len(t, msgs, 2)
 	require.Equal(t, "one", msgs[0].Content().Text)

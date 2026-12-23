@@ -1,0 +1,96 @@
+package agent
+
+import (
+	"context"
+	"maps"
+	"slices"
+
+	"github.com/NaturalSelect/angela/internal/question"
+)
+
+type questionFields struct {
+	texts  []string
+	assign []func(string)
+}
+
+func (f *questionFields) add(text string, assign func(string)) {
+	if text != "" {
+		f.texts = append(f.texts, text)
+		f.assign = append(f.assign, assign)
+	}
+}
+
+func (f *questionFields) include(fields ...*string) {
+	for _, field := range fields {
+		f.add(*field, func(text string) { *field = text })
+	}
+}
+
+func (c *coordinator) translateFields(ctx context.Context, req translationRequest, fields questionFields) error {
+	translations, err := c.translateTexts(ctx, req, fields.texts)
+	if err != nil {
+		return err
+	}
+	for i, value := range translations {
+		fields.assign[i](value)
+	}
+	return nil
+}
+
+func (c *coordinator) TranslateQuestions(ctx context.Context, original question.Request) (question.Request, bool) {
+	req := translationRequest{sessionID: original.SessionID, direction: toCommunicationLanguage, policy: c.cfg.TranslationPolicy()}
+	if !req.policy.Enabled {
+		return original, false
+	}
+	display := original.WithDefaults()
+	display.Questions = slices.Clone(original.Questions)
+	var fields questionFields
+	for i := range display.Questions {
+		q := &display.Questions[i]
+		fields.include(&q.Label, &q.Text, &q.Description)
+		q.Choices = slices.Clone(q.Choices)
+		for j := range q.Choices {
+			choice := &q.Choices[j]
+			fields.include(&choice.Label, &choice.Description)
+		}
+	}
+	fields.include(&display.ConfirmTitle, &display.ConfirmDescription)
+	err := c.translateFields(ctx, req, fields)
+	if err == nil {
+		err = display.Validate()
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			notifyTranslationFailed(c.notify, req.sessionID, "Question", err)
+		}
+		return original, false
+	}
+	return display, true
+}
+
+func (c *coordinator) TranslateAnswers(ctx context.Context, sessionID string, original []question.Answer) ([]question.Answer, bool) {
+	req := translationRequest{sessionID: sessionID, direction: toWorkingLanguage, policy: c.cfg.TranslationPolicy()}
+	if !req.policy.Enabled {
+		return original, false
+	}
+	answers := slices.Clone(original)
+	var fields questionFields
+	for i := range answers {
+		a := &answers[i]
+		fields.include(&a.FillInText)
+		a.Notes = maps.Clone(a.Notes)
+		for _, key := range slices.Sorted(maps.Keys(a.Notes)) {
+			fields.add(a.Notes[key], func(text string) { a.Notes[key] = text })
+		}
+	}
+	if len(fields.texts) == 0 {
+		return original, false
+	}
+	if err := c.translateFields(ctx, req, fields); err != nil {
+		if ctx.Err() == nil {
+			notifyTranslationFailed(c.notify, sessionID, "Answer", err)
+		}
+		return original, false
+	}
+	return answers, true
+}

@@ -83,7 +83,7 @@ func RemoteItem(item MessageItem, budget int) remote.ChatItem {
 	switch m := item.(type) {
 	case *UserMessageItem:
 		out.Role = "user"
-		text = m.message.Content().Text
+		text = m.displayText()
 		if request, ok := m.message.InterruptedResumeRequest(); ok {
 			text = request
 		}
@@ -107,19 +107,19 @@ func RemoteItem(item MessageItem, budget int) remote.ChatItem {
 		if m.summaryFolded {
 			out.Status = "summary"
 		} else {
-			text = m.message.Content().Text
+			text = m.displayText()
 		}
 	case *SystemNoticeItem:
 		out.Role, text = "system", m.text
 	case *SideQuestionItem:
 		out.Role = "side_question"
-		out.Text = remoteText(m.question, budget)
+		out.Text = remoteText(m.FilterValue(), budget)
 		if m.pending {
 			out.Status = "running"
 		} else if m.err != nil {
 			out.Status = "error"
 		} else if len(out.Text) < budget {
-			out.Text += "\n" + remoteText(m.answer, budget-len(out.Text)-1)
+			out.Text += "\n" + remoteText(m.answer(), budget-len(out.Text)-1)
 		}
 		return out
 	case *ShellItem:

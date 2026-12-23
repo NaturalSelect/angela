@@ -585,15 +585,16 @@ func (a Attribution) CommitTrailer(modelName, coAuthoredByEmail string) string {
 }
 
 type Options struct {
-	DataMasking        *bool              `json:"data_masking,omitempty" jsonschema:"description=Mask sensitive text in model requests by default (off when unset)"`
-	ContextPaths       []string           `json:"context_paths,omitempty" jsonschema:"description=Paths to files containing context information for the AI,example=.cursorrules,example=ANGELA.md"`
-	GlobalContextPaths []string           `json:"global_context_paths,omitempty" jsonschema:"description=Paths to files containing global context information for the AI,default=~/.config/angela/ANGELA.md,default=~/.config/AGENTS.md"`
-	SkillsPaths        []string           `json:"skills_paths,omitempty" jsonschema:"description=Paths to directories containing Agent Skills (folders with SKILL.md files),example=~/.config/angela/skills,example=./skills"`
-	Reminders          []string           `json:"reminders,omitempty" jsonschema:"description=Extra notices injected as a system reminder at the end of every turn. Unlike context files\\, which sit in the system prompt and fade as a conversation grows\\, these are re-sent each turn so they stay in view. The text is used verbatim\\, so keep each entry short - every entry costs tokens on every turn.,example=Always run gofumpt before you finish a change"`
-	TUI                *TUIOptions        `json:"tui,omitempty" jsonschema:"description=Terminal user interface options"`
-	Compaction         *CompactionOptions `json:"compaction,omitempty" jsonschema:"description=Conversation compaction options"`
-	Debug              bool               `json:"debug,omitempty" jsonschema:"description=Enable debug logging,default=false"`
-	DebugLSP           bool               `json:"debug_lsp,omitempty" jsonschema:"description=Enable debug logging for LSP servers,default=false"`
+	DataMasking        *bool               `json:"data_masking,omitempty" jsonschema:"description=Mask sensitive text in model requests by default (off when unset)"`
+	ContextPaths       []string            `json:"context_paths,omitempty" jsonschema:"description=Paths to files containing context information for the AI,example=.cursorrules,example=ANGELA.md"`
+	GlobalContextPaths []string            `json:"global_context_paths,omitempty" jsonschema:"description=Paths to files containing global context information for the AI,default=~/.config/angela/ANGELA.md,default=~/.config/AGENTS.md"`
+	SkillsPaths        []string            `json:"skills_paths,omitempty" jsonschema:"description=Paths to directories containing Agent Skills (folders with SKILL.md files),example=~/.config/angela/skills,example=./skills"`
+	Reminders          []string            `json:"reminders,omitempty" jsonschema:"description=Extra notices injected as a system reminder at the end of every turn. Unlike context files\\, which sit in the system prompt and fade as a conversation grows\\, these are re-sent each turn so they stay in view. The text is used verbatim\\, so keep each entry short - every entry costs tokens on every turn.,example=Always run gofumpt before you finish a change"`
+	TUI                *TUIOptions         `json:"tui,omitempty" jsonschema:"description=Terminal user interface options"`
+	Compaction         *CompactionOptions  `json:"compaction,omitempty" jsonschema:"description=Conversation compaction options"`
+	Translation        *TranslationOptions `json:"translation,omitempty" jsonschema:"description=Translation between the model's working language and the user's communication language"`
+	Debug              bool                `json:"debug,omitempty" jsonschema:"description=Enable debug logging,default=false"`
+	DebugLSP           bool                `json:"debug_lsp,omitempty" jsonschema:"description=Enable debug logging for LSP servers,default=false"`
 	// DataDirectory is where Angela keeps per-project state such as
 	// the SQLite database and workspace overrides. Relative paths are
 	// resolved against the working directory; absolute paths are used
@@ -683,6 +684,9 @@ func (c *Config) ValidateOptions() error {
 	}
 	if c.Options != nil && c.Options.CommitDiffRunes != nil && *c.Options.CommitDiffRunes < 1 {
 		return fmt.Errorf("options.commit_diff_runes must be positive, got %d", *c.Options.CommitDiffRunes)
+	}
+	if _, err := c.ResolveTranslationPolicy(nil); err != nil {
+		slog.Warn("Translation disabled", "error", err)
 	}
 	return nil
 }
@@ -1246,7 +1250,7 @@ type Config struct {
 // mutator must never write through the live pointer. Instead it clones,
 // mutates the clone, and atomically swaps it in. The clone gives fresh
 // copies of every field a typed mutator touches in place — Models,
-// RecentModels, MCP, and Options (with its nested TUI pointer). Providers
+// RecentModels, MCP, and Options (including TUI and Translation). Providers
 // is a *csync.Map (internally synchronized) and is shared by reference;
 // the remaining fields are immutable after load from the mutators'
 // standpoint and are likewise shared.
@@ -1262,6 +1266,7 @@ func (c *Config) cloneForWrite() *Config {
 	nc.MCP = maps.Clone(c.MCP)
 	if c.Options != nil {
 		opts := *c.Options
+		opts.Translation = clonePtr(c.Options.Translation)
 		if c.Options.TUI != nil {
 			tui := *c.Options.TUI
 			opts.TUI = &tui
@@ -1689,7 +1694,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 		AgentTranslate: {
 			ID:           AgentTranslate,
 			Name:         "Translate",
-			Description:  "Rewrites assistant messages in simpler plain English.",
+			Description:  "Translates user input and rewrites replies in the user's language.",
 			Mode:         AgentModeSubagent,
 			Hidden:       new(true),
 			Slot:         SlotChore,

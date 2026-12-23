@@ -39,6 +39,26 @@ func newTestCommands(t *testing.T, cfg *config.Config, sessionID string, hasSess
 	return c
 }
 
+func TestToggleTranslationCommand(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		enabled bool
+		label   string
+	}{
+		{false, "Enable Translation"},
+		{true, "Disable Translation"},
+	} {
+		sty := styles.CharmtonePantera()
+		ws := &configWorkspace{cfg: &config.Config{}}
+		c, err := NewCommands(&common.Common{Styles: &sty, Workspace: ws}, ws, CommandsSpec{TranslationEnabled: tc.enabled})
+		require.NoError(t, err)
+		item := findVisibleCommand(c, "toggle_translation")
+		require.NotNil(t, item)
+		require.Equal(t, tc.label, item.Filter())
+		require.Equal(t, ActionToggleTranslation{}, item.Action())
+	}
+}
+
 func TestDataMaskingCommand(t *testing.T) {
 	t.Parallel()
 	for _, active := range []*workspace.ActiveAgent{nil, {ModelCfg: config.SelectedModel{Model: "test"}}} {

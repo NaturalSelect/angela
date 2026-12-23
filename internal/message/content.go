@@ -282,11 +282,27 @@ func (m *Message) IsReminder() bool {
 	return textParts == 1 && reminder.IsWrapped(text)
 }
 
+// BilingualText pairs the model's text with an optional user-facing version.
+// For a user prompt, Communication is what the user actually typed.
+type BilingualText struct {
+	Working       string `json:"working"`
+	Communication string `json:"communication,omitempty"`
+}
+
+// Shown falls back to the model's text when no translation is available.
+func (b BilingualText) Shown(showTranslation bool) string {
+	if showTranslation && b.Communication != "" {
+		return b.Communication
+	}
+	return b.Working
+}
+
 type Message struct {
 	ID               string
 	Role             MessageRole
 	SessionID        string
 	Parts            []ContentPart
+	Translation      string
 	Model            string
 	Provider         string
 	Agent            string
@@ -302,6 +318,17 @@ func (m *Message) Content() TextContent {
 		}
 	}
 	return TextContent{}
+}
+
+// DisplayText selects the text to render without changing model replay.
+func (m *Message) DisplayText(showTranslation bool) string {
+	return BilingualText{Working: m.Content().Text, Communication: m.Translation}.Shown(showTranslation)
+}
+
+// TypedText recovers the user's input for history and editing, independent
+// of which language is currently displayed.
+func (m *Message) TypedText() string {
+	return m.DisplayText(m.Role == User)
 }
 
 func (m *Message) ReasoningContent() ReasoningContent {

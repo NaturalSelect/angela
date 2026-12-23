@@ -398,6 +398,24 @@ func TestAgentErrorNotificationIgnoresOtherSession(t *testing.T) {
 	require.Empty(t, m.textarea.Value())
 }
 
+func TestTranslationFailureWarnsWithoutEndingTurn(t *testing.T) {
+	pinTTLs(t)
+	m, _ := newMockBusyUI(t)
+	warmCaches(m, true)
+	m.promptQueue = 1
+	n := notify.Notification{Type: notify.TypeTranslationFailed, SessionID: "s1", Message: "Translation failed"}
+	_, cmd := m.Update(pubsub.Event[notify.Notification]{Type: pubsub.CreatedEvent, Payload: n})
+	require.NotNil(t, cmd)
+	require.Equal(t, util.NewWarnMsg(n.Message), cmd())
+	require.True(t, m.isAgentBusy())
+	require.False(t, m.busyFetchInFlight)
+	require.False(t, m.promptQueueInFlight)
+	require.Equal(t, 1, m.promptQueue)
+
+	n.SessionID = "another-session"
+	require.Nil(t, m.handleAgentNotification(n))
+}
+
 // TestAgentRetryingSetsTurnStatus pins that a retry notification reaches
 // the UI through the same pubsub path as every other agent event, and
 // that it does so without touching the busy/queue caches: the turn was

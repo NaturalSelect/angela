@@ -15,6 +15,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/toolnames"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -81,6 +82,9 @@ func TestRunBranchAgentForkBoundary(t *testing.T) {
 		message.ToolCall{ID: "call-sibling", Name: toolnames.Agent, Input: `{"subagent_type":"explore"}`, Finished: true},
 	}
 	require.NoError(t, env.messages.Update(t.Context(), forking))
+	c.translations.enqueue(parent.ID, func() {
+		assert.NoError(t, env.messages.SetTranslation(t.Context(), forking.ID, "交给你了。"))
+	})
 
 	// A parallel sibling's result, landing after the fork point.
 	sibling, err := env.messages.Create(t.Context(), parent.ID, message.CreateMessageParams{
@@ -122,6 +126,7 @@ func TestRunBranchAgentForkBoundary(t *testing.T) {
 	step := msgs[2]
 	require.Equal(t, message.Assistant, step.Role)
 	require.Equal(t, "Let me hand this to you.", step.Content().Text)
+	require.Equal(t, "交给你了。", step.DisplayText(true))
 	require.Len(t, step.ToolCalls(), 2)
 	require.Equal(t, message.FinishReasonToolUse, step.FinishReason(),
 		"the copied step must not look like it is still streaming")

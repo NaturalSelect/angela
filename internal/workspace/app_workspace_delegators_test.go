@@ -48,6 +48,25 @@ func newAWFixtureWithStore(t *testing.T) (*awFixture, *config.ConfigStore) {
 	return fx, store
 }
 
+func TestAppWorkspace_TranslationPolicy(t *testing.T) {
+	t.Parallel()
+	store := config.NewTestStore(&config.Config{Options: &config.Options{Translation: &config.TranslationOptions{
+		WorkingLanguage: "English", CommunicationLanguage: "Spanish",
+	}}})
+	var ws Workspace = NewAppWorkspace(nil, store)
+	require.False(t, ws.TranslationPolicy().Enabled)
+	require.NoError(t, ws.SetTranslationEnabled(true))
+	require.True(t, store.TranslationPolicy().Enabled)
+	require.Equal(t, store.TranslationPolicy(), ws.TranslationPolicy())
+	require.False(t, ws.Config().Options.Translation.Enabled)
+	require.NoError(t, ws.SetTranslationEnabled(false))
+	require.False(t, ws.TranslationPolicy().Enabled)
+
+	unconfigured := NewAppWorkspace(nil, config.NewTestStore(&config.Config{}))
+	require.ErrorContains(t, unconfigured.SetTranslationEnabled(true), "options.translation.communication_language")
+	require.False(t, unconfigured.TranslationPolicy().Enabled)
+}
+
 func TestAppWorkspace_PreviewUndo(t *testing.T) {
 	t.Parallel()
 

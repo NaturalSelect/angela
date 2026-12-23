@@ -674,6 +674,10 @@
           "$ref": "#/$defs/CompactionOptions",
           "description": "Conversation compaction options"
         },
+        "translation": {
+          "$ref": "#/$defs/TranslationOptions",
+          "description": "Translation between the model's working language and the user's communication language"
+        },
         "debug": {
           "type": "boolean",
           "description": "Enable debug logging",
@@ -1540,6 +1544,29 @@
         },
         "web_fetch": {
           "$ref": "#/$defs/ToolWebFetch"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "TranslationOptions": {
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Translate prompts and replies",
+          "default": false
+        },
+        "working_language": {
+          "type": "string",
+          "description": "Language used by the model",
+          "default": "English"
+        },
+        "communication_language": {
+          "type": "string",
+          "description": "Language used to communicate with the user. Required when translation is enabled.",
+          "examples": [
+            "Simplified Chinese"
+          ]
         }
       },
       "additionalProperties": false,

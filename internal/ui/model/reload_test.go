@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 )
 
@@ -42,10 +43,13 @@ func TestReloadCmd_ErrorReportsError(t *testing.T) {
 func TestUpdate_ReloadDone_AppendsFullReportToChat(t *testing.T) {
 	t.Parallel()
 
-	m, _ := newMockBusyUI(t)
+	m, ws := newMockBusyUI(t)
+	ws.EXPECT().TranslationPolicy().Return(config.TranslationPolicy{Enabled: true, WorkingLanguage: "English", CommunicationLanguage: "Chinese"})
 	warmCaches(m, false)
 	_, cmd := m.Update(reloadDoneMsg{summary: reloadSummaryWithWarning})
 
+	require.True(t, m.chat.ShowTranslation())
+	require.Equal(t, "Chinese", m.translation.CommunicationLanguage)
 	require.Equal(t, 1, m.chat.Len(), "the full report must land in the chat")
 	require.NotNil(t, cmd)
 
@@ -64,7 +68,8 @@ func TestUpdate_ReloadDone_AppendsFullReportToChat(t *testing.T) {
 func TestUpdate_ReloadDone_CleanReportToastIsInfo(t *testing.T) {
 	t.Parallel()
 
-	m, _ := newMockBusyUI(t)
+	m, ws := newMockBusyUI(t)
+	ws.EXPECT().TranslationPolicy().Return(config.TranslationPolicy{Enabled: true, WorkingLanguage: "English", CommunicationLanguage: "Chinese"})
 	warmCaches(m, false)
 	infos := reloadToasts(m, reloadDoneMsg{summary: "Reloaded from disk.\nConfig files: 1"})
 
@@ -76,7 +81,8 @@ func TestUpdate_ReloadDone_CleanReportToastIsInfo(t *testing.T) {
 func TestUpdate_ReloadDone_WithoutSessionKeepsWarningsInToast(t *testing.T) {
 	t.Parallel()
 
-	m, _ := newMockBusyUI(t)
+	m, ws := newMockBusyUI(t)
+	ws.EXPECT().TranslationPolicy().Return(config.TranslationPolicy{Enabled: true, WorkingLanguage: "English", CommunicationLanguage: "Chinese"})
 	m.session = nil
 	warmCaches(m, false)
 	infos := reloadToasts(m, reloadDoneMsg{summary: reloadSummaryWithWarning})

@@ -46,7 +46,7 @@ func (m *UI) applyRemoteChange(change dialog.RemoteChanged) tea.Cmd {
 		return cmd
 	}
 	m.detailsOpen = false
-	m.chat.AppendMessages(chat.NewPairingItem(m.com.Styles, change.Link, change.QR))
+	m.chat.AppendMessages(chat.NewPairingItem(m.com.Styles, change.Link, change.QR, change.Mode))
 	return tea.Batch(cmd, m.chat.ScrollToBottomAndSelectLast())
 }
 

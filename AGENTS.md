@@ -42,6 +42,7 @@ internal/
     caelis/                        The only package allowed to import the ACP SDK (depguard)
   workspace/                       Workspace interface the TUI consumes, and its in-process
                                     AppWorkspace (acp and cmd declare or hold what they need)
+  remote/                           Remote control listener, pairing protocol and connection modes
   hookevents/                      Canonical hook event names (lets config and hooks share them
                                     without an import cycle)
   hooks/                           Hook engine: runs user shell commands on hook events

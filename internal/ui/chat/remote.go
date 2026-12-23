@@ -18,11 +18,8 @@ const PairingItemID = "local:remote-pairing"
 // NOTE: Reuse Markdown and copy controls without publishing a chat message.
 type pairingItem struct{ *AssistantMessageItem }
 
-func NewPairingItem(sty *styles.Styles, link, qr string) MessageItem {
-	scope := "Trusted WSS proxy"
-	if strings.HasPrefix(link, "ws://") {
-		scope = "Local connections only"
-	}
+func NewPairingItem(sty *styles.Styles, link, qr string, mode remote.ConnectionMode) MessageItem {
+	scope := mode.String()
 	browser := remote.BrowserLink(link)
 	text := "```qr\n" + qr + "\n```\n\n" +
 		"```WebSocket\n" + link + "\n```\n\n" +

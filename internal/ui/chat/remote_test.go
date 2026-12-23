@@ -25,7 +25,7 @@ func TestRemotePairingIsLocalMarkdown(t *testing.T) {
 	symbol, err := qrcode.New(browser, qrcode.Medium)
 	require.NoError(t, err)
 	qr := strings.TrimSuffix(symbol.ToSmallString(false), "\n")
-	item := NewPairingItem(&sty, link, qr).(*pairingItem)
+	item := NewPairingItem(&sty, link, qr, remote.Local).(*pairingItem)
 	require.Empty(t, RemoteID(item))
 	require.Empty(t, RemoteItem(item, 32768))
 	require.Contains(t, item.Message().Content().Text, "```qr\n"+qr+"\n```\n\n```WebSocket\n"+link+"\n```\n\n```Browser\n"+browser+"\n```")

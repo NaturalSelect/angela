@@ -23,7 +23,7 @@ var agentToolDescriptionTmpl string
 type AgentParams struct {
 	Description  string `json:"description,omitempty" description:"A short (3-5 words) description of the task"`
 	Prompt       string `json:"prompt" description:"The task for the agent to perform. For a branch agent, keep it short — state the decision or question, not background it already has."`
-	SubagentType string `json:"subagent_type,omitempty" description:"The type of specialized agent to use for this task"`
+	SubagentType string `json:"subagent_type" description:"The required type of specialized agent to use for this task"`
 	// RunInBackground is offered to the model only where
 	// backgroundAgentsAvailable allows it; see withoutParameter.
 	RunInBackground bool `json:"run_in_background,omitempty" description:"Set to true to run this agent in the background. The call returns at once and you are notified when the agent finishes. Use it only when you can keep working without the result."`
@@ -94,11 +94,9 @@ func (c *coordinator) agentTool(depth int, caller config.Agent, parent config.Ac
 				return tools.Fail("prompt is required")
 			}
 
-			// A call with no subagent_type is almost always a search
-			// need, and explore is read-only, so it is the safe default.
 			agentType := params.SubagentType
 			if agentType == "" {
-				agentType = config.AgentExplore
+				return tools.Fail("subagent_type is required")
 			}
 
 			entry, ok := c.subagents.Get(agentType)

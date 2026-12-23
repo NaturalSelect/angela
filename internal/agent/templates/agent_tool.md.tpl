@@ -1,6 +1,6 @@
 Launch a new agent to handle complex, multi-step tasks. Each agent type has specific capabilities and tools available to it.
 
-When using the Agent tool, specify a subagent_type parameter to select which agent type to use.
+When using the Agent tool, you must specify a subagent_type parameter to select which agent type to use.
 
 ## When to use
 

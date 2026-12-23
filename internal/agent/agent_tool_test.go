@@ -45,7 +45,7 @@ func TestAgentToolRequiresAgentMessageID(t *testing.T) {
 	resp, err := tool.Run(ctx, fantasy.ToolCall{
 		ID:    "call-1",
 		Name:  toolnames.Agent,
-		Input: `{"prompt":"hello"}`,
+		Input: `{"prompt":"hello","subagent_type":"explore"}`,
 	})
 	require.NoError(t, err)
 	require.True(t, resp.IsError)
@@ -79,26 +79,28 @@ func TestAgentToolReportsWhenDispatchFailsAfterTheTypeResolves(t *testing.T) {
 	require.Contains(t, resp.Content, "unavailable")
 }
 
-// TestAgentToolDefaultsToTaskWhenSubagentTypeOmitted pins the backward
-// compatible fallback: an agent call with no subagent_type must resolve
-// to the task agent rather than failing with "unknown subagent_type". A
-// bare context (no session/message) makes the closure fail one step
-// later, on the session-id check, which only happens after the type
-// has already resolved successfully.
-func TestAgentToolDefaultsToTaskWhenSubagentTypeOmitted(t *testing.T) {
+func TestAgentToolRequiresSubagentType(t *testing.T) {
 	coord := newGateTestCoordinator(t, false)
 
 	tool, err := coord.agentTool(0, config.Agent{}, config.ActiveAgent{})
 	require.NoError(t, err)
+	require.Contains(t, tool.Info().Required, "subagent_type")
 
-	resp, err := tool.Run(context.Background(), fantasy.ToolCall{
-		ID:    "call-1",
-		Name:  toolnames.Agent,
-		Input: `{"prompt":"hello"}`,
-	})
-	require.NoError(t, err)
-	require.True(t, resp.IsError)
-	require.Equal(t, "session id missing from context", resp.Content)
+	for _, input := range []string{
+		`{"prompt":"hello"}`,
+		`{"prompt":"hello","subagent_type":""}`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			resp, err := tool.Run(context.Background(), fantasy.ToolCall{
+				ID:    "call-1",
+				Name:  toolnames.Agent,
+				Input: input,
+			})
+			require.NoError(t, err)
+			require.True(t, resp.IsError)
+			require.Equal(t, "subagent_type is required", resp.Content)
+		})
+	}
 }
 
 // TestAgentToolUnknownSubagentTypeListsAvailable pins M10: an unknown

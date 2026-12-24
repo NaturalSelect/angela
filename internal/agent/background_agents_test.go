@@ -899,6 +899,80 @@ func agentToolInfo(t *testing.T, coord *coordinator, caller config.Agent, depth 
 	return tool.Info()
 }
 
+func TestAgentToolDispatchMode(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+	for _, id := range []string{config.AgentExplore, config.AgentPlan} {
+		entry, ok := coord.subagents.Get(id)
+		require.True(t, ok)
+		entry.executor(func(cfg config.Agent) SessionAgent {
+			return newMockSessionAgent(t, cfg.ID, func(_ context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+				if cfg.Mode == config.AgentModeBranch {
+					coord.branches.Signal(call.SessionID, branchOutcome{Merged: true, Payload: "approved plan"})
+				}
+				return agentResultWithText("the findings"), nil
+			})
+		})
+	}
+
+	primary := callerLike(coord, config.AgentModePrimary, nil)
+	branch := callerLike(coord, config.AgentModeBranch, nil)
+	subagent := callerLike(coord, config.AgentModeSubagent, nil)
+	tests := []struct {
+		name       string
+		caller     config.Agent
+		depth      int
+		input      string
+		background bool
+		result     string
+	}{
+		{"subagent by default", primary, 0, `{"prompt":"x","subagent_type":"explore"}`, true, "the findings"},
+		{"branch by default", primary, 0, `{"prompt":"x","subagent_type":"plan"}`, true, "approved plan"},
+		{"from a branch by default", branch, 1, `{"prompt":"x","subagent_type":"explore"}`, true, "the findings"},
+		{"explicit background", primary, 0, `{"prompt":"x","subagent_type":"explore","run_in_background":true}`, true, "the findings"},
+		{"foreground subagent", primary, 0, `{"prompt":"x","subagent_type":"explore","run_in_background":false}`, false, "the findings"},
+		{"foreground branch", primary, 0, `{"prompt":"x","subagent_type":"plan","run_in_background":false}`, false, "approved plan"},
+		{"nested subagent", subagent, 1, `{"prompt":"x","subagent_type":"explore"}`, false, "the findings"},
+		{"background unavailable", subagent, 1, `{"prompt":"x","subagent_type":"explore","run_in_background":true}`, false, "the findings"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, err := coord.sessions.Create(t.Context(), tc.name)
+			require.NoError(t, err)
+			call := fantasy.ToolCall{ID: "call-1", Name: toolnames.Agent, Input: tc.input}
+			msg, err := coord.messages.Create(t.Context(), parent.ID, message.CreateMessageParams{
+				Role: message.Assistant,
+				Parts: []message.ContentPart{
+					message.ToolCall{ID: call.ID, Name: call.Name, Input: call.Input, Finished: true},
+				},
+			})
+			require.NoError(t, err)
+			tool := buildAgentTool(t, coord, tc.caller, tc.depth)
+			require.NotNil(t, tool)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			ctx = context.WithValue(ctx, tools.SessionIDContextKey, parent.ID)
+			ctx = context.WithValue(ctx, tools.MessageIDContextKey, msg.ID)
+			resp, err := tool.Run(ctx, call)
+			require.NoError(t, err)
+			require.False(t, resp.IsError, resp.Content)
+			meta := tools.ParseAgentResponseMetadata(resp.Metadata)
+			require.Equal(t, tc.background, meta.Background)
+			if !tc.background {
+				require.Contains(t, resp.Content, tc.result)
+				require.False(t, coord.notices.Has(parent.ID))
+				return
+			}
+
+			require.True(t, tools.IsAgentID(meta.AgentID))
+			require.NotContains(t, resp.Content, tc.result)
+			launch := backgroundLaunch{parentID: parent.ID, agentID: meta.AgentID, response: resp}
+			notice := launch.awaitNotice(t, coord)
+			require.Equal(t, meta.AgentID, notice.AgentID)
+			require.Contains(t, notice.Result, tc.result)
+		})
+	}
+}
+
 func TestAgentToolOffersRunInBackgroundOnlyWhereItCanWork(t *testing.T) {
 	interactive := newBackgroundTestCoordinator(t)
 	nonInteractive := newHermeticTestCoordinator(t, false, false)

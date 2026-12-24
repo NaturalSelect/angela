@@ -1,6 +1,6 @@
 Load the full text of a report that was produced or imported earlier in this session.
 
-Every `Agent` call returns its output with a header naming a report id (`rpt_` followed by eight hex characters). The user can also import a report from a file, and it gets an id the same way. The text stays recorded for the whole session even after a compaction drops it from the conversation, and this tool brings it back verbatim.
+A completed agent's report header names a report id (`rpt_` followed by eight hex characters). For a background agent, use the report id from its completion notification, not the agent id from the launch receipt. The user can also import a report from a file, and it gets an id the same way. The text stays recorded for the whole session even after a compaction drops it from the conversation, and this tool brings it back verbatim.
 
 Usage:
 - Use the id exactly as it appeared in the report header, in the compaction summary, or in the message where the user gave it to you. Never invent or guess an id.

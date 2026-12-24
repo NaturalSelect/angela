@@ -62,14 +62,13 @@ The `agent` tool accepts these parameters:
 {
   "description": "A short (3-5 words) description of the task",
   "prompt": "The detailed task for the agent to perform",
-  "subagent_type": "explore",
-  "run_in_background": false
+  "subagent_type": "explore"
 }
 ```
 
 - `subagent_type` is required and selects which agent to use.
-- `run_in_background` is optional and only offered where background agents are
-  available. See [Background Agents](#background-agents).
+- `run_in_background` defaults to `true` where [background agents](#background-agents)
+  are available. Set it to `false` to wait for the result in the same call.
 - The tool description dynamically lists all available sub-agents.
 - Sub-agents can dispatch further sub-agents only while their dispatch depth
   is still under the configured `options.subagent_depth` budget.
@@ -97,18 +96,17 @@ A negative `subagent_depth` is rejected when the config loads.
 
 ## Background Agents
 
-Normally the coder waits while a sub-agent works. With `run_in_background:
-true` the `agent` call returns at once, the coder keeps working, and the
-sub-agent's result arrives later as a notification that starts a new turn.
+Sub-agents and branches run in the background by default. The `agent` call
+returns a launch receipt so the caller can continue independent work. The
+result arrives as a notification during the current turn or starts a new
+turn if the caller has already finished.
 
 - **Where it is offered.** In the top-level conversation and inside a branch
   of an interactive session. Sub-agents cannot start background agents, and
   neither can `angela run` or `angela acp`, because nobody would be there to
   receive the result.
-- **Branches in the background.** Branch agents accept `run_in_background:
-  true` as well. The fork opens immediately for you to drive while the parent
-  keeps working, and merging or abandoning the branch delivers a notification
-  back to the parent.
+- **Foreground calls.** With `run_in_background: false`, or when background
+  execution is unavailable, the caller waits and gets the result directly.
 - **Limit.** A session runs at most 8 background agents at once (including
   background branches). A ninth is refused until one finishes or is stopped.
 - **Checking and stopping.** An agent that can start background agents also
@@ -121,13 +119,11 @@ sub-agent's result arrives later as a notification that starts a new turn.
 ## Branch Agents
 
 A **branch** agent turns a delegation into a conversation you take part in.
-When the coder dispatches one, Angela forks the current session, suspends
-the coder's turn, and drops you into the fork. You talk to the branch
-directly, the way you talk to the coder. When you are done, the branch hands
-a proposal back and the coder's turn resumes where it left off. With
-`run_in_background: true`, the coder's turn returns a launch receipt at once
-instead of suspending, and the merged proposal (or a note that the branch
-ended unmerged) arrives later as a notification.
+Angela forks the current session so you can talk to the branch directly.
+By default the coder can keep working while you do. When you merge or
+abandon the branch, the coder gets the proposal or a notice that the branch
+ended unmerged. With `run_in_background: false`, the coder's turn waits for
+that outcome instead.
 
 Use it for work the model cannot finish alone: a design decision only you
 can make, an exploration whose direction you have to steer, a discussion
@@ -277,9 +273,9 @@ directory:
 ```
 
 Angela prepends a short fixed preamble to whatever prompt you write, so the
-agent knows it is a branch: that it is talking to you directly, that a
-conversation is suspended behind it, and that only you can end it. Your
-prompt follows and decides everything else.
+agent knows it is a branch, that it is talking to you directly, and that
+only you can end it. The fork message tells it if the parent can keep
+working. Your prompt follows and decides everything else.
 
 ### The lifecycle
 
@@ -292,8 +288,8 @@ prompt follows and decides everything else.
    no arguments and hands that proposal back. Merging always asks for your
    approval, even under an allow-list, because the proposal is what the
    coder will believe.
-   - **Approve** — the branch ends, you return to the parent conversation,
-     and the coder resumes with the proposal as the `agent` tool's result.
+   - **Approve** — the branch ends and the coder receives the proposal in a
+     notification, or as the `agent` tool's result for a foreground branch.
    - **Deny** — nothing is merged and nothing is sent. The branch stays
      open and keeps the proposal, so you can say what was wrong with it and
      have it revise and try again.
@@ -334,8 +330,8 @@ unrelated questions in parallel.
 Each branch is a conversation of its own. You enter one from its `agent` call
 in the parent transcript, leave it through the session switcher to pick up
 another, and merge or abandon each on its own terms — resolving one does not
-touch the rest. The coder's turn resumes once every branch it forked has been
-resolved, so an abandoned branch still has to be abandoned explicitly.
+touch the rest. Each background branch notifies the coder separately. Only
+foreground branches must all be resolved before the coder's turn resumes.
 
 ### Limits
 

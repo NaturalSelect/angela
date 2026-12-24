@@ -37,28 +37,53 @@ func (c *coordinator) prepareTranslation(ctx context.Context, req translationReq
 	if err != nil {
 		return translationCall{}, fmt.Errorf("failed to resolve the translate agent: %w", err)
 	}
-	history, request, err := c.translationPrompt(ctx, req, text, int64(model.CatwalkCfg.ContextWindow))
+	history, err := c.translationHistory(ctx, req, int64(model.CatwalkCfg.ContextWindow))
 	if err != nil {
 		return translationCall{}, err
 	}
 	provider, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
+	var cacheKey string
+	if req.sessionID != "" {
+		cacheKey = buildPromptCacheKey(req.sessionID, config.AgentTranslate)
+	}
 	return translationCall{
 		model:     model,
 		system:    system,
 		prefix:    provider.SystemPromptPrefix,
 		history:   history,
-		request:   request,
-		options:   speedOnlyOptions(provider, model.CatwalkCfg),
+		request:   req.render(text),
+		options:   translationOptions(provider, model.CatwalkCfg, cacheKey),
 		maxTokens: maxTokensFor(active.Agent, model),
 	}, nil
 }
 
+func translationOptions(provider config.ProviderConfig, model config.ProviderModel, promptCacheKey string) fantasy.ProviderOptions {
+	options := make(map[string]any)
+	setPromptCacheKey(options, provider.Type, promptCacheKey)
+	if len(options) == 0 {
+		return speedOnlyOptions(provider, model)
+	}
+	return parseRequestOptions(provider, model, options, speedFor(provider, model))
+}
+
 func (call translationCall) prepareMessages(messages []fantasy.Message) []fantasy.Message {
-	applyCacheBreakpoints(messages, call.model)
+	// NOTE: Every source block is a user message, including the previous tip.
+	for i := range messages {
+		if messages[i].Role == fantasy.MessageRoleSystem || i >= len(messages)-2 {
+			messages[i].ProviderOptions = getCacheControlOptions(call.model.PromptCacheTTL)
+		}
+	}
 	return prependSystemPromptPrefix(messages, call.prefix)
 }
 
-func (c *coordinator) chargeTranslation(ctx context.Context, id string, model Model, usage fantasy.Usage, override *float64) {
+func (c *coordinator) recordTranslationUsage(ctx context.Context, id string, model Model, usage fantasy.Usage, override *float64) {
+	slog.Info("Translation response received",
+		"session_id", id,
+		"input_tokens", usage.InputTokens,
+		"output_tokens", usage.OutputTokens,
+		"cache_read_tokens", usage.CacheReadTokens,
+		"cache_creation_tokens", usage.CacheCreationTokens,
+	)
 	if id == "" {
 		return
 	}
@@ -92,7 +117,7 @@ func (c *coordinator) translateText(ctx context.Context, req translationRequest,
 		},
 	})
 	if resp != nil {
-		c.chargeTranslation(ctx, req.sessionID, call.model, resp.TotalUsage, addOpenrouterCosts(nil, resp.Steps))
+		c.recordTranslationUsage(ctx, req.sessionID, call.model, resp.TotalUsage, addOpenrouterCosts(nil, resp.Steps))
 	}
 	if err != nil {
 		return "", err
@@ -137,7 +162,7 @@ func (c *coordinator) translateTexts(ctx context.Context, req translationRequest
 	}
 	resp, err := generateObjectWithDeadline(ctx, call.model.Model, obj)
 	if resp != nil {
-		c.chargeTranslation(ctx, req.sessionID, call.model, resp.Usage, openrouterCost(resp.ProviderMetadata))
+		c.recordTranslationUsage(ctx, req.sessionID, call.model, resp.Usage, openrouterCost(resp.ProviderMetadata))
 	}
 	if err != nil {
 		return nil, err

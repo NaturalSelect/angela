@@ -26,7 +26,7 @@ type AgentParams struct {
 	SubagentType string `json:"subagent_type" description:"The required type of specialized agent to use for this task"`
 	// RunInBackground is offered to the model only where
 	// backgroundAgentsAvailable allows it; see withoutParameter.
-	RunInBackground bool `json:"run_in_background,omitempty" description:"Set to true to run this agent in the background. The call returns at once and you are notified when the agent finishes. Use it only when you can keep working without the result."`
+	RunInBackground *bool `json:"run_in_background,omitempty" description:"Defaults to true. The call returns a launch receipt and the result arrives in a notification. Set to false to wait for the result in this call."`
 }
 
 const runInBackgroundParameter = "run_in_background"
@@ -140,11 +140,6 @@ func (c *coordinator) agentTool(depth int, caller config.Agent, parent config.Ac
 				title = defaultAgentSessionTitle
 			}
 
-			run := c.runSubAgent
-			if entry.cfg.Mode == config.AgentModeBranch {
-				run = c.runBranchAgent
-			}
-
 			subParams := subAgentParams{
 				Agent:          agent,
 				Resolved:       resolved,
@@ -158,13 +153,17 @@ func (c *coordinator) agentTool(depth int, caller config.Agent, parent config.Ac
 			// never offered it gets the result in the call instead: nothing
 			// is lost, and it is not promised a notification that cannot
 			// come.
-			if params.RunInBackground && background {
+			if background && (params.RunInBackground == nil || *params.RunInBackground) {
 				if entry.cfg.Mode == config.AgentModeBranch {
 					return c.launchBackgroundBranch(ctx, subParams, agentType, params.Description)
 				}
 				return c.launchBackgroundAgent(ctx, subParams, agentType, params.Description)
 			}
 
+			run := c.runSubAgent
+			if entry.cfg.Mode == config.AgentModeBranch {
+				run = c.runBranchAgent
+			}
 			result := run(ctx, subParams)
 			reportID := tools.ReportID(c.sessions, agentMessageID, call.ID)
 			return tools.FromResponse(withReportHeader(result.Response(), reportID, agentType, params.Description))

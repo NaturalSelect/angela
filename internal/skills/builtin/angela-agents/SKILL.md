@@ -197,23 +197,27 @@ decides everything else.
    keeps the branch open so you can redirect it. `Merge` is refused while
    background agents launched from the branch are still running or their
    results are unread (see Background Agents).
-4. **Abandon** — `/abort` drops the branch without merging. The coder's call
-   fails with "The user ended this branch without merging it." and its turn
-   ends (it does not retry). Ending a branch stops its background agents.
+4. **Abandon** — `/abort` drops the branch without merging. The parent gets
+   a notification for a background branch. For a foreground branch, the
+   waiting call ends the parent's turn. Ending a branch stops its background
+   agents.
 
 ## Background Agents
 
-The `Agent` tool accepts `run_in_background: true` for both sub-agents and
-branch agents. The call returns at once with a receipt carrying an `agent_id`
-(`agt_...`); when the agent ends (or the user merges or abandons a background
-branch), a completion notice (status `completed`, `failed` or `stopped`, plus
-its result) is delivered to the launching session's model and starts a new
-turn. A completed agent's output is stored as a report, loadable later with
-`LoadReport`.
+The `Agent` tool launches both sub-agents and branches in the background by
+default where supported. Omit `run_in_background` or set it to `true` for an
+immediate launch receipt with an `agent_id` (`agt_...`). Set it to `false`
+to wait for the result in the same call.
+
+When the agent ends or the user merges or abandons a background branch, the
+launching session receives a notification with the status (`completed`,
+`failed` or `stopped`) and result. This starts a new turn if the caller is
+idle. A completed agent's report is available later with `LoadReport`.
 
 - Offered only to the top-level session and branches in an interactive
   session, and only while the `Agent` tool is available to them. Sub-agents
-  and `angela run` never get it.
+  and non-interactive callers such as `angela run` and `angela acp` dispatch
+  sub-agents synchronously.
 - `AgentStatus` lists the session's background agents (or one, given
   `agent_id`); `AgentStop` ends one. Both are added automatically alongside
   the `Agent` tool, even if `allowed_tools` omits them.

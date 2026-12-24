@@ -28,13 +28,13 @@ Only decisions and tradeoffs or risks not captured above. Avoid chronological na
 
 ## 6. Available Sub-Agent Reports
 
-Each `Agent` dispatch in this conversation returned its output beneath a header of the form `[report id=rpt_xxxxxxxx agent=<type> task="<description>"]`. Those reports remain loadable by id after this summary replaces the conversation, so their ids are the only way back to the full text.
+Look for completed `Agent` reports in tool results and completion notifications. Each report begins with a header of the form `[report id=rpt_xxxxxxxx agent=<type> task="<description>"]`. Those reports remain loadable by id after this summary replaces the conversation, so their ids are the only way back to the full text.
 
 List every report whose content may still be needed for the remaining work — a plan being executed, a design that was agreed on, findings the next step depends on. For each one give the id exactly as it appears in its header, the agent type, and a one-line note on what it holds and why it still matters.
 
 Copy each id character by character. Never invent, abbreviate, or reformat one. Leave a report out only when you are confident this summary already captures everything it said. If none are still relevant, write "None".
 
-Background agents launched with `run_in_background` have an `agentId` (it starts with `agt_`) instead of a report until they finish. For every one that was launched but has not yet delivered its completion notification, list its `agentId`, its type, and what it was asked to find out. State that its result will arrive in a notification on its own, so the resuming assistant keeps waiting for it instead of redoing the work.
+Identify background agents and branches by their launch receipts, not by whether the call specified `run_in_background`. Each receipt carries an `agentId` (it starts with `agt_`) instead of a report. For every one that was launched but has not yet delivered its completion notification, list its `agentId`, its type, and what it was asked to find out. State that its result will arrive in a notification on its own, so the resuming assistant keeps waiting for it instead of redoing the work.
 
 ## 7. All User Messages
 
@@ -55,7 +55,7 @@ Give the last verified state, what is in progress and the next place to look. If
 
 The conversation is a branch when it contains a message saying it was forked from another conversation as a branch and naming its task, or when it starts from an earlier summary whose Branch Context describes a branch. If it is not a branch, write exactly "Not applicable — this is not a branch conversation." under this heading and nothing else, and ignore the bullets below. Otherwise fill in the bullets. A branch loses its bearings across repeated summaries unless this is carried forward each time, so when an earlier summary describes a branch here, start from it and update it rather than rewriting it from the recent messages alone.
 
-- **Parent**: the title of the conversation this branch was forked from. That conversation is suspended on a tool call that only this branch resolves, by the user approving a `Merge`, or by the user abandoning the branch.
+- **Parent**: the title of the conversation this branch was forked from. Preserve whether the fork message says this branch runs in the background. A background branch notifies the parent when the user approves a `Merge` or abandons it. A foreground branch suspends the parent until then.
 - **Task**: the task the branch was forked with, quoted verbatim inside `<branch_task>` tags. Do not paraphrase it, and do not narrow it to whatever sub-topic the latest messages were about: it is the scope every later turn is measured against.
 - **Proposal status**: whether a proposal has been drafted with `ProposalWrite`, what it currently covers, what it still lacks for the task, and which decisions the user has accepted into it. The document itself lives outside the conversation and survives this summary, so do not copy it here; the resuming assistant reads it with `ProposalRead` before revising it with `ProposalEdit`.
 - **Merge attempts**: every `Merge` the user rejected, with the reason they gave.

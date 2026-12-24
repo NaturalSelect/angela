@@ -40,10 +40,12 @@ A markdown agent file accepts only `name`, `description`, `mode`, `slot`,
 frontmatter (the body becomes the prompt); an unknown key is rejected. Put
 `context_paths` and `allow_yolo_merge` in `angela.json` instead.
 
-Only the top-level conversation or a `branch` agent can fork a `branch` or
-launch a background agent (`run_in_background`); a `subagent` can only dispatch
-subagents, and `angela run` (non-interactive) forks no branches at all. A
-branch hop uses up `options.subagent_depth` like any other dispatch.
+In interactive sessions the top-level conversation and `branch` agents
+launch both branches and subagents in the background by default. Pass
+`run_in_background: false` to the `Agent` tool to wait for the result.
+A `subagent`, `angela run` or `angela acp` can only dispatch subagents
+synchronously. A branch hop uses up `options.subagent_depth` like any other
+dispatch.
 `disabled` and `hidden` are tri-state: omitting them inherits the lower layer,
 and an explicit `false` can re-enable or un-hide something a lower-priority
 layer turned off.

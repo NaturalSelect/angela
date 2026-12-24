@@ -58,8 +58,12 @@ func validateTranslationLanguage(field, name string) error {
 	if strings.TrimSpace(name) == "" {
 		return fmt.Errorf("options.translation.%s is required when translation is enabled", field)
 	}
+	return validateLanguageName("options.translation."+field, name)
+}
+
+func validateLanguageName(field, name string) error {
 	if strings.IndexFunc(name, unicode.IsControl) >= 0 || strings.ContainsAny(name, "\u2028\u2029") {
-		return fmt.Errorf("options.translation.%s must be a single language name without control characters", field)
+		return fmt.Errorf("%s must be a single language name without control characters", field)
 	}
 	return nil
 }

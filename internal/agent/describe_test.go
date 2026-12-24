@@ -76,6 +76,24 @@ func TestGenerateChangeDescriptionNamesBothBranchesAndKeepsMarkdown(t *testing.T
 	require.Equal(t, inner, got)
 	require.Contains(t, string(gotBody), "feature/login")
 	require.Contains(t, string(gotBody), "origin/main")
+	require.NotContains(t, string(gotBody), "Write the description in ")
+}
+
+func TestGenerateChangeDescriptionLanguage(t *testing.T) {
+	t.Parallel()
+
+	var gotBody []byte
+	server := commitCompletionServer(t, "## 摘要\n新增 `login` 命令。", &gotBody)
+	defer server.Close()
+
+	coord := newModelPrefTestCoordinator(t, nil)
+	setMockProviderBaseURL(t, coord, server.URL)
+	coord.cfg.Config().Options.DescribeLanguage = "  Simplified Chinese  "
+
+	got, err := coord.GenerateChangeDescription(t.Context(), "", "main", "feature/login", "Commits:\n- add login")
+	require.NoError(t, err)
+	require.Contains(t, string(gotBody), "Write the description in Simplified Chinese, translating the section headings as well.")
+	require.Equal(t, "## 摘要\n新增 `login` 命令。", got)
 }
 
 // TestGenerateChangeDescriptionTruncatesTheTailOfTheChanges pins that an

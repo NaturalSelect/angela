@@ -834,6 +834,7 @@ A rule's `mode` chooses how `pattern` is compared:
     "notifications": "auto",          // auto, native, osc, bell, or disabled
     "subagent_depth": 2,              // max nesting for agent tool dispatches
     "commit_diff_runes": 48000,       // characters of the staged diff `angela commit` and /commit send to the model; `angela describe` and /describe apply it to the branch comparison
+    "describe_language": "Simplified Chinese", // language for the text and headings of `angela describe` and /describe; omit or leave blank to keep the prompt's default
 
     "translation": {
       "enabled": false,

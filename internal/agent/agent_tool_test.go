@@ -199,7 +199,8 @@ func TestAgentToolDescriptionSeparatesBranches(t *testing.T) {
 	section := desc[branchAt:]
 	require.Contains(t, section, "suspends")
 	require.Contains(t, section, "user")
-	require.Contains(t, section, "merged")
+	require.Contains(t, section, "merged proposal")
+	require.Contains(t, section, "returns an error and ends your turn")
 	require.NotContains(t, section, "run_in_background")
 
 	desc, err = renderAgentToolDescription(reg.Metadata(), true)
@@ -207,6 +208,7 @@ func TestAgentToolDescriptionSeparatesBranches(t *testing.T) {
 	_, section, _ = strings.Cut(desc, "Branch agents:")
 	require.Contains(t, section, "in the background by default")
 	require.Contains(t, section, "run_in_background: false")
+	require.Contains(t, section, "returns an error and ends your turn")
 }
 
 // TestAgentToolDescriptionTellsWhereAResultGoes pins that the description

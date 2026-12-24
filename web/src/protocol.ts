@@ -24,6 +24,7 @@ export type Item = {
   role: string
   text?: string
   tool?: string
+  input_rewritten?: boolean
   status?: string
   attachments?: string[]
 }

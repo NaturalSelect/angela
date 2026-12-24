@@ -2,17 +2,14 @@ package chat
 
 import (
 	"cmp"
-	"encoding/json"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/remote"
-	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 )
 
@@ -137,22 +134,17 @@ func RemoteItem(item MessageItem, budget int) remote.ChatItem {
 
 	case ToolMessageItem:
 		out.Role = "tool"
-		call := m.ToolCall()
-		out.Tool = remoteText(call.Name, min(256, budget))
+		out.Tool = remoteText(m.ToolCall().Name, min(256, budget))
 		out.Status = remoteToolStatus(m.Status())
-		if call.Name == toolnames.Bash {
-			var params tools.BashParams
-			if json.Unmarshal([]byte(call.Input), &params) == nil {
-				text = params.Command
-			}
+		if bash, ok := m.(*BashToolMessageItem); ok {
+			text, out.InputRewritten = bash.originalCommand()
 		}
 
 	default:
 		out.Role = "info"
 	}
-	budget -= len(out.Tool)
-	if out.Role == "tool" && len(text) > budget && budget >= len("…") {
-		out.Text = remoteText(text, budget-len("…")) + "…"
+	if out.Role == "tool" {
+		out.Text = remoteCommand(text, budget-len(out.Tool))
 	} else {
 		out.Text = remoteText(text, budget)
 	}
@@ -176,7 +168,25 @@ func remoteToolStatus(status ToolStatus) string {
 	}
 }
 
+func remoteCommand(command string, budget int) string {
+	if len(command) <= budget {
+		return remotePlainText(command, budget)
+	}
+	if budget < len("…") {
+		return ""
+	}
+	return remotePlainText(command, budget-len("…")) + "…"
+}
+
 func remoteText(s string, budget int) string {
+	s = remotePlainText(s, budget)
+	for _, tag := range []string{"<system-reminder>", "<system_reminder>", "<loaded_skill>"} {
+		s, _, _ = strings.Cut(s, tag)
+	}
+	return strings.Clone(s)
+}
+
+func remotePlainText(s string, budget int) string {
 	if budget <= 0 || s == "" {
 		return ""
 	}
@@ -185,14 +195,10 @@ func remoteText(s string, budget int) string {
 	if strings.Contains(s, "\x1b") {
 		s = ansi.Strip(s)
 	}
-	for _, tag := range []string{"<system-reminder>", "<system_reminder>", "<loaded_skill>"} {
-		s, _, _ = strings.Cut(s, tag)
-	}
-	s = strings.Map(func(r rune) rune {
+	return strings.Map(func(r rune) rune {
 		if (unicode.IsControl(r) && r != '\n' && r != '\t') || unicode.Is(unicode.Bidi_Control, r) {
 			return -1
 		}
 		return r
 	}, s)
-	return strings.Clone(s)
 }

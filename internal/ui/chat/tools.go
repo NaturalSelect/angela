@@ -855,22 +855,26 @@ func toolOutputSkillContent(sty *styles.Styles, name, description string) string
 	))
 }
 
+func toolHookMetadata(metadata string) *hooks.HookMetadata {
+	if metadata == "" {
+		return nil
+	}
+	var meta struct {
+		Hook *hooks.HookMetadata `json:"hook"`
+	}
+	if err := json.Unmarshal([]byte(metadata), &meta); err != nil {
+		return nil
+	}
+	return meta.Hook
+}
+
 // toolOutputHookIndicator renders hook indicator lines from tool metadata.
 // Returns empty string if no hook metadata is present. Hook names are
 // sanitized (newlines replaced with ¶) and truncated to fit the available
 // horizontal space.
 func toolOutputHookIndicator(sty *styles.Styles, metadata string, width int) string {
-	if metadata == "" {
-		return ""
-	}
-	var meta struct {
-		Hook *hooks.HookMetadata `json:"hook"`
-	}
-	if err := json.Unmarshal([]byte(metadata), &meta); err != nil || meta.Hook == nil {
-		return ""
-	}
-	h := meta.Hook
-	if len(h.Hooks) == 0 {
+	h := toolHookMetadata(metadata)
+	if h == nil || len(h.Hooks) == 0 {
 		return ""
 	}
 

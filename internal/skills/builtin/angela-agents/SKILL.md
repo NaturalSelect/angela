@@ -173,9 +173,9 @@ At runtime, regardless of config:
 }
 ```
 
-Angela prepends a fixed preamble so the agent knows it is a branch and that
-another conversation is waiting on its result. Your `prompt` follows and
-decides everything else.
+Angela prepends a fixed preamble that tells the branch it is talking to you
+directly. The fork message tells it whether the parent can keep working or
+is waiting for the result. Your `prompt` sets its role.
 
 ### Disable an agent
 
@@ -193,14 +193,15 @@ decides everything else.
    Always asks for approval (even in yolo mode unless `--yolo-merge` was
    passed). Per-agent `"allow_yolo_merge": false` also forces a prompt
    regardless of `--yolo-merge`.
-   Approving ends the branch and returns the proposal to the coder. Denying
-   keeps the branch open so you can redirect it. `Merge` is refused while
-   background agents launched from the branch are still running or their
-   results are unread (see Background Agents).
+   Approving ends the branch. The parent gets the proposal in a notification
+   for a background branch or as the `Agent` result for a foreground branch.
+   Denying keeps the branch open so you can redirect it. `Merge` is refused
+   while background agents launched from the branch are still running or
+   their results are unread (see Background Agents).
 4. **Abandon** — `/abort` drops the branch without merging. The parent gets
    a notification for a background branch. For a foreground branch, the
-   waiting call ends the parent's turn. Ending a branch stops its background
-   agents.
+   waiting call returns an error and ends the parent's turn. Ending a branch
+   stops its background agents.
 
 ## Background Agents
 

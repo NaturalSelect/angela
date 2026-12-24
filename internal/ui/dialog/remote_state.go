@@ -258,10 +258,11 @@ func remotePickerAt(id, title string, rows *list.List, input *textinput.Model, s
 
 func remotePermission(d *Permissions) (remote.Panel, bool) {
 	r := d.permission
-	if r.ID == "" || len(r.ID) > remoteLabelLimit || !remotePlainLine(r.ID) || !remotePlainLine(r.ToolName) {
+	if r.ID == "" || len(r.ID) > remoteLabelLimit || !remotePlainLine(r.ID) || !remotePlainLine(r.ToolName) || !remotePlainLine(r.Path) {
 		return remote.Panel{}, false
 	}
 	p := remote.Panel{ID: PermissionsID, RequestID: r.ID, Selected: d.selectedOption}
+	hidden := "Content hidden. Review it locally before allowing."
 	var path string
 	switch params := r.Params.(type) {
 	case tools.ReadPermissionsParams:
@@ -287,10 +288,10 @@ func remotePermission(d *Permissions) (remote.Panel, bool) {
 			return remote.Panel{}, false
 		}
 		// NOTE: Never approve a command from a truncated or sanitized preview.
-		if params.Command == "" || remoteText(params.Command, remoteTextLimit) != params.Command {
+		if r.Path == "" || params.Command == "" || remoteText(params.Command, remoteTextLimit) != params.Command {
 			return remote.Panel{}, false
 		}
-		p.Text = "Command:\n" + params.Command
+		p.Text = "Working directory: " + r.Path + "\nCommand:\n" + params.Command
 		if description := remoteLabel(params.Description); description != "" && remotePlainLine(description) {
 			p.Text = description + "\n\n" + p.Text
 		}
@@ -307,15 +308,15 @@ func remotePermission(d *Permissions) (remote.Panel, bool) {
 	case tools.DownloadPermissionsParams:
 		path = params.FilePath
 	default:
-		if r.ToolName == toolnames.Read || r.ToolName == toolnames.LS {
-			return remote.Panel{}, false
-		}
-		p.Text = "Arguments hidden. Review them locally before allowing."
+		hidden = "Arguments hidden. Review them locally before allowing."
 	}
 	if p.Text == "" {
-		p.Text = "Content hidden. Review it locally before allowing."
+		if r.ToolName == toolnames.Read || r.ToolName == toolnames.LS || r.ToolName == toolnames.Bash {
+			return remote.Panel{}, false
+		}
+		p.Text = hidden
 	}
-	if !remotePlainLine(path) || !remotePlainLine(r.Path) {
+	if !remotePlainLine(path) {
 		return remote.Panel{}, false
 	}
 	p.Title = "Permission: " + r.ToolName

@@ -301,10 +301,10 @@ Keep secrets out of shared drafts, chats and command lines.
 
 While the dialog or pairing blocks are visible, clients cannot observe the
 screen or send input. Credential entry, environment settings, onboarding and
-unrecognized dialogs also pause remote control. Bash approvals show the command
-and its description. If the command cannot be displayed in full without
-filtering, sharing pauses for local review. Review diffs and other hidden tool
-arguments locally.
+unrecognized dialogs also pause remote control. Bash approvals show the command,
+its working directory and the description. If the command or directory cannot
+be displayed in full without filtering, sharing pauses for local review.
+Review diffs and other hidden tool arguments locally.
 
 Local and Custom WSS proxy modes listen on loopback. For a Custom WSS proxy,
 enter the public host and fixed local port in `/remote`, then forward only the
@@ -356,6 +356,8 @@ also scrolls the terminal.
 
 History uses the same filtered text, attachment names and tool statuses as
 the live view. Bash and shell entries show command lines, not their output.
+If a hook changed the Bash input, history labels the original command.
+The approval panel shows the command after the hook ran.
 Anyone with the link can read shareable messages and command arguments from
 before pairing. The browser keeps them in memory only and clears them on
 pause, disconnect or session change. Reconnecting fetches fresh messages and
@@ -526,13 +528,16 @@ specialized agents:
 | `co-design`     | branch   | Interactive design of a whole solution, section by section |
 | `deep-research` | branch   | Root cause analysis and design               |
 
-Sub-agents run on their own and report back. Branch agents fork the
-conversation and hand control to you until you merge their result back or end
-the branch.
+Sub-agents work independently. Branch agents fork the conversation so you
+can talk to them directly, then merge their proposal or abandon the branch.
 
-The `coder` can start a sub-agent in the background and keep working. Its
-result arrives later as a notification that starts a new turn. Open the
-**Sub-sessions** entry in the command palette (<kbd>Ctrl+P</kbd>) to look
+In interactive sessions, `coder` launches both in the background by default
+and can keep working. The result arrives as a notification during the current
+turn or starts a new turn if `coder` is idle. With `run_in_background: false`,
+`coder` waits for the result instead. Abandoning a foreground branch ends
+that turn.
+
+Open **Sub-sessions** in the command palette (<kbd>Ctrl+P</kbd>) to look
 inside a running sub-agent or stop it.
 
 Custom agents can be defined in `angela.json` or as markdown files. List the

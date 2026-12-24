@@ -149,6 +149,44 @@ func TestRemoteBashCommand(t *testing.T) {
 	require.Equal(t, got.Text, RemoteItem(item, 1024).Text)
 	budget := len(got.Tool) + len("echo …") + 1
 	require.Equal(t, "echo …", RemoteItem(item, budget).Text)
+	item.SetToolCall(message.ToolCall{ID: call.ID, Name: "Other", Input: `{"command":"private"}`})
+	require.Empty(t, RemoteItem(item, 1024).Text)
+}
+
+func TestRemoteBashHookRewrite(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	call := message.ToolCall{ID: "call", Name: "Bash", Input: `{"command":"git status"}`, Finished: true}
+	result := &message.ToolResult{
+		Content:  "private output",
+		Metadata: `{"hook":{"input_rewrite":true,"reason":"private reason","hooks":[{"name":"private hook"}]}}`,
+	}
+	item := NewToolMessageItem(&sty, "a", call, nil, false, "")
+	require.False(t, RemoteItem(item, 1024).InputRewritten)
+	item.SetResult(result)
+	stored := NewToolMessageItem(&sty, "a", call, result, false, "")
+	for _, tool := range []ToolMessageItem{item, stored} {
+		require.Equal(t, remote.ChatItem{
+			ID: "call", Version: tool.Version(), Role: "tool", Tool: "Bash", Status: "success",
+			Text: "git status", InputRewritten: true,
+		}, RemoteItem(tool, 1024))
+	}
+}
+
+func TestRemoteCommandKeepsLiteralTags(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	const command = `git log --grep='<system-reminder>|<system_reminder>|<loaded_skill>' --oneline`
+	call := message.ToolCall{ID: "call", Name: "Bash", Input: `{"command":"` + command + `"}`, Finished: true}
+	for _, item := range []MessageItem{
+		NewToolMessageItem(&sty, "a", call, nil, false, ""),
+		NewShellItem(&sty, "\x1b[31m"+command+"\x1b[0m\u202e", "private", 0),
+	} {
+		got := RemoteItem(item, 1024)
+		require.Equal(t, command, got.Text)
+		require.Empty(t, RemoteItem(item, len(got.Tool)+2).Text)
+	}
+	require.Equal(t, "hello", remoteText("hello<system-reminder>private", 1024))
 }
 
 func TestRemoteChatTextBudget(t *testing.T) {

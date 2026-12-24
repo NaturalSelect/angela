@@ -77,35 +77,19 @@ func usesOpenCodeMessages(providerID, modelID string) bool {
 	return false
 }
 
-// openaiCompatUsesResponses reports whether an openai-compat provider
-// dispatches this model to the Responses API. It mirrors the transport
-// choice made in buildOpenaiCompatProvider, where an explicit
-// use_responses setting replaces the per-provider table. Model-level
-// use_responses wins over the provider-level setting.
-func openaiCompatUsesResponses(providerCfg config.ProviderConfig, modelCfg config.ProviderModel, modelID string) bool {
-	if modelCfg.UseResponses != nil {
-		return *modelCfg.UseResponses
-	}
-	if providerCfg.UseResponses != nil {
-		return *providerCfg.UseResponses
-	}
-	fn, ok := openaiCompatResponsesAPIFunc(providerCfg.ID)
-	return ok && fn(modelID)
+func isOpenAICompatProvider(typ catwalk.Type) bool {
+	return typ == openaicompat.Name || discover.IsKnownCustomProvider(string(typ))
 }
 
-// responsesAPIEnabled reports whether a model on this provider talks the
-// OpenAI Responses API. An explicit use_responses setting decides
-// outright; left unset the choice falls back to recognizing the model ID,
-// which only knows OpenAI's own names and misses gateway aliases.
-// Model-level use_responses wins over the provider-level setting.
-func responsesAPIEnabled(providerCfg config.ProviderConfig, modelCfg config.ProviderModel, modelID string) bool {
-	if modelCfg.UseResponses != nil {
-		return *modelCfg.UseResponses
+func responsesAPIEnabled(providerCfg config.ProviderConfig, modelCfg config.ProviderModel) bool {
+	if use := effectiveUseResponses(providerCfg, modelCfg); use != nil {
+		return *use
 	}
-	if providerCfg.UseResponses != nil {
-		return *providerCfg.UseResponses
+	if isOpenAICompatProvider(providerCfg.Type) {
+		fn, ok := openaiCompatResponsesAPIFunc(providerCfg.ID)
+		return ok && fn(modelCfg.ID)
 	}
-	return openai.IsResponsesModel(modelID)
+	return openai.IsResponsesModel(modelCfg.ID)
 }
 
 // effectiveUseResponses returns the resolved use_responses flag for a
@@ -607,9 +591,11 @@ func (f modelFactory) buildResolvedProvider(in providerBuildInputs) (fantasy.Pro
 		return f.buildGoogleProvider(baseURL, apiKey, headers, compression)
 	case "google-vertex":
 		return f.buildGoogleVertexProvider(headers, providerCfg.ExtraParams, compression)
-	case openaicompat.Name:
-		switch providerCfg.ID {
-		case string(catwalk.InferenceProviderZAI):
+	default:
+		if !isOpenAICompatProvider(providerCfg.Type) {
+			return nil, fmt.Errorf("provider type not supported: %q", providerCfg.Type)
+		}
+		if providerCfg.Type == openaicompat.Name && providerCfg.ID == string(catwalk.InferenceProviderZAI) {
 			// providerCfg is a value copy, but ExtraBody still aliases
 			// the published config snapshot that other turns read.
 			providerCfg.ExtraBody = maps.Clone(providerCfg.ExtraBody)
@@ -619,13 +605,6 @@ func (f modelFactory) buildResolvedProvider(in providerBuildInputs) (fantasy.Pro
 			providerCfg.ExtraBody["tool_stream"] = true
 		}
 		return f.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, in.IsSubAgent, in.UseResponses, compression, in.Continuation)
-	default:
-		// Known custom providers (litellm, ollama, omlx) are
-		// openai-compat under the hood.
-		if discover.IsKnownCustomProvider(string(providerCfg.Type)) {
-			return f.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, in.IsSubAgent, in.UseResponses, compression, in.Continuation)
-		}
-		return nil, fmt.Errorf("provider type not supported: %q", providerCfg.Type)
 	}
 }
 

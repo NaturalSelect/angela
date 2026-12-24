@@ -144,6 +144,20 @@ func TestModelUseResponsesOverridesProvider(t *testing.T) {
 	}
 }
 
+func TestCompatResponsesModelOverrides(t *testing.T) {
+	t.Parallel()
+
+	provider := config.ProviderConfig{ID: "gateway", Type: "litellm"}
+	model := config.ProviderModel{Model: catwalk.Model{ID: "gpt-5.2"}}
+	require.NotContains(t, translationOptions(provider, model, "key"), openai.Name)
+
+	provider.UseResponses, model.UseResponses = new(true), new(false)
+	require.NotContains(t, translationOptions(provider, model, "key"), openai.Name)
+
+	provider.UseResponses, model.UseResponses = new(false), new(true)
+	require.Contains(t, translationOptions(provider, model, "key"), openai.Name)
+}
+
 // TestCompatResponsesModelsGetTheEffort pins that an openai-compat
 // provider dispatching a model to the Responses API sends the effort on
 // that path too, not only on the chat completions options it never reads.
@@ -160,6 +174,10 @@ func TestCompatResponsesModelsGetTheEffort(t *testing.T) {
 	for name, providerCfg := range map[string]config.ProviderConfig{
 		"copilot table": {ID: string(catwalk.InferenceProviderCopilot), Type: openaicompat.Name},
 		"use_responses": {ID: "gateway", Type: openaicompat.Name, UseResponses: boolPtr(true)},
+		"custom provider without extra_body": {
+			ID: "gateway", Type: "litellm", UseResponses: new(true),
+			ProviderOptions: map[string]any{"reasoning_effort": "high"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -725,7 +725,7 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
           { id: 'b', role: 'assistant', text: '**Reply** ![hidden](https://example.invalid/tracker)' },
           { id: 'c', role: 'user', text: 'A'.repeat(32000) },
           { id: 'd', role: 'user', text: 'B'.repeat(32000) + 'C'.repeat(2000) },
-          { id: 'bash', role: 'tool', tool: 'Bash', status: 'running', text: command },
+          { id: 'bash', role: 'tool', tool: 'Bash', status: 'success', text: command, input_rewritten: true },
           { id: 'shell', role: 'tool', tool: 'shell', status: 'success', text: 'pwd' },
         ],
       },
@@ -734,6 +734,7 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     await expect(page.locator('article img')).toHaveCount(0)
     await test.step('show command text literally below the tool status', async () => {
       const bash = page.locator('[data-id="bash"] code')
+      await expect(page.locator('[data-id="bash"]')).toContainText('A hook changed the input. Original command:')
       await expect(bash).toBeVisible()
       expect(await bash.textContent()).toBe(command)
       await expect(bash).toHaveCSS('white-space', 'pre-wrap')
@@ -784,7 +785,7 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       title: 'Permission: Bash',
       request_id: 'test',
       selected: 0,
-      text: `Check output\n\nCommand:\n${command}`,
+      text: `Check output\n\nWorking directory: /work/project\nCommand:\n${command}`,
       options: [
         { id: 'allow', label: 'Allow' },
         { id: 'allow_session', label: 'Allow for Session' },

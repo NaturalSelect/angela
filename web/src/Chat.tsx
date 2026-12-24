@@ -35,6 +35,7 @@ const Message = memo(function Message({ item, selected }: { item: Item; selected
         <Icon className={status === 'running' ? 'spin' : undefined} />
         {item.tool}
         {label && <small>{label}</small>}
+        {item.input_rewritten && <small>A hook changed the input. Original command:</small>}
         {text && <code className="plain">{text}</code>}
       </div>
     )

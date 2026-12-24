@@ -95,16 +95,18 @@ func TestRemotePanelApprovalSummary(t *testing.T) {
 	d.permission.ToolName = toolnames.Bash
 	d.permission.Action = "execute"
 	const command = "pwd &&\n\tgit status --short"
-	d.permission.Params = tools.BashPermissionsParams{Command: command, Description: "Check status", WorkingDir: "/private"}
+	d.permission.Path = "/project/subdir"
+	d.permission.Params = tools.BashPermissionsParams{Command: command, Description: "Check status", WorkingDir: "subdir"}
 	p, ok := RemotePanel(d)
 	require.True(t, ok)
-	require.Equal(t, "Check status\n\nCommand:\n"+command, p.Text)
+	require.Equal(t, "Check status\n\nWorking directory: /project/subdir\nCommand:\n"+command, p.Text)
 	require.Equal(t, d.RequestID(), p.RequestID)
 	require.NotEmpty(t, p.Options)
+	d.permission.Path = "/project"
 	d.permission.Params = tools.BashPermissionsParams{Command: "pwd"}
 	p, ok = RemotePanel(d)
 	require.True(t, ok)
-	require.Equal(t, "Command:\npwd", p.Text)
+	require.Equal(t, "Working directory: /project\nCommand:\npwd", p.Text)
 	d.permission.Action = "edit"
 	d.permission.ToolName = toolnames.Edit
 	d.permission.Params = tools.EditPermissionsParams{FilePath: "foo.go"}
@@ -114,15 +116,31 @@ func TestRemotePanelApprovalSummary(t *testing.T) {
 	require.NotEmpty(t, p.Options)
 }
 
+func TestRemoteBashApprovalRequiresFullDirectory(t *testing.T) {
+	t.Parallel()
+	d := newTestPermissions(t)
+	d.permission.ToolName = toolnames.Bash
+	d.permission.Params = tools.BashPermissionsParams{Command: "git status"}
+	for _, path := range []string{"", "/work\nother", "/work\u202eabc", strings.Repeat("x", remoteTextLimit)} {
+		d.permission.Path = path
+		p, ok := RemotePanel(d)
+		require.False(t, ok)
+		require.Empty(t, p)
+	}
+}
+
 func TestRemotePanelUnreviewable(t *testing.T) {
 	t.Parallel()
 	d := newTestPermissions(t)
+	d.permission.Path = "/project"
 	for _, tc := range []struct {
 		tool   string
 		params any
 	}{
 		{toolnames.Edit, tools.ReadPermissionsParams{FilePath: "file"}},
 		{toolnames.Edit, tools.BashPermissionsParams{Command: "pwd"}},
+		{toolnames.Bash, `{"command":"pwd"}`},
+		{toolnames.Bash, tools.EditPermissionsParams{FilePath: "file"}},
 		{toolnames.Bash, tools.BashPermissionsParams{Command: "pwd\x1b[2K"}},
 		{toolnames.Bash, tools.BashPermissionsParams{Command: "echo \u202eabc"}},
 		{toolnames.Bash, tools.BashPermissionsParams{Command: strings.Repeat("x", remoteTextLimit)}},

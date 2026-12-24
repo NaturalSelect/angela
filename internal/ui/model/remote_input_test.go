@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/editorcontext"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
@@ -188,6 +189,13 @@ func TestRemoteEditorParity(t *testing.T) {
 	require.Equal(t, "输入法\none\ntwo?", m.textarea.Value())
 }
 
+func remoteBashRequest() permission.PermissionRequest {
+	return permission.PermissionRequest{
+		ID: "review", ToolName: "Bash", Action: "execute", Path: "/work",
+		Params: tools.BashPermissionsParams{Command: "pwd"},
+	}
+}
+
 func TestRemotePermissionRejectsUnboundKeys(t *testing.T) {
 	t.Parallel()
 	m, ws := remoteUI(t)
@@ -198,7 +206,7 @@ func TestRemotePermissionRejectsUnboundKeys(t *testing.T) {
 	require.NotNil(t, queued)
 
 	// NOTE: Simulate delivery after the grace period expires.
-	req := permission.PermissionRequest{ID: "review", ToolName: "Bash"}
+	req := remoteBashRequest()
 	m.dialog.OpenDialog(dialog.NewPermissions(m.com, ws, req))
 	m.Update(queued)
 	require.True(t, m.dialog.ContainsDialog(dialog.PermissionsID))
@@ -226,7 +234,7 @@ func TestRemotePermissionSelectionGuard(t *testing.T) {
 	t.Parallel()
 	m, ws := remoteUI(t)
 	r := startControl(t, m)
-	req := permission.PermissionRequest{ID: "review", ToolName: "Bash"}
+	req := remoteBashRequest()
 	m.openPermissionsDialog(req)
 	panel := r.attach().Panel
 	require.Equal(t, "allow", panel.Options[panel.Selected].ID)

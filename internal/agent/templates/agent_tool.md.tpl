@@ -61,8 +61,8 @@ Passing `run_in_background: false` suspends this call until the user finishes.
 {{- else}}
 Calling one suspends this call until the user finishes.
 {{- end}}
-A foreground call returns the merged proposal or a note that the user
-abandoned the branch. Neither outcome is a failure.
+A foreground call returns the merged proposal. If the user abandons the
+branch, the call returns an error and ends your turn. Do not retry.
 
 Use one only when the work genuinely needs the user in the loop: a decision
 you cannot make for them, an exploration whose direction only they can set,

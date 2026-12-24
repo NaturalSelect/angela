@@ -292,13 +292,14 @@ type Panel struct {
 }
 
 type ChatItem struct {
-	ID          string   `json:"id"`
-	Version     uint64   `json:"version"`
-	Role        string   `json:"role"`
-	Text        string   `json:"text,omitempty"`
-	Tool        string   `json:"tool,omitempty"`
-	Status      string   `json:"status,omitempty"`
-	Attachments []string `json:"attachments,omitempty"`
+	ID             string   `json:"id"`
+	Version        uint64   `json:"version"`
+	Role           string   `json:"role"`
+	Text           string   `json:"text,omitempty"`
+	Tool           string   `json:"tool,omitempty"`
+	InputRewritten bool     `json:"input_rewritten,omitempty"`
+	Status         string   `json:"status,omitempty"`
+	Attachments    []string `json:"attachments,omitempty"`
 }
 
 // NOTE: Queue and page budgets use the same estimate, not JSON length.

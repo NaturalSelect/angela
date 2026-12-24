@@ -34,7 +34,20 @@ func NewBashToolMessageItem(
 	canceled bool,
 	workingDir string,
 ) ToolMessageItem {
-	return newBaseToolMessageItem(sty, toolCall, result, &BashToolRenderContext{workingDir: workingDir}, canceled)
+	renderer := &BashToolRenderContext{workingDir: workingDir}
+	return &BashToolMessageItem{newBaseToolMessageItem(sty, toolCall, result, renderer, canceled)}
+}
+
+func (b *BashToolMessageItem) originalCommand() (command string, inputRewritten bool) {
+	var params tools.BashParams
+	if b.toolCall.Name != toolnames.Bash || json.Unmarshal([]byte(b.toolCall.Input), &params) != nil {
+		return "", false
+	}
+	if b.result != nil {
+		hook := toolHookMetadata(b.result.Metadata)
+		inputRewritten = hook != nil && hook.InputRewrite
+	}
+	return params.Command, inputRewritten
 }
 
 // BashToolRenderContext renders bash tool messages.

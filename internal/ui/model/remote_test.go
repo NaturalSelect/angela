@@ -582,7 +582,7 @@ func TestRemotePermissionAndSandbox(t *testing.T) {
 	t.Parallel()
 	m, ws := remoteUI(t)
 	m.state, m.session = uiChat, &session.Session{ID: "s1"}
-	p := permission.PermissionRequest{ID: "approve", ToolName: "Bash", ToolCallID: "t", Params: "private"}
+	p := permission.PermissionRequest{ID: "approve", ToolName: "Edit", ToolCallID: "t", Params: "private"}
 	m.dialog.OpenDialog(dialog.NewPermissions(m.com, ws, p))
 	r := startControl(t, m)
 	first := r.attach()

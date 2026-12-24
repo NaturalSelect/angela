@@ -165,6 +165,33 @@ func TestTranslationPromptCacheKey(t *testing.T) {
 	require.Nil(t, translationOptions(config.ProviderConfig{Type: anthropic.Name}, model, "session-translate"))
 }
 
+func TestTranslationResponsesCacheKey(t *testing.T) {
+	t.Parallel()
+	for _, typ := range []catwalk.Type{openai.Name, openaicompat.Name, "litellm", "ollama"} {
+		t.Run(string(typ), func(t *testing.T) {
+			t.Parallel()
+			server := newFakeResponsesServer(t, responsesTextEvents("resp_1", "Hello"))
+			c, id := translationCoordinator(t)
+			cfg := c.cfg.Config()
+			cfg.Providers.Set("gateway", config.ProviderConfig{
+				ID: "gateway", Type: typ, BaseURL: server.server.URL, APIKey: "test", UseResponses: new(true),
+				ProviderOptions: map[string]any{"prompt_cache_key": "custom", "reasoning_effort": "high"},
+				Models:          []config.ProviderModel{{Model: catwalk.Model{ID: "alias", DefaultMaxTokens: 512}}},
+			})
+			cfg.Slots[config.SlotChore] = config.SlotDefinition{Provider: "gateway", Model: "alias"}
+			req := translationRequest{sessionID: id, policy: c.cfg.TranslationPolicy(), direction: toWorkingLanguage}
+			got, err := c.translateText(t.Context(), req, "你好")
+			require.NoError(t, err)
+			require.Equal(t, "Hello", got)
+			bodies := server.recordedBodies()
+			require.Len(t, bodies, 1)
+			require.Contains(t, bodies[0], "input")
+			require.NotContains(t, bodies[0], "reasoning")
+			require.Equal(t, buildPromptCacheKey(id, config.AgentTranslate), bodies[0]["prompt_cache_key"])
+		})
+	}
+}
+
 func TestTranslationRunAndSubmit(t *testing.T) {
 	t.Parallel()
 	c, id := translationCoordinator(t)

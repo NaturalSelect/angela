@@ -7,9 +7,7 @@ import (
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/openai"
-	"charm.land/fantasy/providers/openaicompat"
 	"github.com/NaturalSelect/angela/internal/config"
-	"github.com/NaturalSelect/angela/internal/discover"
 )
 
 // continuationFor returns the continuation a model really gets, or empty when
@@ -29,10 +27,8 @@ func continuationFor(providerCfg config.ProviderConfig, model config.ProviderMod
 	case providerCfg.ID == string(catwalk.InferenceProviderCopilot):
 		// NOTE: The Copilot client reads the plaintext body to pick X-Initiator, and WebSocket frames never reach it.
 		reason = "the copilot client reads the plaintext request body"
-	case providerCfg.Type == openai.Name:
-		supported = responsesAPIEnabled(providerCfg, model, model.ID) && storeAllowed(continuation, providerCfg, model)
-	case providerCfg.Type == openaicompat.Name, discover.IsKnownCustomProvider(string(providerCfg.Type)):
-		supported = openaiCompatUsesResponses(providerCfg, model, model.ID) && storeAllowed(continuation, providerCfg, model)
+	case providerCfg.Type == openai.Name, isOpenAICompatProvider(providerCfg.Type):
+		supported = responsesAPIEnabled(providerCfg, model) && storeAllowed(continuation, providerCfg, model)
 	case providerCfg.Type == anthropic.Name:
 		if continuation == config.ContinuationWebSocket {
 			reason = "anthropic message threads only continue over http"

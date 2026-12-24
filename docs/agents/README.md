@@ -299,9 +299,9 @@ working. Your prompt follows and decides everything else.
      Individual agents can also opt out with `"allow_yolo_merge": false` in
      their config, which forces merge to prompt even when `--yolo-merge` is
      on.
-4. **Abandon.** If the branch led nowhere, drop it: the coder is told the
-   branch was abandoned and continues without a proposal. That is a normal
-   outcome, not an error.
+4. **Abandon.** Dropping a background branch notifies the parent without
+   sending a proposal. Dropping a foreground branch returns an error to the
+   waiting `Agent` call and ends the parent's current turn.
 
 ### Ending a branch without merging
 

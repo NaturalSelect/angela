@@ -1166,6 +1166,20 @@ func TestValidateOptions_RejectsNonPositiveCommitDiffRunes(t *testing.T) {
 	require.NoError(t, cfg.ValidateOptions())
 }
 
+func TestValidateOptions_DescribeLanguage(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := loadFromBytes([][]byte{[]byte(`{"options":{"describe_language":"简体中文"}}`)})
+	require.NoError(t, err)
+	require.NoError(t, cfg.ValidateOptions())
+	require.Equal(t, "简体中文", cfg.Options.DescribeLanguage)
+
+	for _, language := range []string{"English\nFrench", "zh\x00CN", "English\u2028French", "English\u2029French"} {
+		cfg.Options.DescribeLanguage = language
+		require.ErrorContains(t, cfg.ValidateOptions(), "options.describe_language")
+	}
+}
+
 func TestConfigStore_CommitDiffRunes(t *testing.T) {
 	t.Parallel()
 

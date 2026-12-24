@@ -52,7 +52,11 @@ func (c *coordinator) GenerateChangeDescription(ctx context.Context, sessionID, 
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve the describe agent: %w", err)
 	}
-	providerCfg, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
+	cfg := c.cfg.Config()
+	if language := strings.TrimSpace(cfg.Options.DescribeLanguage); language != "" {
+		systemPrompt += fmt.Sprintf("\n\nWrite the description in %s, translating the section headings as well. Keep code identifiers, paths, and branch names unchanged.", language)
+	}
+	providerCfg, _ := cfg.Providers.Get(model.ModelCfg.Provider)
 	systemPromptPrefix := providerCfg.SystemPromptPrefix
 
 	agent := fantasy.NewAgent(

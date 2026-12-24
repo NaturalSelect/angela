@@ -93,12 +93,19 @@ func TestRemotePanelApprovalSummary(t *testing.T) {
 	t.Parallel()
 	d := newTestPermissions(t)
 	d.permission.ToolName = toolnames.Bash
-	d.permission.Params = tools.BashPermissionsParams{Command: "echo private", Description: "Check output"}
+	d.permission.Action = "execute"
+	const command = "pwd &&\n\tgit status --short"
+	d.permission.Params = tools.BashPermissionsParams{Command: command, Description: "Check status", WorkingDir: "/private"}
 	p, ok := RemotePanel(d)
 	require.True(t, ok)
-	require.Contains(t, p.Text, "Check output")
-	require.NotContains(t, p.Text, "private")
+	require.Equal(t, "Check status\n\nCommand:\n"+command, p.Text)
+	require.Equal(t, d.RequestID(), p.RequestID)
 	require.NotEmpty(t, p.Options)
+	d.permission.Params = tools.BashPermissionsParams{Command: "pwd"}
+	p, ok = RemotePanel(d)
+	require.True(t, ok)
+	require.Equal(t, "Command:\npwd", p.Text)
+	d.permission.Action = "edit"
 	d.permission.ToolName = toolnames.Edit
 	d.permission.Params = tools.EditPermissionsParams{FilePath: "foo.go"}
 	p, ok = RemotePanel(d)
@@ -115,6 +122,11 @@ func TestRemotePanelUnreviewable(t *testing.T) {
 		params any
 	}{
 		{toolnames.Edit, tools.ReadPermissionsParams{FilePath: "file"}},
+		{toolnames.Edit, tools.BashPermissionsParams{Command: "pwd"}},
+		{toolnames.Bash, tools.BashPermissionsParams{Command: "pwd\x1b[2K"}},
+		{toolnames.Bash, tools.BashPermissionsParams{Command: "echo \u202eabc"}},
+		{toolnames.Bash, tools.BashPermissionsParams{Command: strings.Repeat("x", remoteTextLimit)}},
+		{toolnames.Bash, tools.BashPermissionsParams{Command: strings.Repeat("x", remoteTextLimit+1)}},
 		{toolnames.Read, `{"file_path":"private"}`},
 		{toolnames.Read, tools.ReadPermissionsParams{FilePath: "a\x1b[2Kb"}},
 		{toolnames.Read, tools.ReadPermissionsParams{FilePath: strings.Repeat("a", remoteTextLimit)}},

@@ -295,12 +295,16 @@ to show the blocks again (`q`), copy the browser link (`w`) or WebSocket link
 undo work already accepted by the TUI.
 
 **Treat the QR code and both links like a password for this process.** Anyone
-with one of them can see chats and drafts across sessions, run commands, respond to
-approvals, change permission modes and enter the sandbox. Do not type secrets
-in shared drafts or chat. While the dialog or pairing blocks are visible, clients
-cannot observe the screen or send input. Credential entry, environment settings,
-onboarding and unrecognized dialogs also pause remote control. Approval summaries
-omit raw commands, diffs and tool arguments. Review hidden details locally.
+with one of them can see chats, drafts and command history across sessions, run
+commands, respond to approvals, change permission modes and enter the sandbox.
+Keep secrets out of shared drafts, chats and command lines.
+
+While the dialog or pairing blocks are visible, clients cannot observe the
+screen or send input. Credential entry, environment settings, onboarding and
+unrecognized dialogs also pause remote control. Bash approvals show the command
+and its description. If the command cannot be displayed in full without
+filtering, sharing pauses for local review. Review diffs and other hidden tool
+arguments locally.
 
 Local and Custom WSS proxy modes listen on loopback. For a Custom WSS proxy,
 enter the public host and fixed local port in `/remote`, then forward only the
@@ -351,10 +355,11 @@ Older hosts share only their visible viewport, so scrolling past its edge
 also scrolls the terminal.
 
 History uses the same filtered text, attachment names and tool statuses as
-the live view. Anyone with the link can read shareable messages from before
-pairing. The browser keeps them in memory only and clears them on pause,
-disconnect or session change. Reconnecting fetches fresh messages and does
-not replay input.
+the live view. Bash and shell entries show command lines, not their output.
+Anyone with the link can read shareable messages and command arguments from
+before pairing. The browser keeps them in memory only and clears them on
+pause, disconnect or session change. Reconnecting fetches fresh messages and
+does not replay input.
 
 To develop locally, use Go from `go.mod` and Node.js 24. Run these commands in
 separate terminals from the repository root. The link-time override replaces

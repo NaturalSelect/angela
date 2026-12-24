@@ -2,14 +2,17 @@ package chat
 
 import (
 	"cmp"
+	"encoding/json"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/remote"
+	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 )
 
@@ -124,6 +127,7 @@ func RemoteItem(item MessageItem, budget int) remote.ChatItem {
 		return out
 	case *ShellItem:
 		out.Role, out.Tool = "tool", "shell"
+		text = m.command
 		out.Status = "success"
 		if m.pending {
 			out.Status = "running"
@@ -133,14 +137,25 @@ func RemoteItem(item MessageItem, budget int) remote.ChatItem {
 
 	case ToolMessageItem:
 		out.Role = "tool"
-		out.Tool = remoteText(m.ToolCall().Name, min(256, budget))
-		budget -= len(out.Tool)
+		call := m.ToolCall()
+		out.Tool = remoteText(call.Name, min(256, budget))
 		out.Status = remoteToolStatus(m.Status())
+		if call.Name == toolnames.Bash {
+			var params tools.BashParams
+			if json.Unmarshal([]byte(call.Input), &params) == nil {
+				text = params.Command
+			}
+		}
 
 	default:
 		out.Role = "info"
 	}
-	out.Text = remoteText(text, budget)
+	budget -= len(out.Tool)
+	if out.Role == "tool" && len(text) > budget && budget >= len("…") {
+		out.Text = remoteText(text, budget-len("…")) + "…"
+	} else {
+		out.Text = remoteText(text, budget)
+	}
 	return out
 }
 
@@ -174,7 +189,7 @@ func remoteText(s string, budget int) string {
 		s, _, _ = strings.Cut(s, tag)
 	}
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+		if (unicode.IsControl(r) && r != '\n' && r != '\t') || unicode.Is(unicode.Bidi_Control, r) {
 			return -1
 		}
 		return r

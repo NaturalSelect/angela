@@ -303,7 +303,7 @@ function TerminalPanel({
         </button>
       </div>
       {panel.id === 'sandbox' && panel.text && <p className="warning">{panel.text}</p>}
-      <div className="panel-body" ref={body}>
+      <div className="panel-body" data-panel={panel.id} ref={body}>
         {panel.id !== 'sandbox' && panel.text && (
           <p className={warning ? 'plain warning' : 'plain'}>{panel.text}</p>
         )}

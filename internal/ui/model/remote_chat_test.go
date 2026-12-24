@@ -164,18 +164,23 @@ func TestRemoteHistoryPrivacy(t *testing.T) {
 	}}
 	tool := chat.NewToolMessageItem(&sty, "a", message.ToolCall{ID: "call", Name: "Read", Input: "secret"}, nil, false, "")
 	tool.SetResult(&message.ToolResult{Content: "secret"})
-	shell := chat.NewShellItem(&sty, "secret-command", "secret-result", 0)
+	shell := chat.NewShellItem(&sty, "pwd", "secret-result", 0)
+	bash := chat.NewToolMessageItem(&sty, "a", message.ToolCall{
+		ID: "bash", Name: "Bash", Input: `{"command":"git status","description":"secret"}`, Finished: true,
+	}, &message.ToolResult{Content: "secret"}, false, "")
 	m.AppendMessages(chat.NewUserMessageItem(&sty, user, nil), chat.NewUserMessageItem(&sty, hidden, nil),
-		chat.NewPairingItem(&sty, "secret-link", "secret-qr", remote.Local), chat.NewAssistantMessageItem(&sty, assistant), tool, shell,
+		chat.NewPairingItem(&sty, "secret-link", "secret-qr", remote.Local), chat.NewAssistantMessageItem(&sty, assistant), tool, shell, bash,
 		testMessageItem{id: "\x00secret"})
 	p := m.remotePage(m.Len(), remoteChatCache{}, nil)
-	require.Equal(t, []string{"u", "a", "call", chat.RemoteID(shell)}, p.IDs)
-	require.Len(t, p.Items, 4)
+	require.Equal(t, []string{"u", "a", "call", chat.RemoteID(shell), "bash"}, p.IDs)
+	require.Len(t, p.Items, 5)
 	require.Equal(t, "hello", p.Items[0].Text)
 	require.Equal(t, []string{"photo.png"}, p.Items[0].Attachments)
 	require.Equal(t, "answer", p.Items[1].Text)
 	require.Equal(t, "success", p.Items[2].Status)
 	require.Equal(t, "shell", p.Items[3].Tool)
+	require.Equal(t, "pwd", p.Items[3].Text)
+	require.Equal(t, "git status", p.Items[4].Text)
 	data, err := json.Marshal(p.History)
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "secret")

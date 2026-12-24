@@ -438,7 +438,7 @@ func (d *Remote) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	case d.stage == remoteStageConfirm && d.current.Link != "":
 		parts = append(parts, warning.Render("Replace both links? The old links and QR code will stop working and the current controller will disconnect."))
 	case d.stage == remoteStageConfirm:
-		parts = append(parts, warning.Render("Anyone with either link can read chats, run commands, approve edits and change permissions across sessions."))
+		parts = append(parts, warning.Render("Anyone with either link can read chats and command history, run commands, approve edits and change permissions across sessions. Commands may contain secrets."))
 	case d.current.Link != "":
 		parts = append(parts, t.Dialog.SecondaryText.Width(width).Render("Open the web link or scan the QR code to connect. Keep both links private."))
 	}

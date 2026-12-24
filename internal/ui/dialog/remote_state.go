@@ -262,7 +262,6 @@ func remotePermission(d *Permissions) (remote.Panel, bool) {
 		return remote.Panel{}, false
 	}
 	p := remote.Panel{ID: PermissionsID, RequestID: r.ID, Selected: d.selectedOption}
-	// NOTE: Only project review labels, never commands, file contents or arguments.
 	var path string
 	switch params := r.Params.(type) {
 	case tools.ReadPermissionsParams:
@@ -284,7 +283,17 @@ func remotePermission(d *Permissions) (remote.Panel, bool) {
 			p.Text += "\nIgnore: " + pattern
 		}
 	case tools.BashPermissionsParams:
-		p.Text = remoteLabel(params.Description) + "\nCommand hidden. Review it locally before allowing."
+		if r.ToolName != toolnames.Bash || (r.Action != "" && r.Action != permission.ActionExecute.String()) {
+			return remote.Panel{}, false
+		}
+		// NOTE: Never approve a command from a truncated or sanitized preview.
+		if params.Command == "" || remoteText(params.Command, remoteTextLimit) != params.Command {
+			return remote.Panel{}, false
+		}
+		p.Text = "Command:\n" + params.Command
+		if description := remoteLabel(params.Description); description != "" && remotePlainLine(description) {
+			p.Text = description + "\n\n" + p.Text
+		}
 	case tools.EditPermissionsParams:
 		path = params.FilePath
 	case tools.WritePermissionsParams:

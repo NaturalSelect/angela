@@ -124,12 +124,31 @@ func TestRemoteChatTools(t *testing.T) {
 	tool.SetResult(&message.ToolResult{IsError: true, Content: "error"})
 	require.Equal(t, "error", RemoteItem(tool, 1024).Status)
 
-	shell := NewShellItem(&sty, "private-command", "output", 1)
+	shell := NewShellItem(&sty, "git diff --exit-code", "private output", 1)
 	got = RemoteItem(shell, 1024)
-	require.NotContains(t, got.ID, "private")
+	require.NotContains(t, got.ID, "git")
 	require.Equal(t, RemoteID(shell), got.ID)
-	require.Empty(t, got.Text)
+	require.Equal(t, "git diff --exit-code", got.Text)
 	require.Equal(t, "error", got.Status)
+}
+
+func TestRemoteBashCommand(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	call := message.ToolCall{ID: "call", Name: "Bash", Input: `{"command":"incomplete`}
+	item := NewToolMessageItem(&sty, "a", call, nil, false, "")
+	require.Empty(t, RemoteItem(item, 1024).Text)
+	call.Input = `{"command":"echo 界\ngit status","description":"private","working_dir":"/private"}`
+	call.Finished = true
+	item.SetToolCall(call)
+	item.SetStatus(ToolStatusAwaitingPermission)
+	got := RemoteItem(item, 1024)
+	require.Equal(t, "echo 界\ngit status", got.Text)
+	require.Equal(t, "awaiting_permission", got.Status)
+	item.SetResult(&message.ToolResult{Content: "private", Metadata: "private"})
+	require.Equal(t, got.Text, RemoteItem(item, 1024).Text)
+	budget := len(got.Tool) + len("echo …") + 1
+	require.Equal(t, "echo …", RemoteItem(item, budget).Text)
 }
 
 func TestRemoteChatTextBudget(t *testing.T) {

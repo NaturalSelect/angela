@@ -713,22 +713,33 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     })
     await expect(page.locator('.composing')).toHaveText('ni')
     const chatScreen = { ...screen, page: 'chat', session_id: 'new' }
+    const command = `echo '<b>literal</b>'\nprintf '%s' '${'x'.repeat(180)}'`
     publish('session', {
       screen: chatScreen,
       editor: { ...snapshot.editor, draft: 'local draft', column: 5 },
       viewport: {
         ...snapshot.viewport,
-        ids: ['a', 'b', 'c', 'd'],
+        ids: ['a', 'b', 'c', 'd', 'bash', 'shell'],
         items: [
           { id: 'a', role: 'user', text: 'Hello' },
           { id: 'b', role: 'assistant', text: '**Reply** ![hidden](https://example.invalid/tracker)' },
           { id: 'c', role: 'user', text: 'A'.repeat(32000) },
           { id: 'd', role: 'user', text: 'B'.repeat(32000) + 'C'.repeat(2000) },
+          { id: 'bash', role: 'tool', tool: 'Bash', status: 'running', text: command },
+          { id: 'shell', role: 'tool', tool: 'shell', status: 'success', text: 'pwd' },
         ],
       },
     })
     await expect(page.locator('article strong')).toHaveText('Reply')
     await expect(page.locator('article img')).toHaveCount(0)
+    await test.step('show command text literally below the tool status', async () => {
+      const bash = page.locator('[data-id="bash"] code')
+      await expect(bash).toBeVisible()
+      expect(await bash.textContent()).toBe(command)
+      await expect(bash).toHaveCSS('white-space', 'pre-wrap')
+      expect(await bash.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await expect(page.locator('[data-id="shell"] code')).toHaveText('pwd')
+    })
     await test.step('ignore an old composition after changing sessions and accept a new one', async () => {
       await expect(page.locator('.draft')).toHaveText('local draft')
       await field.evaluate((el) => {
@@ -773,7 +784,7 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       title: 'Permission: Bash',
       request_id: 'test',
       selected: 0,
-      text: 'Command hidden. Review it locally before allowing.',
+      text: `Check output\n\nCommand:\n${command}`,
       options: [
         { id: 'allow', label: 'Allow' },
         { id: 'allow_session', label: 'Allow for Session' },
@@ -783,6 +794,10 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     }
     publish('application', { screen: { ...chatScreen, focus: 'dialog' }, panel: approval })
     await page.setViewportSize({ width: 375, height: 720 })
+    const preview = page.locator('.panel-body .plain')
+    await expect(preview).toBeInViewport()
+    expect(await preview.textContent()).toBe(approval.text)
+    expect(await preview.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
     await test.step('retry ignored permission moves without confirming the previous choice', async () => {
       const deny = page.getByText('Deny', { exact: true })
       const enter = page.getByRole('button', { name: 'Enter', exact: true })

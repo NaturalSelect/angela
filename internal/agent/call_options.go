@@ -83,15 +83,13 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig, promptCa
 	// non-empty result is by itself the decision to send an effort.
 	shouldSetEffort := reasoningEffort != ""
 	speed := speedFor(providerCfg, model.CatwalkCfg)
+	setPromptCacheKey(mergedOptions, providerCfg.Type, promptCacheKey)
 
 	switch providerCfg.Type {
 	case openai.Name, azure.Name:
 		_, hasReasoningEffort := mergedOptions["reasoning_effort"]
 		if !hasReasoningEffort && shouldSetEffort {
 			mergedOptions["reasoning_effort"] = reasoningEffort
-		}
-		if _, hasPromptCacheKey := mergedOptions["prompt_cache_key"]; !hasPromptCacheKey && promptCacheKey != "" {
-			mergedOptions["prompt_cache_key"] = promptCacheKey
 		}
 		if responsesAPIEnabled(providerCfg, model.CatwalkCfg, model.CatwalkCfg.ID) {
 			if openai.IsResponsesReasoningModel(model.CatwalkCfg.ID) || shouldSetEffort {
@@ -267,20 +265,11 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig, promptCa
 			}
 		}
 
-		mergedOptions["extra_body"] = withPromptCacheKey(extraBody, promptCacheKey)
+		mergedOptions["extra_body"] = extraBody
 		return parseRequestOptions(providerCfg, model.CatwalkCfg, mergedOptions, speed)
 
 	default:
-		// Known custom providers (litellm, ollama, omlx) are
-		// openai-compat under the hood.
-		if discover.IsKnownCustomProvider(string(providerCfg.Type)) {
-			extraBody, _ := mergedOptions["extra_body"].(map[string]any)
-			mergedOptions["extra_body"] = withPromptCacheKey(extraBody, promptCacheKey)
-			parsed, err := openaicompat.ParseOptions(mergedOptions)
-			if err == nil {
-				options[openaicompat.Name] = parsed
-			}
-		}
+		return parseRequestOptions(providerCfg, model.CatwalkCfg, mergedOptions, speed)
 	}
 
 	return options
@@ -302,7 +291,10 @@ func parseRequestOptions(providerCfg config.ProviderConfig, model config.Provide
 		if parsed, err := anthropic.ParseOptions(mergedOptions); err == nil {
 			options[anthropic.Name] = parsed
 		}
-	case openaicompat.Name:
+	default:
+		if providerCfg.Type != openaicompat.Name && !discover.IsKnownCustomProvider(string(providerCfg.Type)) {
+			return options
+		}
 		parsed, err := openaicompat.ParseOptions(mergedOptions)
 		if err == nil {
 			options[openaicompat.Name] = parsed
@@ -319,7 +311,7 @@ func parseRequestOptions(providerCfg config.ProviderConfig, model config.Provide
 		// The top-level reasoning_effort is carried over as well, since
 		// it lives outside extra_body, together with the summary and
 		// encrypted content the openai branch asks for alongside it.
-		if openaiCompatUsesResponses(providerCfg, model, model.ID) {
+		if providerCfg.Type == openaicompat.Name && openaiCompatUsesResponses(providerCfg, model, model.ID) {
 			responsesOpts := maps.Clone(extraBodyOf(mergedOptions))
 			if effort, ok := mergedOptions["reasoning_effort"]; ok {
 				setDefaultOption(responsesOpts, "reasoning_effort", effort)
@@ -338,6 +330,18 @@ func parseRequestOptions(providerCfg config.ProviderConfig, model config.Provide
 func setDefaultOption(opts map[string]any, key string, value any) {
 	if _, ok := opts[key]; !ok {
 		opts[key] = value
+	}
+}
+
+func setPromptCacheKey(options map[string]any, providerType catwalk.Type, key string) {
+	if key == "" {
+		return
+	}
+	switch {
+	case providerType == openai.Name || providerType == azure.Name:
+		setDefaultOption(options, "prompt_cache_key", key)
+	case providerType == openaicompat.Name || discover.IsKnownCustomProvider(string(providerType)):
+		options["extra_body"] = withPromptCacheKey(extraBodyOf(options), key)
 	}
 }
 

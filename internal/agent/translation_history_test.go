@@ -16,56 +16,54 @@ import (
 func TestTranslationHistoryRebuildsRequestsWithoutPrivateParts(t *testing.T) {
 	t.Parallel()
 	r := translationRequest{policy: config.TranslationPolicy{WorkingLanguage: "English", CommunicationLanguage: "Chinese"}}
-	msg := func(role message.MessageRole, text, translation string) message.Message {
-		return message.Message{Role: role, Translation: translation, Parts: []message.ContentPart{message.TextContent{Text: text}}}
+	msg := func(role message.MessageRole, text string) message.Message {
+		return message.Message{Role: role, Parts: []message.ContentPart{message.TextContent{Text: text}}}
 	}
-	prompt := msg(message.User, "Explain it", "解释一下")
+	prompt := msg(message.User, "解释一下")
 	prompt.Parts = append(prompt.Parts, message.BinaryContent{MIMEType: "text/plain", Data: []byte("private file")})
-	reply := msg(message.Assistant, "Here it is", "如下")
+	reply := msg(message.Assistant, "Here it is")
 	reply.Parts = append(reply.Parts, message.ToolCall{Input: "private tool"})
 	msgs := []message.Message{
-		msg(message.System, "private system", ""), msg(message.Tool, "private result", ""),
-		msg(message.User, reminder.Wrap("private reminder"), ""),
-		msg(message.User, " <loaded_skill>private skill", ""),
-		msg(message.User, message.WrapInterruptedPrompt("private resume"), ""),
-		msg(message.User, "background", ""), prompt, reply, msg(message.Assistant, "next context", ""),
+		msg(message.System, "private system"), msg(message.Tool, "private result"),
+		msg(message.User, reminder.Wrap("private reminder")),
+		msg(message.User, " <loaded_skill>private skill"),
+		msg(message.User, message.WrapInterruptedPrompt("private resume")),
+		prompt, reply,
 	}
-	_, first := r.history(msgs[:6], "解释一下", 0)
-	history, next := r.history(msgs, "继续", 0)
-	require.Len(t, history, 4)
-	require.NotContains(t, first, "private")
-	require.Contains(t, first, "<context>\nbackground\n</context>")
-	require.Equal(t, fantasy.NewUserMessage(first), history[0])
-	require.Equal(t, "Explain it", history[1].Content[0].(fantasy.TextPart).Text)
+	first := r.render("解释一下")
+	require.Equal(t, "Speaker: user\nSource language: Chinese\nTarget language: English (working language)\n\n<input>\n解释一下\n</input>", first)
 	r.direction = toCommunicationLanguage
-	require.Equal(t, fantasy.NewUserMessage(r.render("Here it is")), history[2])
-	require.Equal(t, "如下", history[3].Content[0].(fantasy.TextPart).Text)
-	require.Contains(t, next, "<context>\nnext context\n</context>")
-	require.Contains(t, next, "继续")
+	second := r.render("Here it is")
+	require.Equal(t, "Speaker: assistant\nSource language: English\nTarget language: Chinese (communication language)\n\n<input>\nHere it is\n</input>", second)
+	want := []fantasy.Message{fantasy.NewUserMessage(first), fantasy.NewUserMessage(second)}
+	require.Equal(t, want, r.history(msgs, 0))
+
+	prompt.Translation = "解释一下"
+	prompt.SetContent("Explain it")
+	reply.Translation = "如下"
+	r.direction = toWorkingLanguage
+	require.Equal(t, want, r.history([]message.Message{prompt, reply}, 0))
 	require.Equal(t, "解释一下", openingPrompt([]message.Message{prompt}))
 }
 
-func TestTranslationHistoryBoundsBackgroundAndPairs(t *testing.T) {
+func TestTranslationHistoryBoundsSourceBlocks(t *testing.T) {
 	t.Parallel()
 	r := translationRequest{}
 	var msgs []message.Message
 	for range 12 {
 		msgs = append(msgs, message.Message{Role: message.User, Translation: "question", Parts: []message.ContentPart{message.TextContent{Text: "prompt"}}})
 	}
-	history, _ := r.history(msgs, "current", 512)
+	history := r.history(msgs, 512)
 	require.NotEmpty(t, history)
 	require.LessOrEqual(t, estimateMessageTokens(history), int64(256))
-	require.Zero(t, len(history)%2)
 	for _, text := range []string{strings.Repeat("old", 1024), "recent"} {
 		msgs = append(msgs, message.Message{Role: message.Assistant, Parts: []message.ContentPart{message.TextContent{Text: text}}})
 	}
-	history, current := r.history(msgs, "current", 512)
-	require.Empty(t, history)
-	require.Contains(t, current, "recent")
-	require.NotContains(t, current, "old")
+	r.direction = toCommunicationLanguage
+	require.Equal(t, []fantasy.Message{fantasy.NewUserMessage(r.render("recent"))}, r.history(msgs, 512))
 }
 
-func TestTranslationPromptStopsAtCurrentMessage(t *testing.T) {
+func TestTranslationHistoryStopsAtCurrentMessage(t *testing.T) {
 	t.Parallel()
 	c, id := translationCoordinator(t)
 	ctx := t.Context()
@@ -85,17 +83,16 @@ func TestTranslationPromptStopsAtCurrentMessage(t *testing.T) {
 	_, err = c.sessions.Save(ctx, sess)
 	require.NoError(t, err)
 	req := translationRequest{sessionID: id, before: current}
-	history, prompt, err := c.translationPrompt(ctx, req, "current", 0)
+	history, err := c.translationHistory(ctx, req, 0)
+	require.NoError(t, err)
+	require.Equal(t, []fantasy.Message{fantasy.NewUserMessage("<context>\nadopted\n</context>")}, history)
+	req.before = old
+	history, err = c.translationHistory(ctx, req, 0)
 	require.NoError(t, err)
 	require.Empty(t, history)
-	require.Equal(t, "<context>\nadopted\n</context>\n"+req.render("current"), prompt)
-	req.before = old
-	_, prompt, err = c.translationPrompt(ctx, req, "old", 0)
-	require.NoError(t, err)
-	require.Equal(t, req.render("old"), prompt)
 	_, err = c.messages.DeleteFrom(ctx, id, current)
 	require.NoError(t, err)
 	req.before = current
-	_, _, err = c.translationPrompt(ctx, req, "current", 0)
+	_, err = c.translationHistory(ctx, req, 0)
 	require.ErrorIs(t, err, sql.ErrNoRows)
 }

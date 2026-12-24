@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/question"
 )
@@ -24,11 +25,17 @@ func TestTranslationQuestionFields(t *testing.T) {
 	t.Parallel()
 	c, id := translationCoordinator(t)
 	priceMockModels(t, c)
+	_, err := c.messages.Create(t.Context(), id, message.CreateMessageParams{Role: message.Assistant, Translation: "旧译文", Parts: []message.ContentPart{message.TextContent{Text: "original answer"}}})
+	require.NoError(t, err)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
 		last := gjson.GetBytes(body, "messages|@reverse|0.content").String()
 		assert.NotContains(t, last, "pick_id")
+		assert.Len(t, gjson.GetBytes(body, "messages").Array(), 3)
+		assert.Contains(t, gjson.GetBytes(body, "messages.1.content").String(), "original answer")
+		assert.NotContains(t, string(body), "旧译文")
+		assert.Equal(t, buildPromptCacheKey(id, config.AgentTranslate), gjson.GetBytes(body, "prompt_cache_key").String())
 		var translated []string
 		if strings.Contains(last, "Target language: Chinese") {
 			assert.Contains(t, last, "Ready to go?")
@@ -108,6 +115,9 @@ func TestQuestionTranslationIsLocalOnContinuationAndReplay(t *testing.T) {
 				fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, content)
 				return
 			}
+			assert.NotContains(t, string(body), "为什么？")
+			assert.NotContains(t, string(body), "用户原因")
+			assert.NotContains(t, string(body), "User provided: user reason")
 			writeTitleCompletion(w, "translated", 1, 1)
 			return
 		}

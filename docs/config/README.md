@@ -1176,13 +1176,21 @@ the conversation between the saved texts. Old messages are never translated
 retroactively. Changing languages does not replace earlier translations.
 Undo, prompt history and session titles use what you actually typed.
 
-The hidden `translate` agent uses the `chore` slot by default. It receives the
-text to translate and a limited text history from the latest accepted summary.
-It adds model calls, latency and potentially cost. The main model receives the
-translated prompt. Replies stream in the working language and are replaced in
-place by plain-language translations. On failure Angela warns and keeps the
-original text. Tool output, reasoning, attachments and summaries are not translated.
-Question forms translate in both directions. `/btw` translations stay in memory.
+The hidden `translate` agent uses the `chore` slot by default. Each request
+includes a limited history starting at the latest accepted summary. It uses
+what you typed and what the assistant originally wrote, not earlier translations.
+Even with `continuation` enabled, the translator sends this history in full.
+On supported providers it uses a separate session cache key. The log entry
+`Translation response received` reports input, output, cache read and cache
+creation tokens separately from the main model's usage.
+
+Translation adds model calls, latency and potentially cost. The main model
+receives the translated prompt. Replies stream in the working language and are
+replaced in place by plain-language translations. A follow-up does not wait
+for earlier replies to finish translating. On failure Angela warns and keeps
+the original text. Tool output, reasoning, attachments and summaries are not
+translated. Question forms translate in both directions. `/btw` translations
+stay in memory.
 
 `angela run` prints translated replies in order, not token by token. `--output`
 saves the final reply. With both piped input and a prompt argument, the piped

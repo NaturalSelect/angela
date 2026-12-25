@@ -9,18 +9,25 @@ import (
 type replyTranslation struct {
 	messageID string
 	done      chan struct{}
+	cancel    context.CancelFunc
 	text      string
 }
 
 // NOTE: Serialize replies within a session, not across sessions.
 type replyTranslations struct {
 	mu      sync.Mutex
+	closed  bool
 	pending map[string][]*replyTranslation
 }
 
-func (r *replyTranslations) enqueue(sessionID, messageID string, job func() string) {
-	reply := &replyTranslation{messageID: messageID, done: make(chan struct{})}
+func (r *replyTranslations) enqueue(ctx context.Context, sessionID, messageID string, job func(context.Context) string) {
 	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	reply := &replyTranslation{messageID: messageID, done: make(chan struct{}), cancel: cancel}
 	if r.pending == nil {
 		r.pending = make(map[string][]*replyTranslation)
 	}
@@ -36,7 +43,10 @@ func (r *replyTranslations) enqueue(sessionID, messageID string, job func() stri
 		if previous != nil {
 			<-previous
 		}
-		reply.text = job()
+		if ctx.Err() == nil {
+			reply.text = job(ctx)
+		}
+		cancel()
 		r.mu.Lock()
 		queue := r.pending[sessionID]
 		if len(queue) == 1 {
@@ -48,6 +58,23 @@ func (r *replyTranslations) enqueue(sessionID, messageID string, job func() stri
 		close(reply.done)
 		r.mu.Unlock()
 	}()
+}
+
+func (r *replyTranslations) shutdown() {
+	r.mu.Lock()
+	r.closed = true
+	var tails []chan struct{}
+	for _, queue := range r.pending {
+		for _, reply := range queue {
+			reply.cancel()
+		}
+		tails = append(tails, queue[len(queue)-1].done)
+	}
+	r.mu.Unlock()
+	// NOTE: Each tail waits for all earlier writes in its session.
+	for _, done := range tails {
+		<-done
+	}
 }
 
 func (r *replyTranslations) snapshot(sessionID string) []*replyTranslation {

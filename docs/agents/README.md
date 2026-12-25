@@ -434,7 +434,13 @@ In the TUI, select `inherited` under **Slot** in **Switch Model** for the
 current session or **Switch Agent Model** for one agent across the session
 tree. This works like `slot: "inherited"` without changing the config file.
 The session's own choice takes precedence over the tree's. Both choices
-survive a restart and follow the dispatcher's current model.
+survive a restart and follow the dispatcher's current model. To stop
+following it, select a concrete model, even if it's the one running now.
+
+The `image` agent is an exception. Setting `slot: "inherited"` or choosing
+**OpenAI image default (inherited)** in **Switch Agent Model** makes the
+image tools use the built-in `gpt-image-1` model from the `openai` provider,
+not the dispatcher's chat model. This requires a configured `openai` provider.
 
 `coder` is the root of the dispatch chain and therefore cannot inherit: a
 `slot` of `"inherited"` written there is normalized to `main` with a

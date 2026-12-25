@@ -233,6 +233,21 @@ func (mr *MockMessageServiceMockRecorder) ListPage(ctx, sessionID, beforeMessage
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListPage", reflect.TypeOf((*MockMessageService)(nil).ListPage), ctx, sessionID, beforeMessageID, limit)
 }
 
+// ListRunText mocks base method.
+func (m *MockMessageService) ListRunText(ctx context.Context, sessionID, afterID, throughID string) ([]message.Message, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListRunText", ctx, sessionID, afterID, throughID)
+	ret0, _ := ret[0].([]message.Message)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListRunText indicates an expected call of ListRunText.
+func (mr *MockMessageServiceMockRecorder) ListRunText(ctx, sessionID, afterID, throughID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListRunText", reflect.TypeOf((*MockMessageService)(nil).ListRunText), ctx, sessionID, afterID, throughID)
+}
+
 // ListSince mocks base method.
 func (m *MockMessageService) ListSince(ctx context.Context, sessionID, sinceMessageID string) ([]message.Message, error) {
 	m.ctrl.T.Helper()

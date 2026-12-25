@@ -1,6 +1,7 @@
 package permission
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -8,11 +9,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bmatcuk/doublestar/v4"
+	"github.com/invopop/jsonschema"
+
 	"github.com/NaturalSelect/angela/internal/filepathext"
 	"github.com/NaturalSelect/angela/internal/permission/shellscan"
 	"github.com/NaturalSelect/angela/internal/toolnames"
-	"github.com/bmatcuk/doublestar/v4"
-	"github.com/invopop/jsonschema"
 )
 
 // RuleAction is what a matching rule does. Deny is the zero value so
@@ -335,7 +337,8 @@ func firstWithAction(verdicts []Verdict, action RuleAction) (Verdict, bool) {
 // it `deny read **/.env` would stop the Read tool and wave through
 // `cat .env`, which is the same read by another route.
 func (p *Policy) evaluateCommand(access Access, cwd string) Verdict {
-	scan := shellscan.Scan(access.Command, cwd)
+	// NOTE: Only operands, not policy patterns, use the command directory.
+	scan := shellscan.Scan(access.Command, cmp.Or(access.Path, cwd))
 
 	verdicts := []Verdict{p.evaluateOne(access, cwd)}
 	links := 0

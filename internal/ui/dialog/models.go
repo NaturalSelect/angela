@@ -98,8 +98,9 @@ type Models struct {
 	input textinput.Model
 	help  help.Model
 
-	frame   *Frame
-	metrics FrameMetrics
+	frame         *Frame
+	metrics       FrameMetrics
+	scrollPending bool
 
 	// staleRecents are the recent-model entries that no longer resolve
 	// to an available model. Building the item list must not write
@@ -247,6 +248,7 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 			} else {
 				m.list.SelectPrev()
 			}
+			m.scrollPending = true
 		case key.Matches(msg, m.keyMap.Next):
 			m.list.Focus()
 			if m.list.IsSelectedLast() {
@@ -254,6 +256,7 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 			} else {
 				m.list.SelectNext()
 			}
+			m.scrollPending = true
 		case key.Matches(msg, m.keyMap.Select, m.keyMap.Edit):
 			selectedItem := m.list.SelectedItem()
 			if selectedItem == nil {
@@ -300,11 +303,15 @@ func (m *Models) updateFilter(msg tea.Msg) Action {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	value := m.input.Value()
+	if value == m.list.query {
+		return ActionCmd{cmd}
+	}
 	m.list.Focus()
 	m.list.SetFilter(value)
 	m.syncCustomItem(value)
 	m.list.SelectFirst()
 	m.list.ScrollToTop()
+	m.scrollPending = true
 	return ActionCmd{cmd}
 }
 
@@ -327,12 +334,19 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	m.metrics = m.frame.Measure(area)
 	m.input.SetWidth(m.frame.InputTextWidth(m.input, m.metrics.ContentWidth))
 
-	listHeight, listTotalHeight, _ := m.frame.SizeList(m.list, m.metrics)
+	oldWidth, oldHeight := m.list.Width(), m.list.Height()
+	listHeight, listTotalHeight, listWidth := m.frame.SizeList(m.list, m.metrics)
+	if listWidth != oldWidth || listHeight != oldHeight {
+		m.scrollPending = true
+	}
 	// NOTE: Scrolling a zero-height list skips the selected row entirely.
-	if listHeight >= listTotalHeight {
-		m.list.ScrollToTop()
-	} else if listHeight > 0 {
-		m.list.ScrollToSelected()
+	if m.scrollPending && listWidth > 0 && listHeight > 0 {
+		if listHeight >= listTotalHeight {
+			m.list.ScrollToTop()
+		} else {
+			m.list.ScrollToSelected()
+		}
+		m.scrollPending = false
 	}
 
 	rc := m.frame.Context(m.metrics)
@@ -592,7 +606,7 @@ func (m *Models) setProviderItems() {
 	}
 
 	if !m.isOnboarding && m.restrictTo == "" && len(groups) > 0 {
-		inherited := newInheritedModelItem(t)
+		inherited := newInheritedModelItem(t, m.forAgent)
 		groups = append(groups, NewModelGroup(t, "Slot", false, inherited))
 		if m.active != nil {
 			pick := m.active.SessionModel
@@ -611,6 +625,7 @@ func (m *Models) setProviderItems() {
 	// built against the earlier, shorter list is re-judged here.
 	m.syncCustomItem(m.input.Value())
 	m.list.ScrollToTop()
+	m.scrollPending = true
 	if m.input.Value() != "" {
 		m.list.SelectFirst()
 	} else {

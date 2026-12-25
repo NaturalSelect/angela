@@ -6,9 +6,11 @@ import (
 	"path/filepath"
 	"testing"
 
+	"charm.land/fantasy/providers/anthropic"
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
-	"github.com/stretchr/testify/require"
 )
 
 // newModelPrefTestCoordinator builds a coordinator like
@@ -615,6 +617,68 @@ func TestSwitchBranchModelToInheritedOverridesTree(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, active.SessionModel.IsZero())
 	require.Equal(t, "large-model", active.Model.Model)
+}
+
+func TestInheritedVariantControlsAnthropicThinking(t *testing.T) {
+	t.Parallel()
+	coord := newModelPrefTestCoordinator(t, nil)
+	cfg := coord.cfg.Config()
+	provider, ok := cfg.Providers.Get("mock")
+	require.True(t, ok)
+	provider.Type = anthropic.Name
+	cfg.Providers.Set("mock", provider)
+	setChoreVariants(t, coord, map[string]config.SelectedModelOverride{
+		"deep": {Think: ptrTo(true)},
+	})
+	_, childID := exploreChild(t, coord)
+	asBranch(t, coord, childID)
+	_, err := coord.EditActiveAgent(t.Context(), childID, config.ActiveAgentEdit{Inherit: true})
+	require.NoError(t, err)
+	require.NoError(t, coord.SwitchVariant(t.Context(), childID, "deep"))
+
+	options := func() *anthropic.ProviderOptions {
+		t.Helper()
+		coord.active.forget(childID)
+		turn, err := coord.turnExecutorFor(t.Context(), childID)
+		require.NoError(t, err)
+		require.Equal(t, config.VariantStack{"deep"}, turn.resolved.Model.Variants)
+		call, err := coord.configureCall(t.Context(), SessionAgentCall{SessionID: childID}, turn.resolved)
+		require.NoError(t, err)
+		opts, ok := call.ProviderOptions[anthropic.Name].(*anthropic.ProviderOptions)
+		require.True(t, ok)
+		return opts
+	}
+	require.NotNil(t, options().Thinking, "the selected preset must enable thinking on the request")
+
+	_, err = coord.EditActiveAgent(t.Context(), childID, config.ActiveAgentEdit{Think: ptrTo(false)})
+	require.NoError(t, err)
+	require.Nil(t, options().Thinking, "the branch's explicit choice must outrank the preset")
+}
+
+func TestPickingCurrentConcreteModelReplacesExplicitInheritance(t *testing.T) {
+	t.Parallel()
+	coord := newModelPrefTestCoordinator(t, nil)
+	parentID, childID := exploreChild(t, coord)
+	asBranch(t, coord, childID)
+
+	active, err := coord.EditActiveAgent(t.Context(), childID, switchModelEdit("large-model"))
+	require.NoError(t, err)
+	require.True(t, active.SessionModel.IsZero(), "confirming the configured model must not pin it")
+
+	active, err = coord.EditActiveAgent(t.Context(), childID, config.ActiveAgentEdit{Inherit: true})
+	require.NoError(t, err)
+	require.Equal(t, "small-model", active.Model.Model)
+	active, err = coord.EditActiveAgent(t.Context(), childID, switchModelEdit("small-model"))
+	require.NoError(t, err)
+	require.False(t, active.SessionModel.Inherited)
+	require.Equal(t, "small-model", active.SessionModel.Model.Model)
+
+	coord.active.forget(childID)
+	_, err = coord.EditActiveAgent(t.Context(), parentID, switchModelEdit("large-model"))
+	require.NoError(t, err)
+	turn, err := coord.turnExecutorFor(t.Context(), childID)
+	require.NoError(t, err)
+	require.Equal(t, "small-model", turn.resolved.Model.ModelCfg.Model)
 }
 
 func TestSwitchSessionModelToInheritedUsesCoderSlot(t *testing.T) {

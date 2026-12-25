@@ -27,13 +27,17 @@ type transcriptRead struct {
 }
 
 // NOTE: Only replay text. The event can predate later tool updates.
-type pendingTranslations map[string]string
+type pendingTranslations map[string]message.BilingualText
 
 func (p *pendingTranslations) record(msg message.Message) {
 	if *p == nil {
 		*p = make(pendingTranslations)
 	}
-	(*p)[msg.ID] = msg.Translation
+	text := message.BilingualText{Communication: msg.Translation}
+	if msg.Role == message.User {
+		text.Working = msg.Content().Text
+	}
+	(*p)[msg.ID] = text
 }
 
 func (p pendingTranslations) apply(items []chat.MessageItem) {
@@ -41,10 +45,15 @@ func (p pendingTranslations) apply(items []chat.MessageItem) {
 		return
 	}
 	for _, item := range items {
-		if reply, ok := item.(*chat.AssistantMessageItem); ok {
-			if text, found := p[reply.ID()]; found {
-				reply.SetTranslation(text)
-			}
+		text, found := p[item.ID()]
+		if !found {
+			continue
+		}
+		switch item := item.(type) {
+		case *chat.AssistantMessageItem:
+			item.SetTranslation(text.Communication)
+		case *chat.UserMessageItem:
+			item.SetTranslatedPrompt(text)
 		}
 	}
 }
@@ -880,17 +889,20 @@ func (m *UI) handleSessionMessages(msg sessionMessagesMsg) []tea.Cmd {
 	return cmds
 }
 
-func (m *UI) handleTranslation(msg message.Message) tea.Cmd {
-	if msg.SessionID != m.currentSessionID() {
-		return nil
-	}
-	// NOTE: A reload can replace a reply that is already visible.
+func (m *UI) recordPendingTranslation(msg message.Message) {
 	if read := m.loadingTranscript; read != nil && read.sessionID == msg.SessionID {
 		read.translations.record(msg)
 	}
 	if w := &m.transcript; w.loading && w.sessionID == msg.SessionID {
 		w.translations.record(msg)
 	}
+}
+
+func (m *UI) handleTranslation(msg message.Message) tea.Cmd {
+	if msg.SessionID != m.currentSessionID() {
+		return nil
+	}
+	m.recordPendingTranslation(msg)
 	item, ok := m.chat.MessageItem(msg.ID).(*chat.AssistantMessageItem)
 	if !ok || item.Message().Translation == msg.Translation {
 		return nil
@@ -943,6 +955,9 @@ func (m *UI) handleMessageEvent(msg pubsub.Event[message.Message]) []tea.Cmd {
 			cmds = append(cmds, cmd)
 		}
 	case pubsub.UpdatedEvent:
+		if msg.Payload.Role == message.User && msg.Payload.Translation != "" {
+			m.recordPendingTranslation(msg.Payload)
+		}
 		cmds = append(cmds, m.updateSessionMessage(msg.Payload))
 	case pubsub.DeletedEvent:
 		// NOTE: A deletion can invalidate older pages in the browser.

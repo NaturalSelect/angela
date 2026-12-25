@@ -1,6 +1,8 @@
 package dialog
 
 import (
+	"context"
+	"errors"
 	"net"
 	"strconv"
 	"strings"
@@ -14,7 +16,23 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/ui/common"
+	"github.com/NaturalSelect/angela/internal/ui/util"
 )
+
+func runRemoteChange(t *testing.T, action Action) RemoteChanged {
+	t.Helper()
+	require.IsType(t, ActionCmd{}, action)
+	msg := action.(ActionCmd).Cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, cmd := range batch {
+			if change, ok := cmd().(RemoteChanged); ok {
+				return change
+			}
+		}
+	}
+	require.IsType(t, RemoteChanged{}, msg)
+	return msg.(RemoteChanged)
+}
 
 func TestRemoteLocalSharing(t *testing.T) {
 	t.Parallel()
@@ -24,19 +42,7 @@ func TestRemoteLocalSharing(t *testing.T) {
 	d := NewRemote(com)
 	key := func(code rune) Action { return d.HandleMsg(tea.KeyPressMsg{Code: code}) }
 	run := func(code rune) bool {
-		a := key(code).(ActionCmd)
-		var change RemoteChanged
-		switch msg := a.Cmd().(type) {
-		case tea.BatchMsg:
-			for _, cmd := range msg {
-				if result, ok := cmd().(RemoteChanged); ok {
-					change = result
-				}
-			}
-		default:
-			change = msg.(RemoteChanged)
-		}
-		d.Apply(change)
+		d.Apply(runRemoteChange(t, key(code)))
 		if d.current.Link != "" {
 			code, err := qrcode.New(remote.BrowserLink(d.current.Link), qrcode.Medium)
 			require.NoError(t, err)
@@ -120,13 +126,86 @@ func TestRemoteLocalSharing(t *testing.T) {
 
 func TestRemoteCancelDiscardsLateStartup(t *testing.T) {
 	t.Parallel()
+	for _, order := range []string{"start first", "stop first"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			com := common.DefaultCommon(nil)
+			com.Remote = remote.New(nil, t.TempDir())
+			t.Cleanup(com.Remote.Close)
+			d := NewRemote(com)
+			start := runRemoteChange(t, d.change(true))
+			require.NoError(t, start.Err)
+			require.NotEmpty(t, start.Link)
+
+			esc := tea.KeyPressMsg{Code: tea.KeyEsc}
+			stop := d.HandleMsg(esc)
+			require.IsType(t, ActionCmd{}, stop)
+			require.Nil(t, d.HandleMsg(esc))
+			first := func(msg RemoteChanged) {
+				t.Helper()
+				change := d.Apply(msg)
+				require.ErrorIs(t, change.Err, context.Canceled)
+				require.Empty(t, change.Link)
+				require.Empty(t, d.current.Link)
+				require.Equal(t, remoteStageWaiting, d.stage)
+				scr := uv.NewScreenBuffer(85, 24)
+				d.Draw(scr, scr.Bounds())
+				require.Contains(t, ansi.Strip(scr.Render()), "Cancelling")
+				require.Nil(t, d.HandleMsg(esc))
+			}
+			if order == "start first" {
+				first(start)
+				require.Empty(t, d.Apply(runRemoteChange(t, stop)))
+			} else {
+				first(runRemoteChange(t, stop))
+				require.Empty(t, d.Apply(start))
+			}
+			require.Empty(t, d.current)
+			require.Equal(t, remoteStageForm, d.stage)
+			retry := d.Apply(runRemoteChange(t, d.change(true)))
+			require.NoError(t, retry.Err)
+			require.NotEmpty(t, retry.Link)
+			require.NotEqual(t, start.Link, retry.Link)
+		})
+	}
+}
+
+func TestRemoteProxyCursorEditing(t *testing.T) {
+	t.Parallel()
 	d := NewRemote(common.DefaultCommon(nil))
-	d.change(true)
-	d.cancel()
-	change := d.Apply(RemoteChanged{Link: "stale", QR: "stale"})
-	require.Empty(t, change.Link)
-	require.Empty(t, d.current.Link)
-	require.Equal(t, remoteStageForm, d.stage)
+	d.mode = remote.ProxyMode
+	d.focusForm(len(d.modes))
+	key := func(code rune) { d.HandleMsg(tea.KeyPressMsg{Code: code}) }
+	insertBeforeLast := func(value, text string) {
+		d.HandleMsg(tea.PasteMsg{Content: value})
+		key(tea.KeyLeft)
+		key(tea.KeyLeft)
+		key(tea.KeyRight)
+		d.HandleMsg(tea.PasteMsg{Content: text})
+	}
+	insertBeforeLast("remote.cm", "o")
+	require.True(t, d.proxyHost.Focused())
+	require.Equal(t, "remote.com", d.proxyHost.Value())
+	key(tea.KeyTab)
+	insertBeforeLast("800", "8")
+	require.True(t, d.proxyPort.Focused())
+	require.Equal(t, "8080", d.proxyPort.Value())
+	key(tea.KeyDown)
+	key(tea.KeyRight)
+	require.Equal(t, d.formCancelIndex(), d.focused)
+}
+
+func TestRemoteLoginBrowserFailure(t *testing.T) {
+	t.Parallel()
+	const link = "https://login.tailscale.com/a/test"
+	cmd := openRemoteLoginURL(link, func(got string) error {
+		require.Equal(t, link, got)
+		return errors.New("no browser available")
+	})
+	msg := cmd().(util.InfoMsg)
+	require.Equal(t, util.InfoTypeError, msg.Type)
+	require.Contains(t, msg.Msg, "press c to copy the login URL")
+	require.NotContains(t, msg.Msg, link)
 }
 
 func TestRemoteDialogNavigation(t *testing.T) {

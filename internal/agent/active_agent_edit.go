@@ -500,10 +500,6 @@ func applyActiveAgentEdit(
 // session's own model and returns the new one. state.Agent is already
 // the agent the session will run, so the edit is judged against what
 // that agent runs now, the picks of every layer included.
-//
-// Picking the model the session already runs records nothing: whether
-// that model comes from the config, the tree or the dispatcher, the
-// session keeps following it until the user chooses something else.
 func applySessionPickEdit(cfg *config.Config, scope sessionScope, state config.ActiveAgentState, edit config.ActiveAgentEdit, change *activeAgentChange) (config.AgentModelPick, error) {
 	instantiate := func(local config.AgentModelPick) (config.ActiveAgent, bool) {
 		own := state
@@ -610,7 +606,8 @@ func applyModelChoice(cfg *config.Config, agentID string, pick config.AgentModel
 		}
 		return config.AgentModelPick{Inherited: true}, true, nil
 	}
-	if edit.Model == nil || sameModel(*edit.Model, current) {
+	// NOTE: Only explicit inheritance needs pinning for the same model.
+	if edit.Model == nil || (!pick.Inherited && sameModel(*edit.Model, current)) {
 		return pick, false, nil
 	}
 	if err := cfg.ValidateAgentModelOverride(agentID, *edit.Model); err != nil {

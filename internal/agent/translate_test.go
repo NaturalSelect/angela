@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -26,6 +27,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 )
 
@@ -236,6 +238,67 @@ func TestTranslationPromptCacheKey(t *testing.T) {
 		}
 	}
 	require.Nil(t, translationOptions(config.ProviderConfig{Type: anthropic.Name}, model, "session-translate"))
+}
+
+func TestTranslationRefreshesChoreProvider(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		expired, structured bool
+	}{
+		{name: "expired", expired: true},
+		{name: "stream unauthorized"},
+		{name: "structured unauthorized", structured: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+			c, id := translationCoordinator(t)
+			var attempts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				if r.Header.Get("Authorization") != "Bearer updated" {
+					w.WriteHeader(http.StatusUnauthorized)
+					fmt.Fprint(w, `{"error":{"message":"expired","type":"auth"}}`)
+					return
+				}
+				if tc.structured {
+					fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"translation","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, `{"translations":["Hello"]}`)
+					return
+				}
+				writeTitleCompletion(w, "Hello", 1, 1)
+			}))
+			defer server.Close()
+			expires := time.Now().Add(time.Hour).Unix()
+			if tc.expired {
+				expires = 1
+			}
+			cfg := c.cfg.Config()
+			cfg.Providers.Set("copilot", config.ProviderConfig{
+				ID: "copilot", Type: openaicompat.Name, BaseURL: server.URL + "/v1", APIKey: "stale",
+				OAuthToken: &oauth.Token{AccessToken: "stale", ExpiresAt: expires}, ExtraHeaders: map[string]string{},
+				Models: []config.ProviderModel{{Model: catwalk.Model{ID: "chore", DefaultMaxTokens: 512}}},
+			})
+			cfg.Slots[config.SlotChore] = config.SlotDefinition{Provider: "copilot", Model: "chore"}
+			// NOTE: Simulate a peer that already refreshed the disk token.
+			require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(`{"providers":{"copilot":{"oauth":{"access_token":"updated","expires_at":9999999999}}}}`), 0o600))
+			tr, _ := c.newTranslator()
+			req := translationRequest{sessionID: id, direction: toWorkingLanguage}
+			if tc.structured {
+				texts, err := tr.translateTexts(t.Context(), req, []string{"你好"})
+				require.NoError(t, err)
+				require.Equal(t, []string{"Hello"}, texts)
+			} else {
+				text, err := tr.translateText(t.Context(), req, "你好")
+				require.NoError(t, err)
+				require.Equal(t, "Hello", text)
+			}
+			if tc.expired {
+				require.EqualValues(t, 1, attempts.Load())
+			} else {
+				require.EqualValues(t, 2, attempts.Load())
+			}
+		})
+	}
 }
 
 func TestTranslationResponsesCacheKey(t *testing.T) {
@@ -793,7 +856,7 @@ func TestTranslationReplyQueueOutlivesTurn(t *testing.T) {
 	defer server.Close()
 	setMockProviderBaseURL(t, c, server.URL)
 	gate := make(chan struct{})
-	c.translations.enqueue(id, "gate", func() string {
+	c.translations.enqueue(c.lifetime, id, "gate", func(context.Context) string {
 		<-gate
 		return ""
 	})

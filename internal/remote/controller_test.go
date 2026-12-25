@@ -8,7 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,6 +178,64 @@ func TestCancelShareReleasesListener(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = c.Start(t.Context(), Connection{Mode: Local})
 	require.NoError(t, err)
+}
+
+func TestStopWaitsForCancelledEndpointRelease(t *testing.T) {
+	t.Parallel()
+	c := New(nil, t.TempDir())
+	t.Cleanup(c.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err := c.Start(ctx, Connection{Mode: Local})
+	require.NoError(t, err)
+
+	releasing, resume := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
+	release := c.sharing.endpoint.release
+	c.sharing.endpoint.release = func() {
+		close(releasing)
+		<-resume
+		release()
+	}
+	cancel()
+	select {
+	case <-releasing:
+	case <-time.After(ioTimeout):
+		t.Fatal("cancellation did not release the endpoint")
+	}
+	_, err = c.Start(t.Context(), Connection{Mode: Local})
+	require.ErrorContains(t, err, "not available")
+
+	stopped := make(chan struct{})
+	go func() {
+		c.Stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("Stop returned while the endpoint was still being released")
+	case <-time.After(25 * time.Millisecond):
+	}
+	unblock()
+	select {
+	case <-stopped:
+	case <-time.After(ioTimeout):
+		t.Fatal("Stop did not finish after endpoint release")
+	}
+	_, err = c.Start(t.Context(), Connection{Mode: Local})
+	require.NoError(t, err)
+}
+
+func TestConnectionModes(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "android" || runtime.GOOS == "netbsd" {
+		require.Equal(t, []ConnectionMode{Local, ProxyMode}, Modes())
+		_, err := openFunnel(t.Context(), "", "", nil)
+		require.ErrorContains(t, err, "not supported on this platform")
+		return
+	}
+	require.Equal(t, []ConnectionMode{Local, Funnel, ProxyMode}, Modes())
 }
 
 func TestProxyPublicHost(t *testing.T) {

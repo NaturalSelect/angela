@@ -403,6 +403,68 @@ func (q *Queries) ListMessagesBySessionTail(ctx context.Context, arg ListMessage
 	return items, nil
 }
 
+const listRunText = `-- name: ListRunText :many
+SELECT m.id, m.role, m.translation,
+       CAST(COALESCE((
+           SELECT json_extract(part.value, '$.data') FROM json_each(m.parts) AS part
+           WHERE json_extract(part.value, '$.type') = 'text' LIMIT 1
+       ), '') AS TEXT) AS text_part
+FROM messages m
+WHERE m.session_id = ?1
+  AND m.rowid > COALESCE((SELECT a.rowid FROM messages a
+      WHERE a.id = ?2 AND a.session_id = ?1),
+      CASE WHEN ?2 = '' THEN 0 ELSE 9223372036854775807 END)
+  AND m.rowid <= COALESCE((SELECT b.rowid FROM messages b
+      WHERE b.id = ?3 AND b.session_id = ?1),
+      CASE WHEN ?3 = '' THEN 9223372036854775807 ELSE 0 END)
+  AND m.role IN ('user', 'assistant') AND m.is_summary_message = 0
+  AND (m.role != 'user' OR NOT EXISTS (
+      SELECT 1 FROM json_each(m.parts) AS part
+      WHERE json_extract(part.value, '$.type') = 'shell_command'))
+ORDER BY m.rowid ASC
+`
+
+type ListRunTextParams struct {
+	SessionID string `json:"session_id"`
+	AfterID   string `json:"after_id"`
+	ThroughID string `json:"through_id"`
+}
+
+type ListRunTextRow struct {
+	ID          string         `json:"id"`
+	Role        string         `json:"role"`
+	Translation sql.NullString `json:"translation"`
+	TextPart    string         `json:"text_part"`
+}
+
+func (q *Queries) ListRunText(ctx context.Context, arg ListRunTextParams) ([]ListRunTextRow, error) {
+	rows, err := q.query(ctx, q.listRunTextStmt, listRunText, arg.SessionID, arg.AfterID, arg.ThroughID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRunTextRow{}
+	for rows.Next() {
+		var i ListRunTextRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Role,
+			&i.Translation,
+			&i.TextPart,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTranslationPage = `-- name: ListTranslationPage :many
 SELECT m.id, m.role, m.is_summary_message,
        CASE WHEN m.role = 'user' THEN COALESCE(m.translation, '') ELSE '' END AS original,

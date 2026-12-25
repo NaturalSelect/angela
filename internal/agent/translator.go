@@ -31,8 +31,7 @@ type translator struct {
 	messages   message.Service
 	boundaries *sync.Map
 	notify     pubsub.Publisher[notify.Notification]
-	models     func() modelFactory
-	hostFor    func(ctx context.Context, sessionID string) config.ActiveAgent
+	modelFor   func(context.Context, string, config.TranslationPolicy) (translationCall, error)
 }
 
 // NOTE: Freeze the language pair, but resolve masking per model request.
@@ -44,8 +43,7 @@ func (c *coordinator) newTranslator() (translator, bool) {
 		messages:   c.messages,
 		boundaries: &c.translationBoundaries,
 		notify:     c.notify,
-		models:     c.models,
-		hostFor:    c.instanceFor,
+		modelFor:   c.translationModel,
 	}, policy.Enabled
 }
 

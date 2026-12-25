@@ -558,6 +558,9 @@ func (m *UI) selectInheritedModelCmd(agentID string) tea.Cmd {
 			name := cmp.Or(after.CatwalkCfg.Name, after.ModelCfg.Model)
 			return util.NewInfoMsg(fmt.Sprintf("Session model set to inherited (%s)", name))
 		}
+		if agentID == config.AgentImage {
+			return util.NewInfoMsg("Image model set to the built-in OpenAI default for this session tree")
+		}
 		text := agentDisplayName(ws.Config(), agentID) + " now inherits its model in this session tree"
 		if after.AgentID == agentID && !after.SessionModel.Model.IsZero() {
 			text += sessionModelOverrideHint

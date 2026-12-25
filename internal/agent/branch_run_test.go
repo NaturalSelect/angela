@@ -87,7 +87,7 @@ func TestRunBranchAgentForkBoundary(t *testing.T) {
 	gate := make(chan struct{})
 	release := sync.OnceFunc(func() { close(gate) })
 	defer release()
-	c.translations.enqueue(parent.ID, forking.ID, func() string {
+	c.translations.enqueue(c.lifetime, parent.ID, forking.ID, func(context.Context) string {
 		<-gate
 		assert.NoError(t, env.messages.SetTranslation(t.Context(), forking.ID, "交给你了。"))
 		return "交给你了。"

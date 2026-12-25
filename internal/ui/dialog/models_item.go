@@ -114,9 +114,12 @@ func NewModelItem(t *styles.Styles, prov catwalk.Provider, model config.Provider
 	}
 }
 
-func newInheritedModelItem(t *styles.Styles) *ModelItem {
+func newInheritedModelItem(t *styles.Styles, agentID string) *ModelItem {
 	name := string(config.SlotInherited)
-	model := config.ProviderModel{Model: catwalk.Model{ID: name, Name: name}}
+	if agentID == config.AgentImage {
+		name = "OpenAI image default (inherited)"
+	}
+	model := config.ProviderModel{Model: catwalk.Model{ID: string(config.SlotInherited), Name: name}}
 	return NewModelItem(t, catwalk.Provider{}, model, config.SlotInherited, false)
 }
 

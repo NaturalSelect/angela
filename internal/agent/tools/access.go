@@ -103,6 +103,14 @@ func webFetchPreview(target, via string) permission.Preview {
 	return permission.Preview{Description: description, Params: params}
 }
 
+// NOTE: The workspace can differ from the process directory.
+func resolveToolPath(workingDir, path string) string {
+	if path == "" || path == "." {
+		return workingDir
+	}
+	return filepath.Clean(filepathext.SmartJoin(workingDir, path))
+}
+
 // AccessOf maps a tool call to the access it requests. It is the only
 // place in the permission system that knows about individual tools:
 // everything downstream decides on the returned Access alone.
@@ -119,19 +127,7 @@ func AccessOf(toolName, rawInput, workingDir string) (permission.Access, bool) {
 	access := permission.Access{Tool: toolName}
 
 	resolve := func(path string) string {
-		switch {
-		case path == "" || path == ".":
-			return workingDir
-		// SmartIsAbs, not filepath.IsAbs: the tools reach their files
-		// through filepathext.SmartJoin, which on Windows treats a
-		// leading slash as absolute even without a volume. Judging
-		// such a path as workspace-relative would describe a file the
-		// tool is not going to touch.
-		case filepathext.SmartIsAbs(path):
-			return filepath.Clean(path)
-		default:
-			return filepath.Join(workingDir, path)
-		}
+		return resolveToolPath(workingDir, path)
 	}
 
 	if strings.HasPrefix(toolName, toolnames.MCPPrefix) {
@@ -420,6 +416,7 @@ func PreviewOf(toolName, rawInput, workingDir string) permission.Preview {
 	switch toolName {
 	case toolnames.Bash:
 		if p, ok := decodeInput[BashParams](rawInput); ok {
+			p.WorkingDir = resolveToolPath(workingDir, p.WorkingDir)
 			return permission.Preview{
 				Description: "Execute command: " + p.Command,
 				Params:      BashPermissionsParams(p),

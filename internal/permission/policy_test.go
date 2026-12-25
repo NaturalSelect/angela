@@ -350,7 +350,8 @@ func TestDenyPathRuleSeesThroughSymlinks(t *testing.T) {
 	require.NoError(t, os.MkdirAll(workspace, 0o755))
 	require.NoError(t, os.MkdirAll(outside, 0o755))
 	require.NoError(t, os.WriteFile(
-		filepath.Join(outside, "passwd"), []byte("root:x:0:0"), 0o600))
+		filepath.Join(outside, "passwd"), []byte("root:x:0:0"), 0o600,
+	))
 	require.NoError(t, os.Symlink(outside, filepath.Join(workspace, "escape")))
 
 	// Resolved so the rule names the same real directory the link
@@ -367,7 +368,8 @@ func TestDenyPathRuleSeesThroughSymlinks(t *testing.T) {
 	t.Run("the deny rule matches the path taken through the link", func(t *testing.T) {
 		t.Parallel()
 		verdict := p.Evaluate(
-			Access{Tool: "read", Action: ActionRead, Path: through}, workspace)
+			Access{Tool: "read", Action: ActionRead, Path: through}, workspace,
+		)
 		require.True(t, verdict.Matched, "the rule must see where the link lands")
 		require.Equal(t, RuleDeny, verdict.Action)
 	})
@@ -561,6 +563,20 @@ func TestPolicyJudgesCommandFileOperands(t *testing.T) {
 		v := p.Evaluate(command("cat .env"), policyCwd)
 		require.True(t, v.Matched)
 		require.Equal(t, RuleDeny, v.Action)
+	})
+
+	t.Run("file operands start in the command directory but rules stay workspace-relative", func(t *testing.T) {
+		t.Parallel()
+		workspace := t.TempDir()
+		p := mustPolicy(t, []Rule{{Action: RuleDeny, Tool: "read", Pattern: "sub/file.txt"}}, nil)
+		access := command("cat file.txt")
+		access.Path = filepath.Join(workspace, "sub")
+		v := p.Evaluate(access, workspace)
+		require.True(t, v.Matched)
+		require.Equal(t, RuleDeny, v.Action)
+
+		access.Path = workspace
+		require.False(t, p.Evaluate(access, workspace).Matched)
 	})
 
 	t.Run("an edit rule catches a command writing the file", func(t *testing.T) {

@@ -562,10 +562,12 @@ Custom agents can be defined in `angela.json` or as markdown files. List the
 configured ones with `angela agent list`. See [docs/agents/](./docs/agents/).
 
 > [!WARNING]
-> Upgrading? Move each agent's `slot` and `variant` into its `model` object.
-> To follow the caller, use `"model": { "inherited": true }`. The old fields
-> cause Angela to skip the entire JSON override (including `disabled` and tool
-> restrictions) with a warning or reject the markdown file. See
+> Upgrading? Move any inline provider and model IDs out of the agent's `model`
+> object into `slots.<name>`. Reference the slot with `model.slot`, or use
+> `"model": { "inherited": true }` to follow the caller. Inline IDs prevent
+> the JSON config from loading. Move old agent-level `slot` and `variant`
+> fields into `model` too, or Angela skips the entire JSON override, including
+> `disabled` and tool restrictions. Markdown rejects both old forms. See
 > [Migrating existing agents](./docs/agents/README.md#migrating-existing-agents)
 > for before-and-after examples.
 

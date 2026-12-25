@@ -28,13 +28,14 @@ func TestAgentListCmd_ListsBuiltinAndCustomAgents(t *testing.T) {
 	require.NoError(t, err)
 
 	body := `{
+  "slots": {"shared": {"provider": "acme", "model": "large-model"}},
   "agents": {
     "myagent": {
       "description": "Custom test agent for listing",
       "mode": "subagent",
       "model": {"slot": "main"}
     },
-    "direct": {"model": {"provider": "acme", "model": "large-model"}},
+    "reviewer": {"model": {"slot": "shared"}},
     "follower": {"model": {"inherited": true}},
     "preset": {"model": {"variant": ["fast"]}}
   }
@@ -55,7 +56,7 @@ func TestAgentListCmd_ListsBuiltinAndCustomAgents(t *testing.T) {
 	require.Contains(t, out, "coder")
 	require.Contains(t, out, "primary")
 	require.Regexp(t, `myagent\s+subagent\s+main\s+Custom test agent for listing`, out)
-	require.Regexp(t, `direct\s+subagent\s+acme/large-model\s`, out)
+	require.Regexp(t, `reviewer\s+subagent\s+shared\s`, out)
 	require.Regexp(t, `follower\s+subagent\s+inherited\s`, out)
 	require.Regexp(t, `preset\s+subagent\s+main\s`, out)
 }

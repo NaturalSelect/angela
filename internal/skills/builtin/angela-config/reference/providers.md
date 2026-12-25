@@ -2,8 +2,8 @@ Field reference. The procedure lives in `angela://skills/angela-config/SKILL.md`
 
 # providers
 
-`providers` maps a provider ID to its configuration. A slot's `provider` or
-an agent's `model.provider` references that ID.
+`providers` maps a provider ID to its configuration. A slot's `provider`
+references that ID. Agents reference the slot through `model.slot`.
 
 | Field                  | Type              | Notes                                                          |
 | ---------------------- | ----------------- | -------------------------------------------------------------- |

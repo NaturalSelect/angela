@@ -54,9 +54,10 @@ higher-priority layer, and **arrays are concatenated**. For agents:
 
 - `allowed_tools`, `allowed_mcp`, `disabled_tools` and `allowed_agents` each
   come whole from the highest-priority layer that mentions them.
-- A source in `agents.<id>.model` (`slot`, `provider` and `model` together,
-  or `inherited: true`) replaces the entire earlier selection, even if the
-  source is the same. That drops any earlier agent `variant` override. A
+- Setting `slot` or `inherited: true` in `agents.<id>.model` replaces the
+  entire earlier selection, even if the source is the same. This drops
+  any earlier agent `variant` override. Inline model IDs fail validation
+  even if a higher-priority layer would replace them. A
   `model` containing only `variant` keeps the source and replaces the presets
   instead of appending; `""` and `[]` clear them. The same rule applies from
   config to tree-wide agent choice to session choice. See `reference/agents.md`.

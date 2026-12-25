@@ -413,12 +413,13 @@ A few tools are added after the allow-list is applied, so a narrow
 ### Agent Models
 
 Set `agents.<id>.model` in `angela.json` or `model` in a markdown agent's
-YAML frontmatter. Both take the same object. Choose **one** source:
+YAML frontmatter. Both take the same object. To select a specific model,
+define its `provider` and `model` under `slots.<name>` in `angela.json` and
+reference that slot from the agent. Choose **one** source:
 
 | Source | `model` value | What the agent uses |
 |--------|---------------|---------------------|
 | Named slot | `{ "slot": "main" }` | The model configured in [slots](../config/README.md#slots). New agents default to `main`. |
-| Direct selection | `{ "provider": "openai", "model": "gpt-5" }` | A provider and model ID together, without a slot. |
 | Host | `{ "inherited": true }` | The current model of the session that dispatched the agent or requested the work. |
 
 You can add `variant` to any source or give just `variant` to keep the
@@ -428,9 +429,12 @@ adding to them. Use `""` or `[]` to clear them.
 
 ```json
 {
+  "slots": {
+    "worker": { "provider": "openai", "model": "gpt-5" }
+  },
   "agents": {
     "explore": { "model": { "slot": "chore", "variant": "fast" } },
-    "general": { "model": { "provider": "openai", "model": "gpt-5" } },
+    "general": { "model": { "slot": "worker" } },
     "reviewer": { "mode": "branch", "model": { "inherited": true } },
     "plan": { "model": { "variant": ["high", "fast"] } }
   }
@@ -457,8 +461,9 @@ Neither `image` nor `decision` inherits or falls back to a chat model. With
 
 Angela starts with the configuration layers, then applies **Switch Agent
 Model** (one agent across the session tree), then **Switch Model** (the
-current session). Both TUI choices survive a restart without editing the
-agent definition. At each step:
+current session). Both commands can still select a specific model directly.
+These choices survive a restart without editing the agent definition. At
+each step:
 
 - Setting a source replaces the whole earlier selection, **even for the same
   source**. For example, setting `agents.explore.model` to `{ "slot": "chore" }`
@@ -468,6 +473,12 @@ agent definition. At each step:
   but clears even the slot's default presets.
 
 #### Migrating existing agents
+
+If an agent's `model` object contains `provider` or `model`, Angela fails to
+load the JSON config or skips the markdown file. Move the IDs to a new slot
+or reuse a matching one. For the `worker` slot above, use
+`"model": { "slot": "worker" }` in JSON or `model: { slot: worker }` in YAML.
+Keep any agent-specific `variant` alongside `slot`.
 
 | Before (no longer accepted) | After |
 |-----------------------------|-------|
@@ -483,12 +494,13 @@ agent definition. At each step:
 > file. Run `angela config validate` and check the warnings.
 
 `inherited` is no longer reserved: `model: { slot: inherited }` names a
-literal slot, not the host. Leave top-level `slots.<name>` and provider
-model definitions unchanged.
+literal slot, not the host. The format of slot and provider definitions is
+unchanged.
 
-Sessions saved under the old format keep their agent and `think` setting,
-but lose both tree-wide and session model choices. Reopening one uses the
-current configuration; select a model again if you want an override.
+Moving model IDs into slots does not reset saved model choices. Sessions
+from before the `model` object was introduced keep their agent and `think`
+setting but reopen on the configured model. Select a model again if you
+want an override for one of those sessions.
 
 ### Restricting Delegation (`allowed_agents`)
 
@@ -683,7 +695,7 @@ gets the `general` agent's prompt, or the summarizer prompt if its mode is
 | `name`          | string     | Display name                     |
 | `description`   | string     | What the agent does              |
 | `mode`          | string     | `primary`, `subagent`, `branch`, or `compact` (see Agent Modes) |
-| `model`         | object     | A slot, a provider and model ID, or `inherited: true`, with optional `variant`; or just `variant` (see [Agent Models](#agent-models)) |
+| `model`         | object     | `slot` or `inherited: true`, with optional `variant`; or just `variant` (see [Agent Models](#agent-models)) |
 | `max_tokens`    | integer    | Cap on the agent's output tokens; zero means the model default |
 | `temperature`   | float      | Sampling temperature (0-1)       |
 | `allowed_tools` | []string, `"all"`, or `"inherited"` | Tool whitelist (see Permission Inheritance) |

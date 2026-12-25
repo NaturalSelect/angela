@@ -278,6 +278,9 @@ func ParseAgentContent(content string) (Agent, error) {
 // containing YAML-significant characters (e.g. a colon) can't
 // corrupt the frontmatter.
 func RenderAgentFile(fm AgentFrontmatter, body string) ([]byte, error) {
+	if err := fm.Model.validateAgentConfig(); err != nil {
+		return nil, err
+	}
 	yamlBytes, err := yaml.Marshal(fm)
 	if err != nil {
 		return nil, fmt.Errorf("failed to render agent frontmatter: %w", err)
@@ -313,7 +316,7 @@ func validateAgentFields(a Agent) error {
 	default:
 		return fmt.Errorf("invalid mode %q: must be one of %s, %s, %s, %s", a.Mode, AgentModePrimary, AgentModeSubagent, AgentModeBranch, AgentModeCompact)
 	}
-	if err := a.Model.validate(); err != nil {
+	if err := a.Model.validateAgentConfig(); err != nil {
 		return err
 	}
 	if a.Temperature != nil {

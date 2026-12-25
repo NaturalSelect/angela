@@ -62,14 +62,15 @@ layer turned off.
 
 ## `agents.<id>.model`
 
-Use the same object in JSON and markdown frontmatter. Pick one source:
+Use the same object in JSON and markdown frontmatter. To select a specific
+model, reference a slot. Putting `provider` or `model` inside this object
+prevents the JSON config from loading or rejects the markdown file.
+Pick one source:
 
 - `{ "slot": "main" }` — a key in `slots`. Most agents default to `main`;
   `explore`, `web-fetch`, `title`, `translate`, `commit` and `describe`
   default to `chore`. `image` and `decision` default to their own slots and
   never fall back to chat models.
-- `{ "provider": "openai", "model": "gpt-5" }` — both IDs together, without
-  a slot.
 - `{ "inherited": true }` — follow the host's current model. Sharing a slot
   does not do this. The built-in `compact` inherits from the session it
   summarizes. With no host, an inheriting chat agent uses `coder`'s configured
@@ -85,12 +86,17 @@ replaces just the presets.
 To migrate, change `{ "slot": "main", "variant": "deep" }` to
 `{ "model": { "slot": "main", "variant": "deep" } }`. Convert the old
 `slot: inherited` to `model: { inherited: true }`. `model: { slot: inherited }`
-now names an ordinary slot. Leave `slots` and provider models
-as they are. Old sessions retain the agent and `think`, but their model
-choices are discarded; reopening uses the current config.
+now names an ordinary slot. Move inline IDs to `slots.<name>` or reuse a
+matching slot, keeping agent-specific presets in `model.variant`. This
+change does not reset concrete model choices saved by the TUI. Sessions
+from before the `model` object retain the agent and `think` but reopen on
+the configured model.
 
 ```json
 {
+  "slots": {
+    "review": { "provider": "openai", "model": "gpt-5" }
+  },
   "agents": {
     "explore": { "model": { "slot": "chore" } },
     "general": { "disabled": true },
@@ -98,7 +104,7 @@ choices are discarded; reopening uses the current config.
       "name": "Reviewer",
       "description": "Reviews a diff for correctness and safety.",
       "mode": "subagent",
-      "model": { "slot": "main", "variant": "deep" },
+      "model": { "slot": "review", "variant": "deep" },
       "allowed_tools": ["Read", "Grep", "Glob", "LS"],
       "allowed_mcp": { "github": ["create_issue"] }
     }

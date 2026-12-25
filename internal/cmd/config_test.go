@@ -68,6 +68,17 @@ func TestConfigValidateCmd_InvalidJSON(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestConfigValidateCmd_RejectsInlineAgentModel(t *testing.T) {
+	isolateSessionEnv(t)
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	writeConfigFile(t, cwd, `{"agents":{"explore":{"model":{"provider":"acme","model":"large"}}}}`)
+
+	err = configValidateCmd.RunE(newConfigTestCmd(t, cwd, t.TempDir()), nil)
+	require.ErrorContains(t, err, `agent "explore"`)
+	require.ErrorContains(t, err, "model.slot")
+}
+
 // TestConfigValidateCmd_UnknownAgentField covers the soft-warning path:
 // an unrecognized field inside an agents.<id> entry drops that whole
 // override at load time (load.go's "Ignoring agent with unrecognized

@@ -13,11 +13,12 @@ func TestModelSelectionSources(t *testing.T) {
 	for _, invalid := range []ModelSelection{
 		{Provider: "p"},
 		{Model: "m"},
+		{Provider: "p", Model: "m"},
 		{Slot: "fast", Inherited: true},
 		{Provider: "p", Model: "m", Inherited: true},
 		{Provider: "p", Model: "m", Slot: "fast"},
 	} {
-		require.Error(t, invalid.validate())
+		require.Error(t, ValidateAgent("scout", Agent{Model: invalid}))
 	}
 
 	cfg := Config{Slots: map[SlotName]SlotDefinition{
@@ -31,7 +32,7 @@ func TestModelSelectionSources(t *testing.T) {
 		{`{"slot":"fast"}`, "fast", SelectedModel{Provider: "p", Model: "m", Variant: VariantStack{"default"}}},
 		{`{"slot":"fast","variant":""}`, "fast", SelectedModel{Provider: "p", Model: "m"}},
 		{`{"slot":"fast","variant":[]}`, "fast", SelectedModel{Provider: "p", Model: "m"}},
-		{`{"provider":"p","model":"direct","variant":["a","b"]}`, "p/direct", SelectedModel{Provider: "p", Model: "direct", Variant: VariantStack{"a", "b"}}},
+		{`{"slot":"fast","variant":["a","b"]}`, "fast", SelectedModel{Provider: "p", Model: "m", Variant: VariantStack{"a", "b"}}},
 		{`{"inherited":true}`, "inherited", SelectedModel{}},
 		{`{"slot":"missing"}`, "missing", SelectedModel{}},
 		{`{"variant":"fast"}`, "main", SelectedModel{}},
@@ -41,7 +42,7 @@ func TestModelSelectionSources(t *testing.T) {
 			t.Parallel()
 			var s ModelSelection
 			require.NoError(t, json.Unmarshal([]byte(tt.wire), &s))
-			require.NoError(t, s.validate())
+			require.NoError(t, ValidateAgent("scout", Agent{Model: s}))
 			require.Equal(t, tt.label, s.String())
 			got, ok := cfg.ModelForSelection(s)
 			require.Equal(t, !tt.want.IsZero(), ok)
@@ -60,16 +61,33 @@ func TestModelSelectionSources(t *testing.T) {
 	}
 }
 
+func TestAgentConfigRejectsInlineModelsInEveryLayer(t *testing.T) {
+	t.Parallel()
+	slot := []byte(`{"agents":{"scout":{"model":{"slot":"chore"}}}}`)
+	for _, source := range []string{
+		`{"provider":"p","model":"m"}`, `{"provider":"p"}`, `{"model":"m"}`,
+		`{"slot":"main","model":"m"}`, `{"inherited":true,"provider":"p"}`,
+		`{"slot":"main","provider":""}`, `{"model":null}`, `{"Provider":"p","Model":"m"}`,
+	} {
+		inline := []byte(`{"agents":{"scout":{"model":` + source + `}}}`)
+		for _, layers := range [][][]byte{{inline, slot}, {slot, inline}} {
+			_, err := loadFromBytes(layers)
+			require.ErrorContains(t, err, `agent "scout"`, source)
+			require.ErrorContains(t, err, "model.slot", source)
+		}
+	}
+}
+
 func TestModelSelectionConfigLayers(t *testing.T) {
 	t.Parallel()
 	base := []byte(`{"agents":{
 		"scout":{"model":{"slot":"main","variant":"old"},"description":"keep"},
-		"worker":{"model":{"provider":"p","model":"m","variant":"old"}},
+		"worker":{"model":{"inherited":true,"variant":"old"}},
 		"a.b":{"model":{"inherited":true,"variant":["a","b"]}},
 		"helper":{"model":{"slot":"main","variant":"keep"}}
 	}}`)
 	workspace := []byte(`{"agents":{
-		"scout":{"model":{"provider":"p","model":"m"}},
+		"scout":{"model":{"inherited":true}},
 		"worker":{"model":{"slot":"chore"}},
 		"a.b":{"model":{"variant":["x","y"]}},
 		"helper":{"model":null}
@@ -80,7 +98,7 @@ func TestModelSelectionConfigLayers(t *testing.T) {
 		cfg, err := loadFromBytes([][]byte{lower, workspace})
 		require.NoError(t, err)
 		require.Equal(t, "keep", cfg.AgentConfigs["scout"].Description)
-		require.Equal(t, ModelSelection{Provider: "p", Model: "m"}, cfg.AgentConfigs["scout"].Model)
+		require.Equal(t, ModelSelection{Inherited: true}, cfg.AgentConfigs["scout"].Model)
 		require.Equal(t, ModelSelection{Slot: SlotChore}, cfg.AgentConfigs["worker"].Model)
 		require.Equal(t, ModelSelection{Inherited: true, Variant: variantPick("x", "y")}, cfg.AgentConfigs["a.b"].Model)
 		require.Equal(t, global.AgentConfigs["helper"].Model, cfg.AgentConfigs["helper"].Model)
@@ -105,7 +123,7 @@ func TestModelSelectionRejectsUnknownAndRetiredFields(t *testing.T) {
 func TestModelSelectionMarkdownAndConfig(t *testing.T) {
 	t.Parallel()
 	cfg := newAgentTestConfig(t, map[string]string{
-		"explore": "---\nmodel: {provider: p, model: m, variant: old}\n---\n",
+		"explore": "---\nmodel: {slot: shared, variant: old}\n---\n",
 		"compact": "---\nmodel: {variant: high}\n---\n",
 	})
 	cfg.AgentConfigs = map[string]Agent{
@@ -113,16 +131,16 @@ func TestModelSelectionMarkdownAndConfig(t *testing.T) {
 		AgentCompact: {Model: ModelSelection{Slot: SlotMain}},
 	}
 	agents := cfg.ResolveAgents()
-	require.Equal(t, ModelSelection{Provider: "p", Model: "m", Variant: variantPick()}, agents[AgentExplore].Model)
+	require.Equal(t, ModelSelection{Slot: "shared", Variant: variantPick()}, agents[AgentExplore].Model)
 	require.Equal(t, ModelSelection{Slot: SlotMain}, agents[AgentCompact].Model)
 }
 
-func TestModelSelectionDirectAndInherited(t *testing.T) {
+func TestModelSelectionSlotAndInherited(t *testing.T) {
 	t.Parallel()
 	cfg := activeTestConfig()
-	cfg.Agents[AgentCoder] = Agent{ID: AgentCoder, Model: ModelSelection{Provider: "openai", Model: "gpt-mini", Variant: variantPick("low")}}
+	cfg.Agents[AgentCoder] = Agent{ID: AgentCoder, Model: ModelSelection{Slot: SlotChore, Variant: variantPick("low")}}
 	cfg.Agents[AgentCompact] = Agent{ID: AgentCompact, Model: ModelSelection{Inherited: true}}
-	cfg.Agents[AgentTitle] = Agent{ID: AgentTitle, Model: ModelSelection{Provider: "p", Model: "direct"}}
+	cfg.Agents[AgentTitle] = Agent{ID: AgentTitle, Model: ModelSelection{Slot: "fast"}}
 	parent, ok := cfg.InstantiateAgent(AgentCoder)
 	require.True(t, ok)
 	inherited, ok := cfg.InstantiateAgent(AgentCompact)
@@ -131,7 +149,7 @@ func TestModelSelectionDirectAndInherited(t *testing.T) {
 	for _, host := range []ActiveAgent{{}, parent} {
 		title, ok := cfg.InstantiateUnder(AgentTitle, host)
 		require.True(t, ok)
-		require.Equal(t, SelectedModel{Provider: "p", Model: "direct"}, title.Model)
+		require.Equal(t, SelectedModel{Provider: "groq", Model: "llama"}, title.Model)
 	}
 }
 

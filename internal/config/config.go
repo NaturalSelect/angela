@@ -964,7 +964,7 @@ type Agent struct {
 	// directly.
 	Mode AgentMode `json:"mode,omitempty" jsonschema:"description=Agent mode: primary or subagent or branch or compact,enum=primary,enum=subagent,enum=branch,enum=compact"`
 
-	Model ModelSelection `json:"model,omitzero" jsonschema:"description=Choose a slot or a provider and model or inherit from the dispatcher. A variant alone keeps the current source."`
+	Model ModelSelection `json:"model,omitzero" jsonschema:"description=Reference a named slot or inherit from the dispatcher. A variant alone keeps the current source."`
 
 	// MaxTokens caps the agent's output tokens. Zero means the model
 	// default applies.

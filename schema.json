@@ -37,7 +37,7 @@
         },
         "model": {
           "$ref": "#/$defs/ModelSelection",
-          "description": "Choose a slot or a provider and model or inherit from the dispatcher. A variant alone keeps the current source."
+          "description": "Reference a named slot or inherit from the dispatcher. A variant alone keeps the current source."
         },
         "max_tokens": {
           "type": "integer",
@@ -593,25 +593,9 @@
     },
     "ModelSelection": {
       "not": {
-        "anyOf": [
-          {
-            "required": [
-              "slot",
-              "inherited"
-            ]
-          },
-          {
-            "required": [
-              "slot",
-              "provider"
-            ]
-          },
-          {
-            "required": [
-              "inherited",
-              "provider"
-            ]
-          }
+        "required": [
+          "slot",
+          "inherited"
         ]
       },
       "properties": {
@@ -619,16 +603,6 @@
           "type": "string",
           "minLength": 1,
           "description": "Named model configuration"
-        },
-        "provider": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Provider of the selected model"
-        },
-        "model": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Model ID on the selected provider"
         },
         "inherited": {
           "type": "boolean",
@@ -640,15 +614,7 @@
         }
       },
       "additionalProperties": false,
-      "type": "object",
-      "dependentRequired": {
-        "model": [
-          "provider"
-        ],
-        "provider": [
-          "model"
-        ]
-      }
+      "type": "object"
     },
     "OAuthClient": {
       "properties": {

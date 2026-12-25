@@ -90,13 +90,14 @@ a per-agent `allowed_tools`.
 ## Agent Models
 
 `agents.<id>.model` and markdown frontmatter `model` take the same object.
-Choose one source:
+For a specific model, reuse a matching slot or define `provider` and `model`
+under `slots.<name>` in `angela.json`. Never put either ID inside the agent's
+`model` object. Choose one source:
 
 - `{ "slot": "main" }` — a named slot. Most agents default to `main`;
   `explore`, `web-fetch`, `title`, `translate`, `commit` and `describe` use
   `chore` by default. `image` and `decision` default to their own slots and
   have no chat fallback.
-- `{ "provider": "openai", "model": "gpt-5" }` — both IDs, no slot.
 - `{ "inherited": true }` — the only way to follow the host's current model.
   Sharing its slot does not follow its session switches. The built-in
   `compact` inherits the model of the session it summarizes. Without a host,
@@ -108,7 +109,7 @@ Use a name or an ordered list (later presets win); `""` or `[]` clears the
 presets. To migrate `{ "slot": "main", "variant": "high" }`, write
 `{ "model": { "slot": "main", "variant": "high" } }`. Change the old YAML
 `slot: inherited` to `model: { inherited: true }`. `model: { slot: inherited }`
-now names an ordinary slot. Don't change global `slots` or provider models.
+now names an ordinary slot. The format of slots and provider models is unchanged.
 
 ## Dispatch Depth
 

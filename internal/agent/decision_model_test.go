@@ -102,14 +102,15 @@ func TestDecisionSelectionReturnsTheConfiguredModel(t *testing.T) {
 	require.Equal(t, "ts", providerCfg.ID)
 }
 
-func TestDecisionSelectionUsesDirectModel(t *testing.T) {
+func TestDecisionSelectionUsesCustomSlot(t *testing.T) {
 	t.Parallel()
 
 	coord := newModelPrefTestCoordinator(t, nil)
 	cfg := coord.cfg.Config()
 	cfg.Providers.Set("ts", config.ProviderConfig{ID: "ts", Type: config.ProviderTypeTypeSafe})
 	agent := cfg.Agents[config.AgentDecision]
-	agent.Model = config.ModelSelection{Provider: "ts", Model: "jev-latest"}
+	cfg.Slots["judge"] = config.SlotDefinition{Provider: "ts", Model: "jev-latest"}
+	agent.Model = config.ModelSelection{Slot: "judge"}
 	cfg.Agents[config.AgentDecision] = agent
 
 	model, provider, err := decisionSelection(cfg)

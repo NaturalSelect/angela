@@ -172,13 +172,19 @@ func TestSchemaAgentModelSelection(t *testing.T) {
 
 	selection := schema.Definitions["ModelSelection"]
 	require.NotNil(t, selection)
-	for _, key := range []string{"slot", "provider", "model", "inherited", "variant"} {
+	for _, key := range []string{"slot", "inherited", "variant"} {
 		_, ok := selection.Properties.Get(key)
 		require.True(t, ok, "missing model.%s", key)
 	}
 	require.Empty(t, selection.Required, "a variant alone is a valid selection")
-	require.Equal(t, []string{"model"}, selection.DependentRequired["provider"])
-	require.Equal(t, []string{"provider"}, selection.DependentRequired["model"])
+	require.NotNil(t, selection.Not)
+	require.ElementsMatch(t, []string{"slot", "inherited"}, selection.Not.Required)
+	for _, key := range []string{"provider", "model"} {
+		_, ok := selection.Properties.Get(key)
+		require.False(t, ok, "%s belongs in a slot definition", key)
+		_, ok = schema.Definitions["SlotDefinition"].Properties.Get(key)
+		require.True(t, ok)
+	}
 }
 
 // TestSchemaAgentModeHasNoAll guards the enum against the removed mode

@@ -113,7 +113,7 @@ func TestTranslatedRunStreamsWhileWaitingAndReusesLastText(t *testing.T) {
 	events := make(chan pubsub.Event[message.Message])
 	coord := NewMockCoordinator(gomock.NewController(t))
 	coord.EXPECT().WaitForTranslations(gomock.Any(), sess.ID).DoAndReturn(func(ctx context.Context, _ string) error {
-		// NOTE: An unbuffered second send completes only after the first flush.
+		// NOTE: The second send waits for the first flush.
 		for range 2 {
 			select {
 			case events <- pubsub.Event[message.Message]{Type: message.TranslationEvent, Payload: reply}:

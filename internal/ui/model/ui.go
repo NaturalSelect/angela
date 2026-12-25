@@ -2281,7 +2281,7 @@ func (m *UI) runMCPPrompt(clientID, promptID string, arguments map[string]string
 		if prompt == "" {
 			return nil
 		}
-		return sendMessageMsg{Prompt: prompt, Context: promptContext}
+		return sendMessageMsg{Prompt: prompt, Generated: true, Context: promptContext}
 	}
 
 	var cmds []tea.Cmd

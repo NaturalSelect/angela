@@ -8,19 +8,33 @@ import (
 	"strings"
 )
 
-// NOTE: The first two name the container engine. The next three decide where the engine sockets are looked up, which the bind mount check and the endpoint search rely on. The last two decide where the global config is found, and a reload trusts whatever it finds there.
 var globalOnlyEnvKeys = []string{
+	// NOTE: Bind mount checks rely on these engine and socket paths.
 	"DOCKER_HOST", "CONTAINER_HOST",
-	"XDG_RUNTIME_DIR", "HOME", "USERPROFILE",
+	"XDG_RUNTIME_DIR",
+	// NOTE: A reload trusts the global config it finds here.
 	"ANGELA_GLOBAL_CONFIG", "XDG_CONFIG_HOME",
 }
 
-// NOTE: Matched without regard to case on every platform, because Windows environment names ignore case and a lower-case spelling is harmless elsewhere.
-func isGlobalOnlyEnv(name string) bool {
-	return slices.ContainsFunc(globalOnlyEnvKeys, func(key string) bool { return strings.EqualFold(key, name) })
+var funnelEnvKeys = []string{
+	// NOTE: Funnel stores node credentials in the global data directory.
+	"XDG_DATA_HOME", "LOCALAPPDATA", "HOME", "USERPROFILE",
+	// NOTE: tsnet reads login settings from the process environment.
+	"TS_AUTHKEY", "TS_AUTH_KEY", "TSNET_FORCE_LOGIN",
+	// NOTE: tsnet can also register via OAuth or identity federation.
+	"TS_CLIENT_SECRET", "TS_CLIENT_ID", "TS_ID_TOKEN", "TS_AUDIENCE",
 }
 
-// NOTE: Decoded like the loader decodes a layer, so a spelling the loader accepts, such as ENV for env, cannot slip past a lookup on exact keys.
+// NOTE: Windows environment names ignore case.
+func isFunnelEnv(name string) bool {
+	return slices.ContainsFunc(funnelEnvKeys, func(key string) bool { return strings.EqualFold(key, name) })
+}
+
+func isGlobalOnlyEnv(name string) bool {
+	return isFunnelEnv(name) || slices.ContainsFunc(globalOnlyEnvKeys, func(key string) bool { return strings.EqualFold(key, name) })
+}
+
+// NOTE: Match the loader's case-insensitive JSON field names.
 type globalOnlyProbe struct {
 	Env     map[string]string `json:"env"`
 	Options struct {
@@ -34,7 +48,7 @@ type globalOnlyProbe struct {
 	} `json:"tools"`
 }
 
-// NOTE: A project config is untrusted and could aim the engine at another host or move the global config, so only trusted layers set a global-only variable. Run it before applyEnv. The workspace sidecar is untrusted here because a repository can ship it.
+// NOTE: Filter before applyEnv. A repository can ship its own sidecar.
 func applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
 	trustedEnv := map[string]string{}
 	trustedBaseURLs := map[string]string{}
@@ -45,7 +59,7 @@ func applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
 		trusted := trustedConfigLayer(path)
 
 		var probe globalOnlyProbe
-		// NOTE: A layer that does not decode never loaded, so it has nothing to filter.
+		// NOTE: A layer that did not load cannot affect the merge.
 		if err := json.Unmarshal(layer, &probe); err != nil {
 			continue
 		}
@@ -94,7 +108,7 @@ func applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
 		trustedFetch.APIKey = fetchField("api_key", fetch.APIKey, trustedFetch.APIKey)
 	}
 
-	// NOTE: Rebuilt from the trusted layers alone, so no spelling an untrusted layer used can survive the merge.
+	// NOTE: Strip all spellings before restoring trusted values.
 	for name := range cfg.Env {
 		if isGlobalOnlyEnv(name) {
 			delete(cfg.Env, name)

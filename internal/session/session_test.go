@@ -434,9 +434,24 @@ func TestThinkingStartedAtSurvivesSaveOfStaleCopy(t *testing.T) {
 	require.Equal(t, startedAt.UnixMilli(), fetched.ThinkingStartedAt)
 }
 
+func TestSavePreservesTranslationCharges(t *testing.T) {
+	t.Parallel()
+	sessions, _ := newPagingService(t)
+	ctx := t.Context()
+	sess, err := sessions.Create(ctx, "test")
+	require.NoError(t, err)
+	require.NoError(t, sessions.AddTranslationCost(ctx, sess.ID, 0.25))
+	for range 2 {
+		sess, err = sessions.Save(ctx, sess)
+		require.NoError(t, err)
+		require.Equal(t, 0.25, sess.Cost)
+		require.Zero(t, sess.TurnCost())
+	}
+}
+
 func TestSaveStepPreservesBackgroundCharges(t *testing.T) {
 	t.Parallel()
-	sessions := newThinkingTestService(t)
+	sessions, _ := newPagingService(t)
 	ctx := t.Context()
 	sess, err := sessions.Create(ctx, "test")
 	require.NoError(t, err)

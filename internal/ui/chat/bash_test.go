@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/stretchr/testify/require"
 )
 
 // -----------------------------------------------------------------------------
@@ -25,6 +26,25 @@ func TestBashToolPending(t *testing.T) {
 
 	out := ansi.Strip(item.Render(100))
 	require.Contains(t, out, toolnames.Bash)
+}
+
+func TestBashToolLabelsOriginalRequestUntilResult(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	call := message.ToolCall{ID: "b1", Name: toolnames.Bash, Input: `{"command":"git status"}`, Finished: true}
+	item := NewBashToolMessageItem(&sty, call, nil, false, "")
+	for _, status := range []ToolStatus{ToolStatusRunning, ToolStatusAwaitingPermission} {
+		item.SetStatus(status)
+		out := ansi.Strip(item.Render(100))
+		require.Contains(t, out, "Original model request: git status")
+		require.NotContains(t, out, "Hook changed")
+	}
+	item.SetResult(&message.ToolResult{Metadata: `{"hook":{"input_rewrite":true}}`})
+	require.Contains(t, ansi.Strip(item.Render(100)), "Hook changed input. Original command: git status")
+	item.SetResult(&message.ToolResult{})
+	out := ansi.Strip(item.Render(100))
+	require.Contains(t, out, "git status")
+	require.NotContains(t, out, "Original")
 }
 
 func TestBashToolInvalidInputShowsParseFailure(t *testing.T) {

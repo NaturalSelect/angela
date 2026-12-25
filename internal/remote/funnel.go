@@ -11,8 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 
 	"github.com/NaturalSelect/angela/internal/lock"
@@ -20,7 +22,40 @@ import (
 
 const funnelSupported = true
 
+type funnelNode struct {
+	up       func(context.Context) (*ipnstate.Status, error)
+	certPair func(context.Context, string) ([]byte, []byte, error)
+	listen   func() (net.Listener, error)
+	close    func() error
+}
+
 func openFunnel(ctx context.Context, stateDir, authKey string, report func(Progress)) (endpoint, error) {
+	return openFunnelWith(ctx, stateDir, report, func(dir string) (funnelNode, error) {
+		srv := &tsnet.Server{
+			Dir:      dir,
+			AuthKey:  authKey,
+			Hostname: filepath.Base(dir),
+			Logf:     func(string, ...any) {},
+			UserLogf: func(format string, args ...any) { reportLogf(report, format, args...) },
+		}
+		lc, err := srv.LocalClient()
+		if err != nil {
+			_ = srv.Close()
+			return funnelNode{}, err
+		}
+		if status, err := lc.Status(ctx); err == nil {
+			reportProgress(report, "Tailscale: "+status.BackendState, status.AuthURL)
+		}
+		return funnelNode{
+			up:       srv.Up,
+			certPair: lc.CertPair,
+			listen:   func() (net.Listener, error) { return srv.ListenFunnel("tcp", ":443", tsnet.FunnelOnly()) },
+			close:    srv.Close,
+		}, nil
+	})
+}
+
+func openFunnelWith(ctx context.Context, stateDir string, report func(Progress), start func(string) (funnelNode, error)) (endpoint, error) {
 	if !filepath.IsAbs(stateDir) {
 		return endpoint{}, errors.New("remote Funnel requires an absolute state directory")
 	}
@@ -33,28 +68,27 @@ func openFunnel(ctx context.Context, stateDir, authKey string, report func(Progr
 		return endpoint{}, err
 	}
 
-	srv := &tsnet.Server{
-		Dir:      nodeDir,
-		AuthKey:  authKey,
-		Hostname: filepath.Base(nodeDir),
-		Logf:     func(string, ...any) {},
-		UserLogf: func(format string, args ...any) { reportLogf(report, format, args...) },
+	reportProgress(report, "Connecting to Tailscale", "")
+	node, err := start(nodeDir)
+	if err != nil {
+		unlock()
+		return endpoint{}, fmt.Errorf("start Tailscale: %w", err)
+	}
+	closeNode := sync.OnceFunc(func() { _ = node.close() })
+	var listener net.Listener
+	release := func() {
+		if listener != nil {
+			_ = listener.Close()
+		}
+		closeNode()
+		unlock()
 	}
 	fail := func(err error) (endpoint, error) {
-		_ = srv.Close()
-		unlock()
+		release()
 		return endpoint{}, err
 	}
 
-	reportProgress(report, "Connecting to Tailscale", "")
-	lc, err := srv.LocalClient()
-	if err != nil {
-		return fail(fmt.Errorf("start Tailscale: %w", err))
-	}
-	if status, statusErr := lc.Status(ctx); statusErr == nil {
-		reportProgress(report, "Tailscale: "+status.BackendState, status.AuthURL)
-	}
-	status, err := srv.Up(ctx)
+	status, err := node.up(ctx)
 	if err != nil {
 		return fail(fmt.Errorf("connect to Tailscale: %w", err))
 	}
@@ -66,51 +100,31 @@ func openFunnel(ctx context.Context, stateDir, authKey string, report func(Progr
 	if len(domains) == 0 || domains[0] == "" {
 		return fail(errors.New("missing Tailscale Funnel hostname"))
 	}
-	host := strings.TrimSuffix(domains[0], ".")
+	host, err := canonicalWSSHost(strings.TrimSuffix(domains[0], "."))
+	if err != nil {
+		return fail(err)
+	}
 	certCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	if _, _, err := lc.CertPair(certCtx, host); err != nil {
+	if _, _, err := node.certPair(certCtx, host); err != nil {
 		return fail(fmt.Errorf("prewarm Tailscale certificate: %w", err))
 	}
 	reportProgress(report, "Enabling Tailscale Funnel", "")
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
 
-	type listenResult struct {
-		listener net.Listener
-		err      error
+	// NOTE: ListenFunnel has no context. Close interrupts it under lock.
+	stop := context.AfterFunc(ctx, closeNode)
+	listener, err = node.listen()
+	stop()
+	if canceled := ctx.Err(); canceled != nil {
+		return fail(canceled)
 	}
-	result := make(chan listenResult, 1)
-	go func() {
-		listener, err := srv.ListenFunnel("tcp", ":443", tsnet.FunnelOnly())
-		result <- listenResult{listener: listener, err: err}
-	}()
-	select {
-	case <-ctx.Done():
-		_ = srv.Close()
-		res := <-result
-		if res.listener != nil {
-			_ = res.listener.Close()
-		}
-		unlock()
-		return endpoint{}, ctx.Err()
-	case res := <-result:
-		if res.err != nil {
-			return fail(fmt.Errorf("enable Tailscale Funnel: %w", res.err))
-		}
-		if err := ctx.Err(); err != nil {
-			_ = res.listener.Close()
-			return fail(err)
-		}
-		return endpoint{
-			listener: res.listener,
-			scheme:   "wss",
-			host:     host,
-			release: func() {
-				_ = res.listener.Close()
-				_ = srv.Close()
-				unlock()
-			},
-		}, nil
+	if err != nil {
+		return fail(fmt.Errorf("enable Tailscale Funnel: %w", err))
 	}
+	return endpoint{listener: listener, scheme: "wss", host: host, release: release}, nil
 }
 
 func allocateFunnelNode(stateDir string) (string, func(), error) {

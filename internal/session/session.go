@@ -91,8 +91,9 @@ type Session struct {
 	// in from its parent when it forked. That message and the opening
 	// turn after it are the branch's starting point, which undo never
 	// removes. Empty on every other session.
-	BaseMessageID string
-	Cost          float64
+	BaseMessageID   string
+	Cost            float64
+	translationCost float64
 
 	// GenOutputTokens and GenDurationMs are cumulative totals accumulated
 	// across every model-generation step for the session's entire
@@ -129,6 +130,11 @@ type Session struct {
 	Todos     []Todo
 	CreatedAt int64
 	UpdatedAt int64
+}
+
+// NOTE: Translation charges already include every ancestor.
+func (s Session) TurnCost() float64 {
+	return s.Cost - s.translationCost
 }
 
 // PageCursor marks a position in the list of top-level sessions, which is
@@ -191,6 +197,7 @@ type Service interface {
 	ClearSummaryIfMatches(ctx context.Context, id, summaryMessageID string) error
 	UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error
 	AddCost(ctx context.Context, sessionID string, delta float64) error
+	AddTranslationCost(ctx context.Context, sessionID string, delta float64) error
 
 	// AddUsage adds delta's Cost and lifetime token counters to the
 	// session delta.ID, in a single statement. Every other field of delta
@@ -377,7 +384,7 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 			String: session.BaseMessageID,
 			Valid:  session.BaseMessageID != "",
 		},
-		Cost:                session.Cost,
+		Cost:                session.TurnCost(),
 		GenOutputTokens:     session.GenOutputTokens,
 		GenDurationMs:       session.GenDurationMs,
 		TtftTotalMs:         session.TTFTTotalMs,
@@ -397,7 +404,7 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 }
 
 func (s *service) SaveStep(ctx context.Context, step Session) (Session, error) {
-	// NOTE: A full Save would overwrite concurrent translation and title costs.
+	// NOTE: A full Save would overwrite concurrent title charges.
 	row, err := s.q.SaveSessionStep(ctx, db.SaveSessionStepParams{
 		ID:                  step.ID,
 		PromptTokens:        step.PromptTokens,
@@ -498,6 +505,31 @@ func (s *service) AddCost(ctx context.Context, sessionID string, delta float64) 
 		return fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
 	}
 	s.publishSessionUpdate(ctx, sessionID)
+	return nil
+}
+
+func (s *service) AddTranslationCost(ctx context.Context, sessionID string, delta float64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := s.q.WithTx(tx)
+	var ids []string
+	for id := sessionID; id != ""; {
+		parent, err := q.RecordTranslationCost(ctx, db.RecordTranslationCostParams{ID: id, Delta: delta})
+		if err != nil {
+			return notFound(err, id)
+		}
+		ids = append(ids, id)
+		id = parent.String
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		s.publishSessionUpdate(ctx, id)
+	}
 	return nil
 }
 
@@ -811,6 +843,7 @@ func (s *service) sessionFromRow(item db.Session) Session {
 		SummaryMessageID:    item.SummaryMessageID.String,
 		BaseMessageID:       item.BaseMessageID.String,
 		Cost:                item.Cost,
+		translationCost:     item.TranslationCost,
 		GenOutputTokens:     item.GenOutputTokens,
 		GenDurationMs:       item.GenDurationMs,
 		TTFTTotalMs:         item.TtftTotalMs,

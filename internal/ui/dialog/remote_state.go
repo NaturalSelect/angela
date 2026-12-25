@@ -287,7 +287,7 @@ func remotePermission(d *Permissions) (remote.Panel, bool) {
 		if r.ToolName != toolnames.Bash || (r.Action != "" && r.Action != permission.ActionExecute.String()) {
 			return remote.Panel{}, false
 		}
-		// NOTE: Never approve a command from a truncated or sanitized preview.
+		// NOTE: Approval requires an exact command preview.
 		if r.Path == "" || params.Command == "" || remoteText(params.Command, remoteTextLimit) != params.Command {
 			return remote.Panel{}, false
 		}

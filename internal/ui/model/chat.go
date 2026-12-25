@@ -554,18 +554,6 @@ func (m *Chat) SetShowTranslation(show bool) {
 	}
 }
 
-func (m *Chat) updateTranslation(id, text string) tea.Cmd {
-	item, ok := m.MessageItem(id).(*chat.AssistantMessageItem)
-	if !ok {
-		return nil
-	}
-	item.SetTranslation(text)
-	if m.showTranslation && m.follow {
-		return m.ScrollToBottom()
-	}
-	return nil
-}
-
 // ShowTranslation reports whether the chat prefers translated text.
 func (m *Chat) ShowTranslation() bool {
 	return m.showTranslation

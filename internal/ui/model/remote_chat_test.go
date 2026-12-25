@@ -11,6 +11,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	agenttools "github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/pubsub"
@@ -359,6 +360,110 @@ func TestRemoteHistoryUpdatesSharedItemsOutsideTail(t *testing.T) {
 	require.Nil(t, r.key("c").History)
 }
 
+func TestRemoteHistoryTranslationPolicy(t *testing.T) {
+	t.Parallel()
+	m, ws := remoteUI(t)
+	m.state, m.session = uiChat, &session.Session{ID: "s1"}
+	reply := endOfTurnReply("reply", 2, 3)
+	m.chat.SetMessages(chat.NewAssistantMessageItem(m.com.Styles, &reply))
+	m.chat.AppendMessages(testItems("m", remoteHistoryLimit)...)
+	m.updateLayoutAndSize()
+	r := startControl(t, m)
+	tail := r.history(r.attach().Screen.HistoryCursor)
+	require.Equal(t, "done", r.history(tail.NextCursor).Items[0].Text)
+	m.Update(translationEvent(reply.ID, "完成"))
+	require.Nil(t, r.key("a").History, "hidden translation must not reset the subscription")
+
+	for _, enabled := range []bool{true, false} {
+		ws.EXPECT().TranslationPolicy().Return(config.TranslationPolicy{Enabled: enabled}).Times(2)
+		m.Update(translationToggledMsg{})
+		change := r.receive("result")
+		require.NotNil(t, change.Screen)
+		require.NotEqual(t, tail.Cursor, change.Screen.HistoryCursor)
+		require.Nil(t, r.filter.Filter(m, r.queue(historyRequest(tail.NextCursor))))
+		tail = r.history(change.Screen.HistoryCursor)
+		want := "done"
+		if enabled {
+			want = "完成"
+		}
+		require.Equal(t, want, r.history(tail.NextCursor).Items[0].Text)
+		m.Update(translationToggledMsg{})
+		require.Nil(t, r.key("b").History, "an unchanged policy must not reset the subscription")
+	}
+}
+
+func TestRemoteHistoryTranslationPolicyWithLiveTail(t *testing.T) {
+	t.Parallel()
+	m, ws := remoteUI(t)
+	m.state, m.session = uiChat, &session.Session{ID: "s1"}
+	reply := endOfTurnReply("reply", 2, 3)
+	reply.Translation = "完成"
+	m.chat.SetMessages(chat.NewAssistantMessageItem(m.com.Styles, &reply))
+	m.chat.AppendMessages(testItems("m", remoteHistoryLimit-1)...)
+	m.updateLayoutAndSize()
+	r := startControl(t, m)
+	tail := r.history(r.attach().Screen.HistoryCursor)
+	require.Empty(t, tail.NextCursor)
+	ws.EXPECT().TranslationPolicy().Return(config.TranslationPolicy{Enabled: true})
+	m.Update(translationToggledMsg{})
+	change := r.receive("result")
+	require.Nil(t, change.Screen)
+	require.Equal(t, tail.Cursor, change.History.Cursor)
+	require.Equal(t, "完成", change.History.Items[0].Text)
+
+	// NOTE: The browser keeps displaced items without a page request.
+	m.chat.AppendMessages(testItems("new", 1)...)
+	m.Update(plainMsg{})
+	require.NotContains(t, r.receive("result").History.IDs, reply.ID)
+	ws.EXPECT().TranslationPolicy().Return(config.TranslationPolicy{})
+	m.Update(translationToggledMsg{})
+	reset := r.receive("result")
+	require.NotEqual(t, tail.Cursor, reset.Screen.HistoryCursor)
+	fresh := r.history(reset.Screen.HistoryCursor)
+	require.Equal(t, "done", r.history(fresh.NextCursor).Items[0].Text)
+}
+
+func TestRemoteHistoryLateTranslation(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	m.state, m.session = uiChat, &session.Session{ID: "s1"}
+	m.chat.SetShowTranslation(true)
+	old, recent := endOfTurnReply("old", 2, 3), endOfTurnReply("recent", 4, 5)
+	m.chat.SetMessages(chat.NewAssistantMessageItem(m.com.Styles, &old), chat.NewAssistantMessageItem(m.com.Styles, &recent))
+	m.chat.AppendMessages(testItems("m", remoteHistoryLimit-1)...)
+	m.updateLayoutAndSize()
+	r := startControl(t, m)
+	tail := r.history(r.attach().Screen.HistoryCursor)
+	require.Equal(t, recent.ID, tail.IDs[0])
+	m.Update(translationEvent(old.ID, "not shared yet"))
+	older := r.history(tail.NextCursor)
+	require.Equal(t, "not shared yet", older.Items[0].Text)
+
+	check := func(id, text string) {
+		t.Helper()
+		m.Update(translationEvent(id, text))
+		change := r.receive("message")
+		require.Nil(t, change.Screen)
+		require.NotNil(t, change.History)
+		require.Equal(t, tail.Cursor, change.History.Cursor)
+		require.Equal(t, "tail", change.History.Mode)
+		require.Equal(t, tail.IDs, change.History.IDs)
+		require.Len(t, change.History.Items, 1)
+		require.Equal(t, id, change.History.Items[0].ID)
+		require.Equal(t, text, change.History.Items[0].Text)
+	}
+	check(recent.ID, "仍在尾页")
+	m.chat.AppendMessages(testItems("new", 1)...)
+	m.Update(plainMsg{})
+	tail = r.receive("result").History
+	require.NotContains(t, tail.IDs, recent.ID)
+	check(recent.ID, "移出尾页")
+	check(old.ID, "历史页")
+	m.Update(translationEvent(old.ID, "历史页"))
+	m.Update(translationEvent("missing", "not loaded"))
+	require.Nil(t, r.key("x").History)
+}
+
 func TestRemoteHistorySubscriptionRetryPreservesBoundary(t *testing.T) {
 	t.Parallel()
 	m, _ := remoteUI(t)
@@ -593,6 +698,30 @@ func TestRemoteHistoryLiveTailDuringOlderRead(t *testing.T) {
 	require.Empty(t, older.NextCursor)
 	require.Equal(t, []string{"m-0", "m-1", "a-0", "b-0"}, appendLive("b").IDs)
 	require.Equal(t, older, r.history(tail.NextCursor))
+}
+
+func TestRemoteHistoryTranslationDuringOlderRead(t *testing.T) {
+	m, ws := remoteWindow(t)
+	m.chat.SetShowTranslation(true)
+	r := startControl(t, m)
+	tail := r.history(r.attach().Screen.HistoryCursor)
+	reply := endOfTurnReply("old", 2, 3)
+	reply.Parts[1] = message.Finish{Reason: message.FinishReasonToolUse}
+	ws.EXPECT().ListMessagePage(gomock.Any(), "s1", "m-0", transcriptPageSize).
+		Return(message.Page{Messages: []message.Message{reply}}, nil)
+	page, ok := olderMessagesIn(runCmds(m, r.apply(historyRequest(tail.NextCursor))))
+	require.True(t, ok)
+	m.Update(translationEvent(reply.ID, "较早的答复"))
+	stale := page
+	stale.seq--
+	stale.items = nil
+	m.Update(stale)
+	require.Nil(t, m.chat.MessageItem(reply.ID))
+	m.Update(page)
+	older := r.receive("result").History
+	require.Equal(t, tail.NextCursor, older.Cursor)
+	require.Equal(t, "较早的答复", older.Items[0].Text)
+	require.Contains(t, renderedItem(m.chat.MessageItem(reply.ID)), "较早的答复")
 }
 
 func TestRemoteHistoryJoinsLocalRead(t *testing.T) {

@@ -146,6 +146,22 @@ func (q *Queries) GetMessage(ctx context.Context, id string) (Message, error) {
 	return i, err
 }
 
+const getSessionMessageID = `-- name: GetSessionMessageID :one
+SELECT id FROM messages WHERE id = ? AND session_id = ?
+`
+
+type GetSessionMessageIDParams struct {
+	ID        string `json:"id"`
+	SessionID string `json:"session_id"`
+}
+
+func (q *Queries) GetSessionMessageID(ctx context.Context, arg GetSessionMessageIDParams) (string, error) {
+	row := q.queryRow(ctx, q.getSessionMessageIDStmt, getSessionMessageID, arg.ID, arg.SessionID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const listAllUserMessages = `-- name: ListAllUserMessages :many
 SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent, translation
 FROM messages
@@ -373,6 +389,79 @@ func (q *Queries) ListMessagesBySessionTail(ctx context.Context, arg ListMessage
 			&i.IsSummaryMessage,
 			&i.Agent,
 			&i.Translation,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTranslationPage = `-- name: ListTranslationPage :many
+SELECT m.id, m.role, m.is_summary_message,
+       CASE WHEN m.role = 'user' THEN COALESCE(m.translation, '') ELSE '' END AS original,
+       CAST(COALESCE((
+           SELECT json_extract(part.value, '$.data') FROM json_each(m.parts) AS part
+           WHERE json_extract(part.value, '$.type') = 'text' LIMIT 1
+       ), '') AS TEXT) AS text_part
+FROM messages m
+WHERE m.session_id = ?1
+  AND m.role IN ('user', 'assistant')
+  AND (m.is_summary_message = 0 OR m.id = ?2)
+  AND m.rowid >= COALESCE((SELECT s.rowid FROM messages s
+      WHERE s.id = ?2 AND s.session_id = ?1), 0)
+  AND m.rowid < COALESCE((SELECT b.rowid FROM messages b
+      WHERE b.id = ?3 AND b.session_id = ?1),
+      CASE WHEN ?3 = '' THEN 9223372036854775807 ELSE 0 END)
+  AND (m.role != 'user' OR NOT EXISTS (
+      SELECT 1 FROM json_each(m.parts) AS part
+      WHERE json_extract(part.value, '$.type') = 'shell_command'))
+ORDER BY m.rowid DESC
+LIMIT ?4
+`
+
+type ListTranslationPageParams struct {
+	SessionID string `json:"session_id"`
+	SummaryID string `json:"summary_id"`
+	BeforeID  string `json:"before_id"`
+	Lim       int64  `json:"lim"`
+}
+
+type ListTranslationPageRow struct {
+	ID               string `json:"id"`
+	Role             string `json:"role"`
+	IsSummaryMessage int64  `json:"is_summary_message"`
+	Original         string `json:"original"`
+	TextPart         string `json:"text_part"`
+}
+
+func (q *Queries) ListTranslationPage(ctx context.Context, arg ListTranslationPageParams) ([]ListTranslationPageRow, error) {
+	rows, err := q.query(
+		ctx, q.listTranslationPageStmt, listTranslationPage,
+		arg.SessionID,
+		arg.SummaryID,
+		arg.BeforeID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTranslationPageRow{}
+	for rows.Next() {
+		var i ListTranslationPageRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Role,
+			&i.IsSummaryMessage,
+			&i.Original,
+			&i.TextPart,
 		); err != nil {
 			return nil, err
 		}

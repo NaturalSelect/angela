@@ -50,7 +50,6 @@ type Expandable interface {
 	ToggleExpanded() bool
 }
 
-// TranslationShowable follows the chat's choice of original or translated text.
 type TranslationShowable interface {
 	SetShowTranslation(show bool)
 }

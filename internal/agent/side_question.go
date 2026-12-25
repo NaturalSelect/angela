@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"charm.land/fantasy"
+
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/reminder"
 )

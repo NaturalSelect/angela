@@ -36,6 +36,31 @@ WHERE messages.session_id = sqlc.arg(session_id)
 ORDER BY rowid DESC
 LIMIT sqlc.arg(lim);
 
+-- name: GetSessionMessageID :one
+SELECT id FROM messages WHERE id = ? AND session_id = ?;
+
+-- name: ListTranslationPage :many
+SELECT m.id, m.role, m.is_summary_message,
+       CASE WHEN m.role = 'user' THEN COALESCE(m.translation, '') ELSE '' END AS original,
+       CAST(COALESCE((
+           SELECT json_extract(part.value, '$.data') FROM json_each(m.parts) AS part
+           WHERE json_extract(part.value, '$.type') = 'text' LIMIT 1
+       ), '') AS TEXT) AS text_part
+FROM messages m
+WHERE m.session_id = sqlc.arg(session_id)
+  AND m.role IN ('user', 'assistant')
+  AND (m.is_summary_message = 0 OR m.id = sqlc.arg(summary_id))
+  AND m.rowid >= COALESCE((SELECT s.rowid FROM messages s
+      WHERE s.id = sqlc.arg(summary_id) AND s.session_id = sqlc.arg(session_id)), 0)
+  AND m.rowid < COALESCE((SELECT b.rowid FROM messages b
+      WHERE b.id = sqlc.arg(before_id) AND b.session_id = sqlc.arg(session_id)),
+      CASE WHEN sqlc.arg(before_id) = '' THEN 9223372036854775807 ELSE 0 END)
+  AND (m.role != 'user' OR NOT EXISTS (
+      SELECT 1 FROM json_each(m.parts) AS part
+      WHERE json_extract(part.value, '$.type') = 'shell_command'))
+ORDER BY m.rowid DESC
+LIMIT sqlc.arg(lim);
+
 -- name: ListUserMessagesBySessionBefore :many
 SELECT *
 FROM messages

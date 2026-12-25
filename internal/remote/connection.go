@@ -2,9 +2,13 @@ package remote
 
 import (
 	"errors"
-	"net/url"
+	"net"
+	"net/netip"
 	"strconv"
 	"strings"
+	"unicode"
+
+	"golang.org/x/net/idna"
 )
 
 type ConnectionMode uint8
@@ -54,14 +58,53 @@ type Progress struct {
 }
 
 func (p Proxy) Validate() error {
-	u, err := url.Parse("wss://" + p.Host)
-	if err != nil || u.Hostname() == "" || u.Host != p.Host || u.User != nil || p.Port == 0 || strings.ContainsAny(p.Host, "/?#@%\\") || strings.HasSuffix(p.Host, ":") {
-		return errors.New("expected a public WSS host and a local port")
+	_, err := p.publicHost()
+	return err
+}
+
+func (p Proxy) publicHost() (string, error) {
+	if p.Port == 0 {
+		return "", errors.New("invalid local port")
 	}
-	if port := u.Port(); port != "" {
-		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-			return errors.New("invalid public WSS port")
+	return canonicalWSSHost(p.Host)
+}
+
+var wssNames = idna.New(idna.MapForLookup(), idna.BidiRule(), idna.VerifyDNSLength(true))
+
+// NOTE: Pairing links and browser headers must agree on the authority.
+func canonicalWSSHost(raw string) (string, error) {
+	invalid := errors.New("invalid public WSS host")
+	if strings.IndexFunc(raw, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
+	}) >= 0 {
+		return "", invalid
+	}
+	// NOTE: SplitHostPort needs a port even for bare hosts.
+	if !strings.Contains(raw, ":") || strings.HasSuffix(raw, "]") {
+		raw += ":443"
+	}
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil || host == "" {
+		return "", invalid
+	}
+	if strings.HasPrefix(raw, "[") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" {
+			return "", invalid
+		}
+		host = "[" + ip.String() + "]"
+	} else {
+		host, err = wssNames.ToASCII(host)
+		if err != nil {
+			return "", invalid
 		}
 	}
-	return nil
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		return "", errors.New("invalid public WSS port")
+	}
+	if n != 443 {
+		host += ":" + strconv.Itoa(int(n))
+	}
+	return host, nil
 }

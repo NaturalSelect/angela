@@ -92,7 +92,7 @@ func (m *Masker) includeEchoes(ctx context.Context) error {
 }
 
 func (m *Masker) standalone(ctx context.Context, value string, persisted bool) (bool, error) {
-	// NOTE: Never substitute short credentials or localhost in unrelated text.
+	// NOTE: Avoid replacing short values or localhost in unrelated text.
 	if len(value) < minEchoBytes || allowed(value) {
 		return true, nil
 	}
@@ -101,7 +101,7 @@ func (m *Masker) standalone(ctx context.Context, value string, persisted bool) (
 	if ok {
 		return coversValue(hits, value), nil
 	}
-	// NOTE: Older sessions predate standalone flags. Recheck local rules only.
+	// NOTE: Older sessions lack flags. Recheck local rules only.
 	if persisted {
 		hits = merge(matches(value))
 	} else {
@@ -137,11 +137,15 @@ func (m *Masker) Text(s string) string {
 	return m.maskField("", s)
 }
 
+func sensitiveJSONKey(name string) bool {
+	return name != "" && (sensitiveKey.MatchString(name) || credentialSuffix.MatchString(name))
+}
+
 func (m *Masker) maskField(name, s string) string {
 	if s == "" {
 		return s
 	}
-	if name != "" && sensitiveKey.MatchString(name) {
+	if sensitiveJSONKey(name) {
 		return m.replace(s)
 	}
 	f := field{name: name, value: s}
@@ -223,8 +227,8 @@ func transformJSON(s string, transform func(string, string) string) (string, err
 		}
 		switch v.Type {
 		case gjson.JSON:
-			// NOTE: Credential objects and arrays may have arbitrary child keys.
-			inherit := v.IsArray() || name != "" && sensitiveKey.MatchString(name)
+			// NOTE: Nested keys may not identify the credential.
+			inherit := v.IsArray() || sensitiveJSONKey(name)
 			ok := true
 			v.ForEach(func(key, child gjson.Result) bool {
 				childName := key.Str

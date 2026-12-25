@@ -77,6 +77,7 @@ type Session struct {
 	BaseMessageID       sql.NullString `json:"base_message_id"`
 	TtftTotalMs         int64          `json:"ttft_total_ms"`
 	TtftStepCount       int64          `json:"ttft_step_count"`
+	TranslationCost     float64        `json:"translation_cost"`
 }
 
 type SessionMasking struct {

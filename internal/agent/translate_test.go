@@ -370,6 +370,31 @@ func serveTranslationTurns(t *testing.T, c *coordinator, record func([]string)) 
 	setMockProviderBaseURL(t, c, server.URL)
 }
 
+func TestGeneratedPromptSkipsTranslationAndHistory(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	var requests csync.Slice[[]string]
+	serveTranslationTurns(t, c, func(messages []string) { requests.Append(messages) })
+	ctx := t.Context()
+	_, err := c.Run(ctx, id, message.QueuedPrompt{Prompt: "generated command", Generated: true})
+	require.NoError(t, err)
+	require.NoError(t, c.WaitForTranslations(ctx, id))
+	calls := requests.Copy()
+	require.Len(t, calls, 1)
+	require.Contains(t, strings.Join(calls[0], ""), "answer-1")
+	require.NotContains(t, strings.Join(calls[0], ""), "generated command")
+	msgs, err := c.messages.ListUserMessages(ctx, id)
+	require.NoError(t, err)
+	for _, msg := range msgs {
+		if msg.Content().Text == "generated command" {
+			require.True(t, msg.Content().Generated)
+			require.Empty(t, msg.Translation)
+			return
+		}
+	}
+	t.Fatal("missing generated prompt")
+}
+
 func TestTranslationRequestsExtendPreviousRequest(t *testing.T) {
 	t.Parallel()
 	c, id := translationCoordinator(t)
@@ -679,6 +704,37 @@ func TestTranslationRejectsTruncatedText(t *testing.T) {
 	require.ErrorContains(t, err, "truncated")
 }
 
+func TestTranslationCostReachesAncestorsOnce(t *testing.T) {
+	t.Parallel()
+	for _, delayed := range []bool{false, true} {
+		c, root := translationCoordinator(t)
+		ctx := t.Context()
+		parent, err := c.sessions.CreateTaskSession(ctx, "parent", root, "branch")
+		require.NoError(t, err)
+		child, err := c.sessions.CreateTaskSession(ctx, "child", parent.ID, "nested")
+		require.NoError(t, err)
+		tr, _ := c.newTranslator()
+		charge := func() { tr.recordTranslationUsage(ctx, child.ID, Model{}, fantasy.Usage{}, new(0.2)) }
+		_, err = c.rollingUpCost(ctx, parent.ID, func() (*fantasy.AgentResult, error) {
+			if !delayed {
+				charge()
+			}
+			require.NoError(t, c.sessions.AddCost(ctx, child.ID, 0.5))
+			return nil, c.updateParentSessionCost(ctx, child.ID, parent.ID)
+		})()
+		require.NoError(t, err)
+		if delayed {
+			charge()
+		}
+		for _, id := range []string{child.ID, parent.ID, root} {
+			sess, err := c.sessions.Get(ctx, id)
+			require.NoError(t, err)
+			require.InDelta(t, 0.7, sess.Cost, 1e-9)
+			require.InDelta(t, 0.5, sess.TurnCost(), 1e-9)
+		}
+	}
+}
+
 func TestTranslationBillsRejectedResponse(t *testing.T) {
 	t.Parallel()
 	c, id := translationCoordinator(t)
@@ -737,7 +793,10 @@ func TestTranslationReplyQueueOutlivesTurn(t *testing.T) {
 	defer server.Close()
 	setMockProviderBaseURL(t, c, server.URL)
 	gate := make(chan struct{})
-	c.translations.enqueue(id, func() { <-gate })
+	c.translations.enqueue(id, "gate", func() string {
+		<-gate
+		return ""
+	})
 	model := newMockLanguageModel(t)
 	gomock.InOrder(
 		model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(streamOfTextThenToolCall("first step", "step"), nil),

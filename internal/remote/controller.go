@@ -78,18 +78,17 @@ type Controller struct {
 }
 
 type share struct {
-	owner        *Controller
-	endpoint     endpoint
-	server       *http.Server
-	host, origin string
-	key          [32]byte
-	attempts     *rate.Limiter
-	ctx          context.Context
-	cancel       context.CancelFunc
-	mu           sync.Mutex
-	workers      sync.WaitGroup
-	stopOnce     sync.Once
-	paired       bool
+	owner    *Controller
+	endpoint endpoint
+	server   *http.Server
+	key      [32]byte
+	attempts *rate.Limiter
+	ctx      context.Context
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	workers  sync.WaitGroup
+	stopOnce sync.Once
+	paired   bool
 }
 
 type peer struct {
@@ -136,14 +135,9 @@ func (c *Controller) Start(ctx context.Context, conn Connection) (string, error)
 		return "", err
 	}
 	s := &share{
-		owner: c, endpoint: ep, host: ep.host, attempts: rate.NewLimiter(2, 8),
+		owner: c, endpoint: ep, attempts: rate.NewLimiter(2, 8),
 		ctx: runctx, cancel: cancel,
 	}
-	originScheme := "http"
-	if ep.scheme == "wss" {
-		originScheme = "https"
-	}
-	s.origin = originScheme + "://" + s.host
 	rand.Read(s.key[:])
 	s.server = &http.Server{
 		Handler: s, ReadHeaderTimeout: ioTimeout, WriteTimeout: ioTimeout, IdleTimeout: ioTimeout,
@@ -166,11 +160,14 @@ func (c *Controller) Start(ctx context.Context, conn Connection) (string, error)
 
 func (c *Controller) openEndpoint(ctx context.Context, conn Connection) (endpoint, error) {
 	var port uint16
+	var publicHost string
 	switch conn.Mode {
 	case Funnel:
 		return openFunnel(ctx, c.stateDir, conn.AuthKey, func(progress Progress) { c.notify(progress) })
 	case ProxyMode:
-		if err := conn.Proxy.Validate(); err != nil {
+		var err error
+		publicHost, err = conn.Proxy.publicHost()
+		if err != nil {
 			return endpoint{}, err
 		}
 		port = conn.Proxy.Port
@@ -185,7 +182,7 @@ func (c *Controller) openEndpoint(ctx context.Context, conn Connection) (endpoin
 	}
 	ep := endpoint{listener: listener, scheme: "ws", host: listener.Addr().String(), release: func() { _ = listener.Close() }}
 	if conn.Mode == ProxyMode {
-		ep.scheme, ep.host = "wss", conn.Proxy.Host
+		ep.scheme, ep.host = "wss", publicHost
 	}
 	return ep, nil
 }
@@ -226,7 +223,7 @@ func (s *share) stop() {
 		_ = s.server.Close()
 		s.workers.Wait()
 		s.endpoint.release()
-		// NOTE: Do not admit a replacement until the previous listener is gone.
+		// NOTE: Only replace a listener after it closes.
 		s.owner.mu.Lock()
 		s.owner.sharing = nil
 		s.owner.mu.Unlock()
@@ -272,10 +269,45 @@ func (c *Controller) Publish(generation uint64, event Event) bool {
 	return false
 }
 
-func (s *share) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (s *share) matchesHost(host string) bool {
+	if host == s.endpoint.host {
+		return true
+	}
+	if s.endpoint.scheme != "wss" {
+		return false
+	}
+	canonical, err := canonicalWSSHost(host)
+	return err == nil && canonical == s.endpoint.host
+}
+
+func (s *share) checkAuthority(r *http.Request) *http.Request {
 	origins := r.Header.Values("Origin")
-	if r.Method != http.MethodGet || r.RequestURI != "/ws" || r.Host != s.host ||
-		(len(origins) != 0 && (len(origins) != 1 || origins[0] != s.origin && origins[0] != webOrigin)) ||
+	if len(origins) > 1 || !s.matchesHost(r.Host) {
+		return nil
+	}
+	if len(origins) == 0 || origins[0] == webOrigin {
+		return r
+	}
+	scheme := "http"
+	if s.endpoint.scheme == "wss" {
+		scheme = "https"
+	}
+	originScheme, host, ok := strings.Cut(origins[0], "://")
+	if !ok || !strings.EqualFold(originScheme, scheme) || !s.matchesHost(host) {
+		return nil
+	}
+	// NOTE: WebSocket upgrades compare Host and Origin literally.
+	if host != r.Host {
+		r = r.Clone(r.Context())
+		r.Host = s.endpoint.host
+		r.Header.Set("Origin", scheme+"://"+s.endpoint.host)
+	}
+	return r
+}
+
+func (s *share) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	r = s.checkAuthority(r)
+	if r == nil || r.Method != http.MethodGet || r.RequestURI != "/ws" ||
 		!strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || !s.attempts.Allow() {
 		w.WriteHeader(http.StatusNotFound)
 		return

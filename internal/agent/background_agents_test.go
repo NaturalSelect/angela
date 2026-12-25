@@ -1469,6 +1469,53 @@ func TestParentBranchEndingStopsItsBackgroundChildBranch(t *testing.T) {
 	}
 }
 
+func TestBackgroundBranchInheritsDelayedTranslationsAcrossForks(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	coord.lifetime = ctx
+	root, err := coord.sessions.Create(ctx, "root")
+	require.NoError(t, err)
+	reply, err := coord.messages.Create(ctx, root.ID, message.CreateMessageParams{
+		Role: message.Assistant, Parts: []message.ContentPart{message.TextContent{Text: "answer"}},
+	})
+	require.NoError(t, err)
+	gate := make(chan struct{})
+	coord.translations.enqueue(root.ID, reply.ID, func() string {
+		select {
+		case <-gate:
+			return "回答"
+		case <-ctx.Done():
+			return ""
+		}
+	})
+	writer := sessionAgent{messages: coord.messages}
+	parent := root.ID
+	for _, callID := range []string{"outer", "inner"} {
+		seen := make(chan string, 1)
+		launch := launchTestBackgroundBranchUnder(t, ctx, coord, parent, callID, seen)
+		require.False(t, launch.response.IsError, launch.response.Content)
+		parent = launch.branchID
+		_, err = writer.createUserMessage(ctx, SessionAgentCall{SessionID: parent, Prompt: requireBranchStarted(t, seen)})
+		require.NoError(t, err)
+		_, err = writer.createUserMessage(ctx, SessionAgentCall{SessionID: parent, Prompt: callID, typed: true})
+		require.NoError(t, err)
+	}
+	close(gate)
+	require.NoError(t, coord.WaitForTranslations(ctx, parent))
+	msgs, err := coord.messages.List(ctx, parent)
+	require.NoError(t, err)
+	require.Equal(t, "回答", msgs[0].Translation)
+	tr, _ := coord.newTranslator()
+	history, err := tr.loadHistory(ctx, translationRequest{sessionID: parent}, 0)
+	require.NoError(t, err)
+	require.Equal(t, []fantasy.Message{
+		fantasy.NewUserMessage(tr.render(toCommunicationLanguage, "answer")),
+		fantasy.NewUserMessage(tr.render(toWorkingLanguage, "outer")),
+		fantasy.NewUserMessage(tr.render(toWorkingLanguage, "inner")),
+	}, history)
+}
+
 func TestBackgroundBranchCountsTowardSessionLimit(t *testing.T) {
 	coord := newBackgroundTestCoordinator(t)
 	parent, err := coord.sessions.Create(t.Context(), "Parent")

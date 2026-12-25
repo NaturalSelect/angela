@@ -25,12 +25,16 @@ func TestCredentialText(t *testing.T) {
 	for _, tc := range []struct{ name, input, want string }{
 		{"labeled", `access_key='a b,c;d' --ak abc --secret-key=xyz`, `access_key='*' --ak * --secret-key=*`},
 		{"escaped", `dbPassword = "quoted\" value"; SK=abc&region=east`, `dbPassword = "*"; SK=*&region=east`},
+		{"equals prefix", `DB_PASSWORD==ABC12345`, `DB_PASSWORD=*`},
+		{"colon prefix", `DB_PASSWORD=:ABC12345`, `DB_PASSWORD=*`},
 		{"access key", "credentials: " + accessKey + ".", "credentials: *."},
 		{"boundaries", "prefix_" + accessKey + " " + accessKey + "Z", "prefix_" + accessKey + " " + accessKey + "Z"},
 		{"flags", log + "--access-key x --verbose", log + "--access-key * --verbose"},
 		{"header", "Authorization: Bearer x\r\nAccept: text/plain", "Authorization: *\r\nAccept: text/plain"},
 		{"cookies", log + "  Cookie: sid=\"part\"; b=2\nSet-Cookie: a=b; HttpOnly", log + "  Cookie: *\nSet-Cookie: *"},
 		{"inline header", `curl -H 'Proxy-Authorization: Basic dTpw' /test`, `curl -H 'Proxy-Authorization: *' /test`},
+		{"quoted cookie", `curl -H 'Cookie: sid="example"; second=foo' /test`, `curl -H 'Cookie: *' /test`},
+		{"escaped cookie", `curl -H "Cookie: sid=\"example\"; second=foo" /test`, `curl -H "Cookie: *" /test`},
 		{"basic", "Basic dTpw and Basic authentication", "Basic * and Basic authentication"},
 		{"bearer", "BEARER\n" + strings.Repeat("x", 16), "BEARER\n*"},
 		{"curl", `curl -fsS -u 'alice:a b' /test && curl --user=test:pw -v`, `curl -fsS -u '*' /test && curl --user=* -v`},
@@ -93,6 +97,18 @@ func TestCredentialNames(t *testing.T) {
 		_, err := Store{}.Mask(t.Context(), "", func(m *Masker) { out = m.Text(out) })
 		require.NoError(t, err)
 		require.Equal(t, s, out)
+	}
+}
+
+func TestCredentialJSONSuffix(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"app.api_key", "auth:apiKey", "myAccess_token", "app.secret_key", "db.password"} {
+		input := `{"` + key + `":"test1234"}`
+		out := input
+		m, err := Store{}.Mask(t.Context(), "", func(m *Masker) { out = m.JSON(out) })
+		require.NoError(t, err)
+		require.Equal(t, `{"`+key+`":"*"}`, marker.ReplaceAllString(out, "*"))
+		require.Equal(t, input, m.RestoreJSON(out))
 	}
 }
 

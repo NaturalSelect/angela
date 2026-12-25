@@ -217,7 +217,7 @@ func TestToolOutputHookIndicator(t *testing.T) {
 	require.Contains(t, out, "Denied")
 	require.Contains(t, out, "blocked by policy")
 	require.Contains(t, out, "rewrite.sh")
-	require.Contains(t, out, "Rewrote Output")
+	require.Contains(t, out, "Rewrote Input")
 
 	// The name column is capped at 30 cells, so an overlong path-like
 	// name is left-truncated to keep its most useful (trailing) part.
@@ -278,11 +278,11 @@ func TestHookDetail(t *testing.T) {
 
 	allowRewrite := ansi.Strip(hookDetail(&sty, hooks.HookInfo{Decision: "allow", InputRewrite: true}))
 	require.Contains(t, allowRewrite, "OK")
-	require.Contains(t, allowRewrite, "Rewrote Output")
+	require.Contains(t, allowRewrite, "Rewrote Input")
 
 	def := ansi.Strip(hookDetail(&sty, hooks.HookInfo{Decision: "", InputRewrite: true}))
 	require.Contains(t, def, "OK")
-	require.Contains(t, def, "Rewrote Output")
+	require.Contains(t, def, "Rewrote Input")
 }
 
 func TestRenderHookLine(t *testing.T) {

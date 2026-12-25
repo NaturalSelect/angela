@@ -950,9 +950,19 @@ and start sharing again.
 A nonempty key takes precedence over `TS_AUTHKEY` and `TS_AUTH_KEY`. If
 Tailscale rejects it, registration fails instead of retrying interactively.
 If the field is missing or expands to an empty string, tsnet checks those
-process variables in order, then offers browser login. An empty string in the
-global config clears a system key. Project `env` settings can affect the
-fallback variables, so check them before sharing from an unfamiliar project.
+process variables in order. Without other login settings, it then offers
+browser login. An empty string in the global config clears a system key.
+
+Only system and global `env` settings can override the startup values of:
+
+- `XDG_DATA_HOME`, `LOCALAPPDATA` and their home directory fallbacks `HOME`
+  and `USERPROFILE`, which locate the directory holding node credentials.
+- `TS_AUTHKEY`, `TS_AUTH_KEY` and `TSNET_FORCE_LOGIN`, which control node login.
+- `TS_CLIENT_SECRET`, `TS_CLIENT_ID`, `TS_ID_TOKEN` and `TS_AUDIENCE`, which
+  tsnet consults when no auth key is set.
+
+Angela ignores project and workspace overrides for these variables. References
+in their values use the startup environment, even on reload.
 
 - **Existing nodes:** Changing the auth key does not switch accounts. To use
   a new account, stop sharing and remove the relevant `funnel/node-N` directory

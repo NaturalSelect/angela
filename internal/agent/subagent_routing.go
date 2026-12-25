@@ -476,7 +476,7 @@ func (c *coordinator) billedTurn(ctx context.Context, sessionID string, turn fun
 			slog.Warn("Failed to read the sub-session cost after the turn", "session", sessionID, "error", err)
 			return result, runErr
 		}
-		if delta := after.Cost - before.Cost; delta > 0 {
+		if delta := after.TurnCost() - before.TurnCost(); delta > 0 {
 			if err := bill(delta); err != nil {
 				slog.Warn("Failed to roll the sub-session cost up to its parents", "session", sessionID, "error", err)
 			}

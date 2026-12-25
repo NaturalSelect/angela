@@ -9,14 +9,15 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/toolnames"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 const branchProviderID = "test-provider"
@@ -82,8 +83,14 @@ func TestRunBranchAgentForkBoundary(t *testing.T) {
 		message.ToolCall{ID: "call-sibling", Name: toolnames.Agent, Input: `{"subagent_type":"explore"}`, Finished: true},
 	}
 	require.NoError(t, env.messages.Update(t.Context(), forking))
-	c.translations.enqueue(parent.ID, func() {
+	c.lifetime = t.Context()
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+	c.translations.enqueue(parent.ID, forking.ID, func() string {
+		<-gate
 		assert.NoError(t, env.messages.SetTranslation(t.Context(), forking.ID, "交给你了。"))
+		return "交给你了。"
 	})
 
 	// A parallel sibling's result, landing after the fork point.
@@ -106,6 +113,8 @@ func TestRunBranchAgentForkBoundary(t *testing.T) {
 		"the fork prompt must name the conversation it came from")
 
 	branchID := requireBranchSession(t, c, parent.ID)
+	release()
+	require.NoError(t, c.WaitForTranslations(t.Context(), branchID))
 	msgs, err := env.messages.List(t.Context(), branchID)
 	require.NoError(t, err)
 

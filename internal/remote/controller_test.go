@@ -178,6 +178,26 @@ func TestCancelShareReleasesListener(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestProxyPublicHost(t *testing.T) {
+	t.Parallel()
+	require.Error(t, (Proxy{Host: "remote.invalid"}).Validate())
+	for raw, want := range map[string]string{
+		"Remote.INVALID:443":     "remote.invalid",
+		"Remote.INVALID:08443":   "remote.invalid:8443",
+		"bücher.invalid":         "xn--bcher-kva.invalid",
+		"192.0.2.1:443":          "192.0.2.1",
+		"[2001:DB8:0:0:0:0:0:1]": "[2001:db8::1]",
+		"[2001:db8::1]:443":      "[2001:db8::1]",
+		"[2001:db8::1]:8443":     "[2001:db8::1]:8443",
+	} {
+		proxy := Proxy{Host: raw, Port: 8080}
+		require.NoError(t, proxy.Validate(), raw)
+		got, err := proxy.publicHost()
+		require.NoError(t, err, raw)
+		require.Equal(t, want, got, raw)
+	}
+}
+
 func TestTrustedProxy(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), ioTimeout)
@@ -190,26 +210,45 @@ func TestTrustedProxy(t *testing.T) {
 	c := New(func(any) {}, t.TempDir())
 	defer c.Close()
 	const host = "remote.invalid"
-	for _, bad := range []string{"", "user@host", "host/path", "host?param", "host#fragment", "wss://host", "host:", "host:65536"} {
-		_, err := c.Start(ctx, Connection{Mode: ProxyMode, Proxy: Proxy{Host: bad, Port: uint16(local.Port)}})
-		require.Error(t, err)
+	for _, bad := range []string{
+		"", "user@host", "host/path", "host?param", "host#fragment", "wss://host", `host\path`,
+		"host:", ":443", "host:0", "host:65536", "host:443:8443", "host::443", "host:abc:443",
+		"host..invalid", "host%2einvalid", "host\u202e.invalid", "host\u2066.invalid", "host\u200f.invalid",
+		"2001:db8::1", "[host]", "[127.0.0.1]", "[::1", "[::1]:443:8443", "[fe80::1%25eth0]",
+	} {
+		proxy := Proxy{Host: bad, Port: uint16(local.Port)}
+		require.Error(t, proxy.Validate(), "host %q", bad)
+		_, err := c.Start(ctx, Connection{Mode: ProxyMode, Proxy: proxy})
+		require.Error(t, err, "host %q", bad)
 	}
-	proxy := Proxy{Host: host, Port: uint16(local.Port)}
+	proxy := Proxy{Host: "Remote.INVALID:443", Port: uint16(local.Port)}
 	link, err := c.Start(ctx, Connection{Mode: ProxyMode, Proxy: proxy})
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(link, "wss://"+host+"/ws#"))
 	addr := "ws://" + local.String() + "/ws"
 	for _, opts := range []*websocket.DialOptions{
 		{HTTPHeader: http.Header{"X-Forwarded-Host": {host}}},
+		{Host: host + ".other:443", HTTPHeader: http.Header{"Origin": {webOrigin}}},
+		{Host: host + ":8443", HTTPHeader: http.Header{"Origin": {"https://" + host}}},
+		{Host: host + ":443:443"},
+		{Host: host, HTTPHeader: http.Header{"Origin": {"https://other.invalid:443"}}},
+		{Host: host, HTTPHeader: http.Header{"Origin": {"https://" + host + ":8443"}}},
+		{Host: host, HTTPHeader: http.Header{"Origin": {"https://" + host + ":443/"}}},
 		{Host: host, HTTPHeader: http.Header{"Origin": {"http://" + host}}},
 		{Host: host, HTTPHeader: http.Header{"Origin": {"https://" + host, "https://other.invalid"}}},
 	} {
 		_, err := remotetest.Dial(ctx, addr, opts)
 		require.Error(t, err)
 	}
-	conn, err := remotetest.Dial(ctx, addr, &websocket.DialOptions{Host: host, HTTPHeader: http.Header{"Origin": {"https://" + host}}})
-	require.NoError(t, err)
-	conn.CloseNow()
+	for _, opts := range []*websocket.DialOptions{
+		{Host: host, HTTPHeader: http.Header{"Origin": {"https://" + host}}},
+		{Host: proxy.Host, HTTPHeader: http.Header{"Origin": {"https://" + host}}},
+		{Host: host, HTTPHeader: http.Header{"Origin": {"https://" + proxy.Host}}},
+	} {
+		conn, err := remotetest.Dial(ctx, addr, opts)
+		require.NoError(t, err)
+		conn.CloseNow()
+	}
 }
 
 func TestBrowserOrigin(t *testing.T) {

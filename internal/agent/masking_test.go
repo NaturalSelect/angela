@@ -163,6 +163,33 @@ func TestMaskingPromptAndStorageFailure(t *testing.T) {
 	require.Empty(t, rows)
 }
 
+func TestMaskingToolCredentials(t *testing.T) {
+	t.Parallel()
+	const key = "rk_test_" + "t7Rf3Km5Pw9Qs4Vz6Jx2"
+	const args = `{"headers":{"Authorization":"Basic dTpw"},"signature":"abc","requestId":9007199254740993}`
+	const result = `{"access_key":["abc"],"items":[{"text":"result ` + key + `"}],"token":"keep"}`
+	meta := &openai.ResponsesReasoningMetadata{EncryptedContent: new("signature=unchanged")}
+	prompt := fantasy.Prompt{{Content: []fantasy.MessagePart{
+		fantasy.ReasoningPart{Text: "ok", ProviderOptions: fantasy.ProviderOptions{openai.Name: meta}},
+		fantasy.ToolCallPart{Input: args},
+		fantasy.ToolResultPart{Output: fantasy.ToolResultOutputContentText{Text: result}},
+	}}}
+	m, err := (maskingLanguageModel{}).maskPrompt(t.Context(), &prompt)
+	require.NoError(t, err)
+	parts := prompt[0].Content
+	require.Equal(t, meta, parts[0].(fantasy.ReasoningPart).ProviderOptions[openai.Name])
+	input := parts[1].(fantasy.ToolCallPart).Input
+	output := parts[2].(fantasy.ToolResultPart).Output.(fantasy.ToolResultOutputContentText).Text
+	require.NotContains(t, input, "dTpw")
+	require.NotContains(t, input, `"abc"`)
+	require.Contains(t, input, "9007199254740993")
+	require.NotContains(t, output, `"abc"`)
+	require.NotContains(t, output, key)
+	require.Contains(t, output, `"token":"keep"`)
+	require.Equal(t, args, restoreContent(m, fantasy.ToolCallContent{Input: input}).(fantasy.ToolCallContent).Input)
+	require.Equal(t, result, m.RestoreJSON(output))
+}
+
 func TestMaskingStructuredGeneration(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

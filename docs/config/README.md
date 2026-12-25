@@ -122,7 +122,13 @@ apply to the next turn or independent task, not an in-flight request or retry.
 Angela replaces recognized credentials, connection strings, mainland Chinese
 phone and ID numbers, IP addresses and selected time zones and locales with
 session-specific placeholders. It restores them before local tool execution
-and display. Detection is best effort. It does not inspect images, encrypt
+and display. Credential detection runs locally with Betterleaks and rules for
+HTTP headers, URL parameters, command arguments and nested JSON string values.
+Short values under six bytes are masked in credential context, not throughout
+unrelated text. A scan failure or JSON nesting deeper than 64 levels stops the
+request rather than sending the original content.
+
+Detection is best effort. It does not inspect images, encrypt
 local data or filter a tool's own network traffic. Turning masking off can
 send earlier history in clear text. Turning it on cannot retract earlier calls.
 

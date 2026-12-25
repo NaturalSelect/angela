@@ -21,7 +21,8 @@ type SingleChoice struct {
 
 	keyEnter key.Binding
 
-	lastResponse question.Answer
+	selectionPinned bool
+	lastResponse    question.Answer
 }
 
 // NewSingleChoice creates a new inline single-choice component.
@@ -50,6 +51,7 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 
 	if !d.fillIn.Focused() && d.activeNoteKey == "" {
 		if idx := d.numberKeyIndex(msg); idx >= 0 {
+			d.selectionPinned = false
 			d.mouseActive = false
 			d.cursorIdx = idx
 			return false, nil
@@ -91,7 +93,7 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		return false, d.openNote(d.noteKey())
 	}
 	if d.handleNavKey(msg) {
-		return false, nil
+		d.selectionPinned = false
 	}
 	return false, nil
 }
@@ -151,7 +153,14 @@ func (d *SingleChoice) ShortHelp() []key.Binding {
 func (d *SingleChoice) Height(width int) int { return d.height(width) }
 func (d *SingleChoice) HeightChanged() bool  { return d.heightChanged() }
 func (d *SingleChoice) SetFocused(f bool)    { d.setFocused(f) }
-func (d *SingleChoice) SetHover(x, y int)    { d.setHover(x, y) }
+
+func (d *SingleChoice) SetHover(x, y int) {
+	// NOTE: Moving the pointer must not replace an explicit click.
+	if !d.selectionPinned {
+		d.setHover(x, y)
+	}
+}
+
 func (d *SingleChoice) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 	return d.handlePaste(msg)
 }
@@ -171,23 +180,20 @@ func (d *SingleChoice) HandleMouseClick(x, y int) (bool, bool) {
 	if _, err := fmt.Sscanf(hit.ID(), "choice_%d", &idx); err != nil {
 		return false, false
 	}
-	if idx >= 0 && idx < len(d.Request.Choices) {
-		d.cursorIdx = idx
-		d.mouseActive = false
-		d.suppressScroll = true
+	if idx < 0 || idx >= d.itemCount() {
+		return false, false
+	}
+	d.cursorIdx = idx
+	d.mouseActive = false
+	d.suppressScroll = true
+	d.selectionPinned = !d.isFillIn()
+	if d.isFillIn() {
+		d.fillIn.Focus()
+	} else {
 		d.fillIn.Blur()
 		d.answer(d.respond())
-		return false, true
 	}
-	if idx == len(d.Request.Choices) {
-		// Fill-in: focus but don't submit.
-		d.cursorIdx = idx
-		d.mouseActive = false
-		d.suppressScroll = true
-		d.fillIn.Focus()
-		return false, true
-	}
-	return false, false
+	return false, true
 }
 
 // Draw renders the single-choice question directly to screen.
@@ -208,7 +214,7 @@ func (d *SingleChoice) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	return d.drawContent(scr, area, fillPrefix, func(i int, ch question.Choice, active bool, innerWidth int) string {
 		style := unselectedHeader
 		if active {
-			style = selectedStyle
+			style = selectedStyle.Underline(d.selectionPinned)
 		}
 		barWidth := 2 // "┃ " or "  ", applied by buildLines
 		return style.Render(wrapIndent(ch.Label, innerWidth-barWidth, ""))

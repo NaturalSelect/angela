@@ -171,6 +171,7 @@ func (m *UI) handleMouseClick(msg tea.MouseClickMsg) (cmds []tea.Cmd, skipTail b
 	if m.activeInline != nil && !collapsed {
 		if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
 			if done, handled := clickable.HandleMouseClick(msg.X, msg.Y); handled {
+				m.handleClickFocus(msg)
 				if done {
 					m.finishInlineEditor()
 				}

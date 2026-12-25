@@ -93,6 +93,9 @@ func (c *warnCollector) Enabled(_ context.Context, level slog.Level) bool {
 }
 
 func (c *warnCollector) Handle(_ context.Context, r slog.Record) error {
+	if r.Level == slog.LevelWarn && r.Message == config.UnusedSlotWarning {
+		return nil
+	}
 	var sb strings.Builder
 	sb.WriteString(r.Message)
 	r.Attrs(func(a slog.Attr) bool {

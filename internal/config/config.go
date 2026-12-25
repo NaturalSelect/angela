@@ -1953,6 +1953,8 @@ func prepareResolvedConfig(cfg *Config) {
 	warnUnreadModelConfigs(cfg)
 }
 
+const UnusedSlotWarning = "Model config is never used; no agent names it"
+
 func warnUnreadModelConfigs(cfg *Config) {
 	referenced := make(map[SlotName]bool, len(cfg.Slots))
 	mark := func(name SlotName) {
@@ -1970,7 +1972,7 @@ func warnUnreadModelConfigs(cfg *Config) {
 		if referenced[name] {
 			continue
 		}
-		slog.Warn("Model config is never used; no agent names it",
+		slog.Warn(UnusedSlotWarning,
 			"model", name, "hint", "reference this name from an agent's model.slot or a slot alias, or remove it")
 	}
 }

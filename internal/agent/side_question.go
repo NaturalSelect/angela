@@ -113,25 +113,26 @@ func (c *coordinator) AskSideQuestion(ctx context.Context, sessionID, question s
 	// same cache route the turn does.
 	opts := getProviderOptions(resolved.Model, providerCfg, buildPromptCacheKey(sessionID, resolved.ID))
 
-	req := translationRequest{sessionID: sessionID, policy: c.cfg.TranslationPolicy(), direction: toWorkingLanguage}
+	tr, enabled := c.newTranslator()
 	exchange.Question.Working = question
-	if req.policy.Enabled {
-		translated, err := c.translateText(ctx, req, question)
+	if enabled {
+		req := translationRequest{sessionID: sessionID, direction: toWorkingLanguage}
+		translated, err := tr.translateText(ctx, req, question)
 		if err == nil {
 			exchange.Question = message.BilingualText{Working: translated, Communication: question}
-		} else if ctx.Err() == nil {
-			notifyTranslationFailed(c.notify, sessionID, "Side question", err)
+		} else {
+			tr.reportFailure(ctx, sessionID, "Side question", err)
 		}
 	}
 	exchange.Answer.Working, err = executor.SideQuestion(ctx, sessionID, exchange.Question.Working, resolved, opts)
 	if err != nil {
 		return exchange, err
 	}
-	if req.policy.Enabled {
-		req.direction = toCommunicationLanguage
-		exchange.Answer.Communication, err = c.translateText(ctx, req, exchange.Answer.Working)
-		if err != nil && ctx.Err() == nil {
-			notifyTranslationFailed(c.notify, sessionID, "Side answer", err)
+	if enabled {
+		req := translationRequest{sessionID: sessionID, direction: toCommunicationLanguage}
+		exchange.Answer.Communication, err = tr.translateText(ctx, req, exchange.Answer.Working)
+		if err != nil {
+			tr.reportFailure(ctx, sessionID, "Side answer", err)
 		}
 	}
 	return exchange, ctx.Err()

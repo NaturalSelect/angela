@@ -7,36 +7,28 @@ import (
 	"strings"
 
 	"charm.land/fantasy"
-	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 )
 
-type translationRequest struct {
-	sessionID string
-	before    string
-	direction translationDirection
-	policy    config.TranslationPolicy
-}
-
-func (r translationRequest) render(text string) string {
-	source, target := r.policy.WorkingLanguage, r.policy.CommunicationLanguage
+func (tr translator) render(direction translationDirection, text string) string {
+	source, target := tr.policy.WorkingLanguage, tr.policy.CommunicationLanguage
 	speaker, purpose := "assistant", "communication"
-	if r.direction == toWorkingLanguage {
+	if direction == toWorkingLanguage {
 		source, target = target, source
 		speaker, purpose = "user", "working"
 	}
 	return fmt.Sprintf("Speaker: %s\nSource language: %s\nTarget language: %s (%s language)\n\n<input>\n%s\n</input>", speaker, source, target, purpose, text)
 }
 
-func (c *coordinator) translationHistory(ctx context.Context, req translationRequest, window int64) ([]fantasy.Message, error) {
+func (tr translator) loadHistory(ctx context.Context, req translationRequest, window int64) ([]fantasy.Message, error) {
 	if req.sessionID == "" {
 		return nil, nil
 	}
-	sess, err := c.sessions.Get(ctx, req.sessionID)
+	sess, err := tr.sessions.Get(ctx, req.sessionID)
 	if err != nil {
 		return nil, err
 	}
-	msgs, err := getSessionMessages(ctx, c.messages, sess)
+	msgs, err := getSessionMessages(ctx, tr.messages, sess)
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +36,7 @@ func (c *coordinator) translationHistory(ctx context.Context, req translationReq
 		end := slices.IndexFunc(msgs, func(m message.Message) bool { return m.ID == req.before })
 		if end < 0 {
 			// NOTE: A newer summary must not leak into an older queued reply.
-			_, err := c.messages.Get(ctx, req.before)
+			_, err := tr.messages.Get(ctx, req.before)
 			return nil, err
 		}
 		msgs = msgs[:end]
@@ -61,10 +53,10 @@ func (c *coordinator) translationHistory(ctx context.Context, req translationReq
 			}
 		}
 	}
-	return req.history(msgs, window), nil
+	return tr.history(msgs, window), nil
 }
 
-func (r translationRequest) renderMessage(msg message.Message) string {
+func (tr translator) renderMessage(msg message.Message) string {
 	text := msg.TypedText()
 	if strings.TrimSpace(text) == "" {
 		return ""
@@ -73,22 +65,21 @@ func (r translationRequest) renderMessage(msg message.Message) string {
 	case msg.IsSummaryMessage:
 		return "<context>\n" + text + "\n</context>"
 	case msg.Role == message.Assistant:
-		r.direction = toCommunicationLanguage
+		return tr.render(toCommunicationLanguage, text)
 	case IsTranslatablePrompt(msg):
-		r.direction = toWorkingLanguage
+		return tr.render(toWorkingLanguage, text)
 	default:
 		return ""
 	}
-	return r.render(text)
 }
 
-func (r translationRequest) history(msgs []message.Message, window int64) []fantasy.Message {
+func (tr translator) history(msgs []message.Message, window int64) []fantasy.Message {
 	if window <= 0 {
 		window = 32000
 	}
 	var history []fantasy.Message
 	for _, msg := range msgs {
-		if block := r.renderMessage(msg); block != "" {
+		if block := tr.renderMessage(msg); block != "" {
 			history = append(history, fantasy.NewUserMessage(block))
 		}
 	}

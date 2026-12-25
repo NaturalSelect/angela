@@ -32,8 +32,8 @@ import (
 func TestTranslateTextRejectsEmptyInput(t *testing.T) {
 	t.Parallel()
 
-	coord := &coordinator{}
-	got, err := coord.translateText(t.Context(), translationRequest{sessionID: "session"}, " \n\t")
+	tr := translator{}
+	got, err := tr.translateText(t.Context(), translationRequest{sessionID: "session"}, " \n\t")
 	require.Empty(t, got)
 	require.ErrorContains(t, err, "no text to translate")
 }
@@ -50,9 +50,22 @@ func TestTranslateTextFailsWhenAgentIsNotConfigured(t *testing.T) {
 		}),
 	}
 
-	got, err := coord.translateText(t.Context(), translationRequest{sessionID: "session"}, "Rewrite this")
+	tr, _ := coord.newTranslator()
+	got, err := tr.translateText(t.Context(), translationRequest{sessionID: "session"}, "Rewrite this")
 	require.Empty(t, got)
 	require.ErrorContains(t, err, "failed to resolve the translate agent")
+}
+
+func testTranslator(t *testing.T, url string) translator {
+	t.Helper()
+	coord := newModelPrefTestCoordinator(t, nil)
+	setMockProviderBaseURL(t, coord, url)
+	coord.cfg.Config().Options.Translation = &config.TranslationOptions{
+		Enabled: true, WorkingLanguage: "Chinese", CommunicationLanguage: "English",
+	}
+	tr, enabled := coord.newTranslator()
+	require.True(t, enabled)
+	return tr
 }
 
 func TestTranslateTextUsesPromptAndReturnsTrimmedText(t *testing.T) {
@@ -62,10 +75,8 @@ func TestTranslateTextUsesPromptAndReturnsTrimmedText(t *testing.T) {
 	server := commitCompletionServer(t, "\n  Use simpler words.  \n", &body)
 	defer server.Close()
 
-	coord := newModelPrefTestCoordinator(t, nil)
-	setMockProviderBaseURL(t, coord, server.URL)
-
-	got, err := coord.translateText(t.Context(), translationRequest{policy: config.TranslationPolicy{WorkingLanguage: "Chinese", CommunicationLanguage: "English"}, direction: toCommunicationLanguage}, "Explain this response.")
+	tr := testTranslator(t, server.URL)
+	got, err := tr.translateText(t.Context(), translationRequest{direction: toCommunicationLanguage}, "Explain this response.")
 	require.NoError(t, err)
 	require.Equal(t, "Use simpler words.", got)
 	require.Contains(t, string(body), "Explain this response.")
@@ -82,10 +93,8 @@ func TestTranslateTextKeepsMarkdownResponseIntact(t *testing.T) {
 	server := commitCompletionServer(t, translated, nil)
 	defer server.Close()
 
-	coord := newModelPrefTestCoordinator(t, nil)
-	setMockProviderBaseURL(t, coord, server.URL)
-
-	got, err := coord.translateText(t.Context(), translationRequest{policy: config.TranslationPolicy{WorkingLanguage: "Chinese", CommunicationLanguage: "English"}, direction: toCommunicationLanguage}, "Rewrite the Markdown.")
+	tr := testTranslator(t, server.URL)
+	got, err := tr.translateText(t.Context(), translationRequest{direction: toCommunicationLanguage}, "Rewrite the Markdown.")
 	require.NoError(t, err)
 	require.Equal(t, translated, got)
 }
@@ -96,10 +105,8 @@ func TestTranslateTextRejectsEmptyModelResponse(t *testing.T) {
 	server := commitCompletionServer(t, " \n\t", nil)
 	defer server.Close()
 
-	coord := newModelPrefTestCoordinator(t, nil)
-	setMockProviderBaseURL(t, coord, server.URL)
-
-	got, err := coord.translateText(t.Context(), translationRequest{policy: config.TranslationPolicy{WorkingLanguage: "Chinese", CommunicationLanguage: "English"}, direction: toCommunicationLanguage}, "Rewrite this.")
+	tr := testTranslator(t, server.URL)
+	got, err := tr.translateText(t.Context(), translationRequest{direction: toCommunicationLanguage}, "Rewrite this.")
 	require.Empty(t, got)
 	require.ErrorContains(t, err, "translation returned an empty message")
 }
@@ -118,6 +125,28 @@ func translationCoordinator(t *testing.T) (*coordinator, string) {
 	sess, err := c.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 	return c, sess.ID
+}
+
+func TestTranslatorFreezesLanguagesButNotMasking(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	c.cfg.SetDataMaskingMode(config.MaskingOff)
+	tr, enabled := c.newTranslator()
+	require.True(t, enabled)
+	req := translationRequest{sessionID: id, direction: toCommunicationLanguage}
+	first, err := tr.prepareTranslation(t.Context(), req, "Hello")
+	require.NoError(t, err)
+	require.False(t, first.model.dataMasking)
+
+	c.cfg.Config().Options.Translation.CommunicationLanguage = "French"
+	c.cfg.SetDataMaskingMode(config.MaskingOn)
+	second, err := tr.prepareTranslation(t.Context(), req, "Hello")
+	require.NoError(t, err)
+	require.True(t, second.model.dataMasking)
+	require.Contains(t, second.request, "Target language: Chinese")
+	require.Equal(t, first.request, second.request)
+	next, _ := c.newTranslator()
+	require.Contains(t, next.render(req.direction, "Hello"), "Target language: French")
 }
 
 func TestMergeReasonUsesApprovalLanguagePair(t *testing.T) {
@@ -223,8 +252,9 @@ func TestTranslationResponsesCacheKey(t *testing.T) {
 				Models:          []config.ProviderModel{{Model: catwalk.Model{ID: "alias", DefaultMaxTokens: 512}}},
 			})
 			cfg.Slots[config.SlotChore] = config.SlotDefinition{Provider: "gateway", Model: "alias"}
-			req := translationRequest{sessionID: id, policy: c.cfg.TranslationPolicy(), direction: toWorkingLanguage}
-			got, err := c.translateText(t.Context(), req, "你好")
+			tr, _ := c.newTranslator()
+			req := translationRequest{sessionID: id, direction: toWorkingLanguage}
+			got, err := tr.translateText(t.Context(), req, "你好")
 			require.NoError(t, err)
 			require.Equal(t, "Hello", got)
 			bodies := server.recordedBodies()
@@ -584,11 +614,30 @@ func TestTranslationSideQuestionNotStored(t *testing.T) {
 		msgs, err := c.messages.List(t.Context(), id)
 		require.NoError(t, err)
 		require.Len(t, msgs, 1)
-		req := translationRequest{sessionID: id, policy: c.cfg.TranslationPolicy()}
-		history, err := c.translationHistory(t.Context(), req, 0)
+		tr, _ := c.newTranslator()
+		history, err := tr.loadHistory(t.Context(), translationRequest{sessionID: id}, 0)
 		require.NoError(t, err)
-		require.Equal(t, []fantasy.Message{fantasy.NewUserMessage(req.render("背景"))}, history)
+		require.Equal(t, []fantasy.Message{fantasy.NewUserMessage(tr.render(toWorkingLanguage, "背景"))}, history)
 	}
+}
+
+func TestTranslationFailureWarnsOnlyWhileCallerIsActive(t *testing.T) {
+	t.Parallel()
+	broker := pubsub.NewBroker[notify.Notification]()
+	t.Cleanup(broker.Shutdown)
+	events := broker.Subscribe(t.Context())
+	tr := translator{notify: broker}
+
+	tr.reportFailure(t.Context(), "session", "Reply", context.DeadlineExceeded)
+	n := recvNotification(t, events)
+	require.Equal(t, notify.TypeTranslationFailed, n.Type)
+	require.Equal(t, "session", n.SessionID)
+	require.Equal(t, "Reply translation failed. Using the original text.", n.Message)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	tr.reportFailure(ctx, "session", "Reply", context.DeadlineExceeded)
+	require.Empty(t, events)
 }
 
 func TestTranslationCancelledInputDoesNotWarn(t *testing.T) {
@@ -624,7 +673,8 @@ func TestTranslationRejectsTruncatedText(t *testing.T) {
 	}))
 	defer server.Close()
 	setMockProviderBaseURL(t, c, server.URL)
-	got, err := c.translateText(t.Context(), translationRequest{sessionID: id, policy: c.cfg.TranslationPolicy()}, "prompt")
+	tr, _ := c.newTranslator()
+	got, err := tr.translateText(t.Context(), translationRequest{sessionID: id}, "prompt")
 	require.Empty(t, got)
 	require.ErrorContains(t, err, "truncated")
 }
@@ -636,10 +686,11 @@ func TestTranslationBillsRejectedResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeTitleCompletion(w, " ", 10, 5) }))
 	defer server.Close()
 	setMockProviderBaseURL(t, c, server.URL)
-	_, err := c.translateText(t.Context(), translationRequest{sessionID: id, policy: c.cfg.TranslationPolicy()}, "input")
+	tr, _ := c.newTranslator()
+	_, err := tr.translateText(t.Context(), translationRequest{sessionID: id}, "input")
 	require.ErrorContains(t, err, "empty message")
-	c.recordTranslationUsage(t.Context(), id, Model{FlatRate: true}, fantasy.Usage{}, new(1.0))
-	c.recordTranslationUsage(t.Context(), id, Model{}, fantasy.Usage{}, new(0.1))
+	tr.recordTranslationUsage(t.Context(), id, Model{FlatRate: true}, fantasy.Usage{}, new(1.0))
+	tr.recordTranslationUsage(t.Context(), id, Model{}, fantasy.Usage{}, new(0.1))
 	sess, err := c.sessions.Get(t.Context(), id)
 	require.NoError(t, err)
 	require.InDelta(t, 0.115, sess.Cost, 1e-8)

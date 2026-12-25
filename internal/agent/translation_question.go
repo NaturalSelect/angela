@@ -6,22 +6,19 @@ import (
 	"slices"
 
 	"github.com/NaturalSelect/angela/internal/agent/tools"
-	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/question"
 )
 
 type questionTranslator struct {
-	coord  *coordinator
-	policy config.TranslationPolicy
+	translator
 }
 
-// NOTE: A reload while the dialog is open must not change the answer language.
 func (c *coordinator) questionTranslator() tools.QuestionTranslator {
-	policy := c.cfg.TranslationPolicy()
-	if !policy.Enabled {
+	tr, enabled := c.newTranslator()
+	if !enabled {
 		return nil
 	}
-	return questionTranslator{coord: c, policy: policy}
+	return questionTranslator{tr}
 }
 
 type questionFields struct {
@@ -43,8 +40,8 @@ func (f *questionFields) include(fields ...*string) {
 }
 
 func (t questionTranslator) translateFields(ctx context.Context, sessionID string, direction translationDirection, fields questionFields) error {
-	req := translationRequest{sessionID: sessionID, direction: direction, policy: t.policy}
-	translations, err := t.coord.translateTexts(ctx, req, fields.texts)
+	req := translationRequest{sessionID: sessionID, direction: direction}
+	translations, err := t.translateTexts(ctx, req, fields.texts)
 	if err != nil {
 		return err
 	}
@@ -73,9 +70,7 @@ func (t questionTranslator) TranslateQuestions(ctx context.Context, original que
 		err = display.Validate()
 	}
 	if err != nil {
-		if ctx.Err() == nil {
-			notifyTranslationFailed(t.coord.notify, original.SessionID, "Question", err)
-		}
+		t.reportFailure(ctx, original.SessionID, "Question", err)
 		return original, false
 	}
 	return display, true
@@ -96,9 +91,7 @@ func (t questionTranslator) TranslateAnswers(ctx context.Context, sessionID stri
 		return original, false
 	}
 	if err := t.translateFields(ctx, sessionID, toWorkingLanguage, fields); err != nil {
-		if ctx.Err() == nil {
-			notifyTranslationFailed(t.coord.notify, sessionID, "Answer", err)
-		}
+		t.reportFailure(ctx, sessionID, "Answer", err)
 		return original, false
 	}
 	return answers, true

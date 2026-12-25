@@ -93,6 +93,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getSessionByIDStmt, err = db.PrepareContext(ctx, getSessionByID); err != nil {
 		return nil, fmt.Errorf("error preparing query GetSessionByID: %w", err)
 	}
+	if q.getSessionMessageIDStmt, err = db.PrepareContext(ctx, getSessionMessageID); err != nil {
+		return nil, fmt.Errorf("error preparing query GetSessionMessageID: %w", err)
+	}
 	if q.getSessionPlaceholderStmt, err = db.PrepareContext(ctx, getSessionPlaceholder); err != nil {
 		return nil, fmt.Errorf("error preparing query GetSessionPlaceholder: %w", err)
 	}
@@ -171,6 +174,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.listSessionsHeadStmt, err = db.PrepareContext(ctx, listSessionsHead); err != nil {
 		return nil, fmt.Errorf("error preparing query ListSessionsHead: %w", err)
 	}
+	if q.listTranslationPageStmt, err = db.PrepareContext(ctx, listTranslationPage); err != nil {
+		return nil, fmt.Errorf("error preparing query ListTranslationPage: %w", err)
+	}
 	if q.listUserMessagesBySessionStmt, err = db.PrepareContext(ctx, listUserMessagesBySession); err != nil {
 		return nil, fmt.Errorf("error preparing query ListUserMessagesBySession: %w", err)
 	}
@@ -182,6 +188,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.recordFileReadStmt, err = db.PrepareContext(ctx, recordFileRead); err != nil {
 		return nil, fmt.Errorf("error preparing query RecordFileRead: %w", err)
+	}
+	if q.recordTranslationCostStmt, err = db.PrepareContext(ctx, recordTranslationCost); err != nil {
+		return nil, fmt.Errorf("error preparing query RecordTranslationCost: %w", err)
 	}
 	if q.renameSessionStmt, err = db.PrepareContext(ctx, renameSession); err != nil {
 		return nil, fmt.Errorf("error preparing query RenameSession: %w", err)
@@ -330,6 +339,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getSessionByIDStmt: %w", cerr)
 		}
 	}
+	if q.getSessionMessageIDStmt != nil {
+		if cerr := q.getSessionMessageIDStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getSessionMessageIDStmt: %w", cerr)
+		}
+	}
 	if q.getSessionPlaceholderStmt != nil {
 		if cerr := q.getSessionPlaceholderStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getSessionPlaceholderStmt: %w", cerr)
@@ -460,6 +474,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listSessionsHeadStmt: %w", cerr)
 		}
 	}
+	if q.listTranslationPageStmt != nil {
+		if cerr := q.listTranslationPageStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listTranslationPageStmt: %w", cerr)
+		}
+	}
 	if q.listUserMessagesBySessionStmt != nil {
 		if cerr := q.listUserMessagesBySessionStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listUserMessagesBySessionStmt: %w", cerr)
@@ -478,6 +497,11 @@ func (q *Queries) Close() error {
 	if q.recordFileReadStmt != nil {
 		if cerr := q.recordFileReadStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing recordFileReadStmt: %w", cerr)
+		}
+	}
+	if q.recordTranslationCostStmt != nil {
+		if cerr := q.recordTranslationCostStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing recordTranslationCostStmt: %w", cerr)
 		}
 	}
 	if q.renameSessionStmt != nil {
@@ -587,6 +611,7 @@ type Queries struct {
 	getMessageStmt                       *sql.Stmt
 	getRecentActivityStmt                *sql.Stmt
 	getSessionByIDStmt                   *sql.Stmt
+	getSessionMessageIDStmt              *sql.Stmt
 	getSessionPlaceholderStmt            *sql.Stmt
 	getToolUsageStmt                     *sql.Stmt
 	getTotalStatsStmt                    *sql.Stmt
@@ -613,10 +638,12 @@ type Queries struct {
 	listSessionsStmt                     *sql.Stmt
 	listSessionsAfterStmt                *sql.Stmt
 	listSessionsHeadStmt                 *sql.Stmt
+	listTranslationPageStmt              *sql.Stmt
 	listUserMessagesBySessionStmt        *sql.Stmt
 	listUserMessagesBySessionBeforeStmt  *sql.Stmt
 	maxFileVersionByPathStmt             *sql.Stmt
 	recordFileReadStmt                   *sql.Stmt
+	recordTranslationCostStmt            *sql.Stmt
 	renameSessionStmt                    *sql.Stmt
 	requestMaskingsStmt                  *sql.Stmt
 	saveSessionStepStmt                  *sql.Stmt
@@ -655,6 +682,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getMessageStmt:                       q.getMessageStmt,
 		getRecentActivityStmt:                q.getRecentActivityStmt,
 		getSessionByIDStmt:                   q.getSessionByIDStmt,
+		getSessionMessageIDStmt:              q.getSessionMessageIDStmt,
 		getSessionPlaceholderStmt:            q.getSessionPlaceholderStmt,
 		getToolUsageStmt:                     q.getToolUsageStmt,
 		getTotalStatsStmt:                    q.getTotalStatsStmt,
@@ -681,10 +709,12 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		listSessionsStmt:                     q.listSessionsStmt,
 		listSessionsAfterStmt:                q.listSessionsAfterStmt,
 		listSessionsHeadStmt:                 q.listSessionsHeadStmt,
+		listTranslationPageStmt:              q.listTranslationPageStmt,
 		listUserMessagesBySessionStmt:        q.listUserMessagesBySessionStmt,
 		listUserMessagesBySessionBeforeStmt:  q.listUserMessagesBySessionBeforeStmt,
 		maxFileVersionByPathStmt:             q.maxFileVersionByPathStmt,
 		recordFileReadStmt:                   q.recordFileReadStmt,
+		recordTranslationCostStmt:            q.recordTranslationCostStmt,
 		renameSessionStmt:                    q.renameSessionStmt,
 		requestMaskingsStmt:                  q.requestMaskingsStmt,
 		saveSessionStepStmt:                  q.saveSessionStepStmt,

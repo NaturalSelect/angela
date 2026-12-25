@@ -50,9 +50,10 @@ func TestForkSessionCopiesOnlyWhatPrecedesTheForkPoint(t *testing.T) {
 
 	// Fork at "c": the branch inherits everything the parent had decided
 	// before it, and neither the forking message nor anything after it.
-	sinceCopy, err := svc.ForkSession(t.Context(), src, dst, "", ids[2])
+	copies, err := svc.ForkSession(t.Context(), src, dst, "", ids[2])
 	require.NoError(t, err)
-	require.Empty(t, sinceCopy, "an empty sinceMessageID must not report a boundary")
+	require.Len(t, copies, 2)
+	require.NotContains(t, copies, ids[2])
 
 	forked, err := svc.List(t.Context(), dst)
 	require.NoError(t, err)
@@ -265,15 +266,15 @@ func TestForkSessionSinceASummaryExcludesWhatPrecedesIt(t *testing.T) {
 	cut, err := svc.Create(t.Context(), src, CreateMessageParams{Role: Assistant})
 	require.NoError(t, err)
 
-	sinceCopy, err := svc.ForkSession(t.Context(), src, dst, summary.ID, cut.ID)
+	copies, err := svc.ForkSession(t.Context(), src, dst, summary.ID, cut.ID)
 	require.NoError(t, err)
-	require.NotEmpty(t, sinceCopy, "forking from a summary must report the copy's fresh ID")
+	require.NotEmpty(t, copies[summary.ID], "forking from a summary must report the copy's fresh ID")
 
 	forked, err := svc.List(t.Context(), dst)
 	require.NoError(t, err)
 	require.Equal(t, []string{"recap", "since the recap"}, texts(forked),
 		"the stale message before the summary must not be copied")
-	require.Equal(t, sinceCopy, forked[0].ID)
+	require.Equal(t, copies[summary.ID], forked[0].ID)
 	require.True(t, forked[0].IsSummaryMessage)
 }
 

@@ -10,9 +10,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/pubsub"
-	"github.com/google/uuid"
 )
 
 // defaultUpdateDebounce is the default debounce window for [Service.Update].
@@ -73,6 +74,7 @@ type Service interface {
 	// to the end, in insertion order. An empty sinceMessageID, or one that
 	// is not in sessionID, lists the whole session, same as List.
 	ListSince(ctx context.Context, sessionID, sinceMessageID string) ([]Message, error)
+	ListTranslationPage(ctx context.Context, sessionID, summaryID, beforeID string, limit int) ([]Message, error)
 	// NOTE: The next cursor names the first unread message, inclusive.
 	ListSincePage(ctx context.Context, sessionID, sinceMessageID string, limit int) ([]Message, string, error)
 	// NOTE: ListTail skips the search for a prompt before the page.
@@ -109,20 +111,16 @@ type Service interface {
 	// srcSessionID from sinceMessageID (inclusive) up to beforeMessageID
 	// (exclusive), in order, with fresh IDs. An empty sinceMessageID copies
 	// from the start of the session, same as before this parameter existed.
-	// sinceMessageID equal to beforeMessageID is a valid, degenerate range:
-	// nothing is copied and "" is returned, the same as an empty sinceMessageID.
+	// NOTE: The ID map links pending translations to their copies.
 	//
 	// It is an error for beforeMessageID not to belong to srcSessionID, or
 	// for a non-empty sinceMessageID to come after it; nothing is written
-	// in either case. It returns the copy's fresh ID for sinceMessageID, or
-	// "" when sinceMessageID was empty or equal to beforeMessageID, so a
-	// caller forking a session that was itself summarized can point the
-	// destination at the same boundary.
+	// in either case.
 	//
 	// Nothing is published. The destination has no reader yet, and a create
 	// event per copied message would replay the source's entire tool history
 	// into whatever the user currently has on screen.
-	ForkSession(ctx context.Context, srcSessionID, dstSessionID, sinceMessageID, beforeMessageID string) (string, error)
+	ForkSession(ctx context.Context, srcSessionID, dstSessionID, sinceMessageID, beforeMessageID string) (map[string]string, error)
 
 	// Flush synchronously drains any pending debounced state for the
 	// given message ID, performs the SQL write, and publishes the
@@ -348,23 +346,23 @@ func (s *service) insert(ctx context.Context, sessionID string, params CreateMes
 	return s.fromDBItem(dbMessage)
 }
 
-func (s *service) ForkSession(ctx context.Context, srcSessionID, dstSessionID, sinceMessageID, beforeMessageID string) (string, error) {
+func (s *service) ForkSession(ctx context.Context, srcSessionID, dstSessionID, sinceMessageID, beforeMessageID string) (map[string]string, error) {
 	rows, err := s.q.ListMessagesBySession(ctx, srcSessionID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	cut := slices.IndexFunc(rows, func(row db.Message) bool { return row.ID == beforeMessageID })
 	if cut < 0 {
-		return "", fmt.Errorf("fork point %q does not belong to session %s", beforeMessageID, srcSessionID)
+		return nil, fmt.Errorf("fork point %q does not belong to session %s", beforeMessageID, srcSessionID)
 	}
 	since := 0
 	if sinceMessageID != "" {
 		since = slices.IndexFunc(rows, func(row db.Message) bool { return row.ID == sinceMessageID })
 		if since < 0 || since > cut {
-			return "", fmt.Errorf("fork start %q does not precede %q in session %s", sinceMessageID, beforeMessageID, srcSessionID)
+			return nil, fmt.Errorf("fork start %q does not precede %q in session %s", sinceMessageID, beforeMessageID, srcSessionID)
 		}
 	}
-	var sinceCopyID string
+	copies := make(map[string]string, cut-since)
 	for i, row := range rows[since:cut] {
 		// Parts travels verbatim: it is already the marshalled form, and a
 		// decode/encode round trip would be a chance to lose something.
@@ -381,13 +379,11 @@ func (s *service) ForkSession(ctx context.Context, srcSessionID, dstSessionID, s
 			IsSummaryMessage: row.IsSummaryMessage,
 		})
 		if err != nil {
-			return "", fmt.Errorf("copying message %d of %d into %s: %w", i+1, cut-since, dstSessionID, err)
+			return nil, fmt.Errorf("copying message %d of %d into %s: %w", i+1, cut-since, dstSessionID, err)
 		}
-		if row.ID == sinceMessageID {
-			sinceCopyID = newID
-		}
+		copies[row.ID] = newID
 	}
-	return sinceCopyID, nil
+	return copies, nil
 }
 
 func (s *service) DeleteSessionMessages(ctx context.Context, sessionID string) error {
@@ -768,6 +764,33 @@ func (s *service) ListSince(ctx context.Context, sessionID, sinceMessageID strin
 		return nil, err
 	}
 	return s.fromDBItems(dbMessages)
+}
+
+func (s *service) ListTranslationPage(ctx context.Context, sessionID, summaryID, beforeID string, limit int) ([]Message, error) {
+	rows, err := s.q.ListTranslationPage(ctx, db.ListTranslationPageParams{
+		SessionID: sessionID, SummaryID: summaryID, BeforeID: beforeID, Lim: int64(limit),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 && beforeID != "" {
+		// NOTE: Undo can remove a queued reply before translation starts.
+		_, err = s.q.GetSessionMessageID(ctx, db.GetSessionMessageIDParams{ID: beforeID, SessionID: sessionID})
+		return nil, err
+	}
+	msgs := make([]Message, len(rows))
+	for i, row := range rows {
+		msg := Message{ID: row.ID, Role: MessageRole(row.Role), IsSummaryMessage: row.IsSummaryMessage != 0, Translation: row.Original}
+		if row.TextPart != "" {
+			var content TextContent
+			if err := json.Unmarshal([]byte(row.TextPart), &content); err != nil {
+				return nil, err
+			}
+			msg.Parts = []ContentPart{content}
+		}
+		msgs[i] = msg
+	}
+	return msgs, nil
 }
 
 func (s *service) ListSincePage(ctx context.Context, sessionID, sinceMessageID string, limit int) ([]Message, string, error) {

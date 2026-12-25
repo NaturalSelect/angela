@@ -6,10 +6,11 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/NaturalSelect/angela/internal/message"
-	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/ui/styles"
 )
 
 func TestPendingSideQuestionItemShowsQuestionNotAnswer(t *testing.T) {

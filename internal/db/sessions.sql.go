@@ -115,7 +115,7 @@ INSERT INTO sessions (
     null,
     strftime('%s', 'now'),
     strftime('%s', 'now')
-) RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count
+) RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost
 `
 
 type CreateSessionParams struct {
@@ -166,6 +166,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 		&i.BaseMessageID,
 		&i.TtftTotalMs,
 		&i.TtftStepCount,
+		&i.TranslationCost,
 	)
 	return i, err
 }
@@ -181,7 +182,7 @@ func (q *Queries) DeleteSession(ctx context.Context, id string) error {
 }
 
 const getLastSession = `-- name: GetLastSession :one
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost
 FROM sessions
 ORDER BY updated_at DESC
 LIMIT 1
@@ -212,12 +213,13 @@ func (q *Queries) GetLastSession(ctx context.Context) (Session, error) {
 		&i.BaseMessageID,
 		&i.TtftTotalMs,
 		&i.TtftStepCount,
+		&i.TranslationCost,
 	)
 	return i, err
 }
 
 const getSessionByID = `-- name: GetSessionByID :one
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost
 FROM sessions
 WHERE id = ? LIMIT 1
 `
@@ -247,12 +249,13 @@ func (q *Queries) GetSessionByID(ctx context.Context, id string) (Session, error
 		&i.BaseMessageID,
 		&i.TtftTotalMs,
 		&i.TtftStepCount,
+		&i.TranslationCost,
 	)
 	return i, err
 }
 
 const listChildSessions = `-- name: ListChildSessions :many
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost
 FROM sessions
 WHERE parent_session_id = ?
 ORDER BY created_at ASC, rowid ASC
@@ -289,6 +292,7 @@ func (q *Queries) ListChildSessions(ctx context.Context, parentSessionID sql.Nul
 			&i.BaseMessageID,
 			&i.TtftTotalMs,
 			&i.TtftStepCount,
+			&i.TranslationCost,
 		); err != nil {
 			return nil, err
 		}
@@ -387,7 +391,7 @@ func (q *Queries) ListSessionSummaries(ctx context.Context, arg ListSessionSumma
 }
 
 const listSessions = `-- name: ListSessions :many
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost
 FROM sessions
 WHERE parent_session_id is NULL
 ORDER BY updated_at DESC, id DESC
@@ -424,6 +428,7 @@ func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
 			&i.BaseMessageID,
 			&i.TtftTotalMs,
 			&i.TtftStepCount,
+			&i.TranslationCost,
 		); err != nil {
 			return nil, err
 		}
@@ -439,7 +444,7 @@ func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
 }
 
 const listSessionsAfter = `-- name: ListSessionsAfter :many
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost
 FROM sessions
 WHERE parent_session_id IS NULL
   AND (updated_at < ?1
@@ -485,6 +490,7 @@ func (q *Queries) ListSessionsAfter(ctx context.Context, arg ListSessionsAfterPa
 			&i.BaseMessageID,
 			&i.TtftTotalMs,
 			&i.TtftStepCount,
+			&i.TranslationCost,
 		); err != nil {
 			return nil, err
 		}
@@ -500,7 +506,7 @@ func (q *Queries) ListSessionsAfter(ctx context.Context, arg ListSessionsAfterPa
 }
 
 const listSessionsHead = `-- name: ListSessionsHead :many
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost
 FROM sessions
 WHERE parent_session_id IS NULL
 ORDER BY updated_at DESC, id DESC
@@ -538,6 +544,7 @@ func (q *Queries) ListSessionsHead(ctx context.Context, lim int64) ([]Session, e
 			&i.BaseMessageID,
 			&i.TtftTotalMs,
 			&i.TtftStepCount,
+			&i.TranslationCost,
 		); err != nil {
 			return nil, err
 		}
@@ -550,6 +557,26 @@ func (q *Queries) ListSessionsHead(ctx context.Context, lim int64) ([]Session, e
 		return nil, err
 	}
 	return items, nil
+}
+
+const recordTranslationCost = `-- name: RecordTranslationCost :one
+UPDATE sessions
+SET cost = cost + ?1,
+    translation_cost = translation_cost + ?1
+WHERE id = ?2
+RETURNING parent_session_id
+`
+
+type RecordTranslationCostParams struct {
+	Delta float64 `json:"delta"`
+	ID    string  `json:"id"`
+}
+
+func (q *Queries) RecordTranslationCost(ctx context.Context, arg RecordTranslationCostParams) (sql.NullString, error) {
+	row := q.queryRow(ctx, q.recordTranslationCostStmt, recordTranslationCost, arg.Delta, arg.ID)
+	var parent_session_id sql.NullString
+	err := row.Scan(&parent_session_id)
+	return parent_session_id, err
 }
 
 const renameSession = `-- name: RenameSession :execrows
@@ -587,7 +614,7 @@ SET
     cache_creation_tokens = cache_creation_tokens + ?,
     uncached_input_tokens = uncached_input_tokens + ?
 WHERE id = ?
-RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost
 `
 
 type SaveSessionStepParams struct {
@@ -644,6 +671,7 @@ func (q *Queries) SaveSessionStep(ctx context.Context, arg SaveSessionStepParams
 		&i.BaseMessageID,
 		&i.TtftTotalMs,
 		&i.TtftStepCount,
+		&i.TranslationCost,
 	)
 	return i, err
 }
@@ -651,22 +679,22 @@ func (q *Queries) SaveSessionStep(ctx context.Context, arg SaveSessionStepParams
 const updateSession = `-- name: UpdateSession :one
 UPDATE sessions
 SET
-    title = ?,
-    prompt_tokens = ?,
-    completion_tokens = ?,
-    summary_message_id = ?,
-    base_message_id = ?,
-    cost = ?,
-    gen_output_tokens = ?,
-    gen_duration_ms = ?,
-    ttft_total_ms = ?,
-    ttft_step_count = ?,
-    cache_read_tokens = ?,
-    cache_creation_tokens = ?,
-    uncached_input_tokens = ?,
-    todos = ?
-WHERE id = ?
-RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count
+    title = ?1,
+    prompt_tokens = ?2,
+    completion_tokens = ?3,
+    summary_message_id = ?4,
+    base_message_id = ?5,
+    cost = ?6 + translation_cost,
+    gen_output_tokens = ?7,
+    gen_duration_ms = ?8,
+    ttft_total_ms = ?9,
+    ttft_step_count = ?10,
+    cache_read_tokens = ?11,
+    cache_creation_tokens = ?12,
+    uncached_input_tokens = ?13,
+    todos = ?14
+WHERE id = ?15
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost
 `
 
 type UpdateSessionParams struct {
@@ -729,6 +757,7 @@ func (q *Queries) UpdateSession(ctx context.Context, arg UpdateSessionParams) (S
 		&i.BaseMessageID,
 		&i.TtftTotalMs,
 		&i.TtftStepCount,
+		&i.TranslationCost,
 	)
 	return i, err
 }

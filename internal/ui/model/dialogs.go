@@ -6,8 +6,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/event"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/question"
 	"github.com/NaturalSelect/angela/internal/session"
@@ -458,7 +460,7 @@ func (m *UI) handleRunCustomCommand(msg dialog.ActionRunCustomCommand) tea.Cmd {
 	if msg.Skill != nil {
 		content = msg.Skill.FormatInvocation()
 	}
-	cmds = append(cmds, m.sendMessage(content))
+	cmds = append(cmds, m.submitMessage(message.QueuedPrompt{Prompt: content, Generated: true, Context: m.promptContext()}))
 	m.dialog.CloseFrontDialog()
 	return tea.Batch(cmds...)
 }

@@ -58,6 +58,20 @@ func (mr *MockSessionServiceMockRecorder) AddCost(ctx, sessionID, delta any) *go
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddCost", reflect.TypeOf((*MockSessionService)(nil).AddCost), ctx, sessionID, delta)
 }
 
+// AddTranslationCost mocks base method.
+func (m *MockSessionService) AddTranslationCost(ctx context.Context, sessionID string, delta float64) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AddTranslationCost", ctx, sessionID, delta)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// AddTranslationCost indicates an expected call of AddTranslationCost.
+func (mr *MockSessionServiceMockRecorder) AddTranslationCost(ctx, sessionID, delta any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddTranslationCost", reflect.TypeOf((*MockSessionService)(nil).AddTranslationCost), ctx, sessionID, delta)
+}
+
 // AddUsage mocks base method.
 func (m *MockSessionService) AddUsage(ctx context.Context, delta session.Session) error {
 	m.ctrl.T.Helper()

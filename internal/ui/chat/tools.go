@@ -1002,7 +1002,7 @@ func hookDetail(sty *styles.Styles, hi hooks.HookInfo) string {
 	const (
 		okMessage      = "OK"
 		denialMessage  = "Denied"
-		rewroteMessage = "Rewrote Output"
+		rewroteMessage = "Rewrote Input"
 	)
 	switch hi.Decision {
 	case "deny":

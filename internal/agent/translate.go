@@ -16,8 +16,8 @@ func IsTranslatablePrompt(msg message.Message) bool {
 	if msg.Role != message.User || msg.IsSummaryMessage || msg.HasShellCommand() || msg.IsReminder() || msg.IsInterruptedResume() {
 		return false
 	}
-	text := msg.Content().Text
-	return strings.TrimSpace(text) != "" && !skills.IsInvocation(text)
+	content := msg.Content()
+	return !content.Generated && strings.TrimSpace(content.Text) != "" && !skills.IsInvocation(content.Text)
 }
 
 func (a *sessionAgent) translateStoredInput(ctx context.Context, call *SessionAgentCall, user *message.Message) {
@@ -68,28 +68,51 @@ func (c *coordinator) translateReply(reply message.Message) {
 	if !enabled || c.lifetime == nil {
 		return
 	}
-	// NOTE: Capture only immutable text before the tool callbacks update Parts.
+	// NOTE: Tool callbacks may mutate Parts after we enqueue.
 	text := reply.Content().Text
 	if strings.TrimSpace(text) == "" {
 		return
 	}
 	req := translationRequest{sessionID: reply.SessionID, before: reply.ID, direction: toCommunicationLanguage}
-	c.translations.enqueue(req.sessionID, func() {
+	c.translations.enqueue(req.sessionID, req.before, func() string {
 		if c.lifetime.Err() != nil {
-			return
+			return ""
 		}
 		translation, err := tr.translateText(c.lifetime, req, text)
 		if err == nil {
 			err = c.messages.SetTranslation(c.lifetime, req.before, translation)
 		}
-		if err == nil || c.lifetime.Err() != nil || errors.Is(err, session.ErrSessionNotFound) || errors.Is(err, sql.ErrNoRows) {
-			return
+		if err == nil {
+			return translation
+		}
+		if c.lifetime.Err() != nil || errors.Is(err, session.ErrSessionNotFound) || errors.Is(err, sql.ErrNoRows) {
+			return ""
 		}
 		// NOTE: Undo can remove the reply while the model is translating it.
 		if _, lookupErr := c.messages.Get(c.lifetime, req.before); !errors.Is(lookupErr, sql.ErrNoRows) {
 			tr.reportFailure(c.lifetime, req.sessionID, "Reply", err)
 		}
+		return ""
 	})
+}
+
+func (c *coordinator) inheritTranslations(sessionID string, copies map[string]string, pending []*replyTranslation) {
+	for _, source := range pending {
+		id, copied := copies[source.messageID]
+		if !copied {
+			continue
+		}
+		c.translations.enqueue(sessionID, id, func() string {
+			<-source.done
+			if source.text == "" || c.lifetime.Err() != nil {
+				return ""
+			}
+			if err := c.messages.SetTranslation(c.lifetime, id, source.text); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				slog.Warn("Failed to copy reply translation", "message_id", id, "error", err)
+			}
+			return source.text
+		})
+	}
 }
 
 func (c *coordinator) WaitForTranslations(ctx context.Context, sessionID string) error {

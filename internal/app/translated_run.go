@@ -9,10 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/pubsub"
-	"github.com/charmbracelet/x/ansi"
 )
 
 func writeRunOutput(output io.Writer, text string) error {
@@ -118,7 +119,7 @@ loop:
 			msg := ev.Payload
 			if ev.Type == message.TranslationEvent && msg.SessionID == o.sessionID && msg.Role == message.Assistant && msg.Translation != "" && ctx.Err() == nil {
 				stopSpinner()
-				// NOTE: FIFO means every preceding reply has settled, even on failure.
+				// NOTE: Earlier translations have settled, even failed ones.
 				if err := o.flush(ctx, msg.ID, false); err != nil {
 					return "", err
 				}
@@ -130,7 +131,7 @@ loop:
 				cancelled = true
 				break loop
 			}
-			// NOTE: Keep streaming earlier replies while the last one translates.
+			// NOTE: Stream earlier replies while the last one translates.
 			settled = make(chan error, 1)
 			go func() { settled <- coord.WaitForTranslations(waitCtx, o.sessionID) }()
 		case waitErr := <-settled:

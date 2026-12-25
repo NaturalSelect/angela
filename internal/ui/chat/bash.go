@@ -7,12 +7,13 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // -----------------------------------------------------------------------------
@@ -43,11 +44,15 @@ func (b *BashToolMessageItem) originalCommand() (command string, inputRewritten 
 	if b.toolCall.Name != toolnames.Bash || json.Unmarshal([]byte(b.toolCall.Input), &params) != nil {
 		return "", false
 	}
-	if b.result != nil {
-		hook := toolHookMetadata(b.result.Metadata)
-		inputRewritten = hook != nil && hook.InputRewrite
+	return params.Command, bashInputRewritten(b.result)
+}
+
+func bashInputRewritten(result *message.ToolResult) bool {
+	if result == nil {
+		return false
 	}
-	return params.Command, inputRewritten
+	hook := toolHookMetadata(result.Metadata)
+	return hook != nil && hook.InputRewrite
 }
 
 // BashToolRenderContext renders bash tool messages.
@@ -67,15 +72,21 @@ func (b *BashToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		params.Command = "failed to parse command"
 	}
 
-	// Check if this is a background job.
+	// NOTE: Hook rewrites are only known once the result arrives.
 	var meta tools.BashResponseMetadata
-	if opts.HasResult() {
+	var label string
+	if !opts.HasResult() {
+		label = "Original model request: "
+	} else {
 		_ = json.Unmarshal([]byte(opts.Result.Metadata), &meta)
+		if bashInputRewritten(opts.Result) {
+			label = "Hook changed input. Original command: "
+		}
 	}
 
 	if meta.Background {
-		description := cmp.Or(meta.Description, params.Command)
-		content := "Command: " + params.Command + "\n" + opts.Result.Content
+		description := cmp.Or(meta.Description, label+params.Command)
+		content := cmp.Or(label, "Command: ") + params.Command + "\n" + opts.Result.Content
 		return renderJobTool(sty, opts, cappedWidth, "Start", meta.ShellID, description, content)
 	}
 
@@ -89,7 +100,7 @@ func (b *BashToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 	if highlighted, err := common.SyntaxHighlightLexerName(sty, cmd, "bash", nil); err == nil {
 		cmd = highlighted
 	}
-	toolParams := []string{cmd}
+	toolParams := []string{label + cmd}
 	if params.RunInBackground {
 		toolParams = append(toolParams, "background", "true")
 	}

@@ -12,8 +12,9 @@ func TestReplyTranslationsRunsJobsInOrder(t *testing.T) {
 	var queue replyTranslations
 	var got []int
 	for _, n := range []int{1, 2, 3} {
-		queue.enqueue("session", func() {
+		queue.enqueue("session", "reply", func() string {
 			got = append(got, n)
+			return ""
 		})
 	}
 
@@ -25,7 +26,10 @@ func TestReplyTranslationsWaitIsScopedToSession(t *testing.T) {
 	t.Parallel()
 	var queue replyTranslations
 	done := make(chan struct{})
-	queue.enqueue("other", func() { <-done })
+	queue.enqueue("other", "reply", func() string {
+		<-done
+		return ""
+	})
 
 	require.NoError(t, queue.wait(t.Context(), "session"))
 	ctx, cancel := context.WithCancel(t.Context())

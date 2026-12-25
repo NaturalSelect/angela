@@ -80,7 +80,7 @@ func TestChatShowTranslationAppliesToAllPages(t *testing.T) {
 			require.Contains(t, ansi.Strip(item.RawRender(90)), msg.DisplayText(show))
 			require.Equal(t, msg.DisplayText(show), chat.RemoteItem(item, 1024).Text)
 
-			// Inspect the OSC 52 message without writing to the native clipboard.
+			// NOTE: Inspect OSC 52 without changing the clipboard.
 			handled, cmd := item.(chat.KeyEventHandler).HandleKeyEvent(tea.KeyPressMsg{Code: 'y', Text: "y"})
 			require.True(t, handled)
 			require.NotNil(t, cmd)
@@ -135,6 +135,48 @@ func TestLateTranslationOnlyUpdatesVisibleReply(t *testing.T) {
 	require.Nil(t, m.chat.MessageItem(reply.ID))
 	require.Nil(t, m.chat.MessageItem(chat.AssistantInfoID(reply.ID)))
 	require.Nil(t, m.chat.MessageItem("old-tool"))
+}
+
+func translationEvent(id, text string) pubsub.Event[message.Message] {
+	return pubsub.Event[message.Message]{
+		Type:    message.TranslationEvent,
+		Payload: message.Message{SessionID: "s1", ID: id, Role: message.Assistant, Translation: text},
+	}
+}
+
+func TestTranslationDuringTranscriptLoad(t *testing.T) {
+	t.Parallel()
+	m := newDurationUI(t)
+	warmCaches(m, false)
+	ws := m.com.Workspace.(*MockWorkspace)
+	reply := endOfTurnReply("reply", 2, 3)
+	other := endOfTurnReply("other", 4, 5)
+	ws.EXPECT().ListMessagePage(gomock.Any(), "s1", "", transcriptPageSize).
+		Return(message.Page{Messages: []message.Message{reply, other}}, nil).Times(3)
+	stale := m.loadSessionMessagesCmd("s1")()
+	m.Update(translationEvent(other.ID, "superseded"))
+	page := m.loadSessionMessagesCmd("s1")()
+	m.Update(translationEvent(reply.ID, "first"))
+	m.Update(stale)
+	m.Update(translationEvent(reply.ID, "最新译文"))
+	foreign := translationEvent(reply.ID, "foreign")
+	foreign.Payload.SessionID = "s2"
+	m.Update(foreign)
+	m.Update(translationEvent("missing", "not on this page"))
+	require.Zero(t, m.chat.Len())
+	m.Update(page)
+	require.Nil(t, m.chat.MessageItem("missing"))
+	require.Contains(t, renderedItem(m.chat.MessageItem(reply.ID)), "done")
+	m.chat.SetShowTranslation(true)
+	require.Contains(t, renderedItem(m.chat.MessageItem(reply.ID)), "最新译文")
+	require.Contains(t, renderedItem(m.chat.MessageItem(other.ID)), "done")
+
+	// NOTE: A reload can also replace an existing item.
+	page = m.loadSessionMessagesCmd("s1")()
+	m.Update(translationEvent(reply.ID, "又一译文"))
+	require.Contains(t, renderedItem(m.chat.MessageItem(reply.ID)), "又一译文")
+	m.Update(page)
+	require.Contains(t, renderedItem(m.chat.MessageItem(reply.ID)), "又一译文")
 }
 
 func TestShellTranscriptInterleavings(t *testing.T) {

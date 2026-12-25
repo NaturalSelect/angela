@@ -12,6 +12,7 @@ import (
 
 	"charm.land/fantasy"
 	"charm.land/fantasy/schema"
+
 	"github.com/NaturalSelect/angela/internal/agent/prompt"
 	"github.com/NaturalSelect/angela/internal/config"
 )
@@ -78,7 +79,8 @@ func (call translationCall) prepareMessages(messages []fantasy.Message) []fantas
 }
 
 func (tr translator) recordTranslationUsage(ctx context.Context, id string, model Model, usage fantasy.Usage, override *float64) {
-	slog.Info("Translation response received",
+	slog.Info(
+		"Translation response received",
 		"session_id", id,
 		"input_tokens", usage.InputTokens,
 		"output_tokens", usage.OutputTokens,
@@ -90,7 +92,7 @@ func (tr translator) recordTranslationUsage(ctx context.Context, id string, mode
 	}
 	cost := model.billedCost(model.usageCost(usage), override)
 	if cost != 0 {
-		if err := tr.sessions.AddCost(context.WithoutCancel(ctx), id, cost); err != nil {
+		if err := tr.sessions.AddTranslationCost(context.WithoutCancel(ctx), id, cost); err != nil {
 			slog.Warn("Failed to record translation cost", "session_id", id, "error", err)
 		}
 	}

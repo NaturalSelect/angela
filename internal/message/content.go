@@ -131,7 +131,8 @@ func (c ReasoningContent) toAIParts() []fantasy.MessagePart {
 }
 
 type TextContent struct {
-	Text string `json:"text"`
+	Text      string `json:"text"`
+	Generated bool   `json:"generated,omitempty"`
 }
 
 func (tc TextContent) String() string {
@@ -455,7 +456,8 @@ func (m *Message) AppendContent(delta string) {
 	found := false
 	for i, part := range m.Parts {
 		if c, ok := part.(TextContent); ok {
-			m.Parts[i] = TextContent{Text: c.Text + delta}
+			c.Text += delta
+			m.Parts[i] = c
 			found = true
 		}
 	}
@@ -470,8 +472,9 @@ func (m *Message) AppendContent(delta string) {
 // <summary> tags) once the stream has finished.
 func (m *Message) SetContent(text string) {
 	for i, part := range m.Parts {
-		if _, ok := part.(TextContent); ok {
-			m.Parts[i] = TextContent{Text: text}
+		if content, ok := part.(TextContent); ok {
+			content.Text = text
+			m.Parts[i] = content
 			return
 		}
 	}

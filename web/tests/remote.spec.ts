@@ -719,12 +719,14 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       editor: { ...snapshot.editor, draft: 'local draft', column: 5 },
       viewport: {
         ...snapshot.viewport,
-        ids: ['a', 'b', 'c', 'd', 'bash', 'shell'],
+        ids: ['a', 'b', 'c', 'd', 'preview', 'running', 'bash', 'shell'],
         items: [
           { id: 'a', role: 'user', text: 'Hello' },
           { id: 'b', role: 'assistant', text: '**Reply** ![hidden](https://example.invalid/tracker)' },
           { id: 'c', role: 'user', text: 'A'.repeat(32000) },
           { id: 'd', role: 'user', text: 'B'.repeat(32000) + 'C'.repeat(2000) },
+          { id: 'preview', role: 'tool', tool: 'Bash', status: 'awaiting_permission', text: 'git status' },
+          { id: 'running', role: 'tool', tool: 'Bash', status: 'running', text: 'git diff' },
           { id: 'bash', role: 'tool', tool: 'Bash', status: 'success', text: command, input_rewritten: true },
           { id: 'shell', role: 'tool', tool: 'shell', status: 'success', text: 'pwd' },
         ],
@@ -733,6 +735,12 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     await expect(page.locator('article strong')).toHaveText('Reply')
     await expect(page.locator('article img')).toHaveCount(0)
     await test.step('show command text literally below the tool status', async () => {
+      for (const id of ['preview', 'running']) {
+        const preview = page.locator(`[data-id="${id}"]`)
+        await expect(preview).toContainText('Original model request:')
+        await expect(preview).not.toContainText('A hook changed')
+      }
+      await expect(page.locator('[data-id="shell"]')).not.toContainText('Original model request:')
       const bash = page.locator('[data-id="bash"] code')
       await expect(page.locator('[data-id="bash"]')).toContainText('A hook changed the input. Original command:')
       await expect(bash).toBeVisible()

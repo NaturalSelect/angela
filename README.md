@@ -183,8 +183,9 @@ angela describe origin/main feature/login
 The model receives the commit subjects, a diffstat and the diff, in that
 order. The same `--max-diff-runes` and `options.commit_diff_runes` budget as
 `angela commit` applies to all three together, and a diff that exceeds it is
-cut from the end. The description is written in English and has no title, so
-it can go under whatever title the pull request already has.
+cut from the end. The description defaults to English. Set
+`options.describe_language` to change the language of the text and headings.
+The description has no title, so it fits under the existing pull request title.
 
 In VS Code's integrated terminal the description opens in the editor, the same
 way viewing a report does, and the command prints only the file's path. It is
@@ -276,9 +277,10 @@ two reusable links.
 - **Custom WSS proxy** listens on loopback and expects an existing trusted
   reverse proxy to forward the public `/ws` endpoint.
 - **Tailscale Funnel** embeds Tailscale in Angela and exposes the listener over
-  an automatically managed HTTPS domain. The first use may show a Tailscale
-  login or Funnel authorization URL. Open it locally and wait for the dialog to
-  report that sharing is ready.
+  an automatically managed HTTPS domain. On first use, open the Tailscale
+  login URL locally if prompted. Login does not grant Funnel access. If the
+  tailnet policy denies access, enable Funnel for this node separately and
+  restart sharing.
 
 - Open the **Browser** link or scan the QR code with your device's camera to
   open the GitHub Pages client and connect automatically. The QR code contains

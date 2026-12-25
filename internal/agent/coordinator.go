@@ -259,7 +259,8 @@ type coordinator struct {
 	titles titleClaims
 
 	// Keep reply translations in order across turns and executor changes.
-	translations replyTranslations
+	translations          replyTranslations
+	translationBoundaries sync.Map
 
 	// providers keeps the providers whose Responses continuation state has
 	// to outlive a turn. The zero value is ready to use.
@@ -417,7 +418,7 @@ func (c *coordinator) Run(ctx context.Context, sessionID string, prompt message.
 		SessionID:     sessionID,
 		RunID:         RunIDFromContext(ctx),
 		Prompt:        prompt.Prompt,
-		typed:         true,
+		typed:         !prompt.Generated,
 		Attachments:   prompt.Attachments,
 		PromptContext: prompt.Context,
 	})

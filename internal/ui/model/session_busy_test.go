@@ -652,6 +652,14 @@ func TestCyclePermissionModeSupersedesInFlightProbe(t *testing.T) {
 	require.True(t, m.busyFetchInFlight, "re-dispatched refresh must be in flight")
 }
 
+func TestCustomCommandSubmitsGeneratedPrompt(t *testing.T) {
+	t.Parallel()
+	m, ws := newMockBusyUI(t)
+	ws.EXPECT().AgentReadyErr().Return(nil)
+	ws.EXPECT().AgentRun(gomock.Any(), "s1", message.QueuedPrompt{Prompt: "run command", Generated: true}).Return(nil)
+	runInputBatch(m.handleRunCustomCommand(dialog.ActionRunCustomCommand{Content: "run command"}))
+}
+
 // TestSendMessageSetsOptimisticBusy pins the esc-after-enter behavior:
 // submitting a prompt optimistically marks the agent busy so an immediate
 // esc routes to cancelAgent instead of reading a stale idle value and doing

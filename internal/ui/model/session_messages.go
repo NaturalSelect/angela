@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	xstrings "github.com/charmbracelet/x/exp/strings"
 
-	tea "charm.land/bubbletea/v2"
 	agenttools "github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/pubsub"
@@ -19,10 +19,34 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/util"
 )
 
-// NOTE: A snapshot may predate the shell results delivered during its load.
+// NOTE: A snapshot may predate results delivered during its load.
 type transcriptRead struct {
-	sessionID string
-	completed []*shellExecution
+	sessionID    string
+	completed    []*shellExecution
+	translations pendingTranslations
+}
+
+// NOTE: Only replay text. The event can predate later tool updates.
+type pendingTranslations map[string]string
+
+func (p *pendingTranslations) record(msg message.Message) {
+	if *p == nil {
+		*p = make(pendingTranslations)
+	}
+	(*p)[msg.ID] = msg.Translation
+}
+
+func (p pendingTranslations) apply(items []chat.MessageItem) {
+	if len(p) == 0 {
+		return
+	}
+	for _, item := range items {
+		if reply, ok := item.(*chat.AssistantMessageItem); ok {
+			if text, found := p[reply.ID()]; found {
+				reply.SetTranslation(text)
+			}
+		}
+	}
 }
 
 // NOTE: A reloaded row gets a new display ID, but keeps its message ID.
@@ -841,6 +865,7 @@ func (m *UI) handleSessionMessages(msg sessionMessagesMsg) []tea.Cmd {
 		hasOlder:  msg.hasOlder && msg.oldestID != "",
 		outcomes:  msg.outcomes,
 	}
+	msg.translations.apply(msg.items)
 	msg.items = mergeShellItems(msg.items, msg.completed, m.bangQueues[msg.sessionID])
 	if cmd := m.applySessionItems(msg.items); cmd != nil {
 		cmds = append(cmds, cmd)
@@ -855,6 +880,31 @@ func (m *UI) handleSessionMessages(msg sessionMessagesMsg) []tea.Cmd {
 	return cmds
 }
 
+func (m *UI) handleTranslation(msg message.Message) tea.Cmd {
+	if msg.SessionID != m.currentSessionID() {
+		return nil
+	}
+	// NOTE: A reload can replace a reply that is already visible.
+	if read := m.loadingTranscript; read != nil && read.sessionID == msg.SessionID {
+		read.translations.record(msg)
+	}
+	if w := &m.transcript; w.loading && w.sessionID == msg.SessionID {
+		w.translations.record(msg)
+	}
+	item, ok := m.chat.MessageItem(msg.ID).(*chat.AssistantMessageItem)
+	if !ok || item.Message().Translation == msg.Translation {
+		return nil
+	}
+	if m.chat.ShowTranslation() {
+		m.control.history.watchTranslation(m.chat, item)
+	}
+	item.SetTranslation(msg.Translation)
+	if m.chat.ShowTranslation() && m.chat.Follow() {
+		return m.chat.ScrollToBottom()
+	}
+	return nil
+}
+
 // handleMessageEvent handles pubsub.Event[message.Message].
 func (m *UI) handleMessageEvent(msg pubsub.Event[message.Message]) []tea.Cmd {
 	var cmds []tea.Cmd
@@ -863,10 +913,8 @@ func (m *UI) handleMessageEvent(msg pubsub.Event[message.Message]) []tea.Cmd {
 		return cmds
 	}
 	if msg.Type == message.TranslationEvent {
-		if msg.Payload.SessionID == m.session.ID {
-			if cmd := m.chat.updateTranslation(msg.Payload.ID, msg.Payload.Translation); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
+		if cmd := m.handleTranslation(msg.Payload); cmd != nil {
+			cmds = append(cmds, cmd)
 		}
 		return cmds
 	}

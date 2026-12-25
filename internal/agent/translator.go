@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"log/slog"
+	"sync"
 
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/config"
@@ -25,24 +26,26 @@ type translationRequest struct {
 }
 
 type translator struct {
-	policy   config.TranslationPolicy
-	sessions session.Service
-	messages message.Service
-	notify   pubsub.Publisher[notify.Notification]
-	models   func() modelFactory
-	hostFor  func(ctx context.Context, sessionID string) config.ActiveAgent
+	policy     config.TranslationPolicy
+	sessions   session.Service
+	messages   message.Service
+	boundaries *sync.Map
+	notify     pubsub.Publisher[notify.Notification]
+	models     func() modelFactory
+	hostFor    func(ctx context.Context, sessionID string) config.ActiveAgent
 }
 
 // NOTE: Freeze the language pair, but resolve masking per model request.
 func (c *coordinator) newTranslator() (translator, bool) {
 	policy := c.cfg.TranslationPolicy()
 	return translator{
-		policy:   policy,
-		sessions: c.sessions,
-		messages: c.messages,
-		notify:   c.notify,
-		models:   c.models,
-		hostFor:  c.instanceFor,
+		policy:     policy,
+		sessions:   c.sessions,
+		messages:   c.messages,
+		boundaries: &c.translationBoundaries,
+		notify:     c.notify,
+		models:     c.models,
+		hostFor:    c.instanceFor,
 	}, policy.Enabled
 }
 

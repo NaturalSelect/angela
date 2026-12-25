@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"charm.land/fantasy"
+
 	"github.com/NaturalSelect/angela/internal/message"
 )
 
@@ -20,6 +21,12 @@ func (tr translator) render(direction translationDirection, text string) string 
 	return fmt.Sprintf("Speaker: %s\nSource language: %s\nTarget language: %s (%s language)\n\n<input>\n%s\n</input>", speaker, source, target, purpose, text)
 }
 
+type translationBoundary struct {
+	summaryID string
+	window    int64
+	droppedID string
+}
+
 func (tr translator) loadHistory(ctx context.Context, req translationRequest, window int64) ([]fantasy.Message, error) {
 	if req.sessionID == "" {
 		return nil, nil
@@ -28,32 +35,61 @@ func (tr translator) loadHistory(ctx context.Context, req translationRequest, wi
 	if err != nil {
 		return nil, err
 	}
-	msgs, err := getSessionMessages(ctx, tr.messages, sess)
-	if err != nil {
-		return nil, err
+	if window <= 0 {
+		window = 32000
 	}
-	if req.before != "" {
-		end := slices.IndexFunc(msgs, func(m message.Message) bool { return m.ID == req.before })
-		if end < 0 {
-			// NOTE: A newer summary must not leak into an older queued reply.
-			_, err := tr.messages.Get(ctx, req.before)
+	var stop string
+	if cached, ok := tr.boundaries.Load(sess.ID); ok {
+		boundary := cached.(translationBoundary)
+		if boundary.window == window && boundary.summaryID == sess.SummaryMessageID {
+			stop = boundary.droppedID
+		}
+	}
+
+	const pageSize = 32
+	var history []fantasy.Message
+	var ids []string
+	var total int64
+	before := req.before
+pages:
+	for {
+		page, err := tr.messages.ListTranslationPage(ctx, sess.ID, sess.SummaryMessageID, before, pageSize)
+		if err != nil {
 			return nil, err
 		}
-		msgs = msgs[:end]
-	}
-	if sess.BaseMessageID != "" {
-		// NOTE: The first prompt after the inherited transcript is the fork instruction.
-		base := slices.IndexFunc(msgs, func(m message.Message) bool { return m.ID == sess.BaseMessageID })
-		if base >= 0 {
-			for i := base + 1; i < len(msgs); i++ {
-				if msgs[i].Role == message.User && !msgs[i].IsReminder() {
-					msgs = slices.Delete(msgs, i, i+1)
-					break
-				}
+		for _, msg := range page {
+			if msg.ID == stop {
+				break pages
+			}
+			block := tr.renderMessage(msg)
+			if block == "" {
+				continue
+			}
+			ids = append(ids, msg.ID)
+			history = append(history, fantasy.NewUserMessage(block))
+			total += estimateMessageTokens(history[len(history)-1:])
+			if total > window/2 {
+				break pages
 			}
 		}
+		if len(page) < pageSize {
+			break
+		}
+		before = page[len(page)-1].ID
 	}
-	return tr.history(msgs, window), nil
+	if total > window/2 {
+		// NOTE: Drop a chunk so appends keep the same cached prefix.
+		var dropped int64
+		for len(history) > 0 && dropped < max(1, window/4) {
+			last := len(history) - 1
+			dropped += estimateMessageTokens(history[last:])
+			history[last] = fantasy.Message{}
+			history = history[:last]
+		}
+		tr.boundaries.Store(sess.ID, translationBoundary{sess.SummaryMessageID, window, ids[len(history)]})
+	}
+	slices.Reverse(history)
+	return history, nil
 }
 
 func (tr translator) renderMessage(msg message.Message) string {
@@ -71,26 +107,4 @@ func (tr translator) renderMessage(msg message.Message) string {
 	default:
 		return ""
 	}
-}
-
-func (tr translator) history(msgs []message.Message, window int64) []fantasy.Message {
-	if window <= 0 {
-		window = 32000
-	}
-	var history []fantasy.Message
-	for _, msg := range msgs {
-		if block := tr.renderMessage(msg); block != "" {
-			history = append(history, fantasy.NewUserMessage(block))
-		}
-	}
-	// NOTE: Drop complete chunks from the front to preserve a stable cached prefix.
-	for total := estimateMessageTokens(history); total > window/2; {
-		var dropped int64
-		for len(history) > 0 && dropped < max(1, window/4) {
-			dropped += estimateMessageTokens(history[:1])
-			history = history[1:]
-		}
-		total -= dropped
-	}
-	return history
 }

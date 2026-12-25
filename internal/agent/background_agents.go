@@ -419,7 +419,7 @@ func (c *coordinator) rollUpIdleParentCost(ctx context.Context, childSessionID, 
 		slog.Warn("Failed to read a background agent's cost", "session", childSessionID, "error", err)
 		return
 	}
-	if err := c.addCostToAncestors(ctx, parentSessionID, child.Cost); err != nil {
+	if err := c.addCostToAncestors(ctx, parentSessionID, child.TurnCost()); err != nil {
 		slog.Warn("Failed to roll a background agent's cost up", "session", childSessionID, "error", err)
 	}
 }

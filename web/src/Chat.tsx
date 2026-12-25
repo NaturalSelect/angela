@@ -30,11 +30,13 @@ const Message = memo(function Message({ item, selected }: { item: Item; selected
   const { id, role, text, status, attachments } = item
   if (role === 'tool') {
     const [Icon, label] = toolStates[status as keyof typeof toolStates] ?? [Terminal, status]
+    const pendingBash = item.tool === 'Bash' && (status === 'running' || status === 'awaiting_permission')
     return (
       <div className="tool" data-id={id} data-status={status} aria-current={selected}>
         <Icon className={status === 'running' ? 'spin' : undefined} />
         {item.tool}
         {label && <small>{label}</small>}
+        {text && pendingBash && !item.input_rewritten && <small>Original model request:</small>}
         {item.input_rewritten && <small>A hook changed the input. Original command:</small>}
         {text && <code className="plain">{text}</code>}
       </div>

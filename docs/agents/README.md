@@ -535,7 +535,7 @@ the session agent.
 
 ### Internal Agents
 
-Eight more agents back Angela's own model calls. They are hidden, so they never
+These agents back Angela's own model calls. They are hidden, so they never
 appear in the `agent` tool's dispatch list or in completion, and they have no
 tools and no MCP access. You can still override one by ID, for example to give
 it a different slot or prompt, or set `"hidden": false` to show it.

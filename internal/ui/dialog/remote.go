@@ -93,7 +93,7 @@ func (d *Remote) setStage(stage remoteStage) {
 }
 
 func (d *Remote) Apply(change RemoteChanged) RemoteChanged {
-	// NOTE: Esc may arrive after startup succeeds but before its result is handled.
+	// NOTE: Esc can arrive between startup and handling its result.
 	if d.cancelling {
 		change = RemoteChanged{}
 	}

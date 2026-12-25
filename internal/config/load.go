@@ -196,7 +196,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	store.writeMu.Lock()
 	defer store.writeMu.Unlock()
 
-	candidate, updates := cfg.stageEnv()
+	candidate, updates := cfg.stageEnv(baseEnv)
 	if err := cfg.configureProviders(ctx, store, candidate, NewShellVariableResolver(candidate), store.knownProviders, withDataTrust(dataTrust)); err != nil {
 		return nil, fmt.Errorf("failed to configure providers: %w", err)
 	}
@@ -586,14 +586,20 @@ func applyEnv(updates []envUpdate) {
 	}
 }
 
-func (c *Config) stageEnv() (env.Env, []envUpdate) {
+func (c *Config) stageEnv(baseEnv env.Env) (env.Env, []envUpdate) {
 	if len(c.Env) == 0 {
 		return env.New(), nil
 	}
 	snapshot := snapshotProcessEnv()
 	updates := make([]envUpdate, 0, len(c.Env))
-	resolver := NewShellVariableResolver(snapshot)
+	staged := NewShellVariableResolver(snapshot)
+	startup := NewShellVariableResolver(baseEnv)
 	for _, k := range slices.Sorted(maps.Keys(c.Env)) {
+		resolver := staged
+		if isFunnelEnv(k) {
+			// NOTE: Project variables must not affect trusted values.
+			resolver = startup
+		}
 		resolved, err := resolver.ResolveValue(c.Env[k])
 		if err != nil {
 			slog.Warn("Skipping env var due to resolution failure.", "key", k, "value", c.Env[k], "error", err)

@@ -80,12 +80,13 @@ const (
 
 // NOTE: Cursors belong to one peer, not to the shared transcript window.
 type remoteHistory struct {
-	sessionID  string
-	cursor     string
-	tail       remoteChatCache
-	unfinished remoteChatCache
-	ids        []string
-	length     int
+	sessionID       string
+	cursor          string
+	tail            remoteChatCache
+	watched         remoteChatCache
+	ids             []string
+	length          int
+	showTranslation bool
 
 	// NOTE: The initial floor keeps local preloads out of live updates.
 	floor   chat.MessageItem
@@ -170,19 +171,33 @@ func (h *remoteHistory) completePage(page remoteHistoryPage, end int, hasOlder b
 func (h *remoteHistory) trackUnfinished(page remoteChatCache) {
 	for item, stamp := range page.visible {
 		if item.Finished() {
-			delete(h.unfinished.visible, item)
+			delete(h.watched.visible, item)
 			continue
 		}
-		if h.unfinished.visible == nil {
-			h.unfinished.visible = make(map[chat.MessageItem]remoteChatStamp)
-		}
-		h.unfinished.visible[item] = stamp
+		h.watch(item, stamp)
 	}
+}
+
+// NOTE: A translation can push its own reply out of the live tail.
+func (h *remoteHistory) watchTranslation(m *Chat, item *chat.AssistantMessageItem) {
+	if len(h.ids) == 0 || h.before != nil && m.remoteIndex(item) < m.remoteIndex(h.before) {
+		return
+	}
+	if id := chat.RemoteID(item); id != "" {
+		h.watch(item, remoteChatStamp{id: id, version: item.Version()})
+	}
+}
+
+func (h *remoteHistory) watch(item chat.MessageItem, stamp remoteChatStamp) {
+	if h.watched.visible == nil {
+		h.watched.visible = make(map[chat.MessageItem]remoteChatStamp)
+	}
+	h.watched.visible[item] = stamp
 }
 
 func (h *remoteHistory) advanceFrame() {
 	h.tail.advanceFrame()
-	h.unfinished.advanceFrame()
+	h.watched.advanceFrame()
 }
 
 func (m *UI) historyAvailable() bool {
@@ -329,10 +344,18 @@ func (m *UI) projectRemoteHistory(screen *remote.Screen) *remote.History {
 		h.floor != nil && h.floor != h.before && m.chat.remoteIndex(h.floor) < 0 {
 		h.restart(screen.SessionID)
 	}
-	if h.needsTailUpdate(m.chat) {
+	toggled := h.showTranslation != m.chat.ShowTranslation() && len(h.ids) > 0 && h.reply == nil
+	if toggled || h.needsTailUpdate(m.chat) {
 		end := m.chat.Len()
-		h.updateTail(m.chat.remotePage(end, h.tail, h.floor), end)
+		page := m.chat.remotePage(end, h.tail, h.floor)
+		// NOTE: A tail update cannot replace older pages in the browser.
+		if toggled && (h.before != h.floor || page.more) {
+			h.restart(screen.SessionID)
+		} else {
+			h.updateTail(page, end)
+		}
 	}
+	h.showTranslation = m.chat.ShowTranslation()
 	screen.HistoryCursor = h.cursor
 	return h.takeReply()
 }
@@ -344,20 +367,20 @@ func (h *remoteHistory) takeReply() *remote.History {
 		return reply
 	}
 	// NOTE: IDs describe the live suffix, but items can also patch its prefix.
-	for item, stamp := range h.unfinished.visible {
+	for item, stamp := range h.watched.visible {
 		if item.Version() == stamp.version {
 			continue
 		}
 		update := chat.RemoteItem(item, remoteHistoryItemBudget)
 		if update.ID != stamp.id {
-			delete(h.unfinished.visible, item)
+			delete(h.watched.visible, item)
 			continue
 		}
 		if item.Finished() {
-			delete(h.unfinished.visible, item)
+			delete(h.watched.visible, item)
 		} else {
 			stamp.version = update.Version
-			h.unfinished.visible[item] = stamp
+			h.watched.visible[item] = stamp
 		}
 		if reply == nil {
 			reply = &remote.History{Mode: "tail", Cursor: h.cursor, IDs: h.ids}

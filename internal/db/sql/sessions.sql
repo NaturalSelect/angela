@@ -86,21 +86,21 @@ FROM sessions;
 -- name: UpdateSession :one
 UPDATE sessions
 SET
-    title = ?,
-    prompt_tokens = ?,
-    completion_tokens = ?,
-    summary_message_id = ?,
-    base_message_id = ?,
-    cost = ?,
-    gen_output_tokens = ?,
-    gen_duration_ms = ?,
-    ttft_total_ms = ?,
-    ttft_step_count = ?,
-    cache_read_tokens = ?,
-    cache_creation_tokens = ?,
-    uncached_input_tokens = ?,
-    todos = ?
-WHERE id = ?
+    title = sqlc.arg(title),
+    prompt_tokens = sqlc.arg(prompt_tokens),
+    completion_tokens = sqlc.arg(completion_tokens),
+    summary_message_id = sqlc.narg(summary_message_id),
+    base_message_id = sqlc.narg(base_message_id),
+    cost = sqlc.arg(cost) + translation_cost,
+    gen_output_tokens = sqlc.arg(gen_output_tokens),
+    gen_duration_ms = sqlc.arg(gen_duration_ms),
+    ttft_total_ms = sqlc.arg(ttft_total_ms),
+    ttft_step_count = sqlc.arg(ttft_step_count),
+    cache_read_tokens = sqlc.arg(cache_read_tokens),
+    cache_creation_tokens = sqlc.arg(cache_creation_tokens),
+    uncached_input_tokens = sqlc.arg(uncached_input_tokens),
+    todos = sqlc.narg(todos)
+WHERE id = sqlc.arg(id)
 RETURNING *;
 
 -- name: SaveSessionStep :one
@@ -137,6 +137,13 @@ SET
     cost = cost + ?
 WHERE id = ?;
 
+
+-- name: RecordTranslationCost :one
+UPDATE sessions
+SET cost = cost + sqlc.arg(delta),
+    translation_cost = translation_cost + sqlc.arg(delta)
+WHERE id = sqlc.arg(id)
+RETURNING parent_session_id;
 
 -- name: AddSessionUsage :execrows
 UPDATE sessions

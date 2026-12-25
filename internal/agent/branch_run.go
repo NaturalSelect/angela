@@ -8,6 +8,7 @@ import (
 	"log/slog"
 
 	"charm.land/fantasy"
+
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
@@ -79,9 +80,6 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 		)
 	}
 
-	if err := c.WaitForTranslations(ctx, params.SessionID); err != nil {
-		return forkedBranch{}, err
-	}
 	parentSession, err := c.sessions.Get(ctx, params.SessionID)
 	if err != nil {
 		return forkedBranch{}, fmt.Errorf("look up parent session: %w", err)
@@ -93,22 +91,22 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 	// When the parent was compacted, its own turns never see anything
 	// before its summary either — copying further back would hand the
 	// branch exactly the history compaction was meant to discard.
-	summaryID, err := c.messages.ForkSession(ctx, params.SessionID, sess.ID, parentSession.SummaryMessageID, params.AgentMessageID)
+	// NOTE: Snapshot first so no completion races past the copy.
+	pending := c.translations.snapshot(params.SessionID)
+	copies, err := c.messages.ForkSession(ctx, params.SessionID, sess.ID, parentSession.SummaryMessageID, params.AgentMessageID)
 	if err != nil {
 		return forkedBranch{}, fmt.Errorf("fork conversation into branch: %w", err)
 	}
-	if err := c.seedForkingStep(ctx, sess.ID, params, background); err != nil {
+	if err := c.seedForkingStep(ctx, sess.ID, params, background, copies); err != nil {
 		return forkedBranch{}, fmt.Errorf("copy forking step into branch: %w", err)
 	}
-	copied, err := c.messages.List(ctx, sess.ID)
+	copied, err := c.messages.ListTail(ctx, sess.ID, 1)
 	if err != nil {
 		return forkedBranch{}, fmt.Errorf("read forked conversation: %w", err)
 	}
-	if len(copied) > 0 {
-		sess.BaseMessageID = copied[len(copied)-1].ID
-	}
-	if summaryID != "" || sess.BaseMessageID != "" {
-		sess.SummaryMessageID = summaryID
+	if len(copied.Messages) > 0 {
+		sess.BaseMessageID = copied.Messages[0].ID
+		sess.SummaryMessageID = copies[parentSession.SummaryMessageID]
 		if sess, err = c.sessions.Save(ctx, sess); err != nil {
 			return forkedBranch{}, fmt.Errorf("record branch starting point: %w", err)
 		}
@@ -130,6 +128,7 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 	if background {
 		suspendedParent = ""
 	}
+	c.inheritTranslations(sess.ID, copies, pending)
 	done := c.branches.Register(sess.ID, suspendedParent)
 
 	if c.notify != nil {
@@ -224,7 +223,7 @@ const (
 // whole step has streamed in, but the debounced write may not have landed. A
 // step with no tool calls cannot have dispatched this branch, so it is left
 // out and the branch starts as it did before this step was copied.
-func (c *coordinator) seedForkingStep(ctx context.Context, branchSessionID string, params subAgentParams, background bool) error {
+func (c *coordinator) seedForkingStep(ctx context.Context, branchSessionID string, params subAgentParams, background bool, copies map[string]string) error {
 	if err := c.messages.Flush(ctx, params.AgentMessageID); err != nil {
 		return fmt.Errorf("flush forking message: %w", err)
 	}
@@ -240,16 +239,18 @@ func (c *coordinator) seedForkingStep(ctx context.Context, branchSessionID strin
 
 	step := forking.Clone()
 	step.AddFinish(message.FinishReasonToolUse, "", "")
-	if _, err := c.messages.CreateUnpublished(ctx, branchSessionID, message.CreateMessageParams{
+	copied, err := c.messages.CreateUnpublished(ctx, branchSessionID, message.CreateMessageParams{
 		Role:        message.Assistant,
 		Parts:       step.Parts,
 		Translation: step.Translation,
 		Model:       step.Model,
 		Provider:    step.Provider,
 		Agent:       step.Agent,
-	}); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("copy forking message: %w", err)
 	}
+	copies[forking.ID] = copied.ID
 
 	placeholderMeta, err := json.Marshal(tools.AgentResponseMetadata{ForkPlaceholder: true})
 	if err != nil {
@@ -365,7 +366,7 @@ func (c *coordinator) updateParentSessionCost(ctx context.Context, childSessionI
 		return fmt.Errorf("get child session: %w", err)
 	}
 
-	if err := c.sessions.AddCost(ctx, parentSessionID, childSession.Cost); err != nil {
+	if err := c.sessions.AddCost(ctx, parentSessionID, childSession.TurnCost()); err != nil {
 		return fmt.Errorf("add cost to parent session: %w", err)
 	}
 

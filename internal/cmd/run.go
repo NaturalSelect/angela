@@ -11,13 +11,14 @@ import (
 	"strings"
 
 	"charm.land/log/v2"
+	"github.com/spf13/cobra"
+
 	"github.com/NaturalSelect/angela/internal/app"
 	"github.com/NaturalSelect/angela/internal/event"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/ui/anim"
 	"github.com/NaturalSelect/angela/internal/ui/spinner"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
-	"github.com/spf13/cobra"
 )
 
 var runCmd = &cobra.Command{

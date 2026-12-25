@@ -76,16 +76,17 @@ const (
 var (
 	sensitiveKey = regexp.MustCompile(`(?i)^(?:` + signedName + `|(?:[a-z0-9]+[-_])*(?:` +
 		strings.Join([]string{keyName, tokenName, otherName, headerName, urlName}, "|") + `))$`)
-	headerKey  = regexp.MustCompile(`(?i)(?:^|[-_])(?:` + headerName + `)$`)
-	urlKey     = regexp.MustCompile(`(?i)(?:^|[-_])(?:` + urlName + `)$`)
-	assignment = regexp.MustCompile(`^(?:` + quoted + `|([^\s"',;&{}\[\]=:][^\s"',;&{}]*))`)
-	flagName   = regexp.MustCompile(`(?i)--([a-z0-9_-]+)[ \t]+`)
-	queryParam = regexp.MustCompile(`[?&]([^\s?&#="'<>]+)=([^\s&#"'<>]+)`)
-	urlLogin   = regexp.MustCompile(`(?i)\b(?:https?|git(?:\+https?)?|ssh)://([^\s/"'?#@]+)@`)
-	basicAuth  = regexp.MustCompile(`(?i)\bBasic[ \t]+([a-z0-9+/]+={0,2})`)
-	bearerAuth = regexp.MustCompile(`(?i)\bBearer\s+([\w.~+/=-]{16,})`)
-	sshKey     = regexp.MustCompile(`\b(?:ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)[ \t]+([A-Za-z0-9+/]{16,}={0,2})`)
-	loginFlag  = regexp.MustCompile(`(?:^|[\s/;|&])(?:curl(?:[ \t]+[^\s;|&]+)*?[ \t]+(?:-u[ \t]*|--user[= \t]+)|` +
+	credentialSuffix = regexp.MustCompile(`(?i)(?:password|passwd|pwd|secret|api_?key|secret_key|access_token)$`)
+	headerKey        = regexp.MustCompile(`(?i)(?:^|[-_])(?:` + headerName + `)$`)
+	urlKey           = regexp.MustCompile(`(?i)(?:^|[-_])(?:` + urlName + `)$`)
+	assignment       = regexp.MustCompile(`^(?:` + quoted + `|([^\s"',;&{}\[\]][^\s"',;&{}]*))`)
+	flagName         = regexp.MustCompile(`(?i)--([a-z0-9_-]+)[ \t]+`)
+	queryParam       = regexp.MustCompile(`[?&]([^\s?&#="'<>]+)=([^\s&#"'<>]+)`)
+	urlLogin         = regexp.MustCompile(`(?i)\b(?:https?|git(?:\+https?)?|ssh)://([^\s/"'?#@]+)@`)
+	basicAuth        = regexp.MustCompile(`(?i)\bBasic[ \t]+([a-z0-9+/]+={0,2})`)
+	bearerAuth       = regexp.MustCompile(`(?i)\bBearer\s+([\w.~+/=-]{16,})`)
+	sshKey           = regexp.MustCompile(`\b(?:ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)[ \t]+([A-Za-z0-9+/]{16,}={0,2})`)
+	loginFlag        = regexp.MustCompile(`(?:^|[\s/;|&])(?:curl(?:[ \t]+[^\s;|&]+)*?[ \t]+(?:-u[ \t]*|--user[= \t]+)|` +
 		`redis-cli(?:[ \t]+[^\s;|&]+)*?[ \t]+(?:-a[ \t]*|--pass[= \t]+))(?:` + quoted + `|([^\s"';&|]+))`)
 )
 
@@ -150,9 +151,25 @@ func nameRune(r rune) bool {
 	return r == 'ſ' || r == 'K' || r < 128 && identifiers[byte(r)]
 }
 
-func assignmentValue(name, tail string, offset int, lineStart bool) (span, bool) {
+func headerEnd(value string, quote byte) int {
+	for i := 0; i < len(value); i++ {
+		if value[i] == quote {
+			return i
+		}
+		if quote == '"' && value[i] == '\\' {
+			i++
+		}
+	}
+	return len(value)
+}
+
+func assignmentValue(name, tail string, offset int, lineStart bool, quote byte) (span, bool) {
 	value := strings.TrimLeft(tail, " \t")
 	start := offset + len(tail) - len(value)
+	if quote != 0 && headerKey.MatchString(name) {
+		end := headerEnd(value, quote)
+		return span{start, start + end}, end > 0
+	}
 	loc := assignment.FindStringSubmatchIndex(value)
 	if loc == nil {
 		return span{}, false
@@ -182,18 +199,18 @@ func assignments(s string, hits []span) []span {
 	for raw := range strings.Lines(s) {
 		line := strings.TrimRight(raw, "\r\n")
 		indent := len(line) - len(strings.TrimLeft(line, " \t"))
-		add := func(name string, pos int, lineStart bool) int {
+		add := func(name string, pos int, lineStart bool, quote byte) int {
 			if len(name) < 2 || ordinary[name] {
 				return pos
 			}
 			if !sensitiveKey.MatchString(name) {
-				// NOTE: Log fields repeat, but arbitrary keys must not grow the cache.
+				// NOTE: Bound the cache even for unique log fields.
 				if len(ordinary) < 64 {
 					ordinary[name] = true
 				}
 				return pos
 			}
-			if hit, ok := assignmentValue(name, line[pos:], offset+pos, lineStart); ok {
+			if hit, ok := assignmentValue(name, line[pos:], offset+pos, lineStart, quote); ok {
 				hits = append(hits, hit)
 				return hit.end - offset
 			}
@@ -206,7 +223,8 @@ func assignments(s string, hits []span) []span {
 			}
 			pos += i + 1
 			left := strings.TrimRight(line[:pos-1], " \t")
-			if len(left) > 0 && (left[len(left)-1] == '"' || left[len(left)-1] == '\'') {
+			quotedName := len(left) > 0 && (left[len(left)-1] == '"' || left[len(left)-1] == '\'')
+			if quotedName {
 				left = left[:len(left)-1]
 			}
 			before := strings.TrimRightFunc(left, nameRune)
@@ -214,11 +232,15 @@ func assignments(s string, hits []span) []span {
 				continue
 			}
 			name := strings.TrimPrefix(left[len(before):], "--")
-			pos = add(name, pos, len(before) == indent)
+			var quote byte
+			if !quotedName && (strings.HasSuffix(before, `"`) || strings.HasSuffix(before, `'`)) {
+				quote = before[len(before)-1]
+			}
+			pos = add(name, pos, len(before) == indent, quote)
 		}
 		if strings.Contains(line, "--") {
 			for _, loc := range flagName.FindAllStringSubmatchIndex(line, -1) {
-				add(line[loc[2]:loc[3]], loc[1], false)
+				add(line[loc[2]:loc[3]], loc[1], false, 0)
 			}
 		}
 		offset += len(raw)

@@ -144,10 +144,10 @@ func (mr *MockMessageServiceMockRecorder) FlushAll(ctx any) *gomock.Call {
 }
 
 // ForkSession mocks base method.
-func (m *MockMessageService) ForkSession(ctx context.Context, srcSessionID, dstSessionID, sinceMessageID, beforeMessageID string) (string, error) {
+func (m *MockMessageService) ForkSession(ctx context.Context, srcSessionID, dstSessionID, sinceMessageID, beforeMessageID string) (map[string]string, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ForkSession", ctx, srcSessionID, dstSessionID, sinceMessageID, beforeMessageID)
-	ret0, _ := ret[0].(string)
+	ret0, _ := ret[0].(map[string]string)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -277,6 +277,21 @@ func (m *MockMessageService) ListTail(ctx context.Context, sessionID string, lim
 func (mr *MockMessageServiceMockRecorder) ListTail(ctx, sessionID, limit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListTail", reflect.TypeOf((*MockMessageService)(nil).ListTail), ctx, sessionID, limit)
+}
+
+// ListTranslationPage mocks base method.
+func (m *MockMessageService) ListTranslationPage(ctx context.Context, sessionID, summaryID, beforeID string, limit int) ([]message.Message, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListTranslationPage", ctx, sessionID, summaryID, beforeID, limit)
+	ret0, _ := ret[0].([]message.Message)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListTranslationPage indicates an expected call of ListTranslationPage.
+func (mr *MockMessageServiceMockRecorder) ListTranslationPage(ctx, sessionID, summaryID, beforeID, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListTranslationPage", reflect.TypeOf((*MockMessageService)(nil).ListTranslationPage), ctx, sessionID, summaryID, beforeID, limit)
 }
 
 // ListUserMessages mocks base method.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+
 	agenttools "github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
@@ -39,6 +40,8 @@ type transcriptWindow struct {
 	oldestID string
 	hasOlder bool
 	loading  bool
+
+	translations pendingTranslations
 
 	// stale marks a cursor no page can be read before because its message
 	// is gone. It only stops reads; the undo result reads the tail again
@@ -138,6 +141,8 @@ func (m *UI) handleOlderMessages(msg olderMessagesMsg) []tea.Cmd {
 		return nil
 	}
 	w.loading = false
+	translations := w.translations
+	w.translations = nil
 	m.clearPending(olderMessagesInfo)
 	if msg.err != nil {
 		slog.Warn("Failed to load earlier messages", "session_id", msg.sessionID, "error", msg.err)
@@ -188,6 +193,7 @@ func (m *UI) handleOlderMessages(msg olderMessagesMsg) []tea.Cmd {
 		}
 	}
 	follow := m.chat.Follow()
+	translations.apply(msg.items)
 	m.chat.PrependMessages(msg.items...)
 	if cmd := m.chat.ImageTransmitCmds(); cmd != nil {
 		cmds = append(cmds, cmd)

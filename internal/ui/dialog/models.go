@@ -247,7 +247,6 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 			} else {
 				m.list.SelectPrev()
 			}
-			m.list.ScrollToSelected()
 		case key.Matches(msg, m.keyMap.Next):
 			m.list.Focus()
 			if m.list.IsSelectedLast() {
@@ -255,7 +254,6 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 			} else {
 				m.list.SelectNext()
 			}
-			m.list.ScrollToSelected()
 		case key.Matches(msg, m.keyMap.Select, m.keyMap.Edit):
 			selectedItem := m.list.SelectedItem()
 			if selectedItem == nil {
@@ -330,6 +328,12 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	m.input.SetWidth(m.frame.InputTextWidth(m.input, m.metrics.ContentWidth))
 
 	listHeight, listTotalHeight, _ := m.frame.SizeList(m.list, m.metrics)
+	// NOTE: Scrolling a zero-height list skips the selected row entirely.
+	if listHeight >= listTotalHeight {
+		m.list.ScrollToTop()
+	} else if listHeight > 0 {
+		m.list.ScrollToSelected()
+	}
 
 	rc := m.frame.Context(m.metrics)
 
@@ -606,14 +610,11 @@ func (m *Models) setProviderItems() {
 	// The catalog can land after the user has typed, so a custom entry
 	// built against the earlier, shorter list is re-judged here.
 	m.syncCustomItem(m.input.Value())
+	m.list.ScrollToTop()
 	if m.input.Value() != "" {
 		m.list.SelectFirst()
-		m.list.ScrollToTop()
-	} else if selectedItemID != "" {
-		m.list.SetSelectedItem(selectedItemID)
-		m.list.ScrollToSelected()
 	} else {
-		m.list.ScrollToTop()
+		m.list.SetSelectedItem(selectedItemID)
 	}
 
 	// Update placeholder based on model type

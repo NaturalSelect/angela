@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"image"
+	"strconv"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -309,6 +310,34 @@ func TestModelsHighlightInheritedOnlyForExplicitPick(t *testing.T) {
 	require.Equal(t, "inherited", selectedModelID(t, m))
 	m.ForAgent("other")
 	require.Equal(t, sessionModelID, selectedModelID(t, m))
+}
+
+func TestModelsShowInheritedOnFirstDraw(t *testing.T) {
+	t.Parallel()
+	ws := &configWorkspace{cfg: modelsConfig(t)}
+	assertVisible := func(m *Models) {
+		t.Helper()
+		screen := uv.NewScreenBuffer(80, 24)
+		m.Draw(screen, image.Rect(0, 0, 80, 24))
+		require.Contains(t, ansi.Strip(screen.Render()), "inherited")
+		require.Equal(t, "inherited", selectedModelID(t, m))
+	}
+
+	assertVisible(newModelsDialog(t, ws, &workspace.ActiveAgent{
+		SessionModel: config.AgentModelPick{Inherited: true},
+	}))
+
+	m := newModelsDialog(t, ws, &workspace.ActiveAgent{
+		AgentPicks: map[string]config.AgentModelPick{"reviewer": {Inherited: true}},
+	})
+	m.ForAgent("reviewer")
+	catalog := catalogFor()
+	for i := range defaultDialogHeight {
+		id := "model-" + strconv.Itoa(i)
+		catalog[0].Models = append(catalog[0].Models, catwalk.Model{ID: id, Name: id})
+	}
+	m.SetProviders(catalog)
+	assertVisible(m)
 }
 
 func TestOnboardingDoesNotOfferInherited(t *testing.T) {

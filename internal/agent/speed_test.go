@@ -157,7 +157,8 @@ func TestSpeedInternalAgents(t *testing.T) {
 			case config.AgentDescribe:
 				_, err = coord.GenerateChangeDescription(t.Context(), "", "main", "feature", "diff")
 			case config.AgentTranslate:
-				_, err = coord.translateText(t.Context(), translationRequest{}, "text")
+				tr, _ := coord.newTranslator()
+				_, err = tr.translateText(t.Context(), translationRequest{}, "text")
 			case config.AgentTitle:
 				_, err = coord.requestSessionTitle(t.Context(), "", "question", "")
 			case config.AgentGenerateAgent:

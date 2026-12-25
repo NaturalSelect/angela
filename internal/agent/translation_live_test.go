@@ -31,13 +31,14 @@ func TestLiveTranslationTranslatesOnlyLastBlock(t *testing.T) {
 		})
 		require.NoError(t, err)
 	}
-	req := translationRequest{sessionID: id, policy: c.cfg.TranslationPolicy(), direction: toWorkingLanguage}
-	question, err := c.translateText(t.Context(), req, "为什么要等到明天？")
+	tr, _ := c.newTranslator()
+	req := translationRequest{sessionID: id, direction: toWorkingLanguage}
+	question, err := tr.translateText(t.Context(), req, "为什么要等到明天？")
 	require.NoError(t, err)
 	require.Contains(t, question, "?")
 	require.Regexp(t, `(?i)tomorrow`, question)
 	req.direction = toCommunicationLanguage
-	reply, err := c.translateText(t.Context(), req, "The office is closed today.")
+	reply, err := tr.translateText(t.Context(), req, "The office is closed today.")
 	require.NoError(t, err)
 	require.Regexp(t, `\p{Han}`, reply)
 	for _, text := range []string{question, reply} {

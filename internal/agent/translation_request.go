@@ -28,20 +28,21 @@ type translationCall struct {
 	maxTokens int64
 }
 
-func (c *coordinator) prepareTranslation(ctx context.Context, req translationRequest, text string) (translationCall, error) {
-	host := c.instanceFor(ctx, req.sessionID)
-	active, model, system, err := c.models().resolveInternalAgent(ctx, config.AgentTranslate, host, prompt.WithExtra(map[string]any{
-		"WorkingLanguage":       req.policy.WorkingLanguage,
-		"CommunicationLanguage": req.policy.CommunicationLanguage,
+func (tr translator) prepareTranslation(ctx context.Context, req translationRequest, text string) (translationCall, error) {
+	host := tr.hostFor(ctx, req.sessionID)
+	factory := tr.models()
+	active, model, system, err := factory.resolveInternalAgent(ctx, config.AgentTranslate, host, prompt.WithExtra(map[string]any{
+		"WorkingLanguage":       tr.policy.WorkingLanguage,
+		"CommunicationLanguage": tr.policy.CommunicationLanguage,
 	}))
 	if err != nil {
 		return translationCall{}, fmt.Errorf("failed to resolve the translate agent: %w", err)
 	}
-	history, err := c.translationHistory(ctx, req, int64(model.CatwalkCfg.ContextWindow))
+	history, err := tr.loadHistory(ctx, req, int64(model.CatwalkCfg.ContextWindow))
 	if err != nil {
 		return translationCall{}, err
 	}
-	provider, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
+	provider, _ := factory.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	var cacheKey string
 	if req.sessionID != "" {
 		cacheKey = buildPromptCacheKey(req.sessionID, config.AgentTranslate)
@@ -51,7 +52,7 @@ func (c *coordinator) prepareTranslation(ctx context.Context, req translationReq
 		system:    system,
 		prefix:    provider.SystemPromptPrefix,
 		history:   history,
-		request:   req.render(text),
+		request:   tr.render(req.direction, text),
 		options:   translationOptions(provider, model.CatwalkCfg, cacheKey),
 		maxTokens: maxTokensFor(active.Agent, model),
 	}, nil
@@ -76,7 +77,7 @@ func (call translationCall) prepareMessages(messages []fantasy.Message) []fantas
 	return prependSystemPromptPrefix(messages, call.prefix)
 }
 
-func (c *coordinator) recordTranslationUsage(ctx context.Context, id string, model Model, usage fantasy.Usage, override *float64) {
+func (tr translator) recordTranslationUsage(ctx context.Context, id string, model Model, usage fantasy.Usage, override *float64) {
 	slog.Info("Translation response received",
 		"session_id", id,
 		"input_tokens", usage.InputTokens,
@@ -89,30 +90,30 @@ func (c *coordinator) recordTranslationUsage(ctx context.Context, id string, mod
 	}
 	cost := model.billedCost(model.usageCost(usage), override)
 	if cost != 0 {
-		if err := c.sessions.AddCost(context.WithoutCancel(ctx), id, cost); err != nil {
+		if err := tr.sessions.AddCost(context.WithoutCancel(ctx), id, cost); err != nil {
 			slog.Warn("Failed to record translation cost", "session_id", id, "error", err)
 		}
 	}
 }
 
-func (c *coordinator) translateText(ctx context.Context, req translationRequest, text string) (string, error) {
+func (tr translator) translateText(ctx context.Context, req translationRequest, text string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, translationTimeout)
 	defer cancel()
-	return c.streamTranslation(ctx, req, text)
+	return tr.streamTranslation(ctx, req, text)
 }
 
-func (c *coordinator) streamTranslation(ctx context.Context, req translationRequest, text string) (string, error) {
+func (tr translator) streamTranslation(ctx context.Context, req translationRequest, text string) (string, error) {
 	if strings.TrimSpace(text) == "" {
 		return "", errors.New("no text to translate")
 	}
 	ctx = withModelSession(ctx, req.sessionID)
-	call, err := c.prepareTranslation(ctx, req, text)
+	call, err := tr.prepareTranslation(ctx, req, text)
 	if err != nil {
 		return "", err
 	}
-	translator := fantasy.NewAgent(call.model.Model, fantasy.WithSystemPrompt(call.system),
+	translateAgent := fantasy.NewAgent(call.model.Model, fantasy.WithSystemPrompt(call.system),
 		fantasy.WithMaxOutputTokens(call.maxTokens), fantasy.WithUserAgent(userAgent), fantasy.WithStreamIdleTimeout(streamIdleTimeout))
-	resp, err := translator.Stream(ctx, fantasy.AgentStreamCall{
+	resp, err := translateAgent.Stream(ctx, fantasy.AgentStreamCall{
 		Prompt:          call.request,
 		Messages:        call.history,
 		Headers:         sessionHeaders(req.sessionID),
@@ -122,7 +123,7 @@ func (c *coordinator) streamTranslation(ctx context.Context, req translationRequ
 		},
 	})
 	if resp != nil {
-		c.recordTranslationUsage(ctx, req.sessionID, call.model, resp.TotalUsage, addOpenrouterCosts(nil, resp.Steps))
+		tr.recordTranslationUsage(ctx, req.sessionID, call.model, resp.TotalUsage, addOpenrouterCosts(nil, resp.Steps))
 	}
 	if err != nil {
 		return "", err
@@ -141,14 +142,14 @@ type translatedFields struct {
 	Translations []string `json:"translations" description:"One translation per input string in the same order"`
 }
 
-func (c *coordinator) translateTexts(ctx context.Context, req translationRequest, texts []string) ([]string, error) {
+func (tr translator) translateTexts(ctx context.Context, req translationRequest, texts []string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(withModelSession(ctx, req.sessionID), translationTimeout)
 	defer cancel()
 	input, err := json.Marshal(texts)
 	if err != nil {
 		return nil, err
 	}
-	call, err := c.prepareTranslation(ctx, req, string(input))
+	call, err := tr.prepareTranslation(ctx, req, string(input))
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +168,7 @@ func (c *coordinator) translateTexts(ctx context.Context, req translationRequest
 	}
 	resp, err := generateObjectWithDeadline(ctx, call.model.Model, obj)
 	if resp != nil {
-		c.recordTranslationUsage(ctx, req.sessionID, call.model, resp.Usage, openrouterCost(resp.ProviderMetadata))
+		tr.recordTranslationUsage(ctx, req.sessionID, call.model, resp.Usage, openrouterCost(resp.ProviderMetadata))
 	}
 	if err != nil {
 		return nil, err

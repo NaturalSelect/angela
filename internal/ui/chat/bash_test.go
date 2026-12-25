@@ -47,6 +47,30 @@ func TestBashToolLabelsOriginalRequestUntilResult(t *testing.T) {
 	require.NotContains(t, out, "Original")
 }
 
+func TestBashMetadataReusedUntilResultChanges(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	call := message.ToolCall{ID: "call", Name: toolnames.Bash, Input: `{"command":"pwd"}`, Finished: true}
+	result := &message.ToolResult{Metadata: `{"output":"first output","hook":{"input_rewrite":true,"hooks":[{"name":"rewrite.sh"}]}}`}
+	item := NewBashToolMessageItem(&sty, call, result, false, "").(*BashToolMessageItem)
+	require.True(t, RemoteItem(item, 1024).InputRewritten)
+	first := item.metadata
+	require.NotNil(t, first)
+	for _, width := range []int{100, 80, 120} {
+		out := ansi.Strip(item.Render(width))
+		require.Contains(t, out, "rewrite.sh")
+		require.Contains(t, out, "Hook changed input")
+		require.Contains(t, out, "first output")
+		require.Same(t, first, item.metadata)
+	}
+	item.SetResult(&message.ToolResult{Metadata: `{"output":"next output"}`})
+	require.False(t, RemoteItem(item, 1024).InputRewritten)
+	out := ansi.Strip(item.Render(100))
+	require.NotContains(t, out, "rewrite.sh")
+	require.Contains(t, out, "next output")
+	require.NotSame(t, first, item.metadata)
+}
+
 func TestBashToolInvalidInputShowsParseFailure(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()

@@ -40,7 +40,7 @@ func openFunnel(ctx context.Context, stateDir, authKey string, report func(Progr
 		}
 		lc, err := srv.LocalClient()
 		if err != nil {
-			_ = srv.Close()
+			// NOTE: tsnet cleans up failed starts before Close is safe.
 			return funnelNode{}, err
 		}
 		if status, err := lc.Status(ctx); err == nil {

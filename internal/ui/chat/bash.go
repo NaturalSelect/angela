@@ -44,15 +44,21 @@ func (b *BashToolMessageItem) originalCommand() (command string, inputRewritten 
 	if b.toolCall.Name != toolnames.Bash || json.Unmarshal([]byte(b.toolCall.Input), &params) != nil {
 		return "", false
 	}
-	return params.Command, bashInputRewritten(b.result)
+	return params.Command, b.resultMetadata().inputRewritten()
 }
 
-func bashInputRewritten(result *message.ToolResult) bool {
-	if result == nil {
-		return false
+func (m toolResultMetadata) inputRewritten() bool {
+	return m.Hook != nil && m.Hook.InputRewrite
+}
+
+func (m toolResultMetadata) bashOutput(result *message.ToolResult) string {
+	if m.bash != nil && m.bash.Output != "" {
+		return m.bash.Output
 	}
-	hook := toolHookMetadata(result.Metadata)
-	return hook != nil && hook.InputRewrite
+	if result.Content == tools.BashNoOutput {
+		return ""
+	}
+	return result.Content
 }
 
 // BashToolRenderContext renders bash tool messages.
@@ -73,18 +79,14 @@ func (b *BashToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 	}
 
 	// NOTE: Hook rewrites are only known once the result arrives.
-	var meta tools.BashResponseMetadata
 	var label string
 	if !opts.HasResult() {
 		label = "Original model request: "
-	} else {
-		_ = json.Unmarshal([]byte(opts.Result.Metadata), &meta)
-		if bashInputRewritten(opts.Result) {
-			label = "Hook changed input. Original command: "
-		}
+	} else if opts.metadata.inputRewritten() {
+		label = "Hook changed input. Original command: "
 	}
 
-	if meta.Background {
+	if meta := opts.metadata.bash; meta != nil && meta.Background {
 		description := cmp.Or(meta.Description, label+params.Command)
 		content := cmp.Or(label, "Command: ") + params.Command + "\n" + opts.Result.Content
 		return renderJobTool(sty, opts, cappedWidth, "Start", meta.ShellID, description, content)
@@ -118,10 +120,7 @@ func (b *BashToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return header
 	}
 
-	output := meta.Output
-	if output == "" && opts.Result.Content != tools.BashNoOutput {
-		output = opts.Result.Content
-	}
+	output := opts.metadata.bashOutput(opts.Result)
 	if output == "" {
 		return header
 	}

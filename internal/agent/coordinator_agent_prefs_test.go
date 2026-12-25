@@ -566,6 +566,7 @@ func TestSwitchModelReachesInheritedChildrenLive(t *testing.T) {
 }
 
 func TestSwitchAgentModelToInheritedFollowsDispatcher(t *testing.T) {
+	t.Parallel()
 	coord := newModelPrefTestCoordinator(t, nil)
 	explore := coord.cfg.Config().Agents[config.AgentExplore]
 	explore.Model = config.ModelSelection{Slot: config.SlotChore}
@@ -602,6 +603,7 @@ func TestSwitchAgentModelToInheritedFollowsDispatcher(t *testing.T) {
 }
 
 func TestSwitchBranchModelToInheritedOverridesTree(t *testing.T) {
+	t.Parallel()
 	coord := newModelPrefTestCoordinator(t, nil)
 	parentID, childID := exploreChild(t, coord)
 	asBranch(t, coord, childID)
@@ -659,31 +661,40 @@ func TestInheritedVariantControlsAnthropicThinking(t *testing.T) {
 
 func TestPickingCurrentConcreteModelReplacesExplicitInheritance(t *testing.T) {
 	t.Parallel()
-	coord := newModelPrefTestCoordinator(t, nil)
-	parentID, childID := exploreChild(t, coord)
-	asBranch(t, coord, childID)
+	for name, inherit := range map[string]config.ActiveAgentEdit{
+		"local": {Inherit: true},
+		"tree":  {Inherit: true, ForAgent: config.AgentExplore},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			coord := newModelPrefTestCoordinator(t, nil)
+			parentID, childID := exploreChild(t, coord)
+			asBranch(t, coord, childID)
 
-	active, err := coord.EditActiveAgent(t.Context(), childID, switchModelEdit("large-model"))
-	require.NoError(t, err)
-	require.True(t, active.SessionModel.IsZero(), "confirming the configured model must not pin it")
+			active, err := coord.EditActiveAgent(t.Context(), childID, switchModelEdit("large-model"))
+			require.NoError(t, err)
+			require.True(t, active.SessionModel.IsZero(), "confirming the configured model must not pin it")
 
-	active, err = coord.EditActiveAgent(t.Context(), childID, config.ActiveAgentEdit{Inherit: true})
-	require.NoError(t, err)
-	require.Equal(t, "small-model", active.Model.Model)
-	active, err = coord.EditActiveAgent(t.Context(), childID, switchModelEdit("small-model"))
-	require.NoError(t, err)
-	require.False(t, active.SessionModel.Inherited)
-	require.Equal(t, "small-model", active.SessionModel.Model)
+			active, err = coord.EditActiveAgent(t.Context(), childID, inherit)
+			require.NoError(t, err)
+			require.Equal(t, "small-model", active.Model.Model)
+			active, err = coord.EditActiveAgent(t.Context(), childID, switchModelEdit("small-model"))
+			require.NoError(t, err)
+			require.False(t, active.SessionModel.Inherited)
+			require.Equal(t, "small-model", active.SessionModel.Model)
 
-	coord.active.forget(childID)
-	_, err = coord.EditActiveAgent(t.Context(), parentID, switchModelEdit("large-model"))
-	require.NoError(t, err)
-	turn, err := coord.turnExecutorFor(t.Context(), childID)
-	require.NoError(t, err)
-	require.Equal(t, "small-model", turn.resolved.Model.ModelCfg.Model)
+			coord.active.forget(childID)
+			_, err = coord.EditActiveAgent(t.Context(), parentID, switchModelEdit("large-model"))
+			require.NoError(t, err)
+			turn, err := coord.turnExecutorFor(t.Context(), childID)
+			require.NoError(t, err)
+			require.Equal(t, "small-model", turn.resolved.Model.ModelCfg.Model)
+		})
+	}
 }
 
 func TestSwitchSessionModelToInheritedUsesConfiguredCoderModel(t *testing.T) {
+	t.Parallel()
 	coord := newModelPrefTestCoordinator(t, nil)
 	id := newVariantSession(t, coord)
 	pickModelFor(t, coord, id, config.AgentCoder, "large-model")

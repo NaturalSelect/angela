@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"charm.land/fantasy"
+
 	"github.com/NaturalSelect/angela/internal/agent/prompt"
 	"github.com/NaturalSelect/angela/internal/config"
 )
@@ -188,6 +189,14 @@ func (f modelFactory) rebuilder(active config.ActiveAgent, isSubAgent bool) func
 		model, err := f.buildModel(ctx, active, isSubAgent)
 		return model.Model, err
 	}
+}
+
+// NOTE: Some providers reject an explicit zero limit.
+func outputTokenLimit(limit int64) *int64 {
+	if limit <= 0 {
+		return nil
+	}
+	return &limit
 }
 
 // maxTokensFor picks the output cap for a turn: the agent's own

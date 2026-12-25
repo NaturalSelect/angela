@@ -61,6 +61,25 @@ func TestCancelAllDrainsTranslationsAndRejectsNewJobs(t *testing.T) {
 	require.Empty(t, c.translations.snapshot(id))
 }
 
+func TestTranslationShutdownHonorsDrainDeadline(t *testing.T) {
+	t.Parallel()
+	var queue replyTranslations
+	started := make(chan struct{})
+	release := make(chan struct{})
+	queue.enqueue(t.Context(), "session", "reply", func(context.Context) string {
+		close(started)
+		<-release
+		return ""
+	})
+	awaitScheduling(t, started)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := queue.shutdown(ctx)
+	close(release)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, queue.wait(t.Context(), "session"))
+}
+
 func TestReplyTranslationsWaitIsScopedToSession(t *testing.T) {
 	t.Parallel()
 	var queue replyTranslations

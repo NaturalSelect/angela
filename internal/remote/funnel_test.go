@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -20,6 +21,25 @@ func requireFunnelNodeReleased(t *testing.T, stateDir string) {
 	require.NoError(t, err)
 	defer unlock()
 	require.Equal(t, filepath.Join(stateDir, "node-0"), dir)
+}
+
+func TestFunnelLocalClientFailureReleasesNode(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	nodeDir := filepath.Join(stateDir, "node-0")
+	ep, err := openFunnel(t.Context(), stateDir, "", func(p Progress) {
+		// NOTE: Force a local failure before tsnet can go online.
+		require.Equal(t, "Connecting to Tailscale", p.Text)
+		require.NoError(t, os.Remove(nodeDir))
+		require.NoError(t, os.WriteFile(nodeDir, nil, 0o600))
+	})
+	require.ErrorContains(t, err, "start Tailscale")
+	var pathErr *os.PathError
+	require.ErrorAs(t, err, &pathErr)
+	require.Equal(t, nodeDir, pathErr.Path)
+	require.Nil(t, ep.listener)
+	require.NoError(t, os.Remove(nodeDir))
+	requireFunnelNodeReleased(t, stateDir)
 }
 
 func TestFunnelStartupFailureReleasesNode(t *testing.T) {

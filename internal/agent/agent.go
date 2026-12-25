@@ -26,6 +26,8 @@ import (
 	"charm.land/fantasy/providers/google"
 	"charm.land/fantasy/providers/openai"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/exp/charmtone"
+
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
@@ -38,7 +40,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/stringext"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/version"
-	"github.com/charmbracelet/x/exp/charmtone"
 )
 
 const (
@@ -1004,11 +1005,6 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	var stepTTFT time.Duration
 	sanitizedToolCalls := make(map[string]bool)
 	var toolResultWriteErr, stepWriteErr error
-	// Don't send MaxOutputTokens if 0 — some providers (e.g. LM Studio) reject it
-	var maxOutputTokens *int64
-	if call.MaxOutputTokens > 0 {
-		maxOutputTokens = &call.MaxOutputTokens
-	}
 	maxRetries := streamMaxRetries
 	retryAttempt := 0
 	retryModel := &atomic.Pointer[fantasy.LanguageModel]{}
@@ -1023,7 +1019,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 		Messages:         history,
 		Headers:          sessionHeaders(call.SessionID),
 		ProviderOptions:  call.ProviderOptions,
-		MaxOutputTokens:  maxOutputTokens,
+		MaxOutputTokens:  outputTokenLimit(call.MaxOutputTokens),
 		TopP:             call.TopP,
 		Temperature:      call.Temperature,
 		PresencePenalty:  call.PresencePenalty,

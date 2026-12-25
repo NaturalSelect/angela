@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/oauth"
@@ -68,15 +69,22 @@ func (c *coordinator) retryAfterUnauthorized(ctx context.Context, providerCfg co
 // error rather than retrying.
 var errNoInteractiveAuth = errors.New("interactive authentication unavailable")
 
+type requestBoundAuthKey struct{}
+
+func interactiveAuthContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	// NOTE: Browser login may outlive a turn, but not a translation job.
+	if ctx.Value(requestBoundAuthKey{}) == nil {
+		ctx = context.WithoutCancel(ctx)
+	}
+	return context.WithTimeout(ctx, 5*time.Minute)
+}
+
 // waitForInteractiveReauth blocks until interactive re-authentication for the
 // provider completes (signalled via SignalAuthComplete) or the context is
 // cancelled, then rebuilds models so the next attempt picks up fresh
 // credentials. Returns nil when the caller should retry.
 func (c *coordinator) waitForInteractiveReauth(ctx context.Context, providerID string, since uint64) error {
-	// Use a detached context with a generous timeout so the wait survives
-	// agent run cancellation. The user needs time to complete browser-based
-	// authentication.
-	waitCtx, waitCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+	waitCtx, waitCancel := interactiveAuthContext(ctx)
 	defer waitCancel()
 	slog.Info("Blocking on WaitForTokenChangeSince", "provider", providerID)
 	if waitErr := c.cfg.WaitForTokenChangeSince(waitCtx, providerID, since); waitErr != nil {

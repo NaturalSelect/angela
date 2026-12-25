@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -71,6 +72,9 @@ func (p Proxy) publicHost() (string, error) {
 
 var wssNames = idna.New(idna.MapForLookup(), idna.BidiRule(), idna.VerifyDNSLength(true))
 
+// NOTE: Browsers try IPv4 for numeric suffixes, including a bare 0x.
+var wssNumberSuffix = regexp.MustCompile(`(?:^|\.)(?:[0-9]+|0x[0-9a-f]*)\.?$`)
+
 // NOTE: Pairing links and browser headers must agree on the authority.
 func canonicalWSSHost(raw string) (string, error) {
 	invalid := errors.New("invalid public WSS host")
@@ -94,10 +98,16 @@ func canonicalWSSHost(raw string) (string, error) {
 		}
 		host = "[" + ip.String() + "]"
 	} else {
-		host, err = wssNames.ToASCII(host)
+		ascii, err := wssNames.ToASCII(host)
 		if err != nil {
 			return "", invalid
 		}
+		if wssNumberSuffix.MatchString(ascii) {
+			if ip, err := netip.ParseAddr(host); err != nil || !ip.Is4() {
+				return "", invalid
+			}
+		}
+		host = ascii
 	}
 	n, err := strconv.ParseUint(port, 10, 16)
 	if err != nil || n == 0 {

@@ -42,7 +42,17 @@ func TestRemoteLocalSharing(t *testing.T) {
 	d := NewRemote(com)
 	key := func(code rune) Action { return d.HandleMsg(tea.KeyPressMsg{Code: code}) }
 	run := func(code rune) bool {
-		d.Apply(runRemoteChange(t, key(code)))
+		t.Helper()
+		action := key(code)
+		want := "Starting sharing…"
+		if code == 's' {
+			want = "Stopping sharing…"
+			d.ShowProgress(remote.Progress{Text: "Late startup progress"})
+		}
+		scr := uv.NewScreenBuffer(85, 24)
+		d.Draw(scr, scr.Bounds())
+		require.Contains(t, ansi.Strip(scr.Render()), want)
+		d.Apply(runRemoteChange(t, action))
 		if d.current.Link != "" {
 			code, err := qrcode.New(remote.BrowserLink(d.current.Link), qrcode.Medium)
 			require.NoError(t, err)
@@ -150,7 +160,7 @@ func TestRemoteCancelDiscardsLateStartup(t *testing.T) {
 				require.Equal(t, remoteStageWaiting, d.stage)
 				scr := uv.NewScreenBuffer(85, 24)
 				d.Draw(scr, scr.Bounds())
-				require.Contains(t, ansi.Strip(scr.Render()), "Cancelling")
+				require.Contains(t, ansi.Strip(scr.Render()), "Cancelling…")
 				require.Nil(t, d.HandleMsg(esc))
 			}
 			if order == "start first" {

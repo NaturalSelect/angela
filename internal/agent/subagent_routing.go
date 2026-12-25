@@ -411,29 +411,56 @@ func (c *coordinator) eachExecutor(fn func(SessionAgent)) {
 	}
 }
 
-// rollingUpCost wraps a turn so its cost reaches the top-level session.
-//
-// Stats only count top-level sessions, and each sub-run rolls its child's cost
-// up one level as it finishes. A turn the user starts inside a child session
-// has no outer sub-run to do that, so it would vanish from the totals.
+type costWindow struct {
+	baseline float64
+	turns    int
+}
+
+// NOTE: A queued call can return while the executor is still running it.
+func (c *coordinator) beginCostWindow(ctx context.Context, id string) error {
+	c.billingMu.Lock()
+	defer c.billingMu.Unlock()
+	if window := c.billing[id]; window != nil {
+		window.turns++
+		return nil
+	}
+	sess, err := c.sessions.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if c.billing == nil {
+		c.billing = make(map[string]*costWindow)
+	}
+	c.billing[id] = &costWindow{baseline: sess.TurnCost(), turns: 1}
+	return nil
+}
+
+func (c *coordinator) endCostWindow(ctx context.Context, id string) (float64, error) {
+	c.billingMu.Lock()
+	defer c.billingMu.Unlock()
+	window := c.billing[id]
+	window.turns--
+	if window.turns > 0 {
+		return 0, nil
+	}
+	delete(c.billing, id)
+	sess, err := c.sessions.Get(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	return sess.TurnCost() - window.baseline, nil
+}
+
 func (c *coordinator) rollingUpCost(ctx context.Context, sessionID string, turn func() (*fantasy.AgentResult, error)) func() (*fantasy.AgentResult, error) {
-	return c.billedTurn(ctx, sessionID, turn, func(delta float64) error {
+	return c.billedTurn(ctx, sessionID, turn, func(ctx context.Context, delta float64) error {
 		return c.addCostToAncestors(ctx, sessionID, delta)
 	})
 }
 
-// billedTurn wraps a turn so the cost it adds to sessionID is handed to
-// bill. rollingUpCost bills every ancestor; a caller whose turn an
-// enclosing sub-run will account for further up bills only its parent.
-//
-// The baseline is read inside the returned closure — right before the
-// turn runs — so that queued turns each read the cost their predecessor
-// left. Reading it outside would let two queued turns share a baseline
-// and double-count the first one's cost.
-func (c *coordinator) billedTurn(ctx context.Context, sessionID string, turn func() (*fantasy.AgentResult, error), bill func(delta float64) error) func() (*fantasy.AgentResult, error) {
+func (c *coordinator) billedTurn(ctx context.Context, sessionID string, turn func() (*fantasy.AgentResult, error), bill func(context.Context, float64) error) func() (*fantasy.AgentResult, error) {
 	return func() (*fantasy.AgentResult, error) {
-		before, err := c.sessions.Get(ctx, sessionID)
-		if err != nil {
+		billingCtx := context.WithoutCancel(ctx)
+		if err := c.beginCostWindow(billingCtx, sessionID); err != nil {
 			slog.Warn(
 				"Failed to read the sub-session cost before the turn; the turn will not be billed to its parents",
 				"session", sessionID,
@@ -442,13 +469,13 @@ func (c *coordinator) billedTurn(ctx context.Context, sessionID string, turn fun
 			return turn()
 		}
 		result, runErr := turn()
-		after, err := c.sessions.Get(ctx, sessionID)
+		delta, err := c.endCostWindow(billingCtx, sessionID)
 		if err != nil {
 			slog.Warn("Failed to read the sub-session cost after the turn", "session", sessionID, "error", err)
 			return result, runErr
 		}
-		if delta := after.TurnCost() - before.TurnCost(); delta > 0 {
-			if err := bill(delta); err != nil {
+		if delta > 0 {
+			if err := bill(billingCtx, delta); err != nil {
 				slog.Warn("Failed to roll the sub-session cost up to its parents", "session", sessionID, "error", err)
 			}
 		}
@@ -456,16 +483,10 @@ func (c *coordinator) billedTurn(ctx context.Context, sessionID string, turn fun
 	}
 }
 
-// addCostToAncestors adds delta to every session above sessionID.
-//
-// Walking the whole chain is only correct for a cost no sub-run will account
-// for. A finishing sub-run rolls up exactly one level, and nested runs close
-// the chain by each doing so in turn; adding a full walk there would double
-// count every level above the first.
-//
-// Each level is added independently through AddCost, because sibling
-// sub-sessions reach a shared ancestor concurrently.
+// NOTE: Adding a charge and choosing its owner must not straddle a snapshot.
 func (c *coordinator) addCostToAncestors(ctx context.Context, sessionID string, delta float64) error {
+	c.billingMu.Lock()
+	defer c.billingMu.Unlock()
 	for {
 		sess, err := c.sessions.Get(ctx, sessionID)
 		if err != nil {
@@ -476,6 +497,9 @@ func (c *coordinator) addCostToAncestors(ctx context.Context, sessionID string, 
 		}
 		if err := c.sessions.AddCost(ctx, sess.ParentSessionID, delta); err != nil {
 			return fmt.Errorf("add cost to parent session %q: %w", sess.ParentSessionID, err)
+		}
+		if c.billing[sess.ParentSessionID] != nil {
+			return nil
 		}
 		sessionID = sess.ParentSessionID
 	}

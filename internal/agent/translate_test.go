@@ -240,6 +240,87 @@ func TestTranslationPromptCacheKey(t *testing.T) {
 	require.Nil(t, translationOptions(config.ProviderConfig{Type: anthropic.Name}, model, "session-translate"))
 }
 
+func TestTranslationRequestSettings(t *testing.T) {
+	t.Parallel()
+	for _, structured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("structured=%t", structured), func(t *testing.T) {
+			t.Parallel()
+			c, _ := translationCoordinator(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.False(t, gjson.GetBytes(body, "max_tokens").Exists())
+				assert.False(t, gjson.GetBytes(body, "max_completion_tokens").Exists())
+				assert.Equal(t, 0.27, gjson.GetBytes(body, "temperature").Float())
+				assert.Equal(t, 0.82, gjson.GetBytes(body, "top_p").Float())
+				assert.Equal(t, 0.12, gjson.GetBytes(body, "frequency_penalty").Float())
+				assert.Equal(t, 0.34, gjson.GetBytes(body, "presence_penalty").Float())
+				if structured {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"translation","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, `{"translations":["Hello"]}`)
+					return
+				}
+				writeTitleCompletion(w, "Hello", 1, 1)
+			}))
+			defer server.Close()
+			cfg := c.cfg.Config()
+			provider, ok := cfg.Providers.Get("mock")
+			require.True(t, ok)
+			provider.Type = openaicompat.Name
+			provider.BaseURL = server.URL + "/v1"
+			custom := config.ProviderModel{Model: catwalk.Model{ID: "custom"}}
+			custom.Options.FrequencyPenalty = new(0.12)
+			custom.Variants = map[string]config.SelectedModelOverride{
+				"precise": {Temperature: new(0.6), TopP: new(0.82), PresencePenalty: new(0.34)},
+			}
+			provider.Models = append(provider.Models, custom)
+			cfg.Providers.Set("mock", provider)
+			cfg.Slots[config.SlotChore] = config.SlotDefinition{Provider: "mock", Model: custom.ID, Variant: variantPick("precise")}
+			agent := cfg.Agents[config.AgentTranslate]
+			agent.Temperature = new(0.27)
+			cfg.Agents[config.AgentTranslate] = agent
+			tr, _ := c.newTranslator()
+			if structured {
+				got, err := tr.translateTexts(t.Context(), translationRequest{}, []string{"你好"})
+				require.NoError(t, err)
+				require.Equal(t, []string{"Hello"}, got)
+			} else {
+				got, err := tr.translateText(t.Context(), translationRequest{}, "你好")
+				require.NoError(t, err)
+				require.Equal(t, "Hello", got)
+			}
+		})
+	}
+}
+
+func TestTranslationRejectsIncompleteResponses(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{"content_filter", "insufficient_system_resource"} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				if gjson.GetBytes(body, "stream").Bool() {
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprintf(w, `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"partial"},"finish_reason":%q}]}`+"\n\ndata: [DONE]\n\n", reason)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":%q}]}`, `{"translations":["partial"]}`, reason)
+			}))
+			defer server.Close()
+			tr := testTranslator(t, server.URL)
+			text, err := tr.translateText(t.Context(), translationRequest{}, "Original prompt")
+			assert.Error(t, err)
+			assert.Empty(t, text)
+			fields, err := tr.translateTexts(t.Context(), translationRequest{}, []string{"Original prompt"})
+			assert.Error(t, err)
+			assert.Empty(t, fields)
+		})
+	}
+}
+
 func TestTranslationRefreshesChoreProvider(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
@@ -837,6 +918,39 @@ func TestTranslationFailureAfterUndoIsSilent(t *testing.T) {
 	c.translateReply(reply)
 	require.NoError(t, c.WaitForTranslations(ctx, id))
 	require.Empty(t, events)
+}
+
+func TestTranslationShutdownCancelsInteractiveAuth(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	broker := pubsub.NewBroker[notify.Notification]()
+	defer broker.Shutdown()
+	c.notify = broker
+	events := broker.Subscribe(t.Context())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"error":{"message":"expired","type":"auth"}}`)
+	}))
+	defer server.Close()
+	provider, ok := c.cfg.Config().Providers.Get("mock")
+	require.True(t, ok)
+	provider.BaseURL = server.URL + "/v1"
+	provider.AWSAuthRefresh = "echo https://login.example.org; sleep 15; exit 1"
+	c.cfg.Config().Providers.Set("mock", provider)
+	reply, err := c.messages.Create(t.Context(), id, message.CreateMessageParams{Role: message.Assistant, Parts: []message.ContentPart{message.TextContent{Text: "answer"}}})
+	require.NoError(t, err)
+	c.translateReply(reply)
+	require.Equal(t, notify.TypeAWSSSOAuth, recvNotification(t, events).Type)
+	require.NotEmpty(t, recvNotification(t, events).AWSSOURL)
+	stopped := make(chan struct{})
+	go func() {
+		c.CancelAll()
+		close(stopped)
+	}()
+	require.Equal(t, notify.TypeAWSSSOAuthResult, recvNotification(t, events).Type)
+	awaitScheduling(t, stopped)
+	require.Empty(t, c.translations.snapshot(id))
 }
 
 func TestTranslationReplyQueueOutlivesTurn(t *testing.T) {

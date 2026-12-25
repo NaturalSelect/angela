@@ -17,6 +17,15 @@ import (
 	tea "charm.land/bubbletea/v2"
 	fang "charm.land/fang/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/exp/charmtone"
+	xstrings "github.com/charmbracelet/x/exp/strings"
+	"github.com/charmbracelet/x/term"
+	"github.com/pkg/browser"
+	"github.com/spf13/cobra"
+
 	"github.com/NaturalSelect/angela/internal/app"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/containermcp"
@@ -35,14 +44,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/NaturalSelect/angela/internal/version"
 	"github.com/NaturalSelect/angela/internal/workspace"
-	"github.com/charmbracelet/colorprofile"
-	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/exp/charmtone"
-	xstrings "github.com/charmbracelet/x/exp/strings"
-	"github.com/charmbracelet/x/term"
-	"github.com/pkg/browser"
-	"github.com/spf13/cobra"
 )
 
 func init() {
@@ -633,7 +634,7 @@ func shouldEnableMetrics(cfg *config.Config) bool {
 
 func MaybePrependStdin(prompt string) (string, error) {
 	input, err := readRunStdin()
-	if input == nil || err != nil {
+	if err != nil {
 		return prompt, err
 	}
 	combined, _ := runPrompt(prompt, input, false)

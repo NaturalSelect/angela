@@ -371,8 +371,7 @@ func (c *coordinator) runBackgroundBranch(ctx context.Context, cancel context.Ca
 func (c *coordinator) runBackgroundAgent(ctx context.Context, cancel context.CancelFunc, sess session.Session, params subAgentParams, info backgroundAgentInfo) {
 	defer cancel()
 
-	outcome := c.executeSubAgent(ctx, sess, params)
-	c.rollUpIdleParentCost(ctx, sess.ID, params.SessionID)
+	outcome := c.executeSubAgent(ctx, sess, params, true)
 	status := classifyBackgroundOutcome(ctx, outcome)
 	c.subSessions.end(sess.ID, tools.SubSessionStatusOf(status))
 	c.announceBackgroundAgentEnd(params, info, status, outcome)
@@ -393,34 +392,6 @@ func (c *coordinator) announceBackgroundAgentEnd(params subAgentParams, info bac
 	// closed session, such as a branch that has ended, takes neither.
 	if c.notices.Post(params.SessionID, tools.RenderBackgroundAgentNotice(notice)) {
 		c.wakeForNotices(params.SessionID)
-	}
-}
-
-// rollUpIdleParentCost carries a finished background agent's cost above its
-// parent. executeSubAgent has already added it to the parent, and a parent
-// that is itself a sub-session, such as a branch, rolls its own turn's cost
-// up to the top-level session when that turn ends. An agent that finishes
-// while the parent is idle falls outside any such turn, so without this the
-// top-level totals would miss it. A top-level parent has no ancestors and is
-// left alone.
-//
-// NOTE: The busy check and the parent's cost window are not atomic, so a
-// turn that starts or ends right here can bill the cost twice or not at all.
-// The window is narrow and the figure small, so no lock is taken for it.
-func (c *coordinator) rollUpIdleParentCost(ctx context.Context, childSessionID, parentSessionID string) {
-	if c.IsSessionBusy(parentSessionID) {
-		return
-	}
-	// The agent may have been stopped, which cancels ctx, but the cost it
-	// ran up is still owed.
-	ctx = context.WithoutCancel(ctx)
-	child, err := c.sessions.Get(ctx, childSessionID)
-	if err != nil {
-		slog.Warn("Failed to read a background agent's cost", "session", childSessionID, "error", err)
-		return
-	}
-	if err := c.addCostToAncestors(ctx, parentSessionID, child.TurnCost()); err != nil {
-		slog.Warn("Failed to roll a background agent's cost up", "session", childSessionID, "error", err)
 	}
 }
 

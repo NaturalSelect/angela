@@ -7,20 +7,24 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
-	"github.com/NaturalSelect/angela/internal/question"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+
+	"github.com/NaturalSelect/angela/internal/question"
 )
 
-type testQuestionTranslator struct{}
+type testQuestionTranslator struct {
+	questions []question.Question
+	answers   []question.Answer
+}
 
-func (testQuestionTranslator) TranslateQuestions(_ context.Context, req question.Request) (question.Request, bool) {
-	req.Questions = []question.Question{{Type: question.TypeFreeText, Text: "为什么？", Description: "请说明"}}
+func (tr testQuestionTranslator) TranslateQuestions(_ context.Context, req question.Request) (question.Request, bool) {
+	req.Questions = tr.questions
 	return req, true
 }
 
-func (testQuestionTranslator) TranslateAnswers(context.Context, string, []question.Answer) ([]question.Answer, bool) {
-	return []question.Answer{{FillInText: "reason"}}, true
+func (tr testQuestionTranslator) TranslateAnswers(context.Context, string, []question.Answer) ([]question.Answer, bool) {
+	return tr.answers, true
 }
 
 func TestQuestionTranslationSeparatesDisplayFromModel(t *testing.T) {
@@ -30,13 +34,72 @@ func TestQuestionTranslationSeparatesDisplayFromModel(t *testing.T) {
 		require.Equal(t, "为什么？", req.Questions[0].Text)
 		return []question.Answer{{FillInText: "原因"}}, nil
 	})
-	tool := NewQuestionTool(svc, func() QuestionTranslator { return testQuestionTranslator{} })
+	tr := testQuestionTranslator{
+		questions: []question.Question{{Type: question.TypeFreeText, Text: "为什么？", Description: "请说明"}},
+		answers:   []question.Answer{{FillInText: "reason"}},
+	}
+	tool := NewQuestionTool(svc, func() QuestionTranslator { return tr })
 	resp, err := tool.Run(t.Context(), fantasy.ToolCall{Input: `{"questions":[{"type":"free_text","question":"Why?","description":"Explain"}]}`})
 	require.NoError(t, err)
 	require.Equal(t, "Q1: Why?\nUser provided: reason", resp.Content)
 	var meta QuestionResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
 	require.Equal(t, "Q1: 为什么？\nUser provided: 原因", meta.Display)
+}
+
+func TestQuestionTranslationDisplaysChoiceLabelsOnlyInMetadata(t *testing.T) {
+	t.Parallel()
+	call := fantasy.ToolCall{Input: `{"questions":[
+		{"type":"single_choice","question":"Mode?","description":"Pick one","choices":[{"id":"other","label":"Manual"},{"id":"pick_id","label":"Automatic"}]},
+		{"type":"multi_choice","question":"Goals?","description":"Pick several","choices":[{"id":"pick_id","label":"Speed"},{"id":"test_id","label":"Build & test"}]}
+	]}`}
+	answers := []question.Answer{
+		{SelectedIDs: []string{"pick_id"}, Notes: map[string]string{"pick_id": "首选"}},
+		{SelectedIDs: []string{"test_id", "pick_id", "unknown"}, FillInText: "其他"},
+	}
+	tr := testQuestionTranslator{
+		questions: []question.Question{
+			{Type: question.TypeSingleChoice, Text: "模式？", Choices: []question.Choice{{ID: "other", Label: "手动"}, {ID: "pick_id", Label: "自动"}}},
+			{Type: question.TypeMultiChoice, Text: "目标？", Choices: []question.Choice{{ID: "pick_id", Label: "速度"}, {ID: "test_id", Label: "构建 & 测试"}}},
+		},
+		answers: []question.Answer{
+			{SelectedIDs: answers[0].SelectedIDs, Notes: map[string]string{"pick_id": "preferred"}},
+			{SelectedIDs: answers[1].SelectedIDs, FillInText: "other"},
+		},
+	}
+	svc := NewMockQuestionService(gomock.NewController(t))
+	svc.EXPECT().Ask(gomock.Any(), gomock.Any()).Return(answers, nil).Times(2)
+	tool := NewQuestionTool(svc, func() QuestionTranslator { return tr })
+	resp, err := tool.Run(t.Context(), call)
+	require.NoError(t, err)
+	require.Equal(t, `Q1: Mode?
+User selected: ["pick_id"]
+
+Notes:
+- [pick_id]: preferred
+
+Q2: Goals?
+User selected: ["test_id","pick_id","unknown"]
+User provided: other`, resp.Content)
+	var meta QuestionResponseMetadata
+	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+	require.Equal(t, `Q1: 模式？
+User selected: 自动
+
+Notes:
+- [自动]: 首选
+
+Q2: 目标？
+User selected: 构建 & 测试, 速度, unknown
+User provided: 其他`, meta.Display)
+
+	plain, err := NewQuestionTool(svc, nil).Run(t.Context(), call)
+	require.NoError(t, err)
+	require.Empty(t, plain.Metadata)
+	require.Contains(t, plain.Content, `User selected: ["pick_id"]`)
+	require.Contains(t, plain.Content, "- [pick_id]: 首选")
+	require.Contains(t, plain.Content, `User selected: ["test_id","pick_id","unknown"]`)
+	require.Contains(t, plain.Content, "User provided: 其他")
 }
 
 func TestQuestionParamsUnmarshalJSON_NativeArray(t *testing.T) {
@@ -85,7 +148,7 @@ func TestFormatAnswer_MultiChoiceWithFillIn(t *testing.T) {
 		SelectedIDs: []string{"speed", "readability"},
 		FillInText:  "maintainability",
 	}
-	resp, err := formatAnswer(&answer, question.TypeMultiChoice)
+	resp, err := formatAnswer(&answer, nil)
 	require.NoError(t, err)
 	require.Contains(t, resp.Content, `User selected: ["speed","readability"]`)
 	require.Contains(t, resp.Content, "User provided: maintainability")
@@ -93,7 +156,7 @@ func TestFormatAnswer_MultiChoiceWithFillIn(t *testing.T) {
 
 func TestFormatAnswer_SelectionsOnly(t *testing.T) {
 	answer := question.Answer{SelectedIDs: []string{"gardening"}}
-	resp, err := formatAnswer(&answer, question.TypeSingleChoice)
+	resp, err := formatAnswer(&answer, nil)
 	require.NoError(t, err)
 	require.Contains(t, resp.Content, `User selected: ["gardening"]`)
 	require.NotContains(t, resp.Content, "User provided")
@@ -101,7 +164,7 @@ func TestFormatAnswer_SelectionsOnly(t *testing.T) {
 
 func TestFormatAnswer_Skipped(t *testing.T) {
 	answer := question.Answer{}
-	resp, err := formatAnswer(&answer, question.TypeFreeText)
+	resp, err := formatAnswer(&answer, nil)
 	require.NoError(t, err)
 	require.Equal(t, "User skipped this question", resp.Content)
 }
@@ -156,7 +219,7 @@ func TestFormatAnswer_Yes(t *testing.T) {
 
 	yes := true
 	answer := question.Answer{Yes: &yes}
-	resp, err := formatAnswer(&answer, question.TypeYesNo)
+	resp, err := formatAnswer(&answer, nil)
 	require.NoError(t, err)
 	require.Equal(t, "User answered: yes", resp.Content)
 }
@@ -166,7 +229,7 @@ func TestFormatAnswer_No(t *testing.T) {
 
 	no := false
 	answer := question.Answer{Yes: &no}
-	resp, err := formatAnswer(&answer, question.TypeYesNo)
+	resp, err := formatAnswer(&answer, nil)
 	require.NoError(t, err)
 	require.Equal(t, "User answered: no", resp.Content)
 }
@@ -185,7 +248,7 @@ func TestFormatAnswer_WithNotes(t *testing.T) {
 			"context":   "extra detail",
 		},
 	}
-	resp, err := formatAnswer(&answer, question.TypeFreeText)
+	resp, err := formatAnswer(&answer, nil)
 	require.NoError(t, err)
 	require.Contains(t, resp.Content, "User provided: because")
 	require.Contains(t, resp.Content, "Notes:")
@@ -208,7 +271,7 @@ func TestFormatAnswers_MultipleQuestions(t *testing.T) {
 		{FillInText: "done"},
 	}
 
-	resp, err := formatAnswers(answers, questions)
+	resp, err := formatAnswers(answers, questions, false)
 	require.NoError(t, err)
 	require.Contains(t, resp.Content, "Q1: First?")
 	require.Contains(t, resp.Content, "User answered: yes")

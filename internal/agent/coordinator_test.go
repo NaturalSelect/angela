@@ -15,6 +15,10 @@ import (
 	"charm.land/fantasy/providers/bedrock"
 	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openaicompat"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
@@ -22,9 +26,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/toolnames"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 // mockSessionAgent pairs a gomock MockSessionAgent with the mutable state
@@ -590,7 +591,7 @@ func TestUpdateParentSessionCost(t *testing.T) {
 		child, err := env.sessions.CreateTaskSession(t.Context(), "tool-1", parent.ID, "Child")
 		require.NoError(t, err)
 
-		// Set child cost.
+		require.NoError(t, coord.beginCostWindow(t.Context(), child.ID))
 		child.Cost = 0.10
 		_, err = env.sessions.Save(t.Context(), child)
 		require.NoError(t, err)
@@ -614,12 +615,14 @@ func TestUpdateParentSessionCost(t *testing.T) {
 
 		child1, err := env.sessions.CreateTaskSession(t.Context(), "tool-1", parent.ID, "Child1")
 		require.NoError(t, err)
+		require.NoError(t, coord.beginCostWindow(t.Context(), child1.ID))
 		child1.Cost = 0.05
 		_, err = env.sessions.Save(t.Context(), child1)
 		require.NoError(t, err)
 
 		child2, err := env.sessions.CreateTaskSession(t.Context(), "tool-2", parent.ID, "Child2")
 		require.NoError(t, err)
+		require.NoError(t, coord.beginCostWindow(t.Context(), child2.ID))
 		child2.Cost = 0.03
 		_, err = env.sessions.Save(t.Context(), child2)
 		require.NoError(t, err)
@@ -643,7 +646,11 @@ func TestUpdateParentSessionCost(t *testing.T) {
 		parent, err := env.sessions.Create(t.Context(), "Parent")
 		require.NoError(t, err)
 
-		err = coord.updateParentSessionCost(t.Context(), "non-existent", parent.ID)
+		child, err := env.sessions.CreateTaskSession(t.Context(), "tool-1", parent.ID, "Child")
+		require.NoError(t, err)
+		require.NoError(t, coord.beginCostWindow(t.Context(), child.ID))
+		require.NoError(t, env.sessions.Delete(t.Context(), child.ID))
+		err = coord.updateParentSessionCost(t.Context(), child.ID, parent.ID)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "get child session")
 	})
@@ -659,6 +666,8 @@ func TestUpdateParentSessionCost(t *testing.T) {
 		child, err := env.sessions.CreateTaskSession(t.Context(), "tool-1", parent.ID, "Child")
 		require.NoError(t, err)
 
+		require.NoError(t, coord.beginCostWindow(t.Context(), child.ID))
+		require.NoError(t, env.sessions.AddCost(t.Context(), child.ID, 0.01))
 		err = coord.updateParentSessionCost(t.Context(), child.ID, "non-existent")
 		require.Error(t, err)
 		require.ErrorIs(t, err, session.ErrSessionNotFound)
@@ -675,6 +684,7 @@ func TestUpdateParentSessionCost(t *testing.T) {
 		child, err := env.sessions.CreateTaskSession(t.Context(), "tool-1", parent.ID, "Child")
 		require.NoError(t, err)
 
+		require.NoError(t, coord.beginCostWindow(t.Context(), child.ID))
 		err = coord.updateParentSessionCost(t.Context(), child.ID, parent.ID)
 		require.NoError(t, err)
 

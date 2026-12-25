@@ -153,10 +153,7 @@ type ConfigStore struct {
 	trackedConfigPaths []string                // unique, normalized config file paths
 	snapshots          map[string]fileSnapshot // path -> snapshot at last capture
 
-	// configMu guards the config pointer, maskingMode and the translation
-	// override against concurrent reads and writes. The Config is treated
-	// as immutable once published, since both reloads and typed mutators
-	// build a fresh Config rather than mutating the live one.
+	// NOTE: The lock guards runtime overrides and swaps of immutable configs.
 	configMu    sync.RWMutex
 	maskingMode DataMaskingMode
 

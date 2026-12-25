@@ -11,12 +11,16 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	"github.com/NaturalSelect/angela/internal/agent"
 	agenttools "github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
+	"github.com/NaturalSelect/angela/internal/imagegen"
 	"github.com/NaturalSelect/angela/internal/images"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
@@ -29,8 +33,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 	"github.com/NaturalSelect/angela/internal/workspace"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 // commandsPassThroughDialog stands in for the commands dialog: like
@@ -1608,6 +1610,115 @@ func TestHandleDialogMsg_ActionSelectAgentModelTarget(t *testing.T) {
 		require.False(t, m.dialog.ContainsDialog(dialog.AgentModelAgentsID))
 		require.False(t, m.dialog.ContainsDialog(dialog.AgentModelModelsID))
 	})
+}
+
+func TestAgentModelPickerSelection(t *testing.T) {
+	t.Parallel()
+
+	inherited := config.ModelSelection{Inherited: true}
+	main := config.ModelSelection{Slot: config.SlotMain}
+	image := config.ModelSelection{Slot: "custom"}
+	plain := config.ModelSelection{Provider: "acme", Model: "plain"}
+	for _, tc := range []struct {
+		name       string
+		agentID    string
+		configured config.ModelSelection
+		pick       config.ModelSelection
+		wantModel  string
+		inherit    bool
+	}{
+		{"configured inheritance", "reviewer", inherited, config.ModelSelection{}, "fancy", true},
+		{"tree inheritance", "reviewer", main, inherited, "fancy", true},
+		{"unavailable pick", "reviewer", inherited, config.ModelSelection{Provider: "acme", Model: "gone"}, "fancy", true},
+		{"concrete tree pick", "reviewer", inherited, plain, "plain", false},
+		{"session override stays local", config.AgentCoder, main, config.ModelSelection{}, "plain", false},
+		{"image inheritance", config.AgentImage, image, inherited, imagegen.DefaultModel, true},
+		{"missing image slot", config.AgentImage, config.ModelSelection{Slot: config.SlotImage}, config.ModelSelection{}, imagegen.DefaultModel, true},
+		{"configured image slot", config.AgentImage, image, config.ModelSelection{}, "custom-image", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := agentModelTestConfig()
+			cfg.Agents[config.AgentCoder] = config.Agent{ID: config.AgentCoder, Model: main}
+			cfg.Agents[tc.agentID] = config.Agent{ID: tc.agentID, Model: tc.configured}
+			if tc.agentID == config.AgentImage {
+				cfg.Slots[image.Slot] = config.SlotDefinition{Provider: "acme", Model: "custom-image"}
+				provider, _ := cfg.Providers.Get("acme")
+				provider.Models = append(provider.Models, config.ProviderModel{Model: catwalk.Model{ID: "custom-image", Name: "Custom image"}})
+				cfg.Providers.Set("acme", provider)
+			}
+			ws := NewMockWorkspace(gomock.NewController(t))
+			ws.EXPECT().Config().Return(cfg).AnyTimes()
+			m := newHandleDialogUI(t, ws)
+			warmCaches(m, false)
+			m.agentActive = workspace.ActiveAgent{
+				AgentID:      config.AgentCoder,
+				ModelCfg:     config.SelectedModel{Provider: "acme", Model: "fancy"},
+				SessionModel: config.ModelSelection{Provider: "acme", Model: "fancy"},
+			}
+			if !tc.pick.IsZero() {
+				m.agentActive.AgentPicks = map[string]config.ModelSelection{tc.agentID: tc.pick}
+			}
+			target, ok := agentModelDialogTarget(cfg, tc.agentID, m.activeAgent())
+			require.True(t, ok)
+			require.Equal(t, tc.wantModel, target.Model.Model)
+			if tc.agentID == config.AgentImage && tc.inherit {
+				require.Equal(t, "openai", target.Model.Provider)
+			}
+
+			m.handleSelectAgentModelTarget(dialog.ActionSelectAgentModelTarget{AgentID: tc.agentID})
+			picker := m.dialog.Dialog(dialog.AgentModelModelsID).(*dialog.Models)
+			checkEnter := func() {
+				t.Helper()
+				action := picker.HandleMsg(keyMsg("enter"))
+				if tc.inherit {
+					require.Equal(t, dialog.ActionSelectInheritedModel{AgentID: tc.agentID}, action)
+					return
+				}
+				picked, ok := action.(dialog.ActionSelectAgentModel)
+				require.True(t, ok)
+				require.Equal(t, tc.agentID, picked.AgentID)
+				require.Equal(t, tc.wantModel, picked.Model.Model)
+			}
+			checkEnter()
+			picker.SetProviders([]catwalk.Provider{{ID: "acme", Models: []catwalk.Model{{ID: "fancy"}, {ID: "plain"}}}})
+			checkEnter()
+		})
+	}
+}
+
+func TestAgentModelPickerCatalog(t *testing.T) {
+	t.Parallel()
+
+	cfg := agentModelTestConfig()
+	cfg.Options = &config.Options{DisableDefaultProviders: true}
+	ws := NewMockWorkspace(gomock.NewController(t))
+	ws.EXPECT().WorkingDir().Return("").AnyTimes()
+	reads := 0
+	ws.EXPECT().Config().DoAndReturn(func() *config.Config {
+		reads++
+		return cfg
+	}).AnyTimes()
+	m := newBusyUIWithWorkspace(ws)
+	warmCaches(m, false)
+	reads = 0
+	load := m.handleSelectAgentModelTarget(dialog.ActionSelectAgentModelTarget{AgentID: "reviewer"})
+	require.NotNil(t, load)
+	require.Equal(t, 3, reads, "one config read each for target resolution, initial list and catalog request")
+	m.dialog.Update(tea.PasteMsg{Content: "extra"})
+	require.Nil(t, m.dialog.Update(keyMsg("enter")))
+
+	cfg.Providers.Set("extra", config.ProviderConfig{ID: "extra", Models: []config.ProviderModel{
+		{Model: catwalk.Model{ID: "extra", Name: "Extra"}},
+	}})
+	cover := commandsPassThroughDialog{}
+	m.dialog.OpenDialog(cover)
+	m.Update(load())
+	m.dialog.CloseDialog(cover.ID())
+	picked, ok := m.dialog.Update(keyMsg("enter")).(dialog.ActionSelectAgentModel)
+	require.True(t, ok)
+	require.Equal(t, "reviewer", picked.AgentID)
+	require.Equal(t, "extra", picked.Model.Model)
 }
 
 func TestHandleDialogMsg_SelectInheritedModel(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 )
 
 type ModelSelection struct {
-	Slot SlotName `json:"slot,omitempty" yaml:"slot,omitempty" jsonschema:"minLength=1,description=Named model configuration"`
+	Slot SlotName `json:"slot,omitempty" yaml:"slot,omitempty" jsonschema:"description=Named model configuration. An empty string is treated as omitted."`
 	// NOTE: Only session and tree picks persist concrete model IDs.
 	Provider  string `json:"provider,omitempty" yaml:"-" jsonschema:"-"`
 	Model     string `json:"model,omitempty" yaml:"-" jsonschema:"-"`
@@ -64,13 +64,17 @@ func (s ModelSelection) validateAgentConfig() error {
 		return errInlineAgentModel
 	}
 	if s.Slot != "" && s.Inherited {
-		return errors.New("model must specify at most one of slot or inherited")
+		return errors.New("model must specify at most one source: a non-empty slot or inherited: true")
 	}
 	return nil
 }
 
 func (ModelSelection) JSONSchemaExtend(schema *jsonschema.Schema) {
-	schema.Not = &jsonschema.Schema{Required: []string{"slot", "inherited"}}
+	// NOTE: An empty slot or false inheritance does not select a source.
+	conflict := jsonschema.NewProperties()
+	conflict.Set("slot", &jsonschema.Schema{MinLength: new(uint64(1))})
+	conflict.Set("inherited", &jsonschema.Schema{Const: true})
+	schema.Not = &jsonschema.Schema{Required: []string{"slot", "inherited"}, Properties: conflict}
 }
 
 func (s ModelSelection) applyVariant(model SelectedModel) SelectedModel {

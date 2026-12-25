@@ -9,10 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NaturalSelect/angela/internal/db"
-	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/db"
+	"github.com/NaturalSelect/angela/internal/pubsub"
 )
 
 // slowUpdateQuerier wraps a [db.Querier] and forces UpdateMessage to
@@ -24,12 +25,12 @@ type slowUpdateQuerier struct {
 	startOnce sync.Once
 }
 
-func (s *slowUpdateQuerier) UpdateMessage(ctx context.Context, arg db.UpdateMessageParams) error {
+func (s *slowUpdateQuerier) UpdateMessage(ctx context.Context, arg db.UpdateMessageParams) (sql.NullString, error) {
 	s.startOnce.Do(func() { close(s.started) })
 	select {
 	case <-s.release:
 	case <-ctx.Done():
-		return ctx.Err()
+		return sql.NullString{}, ctx.Err()
 	}
 	return s.Querier.UpdateMessage(ctx, arg)
 }
@@ -255,6 +256,79 @@ func TestTranslationRoundTripAndFork(t *testing.T) {
 	require.Equal(t, reply.Translation, forked[1].Translation)
 }
 
+func requireReleasedMessage(t *testing.T, svc Service, id string) {
+	t.Helper()
+	s := svc.(*service)
+	s.mu.Lock()
+	_, retained := s.pending[id]
+	s.mu.Unlock()
+	require.False(t, retained, "finished message %s still pending", id)
+}
+
+func TestSetTranslationReleasesFinishedForkCopy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	svc, src, dst := forkFixture(t)
+	reply, err := svc.Create(ctx, src, CreateMessageParams{
+		Role: Assistant,
+		Parts: []ContentPart{
+			TextContent{Text: "Checking"},
+			ToolCall{ID: "call", Name: "read", Finished: true},
+			Finish{Reason: FinishReasonToolUse},
+		},
+	})
+	require.NoError(t, err)
+	cut, err := svc.Create(ctx, src, CreateMessageParams{Role: User})
+	require.NoError(t, err)
+	copies, err := svc.ForkSession(ctx, src, dst, "", cut.ID)
+	require.NoError(t, err)
+	id := copies[reply.ID]
+	require.NoError(t, svc.SetTranslation(ctx, id, "检查中"))
+	stored, err := svc.Get(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, reply.Parts, stored.Parts)
+	require.Equal(t, "检查中", stored.Translation)
+	requireReleasedMessage(t, svc, id)
+}
+
+func TestSetTranslationSurvivesLateStreamAndToolUpdates(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	svc, id := newTestService(t, WithDebounce(time.Hour))
+	stream, err := svc.Create(ctx, id, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+	stream.AppendContent("Checking")
+	finished := stream.Clone()
+	finished.AddToolCall(ToolCall{ID: "call", Name: "read", Finished: true})
+	finished.AddFinish(FinishReasonToolUse, "", "")
+	require.NoError(t, svc.Update(ctx, finished))
+	require.NoError(t, svc.SetTranslation(ctx, finished.ID, "旧译文"))
+	stale, err := svc.Get(ctx, finished.ID)
+	require.NoError(t, err)
+	sub := svc.Subscribe(ctx)
+	require.NoError(t, svc.SetTranslation(ctx, finished.ID, "检查中"))
+	require.NoError(t, svc.Update(ctx, stream))
+	require.NoError(t, svc.Flush(ctx, stream.ID))
+	stale.AddToolResult(ToolResult{ToolCallID: "call", Content: "done"})
+	require.NoError(t, svc.Update(ctx, stale))
+	stored, err := svc.Get(ctx, finished.ID)
+	require.NoError(t, err)
+	require.Equal(t, stale.Parts, stored.Parts)
+	require.Equal(t, "检查中", stored.Translation)
+	types := []pubsub.EventType{TranslationEvent, pubsub.UpdatedEvent, pubsub.UpdatedEvent}
+	for i, want := range []Message{finished, stream, stale} {
+		select {
+		case ev := <-sub:
+			require.Equal(t, types[i], ev.Type)
+			require.Equal(t, want.Parts, ev.Payload.Parts)
+			require.Equal(t, "检查中", ev.Payload.Translation)
+		case <-time.After(time.Second):
+			t.Fatalf("missing update %d", i)
+		}
+	}
+	requireReleasedMessage(t, svc, finished.ID)
+}
+
 func TestSetTranslationDrainsPendingContentAndPublishes(t *testing.T) {
 	t.Parallel()
 
@@ -316,10 +390,7 @@ func TestTranslatedPromptReleasesAttachments(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, prompt.Parts, stored.Parts)
 	require.Equal(t, prompt.Translation, stored.Translation)
-	s.mu.Lock()
-	_, retained := s.pending[prompt.ID]
-	s.mu.Unlock()
-	require.False(t, retained)
+	requireReleasedMessage(t, s, prompt.ID)
 }
 
 func TestFailedTranslationDoesNotLeakIntoRetriedPrompt(t *testing.T) {
@@ -362,6 +433,38 @@ func (s *slowTranslationQuerier) SetMessageTranslation(ctx context.Context, arg 
 		return db.Message{}, ctx.Err()
 	}
 	return s.Querier.SetMessageTranslation(ctx, arg)
+}
+
+func TestSetTranslationKeepsConcurrentDeltaOnFinishedMessage(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	q := &slowTranslationQuerier{started: make(chan struct{}), release: make(chan struct{})}
+	svc, id := newTestService(t, WithDebounce(time.Hour), func(s *service) {
+		q.Querier = s.q
+		s.q = q
+	})
+	reply, err := svc.Create(ctx, id, CreateMessageParams{
+		Role: Assistant, Parts: []ContentPart{TextContent{Text: "Hello"}, Finish{Reason: FinishReasonEndTurn}},
+	})
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { done <- svc.SetTranslation(ctx, reply.ID, "你好") }()
+	select {
+	case <-q.started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	delta := reply.Clone()
+	delta.Parts = []ContentPart{TextContent{Text: "Hello!"}}
+	require.NoError(t, svc.Update(ctx, delta))
+	close(q.release)
+	require.NoError(t, <-done)
+	require.NoError(t, svc.Flush(ctx, reply.ID))
+	stored, err := svc.Get(ctx, reply.ID)
+	require.NoError(t, err)
+	require.Equal(t, delta.Parts, stored.Parts)
+	require.Equal(t, "你好", stored.Translation)
 }
 
 func TestSetTranslationSerializesWithFlushAndUpdate(t *testing.T) {

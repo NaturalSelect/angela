@@ -11,9 +11,10 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
-	"github.com/charmbracelet/x/ansi"
 )
 
 const NewSessionTitle = "New Session"
@@ -161,6 +162,10 @@ func (c *coordinator) generateSessionTitle(ctx context.Context, sessionID, userP
 
 // NOTE: Only the final check and write need to exclude manual renames.
 func (c *coordinator) saveAutomaticTitle(ctx context.Context, sessionID string, title *sessionTitle) error {
+	// NOTE: A title can finish after the turn that requested it.
+	if title != nil && title.cost != 0 {
+		defer c.trackCost(ctx, sessionID, "")()
+	}
 	if initial, guarded := ctx.Value(initialTitleKey{}).(string); guarded {
 		unlock, ok := c.LockSession(ctx, sessionID)
 		if !ok {
@@ -238,6 +243,7 @@ func (c *coordinator) saveRegeneratedTitle(ctx context.Context, sessionID string
 	if title.cost == 0 {
 		return nil
 	}
+	defer c.trackCost(ctx, sessionID, "")()
 	if err := c.sessions.AddCost(ctx, sessionID, title.cost); err != nil {
 		return fmt.Errorf("save session title cost: %w", err)
 	}

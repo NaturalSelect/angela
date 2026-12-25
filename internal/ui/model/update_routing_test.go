@@ -1302,7 +1302,8 @@ func TestUpdate_ModelsCatalogMsg_UpdatesOpenDialog(t *testing.T) {
 	require.True(t, m.dialog.ContainsDialog(dialog.ModelsID))
 
 	require.NotPanics(t, func() {
-		m.Update(dialog.ModelsCatalogMsg{Providers: []catwalk.Provider{}})
+		target := m.dialog.Dialog(dialog.ModelsID).(*dialog.Models)
+		m.Update(dialog.ModelsCatalogMsg{Target: target, Providers: []catwalk.Provider{}})
 	})
 }
 

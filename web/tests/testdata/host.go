@@ -22,7 +22,7 @@ func main() {
 		case remote.Delivery:
 			output.Encode(value.Input)
 		}
-	}, "")
+	}, nil)
 	defer controller.Close()
 	link, err := controller.Start(context.Background(), remote.Connection{Mode: remote.Local})
 	if err != nil {

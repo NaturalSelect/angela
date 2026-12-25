@@ -426,6 +426,7 @@ func TestRunBranchAgentBillsTheOpeningTurnOnlyToItsDirectParent(t *testing.T) {
 	subID := env.sessions.CreateAgentToolSessionID("msg-0", "call-0")
 	sub, err := env.sessions.CreateTaskSession(t.Context(), subID, root.ID, "Sub-agent")
 	require.NoError(t, err)
+	require.NoError(t, c.beginCostWindow(t.Context(), sub.ID))
 	forking, err := env.messages.Create(t.Context(), sub.ID, message.CreateMessageParams{Role: message.Assistant})
 	require.NoError(t, err)
 

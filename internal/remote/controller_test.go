@@ -23,7 +23,7 @@ import (
 func startShare(t *testing.T) (*Controller, *url.URL, []byte, <-chan any) {
 	t.Helper()
 	messages := make(chan any, 16)
-	c := New(func(msg any) { messages <- msg }, t.TempDir())
+	c := New(func(msg any) { messages <- msg }, nil)
 	t.Cleanup(c.Close)
 	link, err := c.Start(context.Background(), Connection{Mode: Local})
 	require.NoError(t, err)
@@ -156,7 +156,7 @@ func TestShareLifecycle(t *testing.T) {
 
 func TestCancelShareReleasesListener(t *testing.T) {
 	t.Parallel()
-	c := New(nil, t.TempDir())
+	c := New(nil, nil)
 	t.Cleanup(c.Close)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -182,7 +182,7 @@ func TestCancelShareReleasesListener(t *testing.T) {
 
 func TestStopWaitsForCancelledEndpointRelease(t *testing.T) {
 	t.Parallel()
-	c := New(nil, t.TempDir())
+	c := New(nil, nil)
 	t.Cleanup(c.Close)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -289,7 +289,7 @@ func TestTrustedProxy(t *testing.T) {
 	require.NoError(t, err)
 	local := listener.Addr().(*net.TCPAddr)
 	listener.Close()
-	c := New(func(any) {}, t.TempDir())
+	c := New(func(any) {}, nil)
 	defer c.Close()
 	const host = "remote.invalid"
 	for _, bad := range []string{
@@ -388,7 +388,7 @@ func TestSlowPeerRevoked(t *testing.T) {
 	for _, limit := range []string{"bytes", "count"} {
 		ctx, cancel := context.WithCancel(t.Context())
 		p := &peer{generation: 1, cancel: cancel, queue: make(chan Event, queueLimit)}
-		c := New(nil, t.TempDir())
+		c := New(nil, nil)
 		c.active.Store(p)
 		e := Event{Kind: "snapshot"}
 		if limit == "bytes" {

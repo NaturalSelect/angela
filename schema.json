@@ -593,6 +593,14 @@
     },
     "ModelSelection": {
       "not": {
+        "properties": {
+          "slot": {
+            "minLength": 1
+          },
+          "inherited": {
+            "const": true
+          }
+        },
         "required": [
           "slot",
           "inherited"
@@ -601,8 +609,7 @@
       "properties": {
         "slot": {
           "type": "string",
-          "minLength": 1,
-          "description": "Named model configuration"
+          "description": "Named model configuration. An empty string is treated as omitted."
         },
         "inherited": {
           "type": "boolean",

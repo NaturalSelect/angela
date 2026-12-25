@@ -228,7 +228,7 @@ angela --continue
 			tea.WithContext(cmd.Context()),
 			tea.WithFilter(inputFilter.Filter),
 		)
-		com.Remote = remote.New(func(msg any) { program.Send(msg) }, filepath.Join(config.GlobalDataDir(), "funnel"))
+		com.Remote = remote.New(func(msg any) { program.Send(msg) }, config.GlobalDataDir)
 		defer com.Remote.Close()
 		go ws.ForwardEvents(func(event any) { program.Send(event) }, program.Quit)
 

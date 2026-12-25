@@ -668,14 +668,17 @@ func (q *Queries) SetMessageTranslation(ctx context.Context, arg SetMessageTrans
 	return i, err
 }
 
-const updateMessage = `-- name: UpdateMessage :exec
+const updateMessage = `-- name: UpdateMessage :one
 UPDATE messages
 SET
     parts = ?1,
     finished_at = ?2,
-    translation = COALESCE(?3, translation),
+    translation = CASE WHEN role = 'user'
+        THEN COALESCE(?3, translation)
+        ELSE COALESCE(translation, ?3) END,
     updated_at = strftime('%s', 'now')
 WHERE id = ?4
+RETURNING translation
 `
 
 type UpdateMessageParams struct {
@@ -685,13 +688,15 @@ type UpdateMessageParams struct {
 	ID          string         `json:"id"`
 }
 
-func (q *Queries) UpdateMessage(ctx context.Context, arg UpdateMessageParams) error {
-	_, err := q.exec(
+func (q *Queries) UpdateMessage(ctx context.Context, arg UpdateMessageParams) (sql.NullString, error) {
+	row := q.queryRow(
 		ctx, q.updateMessageStmt, updateMessage,
 		arg.Parts,
 		arg.FinishedAt,
 		arg.Translation,
 		arg.ID,
 	)
-	return err
+	var translation sql.NullString
+	err := row.Scan(&translation)
+	return translation, err
 }

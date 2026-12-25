@@ -4,9 +4,10 @@ import (
 	"context"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
-	"github.com/stretchr/testify/require"
 )
 
 // newVariantTestCoordinator builds a coordinator whose coder agent runs
@@ -346,6 +347,42 @@ func TestSwitchVariantToBaselineOutranksSlotVariant(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, baseline, model.CatwalkCfg.DefaultMaxTokens,
 		"an explicit baseline pick must not fall back to the slot's variant")
+}
+
+func TestVariantEditReplacesUnavailableSessionModel(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	coord := newVariantTestCoordinator(t)
+	id := newVariantSession(t, coord)
+	stale := config.ModelSelection{Provider: "mock", Model: "removed"}
+	require.NoError(t, coord.sessions.UpdateActiveAgent(ctx, id, config.ActiveAgentState{Agent: config.AgentCoder, SessionModel: stale}))
+	require.NoError(t, coord.SwitchVariant(ctx, id, "deep"))
+	coord.active.forget(id)
+	active, model, err := coord.ActiveAgent(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, config.ModelSelection{Variant: variantPick("deep")}, active.SessionModel)
+	require.Equal(t, "small-model", model.ModelCfg.Model)
+	require.Equal(t, int64(32000), model.CatwalkCfg.DefaultMaxTokens)
+}
+
+func TestStaleInheritedVariantDoesNotBlockThinkingEdit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	coord := newVariantTestCoordinator(t)
+	parent, child := exploreChild(t, coord)
+	asBranch(t, coord, child)
+	_, err := coord.EditActiveAgent(ctx, child, config.ActiveAgentEdit{Inherit: true, Variant: variantPick("deep")})
+	require.NoError(t, err)
+	_, err = coord.EditActiveAgent(ctx, parent, switchModelEdit("large-model"))
+	require.NoError(t, err)
+	before, _, err := coord.ActiveAgent(ctx, child)
+	require.NoError(t, err)
+	require.Equal(t, "large-model", before.Model.Model)
+	after, err := coord.EditActiveAgent(ctx, child, config.ActiveAgentEdit{ToggleThink: true})
+	require.NoError(t, err)
+	require.Equal(t, !before.Think, after.Think)
+	require.Equal(t, before.SessionModel, after.SessionModel)
+	require.ErrorIs(t, coord.SwitchVariant(ctx, child, "unknown"), ErrVariantNotAvailable)
 }
 
 func switchModelEdit(model string) config.ActiveAgentEdit {

@@ -262,8 +262,7 @@ type SessionAgentCall struct {
 	// fantasy retries the stream transparently. Returning an error
 	// surfaces the original auth error without retry.
 	OnAuthRefresh func(ctx context.Context, err *fantasy.ProviderError) error
-	// typed distinguishes user input from tool dispatches and generated
-	// prompts. Only the typed text, never attachments, is translated.
+	// NOTE: Only typed text is translated, not attachments or tool prompts.
 	typed bool
 	// internal marks a queue entry synthesized by the harness itself
 	// (currently only the resume-after-summarize continuation enqueued

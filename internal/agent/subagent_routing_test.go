@@ -9,13 +9,14 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/toolnames"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 // routingFixture is a coordinator holding one parent session and one child
@@ -757,6 +758,7 @@ func TestConcurrentParentCostUpdatesKeepEveryCost(t *testing.T) {
 		childID := env.sessions.CreateAgentToolSessionID("msg-1", fmt.Sprintf("call-%d", i))
 		child, err := env.sessions.CreateTaskSession(t.Context(), childID, parent.ID, "child")
 		require.NoError(t, err)
+		require.NoError(t, coord.beginCostWindow(t.Context(), child.ID))
 		child.Cost = 0.01
 		_, err = env.sessions.Save(t.Context(), child)
 		require.NoError(t, err)

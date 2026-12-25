@@ -504,22 +504,32 @@ func (s *service) SetTranslation(ctx context.Context, id, translation string) er
 	s.mu.Lock()
 	p.flushing = false
 	if err == nil {
-		p.lastFlushed = msg
-		p.hasFlushed = true
+		s.recordFlushLocked(p, msg)
 		// Merge into any delta that arrived while SQL was in flight.
 		if p.dirty {
 			p.latest.Translation = translation
-		} else {
-			p.latest = msg
 		}
+	} else if !p.dirty && !p.hasFlushed && s.pending[id] == p {
+		delete(s.pending, id)
 	}
 	if p.dirty {
 		s.scheduleFlushLocked(id, p)
-	} else if !p.hasFlushed && s.pending[id] == p {
-		delete(s.pending, id)
 	}
 	s.mu.Unlock()
 	return err
+}
+
+func (s *service) recordFlushLocked(p *pendingState, msg Message) {
+	if !p.dirty {
+		// NOTE: Finished fork copies may never receive another update.
+		if msg.IsFinished() && s.pending[msg.ID] == p {
+			delete(s.pending, msg.ID)
+			return
+		}
+		p.latest = Message{}
+	}
+	p.lastFlushed = msg
+	p.hasFlushed = true
 }
 
 // Flush implements [Service.Flush].
@@ -591,11 +601,6 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 			p.timer.Stop()
 			p.timer = nil
 		}
-		// A stream can still hold a copy from before SetTranslation. Mirror
-		// SQL's COALESCE in the event, never inheriting a failed write.
-		if p.latest.Translation == "" {
-			p.latest.Translation = p.lastFlushed.Translation
-		}
 		snap := p.latest
 		// Decide whether this snapshot represents a terminal event
 		// against the prior baseline. We must do this before resetting
@@ -610,7 +615,7 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 		p.dirty = false
 		s.mu.Unlock()
 
-		err := s.write(ctx, snap)
+		err := s.write(ctx, &snap)
 		if err == nil {
 			// NOTE: Publish before releasing the flusher so a result cannot overtake its call.
 			s.publishSnapshot(ctx, pubsub.UpdatedEvent, snap, isTerminal)
@@ -620,12 +625,8 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 		p.flushing = false
 		if err != nil {
 			p.dirty = true
-		} else if snap.Role == User && isTerminal && !p.dirty && s.pending[id] == p {
-			// NOTE: Completed prompts can hold large binary attachments.
-			delete(s.pending, id)
 		} else {
-			p.lastFlushed = snap
-			p.hasFlushed = true
+			s.recordFlushLocked(p, snap)
 		}
 		// If a delta arrived during the SQL write and we are a sync
 		// caller, the user expects that delta to land too.
@@ -655,9 +656,7 @@ func (s *service) publishSnapshot(ctx context.Context, typ pubsub.EventType, msg
 	}
 }
 
-// write performs the unguarded SQL write + UpdatedAt stamp. Caller
-// owns publishing.
-func (s *service) write(ctx context.Context, msg Message) error {
+func (s *service) write(ctx context.Context, msg *Message) error {
 	parts, err := marshalParts(msg.Parts)
 	if err != nil {
 		return err
@@ -667,14 +666,17 @@ func (s *service) write(ctx context.Context, msg Message) error {
 		finishedAt.Int64 = f.Time
 		finishedAt.Valid = true
 	}
-	if err := s.q.UpdateMessage(ctx, db.UpdateMessageParams{
+	// NOTE: A late tool snapshot may predate the stored translation.
+	translation, err := s.q.UpdateMessage(ctx, db.UpdateMessageParams{
 		ID:          msg.ID,
 		Parts:       string(parts),
 		Translation: sql.NullString{String: msg.Translation, Valid: msg.Translation != ""},
 		FinishedAt:  finishedAt,
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
+	msg.Translation = translation.String
 	return nil
 }
 

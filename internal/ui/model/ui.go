@@ -20,6 +20,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	agenttools "github.com/NaturalSelect/angela/internal/agent/tools"
@@ -54,7 +56,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/version"
 	"github.com/NaturalSelect/angela/internal/vscodemcp"
 	"github.com/NaturalSelect/angela/internal/workspace"
-	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // Compact mode breakpoints.
@@ -1194,7 +1195,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Routed here rather than through the overlay: the catalog can
 		// land after another dialog has been stacked on top, and only
 		// the models dialog knows what to do with it.
-		if d, ok := m.dialog.Dialog(dialog.ModelsID).(*dialog.Models); ok {
+		if d := msg.Target; m.dialog.Dialog(d.ID()) == d {
 			if cmd := d.SetProviders(msg.Providers); cmd != nil {
 				cmds = append(cmds, cmd)
 			}

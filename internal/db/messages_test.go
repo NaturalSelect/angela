@@ -234,12 +234,14 @@ func TestUpdateMessage(t *testing.T) {
 	require.False(t, created.FinishedAt.Valid)
 
 	finishedAt := created.CreatedAt + 42
-	require.NoError(t, q.UpdateMessage(t.Context(), UpdateMessageParams{
+	translation, err := q.UpdateMessage(t.Context(), UpdateMessageParams{
 		ID:          created.ID,
 		Parts:       `[{"type":"text","data":{"text":"done"}}]`,
 		FinishedAt:  sql.NullInt64{Int64: finishedAt, Valid: true},
 		Translation: sql.NullString{String: "完成", Valid: true},
-	}))
+	})
+	require.NoError(t, err)
+	require.Equal(t, "完成", translation.String)
 
 	got, err := q.GetMessage(t.Context(), created.ID)
 	require.NoError(t, err)
@@ -249,9 +251,11 @@ func TestUpdateMessage(t *testing.T) {
 	require.Equal(t, sql.NullString{String: "完成", Valid: true}, got.Translation)
 
 	// An update from a caller unaware of translations must not erase one.
-	require.NoError(t, q.UpdateMessage(t.Context(), UpdateMessageParams{
+	translation, err = q.UpdateMessage(t.Context(), UpdateMessageParams{
 		ID: got.ID, Parts: got.Parts, FinishedAt: got.FinishedAt,
-	}))
+	})
+	require.NoError(t, err)
+	require.Equal(t, got.Translation, translation)
 	updated, err := q.GetMessage(t.Context(), got.ID)
 	require.NoError(t, err)
 	require.Equal(t, got.Translation, updated.Translation)

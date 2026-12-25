@@ -37,7 +37,7 @@ func runRemoteChange(t *testing.T, action Action) RemoteChanged {
 func TestRemoteLocalSharing(t *testing.T) {
 	t.Parallel()
 	com := common.DefaultCommon(nil)
-	com.Remote = remote.New(func(any) {}, t.TempDir())
+	com.Remote = remote.New(func(any) {}, nil)
 	t.Cleanup(com.Remote.Close)
 	d := NewRemote(com)
 	key := func(code rune) Action { return d.HandleMsg(tea.KeyPressMsg{Code: code}) }
@@ -140,7 +140,7 @@ func TestRemoteCancelDiscardsLateStartup(t *testing.T) {
 		t.Run(order, func(t *testing.T) {
 			t.Parallel()
 			com := common.DefaultCommon(nil)
-			com.Remote = remote.New(nil, t.TempDir())
+			com.Remote = remote.New(nil, nil)
 			t.Cleanup(com.Remote.Close)
 			d := NewRemote(com)
 			start := runRemoteChange(t, d.change(true))

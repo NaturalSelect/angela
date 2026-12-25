@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,8 +68,9 @@ type startup struct {
 }
 
 type Controller struct {
-	send     func(any)
-	stateDir string
+	send          func(any)
+	globalDataDir func() string
+
 	mu       sync.Mutex
 	sharing  *share
 	starting *startup
@@ -100,8 +102,8 @@ type peer struct {
 	epoch atomic.Uint64
 }
 
-func New(send func(any), stateDir string) *Controller {
-	return &Controller{send: send, stateDir: stateDir}
+func New(send func(any), globalDataDir func() string) *Controller {
+	return &Controller{send: send, globalDataDir: globalDataDir}
 }
 
 func (c *Controller) Start(ctx context.Context, conn Connection) (string, error) {
@@ -158,12 +160,20 @@ func (c *Controller) Start(ctx context.Context, conn Connection) (string, error)
 	return ep.scheme + "://" + ep.host + "/ws#" + base64.RawURLEncoding.EncodeToString(s.key[:]), nil
 }
 
+// NOTE: A reload can change the trusted global data directory between starts.
+func (c *Controller) funnelStateDir() string {
+	if c.globalDataDir == nil {
+		return ""
+	}
+	return filepath.Join(c.globalDataDir(), "funnel")
+}
+
 func (c *Controller) openEndpoint(ctx context.Context, conn Connection) (endpoint, error) {
 	var port uint16
 	var publicHost string
 	switch conn.Mode {
 	case Funnel:
-		return openFunnel(ctx, c.stateDir, conn.AuthKey, func(progress Progress) { c.notify(progress) })
+		return openFunnel(ctx, c.funnelStateDir(), conn.AuthKey, func(progress Progress) { c.notify(progress) })
 	case ProxyMode:
 		var err error
 		publicHost, err = conn.Proxy.publicHost()

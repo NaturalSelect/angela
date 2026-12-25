@@ -241,7 +241,7 @@ func TestGenerateCommitMessageAttributionCreditsTheHostAgent(t *testing.T) {
 	// the session's host agent (large-model) disagrees with the
 	// commit agent's own chore-slot model (small-model).
 	agentCfg := coord.cfg.Config().Agents[config.AgentCoder]
-	agentCfg.Slot = config.SlotMain
+	agentCfg.Model = config.ModelSelection{Slot: config.SlotMain}
 	coord.cfg.Config().Agents[config.AgentCoder] = agentCfg
 
 	sess, err := coord.sessions.Create(t.Context(), "session")

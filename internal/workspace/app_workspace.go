@@ -379,7 +379,6 @@ func (w *AppWorkspace) AgentActive(ctx context.Context, sessionID string) (Activ
 	return ActiveAgent{
 		AgentID:      active.Agent.ID,
 		AgentName:    active.Agent.Name,
-		Slot:         active.Slot,
 		ModelCfg:     model.ModelCfg,
 		CatwalkCfg:   model.CatwalkCfg,
 		Think:        model.Think,

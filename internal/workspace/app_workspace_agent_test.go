@@ -316,18 +316,18 @@ func TestAppWorkspace_AgentActive(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		t.Parallel()
 		fx := newAWFixture(t)
-		sessionPick := config.AgentModelPick{Model: config.SelectedModel{Provider: "anthropic", Model: "claude"}}
-		treePicks := map[string]config.AgentModelPick{
-			"explore": {Model: config.SelectedModel{Provider: "anthropic", Model: "haiku"}},
+		sessionPick := config.ModelSelection{Provider: "anthropic", Model: "claude", Variant: &config.VariantStack{"default", "fast"}}
+		treePicks := map[string]config.ModelSelection{
+			"explore": {Provider: "anthropic", Model: "haiku"},
 		}
 		active := config.ActiveAgent{
-			Agent:        config.Agent{ID: "coder", Name: "Coder", Variant: config.VariantStack{"default"}},
-			Slot:         "main",
+			Agent:        config.Agent{ID: "coder", Name: "Coder"},
+			Model:        config.SelectedModel{Provider: "anthropic", Model: "claude", Variant: *sessionPick.Variant},
 			SessionModel: sessionPick,
 			AgentPicks:   treePicks,
 		}
 		model := agent.Model{
-			ModelCfg:   config.SelectedModel{Provider: "anthropic", Model: "claude"},
+			ModelCfg:   active.Model,
 			CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ID: "claude"}},
 			Variants:   config.VariantStack{"default", "fast"},
 		}
@@ -338,7 +338,6 @@ func TestAppWorkspace_AgentActive(t *testing.T) {
 		require.Equal(t, ActiveAgent{
 			AgentID:      "coder",
 			AgentName:    "Coder",
-			Slot:         "main",
 			ModelCfg:     model.ModelCfg,
 			CatwalkCfg:   model.CatwalkCfg,
 			Variants:     config.VariantStack{"default", "fast"},
@@ -394,11 +393,11 @@ func TestAppWorkspace_AgentEditActive(t *testing.T) {
 		fx := newAWFixture(t)
 		edit := config.ActiveAgentEdit{Agent: "task"}
 		active := config.ActiveAgent{
-			Agent: config.Agent{ID: "task", Name: "Task", Variant: config.VariantStack{"v1"}},
-			Slot:  "main",
+			Agent: config.Agent{ID: "task", Name: "Task"},
+			Model: config.SelectedModel{Provider: "anthropic", Model: "claude", Variant: config.VariantStack{"v1"}},
 		}
 		model := agent.Model{
-			ModelCfg:   config.SelectedModel{Provider: "anthropic", Model: "claude"},
+			ModelCfg:   active.Model,
 			CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ID: "claude"}},
 			Variants:   config.VariantStack{"v1"},
 		}
@@ -410,7 +409,6 @@ func TestAppWorkspace_AgentEditActive(t *testing.T) {
 		require.Equal(t, ActiveAgent{
 			AgentID:    "task",
 			AgentName:  "Task",
-			Slot:       "main",
 			ModelCfg:   model.ModelCfg,
 			CatwalkCfg: model.CatwalkCfg,
 			Variants:   config.VariantStack{"v1"},

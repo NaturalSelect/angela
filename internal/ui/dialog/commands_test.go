@@ -449,7 +449,7 @@ func TestDefaultCommands_OpenImageGating(t *testing.T) {
 func TestDefaultCommands_ResetCommandsGating(t *testing.T) {
 	t.Parallel()
 
-	pick := config.AgentModelPick{Model: config.SelectedModel{Provider: "acme", Model: "big"}}
+	pick := config.ModelSelection{Provider: "acme", Model: "big"}
 
 	t.Run("nothing picked hides both", func(t *testing.T) {
 		t.Parallel()
@@ -468,7 +468,7 @@ func TestDefaultCommands_ResetCommandsGating(t *testing.T) {
 
 	t.Run("a tree pick reveals only the agent reset", func(t *testing.T) {
 		t.Parallel()
-		active := &workspace.ActiveAgent{AgentPicks: map[string]config.AgentModelPick{"coder": pick}}
+		active := &workspace.ActiveAgent{AgentPicks: map[string]config.ModelSelection{"coder": pick}}
 		ids := commandIDs(newCommandsForDefaults(t, &config.Config{}, true, active, nil).defaultCommands())
 		require.NotContains(t, ids, "reset_session_model")
 		require.Contains(t, ids, "reset_agent_models")
@@ -481,10 +481,10 @@ func TestDefaultCommands_ResetCommandsGating(t *testing.T) {
 func TestDefaultCommands_ResetCommandsRunTheirOwnAction(t *testing.T) {
 	t.Parallel()
 
-	pick := config.AgentModelPick{Model: config.SelectedModel{Provider: "acme", Model: "big"}}
+	pick := config.ModelSelection{Provider: "acme", Model: "big"}
 	active := &workspace.ActiveAgent{
 		SessionModel: pick,
-		AgentPicks:   map[string]config.AgentModelPick{"coder": pick},
+		AgentPicks:   map[string]config.ModelSelection{"coder": pick},
 	}
 	items := newCommandsForDefaults(t, &config.Config{}, true, active, nil).defaultCommands()
 
@@ -505,21 +505,21 @@ func TestDefaultCommands_ResetCommandsRunTheirOwnAction(t *testing.T) {
 func TestDefaultCommands_ModelCommandsBySessionKind(t *testing.T) {
 	t.Parallel()
 
-	pick := config.AgentModelPick{Model: config.SelectedModel{Provider: "acme", Model: "big"}}
+	pick := config.ModelSelection{Provider: "acme", Model: "big"}
 	active := &workspace.ActiveAgent{
 		CatwalkCfg: config.ProviderModel{
 			Model:    catwalk.Model{CanReason: true},
 			Variants: map[string]config.SelectedModelOverride{"terse": {}},
 		},
 		SessionModel: pick,
-		AgentPicks:   map[string]config.AgentModelPick{"coder": pick},
+		AgentPicks:   map[string]config.ModelSelection{"coder": pick},
 	}
 	// The thinking toggle and the preset selector exclude each other,
 	// so a second model without presets covers the toggle.
 	reasoning := &workspace.ActiveAgent{
 		CatwalkCfg:   config.ProviderModel{Model: catwalk.Model{CanReason: true}},
 		SessionModel: pick,
-		AgentPicks:   map[string]config.AgentModelPick{"coder": pick},
+		AgentPicks:   map[string]config.ModelSelection{"coder": pick},
 	}
 
 	local := []string{"switch_model", "select_variant", "toggle_thinking", "reset_session_model"}

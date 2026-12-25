@@ -179,15 +179,6 @@ func (c *coordinator) turnExecutorFor(ctx context.Context, sessionID string) (tu
 // hard-coded: a child session created at depth 2 must be resolved at
 // depth 2, not depth 1, or it would regain the agent tool and bypass
 // the configured subagent_max_depth limit.
-//
-// The parent instance is reconstructed the same way, through instanceFor,
-// so a resumed child whose own slot is "inherited" still follows whatever
-// the session that dispatched it is running today rather than falling
-// back to the coder's slot. sessionID naming no session this process can
-// find is not itself a resumability failure — dispatchDepth below is
-// just as tolerant of it — so it degrades to a zero parent rather than
-// failing the turn; InstantiateUnder's own coder-slot fallback is a
-// perfectly good answer when the live chain cannot be rebuilt.
 func (c *coordinator) resolveSubagent(ctx context.Context, agentID string, sessionID string) (resolvedAgent, error) {
 	var (
 		active config.ActiveAgent
@@ -205,22 +196,7 @@ func (c *coordinator) resolveSubagent(ctx context.Context, agentID string, sessi
 	return c.resolveAgent(ctx, active, depth)
 }
 
-// instanceFor rebuilds the live instance a session is running as, which
-// resolveSubagent uses as the parent for a resumed child's own
-// InstantiateUnder call. A top-level session's instance is whatever the
-// user picked for it (activeAgentFor); a child session's is rebuilt the
-// same way its own turn would be, recursing up the parent chain so a
-// grandchild resumed after a restart still inherits through its whole
-// lineage instead of stopping one hop short. The recursion is bounded
-// by the same subagent_max_depth limit as the dispatch chain itself,
-// since a session can only be a child by having been dispatched within
-// that budget.
-//
-// A failure anywhere in the chain — a parent session that no longer
-// exists, an agent that has left config — returns a zero instance
-// rather than an error: instanceFor only ever backs an "inherited"
-// resolution, and InstantiateUnder's own coder-slot fallback is a
-// perfectly good answer when the live chain cannot be rebuilt.
+// NOTE: Rebuild the parent chain so resumed children inherit live choices.
 func (c *coordinator) instanceFor(ctx context.Context, sessionID string) config.ActiveAgent {
 	active, err := c.runningInstance(ctx, sessionID)
 	if err != nil {
@@ -311,11 +287,6 @@ func (s sessionScope) ownState(record config.ActiveAgentState) config.ActiveAgen
 
 // resolve builds the instance record describes in this scope, and
 // reports false when the agent it names is no longer configured.
-//
-// A child is laid out by the model stack: the config, the dispatcher
-// when the agent inherits, the tree's pick for the agent, and last the
-// child's own session pick. Its thinking flag applies only if it made a
-// pick of its own.
 func (s sessionScope) resolve(cfg *config.Config, record config.ActiveAgentState) (config.ActiveAgent, bool) {
 	if !s.child {
 		return cfg.Restore(record)

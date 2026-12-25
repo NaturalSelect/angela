@@ -44,9 +44,9 @@ func activeTestConfig() *Config {
 			},
 		}),
 		Agents: map[string]Agent{
-			"coder":   {ID: "coder", Slot: SlotMain, DisabledTools: []string{"bash"}},
-			"scout":   {ID: "scout", Slot: "fast", ContextPaths: []string{"NOTES.md"}},
-			"typo":    {ID: "typo", Slot: "mian"},
+			"coder":   {ID: "coder", Model: ModelSelection{Slot: SlotMain}, DisabledTools: []string{"bash"}},
+			"scout":   {ID: "scout", Model: ModelSelection{Slot: "fast"}, ContextPaths: []string{"NOTES.md"}},
+			"typo":    {ID: "typo", Model: ModelSelection{Slot: "mian"}},
 			"unnamed": {ID: "unnamed"},
 		},
 	}
@@ -60,7 +60,7 @@ func TestInstantiateAgentCopiesFromGlobalConfig(t *testing.T) {
 	active, ok := cfg.InstantiateAgent("scout")
 	require.True(t, ok)
 	require.Equal(t, "scout", active.Agent.ID)
-	require.Equal(t, SlotName("fast"), active.Slot)
+	require.Equal(t, SlotName("fast"), active.Agent.Model.Slot)
 	require.Equal(t, "groq", active.Model.Provider)
 	require.Equal(t, "llama", active.Model.Model)
 }
@@ -82,13 +82,11 @@ func TestInstantiateAgentFallsBackToMainOnBadModelName(t *testing.T) {
 	// A typo in the model name must not brick the agent.
 	active, ok := cfg.InstantiateAgent("typo")
 	require.True(t, ok)
-	require.Equal(t, SlotMain, active.Slot)
 	require.Equal(t, "claude", active.Model.Model)
 
 	// An agent that names no model at all resolves to main too.
 	active, ok = cfg.InstantiateAgent("unnamed")
 	require.True(t, ok)
-	require.Equal(t, SlotMain, active.Slot)
 	require.Equal(t, "claude", active.Model.Model)
 }
 
@@ -116,13 +114,13 @@ func TestActiveAgentStateRoundTripKeepsModelAndRefreshesDefinition(t *testing.T)
 	cfg := activeTestConfig()
 
 	// The session picks a model the config never named for it.
-	picked := SelectedModel{Provider: "groq", Model: "llama"}
-	active, ok := cfg.InstantiateLayered("coder", AgentModelPick{Model: picked}, nil, ActiveAgent{})
+	picked := ModelSelection{Provider: "groq", Model: "llama"}
+	active, ok := cfg.InstantiateLayered("coder", picked, nil, ActiveAgent{})
 	require.True(t, ok)
 	state := active.State()
 
 	require.Equal(t, "coder", state.Agent)
-	require.Equal(t, picked, state.SessionModel.Model)
+	require.Equal(t, picked, state.SessionModel)
 
 	// Meanwhile the config file changed the agent's prompt.
 	agent := cfg.Agents["coder"]
@@ -139,35 +137,29 @@ func TestActiveAgentStateRoundTripKeepsModelAndRefreshesDefinition(t *testing.T)
 	require.Equal(t, "llama", restored.Model.Model)
 }
 
-// TestRestoreSlotAlwaysFollowsTheCurrentConfigLayout pins the A1 root-
-// cause fix: Slot is never carried by the persisted state (the type
-// does not even have such a field any more), so restoring the exact
-// same state under two different slot layouts must follow the layout
-// as it stands at restore time, not whatever it was when the state was
-// written.
 func TestRestoreSlotAlwaysFollowsTheCurrentConfigLayout(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
 
-	picked := SelectedModel{Provider: "groq", Model: "llama"}
+	picked := ModelSelection{Provider: "groq", Model: "llama"}
 	state := ActiveAgentState{
 		Agent:        "coder",
-		SessionModel: AgentModelPick{Model: picked},
+		SessionModel: picked,
 	}
 
 	restored, ok := cfg.Restore(state)
 	require.True(t, ok)
-	require.Equal(t, SlotMain, restored.Slot, "coder's own config currently names SlotMain")
+	require.Equal(t, SlotMain, restored.Agent.Model.Slot, "coder's own config currently names SlotMain")
 
 	// The config is reorganized: "coder" now runs on a different slot.
 	agent := cfg.Agents["coder"]
-	agent.Slot = SlotChore
+	agent.Model.Slot = SlotChore
 	cfg.Agents["coder"] = agent
 
 	restored, ok = cfg.Restore(state)
 	require.True(t, ok)
-	require.Equal(t, SlotChore, restored.Slot,
+	require.Equal(t, SlotChore, restored.Agent.Model.Slot,
 		"restoring the exact same persisted state must follow the slot layout as it stands now")
 }
 
@@ -182,7 +174,7 @@ func TestStateOmitsModelWhenNothingWasPicked(t *testing.T) {
 
 	active, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
-	require.Nil(t, active.ModelPick, "a freshly instantiated agent has picked nothing")
+	require.True(t, active.SessionModel.IsZero(), "a freshly instantiated agent has picked nothing")
 
 	state := active.State()
 	require.Empty(t, state.AgentPicks, "no pick may be persisted until the user actually makes one")
@@ -198,7 +190,7 @@ func TestRestoreFallsBackWhenStateCarriesNoModel(t *testing.T) {
 	// blank out the agent's configured model.
 	restored, ok := cfg.Restore(ActiveAgentState{Agent: "scout"})
 	require.True(t, ok)
-	require.Equal(t, SlotName("fast"), restored.Slot)
+	require.Equal(t, SlotName("fast"), restored.Agent.Model.Slot)
 	require.Equal(t, "llama", restored.Model.Model)
 }
 
@@ -218,24 +210,19 @@ func TestActiveAgentStateIsZero(t *testing.T) {
 	require.False(t, ActiveAgentState{Agent: "coder"}.IsZero())
 }
 
-// TestInternalAgentInheritsTheHostsModelOnAMatchingRole is the point of
-// the host override: a session switched to a big model must compact
-// with that model, not with whatever the global SlotMain slot says.
-func TestInternalAgentInheritsTheHostsModelOnAMatchingRole(t *testing.T) {
+func TestInternalAgentDoesNotInheritOnAMatchingSlot(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["compact"] = Agent{ID: "compact", Slot: SlotMain}
+	cfg.Agents["compact"] = Agent{ID: "compact", Model: ModelSelection{Slot: SlotMain}}
 
 	host, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
 	host.Model = SelectedModel{Provider: "anthropic", Model: "claude-opus"}
 
-	compact, ok := cfg.InstantiateFor("compact", host)
+	compact, ok := cfg.InstantiateUnder("compact", host)
 	require.True(t, ok)
-	require.Equal(t, "claude-opus", compact.Model.Model,
-		"compaction must follow the model the session actually picked")
-	require.Equal(t, SlotMain, compact.Slot)
+	require.Equal(t, "claude", compact.Model.Model, "sharing a slot does not imply inheritance")
 }
 
 // TestInternalAgentOnAnotherRoleIgnoresTheHost pins the other half:
@@ -245,13 +232,13 @@ func TestInternalAgentOnAnotherRoleIgnoresTheHost(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["title"] = Agent{ID: "title", Slot: SlotChore}
+	cfg.Agents["title"] = Agent{ID: "title", Model: ModelSelection{Slot: SlotChore}}
 
 	host, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
 	host.Model = SelectedModel{Provider: "anthropic", Model: "claude-opus"}
 
-	title, ok := cfg.InstantiateFor("title", host)
+	title, ok := cfg.InstantiateUnder("title", host)
 	require.True(t, ok)
 	require.Equal(t, "gpt-mini", title.Model.Model,
 		"a role the session never chose for must stay on its configured model")
@@ -263,9 +250,9 @@ func TestInternalAgentWithoutAHostFallsBackToConfig(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["generate"] = Agent{ID: "generate", Slot: SlotMain}
+	cfg.Agents["generate"] = Agent{ID: "generate", Model: ModelSelection{Slot: SlotMain}}
 
-	generate, ok := cfg.InstantiateFor("generate", ActiveAgent{})
+	generate, ok := cfg.InstantiateUnder("generate", ActiveAgent{})
 	require.True(t, ok)
 	require.Equal(t, "claude", generate.Model.Model)
 }
@@ -278,15 +265,18 @@ func TestInternalAgentDoesNotShareMutableStateWithItsHost(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["compact"] = Agent{ID: "compact", Slot: SlotMain}
+	cfg.Agents["compact"] = Agent{ID: "compact", Model: ModelSelection{Inherited: true}}
 
 	host, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
+	host.Model.Variant = VariantStack{"careful"}
 
-	compact, ok := cfg.InstantiateFor("compact", host)
+	compact, ok := cfg.InstantiateUnder("compact", host)
 	require.True(t, ok)
 	require.Equal(t, host.Model, compact.Model)
 
+	host.Model.Variant[0] = "changed"
+	require.Equal(t, VariantStack{"careful"}, compact.Model.Variant)
 	host.Model = SelectedModel{Provider: "changed", Model: "changed"}
 
 	require.Equal(t, "anthropic", compact.Model.Provider,
@@ -299,7 +289,7 @@ func TestInternalAgentDoesNotShareMutableStateWithItsHost(t *testing.T) {
 func TestUnknownInternalAgentIsReported(t *testing.T) {
 	t.Parallel()
 
-	_, ok := activeTestConfig().InstantiateFor("nope", ActiveAgent{})
+	_, ok := activeTestConfig().InstantiateUnder("nope", ActiveAgent{})
 	require.False(t, ok)
 }
 
@@ -316,8 +306,8 @@ func TestInstantiateAgentFallsBackToSlotVariant(t *testing.T) {
 
 	active, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
-	require.Empty(t, active.Agent.Variant, "the agent config itself still names nothing")
-	require.Equal(t, VariantStack{"careful"}, active.EffectiveVariants())
+	require.Empty(t, active.Agent.Model.Variant, "the agent config itself still names nothing")
+	require.Equal(t, VariantStack{"careful"}, active.Model.Variant)
 }
 
 // TestInstantiateAgentVariantOutranksSlotVariant pins the priority
@@ -331,12 +321,12 @@ func TestInstantiateAgentVariantOutranksSlotVariant(t *testing.T) {
 	slot.Variant = variantPick("careful")
 	cfg.Slots[SlotMain] = slot
 	agent := cfg.Agents["coder"]
-	agent.Variant = VariantStack{"custom"}
+	agent.Model.Variant = variantPick("custom")
 	cfg.Agents["coder"] = agent
 
 	active, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
-	require.Equal(t, VariantStack{"custom"}, active.EffectiveVariants())
+	require.Equal(t, VariantStack{"custom"}, active.Model.Variant)
 }
 
 // TestRestoreExplicitBaselinePickOutranksSlotVariant pins that backing
@@ -353,57 +343,47 @@ func TestRestoreExplicitBaselinePickOutranksSlotVariant(t *testing.T) {
 
 	active, ok := cfg.Restore(ActiveAgentState{
 		Agent:        "coder",
-		SessionModel: AgentModelPick{Variant: variantPick()},
+		SessionModel: ModelSelection{Variant: variantPick()},
 	})
 	require.True(t, ok)
-	require.Empty(t, active.EffectiveVariants(),
+	require.Empty(t, active.Model.Variant,
 		"an explicit baseline pick must not fall back to the slot's variant")
 }
 
-// TestAgentModelPickOutranksConfig pins the pick contract: a model
-// pick in the session's table replaces Model outright and its preset
-// outranks the agent's own configured Variant, the same way a
-// session's VariantPick would. Slot stays whatever the agent's own
-// config says, so InstantiateFor's same-slot inheritance keeps working
-// against the picked model.
-func TestAgentModelPickOutranksConfig(t *testing.T) {
+func TestModelSelectionOutranksConfig(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
 	agent := cfg.Agents["scout"]
-	agent.Variant = VariantStack{"custom"}
+	agent.Model.Variant = variantPick("custom")
 	cfg.Agents["scout"] = agent
 
-	active, ok := cfg.InstantiateWith("scout", map[string]AgentModelPick{
-		"scout": {Model: SelectedModel{Provider: "anthropic", Model: "claude"}, Variant: variantPick("careful")},
+	active, ok := cfg.InstantiateWith("scout", map[string]ModelSelection{
+		"scout": {Provider: "anthropic", Model: "claude", Variant: variantPick("careful")},
 	})
 	require.True(t, ok)
 	require.Equal(t, "anthropic", active.Model.Provider)
 	require.Equal(t, "claude", active.Model.Model)
-	require.Equal(t, VariantStack{"careful"}, active.EffectiveVariants(),
+	require.Equal(t, VariantStack{"careful"}, active.Model.Variant,
 		"the pick's variant must outrank the agent's own configured variant")
-	require.Equal(t, SlotName("fast"), active.Slot,
-		"the slot label stays the agent's own, not the pick's origin")
+	require.Equal(t, SlotName("fast"), active.Agent.Model.Slot,
+		"a pick must leave the configured source alone")
 }
 
-// TestInstantiateForIgnoresHostWhenTargetHasItsOwnPick pins that a
-// pick made for an internal agent wins over inheriting the host's
-// model, even when both sit on the same slot: the user asked to
-// change that agent specifically.
-func TestInstantiateForIgnoresHostWhenTargetHasItsOwnPick(t *testing.T) {
+func TestInstantiateUnderIgnoresHostWhenTargetHasItsOwnPick(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["compact"] = Agent{ID: "compact", Slot: SlotMain}
+	cfg.Agents["compact"] = Agent{ID: "compact", Model: ModelSelection{Inherited: true}}
 
 	host, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
 	host.Model = SelectedModel{Provider: "anthropic", Model: "claude-opus"}
-	host.AgentPicks = map[string]AgentModelPick{
-		"compact": {Model: SelectedModel{Provider: "groq", Model: "llama"}},
+	host.AgentPicks = map[string]ModelSelection{
+		"compact": {Provider: "groq", Model: "llama"},
 	}
 
-	compact, ok := cfg.InstantiateFor("compact", host)
+	compact, ok := cfg.InstantiateUnder("compact", host)
 	require.True(t, ok)
 	require.Equal(t, "llama", compact.Model.Model,
 		"compact's own pick must win over inheriting the host's model")
@@ -418,16 +398,16 @@ func TestRestoreKeepsBothPickLayers(t *testing.T) {
 	cfg := activeTestConfig()
 	state := ActiveAgentState{
 		Agent:        "coder",
-		SessionModel: AgentModelPick{Model: SelectedModel{Provider: "openai", Model: "gpt-mini"}},
-		AgentPicks: map[string]AgentModelPick{
-			"scout": {Model: SelectedModel{Provider: "anthropic", Model: "claude"}},
+		SessionModel: ModelSelection{Provider: "openai", Model: "gpt-mini"},
+		AgentPicks: map[string]ModelSelection{
+			"scout": {Provider: "anthropic", Model: "claude"},
 		},
 	}
 
 	restored, ok := cfg.Restore(state)
 	require.True(t, ok)
 	require.Equal(t, "gpt-mini", restored.Model.Model)
-	require.Equal(t, "claude", restored.AgentPicks["scout"].Model.Model,
+	require.Equal(t, "claude", restored.AgentPicks["scout"].Model,
 		"a pick made for another agent must survive the restore")
 	require.Equal(t, state, restored.State(),
 		"both layers must round-trip through State unchanged")
@@ -443,25 +423,21 @@ func TestInstantiateUnderWithoutParentFallsBackToCoderSlot(t *testing.T) {
 
 	cfg := activeTestConfig()
 	agent := cfg.Agents["coder"]
-	agent.Slot = "fast"
+	agent.Model.Slot = "fast"
 	cfg.Agents["coder"] = agent
-	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited}
+	cfg.Agents["inherits"] = Agent{ID: "inherits", Model: ModelSelection{Inherited: true}}
 
 	active, ok := cfg.InstantiateUnder("inherits", ActiveAgent{})
 	require.True(t, ok)
-	require.Equal(t, SlotName("fast"), active.Slot)
+	require.True(t, active.Agent.Model.Inherited)
 	require.Equal(t, "llama", active.Model.Model)
 }
 
-// TestInstantiateUnderInheritsParentsLiveModel is the point of the
-// feature: a dispatched agent whose own slot is "inherited" must run
-// on whatever model actually dispatched it — including a model the
-// parent switched to at runtime — rather than a name in Config.Slots.
 func TestInstantiateUnderInheritsParentsLiveModel(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited}
+	cfg.Agents["inherits"] = Agent{ID: "inherits", Model: ModelSelection{Inherited: true}}
 
 	parent, ok := cfg.InstantiateAgent("scout")
 	require.True(t, ok)
@@ -471,10 +447,9 @@ func TestInstantiateUnderInheritsParentsLiveModel(t *testing.T) {
 
 	active, ok := cfg.InstantiateUnder("inherits", parent)
 	require.True(t, ok)
-	require.Equal(t, parent.Slot, active.Slot)
 	require.Equal(t, "openai", active.Model.Provider)
 	require.Equal(t, "gpt-mini", active.Model.Model)
-	require.Nil(t, active.ModelPick, "an inherited model is not the child's own pick and must not persist as one")
+	require.True(t, active.State().SessionModel.IsZero(), "the child must not persist the parent's model")
 }
 
 // TestInstantiateUnderVariantFollowsParentsEffectiveVariant pins that
@@ -485,15 +460,15 @@ func TestInstantiateUnderVariantFollowsParentsEffectiveVariant(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited}
+	cfg.Agents["inherits"] = Agent{ID: "inherits", Model: ModelSelection{Inherited: true}}
 
 	parent, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
-	parent.VariantPick = variantPick("careful")
+	parent.Model.Variant = VariantStack{"careful"}
 
 	active, ok := cfg.InstantiateUnder("inherits", parent)
 	require.True(t, ok)
-	require.Equal(t, VariantStack{"careful"}, active.EffectiveVariants(),
+	require.Equal(t, VariantStack{"careful"}, active.Model.Variant,
 		"a plain inherited agent must follow the parent's own picked preset")
 }
 
@@ -504,15 +479,15 @@ func TestInstantiateUnderOwnVariantOutranksParents(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited, Variant: VariantStack{"custom"}}
+	cfg.Agents["inherits"] = Agent{ID: "inherits", Model: ModelSelection{Inherited: true, Variant: variantPick("custom")}}
 
 	parent, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
-	parent.VariantPick = variantPick("careful")
+	parent.Model.Variant = VariantStack{"careful"}
 
 	active, ok := cfg.InstantiateUnder("inherits", parent)
 	require.True(t, ok)
-	require.Equal(t, VariantStack{"custom"}, active.EffectiveVariants(),
+	require.Equal(t, VariantStack{"custom"}, active.Model.Variant,
 		"the child's own configured variant must outrank the parent's")
 }
 
@@ -527,15 +502,14 @@ func TestInstantiateUnderParentsExplicitBaselineOverridesSlotDefault(t *testing.
 	slot := cfg.Slots[SlotMain]
 	slot.Variant = variantPick("careful")
 	cfg.Slots[SlotMain] = slot
-	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited}
+	cfg.Agents["inherits"] = Agent{ID: "inherits", Model: ModelSelection{Inherited: true}}
 
-	parent, ok := cfg.InstantiateAgent("coder")
+	parent, ok := cfg.InstantiateLayered("coder", ModelSelection{Variant: variantPick()}, nil, ActiveAgent{})
 	require.True(t, ok)
-	parent.VariantPick = variantPick()
 
 	active, ok := cfg.InstantiateUnder("inherits", parent)
 	require.True(t, ok)
-	require.Empty(t, active.EffectiveVariants(),
+	require.Empty(t, active.Model.Variant,
 		"the parent's explicit baseline pick must not fall back to a slot default")
 }
 
@@ -547,7 +521,7 @@ func TestInstantiateUnderThinkFollowsParentsExplicitPick(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited}
+	cfg.Agents["inherits"] = Agent{ID: "inherits", Model: ModelSelection{Inherited: true}}
 
 	parent, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
@@ -568,12 +542,12 @@ func TestInstantiateUnderPickOutranksInheritance(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited}
+	cfg.Agents["inherits"] = Agent{ID: "inherits", Model: ModelSelection{Inherited: true}}
 
 	parent, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
-	parent.AgentPicks = map[string]AgentModelPick{
-		"inherits": {Model: SelectedModel{Provider: "groq", Model: "llama"}},
+	parent.AgentPicks = map[string]ModelSelection{
+		"inherits": {Provider: "groq", Model: "llama"},
 	}
 
 	active, ok := cfg.InstantiateUnder("inherits", parent)
@@ -599,7 +573,7 @@ func TestInstantiateUnderLeavesNonInheritedAgentsUnchanged(t *testing.T) {
 	viaUnder, ok := cfg.InstantiateUnder("scout", parent)
 	require.True(t, ok)
 
-	require.Equal(t, viaAgent.Slot, viaUnder.Slot)
+	require.Equal(t, viaAgent.Agent.Model, viaUnder.Agent.Model)
 	require.Equal(t, viaAgent.Model, viaUnder.Model)
 }
 
@@ -621,7 +595,7 @@ func TestInstantiateUnderDoesNotShareMutableStateWithParent(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited}
+	cfg.Agents["inherits"] = Agent{ID: "inherits", Model: ModelSelection{Inherited: true}}
 
 	parent, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
@@ -637,32 +611,22 @@ func TestInstantiateUnderDoesNotShareMutableStateWithParent(t *testing.T) {
 	require.Equal(t, "claude", active.Model.Model)
 }
 
-// TestInternalAgentInheritedSlotFollowsHostRegardlessOfRole pins that
-// an internal agent (compact/title/generate) configured with
-// slot: "inherited" always follows its host, even on a role its own
-// coder-slot fallback would never have picked — unlike the pre-existing
-// same-slot inheritance, which only applies when the two already
-// happen to share a slot.
-func TestInternalAgentInheritedSlotFollowsHostRegardlessOfRole(t *testing.T) {
+func TestInternalAgentExplicitlyInheritsHostModel(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["reviewer"] = Agent{ID: "reviewer", Slot: "fast"}
-	cfg.Agents["compact"] = Agent{ID: "compact", Slot: SlotInherited}
+	cfg.Agents["reviewer"] = Agent{ID: "reviewer", Model: ModelSelection{Slot: "fast"}}
+	cfg.Agents["compact"] = Agent{ID: "compact", Model: ModelSelection{Inherited: true}}
 
-	// compact's own coder-slot fallback names SlotMain (coder's own
-	// slot), which differs from reviewer's "fast" — so a result that
-	// matches the host can only have come from the new
-	// slot-independent inheritance, not the pre-existing same-slot rule.
 	host, ok := cfg.InstantiateAgent("reviewer")
 	require.True(t, ok)
 
-	compact, ok := cfg.InstantiateFor("compact", host)
+	compact, ok := cfg.InstantiateUnder("compact", host)
 	require.True(t, ok)
 	require.Equal(t, "groq", compact.Model.Provider,
 		"an inherited internal agent must follow the host even though its own coder-slot fallback names a different slot")
 	require.Equal(t, "llama", compact.Model.Model)
-	require.Equal(t, host.Slot, compact.Slot)
+	require.Equal(t, host.Model, compact.Model)
 }
 
 // TestBuiltinCompactFollowsHostModel pins that the shipped compact
@@ -672,13 +636,13 @@ func TestBuiltinCompactFollowsHostModel(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["reviewer"] = Agent{ID: "reviewer", Slot: "fast"}
+	cfg.Agents["reviewer"] = Agent{ID: "reviewer", Model: ModelSelection{Slot: "fast"}}
 	cfg.Agents[AgentCompact] = builtinAgents(nil, nil)[AgentCompact]
 
 	host, ok := cfg.InstantiateAgent("reviewer")
 	require.True(t, ok)
 
-	compact, ok := cfg.InstantiateFor(AgentCompact, host)
+	compact, ok := cfg.InstantiateUnder(AgentCompact, host)
 	require.True(t, ok)
 	require.Equal(t, "groq", compact.Model.Provider)
 	require.Equal(t, "llama", compact.Model.Model)
@@ -690,21 +654,21 @@ func TestSessionModelOutranksTheTreePickOutranksTheConfig(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	tree := map[string]AgentModelPick{"scout": {Model: SelectedModel{Provider: "anthropic", Model: "claude"}}}
-	session := AgentModelPick{Model: SelectedModel{Provider: "openai", Model: "gpt-mini"}}
+	tree := map[string]ModelSelection{"scout": {Provider: "anthropic", Model: "claude"}}
+	session := ModelSelection{Provider: "openai", Model: "gpt-mini"}
 
-	configOnly, ok := cfg.InstantiateLayered("scout", AgentModelPick{}, nil, ActiveAgent{})
+	configOnly, ok := cfg.InstantiateLayered("scout", ModelSelection{}, nil, ActiveAgent{})
 	require.True(t, ok)
 	require.Equal(t, "llama", configOnly.Model.Model)
 
-	withTree, ok := cfg.InstantiateLayered("scout", AgentModelPick{}, tree, ActiveAgent{})
+	withTree, ok := cfg.InstantiateLayered("scout", ModelSelection{}, tree, ActiveAgent{})
 	require.True(t, ok)
 	require.Equal(t, "claude", withTree.Model.Model, "the tree's pick must outrank the config")
 
 	withSession, ok := cfg.InstantiateLayered("scout", session, tree, ActiveAgent{})
 	require.True(t, ok)
 	require.Equal(t, "gpt-mini", withSession.Model.Model, "the session's pick must outrank the tree's")
-	require.Equal(t, SlotName("fast"), withSession.Slot, "a pick never moves the agent off its own slot")
+	require.Equal(t, SlotName("fast"), withSession.Agent.Model.Slot, "a pick leaves the configuration alone")
 }
 
 // TestAPresetOnlySessionPickKeepsTheTreesModel pins the overlay rule: a
@@ -714,12 +678,12 @@ func TestAPresetOnlySessionPickKeepsTheTreesModel(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	tree := map[string]AgentModelPick{"scout": {Model: SelectedModel{Provider: "anthropic", Model: "claude"}}}
+	tree := map[string]ModelSelection{"scout": {Provider: "anthropic", Model: "claude"}}
 
-	active, ok := cfg.InstantiateLayered("scout", AgentModelPick{Variant: variantPick("careful")}, tree, ActiveAgent{})
+	active, ok := cfg.InstantiateLayered("scout", ModelSelection{Variant: variantPick("careful")}, tree, ActiveAgent{})
 	require.True(t, ok)
 	require.Equal(t, "claude", active.Model.Model, "the model must come from the tree's pick")
-	require.Equal(t, VariantStack{"careful"}, active.EffectiveVariants())
+	require.Equal(t, VariantStack{"careful"}, active.Model.Variant)
 }
 
 // TestAModelSessionPickDropsTheTreesPreset pins the other half: a layer
@@ -729,53 +693,49 @@ func TestAModelSessionPickDropsTheTreesPreset(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	tree := map[string]AgentModelPick{"coder": {
-		Model:   SelectedModel{Provider: "anthropic", Model: "claude"},
+	tree := map[string]ModelSelection{"coder": {
+		Provider: "anthropic", Model: "claude",
 		Variant: variantPick("careful"),
 	}}
 
-	active, ok := cfg.InstantiateLayered("coder", AgentModelPick{Model: SelectedModel{Provider: "groq", Model: "llama"}}, tree, ActiveAgent{})
+	active, ok := cfg.InstantiateLayered("coder", ModelSelection{Provider: "groq", Model: "llama"}, tree, ActiveAgent{})
 	require.True(t, ok)
 	require.Equal(t, "llama", active.Model.Model)
-	require.Nil(t, active.VariantPick)
+	require.Empty(t, active.Model.Variant)
 }
 
-func TestInheritedPickMatchesInheritedSlot(t *testing.T) {
+func TestInheritedPickReplacesConfiguredSource(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
 		name    string
 		parent  bool
-		variant VariantStack
+		variant *VariantStack
 	}{
 		{name: "no dispatcher"},
 		{name: "live dispatcher", parent: true},
-		{name: "agent preset", parent: true, variant: VariantStack{"custom"}},
+		{name: "agent preset", parent: true, variant: variantPick("custom")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			cfg := activeTestConfig()
-			cfg.Agents["configured"] = Agent{ID: "configured", Slot: SlotInherited, Variant: tc.variant}
-			cfg.Agents["picked"] = Agent{ID: "picked", Slot: SlotChore, Variant: tc.variant}
+			cfg.Agents["configured"] = Agent{ID: "configured", Model: ModelSelection{Inherited: true}}
+			cfg.Agents["picked"] = Agent{ID: "picked", Model: ModelSelection{Slot: SlotChore, Variant: tc.variant}}
 			var parent ActiveAgent
 			if tc.parent {
 				parent, _ = cfg.InstantiateAgent("scout")
-				parent.VariantPick = variantPick("careful")
+				parent.Model.Variant = VariantStack{"careful"}
 				parent.Think = true
 			}
-			parent.AgentPicks = map[string]AgentModelPick{"picked": {Inherited: true}}
-			for _, instantiate := range []func(string, ActiveAgent) (ActiveAgent, bool){cfg.InstantiateUnder, cfg.InstantiateFor} {
-				want, ok := instantiate("configured", parent)
-				require.True(t, ok)
-				got, ok := instantiate("picked", parent)
-				require.True(t, ok)
-				require.Equal(t, SlotChore, got.Agent.Slot)
-				require.Equal(t, want.Slot, got.Slot)
-				require.Equal(t, want.Model, got.Model)
-				require.Equal(t, want.Think, got.Think)
-				require.Equal(t, want.EffectiveVariants(), got.EffectiveVariants())
-				require.Nil(t, got.ModelPick)
-			}
+			parent.AgentPicks = map[string]ModelSelection{"picked": {Inherited: true}}
+			want, ok := cfg.InstantiateUnder("configured", parent)
+			require.True(t, ok)
+			got, ok := cfg.InstantiateUnder("picked", parent)
+			require.True(t, ok)
+			require.Equal(t, SlotChore, got.Agent.Model.Slot)
+			require.Equal(t, want.Model, got.Model)
+			require.Equal(t, want.Think, got.Think)
+			require.True(t, got.SessionModel.IsZero())
 		})
 	}
 }
@@ -787,31 +747,31 @@ func TestLayeredVariantThinking(t *testing.T) {
 	provider, ok := cfg.Providers.Get("anthropic")
 	require.True(t, ok)
 	provider.Models[0].Variants["deep"] = SelectedModelOverride{Think: &enabled}
-	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited}
+	cfg.Agents["inherits"] = Agent{ID: "inherits", Model: ModelSelection{Inherited: true}}
 	parent, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
-	deep := AgentModelPick{Variant: variantPick("deep")}
-	inherit := AgentModelPick{Inherited: true}
-	inheritDeep := AgentModelPick{Inherited: true, Variant: variantPick("deep")}
+	deep := ModelSelection{Variant: variantPick("deep")}
+	inherit := ModelSelection{Inherited: true}
+	inheritDeep := ModelSelection{Inherited: true, Variant: variantPick("deep")}
 
-	pinned := AgentModelPick{Model: parent.Model, Variant: variantPick("deep")}
+	pinned := ModelSelection{Provider: parent.Model.Provider, Model: parent.Model.Model, Variant: variantPick("deep")}
 	for _, tc := range []struct {
 		name     string
 		agent    string
-		tree     AgentModelPick
-		local    AgentModelPick
+		tree     ModelSelection
+		local    ModelSelection
 		inherits bool
 	}{
-		{"local preset on a configured model", "coder", AgentModelPick{}, deep, false},
-		{"local preset on an inherited slot", "inherits", AgentModelPick{}, deep, true},
+		{"local preset on a configured model", "coder", ModelSelection{}, deep, false},
+		{"local preset on configured inheritance", "inherits", ModelSelection{}, deep, true},
 		{"local preset on tree inheritance", "scout", inherit, deep, true},
-		{"tree inheritance with preset", "scout", inheritDeep, AgentModelPick{}, true},
-		{"local inheritance with preset", "scout", AgentModelPick{}, inheritDeep, true},
+		{"tree inheritance with preset", "scout", inheritDeep, ModelSelection{}, true},
+		{"local inheritance with preset", "scout", ModelSelection{}, inheritDeep, true},
 		{"concrete model over inheritance", "inherits", inherit, pinned, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			picks := map[string]AgentModelPick{tc.agent: tc.tree}
+			picks := map[string]ModelSelection{tc.agent: tc.tree}
 			active, ok := cfg.InstantiateLayered(tc.agent, tc.local, picks, parent)
 			require.True(t, ok)
 			require.True(t, active.Think)
@@ -830,17 +790,17 @@ func TestLayeredVariantThinking(t *testing.T) {
 	withPreset, ok := cfg.Restore(ActiveAgentState{Agent: "coder", SessionModel: deep})
 	require.True(t, ok)
 	require.True(t, withPreset.Think)
-	baseline := AgentModelPick{Variant: variantPick()}
+	baseline := ModelSelection{Variant: variantPick()}
 	active, ok := cfg.InstantiateLayered("inherits", baseline, nil, withPreset)
 	require.True(t, ok)
 	require.False(t, active.Think, "opting out of the parent's preset restores baseline thinking")
 
 	withPreset.ThinkPick = &enabled
-	withPreset.AgentPicks = map[string]AgentModelPick{"compact": baseline}
-	cfg.Agents["compact"] = Agent{ID: "compact", Slot: SlotMain}
-	compact, ok := cfg.InstantiateFor("compact", withPreset)
+	withPreset.AgentPicks = map[string]ModelSelection{"compact": baseline}
+	cfg.Agents["compact"] = Agent{ID: "compact", Model: ModelSelection{Slot: SlotMain}}
+	compact, ok := cfg.InstantiateUnder("compact", withPreset)
 	require.True(t, ok)
-	require.True(t, compact.Think, "a shared slot keeps the host's explicit thinking choice")
+	require.False(t, compact.Think, "a shared slot does not inherit the host's thinking choice")
 }
 
 func TestInheritedPickLayerPrecedence(t *testing.T) {
@@ -848,34 +808,33 @@ func TestInheritedPickLayerPrecedence(t *testing.T) {
 	cfg := activeTestConfig()
 	parent, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
-	parent.VariantPick = variantPick("careful")
+	parent.Model.Variant = VariantStack{"careful"}
 	parent.Think = true
-	inherit := AgentModelPick{Inherited: true}
+	inherit := ModelSelection{Inherited: true}
 	require.False(t, inherit.IsZero())
-	pinned := AgentModelPick{Model: SelectedModel{Provider: "openai", Model: "gpt-mini"}, Variant: variantPick()}
+	pinned := ModelSelection{Provider: "openai", Model: "gpt-mini", Variant: variantPick()}
 
-	active, ok := cfg.InstantiateLayered("scout", inherit, map[string]AgentModelPick{"scout": pinned}, parent)
+	active, ok := cfg.InstantiateLayered("scout", inherit, map[string]ModelSelection{"scout": pinned}, parent)
 	require.True(t, ok)
-	require.Equal(t, parent.Slot, active.Slot)
 	require.Equal(t, parent.Model.Model, active.Model.Model)
-	require.Equal(t, parent.EffectiveVariants(), active.EffectiveVariants())
+	require.Equal(t, parent.Model.Variant, active.Model.Variant)
 	require.True(t, active.Think)
-	require.Nil(t, active.ModelPick)
-	require.Nil(t, active.VariantPick)
+	require.True(t, active.SessionModel.Inherited)
+	require.Nil(t, active.SessionModel.Variant)
 	require.Equal(t, inherit, active.State().SessionModel)
 
 	restored, ok := cfg.Restore(active.State())
 	require.True(t, ok)
 	require.Equal(t, active.State(), restored.State())
-	require.Nil(t, restored.ModelPick)
-	require.Equal(t, SlotMain, restored.Slot)
-	require.Empty(t, restored.EffectiveVariants())
+	require.True(t, restored.SessionModel.Inherited)
+	require.Equal(t, "claude", restored.Model.Model)
+	require.Empty(t, restored.Model.Variant)
 
-	active, ok = cfg.InstantiateLayered("scout", pinned, map[string]AgentModelPick{"scout": inherit}, parent)
+	active, ok = cfg.InstantiateLayered("scout", pinned, map[string]ModelSelection{"scout": inherit}, parent)
 	require.True(t, ok)
-	require.Equal(t, SlotName("fast"), active.Slot)
-	require.Equal(t, pinned.Model, active.Model)
-	require.Equal(t, pinned.Variant, active.VariantPick)
+	require.Equal(t, SlotName("fast"), active.Agent.Model.Slot)
+	require.Equal(t, SelectedModel{Provider: pinned.Provider, Model: pinned.Model}, active.Model)
+	require.Equal(t, pinned.Variant, active.SessionModel.Variant)
 	require.False(t, active.Think)
 }
 
@@ -886,11 +845,11 @@ func TestAnInheritedAgentFollowsTheDispatchersSessionModel(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited}
+	cfg.Agents["inherits"] = Agent{ID: "inherits", Model: ModelSelection{Inherited: true}}
 
 	dispatcher, ok := cfg.Restore(ActiveAgentState{
 		Agent:        "coder",
-		SessionModel: AgentModelPick{Model: SelectedModel{Provider: "groq", Model: "llama"}},
+		SessionModel: ModelSelection{Provider: "groq", Model: "llama"},
 	})
 	require.True(t, ok)
 
@@ -898,7 +857,6 @@ func TestAnInheritedAgentFollowsTheDispatchersSessionModel(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "llama", child.Model.Model)
 	require.True(t, child.SessionModel.IsZero(), "an inherited model is not the child's own session pick")
-	require.Nil(t, child.ModelPick)
 }
 
 // TestATreePickOutranksInheritingTheDispatchersSessionModel pins that the
@@ -907,13 +865,13 @@ func TestATreePickOutranksInheritingTheDispatchersSessionModel(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited}
+	cfg.Agents["inherits"] = Agent{ID: "inherits", Model: ModelSelection{Inherited: true}}
 
 	dispatcher, ok := cfg.Restore(ActiveAgentState{
 		Agent:        "coder",
-		SessionModel: AgentModelPick{Model: SelectedModel{Provider: "groq", Model: "llama"}},
-		AgentPicks: map[string]AgentModelPick{
-			"inherits": {Model: SelectedModel{Provider: "openai", Model: "gpt-mini"}},
+		SessionModel: ModelSelection{Provider: "groq", Model: "llama"},
+		AgentPicks: map[string]ModelSelection{
+			"inherits": {Provider: "openai", Model: "gpt-mini"},
 		},
 	})
 	require.True(t, ok)
@@ -932,7 +890,7 @@ func TestAnAgentThatIsNotInheritedIgnoresTheDispatchersSessionModel(t *testing.T
 
 	dispatcher, ok := cfg.Restore(ActiveAgentState{
 		Agent:        "coder",
-		SessionModel: AgentModelPick{Model: SelectedModel{Provider: "openai", Model: "gpt-mini"}},
+		SessionModel: ModelSelection{Provider: "openai", Model: "gpt-mini"},
 	})
 	require.True(t, ok)
 
@@ -941,30 +899,27 @@ func TestAnAgentThatIsNotInheritedIgnoresTheDispatchersSessionModel(t *testing.T
 	require.Equal(t, "llama", child.Model.Model, "scout is pinned to its own slot")
 }
 
-// TestAHostedAgentFollowsTheSessionModelUnlessItHasAPick pins hosted
-// calls: compaction on the host's role follows the session's model, and
-// a pick made for compact specifically still wins over that.
-func TestAHostedAgentFollowsTheSessionModelUnlessItHasAPick(t *testing.T) {
+func TestAHostedAgentUsesItsOwnSlotUnlessItHasAPick(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	cfg.Agents["compact"] = Agent{ID: "compact", Slot: SlotMain}
-	session := AgentModelPick{Model: SelectedModel{Provider: "groq", Model: "llama"}}
+	cfg.Agents["compact"] = Agent{ID: "compact", Model: ModelSelection{Slot: SlotMain}}
+	session := ModelSelection{Provider: "groq", Model: "llama"}
 
 	host, ok := cfg.InstantiateLayered("coder", session, nil, ActiveAgent{})
 	require.True(t, ok)
-	compact, ok := cfg.InstantiateFor("compact", host)
+	compact, ok := cfg.InstantiateUnder("compact", host)
 	require.True(t, ok)
-	require.Equal(t, "llama", compact.Model.Model, "compaction must follow the session's model")
+	require.Equal(t, "claude", compact.Model.Model, "an explicit slot ignores the host's selection")
 
-	host, ok = cfg.InstantiateLayered("coder", session, map[string]AgentModelPick{
-		"compact": {Model: SelectedModel{Provider: "openai", Model: "gpt-mini"}},
+	host, ok = cfg.InstantiateLayered("coder", session, map[string]ModelSelection{
+		"compact": {Provider: "openai", Model: "gpt-mini"},
 	}, ActiveAgent{})
 	require.True(t, ok)
-	compact, ok = cfg.InstantiateFor("compact", host)
+	compact, ok = cfg.InstantiateUnder("compact", host)
 	require.True(t, ok)
 	require.Equal(t, "gpt-mini", compact.Model.Model, "a pick for compact must outrank the host's model")
-	require.Equal(t, SlotMain, compact.Slot)
+	require.Equal(t, SlotMain, compact.Agent.Model.Slot)
 }
 
 // TestAPickThatNoLongerResolvesStaysInItsLayer pins that skipping a pick
@@ -973,11 +928,11 @@ func TestAPickThatNoLongerResolvesStaysInItsLayer(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	gone := AgentModelPick{Model: SelectedModel{Provider: "ghost", Model: "gone"}}
+	gone := ModelSelection{Provider: "ghost", Model: "gone"}
 	state := ActiveAgentState{
 		Agent:        "coder",
 		SessionModel: gone,
-		AgentPicks:   map[string]AgentModelPick{"scout": gone},
+		AgentPicks:   map[string]ModelSelection{"scout": gone},
 	}
 
 	restored, ok := cfg.Restore(state)
@@ -992,8 +947,8 @@ func TestAFallenBackSessionPickStillLetsTheTreePickApply(t *testing.T) {
 	t.Parallel()
 
 	cfg := activeTestConfig()
-	tree := map[string]AgentModelPick{"coder": {Model: SelectedModel{Provider: "groq", Model: "llama"}}}
-	gone := AgentModelPick{Model: SelectedModel{Provider: "ghost", Model: "gone"}}
+	tree := map[string]ModelSelection{"coder": {Provider: "groq", Model: "llama"}}
+	gone := ModelSelection{Provider: "ghost", Model: "gone"}
 
 	active, ok := cfg.InstantiateLayered("coder", gone, tree, ActiveAgent{})
 	require.True(t, ok)

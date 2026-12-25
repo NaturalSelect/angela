@@ -407,21 +407,13 @@ func TestAskSideQuestionOnAChildSessionUsesTheSubAgentIdentity(t *testing.T) {
 		"the child session's own delegation-depth tool budget must be used")
 }
 
-// TestResolveSubagentInheritsParentsCurrentModel pins the resume-path
-// half of slot: "inherited": a child session's identity is rebuilt
-// from the config as it stands right now, so it must follow whatever
-// model the parent session is running today, not one frozen at the
-// moment the child was first dispatched. instanceFor is what makes
-// this possible — it rebuilds the parent's own live instance rather
-// than reading a stored snapshot, since an inherited child persists no
-// model of its own to resume from.
 func TestResolveSubagentInheritsParentsCurrentModel(t *testing.T) {
 	t.Parallel()
 	coord := newModelPrefTestCoordinator(t, nil)
 	coord.cfg.Config().Agents["inherits"] = config.Agent{
 		ID:           "inherits",
 		Mode:         config.AgentModeSubagent,
-		Slot:         config.SlotInherited,
+		Model:        config.ModelSelection{Inherited: true},
 		AllowedTools: &config.AllowedToolSet{Kind: config.ToolSetScope},
 		AllowedMCP:   &config.AllowedMCPSet{Kind: config.ToolSetScope},
 	}
@@ -631,9 +623,9 @@ func TestRunSubAgentDoesNotFreezeTheDispatchersPicks(t *testing.T) {
 	resolved.ID = "explore"
 	resolved.Host = config.ActiveAgent{
 		Agent:        config.Agent{ID: "explore"},
-		SessionModel: config.AgentModelPick{Model: config.SelectedModel{Provider: providerID, Model: "dispatcher-pick"}},
-		AgentPicks: map[string]config.AgentModelPick{
-			"explore": {Model: config.SelectedModel{Provider: providerID, Model: "tree-pick"}},
+		SessionModel: config.ModelSelection{Provider: providerID, Model: "dispatcher-pick"},
+		AgentPicks: map[string]config.ModelSelection{
+			"explore": {Provider: providerID, Model: "tree-pick"},
 		},
 	}
 

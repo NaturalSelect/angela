@@ -81,7 +81,7 @@ func TestVariantSurvivesARestart(t *testing.T) {
 
 	restored, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
-	require.Equal(t, config.VariantStack{"deep"}, restored.EffectiveVariants())
+	require.Equal(t, config.VariantStack{"deep"}, restored.Model.Variant)
 }
 
 // storedActiveAgent reads the raw column a session's pick is persisted in.
@@ -126,7 +126,7 @@ func TestVariantStackSurvivesARestart(t *testing.T) {
 
 		restored, err := coord.activeAgentFor(t.Context(), sess.ID)
 		require.NoError(t, err)
-		require.Equal(t, config.VariantStack(tt.stack), restored.EffectiveVariants())
+		require.Equal(t, config.VariantStack(tt.stack), restored.Model.Variant)
 
 		model, err := coord.models().buildModel(t.Context(), restored, false)
 		require.NoError(t, err)
@@ -136,17 +136,14 @@ func TestVariantStackSurvivesARestart(t *testing.T) {
 	}
 }
 
-// TestPersistedSingleVariantFromBeforeStacksStillReadsBack pins that a row
-// written when a pick was one string reads back as a stack, and that the
-// empty string is still the explicit baseline rather than an absent pick.
-func TestPersistedSingleVariantFromBeforeStacksStillReadsBack(t *testing.T) {
+func TestPersistedStringVariantReadsBackAsStack(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		raw  string
 		want config.VariantStack
 	}{
-		{"a name", `{"agent":"coder","session_model":{"variant":"high"}}`, config.VariantStack{"high"}},
-		{"the baseline", `{"agent":"coder","session_model":{"variant":""}}`, nil},
+		{"a name", `{"agent":"coder","session_selection":{"variant":"high"}}`, config.VariantStack{"high"}},
+		{"the baseline", `{"agent":"coder","session_selection":{"variant":""}}`, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			coord, env := newModelPrefTestCoordinatorEnv(t, nil)
@@ -168,15 +165,15 @@ func TestPersistedSingleVariantFromBeforeStacksStillReadsBack(t *testing.T) {
 			record, err := coord.sessions.Get(t.Context(), sess.ID)
 			require.NoError(t, err)
 			require.NotNil(t, record.ActiveAgent.SessionModel.Variant,
-				"an old pick, even the baseline, must read back as a pick")
+				"even the baseline must read back as a pick")
 
 			restored, err := coord.activeAgentFor(t.Context(), sess.ID)
 			require.NoError(t, err)
-			require.NotNil(t, restored.VariantPick)
+			require.NotNil(t, restored.SessionModel.Variant)
 			if tt.want == nil {
-				require.Empty(t, restored.EffectiveVariants())
+				require.Empty(t, restored.Model.Variant)
 			} else {
-				require.Equal(t, tt.want, restored.EffectiveVariants())
+				require.Equal(t, tt.want, restored.Model.Variant)
 			}
 		})
 	}
@@ -196,14 +193,10 @@ func TestClearingTheVariantSurvivesARestart(t *testing.T) {
 
 	restored, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
-	require.Empty(t, restored.EffectiveVariants())
+	require.Empty(t, restored.Model.Variant)
 }
 
-// TestAnUnpickedVariantKeepsFollowingTheConfig is the A1 regression.
-// Agent.Variant also carries config-derived defaults, so persisting it
-// on an edit that never touched the preset would freeze it — the user
-// would then change the default in the config and find that sessions
-// which merely switched model never picked it up.
+// NOTE: A thinking edit must not freeze presets the user never picked.
 func TestAnUnpickedVariantKeepsFollowingTheConfig(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 	setChoreVariants(t, coord, map[string]config.SelectedModelOverride{
@@ -231,7 +224,7 @@ func TestAnUnpickedVariantKeepsFollowingTheConfig(t *testing.T) {
 
 	restored, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
-	require.Equal(t, config.VariantStack{"deep"}, restored.EffectiveVariants(),
+	require.Equal(t, config.VariantStack{"deep"}, restored.Model.Variant,
 		"a preset the user never picked must follow the config")
 }
 
@@ -253,7 +246,7 @@ func TestAPickedVariantOutranksTheConfig(t *testing.T) {
 
 	restored, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
-	require.Equal(t, config.VariantStack{"deep"}, restored.EffectiveVariants(),
+	require.Equal(t, config.VariantStack{"deep"}, restored.Model.Variant,
 		"a preset the user picked must survive a config change")
 }
 
@@ -301,12 +294,7 @@ func TestEditingAModelStopsFollowingTheConfig(t *testing.T) {
 		"a model the user picked must survive a config change")
 }
 
-// TestEditKeepsTheAgentsSlotWhenTheCallerOmitsIt covers an API client
-// that sends only a provider and model. The slot is what
-// InstantiateFor matches on to decide whether an internal agent
-// inherits this model, so losing it would quietly send compaction back
-// to the global default.
-func TestEditKeepsTheAgentsSlotWhenTheCallerOmitsIt(t *testing.T) {
+func TestCompactFollowsSessionEditsOnlyWhenInheriting(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 
 	sess, err := coord.sessions.Create(t.Context(), "session")
@@ -323,8 +311,21 @@ func TestEditKeepsTheAgentsSlotWhenTheCallerOmitsIt(t *testing.T) {
 	active, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
 	require.Equal(t, "large-model", active.Model.Model)
-	require.Equal(t, before.Slot, active.Slot,
-		"an omitted slot must keep the one the agent runs on")
+	require.Equal(t, before.Agent.Model, active.Agent.Model, "the agent's definition must not change")
+	require.Equal(t, config.ModelSelection{Provider: "mock", Model: "large-model"}, active.SessionModel)
+
+	compact := coord.buildCompactAgent(t.Context(), active)
+	require.NoError(t, compact.Err)
+	require.Equal(t, picked, compact.Model.ModelCfg)
+
+	cfg := coord.cfg.Config()
+	pinned := cfg.Agents[config.AgentCompact]
+	pinned.Model = config.ModelSelection{Slot: config.SlotChore}
+	cfg.Agents[config.AgentCompact] = pinned
+	require.Equal(t, active.Agent.Model.Slot, pinned.Model.Slot)
+	compact = coord.buildCompactAgent(t.Context(), active)
+	require.NoError(t, compact.Err)
+	require.Equal(t, "small-model", compact.Model.ModelCfg.Model)
 }
 
 // TestEditActiveAgentMovesEverythingAtOnce covers the combined edit the
@@ -372,9 +373,9 @@ func TestEditActiveAgentRejectsSubagents(t *testing.T) {
 
 	cfg := coord.cfg.Config()
 	cfg.Agents["helper"] = config.Agent{
-		ID:   "helper",
-		Mode: config.AgentModeSubagent,
-		Slot: config.SlotChore,
+		ID:    "helper",
+		Mode:  config.AgentModeSubagent,
+		Model: config.ModelSelection{Slot: config.SlotChore},
 	}
 
 	sess, err := coord.sessions.Create(t.Context(), "session")

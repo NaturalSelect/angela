@@ -64,7 +64,7 @@ func TestTurnKeepsItsModelWhenConfigChangesMidRun(t *testing.T) {
 	// reload would.
 	<-gated.entered
 	mainCfg := coord.cfg.Config().Agents[config.AgentCoder]
-	mainCfg.Slot = config.SlotMain
+	mainCfg.Model = config.ModelSelection{Slot: config.SlotMain}
 	coord.cfg.Config().Agents[config.AgentCoder] = mainCfg
 	require.NoError(t, coord.UpdateModels(context.Background()))
 
@@ -97,9 +97,8 @@ func TestConcurrentResolutionIsRacefree(t *testing.T) {
 
 	choreActive := instantiate(t, coord, config.AgentCoder)
 	mainActive := choreActive
-	mainActive.Slot = config.SlotMain
 	var ok bool
-	mainActive.Model, ok = coord.cfg.Config().ModelForSlot(mainActive.Slot)
+	mainActive.Model, ok = coord.cfg.Config().ModelForSlot(config.SlotMain)
 	require.True(t, ok)
 
 	var wg sync.WaitGroup
@@ -129,9 +128,7 @@ func TestQueuedTurnRefreshesProviderSettingsAfterModelSwitch(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 	coord.interactive = true
 	cfg := coord.cfg.Config()
-	compact := cfg.Agents[config.AgentCompact]
-	compact.Slot = config.SlotInherited
-	cfg.Agents[config.AgentCompact] = compact
+	require.True(t, cfg.Agents[config.AgentCompact].Model.Inherited)
 
 	model := config.ProviderModel{Model: catwalk.Model{ID: "next-model", ContextWindow: 200_000, DefaultMaxTokens: 512}}
 	model.Options.Temperature = ptrTo(0.75)

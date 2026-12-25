@@ -2,8 +2,8 @@ Field reference. The procedure lives in `angela://skills/angela-config/SKILL.md`
 
 # providers
 
-`providers` maps a provider ID to its configuration. The ID is what a
-slot's `provider` field references.
+`providers` maps a provider ID to its configuration. A slot's `provider` or
+an agent's `model.provider` references that ID.
 
 | Field                  | Type              | Notes                                                          |
 | ---------------------- | ----------------- | -------------------------------------------------------------- |
@@ -114,15 +114,16 @@ A variant is a named preset layered over a model's own parameters. It carries
 no provider or model ID — it is a different way to call the *same* model, so N
 models with M presets stays N+M configs instead of N×M. Every field is
 optional and overrides only the keys it names; `provider_options` merges key by
-key. An agent selects one via its `variant` field; an unknown name silently
-degrades to the baseline. A model's own `reasoning_levels` are seeded as
+key. Select presets via `slots.<name>.variant` or `agents.<id>.model.variant`.
+Unknown names are skipped. A model's own `reasoning_levels` are seeded as
 variants automatically, named after each level; a user-defined variant that
 reuses one of those names replaces its behavior instead of adding a duplicate.
 
 Variants stack. `variant` takes one name or an ordered list, such as
 `["high", "mcp"]`. They apply in list order and a later one overrides an
-earlier one on every key both set; there is no exclusivity. An agent's list
-replaces its slot's list, it does not extend it.
+earlier one on every key both set; there is no exclusivity. An agent's
+`model.variant` replaces its source's list rather than extending it. Set it
+to `""` or `[]` to clear presets without changing the model.
 
 Variant fields: `speed`, `think`, `reasoning_effort`, `context_window`, `max_tokens`,
 `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`,

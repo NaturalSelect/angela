@@ -83,8 +83,8 @@ Angela has two model slots you normally configure:
 
 (A third slot, `image`, is used by the built-in image generation and editing
 tools. A fourth, `decision`, is for a decision model from a `google` or
-`typesafe` provider; it has no fallback and nothing uses it yet, so setup does
-not need it.)
+`typesafe` provider. Neither falls back to a chat model. Nothing uses
+`decision` yet, so setup does not need it.)
 
 Ask the user which models to use. If unsure, suggest sensible defaults for
 their provider. Reference models with `provider` (the key from Step 1) and
@@ -115,7 +115,8 @@ If the user wants different parameter presets for the same model (e.g. a
 `providers`, not under `slots`. A slot is a `provider` + `model` reference
 with an optional `variant` naming one or more of those variants as its default
 (`"variant": "deep"`, or `"variant": ["deep", "mcp"]` to stack them in order,
-the later one winning); an agent's own `variant` replaces the slot's.
+the later one winning). An agent's `model.variant` replaces the slot's
+presets. Set it to `""` or `[]` to clear them.
 Overriding a known provider's model by `id` replaces its whole
 catalog entry, so copy the model's other fields (context window, costs,
 capabilities — see `angela://skills/angela-config/reference/providers.md`)
@@ -282,21 +283,24 @@ Ask if the user wants to customize built-in agents. Common adjustments:
 ```json
 {
   "agents": {
-    "general": { "slot": "chore" }
+    "general": { "model": { "slot": "chore" } }
   }
 }
 ```
 
-`explore`, `web-fetch`, `title`, `commit` (the hidden agent behind `angela commit`
-and `/commit`) and `describe` (behind `angela describe` and `/describe`) already default to
-`chore`, so they need no
-override. `compact` is different: it defaults to `inherited`, so it summarizes
-a session on the model of the agent that session belongs to. That keeps the
-summary request on the conversation's prompt cache. It also means a session
-of an agent moved to `chore`, such as `general` above, is
-summarized on `chore`. To always summarize on the main model instead, set
-`"compact": { "slot": "main" }` under `agents`. Sessions that run on another
-slot then give up the cache reuse.
+`explore`, `web-fetch`, `title`, `translate`, `commit` and `describe` already
+default to `chore`. For an agent that needs a specific model instead of a
+slot, use `"model": { "provider": "openai", "model": "gpt-5" }`. To change
+only presets, use `"model": { "variant": "deep" }`.
+
+Only `"model": { "inherited": true }` follows a host's model switches.
+Sharing its slot does not. The built-in `compact` inherits by default so it
+can reuse the conversation's prompt cache. To always summarize on `main`,
+set `"compact": { "model": { "slot": "main" } }` under `agents` instead.
+
+Never leave `slot` or `variant` at the agent's top level. Either drops the
+whole JSON override with a warning, including tool restrictions and
+`disabled`. See `angela://skills/angela-config/reference/agents.md`.
 
 - Disable unused agents:
 

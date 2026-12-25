@@ -45,11 +45,11 @@ func newSplitProviderCoordinator(t *testing.T) *coordinator {
 	// The coder runs on main, compaction on chore, so the two resolve
 	// to different providers.
 	coderCfg := cfg.Config().Agents[config.AgentCoder]
-	coderCfg.Slot = config.SlotMain
+	coderCfg.Model = config.ModelSelection{Slot: config.SlotMain}
 	cfg.Config().Agents[config.AgentCoder] = coderCfg
 
 	compactCfg := cfg.Config().Agents[config.AgentCompact]
-	compactCfg.Slot = config.SlotChore
+	compactCfg.Model = config.ModelSelection{Slot: config.SlotChore}
 	cfg.Config().Agents[config.AgentCompact] = compactCfg
 
 	// A key stored as a template is what gives a provider something to
@@ -139,7 +139,7 @@ func TestCompactForUsesHostsCustomCompactAgent(t *testing.T) {
 	// id, slot and prompt.
 	myCompact := coord.cfg.Config().Agents[config.AgentCompact]
 	myCompact.ID = "my-compact"
-	myCompact.Slot = config.SlotChore
+	myCompact.Model = config.ModelSelection{Slot: config.SlotChore}
 	myCompact.Prompt = "CUSTOM SUMMARY PROMPT"
 	coord.cfg.Config().Agents["my-compact"] = myCompact
 

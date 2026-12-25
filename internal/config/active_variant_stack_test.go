@@ -7,10 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestActiveAgentStateRoundTripsAVariantStack pins that a stack of
-// several names survives a restart, that a stack of one still reads as
-// the bare string older rows hold, and that a row written before
-// stacking existed reads back unchanged.
 func TestActiveAgentStateRoundTripsAVariantStack(t *testing.T) {
 	t.Parallel()
 
@@ -30,10 +26,10 @@ func TestActiveAgentStateRoundTripsAVariantStack(t *testing.T) {
 
 			written, err := json.Marshal(ActiveAgentState{
 				Agent:        "reviewer",
-				SessionModel: AgentModelPick{Variant: tt.pick},
+				SessionModel: ModelSelection{Variant: tt.pick},
 			})
 			require.NoError(t, err)
-			require.JSONEq(t, `{"agent":"reviewer","session_model":{`+tt.wire+`}}`, string(written))
+			require.JSONEq(t, `{"agent":"reviewer","session_selection":{`+tt.wire+`}}`, string(written))
 
 			var state ActiveAgentState
 			require.NoError(t, json.Unmarshal(written, &state))
@@ -41,11 +37,11 @@ func TestActiveAgentStateRoundTripsAVariantStack(t *testing.T) {
 		})
 	}
 
-	t.Run("row from before stacking", func(t *testing.T) {
+	t.Run("single preset and explicit baseline", func(t *testing.T) {
 		t.Parallel()
 
 		var state ActiveAgentState
-		row := `{"agent":"reviewer","session_model":{"variant":"high"},"agent_picks":{"scout":{"variant":""}}}`
+		row := `{"agent":"reviewer","session_selection":{"variant":"high"},"agent_selections":{"scout":{"variant":""}}}`
 		require.NoError(t, json.Unmarshal([]byte(row), &state))
 		require.Equal(t, variantPick("high"), state.SessionModel.Variant)
 		require.Equal(t, variantPick(), state.AgentPicks["scout"].Variant)
@@ -64,15 +60,15 @@ func TestASlotStackIsTheDefaultAndAnAgentStackReplacesItWhole(t *testing.T) {
 
 	active, ok := cfg.InstantiateAgent("coder")
 	require.True(t, ok)
-	require.Equal(t, VariantStack{"careful", "other"}, active.EffectiveVariants())
+	require.Equal(t, VariantStack{"careful", "other"}, active.Model.Variant)
 
 	agent := cfg.Agents["coder"]
-	agent.Variant = VariantStack{"custom"}
+	agent.Model.Variant = variantPick("custom")
 	cfg.Agents["coder"] = agent
 
 	active, ok = cfg.InstantiateAgent("coder")
 	require.True(t, ok)
-	require.Equal(t, VariantStack{"custom"}, active.EffectiveVariants(), "the agent's stack does not add to the slot's")
+	require.Equal(t, VariantStack{"custom"}, active.Model.Variant, "the agent's stack does not add to the slot's")
 }
 
 func TestAnExplicitEmptyPickOutranksAnAgentStack(t *testing.T) {
@@ -80,16 +76,16 @@ func TestAnExplicitEmptyPickOutranksAnAgentStack(t *testing.T) {
 
 	cfg := activeTestConfig()
 	agent := cfg.Agents["coder"]
-	agent.Variant = VariantStack{"careful", "custom"}
+	agent.Model.Variant = variantPick("careful", "custom")
 	cfg.Agents["coder"] = agent
 
 	active, ok := cfg.Restore(ActiveAgentState{
 		Agent:        "coder",
-		SessionModel: AgentModelPick{Variant: variantPick()},
+		SessionModel: ModelSelection{Variant: variantPick()},
 	})
 	require.True(t, ok)
-	require.Empty(t, active.EffectiveVariants())
-	require.Equal(t, VariantStack{"careful", "custom"}, active.Agent.Variant, "the config itself is untouched")
+	require.Empty(t, active.Model.Variant)
+	require.Equal(t, variantPick("careful", "custom"), active.Agent.Model.Variant, "the config itself is untouched")
 }
 
 func TestASessionStackOutranksTheSlotStack(t *testing.T) {
@@ -102,17 +98,18 @@ func TestASessionStackOutranksTheSlotStack(t *testing.T) {
 
 	active, ok := cfg.Restore(ActiveAgentState{
 		Agent:        "coder",
-		SessionModel: AgentModelPick{Variant: variantPick("custom", "careful")},
+		SessionModel: ModelSelection{Variant: variantPick("custom", "careful")},
 	})
 	require.True(t, ok)
-	require.Equal(t, VariantStack{"custom", "careful"}, active.EffectiveVariants())
+	require.Equal(t, VariantStack{"custom", "careful"}, active.Model.Variant)
 }
 
 func TestAnAgentPickIsZeroOnlyWhenItNamesNothing(t *testing.T) {
 	t.Parallel()
 
-	require.True(t, AgentModelPick{}.IsZero())
-	require.False(t, AgentModelPick{Variant: variantPick()}.IsZero(), "an empty stack is a pick of the baseline")
-	require.False(t, AgentModelPick{Model: SelectedModel{Provider: "p", Model: "m"}}.IsZero())
-	require.False(t, AgentModelPick{Model: SelectedModel{Variant: VariantStack{"a"}}}.IsZero())
+	require.True(t, ModelSelection{}.IsZero())
+	require.False(t, ModelSelection{Variant: variantPick()}.IsZero(), "an empty stack is a pick of the baseline")
+	require.False(t, ModelSelection{Provider: "p", Model: "m"}.IsZero())
+	require.False(t, ModelSelection{Slot: SlotMain}.IsZero())
+	require.False(t, ModelSelection{Inherited: true}.IsZero())
 }

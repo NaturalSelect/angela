@@ -38,7 +38,7 @@ func newModelPrefTestCoordinatorEnv(t *testing.T, temperature *float64) (*coordi
     "base_url": "http://127.0.0.1:9/v1", "api_key": "test-key",
     "models": [{"id": "large-model", "name": "Large", "context_window": 8192, "max_tokens": 128},
                {"id": "small-model", "name": "Small", "context_window": 8192, "max_tokens": 128}]}},
-  "agents": {"explore": {"slot": "main"}},
+  "agents": {"explore": {"model": {"slot": "main"}}},
   "slots": {"main": {"provider": "mock", "model": "large-model"},
              "chore": {"provider": "mock", "model": "small-model"}}
 }`
@@ -49,7 +49,7 @@ func newModelPrefTestCoordinatorEnv(t *testing.T, temperature *float64) (*coordi
 	cfg.SetupAgents()
 
 	agentCfg := cfg.Config().Agents[config.AgentCoder]
-	agentCfg.Slot = config.SlotChore
+	agentCfg.Model = config.ModelSelection{Slot: config.SlotChore}
 	agentCfg.Temperature = temperature
 	cfg.Config().Agents[config.AgentCoder] = agentCfg
 
@@ -88,10 +88,6 @@ func instantiate(t *testing.T, coord *coordinator, agentID string) config.Active
 	return active
 }
 
-// TestBuildModelResolvesConfiguredName pins that an agent gets the one
-// model its Model name points at, and that an unset name falls back to
-// main. There is no second model to cross over to any more: whatever an
-// agent names is what it runs on.
 func TestBuildModelResolvesConfiguredName(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 
@@ -120,10 +116,23 @@ func TestBuildAgentWiresTitleGenerator(t *testing.T) {
 		"buildAgent must wire a title generator onto the session agent")
 }
 
-// TestUpdateModelsRespectsAgentModelPreference reproduces H4's exact
-// failure scenario: an agent configured with Model: "chore" must keep
-// resolving the chore model turn after turn, not silently fall back to
-// main once the coordinator refreshes.
+func TestBuildDirectModelHonorsProviderAvailability(t *testing.T) {
+	coord := newModelPrefTestCoordinator(t, nil)
+	cfg := coord.cfg.Config()
+	cfg.Agents["direct"] = config.Agent{ID: "direct", Model: config.ModelSelection{Provider: "mock", Model: "small-model"}}
+	active := instantiate(t, coord, "direct")
+	model, err := coord.models().buildModel(t.Context(), active, false)
+	require.NoError(t, err)
+	require.Equal(t, "small-model", model.ModelCfg.Model)
+
+	provider, ok := cfg.Providers.Get("mock")
+	require.True(t, ok)
+	provider.Disable = true
+	cfg.Providers.Set("mock", provider)
+	_, err = coord.models().buildModel(t.Context(), active, false)
+	require.ErrorIs(t, err, errModelProviderNotConfigured)
+}
+
 func TestUpdateModelsRespectsAgentModelPreference(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 
@@ -329,7 +338,7 @@ func TestBranchModelOutranksTheTreePick(t *testing.T) {
 
 	stored, err := coord.sessions.Get(t.Context(), childID)
 	require.NoError(t, err)
-	require.Equal(t, config.AgentModelPick{Model: config.SelectedModel{Provider: "mock", Model: "large-model"}},
+	require.Equal(t, config.ModelSelection{Provider: "mock", Model: "large-model"},
 		stored.ActiveAgent.SessionModel,
 		"the branch's row must hold only what was picked in the branch")
 	require.Empty(t, stored.ActiveAgent.AgentPicks,
@@ -396,13 +405,10 @@ func TestPresetOnlyPickInABranchKeepsTheTreesModel(t *testing.T) {
 		"the preset must reach the model it was picked on")
 }
 
-// TestToggleThinkInABranchStartsFromWhatItRuns pins that a relative
-// thinking edit in a branch flips the value the branch actually runs
-// with, which an agent on the inherited slot takes from its dispatcher.
 func TestToggleThinkInABranchStartsFromWhatItRuns(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 	inheriting := coord.cfg.Config().Agents[config.AgentExplore]
-	inheriting.Slot = config.SlotInherited
+	inheriting.Model = config.ModelSelection{Inherited: true}
 	coord.cfg.Config().Agents[config.AgentExplore] = inheriting
 	parentID, childID := exploreChild(t, coord)
 	asBranch(t, coord, childID)
@@ -526,7 +532,7 @@ func TestSwitchAgentModelFromAChildLandsOnTheRoot(t *testing.T) {
 func TestSwitchModelDoesNotReachNonInheritedChildren(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 	cfgExplore := coord.cfg.Config().Agents[config.AgentExplore]
-	cfgExplore.Slot = config.SlotChore
+	cfgExplore.Model = config.ModelSelection{Slot: config.SlotChore}
 	coord.cfg.Config().Agents[config.AgentExplore] = cfgExplore
 	parentID, childID := exploreChild(t, coord)
 
@@ -539,13 +545,10 @@ func TestSwitchModelDoesNotReachNonInheritedChildren(t *testing.T) {
 		"an agent on its own slot must not follow its dispatcher's model")
 }
 
-// TestSwitchModelReachesInheritedChildrenLive pins that an agent on the
-// inherited slot follows what its dispatcher runs now, with no
-// snapshot taken when it was dispatched.
 func TestSwitchModelReachesInheritedChildrenLive(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 	inheriting := coord.cfg.Config().Agents[config.AgentExplore]
-	inheriting.Slot = config.SlotInherited
+	inheriting.Model = config.ModelSelection{Inherited: true}
 	coord.cfg.Config().Agents[config.AgentExplore] = inheriting
 	parentID, childID := exploreChild(t, coord)
 
@@ -566,7 +569,7 @@ func TestSwitchModelReachesInheritedChildrenLive(t *testing.T) {
 func TestSwitchAgentModelToInheritedFollowsDispatcher(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 	explore := coord.cfg.Config().Agents[config.AgentExplore]
-	explore.Slot = config.SlotChore
+	explore.Model = config.ModelSelection{Slot: config.SlotChore}
 	coord.cfg.Config().Agents[config.AgentExplore] = explore
 	parentID, childID := exploreChild(t, coord)
 	pickModelFor(t, coord, parentID, config.AgentExplore, "large-model")
@@ -574,7 +577,7 @@ func TestSwitchAgentModelToInheritedFollowsDispatcher(t *testing.T) {
 	active, err := coord.EditActiveAgent(t.Context(), childID, edit)
 	require.NoError(t, err)
 	require.Equal(t, "small-model", active.Model.Model)
-	require.Equal(t, config.AgentModelPick{Inherited: true}, active.AgentPicks[config.AgentExplore])
+	require.Equal(t, config.ModelSelection{Inherited: true}, active.AgentPicks[config.AgentExplore])
 
 	coord.active.forget(parentID)
 	_, err = coord.EditActiveAgent(t.Context(), parentID, switchModelEdit("large-model"))
@@ -607,7 +610,7 @@ func TestSwitchBranchModelToInheritedOverridesTree(t *testing.T) {
 	active, err := coord.EditActiveAgent(t.Context(), childID, config.ActiveAgentEdit{Inherit: true})
 	require.NoError(t, err)
 	require.Equal(t, "small-model", active.Model.Model)
-	require.Equal(t, config.AgentModelPick{Inherited: true}, active.SessionModel)
+	require.Equal(t, config.ModelSelection{Inherited: true}, active.SessionModel)
 
 	coord.active.forget(childID)
 	turn, err := coord.turnExecutorFor(t.Context(), childID)
@@ -671,7 +674,7 @@ func TestPickingCurrentConcreteModelReplacesExplicitInheritance(t *testing.T) {
 	active, err = coord.EditActiveAgent(t.Context(), childID, switchModelEdit("small-model"))
 	require.NoError(t, err)
 	require.False(t, active.SessionModel.Inherited)
-	require.Equal(t, "small-model", active.SessionModel.Model.Model)
+	require.Equal(t, "small-model", active.SessionModel.Model)
 
 	coord.active.forget(childID)
 	_, err = coord.EditActiveAgent(t.Context(), parentID, switchModelEdit("large-model"))
@@ -681,29 +684,26 @@ func TestPickingCurrentConcreteModelReplacesExplicitInheritance(t *testing.T) {
 	require.Equal(t, "small-model", turn.resolved.Model.ModelCfg.Model)
 }
 
-func TestSwitchSessionModelToInheritedUsesCoderSlot(t *testing.T) {
+func TestSwitchSessionModelToInheritedUsesConfiguredCoderModel(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 	id := newVariantSession(t, coord)
 	pickModelFor(t, coord, id, config.AgentCoder, "large-model")
 	active, err := coord.EditActiveAgent(t.Context(), id, config.ActiveAgentEdit{Inherit: true})
 	require.NoError(t, err)
 	require.True(t, active.SessionModel.Inherited)
-	require.Equal(t, config.SlotChore, active.Slot)
+	require.Equal(t, instantiate(t, coord, config.AgentCoder).Model, active.Model)
 	require.Equal(t, "small-model", active.Model.Model)
 
 	active, err = coord.EditActiveAgent(t.Context(), id, switchModelEdit("large-model"))
 	require.NoError(t, err)
 	require.False(t, active.SessionModel.Inherited)
-	require.Equal(t, "large-model", active.SessionModel.Model.Model)
+	require.Equal(t, "large-model", active.SessionModel.Model)
 }
 
-// TestTreePickOutranksInheritingTheDispatcher pins the order of the two
-// lower layers for an agent on the inherited slot: a pick made for it
-// wins over the model it would have borrowed.
 func TestTreePickOutranksInheritingTheDispatcher(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 	inheriting := coord.cfg.Config().Agents[config.AgentExplore]
-	inheriting.Slot = config.SlotInherited
+	inheriting.Model = config.ModelSelection{Inherited: true}
 	coord.cfg.Config().Agents[config.AgentExplore] = inheriting
 	parentID, childID := exploreChild(t, coord)
 
@@ -723,7 +723,7 @@ func TestSwitchAgentKeepsTheSessionModel(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 	addReviewerAgent(t, coord)
 	reviewer := coord.cfg.Config().Agents[testReviewerAgent]
-	reviewer.Slot = config.SlotChore
+	reviewer.Model = config.ModelSelection{Slot: config.SlotChore}
 	coord.cfg.Config().Agents[testReviewerAgent] = reviewer
 	sessionID := newVariantSession(t, coord)
 
@@ -734,7 +734,7 @@ func TestSwitchAgentKeepsTheSessionModel(t *testing.T) {
 	stored, err := coord.sessions.Get(t.Context(), sessionID)
 	require.NoError(t, err)
 	require.Equal(t, testReviewerAgent, stored.Agent)
-	require.Equal(t, "large-model", stored.ActiveAgent.SessionModel.Model.Model,
+	require.Equal(t, "large-model", stored.ActiveAgent.SessionModel.Model,
 		"switching agent must not clear the session's model")
 
 	active, err := coord.activeAgentFor(t.Context(), sessionID)
@@ -779,9 +779,9 @@ func TestDispatchedChildRecordsOnlyItsAgent(t *testing.T) {
 
 	host := config.ActiveAgent{
 		Agent:        config.Agent{ID: config.AgentCoder},
-		SessionModel: config.AgentModelPick{Model: config.SelectedModel{Provider: "mock", Model: "large-model"}},
-		AgentPicks: map[string]config.AgentModelPick{
-			config.AgentExplore: {Model: config.SelectedModel{Provider: "mock", Model: "small-model"}},
+		SessionModel: config.ModelSelection{Provider: "mock", Model: "large-model"},
+		AgentPicks: map[string]config.ModelSelection{
+			config.AgentExplore: {Provider: "mock", Model: "small-model"},
 		},
 		Think:     true,
 		ThinkPick: ptrTo(true),
@@ -821,7 +821,7 @@ func TestSessionModelPickSurvivesAColdCache(t *testing.T) {
 
 	sess, err := coord.sessions.Get(t.Context(), sessionID)
 	require.NoError(t, err)
-	require.Equal(t, "large-model", sess.ActiveAgent.SessionModel.Model.Model,
+	require.Equal(t, "large-model", sess.ActiveAgent.SessionModel.Model,
 		"switching the model lands in the session's own layer")
 	require.Empty(t, sess.ActiveAgent.AgentPicks,
 		"and not in the tree's table")

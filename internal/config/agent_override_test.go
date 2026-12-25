@@ -81,15 +81,14 @@ func TestInstantiateLayeredSkipsAPickThatNoLongerResolves(t *testing.T) {
 
 	cfg := activeTestConfig()
 
-	picks := map[string]AgentModelPick{
-		"coder": {Model: SelectedModel{Provider: "ghost", Model: "gone"}, Variant: variantPick("careful")},
+	picks := map[string]ModelSelection{
+		"coder": {Provider: "ghost", Model: "gone", Variant: variantPick("careful")},
 	}
-	applied, ok := cfg.InstantiateLayered("coder", AgentModelPick{}, picks, ActiveAgent{})
+	applied, ok := cfg.InstantiateLayered("coder", ModelSelection{}, picks, ActiveAgent{})
 	require.True(t, ok)
 
 	require.Equal(t, "claude", applied.Model.Model, "the agent must fall back to its configured model")
-	require.Nil(t, applied.ModelPick)
-	require.Nil(t, applied.VariantPick, "a preset only means something on the model it was chosen for")
+	require.Nil(t, applied.Model.Variant, "a preset only means something on the model it was chosen for")
 	require.Equal(t, picks, applied.AgentPicks, "the entry must stay in the table")
 }
 
@@ -101,12 +100,11 @@ func TestInstantiateLayeredAppliesAPresetOnlyPick(t *testing.T) {
 
 	cfg := activeTestConfig()
 
-	applied, ok := cfg.InstantiateLayered("coder", AgentModelPick{}, map[string]AgentModelPick{"coder": {Variant: variantPick("careful")}}, ActiveAgent{})
+	applied, ok := cfg.InstantiateLayered("coder", ModelSelection{}, map[string]ModelSelection{"coder": {Variant: variantPick("careful")}}, ActiveAgent{})
 	require.True(t, ok)
 
 	require.Equal(t, "claude", applied.Model.Model)
-	require.Nil(t, applied.ModelPick)
-	require.Equal(t, VariantStack{"careful"}, applied.EffectiveVariants())
+	require.Equal(t, VariantStack{"careful"}, applied.Model.Variant)
 }
 
 // TestRowsFromBeforeTheModelStackDecodeToNoPicks pins the upgrade rule:
@@ -120,6 +118,10 @@ func TestRowsFromBeforeTheModelStackDecodeToNoPicks(t *testing.T) {
 		name string
 		row  string
 	}{
+		{
+			name: "nested selections",
+			row:  `{"agent":"reviewer","session_model":{"model":{"provider":"p","model":"m"}},"agent_picks":{"reviewer":{"inherited":true}},"think":true}`,
+		},
 		{
 			name: "top-level model and preset",
 			row:  `{"agent":"reviewer","model":{"model":"claude","provider":"anthropic"},"variant":"careful","think":true}`,
@@ -151,16 +153,16 @@ func TestActiveAgentStateWritesBothPickLayersUnderTheirOwnKeys(t *testing.T) {
 
 	written, err := json.Marshal(ActiveAgentState{
 		Agent:        "reviewer",
-		SessionModel: AgentModelPick{Model: SelectedModel{Provider: "anthropic", Model: "claude"}, Variant: variantPick("careful")},
-		AgentPicks: map[string]AgentModelPick{
-			"scout": {Model: SelectedModel{Provider: "groq", Model: "llama"}},
+		SessionModel: ModelSelection{Provider: "anthropic", Model: "claude", Variant: variantPick("careful")},
+		AgentPicks: map[string]ModelSelection{
+			"scout": {Provider: "groq", Model: "llama"},
 		},
 	})
 	require.NoError(t, err)
 	require.JSONEq(t, `{
 		"agent": "reviewer",
-		"session_model": {"model": {"model": "claude", "provider": "anthropic"}, "variant": "careful"},
-		"agent_picks": {"scout": {"model": {"model": "llama", "provider": "groq"}}}
+		"session_selection": {"model": "claude", "provider": "anthropic", "variant": "careful"},
+		"agent_selections": {"scout": {"model": "llama", "provider": "groq"}}
 	}`, string(written))
 
 	written, err = json.Marshal(ActiveAgentState{Agent: "reviewer"})

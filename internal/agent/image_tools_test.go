@@ -274,17 +274,27 @@ func TestImageSelectionUsesConfiguredSlot(t *testing.T) {
 	require.Equal(t, "gateway-agent", r.UserAgent())
 }
 
-// TestImageSelectionTreatsInheritedSlotAsUnset pins that the image
-// agent has no dispatcher to inherit a model from — imageSelection is
-// only ever consulted for the primary agent — so slot: "inherited" on
-// it must fall back to the default image model exactly as an unset
-// slot would, rather than trying to resolve "inherited" as a real
-// slot name (which would fail, since it names no entry in
-// Config.Slots) and losing the image tools entirely.
-func TestImageSelectionTreatsInheritedSlotAsUnset(t *testing.T) {
+func TestImageSelectionUsesDirectModel(t *testing.T) {
+	t.Parallel()
+
+	coord := newImageReadyCoordinator(t)
+	cfg := coord.cfg.Config()
+	cfg.Slots[config.SlotImage] = config.SlotDefinition{Provider: "openai", Model: "slot-image"}
+	cfg.Providers.Set("gateway", config.ProviderConfig{ID: "gateway", Type: openaicompat.Name, APIKey: "test"})
+	agent := cfg.Agents[config.AgentImage]
+	agent.Model = config.ModelSelection{Provider: "gateway", Model: "direct-image"}
+	cfg.Agents[config.AgentImage] = agent
+
+	model, provider, err := coord.imageSelection(cfg, nil)
+	require.NoError(t, err)
+	require.Equal(t, config.SelectedModel{Provider: "gateway", Model: "direct-image"}, model)
+	require.Equal(t, "gateway", provider.ID)
+}
+
+func TestImageSelectionTreatsInheritedAsUnset(t *testing.T) {
 	coord := newImageReadyCoordinator(t)
 	agentCfg := coord.cfg.Config().Agents[config.AgentImage]
-	agentCfg.Slot = config.SlotInherited
+	agentCfg.Model = config.ModelSelection{Inherited: true}
 	coord.cfg.Config().Agents[config.AgentImage] = agentCfg
 
 	model, providerCfg, err := coord.imageSelection(coord.cfg.Config(), nil)

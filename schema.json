@@ -35,14 +35,9 @@
           ],
           "description": "Agent mode: primary or subagent or branch or compact"
         },
-        "slot": {
-          "type": "string",
-          "description": "Name of the model config to use, or \"inherited\" to run on whatever model dispatched this agent",
-          "default": "main"
-        },
-        "variant": {
-          "$ref": "#/$defs/VariantStack",
-          "description": "Variant name or ordered list of names on the model config; takes priority over the slot's own default variant"
+        "model": {
+          "$ref": "#/$defs/ModelSelection",
+          "description": "Choose a slot or a provider and model or inherit from the dispatcher. A variant alone keeps the current source."
         },
         "max_tokens": {
           "type": "integer",
@@ -595,6 +590,65 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "ModelSelection": {
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "slot",
+              "inherited"
+            ]
+          },
+          {
+            "required": [
+              "slot",
+              "provider"
+            ]
+          },
+          {
+            "required": [
+              "inherited",
+              "provider"
+            ]
+          }
+        ]
+      },
+      "properties": {
+        "slot": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Named model configuration"
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Provider of the selected model"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Model ID on the selected provider"
+        },
+        "inherited": {
+          "type": "boolean",
+          "description": "Follow the dispatcher's current model"
+        },
+        "variant": {
+          "$ref": "#/$defs/VariantStack",
+          "description": "Preset name or ordered list. Use [] to clear the presets."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "dependentRequired": {
+        "model": [
+          "provider"
+        ],
+        "provider": [
+          "model"
+        ]
+      }
     },
     "OAuthClient": {
       "properties": {

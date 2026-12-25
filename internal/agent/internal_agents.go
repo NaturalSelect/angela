@@ -17,12 +17,8 @@ import (
 // dispatchable), so they are resolved straight from config each time
 // they are used — which is also what lets a user retune them without a
 // restart.
-//
-// host is the instance this call runs on behalf of, and lets the
-// internal agent inherit that session's model where the two share a
-// model role. Callers outside any session pass the zero value.
 func (f modelFactory) resolveInternalAgent(ctx context.Context, agentID string, host config.ActiveAgent, promptOpts ...prompt.Option) (active config.ActiveAgent, model Model, systemPrompt string, err error) {
-	active, ok := f.cfg.Config().InstantiateFor(agentID, host)
+	active, ok := f.cfg.Config().InstantiateUnder(agentID, host)
 	if !ok {
 		return config.ActiveAgent{}, Model{}, "", fmt.Errorf("agent %q not configured", agentID)
 	}

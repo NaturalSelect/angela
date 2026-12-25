@@ -195,14 +195,8 @@ func (c *coordinator) EditActiveAgent(ctx context.Context, sessionID string, edi
 		if err != nil {
 			return config.ActiveAgentState{}, false, fmt.Errorf("resolve the session's model: %w", err)
 		}
-		// An unknown preset is an error here, where the user is
-		// watching and can pick again; per-turn resolution stays
-		// lenient about the same name for the opposite reason.
-		// Only validate an explicit user pick: agent-config and slot
-		// defaults fall through leniently at turn time, so rejecting
-		// them here would block a model switch merely because the
-		// agent's configured default is absent from the new model.
-		if v := next.VariantPick; v != nil {
+		// NOTE: Stale presets from lower layers must not block a session edit.
+		if v := nextRecord.SessionModel.Variant; v != nil {
 			for _, name := range *v {
 				if !slices.Contains(model.CatwalkCfg.VariantNames(), name) {
 					return config.ActiveAgentState{}, false, fmt.Errorf("%w: %q on %q", ErrVariantNotAvailable, name, model.ModelCfg.Model)
@@ -467,7 +461,7 @@ func applyActiveAgentEdit(
 	}
 
 	if edit.ClearSessionModel && (!state.SessionModel.IsZero() || state.Think != nil) {
-		state.SessionModel = config.AgentModelPick{}
+		state.SessionModel = config.ModelSelection{}
 		state.Think = nil
 		change.picksMoved = true
 	}
@@ -500,8 +494,8 @@ func applyActiveAgentEdit(
 // session's own model and returns the new one. state.Agent is already
 // the agent the session will run, so the edit is judged against what
 // that agent runs now, the picks of every layer included.
-func applySessionPickEdit(cfg *config.Config, scope sessionScope, state config.ActiveAgentState, edit config.ActiveAgentEdit, change *activeAgentChange) (config.AgentModelPick, error) {
-	instantiate := func(local config.AgentModelPick) (config.ActiveAgent, bool) {
+func applySessionPickEdit(cfg *config.Config, scope sessionScope, state config.ActiveAgentState, edit config.ActiveAgentEdit, change *activeAgentChange) (config.ModelSelection, error) {
+	instantiate := func(local config.ModelSelection) (config.ActiveAgent, bool) {
 		own := state
 		own.SessionModel = local
 		return scope.resolve(cfg, own)
@@ -509,34 +503,25 @@ func applySessionPickEdit(cfg *config.Config, scope sessionScope, state config.A
 
 	running, ok := instantiate(state.SessionModel)
 	if !ok {
-		return config.AgentModelPick{}, fmt.Errorf("%w: %q", ErrAgentNotAvailable, state.Agent)
+		return config.ModelSelection{}, fmt.Errorf("%w: %q", ErrAgentNotAvailable, state.Agent)
 	}
 
 	pick, moved, err := applyModelChoice(cfg, state.Agent, state.SessionModel, running.Model, edit)
 	if err != nil {
-		return config.AgentModelPick{}, err
+		return config.ModelSelection{}, err
 	}
 	change.picksMoved = change.picksMoved || moved
 
 	if edit.Variant != nil {
 		running, _ = instantiate(pick)
 
-		// Compared against the effective preset, not the agent's raw
-		// field: a slot can be supplying one while the field reads
-		// empty, and picking that same name (including the baseline)
-		// must still count as a move so the pick gets recorded.
-		effective := running.EffectiveVariants()
+		effective := running.Model.Variant
 		variants := edit.Variant.Normalize()
 		if !variants.Equal(effective) {
 			change.variantFrom, change.variantTo, change.variantMoved = effective, variants, true
 		}
 
-		// The preset is validated by the caller against the model it
-		// builds, where a missing one has its own error.
-		//
-		// Recorded even when it matches what the config says today:
-		// the user picked this preset, so later editing the config's
-		// default must not move them off it.
+		// NOTE: An explicit baseline differs from an absent preset.
 		pick.Variant = &variants
 	}
 
@@ -553,7 +538,7 @@ func applySessionPickEdit(cfg *config.Config, scope sessionScope, state config.A
 // resolves to without one can be an inherited model that changes under
 // it, and the user asked for this model specifically. The table passed
 // in is not edited, so an edit that fails leaves the cached record alone.
-func applyAgentPickEdit(cfg *config.Config, picks map[string]config.AgentModelPick, edit config.ActiveAgentEdit) (map[string]config.AgentModelPick, bool, error) {
+func applyAgentPickEdit(cfg *config.Config, picks map[string]config.ModelSelection, edit config.ActiveAgentEdit) (map[string]config.ModelSelection, bool, error) {
 	picks = maps.Clone(picks)
 	moved := false
 
@@ -569,7 +554,9 @@ func applyAgentPickEdit(cfg *config.Config, picks map[string]config.AgentModelPi
 	if _, ok := cfg.InstantiateWith(targetID, picks); !ok {
 		return nil, false, fmt.Errorf("%w: %s", config.ErrAgentOverrideUnknownAgent, targetID)
 	}
-	pick, changed, err := applyModelChoice(cfg, targetID, picks[targetID], picks[targetID].Model, edit)
+	previous := picks[targetID]
+	current := config.SelectedModel{Provider: previous.Provider, Model: previous.Model}
+	pick, changed, err := applyModelChoice(cfg, targetID, previous, current, edit)
 	if err != nil {
 		return nil, false, err
 	}
@@ -579,7 +566,7 @@ func applyAgentPickEdit(cfg *config.Config, picks map[string]config.AgentModelPi
 		picks = withPick(picks, targetID, pick)
 		target, _ := cfg.InstantiateWith(targetID, picks)
 		variants := edit.Variant.Normalize()
-		if !variants.Equal(target.EffectiveVariants()) {
+		if !variants.Equal(target.Model.Variant) {
 			moved = true
 		}
 
@@ -599,12 +586,12 @@ func applyAgentPickEdit(cfg *config.Config, picks map[string]config.AgentModelPi
 }
 
 // NOTE: Changing models drops presets that belonged to the previous model.
-func applyModelChoice(cfg *config.Config, agentID string, pick config.AgentModelPick, current config.SelectedModel, edit config.ActiveAgentEdit) (config.AgentModelPick, bool, error) {
+func applyModelChoice(cfg *config.Config, agentID string, pick config.ModelSelection, current config.SelectedModel, edit config.ActiveAgentEdit) (config.ModelSelection, bool, error) {
 	if edit.Inherit {
 		if pick.Inherited {
 			return pick, false, nil
 		}
-		return config.AgentModelPick{Inherited: true}, true, nil
+		return config.ModelSelection{Inherited: true}, true, nil
 	}
 	// NOTE: Only explicit inheritance needs pinning for the same model.
 	if edit.Model == nil || (!pick.Inherited && sameModel(*edit.Model, current)) {
@@ -613,19 +600,23 @@ func applyModelChoice(cfg *config.Config, agentID string, pick config.AgentModel
 	if err := cfg.ValidateAgentModelOverride(agentID, *edit.Model); err != nil {
 		return pick, false, err
 	}
-	return config.AgentModelPick{Model: *edit.Model}, true, nil
+	next := config.ModelSelection{Provider: edit.Model.Provider, Model: edit.Model.Model}
+	if variants := edit.Model.Variant.Clone(); len(variants) > 0 {
+		next.Variant = &variants
+	}
+	return next, true, nil
 }
 
 // withPick sets agentID's entry in picks, creating the table when it is
 // nil and dropping the entry when the pick chooses nothing, so a table
 // never holds an entry that says nothing.
-func withPick(picks map[string]config.AgentModelPick, agentID string, pick config.AgentModelPick) map[string]config.AgentModelPick {
+func withPick(picks map[string]config.ModelSelection, agentID string, pick config.ModelSelection) map[string]config.ModelSelection {
 	if pick.IsZero() {
 		delete(picks, agentID)
 		return picks
 	}
 	if picks == nil {
-		picks = make(map[string]config.AgentModelPick, 1)
+		picks = make(map[string]config.ModelSelection, 1)
 	}
 	picks[agentID] = pick
 	return picks
@@ -646,10 +637,6 @@ func thinkAfter(edit config.ActiveAgentEdit, current bool) (bool, bool) {
 	}
 }
 
-// sameModel reports whether two selections name the same model.
-// SelectedModel carries maps and so cannot be compared directly, and
-// the identity a user means by "the model" is the provider and the
-// model ID anyway — the rest is parameters.
 func sameModel(a, b config.SelectedModel) bool {
 	return a.Provider == b.Provider && a.Model == b.Model
 }

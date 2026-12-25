@@ -364,7 +364,7 @@ func TestReAuthArrivingBeforeTheProbeIsNotDropped(t *testing.T) {
 	ws := NewMockWorkspace(ctrl)
 	ws.EXPECT().Config().Return(&config.Config{Providers: providers}).AnyTimes()
 	ws.EXPECT().WorkingDir().Return("").AnyTimes()
-	active := workspace.ActiveAgent{Slot: config.SlotMain}
+	active := workspace.ActiveAgent{ModelCfg: config.SelectedModel{Provider: "mock", Model: "session-model"}}
 	stubBusyProbe(ws, true, false, permission.ModeManual, &active)
 
 	m := newBusyUIWithWorkspace(ws)
@@ -385,6 +385,14 @@ func TestReAuthArrivingBeforeTheProbeIsNotDropped(t *testing.T) {
 	require.True(t, m.dialog.ContainsDialog(dialog.APIKeyInputID),
 		"once the probe lands the held re-auth must open its dialog")
 	require.Empty(t, m.pendingReAuth, "a delivered request must not fire again")
+
+	ws.EXPECT().SetProviderAPIKey(config.ScopeGlobal, "mock", gomock.Any()).Return(nil)
+	auth := m.dialog.Dialog(dialog.APIKeyInputID)
+	auth.HandleMsg(dialog.ActionChangeAPIKeyState{State: dialog.APIKeyInputStateVerified})
+	pick, ok := auth.HandleMsg(keyMsg("enter")).(dialog.ActionSelectModel)
+	require.True(t, ok)
+	require.Equal(t, active.ModelCfg, pick.Model)
+	require.Equal(t, config.SlotMain, pick.ModelType)
 }
 
 // TestReAuthWaitsRatherThanGuessingAModel pins the other half: a probe

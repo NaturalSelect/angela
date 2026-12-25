@@ -29,7 +29,7 @@ func TestSeedDraftCarriesTheSessionModelToTheNextSession(t *testing.T) {
 
 	record, err := coord.sessions.Get(t.Context(), second)
 	require.NoError(t, err)
-	require.Equal(t, "large-model", record.ActiveAgent.SessionModel.Model.Model,
+	require.Equal(t, "large-model", record.ActiveAgent.SessionModel.Model,
 		"the carried pick must be written to the new session's row")
 }
 
@@ -54,7 +54,7 @@ func TestSeedDraftCarriesAgentModelPicksToTheNextSession(t *testing.T) {
 
 	record, err := coord.sessions.Get(t.Context(), second)
 	require.NoError(t, err)
-	require.Equal(t, "large-model", record.ActiveAgent.AgentPicks[config.AgentExplore].Model.Model)
+	require.Equal(t, "large-model", record.ActiveAgent.AgentPicks[config.AgentExplore].Model)
 }
 
 // TestSeedDraftReadsThePicksFromTheRootOfASubSession pins that /new from

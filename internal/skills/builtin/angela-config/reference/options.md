@@ -57,7 +57,7 @@ Note the negative phrasing: `disable_metrics: true` turns metrics **off**.
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `enabled` | bool | `false` | Translate user prompts and model replies through the hidden `translate` agent on the `chore` slot. Extra calls add latency and may incur charges. |
+| `enabled` | bool | `false` | Translate user prompts and model replies through the hidden `translate` agent (`chore` slot by default). Extra calls add latency and may incur charges. |
 | `working_language` | string | `English` | Language used by the main model. |
 | `communication_language` | string | unset | Required to enable translation. Use a language name such as `Simplified Chinese`. |
 

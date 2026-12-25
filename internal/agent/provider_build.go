@@ -144,10 +144,6 @@ func (f modelFactory) selectedModelDisplayName(sel config.SelectedModel) string 
 	return sel.Model
 }
 
-// buildModel resolves the single model an ActiveAgent runs on. The
-// model is already materialized on the instance, so this no longer
-// consults the shared Config.Slots table — that lookup, and its
-// fallback for a bad name, moved into config.InstantiateAgent.
 func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent, isSubAgent bool) (Model, error) {
 	agent := active.Agent
 	modelCfg := active.Model
@@ -156,7 +152,7 @@ func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent,
 	}
 
 	providerCfg, ok := f.cfg.Config().Providers.Get(modelCfg.Provider)
-	if !ok {
+	if !ok || providerCfg.Disable {
 		return Model{}, errModelProviderNotConfigured
 	}
 
@@ -170,16 +166,13 @@ func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent,
 		return Model{}, errModelNotFound
 	}
 
-	// The variant overlay lands before the provider is built so that
-	// provider options a variant sets reach buildProvider too. The
-	// agent's own presets always win; the slot's are only a fallback
-	// for whichever agent runs there and never names any of its own.
-	variants := active.EffectiveVariants()
+	// NOTE: Presets can change the provider options used during construction.
+	variants := modelCfg.Variant
 	resolvedCatwalk, variantsApplied := catwalkModel.WithVariants(variants)
 	for _, name := range variants {
 		if !slices.Contains(variantsApplied, name) {
 			slog.Warn("Unknown model variant; skipping it",
-				"agent", agent.ID, "model", active.Slot, "variant", name)
+				"agent", agent.ID, "model", modelCfg.Model, "variant", name)
 		}
 	}
 

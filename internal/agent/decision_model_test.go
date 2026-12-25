@@ -57,7 +57,7 @@ func TestDecisionSelectionTreatsInheritedAsNotConfigured(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 	setDecisionSlot(coord, config.ProviderConfig{ID: "ts", Type: config.ProviderTypeTypeSafe, APIKey: "k"}, "jev-latest")
 	agentCfg := coord.cfg.Config().Agents[config.AgentDecision]
-	agentCfg.Slot = config.SlotInherited
+	agentCfg.Model = config.ModelSelection{Inherited: true}
 	coord.cfg.Config().Agents[config.AgentDecision] = agentCfg
 
 	_, _, err := decisionSelection(coord.cfg.Config())
@@ -100,6 +100,22 @@ func TestDecisionSelectionReturnsTheConfiguredModel(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, config.SelectedModel{Provider: "ts", Model: "jev-latest"}, model)
 	require.Equal(t, "ts", providerCfg.ID)
+}
+
+func TestDecisionSelectionUsesDirectModel(t *testing.T) {
+	t.Parallel()
+
+	coord := newModelPrefTestCoordinator(t, nil)
+	cfg := coord.cfg.Config()
+	cfg.Providers.Set("ts", config.ProviderConfig{ID: "ts", Type: config.ProviderTypeTypeSafe})
+	agent := cfg.Agents[config.AgentDecision]
+	agent.Model = config.ModelSelection{Provider: "ts", Model: "jev-latest"}
+	cfg.Agents[config.AgentDecision] = agent
+
+	model, provider, err := decisionSelection(cfg)
+	require.NoError(t, err)
+	require.Equal(t, config.SelectedModel{Provider: "ts", Model: "jev-latest"}, model)
+	require.Equal(t, "ts", provider.ID)
 }
 
 func TestBuildDecisionModel(t *testing.T) {

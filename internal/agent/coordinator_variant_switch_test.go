@@ -66,13 +66,13 @@ func TestSwitchVariantDrivesLaterTurns(t *testing.T) {
 	// Before switching, the agent's configured variant applies.
 	agentCfg, err := coord.activeAgentFor(t.Context(), sessionID)
 	require.NoError(t, err)
-	require.Equal(t, config.VariantStack{"high"}, agentCfg.EffectiveVariants())
+	require.Equal(t, config.VariantStack{"high"}, agentCfg.Model.Variant)
 
 	require.NoError(t, coord.SwitchVariant(t.Context(), sessionID, "deep"))
 
 	agentCfg, err = coord.activeAgentFor(t.Context(), sessionID)
 	require.NoError(t, err)
-	require.Equal(t, config.VariantStack{"deep"}, agentCfg.EffectiveVariants(),
+	require.Equal(t, config.VariantStack{"deep"}, agentCfg.Model.Variant,
 		"the session's choice outranks the configured default")
 
 	model, err := coord.models().buildModel(context.Background(), agentCfg, false)
@@ -164,7 +164,7 @@ func TestEditWithAnUnknownNameInTheStackIsRejected(t *testing.T) {
 
 	active, err := coord.activeAgentFor(t.Context(), sessionID)
 	require.NoError(t, err)
-	require.Equal(t, config.VariantStack{"deep"}, active.EffectiveVariants(),
+	require.Equal(t, config.VariantStack{"deep"}, active.Model.Variant,
 		"the live instance must keep the pick it had")
 
 	msgs, err = coord.messages.List(t.Context(), sessionID)
@@ -348,13 +348,34 @@ func TestSwitchVariantToBaselineOutranksSlotVariant(t *testing.T) {
 		"an explicit baseline pick must not fall back to the slot's variant")
 }
 
-// switchModelEdit builds the edit a session-scoped model pick from the
-// UI sends: a different model, with no slot label since Slot is no
-// longer part of an edit.
 func switchModelEdit(model string) config.ActiveAgentEdit {
 	return config.ActiveAgentEdit{
 		Model: &config.SelectedModel{Provider: "mock", Model: model},
 	}
+}
+
+func TestModelSwitchStoresTheNewModelsEmbeddedPreset(t *testing.T) {
+	t.Parallel()
+
+	coord := newVariantTestCoordinator(t)
+	id := newVariantSession(t, coord)
+	pickModelFor(t, coord, id, config.AgentCoder, "large-model")
+
+	edit := switchModelEdit("small-model")
+	edit.Model.Variant = config.VariantStack{"deep"}
+	active, err := coord.EditActiveAgent(t.Context(), id, edit)
+	require.NoError(t, err)
+	require.Equal(t, *edit.Model, active.Model)
+
+	want := config.ModelSelection{Provider: "mock", Model: "small-model", Variant: variantPick("deep")}
+	edit.Model.Variant[0] = "changed-after-edit"
+	cached, err := coord.activeAgentFor(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, want, cached.SessionModel)
+
+	stored, err := coord.sessions.Get(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, want, stored.ActiveAgent.SessionModel)
 }
 
 // TestModelSwitchDropsStaleVariantPick pins the fix for the model
@@ -377,14 +398,14 @@ func TestModelSwitchDropsStaleVariantPick(t *testing.T) {
 	sess, err := coord.sessions.Get(t.Context(), sessionID)
 	require.NoError(t, err)
 	pick := sess.ActiveAgent.SessionModel
-	require.Equal(t, "large-model", pick.Model.Model)
+	require.Equal(t, "large-model", pick.Model)
 	require.Nil(t, pick.Variant,
 		"a model switch must drop the stale pick rather than persist it")
 
 	agentCfg, err := coord.activeAgentFor(t.Context(), sessionID)
 	require.NoError(t, err)
-	require.Empty(t, agentCfg.EffectiveVariants(),
-		"with no agent-level default, the session must fall back to the baseline")
+	require.Empty(t, agentCfg.Model.Variant,
+		"without a new preset, a model switch must select the baseline")
 }
 
 // TestModelSwitchDropsStaleVariantPickEvenWhenNameCoincides pins that
@@ -416,23 +437,18 @@ func TestModelSwitchDropsStaleVariantPickEvenWhenNameCoincides(t *testing.T) {
 
 	agentCfg, err := coord.activeAgentFor(t.Context(), sessionID)
 	require.NoError(t, err)
-	require.Empty(t, agentCfg.EffectiveVariants(),
+	require.Empty(t, agentCfg.Model.Variant,
 		"a same-named preset on the new model must not be silently inherited from the old pick")
 }
 
-// TestModelSwitchFallsBackToTheAgentsCurrentConfiguredVariant pins that
-// dropping the pick restores the agent's own configured default, not
-// merely the baseline, matching what instantiating the agent fresh
-// would resolve to.
-func TestModelSwitchFallsBackToTheAgentsCurrentConfiguredVariant(t *testing.T) {
+func TestModelSwitchDropsTheAgentsConfiguredVariant(t *testing.T) {
 	coord := newVariantTestCoordinator(t)
 	setCoderVariant(t, coord, "high")
 	sessionID := newVariantSession(t, coord)
 
 	require.NoError(t, coord.SwitchVariant(t.Context(), sessionID, "deep"))
 
-	// Give the target model its own "high" preset so the agent's
-	// configured default still resolves cleanly once it lands there.
+	// NOTE: Make a leaked "high" preset observable on the target model.
 	cfg := coord.cfg.Config()
 	slot, ok := cfg.ModelForSlot(config.SlotMain)
 	require.True(t, ok)
@@ -452,6 +468,9 @@ func TestModelSwitchFallsBackToTheAgentsCurrentConfiguredVariant(t *testing.T) {
 
 	agentCfg, err := coord.activeAgentFor(t.Context(), sessionID)
 	require.NoError(t, err)
-	require.Equal(t, config.VariantStack{"high"}, agentCfg.EffectiveVariants(),
-		"dropping a stale pick must restore the agent's own configured default, not the baseline")
+	require.Empty(t, agentCfg.Model.Variant, "the agent's configured preset belongs to its original model")
+	model, err := coord.models().buildModel(t.Context(), agentCfg, false)
+	require.NoError(t, err)
+	require.Empty(t, model.Variants)
+	require.Equal(t, cfg.GetModelForSlot(config.SlotMain).DefaultMaxTokens, model.CatwalkCfg.DefaultMaxTokens)
 }

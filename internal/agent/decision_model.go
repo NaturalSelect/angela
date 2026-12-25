@@ -14,23 +14,19 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 )
 
-// ErrDecisionModelNotConfigured is returned by Decide when the "decision"
-// slot names no model.
 var ErrDecisionModelNotConfigured = errors.New("no decision model is configured")
 
 // decisionSelection resolves the model and provider a decision call would
 // use. It performs only static checks and never resolves a shell expansion
 // in a credential; buildDecisionModel does that once a call is made.
 //
-// NOTE: A decision model cannot be replaced by a chat model, so unlike
-// InstantiateAgent this never falls back to main. A slot of "inherited" is
-// treated as unset, like imageSelection does.
+// NOTE: Chat models cannot answer typed decision calls.
 func decisionSelection(cfg *config.Config) (config.SelectedModel, config.ProviderConfig, error) {
 	agentCfg, ok := cfg.Agents[config.AgentDecision]
-	if !ok || agentCfg.Slot == config.SlotInherited {
+	if !ok {
 		return config.SelectedModel{}, config.ProviderConfig{}, ErrDecisionModelNotConfigured
 	}
-	model, ok := cfg.ModelForSlot(agentCfg.Slot)
+	model, ok := cfg.ModelForSelection(agentCfg.Model)
 	if !ok {
 		return config.SelectedModel{}, config.ProviderConfig{}, ErrDecisionModelNotConfigured
 	}
@@ -90,9 +86,6 @@ func (f modelFactory) buildDecisionModel(ctx context.Context, model config.Selec
 	return decider.DecisionModel(ctx, model.Model)
 }
 
-// Decide asks the decision model in the "decision" slot the questions in
-// call. It returns ErrDecisionModelNotConfigured when the slot is not
-// configured, and does not retry a failed call.
 func (c *coordinator) Decide(ctx context.Context, call fantasy.DecisionCall) (*fantasy.DecisionResponse, error) {
 	model, providerCfg, err := decisionSelection(c.cfg.Config())
 	if err != nil {

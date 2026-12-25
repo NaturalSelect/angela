@@ -124,7 +124,7 @@ func mergeSlot(base SlotDefinition, entry gjson.Result) (SlotDefinition, error) 
 
 func (c *Config) validateSlotAliases() error {
 	for name, slot := range c.Slots {
-		if slot.Alias == "" || name == SlotInherited {
+		if slot.Alias == "" {
 			continue
 		}
 		if _, _, err := c.slotTarget(name); err != nil {
@@ -145,9 +145,6 @@ func (c *Config) slotTarget(slot SlotName) (SlotName, *VariantStack, error) {
 		}
 		if entry.Alias == "" {
 			return name, override, nil
-		}
-		if entry.Alias == SlotInherited {
-			return "", nil, fmt.Errorf("slot %q: alias cannot target reserved slot %q", name, SlotInherited)
 		}
 		if override == nil {
 			override = entry.Variant

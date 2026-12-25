@@ -82,13 +82,6 @@ const (
 	SlotImage SlotName = "image"
 	// NOTE: SlotDecision has no fallback; unset means there is no decision model.
 	SlotDecision SlotName = "decision"
-	// SlotInherited is a reserved name, not a key into Config.Slots:
-	// an agent set to it runs on whatever model actually dispatched
-	// it, resolved fresh at dispatch time instead of naming one of
-	// the configs above. An agent with no dispatcher — a primary
-	// agent, a top-level session, or an internal call with no host —
-	// falls back to the coder agent's own slot.
-	SlotInherited SlotName = "inherited"
 )
 
 const (
@@ -971,13 +964,7 @@ type Agent struct {
 	// directly.
 	Mode AgentMode `json:"mode,omitempty" jsonschema:"description=Agent mode: primary or subagent or branch or compact,enum=primary,enum=subagent,enum=branch,enum=compact"`
 
-	Slot SlotName `json:"slot,omitempty" jsonschema:"description=Name of the model config to use\\, or \"inherited\" to run on whatever model dispatched this agent,default=main"`
-
-	// Variant names parameter presets on the model config above, bottom
-	// first: a later one overrides an earlier one on every key both
-	// set. Unknown names are skipped. Always takes priority over the
-	// slot's own default Variant when both are set, as a whole stack.
-	Variant VariantStack `json:"variant,omitempty" jsonschema:"description=Variant name or ordered list of names on the model config; takes priority over the slot's own default variant"`
+	Model ModelSelection `json:"model,omitzero" jsonschema:"description=Choose a slot or a provider and model or inherit from the dispatcher. A variant alone keeps the current source."`
 
 	// MaxTokens caps the agent's output tokens. Zero means the model
 	// default applies.
@@ -1543,7 +1530,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			// be explicit rather than inherited.
 			Description:  "Angela's default agent — writes and edits code, runs commands, and delegates the rest.",
 			Mode:         AgentModePrimary,
-			Slot:         SlotMain,
+			Model:        ModelSelection{Slot: SlotMain},
 			ContextPaths: contextPaths,
 			AllowedTools: &AllowedToolSet{Kind: ToolSetAll},
 			AllowedMCP:   &AllowedMCPSet{Kind: ToolSetAll},
@@ -1555,7 +1542,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Name:         "Explore",
 			Description:  "Fast read-only codebase scout — it locates and reports code, never reviews or judges it. Use it proactively, without waiting to be asked, whenever answering would mean searching or reading across several files: finding files by pattern, locating a symbol, definition or its callers, tracing a flow across modules, mapping the conventions a package follows, or answering a git-history question (who changed a line, when, and what the diff was) with its read-only git tool. Delegating keeps the conclusion in your context instead of the file dumps. Not for a single-fact lookup in a file you can already name, and not for judgment calls — what to build belongs to plan, a root cause that resists investigation to deep_research. It reads excerpts rather than whole files, so state the breadth you need: \"quick\" for one targeted lookup, \"medium\" for moderate exploration, \"very thorough\" for multiple locations and naming conventions.",
 			Mode:         AgentModeSubagent,
-			Slot:         SlotChore,
+			Model:        ModelSelection{Slot: SlotChore},
 			ContextPaths: contextPaths,
 			AllowedTools: &AllowedToolSet{Kind: ToolSetScope, Tools: filterSlice(base, exploreToolNames(), true)},
 			AllowedMCP:   &AllowedMCPSet{Kind: ToolSetScope},
@@ -1565,7 +1552,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Name:         "General",
 			Description:  "General-purpose agent that carries a whole task through and reports back — it inherits the coder's tools, so it can search, analyze, run commands, and edit. Reserve it for work that is independent and can run in parallel with other work, such as several unrelated tracks dispatched as concurrent calls. Brief it completely — it starts with no memory of this conversation and cannot come back to ask what you meant.",
 			Mode:         AgentModeSubagent,
-			Slot:         SlotMain,
+			Model:        ModelSelection{Slot: SlotMain},
 			ContextPaths: contextPaths,
 			// General mirrors whatever the coder may use, so tightening
 			// the coder tightens it too.
@@ -1578,7 +1565,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Name:        "DeepResearch",
 			Description: "Forks this conversation into a branch for a problem that resists ordinary investigation, and hands back a reasoned conclusion. Use it proactively, without waiting to be asked, for a bug whose symptoms contradict the code you read, a fix that failed for reasons you cannot explain, an intermittent or timing-dependent failure, or an architectural choice that is hard to reverse and that you cannot decide with confidence. It reads, runs commands, and argues the question through with the user, but never edits — the finding is the product. Prefer plan when the question is what to build rather than what is true.",
 			Mode:        AgentModeBranch,
-			Slot:        SlotMain,
+			Model:       ModelSelection{Slot: SlotMain},
 			// A root cause is only credible against the conventions the
 			// code was written under, so it reads the same context files
 			// the coder does.
@@ -1595,7 +1582,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Name:        "Plan",
 			Description: "Forks this conversation into a branch where the user settles an implementation approach with you, then hands back a step-by-step plan to execute. Use it proactively, without waiting to be asked, before non-trivial work: a new feature, a refactor, a change with several viable designs, or a request whose scope has to be pinned down first — getting sign-off before code changes prevents wasted effort. It never edits files and has no shell; it can read git history through a read-only git tool.",
 			Mode:        AgentModeBranch,
-			Slot:        SlotMain,
+			Model:       ModelSelection{Slot: SlotMain},
 			// The proposal is only worth as much as the conventions it
 			// respects, so plan reads the project's context files the
 			// same way the coder that executes it does.
@@ -1612,7 +1599,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Name:         "Co-design",
 			Description:  "Forks this conversation into a branch where you and the user design a whole solution together: it aligns on the problem and what makes it hard, verifies the user's direction against the code or proposes directions that are verified feasible, says plainly when no direction can solve the problem, refines the chosen direction into mechanisms, then designs each the way an engineer's design document does — why it works, the data it keeps, its rules, how its parts interact on the normal and failure paths, and the edge cases it handles. It transcribes the user's decisions, drafts sections when asked, suggests its own, and checks the design against the repository; every piece of the design enters only once the user has seen it and accepted it, or seen it follow from a decision they accepted, while how the code realizes it is left to the plans. It hands back a design document — background, design by mechanism with a worked example, trade-offs, risks and preconditions, follow-up work — not an implementation plan. The user exports it and splits it into plans, so do not start implementing it when it comes back: relay a short summary, mention that the Export Report command saves it to a file, and wait for the user to choose what to plan or build first. Anything you later plan or build from it keeps its design, as the contract at its end says. Unlike plan, which works out an implementation approach for the user to settle, co-design builds a solution's design with the user: use it when the user wants to understand and shape a design, not just sign one off. Do not fork it on your own initiative. Dispatch it only when the user asks to co-design or work out a design with you, and do not fork plan alongside it. Keep the dispatch prompt to the problem the user wants solved. It is read-only.",
 			Mode:         AgentModeBranch,
-			Slot:         SlotMain,
+			Model:        ModelSelection{Slot: SlotMain},
 			ContextPaths: contextPaths,
 			// NOTE: Co-design shares plan's set: read-only, with the Git tool and no shell.
 			AllowedTools:  &AllowedToolSet{Kind: ToolSetScope, Tools: filterSlice(base, planToolNames(), true)},
@@ -1624,7 +1611,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Name:         "WebFetch",
 			Description:  "Fetches and reads web pages, or searches the web, then answers a question about what it found — the pages never enter your context, only its report. Put the full URL(s) in the prompt together with the question itself: a summary is a task, so ask it for the summary rather than for the page to summarize yourself. Use it instead of the fetch tool whenever the answer needs extraction, summarization, or following links across several pages. It WILL FAIL on authenticated or private URLs (Google Docs, Confluence, Jira, private repositories) — use `gh` or an authenticated MCP tool for those.",
 			Mode:         AgentModeSubagent,
-			Slot:         SlotChore,
+			Model:        ModelSelection{Slot: SlotChore},
 			ContextPaths: contextPaths,
 			AllowedTools: &AllowedToolSet{Kind: ToolSetScope, Tools: filterSlice(base, webFetchToolNames(), true)},
 			AllowedMCP:   &AllowedMCPSet{Kind: ToolSetScope},
@@ -1638,7 +1625,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Description:  "Names a session from its first user prompt.",
 			Mode:         AgentModeSubagent,
 			Hidden:       new(true),
-			Slot:         SlotChore,
+			Model:        ModelSelection{Slot: SlotChore},
 			MaxTokens:    new(int64(40)),
 			ContextPaths: contextPaths,
 			AllowedTools: &AllowedToolSet{Kind: ToolSetScope},
@@ -1652,7 +1639,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Hidden:      new(true),
 			// Compaction follows the host's model so the summary request
 			// can reuse the prompt cache the conversation already wrote.
-			Slot:         SlotInherited,
+			Model:        ModelSelection{Inherited: true},
 			ContextPaths: contextPaths,
 			AllowedTools: &AllowedToolSet{Kind: ToolSetScope},
 			AllowedMCP:   &AllowedMCPSet{Kind: ToolSetScope},
@@ -1663,7 +1650,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Description:  "Writes a new agent definition from a description.",
 			Mode:         AgentModeSubagent,
 			Hidden:       new(true),
-			Slot:         SlotMain,
+			Model:        ModelSelection{Slot: SlotMain},
 			ContextPaths: contextPaths,
 			AllowedTools: &AllowedToolSet{Kind: ToolSetScope},
 			AllowedMCP:   &AllowedMCPSet{Kind: ToolSetScope},
@@ -1687,7 +1674,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Description:  "Writes a commit message for the currently staged changes.",
 			Mode:         AgentModeSubagent,
 			Hidden:       new(true),
-			Slot:         SlotChore,
+			Model:        ModelSelection{Slot: SlotChore},
 			MaxTokens:    new(int64(150)),
 			ContextPaths: contextPaths,
 			AllowedTools: &AllowedToolSet{Kind: ToolSetScope},
@@ -1699,7 +1686,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Description:  "Writes a description of the changes between two branches.",
 			Mode:         AgentModeSubagent,
 			Hidden:       new(true),
-			Slot:         SlotChore,
+			Model:        ModelSelection{Slot: SlotChore},
 			MaxTokens:    new(int64(1500)),
 			ContextPaths: contextPaths,
 			AllowedTools: &AllowedToolSet{Kind: ToolSetScope},
@@ -1711,7 +1698,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Description:  "Translates user input and rewrites replies in the user's language.",
 			Mode:         AgentModeSubagent,
 			Hidden:       new(true),
-			Slot:         SlotChore,
+			Model:        ModelSelection{Slot: SlotChore},
 			ContextPaths: contextPaths,
 			AllowedTools: &AllowedToolSet{Kind: ToolSetScope},
 			AllowedMCP:   &AllowedMCPSet{Kind: ToolSetScope},
@@ -1722,7 +1709,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Description:  "Selects the model used by the built-in image tools.",
 			Mode:         AgentModeSubagent,
 			Hidden:       new(true),
-			Slot:         SlotImage,
+			Model:        ModelSelection{Slot: SlotImage},
 			ContextPaths: contextPaths,
 			AllowedTools: &AllowedToolSet{Kind: ToolSetScope},
 			AllowedMCP:   &AllowedMCPSet{Kind: ToolSetScope},
@@ -1733,7 +1720,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 			Description:  "Selects the model used for decision calls.",
 			Mode:         AgentModeSubagent,
 			Hidden:       new(true),
-			Slot:         SlotDecision,
+			Model:        ModelSelection{Slot: SlotDecision},
 			ContextPaths: contextPaths,
 			AllowedTools: &AllowedToolSet{Kind: ToolSetScope},
 			AllowedMCP:   &AllowedMCPSet{Kind: ToolSetScope},
@@ -1750,7 +1737,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 // deny-filtered list.
 func newCustomAgent(contextPaths []string) Agent {
 	return Agent{
-		Slot:         SlotMain,
+		Model:        ModelSelection{Slot: SlotMain},
 		Mode:         AgentModeSubagent,
 		ContextPaths: contextPaths,
 		AllowedTools: &AllowedToolSet{Kind: ToolSetInherited},
@@ -1773,12 +1760,7 @@ func mergeAgent(base, override Agent) Agent {
 	if override.Mode != "" {
 		base.Mode = override.Mode
 	}
-	if override.Slot != "" {
-		base.Slot = override.Slot
-	}
-	if len(override.Variant) > 0 {
-		base.Variant = override.Variant
-	}
+	base.Model = base.Model.overlaidBy(override.Model)
 	if override.Prompt != "" {
 		base.Prompt = override.Prompt
 	}
@@ -1926,18 +1908,13 @@ func warnRetiredAgent(id, replacement string) {
 		"hint", "move these settings to the replacement agent, or remove them")
 }
 
-// resolveCoderAgent materializes the coder agent in place and returns
-// its resolved sets, which every other agent's ToolSetInherited
-// expands to. Coder is the inheritance root, so it cannot itself
-// inherit: an explicit "inherited" from any layer is downgraded to
-// "all" with a warning rather than failing the load, and the same
-// applies to its own slot, which downgrades to SlotMain instead.
+// NOTE: Coder is the inheritance root and cannot inherit from itself.
 func resolveCoderAgent(agents map[string]Agent, globalDisabled []string) (AllowedToolSet, AllowedMCPSet) {
 	coder := agents[AgentCoder]
 
-	if coder.Slot == SlotInherited {
-		slog.Warn("The coder agent cannot inherit its slot; using main instead")
-		coder.Slot = SlotMain
+	if coder.Model.Inherited {
+		slog.Warn("The coder agent cannot inherit its model; using main instead")
+		coder.Model = ModelSelection{Slot: SlotMain, Variant: coder.Model.Variant}
 	}
 
 	if coder.AllowedTools == nil || coder.AllowedTools.Kind == ToolSetInherited {
@@ -1979,7 +1956,7 @@ func prepareResolvedConfig(cfg *Config) {
 func warnUnreadModelConfigs(cfg *Config) {
 	referenced := make(map[SlotName]bool, len(cfg.Slots))
 	mark := func(name SlotName) {
-		for name != "" && name != SlotInherited && !referenced[name] {
+		for name != "" && !referenced[name] {
 			referenced[name] = true
 			name = cfg.Slots[name].Alias
 		}
@@ -1987,19 +1964,14 @@ func warnUnreadModelConfigs(cfg *Config) {
 	mark(SlotMain)
 	mark(SlotChore)
 	for _, agent := range cfg.Agents {
-		mark(agent.Slot)
+		mark(agent.Model.Slot)
 	}
 	for name := range cfg.Slots {
-		if name == SlotInherited {
-			slog.Warn("Model config name is reserved and is always ignored",
-				"model", name, "hint", "rename this model config; \"inherited\" cannot be used as a slot name")
-			continue
-		}
 		if referenced[name] {
 			continue
 		}
 		slog.Warn("Model config is never used; no agent names it",
-			"model", name, "hint", "reference this name from an agent's slot or a slot alias, or remove it")
+			"model", name, "hint", "reference this name from an agent's model.slot or a slot alias, or remove it")
 	}
 }
 

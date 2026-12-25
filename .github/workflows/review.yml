@@ -145,18 +145,11 @@ jobs:
           # explicitly rather than relying on /v1/models discovery, which
           # not every relay implements.
           #
-          # explore gets its own model slot (chore) so
-          # ANGELA_REVIEW_EXPLORE_MODEL can point it at a separate
-          # (e.g. cheaper/faster) model; it falls back to the review model
-          # when unset, in which case only one model is registered — the
-          # providers.models array is keyed by id, so listing the same id
-          # twice would be a duplicate rather than a harmless re-register.
-          #
-          # explore uses the chore slot so codebase searches during review
-          # run through the fast, read-only explore sub-agent instead of
-          # the reviewer's own turn. general is disabled since nothing in
-          # this review flow needs it; leaving it enabled would just be an
-          # unused agent with standing tool access.
+          # agents.explore.model selects the chore slot for read-only
+          # codebase searches. ANGELA_REVIEW_EXPLORE_MODEL can give it a
+          # cheaper model; otherwise chore uses the review model. Register
+          # matching model IDs only once to avoid duplicate catalog entries.
+          # Disable general so it has no standing tool access.
           #
           # Secrets go through jq --arg so a key containing a quote or
           # backslash cannot break out of the JSON string.
@@ -195,7 +188,7 @@ jobs:
                 chore: { provider: "review", model: $chore_model }
               },
               agents: {
-                explore: { slot: "chore" },
+                explore: { model: { slot: "chore" } },
                 general: { disabled: true }
               },
               permissions: {

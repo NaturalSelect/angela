@@ -31,7 +31,10 @@ func setCoderVariant(t *testing.T, coord *coordinator, variants ...string) {
 	t.Helper()
 	cfg := coord.cfg.Config()
 	agentCfg := cfg.Agents[config.AgentCoder]
-	agentCfg.Variant = config.VariantStack(variants)
+	agentCfg.Model.Variant = nil
+	if len(variants) > 0 {
+		agentCfg.Model.Variant = variantPick(variants...)
+	}
 	cfg.Agents[config.AgentCoder] = agentCfg
 }
 
@@ -45,9 +48,6 @@ func variantPick(names ...string) *config.VariantStack {
 	return &stack
 }
 
-// TestAgentVariantReachesTheResolvedModel pins the wiring: declaring a
-// variant in config does nothing unless the agent's Variant field
-// actually selects it during resolution.
 func TestAgentVariantReachesTheResolvedModel(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 	setChoreVariants(t, coord, map[string]config.SelectedModelOverride{

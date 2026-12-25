@@ -15,7 +15,7 @@ func TestBuiltinTranslateAgentUsesChoreSlotWithoutTools(t *testing.T) {
 	require.Equal(t, "Translate", agent.Name)
 	require.Equal(t, AgentModeSubagent, agent.Mode)
 	require.True(t, agent.IsHidden())
-	require.Equal(t, SlotChore, agent.Slot)
+	require.Equal(t, SlotChore, agent.Model.Slot)
 	require.Equal(t, ToolSetScope, agent.AllowedTools.Kind)
 	require.Empty(t, agent.AllowedTools.Tools)
 	require.Equal(t, ToolSetScope, agent.AllowedMCP.Kind)

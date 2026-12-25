@@ -23,8 +23,8 @@ func TestLoadFromBytesReplacesVariantAcrossLayers(t *testing.T) {
 		{
 			name: "string below array",
 			layers: []string{
-				`{"agents":{"scout":{"variant":"high"}},"slots":{"main":{"variant":"high"}}}`,
-				`{"agents":{"scout":{"variant":["deep","fast"]}},"slots":{"main":{"variant":["deep","fast"]}}}`,
+				`{"agents":{"scout":{"model":{"variant":"high"}}},"slots":{"main":{"variant":"high"}}}`,
+				`{"agents":{"scout":{"model":{"variant":["deep","fast"]}}},"slots":{"main":{"variant":["deep","fast"]}}}`,
 			},
 			agent: VariantStack{"deep", "fast"},
 			slot:  VariantStack{"deep", "fast"},
@@ -32,8 +32,8 @@ func TestLoadFromBytesReplacesVariantAcrossLayers(t *testing.T) {
 		{
 			name: "array below string",
 			layers: []string{
-				`{"agents":{"scout":{"variant":["deep","fast"]}},"slots":{"main":{"variant":["deep","fast"]}}}`,
-				`{"agents":{"scout":{"variant":"high"}},"slots":{"main":{"variant":"high"}}}`,
+				`{"agents":{"scout":{"model":{"variant":["deep","fast"]}}},"slots":{"main":{"variant":["deep","fast"]}}}`,
+				`{"agents":{"scout":{"model":{"variant":"high"}}},"slots":{"main":{"variant":"high"}}}`,
 			},
 			agent: VariantStack{"high"},
 			slot:  VariantStack{"high"},
@@ -41,8 +41,8 @@ func TestLoadFromBytesReplacesVariantAcrossLayers(t *testing.T) {
 		{
 			name: "two arrays do not concatenate",
 			layers: []string{
-				`{"agents":{"scout":{"variant":["a","b"]}},"slots":{"main":{"variant":["a","b"]}}}`,
-				`{"agents":{"scout":{"variant":["c"]}},"slots":{"main":{"variant":["c","d"]}}}`,
+				`{"agents":{"scout":{"model":{"variant":["a","b"]}}},"slots":{"main":{"variant":["a","b"]}}}`,
+				`{"agents":{"scout":{"model":{"variant":["c"]}}},"slots":{"main":{"variant":["c","d"]}}}`,
 			},
 			agent: VariantStack{"c"},
 			slot:  VariantStack{"c", "d"},
@@ -50,7 +50,7 @@ func TestLoadFromBytesReplacesVariantAcrossLayers(t *testing.T) {
 		{
 			name: "a layer that says nothing keeps the one below",
 			layers: []string{
-				`{"agents":{"scout":{"variant":["a","b"]}},"slots":{"main":{"variant":["a","b"]}}}`,
+				`{"agents":{"scout":{"model":{"variant":["a","b"]}}},"slots":{"main":{"variant":["a","b"]}}}`,
 				`{"agents":{"scout":{"description":"x"}},"slots":{"main":{"model":"m"}}}`,
 			},
 			agent: VariantStack{"a", "b"},
@@ -68,7 +68,7 @@ func TestLoadFromBytesReplacesVariantAcrossLayers(t *testing.T) {
 
 			cfg, err := loadFromBytes(layers)
 			require.NoError(t, err)
-			require.Equal(t, tt.agent, cfg.AgentConfigs["scout"].Variant)
+			require.Equal(t, &tt.agent, cfg.AgentConfigs["scout"].Model.Variant)
 			require.Equal(t, &tt.slot, cfg.Slots[SlotMain].Variant)
 		})
 	}
@@ -89,10 +89,10 @@ func TestLoadFromBytesReadsAVariantStackFromASingleLayer(t *testing.T) {
 	t.Parallel()
 
 	cfg, err := loadFromBytes([][]byte{
-		[]byte(`{"agents":{"a.b":{"variant":["x","y"]}},"slots":{"chore":{"variant":"z"}}}`),
+		[]byte(`{"agents":{"a.b":{"model":{"variant":["x","y"]}}},"slots":{"chore":{"variant":"z"}}}`),
 	})
 	require.NoError(t, err)
-	require.Equal(t, VariantStack{"x", "y"}, cfg.AgentConfigs["a.b"].Variant, "an agent ID with a dot addresses its own key")
+	require.Equal(t, variantPick("x", "y"), cfg.AgentConfigs["a.b"].Model.Variant, "an agent ID with a dot addresses its own key")
 	require.Equal(t, variantPick("z"), cfg.Slots[SlotChore].Variant)
 }
 
@@ -100,7 +100,7 @@ func TestLoadFromBytesRejectsAMalformedVariant(t *testing.T) {
 	t.Parallel()
 
 	_, err := loadFromBytes([][]byte{
-		[]byte(`{"agents":{"scout":{"variant":{"not":"valid"}}}}`),
+		[]byte(`{"agents":{"scout":{"model":{"variant":{"not":"valid"}}}}}`),
 	})
 	require.ErrorContains(t, err, "variant")
 

@@ -159,10 +159,6 @@ func (c *coordinator) subagentExecutor(entry *subagentEntry) SessionAgent {
 // depth plus one). It is never baked into the cached executor: the same
 // entry can be reused across dispatches at different depths, and only
 // the per-dispatch resolution (its tool list) is depth-sensitive.
-//
-// parent is the dispatcher's own instance, which the new subagent
-// inherits from when its own slot is "inherited"; a zero value falls
-// back to the coder's slot, the same as InstantiateAgent.
 func (c *coordinator) dispatchSubAgent(ctx context.Context, entry *subagentEntry, depth int, parent config.ActiveAgent) (SessionAgent, resolvedAgent, error) {
 	// A subagent is instantiated fresh for every dispatch and never
 	// stored: it has no session of its own to own an instance, and its

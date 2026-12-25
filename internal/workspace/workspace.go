@@ -73,13 +73,12 @@ type LSPEvent struct {
 type ActiveAgent struct {
 	AgentID      string
 	AgentName    string
-	Slot         config.SlotName
 	CatwalkCfg   config.ProviderModel
 	ModelCfg     config.SelectedModel
 	Think        bool
 	Variants     config.VariantStack
-	SessionModel config.AgentModelPick
-	AgentPicks   map[string]config.AgentModelPick
+	SessionModel config.ModelSelection
+	AgentPicks   map[string]config.ModelSelection
 }
 
 // Workspace defines the operations the TUI consumes.

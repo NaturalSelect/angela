@@ -50,14 +50,17 @@ angela agent list`,
 
 		// Sort by ID for stable output.
 		ids := make([]string, 0, len(agents))
-		for id := range agents {
+		modelWidth := 12
+		for id, a := range agents {
 			ids = append(ids, id)
+			modelWidth = max(modelWidth, ansi.StringWidth(a.Model.String()))
 		}
 		sort.Strings(ids)
 
 		// Header.
-		fmt.Printf("%-15s %-12s %-8s %s\n", "ID", "MODE", "MODEL", "DESCRIPTION")
-		fmt.Println(strings.Repeat("-", 70))
+		const row = "%-15s %-12s %-*s %s\n"
+		fmt.Printf(row, "ID", "MODE", modelWidth, "MODEL", "DESCRIPTION")
+		fmt.Println(strings.Repeat("-", 62+modelWidth))
 
 		for _, id := range ids {
 			a := agents[id]
@@ -65,11 +68,7 @@ angela agent list`,
 			if mode == "" {
 				mode = string(config.AgentModeSubagent)
 			}
-			model := string(a.Slot)
-			if model == "" {
-				model = string(config.SlotMain)
-			}
-			fmt.Printf("%-15s %-12s %-8s %s\n", id, mode, model, truncateDescription(a.Description))
+			fmt.Printf(row, id, mode, modelWidth, a.Model.String(), truncateDescription(a.Description))
 		}
 
 		return nil

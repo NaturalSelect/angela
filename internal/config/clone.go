@@ -146,7 +146,7 @@ func (a Agent) clone() Agent {
 	a.Hidden = clonePtr(a.Hidden)
 	a.MaxTokens = clonePtr(a.MaxTokens)
 	a.Temperature = clonePtr(a.Temperature)
-	a.Variant = a.Variant.Clone()
+	a.Model = a.Model.clone()
 	a.DisabledTools = cloneSlice(a.DisabledTools)
 	a.ContextPaths = cloneSlice(a.ContextPaths)
 	a.AllowedAgents = a.AllowedAgents.clone()

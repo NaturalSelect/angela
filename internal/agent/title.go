@@ -333,10 +333,7 @@ func titleRequestPrompt(content, guidance string) string {
 // opened with userPrompt, steered by guidance when it is not blank. It
 // persists nothing.
 func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPrompt, guidance string) (sessionTitle, error) {
-	// Titling runs on behalf of the session, so it inherits that
-	// session's model where the two share a model role. An unreadable
-	// session degrades to plain config resolution rather than failing
-	// the title.
+	// NOTE: An unreadable session should not prevent titling.
 	host := c.instanceFor(ctx, sessionID)
 	if host.Agent.ID == "" {
 		slog.Warn("Failed to resolve the session's agent for titling; using the configured title model",

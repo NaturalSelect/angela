@@ -67,7 +67,7 @@ func TestASessionPickWritesNothingInsideUpdate(t *testing.T) {
 	pinTTLs(t)
 
 	ws := pickMockWorkspace(t)
-	active := workspace.ActiveAgent{Slot: config.SlotMain}
+	active := workspace.ActiveAgent{AgentID: config.AgentCoder}
 	m := newBusyUIWithWorkspace(ws)
 	warmCaches(m, false)
 	m.agentActive = active
@@ -98,29 +98,21 @@ func TestASessionPickWritesNothingInsideUpdate(t *testing.T) {
 	require.Equal(t, "s1", editSessionID)
 }
 
-// TestAGlobalPickWritesNothingInsideUpdate pins that a pick never
-// reaches the disk-write path, even when the active agent runs on a
-// slot other than the one being picked: routing no longer compares
-// slots at all, so every non-onboarding pick edits the session's live
-// instance in memory instead.
 func TestAGlobalPickWritesNothingInsideUpdate(t *testing.T) {
 	pinTTLs(t)
 
 	ws := pickMockWorkspace(t)
-	active := workspace.ActiveAgent{Slot: "opus"}
+	active := workspace.ActiveAgent{ModelCfg: config.SelectedModel{Provider: pickProviderID, Model: "opus"}}
 	m := newBusyUIWithWorkspace(ws)
 	warmCaches(m, false)
 	m.agentActive = active
 
-	// UpdatePreferredModel is deliberately left unstubbed: reaching it
-	// would fail the test immediately, which is the proof a pick made
-	// while the active agent runs on a different slot still never
-	// writes to disk.
+	// NOTE: A non-main slot groups recents but must not write global config.
 	cmd := m.handleSelectModel(pickAction(config.SlotChore))
 
 	var editCalls int
 	var editSessionID string
-	ws.EXPECT().RecordRecentModel(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	ws.EXPECT().RecordRecentModel(config.ScopeGlobal, config.SlotChore, gomock.Any()).Return(nil)
 	ws.EXPECT().AgentEditActive(gomock.Any(), gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, sessionID string, _ config.ActiveAgentEdit) (workspace.ActiveAgent, error) {
 			editCalls++
@@ -141,7 +133,7 @@ func TestASessionPickReportsPlainSuccess(t *testing.T) {
 	pinTTLs(t)
 
 	ws := pickMockWorkspace(t)
-	active := workspace.ActiveAgent{Slot: config.SlotMain}
+	active := workspace.ActiveAgent{AgentID: config.AgentCoder}
 	m := newBusyUIWithWorkspace(ws)
 	warmCaches(m, false)
 	m.agentActive = active
@@ -167,7 +159,7 @@ func TestASessionPickIsAcceptedWhileBusy(t *testing.T) {
 	pinTTLs(t)
 
 	ws := pickMockWorkspace(t)
-	active := workspace.ActiveAgent{Slot: config.SlotMain}
+	active := workspace.ActiveAgent{AgentID: config.AgentCoder}
 	m := newBusyUIWithWorkspace(ws)
 	warmCaches(m, true)
 	m.agentActive = active

@@ -46,7 +46,7 @@ Follow this every time, regardless of what's being changed:
 6. **Validate.** Run `angela config validate`. A non-zero exit is a hard
    error — fix it and rerun. Treat every `warning:` line the same way,
    especially "Ignoring agent with unrecognized configuration" (it means the
-   override you just wrote was silently dropped). Repeat until it exits
+   whole agent override was dropped). Repeat until it exits
    clean and no warning traces back to what you just wrote — a pre-existing
    warning unrelated to your edit (e.g. no git repo in a scratch directory)
    isn't yours to fix.
@@ -105,11 +105,10 @@ do it directly if the user already named a model.
 ```json
 { "slots": { "main": { "provider": "anthropic", "model": "claude-sonnet-4-20250514" } } }
 ```
-**Watch out:** the TUI's model picker changes this live with no restart —
-mention that as the faster path if the user is at the keyboard. A
-config-file edit needs a restart either way. A `main` or `chore` model the
-provider doesn't offer is a hard error (`slot model not offered by its
-provider`), not a silent fallback — use an exact model ID.
+**Watch out:** this changes the shared slot. For just one agent, use
+`agents.<id>.model` instead. Run `/reload` after editing the file. A `main`
+or `chore` model the provider doesn't offer is a hard error (`slot model not
+offered by its provider`), not a silent fallback — use an exact model ID.
 **Reference:** `reference/slots.md`
 
 ### Add an MCP server
@@ -174,11 +173,17 @@ empty `matcher` means "every tool call".
 to change.
 **Write:**
 ```json
-{ "agents": { "explore": { "slot": "chore" } } }
+{ "agents": { "explore": { "model": { "slot": "main" } } } }
 ```
-**Watch out:** an unrecognized field silently drops the *entire* override
-for that agent — never skip the validate step after touching `agents`.
-`coder` can never be `disabled`.
+Use one source in `model`: `slot`, both `provider` and `model`, or
+`inherited: true` to follow the host. Sharing a slot does not follow the
+host. A source replaces the whole previous selection, even for the same
+source, so include any `variant` you want to keep. To adjust only presets,
+use `"model": { "variant": "high" }` or clear them with `""` or `[]`.
+**Watch out:** remove old agent-level `slot` and `variant` when migrating.
+Either drops the *entire* JSON override with a warning, including `disabled`
+and tool restrictions. Markdown agent files reject them too. Never skip
+validation. `coder` can never be `disabled`.
 **Reference:** `reference/agents.md`
 
 ### Disable a tool, skill, or agent
@@ -212,18 +217,18 @@ not to enable the feature.
 
 **Ask:** nothing extra.
 **Do:** delete the key from the file that defines it. Deleting it from a
-*higher*-priority file doesn't work — arrays concatenate and objects merge
-key by key across layers, so the lower layer's value just resurfaces or
-stays merged in. If unsure which file defines it, check each candidate from
-`angela dirs`, in priority order.
+*higher*-priority file doesn't remove the lower layer's value. For agent
+model presets, explicitly set `model.variant` to `[]` to clear them. If
+unsure which file defines a setting, check each candidate from `angela dirs`
+in priority order.
 **Reference:** `reference/discovery.md`
 
 ## Common pitfalls
 
-- Arrays **concatenate** across config layers — delete a value from the
-  file that defines it, not by adding an empty override.
-- An unrecognized field inside `agents.<id>` drops that whole override,
-  silently, until `angela config validate` catches it.
+- Arrays normally **concatenate** across config layers. Agent permissions
+  and `model.variant` replace earlier values (see `reference/discovery.md`).
+- An unrecognized field inside `agents.<id>` drops that whole override with
+  a warning. Check `angela config validate` even when the exit code is zero.
 - `coder` can never be `disabled`.
 - `tools.*.timeout` values are nanoseconds as an integer, not seconds.
 - An `ANGELA_`-prefixed variable (e.g. `ANGELA_OPENAI_API_KEY`) shadows the

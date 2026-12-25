@@ -28,14 +28,7 @@ func stripCodeFence(s string) string {
 	return strings.TrimSpace(body)
 }
 
-// GenerateChangeDescription writes a description of what head changed
-// relative to base, using a tool-free internal agent. changes is what
-// the caller gathered about the comparison: the commit subjects, the
-// diffstat and the diff of `git diff base...head`, in that order so a
-// cut at the rune budget from ConfigStore.CommitDiffRunes drops the
-// tail of the diff and keeps the overview. It never reads or writes
-// sessionID's message history; sessionID only lets the internal agent
-// inherit that session's model where the two share a slot.
+// NOTE: The overview precedes the diff so it survives truncation.
 func (c *coordinator) GenerateChangeDescription(ctx context.Context, sessionID, base, head, changes string) (string, error) {
 	changes = strings.TrimSpace(changes)
 	if changes == "" {

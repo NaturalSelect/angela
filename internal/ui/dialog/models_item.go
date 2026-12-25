@@ -69,9 +69,10 @@ func (m *ModelGroup) Render(width int) string {
 type ModelItem struct {
 	*list.Versioned
 
-	prov  catwalk.Provider
-	model config.ProviderModel
-	slot  config.SlotName
+	prov      catwalk.Provider
+	model     config.ProviderModel
+	slot      config.SlotName
+	inherited bool
 
 	cache        map[int]string
 	t            *styles.Styles
@@ -115,12 +116,15 @@ func NewModelItem(t *styles.Styles, prov catwalk.Provider, model config.Provider
 }
 
 func newInheritedModelItem(t *styles.Styles, agentID string) *ModelItem {
-	name := string(config.SlotInherited)
+	const id = "inherited"
+	name := id
 	if agentID == config.AgentImage {
 		name = "OpenAI image default (inherited)"
 	}
-	model := config.ProviderModel{Model: catwalk.Model{ID: string(config.SlotInherited), Name: name}}
-	return NewModelItem(t, catwalk.Provider{}, model, config.SlotInherited, false)
+	model := config.ProviderModel{Model: catwalk.Model{ID: id, Name: name}}
+	item := NewModelItem(t, catwalk.Provider{}, model, "", false)
+	item.inherited = true
+	return item
 }
 
 // Filter implements ListItem.
@@ -130,8 +134,8 @@ func (m *ModelItem) Filter() string {
 
 // ID implements ListItem.
 func (m *ModelItem) ID() string {
-	if m.slot == config.SlotInherited {
-		return string(m.slot)
+	if m.inherited {
+		return m.model.ID
 	}
 	return modelKey(string(m.prov.ID), m.model.ID)
 }

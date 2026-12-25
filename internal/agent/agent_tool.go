@@ -61,10 +61,6 @@ func (t withoutParameter) Info() fantasy.ToolInfo {
 // drives the description, the "Available" list in errors and the
 // dispatch itself, so the description stays honest about what a call can
 // actually reach. A caller that can reach none gets no tool.
-//
-// parent is the dispatching agent's own instance, carried so a
-// dispatch whose slot is "inherited" can inherit parent's live model
-// instead of the coder's.
 func (c *coordinator) agentTool(depth int, caller config.Agent, parent config.ActiveAgent) (fantasy.AgentTool, error) {
 	branchRefusal := c.branchForkRefusal(caller, depth)
 	metadata := allowedAgentsOnly(c.subagents.Metadata(), caller.AllowedAgents)

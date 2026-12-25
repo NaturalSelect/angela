@@ -33,7 +33,7 @@ No agent has the `Question` tool in a non-interactive run (`angela run`).
 The built-in `explore`, `plan`, `co-design`, `deep-research` and
 `web-fetch` agents get no MCP tools, whatever servers you have connected.
 `explore` and `web-fetch` run on the `chore` slot by default. The other
-built-in agents you can dispatch run on `main`. Angela also ships eight
+built-in agents you can dispatch default to `main`. Angela also ships
 hidden agents that back its own model calls. See [Internal Agents](#internal-agents).
 
 ### Agent Modes
@@ -410,53 +410,85 @@ A few tools are added after the allow-list is applied, so a narrow
 - `Merge`, `ProposalWrite`, `ProposalEdit` and `ProposalRead` for branch
   agents. They are the only way a branch drafts its result and ends.
 
-### Slot Inheritance
+### Agent Models
 
-`slot` normally names a key in `slots` (`main`, `chore`, `image`, or a custom
-name). A name that is not a key in `slots` logs a warning and falls back to
-`main`. It also accepts the reserved value `"inherited"`: an agent set to it runs on
-whatever model actually dispatched it — resolved fresh at dispatch time,
-including a model the dispatcher switched to mid-session — instead of a
-fixed name in `slots`. This is for a sub-agent or branch agent that should
-ride along with whatever model its caller is currently using rather than
-always running on a separately named slot.
+Set `agents.<id>.model` in `angela.json` or `model` in a markdown agent's
+YAML frontmatter. Both take the same object. Choose **one** source:
 
-Resuming an inherited agent's session re-resolves it against the
-dispatching session's *current* model, not whatever was live when it was
-first dispatched — the same "session follows config" rule every other slot
-already follows.
+| Source | `model` value | What the agent uses |
+|--------|---------------|---------------------|
+| Named slot | `{ "slot": "main" }` | The model configured in [slots](../config/README.md#slots). New agents default to `main`. |
+| Direct selection | `{ "provider": "openai", "model": "gpt-5" }` | A provider and model ID together, without a slot. |
+| Host | `{ "inherited": true }` | The current model of the session that dispatched the agent or requested the work. |
 
-An agent with no dispatcher — a primary agent, a top-level session, or an
-internal call (`compact`, `title`, `generate-agent`) with no host session —
-falls back to the `coder` agent's own slot.
-
-In the TUI, select `inherited` under **Slot** in **Switch Model** for the
-current session or **Switch Agent Model** for one agent across the session
-tree. This works like `slot: "inherited"` without changing the config file.
-The session's own choice takes precedence over the tree's. Both choices
-survive a restart and follow the dispatcher's current model. To stop
-following it, select a concrete model, even if it's the one running now.
-
-The `image` agent is an exception. Setting `slot: "inherited"` or choosing
-**OpenAI image default (inherited)** in **Switch Agent Model** makes the
-image tools use the built-in `gpt-image-1` model from the `openai` provider,
-not the dispatcher's chat model. This requires a configured `openai` provider.
-
-`coder` is the root of the dispatch chain and therefore cannot inherit: a
-`slot` of `"inherited"` written there is normalized to `main` with a
-warning, the same way its `allowed_tools`/`allowed_mcp` are.
+You can add `variant` to any source or give just `variant` to keep the
+existing source. It takes a preset name or a list of names applied in order,
+with later presets winning. It replaces the source's presets rather than
+adding to them. Use `""` or `[]` to clear them.
 
 ```json
 {
   "agents": {
-    "reviewer": { "mode": "branch", "slot": "inherited" }
+    "explore": { "model": { "slot": "chore", "variant": "fast" } },
+    "general": { "model": { "provider": "openai", "model": "gpt-5" } },
+    "reviewer": { "mode": "branch", "model": { "inherited": true } },
+    "plan": { "model": { "variant": ["high", "fast"] } }
   }
 }
 ```
 
-Above, dispatching `reviewer` from a session running on a big model runs the
-branch on that same model; dispatching it from a session switched to a
-cheaper one runs it there instead.
+#### Following the host
+
+Only `inherited: true` follows the host. If `coder` switches models in a
+session, `reviewer` above follows that choice, but `plan` stays on `main`
+even though it shares `coder`'s default slot. Resuming an inherited agent
+uses the host's current selection, not a snapshot from dispatch time. The
+built-in `compact` agent inherits from the session it summarizes by default.
+
+With no host, an inheriting chat agent uses `coder`'s configured selection.
+`coder` itself cannot inherit: Angela warns and uses `main`. An unknown chat
+slot also falls back to `main` with a warning.
+
+Neither `image` nor `decision` inherits or falls back to a chat model. With
+`inherited: true`, `image` uses the default image model (`gpt-image-1` on
+`openai`), and `decision` has no model. See [Slots](../config/README.md#slots).
+
+#### Which choice wins?
+
+Angela starts with the configuration layers, then applies **Switch Agent
+Model** (one agent across the session tree), then **Switch Model** (the
+current session). Both TUI choices survive a restart without editing the
+agent definition. At each step:
+
+- Setting a source replaces the whole earlier selection, **even for the same
+  source**. For example, setting `agents.explore.model` to `{ "slot": "chore" }`
+  drops the `fast` override above and uses the slot's own defaults.
+- Setting only `variant` replaces just the presets. For example, setting
+  `agents.explore.model` to `{ "variant": [] }` keeps `explore` on `chore`
+  but clears even the slot's default presets.
+
+#### Migrating existing agents
+
+| Before (no longer accepted) | After |
+|-----------------------------|-------|
+| `{ "slot": "main", "variant": "high" }` | `{ "model": { "slot": "main", "variant": "high" } }` |
+| `{ "variant": "fast" }` | `{ "model": { "variant": "fast" } }` |
+| `{ "slot": "inherited" }` | `{ "model": { "inherited": true } }` |
+| YAML `slot: inherited` | YAML `model: { inherited: true }` |
+
+> [!WARNING]
+> Remove both old top-level agent fields, `slot` and `variant`. Either one
+> makes Angela ignore the **entire JSON agent entry** with a warning,
+> including `disabled` and any tool restrictions. In markdown it rejects the
+> file. Run `angela config validate` and check the warnings.
+
+`inherited` is no longer reserved: `model: { slot: inherited }` names a
+literal slot, not the host. Leave top-level `slots.<name>` and provider
+model definitions unchanged.
+
+Sessions saved under the old format keep their agent and `think` setting,
+but lose both tree-wide and session model choices. Reopening one uses the
+current configuration; select a model again if you want an override.
 
 ### Restricting Delegation (`allowed_agents`)
 
@@ -512,7 +544,7 @@ only to produce a summary, never to be dispatched or to drive a session.
   "agents": {
     "reviewer-compact": {
       "mode": "compact",
-      "slot": "chore",
+      "model": { "slot": "chore" },
       "prompt": "Summarize the review discussion as a checklist of open and resolved issues."
     },
     "reviewer": {
@@ -529,8 +561,8 @@ warning at startup so the typo doesn't go unnoticed.
 
 #### Prompt cache reuse
 
-The built-in `compact` agent runs on whatever model the summarized agent is
-using. When the compact agent ends up on that same model, the summary request
+The built-in `compact` agent defaults to `"model": { "inherited": true }`.
+When the summarizer and the session use the same model, the summary request
 is sent as a continuation of the conversation, so the provider can serve most
 of it from the prompt cache the conversation already wrote:
 
@@ -540,29 +572,28 @@ of it from the prompt cache the conversation already wrote:
 - The compact agent's own prompt is sent as the last user message instead of
   as the system prompt.
 
-Pointing a compact agent at a different slot or model, as `reviewer-compact`
-does above, keeps its own system prompt and no tools, and gives up the cache
-reuse. A model pick on the compact agent still takes priority over following
-the session agent.
+If the summarizer uses a different model, it keeps its own system prompt and
+no tools, and gives up the cache reuse. In the example above,
+`reviewer-compact` uses `chore` even if you switch models in `reviewer`.
 
 ### Internal Agents
 
 These agents back Angela's own model calls. They are hidden, so they never
 appear in the `agent` tool's dispatch list or in completion, and they have no
 tools and no MCP access. You can still override one by ID, for example to give
-it a different slot or prompt, or set `"hidden": false` to show it.
+it a different model or prompt, or set `"hidden": false` to show it.
 
-| ID               | Slot    | What it does                                                   |
-|------------------|---------|----------------------------------------------------------------|
+| ID               | Default model source | What it does                                          |
+|------------------|----------------------|-------------------------------------------------------|
 | `title`          | `chore` | Names a session from its first prompt. Output is capped at 40 tokens. |
 | `translate`      | `chore` | Translates prompts and replies when [translation](../config/README.md#translation) is enabled. Reuses conversation text without a separate session or tools. |
-| `compact`        | `inherited` | Summarizes a conversation on the model of the agent it summarizes. Mode `compact`; see above. |
+| `compact`        | `inherited: true` | Summarizes a conversation on the model of the agent it summarizes. Mode `compact`; see above. |
 | `generate-agent` | `main`  | Writes the definition for `angela agent create`.               |
 | `initialize`     | none    | Makes no model call of its own. Its prompt is injected into an ordinary session when you run `/init`. |
 | `commit`         | `chore` | Writes the commit message for `angela commit` and `/commit`. Output is capped at 150 tokens. |
 | `describe`       | `chore` | Writes the branch description printed by `angela describe` and `/describe`. Output is capped at 1500 tokens. |
 | `image`          | `image` | Selects the model the built-in image tools use.                |
-| `decision`       | `decision` | Selects the decision model (Gemini or TypeSafe), which answers typed questions rather than chatting. It has no fallback to `main`: with no `decision` slot configured there is no decision model. Nothing calls it yet. |
+| `decision`       | `decision` | Selects the decision model (Gemini or TypeSafe), which answers typed questions rather than chatting. There is no chat fallback if no decision model is configured. Nothing calls it yet. |
 
 A custom `translate` prompt replaces the built-in translation rules. Tell the
 model to translate only the last message's final `<input>` block. Earlier blocks
@@ -576,7 +607,7 @@ and `<context>` summaries as background only.
 {
   "agents": {
     "explore": {
-      "slot": "chore",
+      "model": { "slot": "chore" },
       "description": "Custom description"
     },
     "my-reviewer": {
@@ -634,7 +665,9 @@ support optional YAML frontmatter:
 ---
 description: Reviews Go code for concurrency bugs
 mode: subagent
-slot: main
+model:
+  slot: main
+  variant: high
 temperature: 0.3
 ---
 
@@ -650,8 +683,7 @@ gets the `general` agent's prompt, or the summarizer prompt if its mode is
 | `name`          | string     | Display name                     |
 | `description`   | string     | What the agent does              |
 | `mode`          | string     | `primary`, `subagent`, `branch`, or `compact` (see Agent Modes) |
-| `slot`          | string     | A key in `slots` (`main`, `chore`, `image`, or a custom name), or `inherited` (see Slot Inheritance) |
-| `variant`       | string or list of strings | Variant names on the slot's model config, applied in order with the later one winning; replaces the slot's own default variants |
+| `model`         | object     | A slot, a provider and model ID, or `inherited: true`, with optional `variant`; or just `variant` (see [Agent Models](#agent-models)) |
 | `max_tokens`    | integer    | Cap on the agent's output tokens; zero means the model default |
 | `temperature`   | float      | Sampling temperature (0-1)       |
 | `allowed_tools` | []string, `"all"`, or `"inherited"` | Tool whitelist (see Permission Inheritance) |
@@ -682,10 +714,10 @@ When the same agent ID appears in multiple layers:
 2. Markdown files override built-in fields
 3. JSON config overrides both (highest priority)
 
-Only non-zero fields from higher layers override lower ones. List-valued
-fields replace the lower layer's value wholesale instead of adding to it. That
-holds for `allowed_tools`, `disabled_tools`, `allowed_mcp`, `allowed_agents`
-and `context_paths`. The `coder` agent cannot be disabled.
+Omitted fields keep their earlier values. For `model`, see
+[Which choice wins?](#which-choice-wins). `allowed_tools`, `disabled_tools`,
+`allowed_mcp`, `allowed_agents` and `context_paths` replace the lower layer's
+value wholesale instead of adding to it. The `coder` agent cannot be disabled.
 
 ## Agent Generation
 
@@ -715,7 +747,7 @@ nothing is written.
 | `name`          | string          | ""           | Display name                                     |
 | `description`   | string          | ""           | What the agent does                               |
 | `mode`          | string          | `subagent`   | How the agent can be used                        |
-| `slot`          | string          | `main`       | Slot name, or `"inherited"` to follow whatever model dispatched this agent (see Slot Inheritance). `coder` cannot inherit and normalizes to `main`. |
+| `model`         | object          | `{ "slot": "main" }` | Model source and/or variant presets (see [Agent Models](#agent-models) for built-in defaults and inheritance). |
 | `prompt`        | string          | ""           | Custom system prompt (Go template)               |
 | `temperature`   | *float64        | nil          | Sampling temperature override                    |
 | `allowed_tools` | array, `"all"`, or `"inherited"` | `"inherited"` | Tool whitelist. `"inherited"` takes the coder's resolved set; `"all"` grants every tool; `[]` denies all tools; an array grants exactly those names. `coder` itself cannot inherit. |
@@ -723,7 +755,6 @@ nothing is written.
 | `allowed_mcp`   | object, `"all"`, or `"inherited"` | `"inherited"` | MCP server access. `{}` denies every MCP tool; a server mapped to `[]` grants all of that server's tools. |
 | `allowed_agents`| []string, or `"all"` | nil (unrestricted) | Agent IDs this agent may reach through the `agent` tool. Unset or `"all"` means every dispatchable agent is available; a list — including an empty one — narrows the tool's description and its dispatch to exactly those IDs. |
 | `compact_agent` | string          | ""           | ID of the compact-mode agent that summarizes this agent's sessions. Unset, unknown, or non-`compact`-mode IDs fall back to the built-in `compact` agent. |
-| `variant`       | VariantStack    | nil          | Variant names on the slot's model config, applied in order with the later one winning; replaces the slot's own default variants. Written as a string or a list. |
 | `max_tokens`    | *int64          | nil          | Cap on the agent's output tokens; zero means the model default |
 | `hidden`        | *bool           | unset        | Keep the agent out of the `agent` tool's dispatch list and UI completion, while leaving it resolvable by ID. `false` shows a built-in hidden agent. |
 | `allow_yolo_merge` | *bool        | true         | Whether yolo mode may auto-approve `Merge` for this agent. `false` makes it always prompt. JSON only. |

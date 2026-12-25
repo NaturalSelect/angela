@@ -176,12 +176,27 @@ func TestParseAgentFile_Validation(t *testing.T) {
 			wantErr: "invalid temperature",
 		},
 		{
+			name:    "old slot field",
+			content: "---\nslot: chore\n---\n",
+			wantErr: "field slot not found",
+		},
+		{
+			name:    "unknown model field",
+			content: "---\nmodel: {slto: main}\n---\n",
+			wantErr: "field slto not found",
+		},
+		{
+			name:    "multiple model sources",
+			content: "---\nmodel: {slot: main, inherited: true}\n---\n",
+			wantErr: "at most one",
+		},
+		{
 			name: "fully valid",
 			content: "---\n" +
 				"name: Reviewer\n" +
 				"description: Reviews code\n" +
 				"mode: subagent\n" +
-				"slot: chore\n" +
+				"model: {slot: chore}\n" +
 				"temperature: 0.2\n" +
 				"allowed_tools: [read, grep]\n" +
 				"disabled_tools: [bash]\n" +
@@ -213,7 +228,7 @@ func TestParseAgentFile_Validation(t *testing.T) {
 			require.Equal(t, "Reviewer", agent.Name)
 			require.Equal(t, "Reviews code", agent.Description)
 			require.Equal(t, AgentModeSubagent, agent.Mode)
-			require.Equal(t, SlotChore, agent.Slot)
+			require.Equal(t, SlotChore, agent.Model.Slot)
 			require.NotNil(t, agent.Temperature)
 			require.InDelta(t, 0.2, *agent.Temperature, 0.0001)
 			require.Equal(t, &AllowedToolSet{Kind: ToolSetScope, Tools: []string{"read", "grep"}}, agent.AllowedTools)
@@ -262,7 +277,7 @@ func TestRenderAgentFile_RoundTrip(t *testing.T) {
 		Name:          "Reviewer",
 		Description:   "Use when: reviewing API changes",
 		Mode:          "subagent",
-		Slot:          "chore",
+		Model:         ModelSelection{Slot: SlotChore},
 		Temperature:   &temp,
 		AllowedTools:  &AllowedToolSet{Kind: ToolSetScope, Tools: []string{"read", "grep"}},
 		DisabledTools: []string{"bash"},
@@ -280,7 +295,7 @@ func TestRenderAgentFile_RoundTrip(t *testing.T) {
 	require.Equal(t, "Reviewer", agent.Name)
 	require.Equal(t, "Use when: reviewing API changes", agent.Description)
 	require.Equal(t, AgentModeSubagent, agent.Mode)
-	require.Equal(t, SlotChore, agent.Slot)
+	require.Equal(t, SlotChore, agent.Model.Slot)
 	require.InDelta(t, 0.3, *agent.Temperature, 0.0001)
 	require.Equal(t, &AllowedToolSet{Kind: ToolSetScope, Tools: []string{"read", "grep"}}, agent.AllowedTools)
 	require.Equal(t, []string{"bash"}, agent.DisabledTools)
@@ -401,6 +416,6 @@ func TestValidateAgent_RejectsInvalidValues(t *testing.T) {
 	require.Error(t, ValidateAgent("reviewer", Agent{Temperature: &inf}))
 	require.Error(t, ValidateAgent("reviewer", Agent{Temperature: &tooHot}))
 	require.Error(t, ValidateAgent("reviewer", Agent{Mode: AgentMode("all")}))
-	require.NoError(t, ValidateAgent("reviewer", Agent{Slot: SlotName("medium")}),
+	require.NoError(t, ValidateAgent("reviewer", Agent{Model: ModelSelection{Slot: "medium"}}),
 		"model config names are user-defined, so any name must pass validation")
 }

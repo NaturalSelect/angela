@@ -68,6 +68,7 @@ func TestActiveAgentCloneSharesNothing(t *testing.T) {
 	orig := ActiveAgent{
 		Agent: Agent{
 			ID:            "coder",
+			Model:         ModelSelection{Slot: SlotMain, Variant: &pick},
 			Disabled:      &agentDisabled,
 			Hidden:        &agentHidden,
 			MaxTokens:     &agentTokens,
@@ -80,11 +81,10 @@ func TestActiveAgentCloneSharesNothing(t *testing.T) {
 				Servers: map[string][]string{"github": {"create_issue"}},
 			},
 		},
-		Model:        SelectedModel{Provider: "openai", Model: "gpt-4"},
-		VariantPick:  &pick,
-		SessionModel: AgentModelPick{Model: SelectedModel{Provider: "openai", Model: "gpt-4"}, Variant: &pick},
-		AgentPicks: map[string]AgentModelPick{
-			"coder": {Model: SelectedModel{Provider: "openai", Model: "gpt-4"}, Variant: &pick},
+		Model:        SelectedModel{Provider: "openai", Model: "gpt-4", Variant: pick},
+		SessionModel: ModelSelection{Provider: "openai", Model: "gpt-4", Variant: &pick},
+		AgentPicks: map[string]ModelSelection{
+			"coder": {Provider: "openai", Model: "gpt-4", Variant: &pick},
 		},
 	}
 
@@ -101,9 +101,10 @@ func TestActiveAgentCloneSharesNothing(t *testing.T) {
 	clone.Agent.AllowedMCP.Servers["github"][0] = "delete_repo"
 	clone.Agent.AllowedMCP.Servers["gitlab"] = []string{"anything"}
 
-	(*clone.VariantPick)[0] = "high"
+	(*clone.Agent.Model.Variant)[0] = "high"
+	clone.Model.Variant[0] = "high"
 
-	clone.AgentPicks["explore"] = AgentModelPick{Model: SelectedModel{Provider: "groq", Model: "llama"}}
+	clone.AgentPicks["explore"] = ModelSelection{Provider: "groq", Model: "llama"}
 	(*clone.AgentPicks["coder"].Variant)[0] = "high"
 	(*clone.SessionModel.Variant)[0] = "high"
 
@@ -118,7 +119,8 @@ func TestActiveAgentCloneSharesNothing(t *testing.T) {
 	require.Equal(t, []string{"create_issue"}, orig.Agent.AllowedMCP.Servers["github"], "AllowedMCP tool list leaked")
 	require.NotContains(t, orig.Agent.AllowedMCP.Servers, "gitlab", "AllowedMCP.Servers leaked")
 
-	require.Equal(t, VariantStack{"low"}, *orig.VariantPick, "VariantPick leaked")
+	require.Equal(t, VariantStack{"low"}, *orig.Agent.Model.Variant, "configured variant leaked")
+	require.Equal(t, VariantStack{"low"}, orig.Model.Variant, "resolved variant leaked")
 	require.NotContains(t, orig.AgentPicks, "explore", "AgentPicks leaked")
 	require.Equal(t, VariantStack{"low"}, *orig.AgentPicks["coder"].Variant, "AgentPicks variant leaked")
 	require.Equal(t, VariantStack{"low"}, *orig.SessionModel.Variant, "SessionModel variant leaked")

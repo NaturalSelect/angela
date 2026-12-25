@@ -162,8 +162,7 @@ up. A closer directory beats a farther one, and `.angela.json` beats
 (for example a symlink to the global config) is read once, at the highest
 priority it was found.
 
-Layers are merged key by key, and the higher priority wins. Two things work
-differently:
+Layers are merged key by key, and the higher priority wins. Exceptions:
 
 - **Arrays are concatenated**, lowest layer first. A project's `hooks`,
   `permissions.rules` and similar lists add to the global ones instead of
@@ -171,6 +170,11 @@ differently:
 - **Agent permission fields are replaced.** For each agent, `allowed_tools`,
   `disabled_tools`, `allowed_mcp` and `allowed_agents` come entirely from the
   highest layer that sets them, so a project can narrow an agent's tools.
+- **Agent models are selected as a unit.** A higher layer that sets a source
+  in `agents.<id>.model` replaces the whole selection, even if it repeats the
+  same source. That drops any lower layer's `variant` override. Setting only
+  `variant` replaces the presets without changing the source. See
+  [Agent models](#agent-models).
 
 Angela keeps application data in two kinds of data directory:
 
@@ -364,7 +368,8 @@ A model's `variants` are named parameter presets layered over its own
 defaults: each one overrides only the keys it names (`speed`, `think`,
 `reasoning_effort`, `context_window`, `max_tokens`, `temperature`, `top_p`,
 `top_k`, `frequency_penalty`, `presence_penalty`, `provider_options`,
-`anthropic_beta`), and an agent selects one via its `variant` field.
+`anthropic_beta`). Select presets with `slots.<name>.variant` for a slot or
+`agents.<id>.model.variant` for one agent.
 A model's own `reasoning_levels` are seeded as variants automatically.
 A user-defined variant that reuses one of those names replaces its behavior
 instead of adding a duplicate.
@@ -373,8 +378,8 @@ instead of adding a duplicate.
 `"variant": ["high", "mcp"]`. The variants apply in list order, and a later one
 overrides an earlier one on every key both set, so `["high", "fast"]` and
 `["fast", "high"]` can resolve differently. A name the model does not offer is
-skipped. An agent's `variant` replaces its slot's list instead of extending
-it, and a variant stack picked in the TUI replaces both for that session.
+skipped. An agent's `model.variant` replaces its source's list instead of
+extending it. Picking presets for the session replaces the list again.
 
 With `"variants": {"quick": {"speed": "fast"}, "reset": {"speed": "auto"}}`,
 `"variant": ["high", "quick"]` requests fast processing alongside high reasoning
@@ -477,9 +482,10 @@ catalog entry under `providers`. A slot's `variant` names those presets.
 | `variant`  | string or list of strings | Optional presets applied in order. On an alias, `[]` clears inherited presets. |
 | `alias`    | string                    | Another slot's name. Only `variant` may appear alongside it. |
 
-`main` and `chore` are the standard slots. An agent can also name any other
-key you add under `slots`, and `inherited` is reserved: an agent set to it
-runs on the model that dispatched it.
+`main` and `chore` are the standard chat slots. An agent can also name any
+other key you add under `slots`. Even `inherited` is an ordinary slot name
+or alias target now. To follow a host session, use
+`"model": { "inherited": true }` on the agent, not a slot named `inherited`.
 
 To switch a group of agents together, give them a shared slot:
 
@@ -487,8 +493,8 @@ To switch a group of agents together, give them a shared slot:
 {
   "slots": { "shared": { "alias": "chore", "variant": ["low", "fast"] } },
   "agents": {
-    "explore": { "slot": "shared" },
-    "general": { "slot": "shared" }
+    "explore": { "model": { "slot": "shared" } },
+    "general": { "model": { "slot": "shared" } }
   }
 }
 ```
@@ -498,23 +504,23 @@ The agents use the target's provider and model. Here `shared` replaces the
 entire list of target presets with `low` followed by `fast`. Omit `variant`
 to inherit the target's presets, or set it to `[]` to use the model without
 presets. In an alias chain, the first explicit `variant` starting from the
-requested slot wins, including `[]`. An agent's own `variant` replaces the
-slot defaults. Explicit user choices still take priority.
+requested slot wins, including `[]`. An agent's `model.variant` replaces
+those slot defaults. Explicit user choices still take priority.
 
 Aliases can point to slots defined later or in a higher-priority config file.
 To change an alias's presets in a higher layer, repeat `alias` alongside
 `variant`. Declaring just `alias` restores inheritance even if the target is
 the same. To replace an alias with a direct selection, set both `provider`
 and `model`. Neither switch carries over the previous slot's presets.
-Empty names, missing targets, `inherited` targets, and cycles are errors.
+Empty names, missing targets, and cycles are errors.
 
 Angela also ships a hidden `image` agent pointed at the `image` slot, which
 selects the model used by the built-in `ImageGenerate`/`ImageEdit` tools; it
 needs a provider of type `openai` or `openai-compat` that implements
-`/images/*`, has an `api_key` and is not disabled. With no `image` slot
-configured, Angela falls back to a provider named `openai` and its default
-image model. By default the tools are only registered in a terminal that
-supports Kitty graphics Unicode placeholders — auto-detected for kitty,
+`/images/*`, has an `api_key` and is not disabled. With no image model
+configured, Angela uses the default image model from the `openai` provider,
+never a chat model. By default the tools are only registered in a terminal
+that supports Kitty graphics Unicode placeholders — auto-detected for kitty,
 Ghostty, and Rio, but not VS Code's integrated terminal or WezTerm. Override
 detection with `--kitty-placeholders`/`--kitty-placeholders=false` (per
 launch) or `options.tui.kitty_placeholders` (persistent). Set
@@ -554,11 +560,10 @@ model. That is not a chat model: it answers typed questions, such as picking
 one choice from a list. The slot takes a provider of type `google` (the Gemini
 Developer API only, not Vertex; default model `gemini-decision-1`) or
 `typesafe` (default model `jev-latest`, default base URL
-`https://api.typesafe.ai`), and the provider needs an `api_key`. Unlike every
-other agent, `decision` does not fall back to `main`: with no `decision` slot
-configured there is no decision model, and a caller that asks for one gets an
-error. This is infrastructure only; nothing in Angela calls the decision model
-yet.
+`https://api.typesafe.ai`), and the provider needs an `api_key`. There is no
+chat fallback: without a configured decision model, a caller that asks for
+one gets an error. This is infrastructure only; nothing in Angela calls the
+decision model yet.
 
 ```jsonc
 {
@@ -576,6 +581,45 @@ yet.
   }
 }
 ```
+
+### Agent models
+
+Use `agents.<id>.model` to change one agent without changing a shared slot.
+The same `model` object works in a markdown agent's YAML frontmatter. Pick
+one source: a `slot`, a `provider` and `model` together, or `inherited: true`.
+Any source can take a `variant`. To change just the presets, set only
+`variant`; `""` and `[]` clear them.
+
+```json
+{
+  "agents": {
+    "explore": { "model": { "slot": "main", "variant": "high" } },
+    "general": { "model": { "provider": "openai", "model": "gpt-5" } },
+    "plan": { "model": { "inherited": true } },
+    "compact": { "model": { "variant": [] } }
+  }
+}
+```
+
+Only `inherited: true` follows the host's current model. Sharing its slot
+is not enough. Here `plan` follows its caller and `compact` keeps its
+built-in inheritance but runs without presets. Without a host, an inheriting
+chat agent uses `coder`'s configured selection. `coder` cannot inherit and
+falls back to `main`.
+
+A tree-wide choice for an agent overrides its config, and a session choice
+overrides both. Each follows the [same replacement rule](#where-config-lives)
+as config layers. Sessions saved in the old format keep their agent and
+`think` setting but reopen on the configured model, not their old selection.
+
+> [!WARNING]
+> Replace an agent entry like `{ "slot": "main", "variant": "high" }` with
+> `{ "model": { "slot": "main", "variant": "high" } }`. Replace the old
+> `{ "slot": "inherited" }` with `{ "model": { "inherited": true } }`.
+> Leaving either `slot` or `variant` at agent level drops the entire JSON
+> entry with a warning, including `disabled` and tool restrictions. Markdown
+> rejects the file. Don't change `slots.<name>` or `providers.<id>.models`.
+> See [migration examples](../agents/README.md#migrating-existing-agents).
 
 ### MCP Servers
 
@@ -1025,9 +1069,10 @@ starts from then on, and is never written to disk. Programs that are already
 running, such as MCP and LSP servers, keep the environment they started with.
 Pressing `ctrl+r` on a listed variable puts it back to what it held before.
 
-`agents` configures or overrides agents. An agent with an unrecognized key is
-dropped with a warning, so a misspelled `allowed_tool` cannot silently remove
-its restrictions. See [Agents](../agents/) for every field.
+`agents` configures or overrides agents. An unrecognized key such as
+`allowed_tool` drops the whole override with a warning. See
+[Agent models](#agent-models) for model selection and [Agents](../agents/)
+for every field.
 
 ### Web fetch
 

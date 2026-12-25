@@ -142,9 +142,7 @@ type Coordinator interface {
 	// WaitForTranslations waits for reply translations already queued for
 	// this session. A failed translation leaves the original text in place.
 	WaitForTranslations(ctx context.Context, sessionID string) error
-	// Decide asks the decision model in the "decision" slot the typed
-	// questions in call. It returns ErrDecisionModelNotConfigured when
-	// that slot is not configured; it never falls back to another model.
+	// NOTE: Decision calls never fall back to chat models.
 	Decide(ctx context.Context, call fantasy.DecisionCall) (*fantasy.DecisionResponse, error)
 	// DefaultModel reports what a brand new session would run on.
 	// Callers asking what a specific session runs want ActiveAgent.
@@ -610,14 +608,7 @@ func (c *coordinator) buildAgent(agentID string, isSubAgent bool) SessionAgent {
 	})
 }
 
-// buildTools assembles the tool set for a turn. modelName is the model
-// the turn actually resolved to; it reaches the bash tool's commit
-// attribution, which must name the model that did the work rather than
-// whatever the global slot happens to point at.
-//
-// parent is this turn's own instance, passed to the agent tool so a
-// further dispatch whose slot is "inherited" can inherit this turn's
-// live model rather than the coder's.
+// NOTE: Bash attributes commits to this turn's model, not the default.
 //
 // depth is this turn's dispatch depth (0 for a primary turn, 1+ for a
 // subagent). It gates both the question tool and, against

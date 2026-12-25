@@ -242,7 +242,8 @@ func (m *UI) openReAuthDialog(providerCfg config.ProviderConfig) (tea.Cmd, bool)
 	if active == nil {
 		return nil, false
 	}
-	return m.openAuthenticationDialog(providerCfg.ToProvider(), active.ModelCfg, active.Slot), true
+	// NOTE: The slot only labels the toast and groups recent models.
+	return m.openAuthenticationDialog(providerCfg.ToProvider(), active.ModelCfg, config.SlotMain), true
 }
 
 // handleAWSSSOAuth opens the AWS SSO progress dialog (or updates the SSO URL

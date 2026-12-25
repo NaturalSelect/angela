@@ -477,7 +477,8 @@ Angela is configured with `angela.json`. No config is required to get started.
 To chat in a different language from the model, set
 `options.translation.communication_language` to the language you use, then
 start `angela --translate` or `angela run --translate`. The working language
-defaults to English. Translation is off by default and uses the `chore` model.
+defaults to English. Translation is off by default. When enabled, the
+`translate` agent uses the `chore` slot unless you override its model.
 See [translation settings](docs/config/README.md#translation) for costs and behavior.
 
 ```jsonc
@@ -559,6 +560,14 @@ inside a running sub-agent or stop it.
 
 Custom agents can be defined in `angela.json` or as markdown files. List the
 configured ones with `angela agent list`. See [docs/agents/](./docs/agents/).
+
+> [!WARNING]
+> Upgrading? Move each agent's `slot` and `variant` into its `model` object.
+> To follow the caller, use `"model": { "inherited": true }`. The old fields
+> cause Angela to skip the entire JSON override (including `disabled` and tool
+> restrictions) with a warning or reject the markdown file. See
+> [Migrating existing agents](./docs/agents/README.md#migrating-existing-agents)
+> for before-and-after examples.
 
 ## Hooks
 

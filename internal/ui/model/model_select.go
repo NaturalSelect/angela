@@ -316,17 +316,7 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 		return util.NewInfoMsg(fmt.Sprintf("%s model changed to %s", modelType, modelName))
 	}
 
-	// Outside onboarding, a pick always edits the live instance in
-	// memory: the current session's, or — with no session yet — the
-	// landing screen's draft, which currentSessionID's empty string
-	// resolves to naturally, the same as every other in-session edit
-	// in this file (handleSelectAgent, handleSelectVariant,
-	// toggleThinkingCmd). There is nothing left to route between: the
-	// slot an agent runs on is derived fresh from config on every
-	// read, never persisted or compared, so no pick can land on the
-	// wrong instance. Onboarding is the one exception — it runs before
-	// any session or resolved config exists to edit, so bootstrapping
-	// the initial config by writing it is the only option.
+	// NOTE: Only onboarding writes the global default.
 	if isOnboarding {
 		cmds = append(cmds, m.refreshActiveAgentCmd(
 			m.applyOnboardingPickCmd(msg.ModelType, msg.Model, modelChangedMsg),
@@ -437,14 +427,8 @@ func (m *UI) recordRecentModelCmd(name config.SlotName, model config.SelectedMod
 	}
 }
 
-// agentModelDialogTarget builds the workspace.ActiveAgent the model
-// and variant dialogs highlight against in the "Switch Agent Model"
-// flow: agentID's own instance, not the current session's — the two
-// may differ, and may even run on different slots. picks is the
-// current session's model-pick table, so the dialog highlights what
-// the agent runs in this session rather than only what the config
-// says; it may be nil.
-func agentModelDialogTarget(cfg *config.Config, agentID string, picks map[string]config.AgentModelPick) (workspace.ActiveAgent, bool) {
+// NOTE: The tree picker must not reflect session-only overrides.
+func agentModelDialogTarget(cfg *config.Config, agentID string, picks map[string]config.ModelSelection) (workspace.ActiveAgent, bool) {
 	active, ok := cfg.InstantiateWith(agentID, picks)
 	if !ok {
 		return workspace.ActiveAgent{}, false
@@ -456,11 +440,10 @@ func agentModelDialogTarget(cfg *config.Config, agentID string, picks map[string
 	return workspace.ActiveAgent{
 		AgentID:    active.Agent.ID,
 		AgentName:  active.Agent.Name,
-		Slot:       active.Slot,
 		ModelCfg:   active.Model,
 		CatwalkCfg: catwalkCfg,
 		Think:      active.Think,
-		Variants:   active.EffectiveVariants(),
+		Variants:   active.Model.Variant,
 		AgentPicks: active.AgentPicks,
 	}, true
 }
@@ -510,14 +493,11 @@ func (m *UI) handleSelectAgentModel(msg dialog.ActionSelectAgentModel) tea.Cmd {
 		return m.applyAgentModelCmd(msg.AgentID, msg.Model, nil)
 	}
 
-	// The agent's current stack only survives the picker opening on
-	// it when the pick did not also change the model: moving to a
-	// different model always drops whatever stack was in effect
-	// before, the same rule a session's own pick follows.
+	// NOTE: Only a repeat of the tree's own pick keeps its presets.
 	var current config.VariantStack
-	if target, ok := agentModelDialogTarget(cfg, msg.AgentID, m.sessionAgentPicks()); ok &&
-		target.ModelCfg.Provider == msg.Model.Provider && target.ModelCfg.Model == msg.Model.Model {
-		current = target.Variants
+	pick := m.sessionAgentPicks()[msg.AgentID]
+	if pick.Provider == msg.Model.Provider && pick.Model == msg.Model.Model && pick.Variant != nil {
+		current = *pick.Variant
 	}
 
 	variantsDialog, err := dialog.NewVariants(m.com, *catwalkModel, current)
@@ -536,7 +516,7 @@ const subAgentModelLockedHint = "This sub-agent's model follows its session tree
 
 // sessionAgentPicks returns the per-agent pick table the current session
 // tree shares, or nil when no agent state has been loaded yet.
-func (m *UI) sessionAgentPicks() map[string]config.AgentModelPick {
+func (m *UI) sessionAgentPicks() map[string]config.ModelSelection {
 	if active := m.activeAgent(); active != nil {
 		return active.AgentPicks
 	}
@@ -562,7 +542,7 @@ func (m *UI) selectInheritedModelCmd(agentID string) tea.Cmd {
 			return util.NewInfoMsg("Image model set to the built-in OpenAI default for this session tree")
 		}
 		text := agentDisplayName(ws.Config(), agentID) + " now inherits its model in this session tree"
-		if after.AgentID == agentID && !after.SessionModel.Model.IsZero() {
+		if after.AgentID == agentID && after.SessionModel.HasSource() && !after.SessionModel.Inherited {
 			text += sessionModelOverrideHint
 		}
 		return util.NewInfoMsg(text)
@@ -602,7 +582,7 @@ func (m *UI) applyAgentModelCmd(agentID string, model config.SelectedModel, vari
 		text := fmt.Sprintf("%s now runs %s%s in this session tree", agentName, modelName, variantSuffix)
 		// The session's own model sits above the tree's pick, so the
 		// agent this session runs would not move until that is reset.
-		if after.AgentID == agentID && !after.SessionModel.IsZero() &&
+		if after.AgentID == agentID && after.SessionModel.HasSource() &&
 			(after.ModelCfg.Provider != model.Provider || after.ModelCfg.Model != model.Model) {
 			text += sessionModelOverrideHint
 		}

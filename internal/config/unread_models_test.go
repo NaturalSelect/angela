@@ -96,7 +96,7 @@ func TestUnreadModelConfigsAreReported(t *testing.T) {
 				"small":  {Provider: "mock", Model: "quick"},
 				"unused": {Alias: "large"},
 			},
-			Agents: map[string]Agent{"scout": {Slot: "shared"}},
+			Agents: map[string]Agent{"scout": {Model: ModelSelection{Slot: "shared"}}},
 		}
 		warnUnreadModelConfigs(cfg)
 		require.Contains(t, buf.String(), `"model":"unused"`)
@@ -115,7 +115,7 @@ func TestUnreadModelConfigsAreReported(t *testing.T) {
 				"fast":   {Provider: "mock", Model: "quick"},
 			},
 			AgentConfigs: map[string]Agent{
-				"researcher": {ID: "researcher", Slot: "fast"},
+				"researcher": {ID: "researcher", Model: ModelSelection{Slot: "fast"}},
 			},
 			Providers: csync.NewMap[string, ProviderConfig](),
 		}
@@ -125,13 +125,7 @@ func TestUnreadModelConfigsAreReported(t *testing.T) {
 	})
 }
 
-// TestInheritedSlotNameIsReservedNotUnread pins two things about the
-// "inherited" sentinel: an agent set to it references no real slot,
-// so it must not count as "using" one it happens to share a name
-// with; and a model config actually named "inherited" is called out
-// as reserved rather than silently ignored or double-reported as
-// unread on top of that.
-func TestInheritedSlotNameIsReservedNotUnread(t *testing.T) {
+func TestInheritanceIsIndependentOfSlotNames(t *testing.T) {
 	t.Run("an agent set to inherited references no slot", func(t *testing.T) {
 		buf := captureWarnings(t)
 
@@ -142,7 +136,7 @@ func TestInheritedSlotNameIsReservedNotUnread(t *testing.T) {
 				"fast":   {Provider: "mock", Model: "quick"},
 			},
 			AgentConfigs: map[string]Agent{
-				"researcher": {ID: "researcher", Slot: SlotInherited},
+				"researcher": {ID: "researcher", Model: ModelSelection{Inherited: true}},
 			},
 			Providers: csync.NewMap[string, ProviderConfig](),
 		}
@@ -153,21 +147,25 @@ func TestInheritedSlotNameIsReservedNotUnread(t *testing.T) {
 			"an inherited agent must not count as referencing the unrelated \"fast\" slot")
 	})
 
-	t.Run("a model config literally named inherited is reported as reserved", func(t *testing.T) {
+	t.Run("a slot named inherited works like any other alias target", func(t *testing.T) {
 		buf := captureWarnings(t)
 
 		cfg := &Config{
 			Options: &Options{},
 			Slots: map[SlotName]SlotDefinition{
-				SlotMain:      {Provider: "mock", Model: "big"},
-				SlotInherited: {Provider: "mock", Model: "leftover"},
+				SlotMain:    {Provider: "mock", Model: "big"},
+				"inherited": {Provider: "mock", Model: "small"},
+				SlotChore:   {Alias: "inherited"},
 			},
 			Providers: csync.NewMap[string, ProviderConfig](),
 		}
 		cfg.SetupAgents()
 
-		require.Contains(t, buf.String(), "reserved")
-		require.NotContains(t, buf.String(), "never used",
-			"the reserved-name warning must not be followed by a second, redundant unread warning")
+		require.NotContains(t, buf.String(), "reserved")
+		require.NotContains(t, buf.String(), "never used")
+		require.NoError(t, cfg.validateSlotAliases())
+		model, ok := cfg.ModelForSlot(SlotChore)
+		require.True(t, ok)
+		require.Equal(t, "small", model.Model)
 	})
 }

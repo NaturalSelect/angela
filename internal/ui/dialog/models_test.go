@@ -142,7 +142,6 @@ func TestTheListOpensOnTheSessionsModel(t *testing.T) {
 
 	ws := &configWorkspace{cfg: modelsConfig(t)}
 	active := &workspace.ActiveAgent{
-		Slot:     config.SlotMain,
 		ModelCfg: config.SelectedModel{Provider: testProviderID, Model: sessionModelID},
 	}
 	m := newModelsDialog(t, ws, active)
@@ -151,11 +150,6 @@ func TestTheListOpensOnTheSessionsModel(t *testing.T) {
 	require.Equal(t, sessionModelID, selectedModelID(t, m))
 }
 
-// TestTheListFallsBackToTheGlobalModel covers the one case where the
-// session cannot answer: its agent is not known yet. Once an active
-// agent is known, its own model wins the highlight regardless of
-// which slot it runs on — see
-// TestModels_ForAgent_HighlightsRegardlessOfSlot.
 func TestTheListFallsBackToTheGlobalModel(t *testing.T) {
 	t.Parallel()
 
@@ -170,10 +164,10 @@ func TestTheListFallsBackToTheGlobalModel(t *testing.T) {
 			want:   globalModelID,
 		},
 		{
-			name: "the session owns a different slot",
+			name: "the session picked a different slot",
 			active: &workspace.ActiveAgent{
-				Slot:     config.SlotChore,
-				ModelCfg: config.SelectedModel{Provider: testProviderID, Model: sessionModelID},
+				SessionModel: config.ModelSelection{Slot: config.SlotChore},
+				ModelCfg:     config.SelectedModel{Provider: testProviderID, Model: sessionModelID},
 			},
 			want: sessionModelID,
 		},
@@ -199,7 +193,6 @@ func TestTheRecentEntryIsHighlightedForTheSession(t *testing.T) {
 	recent := config.SelectedModel{Provider: testProviderID, Model: sessionModelID}
 	ws := &configWorkspace{cfg: modelsConfig(t, recent)}
 	active := &workspace.ActiveAgent{
-		Slot:     config.SlotMain,
 		ModelCfg: config.SelectedModel{Provider: testProviderID, Model: sessionModelID},
 	}
 	m := newModelsDialog(t, ws, active)
@@ -224,23 +217,17 @@ func TestModels_ForAgent_ChangesID(t *testing.T) {
 	require.Equal(t, AgentModelModelsID, m.ID())
 }
 
-// TestModels_ForAgent_HighlightsRegardlessOfSlot pins that active's own
-// model always wins the highlight, on a foreign slot or not: there is
-// no slot comparison left for either the ordinary Switch Model flow or
-// the "Switch Agent Model" flow ForAgent switches into to fall back
-// from.
-func TestModels_ForAgent_HighlightsRegardlessOfSlot(t *testing.T) {
+func TestModels_ForAgent_HighlightsResolvedModel(t *testing.T) {
 	t.Parallel()
 
 	ws := &configWorkspace{cfg: modelsConfig(t)}
 	active := &workspace.ActiveAgent{
-		Slot:     config.SlotChore,
 		ModelCfg: config.SelectedModel{Provider: testProviderID, Model: sessionModelID},
 	}
 	m := newModelsDialog(t, ws, active)
 	m.SetProviders(catalogFor())
 	require.Equal(t, sessionModelID, selectedModelID(t, m),
-		"the ordinary flow already highlights the session's own model regardless of slot")
+		"the ordinary flow highlights the session's own model")
 
 	m.ForAgent("reviewer")
 	require.Equal(t, sessionModelID, selectedModelID(t, m),
@@ -280,7 +267,11 @@ func TestModelsSelectInherited(t *testing.T) {
 				m.ForAgent(agentID)
 			}
 			typeQuery(m, "inherited")
-			require.Equal(t, "inherited", selectedModelID(t, m))
+			item, ok := m.list.SelectedItem().(*ModelItem)
+			require.True(t, ok)
+			require.True(t, item.inherited)
+			require.Empty(t, item.Slot())
+			require.Equal(t, "inherited", item.ID())
 			m.SetProviders(catalogFor())
 			require.Equal(t, []string{"inherited"}, visibleModelIDs(m))
 			require.False(t, m.isSelectedConfigured())
@@ -296,7 +287,7 @@ func TestModelsHighlightInheritedOnlyForExplicitPick(t *testing.T) {
 	ws := &configWorkspace{cfg: modelsConfig(t, model)}
 	active := &workspace.ActiveAgent{
 		ModelCfg:   model,
-		AgentPicks: map[string]config.AgentModelPick{"reviewer": {Inherited: true}},
+		AgentPicks: map[string]config.ModelSelection{"reviewer": {Inherited: true}},
 	}
 	m := newModelsDialog(t, ws, active)
 	require.Equal(t, sessionModelID, selectedModelID(t, m))
@@ -304,7 +295,7 @@ func TestModelsHighlightInheritedOnlyForExplicitPick(t *testing.T) {
 	m.SetProviders(catalogFor())
 	require.Equal(t, "inherited", selectedModelID(t, m))
 
-	active.SessionModel = config.AgentModelPick{Inherited: true}
+	active.SessionModel = config.ModelSelection{Inherited: true}
 	m = newModelsDialog(t, ws, active)
 	m.SetProviders(catalogFor())
 	require.Equal(t, "inherited", selectedModelID(t, m))
@@ -319,16 +310,18 @@ func TestModelsShowInheritedOnFirstDraw(t *testing.T) {
 		t.Helper()
 		screen := uv.NewScreenBuffer(80, 24)
 		m.Draw(screen, image.Rect(0, 0, 80, 24))
-		require.Contains(t, ansi.Strip(screen.Render()), "inherited")
+		view := ansi.Strip(screen.Render())
+		require.Contains(t, view, "Inherit")
+		require.Contains(t, view, "inherited")
 		require.Equal(t, "inherited", selectedModelID(t, m))
 	}
 
 	assertVisible(newModelsDialog(t, ws, &workspace.ActiveAgent{
-		SessionModel: config.AgentModelPick{Inherited: true},
+		SessionModel: config.ModelSelection{Inherited: true},
 	}))
 
 	m := newModelsDialog(t, ws, &workspace.ActiveAgent{
-		AgentPicks: map[string]config.AgentModelPick{"reviewer": {Inherited: true}},
+		AgentPicks: map[string]config.ModelSelection{"reviewer": {Inherited: true}},
 	})
 	m.ForAgent("reviewer")
 	m.SetProviders(longModelCatalog())
@@ -347,7 +340,7 @@ func longModelCatalog() []catwalk.Provider {
 func TestModelsScrollAfterChangesOnly(t *testing.T) {
 	t.Parallel()
 	ws := &configWorkspace{cfg: modelsConfig(t)}
-	m := newModelsDialog(t, ws, &workspace.ActiveAgent{SessionModel: config.AgentModelPick{Inherited: true}})
+	m := newModelsDialog(t, ws, &workspace.ActiveAgent{SessionModel: config.ModelSelection{Inherited: true}})
 	draw := func(height int) {
 		screen := uv.NewScreenBuffer(80, height)
 		m.Draw(screen, image.Rect(0, 0, 80, height))
@@ -387,7 +380,7 @@ func TestModelsImageInheritanceNamesTheDefault(t *testing.T) {
 	t.Parallel()
 	ws := &configWorkspace{cfg: modelsConfig(t)}
 	m := newModelsDialog(t, ws, &workspace.ActiveAgent{
-		AgentPicks: map[string]config.AgentModelPick{config.AgentImage: {Inherited: true}},
+		AgentPicks: map[string]config.ModelSelection{config.AgentImage: {Inherited: true}},
 	})
 	m.ForAgent(config.AgentImage)
 	m.SetProviders(catalogFor())

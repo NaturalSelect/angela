@@ -22,10 +22,6 @@ func newAgentTestCmd(t *testing.T, cwd, dataDir string) *cobra.Command {
 	return cmd
 }
 
-// TestAgentListCmd_ListsBuiltinAndCustomAgents covers the normal
-// listing path: the header, the always-present builtin "coder"
-// agent, and a custom agent defined in angela.json with an explicit
-// mode/slot/description all appear in the rendered table.
 func TestAgentListCmd_ListsBuiltinAndCustomAgents(t *testing.T) {
 	isolateSessionEnv(t)
 	cwd, err := os.Getwd()
@@ -36,8 +32,11 @@ func TestAgentListCmd_ListsBuiltinAndCustomAgents(t *testing.T) {
     "myagent": {
       "description": "Custom test agent for listing",
       "mode": "subagent",
-      "slot": "main"
-    }
+      "model": {"slot": "main"}
+    },
+    "direct": {"model": {"provider": "acme", "model": "large-model"}},
+    "follower": {"model": {"inherited": true}},
+    "preset": {"model": {"variant": ["fast"]}}
   }
 }`
 	require.NoError(t, os.WriteFile(filepath.Join(cwd, "angela.json"), []byte(body), 0o644))
@@ -55,9 +54,10 @@ func TestAgentListCmd_ListsBuiltinAndCustomAgents(t *testing.T) {
 	require.Contains(t, out, "DESCRIPTION")
 	require.Contains(t, out, "coder")
 	require.Contains(t, out, "primary")
-	require.Contains(t, out, "myagent")
-	require.Contains(t, out, "subagent")
-	require.Contains(t, out, "Custom test agent for listing")
+	require.Regexp(t, `myagent\s+subagent\s+main\s+Custom test agent for listing`, out)
+	require.Regexp(t, `direct\s+subagent\s+acme/large-model\s`, out)
+	require.Regexp(t, `follower\s+subagent\s+inherited\s`, out)
+	require.Regexp(t, `preset\s+subagent\s+main\s`, out)
 }
 
 // TestAgentListCmd_ResolveCwdErrorPropagates covers the ResolveCwd

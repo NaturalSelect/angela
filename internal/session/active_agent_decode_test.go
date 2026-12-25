@@ -48,7 +48,7 @@ func TestACorruptActiveAgentIsNotAFreshSession(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, sessions.UpdateActiveAgent(t.Context(), created.ID, config.ActiveAgentState{
 		Agent:        "reviewer",
-		SessionModel: config.AgentModelPick{Model: config.SelectedModel{Provider: "mock", Model: "large-model"}},
+		SessionModel: config.ModelSelection{Provider: "mock", Model: "large-model"},
 	}))
 
 	corruptActiveAgent(t, conn, created.ID)
@@ -89,46 +89,58 @@ func TestAnEmptyActiveAgentIsAFreshSession(t *testing.T) {
 // unchanged, or "fail closed on corruption" would be indistinguishable
 // from "fail closed on everything".
 func TestAStoredActiveAgentRoundTrips(t *testing.T) {
-	sessions, _ := newActiveAgentTestService(t)
+	sessions, conn := newActiveAgentTestService(t)
 
 	created, err := sessions.Create(t.Context(), "test")
 	require.NoError(t, err)
 
 	want := config.ActiveAgentState{
 		Agent:        "reviewer",
-		SessionModel: config.AgentModelPick{Model: config.SelectedModel{Provider: "mock", Model: "large-model"}},
-		AgentPicks: map[string]config.AgentModelPick{
-			"explore": {Model: config.SelectedModel{Provider: "mock", Model: "small-model"}},
+		SessionModel: config.ModelSelection{Provider: "mock", Model: "large-model"},
+		AgentPicks: map[string]config.ModelSelection{
+			"explore": {Provider: "mock", Model: "small-model"},
 			"general": {Inherited: true},
 		},
 	}
 	require.NoError(t, sessions.UpdateActiveAgent(t.Context(), created.ID, want))
+
+	var raw string
+	require.NoError(t, conn.QueryRowContext(t.Context(),
+		"SELECT active_agent FROM sessions WHERE id = ?", created.ID).Scan(&raw))
+	require.JSONEq(t, `{
+		"agent": "reviewer",
+		"session_selection": {"provider": "mock", "model": "large-model"},
+		"agent_selections": {
+			"explore": {"provider": "mock", "model": "small-model"},
+			"general": {"inherited": true}
+		}
+	}`, raw)
 
 	fetched, err := sessions.Get(t.Context(), created.ID)
 	require.NoError(t, err)
 	require.Equal(t, want, fetched.ActiveAgent)
 }
 
-// TestARowFromBeforeTheModelStackDecodesToNoPicks pins that rows written
-// under the old keys are dropped rather than migrated: the session loads,
-// keeps its agent and thinking flag, and starts on the config's models.
-func TestARowFromBeforeTheModelStackDecodesToNoPicks(t *testing.T) {
+func TestLegacyModelPicksAreIgnored(t *testing.T) {
 	sessions, conn := newActiveAgentTestService(t)
 
 	created, err := sessions.Create(t.Context(), "test")
 	require.NoError(t, err)
 
-	legacy := `{"agent":"reviewer","model":{"model":"old","provider":"old"},"variant":"careful",` +
-		`"agent_models":{"reviewer":{"model":{"model":"old","provider":"old"}}},"think":true}`
-	_, err = conn.ExecContext(t.Context(),
-		"UPDATE sessions SET active_agent = ? WHERE id = ?", legacy, created.ID)
-	require.NoError(t, err)
+	for _, legacy := range []string{
+		`{"agent":"reviewer","model":{"model":"old","provider":"old"},"variant":"careful",
+		  "agent_models":{"reviewer":{"model":{"model":"old","provider":"old"}}},"think":true}`,
+		`{"agent":"reviewer","session_model":{"model":{"model":"old","provider":"old"},"variant":"careful"},
+		  "agent_picks":{"explore":{"model":{"model":"old","provider":"old"}},"general":{"inherited":true}},"think":true}`,
+	} {
+		_, err = conn.ExecContext(t.Context(),
+			"UPDATE sessions SET active_agent = ? WHERE id = ?", legacy, created.ID)
+		require.NoError(t, err)
 
-	fetched, err := sessions.Get(t.Context(), created.ID)
-	require.NoError(t, err)
-
-	think := true
-	require.Equal(t, config.ActiveAgentState{Agent: "reviewer", Think: &think}, fetched.ActiveAgent)
+		fetched, err := sessions.Get(t.Context(), created.ID)
+		require.NoError(t, err)
+		require.Equal(t, config.ActiveAgentState{Agent: "reviewer", Think: new(true)}, fetched.ActiveAgent)
+	}
 }
 
 // TestDeletingASessionWithACorruptAgentStillAnnounces pins the one

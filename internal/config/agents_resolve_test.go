@@ -34,14 +34,14 @@ func TestResolveAgents_ThreeLayerOverride(t *testing.T) {
 		"explore": "---\ndescription: Custom explore description\n---\n",
 	})
 	cfg.AgentConfigs = map[string]Agent{
-		AgentExplore: {Slot: SlotMain},
+		AgentExplore: {Model: ModelSelection{Slot: SlotMain}},
 	}
 
 	agents := cfg.ResolveAgents()
 	explore, ok := agents[AgentExplore]
 	require.True(t, ok)
 	require.Equal(t, "Custom explore description", explore.Description, "markdown layer should win for description")
-	require.Equal(t, SlotMain, explore.Slot, "JSON layer should win for model")
+	require.Equal(t, SlotMain, explore.Model.Slot, "JSON layer should win for model")
 	require.Equal(t, AgentModeSubagent, explore.Mode, "builtin default should survive when no layer overrides it")
 }
 
@@ -178,7 +178,7 @@ func TestResolveAgents_RetiredSketchConfigIsIgnored(t *testing.T) {
 	}{
 		{"json", func(t *testing.T) *Config {
 			cfg := newAgentTestConfig(t, nil)
-			cfg.AgentConfigs = map[string]Agent{"sketch": {Slot: SlotMain}}
+			cfg.AgentConfigs = map[string]Agent{"sketch": {Model: ModelSelection{Slot: SlotMain}}}
 			return cfg
 		}},
 		{"markdown", func(t *testing.T) *Config {
@@ -481,27 +481,21 @@ func TestResolveAgents_CoderCannotInherit(t *testing.T) {
 	require.Equal(t, ToolSetAll, coder.AllowedMCP.Kind)
 }
 
-// TestResolveAgents_CoderSlotCannotInherit pins the same rule for
-// slot that already applies to allowed_tools and allowed_mcp: the
-// coder is the inheritance root, with no dispatcher of its own to
-// inherit a model from, so an explicit slot: "inherited" on it
-// downgrades to main with a warning instead of leaving the coder
-// stuck resolving a sentinel that names no real model config.
-func TestResolveAgents_CoderSlotCannotInherit(t *testing.T) {
+func TestResolveAgents_CoderModelCannotInherit(t *testing.T) {
 	t.Parallel()
 
 	buf := captureWarnings(t)
 	cfg := &Config{
 		Options: &Options{},
 		AgentConfigs: map[string]Agent{
-			AgentCoder: {Slot: SlotInherited},
+			AgentCoder: {Model: ModelSelection{Inherited: true, Variant: variantPick("low")}},
 		},
 	}
 
 	agents := cfg.ResolveAgents()
-	require.Equal(t, SlotMain, agents[AgentCoder].Slot,
+	require.Equal(t, ModelSelection{Slot: SlotMain, Variant: variantPick("low")}, agents[AgentCoder].Model,
 		"the coder has no dispatcher to inherit from and must fall back to main")
-	require.Contains(t, buf.String(), "cannot inherit its slot")
+	require.Contains(t, buf.String(), "cannot inherit its model")
 }
 
 func TestResolveAgents_InheritedMCPFollowsCoder(t *testing.T) {
@@ -591,13 +585,13 @@ func TestResolveAgents_ArbitraryModelNameAccepted(t *testing.T) {
 
 	cfg := &Config{
 		Options:      &Options{},
-		AgentConfigs: map[string]Agent{"reviewer": {Description: "x", Slot: SlotName("medium")}},
+		AgentConfigs: map[string]Agent{"reviewer": {Description: "x", Model: ModelSelection{Slot: "medium"}}},
 	}
 
 	agents := cfg.ResolveAgents()
 	got, ok := agents["reviewer"]
 	require.True(t, ok, "an unknown model config name must not disqualify the agent")
-	require.Equal(t, SlotName("medium"), got.Slot)
+	require.Equal(t, SlotName("medium"), got.Model.Slot)
 }
 
 func TestResolveAgents_InvalidJSONAgentDoesNotDropBuiltins(t *testing.T) {

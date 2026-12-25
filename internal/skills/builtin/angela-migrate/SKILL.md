@@ -279,7 +279,7 @@ is the agent ID):
 
 Frontmatter is parsed strictly: a key Angela doesn't know rejects the whole
 file, which is then skipped with a warning. Known keys: `name`,
-`description`, `mode`, `slot`, `variant`, `temperature`, `allowed_tools`,
+`description`, `mode`, `model`, `temperature`, `allowed_tools`,
 `disabled_tools`, `allowed_mcp`, `allowed_agents`, `disabled`, `hidden`,
 `max_tokens`, `compact_agent`. A Claude Code agent in `.claude/agents` is
 therefore only picked up once its extra keys are converted:
@@ -287,7 +287,7 @@ therefore only picked up once its extra keys are converted:
 | Claude Code Field | Angela Field |
 | --- | --- |
 | `tools` | `allowed_tools` (a YAML list) |
-| `model` | `slot` (a slot name such as `main` or `chore`; there is no per-agent model ID) |
+| `model` | `model: { inherited: true }` for `inherit`; otherwise choose a matching slot or specify both provider and model IDs. |
 | `color` | Not supported — remove |
 
 For OpenCode agents, copy `.opencode/agent/*.md` to `.angela/agents/` and
@@ -298,11 +298,35 @@ adjust frontmatter:
 | `name` | `name` |
 | `description` | `description` |
 | `mode` | `mode` (`primary`, `subagent`, `branch`, `compact`) |
+| `model` | Split the provider and model IDs, e.g. `openai/gpt-5` → `model: { provider: openai, model: gpt-5 }`. |
+| `variant` | `model.variant` (a preset on the selected model) |
 | `color` | Not supported — remove |
 | `permission` | Convert to `allowed_tools` / `disabled_tools` |
 
 For agents defined in JSON config (`agent` section in OpenCode), convert to
 Angela's `agents` section using the same field mapping as above.
+
+#### Migrating older Angela agents
+
+Use a single `model` object in JSON or markdown YAML. Leave top-level
+`slots.<name>` and provider model entries alone.
+
+| Old agent fields | Replacement |
+| --- | --- |
+| `{ "slot": "chore", "variant": "fast" }` | `{ "model": { "slot": "chore", "variant": "fast" } }` |
+| `variant: high` | `model: { variant: high }` |
+| `slot: inherited` | `model: { inherited: true }` |
+
+Only `inherited: true` follows the host; sharing its slot does not.
+`model: { slot: inherited }` now selects a literal slot named `inherited`.
+Keep any variant override alongside its source: repeating a source drops
+lower-layer overrides, while `variant` alone keeps the source. `""` and
+`[]` clear presets.
+
+Remove **both** old agent-level fields. Leaving either one rejects the
+markdown file or drops the entire JSON agent entry with a warning,
+including `disabled` and tool restrictions. Old sessions keep the agent and
+`think`, but reopen on the configured model; reselect any model overrides.
 
 ### Context Files
 

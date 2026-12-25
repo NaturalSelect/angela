@@ -45,7 +45,7 @@ func (tr translator) prepareTranslation(ctx context.Context, req translationRequ
 func (c *coordinator) translationModel(ctx context.Context, sessionID string, policy config.TranslationPolicy) (translationCall, error) {
 	host := c.instanceFor(ctx, sessionID)
 	factory := c.models()
-	active, ok := factory.cfg.Config().InstantiateFor(config.AgentTranslate, host)
+	active, ok := factory.cfg.Config().InstantiateUnder(config.AgentTranslate, host)
 	if !ok {
 		return translationCall{}, fmt.Errorf("agent %q not configured", config.AgentTranslate)
 	}

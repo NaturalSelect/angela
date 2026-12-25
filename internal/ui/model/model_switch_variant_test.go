@@ -22,12 +22,10 @@ func TestModelSwitchOpensVariantsDialogWhenTheNewModelOffersPresets(t *testing.T
 	ws := pickMockWorkspace(t)
 	m := newBusyUIWithWorkspace(ws)
 	warmCaches(m, false)
-	m.agentActive = workspace.ActiveAgent{Slot: config.SlotMain}
 
 	ws.EXPECT().RecordRecentModel(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 	ws.EXPECT().AgentEditActive(gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(workspace.ActiveAgent{
-			Slot: config.SlotMain,
 			CatwalkCfg: config.ProviderModel{
 				Model: catwalk.Model{Name: "Picked", ReasoningLevels: []string{"low", "high"}},
 			},
@@ -54,12 +52,10 @@ func TestModelSwitchDoesNotOpenVariantsDialogWhenTheNewModelHasNone(t *testing.T
 	ws := pickMockWorkspace(t)
 	m := newBusyUIWithWorkspace(ws)
 	warmCaches(m, false)
-	m.agentActive = workspace.ActiveAgent{Slot: config.SlotMain}
 
 	ws.EXPECT().RecordRecentModel(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 	ws.EXPECT().AgentEditActive(gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(workspace.ActiveAgent{
-			Slot:       config.SlotMain,
 			CatwalkCfg: config.ProviderModel{Model: catwalk.Model{Name: "Picked"}},
 		}, nil)
 
@@ -71,12 +67,6 @@ func TestModelSwitchDoesNotOpenVariantsDialogWhenTheNewModelHasNone(t *testing.T
 		"a model with no presets must not trigger the picker")
 }
 
-// TestLandingScreenModelSwitchOpensVariantsDialog pins that the landing
-// screen, which edits the workspace's draft rather than a session, gets
-// the same variant-picker follow-up a session-scoped switch does:
-// switching the slot the draft's agent runs on is an AgentEditActive
-// call with an empty session ID, not the global ephemeral pick a
-// different slot (the chore model) would still be.
 func TestLandingScreenModelSwitchOpensVariantsDialog(t *testing.T) {
 	pinTTLs(t)
 
@@ -84,12 +74,10 @@ func TestLandingScreenModelSwitchOpensVariantsDialog(t *testing.T) {
 	m := newBusyUIWithWorkspace(ws)
 	m.session = nil
 	warmCaches(m, false)
-	m.agentActive = workspace.ActiveAgent{Slot: config.SlotMain}
 
 	ws.EXPECT().RecordRecentModel(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 	ws.EXPECT().AgentEditActive(gomock.Any(), "", gomock.Any()).
 		Return(workspace.ActiveAgent{
-			Slot: config.SlotMain,
 			CatwalkCfg: config.ProviderModel{
 				Model: catwalk.Model{Name: "Picked", ReasoningLevels: []string{"low", "high"}},
 			},

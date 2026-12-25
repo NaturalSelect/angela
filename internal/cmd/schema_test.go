@@ -156,6 +156,31 @@ func TestSchemaIncludesAgents(t *testing.T) {
 	require.Contains(t, options.Properties, "agent_paths")
 }
 
+func TestSchemaAgentModelSelection(t *testing.T) {
+	t.Parallel()
+
+	schema := new(jsonschema.Reflector).Reflect(&config.Config{})
+	agent := schema.Definitions["Agent"]
+	require.NotNil(t, agent)
+	model, ok := agent.Properties.Get("model")
+	require.True(t, ok)
+	require.Equal(t, "#/$defs/ModelSelection", model.Ref)
+	for _, key := range []string{"slot", "variant"} {
+		_, ok := agent.Properties.Get(key)
+		require.False(t, ok, "%s belongs under model", key)
+	}
+
+	selection := schema.Definitions["ModelSelection"]
+	require.NotNil(t, selection)
+	for _, key := range []string{"slot", "provider", "model", "inherited", "variant"} {
+		_, ok := selection.Properties.Get(key)
+		require.True(t, ok, "missing model.%s", key)
+	}
+	require.Empty(t, selection.Required, "a variant alone is a valid selection")
+	require.Equal(t, []string{"model"}, selection.DependentRequired["provider"])
+	require.Equal(t, []string{"provider"}, selection.DependentRequired["model"])
+}
+
 // TestSchemaAgentModeHasNoAll guards the enum against the removed mode
 // reappearing: an editor still offering "all" would hand users a value
 // the loader now rejects.

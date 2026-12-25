@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"log/slog"
 
 	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openaicompat"
@@ -12,8 +11,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/imagegen"
 )
 
-// defaultImageProvider is the provider ID imageSelection falls back to
-// when the image agent's slot has no model configured.
 const defaultImageProvider = "openai"
 
 // imageToolsAvailable reports whether the built-in ImageGenerate and
@@ -31,7 +28,7 @@ const defaultImageProvider = "openai"
 //
 // picks is the session tree's per-agent model-pick table, which is how a
 // model chosen with Switch Agent Model for the image agent reaches here.
-func (c *coordinator) imageToolsAvailable(agent config.Agent, picks map[string]config.AgentModelPick, depth int) (bool, string) {
+func (c *coordinator) imageToolsAvailable(agent config.Agent, picks map[string]config.ModelSelection, depth int) (bool, string) {
 	if depth != 0 {
 		return false, "image tools are only available to the primary agent, not a dispatched sub-agent"
 	}
@@ -61,38 +58,16 @@ func (c *coordinator) imageToolsAvailable(agent config.Agent, picks map[string]c
 // invoked. An error return means the image tools have nothing usable
 // to call and must stay unregistered.
 //
-// The image agent's slot is never resolved through InstantiateAgent:
-// imageToolsAvailable is only ever consulted for the primary agent
-// (depth 0), which has no dispatcher to inherit a model from, and
-// inheriting whatever chat model the coder happens to run would make
-// little sense for image generation anyway. An inherited slot or pick is
-// therefore treated the same as an unset one, falling straight to the
-// default image model.
-//
-// A model the session tree picked for the image agent outranks both,
-// the same way a pick outranks the slot of any other agent. A pick that
-// no longer resolves is skipped, so a removed provider cannot strip the
-// tools from a session that still has a working default.
-func (c *coordinator) imageSelection(cfg *config.Config, picks map[string]config.AgentModelPick) (config.SelectedModel, config.ProviderConfig, error) {
+// NOTE: Image generation cannot inherit a chat model.
+func (c *coordinator) imageSelection(cfg *config.Config, picks map[string]config.ModelSelection) (config.SelectedModel, config.ProviderConfig, error) {
 	agentCfg, ok := cfg.Agents[config.AgentImage]
 	if !ok {
 		return config.SelectedModel{}, config.ProviderConfig{}, fmt.Errorf("agent %q is not configured", config.AgentImage)
 	}
 
-	model, ok := config.SelectedModel{}, false
-	if agentCfg.Slot != config.SlotInherited && !picks[config.AgentImage].Inherited {
-		model, ok = cfg.ModelForSlot(agentCfg.Slot)
-	}
+	model, ok := cfg.ModelForSelection(cfg.SelectionFor(agentCfg, picks, config.ModelSelection{}))
 	if !ok {
 		model = config.SelectedModel{Provider: defaultImageProvider, Model: imagegen.DefaultModel}
-	}
-
-	if pick := picks[config.AgentImage].Model; pick.Provider != "" && pick.Model != "" {
-		if err := cfg.ValidateAgentModelOverride(config.AgentImage, pick); err != nil {
-			slog.Warn("Ignoring an image model pick that no longer resolves", "error", err)
-		} else {
-			model = pick
-		}
 	}
 
 	providerCfg, ok := cfg.Providers.Get(model.Provider)
@@ -121,7 +96,7 @@ func (c *coordinator) imageSelection(cfg *config.Config, picks map[string]config
 }
 
 // NOTE: Pin the destination and policy together, but expand credentials on use.
-func (c *coordinator) newImageClient(picks map[string]config.AgentModelPick) tools.ImageClientFactory {
+func (c *coordinator) newImageClient(picks map[string]config.ModelSelection) tools.ImageClientFactory {
 	cfg, policy := c.cfg.ModelSnapshot()
 	model, providerCfg, selectionErr := c.imageSelection(cfg, picks)
 	keyResolver := c.cfg.ProviderFieldResolver(providerCfg.ID, "api_key")

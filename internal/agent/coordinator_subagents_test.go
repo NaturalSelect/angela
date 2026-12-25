@@ -171,16 +171,12 @@ func TestReconcileReplacesEntriesWhenHooksChange(t *testing.T) {
 	require.NotSame(t, before, after, "a new hook must invalidate cached subagents")
 }
 
-// TestDispatchSubAgentInheritsParentModel pins the point of
-// slot: "inherited": a dispatched agent configured with it runs on
-// the model that actually dispatched it, not on whatever its own
-// coder-slot fallback would have produced.
 func TestDispatchSubAgentInheritsParentModel(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 	coord.cfg.Config().Agents["inherits"] = config.Agent{
 		ID:           "inherits",
 		Mode:         config.AgentModeSubagent,
-		Slot:         config.SlotInherited,
+		Model:        config.ModelSelection{Inherited: true},
 		AllowedTools: &config.AllowedToolSet{Kind: config.ToolSetScope},
 		AllowedMCP:   &config.AllowedMCPSet{Kind: config.ToolSetScope},
 	}
@@ -200,17 +196,12 @@ func TestDispatchSubAgentInheritsParentModel(t *testing.T) {
 	require.Equal(t, "large-model", resolved.Model.ModelCfg.Model)
 }
 
-// TestDispatchSubAgentWithoutParentFallsBackToCoderSlot pins the
-// other half: a dispatch with no live parent — the zero value used
-// when nothing actually dispatched the agent — falls back to the
-// coder's own slot, the same as InstantiateAgent resolves "inherited"
-// on its own.
-func TestDispatchSubAgentWithoutParentFallsBackToCoderSlot(t *testing.T) {
+func TestDispatchSubAgentWithoutParentFallsBackToCoderModel(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 	coord.cfg.Config().Agents["inherits"] = config.Agent{
 		ID:           "inherits",
 		Mode:         config.AgentModeSubagent,
-		Slot:         config.SlotInherited,
+		Model:        config.ModelSelection{Inherited: true},
 		AllowedTools: &config.AllowedToolSet{Kind: config.ToolSetScope},
 		AllowedMCP:   &config.AllowedMCPSet{Kind: config.ToolSetScope},
 	}

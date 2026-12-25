@@ -27,9 +27,9 @@ func newImagePickCoordinator(t *testing.T) *coordinator {
 	return coord
 }
 
-func imagePick(model string) map[string]config.AgentModelPick {
-	return map[string]config.AgentModelPick{
-		config.AgentImage: {Model: config.SelectedModel{Provider: "openai", Model: model}},
+func imagePick(model string) map[string]config.ModelSelection {
+	return map[string]config.ModelSelection{
+		config.AgentImage: {Provider: "openai", Model: model},
 	}
 }
 
@@ -48,7 +48,7 @@ func TestImageSelectionInheritedPickUsesDefault(t *testing.T) {
 	coord := newImagePickCoordinator(t)
 	cfg := coord.cfg.Config()
 	cfg.Slots[config.SlotImage] = config.SlotDefinition{Provider: "openai", Model: "custom-image-model"}
-	picks := map[string]config.AgentModelPick{config.AgentImage: {Inherited: true}}
+	picks := map[string]config.ModelSelection{config.AgentImage: {Inherited: true}}
 	model, _, err := coord.imageSelection(cfg, picks)
 	require.NoError(t, err)
 	require.Equal(t, config.SelectedModel{Provider: defaultImageProvider, Model: imagegen.DefaultModel}, model)
@@ -60,21 +60,22 @@ func TestImageSelectionInheritedPickUsesDefault(t *testing.T) {
 func TestImageSelectionSkipsAPickThatNoLongerResolves(t *testing.T) {
 	coord := newImagePickCoordinator(t)
 
-	model, _, err := coord.imageSelection(coord.cfg.Config(), imagePick("gone-model"))
+	cfg := coord.cfg.Config()
+	cfg.Slots[config.SlotImage] = config.SlotDefinition{Provider: "openai", Model: "custom-image-model"}
+	model, _, err := coord.imageSelection(cfg, imagePick("gone-model"))
 	require.NoError(t, err)
-	require.Equal(t, defaultImageProvider, model.Provider)
-	require.NotEqual(t, "gone-model", model.Model)
+	require.Equal(t, config.SelectedModel{Provider: "openai", Model: "custom-image-model"}, model)
 }
 
-// TestImageSelectionIgnoresPresetOnlyPick pins that a pick naming only a
-// preset leaves the model to the configuration.
-func TestImageSelectionIgnoresPresetOnlyPick(t *testing.T) {
+func TestImageSelectionPresetOnlyPickKeepsConfiguredModel(t *testing.T) {
 	coord := newImagePickCoordinator(t)
-	picks := map[string]config.AgentModelPick{config.AgentImage: {Variant: variantPick("high")}}
+	cfg := coord.cfg.Config()
+	cfg.Slots[config.SlotImage] = config.SlotDefinition{Provider: "openai", Model: "custom-image-model"}
+	picks := map[string]config.ModelSelection{config.AgentImage: {Variant: variantPick("high")}}
 
-	model, _, err := coord.imageSelection(coord.cfg.Config(), picks)
+	model, _, err := coord.imageSelection(cfg, picks)
 	require.NoError(t, err)
-	require.Equal(t, defaultImageProvider, model.Provider)
+	require.Equal(t, config.SelectedModel{Provider: "openai", Model: "custom-image-model", Variant: config.VariantStack{"high"}}, model)
 }
 
 // TestImageToolsUseTheModelPickedForTheTree pins the whole path a user

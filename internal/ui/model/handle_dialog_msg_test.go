@@ -1550,7 +1550,10 @@ func agentModelTestConfig() *config.Config {
 			},
 		}),
 		Agents: map[string]config.Agent{
-			"reviewer": {ID: "reviewer", Name: "Reviewer", Slot: config.SlotMain, Mode: config.AgentModePrimary},
+			"reviewer": {
+				ID: "reviewer", Name: "Reviewer", Mode: config.AgentModePrimary,
+				Model: config.ModelSelection{Slot: config.SlotMain},
+			},
 		},
 	}
 }
@@ -1613,21 +1616,39 @@ func TestHandleDialogMsg_SelectInheritedModel(t *testing.T) {
 		name     string
 		agentID  string
 		dialogID string
+		local    config.ModelSelection
 		want     string
 	}{
-		{"session", "", dialog.ModelsID, "Session model set to inherited (Fancy Model)"},
-		{"agent", "reviewer", dialog.AgentModelModelsID, "Reviewer now inherits its model in this session tree" + sessionModelOverrideHint},
-		{"image", config.AgentImage, dialog.AgentModelModelsID, "Image model set to the built-in OpenAI default for this session tree"},
+		{
+			name: "session", dialogID: dialog.ModelsID,
+			local: config.ModelSelection{Inherited: true},
+			want:  "Session model set to inherited (Fancy Model)",
+		},
+		{
+			name: "agent", agentID: "reviewer", dialogID: dialog.AgentModelModelsID,
+			local: config.ModelSelection{Provider: "acme", Model: "fancy"},
+			want:  "Reviewer now inherits its model in this session tree" + sessionModelOverrideHint,
+		},
+		{
+			name: "preset only", agentID: "reviewer", dialogID: dialog.AgentModelModelsID,
+			local: config.ModelSelection{Variant: &config.VariantStack{"careful"}},
+			want:  "Reviewer now inherits its model in this session tree",
+		},
+		{
+			name: "image", agentID: config.AgentImage, dialogID: dialog.AgentModelModelsID,
+			want: "Image model set to the built-in OpenAI default for this session tree",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ws := NewMockWorkspace(gomock.NewController(t))
 			cfg := agentModelTestConfig()
-			cfg.Agents[config.AgentImage] = config.Agent{ID: config.AgentImage, Slot: config.SlotInherited}
+			cfg.Agents[config.AgentImage] = config.Agent{ID: config.AgentImage, Model: config.ModelSelection{Inherited: true}}
 			ws.EXPECT().Config().Return(cfg).AnyTimes()
-			after := workspace.ActiveAgent{AgentID: "reviewer", CatwalkCfg: *cfg.GetModel("acme", "fancy")}
-			if tc.agentID != "" {
-				after.SessionModel.Model = config.SelectedModel{Provider: "acme", Model: "fancy"}
+			after := workspace.ActiveAgent{
+				AgentID:      "reviewer",
+				CatwalkCfg:   *cfg.GetModel("acme", "fancy"),
+				SessionModel: tc.local,
 			}
 			ws.EXPECT().AgentEditActive(gomock.Any(), "s1", config.ActiveAgentEdit{ForAgent: tc.agentID, Inherit: true}).Return(after, nil)
 			m := newHandleDialogUI(t, ws)
@@ -1701,43 +1722,47 @@ func TestHandleDialogMsg_ActionSelectAgentModel(t *testing.T) {
 		require.Equal(t, "Reviewer now runs Plain Model in this session tree", agentModelInfoText(t, cmd()))
 	})
 
-	t.Run("a session model above the pick is called out when the agent is the one on screen", func(t *testing.T) {
-		t.Parallel()
+	for name, selection := range map[string]config.ModelSelection{
+		"direct session model overrides the tree":    {Provider: "acme", Model: "fancy"},
+		"inherited session model overrides the tree": {Inherited: true},
+		"session slot overrides the tree":            {Slot: config.SlotMain},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		ctrl := gomock.NewController(t)
-		ws := NewMockWorkspace(ctrl)
-		ws.EXPECT().Config().Return(agentModelTestConfig()).AnyTimes()
-		model := config.SelectedModel{Provider: "acme", Model: "plain"}
-		var emptyVariants config.VariantStack
-		ws.EXPECT().RecordRecentModel(config.ScopeGlobal, config.SlotMain, model).Return(nil)
-		// The session keeps its own model, so the agent it runs did not
-		// move to the one just picked for the tree.
-		ws.EXPECT().AgentEditActive(gomock.Any(), "s1", config.ActiveAgentEdit{
-			ForAgent: "reviewer", Model: &model, Variant: &emptyVariants,
-		}).Return(workspace.ActiveAgent{
-			AgentID:      "reviewer",
-			ModelCfg:     config.SelectedModel{Provider: "acme", Model: "fancy"},
-			SessionModel: config.AgentModelPick{Model: config.SelectedModel{Provider: "acme", Model: "fancy"}},
-		}, nil)
+			ctrl := gomock.NewController(t)
+			ws := NewMockWorkspace(ctrl)
+			ws.EXPECT().Config().Return(agentModelTestConfig()).AnyTimes()
+			model := config.SelectedModel{Provider: "acme", Model: "plain"}
+			var emptyVariants config.VariantStack
+			ws.EXPECT().RecordRecentModel(config.ScopeGlobal, config.SlotMain, model).Return(nil)
+			ws.EXPECT().AgentEditActive(gomock.Any(), "s1", config.ActiveAgentEdit{
+				ForAgent: "reviewer", Model: &model, Variant: &emptyVariants,
+			}).Return(workspace.ActiveAgent{
+				AgentID:      "reviewer",
+				ModelCfg:     config.SelectedModel{Provider: "acme", Model: "fancy"},
+				SessionModel: selection,
+			}, nil)
 
-		m := newHandleDialogUI(t, ws)
-		m.dialog = dialog.NewOverlay(idOnlyDialog{id: dialog.AgentModelModelsID})
-		m.session = &session.Session{ID: "s1"}
-		m.agentReady = true
-		m.agentActiveKnown = true
-		m.agentActiveSession = "s1"
-		m.agentActive.AgentID = "reviewer"
+			m := newHandleDialogUI(t, ws)
+			m.dialog = dialog.NewOverlay(idOnlyDialog{id: dialog.AgentModelModelsID})
+			m.session = &session.Session{ID: "s1"}
+			m.agentReady = true
+			m.agentActiveKnown = true
+			m.agentActiveSession = "s1"
+			m.agentActive.AgentID = "reviewer"
 
-		cmd := m.handleDialogMsg(dialog.ActionSelectAgentModel{
-			AgentID:  "reviewer",
-			Provider: catwalk.Provider{ID: "acme"},
-			Model:    model,
+			cmd := m.handleDialogMsg(dialog.ActionSelectAgentModel{
+				AgentID:  "reviewer",
+				Provider: catwalk.Provider{ID: "acme"},
+				Model:    model,
+			})
+			require.NotNil(t, cmd)
+			require.Equal(t,
+				"Reviewer now runs Plain Model in this session tree. This session keeps its own model (Reset Session Model to follow it)",
+				agentModelInfoText(t, cmd()))
 		})
-		require.NotNil(t, cmd)
-		require.Equal(t,
-			"Reviewer now runs Plain Model in this session tree. This session keeps its own model (Reset Session Model to follow it)",
-			agentModelInfoText(t, cmd()))
-	})
+	}
 
 	t.Run("variants open the variant picker instead of applying immediately", func(t *testing.T) {
 		t.Parallel()
@@ -1783,6 +1808,38 @@ func TestHandleDialogMsg_ActionSelectAgentModel(t *testing.T) {
 		require.Equal(t, "reviewer", picked.AgentID)
 		require.Equal(t, model, picked.Model)
 	})
+}
+
+func TestAgentModelPickerKeepsOnlySameSourceVariants(t *testing.T) {
+	t.Parallel()
+
+	stack := config.VariantStack{"careful"}
+	for _, tc := range []struct {
+		name string
+		pick config.ModelSelection
+		want config.VariantStack
+	}{
+		{"slot resolves to the same model", config.ModelSelection{Slot: config.SlotMain}, nil},
+		{"same direct pick", config.ModelSelection{Provider: "acme", Model: "fancy", Variant: &stack}, stack},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := agentModelTestConfig()
+			cfg.Slots[config.SlotMain] = config.SlotDefinition{Provider: "acme", Model: "fancy", Variant: &stack}
+			ws := NewMockWorkspace(gomock.NewController(t))
+			ws.EXPECT().Config().Return(cfg).AnyTimes()
+			m := newHandleDialogUI(t, ws)
+			warmCaches(m, false)
+			m.agentActive.AgentPicks = map[string]config.ModelSelection{"reviewer": tc.pick}
+			m.handleSelectAgentModel(dialog.ActionSelectAgentModel{
+				AgentID: "reviewer",
+				Model:   config.SelectedModel{Provider: "acme", Model: "fancy"},
+			})
+			picked, ok := m.dialog.Update(keyMsg("enter")).(dialog.ActionSelectAgentModelVariant)
+			require.True(t, ok)
+			require.True(t, tc.want.Equal(picked.Variants))
+		})
+	}
 }
 
 func TestHandleDialogMsg_ActionSelectAgentModelVariant(t *testing.T) {

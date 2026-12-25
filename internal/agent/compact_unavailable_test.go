@@ -22,7 +22,7 @@ func TestUnavailableCompactAgentIsReportedNotPanicked(t *testing.T) {
 	cfg.Slots[config.SlotChore] = broken
 
 	compactCfg := cfg.Agents[config.AgentCompact]
-	compactCfg.Slot = config.SlotChore
+	compactCfg.Model = config.ModelSelection{Slot: config.SlotChore}
 	cfg.Agents[config.AgentCompact] = compactCfg
 
 	compact := coord.buildCompactAgent(t.Context(), config.ActiveAgent{})

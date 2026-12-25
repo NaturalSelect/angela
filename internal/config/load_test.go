@@ -850,7 +850,7 @@ func TestConfig_setupAgentsWithNoDisabledTools(t *testing.T) {
 
 	exploreAgent, ok := cfg.Agents[AgentExplore]
 	require.True(t, ok)
-	assert.Equal(t, SlotChore, exploreAgent.Slot)
+	assert.Equal(t, SlotChore, exploreAgent.Model.Slot)
 	assert.Equal(t, []string{"Git", "AngelaInfo", "LSPSymbols", "LSPDefinition", "LSPCallHierarchy", "Fetch", "Glob", "Grep", "LS", "Sourcegraph", "Read"}, exploreAgent.AllowedTools.Tools)
 }
 

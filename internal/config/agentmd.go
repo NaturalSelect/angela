@@ -25,8 +25,7 @@ type AgentFrontmatter struct {
 	Name          string           `yaml:"name,omitempty"`
 	Description   string           `yaml:"description,omitempty"`
 	Mode          string           `yaml:"mode,omitempty"`
-	Slot          string           `yaml:"slot,omitempty"`
-	Variant       VariantStack     `yaml:"variant,omitempty"`
+	Model         ModelSelection   `yaml:"model,omitempty"`
 	Temperature   *float64         `yaml:"temperature,omitempty"`
 	AllowedTools  *AllowedToolSet  `yaml:"allowed_tools,omitempty"`
 	DisabledTools []string         `yaml:"disabled_tools,omitempty"`
@@ -250,8 +249,7 @@ func ParseAgentContent(content string) (Agent, error) {
 		agent.Name = fm.Name
 		agent.Description = fm.Description
 		agent.Mode = AgentMode(fm.Mode)
-		agent.Slot = SlotName(fm.Slot)
-		agent.Variant = fm.Variant
+		agent.Model = fm.Model
 		agent.Temperature = fm.Temperature
 		agent.AllowedTools = fm.AllowedTools
 		agent.DisabledTools = fm.DisabledTools
@@ -315,9 +313,9 @@ func validateAgentFields(a Agent) error {
 	default:
 		return fmt.Errorf("invalid mode %q: must be one of %s, %s, %s, %s", a.Mode, AgentModePrimary, AgentModeSubagent, AgentModeBranch, AgentModeCompact)
 	}
-	// Agent.Slot is an open value domain: any model config name is
-	// accepted here, and an unknown one is warned about and falls back
-	// to SlotMain at resolution time.
+	if err := a.Model.validate(); err != nil {
+		return err
+	}
 	if a.Temperature != nil {
 		t := *a.Temperature
 		// NaN fails both comparisons of a plain range check, so it

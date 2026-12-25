@@ -19,7 +19,7 @@ func TestSlotAliasReloadSwitchesSharedAgents(t *testing.T) {
 	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(twoProviderConfig("openai", "gpt-4")), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "angela.json"), []byte(`{
 		"slots": {"shared": {"alias": "route"}, "baseline": {"alias": "route", "variant": []}},
-		"agents": {"explore": {"slot": "shared"}, "general": {"slot": "shared"}}
+		"agents": {"explore": {"model": {"slot": "shared"}}, "general": {"model": {"slot": "shared"}}}
 	}`), 0o600))
 	writeRoute := func(route string) {
 		t.Helper()
@@ -38,7 +38,7 @@ func TestSlotAliasReloadSwitchesSharedAgents(t *testing.T) {
 	for _, id := range []string{"explore", "general"} {
 		active, ok := before.InstantiateAgent(id)
 		require.True(t, ok)
-		require.Equal(t, SlotName("shared"), active.Slot)
+		require.Equal(t, SlotName("shared"), active.Agent.Model.Slot)
 		require.Equal(t, SelectedModel{Provider: "anthropic", Model: "claude-3", Variant: VariantStack{"deep"}}, active.Model)
 		states = append(states, active.State())
 	}
@@ -49,7 +49,7 @@ func TestSlotAliasReloadSwitchesSharedAgents(t *testing.T) {
 	for _, state := range states {
 		active, ok := after.Restore(state)
 		require.True(t, ok)
-		require.Equal(t, SlotName("shared"), active.Slot)
+		require.Equal(t, SlotName("shared"), active.Agent.Model.Slot)
 		require.Equal(t, SelectedModel{Provider: "openai", Model: "gpt-4", Variant: VariantStack{"low", "fast"}}, active.Model)
 	}
 	require.Equal(t, SlotName("other"), before.Slots["route"].Alias)
@@ -76,19 +76,18 @@ func TestSlotAliasFollowsTargetWithoutOverridingPicks(t *testing.T) {
 	cfg.Slots["base"] = SlotDefinition{Provider: "anthropic", Model: "claude", Variant: variantPick("careful")}
 	cfg.Slots["fast"] = SlotDefinition{Alias: "base", Variant: variantPick("quick")}
 	cfg.Slots[SlotMain] = SlotDefinition{Alias: "fast"}
-	cfg.Agents["custom"] = Agent{ID: "custom", Slot: "fast", Variant: VariantStack{"custom"}}
+	cfg.Agents["custom"] = Agent{ID: "custom", Model: ModelSelection{Slot: "fast", Variant: variantPick("custom")}}
 	require.Equal(t, "anthropic", cfg.GetProviderForSlot(SlotMain).ID)
 	require.Equal(t, "claude", cfg.GetModelForSlot(SlotMain).ID)
 	fallback, ok := cfg.InstantiateAgent("typo")
 	require.True(t, ok)
-	require.Equal(t, SlotMain, fallback.Slot)
 	require.Equal(t, SelectedModel{Provider: "anthropic", Model: "claude", Variant: VariantStack{"quick"}}, fallback.Model)
 	custom, ok := cfg.InstantiateAgent("custom")
 	require.True(t, ok)
-	require.Equal(t, VariantStack{"custom"}, custom.EffectiveVariants())
+	require.Equal(t, VariantStack{"custom"}, custom.Model.Variant)
 	scout, ok := cfg.InstantiateAgent("scout")
 	require.True(t, ok)
-	require.Equal(t, VariantStack{"quick"}, scout.EffectiveVariants())
+	require.Equal(t, VariantStack{"quick"}, scout.Model.Variant)
 	scout.Model.Variant[0] = "changed"
 	require.Equal(t, variantPick("quick"), cfg.Slots["fast"].Variant)
 	require.Equal(t, variantPick("careful"), cfg.Slots["base"].Variant)
@@ -101,18 +100,18 @@ func TestSlotAliasFollowsTargetWithoutOverridingPicks(t *testing.T) {
 	restored, ok := store.Config().Restore(state)
 	require.True(t, ok)
 	require.Equal(t, SelectedModel{Provider: "openai", Model: "gpt-mini", Variant: VariantStack{"quick"}}, restored.Model)
-	require.Equal(t, SlotName("fast"), restored.Slot)
-	state.AgentPicks = map[string]AgentModelPick{"scout": {Variant: &VariantStack{"picked"}}}
+	require.Equal(t, SlotName("fast"), restored.Agent.Model.Slot)
+	state.AgentPicks = map[string]ModelSelection{"scout": {Variant: &VariantStack{"picked"}}}
 	restored, ok = store.Config().Restore(state)
 	require.True(t, ok)
-	require.Equal(t, VariantStack{"picked"}, restored.EffectiveVariants())
-	state.AgentPicks = map[string]AgentModelPick{"scout": {Model: SelectedModel{Provider: "groq", Model: "llama"}}}
+	require.Equal(t, VariantStack{"picked"}, restored.Model.Variant)
+	state.AgentPicks = map[string]ModelSelection{"scout": {Provider: "groq", Model: "llama"}}
 	restored, ok = store.Config().Restore(state)
 	require.True(t, ok)
 	require.Equal(t, "llama", restored.Model.Model)
 	base, ok := cfg.ModelForSlot("base")
 	require.True(t, ok)
-	state.SessionModel = AgentModelPick{Model: base}
+	state.SessionModel = ModelSelection{Provider: base.Provider, Model: base.Model, Variant: &base.Variant}
 	restored, ok = store.Config().Restore(state)
 	require.True(t, ok)
 	require.Equal(t, "claude", restored.Model.Model)
@@ -267,7 +266,7 @@ func TestInvalidSlotAlias(t *testing.T) {
 		{`"a":{"alias":"main","variant":{}}`, "variant"},
 		{`"a":{"alias":"main","variant":["fast",null]}`, "variant"},
 		{`"a":{"alias":"lost"}`, `unknown slot "lost"`},
-		{`"a":{"alias":"inherited"}`, `reserved slot "inherited"`},
+		{`"a":{"alias":"inherited"}`, `unknown slot "inherited"`},
 		{`"a":{"alias":"a"}`, "cycle"},
 		{`"a":{"alias":"b"},"b":{"alias":"c"},"c":{"alias":"a"}`, "cycle"},
 	} {

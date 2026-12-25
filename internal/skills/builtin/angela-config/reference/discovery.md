@@ -49,11 +49,17 @@ Within the project layer:
   is loaded once, at its highest-priority position, so its arrays aren't
   doubled.
 
-Merge semantics: objects merge key by key, scalars are replaced by the
-higher-priority layer, and **arrays are concatenated** rather than replaced.
-The one exception is an agent's `allowed_tools` / `allowed_mcp` / `disabled_tools` /
-`allowed_agents`, which are taken whole from the highest-priority layer that
-mentions them — concatenating a list with `"inherited"` would be meaningless.
+By default, objects merge key by key, scalars are replaced by the
+higher-priority layer, and **arrays are concatenated**. For agents:
+
+- `allowed_tools`, `allowed_mcp`, `disabled_tools` and `allowed_agents` each
+  come whole from the highest-priority layer that mentions them.
+- A source in `agents.<id>.model` (`slot`, `provider` and `model` together,
+  or `inherited: true`) replaces the entire earlier selection, even if the
+  source is the same. That drops any earlier agent `variant` override. A
+  `model` containing only `variant` keeps the source and replaces the presets
+  instead of appending; `""` and `[]` clear them. The same rule applies from
+  config to tree-wide agent choice to session choice. See `reference/agents.md`.
 
 Run `angela dirs` to print exactly which files the current working directory
 resolves to, and `angela config validate` to load them and report errors or

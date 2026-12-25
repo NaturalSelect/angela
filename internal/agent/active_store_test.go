@@ -47,7 +47,7 @@ func (f *fakeActiveIO) materialize(_ string, state config.ActiveAgentState) (con
 	}
 	return config.ActiveAgent{
 		Agent:        config.Agent{ID: agentID},
-		Model:        state.SessionModel.Model,
+		Model:        config.SelectedModel{Provider: state.SessionModel.Provider, Model: state.SessionModel.Model},
 		SessionModel: state.SessionModel,
 	}, nil
 }
@@ -66,7 +66,7 @@ func (f *fakeActiveIO) counter(t *testing.T, sessionID string) int {
 	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	name := f.stored[sessionID].SessionModel.Model.Model
+	name := f.stored[sessionID].SessionModel.Model
 	if name == "" {
 		return 0
 	}
@@ -90,7 +90,7 @@ func bumpCounter(current config.ActiveAgent) (config.ActiveAgent, bool, error) {
 	}
 	model := config.SelectedModel{Model: strconv.Itoa(n + 1), Provider: "mock"}
 	current.Model = model
-	current.SessionModel = config.AgentModelPick{Model: model}
+	current.SessionModel = config.ModelSelection{Provider: model.Provider, Model: model.Model}
 	return current, true, nil
 }
 

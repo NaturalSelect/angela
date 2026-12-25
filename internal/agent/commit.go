@@ -31,12 +31,7 @@ func truncateRunes(s string, limit int) string {
 // output of `git diff --cached`), using a tool-free internal agent.
 // The diff is cut to the rune budget from ConfigStore.CommitDiffRunes
 // so a large staged changeset cannot blow past context limits.
-// It never reads or writes sessionID's message history — sessionID
-// only lets the internal agent inherit that session's model where
-// the two share a slot, matching generateSessionTitle. The
-// attribution trailer always credits sessionID's own agent, since
-// that is what actually wrote the staged changes — not the cheap
-// internal agent drafting the message text.
+// NOTE: Credit the session agent, not the model drafting the message.
 func (c *coordinator) GenerateCommitMessage(ctx context.Context, sessionID, diff string) (string, error) {
 	diff = strings.TrimSpace(diff)
 	if diff == "" {

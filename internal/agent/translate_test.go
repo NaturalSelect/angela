@@ -122,7 +122,7 @@ func translationCoordinator(t *testing.T) (*coordinator, string) {
 		Enabled: true, WorkingLanguage: "English", CommunicationLanguage: "Chinese",
 	}
 	coder := c.cfg.Config().Agents[config.AgentCoder]
-	coder.Slot = config.SlotMain
+	coder.Model = config.ModelSelection{Slot: config.SlotMain}
 	c.cfg.Config().Agents[config.AgentCoder] = coder
 	sess, err := c.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)

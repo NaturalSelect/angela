@@ -653,14 +653,7 @@ func (app *App) UpdateAgentModel(ctx context.Context) error {
 	return coord.UpdateModels(ctx)
 }
 
-// applyModelOverrides resolves the --model / --small-model flags and
-// applies what can be applied before a session exists. The chore model
-// is process-level: it serves the internal agents (titling, compaction),
-// which instantiate from config rather than from any session, so it is
-// overridden in memory here. The main model belongs to the session and
-// is returned for the caller to apply once the session is resolved.
-// Format: "model-name" (searches all providers) or "provider/model-name".
-// Model matching is case-insensitive.
+// NOTE: Only --small-model changes a slot; --model belongs to the session.
 func (app *App) applyModelOverrides(largeModel, smallModel string) (*config.SelectedModel, error) {
 	providers := app.config.Config().Providers.Copy()
 

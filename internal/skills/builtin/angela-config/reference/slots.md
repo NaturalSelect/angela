@@ -7,11 +7,11 @@ with Angela:
 
 - **`main`** — the workhorse, used by `coder` and most agents.
 - **`chore`** — the cheap model for auxiliary work such as titles and
-  summaries.
+  commit messages. The built-in `compact` inherits the session model instead.
 - **`image`** — the model used by the built-in image generation/editing
   tools. Needs a provider of type `openai` or `openai-compat` that
-  implements `/images/*` and has an `api_key`. If this slot is not configured
-  it falls back to provider `openai`, model `gpt-image-1`. By default the
+  implements `/images/*` and has an `api_key`. With no image model configured,
+  the default is `openai`'s `gpt-image-1`, never a chat model. By default the
   tools are only registered in a terminal that supports Kitty graphics
   Unicode placeholders (see `options.tui.kitty_placeholders`); on an
   unsupported terminal (e.g. VS Code's integrated terminal) they stay hidden
@@ -22,10 +22,9 @@ with Angela:
   choosing one option from a list. Needs a provider of type `google` (Gemini
   Developer API only, not Vertex; default model `gemini-decision-1`) or
   `typesafe` (default model `jev-latest`, default base URL
-  `https://api.typesafe.ai`), with an `api_key`. Unlike every other agent,
-  `decision` has no fallback to `main`: if the slot is not configured there is
-  no decision model and callers get an error. Infrastructure only: nothing in
-  Angela calls it yet.
+  `https://api.typesafe.ai`), with an `api_key`. There is no chat fallback:
+  without a configured decision model, callers get an error. Infrastructure
+  only: nothing in Angela calls it yet.
 
 An agent or a slot alias can reference any custom slot. A slot either selects
 a model directly or names another slot with `alias`. Thinking mode, sampling
@@ -42,7 +41,7 @@ parameters, and variant presets live under `providers.<id>.models[]` (see
 Aliases follow the target's provider and model. Omit `variant` to inherit the
 target's presets, supply a name or list to replace them in full, or use `[]`
 to run without presets. Following an alias chain from the requested slot,
-the first explicit `variant` wins, including `[]`. An agent's own `variant`
+the first explicit `variant` wins, including `[]`. An agent's `model.variant`
 replaces the slot defaults.
 
 Aliases may chain across config layers. To change an alias's presets in a
@@ -50,11 +49,12 @@ higher layer, repeat `alias` alongside `variant`. Repeating `alias` alone
 restores inheritance even for the same target. To replace an alias with a
 direct selection, set both `provider` and `model`. The target must exist
 after merging, except that `main` and `chore` can use implicit defaults.
-Empty targets, `inherited`, and cycles are invalid.
+Empty targets and cycles are invalid.
 
 A slot unreachable from any agent, `main`, or `chore` logs a startup warning.
-`inherited` is reserved for agents ("run on the model that dispatched me") and
-is never a valid slot name; a slot called that is ignored with a warning.
+`inherited` is an ordinary slot name and alias target, not a way to follow
+another session. Only `"model": { "inherited": true }` on an agent does that.
+The agent's `model` object does not change the format of `slots.<name>`.
 
 How `main` and `chore` are validated at load time:
 
@@ -78,11 +78,12 @@ catalog. Other slots (e.g. `image`) may name models it does not list.
     "shared": { "alias": "chore", "variant": ["low", "fast"] }
   },
   "agents": {
-    "explore": { "slot": "shared" },
-    "general": { "slot": "shared" }
+    "explore": { "model": { "slot": "shared" } },
+    "general": { "model": { "slot": "shared" } }
   }
 }
 ```
 
 Set `slots.shared.alias` to `main` and run `/reload` to switch both agents.
-Explicit agent and session model choices still take priority.
+Tree-wide and session model choices still take priority. See
+`reference/agents.md` for how sources and variants override one another.

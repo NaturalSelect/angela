@@ -73,12 +73,7 @@ type Models struct {
 	// than the global default.
 	active *workspace.ActiveAgent
 
-	// forAgent is set by ForAgent to switch the dialog into the
-	// "Switch Agent Model" flow: a pick reports ActionSelectAgentModel
-	// for this agent instead of editing modelName, and active (built
-	// by the caller from that agent's own instance rather than the
-	// session's) decides the highlighted entry regardless of which
-	// slot it runs on.
+	// NOTE: Tree-wide edits target this agent, not the current session.
 	forAgent string
 
 	// catalogLoaded reports whether providers arrived. Recents can only
@@ -268,7 +263,7 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 				break
 			}
 
-			if modelItem.Slot() == config.SlotInherited {
+			if modelItem.inherited {
 				if key.Matches(msg, m.keyMap.Edit) {
 					return nil
 				}
@@ -415,7 +410,7 @@ func (m *Models) isSelectedConfigured() bool {
 		return false
 	}
 	modelItem, ok := selectedItem.(*ModelItem)
-	if !ok || modelItem.Slot() == config.SlotInherited {
+	if !ok || modelItem.inherited {
 		return false
 	}
 	providerID := string(modelItem.prov.ID)
@@ -457,11 +452,6 @@ func (m *Models) setProviderItems() {
 	// The list opens on what the session runs, not on the global
 	// default: highlighting the global model makes confirming it look
 	// like a no-op while it silently moves the session off its own.
-	// active is always this session's (or, in the "Switch Agent Model"
-	// flow, the target agent's own) actually running model, whatever
-	// slot it happens to run on — there is no slot to compare against
-	// modelName anymore. Only a genuinely unknown agent falls back to
-	// the config default.
 	currentModel, _ := cfg.ModelForSlot(m.modelName)
 	if m.active != nil {
 		currentModel = m.active.ModelCfg
@@ -607,7 +597,7 @@ func (m *Models) setProviderItems() {
 
 	if !m.isOnboarding && m.restrictTo == "" && len(groups) > 0 {
 		inherited := newInheritedModelItem(t, m.forAgent)
-		groups = append(groups, NewModelGroup(t, "Slot", false, inherited))
+		groups = append(groups, NewModelGroup(t, "Inherit", false, inherited))
 		if m.active != nil {
 			pick := m.active.SessionModel
 			if m.forAgent != "" {

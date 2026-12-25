@@ -35,7 +35,7 @@ func TestActiveAgentEditsDoNotLeakAcrossSessions(t *testing.T) {
 
 	require.Equal(t, config.AgentCoder, coord.cfg.Config().Agents[config.AgentCoder].ID,
 		"the shared config must be untouched by a session-scoped edit")
-	require.Equal(t, config.SlotChore, coord.cfg.Config().Agents[config.AgentCoder].Slot,
+	require.Equal(t, config.SlotChore, coord.cfg.Config().Agents[config.AgentCoder].Model.Slot,
 		"the coder's configured model must survive another session's switch")
 }
 
@@ -99,7 +99,7 @@ func TestConcurrentActiveAgentEditsDoNotLoseUpdates(t *testing.T) {
 			_ = coord.editActiveAgent(t.Context(), sess.ID,
 				func(current config.ActiveAgent) (config.ActiveAgent, bool, error) {
 					next := current.Clone()
-					next.SessionModel = config.AgentModelPick{Variant: variantPick("deep")}
+					next.SessionModel = config.ModelSelection{Variant: variantPick("deep")}
 					return next, true, nil
 				})
 		}()
@@ -108,7 +108,7 @@ func TestConcurrentActiveAgentEditsDoNotLoseUpdates(t *testing.T) {
 
 	active, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
-	require.Equal(t, config.VariantStack{"deep"}, active.EffectiveVariants())
+	require.Equal(t, config.VariantStack{"deep"}, active.Model.Variant)
 }
 
 // TestEditActiveAgentKeepsInstanceOnFailure pins that a rejected edit
@@ -127,14 +127,14 @@ func TestEditActiveAgentKeepsInstanceOnFailure(t *testing.T) {
 	err = coord.editActiveAgent(t.Context(), sess.ID,
 		func(current config.ActiveAgent) (config.ActiveAgent, bool, error) {
 			next := current
-			next.VariantPick = variantPick("half-applied")
+			next.SessionModel.Variant = variantPick("half-applied")
 			return next, true, boom
 		})
 	require.ErrorIs(t, err, boom)
 
 	after, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
-	require.Equal(t, before.EffectiveVariants(), after.EffectiveVariants(),
+	require.Equal(t, before.Model.Variant, after.Model.Variant,
 		"a failed edit must not land")
 }
 

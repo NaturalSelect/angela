@@ -37,10 +37,11 @@ which switches to yolo) removes the per-command prompt, so only a deny rule
 stops one. `plan` and `co-design` have no `Bash`, so they cannot write. To let
 `plan` run commands, add `Bash` to its `allowed_tools`.
 
-Hidden internal agents (`title`, `compact`, `generate-agent`, `initialize`,
-`commit`, `describe`, `image`, `decision`) can be overridden but are not dispatched via the `Agent`
-tool. A leftover override for the retired `sketch` agent is ignored with a
-warning; move its settings to `co-design`.
+Hidden internal agents (`title`, `translate`, `compact`, `generate-agent`,
+`initialize`, `commit`, `describe`, `image`, `decision`) can be overridden
+but are not dispatched via the `Agent` tool. A leftover override for the
+retired `sketch` agent is ignored with a warning; move its settings to
+`co-design`.
 
 ## Agent Modes
 
@@ -58,8 +59,7 @@ warning; move its settings to `co-design`.
 | `name` | string | Display name. |
 | `description` | string | Shown to the dispatching model. |
 | `mode` | string | `primary`, `subagent`, `branch`, or `compact`. |
-| `slot` | string | Model slot to use, or `"inherited"` to run on whatever model dispatched this agent. Default `main`; `explore`, `web-fetch`, `title`, `commit` and `describe` default to `chore`, `image` to `image`, `decision` to `decision` (the only slot with no fallback: unset means no decision model, not `main`), and `compact` to `inherited` (it summarizes on the model of the agent it summarizes; set `agents.compact.slot` to `main` to always use the main model, which gives up prompt-cache reuse for sessions on another slot). |
-| `variant` | string or list | Variant names on the slot's model, applied in order with the later one winning; replaces the slot's own `variant`. |
+| `model` | object | One model source with optional `variant`, or just `variant` (see Agent Models). |
 | `max_tokens` | int | Output-token cap; omit for model default. |
 | `prompt` | string | Replaces the built-in system prompt (Go template). |
 | `temperature` | number | 0–1. |
@@ -74,25 +74,41 @@ warning; move its settings to `co-design`.
 | `allow_yolo_merge` | bool | JSON only. `false` makes `Merge` always prompt for this agent, even under `--yolo --yolo-merge`. Default `true`. |
 
 > [!IMPORTANT]
-> An unrecognized field inside `agents.<id>` silently drops the **entire**
-> override for that agent (not just the bad field). Always run
-> `angela config validate` after editing `agents.*` and fix every warning
-> about an agent — a warning here means the edit was dropped.
+> An unrecognized key, including the old agent-level `slot` or `variant`,
+> drops the **entire** JSON override with a warning, including `disabled` and
+> tool restrictions. In markdown the whole file is rejected. Always run
+> `angela config validate` after editing `agents.*` and fix agent warnings.
 
 `disabled` and `hidden` are tri-state: omitting inherits the lower layer;
 an explicit `false` re-enables or un-hides something a lower-priority layer
 disabled.
 
-`coder` cannot use `allowed_tools: "inherited"`, `allowed_mcp: "inherited"`,
-or `slot: "inherited"` — the first two degrade to `"all"` and the slot
-degrades to `main`, all with a warning, since coder is the root of the
-inheritance tree and has no dispatcher of its own to inherit from.
-`options.disabled_tools` always wins over a per-agent `allowed_tools`.
+`coder` cannot inherit `allowed_tools` or `allowed_mcp`: `"inherited"` there
+degrades to `"all"` with a warning. `options.disabled_tools` always wins over
+a per-agent `allowed_tools`.
 
-A dispatched agent's `slot: "inherited"` follows whatever model actually
-dispatched it, resolved fresh at dispatch time — not a fixed name in
-`slots`. An agent with no dispatcher (a primary agent, or an internal call
-with no host session) falls back to `coder`'s own slot instead.
+## Agent Models
+
+`agents.<id>.model` and markdown frontmatter `model` take the same object.
+Choose one source:
+
+- `{ "slot": "main" }` — a named slot. Most agents default to `main`;
+  `explore`, `web-fetch`, `title`, `translate`, `commit` and `describe` use
+  `chore` by default. `image` and `decision` default to their own slots and
+  have no chat fallback.
+- `{ "provider": "openai", "model": "gpt-5" }` — both IDs, no slot.
+- `{ "inherited": true }` — the only way to follow the host's current model.
+  Sharing its slot does not follow its session switches. The built-in
+  `compact` inherits the model of the session it summarizes. Without a host,
+  an inheriting chat agent uses `coder`'s configured selection. `coder`
+  cannot inherit and falls back to `main`.
+
+Add `variant` to any of these or supply only `variant` to keep the source.
+Use a name or an ordered list (later presets win); `""` or `[]` clears the
+presets. To migrate `{ "slot": "main", "variant": "high" }`, write
+`{ "model": { "slot": "main", "variant": "high" } }`. Change the old YAML
+`slot: inherited` to `model: { inherited: true }`. `model: { slot: inherited }`
+now names an ordinary slot. Don't change global `slots` or provider models.
 
 ## Dispatch Depth
 
@@ -127,7 +143,7 @@ At runtime, regardless of config:
 ### Override a built-in agent's model slot
 
 ```json
-{ "agents": { "explore": { "slot": "main" } } }
+{ "agents": { "explore": { "model": { "slot": "main" } } } }
 ```
 
 ### Restrict a built-in agent's tools
@@ -151,7 +167,7 @@ At runtime, regardless of config:
       "name": "Reviewer",
       "description": "Reviews a diff for correctness and safety.",
       "mode": "subagent",
-      "slot": "main",
+      "model": { "slot": "main" },
       "allowed_tools": ["Read", "Grep", "Glob", "LS"],
       "allowed_mcp": { "github": ["create_issue"] }
     }
@@ -166,6 +182,7 @@ At runtime, regardless of config:
   "agents": {
     "pairing": {
       "mode": "branch",
+      "model": { "inherited": true },
       "description": "Work through a problem together before committing to an approach.",
       "prompt": "You are exploring a problem with the user. Ask before assuming."
     }
@@ -257,7 +274,7 @@ angela agent list
 ```
 
 The file name (without `.md`) is the agent ID and the body is the system
-prompt. Frontmatter accepts `name`, `description`, `mode`, `slot`, `variant`,
+prompt. Frontmatter accepts `name`, `description`, `mode`, `model`,
 `temperature`, `allowed_tools`, `disabled_tools`, `allowed_mcp`,
 `allowed_agents`, `disabled`, `hidden`, `max_tokens` and `compact_agent`;
 `context_paths` and `allow_yolo_merge` are JSON-only. Agent IDs must match
@@ -268,5 +285,9 @@ coder's tools and MCP set.
 
 ## Layer Precedence
 
-Built-in defaults < markdown files < `angela.json`. Only non-nil/non-zero
-fields override lower layers.
+Built-in defaults < markdown files < `angela.json`. For models, apply the
+agent's tree-wide choice next and the current session's choice last. Setting
+a source replaces the whole selection and drops the previous `variant`
+override, even for the same source. Setting only `variant` replaces the
+presets, not the source. Sessions saved in the old format keep their agent
+and `think`, but reopen on the configured model instead of their old choice.

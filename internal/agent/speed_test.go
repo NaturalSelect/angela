@@ -148,7 +148,7 @@ func TestSpeedInternalAgents(t *testing.T) {
 				"quick": {Speed: new(config.SpeedFast), ProviderOptions: map[string]any{"reasoning_effort": "high", "prompt_cache_key": "should-not-send"}},
 			})
 			agent := coord.cfg.Config().Agents[id]
-			agent.Slot, agent.Variant = config.SlotChore, config.VariantStack{"quick"}
+			agent.Model = config.ModelSelection{Slot: config.SlotChore, Variant: variantPick("quick")}
 			coord.cfg.Config().Agents[id] = agent
 			var err error
 			switch id {

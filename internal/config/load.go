@@ -1208,6 +1208,10 @@ func loadFromBytes(configs [][]byte) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	selections, err := mergeAgentModelLayers(stripped)
+	if err != nil {
+		return nil, err
+	}
 	for _, section := range wholeFieldSections {
 		winners[section.name] = lastFieldLayer(configs, section)
 		var err error
@@ -1225,6 +1229,12 @@ func loadFromBytes(configs [][]byte) (*Config, error) {
 		return nil, err
 	}
 	dropAgentsWithUnknownFields(&config, data)
+	for id, selection := range selections {
+		if agent, ok := config.AgentConfigs[id]; ok {
+			agent.Model = selection
+			config.AgentConfigs[id] = agent
+		}
+	}
 	if err := applyAgentFields(&config, winners[agentsSection]); err != nil {
 		return nil, err
 	}
@@ -1233,6 +1243,32 @@ func loadFromBytes(configs [][]byte) (*Config, error) {
 		return nil, err
 	}
 	return &config, nil
+}
+
+// NOTE: A deep merge can splice two mutually exclusive sources together.
+func mergeAgentModelLayers(layers [][]byte) (map[string]ModelSelection, error) {
+	selections := make(map[string]ModelSelection)
+	for i, layer := range layers {
+		for id, agent := range gjson.GetBytes(layer, agentsSection).Map() {
+			raw := agent.Get("model")
+			if !raw.Exists() {
+				continue
+			}
+			var selection ModelSelection
+			decoder := json.NewDecoder(strings.NewReader(raw.Raw))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&selection); err != nil {
+				return nil, fmt.Errorf("agent %q: invalid model: %w", id, err)
+			}
+			selections[id] = selections[id].overlaidBy(selection)
+			var err error
+			layers[i], err = sjson.DeleteBytes(layers[i], agentsSection+"."+escapePathKey(id)+".model")
+			if err != nil {
+				return nil, fmt.Errorf("agent %q: failed to isolate model: %w", id, err)
+			}
+		}
+	}
+	return selections, nil
 }
 
 // dropAgentsWithUnknownFields discards agents carrying keys Angela
@@ -1273,14 +1309,9 @@ type wholeFieldSection struct {
 	fields []string
 }
 
-// wholeFieldSections lists those fields. The permission fields must not
-// be unioned with the broader list beneath them. A variant stack is an
-// ordered list, so concatenating two layers' stacks would run one that
-// no layer wrote. A compression level only means something for its own
-// encoding, so merging field by field could pair one layer's level with
-// another layer's encoding.
+// NOTE: Merging would widen permissions or mix compression settings.
 var wholeFieldSections = []wholeFieldSection{
-	{name: agentsSection, fields: []string{"allowed_tools", "disabled_tools", "allowed_mcp", "allowed_agents", "variant"}},
+	{name: agentsSection, fields: []string{"allowed_tools", "disabled_tools", "allowed_mcp", "allowed_agents"}},
 	{name: providersSection, fields: []string{"request_compression"}},
 }
 
@@ -1309,9 +1340,6 @@ func applyAgentFields(cfg *Config, winners map[string]map[string]json.RawMessage
 			case "allowed_agents":
 				agent.AllowedAgents = nil
 				err = json.Unmarshal(raw, &agent.AllowedAgents)
-			case "variant":
-				agent.Variant = nil
-				err = json.Unmarshal(raw, &agent.Variant)
 			}
 			if err != nil {
 				return fmt.Errorf("agent %q: invalid %s: %w", id, field, err)

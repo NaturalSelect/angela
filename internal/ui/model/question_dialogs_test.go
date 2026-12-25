@@ -2,12 +2,15 @@ package model
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/question"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -192,6 +195,39 @@ func TestHandleQuestionNotification_NoActiveFormIsNoOp(t *testing.T) {
 	require.NotPanics(t, func() {
 		u.handleQuestionNotification(question.Notification{BatchID: "whatever"})
 	})
+	require.Nil(t, u.activeInline)
+}
+
+func questionClick(t *testing.T, u *UI, label string) tea.MouseClickMsg {
+	t.Helper()
+	for y, line := range strings.Split(ansi.Strip(u.View().Content), "\n") {
+		if prefix, _, ok := strings.Cut(line, label); ok {
+			return tea.MouseClickMsg{X: ansi.StringWidth(prefix), Y: y, Button: uv.MouseLeft}
+		}
+	}
+	t.Fatalf("question label %q not visible", label)
+	return tea.MouseClickMsg{}
+}
+
+func TestUpdate_MouseClick_ExpandedQuestionRegainsFocus(t *testing.T) {
+	t.Parallel()
+
+	u, ws := newMockBusyUI(t)
+	u.status = NewStatus(u.com, u)
+	u.openBatchFormDialog(question.Request{ID: "batch", Questions: []question.Question{{
+		ID: "pick", Type: question.TypeSingleChoice, Text: "Pick one",
+		Choices: []question.Choice{{ID: "a", Label: "Alpha"}, {ID: "b", Label: "Beta"}},
+	}}})
+	u.Update(keyMsg("tab"))
+	require.Equal(t, uiFocusMain, u.focus)
+
+	u.Update(questionClick(t, u, "Beta"))
+	require.Equal(t, uiFocusEditor, u.focus)
+	other := questionClick(t, u, "Alpha")
+	u.Update(tea.MouseMotionMsg{X: other.X, Y: other.Y})
+	want := []question.Answer{{QuestionID: "pick", SelectedIDs: []string{"b"}}}
+	ws.EXPECT().QuestionAnswer("batch", want).Return(true)
+	u.Update(keyMsg("enter"))
 	require.Nil(t, u.activeInline)
 }
 

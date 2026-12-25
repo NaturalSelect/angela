@@ -143,6 +143,31 @@ func TestSingleChoice_HandleMouseClick(t *testing.T) {
 		require.Equal(t, []string{"b"}, d.Response().SelectedIDs)
 	})
 
+	t.Run("moving across another choice does not replace a click", func(t *testing.T) {
+		t.Parallel()
+		d := newTestSingleChoice(t)
+		const w, h = 40, 20
+		scr := uv.NewScreenBuffer(w, h)
+		d.Draw(scr, scr.Bounds())
+		x, y := choiceHitPos(t, d.choiceCompositor, 1, w, h)
+		d.SetHover(x, y)
+		d.Draw(scr, scr.Bounds())
+		hovered := scr.Render()
+		d.HandleMouseClick(x, y)
+		d.Draw(scr, scr.Bounds())
+		require.NotEqual(t, hovered, scr.Render(), "clicking a hovered choice must give visible feedback")
+
+		x, y = choiceHitPos(t, d.choiceCompositor, 0, w, h)
+		d.SetHover(x, y)
+		require.Equal(t, []string{"b"}, d.Response().SelectedIDs)
+		d.HandleMouseClick(x, y)
+		require.Equal(t, []string{"a"}, d.Response().SelectedIDs)
+		d.HandleKey(tea.KeyPressMsg{Code: tea.KeyDown})
+		require.Equal(t, []string{"b"}, d.Response().SelectedIDs)
+		d.SetHover(x, y)
+		require.Equal(t, []string{"a"}, d.Response().SelectedIDs, "keyboard navigation restores hover")
+	})
+
 	t.Run("clicking the fill-in row focuses it without submitting", func(t *testing.T) {
 		t.Parallel()
 		d := newTestSingleChoice(t)

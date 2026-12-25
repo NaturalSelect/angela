@@ -229,7 +229,7 @@ func remotePickerAt(id, title string, rows *list.List, input *textinput.Model, s
 		case *list.SpacerItem:
 			continue
 		case *ModelItem:
-			o.ID = modelKey(string(item.prov.ID), item.model.ID)
+			o.ID = item.ID()
 			o.Label, o.Description = item.model.Name, item.prov.Name
 		case *VariantItem:
 			o.ID, o.Label, o.Description = item.ID(), item.title, item.info

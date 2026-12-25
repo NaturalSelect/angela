@@ -75,10 +75,10 @@ type ActiveAgent struct {
 // runs on, the parameter preset, or both. Either half may be absent,
 // since switching only the preset leaves the model to the config.
 type AgentModelPick struct {
-	// Model is the model the user picked, and is absent when they
-	// only picked a preset: a config default must keep reaching an
-	// agent whose model the user never overrode.
 	Model SelectedModel `json:"model,omitzero"`
+
+	// NOTE: Store the choice to inherit, never the dispatcher's current model.
+	Inherited bool `json:"inherited,omitempty"`
 
 	// Variant is the presets the user picked, and is absent when they
 	// never picked any. The distinction matters: Agent.Variant also
@@ -90,7 +90,7 @@ type AgentModelPick struct {
 
 // IsZero reports whether the pick chooses nothing.
 func (p AgentModelPick) IsZero() bool {
-	return p.Model.IsZero() && p.Variant == nil
+	return !p.Inherited && p.Model.IsZero() && p.Variant == nil
 }
 
 func (p AgentModelPick) clone() AgentModelPick {
@@ -173,7 +173,13 @@ func (c *Config) InstantiateAgent(agentID string) (ActiveAgent, bool) {
 		return ActiveAgent{}, false
 	}
 
-	name := agent.Slot
+	slot, model := c.resolveAgentSlot(agentID, agent.Slot)
+	active := ActiveAgent{Agent: agent, Slot: slot, Model: model}
+	active.Think = c.EffectiveThink(model, active.EffectiveVariants())
+	return active.Clone(), true
+}
+
+func (c *Config) resolveAgentSlot(agentID string, name SlotName) (SlotName, SelectedModel) {
 	if name == SlotInherited {
 		name = c.coderSlot()
 	}
@@ -186,10 +192,7 @@ func (c *Config) InstantiateAgent(agentID string) (ActiveAgent, bool) {
 		name = SlotMain
 		model, _ = c.ModelForSlot(name)
 	}
-
-	active := ActiveAgent{Agent: agent, Slot: name, Model: model}
-	active.Think = c.EffectiveThink(model, active.EffectiveVariants())
-	return active.Clone(), true
+	return name, model
 }
 
 // InstantiateWith builds an agent the way InstantiateAgent does and then
@@ -209,7 +212,7 @@ func (c *Config) InstantiateWith(agentID string, picks map[string]AgentModelPick
 //     session tree;
 //  3. local, the pick made for the session the agent runs in.
 //
-// A layer that names a model replaces everything below it. A layer that
+// A concrete or inherited model replaces the layers below it. A layer that
 // names only a preset changes the preset and leaves the model to the
 // layers below, since the user asked for a different way to call the
 // model they were running, not for a different model.
@@ -236,58 +239,48 @@ func (c *Config) InstantiateLayered(
 	if !ok {
 		return ActiveAgent{}, false
 	}
-	own := active.Slot
-	if active.Agent.Slot == SlotInherited && dispatcher.Model.Provider != "" && dispatcher.Model.Model != "" {
-		active = c.inheritFrom(active, dispatcher)
-	}
-	active, pinned := c.layPicks(active, local, picks)
-	if pinned {
-		active.Slot = own
-	}
-	return active.Clone(), true
+	return c.layPicks(active, local, picks, dispatcher), true
 }
 
-// layPicks lays the pick the tree holds for active's agent over it, then
-// the session's own pick, and reports whether either took effect on the
-// model. Both tables are recorded on the result whole.
-func (c *Config) layPicks(active ActiveAgent, local AgentModelPick, picks map[string]AgentModelPick) (ActiveAgent, bool) {
-	active.AgentPicks = clonePicks(picks)
-	active.SessionModel = local.clone()
-
-	var pinned bool
-	for _, pick := range []AgentModelPick{picks[active.Agent.ID], local} {
-		var layered bool
-		if active, layered = c.layPick(active, pick); layered {
-			pinned = true
-		}
+func (c *Config) layPicks(active ActiveAgent, local AgentModelPick, picks map[string]AgentModelPick, dispatcher ActiveAgent) ActiveAgent {
+	own := active.Slot
+	if active.Agent.Slot == SlotInherited {
+		active = c.inheritModel(active, dispatcher)
 	}
-	if pinned && active.ThinkPick == nil {
+	for _, pick := range []AgentModelPick{picks[active.Agent.ID], local} {
+		active = c.layPick(active, pick, dispatcher)
+	}
+	if active.ModelPick != nil {
+		active.Slot = own
 		active.Think = c.EffectiveThink(active.Model, active.EffectiveVariants())
 	}
-	return active, pinned
+	active.AgentPicks = picks
+	active.SessionModel = local
+	return active.Clone()
 }
 
-// layPick lays one pick over active and reports whether its model took
-// effect. A pick that names a model also decides the preset, even when
-// it names none: the preset of a layer below belonged to a model this
-// one just replaced.
-func (c *Config) layPick(active ActiveAgent, pick AgentModelPick) (ActiveAgent, bool) {
+func (c *Config) layPick(active ActiveAgent, pick AgentModelPick, dispatcher ActiveAgent) ActiveAgent {
+	if pick.Inherited {
+		active = c.inheritModel(active, dispatcher)
+		active.VariantPick = pick.Variant
+		return active
+	}
 	if pick.Model.Provider == "" || pick.Model.Model == "" {
 		if pick.Variant != nil {
-			active.VariantPick = cloneVariantPick(pick.Variant)
+			active.VariantPick = pick.Variant
 		}
-		return active, false
+		return active
 	}
 	if err := c.ValidateAgentModelOverride(active.Agent.ID, pick.Model); err != nil {
 		slog.Warn("Ignoring a model pick that no longer resolves",
 			"agent", active.Agent.ID, "error", err)
-		return active, false
+		return active
 	}
 	picked := pick.Model.clone()
-	active.Model = picked.clone()
+	active.Model = picked
 	active.ModelPick = &picked
-	active.VariantPick = cloneVariantPick(pick.Variant)
-	return active, true
+	active.VariantPick = pick.Variant
+	return active
 }
 
 // coderSlot returns the model-config slot the coder agent resolved
@@ -305,7 +298,7 @@ func (c *Config) coderSlot() SlotName {
 	return slot
 }
 
-// inheritFrom overlays parent's live model state onto active, which is
+// inheritModel overlays parent's live model state onto active, which is
 // how a dispatched SlotInherited agent ends up running on whatever
 // model actually dispatched it rather than a name in Config.Slots.
 // Slot and Model are copied wholesale; ModelPick stays nil because an
@@ -319,11 +312,17 @@ func (c *Config) coderSlot() SlotName {
 // parent when parent's Think was itself an explicit pick (ThinkPick)
 // or when active has no variant of its own to reconsider it against,
 // and is otherwise recomputed against active's own effective variants.
-func (c *Config) inheritFrom(active, parent ActiveAgent) ActiveAgent {
+func (c *Config) inheritModel(active, parent ActiveAgent) ActiveAgent {
+	active.ModelPick = nil
+	active.VariantPick = nil
+	if parent.Model.Provider == "" || parent.Model.Model == "" {
+		active.Slot, active.Model = c.resolveAgentSlot(active.Agent.ID, SlotInherited)
+		active.Think = c.EffectiveThink(active.Model, active.EffectiveVariants())
+		return active
+	}
 	active.Slot = parent.Slot
 	active.Model = parent.Model
 	active.Model.Variant = parent.EffectiveVariants()
-	active.ModelPick = nil
 
 	if parent.ThinkPick != nil || len(active.Agent.Variant) == 0 {
 		active.Think = parent.Think
@@ -331,7 +330,7 @@ func (c *Config) inheritFrom(active, parent ActiveAgent) ActiveAgent {
 		active.Think = c.EffectiveThink(active.Model, active.EffectiveVariants())
 	}
 
-	return active.Clone()
+	return active
 }
 
 // InstantiateUnder builds a dispatched agent's own instance, the way
@@ -376,6 +375,9 @@ type ActiveAgentEdit struct {
 
 	// Model, when non-nil, replaces the session's model outright.
 	Model *SelectedModel `json:"model,omitempty"`
+
+	// NOTE: Inherit takes precedence over Model, unlike clearing a pick.
+	Inherit bool `json:"inherit,omitempty"`
 
 	// Variant, when non-nil, sets the parameter presets. An empty
 	// stack selects the model's baseline, which is how a user backs
@@ -424,7 +426,11 @@ func (e ActiveAgentEdit) TreeWide() bool {
 // A Model or Variant counts only when no ForAgent aims it at the tree.
 func (e ActiveAgentEdit) SessionWide() bool {
 	return e.Agent != "" || e.Think != nil || e.ToggleThink || e.ClearSessionModel ||
-		(e.ForAgent == "" && (e.Model != nil || e.Variant != nil))
+		(e.ForAgent == "" && e.EditsModelPick())
+}
+
+func (e ActiveAgentEdit) EditsModelPick() bool {
+	return e.Inherit || e.Model != nil || e.Variant != nil
 }
 
 // IsZero reports whether the edit asks for nothing.
@@ -455,19 +461,11 @@ func (c *Config) InstantiateFor(agentID string, host ActiveAgent) (ActiveAgent, 
 	if !ok {
 		return ActiveAgent{}, false
 	}
-	own := active.Slot
-	switch {
-	case active.Agent.Slot == SlotInherited && host.Model.Provider != "" && host.Model.Model != "":
-		active = c.inheritFrom(active, host)
-	case active.Slot == host.Slot:
+	if active.Slot == host.Slot {
 		active.Model = host.Model
 		active.Think = host.Think
 	}
-	active, pinned := c.layPicks(active, AgentModelPick{}, host.AgentPicks)
-	if pinned {
-		active.Slot = own
-	}
-	return active.Clone(), true
+	return c.layPicks(active, AgentModelPick{}, host.AgentPicks, host), true
 }
 
 // CompactAgentIDFor returns the ID of the compact-mode agent that

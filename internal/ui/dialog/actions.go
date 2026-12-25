@@ -68,6 +68,10 @@ type ActionSelectModel struct {
 	ReAuthenticate bool
 }
 
+type ActionSelectInheritedModel struct {
+	AgentID string
+}
+
 // ActionConfigureModel is emitted once the user has settled the
 // parameters a freshly picked model runs with. Catwalk is the entry to
 // register under the provider: a model missing from that list does not

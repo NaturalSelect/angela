@@ -472,7 +472,7 @@ func applyActiveAgentEdit(
 		change.picksMoved = true
 	}
 
-	if edit.Model != nil || edit.Variant != nil {
+	if edit.EditsModelPick() {
 		pick, err := applySessionPickEdit(cfg, scope, state, edit, &change)
 		if err != nil {
 			return current, record, change, err
@@ -516,21 +516,11 @@ func applySessionPickEdit(cfg *config.Config, scope sessionScope, state config.A
 		return config.AgentModelPick{}, fmt.Errorf("%w: %q", ErrAgentNotAvailable, state.Agent)
 	}
 
-	pick := state.SessionModel
-
-	if edit.Model != nil && !sameModel(*edit.Model, running.Model) {
-		if err := cfg.ValidateAgentModelOverride(state.Agent, *edit.Model); err != nil {
-			return config.AgentModelPick{}, err
-		}
-		// A preset is a different way to call the model it names,
-		// not a property of the agent: carrying a pick across to a
-		// model that never offered it either fails validation or
-		// silently applies a preset the user never chose for it
-		// there. Dropping it falls back to Agent.Variant, which
-		// already holds whatever the agent's config says today.
-		pick.Model, pick.Variant = *edit.Model, nil
-		change.picksMoved = true
+	pick, moved, err := applyModelChoice(cfg, state.Agent, state.SessionModel, running.Model, edit)
+	if err != nil {
+		return config.AgentModelPick{}, err
 	}
+	change.picksMoved = change.picksMoved || moved
 
 	if edit.Variant != nil {
 		running, _ = instantiate(pick)
@@ -575,7 +565,7 @@ func applyAgentPickEdit(cfg *config.Config, picks map[string]config.AgentModelPi
 		picks = nil
 		moved = true
 	}
-	if edit.Model == nil && edit.Variant == nil {
+	if !edit.EditsModelPick() {
 		return picks, moved, nil
 	}
 
@@ -583,17 +573,11 @@ func applyAgentPickEdit(cfg *config.Config, picks map[string]config.AgentModelPi
 	if _, ok := cfg.InstantiateWith(targetID, picks); !ok {
 		return nil, false, fmt.Errorf("%w: %s", config.ErrAgentOverrideUnknownAgent, targetID)
 	}
-	pick := picks[targetID]
-
-	if edit.Model != nil && !sameModel(*edit.Model, pick.Model) {
-		if err := cfg.ValidateAgentModelOverride(targetID, *edit.Model); err != nil {
-			return nil, false, err
-		}
-		// Dropping the preset here follows the same rule as a
-		// session's own pick: it belonged to the model just replaced.
-		pick.Model, pick.Variant = *edit.Model, nil
-		moved = true
+	pick, changed, err := applyModelChoice(cfg, targetID, picks[targetID], picks[targetID].Model, edit)
+	if err != nil {
+		return nil, false, err
 	}
+	moved = moved || changed
 
 	if edit.Variant != nil {
 		picks = withPick(picks, targetID, pick)
@@ -616,6 +600,23 @@ func applyAgentPickEdit(cfg *config.Config, picks map[string]config.AgentModelPi
 	}
 
 	return withPick(picks, targetID, pick), moved, nil
+}
+
+// NOTE: Changing models drops presets that belonged to the previous model.
+func applyModelChoice(cfg *config.Config, agentID string, pick config.AgentModelPick, current config.SelectedModel, edit config.ActiveAgentEdit) (config.AgentModelPick, bool, error) {
+	if edit.Inherit {
+		if pick.Inherited {
+			return pick, false, nil
+		}
+		return config.AgentModelPick{Inherited: true}, true, nil
+	}
+	if edit.Model == nil || sameModel(*edit.Model, current) {
+		return pick, false, nil
+	}
+	if err := cfg.ValidateAgentModelOverride(agentID, *edit.Model); err != nil {
+		return pick, false, err
+	}
+	return config.AgentModelPick{Model: *edit.Model}, true, nil
 }
 
 // withPick sets agentID's entry in picks, creating the table when it is

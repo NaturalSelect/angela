@@ -233,6 +233,7 @@ func TestRemotePickerPaste(t *testing.T) {
 		{sessions, "First", "s1"},
 		{subs, "login", "plain-run"},
 		{models, "session", modelKey(testProviderID, sessionModelID)},
+		{newModelsDialog(t, &configWorkspace{cfg: modelsConfig(t)}, nil), "inherited", "inherited"},
 		{newTestVariants(t, "high"), "fast", "fast"},
 		{newTestStackVariants(t, "high"), "fast", "fast"},
 		{newTestAgents(t, ""), "review", "reviewer"},

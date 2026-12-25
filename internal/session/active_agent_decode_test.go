@@ -99,6 +99,7 @@ func TestAStoredActiveAgentRoundTrips(t *testing.T) {
 		SessionModel: config.AgentModelPick{Model: config.SelectedModel{Provider: "mock", Model: "large-model"}},
 		AgentPicks: map[string]config.AgentModelPick{
 			"explore": {Model: config.SelectedModel{Provider: "mock", Model: "small-model"}},
+			"general": {Inherited: true},
 		},
 	}
 	require.NoError(t, sessions.UpdateActiveAgent(t.Context(), created.ID, want))

@@ -268,6 +268,58 @@ func TestModels_ForAgent_SelectEmitsAgentModelAction(t *testing.T) {
 	require.Equal(t, selected.prov, resp.Provider)
 }
 
+func TestModelsSelectInherited(t *testing.T) {
+	t.Parallel()
+	for _, agentID := range []string{"", "reviewer"} {
+		t.Run("for "+agentID, func(t *testing.T) {
+			t.Parallel()
+			ws := &configWorkspace{cfg: modelsConfig(t)}
+			m := newModelsDialog(t, ws, nil)
+			if agentID != "" {
+				m.ForAgent(agentID)
+			}
+			typeQuery(m, "inherited")
+			require.Equal(t, "inherited", selectedModelID(t, m))
+			m.SetProviders(catalogFor())
+			require.Equal(t, []string{"inherited"}, visibleModelIDs(m))
+			require.False(t, m.isSelectedConfigured())
+			require.Nil(t, m.HandleMsg(tea.KeyPressMsg{Code: 'e', Mod: tea.ModCtrl}))
+			require.Equal(t, ActionSelectInheritedModel{AgentID: agentID}, m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
+		})
+	}
+}
+
+func TestModelsHighlightInheritedOnlyForExplicitPick(t *testing.T) {
+	t.Parallel()
+	model := config.SelectedModel{Provider: testProviderID, Model: sessionModelID}
+	ws := &configWorkspace{cfg: modelsConfig(t, model)}
+	active := &workspace.ActiveAgent{
+		ModelCfg:   model,
+		AgentPicks: map[string]config.AgentModelPick{"reviewer": {Inherited: true}},
+	}
+	m := newModelsDialog(t, ws, active)
+	require.Equal(t, sessionModelID, selectedModelID(t, m))
+	m.ForAgent("reviewer")
+	m.SetProviders(catalogFor())
+	require.Equal(t, "inherited", selectedModelID(t, m))
+
+	active.SessionModel = config.AgentModelPick{Inherited: true}
+	m = newModelsDialog(t, ws, active)
+	m.SetProviders(catalogFor())
+	require.Equal(t, "inherited", selectedModelID(t, m))
+	m.ForAgent("other")
+	require.Equal(t, sessionModelID, selectedModelID(t, m))
+}
+
+func TestOnboardingDoesNotOfferInherited(t *testing.T) {
+	t.Parallel()
+	ws := &configWorkspace{cfg: modelsConfig(t)}
+	s := styles.CharmtonePantera()
+	m := NewModels(&common.Common{Workspace: ws, Styles: &s}, ws, true, nil)
+	m.SetProviders(catalogFor())
+	require.NotContains(t, visibleModelIDs(m), "inherited")
+}
+
 // TestOpeningTheDialogLoadsNoCatalog is B5. Listing providers can block
 // for as long as a catalog refresh takes, and construction runs on the
 // Update goroutine.
@@ -422,7 +474,7 @@ func TestRestrictToProviderHidesEveryOtherProvider(t *testing.T) {
 	m := newModelsDialog(t, ws, nil)
 	m.SetProviders(twoProviderCatalog())
 
-	require.Equal(t, []string{globalModelID, sessionModelID, otherModelID}, visibleModelIDs(m),
+	require.Equal(t, []string{globalModelID, sessionModelID, otherModelID, "inherited"}, visibleModelIDs(m),
 		"an unrestricted list keeps every provider")
 
 	m.RestrictToProvider(testProviderID)

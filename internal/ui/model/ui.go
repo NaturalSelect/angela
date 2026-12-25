@@ -1620,6 +1620,10 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		if cmd := m.handleSelectModel(msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case dialog.ActionSelectInheritedModel:
+		m.dialog.CloseDialog(dialog.ModelsID)
+		m.dialog.CloseDialog(dialog.AgentModelModelsID)
+		cmds = append(cmds, m.selectInheritedModelCmd(msg.AgentID))
 	case dialog.ActionConfigureModel:
 		if cmd := m.handleConfigureModel(msg); cmd != nil {
 			cmds = append(cmds, cmd)

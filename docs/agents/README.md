@@ -430,6 +430,12 @@ An agent with no dispatcher — a primary agent, a top-level session, or an
 internal call (`compact`, `title`, `generate-agent`) with no host session —
 falls back to the `coder` agent's own slot.
 
+In the TUI, select `inherited` under **Slot** in **Switch Model** for the
+current session or **Switch Agent Model** for one agent across the session
+tree. This works like `slot: "inherited"` without changing the config file.
+The session's own choice takes precedence over the tree's. Both choices
+survive a restart and follow the dispatcher's current model.
+
 `coder` is the root of the dispatch chain and therefore cannot inherit: a
 `slot` of `"inherited"` written there is normalized to `main` with a
 warning, the same way its `allowed_tools`/`allowed_mcp` are.

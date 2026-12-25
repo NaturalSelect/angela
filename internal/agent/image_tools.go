@@ -65,7 +65,7 @@ func (c *coordinator) imageToolsAvailable(agent config.Agent, picks map[string]c
 // imageToolsAvailable is only ever consulted for the primary agent
 // (depth 0), which has no dispatcher to inherit a model from, and
 // inheriting whatever chat model the coder happens to run would make
-// little sense for image generation anyway. A slot of "inherited" is
+// little sense for image generation anyway. An inherited slot or pick is
 // therefore treated the same as an unset one, falling straight to the
 // default image model.
 //
@@ -80,7 +80,7 @@ func (c *coordinator) imageSelection(cfg *config.Config, picks map[string]config
 	}
 
 	model, ok := config.SelectedModel{}, false
-	if agentCfg.Slot != config.SlotInherited {
+	if agentCfg.Slot != config.SlotInherited && !picks[config.AgentImage].Inherited {
 		model, ok = cfg.ModelForSlot(agentCfg.Slot)
 	}
 	if !ok {

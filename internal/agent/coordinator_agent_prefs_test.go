@@ -561,6 +561,78 @@ func TestSwitchModelReachesInheritedChildrenLive(t *testing.T) {
 		"the child must follow its dispatcher's new model on its next turn")
 }
 
+func TestSwitchAgentModelToInheritedFollowsDispatcher(t *testing.T) {
+	coord := newModelPrefTestCoordinator(t, nil)
+	explore := coord.cfg.Config().Agents[config.AgentExplore]
+	explore.Slot = config.SlotChore
+	coord.cfg.Config().Agents[config.AgentExplore] = explore
+	parentID, childID := exploreChild(t, coord)
+	pickModelFor(t, coord, parentID, config.AgentExplore, "large-model")
+	edit := config.ActiveAgentEdit{ForAgent: config.AgentExplore, Inherit: true}
+	active, err := coord.EditActiveAgent(t.Context(), childID, edit)
+	require.NoError(t, err)
+	require.Equal(t, "small-model", active.Model.Model)
+	require.Equal(t, config.AgentModelPick{Inherited: true}, active.AgentPicks[config.AgentExplore])
+
+	coord.active.forget(parentID)
+	_, err = coord.EditActiveAgent(t.Context(), parentID, switchModelEdit("large-model"))
+	require.NoError(t, err)
+	turn, err := coord.turnExecutorFor(t.Context(), childID)
+	require.NoError(t, err)
+	require.Equal(t, "large-model", turn.resolved.Model.ModelCfg.Model)
+
+	active, err = coord.EditActiveAgent(t.Context(), parentID, config.ActiveAgentEdit{ClearAgentPicks: true})
+	require.NoError(t, err)
+	require.Empty(t, active.AgentPicks)
+	turn, err = coord.turnExecutorFor(t.Context(), childID)
+	require.NoError(t, err)
+	require.Equal(t, "small-model", turn.resolved.Model.ModelCfg.Model)
+
+	_, err = coord.EditActiveAgent(t.Context(), parentID, edit)
+	require.NoError(t, err)
+	pickModelFor(t, coord, parentID, config.AgentExplore, "small-model")
+	active, _, err = coord.ActiveAgent(t.Context(), childID)
+	require.NoError(t, err)
+	require.False(t, active.AgentPicks[config.AgentExplore].Inherited)
+	require.Equal(t, "small-model", active.Model.Model)
+}
+
+func TestSwitchBranchModelToInheritedOverridesTree(t *testing.T) {
+	coord := newModelPrefTestCoordinator(t, nil)
+	parentID, childID := exploreChild(t, coord)
+	asBranch(t, coord, childID)
+	pickModelFor(t, coord, parentID, config.AgentExplore, "large-model")
+	active, err := coord.EditActiveAgent(t.Context(), childID, config.ActiveAgentEdit{Inherit: true})
+	require.NoError(t, err)
+	require.Equal(t, "small-model", active.Model.Model)
+	require.Equal(t, config.AgentModelPick{Inherited: true}, active.SessionModel)
+
+	coord.active.forget(childID)
+	turn, err := coord.turnExecutorFor(t.Context(), childID)
+	require.NoError(t, err)
+	require.Equal(t, "small-model", turn.resolved.Model.ModelCfg.Model)
+	active, err = coord.EditActiveAgent(t.Context(), childID, config.ActiveAgentEdit{ClearSessionModel: true})
+	require.NoError(t, err)
+	require.True(t, active.SessionModel.IsZero())
+	require.Equal(t, "large-model", active.Model.Model)
+}
+
+func TestSwitchSessionModelToInheritedUsesCoderSlot(t *testing.T) {
+	coord := newModelPrefTestCoordinator(t, nil)
+	id := newVariantSession(t, coord)
+	pickModelFor(t, coord, id, config.AgentCoder, "large-model")
+	active, err := coord.EditActiveAgent(t.Context(), id, config.ActiveAgentEdit{Inherit: true})
+	require.NoError(t, err)
+	require.True(t, active.SessionModel.Inherited)
+	require.Equal(t, config.SlotChore, active.Slot)
+	require.Equal(t, "small-model", active.Model.Model)
+
+	active, err = coord.EditActiveAgent(t.Context(), id, switchModelEdit("large-model"))
+	require.NoError(t, err)
+	require.False(t, active.SessionModel.Inherited)
+	require.Equal(t, "large-model", active.SessionModel.Model.Model)
+}
+
 // TestTreePickOutranksInheritingTheDispatcher pins the order of the two
 // lower layers for an agent on the inherited slot: a pick made for it
 // wins over the model it would have borrowed.
@@ -617,6 +689,7 @@ func TestMixedActiveAgentEditIsRejected(t *testing.T) {
 		"tree pick with an agent":        {ForAgent: config.AgentExplore, Model: large, Agent: config.AgentCoder},
 		"both resets":                    {ClearAgentPicks: true, ClearSessionModel: true},
 		"tree reset with a session pick": {ClearAgentPicks: true, Model: large},
+		"tree reset with inheritance":    {ClearAgentPicks: true, Inherit: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			coord := newModelPrefTestCoordinator(t, nil)

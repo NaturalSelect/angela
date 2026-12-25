@@ -1607,6 +1607,45 @@ func TestHandleDialogMsg_ActionSelectAgentModelTarget(t *testing.T) {
 	})
 }
 
+func TestHandleDialogMsg_SelectInheritedModel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		agentID  string
+		dialogID string
+		want     string
+	}{
+		{"session", "", dialog.ModelsID, "Session model set to inherited (Fancy Model)"},
+		{"agent", "reviewer", dialog.AgentModelModelsID, "Reviewer now inherits its model in this session tree" + sessionModelOverrideHint},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ws := NewMockWorkspace(gomock.NewController(t))
+			cfg := agentModelTestConfig()
+			ws.EXPECT().Config().Return(cfg).AnyTimes()
+			after := workspace.ActiveAgent{AgentID: "reviewer", CatwalkCfg: *cfg.GetModel("acme", "fancy")}
+			if tc.agentID != "" {
+				after.SessionModel.Model = config.SelectedModel{Provider: "acme", Model: "fancy"}
+			}
+			ws.EXPECT().AgentEditActive(gomock.Any(), "s1", config.ActiveAgentEdit{ForAgent: tc.agentID, Inherit: true}).Return(after, nil)
+			m := newHandleDialogUI(t, ws)
+			m.session = &session.Session{ID: "s1"}
+			m.dialog = dialog.NewOverlay()
+			if tc.agentID == "" {
+				m.openModelsDialog()
+			} else {
+				m.handleSelectAgentModelTarget(dialog.ActionSelectAgentModelTarget{AgentID: tc.agentID})
+			}
+			require.True(t, m.dialog.ContainsDialog(tc.dialogID))
+			m.dialog.Update(tea.PasteMsg{Content: "inherited"})
+			cmd := m.handleDialogMsg(keyMsg("enter"))
+			require.False(t, m.dialog.HasDialogs())
+			require.NotNil(t, cmd)
+			require.Equal(t, tc.want, infoText(t, cmd()))
+		})
+	}
+}
+
 func TestHandleDialogMsg_ActionSelectAgentModel(t *testing.T) {
 	t.Parallel()
 

@@ -114,6 +114,12 @@ func NewModelItem(t *styles.Styles, prov catwalk.Provider, model config.Provider
 	}
 }
 
+func newInheritedModelItem(t *styles.Styles) *ModelItem {
+	name := string(config.SlotInherited)
+	model := config.ProviderModel{Model: catwalk.Model{ID: name, Name: name}}
+	return NewModelItem(t, catwalk.Provider{}, model, config.SlotInherited, false)
+}
+
 // Filter implements ListItem.
 func (m *ModelItem) Filter() string {
 	return m.model.Name
@@ -121,6 +127,9 @@ func (m *ModelItem) Filter() string {
 
 // ID implements ListItem.
 func (m *ModelItem) ID() string {
+	if m.slot == config.SlotInherited {
+		return string(m.slot)
+	}
 	return modelKey(string(m.prov.ID), m.model.ID)
 }
 

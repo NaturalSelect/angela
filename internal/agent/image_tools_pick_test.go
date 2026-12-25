@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/imagegen"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
 
@@ -41,6 +42,16 @@ func TestImageSelectionFollowsAgentModelPick(t *testing.T) {
 	model, _, err := coord.imageSelection(coord.cfg.Config(), imagePick("gpt-image-2"))
 	require.NoError(t, err)
 	require.Equal(t, config.SelectedModel{Provider: "openai", Model: "gpt-image-2"}, model)
+}
+
+func TestImageSelectionInheritedPickUsesDefault(t *testing.T) {
+	coord := newImagePickCoordinator(t)
+	cfg := coord.cfg.Config()
+	cfg.Slots[config.SlotImage] = config.SlotDefinition{Provider: "openai", Model: "custom-image-model"}
+	picks := map[string]config.AgentModelPick{config.AgentImage: {Inherited: true}}
+	model, _, err := coord.imageSelection(cfg, picks)
+	require.NoError(t, err)
+	require.Equal(t, config.SelectedModel{Provider: defaultImageProvider, Model: imagegen.DefaultModel}, model)
 }
 
 // TestImageSelectionSkipsAPickThatNoLongerResolves pins that a pick whose

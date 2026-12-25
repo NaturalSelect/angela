@@ -740,6 +740,82 @@ func TestAModelSessionPickDropsTheTreesPreset(t *testing.T) {
 	require.Nil(t, active.VariantPick)
 }
 
+func TestInheritedPickMatchesInheritedSlot(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		parent  bool
+		variant VariantStack
+	}{
+		{name: "no dispatcher"},
+		{name: "live dispatcher", parent: true},
+		{name: "agent preset", parent: true, variant: VariantStack{"custom"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := activeTestConfig()
+			cfg.Agents["configured"] = Agent{ID: "configured", Slot: SlotInherited, Variant: tc.variant}
+			cfg.Agents["picked"] = Agent{ID: "picked", Slot: SlotChore, Variant: tc.variant}
+			var parent ActiveAgent
+			if tc.parent {
+				parent, _ = cfg.InstantiateAgent("scout")
+				parent.VariantPick = variantPick("careful")
+				parent.Think = true
+			}
+			parent.AgentPicks = map[string]AgentModelPick{"picked": {Inherited: true}}
+			for _, instantiate := range []func(string, ActiveAgent) (ActiveAgent, bool){cfg.InstantiateUnder, cfg.InstantiateFor} {
+				want, ok := instantiate("configured", parent)
+				require.True(t, ok)
+				got, ok := instantiate("picked", parent)
+				require.True(t, ok)
+				require.Equal(t, SlotChore, got.Agent.Slot)
+				require.Equal(t, want.Slot, got.Slot)
+				require.Equal(t, want.Model, got.Model)
+				require.Equal(t, want.Think, got.Think)
+				require.Equal(t, want.EffectiveVariants(), got.EffectiveVariants())
+				require.Nil(t, got.ModelPick)
+			}
+		})
+	}
+}
+
+func TestInheritedPickLayerPrecedence(t *testing.T) {
+	t.Parallel()
+	cfg := activeTestConfig()
+	parent, ok := cfg.InstantiateAgent("coder")
+	require.True(t, ok)
+	parent.VariantPick = variantPick("careful")
+	parent.Think = true
+	inherit := AgentModelPick{Inherited: true}
+	require.False(t, inherit.IsZero())
+	pinned := AgentModelPick{Model: SelectedModel{Provider: "openai", Model: "gpt-mini"}, Variant: variantPick()}
+
+	active, ok := cfg.InstantiateLayered("scout", inherit, map[string]AgentModelPick{"scout": pinned}, parent)
+	require.True(t, ok)
+	require.Equal(t, parent.Slot, active.Slot)
+	require.Equal(t, parent.Model.Model, active.Model.Model)
+	require.Equal(t, parent.EffectiveVariants(), active.EffectiveVariants())
+	require.True(t, active.Think)
+	require.Nil(t, active.ModelPick)
+	require.Nil(t, active.VariantPick)
+	require.Equal(t, inherit, active.State().SessionModel)
+
+	restored, ok := cfg.Restore(active.State())
+	require.True(t, ok)
+	require.Equal(t, active.State(), restored.State())
+	require.Nil(t, restored.ModelPick)
+	require.Equal(t, SlotMain, restored.Slot)
+	require.Empty(t, restored.EffectiveVariants())
+
+	active, ok = cfg.InstantiateLayered("scout", pinned, map[string]AgentModelPick{"scout": inherit}, parent)
+	require.True(t, ok)
+	require.Equal(t, SlotName("fast"), active.Slot)
+	require.Equal(t, pinned.Model, active.Model)
+	require.Equal(t, pinned.Variant, active.VariantPick)
+	require.False(t, active.Think)
+}
+
 // TestAnInheritedAgentFollowsTheDispatchersSessionModel pins live
 // inheritance: the dispatcher's own session pick is what it actually
 // runs, so it is what an inherited child runs.

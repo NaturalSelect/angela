@@ -156,7 +156,20 @@ func (c *coordinator) resolveAgent(ctx context.Context, active config.ActiveAgen
 		return resolvedAgent{}, err
 	}
 
-	p, err := agentPrompt(agentCfg, prompt.WithWorkingDir(c.cfg.WorkingDir()))
+	opts := []prompt.Option{prompt.WithWorkingDir(c.cfg.WorkingDir())}
+	if agentCfg.ID == config.AgentTranslate {
+		policy := c.translationPolicy()
+		if policy.CommunicationLanguage != "" {
+			policy.Enabled = true
+			if err := policy.Validate(); err != nil {
+				return resolvedAgent{}, err
+			}
+		}
+		extra := translationPromptData(policy)
+		extra["Dispatched"] = true
+		opts = append(opts, prompt.WithExtra(extra))
+	}
+	p, err := agentPrompt(agentCfg, opts...)
 	if err != nil {
 		return resolvedAgent{}, err
 	}

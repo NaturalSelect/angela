@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -127,6 +128,44 @@ func translationCoordinator(t *testing.T) (*coordinator, string) {
 	sess, err := c.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 	return c, sess.ID
+}
+
+func TestTranslationPromptWorkspaceOnlyForCustomTemplate(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	cfg := c.cfg.Config()
+	agent := cfg.Agents[config.AgentTranslate]
+	p, err := agentPrompt(agent)
+	require.NoError(t, err)
+	_, err = p.Build(t.Context(), "", "", nil)
+	require.NoError(t, err)
+
+	path := filepath.Join(t.TempDir(), "context.txt")
+	require.NoError(t, os.WriteFile(path, []byte("project words"), 0o600))
+	agent.ContextPaths = []string{path}
+	agent.Prompt = `{{.Extra.WorkingLanguage}}: {{range .ContextFiles}}{{.Content}}{{end}}`
+	cfg.Agents[agent.ID] = agent
+	call, err := c.translationModel(t.Context(), id, c.cfg.TranslationPolicy())
+	require.NoError(t, err)
+	require.Equal(t, "English: project words", call.system)
+}
+
+func TestDispatchVisibleTranslator(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	cfg := c.cfg.Config()
+	agent := cfg.Agents[config.AgentTranslate]
+	agent.Hidden = new(false)
+	cfg.Agents[agent.ID] = agent
+	c.reconcileSubagents()
+	entry, ok := c.subagents.Get(agent.ID)
+	require.True(t, ok)
+	_, resolved, err := c.dispatchSubAgent(t.Context(), entry, 1, c.instanceFor(t.Context(), id))
+	require.NoError(t, err)
+	require.NotContains(t, resolved.SystemPrompt, "<no value>")
+	require.Contains(t, resolved.SystemPrompt, "English")
+	require.Contains(t, resolved.SystemPrompt, "Chinese")
+	require.NotContains(t, resolved.SystemPrompt, "<input>")
 }
 
 func TestTranslatorFreezesLanguagesButNotMasking(t *testing.T) {
@@ -382,12 +421,12 @@ func TestTranslationRefreshesChoreProvider(t *testing.T) {
 	}
 }
 
-func TestTranslationResponsesCacheKey(t *testing.T) {
+func TestTranslationResponsesTextAndCacheKey(t *testing.T) {
 	t.Parallel()
 	for _, typ := range []catwalk.Type{openai.Name, openaicompat.Name, "litellm", "ollama"} {
 		t.Run(string(typ), func(t *testing.T) {
 			t.Parallel()
-			server := newFakeResponsesServer(t, responsesTextEvents("resp_1", "Hello"))
+			server := newFakeResponsesServer(t, responsesTextEvents("resp_1", "\nEdit the file. ", "Do not commit.\n"))
 			c, id := translationCoordinator(t)
 			cfg := c.cfg.Config()
 			cfg.Providers.Set("gateway", config.ProviderConfig{
@@ -400,7 +439,7 @@ func TestTranslationResponsesCacheKey(t *testing.T) {
 			req := translationRequest{sessionID: id, direction: toWorkingLanguage}
 			got, err := tr.translateText(t.Context(), req, "你好")
 			require.NoError(t, err)
-			require.Equal(t, "Hello", got)
+			require.Equal(t, "Edit the file. Do not commit.", got)
 			bodies := server.recordedBodies()
 			require.Len(t, bodies, 1)
 			require.Contains(t, bodies[0], "input")

@@ -30,6 +30,7 @@ type Prompt struct {
 	contextPaths []string
 	preamble     string
 	extra        map[string]any
+	extraOnly    bool
 }
 
 type PromptDat struct {
@@ -102,6 +103,10 @@ func WithExtra(extra map[string]any) Option {
 	return func(p *Prompt) {
 		p.extra = extra
 	}
+}
+
+func WithExtraOnly() Option {
+	return func(p *Prompt) { p.extraOnly = true }
 }
 
 // sharedTemplates holds template definitions every agent prompt can
@@ -241,6 +246,9 @@ func loadContextFiles(paths []string, store *config.ConfigStore) map[string][]Co
 }
 
 func (p *Prompt) promptData(ctx context.Context, provider, model string, store *config.ConfigStore) (PromptDat, error) {
+	if p.extraOnly {
+		return PromptDat{Extra: p.extra}, nil
+	}
 	workingDir := cmp.Or(p.workingDir, store.WorkingDir())
 	platform := cmp.Or(p.platform, runtime.GOOS)
 

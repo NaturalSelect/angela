@@ -260,6 +260,7 @@ type coordinator struct {
 	billingMu sync.Mutex
 	billing   map[string]*costWindow
 
+	runTranslation *config.TranslationPolicy
 	// Keep reply translations in order across turns and executor changes.
 	translations          replyTranslations
 	translationBoundaries sync.Map
@@ -309,8 +310,9 @@ type CoordinatorOptions struct {
 	Maskings     datamasking.Store
 	ImageSupport func() bool
 	// Reload backs the AngelaReload tool. Nil leaves the tool unregistered.
-	Reload      func(context.Context) (string, error)
-	Interactive bool
+	Reload         func(context.Context) (string, error)
+	Interactive    bool
+	RunTranslation *config.TranslationPolicy
 	// InSandbox reports whether the process is confined. Nil leaves the
 	// sandbox notice out of every turn.
 	InSandbox func() bool
@@ -359,6 +361,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		reload:         opts.Reload,
 		inSandbox:      opts.InSandbox,
 		interactive:    opts.Interactive,
+		runTranslation: opts.RunTranslation,
 		noBranchAgents: opts.NoBranchAgents,
 	}
 

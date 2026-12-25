@@ -33,6 +33,16 @@ func TestIsAgentIDRejectsMalformedIDs(t *testing.T) {
 	require.True(t, IsAgentID("agt_1a2b3c4d"))
 }
 
+func TestBackgroundLaunchReceiptsDescribeWhoCanStop(t *testing.T) {
+	t.Parallel()
+	const id = "agt_1a2b3c4d"
+	require.Contains(t, BackgroundAgentLaunchReceipt(id), toolnames.AgentStop)
+	branch := BackgroundBranchLaunchReceipt(id)
+	require.Contains(t, branch, "agentId: "+id)
+	require.NotContains(t, branch, toolnames.AgentStop)
+	require.Contains(t, branch, "Only the user can merge or abandon")
+}
+
 func TestBackgroundAgentNoticeRoundTrips(t *testing.T) {
 	t.Parallel()
 

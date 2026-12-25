@@ -301,6 +301,38 @@ func TestModelsHighlightInheritedForTheSelectedScope(t *testing.T) {
 	require.Equal(t, sessionModelID, selectedModelID(t, m))
 }
 
+func TestModelsKeepEffectiveInheritanceOnConfirm(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"agent", "tree", "session"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			cfg := modelsConfig(t)
+			branch := config.Agent{ID: "branch", Mode: config.AgentModeBranch}
+			active := &workspace.ActiveAgent{AgentID: branch.ID, ModelCfg: config.SelectedModel{Provider: testProviderID, Model: sessionModelID}}
+			inherit := config.ModelSelection{Inherited: true}
+			switch source {
+			case "agent":
+				branch.Model = inherit
+			case "tree":
+				active.AgentPicks = map[string]config.ModelSelection{branch.ID: inherit}
+			case "session":
+				active.SessionModel = inherit
+			}
+			cfg.Agents = map[string]config.Agent{branch.ID: branch}
+			ws := &configWorkspace{cfg: cfg}
+			m := newModelsDialog(t, ws, active)
+			require.Equal(t, "inherited", selectedModelID(t, m))
+			m.SetProviders(catalogFor())
+			screen := uv.NewScreenBuffer(90, 24)
+			m.Draw(screen, image.Rect(0, 0, 90, 24))
+			require.Contains(t, ansi.Strip(screen.Render()), source+": acme/session-model")
+			require.Equal(t, ActionClose{}, m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
+			active.SessionModel = config.ModelSelection{Provider: testProviderID, Model: sessionModelID}
+			require.Equal(t, sessionModelID, selectedModelID(t, newModelsDialog(t, ws, active)))
+		})
+	}
+}
+
 func TestModelsShowInheritedOnFirstDraw(t *testing.T) {
 	t.Parallel()
 	ws := &configWorkspace{cfg: modelsConfig(t)}

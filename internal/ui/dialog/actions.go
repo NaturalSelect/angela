@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
+
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/config"
@@ -67,6 +68,8 @@ type ActionSelectModel struct {
 	ModelType      config.SlotName
 	ReAuthenticate bool
 }
+
+type ActionReAuthenticated struct{}
 
 type ActionSelectInheritedModel struct {
 	AgentID string

@@ -208,7 +208,6 @@ func formatSelection(ids []string, choices []question.Choice) string {
 		data, _ := json.Marshal(ids)
 		return string(data)
 	}
-	// NOTE: Chat strips the prefix but does not decode JSON escapes.
 	labels := make([]string, len(ids))
 	for i, id := range ids {
 		labels[i] = choiceLabel(choices, id)

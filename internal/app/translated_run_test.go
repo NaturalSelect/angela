@@ -7,10 +7,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"charm.land/fantasy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -19,6 +23,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 )
 
@@ -58,6 +63,70 @@ func TestRunNonInteractiveTranslation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "交流译文", final)
 	require.Equal(t, "交流译文\n", stdout.String())
+}
+
+func TestRunNonInteractiveTranslationAcrossReload(t *testing.T) {
+	fx := newReloadFixture(t)
+	stubUpdateDefault(t)
+	var translations atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		last := gjson.GetBytes(data, "messages|@reverse|0")
+		w.Header().Set("Content-Type", "text/event-stream")
+		text := "title"
+		switch {
+		case strings.Contains(last.Get("content").String(), "Target language: English"):
+			translations.Add(1)
+			text = "Reload"
+		case strings.Contains(last.Get("content").String(), "Target language: Chinese"):
+			translations.Add(1)
+			text = "答案"
+		case last.Get("role").String() == "tool":
+			assert.Contains(t, last.String(), "Reloaded from disk")
+			text = "Answer"
+		case gjson.GetBytes(data, "tools.#").Int() > 0:
+			fmt.Fprint(w, `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_reload","type":"function","function":{"name":"AngelaReload","arguments":"{}"}}]}}]}`+"\n\n")
+			fmt.Fprint(w, `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		fmt.Fprintf(w, `data: {"id":"c2","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":%q}}]}`+"\n\n", text)
+		fmt.Fprint(w, `data: {"id":"c2","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+	writeConfig := func(enabled bool) {
+		body := fmt.Sprintf(`{
+			"options":{"disable_default_providers":true,"translation":{"enabled":%t,"communication_language":"Chinese"}},
+			"providers":{"mock":{"id":"mock","name":"Mock","type":"openai","base_url":%q,"api_key":"offline","models":[{"id":"chat","name":"Chat","context_window":128000,"max_tokens":256}]}},
+			"slots":{"main":{"provider":"mock","model":"chat"},"chore":{"provider":"mock","model":"chat"}}
+		}`, enabled, server.URL+"/v1")
+		require.NoError(t, os.WriteFile(filepath.Join(fx.workDir, "angela.json"), []byte(body), 0o600))
+	}
+	writeConfig(true)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	require.NoError(t, fx.store.ReloadFromDisk(ctx))
+	app, err := New(ctx, mustConnectTestDB(t, t.TempDir()), fx.store, fx.app.Skills)
+	require.NoError(t, err)
+	defer app.Shutdown()
+	app.Permissions.SetMode(permission.ModeYolo)
+	for _, tc := range []struct {
+		enabled bool
+		want    string
+		calls   int32
+	}{{true, "答案", 2}, {false, "Answer", 0}} {
+		writeConfig(!tc.enabled)
+		var stdout bytes.Buffer
+		sess, err := app.Sessions.Create(ctx, "reload")
+		require.NoError(t, err)
+		final, err := app.RunNonInteractive(ctx, &stdout, "重载", "", "", nil, sess.ID, false)
+		require.NoError(t, err)
+		require.NoError(t, app.AgentCoordinator.WaitForTranslations(ctx, sess.ID))
+		require.Equal(t, !tc.enabled, app.config.TranslationPolicy().Enabled)
+		require.Equal(t, tc.want, final)
+		require.Equal(t, tc.want+"\n", stdout.String())
+		require.Equal(t, tc.calls, translations.Swap(0))
+	}
 }
 
 func TestTranslatedRunOutputRecoversMissedEventsInOrder(t *testing.T) {
@@ -125,7 +194,9 @@ func TestTranslatedRunStreamsWhileWaitingAndReusesLastText(t *testing.T) {
 		return nil
 	})
 	done := make(chan agent.RunResult, 1)
-	result := completedReply("answer")
+	result := completedReply("\nans")
+	result.Result.Response.Content = append(result.Result.Response.Content, fantasy.TextContent{Text: "wer"})
+	result.Result.Steps = []fantasy.StepResult{{Response: result.Result.Response}, {}}
 	result.MessageID, result.Text = last.ID, ""
 	done <- result
 	close(done)

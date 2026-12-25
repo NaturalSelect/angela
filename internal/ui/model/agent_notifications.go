@@ -6,8 +6,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+
 	"github.com/NaturalSelect/angela/internal/agent/notify"
-	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/common"
@@ -182,68 +182,16 @@ func (m *UI) setRetryStatus(n notify.Notification) {
 	}
 }
 
-// handleReAuthenticate opens the auth dialog for a provider, seeded
-// with the model the session is actually running so re-auth returns to
-// that model rather than to whatever the global config names.
-//
-// When that model is not known yet the request is held rather than
-// dropped: the agent probe is off-thread, and a notification that
-// arrives inside that window is the only one there will ever be.
 func (m *UI) handleReAuthenticate(providerID string) tea.Cmd {
-	providerCfg, ok := m.reAuthProvider(providerID)
-	if !ok {
-		return nil
-	}
-	if cmd, opened := m.openReAuthDialog(providerCfg); opened {
-		return cmd
-	}
-	m.pendingReAuth = providerID
-	return m.dispatchBusyRefresh()
-}
-
-// drainPendingReAuth opens an authentication dialog that had to wait
-// for the agent probe. A request that is still undecidable stays armed
-// for the next probe rather than forcing one, so a probe that keeps
-// failing costs nothing.
-func (m *UI) drainPendingReAuth() tea.Cmd {
-	if m.pendingReAuth == "" {
-		return nil
-	}
-	providerCfg, ok := m.reAuthProvider(m.pendingReAuth)
-	if !ok {
-		m.pendingReAuth = ""
-		return nil
-	}
-	cmd, opened := m.openReAuthDialog(providerCfg)
-	if !opened {
-		return nil
-	}
-	m.pendingReAuth = ""
-	return cmd
-}
-
-// reAuthProvider resolves the provider a re-auth request names. A miss
-// is permanent: there is no dialog to open for a provider the config
-// does not describe.
-func (m *UI) reAuthProvider(providerID string) (config.ProviderConfig, bool) {
 	cfg := m.com.Config()
 	if cfg == nil {
-		return config.ProviderConfig{}, false
+		return nil
 	}
-	return cfg.Providers.Get(providerID)
-}
-
-// openReAuthDialog seeds the auth dialog with the session's own model.
-// It reports false while that model is unknown, which is a "not yet"
-// rather than a "no" — seeding a zero model would send the user back
-// to nothing once they re-authenticate.
-func (m *UI) openReAuthDialog(providerCfg config.ProviderConfig) (tea.Cmd, bool) {
-	active := m.activeAgent()
-	if active == nil {
-		return nil, false
+	provider, ok := cfg.Providers.Get(providerID)
+	if !ok {
+		return nil
 	}
-	// NOTE: The slot only labels the toast and groups recent models.
-	return m.openAuthenticationDialog(providerCfg.ToProvider(), active.ModelCfg, config.SlotMain), true
+	return m.openAuthenticationDialog(provider.ToProvider(), dialog.ActionReAuthenticated{})
 }
 
 // handleAWSSSOAuth opens the AWS SSO progress dialog (or updates the SSO URL

@@ -1617,6 +1617,9 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		if cmd := m.handleAddCustomProvider(msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case dialog.ActionReAuthenticated:
+		m.dialog.CloseFrontDialog()
+		cmds = append(cmds, agentModelChangedCmd)
 	case dialog.ActionSelectModel:
 		if cmd := m.handleSelectModel(msg); cmd != nil {
 			cmds = append(cmds, cmd)

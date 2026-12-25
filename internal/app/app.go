@@ -17,6 +17,9 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/term"
+
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	agenttools "github.com/NaturalSelect/angela/internal/agent/tools"
@@ -46,8 +49,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/undo"
 	"github.com/NaturalSelect/angela/internal/update"
 	"github.com/NaturalSelect/angela/internal/version"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/term"
 )
 
 // UpdateAvailableMsg is sent when a new version is available.
@@ -274,7 +275,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 
 	configured := cfg.IsConfigured()
 	if configured {
-		if err := app.initCoderAgent(ctx, !store.Overrides().NonInteractive); err != nil {
+		if err := app.initCoderAgent(ctx, !store.Overrides().NonInteractive, nil); err != nil {
 			return nil, fmt.Errorf("failed to initialize coder agent: %w", err)
 		}
 	}
@@ -412,8 +413,9 @@ type SpinnerFunc func(ctx context.Context, cancel context.CancelFunc) Spinner
 func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt, largeModel, smallModel string, newSpinner SpinnerFunc, continueSessionID string, useLast bool, attachments ...message.Attachment) (string, error) {
 	slog.Info("Running in non-interactive mode")
 
-	// Re-initialize the coder agent without interactive-only tools.
-	if err := app.InitCoderAgentNonInteractive(ctx); err != nil {
+	// NOTE: A reload cannot switch the output writer mid-run.
+	policy := app.config.TranslationPolicy()
+	if err := app.initCoderAgent(ctx, false, &policy); err != nil {
 		return "", fmt.Errorf("failed to reinitialize agent for non-interactive mode: %w", err)
 	}
 
@@ -497,7 +499,7 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	app.ReportCurrentSession(sess.ID)
 
 	messageEvents := app.Messages.Subscribe(ctx)
-	if app.config.TranslationPolicy().Enabled {
+	if policy.Enabled {
 		tail, err := app.Messages.ListTail(ctx, sess.ID, 1)
 		if err != nil {
 			return "", err
@@ -887,40 +889,41 @@ func (app *App) ClientImageSupported() bool {
 }
 
 func (app *App) InitCoderAgent(ctx context.Context) error {
-	return app.initCoderAgent(ctx, true)
+	return app.initCoderAgent(ctx, true, nil)
 }
 
 // InitCoderAgentNonInteractive initializes the coder agent without
 // interactive-only tools (e.g. question).
 func (app *App) InitCoderAgentNonInteractive(ctx context.Context) error {
-	return app.initCoderAgent(ctx, false)
+	return app.initCoderAgent(ctx, false, nil)
 }
 
-func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
+func (app *App) initCoderAgent(ctx context.Context, interactive bool, runTranslation *config.TranslationPolicy) error {
 	coderAgentCfg := app.config.Config().Agents[config.AgentCoder]
 	if coderAgentCfg.ID == "" {
 		return fmt.Errorf("coder agent configuration is missing")
 	}
 	coord, err := agent.NewCoordinator(ctx, agent.CoordinatorOptions{
-		Config:       app.config,
-		Sessions:     app.Sessions,
-		Messages:     app.Messages,
-		Permissions:  app.Permissions,
-		Questions:    app.Questions,
-		History:      app.History,
-		FileTracker:  app.FileTracker,
-		FileLocks:    app.fileLocks,
-		LSPManager:   app.LSPManager,
-		MCPClients:   app.MCPClients,
-		Notify:       app.agentNotifications,
-		RunComplete:  app.runCompletions,
-		Skills:       app.Skills,
-		Images:       app.Images,
-		Maskings:     app.maskings,
-		ImageSupport: app.ClientImageSupported,
-		Reload:       app.reloadForTool,
-		Interactive:  interactive,
-		InSandbox:    func() bool { return app.Sandbox.IsInSandbox() },
+		Config:         app.config,
+		Sessions:       app.Sessions,
+		Messages:       app.Messages,
+		Permissions:    app.Permissions,
+		Questions:      app.Questions,
+		History:        app.History,
+		FileTracker:    app.FileTracker,
+		FileLocks:      app.fileLocks,
+		LSPManager:     app.LSPManager,
+		MCPClients:     app.MCPClients,
+		Notify:         app.agentNotifications,
+		RunComplete:    app.runCompletions,
+		Skills:         app.Skills,
+		Images:         app.Images,
+		Maskings:       app.maskings,
+		ImageSupport:   app.ClientImageSupported,
+		Reload:         app.reloadForTool,
+		Interactive:    interactive,
+		RunTranslation: runTranslation,
+		InSandbox:      func() bool { return app.Sandbox.IsInSandbox() },
 
 		NoBranchAgents: app.config.Overrides().NoBranchAgents,
 	})

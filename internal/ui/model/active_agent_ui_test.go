@@ -7,6 +7,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/permission"
@@ -14,8 +17,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 	"github.com/NaturalSelect/angela/internal/workspace"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 // recordedEdit is one AgentEditActive call.
@@ -349,11 +350,6 @@ func TestCycleVariantWorksBeforeSession(t *testing.T) {
 	require.Equal(t, config.VariantStack{"low"}, *edits[0].edit.Variant, "cycling from the baseline lands on the first preset")
 }
 
-// TestReAuthArrivingBeforeTheProbeIsNotDropped pins B3: a provider
-// publishes "re-authenticate" exactly once, and the agent probe that
-// seeds the dialog runs off-thread. A notification landing inside that
-// window used to be discarded, leaving the turn blocked behind a
-// dialog that never opened and no way to recover but restarting.
 func TestReAuthArrivingBeforeTheProbeIsNotDropped(t *testing.T) {
 	pinTTLs(t)
 
@@ -370,59 +366,51 @@ func TestReAuthArrivingBeforeTheProbeIsNotDropped(t *testing.T) {
 	m := newBusyUIWithWorkspace(ws)
 	warmCaches(m, false)
 
-	// The user opens another session; its probe has not landed yet, so
-	// there is no model to return the user to after re-auth.
 	m.session = &session.Session{ID: "s2"}
 	require.Nil(t, m.activeAgent(), "precondition: the agent is still unknown")
 
-	cmd := m.handleReAuthenticate("mock")
-	require.False(t, m.dialog.ContainsDialog(dialog.APIKeyInputID),
-		"nothing can be seeded before the session's model is known")
-	require.Equal(t, "mock", m.pendingReAuth, "the request must be held, not dropped")
-
-	runCmds(m, cmd)
-
-	require.True(t, m.dialog.ContainsDialog(dialog.APIKeyInputID),
-		"once the probe lands the held re-auth must open its dialog")
-	require.Empty(t, m.pendingReAuth, "a delivered request must not fire again")
+	m.handleReAuthenticate("mock")
+	require.True(t, m.dialog.ContainsDialog(dialog.APIKeyInputID))
 
 	ws.EXPECT().SetProviderAPIKey(config.ScopeGlobal, "mock", gomock.Any()).Return(nil)
 	auth := m.dialog.Dialog(dialog.APIKeyInputID)
 	auth.HandleMsg(dialog.ActionChangeAPIKeyState{State: dialog.APIKeyInputStateVerified})
-	pick, ok := auth.HandleMsg(keyMsg("enter")).(dialog.ActionSelectModel)
-	require.True(t, ok)
-	require.Equal(t, active.ModelCfg, pick.Model)
-	require.Equal(t, config.SlotMain, pick.ModelType)
+	m.dialog = dialog.NewOverlay(auth)
+	runCmds(m, m.handleDialogMsg(keyMsg("enter")))
+	require.False(t, m.dialog.ContainsDialog(dialog.APIKeyInputID))
+	require.Equal(t, active.ModelCfg, m.activeAgent().ModelCfg)
 }
 
-// TestReAuthWaitsRatherThanGuessingAModel pins the other half: a probe
-// that lands without resolving an agent is not an answer, so the held
-// request keeps waiting instead of opening a dialog seeded with a zero
-// model that re-auth would then try to return the session to.
-func TestReAuthWaitsRatherThanGuessingAModel(t *testing.T) {
+func TestReAuthPreservesBranchInheritance(t *testing.T) {
 	pinTTLs(t)
-
-	providers := csync.NewMap[string, config.ProviderConfig]()
-	providers.Set("mock", config.ProviderConfig{ID: "mock", Name: "Mock", Type: catwalk.TypeOpenAI})
-
-	ctrl := gomock.NewController(t)
-	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().Config().Return(&config.Config{Providers: providers}).AnyTimes()
+	provider := string(catwalk.InferenceProviderCopilot)
+	cfg := &config.Config{
+		Providers: csync.NewMap[string, config.ProviderConfig](),
+		Agents:    map[string]config.Agent{config.AgentPlan: {ID: config.AgentPlan, Mode: config.AgentModeBranch}},
+	}
+	cfg.Providers.Set(provider, config.ProviderConfig{ID: provider, Name: "Copilot"})
+	branch := func(model string) workspace.ActiveAgent {
+		parent := config.ActiveAgent{Model: config.SelectedModel{Provider: provider, Model: model}}
+		child, ok := cfg.InstantiateLayered(config.AgentPlan, config.ModelSelection{Inherited: true}, nil, parent)
+		require.True(t, ok)
+		return workspace.ActiveAgent{AgentID: child.Agent.ID, ModelCfg: child.Model, SessionModel: child.SessionModel}
+	}
+	active := branch("first")
+	ws := NewMockWorkspace(gomock.NewController(t))
+	ws.EXPECT().Config().Return(cfg).AnyTimes()
 	ws.EXPECT().WorkingDir().Return("").AnyTimes()
-	ws.EXPECT().AgentIsReady().Return(true).AnyTimes()
-	ws.EXPECT().AgentIsBusy().Return(false).AnyTimes()
-	ws.EXPECT().AgentIsSessionBusy(gomock.Any()).Return(false).AnyTimes()
-	ws.EXPECT().AgentSessionStatus(gomock.Any()).Return(false, 0).AnyTimes()
-	ws.EXPECT().PermissionMode().Return(permission.ModeManual).AnyTimes()
-	ws.EXPECT().AgentActive(gomock.Any(), gomock.Any()).
-		Return(workspace.ActiveAgent{}, errors.New("probe failed")).AnyTimes()
-
+	stubBusyProbe(ws, true, false, permission.ModeManual, &active)
 	m := newBusyUIWithWorkspace(ws)
 	warmCaches(m, false)
-	m.session = &session.Session{ID: "s2"}
-
-	runCmds(m, m.handleReAuthenticate("mock"))
-
-	require.False(t, m.dialog.ContainsDialog(dialog.APIKeyInputID))
-	require.Equal(t, "mock", m.pendingReAuth, "an undecidable request re-arms for the next probe")
+	m.agentActive = active
+	m.handleReAuthenticate(provider)
+	auth := m.dialog.Dialog(dialog.OAuthID).(*dialog.OAuth)
+	auth.State = dialog.OAuthStateSuccess
+	m.dialog = dialog.NewOverlay(auth)
+	runCmds(m, m.handleDialogMsg(keyMsg("enter")))
+	require.False(t, m.dialog.ContainsDialog(dialog.OAuthID))
+	require.True(t, m.activeAgent().SessionModel.Inherited)
+	active = branch("second")
+	runCmds(m, m.dispatchBusyRefresh())
+	require.Equal(t, "second", m.activeAgent().ModelCfg.Model)
 }

@@ -34,6 +34,8 @@ func (s ModelSelection) String() string {
 		return "inherited"
 	case s.NamesModel():
 		return s.Provider + "/" + s.Model
+	case s.Slot == "inherited":
+		return "slot:inherited"
 	case s.Slot != "":
 		return s.Slot.String()
 	default:

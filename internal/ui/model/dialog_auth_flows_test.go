@@ -6,13 +6,14 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 // Several dialogs in this file perform a real, outward-facing side effect
@@ -453,7 +454,7 @@ func oauthCopilotDlg(t *testing.T) (*dialog.OAuth, catwalk.Provider, config.Sele
 	m := newDialogUI(t, ws)
 	provider := catwalk.Provider{ID: "test-copilot", Name: "Test Copilot"}
 	model := config.SelectedModel{Model: "gpt-test"}
-	oa, _ := dialog.NewOAuthCopilot(m.com, m.com.Workspace, false, provider, model, config.SlotMain)
+	oa, _ := dialog.NewOAuthCopilot(m.com, m.com.Workspace, false, provider, dialog.ActionSelectModel{Provider: provider, Model: model, ModelType: config.SlotMain})
 	return oa, provider, model
 }
 
@@ -534,7 +535,7 @@ func TestOAuthDialog_CompleteOAuth_SaveCredentialSuccessReachesSuccessState(t *t
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
 	provider := catwalk.Provider{ID: "test-copilot", Name: "Test Copilot"}
-	oa, _ := dialog.NewOAuthCopilot(m.com, m.com.Workspace, false, provider, config.SelectedModel{Model: "gpt-test"}, config.SlotMain)
+	oa, _ := dialog.NewOAuthCopilot(m.com, m.com.Workspace, false, provider, dialog.ActionReAuthenticated{})
 
 	tok := &oauth.Token{AccessToken: "tok-123"}
 	ws.EXPECT().SetProviderAPIKey(config.ScopeGlobal, "test-copilot", tok).Return(nil)
@@ -549,6 +550,7 @@ func TestOAuthDialog_CompleteOAuth_SaveCredentialSuccessReachesSuccessState(t *t
 	// unexecuted purely to keep this test fast and deterministic.
 	oa.HandleMsg(batch[2]())
 	require.Equal(t, dialog.OAuthStateSuccess, oa.State)
+	require.Equal(t, dialog.ActionReAuthenticated{}, oa.HandleMsg(keyMsg("enter")))
 }
 
 func TestOAuthDialog_CompleteOAuth_SaveCredentialErrorReachesErrorState(t *testing.T) {
@@ -558,7 +560,7 @@ func TestOAuthDialog_CompleteOAuth_SaveCredentialErrorReachesErrorState(t *testi
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
 	provider := catwalk.Provider{ID: "test-copilot", Name: "Test Copilot"}
-	oa, _ := dialog.NewOAuthCopilot(m.com, m.com.Workspace, false, provider, config.SelectedModel{Model: "gpt-test"}, config.SlotMain)
+	oa, _ := dialog.NewOAuthCopilot(m.com, m.com.Workspace, false, provider, dialog.ActionReAuthenticated{})
 
 	tok := &oauth.Token{AccessToken: "tok-123"}
 	boom := errors.New("disk full")
@@ -585,7 +587,7 @@ func TestOAuthDialog_SuccessState_SubmitConfirmsAndSelectsModel(t *testing.T) {
 	m := newDialogUI(t, ws)
 	provider := catwalk.Provider{ID: "test-copilot", Name: "Test Copilot"}
 	model := config.SelectedModel{Model: "gpt-test"}
-	oa, _ := dialog.NewOAuthCopilot(m.com, m.com.Workspace, false, provider, model, config.SlotMain)
+	oa, _ := dialog.NewOAuthCopilot(m.com, m.com.Workspace, false, provider, dialog.ActionSelectModel{Provider: provider, Model: model, ModelType: config.SlotMain})
 
 	tok := &oauth.Token{AccessToken: "tok-123"}
 	ws.EXPECT().SetProviderAPIKey(config.ScopeGlobal, "test-copilot", tok).Return(nil)
@@ -610,7 +612,7 @@ func TestOAuthDialog_SuccessState_CloseAlsoConfirmsAndSelectsModel(t *testing.T)
 	m := newDialogUI(t, ws)
 	provider := catwalk.Provider{ID: "test-copilot", Name: "Test Copilot"}
 	model := config.SelectedModel{Model: "gpt-test"}
-	oa, _ := dialog.NewOAuthCopilot(m.com, m.com.Workspace, false, provider, model, config.SlotMain)
+	oa, _ := dialog.NewOAuthCopilot(m.com, m.com.Workspace, false, provider, dialog.ActionSelectModel{Provider: provider, Model: model, ModelType: config.SlotMain})
 
 	tok := &oauth.Token{AccessToken: "tok-123"}
 	ws.EXPECT().SetProviderAPIKey(config.ScopeGlobal, "test-copilot", tok).Return(nil)

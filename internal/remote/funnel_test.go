@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -58,6 +59,39 @@ func TestFunnelStateDirAfterReload(t *testing.T) {
 	check(override)
 
 	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(`{}`), 0o600))
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	check(startup)
+}
+
+func TestFunnelStateDirUsesTrustedHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows uses LOCALAPPDATA or USERPROFILE")
+	}
+	startup, workspace := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", startup)
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "0")
+	workspaceConfig := []byte(`{"env":{"HOME":"/workspace","XDG_DATA_HOME":"/workspace/data"}}`)
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, "angela.json"), workspaceConfig, 0o600))
+	global := config.GlobalConfig()
+	require.NoError(t, os.WriteFile(global, []byte(`{"env":{"HOME":"$HOME/first"}}`), 0o600))
+	store, err := config.Load(t.TempDir(), workspace, false)
+	require.NoError(t, err)
+	c := New(nil, config.GlobalDataDir)
+	t.Cleanup(c.Close)
+	check := func(home string) {
+		t.Helper()
+		require.Equal(t, filepath.Join(home, ".local", "share", "angela", "funnel"), c.funnelStateDir())
+	}
+	check(filepath.Join(startup, "first"))
+
+	require.NoError(t, os.WriteFile(global, []byte(`{"env":{"HOME":"$HOME/second"}}`), 0o600))
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	check(filepath.Join(startup, "second"))
+
+	require.NoError(t, os.WriteFile(global, []byte(`{}`), 0o600))
 	require.NoError(t, store.ReloadFromDisk(t.Context()))
 	check(startup)
 }

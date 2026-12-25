@@ -97,12 +97,6 @@ type workspaceProbes struct {
 	// against the current session and shows nothing on a mismatch
 	// instead of the previous session's agent.
 	agentActiveSession string
-	// pendingReAuth holds the provider from a re-authentication
-	// notification that arrived while the session's agent was still
-	// unknown. The notification is published once and never retried,
-	// so without this the turn would sit blocked behind an auth
-	// dialog that never opened.
-	pendingReAuth string
 	// busyFetchGen is bumped by every busy/permission state transition;
 	// like promptQueueGen it lets a stale in-flight probe result be
 	// discarded and re-fetched instead of clobbering newer state.
@@ -331,9 +325,6 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 		if cmd := m.chat.StartAnimations(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
-	}
-	if cmd := m.drainPendingReAuth(); cmd != nil {
-		cmds = append(cmds, cmd)
 	}
 	return cmds
 }

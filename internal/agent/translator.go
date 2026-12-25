@@ -34,9 +34,16 @@ type translator struct {
 	modelFor   func(context.Context, string, config.TranslationPolicy) (translationCall, error)
 }
 
+func (c *coordinator) translationPolicy() config.TranslationPolicy {
+	if c.runTranslation != nil {
+		return *c.runTranslation
+	}
+	return c.cfg.TranslationPolicy()
+}
+
 // NOTE: Freeze the language pair, but resolve masking per model request.
 func (c *coordinator) newTranslator() (translator, bool) {
-	policy := c.cfg.TranslationPolicy()
+	policy := c.translationPolicy()
 	return translator{
 		policy:     policy,
 		sessions:   c.sessions,

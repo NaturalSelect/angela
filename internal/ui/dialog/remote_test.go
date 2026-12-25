@@ -134,6 +134,41 @@ func TestRemoteLocalSharing(t *testing.T) {
 	require.Empty(t, d.current.QR)
 }
 
+func TestRemoteWaitingShortcuts(t *testing.T) {
+	t.Parallel()
+	d := NewRemote(common.DefaultCommon(nil))
+	press := func(code rune) Action { return d.HandleMsg(tea.KeyPressMsg{Code: code}) }
+	checkInactive := func() {
+		t.Helper()
+		require.Empty(t, d.progress.URL)
+		require.Empty(t, d.ShortHelp())
+		require.Nil(t, press(tea.KeyEnter))
+		require.Nil(t, press('c'))
+		require.Nil(t, press(tea.KeyEsc))
+	}
+
+	d.Apply(RemoteChanged{Link: "local-only", Mode: remote.Local})
+	d.change(false)
+	checkInactive()
+	d.Apply(RemoteChanged{})
+
+	d.change(true)
+	require.Equal(t, map[string]string{"esc": "cancel"}, helpDescs(d.ShortHelp()))
+	require.Nil(t, press(tea.KeyEnter))
+	require.Nil(t, press('c'))
+
+	login := remote.Progress{URL: "https://login.tailscale.com/a/test"}
+	d.ShowProgress(login)
+	require.Equal(t, map[string]string{
+		"enter": "open url", "c": "copy url", "esc": "cancel",
+	}, helpDescs(d.ShortHelp()))
+	require.IsType(t, ActionCmd{}, press(tea.KeyEnter))
+	require.IsType(t, ActionCmd{}, press('c'))
+	require.IsType(t, ActionCmd{}, press(tea.KeyEsc))
+	d.ShowProgress(login)
+	checkInactive()
+}
+
 func TestRemoteCancelDiscardsLateStartup(t *testing.T) {
 	t.Parallel()
 	for _, order := range []string{"start first", "stop first"} {

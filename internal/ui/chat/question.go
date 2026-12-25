@@ -98,10 +98,11 @@ func (q *QuestionToolRenderContext) RenderTool(sty *styles.Styles, width int, op
 		return header
 	}
 
-	if display == "" {
+	translated := display != ""
+	if !translated {
 		display = opts.Result.Content
 	}
-	body := formatQuestionAnswers(sty, display, cappedWidth-toolBodyLeftPaddingTotal)
+	body := formatQuestionAnswers(sty, display, cappedWidth-toolBodyLeftPaddingTotal, translated)
 	if body == "" {
 		return header
 	}
@@ -201,7 +202,7 @@ func parseQuestionBlocks(content string) []questionBlock {
 
 // formatQuestionAnswers parses the tool result and formats answers with
 // styling for display in the chat body.
-func formatQuestionAnswers(sty *styles.Styles, content string, width int) string {
+func formatQuestionAnswers(sty *styles.Styles, content string, width int, translated bool) string {
 	if content == "" {
 		return ""
 	}
@@ -214,7 +215,7 @@ func formatQuestionAnswers(sty *styles.Styles, content string, width int) string
 	var lines []string
 	for _, b := range blocks {
 		icon := sty.Tool.IconSuccess.Render()
-		answer := styleAnswer(sty, b.answer)
+		answer := styleAnswer(sty, b.answer, translated)
 
 		// Show question text in subtle style, answer on same line.
 		qText := sty.Tool.TodoStatusNote.Render(b.question)
@@ -233,10 +234,9 @@ func formatQuestionAnswers(sty *styles.Styles, content string, width int) string
 }
 
 // styleAnswer extracts the meaningful part of an answer string and styles it.
-// styleAnswer extracts the meaningful part of an answer string and styles it.
 // An answer may span multiple lines (e.g. multi-choice selections plus a
 // custom fill-in), so each line is styled independently and rejoined.
-func styleAnswer(sty *styles.Styles, answer string) string {
+func styleAnswer(sty *styles.Styles, answer string, translated bool) string {
 	answer = strings.TrimSpace(answer)
 	lines := strings.Split(answer, "\n")
 	styled := make([]string, 0, len(lines))
@@ -245,13 +245,13 @@ func styleAnswer(sty *styles.Styles, answer string) string {
 		if line == "" {
 			continue
 		}
-		styled = append(styled, styleAnswerLine(sty, line))
+		styled = append(styled, styleAnswerLine(sty, line, translated))
 	}
 	return strings.Join(styled, sty.Tool.TodoStatusNote.Render(", "))
 }
 
 // styleAnswerLine styles a single answer line.
-func styleAnswerLine(sty *styles.Styles, answer string) string {
+func styleAnswerLine(sty *styles.Styles, answer string, translated bool) string {
 	switch {
 	case answer == "User answered: yes":
 		return sty.Tool.TodoCompletedIcon.Render("Yes")
@@ -259,8 +259,12 @@ func styleAnswerLine(sty *styles.Styles, answer string) string {
 		return sty.Tool.StateCancelled.Render("No")
 	case strings.HasPrefix(answer, "User selected:"):
 		selected := strings.TrimPrefix(answer, "User selected: ")
-		selected = strings.Trim(selected, "[]\"")
-		selected = strings.ReplaceAll(selected, "\",\"", ", ")
+		if !translated {
+			var ids []string
+			if json.Unmarshal([]byte(selected), &ids) == nil {
+				selected = strings.Join(ids, ", ")
+			}
+		}
 		return sty.Tool.ParamMain.Render(selected)
 	case strings.HasPrefix(answer, "User provided:"):
 		text := strings.TrimPrefix(answer, "User provided: ")

@@ -77,7 +77,10 @@ func TestConfigValidateCmd_UnknownAgentField(t *testing.T) {
 	isolateSessionEnv(t)
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
-	writeConfigFile(t, cwd, `{"agents":{"explore":{"allowed_tool":["Bash"]}}}`)
+	writeConfigFile(t, cwd, `{
+		"slots": {"spare-slot": {"provider": "mock", "model": "spare"}},
+		"agents": {"explore": {"allowed_tool": ["Bash"]}}
+	}`)
 
 	cmd := newConfigTestCmd(t, cwd, t.TempDir())
 	getOutput := swapStdoutPipe(t)
@@ -88,6 +91,7 @@ func TestConfigValidateCmd_UnknownAgentField(t *testing.T) {
 	out := getOutput()
 	require.Contains(t, out, "warning:")
 	require.Contains(t, out, "Ignoring agent with unrecognized configuration")
+	require.NotContains(t, out, "spare-slot")
 }
 
 // TestConfigValidateCmd_InvalidHookMatcher covers a hard-error path

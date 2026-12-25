@@ -163,6 +163,7 @@ jobs:
             '
             def mkmodel($id): {
               id: $id,
+              context_window: 300000,
               max_tokens: 64000,
               can_reason: true,
               reasoning_levels: ["low", "medium", "high","xhigh", "max"],
@@ -195,6 +196,7 @@ jobs:
                 allowed_tools: ["bash", "view", "ls", "grep", "glob", "agent"]
               },
               options: {
+                compaction: { auto: true },
                 disabled_tools: [
                   "write", "edit", "multiedit",
                   "lsp_rename", "lsp_replace_symbol",
@@ -211,6 +213,9 @@ jobs:
               elif $use_responses == "false" then .providers.review.use_responses = false
               else error("ANGELA_REVIEW_USE_RESPONSES must be true or false")
               end
+            | if $use_responses == "true" or ($use_responses == "" and $type == "openai") then
+                .providers.review.continuation = "websocket"
+              else . end
             ' > "${RUNNER_TEMP}/angela-config/angela.json"
           echo "ANGELA_GLOBAL_CONFIG=${RUNNER_TEMP}/angela-config" >> "$GITHUB_ENV"
 

@@ -317,6 +317,7 @@ func (d *Remote) cancel() Action {
 		if d.startCancel != nil {
 			d.startCancel()
 			d.startCancel = nil
+			d.progress = remote.Progress{}
 			// NOTE: Esc may precede delivery of a successful Start.
 			d.cancelWait = 2
 			controller := d.com.Remote
@@ -354,18 +355,19 @@ func (d *Remote) HandleMsg(msg tea.Msg) Action {
 			d.spinner, cmd = d.spinner.Update(tick)
 			return ActionCmd{Cmd: cmd}
 		}
-		if k, ok := msg.(tea.KeyPressMsg); ok {
+		k, ok := msg.(tea.KeyPressMsg)
+		if !ok || d.startCancel == nil {
+			return nil
+		}
+		if key.Matches(k, CloseKey) {
+			return d.cancel()
+		}
+		if link := d.progress.URL; link != "" {
 			switch k.String() {
-			case "esc", "alt+esc":
-				return d.cancel()
 			case "enter":
-				if link := d.progress.URL; link != "" && d.cancelWait == 0 {
-					return ActionCmd{Cmd: openRemoteLoginURL(link, browser.OpenURL)}
-				}
+				return ActionCmd{Cmd: openRemoteLoginURL(link, browser.OpenURL)}
 			case "c":
-				if d.progress.URL != "" {
-					return ActionCmd{Cmd: common.CopyToClipboard(d.progress.URL, "URL copied")}
-				}
+				return ActionCmd{Cmd: common.CopyToClipboard(link, "URL copied")}
 			}
 		}
 		return nil
@@ -410,9 +412,18 @@ func (d *Remote) HandleMsg(msg tea.Msg) Action {
 func (d *Remote) ShortHelp() []key.Binding {
 	switch d.stage {
 	case remoteStageWaiting:
+		if d.startCancel == nil {
+			return nil
+		}
+		cancel := CloseKey
+		cancel.SetHelp("esc", "cancel")
+		if d.progress.URL == "" {
+			return []key.Binding{cancel}
+		}
 		return []key.Binding{
 			key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "open url")),
-			key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "copy url")), CloseKey,
+			key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "copy url")),
+			cancel,
 		}
 	default:
 		return []key.Binding{

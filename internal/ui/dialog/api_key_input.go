@@ -13,12 +13,13 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/exp/charmtone"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/NaturalSelect/angela/internal/ui/util"
-	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/exp/charmtone"
 )
 
 type APIKeyInputState int
@@ -60,8 +61,7 @@ type APIKeyInput struct {
 	isOnboarding bool
 
 	provider  catwalk.Provider
-	model     config.SelectedModel
-	modelType config.SlotName
+	onSuccess Action
 
 	frame   *Frame
 	metrics FrameMetrics
@@ -88,8 +88,7 @@ func NewAPIKeyInput(
 	store APIKeyStore,
 	isOnboarding bool,
 	provider catwalk.Provider,
-	model config.SelectedModel,
-	modelType config.SlotName,
+	onSuccess Action,
 ) (*APIKeyInput, tea.Cmd) {
 	t := com.Styles
 
@@ -98,8 +97,7 @@ func NewAPIKeyInput(
 	m.store = store
 	m.isOnboarding = isOnboarding
 	m.provider = provider
-	m.model = model
-	m.modelType = modelType
+	m.onSuccess = onSuccess
 	m.frame = NewFrame(t, FrameSpec{MaxWidth: 60})
 
 	m.inputs = make([]textinput.Model, apiKeyFieldCount)
@@ -488,9 +486,5 @@ func (m *APIKeyInput) saveKeyAndContinue() Action {
 		return ActionCmd{util.ReportError(err)}
 	}
 
-	return ActionSelectModel{
-		Provider:  m.provider,
-		Model:     m.model,
-		ModelType: m.modelType,
-	}
+	return m.onSuccess
 }

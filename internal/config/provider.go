@@ -15,9 +15,10 @@ import (
 
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/catwalk/pkg/embedded"
+	"github.com/charmbracelet/x/etag"
+
 	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/home"
-	"github.com/charmbracelet/x/etag"
 )
 
 type syncer[T any] interface {
@@ -56,7 +57,8 @@ func GlobalDataDir() string {
 		return filepath.Join(localAppData, appName)
 	}
 
-	return filepath.Join(home.Dir(), ".local", "share", appName)
+	// NOTE: Trusted config can override HOME after home.Dir was cached.
+	return filepath.Join(cmp.Or(os.Getenv("HOME"), home.Dir()), ".local", "share", appName)
 }
 
 // UpdateProviders updates the Catwalk providers list from a specified source.

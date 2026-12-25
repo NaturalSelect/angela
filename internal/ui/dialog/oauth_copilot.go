@@ -7,7 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
-	"github.com/NaturalSelect/angela/internal/config"
+
 	"github.com/NaturalSelect/angela/internal/oauth/copilot"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 )
@@ -17,10 +17,9 @@ func NewOAuthCopilot(
 	store OAuthTokenStore,
 	isOnboarding bool,
 	provider catwalk.Provider,
-	model config.SelectedModel,
-	modelType config.SlotName,
+	onSuccess Action,
 ) (*OAuth, tea.Cmd) {
-	return newOAuth(com, store, isOnboarding, provider, model, modelType, &OAuthCopilot{})
+	return newOAuth(com, store, isOnboarding, provider, onSuccess, &OAuthCopilot{})
 }
 
 type OAuthCopilot struct {

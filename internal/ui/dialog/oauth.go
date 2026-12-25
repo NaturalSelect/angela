@@ -11,12 +11,13 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/pkg/browser"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/util"
-	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/pkg/browser"
 )
 
 type OAuthProvider interface {
@@ -52,8 +53,7 @@ type OAuth struct {
 	isOnboarding bool
 
 	provider      catwalk.Provider
-	model         config.SelectedModel
-	modelType     config.SlotName
+	onSuccess     Action
 	oAuthProvider OAuthProvider
 
 	State OAuthState
@@ -86,8 +86,7 @@ func newOAuth(
 	store OAuthTokenStore,
 	isOnboarding bool,
 	provider catwalk.Provider,
-	model config.SelectedModel,
-	modelType config.SlotName,
+	onSuccess Action,
 	oAuthProvider OAuthProvider,
 ) (*OAuth, tea.Cmd) {
 	t := com.Styles
@@ -97,8 +96,7 @@ func newOAuth(
 	m.store = store
 	m.isOnboarding = isOnboarding
 	m.provider = provider
-	m.model = model
-	m.modelType = modelType
+	m.onSuccess = onSuccess
 	m.oAuthProvider = oAuthProvider
 	m.frame = NewFrame(t, FrameSpec{
 		MaxWidth: 60,
@@ -162,7 +160,7 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, m.keyMap.Submit):
 			switch m.State {
 			case OAuthStateSuccess:
-				return m.confirmAndSelectModel()
+				return m.onSuccess
 
 			case OAuthStateSaving:
 				// Save in progress; ignore submits until it finishes.
@@ -176,7 +174,7 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, m.keyMap.Close):
 			switch m.State {
 			case OAuthStateSuccess:
-				return m.confirmAndSelectModel()
+				return m.onSuccess
 
 			case OAuthStateSaving:
 				// Save in progress; ignore submits until it finishes.
@@ -217,9 +215,6 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 		return ActionCmd{cmd}
 
 	case oauthSaveDoneMsg:
-		// Credential saved and models fetched. Present the confirmation
-		// screen; the actual model selection happens when the user
-		// acknowledges it (fast, since the work is already done).
 		m.State = OAuthStateSuccess
 		return nil
 
@@ -233,8 +228,7 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 }
 
 // oauthSaveDoneMsg is emitted by the background save command once the
-// credential has been persisted and models fetched. The model-selection
-// details are read from the dialog's own fields when the user confirms.
+// credential has been persisted and models fetched.
 type oauthSaveDoneMsg struct{}
 
 // oauthSaveErrMsg is emitted by the background save command when persisting
@@ -465,16 +459,5 @@ func (m *OAuth) saveCredential() tea.Cmd {
 			return oauthSaveErrMsg{err: fmt.Errorf("failed to save API key: %w", err)}
 		}
 		return oauthSaveDoneMsg{}
-	}
-}
-
-// confirmAndSelectModel is invoked when the user acknowledges the success
-// screen. The credential is already saved, so this only resumes model
-// selection, which closes the dialog.
-func (m *OAuth) confirmAndSelectModel() Action {
-	return ActionSelectModel{
-		Provider:  m.provider,
-		Model:     m.model,
-		ModelType: m.modelType,
 	}
 }

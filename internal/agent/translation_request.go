@@ -42,6 +42,13 @@ func (tr translator) prepareTranslation(ctx context.Context, req translationRequ
 	return call, err
 }
 
+func translationPromptData(policy config.TranslationPolicy) map[string]any {
+	return map[string]any{
+		"WorkingLanguage":       policy.WorkingLanguage,
+		"CommunicationLanguage": policy.CommunicationLanguage,
+	}
+}
+
 func (c *coordinator) translationModel(ctx context.Context, sessionID string, policy config.TranslationPolicy) (translationCall, error) {
 	host := c.instanceFor(ctx, sessionID)
 	factory := c.models()
@@ -53,10 +60,7 @@ func (c *coordinator) translationModel(ctx context.Context, sessionID string, po
 	if err := c.refreshTokenIfExpired(ctx, provider); err != nil {
 		return translationCall{}, err
 	}
-	model, system, err := factory.buildInternalAgent(ctx, active, prompt.WithExtra(map[string]any{
-		"WorkingLanguage":       policy.WorkingLanguage,
-		"CommunicationLanguage": policy.CommunicationLanguage,
-	}))
+	model, system, err := factory.buildInternalAgent(ctx, active, prompt.WithExtra(translationPromptData(policy)))
 	if err != nil {
 		return translationCall{}, err
 	}
@@ -167,7 +171,13 @@ func (tr translator) streamTranslation(ctx context.Context, req translationReque
 	if err := checkTranslationFinish(resp.Response.FinishReason, false); err != nil {
 		return "", err
 	}
-	translation := strings.TrimSpace(resp.Response.Content.Text())
+	var translated strings.Builder
+	for _, part := range resp.Response.Content {
+		if block, ok := fantasy.AsContentType[fantasy.TextContent](part); ok {
+			translated.WriteString(block.Text)
+		}
+	}
+	translation := strings.TrimSpace(translated.String())
 	if translation == "" {
 		return "", errors.New("translation returned an empty message")
 	}

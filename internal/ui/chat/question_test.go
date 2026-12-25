@@ -1,14 +1,16 @@
 package chat
 
 import (
+	"encoding/json"
 	"testing"
+
+	"github.com/charmbracelet/x/ansi"
+	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/stretchr/testify/require"
 )
 
 // -----------------------------------------------------------------------------
@@ -29,6 +31,24 @@ func TestQuestionToolTranslationAndCopy(t *testing.T) {
 	item.SetShowTranslation(false)
 	require.Contains(t, item.formatToolForCopy(), "reason")
 	require.NotContains(t, ansi.Strip(item.Render(100)), "为什么？")
+}
+
+func TestQuestionToolTranslatedChoiceLabels(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	call := message.ToolCall{ID: "q", Name: toolnames.Question, Input: `{"questions":[{"type":"multi_choice","question":"Which?"}]}`, Finished: true}
+	for _, label := range []string{"[]", "Use [default]", `"quoted"`, "A, B", `["one","two"]`} {
+		display := "Q1: 哪一个？\nUser selected: " + label
+		metadata, err := json.Marshal(tools.QuestionResponseMetadata{Display: display})
+		require.NoError(t, err)
+		result := &message.ToolResult{ToolCallID: "q", Content: "Q1: Which?\nUser selected: [\"a\",\"b\"]", Metadata: string(metadata)}
+		item := NewQuestionToolMessageItem(&sty, call, result, false).(*QuestionToolMessageItem)
+		item.SetShowTranslation(true)
+		require.Contains(t, ansi.Strip(item.Render(100)), label)
+		require.Equal(t, display, item.formatToolForCopy())
+		item.SetShowTranslation(false)
+		require.Contains(t, ansi.Strip(item.Render(100)), "a, b")
+	}
 }
 
 func TestQuestionToolPending(t *testing.T) {
@@ -216,7 +236,7 @@ func TestFormatQuestionAnswersEmpty(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
 
-	require.Empty(t, formatQuestionAnswers(&sty, "", 80))
+	require.Empty(t, formatQuestionAnswers(&sty, "", 80, false))
 }
 
 func TestStyleAnswerLineVariants(t *testing.T) {
@@ -239,7 +259,7 @@ func TestStyleAnswerLineVariants(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			out := ansi.Strip(styleAnswerLine(&sty, tt.answer))
+			out := ansi.Strip(styleAnswerLine(&sty, tt.answer, false))
 			require.Equal(t, tt.expected, out)
 		})
 	}
@@ -249,7 +269,7 @@ func TestStyleAnswerJoinsMultipleLines(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
 
-	out := ansi.Strip(styleAnswer(&sty, "User selected: [\"a\"]\nUser provided: extra note"))
+	out := ansi.Strip(styleAnswer(&sty, "User selected: [\"a\"]\nUser provided: extra note", false))
 	require.Contains(t, out, "a")
 	require.Contains(t, out, "extra note")
 }

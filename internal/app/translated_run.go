@@ -28,10 +28,10 @@ func writeRunOutput(output io.Writer, text string) error {
 }
 
 type translatedRunOutput struct {
-	output, warnings              io.Writer
-	messages                      message.Service
-	sessionID, after, endID       string
-	lastID, lastText, lastWorking string
+	output, warnings        io.Writer
+	messages                message.Service
+	sessionID, after, endID string
+	lastText                string
 }
 
 // NOTE: Events can be dropped. The ordered transcript is authoritative.
@@ -75,7 +75,7 @@ func (o *translatedRunOutput) flush(ctx context.Context, through string, cancell
 				fmt.Fprintln(o.warnings, "Reply translation failed. Showing the original message.")
 			}
 			text := msg.DisplayText(!cancelled)
-			if o.lastID != "" && !strings.HasSuffix(o.lastText, "\n") {
+			if o.lastText != "" && !strings.HasSuffix(o.lastText, "\n") {
 				if err := writeRunOutput(o.output, "\n"); err != nil {
 					return err
 				}
@@ -83,7 +83,7 @@ func (o *translatedRunOutput) flush(ctx context.Context, through string, cancell
 			if err := writeRunOutput(o.output, text); err != nil {
 				return err
 			}
-			o.lastID, o.lastText, o.lastWorking = msg.ID, text, msg.Content().Text
+			o.lastText = text
 		}
 	}
 	return nil
@@ -163,11 +163,11 @@ func (o *translatedRunOutput) finish(ctx context.Context, result agent.RunResult
 	if err != nil {
 		return "", err
 	}
-	// NOTE: A tool-only last step can return the previous step's text.
-	if o.lastID != "" && (o.lastID == o.endID || final == o.lastWorking) {
+	// NOTE: Like Fantasy, flush keeps the last nonblank assistant step.
+	if o.lastText != "" {
 		return o.lastText, nil
 	}
-	if o.lastID == "" && final != "" {
+	if final != "" {
 		if err := writeRunOutput(o.output, final); err != nil {
 			return "", err
 		}

@@ -122,7 +122,18 @@ func NewModels(com *common.Common, pruner RecentModelPruner, isOnboarding bool, 
 	m := newModels(com, pruner, isOnboarding)
 	if active != nil {
 		m.currentModel = &active.ModelCfg
-		m.inherited = active.SessionModel.Inherited
+		cfg := com.Config()
+		agent := cfg.Agents[active.AgentID]
+		m.inherited = cfg.SelectionFor(agent, active.AgentPicks, active.SessionModel).Inherited
+		if m.inherited {
+			source := "agent"
+			if active.SessionModel.Inherited {
+				source = "session"
+			} else if active.AgentPicks[active.AgentID].Inherited {
+				source = "tree"
+			}
+			m.frame.SetTitle("Switch Model", fmt.Sprintf("%s: %s/%s", source, active.ModelCfg.Provider, active.ModelCfg.Model))
+		}
 	}
 	m.setProviderItems()
 	return m
@@ -288,6 +299,9 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 			if modelItem.inherited {
 				if key.Matches(msg, m.keyMap.Edit) {
 					return nil
+				}
+				if m.inherited && m.forAgent == "" {
+					return ActionClose{}
 				}
 				return ActionSelectInheritedModel{AgentID: m.forAgent}
 			}

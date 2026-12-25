@@ -116,7 +116,7 @@ func RenderBackgroundAgentNotice(n BackgroundAgentNotice) string {
 
 func writeBackgroundLaunchHeader(b *strings.Builder, agentID string) {
 	b.WriteString("Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.)\n")
-	fmt.Fprintf(b, "agentId: %s (internal ID - do not mention to user. Pass it as agent_id to %s to stop this agent.)\n", agentID, toolnames.AgentStop)
+	fmt.Fprintf(b, "agentId: %s\n", agentID)
 }
 
 // BackgroundAgentLaunchReceipt is the tool result of a background launch.
@@ -125,6 +125,7 @@ func writeBackgroundLaunchHeader(b *strings.Builder, agentID string) {
 func BackgroundAgentLaunchReceipt(agentID string) string {
 	var b strings.Builder
 	writeBackgroundLaunchHeader(&b, agentID)
+	fmt.Fprintf(&b, "To stop this agent, pass its ID as agent_id to %s.\n", toolnames.AgentStop)
 	b.WriteString("The agent is working in the background. You will be notified automatically when it completes. You know nothing about its results until that notification arrives — do not report, assume, or predict them; continue other work or respond to the user in the meantime.\n")
 	b.WriteString("Do not duplicate this agent's work — avoid working with the same files or topics it is using. If the user asks for progress, say the agent is still running; you'll get a completion notification.")
 	return b.String()
@@ -136,7 +137,7 @@ func BackgroundAgentLaunchReceipt(agentID string) string {
 func BackgroundBranchLaunchReceipt(agentID string) string {
 	var b strings.Builder
 	writeBackgroundLaunchHeader(&b, agentID)
-	b.WriteString("The branch is open for the user in the background. You will be notified automatically when they merge it or end it.\n")
+	b.WriteString("The branch is open for the user in the background. Only the user can merge or abandon it. You will be notified automatically when they do.\n")
 	b.WriteString("Do not decide what the branch was forked to settle in the meantime; continue independent work or respond to the user.")
 	return b.String()
 }

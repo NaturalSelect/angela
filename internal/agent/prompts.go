@@ -124,7 +124,7 @@ func describePrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
 }
 
 func translatePrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
-	return prompt.NewPrompt(config.AgentTranslate, string(translatePromptTmpl), opts...)
+	return prompt.NewPrompt(config.AgentTranslate, string(translatePromptTmpl), append(opts, prompt.WithExtraOnly())...)
 }
 
 // builtinPromptForAgent returns the built-in prompt for a known agent

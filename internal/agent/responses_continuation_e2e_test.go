@@ -18,10 +18,11 @@ import (
 	"charm.land/fantasy/providers/azure"
 	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openaicompat"
-	"github.com/NaturalSelect/angela/internal/agent/tools"
-	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/websocket"
+
+	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/config"
 )
 
 // fakeResponsesServer answers each streamed POST to the Responses endpoint
@@ -128,19 +129,27 @@ func responsesToolCallEvents(responseID, callID, name, arguments string) []strin
 }
 
 // responsesTextEvents is a complete streamed text response.
-func responsesTextEvents(responseID, text string) []string {
-	itemID := "msg_" + responseID
-	message := map[string]any{
-		"type": "message", "id": itemID, "role": "assistant", "status": "completed",
-		"content": []any{map[string]any{"type": "output_text", "text": text, "annotations": []any{}}},
+func responsesTextEvents(responseID string, texts ...string) []string {
+	events := []string{responsesCreatedEvent(responseID)}
+	var output []any
+	for i, text := range texts {
+		itemID := "msg_" + responseID
+		if i > 0 {
+			itemID += fmt.Sprintf("_%d", i)
+		}
+		message := map[string]any{
+			"type": "message", "id": itemID, "role": "assistant", "status": "completed",
+			"content": []any{map[string]any{"type": "output_text", "text": text, "annotations": []any{}}},
+		}
+		output = append(output, message)
+		events = append(
+			events,
+			responsesEventJSON(map[string]any{"type": "response.output_item.added", "output_index": i, "item": map[string]any{"type": "message", "id": itemID, "role": "assistant", "status": "in_progress", "content": []any{}}}),
+			responsesEventJSON(map[string]any{"type": "response.output_text.delta", "item_id": itemID, "output_index": i, "content_index": 0, "delta": text}),
+			responsesEventJSON(map[string]any{"type": "response.output_item.done", "output_index": i, "item": message}),
+		)
 	}
-	return []string{
-		responsesCreatedEvent(responseID),
-		responsesEventJSON(map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"type": "message", "id": itemID, "role": "assistant", "status": "in_progress", "content": []any{}}}),
-		responsesEventJSON(map[string]any{"type": "response.output_text.delta", "item_id": itemID, "output_index": 0, "content_index": 0, "delta": text}),
-		responsesEventJSON(map[string]any{"type": "response.output_item.done", "output_index": 0, "item": message}),
-		responsesEventJSON(map[string]any{"type": "response.completed", "response": responsesObject(responseID, []any{message})}),
-	}
+	return append(events, responsesEventJSON(map[string]any{"type": "response.completed", "response": responsesObject(responseID, output)}))
 }
 
 // runLookupTurn runs one session turn on languageModel with a lookup tool

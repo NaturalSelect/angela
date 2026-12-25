@@ -286,10 +286,11 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 
 	if !isConfigured() || msg.ReAuthenticate {
 		m.dialog.CloseDialog(dialog.ModelsID)
-		if cmd := m.openAuthenticationDialog(msg.Provider, msg.Model, msg.ModelType); cmd != nil {
-			cmds = append(cmds, cmd)
+		if msg.ReAuthenticate && !isOnboarding {
+			return m.openAuthenticationDialog(msg.Provider, dialog.ActionReAuthenticated{})
 		}
-		return tea.Batch(cmds...)
+		msg.ReAuthenticate = false
+		return m.openAuthenticationDialog(msg.Provider, msg)
 	}
 
 	// The onboarding pick is not final: its parameters, and for a
@@ -629,7 +630,7 @@ func (m *UI) clearAgentPicksCmd() tea.Cmd {
 	})
 }
 
-func (m *UI) openAuthenticationDialog(provider catwalk.Provider, model config.SelectedModel, modelType config.SlotName) tea.Cmd {
+func (m *UI) openAuthenticationDialog(provider catwalk.Provider, onSuccess dialog.Action) tea.Cmd {
 	var (
 		dlg dialog.Dialog
 		cmd tea.Cmd
@@ -639,9 +640,9 @@ func (m *UI) openAuthenticationDialog(provider catwalk.Provider, model config.Se
 
 	switch provider.ID {
 	case catwalk.InferenceProviderCopilot:
-		dlg, cmd = dialog.NewOAuthCopilot(m.com, m.com.Workspace, isOnboarding, provider, model, modelType)
+		dlg, cmd = dialog.NewOAuthCopilot(m.com, m.com.Workspace, isOnboarding, provider, onSuccess)
 	default:
-		dlg, cmd = dialog.NewAPIKeyInput(m.com, m.com.Workspace, isOnboarding, provider, model, modelType)
+		dlg, cmd = dialog.NewAPIKeyInput(m.com, m.com.Workspace, isOnboarding, provider, onSuccess)
 	}
 
 	if m.dialog.ContainsDialog(dlg.ID()) {

@@ -221,6 +221,12 @@ only appears when a prompt would show (yolo, auto-accept, allow rules and
 grants skip it). Disable it with `angela --no-vscode-diff` (root command
 only).
 
+For `Merge` with translation enabled, VS Code waits for the translated
+proposal and opens the original on failure. Answering in the terminal while
+translation is pending cancels it and skips the tab. Press `o` in the terminal
+to switch versions once the translation is ready. Approval always sends the
+original proposal. A denial reason is translated into the working language.
+
 ## Hiding vs. Restricting a Tool
 
 `permissions` governs whether a call is approved. To remove a tool from the

@@ -261,6 +261,12 @@ completed questions and side questions. Copy the visible text. When no second
 version exists, leave the original visible. Do not translate thinking or tool
 output. Show the active language pair in the editor footer only when it fits.
 
+In `Merge` approval, show the original proposal while translating and keep
+approval and denial available. Show the translation status beside the document
+name. Switch to the translation in place when ready and offer `o` to toggle
+versions without changing the proposal. While editing a denial reason, `o`
+inserts text. The tool result always shows the original proposal.
+
 ## 4. Unified interaction model
 
 Every collapsible component shares **one** expand/collapse mechanism — no

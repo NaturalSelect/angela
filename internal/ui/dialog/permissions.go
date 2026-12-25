@@ -13,6 +13,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/fsext"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/common"
@@ -22,6 +23,21 @@ import (
 
 // PermissionsID is the identifier for the permissions dialog.
 const PermissionsID = "permissions"
+
+type ProposalTranslatedMsg struct {
+	RequestID   string
+	Translation string
+	Err         error
+}
+
+type proposalView string
+
+const (
+	proposalTranslating       proposalView = "translating…"
+	proposalTranslated        proposalView = "translated"
+	proposalOriginal          proposalView = "original"
+	proposalTranslationFailed proposalView = "translation failed, showing original"
+)
 
 // PermissionAction represents the user's response to a permission request.
 type PermissionAction string
@@ -74,6 +90,9 @@ type Permissions struct {
 	viewportDirty bool // true when viewport content needs to be re-rendered
 	viewportWidth int
 
+	proposalView proposalView
+	translation  string
+
 	// Diff view state.
 	diffSplitMode        *bool // nil means use default based on width
 	defaultDiffSplitMode bool  // default split mode based on width
@@ -107,6 +126,7 @@ type permissionsKeyMap struct {
 	DenyWithReason   key.Binding
 	Close            key.Binding
 	ToggleDiffMode   key.Binding
+	ToggleLanguage   key.Binding
 	ToggleFullscreen key.Binding
 	ScrollUp         key.Binding
 	ScrollDown       key.Binding
@@ -154,6 +174,10 @@ func defaultPermissionsKeyMap() permissionsKeyMap {
 		ToggleDiffMode: key.NewBinding(
 			key.WithKeys("t"),
 			key.WithHelp("t", "toggle diff view"),
+		),
+		ToggleLanguage: key.NewBinding(
+			key.WithKeys("o"),
+			key.WithHelp("o", "show original"),
 		),
 		ToggleFullscreen: key.NewBinding(
 			key.WithKeys("f"),
@@ -270,6 +294,35 @@ func (p *Permissions) RequestID() string {
 	return p.permission.ID
 }
 
+func (p *Permissions) InitialCmd() tea.Cmd {
+	id, translate := p.RequestID(), p.permission.Translation
+	if translate == nil {
+		return nil
+	}
+	p.proposalView = proposalTranslating
+	return func() tea.Msg {
+		text, err := translate()
+		return ProposalTranslatedMsg{RequestID: id, Translation: text, Err: err}
+	}
+}
+
+func (p *Permissions) SetTranslation(msg ProposalTranslatedMsg) {
+	if msg.RequestID != p.RequestID() {
+		return
+	}
+	p.viewportDirty = true
+	if msg.Err != nil || msg.Translation == "" {
+		p.proposalView = proposalTranslationFailed
+		return
+	}
+	p.translation = msg.Translation
+	p.proposalView = proposalTranslated
+}
+
+func (p *Permissions) canToggleLanguage() bool {
+	return p.proposalView == proposalTranslated || p.proposalView == proposalOriginal
+}
+
 // HandleMsg implements [Dialog].
 func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 	if p.denyReasonMode {
@@ -306,6 +359,13 @@ func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 				p.diffSplitMode = &newMode
 				p.viewportDirty = true
 			}
+		case key.Matches(msg, p.keyMap.ToggleLanguage) && p.canToggleLanguage():
+			if p.proposalView == proposalTranslated {
+				p.proposalView = proposalOriginal
+			} else {
+				p.proposalView = proposalTranslated
+			}
+			p.viewportDirty = true
 		case key.Matches(msg, p.keyMap.ToggleFullscreen):
 			if p.wantsRoomyFrame() {
 				p.fullscreen = !p.fullscreen
@@ -780,7 +840,11 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 		// Named, not path-shortened: the proposal is held in memory and
 		// has no file behind it.
 		if params, ok := p.permission.Params.(tools.MergePermissionsParams); ok {
-			lines = append(lines, p.renderKeyValue("Document", params.Name, contentWidth))
+			name := params.Name
+			if p.proposalView != "" {
+				name += " (" + string(p.proposalView) + ")"
+			}
+			lines = append(lines, p.renderKeyValue("Document", name, contentWidth))
 		}
 	}
 
@@ -902,7 +966,8 @@ func (p *Permissions) renderMergeContent(contentWidth int) string {
 		return ""
 	}
 	if params.OldContent == "" {
-		return p.renderCodeContent(params.Name, params.NewContent, contentWidth)
+		text := message.BilingualText{Working: params.NewContent, Communication: p.translation}
+		return p.renderCodeContent(params.Name, text.Shown(p.proposalView == proposalTranslated), contentWidth)
 	}
 	return p.renderDiff(params.Name, params.OldContent, params.NewContent, contentWidth)
 }
@@ -1152,6 +1217,13 @@ func (p *Permissions) ShortHelp() []key.Binding {
 		p.keyMap.Close,
 	}
 
+	if p.canToggleLanguage() {
+		toggle := p.keyMap.ToggleLanguage
+		if p.proposalView == proposalOriginal {
+			toggle.SetHelp("o", "show translation")
+		}
+		bindings = append(bindings, toggle)
+	}
 	if p.canScroll() {
 		bindings = append(bindings, p.keyMap.Scroll)
 	}

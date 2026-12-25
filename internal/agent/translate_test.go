@@ -120,6 +120,50 @@ func translationCoordinator(t *testing.T) (*coordinator, string) {
 	return c, sess.ID
 }
 
+func TestMergeReasonUsesApprovalLanguagePair(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	var body []byte
+	server := commitCompletionServer(t, "Add tests.", &body)
+	defer server.Close()
+	setMockProviderBaseURL(t, c, server.URL)
+
+	translator := c.proposalTranslator(id, "# Plan")
+	require.NoError(t, c.cfg.SetTranslationEnabled(false))
+	require.Equal(t, "Add tests.", translator.TranslateReason(t.Context(), "补充测试。"))
+	require.Contains(t, string(body), "Target language: English")
+	require.Contains(t, string(body), "补充测试。")
+}
+
+func TestMergeTranslationFailure(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	server := commitCompletionServer(t, " ", nil)
+	defer server.Close()
+	setMockProviderBaseURL(t, c, server.URL)
+	broker := pubsub.NewBroker[notify.Notification]()
+	t.Cleanup(broker.Shutdown)
+	events := broker.Subscribe(t.Context())
+	c.notify = broker
+
+	translator := c.proposalTranslator(id, "# Plan")
+	_, err := translator.TranslateDocument(t.Context())
+	require.Error(t, err)
+	require.Equal(t, "补充测试。", translator.TranslateReason(t.Context(), "补充测试。"))
+	for _, kind := range []string{"Proposal", "Denial reason"} {
+		n := recvNotification(t, events)
+		require.Equal(t, notify.TypeTranslationFailed, n.Type)
+		require.Equal(t, id, n.SessionID)
+		require.Contains(t, n.Message, kind)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = translator.TranslateDocument(ctx)
+	require.Error(t, err)
+	require.Empty(t, events)
+}
+
 func TestTranslationCacheBreakpoints(t *testing.T) {
 	t.Setenv("ANGELA_DISABLE_ANTHROPIC_CACHE", "false")
 	call := translationCall{model: Model{PromptCacheTTL: anthropic.CacheTTL1h}, prefix: "provider"}

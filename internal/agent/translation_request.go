@@ -96,11 +96,16 @@ func (c *coordinator) recordTranslationUsage(ctx context.Context, id string, mod
 }
 
 func (c *coordinator) translateText(ctx context.Context, req translationRequest, text string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, translationTimeout)
+	defer cancel()
+	return c.streamTranslation(ctx, req, text)
+}
+
+func (c *coordinator) streamTranslation(ctx context.Context, req translationRequest, text string) (string, error) {
 	if strings.TrimSpace(text) == "" {
 		return "", errors.New("no text to translate")
 	}
-	ctx, cancel := context.WithTimeout(withModelSession(ctx, req.sessionID), translationTimeout)
-	defer cancel()
+	ctx = withModelSession(ctx, req.sessionID)
 	call, err := c.prepareTranslation(ctx, req, text)
 	if err != nil {
 		return "", err

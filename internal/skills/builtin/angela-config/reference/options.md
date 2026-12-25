@@ -61,6 +61,10 @@ Note the negative phrasing: `disable_metrics: true` turns metrics **off**.
 | `working_language` | string | `English` | Language used by the main model. |
 | `communication_language` | string | unset | Required to enable translation. Use a language name such as `Simplified Chinese`. |
 
+`Merge` approvals also translate the proposal for review and any denial
+reason for the branch. Press `o` to switch between versions in the terminal.
+The parent conversation always receives the original proposal on approval.
+
 `--translate[=false]` overrides the config for the TUI and `angela run`.
 Enable Translation and Disable Translation switch the entire TUI process
 without writing to disk. Existing messages never get retranslated. ACP ignores this setting.

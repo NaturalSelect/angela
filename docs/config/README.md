@@ -1237,6 +1237,13 @@ the original text. Tool output, reasoning, attachments and summaries are not
 translated. Question forms translate in both directions. `/btw` translations
 stay in memory.
 
+For `Merge` approval, the terminal shows the original proposal immediately.
+You can answer while it translates. Once the translation appears, press `o`
+to switch between versions. VS Code waits for the same translation before
+opening the review tab. If translation fails, both views show the original.
+Approving sends the original proposal to the parent conversation. If you deny
+with a reason, Angela translates it into the working language for the branch.
+
 `angela run` prints translated replies in order, not token by token. `--output`
 saves the final reply. With both piped input and a prompt argument, the piped
 content is a text attachment. With no argument, stdin is the prompt.

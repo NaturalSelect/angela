@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
@@ -79,7 +78,7 @@ func (c *coordinator) translateReply(reply message.Message) {
 		translation, err := tr.translateText(ctx, req, text)
 		if err == nil {
 			// NOTE: Shutdown waits for a completed reply to reach storage.
-			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), translationWriteTimeout)
 			defer cancel()
 			err = c.messages.SetTranslation(writeCtx, req.before, translation)
 		}
@@ -104,7 +103,11 @@ func (c *coordinator) inheritTranslations(sessionID string, copies map[string]st
 			continue
 		}
 		c.translations.enqueue(c.lifetime, sessionID, id, func(ctx context.Context) string {
-			<-source.done
+			select {
+			case <-source.done:
+			case <-ctx.Done():
+				return ""
+			}
 			if source.text == "" || ctx.Err() != nil {
 				return ""
 			}

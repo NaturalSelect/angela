@@ -232,10 +232,12 @@ export function parseLink(value: string, site: string) {
   const prefix = site + '#connect='
   try {
     const socket = link.startsWith(prefix) ? decodeURIComponent(link.slice(prefix.length)) : link
-    const match = /^(wss?:\/\/[^/?#@\\\s]+\/ws)#([\w-]{43})$/.exec(socket)
+    const match = /^(wss?:\/\/([^/?#@\\\s]+)\/ws)#([\w-]{43})$/.exec(socket)
     if (!match) return null
-    const [, address, token] = match
+    const [, address, authority, token] = match
     const url = new URL(address)
+    // NOTE: URL expands numeric aliases like 127.1 before the host check.
+    if (/^[0-9.]+$/.test(url.hostname) && authority.split(':', 1)[0] !== url.hostname) return null
     if (url.protocol === 'ws:' && url.hostname !== '127.0.0.1') return null
     const raw = atob(token.replaceAll('-', '+').replaceAll('_', '/'))
     return { address, host: url.host, key: Uint8Array.from(raw, (ch) => ch.charCodeAt(0)) }

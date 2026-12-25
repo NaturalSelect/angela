@@ -9,6 +9,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/diff"
@@ -21,7 +23,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/list"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // responseContextHeight limits the number of lines displayed in tool output.
@@ -91,6 +92,7 @@ func (d *DefaultToolRenderContext) RenderTool(sty *styles.Styles, width int, opt
 
 // ToolRenderOpts contains the data needed to render a tool call.
 type ToolRenderOpts struct {
+	metadata        toolResultMetadata
 	ToolCall        message.ToolCall
 	Result          *message.ToolResult
 	Anim            *anim.Anim
@@ -144,6 +146,7 @@ type baseToolMessageItem struct {
 	toolRenderer ToolRenderer
 	toolCall     message.ToolCall
 	result       *message.ToolResult
+	metadata     *toolResultMetadata
 	messageID    string
 	status       ToolStatus
 	// we use this so we can efficiently cache
@@ -362,7 +365,9 @@ func (t *baseToolMessageItem) RawRender(width int) string {
 	content, height, ok := t.getCachedRender(toolItemWidth)
 	// if we are spinning or there is no cache rerender
 	if !ok || t.isSpinning() {
+		meta := t.resultMetadata()
 		content = t.toolRenderer.RenderTool(t.sty, toolItemWidth, &ToolRenderOpts{
+			metadata:        meta,
 			ToolCall:        t.toolCall,
 			Result:          t.result,
 			Anim:            t.anim,
@@ -372,11 +377,8 @@ func (t *baseToolMessageItem) RawRender(width int) string {
 			Status:          t.Status(),
 		})
 
-		// Prepend hook indicator if hooks ran for this tool call.
-		if t.result != nil {
-			if hookLine := toolOutputHookIndicator(t.sty, t.result.Metadata, toolItemWidth); hookLine != "" {
-				content = hookLine + "\n\n" + content
-			}
+		if hookLine := toolOutputHookIndicator(t.sty, meta.Hook, toolItemWidth); hookLine != "" {
+			content = hookLine + "\n\n" + content
 		}
 
 		height = lipgloss.Height(content)
@@ -436,6 +438,9 @@ func (t *baseToolMessageItem) SetToolCall(tc message.ToolCall) {
 	if t.toolCall == tc {
 		return
 	}
+	if t.toolCall.Name != tc.Name {
+		t.metadata = nil
+	}
 	t.toolCall = tc
 	t.clearCache()
 	t.Bump()
@@ -444,6 +449,7 @@ func (t *baseToolMessageItem) SetToolCall(tc message.ToolCall) {
 // SetResult sets the tool result associated with this message item.
 func (t *baseToolMessageItem) SetResult(res *message.ToolResult) {
 	t.result = res
+	t.metadata = nil
 	t.clearCache()
 	t.Bump()
 }
@@ -855,25 +861,43 @@ func toolOutputSkillContent(sty *styles.Styles, name, description string) string
 	))
 }
 
-func toolHookMetadata(metadata string) *hooks.HookMetadata {
-	if metadata == "" {
-		return nil
+type toolResultMetadata struct {
+	Hook *hooks.HookMetadata `json:"hook"`
+	bash *tools.BashResponseMetadata
+}
+
+func (t *baseToolMessageItem) resultMetadata() toolResultMetadata {
+	if t.result == nil || t.result.Metadata == "" {
+		return toolResultMetadata{}
 	}
-	var meta struct {
-		Hook *hooks.HookMetadata `json:"hook"`
+	if t.metadata == nil {
+		t.metadata = decodeToolMetadata(t.toolCall.Name, t.result.Metadata)
 	}
-	if err := json.Unmarshal([]byte(metadata), &meta); err != nil {
-		return nil
+	return *t.metadata
+}
+
+func decodeToolMetadata(name, raw string) *toolResultMetadata {
+	var meta toolResultMetadata
+	if name == toolnames.Bash {
+		var result struct {
+			tools.BashResponseMetadata
+			toolResultMetadata
+		}
+		if json.Unmarshal([]byte(raw), &result) == nil {
+			meta.Hook = result.Hook
+			meta.bash = &result.BashResponseMetadata
+		}
+	} else if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+		return &toolResultMetadata{}
 	}
-	return meta.Hook
+	return &meta
 }
 
 // toolOutputHookIndicator renders hook indicator lines from tool metadata.
 // Returns empty string if no hook metadata is present. Hook names are
 // sanitized (newlines replaced with ¶) and truncated to fit the available
 // horizontal space.
-func toolOutputHookIndicator(sty *styles.Styles, metadata string, width int) string {
-	h := toolHookMetadata(metadata)
+func toolOutputHookIndicator(sty *styles.Styles, h *hooks.HookMetadata, width int) string {
 	if h == nil || len(h.Hooks) == 0 {
 		return ""
 	}
@@ -1422,15 +1446,7 @@ func (t *baseToolMessageItem) formatBashResultForCopy() string {
 		return ""
 	}
 
-	var meta tools.BashResponseMetadata
-	if t.result.Metadata != "" {
-		json.Unmarshal([]byte(t.result.Metadata), &meta)
-	}
-
-	output := meta.Output
-	if output == "" && t.result.Content != tools.BashNoOutput {
-		output = t.result.Content
-	}
+	output := t.resultMetadata().bashOutput(t.result)
 
 	if output == "" {
 		return ""

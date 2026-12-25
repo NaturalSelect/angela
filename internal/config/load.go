@@ -21,6 +21,11 @@ import (
 	"time"
 
 	"charm.land/catwalk/pkg/catwalk"
+	powernapConfig "github.com/charmbracelet/x/powernap/pkg/config"
+	"github.com/qjebbs/go-jsons"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/discover"
 	"github.com/NaturalSelect/angela/internal/env"
@@ -29,10 +34,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/home"
 	"github.com/NaturalSelect/angela/internal/hookevents"
 	"github.com/NaturalSelect/angela/internal/shell"
-	powernapConfig "github.com/charmbracelet/x/powernap/pkg/config"
-	"github.com/qjebbs/go-jsons"
-	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 const defaultCatwalkURL = "https://catwalk.charm.land"
@@ -196,7 +197,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	store.writeMu.Lock()
 	defer store.writeMu.Unlock()
 
-	candidate, updates := cfg.stageEnv(baseEnv)
+	candidate, updates := cfg.stageEnv(baseEnv, nil)
 	if err := cfg.configureProviders(ctx, store, candidate, NewShellVariableResolver(candidate), store.knownProviders, withDataTrust(dataTrust)); err != nil {
 		return nil, fmt.Errorf("failed to configure providers: %w", err)
 	}
@@ -576,22 +577,45 @@ func snapshotProcessEnv() envSnapshot {
 	return snapshot
 }
 
-type envUpdate struct{ key, value string }
+type envUpdate struct {
+	key, value string
+	unset      bool
+}
 
 func applyEnv(updates []envUpdate) {
 	for _, u := range updates {
-		if err := os.Setenv(u.key, u.value); err != nil {
-			slog.Warn("Failed to set env var", "key", u.key, "error", err)
+		var err error
+		if u.unset {
+			err = os.Unsetenv(u.key)
+		} else {
+			err = os.Setenv(u.key, u.value)
+		}
+		if err != nil {
+			slog.Warn("Failed to update env var", "key", u.key, "error", err)
 		}
 	}
 }
 
-func (c *Config) stageEnv(baseEnv env.Env) (env.Env, []envUpdate) {
-	if len(c.Env) == 0 {
+func (c *Config) stageEnv(baseEnv envSnapshot, previous map[string]string) (env.Env, []envUpdate) {
+	if len(c.Env) == 0 && len(previous) == 0 {
 		return env.New(), nil
 	}
 	snapshot := snapshotProcessEnv()
 	updates := make([]envUpdate, 0, len(c.Env))
+	// NOTE: Expansions must see restored values before reload commits.
+	for k := range previous {
+		if _, kept := c.Env[k]; kept || !isFunnelEnv(k) {
+			continue
+		}
+		key := envKey(k)
+		value, present := baseEnv[key]
+		if present {
+			snapshot[key] = value
+		} else {
+			delete(snapshot, key)
+		}
+		updates = append(updates, envUpdate{key: k, value: value, unset: !present})
+	}
 	staged := NewShellVariableResolver(snapshot)
 	startup := NewShellVariableResolver(baseEnv)
 	for _, k := range slices.Sorted(maps.Keys(c.Env)) {
@@ -610,7 +634,7 @@ func (c *Config) stageEnv(baseEnv env.Env) (env.Env, []envUpdate) {
 			continue
 		}
 		snapshot[envKey(k)] = resolved
-		updates = append(updates, envUpdate{k, resolved})
+		updates = append(updates, envUpdate{key: k, value: resolved})
 	}
 	return snapshot, updates
 }

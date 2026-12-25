@@ -14,14 +14,15 @@ import (
 	"time"
 
 	"charm.land/catwalk/pkg/catwalk"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+	"golang.org/x/sync/singleflight"
+
 	"github.com/NaturalSelect/angela/internal/env"
 	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/lock"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/permission"
-	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
-	"golang.org/x/sync/singleflight"
 )
 
 // configLockDeadline bounds how long lockPath waits for the
@@ -835,8 +836,12 @@ func (s *ConfigStore) ReloadFromDisk(ctx context.Context) error {
 // reloadFromDiskLocked performs the actual reload. Caller must hold writeMu.
 func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	var dataDir string
-	if cur := s.Config(); cur != nil && cur.Options != nil {
-		dataDir = cur.Options.DataDirectory
+	var previousEnv map[string]string
+	if cur := s.Config(); cur != nil {
+		previousEnv = cur.Env
+		if cur.Options != nil {
+			dataDir = cur.Options.DataDirectory
+		}
 	}
 	loaded, err := loadConfigLayers(ctx, s.workingDir, dataDir, s.globalDataPath, s.debug, s.baseEnv)
 	if err != nil {
@@ -872,7 +877,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		slog.Warn("Reload continuing with the previously known providers", "error", err)
 	}
 
-	candidate, updates := cfg.stageEnv(s.baseEnv)
+	candidate, updates := cfg.stageEnv(s.baseEnv, previousEnv)
 	if err := cfg.configureProviders(ctx, s, candidate, NewShellVariableResolver(candidate), providers, withDataTrust(dataTrust)); err != nil {
 		return fmt.Errorf("failed to configure providers during reload: %w", err)
 	}

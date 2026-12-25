@@ -27,7 +27,7 @@ type translationCall struct {
 	history       []fantasy.Message
 	request       string
 	options       fantasy.ProviderOptions
-	maxTokens     int64
+	maxTokens     *int64
 	onAuthRefresh fantasy.OnAuthRefreshFunc
 	modelProvider func() fantasy.LanguageModel
 }
@@ -74,7 +74,7 @@ func (c *coordinator) translationModel(ctx context.Context, sessionID string, po
 		modelProvider: func() fantasy.LanguageModel { return *retryModel.Load() },
 		onAuthRefresh: authRefreshRebuilding(sessionID, agent, c.makeAuthRefreshCallback(provider), retryModel),
 		options:       translationOptions(provider, model.CatwalkCfg, cacheKey),
-		maxTokens:     maxTokensFor(active.Agent, model),
+		maxTokens:     outputTokenLimit(maxTokensFor(active.Agent, model)),
 	}, nil
 }
 
@@ -111,10 +111,16 @@ func (tr translator) recordTranslationUsage(ctx context.Context, id string, mode
 	}
 	cost := model.billedCost(model.usageCost(usage), override)
 	if cost != 0 {
-		if err := tr.sessions.AddTranslationCost(context.WithoutCancel(ctx), id, cost); err != nil {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), translationWriteTimeout)
+		defer cancel()
+		if err := tr.sessions.AddTranslationCost(writeCtx, id, cost); err != nil {
 			slog.Warn("Failed to record translation cost", "session_id", id, "error", err)
 		}
 	}
+}
+
+func translationContext(ctx context.Context, sessionID string) context.Context {
+	return context.WithValue(withModelSession(ctx, sessionID), requestBoundAuthKey{}, true)
 }
 
 func (tr translator) translateText(ctx context.Context, req translationRequest, text string) (string, error) {
@@ -127,20 +133,27 @@ func (tr translator) streamTranslation(ctx context.Context, req translationReque
 	if strings.TrimSpace(text) == "" {
 		return "", errors.New("no text to translate")
 	}
-	ctx = withModelSession(ctx, req.sessionID)
+	ctx = translationContext(ctx, req.sessionID)
 	call, err := tr.prepareTranslation(ctx, req, text)
 	if err != nil {
 		return "", err
 	}
 	translateAgent := fantasy.NewAgent(call.model.Model, fantasy.WithSystemPrompt(call.system),
-		fantasy.WithMaxOutputTokens(call.maxTokens), fantasy.WithUserAgent(userAgent), fantasy.WithStreamIdleTimeout(streamIdleTimeout))
+		fantasy.WithUserAgent(userAgent), fantasy.WithStreamIdleTimeout(streamIdleTimeout))
+	sampling := call.model.CatwalkCfg.Options
 	resp, err := translateAgent.Stream(ctx, fantasy.AgentStreamCall{
-		Prompt:          call.request,
-		Messages:        call.history,
-		OnAuthRefresh:   call.onAuthRefresh,
-		ModelProvider:   call.modelProvider,
-		Headers:         sessionHeaders(req.sessionID),
-		ProviderOptions: call.options,
+		Prompt:           call.request,
+		Messages:         call.history,
+		OnAuthRefresh:    call.onAuthRefresh,
+		ModelProvider:    call.modelProvider,
+		Headers:          sessionHeaders(req.sessionID),
+		ProviderOptions:  call.options,
+		MaxOutputTokens:  call.maxTokens,
+		Temperature:      sampling.Temperature,
+		TopP:             sampling.TopP,
+		TopK:             sampling.TopK,
+		PresencePenalty:  sampling.PresencePenalty,
+		FrequencyPenalty: sampling.FrequencyPenalty,
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (context.Context, fantasy.PrepareStepResult, error) {
 			return callCtx, fantasy.PrepareStepResult{Messages: call.prepareMessages(opts.Messages)}, nil
 		},
@@ -151,8 +164,8 @@ func (tr translator) streamTranslation(ctx context.Context, req translationReque
 	if err != nil {
 		return "", err
 	}
-	if OutputTruncated(resp) {
-		return "", errors.New("translation was truncated")
+	if err := checkTranslationFinish(resp.Response.FinishReason, false); err != nil {
+		return "", err
 	}
 	translation := strings.TrimSpace(resp.Response.Content.Text())
 	if translation == "" {
@@ -166,7 +179,7 @@ type translatedFields struct {
 }
 
 func (tr translator) translateTexts(ctx context.Context, req translationRequest, texts []string) ([]string, error) {
-	ctx, cancel := context.WithTimeout(withModelSession(ctx, req.sessionID), translationTimeout)
+	ctx, cancel := context.WithTimeout(translationContext(ctx, req.sessionID), translationTimeout)
 	defer cancel()
 	input, err := json.Marshal(texts)
 	if err != nil {
@@ -178,16 +191,20 @@ func (tr translator) translateTexts(ctx context.Context, req translationRequest,
 	}
 	messages := append([]fantasy.Message{fantasy.NewSystemMessage(call.system)}, call.history...)
 	messages = append(messages, fantasy.NewUserMessage("Translate each JSON array entry independently. Return a translations array in the same order.\n"+call.request))
+	sampling := call.model.CatwalkCfg.Options
 	obj := fantasy.ObjectCall{
-		Prompt:          call.prepareMessages(messages),
-		Schema:          schema.Generate(reflect.TypeOf(translatedFields{})),
-		SchemaName:      "translation",
-		Headers:         sessionHeaders(req.sessionID),
-		UserAgent:       userAgent,
-		ProviderOptions: call.options,
-	}
-	if call.maxTokens > 0 {
-		obj.MaxOutputTokens = &call.maxTokens
+		Prompt:           call.prepareMessages(messages),
+		Schema:           schema.Generate(reflect.TypeOf(translatedFields{})),
+		SchemaName:       "translation",
+		Headers:          sessionHeaders(req.sessionID),
+		UserAgent:        userAgent,
+		ProviderOptions:  call.options,
+		MaxOutputTokens:  call.maxTokens,
+		Temperature:      sampling.Temperature,
+		TopP:             sampling.TopP,
+		TopK:             sampling.TopK,
+		PresencePenalty:  sampling.PresencePenalty,
+		FrequencyPenalty: sampling.FrequencyPenalty,
 	}
 	retry := fantasy.RetryWithExponentialBackoffRespectingRetryHeaders[*fantasy.ObjectResponse](fantasy.RetryOptions{OnAuthRefresh: call.onAuthRefresh})
 	resp, err := retry(ctx, func() (*fantasy.ObjectResponse, error) {
@@ -199,10 +216,21 @@ func (tr translator) translateTexts(ctx context.Context, req translationRequest,
 	if err != nil {
 		return nil, err
 	}
-	if resp.FinishReason == fantasy.FinishReasonLength {
-		return nil, errors.New("translation was truncated")
+	if err := checkTranslationFinish(resp.FinishReason, true); err != nil {
+		return nil, err
 	}
 	return decodeTranslations(resp.Object, len(texts))
+}
+
+func checkTranslationFinish(reason fantasy.FinishReason, structured bool) error {
+	// NOTE: Some providers return structured output as a tool call.
+	if reason == fantasy.FinishReasonStop || structured && reason == fantasy.FinishReasonToolCalls {
+		return nil
+	}
+	if reason == fantasy.FinishReasonLength {
+		return errors.New("translation was truncated")
+	}
+	return fmt.Errorf("translation did not complete: %s", reason)
 }
 
 func decodeTranslations(object any, count int) ([]string, error) {

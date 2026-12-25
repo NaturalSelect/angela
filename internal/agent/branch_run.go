@@ -165,7 +165,7 @@ func (c *coordinator) awaitBranch(ctx context.Context, branch forkedBranch, para
 	defer c.proposals.Discard(branch.Session.ID)
 	defer c.endBranchBackgroundAgents(branch.Session.ID)
 
-	if err := c.startBranchTurn(ctx, branch.Session.ID, branch.ForkPrompt, params); err != nil && !errors.Is(err, context.Canceled) {
+	if err := c.startBranchTurn(ctx, branch, params); err != nil && !errors.Is(err, context.Canceled) {
 		// A branch only ever ends three ways: a successful merge, an
 		// explicit AbandonBranch, or its parent's own cancel, and the
 		// opening turn is no exception. Whatever it failed with here — a
@@ -178,9 +178,6 @@ func (c *coordinator) awaitBranch(ctx context.Context, branch forkedBranch, para
 		// the user to retry from or give up on outright with
 		// AbandonBranch.
 		slog.Error("Branch first turn failed", "session", branch.Session.ID, "error", err)
-	}
-	if branch.Background {
-		c.rollUpIdleParentCost(ctx, branch.Session.ID, params.SessionID)
 	}
 
 	select {
@@ -289,7 +286,8 @@ func (c *coordinator) seedForkingStep(ctx context.Context, branchSessionID strin
 // startBranchTurn runs the branch's opening turn, the one seeded with the
 // fork prompt. Every turn after it is driven by the user through the normal
 // session path.
-func (c *coordinator) startBranchTurn(ctx context.Context, sessionID, prompt string, params subAgentParams) error {
+func (c *coordinator) startBranchTurn(ctx context.Context, branch forkedBranch, params subAgentParams) error {
+	sessionID := branch.Session.ID
 	model := params.Resolved.Model
 	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	if !ok {
@@ -301,7 +299,7 @@ func (c *coordinator) startBranchTurn(ctx context.Context, sessionID, prompt str
 		return params.Agent.Run(ctx, SessionAgentCall{
 			SessionID:                sessionID,
 			Agent:                    params.Resolved,
-			Prompt:                   prompt,
+			Prompt:                   branch.ForkPrompt,
 			MaxOutputTokens:          params.Resolved.MaxTokens,
 			ProviderOptions:          getProviderOptions(model, providerCfg, buildPromptCacheKey(sessionID, params.Resolved.ID)),
 			SummarizeProviderOptions: compact.options,
@@ -315,11 +313,12 @@ func (c *coordinator) startBranchTurn(ctx context.Context, sessionID, prompt str
 			OnAuthRefresh:            c.makeAuthRefreshCallback(providerCfg),
 		})
 	}
-	// NOTE: This turn bypasses the session path that rolls cost up, so
-	// nothing else would bill it to the parent. Only the parent is billed:
-	// when it is a sub-agent, its own finish rolls its whole total up to
-	// the next level, this turn included.
-	_, err := c.billedTurn(ctx, sessionID, run, func(delta float64) error {
+	if branch.Background {
+		_, err := c.rollingUpCost(ctx, sessionID, run)()
+		return err
+	}
+	// NOTE: A foreground caller is waiting and will bill its own parent.
+	_, err := c.billedTurn(ctx, sessionID, run, func(ctx context.Context, delta float64) error {
 		return c.sessions.AddCost(ctx, params.SessionID, delta)
 	})()
 	return err

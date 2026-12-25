@@ -789,6 +789,64 @@ func TestAnIdleBranchsBackgroundAgentCostReachesTheTopLevelSession(t *testing.T)
 	require.InDelta(t, 0.5, topAfter.Cost, 1e-9, "and the top-level session is billed for the idle parent")
 }
 
+func TestBackgroundCostDuringBranchTurnTeardown(t *testing.T) {
+	t.Parallel()
+	c := newBackgroundTestCoordinator(t)
+	ctx := t.Context()
+	root, err := c.sessions.Create(ctx, "Root")
+	require.NoError(t, err)
+	branchID := c.sessions.CreateAgentToolSessionID("branch-message", "branch-call")
+	_, err = c.sessions.CreateTaskSession(ctx, branchID, root.ID, "Branch")
+	require.NoError(t, err)
+	finish := make(chan struct{})
+	launch := launchTestAgentFrom(t, c, branchID, "child-call", func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		<-finish
+		require.NoError(t, c.sessions.AddCost(ctx, call.SessionID, 2))
+		return agentResultWithText("done"), nil
+	})
+	_, err = c.rollingUpCost(ctx, branchID, func() (*fantasy.AgentResult, error) {
+		require.NoError(t, c.sessions.AddCost(ctx, branchID, 0.5))
+		// NOTE: The executor is idle before its caller reads the final cost.
+		require.False(t, c.IsSessionBusy(branchID))
+		close(finish)
+		launch.awaitNotice(t, c)
+		return nil, nil
+	})()
+	require.NoError(t, err)
+	for _, id := range []string{branchID, root.ID} {
+		sess, err := c.sessions.Get(ctx, id)
+		require.NoError(t, err)
+		require.InDelta(t, 2.5, sess.Cost, 1e-9)
+	}
+}
+
+func TestOverlappingTurnsShareOneCostWindow(t *testing.T) {
+	t.Parallel()
+	c := newBackgroundTestCoordinator(t)
+	ctx := t.Context()
+	root, err := c.sessions.Create(ctx, "Root")
+	require.NoError(t, err)
+	branch, err := c.sessions.CreateTaskSession(ctx, "branch", root.ID, "Branch")
+	require.NoError(t, err)
+	child, err := c.sessions.CreateTaskSession(ctx, "child", branch.ID, "Child")
+	require.NoError(t, err)
+	_, err = c.rollingUpCost(ctx, branch.ID, func() (*fantasy.AgentResult, error) {
+		require.NoError(t, c.sessions.AddCost(ctx, branch.ID, 1))
+		_, err := c.rollingUpCost(ctx, branch.ID, func() (*fantasy.AgentResult, error) {
+			return nil, c.addCostToAncestors(ctx, child.ID, 2)
+		})()
+		require.NoError(t, err)
+		return nil, c.sessions.AddCost(ctx, branch.ID, 4)
+	})()
+	require.NoError(t, err)
+	require.NoError(t, c.addCostToAncestors(ctx, child.ID, 8))
+	for _, id := range []string{branch.ID, root.ID} {
+		sess, err := c.sessions.Get(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, 15.0, sess.Cost)
+	}
+}
+
 func TestATopLevelParentIsNotBilledTwiceForABackgroundAgent(t *testing.T) {
 	coord := newBackgroundTestCoordinator(t)
 

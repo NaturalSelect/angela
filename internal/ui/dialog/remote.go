@@ -118,7 +118,7 @@ func (d *Remote) Apply(change RemoteChanged) RemoteChanged {
 }
 
 func (d *Remote) ShowProgress(progress remote.Progress) {
-	if d.stage == remoteStageWaiting {
+	if d.stage == remoteStageWaiting && d.startCancel != nil {
 		d.progress = progress
 	}
 }
@@ -150,6 +150,8 @@ func (d *Remote) change(start bool) Action {
 	ctx := context.Background()
 	if start {
 		ctx, d.startCancel = context.WithCancel(ctx)
+	} else {
+		d.progress.Text = "Stopping sharing…"
 	}
 	controller, stop := d.com.Remote, d.current.Link != ""
 	return ActionCmd{Cmd: tea.Batch(

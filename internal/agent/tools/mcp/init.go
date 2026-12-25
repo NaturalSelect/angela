@@ -16,17 +16,19 @@ import (
 	"sync"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/oauth2"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/containermcp"
 	"github.com/NaturalSelect/angela/internal/csync"
+	"github.com/NaturalSelect/angela/internal/executil"
 	"github.com/NaturalSelect/angela/internal/home"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	mcpoauth "github.com/NaturalSelect/angela/internal/oauth/mcp"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/version"
-	"github.com/modelcontextprotocol/go-sdk/auth"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"golang.org/x/oauth2"
 )
 
 // parseLevel converts an MCP logging level string to a slog.Level. The
@@ -1249,7 +1251,7 @@ func (clients *ClientSet) createTransport(ctx context.Context, cfg *config.Confi
 		// children (signal-mcp launches signal-cli); os/exec's default
 		// cancellation kills only the direct child, orphaning the rest with
 		// PPID 1 — production accumulated 15+ such zombies over two days.
-		configureStdioProcess(cmd)
+		executil.CancelProcessGroup(cmd)
 		return &mcp.CommandTransport{
 			Command: cmd,
 		}, nil, nil

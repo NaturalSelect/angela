@@ -12,6 +12,8 @@ import (
 	"sync"
 
 	"charm.land/fantasy"
+	"github.com/google/uuid"
+
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
@@ -33,7 +35,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/toolnames"
-	"github.com/google/uuid"
 )
 
 // Coordinator errors.
@@ -255,6 +256,9 @@ type coordinator struct {
 	// titles serializes the automatic and the manual title writers per
 	// session. The zero value is ready to use.
 	titles titleClaims
+
+	billingMu sync.Mutex
+	billing   map[string]*costWindow
 
 	// Keep reply translations in order across turns and executor changes.
 	translations          replyTranslations
@@ -965,7 +969,12 @@ func (c *coordinator) AbandonBranch(sessionID string) bool {
 func (c *coordinator) CancelAll() {
 	c.background.shutdown()
 	c.eachExecutor(SessionAgent.CancelAll)
-	c.translations.shutdown()
+	// NOTE: A finished translation writes its cost and then its text.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*translationWriteTimeout)
+	defer cancel()
+	if err := c.translations.shutdown(ctx); err != nil {
+		slog.Warn("Timed out draining reply translations", "error", err)
+	}
 }
 
 func (c *coordinator) ClearQueue(sessionID string) {

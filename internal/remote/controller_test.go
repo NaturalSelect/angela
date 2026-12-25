@@ -258,6 +258,28 @@ func TestProxyPublicHost(t *testing.T) {
 	}
 }
 
+func TestProxyNumericHosts(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{
+		"127.1", "127.0.1:8443", "2130706433", "0177.0.0.1", "127.0.0.01", "127.0.0.1.",
+		"0x7f000001", "0X7F.1", "256.0.0.1", "remote.123", "remote.09.", "remote.0x",
+		"remote.0XfF:443", "remote.0x123456789abcdef0123", "remote.１２３", "127。1", "１２７.0.0.1",
+	} {
+		require.Error(t, (Proxy{Host: raw, Port: 8080}).Validate(), raw)
+	}
+	for raw, want := range map[string]string{
+		"127.0.0.1:443":   "127.0.0.1",
+		"127.0.0.1:08443": "127.0.0.1:8443",
+		"123.example":     "123.example",
+		"remote.0xg":      "remote.0xg",
+		"bücher.example1": "xn--bcher-kva.example1",
+	} {
+		got, err := (Proxy{Host: raw, Port: 8080}).publicHost()
+		require.NoError(t, err, raw)
+		require.Equal(t, want, got, raw)
+	}
+}
+
 func TestTrustedProxy(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), ioTimeout)

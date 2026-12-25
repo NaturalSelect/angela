@@ -52,6 +52,37 @@ test('pairing requires a fragment and rejects insecure public endpoints', () => 
   }
 })
 
+test('pairing rejects numeric host aliases before connecting', async ({ page }) => {
+  await openClient(page)
+  const input = page.getByLabel('Pairing link')
+  const preview = page.locator('.host')
+  const fragment = '#' + 'A'.repeat(43)
+  for (const [address, expected] of [
+    ['ws://127.0.0.1:8080', '127.0.0.1:8080'],
+    ['wss://127.0.0.1:443', '127.0.0.1'],
+    ['wss://127.0.0.1:08443', '127.0.0.1:8443'],
+    ['wss://123.example', '123.example'],
+    ['wss://remote.0xg', 'remote.0xg'],
+    ['wss://bücher.example1', 'xn--bcher-kva.example1'],
+  ]) {
+    const link = `${address}/ws${fragment}`
+    expect(parseLink(link, site)?.host).toBe(expected)
+    await input.fill(link)
+    await expect(preview).toHaveText(expected)
+  }
+  for (const address of [
+    'ws://127.1:8080', 'wss://127.1', 'wss://127.0.0.1.', 'wss://2130706433',
+    'wss://0177.0.0.1', 'wss://0x7f000001', 'wss://remote.123', 'wss://remote.09.',
+    'wss://remote.0x', 'wss://remote.0XfF:443', 'wss://remote.１２３', 'wss://127。1',
+    'wss://１２７.0.0.1', 'wss://127%2e0%2e0%2e1',
+  ]) {
+    const link = `${address}/ws${fragment}`
+    expect(parseLink(link, site), address).toBeNull()
+    await input.fill(link)
+    await expect(preview).toHaveCount(0)
+  }
+})
+
 test('viewport deltas are ordered, evict invisible content and require a fresh snapshot on resume', () => {
   const a = { id: 'a', role: 'assistant', text: 'old' }
   const b = { id: 'b', role: 'tool' }

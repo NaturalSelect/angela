@@ -57,6 +57,14 @@ func TestLoad_ProjectEnvCannotRedirectFunnel(t *testing.T) {
 	require.NoError(t, store.ReloadFromDisk(t.Context()))
 	wantEnv["TS_AUTHKEY"] = "global"
 	check()
+
+	writeJSONConfig(t, os.Getenv("ANGELA_GLOBAL_CONFIG"), `{"env":{}}`)
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.Empty(t, store.Config().Env)
+	wantEnv["TS_AUTHKEY"] = ""
+	check()
+	_, present := os.LookupEnv("TS_AUTHKEY")
+	require.True(t, present)
 }
 
 func TestLoad_FunnelEnvReferencesUseStartupValues(t *testing.T) {
@@ -75,6 +83,47 @@ func TestLoad_FunnelEnvReferencesUseStartupValues(t *testing.T) {
 	require.NoError(t, store.ReloadFromDisk(t.Context()))
 	require.Equal(t, wantDir, config.GlobalDataDir())
 	require.Equal(t, "startup", os.Getenv("TS_AUTHKEY"))
+}
+
+func TestReloadFromDisk_RemovedFunnelEnv(t *testing.T) {
+	workDir, dataDir := isolateReloadEnv(t)
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("TS_AUTHKEY", "startup")
+	t.Setenv("TS_AUDIENCE", "")
+	require.NoError(t, os.Unsetenv("TS_AUDIENCE"))
+	t.Setenv("FUNNEL_TEST_COPY", "")
+	t.Setenv("TS_CLIENT_ID", "")
+	t.Setenv("FUNNEL_TEST_SOURCE", "trusted")
+	t.Setenv("FUNNEL_TEST_DIR", t.TempDir())
+	startupDir := config.GlobalDataDir()
+	globalDir := os.Getenv("ANGELA_GLOBAL_CONFIG")
+	writeJSONConfig(t, globalDir, `{"env":{
+		"TS_AUTHKEY":"global", "TS_AUDIENCE":"global", "XDG_DATA_HOME":"$FUNNEL_TEST_DIR"
+	}}`)
+	writeJSONConfig(t, workDir, `{"env":{"TS_AUTHKEY":"project","FUNNEL_TEST_SOURCE":"project"}}`)
+	store, err := config.Load(workDir, dataDir, false)
+	require.NoError(t, err)
+	require.Equal(t, "global", os.Getenv("TS_AUTHKEY"))
+	require.Equal(t, "global", os.Getenv("TS_AUDIENCE"))
+	require.NotEqual(t, startupDir, config.GlobalDataDir())
+
+	// NOTE: A failed reload must not publish staged removals.
+	writeJSONConfig(t, globalDir, `{"options":{"disable_default_providers":true}}`)
+	require.ErrorContains(t, store.ReloadFromDisk(t.Context()), "failed to configure providers")
+	require.Equal(t, "global", os.Getenv("TS_AUTHKEY"))
+	require.Equal(t, "global", os.Getenv("TS_AUDIENCE"))
+
+	writeJSONConfig(t, globalDir, `{"env":{
+		"FUNNEL_TEST_COPY":"${TS_AUTHKEY}:${TS_AUDIENCE-unset}",
+		"TS_CLIENT_ID":"$FUNNEL_TEST_SOURCE"
+	}}`)
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.Equal(t, "startup", os.Getenv("TS_AUTHKEY"))
+	_, present := os.LookupEnv("TS_AUDIENCE")
+	require.False(t, present)
+	require.Equal(t, startupDir, config.GlobalDataDir())
+	require.Equal(t, "startup:unset", os.Getenv("FUNNEL_TEST_COPY"))
+	require.Equal(t, "trusted", os.Getenv("TS_CLIENT_ID"))
 }
 
 func TestLoad_RemoteAuthKeyUsesStartupEnvironment(t *testing.T) {

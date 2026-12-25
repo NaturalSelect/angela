@@ -7,6 +7,9 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
@@ -14,8 +17,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/stretchr/testify/require"
 )
 
 // newTestBaseTool builds a bare baseToolMessageItem for exercising the
@@ -197,17 +198,20 @@ func TestToolOutputHookIndicator(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
 
-	require.Equal(t, "", toolOutputHookIndicator(&sty, "", 80))
-	require.Equal(t, "", toolOutputHookIndicator(&sty, "not json", 80))
-	require.Equal(t, "", toolOutputHookIndicator(&sty, `{"hook":null}`, 80))
-	require.Equal(t, "", toolOutputHookIndicator(&sty, `{"hook":{"hooks":[]}}`, 80))
+	indicator := func(raw string, width int) string {
+		return toolOutputHookIndicator(&sty, decodeToolMetadata(toolnames.Read, raw).Hook, width)
+	}
+	require.Equal(t, "", indicator("", 80))
+	require.Equal(t, "", indicator("not json", 80))
+	require.Equal(t, "", indicator(`{"hook":null}`, 80))
+	require.Equal(t, "", indicator(`{"hook":{"hooks":[]}}`, 80))
 
 	meta := `{"hook":{"hooks":[` +
 		`{"name":"format.sh","matcher":"*.go","decision":"allow"},` +
 		`{"name":"guard.sh","decision":"deny","reason":"blocked by policy"},` +
 		`{"name":"rewrite.sh","decision":"allow","input_rewrite":true}` +
 		`]}}`
-	out := ansi.Strip(toolOutputHookIndicator(&sty, meta, 120))
+	out := ansi.Strip(indicator(meta, 120))
 	lines := strings.Split(out, "\n")
 	require.Len(t, lines, 3, "one line per hook")
 	require.Contains(t, out, "format.sh")
@@ -222,14 +226,14 @@ func TestToolOutputHookIndicator(t *testing.T) {
 	// The name column is capped at 30 cells, so an overlong path-like
 	// name is left-truncated to keep its most useful (trailing) part.
 	longPathMeta := `{"hook":{"hooks":[{"name":"/very/long/absolute/path/to/some/hook/script/format_long_name.sh","decision":"allow"}]}}`
-	pathOut := ansi.Strip(toolOutputHookIndicator(&sty, longPathMeta, 120))
+	pathOut := ansi.Strip(indicator(longPathMeta, 120))
 	require.Contains(t, pathOut, "…")
 	require.Contains(t, pathOut, "format_long_name.sh")
 	require.NotContains(t, pathOut, "/very/long/absolute")
 
 	// A long name with no path shape is right-truncated instead.
 	longWordsMeta := `{"hook":{"hooks":[{"name":"this hook name is definitely way too long for the column width","decision":"allow"}]}}`
-	wordsOut := ansi.Strip(toolOutputHookIndicator(&sty, longWordsMeta, 120))
+	wordsOut := ansi.Strip(indicator(longWordsMeta, 120))
 	require.Contains(t, wordsOut, "…")
 	require.Contains(t, wordsOut, "this hook name is")
 	require.NotContains(t, wordsOut, "column width")

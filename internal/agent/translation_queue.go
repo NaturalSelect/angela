@@ -4,7 +4,10 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"time"
 )
+
+const translationWriteTimeout = 5 * time.Second
 
 type replyTranslation struct {
 	messageID string
@@ -60,7 +63,7 @@ func (r *replyTranslations) enqueue(ctx context.Context, sessionID, messageID st
 	}()
 }
 
-func (r *replyTranslations) shutdown() {
+func (r *replyTranslations) shutdown(ctx context.Context) error {
 	r.mu.Lock()
 	r.closed = true
 	var tails []chan struct{}
@@ -73,8 +76,13 @@ func (r *replyTranslations) shutdown() {
 	r.mu.Unlock()
 	// NOTE: Each tail waits for all earlier writes in its session.
 	for _, done := range tails {
-		<-done
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
+	return nil
 }
 
 func (r *replyTranslations) snapshot(sessionID string) []*replyTranslation {

@@ -11,17 +11,12 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/executil"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 )
-
-// awsSSORefreshTimeout bounds how long the AWS SSO refresh command may run.
-// Browser-based SSO needs time, so it is generous, and it runs on a context
-// detached from the agent turn so a cancelled turn doesn't abort the login.
-const awsSSORefreshTimeout = 5 * time.Minute
 
 // awsSSOURLRe matches the https verification URL that `aws sso login` and
 // related commands print to stdout or stderr.
@@ -56,9 +51,7 @@ func (c *coordinator) refreshAWSCredentials(ctx context.Context, providerCfg con
 		AWSSOCommand: providerCfg.AWSAuthRefresh,
 	})
 
-	// Detach from the turn's context (with a generous timeout) so cancelling
-	// the turn doesn't kill an in-progress browser login.
-	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), awsSSORefreshTimeout)
+	runCtx, cancel := interactiveAuthContext(ctx)
 	defer cancel()
 
 	runErr := c.runAWSAuthRefresh(runCtx, providerCfg)
@@ -94,6 +87,7 @@ func (c *coordinator) refreshAWSCredentials(ctx context.Context, providerCfg con
 func (c *coordinator) runAWSAuthRefresh(ctx context.Context, providerCfg config.ProviderConfig) error {
 	cmd := exec.CommandContext(ctx, "sh", "-c", providerCfg.AWSAuthRefresh)
 	cmd.Dir = c.cfg.WorkingDir()
+	executil.CancelProcessGroup(cmd)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -106,6 +100,13 @@ func (c *coordinator) runAWSAuthRefresh(ctx context.Context, providerCfg config.
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+
+	// NOTE: A child outside the group may still hold both pipes open.
+	stop := context.AfterFunc(ctx, func() {
+		_ = stdout.Close()
+		_ = stderrPipe.Close()
+	})
+	defer stop()
 
 	// Drain stdout and stderr concurrently so a command that fills one pipe
 	// buffer before closing the other can't deadlock. Both are scanned for

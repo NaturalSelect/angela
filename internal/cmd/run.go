@@ -94,7 +94,7 @@ angela run --continue "Follow up on your last response"
 			return err
 		}
 
-		if prompt == "" && input == nil {
+		if prompt == "" && len(input) == 0 {
 			return fmt.Errorf("no prompt provided")
 		}
 
@@ -169,7 +169,7 @@ angela run --continue "Follow up on your last response"
 }
 
 func runPrompt(prompt string, input []byte, translate bool) (string, []message.Attachment) {
-	if input == nil {
+	if len(input) == 0 {
 		return prompt, nil
 	}
 	if !translate {

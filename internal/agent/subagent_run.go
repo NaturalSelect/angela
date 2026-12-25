@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"charm.land/fantasy"
+
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/session"
 )
@@ -34,7 +35,7 @@ func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) to
 	defer cancel()
 	c.trackSubSession(ctx, sess.ID, params, tools.SubSessionKindForeground, cancel)
 
-	outcome := c.executeSubAgent(runCtx, sess, params)
+	outcome := c.executeSubAgent(runCtx, sess, params, false)
 	c.subSessions.end(sess.ID, tools.SubSessionStatusOf(classifyBackgroundOutcome(runCtx, outcome)))
 	if outcome.stoppedWhileParentLives(ctx) {
 		return tools.Fail(subAgentStoppedMessage)
@@ -108,7 +109,7 @@ func (c *coordinator) prepareSubAgentSession(ctx context.Context, params subAgen
 // executeSubAgent runs params.Prompt in sess to completion and rolls the
 // cost up to the parent. It owns the sub-session's scratch space, so it
 // must run exactly once per prepared session.
-func (c *coordinator) executeSubAgent(ctx context.Context, sess session.Session, params subAgentParams) subAgentOutcome {
+func (c *coordinator) executeSubAgent(ctx context.Context, sess session.Session, params subAgentParams, background bool) subAgentOutcome {
 	defer removeWebFetchScratch(c.cfg.Config().Options.DataDirectory, sess.ID)
 
 	model := params.Resolved.Model
@@ -140,17 +141,16 @@ func (c *coordinator) executeSubAgent(ctx context.Context, sess session.Session,
 			OnAuthRefresh:            c.makeAuthRefreshCallback(providerCfg),
 		})
 	}
-	result, err := run()
-
-	// NOTE: Best-effort, and owed even when the run failed or was canceled.
-	if costErr := c.updateParentSessionCost(context.WithoutCancel(ctx), sess.ID, params.SessionID); costErr != nil {
-		slog.Warn(
-			"Failed to update parent session cost",
-			"child_session", sess.ID,
-			"parent_session", params.SessionID,
-			"error", costErr,
-		)
+	if background {
+		run = c.rollingUpCost(ctx, sess.ID, run)
+	} else {
+		defer func() {
+			if err := c.updateParentSessionCost(context.WithoutCancel(ctx), sess.ID, params.SessionID); err != nil {
+				slog.Warn("Failed to update parent session cost", "child_session", sess.ID, "parent_session", params.SessionID, "error", err)
+			}
+		}()
 	}
+	result, err := run()
 	if err != nil {
 		return subAgentOutcome{Failure: fmt.Sprintf("Failed to generate response: %s", err), Err: err}
 	}

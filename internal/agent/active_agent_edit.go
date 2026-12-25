@@ -506,7 +506,12 @@ func applySessionPickEdit(cfg *config.Config, scope sessionScope, state config.A
 		return config.ModelSelection{}, fmt.Errorf("%w: %q", ErrAgentNotAvailable, state.Agent)
 	}
 
-	pick, moved, err := applyModelChoice(cfg, state.Agent, state.SessionModel, running.Model, edit)
+	// NOTE: An inherited model is not pinned, even when its ID matches.
+	var concrete config.SelectedModel
+	if !cfg.SelectionFor(running.Agent, running.AgentPicks, state.SessionModel).Inherited {
+		concrete = running.Model
+	}
+	pick, moved, err := applyModelChoice(cfg, state.Agent, state.SessionModel, concrete, edit)
 	if err != nil {
 		return config.ModelSelection{}, err
 	}
@@ -593,8 +598,7 @@ func applyModelChoice(cfg *config.Config, agentID string, pick config.ModelSelec
 		}
 		return config.ModelSelection{Inherited: true}, true, nil
 	}
-	// NOTE: Only explicit inheritance needs pinning for the same model.
-	if edit.Model == nil || (!pick.Inherited && sameModel(*edit.Model, current)) {
+	if edit.Model == nil || sameModel(*edit.Model, current) {
 		return pick, false, nil
 	}
 	if err := cfg.ValidateAgentModelOverride(agentID, *edit.Model); err != nil {

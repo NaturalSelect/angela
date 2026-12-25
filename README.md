@@ -315,6 +315,21 @@ Forwarded headers are ignored. Funnel mode handles the public listener inside
 Angela and does not require a local `tailscale` command. The terminal does not
 serve a web page or HTTP API.
 
+To register a new Funnel node without a browser login, export `FUNNEL_KEY`
+before starting Angela and add this to your **global** `angela.json`:
+
+```json
+{
+  "options": {
+    "remote": { "tailscale_auth_key": "$FUNNEL_KEY" }
+  }
+}
+```
+
+Use a Tailscale auth key, not the remote pairing link. Your tailnet must still
+allow Funnel. See [Funnel authentication](docs/config/README.md#funnel-authentication)
+for key selection and how to switch accounts.
+
 Funnel state is stored below Angela's global data directory. It contains
 Tailscale node credentials, so do not sync or commit it. Each concurrent Angela
 process uses its own node directory. Stop sharing to close the listener; the

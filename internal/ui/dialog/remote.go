@@ -138,6 +138,9 @@ func (d *Remote) prepareConnection() error {
 
 func (d *Remote) change(start bool) Action {
 	connection := remote.Connection{Mode: d.mode, Proxy: d.proxy}
+	if start && d.mode == remote.Funnel {
+		connection.AuthKey = d.com.Config().Options.Remote.ResolvedTailscaleAuthKey()
+	}
 	d.setStage(remoteStageWaiting)
 	d.progress = remote.Progress{}
 	ctx, cancel := context.WithCancel(context.Background())

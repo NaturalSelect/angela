@@ -44,6 +44,8 @@ type Proxy struct {
 type Connection struct {
 	Mode  ConnectionMode
 	Proxy Proxy
+	// NOTE: Only Funnel uses this key. Empty keeps tsnet's default login.
+	AuthKey string `json:"-"`
 }
 
 type Progress struct {

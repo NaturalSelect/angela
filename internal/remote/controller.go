@@ -168,7 +168,7 @@ func (c *Controller) openEndpoint(ctx context.Context, conn Connection) (endpoin
 	var port uint16
 	switch conn.Mode {
 	case Funnel:
-		return openFunnel(ctx, c.stateDir, func(progress Progress) { c.notify(progress) })
+		return openFunnel(ctx, c.stateDir, conn.AuthKey, func(progress Progress) { c.notify(progress) })
 	case ProxyMode:
 		if err := conn.Proxy.Validate(); err != nil {
 			return endpoint{}, err

@@ -31,6 +31,7 @@ Field reference. The procedure lives in `angela://skills/angela-config/SKILL.md`
 | `image_tool_context`           | bool   | `false`            | Whether the preview image that `ImageGenerate`/`ImageEdit` return is sent to the model. Off by default: the model gets only the text caption (image id, size, model) and can still pass the id to `ImageEdit`. `true` sends the image too, which costs tokens on every later request. The terminal preview and "Export Image" work either way |
 | `attribution`                  | object | —                  | See below                                                       |
 | `compaction`                   | object | —                  | See below                                                       |
+| `remote`                       | object | —                  | Tailscale Funnel authentication, system or global config only    |
 | `tui`                          | object | —                  | See below                                                       |
 
 Note the negative phrasing: `disable_metrics: true` turns metrics **off**.
@@ -63,6 +64,28 @@ Note the negative phrasing: `disable_metrics: true` turns metrics **off**.
 `--translate[=false]` overrides the config for the TUI and `angela run`.
 Enable Translation and Disable Translation switch the entire TUI process
 without writing to disk. Existing messages never get retranslated. ACP ignores this setting.
+
+## `options.remote`
+
+Set `tailscale_auth_key` in system or global `angela.json` only. Angela ignores
+project and workspace values with a warning. Prefer a startup environment
+reference to a literal key:
+
+```json
+{ "options": { "remote": { "tailscale_auth_key": "$FUNNEL_KEY" } } }
+```
+
+Only `$VAR` and `${VAR}` expand, not `$(cmd)` or config `env` values. Restart
+Angela after changing the environment. For file changes use **Reload Config &
+Skills** before starting `/remote` again. An empty or missing key leaves tsnet
+to check `TS_AUTHKEY`, then `TS_AUTH_KEY`, then offer interactive login. A
+rejected key fails registration.
+
+Use a Tailscale auth key, not an OAuth client secret. The key registers new
+Funnel nodes only. It cannot switch an existing node's account or replace
+Angela's pairing links. Concurrent processes use separate nodes, so use a
+reusable key for multiple registrations. Tagged nodes need `funnel` in the
+tailnet policy's `nodeAttrs` for their tag.
 
 ## `options.tui`
 

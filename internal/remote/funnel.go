@@ -20,7 +20,7 @@ import (
 
 const funnelSupported = true
 
-func openFunnel(ctx context.Context, stateDir string, report func(Progress)) (endpoint, error) {
+func openFunnel(ctx context.Context, stateDir, authKey string, report func(Progress)) (endpoint, error) {
 	if !filepath.IsAbs(stateDir) {
 		return endpoint{}, errors.New("remote Funnel requires an absolute state directory")
 	}
@@ -35,6 +35,7 @@ func openFunnel(ctx context.Context, stateDir string, report func(Progress)) (en
 
 	srv := &tsnet.Server{
 		Dir:      nodeDir,
+		AuthKey:  authKey,
 		Hostname: filepath.Base(nodeDir),
 		Logf:     func(string, ...any) {},
 		UserLogf: func(format string, args ...any) { reportLogf(report, format, args...) },

@@ -79,8 +79,9 @@ credential exfiltration or a hostile takeover only expand plain
 - Provider data fields: `api_key`, `base_url`, `extra_headers`
 - MCP data fields: `url`, `headers`, `oauth_client_id`, `oauth_client_secret`
 
-Only the system and global configs can set [Web fetch](#web-fetch) options
-and [Web search](#web-search) base URLs. Neither supports command substitution.
+Only the system and global configs can set [Web fetch](#web-fetch) options,
+[Web search](#web-search) base URLs and the [Funnel auth key](#funnel-authentication)
+`options.remote.tailscale_auth_key`. None supports command substitution.
 
 Everywhere else — including MCP and LSP `command`, `args`, and `env` — a
 project config keeps full shell expansion, since those fields already run an
@@ -862,6 +863,10 @@ A rule's `mode` chooses how `pattern` is compared:
       "small_context_ratio": 0.2
     },
 
+    "remote": {
+      "tailscale_auth_key": "$FUNNEL_KEY"
+    },
+
     // Terminal UI
     "tui": {
       "compact_mode": false,
@@ -927,6 +932,40 @@ Some older options were renamed. `options.attribution.co_authored_by` is
 deprecated in favor of `trailer_style`. `options.disable_notifications` and
 `options.notification_style` were folded into `notifications`, and Angela
 rewrites them in the global config file on startup.
+
+#### Funnel authentication
+
+`options.remote.tailscale_auth_key` registers the local Tailscale node when
+starting **Tailscale Funnel** in `/remote`. It does not replace Angela's
+pairing links or grant permission to use Funnel. Angela ignores project and
+workspace values and logs a warning without the key.
+
+Prefer `$FUNNEL_KEY` or `${FUNNEL_KEY}` and export that variable before
+starting Angela. A literal key also works, but then restrict access to the
+config file. Angela reads variables from its startup environment, not from
+`env` in any config file. It never runs `$(cmd)` here. Restart Angela after
+changing the environment. After editing the file, use **Reload Config & Skills**
+and start sharing again.
+
+A nonempty key takes precedence over `TS_AUTHKEY` and `TS_AUTH_KEY`. If
+Tailscale rejects it, registration fails instead of retrying interactively.
+If the field is missing or expands to an empty string, tsnet checks those
+process variables in order, then offers browser login. An empty string in the
+global config clears a system key. Project `env` settings can affect the
+fallback variables, so check them before sharing from an unfamiliar project.
+
+- **Existing nodes:** Changing the auth key does not switch accounts. To use
+  a new account, stop sharing and remove the relevant `funnel/node-N` directory
+  under Angela's global data directory before starting again. This removes
+  that node's local credentials.
+- **Multiple processes:** Each concurrent Funnel instance needs its own node.
+  A one-off key registers only one node. Use a reusable key to register several.
+  Auth keys expire after at most 90 days. Expiry does not log out registered
+  nodes, which have their own node key lifetimes.
+- **Tagged nodes:** Grant the tag the `funnel` attribute in your tailnet
+  policy's `nodeAttrs`. The default `autogroup:member` excludes tagged nodes.
+  Use an auth key, not an OAuth client secret. The latter requires advertised
+  tags, which Angela does not set.
 
 ### Built-in tools
 

@@ -7,10 +7,11 @@ import (
 )
 
 type ModelSelection struct {
-	Slot      SlotName `json:"slot,omitempty" yaml:"slot,omitempty" jsonschema:"minLength=1,description=Named model configuration"`
-	Provider  string   `json:"provider,omitempty" yaml:"provider,omitempty" jsonschema:"minLength=1,description=Provider of the selected model"`
-	Model     string   `json:"model,omitempty" yaml:"model,omitempty" jsonschema:"minLength=1,description=Model ID on the selected provider"`
-	Inherited bool     `json:"inherited,omitempty" yaml:"inherited,omitempty" jsonschema:"description=Follow the dispatcher's current model"`
+	Slot SlotName `json:"slot,omitempty" yaml:"slot,omitempty" jsonschema:"minLength=1,description=Named model configuration"`
+	// NOTE: Only session and tree picks persist concrete model IDs.
+	Provider  string `json:"provider,omitempty" yaml:"-" jsonschema:"-"`
+	Model     string `json:"model,omitempty" yaml:"-" jsonschema:"-"`
+	Inherited bool   `json:"inherited,omitempty" yaml:"inherited,omitempty" jsonschema:"description=Follow the dispatcher's current model"`
 	// NOTE: An empty stack clears presets; nil leaves them alone.
 	Variant *VariantStack `json:"variant,omitempty" yaml:"variant,omitempty" jsonschema:"description=Preset name or ordered list. Use [] to clear the presets."`
 }
@@ -56,23 +57,20 @@ func (s ModelSelection) overlaidBy(closer ModelSelection) ModelSelection {
 	return s
 }
 
-func (s ModelSelection) validate() error {
-	if (s.Provider == "") != (s.Model == "") {
-		return errors.New("model.provider and model.model must be set together")
+var errInlineAgentModel = errors.New("define provider and model in slots.<name> and reference it with model.slot")
+
+func (s ModelSelection) validateAgentConfig() error {
+	if s.Provider != "" || s.Model != "" {
+		return errInlineAgentModel
 	}
-	if (s.Slot != "" && s.Inherited) || (s.NamesModel() && (s.Slot != "" || s.Inherited)) {
-		return errors.New("model must specify at most one of slot, inherited, or provider and model")
+	if s.Slot != "" && s.Inherited {
+		return errors.New("model must specify at most one of slot or inherited")
 	}
 	return nil
 }
 
 func (ModelSelection) JSONSchemaExtend(schema *jsonschema.Schema) {
-	schema.DependentRequired = map[string][]string{"provider": {"model"}, "model": {"provider"}}
-	schema.Not = &jsonschema.Schema{AnyOf: []*jsonschema.Schema{
-		{Required: []string{"slot", "inherited"}},
-		{Required: []string{"slot", "provider"}},
-		{Required: []string{"inherited", "provider"}},
-	}}
+	schema.Not = &jsonschema.Schema{Required: []string{"slot", "inherited"}}
 }
 
 func (s ModelSelection) applyVariant(model SelectedModel) SelectedModel {

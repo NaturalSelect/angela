@@ -1254,6 +1254,12 @@ func mergeAgentModelLayers(layers [][]byte) (map[string]ModelSelection, error) {
 			if !raw.Exists() {
 				continue
 			}
+			// NOTE: Reject even empty IDs before a closer layer can hide them.
+			for key := range raw.Map() {
+				if strings.EqualFold(key, "provider") || strings.EqualFold(key, "model") {
+					return nil, fmt.Errorf("agent %q: invalid model: %w", id, errInlineAgentModel)
+				}
+			}
 			var selection ModelSelection
 			decoder := json.NewDecoder(strings.NewReader(raw.Raw))
 			decoder.DisallowUnknownFields()

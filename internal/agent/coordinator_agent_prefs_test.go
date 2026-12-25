@@ -116,11 +116,10 @@ func TestBuildAgentWiresTitleGenerator(t *testing.T) {
 		"buildAgent must wire a title generator onto the session agent")
 }
 
-func TestBuildDirectModelHonorsProviderAvailability(t *testing.T) {
+func TestBuildModelHonorsProviderAvailability(t *testing.T) {
 	coord := newModelPrefTestCoordinator(t, nil)
 	cfg := coord.cfg.Config()
-	cfg.Agents["direct"] = config.Agent{ID: "direct", Model: config.ModelSelection{Provider: "mock", Model: "small-model"}}
-	active := instantiate(t, coord, "direct")
+	active := instantiate(t, coord, config.AgentCoder)
 	model, err := coord.models().buildModel(t.Context(), active, false)
 	require.NoError(t, err)
 	require.Equal(t, "small-model", model.ModelCfg.Model)

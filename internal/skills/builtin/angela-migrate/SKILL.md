@@ -287,7 +287,7 @@ therefore only picked up once its extra keys are converted:
 | Claude Code Field | Angela Field |
 | --- | --- |
 | `tools` | `allowed_tools` (a YAML list) |
-| `model` | `model: { inherited: true }` for `inherit`; otherwise choose a matching slot or specify both provider and model IDs. |
+| `model` | Use `model: { inherited: true }` for `inherit`. Otherwise find or create a matching slot and use `model: { slot: worker }` with its name. |
 | `color` | Not supported — remove |
 
 For OpenCode agents, copy `.opencode/agent/*.md` to `.angela/agents/` and
@@ -298,18 +298,29 @@ adjust frontmatter:
 | `name` | `name` |
 | `description` | `description` |
 | `mode` | `mode` (`primary`, `subagent`, `branch`, `compact`) |
-| `model` | Split the provider and model IDs, e.g. `openai/gpt-5` → `model: { provider: openai, model: gpt-5 }`. |
+| `model` | Find or create a matching slot for the provider and model IDs, then reference it with `model: { slot: worker }`. |
 | `variant` | `model.variant` (a preset on the selected model) |
 | `color` | Not supported — remove |
 | `permission` | Convert to `allowed_tools` / `disabled_tools` |
 
 For agents defined in JSON config (`agent` section in OpenCode), convert to
-Angela's `agents` section using the same field mapping as above.
+Angela's `agents` section using the same field mapping as above. For example,
+if no slot matches `openai/gpt-5`, add `worker` to `slots` in `angela.json`:
+
+```json
+{
+  "slots": { "worker": { "provider": "openai", "model": "gpt-5" } },
+  "agents": { "general": { "model": { "slot": "worker" } } }
+}
+```
 
 #### Migrating older Angela agents
 
-Use a single `model` object in JSON or markdown YAML. Leave top-level
-`slots.<name>` and provider model entries alone.
+Use a single `model` object in JSON or markdown YAML. Move inline `provider`
+and `model` IDs from that object into a new slot or reuse a matching slot
+as above. Keep any per-agent `variant` next to `slot`. Inline IDs in any
+layer prevent JSON config loading or cause a markdown file to be skipped.
+Existing slots and provider catalog entries need no format changes.
 
 | Old agent fields | Replacement |
 | --- | --- |
@@ -325,8 +336,9 @@ lower-layer overrides, while `variant` alone keeps the source. `""` and
 
 Remove **both** old agent-level fields. Leaving either one rejects the
 markdown file or drops the entire JSON agent entry with a warning,
-including `disabled` and tool restrictions. Old sessions keep the agent and
-`think`, but reopen on the configured model; reselect any model overrides.
+including `disabled` and tool restrictions. Moving IDs to slots does not
+reset session overrides. Only sessions from before the `model` object keep
+the agent and `think` but lose their old model overrides.
 
 ### Context Files
 

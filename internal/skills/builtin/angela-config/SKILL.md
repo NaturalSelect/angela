@@ -175,10 +175,12 @@ to change.
 ```json
 { "agents": { "explore": { "model": { "slot": "main" } } } }
 ```
-Use one source in `model`: `slot`, both `provider` and `model`, or
-`inherited: true` to follow the host. Sharing a slot does not follow the
-host. A source replaces the whole previous selection, even for the same
-source, so include any `variant` you want to keep. To adjust only presets,
+For a specific model, put `provider` and `model` in `slots.<name>` and set
+`model.slot` on the agent. Inline IDs in the agent's `model` object prevent
+the config from loading. To follow the host, use `inherited: true` instead
+of `slot`. Sharing a slot does not follow the host. Setting a source replaces
+the whole previous selection, even for the same source, so include any
+`variant` you want to keep. To adjust only presets,
 use `"model": { "variant": "high" }` or clear them with `""` or `[]`.
 **Watch out:** remove old agent-level `slot` and `variant` when migrating.
 Either drops the *entire* JSON override with a warning, including `disabled`

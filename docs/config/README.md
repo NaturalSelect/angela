@@ -585,16 +585,20 @@ decision model yet.
 ### Agent models
 
 Use `agents.<id>.model` to change one agent without changing a shared slot.
-The same `model` object works in a markdown agent's YAML frontmatter. Pick
-one source: a `slot`, a `provider` and `model` together, or `inherited: true`.
-Any source can take a `variant`. To change just the presets, set only
-`variant`; `""` and `[]` clear them.
+The same `model` object works in a markdown agent's YAML frontmatter.
+To select a specific model, define `provider` and `model` in a [slot](#slots)
+and reference it with `model.slot`. To follow the host instead, set
+`model.inherited` to `true`. Either source can take a `variant`. Set only
+`variant` to change just the presets. Use `""` or `[]` to clear them.
 
 ```json
 {
+  "slots": {
+    "worker": { "provider": "openai", "model": "gpt-5" }
+  },
   "agents": {
     "explore": { "model": { "slot": "main", "variant": "high" } },
-    "general": { "model": { "provider": "openai", "model": "gpt-5" } },
+    "general": { "model": { "slot": "worker" } },
     "plan": { "model": { "inherited": true } },
     "compact": { "model": { "variant": [] } }
   }
@@ -609,16 +613,18 @@ falls back to `main`.
 
 A tree-wide choice for an agent overrides its config, and a session choice
 overrides both. Each follows the [same replacement rule](#where-config-lives)
-as config layers. Sessions saved in the old format keep their agent and
-`think` setting but reopen on the configured model, not their old selection.
+as config layers. Runtime choices can still name a model directly. Moving
+model IDs into slots does not change saved session choices.
 
 > [!WARNING]
+> Putting `provider` or `model` inside an agent's `model` object prevents the
+> JSON config from loading. Move those IDs to a slot in every affected layer.
 > Replace an agent entry like `{ "slot": "main", "variant": "high" }` with
 > `{ "model": { "slot": "main", "variant": "high" } }`. Replace the old
 > `{ "slot": "inherited" }` with `{ "model": { "inherited": true } }`.
 > Leaving either `slot` or `variant` at agent level drops the entire JSON
 > entry with a warning, including `disabled` and tool restrictions. Markdown
-> rejects the file. Don't change `slots.<name>` or `providers.<id>.models`.
+> rejects the file for either kind of invalid configuration.
 > See [migration examples](../agents/README.md#migrating-existing-agents).
 
 ### MCP Servers

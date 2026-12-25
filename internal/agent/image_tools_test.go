@@ -274,7 +274,7 @@ func TestImageSelectionUsesConfiguredSlot(t *testing.T) {
 	require.Equal(t, "gateway-agent", r.UserAgent())
 }
 
-func TestImageSelectionUsesDirectModel(t *testing.T) {
+func TestImageSelectionUsesCustomSlot(t *testing.T) {
 	t.Parallel()
 
 	coord := newImageReadyCoordinator(t)
@@ -282,12 +282,13 @@ func TestImageSelectionUsesDirectModel(t *testing.T) {
 	cfg.Slots[config.SlotImage] = config.SlotDefinition{Provider: "openai", Model: "slot-image"}
 	cfg.Providers.Set("gateway", config.ProviderConfig{ID: "gateway", Type: openaicompat.Name, APIKey: "test"})
 	agent := cfg.Agents[config.AgentImage]
-	agent.Model = config.ModelSelection{Provider: "gateway", Model: "direct-image"}
+	cfg.Slots["art"] = config.SlotDefinition{Provider: "gateway", Model: "custom-image"}
+	agent.Model = config.ModelSelection{Slot: "art"}
 	cfg.Agents[config.AgentImage] = agent
 
 	model, provider, err := coord.imageSelection(cfg, nil)
 	require.NoError(t, err)
-	require.Equal(t, config.SelectedModel{Provider: "gateway", Model: "direct-image"}, model)
+	require.Equal(t, config.SelectedModel{Provider: "gateway", Model: "custom-image"}, model)
 	require.Equal(t, "gateway", provider.ID)
 }
 

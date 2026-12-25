@@ -289,9 +289,10 @@ Ask if the user wants to customize built-in agents. Common adjustments:
 ```
 
 `explore`, `web-fetch`, `title`, `translate`, `commit` and `describe` already
-default to `chore`. For an agent that needs a specific model instead of a
-slot, use `"model": { "provider": "openai", "model": "gpt-5" }`. To change
-only presets, use `"model": { "variant": "deep" }`.
+default to `chore`. For a specific model, reuse a matching slot or define
+`provider` and `model` in a new slot such as `slots.worker`. Set
+`"model": { "slot": "worker" }` on the agent, never the IDs themselves.
+To change only presets, use `"model": { "variant": "deep" }`.
 
 Only `"model": { "inherited": true }` follows a host's model switches.
 Sharing its slot does not. The built-in `compact` inherits by default so it

@@ -186,6 +186,16 @@ func TestParseAgentFile_Validation(t *testing.T) {
 			wantErr: "field slto not found",
 		},
 		{
+			name:    "inline model",
+			content: "---\nmodel: {provider: p, model: m}\n---\n",
+			wantErr: "field provider not found",
+		},
+		{
+			name:    "inline model alongside a slot",
+			content: "---\nmodel: {slot: main, model: m}\n---\n",
+			wantErr: "field model not found",
+		},
+		{
 			name:    "multiple model sources",
 			content: "---\nmodel: {slot: main, inherited: true}\n---\n",
 			wantErr: "at most one",
@@ -301,6 +311,15 @@ func TestRenderAgentFile_RoundTrip(t *testing.T) {
 	require.Equal(t, []string{"bash"}, agent.DisabledTools)
 	require.False(t, *agent.Disabled)
 	require.Equal(t, body, agent.Prompt)
+}
+
+func TestRenderAgentFile_RejectsInlineModel(t *testing.T) {
+	t.Parallel()
+	rendered, err := RenderAgentFile(AgentFrontmatter{
+		Model: ModelSelection{Provider: "p", Model: "m"},
+	}, "body")
+	require.ErrorContains(t, err, "model.slot")
+	require.Nil(t, rendered)
 }
 
 func TestRenderAgentFile_AllowedToolsAll(t *testing.T) {

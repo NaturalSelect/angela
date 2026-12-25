@@ -267,6 +267,12 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 				break
 			}
 
+			if modelItem.Slot() == config.SlotInherited {
+				if key.Matches(msg, m.keyMap.Edit) {
+					return nil
+				}
+				return ActionSelectInheritedModel{AgentID: m.forAgent}
+			}
 			if m.forAgent != "" {
 				return ActionSelectAgentModel{
 					AgentID:  m.forAgent,
@@ -391,7 +397,7 @@ func (m *Models) isSelectedConfigured() bool {
 		return false
 	}
 	modelItem, ok := selectedItem.(*ModelItem)
-	if !ok {
+	if !ok || modelItem.Slot() == config.SlotInherited {
 		return false
 	}
 	providerID := string(modelItem.prov.ID)
@@ -581,13 +587,30 @@ func (m *Models) setProviderItems() {
 		}
 	}
 
+	if !m.isOnboarding && m.restrictTo == "" && len(groups) > 0 {
+		inherited := newInheritedModelItem(t)
+		groups = append(groups, NewModelGroup(t, "Slot", false, inherited))
+		if m.active != nil {
+			pick := m.active.SessionModel
+			if m.forAgent != "" {
+				pick = m.active.AgentPicks[m.forAgent]
+			}
+			if pick.Inherited {
+				selectedItemID = inherited.ID()
+			}
+		}
+	}
+
 	// Set model groups in the list.
 	m.list.SetGroups(groups...)
 	// The catalog can land after the user has typed, so a custom entry
 	// built against the earlier, shorter list is re-judged here.
 	m.syncCustomItem(m.input.Value())
-	m.list.SetSelectedItem(selectedItemID)
-	if selectedItemID != "" {
+	if m.input.Value() != "" {
+		m.list.SelectFirst()
+		m.list.ScrollToTop()
+	} else if selectedItemID != "" {
+		m.list.SetSelectedItem(selectedItemID)
 		m.list.ScrollToSelected()
 	} else {
 		m.list.ScrollToTop()

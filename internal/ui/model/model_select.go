@@ -121,13 +121,14 @@ func (m *UI) handleSelectAgent(msg dialog.ActionSelectAgent) tea.Cmd {
 // stub Config(), so it is treated the same as an agent with no
 // configured display name.
 func agentSetMessage(cfg *config.Config, agentID string) string {
-	name := agentID
-	if cfg != nil {
-		if agent, ok := cfg.Agents[agentID]; ok && agent.Name != "" {
-			name = agent.Name
-		}
+	return "Agent set to " + agentDisplayName(cfg, agentID)
+}
+
+func agentDisplayName(cfg *config.Config, agentID string) string {
+	if cfg == nil {
+		return agentID
 	}
-	return "Agent set to " + name
+	return cmp.Or(cfg.Agents[agentID].Name, agentID)
 }
 
 // handleSelectVariants points the active agent's model at a variant
@@ -460,6 +461,7 @@ func agentModelDialogTarget(cfg *config.Config, agentID string, picks map[string
 		CatwalkCfg: catwalkCfg,
 		Think:      active.Think,
 		Variants:   active.EffectiveVariants(),
+		AgentPicks: active.AgentPicks,
 	}, true
 }
 
@@ -541,6 +543,29 @@ func (m *UI) sessionAgentPicks() map[string]config.AgentModelPick {
 	return nil
 }
 
+const sessionModelOverrideHint = ". This session keeps its own model (Reset Session Model to follow it)"
+
+func (m *UI) selectInheritedModelCmd(agentID string) tea.Cmd {
+	sessionID := m.currentSessionID()
+	ws := m.com.Workspace
+	return m.refreshActiveAgentCmd(func() tea.Msg {
+		edit := config.ActiveAgentEdit{ForAgent: agentID, Inherit: true}
+		after, err := ws.AgentEditActive(context.Background(), sessionID, edit)
+		if err != nil {
+			return util.ReportError(err)()
+		}
+		if agentID == "" {
+			name := cmp.Or(after.CatwalkCfg.Name, after.ModelCfg.Model)
+			return util.NewInfoMsg(fmt.Sprintf("Session model set to inherited (%s)", name))
+		}
+		text := agentDisplayName(ws.Config(), agentID) + " now inherits its model in this session tree"
+		if after.AgentID == agentID && !after.SessionModel.Model.IsZero() {
+			text += sessionModelOverrideHint
+		}
+		return util.NewInfoMsg(text)
+	})
+}
+
 // applyAgentModelCmd picks model+variants for agentID in the current
 // session tree: every session under the same root, the subagents it
 // dispatches and the internal calls it hosts resolve that agent to it
@@ -553,12 +578,9 @@ func (m *UI) applyAgentModelCmd(agentID string, model config.SelectedModel, vari
 	sessionID := m.currentSessionID()
 
 	cfg := m.com.Config()
-	agentName := agentID
+	agentName := agentDisplayName(cfg, agentID)
 	modelName := model.Model
 	if cfg != nil {
-		if agent, ok := cfg.Agents[agentID]; ok && agent.Name != "" {
-			agentName = agent.Name
-		}
 		if catwalkModel := cfg.GetModel(model.Provider, model.Model); catwalkModel != nil && catwalkModel.Name != "" {
 			modelName = catwalkModel.Name
 		}
@@ -579,7 +601,7 @@ func (m *UI) applyAgentModelCmd(agentID string, model config.SelectedModel, vari
 		// agent this session runs would not move until that is reset.
 		if after.AgentID == agentID && !after.SessionModel.IsZero() &&
 			(after.ModelCfg.Provider != model.Provider || after.ModelCfg.Model != model.Model) {
-			text += ". This session keeps its own model (Reset Session Model to follow it)"
+			text += sessionModelOverrideHint
 		}
 		return util.NewInfoMsg(text)
 	}

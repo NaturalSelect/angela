@@ -89,6 +89,13 @@ func (m *UserMessageItem) SetMessage(msg *message.Message) {
 	m.Bump()
 }
 
+func (m *UserMessageItem) SetTranslatedPrompt(text message.BilingualText) {
+	msg := m.message.Clone()
+	msg.SetContent(text.Working)
+	msg.Translation = text.Communication
+	m.SetMessage(&msg)
+}
+
 // SetShowTranslation implements [TranslationShowable].
 func (m *UserMessageItem) SetShowTranslation(show bool) {
 	if m.showTranslation == show {

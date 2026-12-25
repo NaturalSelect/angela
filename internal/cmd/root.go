@@ -690,17 +690,15 @@ func resolveWorkspaceSessionID(ctx context.Context, ws sessionLookup, id string)
 }
 
 func ResolveCwd(cmd *cobra.Command) (string, error) {
-	cwd, _ := cmd.Flags().GetString("cwd")
-	if cwd != "" {
-		err := os.Chdir(cwd)
-		if err != nil {
-			return "", fmt.Errorf("failed to change directory: %v", err)
+	if cwd, _ := cmd.Flags().GetString("cwd"); cwd != "" {
+		if err := os.Chdir(cwd); err != nil {
+			return "", fmt.Errorf("failed to change directory: %w", err)
 		}
-		return cwd, nil
 	}
+	// NOTE: A relative flag must not be applied twice.
 	cwd, err := os.Getwd()
 	if err != nil {
-		return "", fmt.Errorf("failed to get current working directory: %v", err)
+		return "", fmt.Errorf("failed to get current working directory: %w", err)
 	}
 	return cwd, nil
 }

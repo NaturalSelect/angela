@@ -39,24 +39,20 @@ func (o *translatedRunOutput) pending(ctx context.Context, through string) ([]me
 	if o.after != "" && (o.after == through || o.after == o.endID) {
 		return nil, nil
 	}
-	rows, err := o.messages.ListSince(ctx, o.sessionID, o.after)
+	rows, err := o.messages.ListRunText(ctx, o.sessionID, o.after, through)
 	if err != nil {
 		return nil, err
-	}
-	if o.after != "" {
-		if len(rows) == 0 || rows[0].ID != o.after {
-			return nil, message.ErrCursorNotFound
-		}
-		rows = rows[1:]
 	}
 	if through == "" {
 		return rows, nil
 	}
-	end := slices.IndexFunc(rows, func(m message.Message) bool { return m.ID == through || m.ID == o.endID })
-	if end < 0 || rows[end].ID != through {
+	if len(rows) == 0 || rows[len(rows)-1].ID != through {
 		return nil, nil
 	}
-	return rows[:end+1], nil
+	if o.endID != "" && through != o.endID && slices.ContainsFunc(rows, func(m message.Message) bool { return m.ID == o.endID }) {
+		return nil, nil
+	}
+	return rows, nil
 }
 
 func (o *translatedRunOutput) flush(ctx context.Context, through string, cancelled bool) error {

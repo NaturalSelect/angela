@@ -10,12 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestCompactAuthRefreshRebuilding covers compactAuthRefreshRebuilding
-// (internal/agent/agent.go), the callback fantasy invokes on a 401 mid
-// -summarize. It is otherwise only exercised indirectly through a live
-// provider, so its branches (nil callback, refresh failure, missing
-// rebuilder, rebuild failure, successful swap) had no direct coverage.
-func TestCompactAuthRefreshRebuilding(t *testing.T) {
+func TestAuthRefreshRebuilding(t *testing.T) {
 	t.Parallel()
 
 	refreshErr := errors.New("refresh failed")
@@ -24,7 +19,7 @@ func TestCompactAuthRefreshRebuilding(t *testing.T) {
 	t.Run("nil callback means nothing to wrap", func(t *testing.T) {
 		t.Parallel()
 
-		got := compactAuthRefreshRebuilding("session", resolvedAgent{}, nil, &atomic.Pointer[fantasy.LanguageModel]{})
+		got := authRefreshRebuilding("session", resolvedAgent{}, nil, &atomic.Pointer[fantasy.LanguageModel]{})
 		require.Nil(t, got, "fantasy must see a nil OnAuthRefresh, not a no-op wrapper, when the caller supplied none")
 	})
 
@@ -38,7 +33,7 @@ func TestCompactAuthRefreshRebuilding(t *testing.T) {
 				return newMockLanguageModel(t), nil
 			},
 		}
-		wrapped := compactAuthRefreshRebuilding("session", compact,
+		wrapped := authRefreshRebuilding("session", compact,
 			func(context.Context, *fantasy.ProviderError) error { return refreshErr },
 			&atomic.Pointer[fantasy.LanguageModel]{})
 
@@ -54,7 +49,7 @@ func TestCompactAuthRefreshRebuilding(t *testing.T) {
 		retryModel.Store(&original)
 
 		compact := resolvedAgent{RebuildModel: nil}
-		wrapped := compactAuthRefreshRebuilding("session", compact,
+		wrapped := authRefreshRebuilding("session", compact,
 			func(context.Context, *fantasy.ProviderError) error { return nil },
 			retryModel)
 
@@ -75,7 +70,7 @@ func TestCompactAuthRefreshRebuilding(t *testing.T) {
 				return nil, rebuildErr
 			},
 		}
-		wrapped := compactAuthRefreshRebuilding("session", compact,
+		wrapped := authRefreshRebuilding("session", compact,
 			func(context.Context, *fantasy.ProviderError) error { return nil },
 			retryModel)
 
@@ -97,7 +92,7 @@ func TestCompactAuthRefreshRebuilding(t *testing.T) {
 				return rebuilt, nil
 			},
 		}
-		wrapped := compactAuthRefreshRebuilding("session", compact,
+		wrapped := authRefreshRebuilding("session", compact,
 			func(context.Context, *fantasy.ProviderError) error { return nil },
 			retryModel)
 

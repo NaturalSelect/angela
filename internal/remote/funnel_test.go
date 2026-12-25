@@ -1,4 +1,4 @@
-//go:build !android
+//go:build !android && !netbsd
 
 package remote
 
@@ -64,14 +64,52 @@ func TestFunnelStartupFailureReleasesNode(t *testing.T) {
 	}
 }
 
-type lateFunnelListener struct {
+type fakeFunnelListener struct {
 	net.Listener
 	closed bool
 }
 
-func (l *lateFunnelListener) Close() error {
+func (l *fakeFunnelListener) Close() error {
 	l.closed = true
 	return nil
+}
+
+func TestFunnelEndpointLifecycle(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	listener := &fakeFunnelListener{}
+	var closed bool
+	var certHost string
+	ep, err := openFunnelWith(t.Context(), stateDir, nil, func(dir string) (funnelNode, error) {
+		require.Equal(t, filepath.Join(stateDir, "node-0"), dir)
+		return funnelNode{
+			up: func(context.Context) (*ipnstate.Status, error) {
+				return &ipnstate.Status{CertDomains: []string{"Node.Example.ts.net."}}, nil
+			},
+			certPair: func(_ context.Context, host string) ([]byte, []byte, error) {
+				certHost = host
+				return nil, nil, nil
+			},
+			listen: func() (net.Listener, error) { return listener, nil },
+			close:  func() error { closed = true; return nil },
+		}, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, "wss", ep.scheme)
+	require.Equal(t, "node.example.ts.net", ep.host)
+	require.Equal(t, ep.host, certHost)
+	require.Same(t, listener, ep.listener)
+	require.False(t, listener.closed)
+	require.False(t, closed)
+
+	dir, unlock, err := allocateFunnelNode(stateDir)
+	require.NoError(t, err)
+	defer unlock()
+	require.Equal(t, filepath.Join(stateDir, "node-1"), dir)
+	ep.release()
+	require.True(t, listener.closed)
+	require.True(t, closed)
+	requireFunnelNodeReleased(t, stateDir)
 }
 
 func TestFunnelCancelDuringListenClosesLateListener(t *testing.T) {
@@ -80,7 +118,7 @@ func TestFunnelCancelDuringListenClosesLateListener(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	closed := make(chan struct{})
-	listener := &lateFunnelListener{}
+	listener := &fakeFunnelListener{}
 	ep, err := openFunnelWith(ctx, stateDir, nil, func(string) (funnelNode, error) {
 		return funnelNode{
 			up: func(context.Context) (*ipnstate.Status, error) {
@@ -121,6 +159,7 @@ func TestFunnelProgressOnlyOffersTailscaleHTTPSLinks(t *testing.T) {
 }
 
 func TestAllocateFunnelNodeUsesIndependentDirectories(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 
 	node0, release0, err := allocateFunnelNode(stateDir)

@@ -27,21 +27,22 @@ func (f modelFactory) resolveInternalAgent(ctx context.Context, agentID string, 
 		return config.ActiveAgent{}, Model{}, "", fmt.Errorf("agent %q not configured", agentID)
 	}
 
-	model, err = f.buildModel(ctx, active, true)
+	model, systemPrompt, err = f.buildInternalAgent(ctx, active, promptOpts...)
+	return active, model, systemPrompt, err
+}
+
+func (f modelFactory) buildInternalAgent(ctx context.Context, active config.ActiveAgent, promptOpts ...prompt.Option) (Model, string, error) {
+	model, err := f.buildModel(ctx, active, true)
 	if err != nil {
-		return config.ActiveAgent{}, Model{}, "", err
+		return Model{}, "", err
 	}
 
 	p, err := agentPrompt(active.Agent, promptOpts...)
 	if err != nil {
-		return config.ActiveAgent{}, Model{}, "", err
+		return Model{}, "", err
 	}
-	systemPrompt, err = p.Build(ctx, model.Model.Provider(), model.Model.Model(), f.cfg)
-	if err != nil {
-		return config.ActiveAgent{}, Model{}, "", err
-	}
-
-	return active, model, systemPrompt, nil
+	systemPrompt, err := p.Build(ctx, model.Model.Provider(), model.Model.Model(), f.cfg)
+	return model, systemPrompt, err
 }
 
 // buildCompactAgent resolves the compact agent into the value a turn

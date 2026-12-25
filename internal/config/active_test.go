@@ -780,6 +780,69 @@ func TestInheritedPickMatchesInheritedSlot(t *testing.T) {
 	}
 }
 
+func TestLayeredVariantThinking(t *testing.T) {
+	t.Parallel()
+	cfg := activeTestConfig()
+	enabled := true
+	provider, ok := cfg.Providers.Get("anthropic")
+	require.True(t, ok)
+	provider.Models[0].Variants["deep"] = SelectedModelOverride{Think: &enabled}
+	cfg.Agents["inherits"] = Agent{ID: "inherits", Slot: SlotInherited}
+	parent, ok := cfg.InstantiateAgent("coder")
+	require.True(t, ok)
+	deep := AgentModelPick{Variant: variantPick("deep")}
+	inherit := AgentModelPick{Inherited: true}
+	inheritDeep := AgentModelPick{Inherited: true, Variant: variantPick("deep")}
+
+	pinned := AgentModelPick{Model: parent.Model, Variant: variantPick("deep")}
+	for _, tc := range []struct {
+		name     string
+		agent    string
+		tree     AgentModelPick
+		local    AgentModelPick
+		inherits bool
+	}{
+		{"local preset on a configured model", "coder", AgentModelPick{}, deep, false},
+		{"local preset on an inherited slot", "inherits", AgentModelPick{}, deep, true},
+		{"local preset on tree inheritance", "scout", inherit, deep, true},
+		{"tree inheritance with preset", "scout", inheritDeep, AgentModelPick{}, true},
+		{"local inheritance with preset", "scout", AgentModelPick{}, inheritDeep, true},
+		{"concrete model over inheritance", "inherits", inherit, pinned, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			picks := map[string]AgentModelPick{tc.agent: tc.tree}
+			active, ok := cfg.InstantiateLayered(tc.agent, tc.local, picks, parent)
+			require.True(t, ok)
+			require.True(t, active.Think)
+			require.Nil(t, active.ThinkPick)
+
+			dispatcher := parent
+			disabled := false
+			dispatcher.ThinkPick = &disabled
+			active, ok = cfg.InstantiateLayered(tc.agent, tc.local, picks, dispatcher)
+			require.True(t, ok)
+			require.Equal(t, !tc.inherits, active.Think, "only inherited models follow explicit dispatcher thinking")
+			require.Nil(t, active.ThinkPick)
+		})
+	}
+
+	withPreset, ok := cfg.Restore(ActiveAgentState{Agent: "coder", SessionModel: deep})
+	require.True(t, ok)
+	require.True(t, withPreset.Think)
+	baseline := AgentModelPick{Variant: variantPick()}
+	active, ok := cfg.InstantiateLayered("inherits", baseline, nil, withPreset)
+	require.True(t, ok)
+	require.False(t, active.Think, "opting out of the parent's preset restores baseline thinking")
+
+	withPreset.ThinkPick = &enabled
+	withPreset.AgentPicks = map[string]AgentModelPick{"compact": baseline}
+	cfg.Agents["compact"] = Agent{ID: "compact", Slot: SlotMain}
+	compact, ok := cfg.InstantiateFor("compact", withPreset)
+	require.True(t, ok)
+	require.True(t, compact.Think, "a shared slot keeps the host's explicit thinking choice")
+}
+
 func TestInheritedPickLayerPrecedence(t *testing.T) {
 	t.Parallel()
 	cfg := activeTestConfig()

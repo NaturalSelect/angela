@@ -144,6 +144,28 @@ func translationEvent(id, text string) pubsub.Event[message.Message] {
 	}
 }
 
+func TestPromptTranslationDuringTranscriptLoad(t *testing.T) {
+	t.Parallel()
+	m := newDurationUI(t)
+	warmCaches(m, false)
+	ws := m.com.Workspace.(*MockWorkspace)
+	prompt := message.Message{ID: "prompt", SessionID: "s1", Role: message.User}
+	prompt.SetContent("Bonjour")
+	ws.EXPECT().ListMessagePage(gomock.Any(), "s1", "", transcriptPageSize).
+		Return(message.Page{Messages: []message.Message{prompt}}, nil)
+	page := m.loadSessionMessagesCmd("s1")()
+	updated := prompt.Clone()
+	updated.SetContent("Hello")
+	updated.Translation = "Bonjour"
+	m.Update(pubsub.Event[message.Message]{Type: pubsub.UpdatedEvent, Payload: updated})
+	m.Update(page)
+	item := m.chat.MessageItem(prompt.ID)
+	require.NotNil(t, item)
+	require.Contains(t, renderedItem(item), "Hello")
+	m.chat.SetShowTranslation(true)
+	require.Contains(t, renderedItem(item), "Bonjour")
+}
+
 func TestTranslationDuringTranscriptLoad(t *testing.T) {
 	t.Parallel()
 	m := newDurationUI(t)

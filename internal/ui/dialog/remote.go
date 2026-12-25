@@ -21,6 +21,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/ui/common"
+	"github.com/NaturalSelect/angela/internal/ui/util"
 )
 
 const RemoteID = "remote"
@@ -48,7 +49,7 @@ type Remote struct {
 	current     RemoteChanged
 	progress    remote.Progress
 	startCancel context.CancelFunc
-	cancelling  bool
+	cancelWait  int
 	notice      string
 	focused     int
 	hover       image.Point
@@ -93,13 +94,16 @@ func (d *Remote) setStage(stage remoteStage) {
 }
 
 func (d *Remote) Apply(change RemoteChanged) RemoteChanged {
-	// NOTE: Esc can arrive between startup and handling its result.
-	if d.cancelling {
+	if d.cancelWait > 0 {
+		// NOTE: Start and Stop may finish in either order.
+		d.cancelWait--
+		if d.cancelWait > 0 {
+			return RemoteChanged{Err: context.Canceled}
+		}
 		change = RemoteChanged{}
 	}
 	d.progress = remote.Progress{}
 	d.startCancel = nil
-	d.cancelling = false
 	d.current = change
 	if change.Link != "" {
 		d.mode = change.Mode
@@ -143,8 +147,10 @@ func (d *Remote) change(start bool) Action {
 	}
 	d.setStage(remoteStageWaiting)
 	d.progress = remote.Progress{}
-	ctx, cancel := context.WithCancel(context.Background())
-	d.startCancel = cancel
+	ctx := context.Background()
+	if start {
+		ctx, d.startCancel = context.WithCancel(ctx)
+	}
 	controller, stop := d.com.Remote, d.current.Link != ""
 	return ActionCmd{Cmd: tea.Batch(
 		d.spinner.Tick,
@@ -253,15 +259,16 @@ func (d *Remote) handleForm(msg tea.Msg) Action {
 		}
 	}
 	if k, ok := msg.(tea.KeyPressMsg); ok {
-		switch k.String() {
-		case "esc", "alt+esc":
+		editing := d.focused >= len(d.modes) && d.focused < d.formContinueIndex()
+		switch key := k.String(); {
+		case key == "esc" || key == "alt+esc":
 			return ActionClose{}
-		case "tab", "right", "down":
+		case key == "tab" || key == "down" || key == "right" && !editing:
 			return ActionCmd{Cmd: d.focusForm((d.focused + 1) % d.formFocusCount())}
-		case "shift+tab", "left", "up":
+		case key == "shift+tab" || key == "up" || key == "left" && !editing:
 			return ActionCmd{Cmd: d.focusForm((d.focused + d.formFocusCount() - 1) % d.formFocusCount())}
-		case "enter", "space", " ":
-			if d.focused >= len(d.modes) && d.focused < d.formContinueIndex() {
+		case key == "enter" || key == "space" || key == " ":
+			if editing {
 				return ActionCmd{Cmd: d.focusForm((d.focused + 1) % d.formFocusCount())}
 			}
 			return d.activateForm(d.focused)
@@ -306,8 +313,15 @@ func (d *Remote) cancel() Action {
 	switch d.stage {
 	case remoteStageWaiting:
 		if d.startCancel != nil {
-			d.cancelling = true
 			d.startCancel()
+			d.startCancel = nil
+			// NOTE: Esc may precede delivery of a successful Start.
+			d.cancelWait = 2
+			controller := d.com.Remote
+			return ActionCmd{Cmd: func() tea.Msg {
+				controller.Stop()
+				return RemoteChanged{}
+			}}
 		}
 		return nil
 	case remoteStageConfirm:
@@ -319,6 +333,15 @@ func (d *Remote) cancel() Action {
 		return nil
 	default:
 		return ActionClose{}
+	}
+}
+
+func openRemoteLoginURL(link string, open func(string) error) tea.Cmd {
+	return func() tea.Msg {
+		if err := open(link); err != nil {
+			return util.NewErrorMsg(errors.New("failed to open browser; press c to copy the login URL"))
+		}
+		return nil
 	}
 }
 
@@ -334,8 +357,8 @@ func (d *Remote) HandleMsg(msg tea.Msg) Action {
 			case "esc", "alt+esc":
 				return d.cancel()
 			case "enter":
-				if link := d.progress.URL; link != "" && !d.cancelling {
-					return ActionCmd{Cmd: func() tea.Msg { _ = browser.OpenURL(link); return nil }}
+				if link := d.progress.URL; link != "" && d.cancelWait == 0 {
+					return ActionCmd{Cmd: openRemoteLoginURL(link, browser.OpenURL)}
 				}
 			case "c":
 				if d.progress.URL != "" {
@@ -416,7 +439,7 @@ func (d *Remote) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		if text == "" {
 			text = "Starting sharing…"
 		}
-		if d.cancelling {
+		if d.cancelWait > 0 {
 			text = "Cancelling…"
 		}
 		body := t.Dialog.SecondaryText.Width(width).Render(d.spinner.View() + " " + text)

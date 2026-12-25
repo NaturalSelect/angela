@@ -53,6 +53,7 @@ type Querier interface {
 	ListMessagesBySessionSince(ctx context.Context, arg ListMessagesBySessionSinceParams) ([]Message, error)
 	ListMessagesBySessionTail(ctx context.Context, arg ListMessagesBySessionTailParams) ([]Message, error)
 	ListNewFiles(ctx context.Context) ([]File, error)
+	ListRunText(ctx context.Context, arg ListRunTextParams) ([]ListRunTextRow, error)
 	ListSessionActivity(ctx context.Context) ([]ListSessionActivityRow, error)
 	ListSessionMaskings(ctx context.Context, sessionID string) ([]SessionMasking, error)
 	ListSessionReadFiles(ctx context.Context, sessionID string) ([]ReadFile, error)

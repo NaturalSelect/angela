@@ -331,13 +331,70 @@ func TestModelsShowInheritedOnFirstDraw(t *testing.T) {
 		AgentPicks: map[string]config.AgentModelPick{"reviewer": {Inherited: true}},
 	})
 	m.ForAgent("reviewer")
+	m.SetProviders(longModelCatalog())
+	assertVisible(m)
+}
+
+func longModelCatalog() []catwalk.Provider {
 	catalog := catalogFor()
 	for i := range defaultDialogHeight {
 		id := "model-" + strconv.Itoa(i)
 		catalog[0].Models = append(catalog[0].Models, catwalk.Model{ID: id, Name: id})
 	}
-	m.SetProviders(catalog)
-	assertVisible(m)
+	return catalog
+}
+
+func TestModelsScrollAfterChangesOnly(t *testing.T) {
+	t.Parallel()
+	ws := &configWorkspace{cfg: modelsConfig(t)}
+	m := newModelsDialog(t, ws, &workspace.ActiveAgent{SessionModel: config.AgentModelPick{Inherited: true}})
+	draw := func(height int) {
+		screen := uv.NewScreenBuffer(80, height)
+		m.Draw(screen, image.Rect(0, 0, 80, height))
+	}
+	m.SetProviders(longModelCatalog())
+	draw(4)
+	require.Zero(t, m.list.Height())
+	draw(24)
+	require.True(t, m.list.SelectedItemInView())
+	require.Equal(t, "inherited", selectedModelID(t, m))
+
+	// NOTE: A redraw alone must not scroll back to the selected row.
+	m.list.ScrollToTop()
+	draw(24)
+	require.True(t, m.list.AtTop())
+	m.SetProviders(longModelCatalog())
+	draw(24)
+	require.True(t, m.list.SelectedItemInView(), "a new catalog must reveal the selection")
+	draw(16)
+	require.True(t, m.list.SelectedItemInView(), "a resize must reveal the selection")
+
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown})
+	draw(16)
+	require.Equal(t, globalModelID, selectedModelID(t, m))
+	require.True(t, m.list.SelectedItemInView())
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyUp})
+	draw(16)
+	require.Equal(t, "inherited", selectedModelID(t, m))
+	require.True(t, m.list.SelectedItemInView())
+	typeQuery(m, "session")
+	draw(16)
+	require.True(t, m.list.AtTop())
+	require.Equal(t, sessionModelID, selectedModelID(t, m))
+}
+
+func TestModelsImageInheritanceNamesTheDefault(t *testing.T) {
+	t.Parallel()
+	ws := &configWorkspace{cfg: modelsConfig(t)}
+	m := newModelsDialog(t, ws, &workspace.ActiveAgent{
+		AgentPicks: map[string]config.AgentModelPick{config.AgentImage: {Inherited: true}},
+	})
+	m.ForAgent(config.AgentImage)
+	m.SetProviders(catalogFor())
+	screen := uv.NewScreenBuffer(80, 24)
+	m.Draw(screen, image.Rect(0, 0, 80, 24))
+	require.Contains(t, ansi.Strip(screen.Render()), "OpenAI image default")
+	require.Equal(t, ActionSelectInheritedModel{AgentID: config.AgentImage}, m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
 }
 
 func TestOnboardingDoesNotOfferInherited(t *testing.T) {

@@ -56,24 +56,32 @@ func TestResolveCwd_DefaultsToGetwd(t *testing.T) {
 }
 
 func TestResolveCwd_ChangesDirectoryWhenFlagSet(t *testing.T) {
-	target := t.TempDir()
-	t.Chdir(t.TempDir())
-
-	cmd := &cobra.Command{}
-	cmd.Flags().String("cwd", target, "")
-
-	got, err := ResolveCwd(cmd)
-	require.NoError(t, err)
-	require.Equal(t, target, got)
-
-	afterCwd, err := os.Getwd()
-	require.NoError(t, err)
-
+	root := t.TempDir()
+	target := filepath.Join(root, "project")
+	// NOTE: Reapplying the flag would reach the nested project.
+	require.NoError(t, os.MkdirAll(filepath.Join(target, "project"), 0o755))
 	resolvedTarget, err := filepath.EvalSymlinks(target)
 	require.NoError(t, err)
-	resolvedAfter, err := filepath.EvalSymlinks(afterCwd)
-	require.NoError(t, err)
-	require.Equal(t, resolvedTarget, resolvedAfter, "the process cwd must actually change to the requested dir")
+
+	for _, tc := range []struct{ name, flag string }{
+		{"absolute", target},
+		{"relative", "project"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(root)
+			cmd := &cobra.Command{}
+			cmd.Flags().String("cwd", tc.flag, "")
+
+			got, err := ResolveCwd(cmd)
+			require.NoError(t, err)
+			afterCwd, err := os.Getwd()
+			require.NoError(t, err)
+			require.Equal(t, afterCwd, got)
+			resolvedAfter, err := filepath.EvalSymlinks(afterCwd)
+			require.NoError(t, err)
+			require.Equal(t, resolvedTarget, resolvedAfter)
+		})
+	}
 }
 
 // TestResolveCwd_GetwdErrorPropagates covers the os.Getwd error branch

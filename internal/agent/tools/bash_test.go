@@ -3,16 +3,57 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"charm.land/fantasy"
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/shell"
 	"github.com/NaturalSelect/angela/internal/toolnames"
-	"github.com/stretchr/testify/require"
 )
+
+func TestBashTool_WorkingDirectoryMatchesPreview(t *testing.T) {
+	// NOTE: Resolving from the process would select the wrong project.
+	root := t.TempDir()
+	t.Chdir(root)
+	workspace := filepath.Join(root, "project")
+	nested := filepath.Join(workspace, "project")
+	require.NoError(t, os.MkdirAll(nested, 0o755))
+	outside := t.TempDir()
+	tool := newBashToolForTest(workspace)
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
+
+	for _, tc := range []struct{ name, dir, want string }{
+		{"omitted", "", workspace},
+		{"dot", ".", workspace},
+		{"relative", "project", nested},
+		{"parent", "..", root},
+		{"absolute", outside, outside},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := BashParams{Command: "pwd", WorkingDir: tc.dir}
+			input, err := json.Marshal(params)
+			require.NoError(t, err)
+			access, ok := AccessOfTool(tool, toolnames.Bash, string(input), workspace)
+			require.True(t, ok)
+			require.Equal(t, tc.want, access.Path)
+			preview := PreviewOfTool(tool, toolnames.Bash, string(input), workspace)
+
+			resp := runBashTool(t, tool, ctx, params)
+			require.False(t, resp.IsError, resp.Content)
+			var meta BashResponseMetadata
+			require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+			require.Equal(t, access.Path, strings.TrimSpace(meta.Output))
+			require.Equal(t, access.Path, meta.WorkingDirectory)
+			require.Equal(t, BashPermissionsParams{Command: "pwd", WorkingDir: access.Path}, preview.Params)
+		})
+	}
+}
 
 func TestBashTool_DefaultAutoBackgroundThreshold(t *testing.T) {
 	workingDir := t.TempDir()

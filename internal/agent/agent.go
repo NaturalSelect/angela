@@ -560,43 +560,10 @@ func (a *sessionAgent) publishCanceledQueueDrops(drops []SessionAgentCall) {
 	}
 }
 
-// authRefreshRebuilding wraps the call's credential-refresh hook so a
-// successful refresh also swaps in a freshly built language model.
-// fantasy asks ModelProvider for the instance to retry with; without
-// the swap it gets the one frozen at dispatch, which still holds the
-// credentials the provider just rejected.
-func (a *sessionAgent) authRefreshRebuilding(
-	call SessionAgentCall,
-	retryModel *atomic.Pointer[fantasy.LanguageModel],
-) func(context.Context, *fantasy.ProviderError) error {
-	if call.OnAuthRefresh == nil {
-		return nil
-	}
-	return func(ctx context.Context, providerErr *fantasy.ProviderError) error {
-		if err := call.OnAuthRefresh(ctx, providerErr); err != nil {
-			return err
-		}
-		if call.Agent.RebuildModel == nil {
-			return nil
-		}
-		rebuilt, err := call.Agent.RebuildModel(ctx)
-		if err != nil {
-			slog.Error("Failed to rebuild the model after refreshing credentials",
-				"session_id", call.SessionID, "error", err)
-			return err
-		}
-		retryModel.Store(&rebuilt)
-		return nil
-	}
-}
-
-// compactAuthRefreshRebuilding is authRefreshRebuilding for the compact
-// agent: same hazard, different carrier. Summarize resolves its own
-// model, so a refresh triggered mid-summary must swap that one rather
-// than the running turn's.
-func compactAuthRefreshRebuilding(
+// NOTE: A model built before refresh still holds the rejected credentials.
+func authRefreshRebuilding(
 	sessionID string,
-	compact resolvedAgent,
+	agent resolvedAgent,
 	onAuthRefresh func(context.Context, *fantasy.ProviderError) error,
 	retryModel *atomic.Pointer[fantasy.LanguageModel],
 ) func(context.Context, *fantasy.ProviderError) error {
@@ -607,12 +574,12 @@ func compactAuthRefreshRebuilding(
 		if err := onAuthRefresh(ctx, providerErr); err != nil {
 			return err
 		}
-		if compact.RebuildModel == nil {
+		if agent.RebuildModel == nil {
 			return nil
 		}
-		rebuilt, err := compact.RebuildModel(ctx)
+		rebuilt, err := agent.RebuildModel(ctx)
 		if err != nil {
-			slog.Error("Failed to rebuild the compact model after refreshing credentials",
+			slog.Error("Failed to rebuild the model after refreshing credentials",
 				"session_id", sessionID, "error", err)
 			return err
 		}
@@ -1036,7 +1003,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	var stepGenDuration time.Duration
 	var stepTTFT time.Duration
 	sanitizedToolCalls := make(map[string]bool)
-	var toolResultWriteErr error
+	var toolResultWriteErr, stepWriteErr error
 	// Don't send MaxOutputTokens if 0 — some providers (e.g. LM Studio) reject it
 	var maxOutputTokens *int64
 	if call.MaxOutputTokens > 0 {
@@ -1252,7 +1219,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 			stepStart = time.Now().Add(delay)
 			stepTTFT = 0
 		},
-		OnAuthRefresh: a.authRefreshRebuilding(call, retryModel),
+		OnAuthRefresh: authRefreshRebuilding(call.SessionID, call.Agent, call.OnAuthRefresh, retryModel),
 		ModelProvider: func() fantasy.LanguageModel {
 			return *retryModel.Load()
 		},
@@ -1310,7 +1277,14 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 			}
 			return nil
 		},
-		OnStepFinish: func(stepResult fantasy.StepResult) error {
+		OnStepFinish: func(stepResult fantasy.StepResult) (err error) {
+			// NOTE: Fantasy ignores errors returned by this callback.
+			defer func() {
+				if err != nil {
+					stepWriteErr = fmt.Errorf("persisting session step: %w", err)
+					cancel()
+				}
+			}()
 			for _, w := range stepResult.Warnings {
 				slog.Warn("Provider warning", "type", w.Type, "message", w.Message)
 			}
@@ -1395,14 +1369,16 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 				"estimated_usage", estimated,
 			)
 			updatedSession, sessionErr := a.sessions.SaveStep(ctx, step)
-			if sessionErr != nil {
-				return sessionErr
+			if sessionErr == nil {
+				currentSession = updatedSession
 			}
-			currentSession = updatedSession
-			return a.messages.Update(genCtx, *currentAssistant)
+			return errors.Join(sessionErr, a.messages.Update(ctx, *currentAssistant))
 		},
 		StopWhen: []fantasy.StopCondition{
 			func(_ []fantasy.StepResult) bool {
+				if stepWriteErr != nil || toolResultWriteErr != nil {
+					return true
+				}
 				cw := int64(runModel.CatwalkCfg.ContextWindow)
 				// If context window is unknown (0), skip auto-summarize
 				// to avoid immediately truncating custom/local models.
@@ -1428,10 +1404,16 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 		},
 	})
 
+	a.eventPromptResponded(call.SessionID, runModel, time.Since(startTime).Truncate(time.Second))
 	if toolResultWriteErr != nil {
 		err = toolResultWriteErr
+	} else if stepWriteErr != nil {
+		// NOTE: Do not overwrite the provider's finish reason and usage.
+		if currentAssistant.IsFinished() {
+			return nil, stepWriteErr
+		}
+		err = stepWriteErr
 	}
-	a.eventPromptResponded(call.SessionID, runModel, time.Since(startTime).Truncate(time.Second))
 
 	if err != nil {
 		isCancelErr := errors.Is(err, context.Canceled)

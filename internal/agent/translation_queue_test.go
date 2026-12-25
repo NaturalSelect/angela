@@ -12,7 +12,7 @@ func TestReplyTranslationsRunsJobsInOrder(t *testing.T) {
 	var queue replyTranslations
 	var got []int
 	for _, n := range []int{1, 2, 3} {
-		queue.enqueue("session", "reply", func() string {
+		queue.enqueue(t.Context(), "session", "reply", func(context.Context) string {
 			got = append(got, n)
 			return ""
 		})
@@ -22,11 +22,50 @@ func TestReplyTranslationsRunsJobsInOrder(t *testing.T) {
 	require.Equal(t, []int{1, 2, 3}, got)
 }
 
+func TestCancelAllDrainsTranslationsAndRejectsNewJobs(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	release := make(chan struct{})
+	c.translations.enqueue(c.lifetime, id, "running", func(ctx context.Context) string {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		<-release
+		return ""
+	})
+	awaitScheduling(t, started)
+	unexpected := make(chan struct{}, 2)
+	late := func(context.Context) string {
+		unexpected <- struct{}{}
+		return ""
+	}
+	c.translations.enqueue(c.lifetime, id, "queued", late)
+	stopped := make(chan struct{})
+	go func() {
+		c.CancelAll()
+		close(stopped)
+	}()
+	awaitScheduling(t, cancelled)
+	select {
+	case <-stopped:
+		t.Error("shutdown did not wait for persistence")
+	default:
+	}
+	close(release)
+	awaitScheduling(t, stopped)
+	c.translations.enqueue(c.lifetime, id, "after shutdown", late)
+	require.NoError(t, c.WaitForTranslations(t.Context(), id))
+	require.Empty(t, unexpected)
+	require.Empty(t, c.translations.snapshot(id))
+}
+
 func TestReplyTranslationsWaitIsScopedToSession(t *testing.T) {
 	t.Parallel()
 	var queue replyTranslations
 	done := make(chan struct{})
-	queue.enqueue("other", "reply", func() string {
+	queue.enqueue(t.Context(), "other", "reply", func(context.Context) string {
 		<-done
 		return ""
 	})

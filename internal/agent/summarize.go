@@ -147,7 +147,7 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 		Messages:        aiMsgs,
 		Headers:         sessionHeaders(sessionID),
 		ProviderOptions: opts,
-		OnAuthRefresh:   compactAuthRefreshRebuilding(sessionID, compact, onAuthRefresh, retryModel),
+		OnAuthRefresh:   authRefreshRebuilding(sessionID, compact, onAuthRefresh, retryModel),
 		ModelProvider: func() fantasy.LanguageModel {
 			return *retryModel.Load()
 		},

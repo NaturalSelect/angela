@@ -1481,7 +1481,7 @@ func TestBackgroundBranchInheritsDelayedTranslationsAcrossForks(t *testing.T) {
 	})
 	require.NoError(t, err)
 	gate := make(chan struct{})
-	coord.translations.enqueue(root.ID, reply.ID, func() string {
+	coord.translations.enqueue(ctx, root.ID, reply.ID, func(ctx context.Context) string {
 		select {
 		case <-gate:
 			return "回答"

@@ -227,8 +227,7 @@ func (c *Config) InstantiateWith(agentID string, picks map[string]AgentModelPick
 // agent, so the agents it dispatches or hosts can find theirs. Slot is
 // left pointing at the agent's normal slot when a pick took effect, so
 // InstantiateFor's same-slot inheritance still applies to a picked
-// model. Think is re-derived only when a model pick took effect and
-// the user never picked a thinking value of their own.
+// model.
 func (c *Config) InstantiateLayered(
 	agentID string,
 	local AgentModelPick,
@@ -243,15 +242,19 @@ func (c *Config) InstantiateLayered(
 }
 
 func (c *Config) layPicks(active ActiveAgent, local AgentModelPick, picks map[string]AgentModelPick, dispatcher ActiveAgent) ActiveAgent {
-	own := active.Slot
-	if active.Agent.Slot == SlotInherited {
+	// NOTE: Thinking depends on the final preset, including a reset.
+	pick := AgentModelPick{Inherited: active.Agent.Slot == SlotInherited}
+	pick = c.layPick(active.Agent.ID, pick, picks[active.Agent.ID])
+	pick = c.layPick(active.Agent.ID, pick, local)
+	active.VariantPick = pick.Variant
+	if pick.Inherited {
 		active = c.inheritModel(active, dispatcher)
-	}
-	for _, pick := range []AgentModelPick{picks[active.Agent.ID], local} {
-		active = c.layPick(active, pick, dispatcher)
-	}
-	if active.ModelPick != nil {
-		active.Slot = own
+	} else if !pick.IsZero() {
+		if !pick.Model.IsZero() {
+			picked := pick.Model.clone()
+			active.Model = picked
+			active.ModelPick = &picked
+		}
 		active.Think = c.EffectiveThink(active.Model, active.EffectiveVariants())
 	}
 	active.AgentPicks = picks
@@ -259,28 +262,22 @@ func (c *Config) layPicks(active ActiveAgent, local AgentModelPick, picks map[st
 	return active.Clone()
 }
 
-func (c *Config) layPick(active ActiveAgent, pick AgentModelPick, dispatcher ActiveAgent) ActiveAgent {
+func (c *Config) layPick(agentID string, base, pick AgentModelPick) AgentModelPick {
 	if pick.Inherited {
-		active = c.inheritModel(active, dispatcher)
-		active.VariantPick = pick.Variant
-		return active
+		return pick
 	}
 	if pick.Model.Provider == "" || pick.Model.Model == "" {
 		if pick.Variant != nil {
-			active.VariantPick = pick.Variant
+			base.Variant = pick.Variant
 		}
-		return active
+		return base
 	}
-	if err := c.ValidateAgentModelOverride(active.Agent.ID, pick.Model); err != nil {
+	if err := c.ValidateAgentModelOverride(agentID, pick.Model); err != nil {
 		slog.Warn("Ignoring a model pick that no longer resolves",
-			"agent", active.Agent.ID, "error", err)
-		return active
+			"agent", agentID, "error", err)
+		return base
 	}
-	picked := pick.Model.clone()
-	active.Model = picked
-	active.ModelPick = &picked
-	active.VariantPick = pick.Variant
-	return active
+	return pick
 }
 
 // coderSlot returns the model-config slot the coder agent resolved
@@ -304,17 +301,7 @@ func (c *Config) coderSlot() SlotName {
 // Slot and Model are copied wholesale; ModelPick stays nil because an
 // inherited value is never a user's own pick and must not be
 // persisted as one.
-//
-// Variant follows EffectiveVariants' usual precedence: active's own
-// Agent.Variant, when set, still outranks whatever parent is
-// currently running, exactly as it would against a named slot's own
-// default. Think mirrors that split — it is copied straight from
-// parent when parent's Think was itself an explicit pick (ThinkPick)
-// or when active has no variant of its own to reconsider it against,
-// and is otherwise recomputed against active's own effective variants.
 func (c *Config) inheritModel(active, parent ActiveAgent) ActiveAgent {
-	active.ModelPick = nil
-	active.VariantPick = nil
 	if parent.Model.Provider == "" || parent.Model.Model == "" {
 		active.Slot, active.Model = c.resolveAgentSlot(active.Agent.ID, SlotInherited)
 		active.Think = c.EffectiveThink(active.Model, active.EffectiveVariants())
@@ -324,7 +311,8 @@ func (c *Config) inheritModel(active, parent ActiveAgent) ActiveAgent {
 	active.Model = parent.Model
 	active.Model.Variant = parent.EffectiveVariants()
 
-	if parent.ThinkPick != nil || len(active.Agent.Variant) == 0 {
+	// NOTE: An explicit dispatcher choice outranks the preset default.
+	if parent.ThinkPick != nil || (active.VariantPick == nil && len(active.Agent.Variant) == 0) {
 		active.Think = parent.Think
 	} else {
 		active.Think = c.EffectiveThink(active.Model, active.EffectiveVariants())
@@ -465,7 +453,12 @@ func (c *Config) InstantiateFor(agentID string, host ActiveAgent) (ActiveAgent, 
 		active.Model = host.Model
 		active.Think = host.Think
 	}
-	return c.layPicks(active, AgentModelPick{}, host.AgentPicks, host), true
+	active = c.layPicks(active, AgentModelPick{}, host.AgentPicks, host)
+	// NOTE: A preset alone does not break same-slot inheritance.
+	if active.Slot == host.Slot && active.ModelPick == nil && host.ThinkPick != nil {
+		active.Think = host.Think
+	}
+	return active, true
 }
 
 // CompactAgentIDFor returns the ID of the compact-mode agent that

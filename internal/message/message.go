@@ -74,6 +74,7 @@ type Service interface {
 	// to the end, in insertion order. An empty sinceMessageID, or one that
 	// is not in sessionID, lists the whole session, same as List.
 	ListSince(ctx context.Context, sessionID, sinceMessageID string) ([]Message, error)
+	ListRunText(ctx context.Context, sessionID, afterID, throughID string) ([]Message, error)
 	ListTranslationPage(ctx context.Context, sessionID, summaryID, beforeID string, limit int) ([]Message, error)
 	// NOTE: The next cursor names the first unread message, inclusive.
 	ListSincePage(ctx context.Context, sessionID, sinceMessageID string, limit int) ([]Message, string, error)
@@ -617,12 +618,14 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 
 		s.mu.Lock()
 		p.flushing = false
-		if err == nil {
+		if err != nil {
+			p.dirty = true
+		} else if snap.Role == User && isTerminal && !p.dirty && s.pending[id] == p {
+			// NOTE: Completed prompts can hold large binary attachments.
+			delete(s.pending, id)
+		} else {
 			p.lastFlushed = snap
 			p.hasFlushed = true
-		} else {
-			// Restore dirty so the next caller retries.
-			p.dirty = true
 		}
 		// If a delta arrived during the SQL write and we are a sync
 		// caller, the user expects that delta to land too.
@@ -766,6 +769,41 @@ func (s *service) ListSince(ctx context.Context, sessionID, sinceMessageID strin
 	return s.fromDBItems(dbMessages)
 }
 
+func (s *service) ListRunText(ctx context.Context, sessionID, afterID, throughID string) ([]Message, error) {
+	rows, err := s.q.ListRunText(ctx, db.ListRunTextParams{SessionID: sessionID, AfterID: afterID, ThroughID: throughID})
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 && afterID != "" {
+		_, err := s.q.GetSessionMessageID(ctx, db.GetSessionMessageIDParams{ID: afterID, SessionID: sessionID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrCursorNotFound
+		}
+		return nil, err
+	}
+	msgs := make([]Message, len(rows))
+	for i, row := range rows {
+		msg := Message{ID: row.ID, Role: MessageRole(row.Role), Translation: row.Translation.String}
+		if err := msg.decodeTextPart(row.TextPart); err != nil {
+			return nil, err
+		}
+		msgs[i] = msg
+	}
+	return msgs, nil
+}
+
+func (m *Message) decodeTextPart(part string) error {
+	if part == "" {
+		return nil
+	}
+	var content TextContent
+	if err := json.Unmarshal([]byte(part), &content); err != nil {
+		return err
+	}
+	m.Parts = []ContentPart{content}
+	return nil
+}
+
 func (s *service) ListTranslationPage(ctx context.Context, sessionID, summaryID, beforeID string, limit int) ([]Message, error) {
 	rows, err := s.q.ListTranslationPage(ctx, db.ListTranslationPageParams{
 		SessionID: sessionID, SummaryID: summaryID, BeforeID: beforeID, Lim: int64(limit),
@@ -781,12 +819,8 @@ func (s *service) ListTranslationPage(ctx context.Context, sessionID, summaryID,
 	msgs := make([]Message, len(rows))
 	for i, row := range rows {
 		msg := Message{ID: row.ID, Role: MessageRole(row.Role), IsSummaryMessage: row.IsSummaryMessage != 0, Translation: row.Original}
-		if row.TextPart != "" {
-			var content TextContent
-			if err := json.Unmarshal([]byte(row.TextPart), &content); err != nil {
-				return nil, err
-			}
-			msg.Parts = []ContentPart{content}
+		if err := msg.decodeTextPart(row.TextPart); err != nil {
+			return nil, err
 		}
 		msgs[i] = msg
 	}

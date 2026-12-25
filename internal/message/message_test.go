@@ -189,6 +189,39 @@ func TestCreate_EmptyAgentStaysEmpty(t *testing.T) {
 	require.Empty(t, fetched.Agent)
 }
 
+func TestListRunTextProjectsOnlyRequestedInterval(t *testing.T) {
+	t.Parallel()
+	store, sessionID := newTestService(t)
+	ctx := t.Context()
+	add := func(role MessageRole, parts ...ContentPart) Message {
+		msg, err := store.Create(ctx, sessionID, CreateMessageParams{Role: role, Parts: parts})
+		require.NoError(t, err)
+		return msg
+	}
+	cursor := add(Tool, ToolResult{Content: "previous"})
+	prompt := add(User, TextContent{Text: "prompt", Generated: true}, BinaryContent{Data: []byte("payload")})
+	add(Tool, ToolResult{Content: "output"})
+	reply := add(Assistant, TextContent{Text: "reply"}, ToolCall{ID: "call"})
+	require.NoError(t, store.SetTranslation(ctx, reply.ID, "回答"))
+	future := add(Assistant, TextContent{Text: "later"})
+	rows, err := store.ListRunText(ctx, sessionID, cursor.ID, reply.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.Equal(t, prompt.ID, rows[0].ID)
+	require.Equal(t, []ContentPart{prompt.Content()}, rows[0].Parts)
+	require.Equal(t, []ContentPart{reply.Content()}, rows[1].Parts)
+	require.Equal(t, "回答", rows[1].Translation)
+	rows, err = store.ListRunText(ctx, sessionID, reply.ID, "")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, future.ID, rows[0].ID)
+	rows, err = store.ListRunText(ctx, sessionID, reply.ID, cursor.ID)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	_, err = store.ListRunText(ctx, sessionID, "deleted", reply.ID)
+	require.ErrorIs(t, err, ErrCursorNotFound)
+}
+
 func TestTranslationRoundTripAndFork(t *testing.T) {
 	t.Parallel()
 
@@ -265,6 +298,28 @@ func TestSetTranslationDrainsPendingContentAndPublishes(t *testing.T) {
 	require.Empty(t, cleared.Translation)
 	require.Equal(t, stored.Parts, cleared.Parts)
 	require.ErrorIs(t, svc.SetTranslation(ctx, "missing", "你好"), sql.ErrNoRows)
+}
+
+func TestTranslatedPromptReleasesAttachments(t *testing.T) {
+	t.Parallel()
+	svc, id := newTestService(t)
+	s := svc.(*service)
+	attachment := BinaryContent{MIMEType: "image/png", Data: make([]byte, 1<<20)}
+	prompt, err := s.Create(t.Context(), id, CreateMessageParams{
+		Role: User, Parts: []ContentPart{TextContent{Text: "Bonjour"}, attachment},
+	})
+	require.NoError(t, err)
+	prompt.SetContent("Hello")
+	prompt.Translation = "Bonjour"
+	require.NoError(t, s.Update(t.Context(), prompt))
+	stored, err := s.Get(t.Context(), prompt.ID)
+	require.NoError(t, err)
+	require.Equal(t, prompt.Parts, stored.Parts)
+	require.Equal(t, prompt.Translation, stored.Translation)
+	s.mu.Lock()
+	_, retained := s.pending[prompt.ID]
+	s.mu.Unlock()
+	require.False(t, retained)
 }
 
 func TestFailedTranslationDoesNotLeakIntoRetriedPrompt(t *testing.T) {

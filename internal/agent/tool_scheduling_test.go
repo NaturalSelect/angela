@@ -39,6 +39,27 @@ func awaitScheduling[T any](t *testing.T, ch <-chan T) T {
 	}
 }
 
+func TestStepWriteFailurePreservesFinishedReply(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	sess, err := env.sessions.Create(t.Context(), "step failure")
+	require.NoError(t, err)
+	_, err = env.conn.ExecContext(t.Context(), `CREATE TRIGGER fail_step BEFORE UPDATE OF gen_output_tokens ON sessions
+		BEGIN SELECT RAISE(ABORT, 'rejected step'); END`)
+	require.NoError(t, err)
+	model := newMockLanguageModel(t)
+	model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(textThenFinish("saved", fantasy.FinishReasonStop, fantasy.Usage{OutputTokens: 7}), nil)
+	sa := NewSessionAgent(SessionAgentOptions{Sessions: env.sessions, Messages: env.messages})
+	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "test", Agent: resolvedAgent{Model: Model{Model: model}}})
+	require.ErrorContains(t, err, "rejected step")
+	reply, err := env.messages.GetLastAssistantMessage(t.Context(), sess.ID)
+	require.NoError(t, err)
+	require.Equal(t, "saved", reply.Content().Text)
+	require.NotNil(t, reply.FinishPart())
+	require.Equal(t, message.FinishReasonEndTurn, reply.FinishPart().Reason)
+	require.EqualValues(t, 7, reply.FinishPart().OutputTokens)
+}
+
 func TestToolResultWriteFailureStopsBeforeNextStep(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)

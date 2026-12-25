@@ -153,6 +153,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.listNewFilesStmt, err = db.PrepareContext(ctx, listNewFiles); err != nil {
 		return nil, fmt.Errorf("error preparing query ListNewFiles: %w", err)
 	}
+	if q.listRunTextStmt, err = db.PrepareContext(ctx, listRunText); err != nil {
+		return nil, fmt.Errorf("error preparing query ListRunText: %w", err)
+	}
 	if q.listSessionActivityStmt, err = db.PrepareContext(ctx, listSessionActivity); err != nil {
 		return nil, fmt.Errorf("error preparing query ListSessionActivity: %w", err)
 	}
@@ -439,6 +442,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listNewFilesStmt: %w", cerr)
 		}
 	}
+	if q.listRunTextStmt != nil {
+		if cerr := q.listRunTextStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listRunTextStmt: %w", cerr)
+		}
+	}
 	if q.listSessionActivityStmt != nil {
 		if cerr := q.listSessionActivityStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listSessionActivityStmt: %w", cerr)
@@ -631,6 +639,7 @@ type Queries struct {
 	listMessagesBySessionSinceStmt       *sql.Stmt
 	listMessagesBySessionTailStmt        *sql.Stmt
 	listNewFilesStmt                     *sql.Stmt
+	listRunTextStmt                      *sql.Stmt
 	listSessionActivityStmt              *sql.Stmt
 	listSessionMaskingsStmt              *sql.Stmt
 	listSessionReadFilesStmt             *sql.Stmt
@@ -702,6 +711,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		listMessagesBySessionSinceStmt:       q.listMessagesBySessionSinceStmt,
 		listMessagesBySessionTailStmt:        q.listMessagesBySessionTailStmt,
 		listNewFilesStmt:                     q.listNewFilesStmt,
+		listRunTextStmt:                      q.listRunTextStmt,
 		listSessionActivityStmt:              q.listSessionActivityStmt,
 		listSessionMaskingsStmt:              q.listSessionMaskingsStmt,
 		listSessionReadFilesStmt:             q.listSessionReadFilesStmt,

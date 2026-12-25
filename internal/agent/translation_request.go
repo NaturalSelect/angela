@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"charm.land/fantasy"
@@ -20,42 +21,60 @@ import (
 const translationTimeout = time.Minute
 
 type translationCall struct {
-	model     Model
-	system    string
-	prefix    string
-	history   []fantasy.Message
-	request   string
-	options   fantasy.ProviderOptions
-	maxTokens int64
+	model         Model
+	system        string
+	prefix        string
+	history       []fantasy.Message
+	request       string
+	options       fantasy.ProviderOptions
+	maxTokens     int64
+	onAuthRefresh fantasy.OnAuthRefreshFunc
+	modelProvider func() fantasy.LanguageModel
 }
 
 func (tr translator) prepareTranslation(ctx context.Context, req translationRequest, text string) (translationCall, error) {
-	host := tr.hostFor(ctx, req.sessionID)
-	factory := tr.models()
-	active, model, system, err := factory.resolveInternalAgent(ctx, config.AgentTranslate, host, prompt.WithExtra(map[string]any{
-		"WorkingLanguage":       tr.policy.WorkingLanguage,
-		"CommunicationLanguage": tr.policy.CommunicationLanguage,
-	}))
+	call, err := tr.modelFor(ctx, req.sessionID, tr.policy)
 	if err != nil {
 		return translationCall{}, fmt.Errorf("failed to resolve the translate agent: %w", err)
 	}
-	history, err := tr.loadHistory(ctx, req, int64(model.CatwalkCfg.ContextWindow))
+	call.history, err = tr.loadHistory(ctx, req, int64(call.model.CatwalkCfg.ContextWindow))
+	call.request = tr.render(req.direction, text)
+	return call, err
+}
+
+func (c *coordinator) translationModel(ctx context.Context, sessionID string, policy config.TranslationPolicy) (translationCall, error) {
+	host := c.instanceFor(ctx, sessionID)
+	factory := c.models()
+	active, ok := factory.cfg.Config().InstantiateFor(config.AgentTranslate, host)
+	if !ok {
+		return translationCall{}, fmt.Errorf("agent %q not configured", config.AgentTranslate)
+	}
+	provider, _ := factory.cfg.Config().Providers.Get(active.Model.Provider)
+	if err := c.refreshTokenIfExpired(ctx, provider); err != nil {
+		return translationCall{}, err
+	}
+	model, system, err := factory.buildInternalAgent(ctx, active, prompt.WithExtra(map[string]any{
+		"WorkingLanguage":       policy.WorkingLanguage,
+		"CommunicationLanguage": policy.CommunicationLanguage,
+	}))
 	if err != nil {
 		return translationCall{}, err
 	}
-	provider, _ := factory.cfg.Config().Providers.Get(model.ModelCfg.Provider)
+	retryModel := &atomic.Pointer[fantasy.LanguageModel]{}
+	retryModel.Store(&model.Model)
+	agent := resolvedAgent{RebuildModel: factory.rebuilder(active, true)}
 	var cacheKey string
-	if req.sessionID != "" {
-		cacheKey = buildPromptCacheKey(req.sessionID, config.AgentTranslate)
+	if sessionID != "" {
+		cacheKey = buildPromptCacheKey(sessionID, config.AgentTranslate)
 	}
 	return translationCall{
-		model:     model,
-		system:    system,
-		prefix:    provider.SystemPromptPrefix,
-		history:   history,
-		request:   tr.render(req.direction, text),
-		options:   translationOptions(provider, model.CatwalkCfg, cacheKey),
-		maxTokens: maxTokensFor(active.Agent, model),
+		model:         model,
+		system:        system,
+		prefix:        provider.SystemPromptPrefix,
+		modelProvider: func() fantasy.LanguageModel { return *retryModel.Load() },
+		onAuthRefresh: authRefreshRebuilding(sessionID, agent, c.makeAuthRefreshCallback(provider), retryModel),
+		options:       translationOptions(provider, model.CatwalkCfg, cacheKey),
+		maxTokens:     maxTokensFor(active.Agent, model),
 	}, nil
 }
 
@@ -118,6 +137,8 @@ func (tr translator) streamTranslation(ctx context.Context, req translationReque
 	resp, err := translateAgent.Stream(ctx, fantasy.AgentStreamCall{
 		Prompt:          call.request,
 		Messages:        call.history,
+		OnAuthRefresh:   call.onAuthRefresh,
+		ModelProvider:   call.modelProvider,
 		Headers:         sessionHeaders(req.sessionID),
 		ProviderOptions: call.options,
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (context.Context, fantasy.PrepareStepResult, error) {
@@ -168,7 +189,10 @@ func (tr translator) translateTexts(ctx context.Context, req translationRequest,
 	if call.maxTokens > 0 {
 		obj.MaxOutputTokens = &call.maxTokens
 	}
-	resp, err := generateObjectWithDeadline(ctx, call.model.Model, obj)
+	retry := fantasy.RetryWithExponentialBackoffRespectingRetryHeaders[*fantasy.ObjectResponse](fantasy.RetryOptions{OnAuthRefresh: call.onAuthRefresh})
+	resp, err := retry(ctx, func() (*fantasy.ObjectResponse, error) {
+		return generateObjectWithDeadline(ctx, call.modelProvider(), obj)
+	})
 	if resp != nil {
 		tr.recordTranslationUsage(ctx, req.sessionID, call.model, resp.Usage, openrouterCost(resp.ProviderMetadata))
 	}

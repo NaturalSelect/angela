@@ -1617,11 +1617,13 @@ func TestHandleDialogMsg_SelectInheritedModel(t *testing.T) {
 	}{
 		{"session", "", dialog.ModelsID, "Session model set to inherited (Fancy Model)"},
 		{"agent", "reviewer", dialog.AgentModelModelsID, "Reviewer now inherits its model in this session tree" + sessionModelOverrideHint},
+		{"image", config.AgentImage, dialog.AgentModelModelsID, "Image model set to the built-in OpenAI default for this session tree"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ws := NewMockWorkspace(gomock.NewController(t))
 			cfg := agentModelTestConfig()
+			cfg.Agents[config.AgentImage] = config.Agent{ID: config.AgentImage, Slot: config.SlotInherited}
 			ws.EXPECT().Config().Return(cfg).AnyTimes()
 			after := workspace.ActiveAgent{AgentID: "reviewer", CatwalkCfg: *cfg.GetModel("acme", "fancy")}
 			if tc.agentID != "" {

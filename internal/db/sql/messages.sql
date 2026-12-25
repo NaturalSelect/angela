@@ -39,6 +39,26 @@ LIMIT sqlc.arg(lim);
 -- name: GetSessionMessageID :one
 SELECT id FROM messages WHERE id = ? AND session_id = ?;
 
+-- name: ListRunText :many
+SELECT m.id, m.role, m.translation,
+       CAST(COALESCE((
+           SELECT json_extract(part.value, '$.data') FROM json_each(m.parts) AS part
+           WHERE json_extract(part.value, '$.type') = 'text' LIMIT 1
+       ), '') AS TEXT) AS text_part
+FROM messages m
+WHERE m.session_id = sqlc.arg(session_id)
+  AND m.rowid > COALESCE((SELECT a.rowid FROM messages a
+      WHERE a.id = sqlc.arg(after_id) AND a.session_id = sqlc.arg(session_id)),
+      CASE WHEN sqlc.arg(after_id) = '' THEN 0 ELSE 9223372036854775807 END)
+  AND m.rowid <= COALESCE((SELECT b.rowid FROM messages b
+      WHERE b.id = sqlc.arg(through_id) AND b.session_id = sqlc.arg(session_id)),
+      CASE WHEN sqlc.arg(through_id) = '' THEN 9223372036854775807 ELSE 0 END)
+  AND m.role IN ('user', 'assistant') AND m.is_summary_message = 0
+  AND (m.role != 'user' OR NOT EXISTS (
+      SELECT 1 FROM json_each(m.parts) AS part
+      WHERE json_extract(part.value, '$.type') = 'shell_command'))
+ORDER BY m.rowid ASC;
+
 -- name: ListTranslationPage :many
 SELECT m.id, m.role, m.is_summary_message,
        CASE WHEN m.role = 'user' THEN COALESCE(m.translation, '') ELSE '' END AS original,

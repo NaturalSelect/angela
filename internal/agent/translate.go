@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
@@ -74,23 +75,23 @@ func (c *coordinator) translateReply(reply message.Message) {
 		return
 	}
 	req := translationRequest{sessionID: reply.SessionID, before: reply.ID, direction: toCommunicationLanguage}
-	c.translations.enqueue(req.sessionID, req.before, func() string {
-		if c.lifetime.Err() != nil {
-			return ""
-		}
-		translation, err := tr.translateText(c.lifetime, req, text)
+	c.translations.enqueue(c.lifetime, req.sessionID, req.before, func(ctx context.Context) string {
+		translation, err := tr.translateText(ctx, req, text)
 		if err == nil {
-			err = c.messages.SetTranslation(c.lifetime, req.before, translation)
+			// NOTE: Shutdown waits for a completed reply to reach storage.
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			err = c.messages.SetTranslation(writeCtx, req.before, translation)
 		}
 		if err == nil {
 			return translation
 		}
-		if c.lifetime.Err() != nil || errors.Is(err, session.ErrSessionNotFound) || errors.Is(err, sql.ErrNoRows) {
+		if ctx.Err() != nil || errors.Is(err, session.ErrSessionNotFound) || errors.Is(err, sql.ErrNoRows) {
 			return ""
 		}
 		// NOTE: Undo can remove the reply while the model is translating it.
-		if _, lookupErr := c.messages.Get(c.lifetime, req.before); !errors.Is(lookupErr, sql.ErrNoRows) {
-			tr.reportFailure(c.lifetime, req.sessionID, "Reply", err)
+		if _, lookupErr := c.messages.Get(ctx, req.before); !errors.Is(lookupErr, sql.ErrNoRows) {
+			tr.reportFailure(ctx, req.sessionID, "Reply", err)
 		}
 		return ""
 	})
@@ -102,12 +103,12 @@ func (c *coordinator) inheritTranslations(sessionID string, copies map[string]st
 		if !copied {
 			continue
 		}
-		c.translations.enqueue(sessionID, id, func() string {
+		c.translations.enqueue(c.lifetime, sessionID, id, func(ctx context.Context) string {
 			<-source.done
-			if source.text == "" || c.lifetime.Err() != nil {
+			if source.text == "" || ctx.Err() != nil {
 				return ""
 			}
-			if err := c.messages.SetTranslation(c.lifetime, id, source.text); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if err := c.messages.SetTranslation(ctx, id, source.text); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				slog.Warn("Failed to copy reply translation", "message_id", id, "error", err)
 			}
 			return source.text

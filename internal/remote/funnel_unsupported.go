@@ -1,4 +1,4 @@
-//go:build android
+//go:build android || netbsd
 
 package remote
 
@@ -10,5 +10,5 @@ import (
 const funnelSupported = false
 
 func openFunnel(context.Context, string, string, func(Progress)) (endpoint, error) {
-	return endpoint{}, errors.New("cannot use Tailscale Funnel on Android")
+	return endpoint{}, errors.New("Tailscale Funnel is not supported on this platform")
 }

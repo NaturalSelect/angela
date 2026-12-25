@@ -974,6 +974,7 @@ func (c *coordinator) AbandonBranch(sessionID string) bool {
 func (c *coordinator) CancelAll() {
 	c.background.shutdown()
 	c.eachExecutor(SessionAgent.CancelAll)
+	c.translations.shutdown()
 }
 
 func (c *coordinator) ClearQueue(sessionID string) {

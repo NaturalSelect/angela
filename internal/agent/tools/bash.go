@@ -206,8 +206,7 @@ func NewBashTool(workingDir string, attribution *config.Attribution, modelName s
 				return Fail("missing command")
 			}
 
-			// Determine working directory
-			execWorkingDir := cmp.Or(params.WorkingDir, workingDir)
+			execWorkingDir := resolveToolPath(workingDir, params.WorkingDir)
 
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {

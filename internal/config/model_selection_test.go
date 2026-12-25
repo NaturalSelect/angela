@@ -30,10 +30,14 @@ func TestModelSelectionSources(t *testing.T) {
 		want  SelectedModel
 	}{
 		{`{"slot":"fast"}`, "fast", SelectedModel{Provider: "p", Model: "m", Variant: VariantStack{"default"}}},
+		{`{"slot":"fast","inherited":false}`, "fast", SelectedModel{Provider: "p", Model: "m", Variant: VariantStack{"default"}}},
 		{`{"slot":"fast","variant":""}`, "fast", SelectedModel{Provider: "p", Model: "m"}},
 		{`{"slot":"fast","variant":[]}`, "fast", SelectedModel{Provider: "p", Model: "m"}},
 		{`{"slot":"fast","variant":["a","b"]}`, "fast", SelectedModel{Provider: "p", Model: "m", Variant: VariantStack{"a", "b"}}},
 		{`{"inherited":true}`, "inherited", SelectedModel{}},
+		{`{"slot":"","inherited":true}`, "inherited", SelectedModel{}},
+		{`{"slot":""}`, "main", SelectedModel{}},
+		{`{"inherited":false}`, "main", SelectedModel{}},
 		{`{"slot":"missing"}`, "missing", SelectedModel{}},
 		{`{"variant":"fast"}`, "main", SelectedModel{}},
 		{`{}`, "main", SelectedModel{}},
@@ -84,13 +88,15 @@ func TestModelSelectionConfigLayers(t *testing.T) {
 		"scout":{"model":{"slot":"main","variant":"old"},"description":"keep"},
 		"worker":{"model":{"inherited":true,"variant":"old"}},
 		"a.b":{"model":{"inherited":true,"variant":["a","b"]}},
-		"helper":{"model":{"slot":"main","variant":"keep"}}
+		"helper":{"model":{"slot":"main","variant":"keep"}},
+		"reviewer":{"model":{"slot":"chore","variant":"old"}}
 	}}`)
 	workspace := []byte(`{"agents":{
 		"scout":{"model":{"inherited":true}},
 		"worker":{"model":{"slot":"chore"}},
 		"a.b":{"model":{"variant":["x","y"]}},
-		"helper":{"model":null}
+		"helper":{"model":null},
+		"reviewer":{"model":{"slot":"","inherited":false,"variant":"new"}}
 	}}`)
 	global, err := loadFromBytes([][]byte{base})
 	require.NoError(t, err)
@@ -102,6 +108,7 @@ func TestModelSelectionConfigLayers(t *testing.T) {
 		require.Equal(t, ModelSelection{Slot: SlotChore}, cfg.AgentConfigs["worker"].Model)
 		require.Equal(t, ModelSelection{Inherited: true, Variant: variantPick("x", "y")}, cfg.AgentConfigs["a.b"].Model)
 		require.Equal(t, global.AgentConfigs["helper"].Model, cfg.AgentConfigs["helper"].Model)
+		require.Equal(t, ModelSelection{Slot: SlotChore, Variant: variantPick("new")}, cfg.AgentConfigs["reviewer"].Model)
 	}
 }
 

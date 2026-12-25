@@ -23,6 +23,13 @@ type subAgentParams struct {
 	Resolved       resolvedAgent
 }
 
+func (p subAgentParams) waitingParent(background bool) string {
+	if background {
+		return ""
+	}
+	return p.SessionID
+}
+
 // runSubAgent runs a sub-agent and handles session management and cost accumulation.
 // It creates a sub-session, runs the agent with the given prompt, and propagates
 // the cost to the parent session.
@@ -122,35 +129,24 @@ func (c *coordinator) executeSubAgent(ctx context.Context, sess session.Session,
 
 	// Run the agent
 	compact := c.compactFor(ctx, params.SessionID, params.Resolved)
-	run := func() (*fantasy.AgentResult, error) {
-		return params.Agent.Run(ctx, SessionAgentCall{
-			SessionID:                sess.ID,
-			Agent:                    params.Resolved,
-			Prompt:                   params.Prompt,
-			MaxOutputTokens:          maxTokens,
-			ProviderOptions:          getProviderOptions(model, providerCfg, buildPromptCacheKey(params.SessionID, params.Resolved.ID)),
-			SummarizeProviderOptions: compact.options,
-			Compact:                  compact.agent,
-			SummarizeOnAuthRefresh:   compact.onAuthRefresh,
-			Temperature:              model.CatwalkCfg.Options.Temperature,
-			TopP:                     model.CatwalkCfg.Options.TopP,
-			TopK:                     model.CatwalkCfg.Options.TopK,
-			FrequencyPenalty:         model.CatwalkCfg.Options.FrequencyPenalty,
-			PresencePenalty:          model.CatwalkCfg.Options.PresencePenalty,
-			NonInteractive:           true,
-			OnAuthRefresh:            c.makeAuthRefreshCallback(providerCfg),
-		})
-	}
-	if background {
-		run = c.rollingUpCost(ctx, sess.ID, run)
-	} else {
-		defer func() {
-			if err := c.updateParentSessionCost(context.WithoutCancel(ctx), sess.ID, params.SessionID); err != nil {
-				slog.Warn("Failed to update parent session cost", "child_session", sess.ID, "parent_session", params.SessionID, "error", err)
-			}
-		}()
-	}
-	result, err := run()
+	defer c.trackCost(ctx, sess.ID, params.waitingParent(background))()
+	result, err := params.Agent.Run(ctx, SessionAgentCall{
+		SessionID:                sess.ID,
+		Agent:                    params.Resolved,
+		Prompt:                   params.Prompt,
+		MaxOutputTokens:          maxTokens,
+		ProviderOptions:          getProviderOptions(model, providerCfg, buildPromptCacheKey(params.SessionID, params.Resolved.ID)),
+		SummarizeProviderOptions: compact.options,
+		Compact:                  compact.agent,
+		SummarizeOnAuthRefresh:   compact.onAuthRefresh,
+		Temperature:              model.CatwalkCfg.Options.Temperature,
+		TopP:                     model.CatwalkCfg.Options.TopP,
+		TopK:                     model.CatwalkCfg.Options.TopK,
+		FrequencyPenalty:         model.CatwalkCfg.Options.FrequencyPenalty,
+		PresencePenalty:          model.CatwalkCfg.Options.PresencePenalty,
+		NonInteractive:           true,
+		OnAuthRefresh:            c.makeAuthRefreshCallback(providerCfg),
+	})
 	if err != nil {
 		return subAgentOutcome{Failure: fmt.Sprintf("Failed to generate response: %s", err), Err: err}
 	}

@@ -2,12 +2,14 @@ package message
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
 
-	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/db"
 )
 
 // erroringQuerier wraps a [db.Querier] and forces selected methods to
@@ -44,9 +46,9 @@ func (e *erroringQuerier) CreateMessage(ctx context.Context, arg db.CreateMessag
 	return msg, nil
 }
 
-func (e *erroringQuerier) UpdateMessage(ctx context.Context, arg db.UpdateMessageParams) error {
+func (e *erroringQuerier) UpdateMessage(ctx context.Context, arg db.UpdateMessageParams) (sql.NullString, error) {
 	if e.updateMessageErr != nil {
-		return e.updateMessageErr
+		return sql.NullString{}, e.updateMessageErr
 	}
 	return e.Querier.UpdateMessage(ctx, arg)
 }

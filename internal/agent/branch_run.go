@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"charm.land/fantasy"
-
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
@@ -295,32 +293,23 @@ func (c *coordinator) startBranchTurn(ctx context.Context, branch forkedBranch, 
 	}
 
 	compact := c.compactFor(ctx, sessionID, params.Resolved)
-	run := func() (*fantasy.AgentResult, error) {
-		return params.Agent.Run(ctx, SessionAgentCall{
-			SessionID:                sessionID,
-			Agent:                    params.Resolved,
-			Prompt:                   branch.ForkPrompt,
-			MaxOutputTokens:          params.Resolved.MaxTokens,
-			ProviderOptions:          getProviderOptions(model, providerCfg, buildPromptCacheKey(sessionID, params.Resolved.ID)),
-			SummarizeProviderOptions: compact.options,
-			Compact:                  compact.agent,
-			SummarizeOnAuthRefresh:   compact.onAuthRefresh,
-			Temperature:              model.CatwalkCfg.Options.Temperature,
-			TopP:                     model.CatwalkCfg.Options.TopP,
-			TopK:                     model.CatwalkCfg.Options.TopK,
-			FrequencyPenalty:         model.CatwalkCfg.Options.FrequencyPenalty,
-			PresencePenalty:          model.CatwalkCfg.Options.PresencePenalty,
-			OnAuthRefresh:            c.makeAuthRefreshCallback(providerCfg),
-		})
-	}
-	if branch.Background {
-		_, err := c.rollingUpCost(ctx, sessionID, run)()
-		return err
-	}
-	// NOTE: A foreground caller is waiting and will bill its own parent.
-	_, err := c.billedTurn(ctx, sessionID, run, func(ctx context.Context, delta float64) error {
-		return c.sessions.AddCost(ctx, params.SessionID, delta)
-	})()
+	defer c.trackCost(ctx, sessionID, params.waitingParent(branch.Background))()
+	_, err := params.Agent.Run(ctx, SessionAgentCall{
+		SessionID:                sessionID,
+		Agent:                    params.Resolved,
+		Prompt:                   branch.ForkPrompt,
+		MaxOutputTokens:          params.Resolved.MaxTokens,
+		ProviderOptions:          getProviderOptions(model, providerCfg, buildPromptCacheKey(sessionID, params.Resolved.ID)),
+		SummarizeProviderOptions: compact.options,
+		Compact:                  compact.agent,
+		SummarizeOnAuthRefresh:   compact.onAuthRefresh,
+		Temperature:              model.CatwalkCfg.Options.Temperature,
+		TopP:                     model.CatwalkCfg.Options.TopP,
+		TopK:                     model.CatwalkCfg.Options.TopK,
+		FrequencyPenalty:         model.CatwalkCfg.Options.FrequencyPenalty,
+		PresencePenalty:          model.CatwalkCfg.Options.PresencePenalty,
+		OnAuthRefresh:            c.makeAuthRefreshCallback(providerCfg),
+	})
 	return err
 }
 
@@ -354,20 +343,4 @@ func (c *coordinator) branchForkRefusal(caller config.Agent, depth int) string {
 			"Dispatch a regular subagent instead."
 	}
 	return ""
-}
-
-// updateParentSessionCost accumulates the cost from a child session to its
-// parent session. The add is atomic because sibling sub-runs under one
-// parent finish concurrently.
-func (c *coordinator) updateParentSessionCost(ctx context.Context, childSessionID, parentSessionID string) error {
-	childSession, err := c.sessions.Get(ctx, childSessionID)
-	if err != nil {
-		return fmt.Errorf("get child session: %w", err)
-	}
-
-	if err := c.sessions.AddCost(ctx, parentSessionID, childSession.TurnCost()); err != nil {
-		return fmt.Errorf("add cost to parent session: %w", err)
-	}
-
-	return nil
 }

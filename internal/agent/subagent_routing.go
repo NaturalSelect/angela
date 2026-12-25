@@ -452,35 +452,38 @@ func (c *coordinator) endCostWindow(ctx context.Context, id string) (float64, er
 }
 
 func (c *coordinator) rollingUpCost(ctx context.Context, sessionID string, turn func() (*fantasy.AgentResult, error)) func() (*fantasy.AgentResult, error) {
-	return c.billedTurn(ctx, sessionID, turn, func(ctx context.Context, delta float64) error {
-		return c.addCostToAncestors(ctx, sessionID, delta)
-	})
+	return func() (*fantasy.AgentResult, error) {
+		defer c.trackCost(ctx, sessionID, "")()
+		return turn()
+	}
 }
 
-func (c *coordinator) billedTurn(ctx context.Context, sessionID string, turn func() (*fantasy.AgentResult, error), bill func(context.Context, float64) error) func() (*fantasy.AgentResult, error) {
-	return func() (*fantasy.AgentResult, error) {
-		billingCtx := context.WithoutCancel(ctx)
-		if err := c.beginCostWindow(billingCtx, sessionID); err != nil {
-			slog.Warn(
-				"Failed to read the sub-session cost before the turn; the turn will not be billed to its parents",
-				"session", sessionID,
-				"error", err,
-			)
-			return turn()
-		}
-		result, runErr := turn()
-		delta, err := c.endCostWindow(billingCtx, sessionID)
-		if err != nil {
-			slog.Warn("Failed to read the sub-session cost after the turn", "session", sessionID, "error", err)
-			return result, runErr
-		}
-		if delta > 0 {
-			if err := bill(billingCtx, delta); err != nil {
-				slog.Warn("Failed to roll the sub-session cost up to its parents", "session", sessionID, "error", err)
-			}
-		}
-		return result, runErr
+// NOTE: Only a waiting foreground caller can bill its own parent.
+func (c *coordinator) trackCost(ctx context.Context, sessionID, waitingParent string) func() {
+	ctx = context.WithoutCancel(ctx)
+	if err := c.beginCostWindow(ctx, sessionID); err != nil {
+		slog.Warn("Failed to read the initial session cost", "session", sessionID, "error", err)
+		return func() {}
 	}
+	return func() {
+		if err := c.updateParentSessionCost(ctx, sessionID, waitingParent); err != nil {
+			slog.Warn("Failed to roll the session cost up to its parents", "session", sessionID, "error", err)
+		}
+	}
+}
+
+func (c *coordinator) updateParentSessionCost(ctx context.Context, sessionID, waitingParent string) error {
+	delta, err := c.endCostWindow(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("get child session: %w", err)
+	}
+	if delta <= 0 {
+		return nil
+	}
+	if waitingParent != "" {
+		return c.sessions.AddCost(ctx, waitingParent, delta)
+	}
+	return c.addCostToAncestors(ctx, sessionID, delta)
 }
 
 // NOTE: Adding a charge and choosing its owner must not straddle a snapshot.

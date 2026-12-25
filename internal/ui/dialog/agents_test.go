@@ -4,15 +4,16 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/sahilm/fuzzy"
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/list"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/NaturalSelect/angela/internal/workspace"
-	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/sahilm/fuzzy"
-	"github.com/stretchr/testify/require"
 )
 
 // agentsWorkspace is the least workspace the agents dialog needs: only
@@ -362,23 +363,26 @@ func TestNewAgentModelTarget_ID(t *testing.T) {
 	require.Equal(t, AgentModelAgentsID, a.ID())
 }
 
-// TestNewAgentModelTarget_ShowsAllAgents verifies every configured
-// agent is a candidate override target, hidden and subagent entries
-// included: an override applies wherever InstantiateAgent resolves
-// that agent, not only where a session's own agent switch would reach.
-func TestNewAgentModelTarget_ShowsAllAgents(t *testing.T) {
+func TestNewAgentModelTarget_SkipsOnlyDecision(t *testing.T) {
 	t.Parallel()
 
-	a := newTestAgentModelTarget(t, "")
-
+	cfg := agentsTestConfig()
+	cfg.Agents[config.AgentDecision] = config.Agent{ID: config.AgentDecision, Mode: config.AgentModePrimary}
+	cfg.Agents[config.AgentImage] = config.Agent{ID: config.AgentImage, Mode: config.AgentModeSubagent, Hidden: hiddenAgent()}
+	com := common.DefaultCommon(&agentsWorkspace{cfg: cfg})
+	targets, err := NewAgentModelTarget(com, config.AgentDecision)
+	require.NoError(t, err)
 	var ids []string
-	for _, it := range a.list.FilteredItems() {
+	for _, it := range targets.list.FilteredItems() {
 		item, ok := it.(*AgentItem)
 		require.True(t, ok)
 		ids = append(ids, item.agentID)
 	}
-	require.Equal(t, []string{config.AgentCoder, "ghost", "reviewer", "task"}, ids,
-		"every configured agent must be listed, hidden and subagent included, sorted by ID")
+	require.Equal(t, []string{config.AgentCoder, "ghost", config.AgentImage, "reviewer", "task"}, ids)
+
+	primary, err := NewAgents(com, config.AgentDecision)
+	require.NoError(t, err)
+	require.Equal(t, ActionSelectAgent{AgentID: config.AgentDecision}, primary.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
 }
 
 // TestNewAgentModelTarget_HiddenAgentGetsInternalPrefix verifies a
@@ -418,13 +422,10 @@ func TestNewAgentModelTarget_SelectEmitsAgentModelTarget(t *testing.T) {
 	require.Equal(t, "ghost", resp.AgentID)
 }
 
-// TestAllAgents_IncludesHiddenAndSubagent pins the exact membership and
-// ordering NewAgentModelTarget's list is built from: every agent
-// cfg.Agents holds, sorted by ID.
-func TestAllAgents_IncludesHiddenAndSubagent(t *testing.T) {
+func TestAgentModelTargets_IncludesHiddenAndSubagent(t *testing.T) {
 	t.Parallel()
 
-	agents := allAgents(agentsTestConfig())
+	agents := agentModelTargets(agentsTestConfig())
 
 	ids := make([]string, len(agents))
 	for i, a := range agents {

@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"tailscale.com/ipn/ipnstate"
+
+	"github.com/NaturalSelect/angela/internal/config"
 )
 
 func requireFunnelNodeReleased(t *testing.T, stateDir string) {
@@ -21,6 +23,53 @@ func requireFunnelNodeReleased(t *testing.T, stateDir string) {
 	require.NoError(t, err)
 	defer unlock()
 	require.Equal(t, filepath.Join(stateDir, "node-0"), dir)
+}
+
+func TestFunnelStateDirAfterReload(t *testing.T) {
+	startup, override := t.TempDir(), t.TempDir()
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "0")
+	t.Setenv("XDG_DATA_HOME", startup)
+	t.Setenv("FUNNEL_TEST_DIR", override)
+	workspace := t.TempDir()
+	workspaceConfig := []byte(`{"env":{"XDG_DATA_HOME":"workspace"}}`)
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, "angela.json"), workspaceConfig, 0o600))
+	store, err := config.Load(t.TempDir(), workspace, false)
+	require.NoError(t, err)
+	c := New(func(any) { t.Fatal("unexpected Tailscale startup") }, config.GlobalDataDir)
+	t.Cleanup(c.Close)
+	check := func(home string) {
+		t.Helper()
+		// NOTE: A file at the expected path stops startup before tsnet runs.
+		dir := filepath.Join(home, "angela", "funnel")
+		require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0o700))
+		require.NoError(t, os.WriteFile(dir, nil, 0o600))
+		_, err := c.Start(t.Context(), Connection{Mode: Funnel})
+		var pathErr *os.PathError
+		require.ErrorAs(t, err, &pathErr)
+		require.Equal(t, dir, pathErr.Path)
+	}
+	check(startup)
+
+	globalConfig := []byte(`{"env":{"XDG_DATA_HOME":"$FUNNEL_TEST_DIR"}}`)
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), globalConfig, 0o600))
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	check(override)
+
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(`{}`), 0o600))
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	check(startup)
+}
+
+func TestFunnelRequiresAbsoluteGlobalDataDir(t *testing.T) {
+	t.Parallel()
+	for _, resolve := range []func() string{nil, func() string { return "" }, func() string { return "relative" }} {
+		c := New(nil, resolve)
+		t.Cleanup(c.Close)
+		_, err := c.Start(t.Context(), Connection{Mode: Funnel})
+		require.ErrorContains(t, err, "absolute state directory")
+	}
 }
 
 func TestFunnelLocalClientFailureReleasesNode(t *testing.T) {

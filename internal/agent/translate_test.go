@@ -860,6 +860,7 @@ func TestTranslationCostReachesAncestorsOnce(t *testing.T) {
 		tr, _ := c.newTranslator()
 		charge := func() { tr.recordTranslationUsage(ctx, child.ID, Model{}, fantasy.Usage{}, new(0.2)) }
 		_, err = c.rollingUpCost(ctx, parent.ID, func() (*fantasy.AgentResult, error) {
+			require.NoError(t, c.beginCostWindow(ctx, child.ID))
 			if !delayed {
 				charge()
 			}

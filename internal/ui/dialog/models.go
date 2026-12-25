@@ -13,17 +13,25 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 	"github.com/NaturalSelect/angela/internal/workspace"
-	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // ModelsCatalogMsg carries the provider catalog to the models dialog
 // once it has been fetched off the Update goroutine.
 type ModelsCatalogMsg struct {
+	Target    *Models
 	Providers []catwalk.Provider
+}
+
+type AgentModelTarget struct {
+	AgentID   string
+	Model     config.SelectedModel
+	Inherited bool
 }
 
 const (
@@ -67,11 +75,8 @@ type Models struct {
 	// it empty and keeps listing everything.
 	restrictTo catwalk.InferenceProvider
 
-	// active is the agent the current session runs, or nil when it is
-	// not known yet. It decides which model the list opens on, so the
-	// highlighted entry is the one the session actually runs rather
-	// than the global default.
-	active *workspace.ActiveAgent
+	currentModel *config.SelectedModel
+	inherited    bool
 
 	// NOTE: Tree-wide edits target this agent, not the current session.
 	forAgent string
@@ -114,13 +119,32 @@ var _ Dialog = (*Models)(nil)
 // current session runs, or nil when that is not known yet. The provider
 // catalog is not loaded here — see InitialCmd.
 func NewModels(com *common.Common, pruner RecentModelPruner, isOnboarding bool, active *workspace.ActiveAgent) *Models {
+	m := newModels(com, pruner, isOnboarding)
+	if active != nil {
+		m.currentModel = &active.ModelCfg
+		m.inherited = active.SessionModel.Inherited
+	}
+	m.setProviderItems()
+	return m
+}
+
+func NewModelsForAgent(com *common.Common, pruner RecentModelPruner, target AgentModelTarget) *Models {
+	m := newModels(com, pruner, false)
+	m.forAgent = target.AgentID
+	m.frame.SetTitle("Model for "+target.AgentID, "")
+	m.currentModel = &target.Model
+	m.inherited = target.Inherited
+	m.setProviderItems()
+	return m
+}
+
+func newModels(com *common.Common, pruner RecentModelPruner, isOnboarding bool) *Models {
 	t := com.Styles
 	m := &Models{}
 	m.com = com
 	m.pruner = pruner
 	m.isOnboarding = isOnboarding
 	m.modelName = config.SlotMain
-	m.active = active
 
 	m.frame = NewFrame(t, FrameSpec{
 		Title:     "Switch Model",
@@ -164,8 +188,6 @@ func NewModels(com *common.Common, pruner RecentModelPruner, isOnboarding bool, 
 	)
 	m.keyMap.Close = CloseKey
 
-	m.setProviderItems()
-
 	return m
 }
 
@@ -197,7 +219,7 @@ func (m *Models) loadCatalogCmd() tea.Cmd {
 			}
 			slog.Warn("Listing the previously known providers", "error", err)
 		}
-		return ModelsCatalogMsg{Providers: providers}
+		return ModelsCatalogMsg{Target: m, Providers: providers}
 	}
 }
 
@@ -431,18 +453,6 @@ func (m *Models) RestrictToProvider(id catwalk.InferenceProvider) {
 	m.setProviderItems()
 }
 
-// ForAgent switches the dialog into the "Switch Agent Model" flow: a
-// pick reports ActionSelectAgentModel for agentID instead of editing
-// modelName, and the title names the agent so the scope reads
-// unambiguously. The caller must have built active (passed to
-// NewModels) from agentID's own instance, since that is what decides
-// the entry this rebuild highlights.
-func (m *Models) ForAgent(agentID string) {
-	m.forAgent = agentID
-	m.frame.SetTitle("Model for "+agentID, "")
-	m.setProviderItems()
-}
-
 // setProviderItems sets the provider items in the list.
 func (m *Models) setProviderItems() {
 	t := m.com.Styles
@@ -452,9 +462,11 @@ func (m *Models) setProviderItems() {
 	// The list opens on what the session runs, not on the global
 	// default: highlighting the global model makes confirming it look
 	// like a no-op while it silently moves the session off its own.
-	currentModel, _ := cfg.ModelForSlot(m.modelName)
-	if m.active != nil {
-		currentModel = m.active.ModelCfg
+	var currentModel config.SelectedModel
+	if m.currentModel != nil {
+		currentModel = *m.currentModel
+	} else {
+		currentModel, _ = cfg.ModelForSlot(m.modelName)
 	}
 	recentItems := cfg.RecentModels[m.modelName]
 
@@ -598,14 +610,8 @@ func (m *Models) setProviderItems() {
 	if !m.isOnboarding && m.restrictTo == "" && len(groups) > 0 {
 		inherited := newInheritedModelItem(t, m.forAgent)
 		groups = append(groups, NewModelGroup(t, "Inherit", false, inherited))
-		if m.active != nil {
-			pick := m.active.SessionModel
-			if m.forAgent != "" {
-				pick = m.active.AgentPicks[m.forAgent]
-			}
-			if pick.Inherited {
-				selectedItemID = inherited.ID()
-			}
+		if m.inherited {
+			selectedItemID = inherited.ID()
 		}
 	}
 

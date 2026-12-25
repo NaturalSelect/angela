@@ -9,20 +9,18 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/sahilm/fuzzy"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/list"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
-	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/sahilm/fuzzy"
 )
 
 const (
 	// AgentsID is the identifier for the agent selection dialog.
-	AgentsID = "agents"
-	// AgentModelAgentsID is the identifier for the agent picker in the
-	// "Switch Agent Model" flow, which lists every configured agent
-	// rather than only the switchable primary ones.
+	AgentsID              = "agents"
 	AgentModelAgentsID    = "agent-model-agents"
 	agentsDialogMaxWidth  = 60
 	agentsDialogMinHeight = 8
@@ -94,19 +92,13 @@ func NewAgents(com *common.Common, currentAgent string) (*Agents, error) {
 		func(agentID string) Action { return ActionSelectAgent{AgentID: agentID} })
 }
 
-// NewAgentModelTarget creates the agent picker for the "Switch Agent
-// Model" command. Every configured agent is a valid target, hidden
-// ones included: a pick applies wherever the session resolves that
-// agent, whether that is its primary agent or one of Angela's own
-// internal calls, so restricting the list the way NewAgents does would
-// make those agents unreachable for this command specifically. Hidden
-// agents keep an "internal" label so the distinction isn't lost.
+// NOTE: Tree-wide picks also apply to hidden agents and subagents.
 func NewAgentModelTarget(com *common.Common, currentAgent string) (*Agents, error) {
 	cfg := com.Config()
 	if cfg == nil {
 		return nil, errors.New("configuration not available")
 	}
-	candidates := allAgents(cfg)
+	candidates := agentModelTargets(cfg)
 	if len(candidates) == 0 {
 		return nil, errors.New("no agents configured")
 	}
@@ -314,14 +306,13 @@ func (a *Agents) setAgentItems(candidates []config.Agent, currentAgent string) {
 	a.list.ScrollToSelected()
 }
 
-// allAgents returns every configured agent, sorted by ID so the list
-// is stable across openings. It backs the "Switch Agent Model" picker,
-// which — unlike config.SwitchableAgents — has to reach hidden agents too.
-// Disabled agents never reach cfg.Agents: ResolveAgents drops them at
-// load time.
-func allAgents(cfg *config.Config) []config.Agent {
+func agentModelTargets(cfg *config.Config) []config.Agent {
 	agents := make([]config.Agent, 0, len(cfg.Agents))
 	for _, agentCfg := range cfg.Agents {
+		// NOTE: Decision calls read configuration, not session tree picks.
+		if agentCfg.ID == config.AgentDecision {
+			continue
+		}
 		agents = append(agents, agentCfg)
 	}
 	sort.Slice(agents, func(i, j int) bool { return agents[i].ID < agents[j].ID })

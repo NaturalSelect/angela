@@ -9,7 +9,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
+
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/imagegen"
 	"github.com/NaturalSelect/angela/internal/stringext"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
@@ -57,8 +59,7 @@ func (m *UI) toggleSummaryDisplayCmd(show bool) tea.Cmd {
 
 type translationToggledMsg struct{}
 
-// toggleTranslationCmd changes only the runtime override. It can wait on a
-// config reload, so apply it off-thread and update the chat only on success.
+// NOTE: Apply the runtime override off-thread as it may wait on a reload.
 func (m *UI) toggleTranslationCmd(show bool) tea.Cmd {
 	ws := m.com.Workspace
 	return func() tea.Msg {
@@ -427,25 +428,30 @@ func (m *UI) recordRecentModelCmd(name config.SlotName, model config.SelectedMod
 	}
 }
 
-// NOTE: The tree picker must not reflect session-only overrides.
-func agentModelDialogTarget(cfg *config.Config, agentID string, picks map[string]config.ModelSelection) (workspace.ActiveAgent, bool) {
-	active, ok := cfg.InstantiateWith(agentID, picks)
-	if !ok {
-		return workspace.ActiveAgent{}, false
+// NOTE: Session overrides only affect the target through inheritance.
+func agentModelDialogTarget(cfg *config.Config, agentID string, host *workspace.ActiveAgent) (dialog.AgentModelTarget, bool) {
+	agent, ok := cfg.Agents[agentID]
+	if !ok || agentID == config.AgentDecision {
+		return dialog.AgentModelTarget{}, false
 	}
-	var catwalkCfg config.ProviderModel
-	if catalog := cfg.GetModel(active.Model.Provider, active.Model.Model); catalog != nil {
-		catwalkCfg = *catalog
+	var dispatcher config.ActiveAgent
+	if host != nil {
+		dispatcher.Model = host.ModelCfg
+		dispatcher.Think = host.Think
+		dispatcher.AgentPicks = host.AgentPicks
 	}
-	return workspace.ActiveAgent{
-		AgentID:    active.Agent.ID,
-		AgentName:  active.Agent.Name,
-		ModelCfg:   active.Model,
-		CatwalkCfg: catwalkCfg,
-		Think:      active.Think,
-		Variants:   active.Model.Variant,
-		AgentPicks: active.AgentPicks,
-	}, true
+	selection := cfg.SelectionFor(agent, dispatcher.AgentPicks, config.ModelSelection{})
+	if agentID == config.AgentImage {
+		// NOTE: Image tools use their built-in default, never a chat model.
+		model, configured := cfg.ModelForSelection(selection)
+		if !configured {
+			model = config.SelectedModel{Provider: string(catwalk.InferenceProviderOpenAI), Model: imagegen.DefaultModel}
+		}
+		return dialog.AgentModelTarget{AgentID: agentID, Model: model, Inherited: !configured}, true
+	}
+
+	active, ok := cfg.InstantiateUnder(agentID, dispatcher)
+	return dialog.AgentModelTarget{AgentID: agentID, Model: active.Model, Inherited: selection.Inherited}, ok
 }
 
 // handleSelectAgentModelTarget continues the "Switch Agent Model"
@@ -459,13 +465,12 @@ func (m *UI) handleSelectAgentModelTarget(msg dialog.ActionSelectAgentModelTarge
 	if cfg == nil {
 		return util.ReportError(errors.New("configuration not found"))
 	}
-	target, ok := agentModelDialogTarget(cfg, msg.AgentID, m.sessionAgentPicks())
+	target, ok := agentModelDialogTarget(cfg, msg.AgentID, m.activeAgent())
 	if !ok {
 		return util.ReportError(fmt.Errorf("agent not found: %s", msg.AgentID))
 	}
 
-	modelsDialog := dialog.NewModels(m.com, m.com.Workspace, false, &target)
-	modelsDialog.ForAgent(msg.AgentID)
+	modelsDialog := dialog.NewModelsForAgent(m.com, m.com.Workspace, target)
 	m.dialog.OpenDialog(modelsDialog)
 	return modelsDialog.InitialCmd()
 }

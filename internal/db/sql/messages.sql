@@ -109,14 +109,17 @@ INSERT INTO messages (
 )
 RETURNING *;
 
--- name: UpdateMessage :exec
+-- name: UpdateMessage :one
 UPDATE messages
 SET
     parts = sqlc.arg(parts),
     finished_at = sqlc.narg(finished_at),
-    translation = COALESCE(sqlc.narg(translation), translation),
+    translation = CASE WHEN role = 'user'
+        THEN COALESCE(sqlc.narg(translation), translation)
+        ELSE COALESCE(translation, sqlc.narg(translation)) END,
     updated_at = strftime('%s', 'now')
-WHERE id = sqlc.arg(id);
+WHERE id = sqlc.arg(id)
+RETURNING translation;
 
 -- name: SetMessageTranslation :one
 UPDATE messages

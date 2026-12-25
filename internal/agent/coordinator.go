@@ -1136,6 +1136,8 @@ func (c *coordinator) Summarize(ctx context.Context, sessionID string) error {
 		slog.Error("Failed to refresh OAuth2 token before summarize. Proceeding with existing token.", "error", err)
 	}
 
+	// NOTE: Manual compaction has no enclosing turn, even on failed retries.
+	defer c.trackCost(ctx, sessionID, "")()
 	// Auth failures during summarize flow through fantasy's OnAuthRefresh,
 	// the same path used by regular turns.
 	return executor.Summarize(ctx, sessionID, compact.agent, compact.options, compact.onAuthRefresh)

@@ -6,10 +6,11 @@ import (
 	"testing"
 
 	"charm.land/catwalk/pkg/catwalk"
-	"github.com/NaturalSelect/angela/internal/config"
-	"github.com/NaturalSelect/angela/internal/discover"
 	"github.com/invopop/jsonschema"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/discover"
 )
 
 // TestSetProviderTypeEnum_PopulatesFromRegistry pins the schema generator's
@@ -177,8 +178,17 @@ func TestSchemaAgentModelSelection(t *testing.T) {
 		require.True(t, ok, "missing model.%s", key)
 	}
 	require.Empty(t, selection.Required, "a variant alone is a valid selection")
+	slot, _ := selection.Properties.Get("slot")
+	require.Nil(t, slot.MinLength, "an empty slot is equivalent to an omitted slot")
 	require.NotNil(t, selection.Not)
 	require.ElementsMatch(t, []string{"slot", "inherited"}, selection.Not.Required)
+	require.NotNil(t, selection.Not.Properties)
+	conflictSlot, ok := selection.Not.Properties.Get("slot")
+	require.True(t, ok)
+	require.Equal(t, new(uint64(1)), conflictSlot.MinLength)
+	conflictInherited, ok := selection.Not.Properties.Get("inherited")
+	require.True(t, ok)
+	require.Equal(t, true, conflictInherited.Const)
 	for _, key := range []string{"provider", "model"} {
 		_, ok := selection.Properties.Get(key)
 		require.False(t, ok, "%s belongs in a slot definition", key)

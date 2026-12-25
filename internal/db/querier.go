@@ -72,7 +72,7 @@ type Querier interface {
 	RequestMaskings(ctx context.Context, arg RequestMaskingsParams) ([]SessionMasking, error)
 	SaveSessionStep(ctx context.Context, arg SaveSessionStepParams) (Session, error)
 	SetMessageTranslation(ctx context.Context, arg SetMessageTranslationParams) (Message, error)
-	UpdateMessage(ctx context.Context, arg UpdateMessageParams) error
+	UpdateMessage(ctx context.Context, arg UpdateMessageParams) (sql.NullString, error)
 	UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error)
 	UpdateSessionActiveAgent(ctx context.Context, arg UpdateSessionActiveAgentParams) (int64, error)
 	UpdateSessionTitleAndUsage(ctx context.Context, arg UpdateSessionTitleAndUsageParams) error

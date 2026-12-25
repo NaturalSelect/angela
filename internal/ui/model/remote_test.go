@@ -63,7 +63,7 @@ func newTestControl(t *testing.T, m *UI) *testControl {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	r := &testControl{t: t, ctx: ctx, m: m, filter: NewFilter(), messages: make(chan any, 16)}
-	m.com.Remote = remote.New(func(v any) { r.messages <- v }, t.TempDir())
+	m.com.Remote = remote.New(func(v any) { r.messages <- v }, nil)
 	t.Cleanup(m.com.Remote.Close)
 	return r
 }
@@ -185,7 +185,7 @@ func TestRemoteProgram(t *testing.T) {
 		tea.WithoutRenderer(), tea.WithoutSignalHandler(),
 		tea.WithWindowSize(m.width, m.height), tea.WithFilter(NewFilter().Filter),
 	)
-	m.com.Remote = remote.New(func(msg any) { program.Send(msg) }, t.TempDir())
+	m.com.Remote = remote.New(func(msg any) { program.Send(msg) }, nil)
 	t.Cleanup(m.com.Remote.Close)
 	link, err := m.com.Remote.Start(context.Background(), remote.Connection{Mode: remote.Local})
 	require.NoError(t, err)

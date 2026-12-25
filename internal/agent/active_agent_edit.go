@@ -195,9 +195,9 @@ func (c *coordinator) EditActiveAgent(ctx context.Context, sessionID string, edi
 		if err != nil {
 			return config.ActiveAgentState{}, false, fmt.Errorf("resolve the session's model: %w", err)
 		}
-		// NOTE: Stale presets from lower layers must not block a session edit.
-		if v := nextRecord.SessionModel.Variant; v != nil {
-			for _, name := range *v {
+		// NOTE: Only newly chosen presets must exist on the current model.
+		if edit.Variant != nil {
+			for _, name := range *nextRecord.SessionModel.Variant {
 				if !slices.Contains(model.CatwalkCfg.VariantNames(), name) {
 					return config.ActiveAgentState{}, false, fmt.Errorf("%w: %q on %q", ErrVariantNotAvailable, name, model.ModelCfg.Model)
 				}
@@ -599,6 +599,10 @@ func applyModelChoice(cfg *config.Config, agentID string, pick config.ModelSelec
 		return config.ModelSelection{Inherited: true}, true, nil
 	}
 	if edit.Model == nil || sameModel(*edit.Model, current) {
+		// NOTE: An unavailable model would hide the new preset too.
+		if edit.Variant != nil && pick.NamesModel() && !cfg.IsModelAvailable(pick.Provider, pick.Model) {
+			return config.ModelSelection{}, true, nil
+		}
 		return pick, false, nil
 	}
 	if err := cfg.ValidateAgentModelOverride(agentID, *edit.Model); err != nil {

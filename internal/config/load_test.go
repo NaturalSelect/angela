@@ -15,11 +15,12 @@ import (
 	"time"
 
 	"charm.land/catwalk/pkg/catwalk"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/env"
 	"github.com/NaturalSelect/angela/internal/oauth"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestMain(m *testing.M) {
@@ -209,6 +210,21 @@ func TestDedupeConfigPathsByIdentity_MissingPathsUntouched(t *testing.T) {
 
 	got := dedupeConfigPathsByIdentity([]string{missing, real, missing})
 	require.Equal(t, []string{missing, real, missing}, got, "paths that cannot be stat'd must be left untouched")
+}
+
+func TestLoad_RejectsWorkspaceInlineAgentModel(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
+	dataDir := t.TempDir()
+	workspace := filepath.Join(dataDir, "angela.json")
+	inline := `{"agents":{"scout":{"model":{"provider":"p","model":"m"}}}}`
+	require.NoError(t, os.WriteFile(workspace, []byte(inline), 0o600))
+
+	_, err := Load(t.TempDir(), dataDir, false)
+	require.ErrorIs(t, err, errInlineAgentModel)
+	require.ErrorContains(t, err, workspace)
+	require.ErrorContains(t, err, `agent "scout"`)
+	require.ErrorContains(t, err, "model.slot")
 }
 
 func TestLoadFromConfigPaths_InvalidJSON(t *testing.T) {

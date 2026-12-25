@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"charm.land/fantasy"
+
 	"github.com/NaturalSelect/angela/internal/question"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
@@ -156,11 +157,11 @@ func NewQuestionTool(svc question.Service, newTranslator func() QuestionTranslat
 				answers, changed = translator.TranslateAnswers(ctx, sessionID, answers)
 				translated = translated || changed
 			}
-			resp, _ := formatAnswers(answers, questions)
+			resp, _ := formatAnswers(answers, questions, false)
 			if !translated {
 				return FromResponse(resp)
 			}
-			display, _ := formatAnswers(original, req.Questions)
+			display, _ := formatAnswers(original, req.Questions, true)
 			return FromResponse(resp).WithMetadata(QuestionResponseMetadata{Display: display.Content})
 		},
 	)
@@ -174,24 +175,48 @@ func convertChoices(in []QuestionChoice) []question.Choice {
 	return out
 }
 
-// formatAnswers converts answers into a tool response string for the LLM.
-func formatAnswers(answers []question.Answer, questions []question.Question) (fantasy.ToolResponse, error) {
+func formatAnswers(answers []question.Answer, questions []question.Question, display bool) (fantasy.ToolResponse, error) {
 	var b strings.Builder
 	for i, answer := range answers {
 		if i > 0 {
 			b.WriteString("\n\n")
 		}
+		var choices []question.Choice
 		if i < len(questions) {
 			fmt.Fprintf(&b, "Q%d: %s\n", i+1, questions[i].Text)
+			if display {
+				choices = questions[i].Choices
+			}
 		}
-		formatted, _ := formatAnswer(&answer, question.Type(""))
+		formatted, _ := formatAnswer(&answer, choices)
 		b.WriteString(formatted.Content)
 	}
 	return fantasy.NewTextResponse(b.String()), nil
 }
 
-// formatAnswer formats a single answer for the LLM.
-func formatAnswer(answer *question.Answer, _ question.Type) (fantasy.ToolResponse, error) {
+func choiceLabel(choices []question.Choice, id string) string {
+	for _, choice := range choices {
+		if choice.ID == id && choice.Label != "" {
+			return choice.Label
+		}
+	}
+	return id
+}
+
+func formatSelection(ids []string, choices []question.Choice) string {
+	if len(choices) == 0 {
+		data, _ := json.Marshal(ids)
+		return string(data)
+	}
+	// NOTE: Chat strips the prefix but does not decode JSON escapes.
+	labels := make([]string, len(ids))
+	for i, id := range ids {
+		labels[i] = choiceLabel(choices, id)
+	}
+	return strings.Join(labels, ", ")
+}
+
+func formatAnswer(answer *question.Answer, choices []question.Choice) (fantasy.ToolResponse, error) {
 	var b strings.Builder
 
 	switch {
@@ -206,8 +231,7 @@ func formatAnswer(answer *question.Answer, _ question.Type) (fantasy.ToolRespons
 		// report both so the model sees the complete answer.
 		var parts []string
 		if len(answer.SelectedIDs) > 0 {
-			data, _ := json.Marshal(answer.SelectedIDs)
-			parts = append(parts, fmt.Sprintf("User selected: %s", string(data)))
+			parts = append(parts, "User selected: "+formatSelection(answer.SelectedIDs, choices))
 		}
 		if answer.FillInText != "" {
 			parts = append(parts, fmt.Sprintf("User provided: %s", answer.FillInText))
@@ -223,7 +247,7 @@ func formatAnswer(answer *question.Answer, _ question.Type) (fantasy.ToolRespons
 			if key == "_question" {
 				fmt.Fprintf(&b, "\n- %s", note)
 			} else {
-				fmt.Fprintf(&b, "\n- [%s]: %s", key, note)
+				fmt.Fprintf(&b, "\n- [%s]: %s", choiceLabel(choices, key), note)
 			}
 		}
 	}

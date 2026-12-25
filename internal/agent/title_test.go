@@ -13,10 +13,12 @@ import (
 	"time"
 
 	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/fantasy"
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/message"
-	"github.com/stretchr/testify/require"
 )
 
 // TestTitleMaxTokens pins the three-way precedence: a reasoning model
@@ -446,6 +448,113 @@ func markBusy(t *testing.T, coord *coordinator, sessionID string) func() {
 	ac := &activeCancel{cancel: func() {}}
 	sa.activeRequests.Set(sessionID, ac)
 	return func() { sa.activeRequests.CompareAndDelete(sessionID, ac) }
+}
+
+func TestDetachedTitleBilledOnceAcrossTurnBoundary(t *testing.T) {
+	t.Parallel()
+	for _, delayed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("delayed=%t", delayed), func(t *testing.T) {
+			t.Parallel()
+			c := newModelPrefTestCoordinator(t, nil)
+			priceMockModels(t, c)
+			parent, child := exploreChild(t, c)
+			ctx := t.Context()
+			started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				close(started)
+				<-release
+				writeTitleCompletion(w, "A title", 10, 5)
+			}))
+			defer server.Close()
+			defer unblock()
+			setMockProviderBaseURL(t, c, server.URL)
+			_, err := c.rollingUpCost(ctx, child, func() (*fantasy.AgentResult, error) {
+				go func() {
+					defer close(done)
+					c.generateSessionTitle(ctx, child, "prompt")
+				}()
+				awaitScheduling(t, started)
+				if !delayed {
+					unblock()
+					awaitScheduling(t, done)
+				}
+				return nil, c.sessions.AddCost(ctx, child, 0.5)
+			})()
+			require.NoError(t, err)
+			unblock()
+			awaitScheduling(t, done)
+			for _, id := range []string{child, parent} {
+				sess, err := c.sessions.Get(ctx, id)
+				require.NoError(t, err)
+				require.InDelta(t, 0.515, sess.Cost, 1e-9)
+			}
+		})
+	}
+}
+
+func TestForegroundTitleBilledOnceThroughNestedSessions(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c := newModelPrefTestCoordinator(t, nil)
+	root, parent := exploreChild(t, c)
+	child := siblingChild(t, c, parent)
+	sess, err := c.sessions.Get(ctx, child)
+	require.NoError(t, err)
+	agent, resolved := newMockAgent(t, "mock", 4096, func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		require.NoError(t, c.saveAutomaticTitle(ctx, call.SessionID, &sessionTitle{text: "Title", cost: 0.25}))
+		require.NoError(t, c.sessions.AddCost(ctx, call.SessionID, 0.5))
+		return agentResultWithText("done"), nil
+	})
+	_, err = c.rollingUpCost(ctx, parent, func() (*fantasy.AgentResult, error) {
+		outcome := c.executeSubAgent(ctx, sess, subAgentParams{Agent: agent, Resolved: resolved, SessionID: parent}, false)
+		return nil, outcome.Err
+	})()
+	require.NoError(t, err)
+	for _, id := range []string{child, parent, root} {
+		stored, err := c.sessions.Get(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, 0.75, stored.Cost)
+	}
+}
+
+func TestIdleBranchOperationCostsReachParent(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"title", "summary", "rejected"} {
+		t.Run(operation, func(t *testing.T) {
+			t.Parallel()
+			c := newModelPrefTestCoordinator(t, nil)
+			priceMockModels(t, c)
+			parent, child := exploreChild(t, c)
+			asBranch(t, c, child)
+			createUserPrompt(t, c, child, "first prompt")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				text := "A title"
+				if operation == "summary" {
+					text = "<summary>accepted</summary>"
+				}
+				writeTitleCompletion(w, text, 10, 5)
+			}))
+			defer server.Close()
+			setMockProviderBaseURL(t, c, server.URL)
+			ctx := t.Context()
+			want := 0.015
+			switch operation {
+			case "title":
+				require.NoError(t, c.RegenerateTitle(ctx, child, ""))
+			case "summary":
+				require.NoError(t, c.Summarize(ctx, child))
+			case "rejected":
+				require.ErrorContains(t, c.Summarize(ctx, child), "missing <summary>")
+				want *= summaryMaxAttempts
+			}
+			for _, id := range []string{child, parent} {
+				sess, err := c.sessions.Get(ctx, id)
+				require.NoError(t, err)
+				require.InDelta(t, want, sess.Cost, 1e-9)
+			}
+		})
+	}
 }
 
 // TestRegenerateTitleLeavesTheContextCountersAlone pins that the title

@@ -7,14 +7,15 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/NaturalSelect/angela/internal/workspace"
-	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/stretchr/testify/require"
 )
 
 // configWorkspace is the least workspace the models dialog needs: the
@@ -202,22 +203,18 @@ func TestTheRecentEntryIsHighlightedForTheSession(t *testing.T) {
 	require.Zero(t, ws.writes, "a resolvable recent must not be pruned")
 }
 
-// TestModels_ForAgent_ChangesID verifies switching into the "Switch
-// Agent Model" flow changes the dialog's identity, so the overlay
-// stack and openDialog routing can tell it apart from the ordinary
-// model switcher.
-func TestModels_ForAgent_ChangesID(t *testing.T) {
+func TestNewModelsForAgent_HasDistinctID(t *testing.T) {
 	t.Parallel()
 
 	ws := &configWorkspace{cfg: modelsConfig(t)}
 	m := newModelsDialog(t, ws, nil)
 	require.Equal(t, ModelsID, m.ID())
 
-	m.ForAgent("reviewer")
+	m = NewModelsForAgent(m.com, ws, AgentModelTarget{AgentID: "reviewer"})
 	require.Equal(t, AgentModelModelsID, m.ID())
 }
 
-func TestModels_ForAgent_HighlightsResolvedModel(t *testing.T) {
+func TestNewModelsForAgent_HighlightsResolvedModel(t *testing.T) {
 	t.Parallel()
 
 	ws := &configWorkspace{cfg: modelsConfig(t)}
@@ -229,21 +226,19 @@ func TestModels_ForAgent_HighlightsResolvedModel(t *testing.T) {
 	require.Equal(t, sessionModelID, selectedModelID(t, m),
 		"the ordinary flow highlights the session's own model")
 
-	m.ForAgent("reviewer")
-	require.Equal(t, sessionModelID, selectedModelID(t, m),
-		"ForAgent must keep highlighting the target agent's own model")
+	m = NewModelsForAgent(m.com, ws, AgentModelTarget{AgentID: "reviewer", Model: active.ModelCfg})
+	require.Equal(t, sessionModelID, selectedModelID(t, m))
+	m.SetProviders(catalogFor())
+	require.Equal(t, sessionModelID, selectedModelID(t, m))
 }
 
-// TestModels_ForAgent_SelectEmitsAgentModelAction verifies a pick made
-// after ForAgent reports ActionSelectAgentModel for that agent instead
-// of the ActionSelectModel the ordinary flow emits.
-func TestModels_ForAgent_SelectEmitsAgentModelAction(t *testing.T) {
+func TestNewModelsForAgent_SelectEmitsAgentModelAction(t *testing.T) {
 	t.Parallel()
 
 	ws := &configWorkspace{cfg: modelsConfig(t)}
-	m := newModelsDialog(t, ws, nil)
+	model, _ := ws.cfg.ModelForSlot(config.SlotMain)
+	m := NewModelsForAgent(common.DefaultCommon(ws), ws, AgentModelTarget{AgentID: "reviewer", Model: model})
 	m.SetProviders(catalogFor())
-	m.ForAgent("reviewer")
 
 	selected, ok := m.list.SelectedItem().(*ModelItem)
 	require.True(t, ok, "the list must have a model highlighted to pick")
@@ -262,9 +257,11 @@ func TestModelsSelectInherited(t *testing.T) {
 		t.Run("for "+agentID, func(t *testing.T) {
 			t.Parallel()
 			ws := &configWorkspace{cfg: modelsConfig(t)}
-			m := newModelsDialog(t, ws, nil)
-			if agentID != "" {
-				m.ForAgent(agentID)
+			var m *Models
+			if agentID == "" {
+				m = newModelsDialog(t, ws, nil)
+			} else {
+				m = NewModelsForAgent(common.DefaultCommon(ws), ws, AgentModelTarget{AgentID: agentID})
 			}
 			typeQuery(m, "inherited")
 			item, ok := m.list.SelectedItem().(*ModelItem)
@@ -281,7 +278,7 @@ func TestModelsSelectInherited(t *testing.T) {
 	}
 }
 
-func TestModelsHighlightInheritedOnlyForExplicitPick(t *testing.T) {
+func TestModelsHighlightInheritedForTheSelectedScope(t *testing.T) {
 	t.Parallel()
 	model := config.SelectedModel{Provider: testProviderID, Model: sessionModelID}
 	ws := &configWorkspace{cfg: modelsConfig(t, model)}
@@ -291,7 +288,8 @@ func TestModelsHighlightInheritedOnlyForExplicitPick(t *testing.T) {
 	}
 	m := newModelsDialog(t, ws, active)
 	require.Equal(t, sessionModelID, selectedModelID(t, m))
-	m.ForAgent("reviewer")
+	m = NewModelsForAgent(m.com, ws, AgentModelTarget{AgentID: "reviewer", Model: model, Inherited: true})
+	require.Equal(t, "inherited", selectedModelID(t, m))
 	m.SetProviders(catalogFor())
 	require.Equal(t, "inherited", selectedModelID(t, m))
 
@@ -299,7 +297,7 @@ func TestModelsHighlightInheritedOnlyForExplicitPick(t *testing.T) {
 	m = newModelsDialog(t, ws, active)
 	m.SetProviders(catalogFor())
 	require.Equal(t, "inherited", selectedModelID(t, m))
-	m.ForAgent("other")
+	m = NewModelsForAgent(m.com, ws, AgentModelTarget{AgentID: "other", Model: model})
 	require.Equal(t, sessionModelID, selectedModelID(t, m))
 }
 
@@ -320,10 +318,7 @@ func TestModelsShowInheritedOnFirstDraw(t *testing.T) {
 		SessionModel: config.ModelSelection{Inherited: true},
 	}))
 
-	m := newModelsDialog(t, ws, &workspace.ActiveAgent{
-		AgentPicks: map[string]config.ModelSelection{"reviewer": {Inherited: true}},
-	})
-	m.ForAgent("reviewer")
+	m := NewModelsForAgent(common.DefaultCommon(ws), ws, AgentModelTarget{AgentID: "reviewer", Inherited: true})
 	m.SetProviders(longModelCatalog())
 	assertVisible(m)
 }
@@ -379,10 +374,7 @@ func TestModelsScrollAfterChangesOnly(t *testing.T) {
 func TestModelsImageInheritanceNamesTheDefault(t *testing.T) {
 	t.Parallel()
 	ws := &configWorkspace{cfg: modelsConfig(t)}
-	m := newModelsDialog(t, ws, &workspace.ActiveAgent{
-		AgentPicks: map[string]config.ModelSelection{config.AgentImage: {Inherited: true}},
-	})
-	m.ForAgent(config.AgentImage)
+	m := NewModelsForAgent(common.DefaultCommon(ws), ws, AgentModelTarget{AgentID: config.AgentImage, Inherited: true})
 	m.SetProviders(catalogFor())
 	screen := uv.NewScreenBuffer(80, 24)
 	m.Draw(screen, image.Rect(0, 0, 80, 24))

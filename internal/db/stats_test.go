@@ -279,11 +279,12 @@ func TestGetAverageResponseTime(t *testing.T) {
 			if !setFinished {
 				return
 			}
-			require.NoError(t, q.UpdateMessage(t.Context(), UpdateMessageParams{
+			_, err = q.UpdateMessage(t.Context(), UpdateMessageParams{
 				ID:         created.ID,
 				Parts:      created.Parts,
 				FinishedAt: sql.NullInt64{Int64: created.CreatedAt + delta, Valid: true},
-			}))
+			})
+			require.NoError(t, err)
 		}
 
 		finishAfter("m1", "assistant", 10, true)

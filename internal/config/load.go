@@ -78,7 +78,7 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 			return configLayers{}, fmt.Errorf("invalid JSON in config file %s", workspacePath)
 		}
 		merged, mergeErr := loadFromBytes(append([][]byte{mustMarshalConfig(cfg)}, wsData))
-		if errors.Is(mergeErr, errInvalidSlotAlias) {
+		if errors.Is(mergeErr, errInvalidSlotAlias) || errors.Is(mergeErr, errInlineAgentModel) {
 			return configLayers{}, fmt.Errorf("workspace config %s: %w", workspacePath, mergeErr)
 		}
 		if mergeErr != nil {

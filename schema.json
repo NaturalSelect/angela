@@ -670,6 +670,10 @@
           "$ref": "#/$defs/TUIOptions",
           "description": "Terminal user interface options"
         },
+        "remote": {
+          "$ref": "#/$defs/RemoteOptions",
+          "description": "Remote control options"
+        },
         "compaction": {
           "$ref": "#/$defs/CompactionOptions",
           "description": "Conversation compaction options"
@@ -1130,6 +1134,16 @@
         "can_reason",
         "supports_attachments"
       ]
+    },
+    "RemoteOptions": {
+      "properties": {
+        "tailscale_auth_key": {
+          "type": "string",
+          "description": "Tailscale auth key for Funnel node registration. Only system and global config may set it. Use a literal key or a $VAR or ${VAR} reference to Angela's startup environment. If empty, tsnet checks TS_AUTHKEY and TS_AUTH_KEY before interactive login."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
     },
     "RequestCompression": {
       "properties": {

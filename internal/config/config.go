@@ -584,6 +584,13 @@ func (a Attribution) CommitTrailer(modelName, coAuthoredByEmail string) string {
 	return b.String()
 }
 
+type RemoteOptions struct {
+	TailscaleAuthKey *string `json:"tailscale_auth_key,omitempty" jsonschema:"description=Tailscale auth key for Funnel node registration. Only system and global config may set it. Use a literal key or a $VAR or ${VAR} reference to Angela's startup environment. If empty\\, tsnet checks TS_AUTHKEY and TS_AUTH_KEY before interactive login."`
+
+	// NOTE: Keep the expanded key out of config writes.
+	resolvedTailscaleAuthKey string
+}
+
 type Options struct {
 	DataMasking        *bool               `json:"data_masking,omitempty" jsonschema:"description=Mask sensitive text in model requests by default (off when unset)"`
 	ContextPaths       []string            `json:"context_paths,omitempty" jsonschema:"description=Paths to files containing context information for the AI,example=.cursorrules,example=ANGELA.md"`
@@ -591,6 +598,7 @@ type Options struct {
 	SkillsPaths        []string            `json:"skills_paths,omitempty" jsonschema:"description=Paths to directories containing Agent Skills (folders with SKILL.md files),example=~/.config/angela/skills,example=./skills"`
 	Reminders          []string            `json:"reminders,omitempty" jsonschema:"description=Extra notices injected as a system reminder at the end of every turn. Unlike context files\\, which sit in the system prompt and fade as a conversation grows\\, these are re-sent each turn so they stay in view. The text is used verbatim\\, so keep each entry short - every entry costs tokens on every turn.,example=Always run gofumpt before you finish a change"`
 	TUI                *TUIOptions         `json:"tui,omitempty" jsonschema:"description=Terminal user interface options"`
+	Remote             RemoteOptions       `json:"remote,omitzero" jsonschema:"description=Remote control options"`
 	Compaction         *CompactionOptions  `json:"compaction,omitempty" jsonschema:"description=Conversation compaction options"`
 	Translation        *TranslationOptions `json:"translation,omitempty" jsonschema:"description=Translation between the model's working language and the user's communication language"`
 	Debug              bool                `json:"debug,omitempty" jsonschema:"description=Enable debug logging,default=false"`

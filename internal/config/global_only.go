@@ -22,7 +22,10 @@ func isGlobalOnlyEnv(name string) bool {
 
 // NOTE: Decoded like the loader decodes a layer, so a spelling the loader accepts, such as ENV for env, cannot slip past a lookup on exact keys.
 type globalOnlyProbe struct {
-	Env   map[string]string `json:"env"`
+	Env     map[string]string `json:"env"`
+	Options struct {
+		Remote RemoteOptions `json:"remote"`
+	} `json:"options"`
 	Tools struct {
 		WebSearch struct {
 			BaseURLs map[string]string `json:"base_urls"`
@@ -36,6 +39,7 @@ func applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
 	trustedEnv := map[string]string{}
 	trustedBaseURLs := map[string]string{}
 	var trustedFetch ToolWebFetch
+	var trustedRemote RemoteOptions
 	for i, layer := range layers {
 		path := paths[i]
 		trusted := trustedConfigLayer(path)
@@ -54,6 +58,14 @@ func applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
 				trustedEnv[name] = value
 			} else {
 				slog.Warn("Ignoring env var outside the system and global config", "key", name, "path", path)
+			}
+		}
+
+		if key := probe.Options.Remote.TailscaleAuthKey; key != nil {
+			if trusted {
+				trustedRemote.TailscaleAuthKey = key
+			} else {
+				slog.Warn("Ignoring remote control setting outside the system and global config", "field", "tailscale_auth_key", "path", path)
 			}
 		}
 
@@ -100,4 +112,7 @@ func applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
 		cfg.Tools.WebSearch.BaseURLs = trustedBaseURLs
 	}
 	cfg.Tools.WebFetch = trustedFetch
+	if cfg.Options != nil {
+		cfg.Options.Remote = trustedRemote
+	}
 }

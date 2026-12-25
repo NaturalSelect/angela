@@ -9,6 +9,6 @@ import (
 
 const funnelSupported = false
 
-func openFunnel(context.Context, string, func(Progress)) (endpoint, error) {
+func openFunnel(context.Context, string, string, func(Progress)) (endpoint, error) {
 	return endpoint{}, errors.New("cannot use Tailscale Funnel on Android")
 }

@@ -77,6 +77,7 @@ automatically just by being there, even in a repository you haven't read yet.
 | LSP `command`, `args`, `env`                                      | full, every layer                                                   |
 | Permission rule `pattern`                                         | `$VAR`/`${VAR}` and a leading `~`, every layer; `$(cmd)` only from system/global |
 | Top-level `env` values                                             | full, every layer; a project layer cannot set `DOCKER_HOST`, `CONTAINER_HOST`, `XDG_RUNTIME_DIR`, `HOME`, `USERPROFILE`, `ANGELA_GLOBAL_CONFIG` or `XDG_CONFIG_HOME` |
+| `options.remote.tailscale_auth_key`                               | `$VAR`/`${VAR}` from the startup environment only; only system/global config may set this field |
 | Hook `command`                                                     | full, runs via the shell at fire time                               |
 
 Supported constructs where a field gets full expansion: `$VAR`, `${VAR}`,

@@ -19,8 +19,14 @@ func NewStore(conn *sql.DB) Store { return Store{conn: conn} }
 
 // NOTE: Collect the whole request before replacing even unlabeled echoes.
 func (s Store) Mask(ctx context.Context, sessionID string, visit func(*Masker)) (*Masker, error) {
-	m := &Masker{tokens: make(map[string]mapping), spans: make(map[string][]span), sent: make(map[string]string)}
+	m := &Masker{tokens: make(map[string]mapping), spans: make(map[field][]span)}
 	visit(m)
+	if m.err != nil {
+		return nil, m.err
+	}
+	if err := m.detect(ctx); err != nil {
+		return nil, err
+	}
 	if sessionID != "" {
 		if s.conn == nil {
 			return nil, errors.New("missing session masking store")
@@ -36,17 +42,24 @@ func (s Store) Mask(ctx context.Context, sessionID string, visit func(*Masker)) 
 		}
 		m.pending = slices.DeleteFunc(m.pending, func(v string) bool { return m.tokens[v].token != "" })
 	}
+	if err := m.includeEchoes(ctx); err != nil {
+		return nil, err
+	}
 	for _, v := range m.pending {
-		m.tokens[v] = mapping{token: placeholder(), standalone: matchesStandalone(v)}
+		entry := m.tokens[v]
+		entry.token = placeholder()
+		m.tokens[v] = entry
 	}
 	if sessionID != "" && len(m.pending) > 0 {
 		if err := s.persist(ctx, sessionID, m); err != nil {
 			return nil, fmt.Errorf("save session maskings: %w", err)
 		}
 	}
-	m.prepare()
+	m.sent = make(map[string]string)
 	visit(m)
 	m.spans = nil
+	m.tokens = nil
+	m.pending = nil
 	return m, nil
 }
 

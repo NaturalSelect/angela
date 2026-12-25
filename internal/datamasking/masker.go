@@ -1,9 +1,9 @@
 package datamasking
 
 import (
-	"cmp"
+	"context"
 	"encoding/json"
-	"slices"
+	"errors"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -15,42 +15,108 @@ type mapping struct {
 }
 
 type Masker struct {
-	tokens    map[string]mapping
-	spans     map[string][]span
-	pending   []string
-	sent      map[string]string
-	bare      *strings.Replacer
-	originals map[string]string
+	tokens  map[string]mapping
+	spans   map[field][]span
+	err     error
+	pending []string
+	sent    map[string]string
 }
 
-func (m *Masker) prepare() {
-	m.originals = make(map[string]string)
-	var bare []string
+func (m *Masker) detect(ctx context.Context) error {
+	for f := range m.spans {
+		hits, err := f.detect(ctx)
+		if err != nil {
+			return err
+		}
+		m.record(f, hits)
+	}
+	return nil
+}
+
+func (m *Masker) record(f field, hits []span) {
+	m.spans[f] = hits
+	for _, hit := range hits {
+		m.replace(f.value[hit.start:hit.end])
+	}
+}
+
+const minEchoBytes = 6
+
+// NOTE: A known webhook may contain a separately detected query parameter.
+func (m *Masker) includeEchoes(ctx context.Context) error {
+	byPrefix := make(map[string][]string)
+	var initials byteSet
 	for value, entry := range m.tokens {
-		// NOTE: Older rows predate the standalone classification.
-		if !entry.standalone && !matchesStandalone(value) {
-			m.originals[entry.token] = value
-			bare = append(bare, value)
+		if entry.standalone {
+			continue
+		}
+		standalone, err := m.standalone(ctx, value, entry.token != "")
+		if err != nil {
+			return err
+		}
+		if standalone {
+			entry.standalone = true
+			m.tokens[value] = entry
+			continue
+		}
+		initials[value[0]] = true
+		prefix := value[:minEchoBytes]
+		byPrefix[prefix] = append(byPrefix[prefix], value)
+	}
+	if len(byPrefix) == 0 {
+		return nil
+	}
+	for f, hits := range m.spans {
+		originalCount := len(hits)
+		for i := 0; i+minEchoBytes <= len(f.value); i++ {
+			if !initials[f.value[i]] {
+				continue
+			}
+			var longest int
+			for _, v := range byPrefix[f.value[i:i+minEchoBytes]] {
+				if len(v) > longest && strings.HasPrefix(f.value[i:], v) {
+					longest = len(v)
+				}
+			}
+			if longest > 0 {
+				hits = append(hits, span{i, i + longest})
+				i += longest - 1
+			}
+		}
+		if len(hits) == originalCount {
+			continue
+		}
+		m.record(f, merge(hits))
+	}
+	return nil
+}
+
+func (m *Masker) standalone(ctx context.Context, value string, persisted bool) (bool, error) {
+	// NOTE: Never substitute short credentials or localhost in unrelated text.
+	if len(value) < minEchoBytes || allowed(value) {
+		return true, nil
+	}
+	f := field{value: value}
+	hits, ok := m.spans[f]
+	if ok {
+		return coversValue(hits, value), nil
+	}
+	// NOTE: Older sessions predate standalone flags. Recheck local rules only.
+	if persisted {
+		hits = merge(matches(value))
+	} else {
+		var err error
+		hits, err = f.detect(ctx)
+		if err != nil {
+			return false, err
 		}
 	}
-	slices.SortFunc(bare, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
-	var pairs []string
-	for _, value := range bare {
-		pairs = append(pairs, value, m.tokens[value].token)
-	}
-	if len(pairs) > 0 {
-		m.bare = strings.NewReplacer(pairs...)
-	}
-}
-
-func matchesStandalone(value string) bool {
-	hits := matches(value)
-	return len(hits) == 1 && hits[0] == (span{0, len(value)})
+	return coversValue(hits, value), nil
 }
 
 func (m *Masker) replace(value string) string {
 	entry, ok := m.tokens[value]
-	if m.originals == nil {
+	if m.sent == nil {
 		if !ok {
 			m.tokens[value] = mapping{}
 			m.pending = append(m.pending, value)
@@ -61,54 +127,44 @@ func (m *Masker) replace(value string) string {
 	return entry.token
 }
 
-func (m *Masker) gap(s string) string {
-	if m.bare == nil || s == "" {
-		return s
-	}
-	out := m.bare.Replace(s)
-	if out != s {
-		for _, token := range marker.FindAllString(out, -1) {
-			m.sent[token] = m.originals[token]
-		}
-	}
-	return out
-}
-
 func (m *Masker) Text(s string) string {
 	if s == "" {
 		return s
 	}
-	if trimmed := strings.TrimSpace(s); (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid([]byte(s)) {
+	if trimmed := strings.TrimSpace(s); strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 		return m.JSON(s)
 	}
-	return m.maskString(s)
+	return m.maskField("", s)
 }
 
-func (m *Masker) maskString(s string) string {
-	hits, ok := m.spans[s]
-	if !ok {
-		hits = matches(s)
-		if m.originals == nil {
-			m.spans[s] = hits
-		}
-	}
-	if m.originals == nil {
-		for _, hit := range hits {
-			m.replace(s[hit.start:hit.end])
-		}
+func (m *Masker) maskField(name, s string) string {
+	if s == "" {
 		return s
 	}
+	if name != "" && sensitiveKey.MatchString(name) {
+		return m.replace(s)
+	}
+	f := field{name: name, value: s}
+	if m.sent == nil {
+		m.spans[f] = nil
+		return s
+	}
+	hits := m.spans[f]
 	if len(hits) == 0 {
-		return m.gap(s)
+		return s
+	}
+	if coversValue(hits, s) {
+		return m.replace(s)
 	}
 	var out strings.Builder
+	out.Grow(len(s))
 	pos := 0
 	for _, hit := range hits {
-		out.WriteString(m.gap(s[pos:hit.start]))
+		out.WriteString(s[pos:hit.start])
 		out.WriteString(m.replace(s[hit.start:hit.end]))
 		pos = hit.end
 	}
-	out.WriteString(m.gap(s[pos:]))
+	out.WriteString(s[pos:])
 	return out.String()
 }
 
@@ -137,34 +193,50 @@ func SplitPending(s string) (string, string) {
 
 func (m *Masker) JSON(s string) string {
 	if !json.Valid([]byte(s)) {
-		return m.maskString(s)
+		return m.maskField("", s)
 	}
-	return transformJSON(s, func(key, value string) string {
-		if sensitiveKey.MatchString(key) && len(value) >= 6 && !allowed(value) {
-			return m.replace(value)
-		}
-		return m.maskString(value)
-	})
+	out, err := transformJSON(s, m.maskField)
+	if err != nil {
+		m.err = err
+	}
+	return out
 }
 
 func (m *Masker) RestoreJSON(s string) string {
 	if !strings.Contains(s, prefix) && !strings.Contains(s, `\u`) || !json.Valid([]byte(s)) {
 		return s
 	}
-	return transformJSON(s, func(_, value string) string { return m.RestoreText(value) })
+	out, _ := transformJSON(s, func(_, value string) string { return m.RestoreText(value) })
+	return out
 }
 
+const maxJSONDepth = 64
+
 // NOTE: Splice only changed string values to preserve key order and numbers.
-func transformJSON(s string, transform func(string, string) string) string {
+func transformJSON(s string, transform func(string, string) string) (string, error) {
 	var out strings.Builder
 	pos := 0
-	var walk func(gjson.Result, gjson.Result) bool
-	walk = func(key, v gjson.Result) bool {
+	var walk func(string, gjson.Result, int) bool
+	walk = func(name string, v gjson.Result, depth int) bool {
+		if depth > maxJSONDepth {
+			return false
+		}
 		switch v.Type {
 		case gjson.JSON:
-			v.ForEach(walk)
+			// NOTE: Credential objects and arrays may have arbitrary child keys.
+			inherit := v.IsArray() || name != "" && sensitiveKey.MatchString(name)
+			ok := true
+			v.ForEach(func(key, child gjson.Result) bool {
+				childName := key.Str
+				if inherit {
+					childName = name
+				}
+				ok = walk(childName, child, depth+1)
+				return ok
+			})
+			return ok
 		case gjson.String:
-			if next := transform(key.Str, v.Str); next != v.Str {
+			if next := transform(name, v.Str); next != v.Str {
 				encoded, _ := json.Marshal(next)
 				out.WriteString(s[pos:v.Index])
 				out.Write(encoded)
@@ -173,10 +245,12 @@ func transformJSON(s string, transform func(string, string) string) string {
 		}
 		return true
 	}
-	walk(gjson.Result{}, gjson.Parse(s))
+	if !walk("", gjson.Parse(s), 0) {
+		return s, errors.New("data masking: JSON nesting depth exceeds limit")
+	}
 	if pos == 0 {
-		return s
+		return s, nil
 	}
 	out.WriteString(s[pos:])
-	return out.String()
+	return out.String(), nil
 }

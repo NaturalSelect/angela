@@ -287,12 +287,15 @@ working. Your prompt follows and decides everything else.
    memory. When the work is settled, it calls the `Merge` tool, which takes
    no arguments and hands that proposal back. Merging always asks for your
    approval, even under an allow-list, because the proposal is what the
-   coder will believe.
-   - **Approve** — the branch ends and the coder receives the proposal in a
-     notification, or as the `agent` tool's result for a foreground branch.
-   - **Deny** — nothing is merged and nothing is sent. The branch stays
-     open and keeps the proposal, so you can say what was wrong with it and
-     have it revise and try again.
+   coder will believe. With translation enabled, you can review the original
+   immediately. The terminal switches to the translation when it is ready.
+   Press `o` to switch back and forth.
+   - **Approve** — the branch ends and the coder receives the original
+     proposal in a notification, or as the `agent` tool's result for a
+     foreground branch.
+   - **Deny** — the parent receives nothing. The branch stays open and
+     keeps the proposal for revision. With translation enabled, Angela
+     translates any reason you give into the branch's working language.
    - Under yolo mode (`--yolo`, or permissions set to skip requests), merge
      still asks for approval by default. Pass `--yolo-merge` at startup or
      use the "Enable Yolo Skip Merge" command to auto-approve merges too.

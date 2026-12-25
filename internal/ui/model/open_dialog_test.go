@@ -12,6 +12,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
@@ -177,6 +178,30 @@ func TestOpenPermissionsDialog(t *testing.T) {
 	cmd := m.openPermissionsDialog(perm)
 	require.Nil(t, cmd)
 	require.True(t, m.dialog.ContainsDialog(dialog.PermissionsID))
+}
+
+func TestOpenPermissionsDialog_QueuedTranslationStartsOnOpen(t *testing.T) {
+	t.Parallel()
+
+	m := newDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
+	require.Nil(t, m.queuePermissionRequest(permission.PermissionRequest{ID: "first"}))
+	called := false
+	cmd := m.queuePermissionRequest(permission.PermissionRequest{
+		ID:       "second",
+		ToolName: toolnames.Merge,
+		Translation: func() (string, error) {
+			called = true
+			return "译文", nil
+		},
+	})
+	require.Nil(t, cmd)
+	require.False(t, called)
+
+	cmd = m.handlePermissionNotification(permission.PermissionNotification{RequestID: "first", Granted: true})
+	require.NotNil(t, cmd)
+	require.False(t, called, "opening the dialog must not block on translation")
+	require.Equal(t, dialog.ProposalTranslatedMsg{RequestID: "second", Translation: "译文"}, cmd())
+	require.True(t, called)
 }
 
 func TestOpenPermissionsDialog_ClosesAnyExistingPermissionsDialogFirst(t *testing.T) {

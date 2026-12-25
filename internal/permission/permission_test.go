@@ -2092,6 +2092,126 @@ func gateWithPreviewAsync(ctx context.Context, svc Service, req GateRequest) fun
 	}
 }
 
+type fakePromptTranslator struct {
+	document func(context.Context) (string, error)
+	reason   func(context.Context, string) string
+}
+
+func (f fakePromptTranslator) TranslateDocument(ctx context.Context) (string, error) {
+	return f.document(ctx)
+}
+
+func (f fakePromptTranslator) TranslateReason(ctx context.Context, reason string) string {
+	return f.reason(ctx, reason)
+}
+
+func mergeRequest(translator PromptTranslator) GateRequest {
+	preview := diffPreviewOf("PROPOSAL.md", "", "original")
+	preview.Translator = translator
+	return GateRequest{
+		SessionID: "branch",
+		Access:    Access{Tool: toolnames.Merge, Action: ActionMerge, AlwaysAsk: true},
+		Preview:   preview,
+	}
+}
+
+func TestMergeReviewSharesTranslation(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"translated", nil, "译文"},
+		{"failed", errors.New("truncated"), "original"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				svc := NewPermissionService("/work", ModeManual, nil)
+				reviewed := make(chan editorapproval.Request, 1)
+				svc.SetEditorReviewer(&fakeEditor{available: true, reviewed: reviewed, hold: true})
+				events := svc.Subscribe(t.Context())
+				var calls atomic.Int32
+				wait := gateWithPreviewAsync(t.Context(), svc, mergeRequest(fakePromptTranslator{
+					document: func(context.Context) (string, error) {
+						calls.Add(1)
+						return "译文", tc.err
+					},
+				}))
+				request := (<-events).Payload
+				translated, err := request.Translation()
+				require.ErrorIs(t, err, tc.err)
+				if err == nil {
+					require.Equal(t, tc.want, translated)
+				}
+				require.Equal(t, tc.want, (<-reviewed).NewContent)
+				require.Equal(t, "original", request.Params.(fakeDiffParams).newContent)
+				require.EqualValues(t, 1, calls.Load())
+				require.True(t, svc.Grant(request))
+				require.True(t, wait().Allowed())
+			})
+		})
+	}
+}
+
+func TestMergeAnswerCancelsTranslationBeforeEditorOpens(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		svc := NewPermissionService("/work", ModeManual, nil)
+		reviewed := make(chan editorapproval.Request, 1)
+		svc.SetEditorReviewer(&fakeEditor{available: true, reviewed: reviewed})
+		events := svc.Subscribe(t.Context())
+		started := make(chan struct{})
+		cancelled := make(chan struct{})
+		wait := gateWithPreviewAsync(t.Context(), svc, mergeRequest(fakePromptTranslator{
+			document: func(ctx context.Context) (string, error) {
+				close(started)
+				<-ctx.Done()
+				close(cancelled)
+				return "", ctx.Err()
+			},
+		}))
+		request := (<-events).Payload
+		<-started
+		require.True(t, svc.Grant(request))
+		require.True(t, wait().Allowed())
+		<-cancelled
+		synctest.Wait()
+		require.Empty(t, reviewed)
+	})
+}
+
+func TestMergeTranslatesOnlyUserSuppliedReasons(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		svc := NewPermissionService("/work", ModeManual, nil)
+		events := svc.Subscribe(t.Context())
+		req := mergeRequest(fakePromptTranslator{
+			reason: func(ctx context.Context, reason string) string {
+				assert.NoError(t, ctx.Err())
+				assert.Equal(t, "请补测试", reason)
+				return "Add tests"
+			},
+		})
+		wait := gateWithPreviewAsync(t.Context(), svc, req)
+		request := (<-events).Payload
+		request.DenyReason = "请补测试"
+		require.True(t, svc.Deny(request))
+		require.Equal(t, Decision{Outcome: OutcomeUserDeny, Reason: "Add tests"}, wait())
+
+		wait = gateWithPreviewAsync(t.Context(), svc, req)
+		require.True(t, svc.Deny((<-events).Payload))
+		require.Equal(t, Decision{Outcome: OutcomeUserDeny}, wait())
+
+		svc.SetMode(ModeYolo)
+		require.True(t, svc.Gate(t.Context(), req).Allowed())
+	})
+}
+
 // TestPermissionService_EditorReviewer_ApproveSettlesWithoutTerminal
 // pins that an editor approval alone is enough to let the call
 // through: prompt never needs a Grant from a terminal caller.

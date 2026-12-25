@@ -79,6 +79,12 @@ type GateRequest struct {
 type Preview struct {
 	Description string
 	Params      any
+	Translator  PromptTranslator
+}
+
+type PromptTranslator interface {
+	TranslateDocument(ctx context.Context) (string, error)
+	TranslateReason(ctx context.Context, reason string) string
 }
 
 // Ticket carries an access the gate has already evaluated, from the
@@ -199,6 +205,8 @@ type PermissionRequest struct {
 	// never happens. Refusing for the session still works.
 	Forced bool            `json:"forced,omitempty"`
 	Done   <-chan struct{} `json:"-"`
+	// NOTE: Both viewers wait on the same lazy translation, if enabled.
+	Translation func() (string, error) `json:"-"`
 }
 
 func (r PermissionRequest) Resolved() bool {
@@ -288,7 +296,7 @@ type pendingPrompt struct {
 	ticket Ticket
 	ctx    context.Context
 	reply  chan Decision
-	done   chan struct{}
+	settle context.CancelFunc
 }
 
 type permissionService struct {
@@ -512,6 +520,8 @@ func (s *permissionService) prompt(ctx context.Context, ticket *Ticket, preview 
 	if description == "" {
 		description = describe(ticket.access)
 	}
+	promptCtx, settle := context.WithCancel(ctx)
+	defer settle()
 	request := PermissionRequest{
 		ID:          uuid.New().String(),
 		SessionID:   ticket.sessionID,
@@ -524,10 +534,15 @@ func (s *permissionService) prompt(ctx context.Context, ticket *Ticket, preview 
 		Description: description,
 		Params:      preview.Params,
 		Forced:      ticket.forced,
+		Done:        promptCtx.Done(),
+	}
+	if translator := preview.Translator; translator != nil {
+		request.Translation = sync.OnceValues(func() (string, error) {
+			return translator.TranslateDocument(promptCtx)
+		})
 	}
 
-	prompt := &pendingPrompt{ticket: *ticket, ctx: ctx, reply: make(chan Decision, 1), done: make(chan struct{})}
-	request.Done = prompt.done
+	prompt := &pendingPrompt{ticket: *ticket, ctx: promptCtx, reply: make(chan Decision, 1), settle: settle}
 	if decision, settled := s.registerPrompt(request, prompt); settled {
 		s.notify(ticket.sessionID, ticket.toolCallID, "", decision.Allowed(), !decision.Allowed())
 		return decision
@@ -535,9 +550,7 @@ func (s *permissionService) prompt(ctx context.Context, ticket *Ticket, preview 
 
 	if reviewer := s.editorReviewer(); reviewer != nil && reviewer.Available() {
 		if edReq, ok := editorRequest(preview); ok {
-			reviewCtx, cancelReview := context.WithCancel(ctx)
-			defer cancelReview()
-			go s.editorReview(reviewCtx, reviewer, request, edReq)
+			go s.editorReview(promptCtx, reviewer, request, edReq)
 		}
 	}
 
@@ -550,6 +563,9 @@ func (s *permissionService) prompt(ctx context.Context, ticket *Ticket, preview 
 		s.mu.Unlock()
 		return <-prompt.reply
 	case decision := <-prompt.reply:
+		if preview.Translator != nil && decision.Outcome == OutcomeUserDeny && decision.Reason != "" {
+			decision.Reason = preview.Translator.TranslateReason(ctx, decision.Reason)
+		}
 		return decision
 	}
 }
@@ -622,6 +638,15 @@ func (s *permissionService) editorReviewer() EditorReviewer {
 // other into a no-op, so this needs no coordination with prompt's own
 // select beyond the context it's passed.
 func (s *permissionService) editorReview(ctx context.Context, reviewer EditorReviewer, request PermissionRequest, req editorapproval.Request) {
+	if request.Translation != nil {
+		translated, err := request.Translation()
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			req.NewContent = translated
+		}
+	}
 	decision, err := reviewer.Review(ctx, req)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -884,10 +909,10 @@ func (s *permissionService) resolve(request PermissionRequest, granted, persiste
 	return true
 }
 
-// NOTE: The caller holds mu; closing done also retires late UI requests.
+// NOTE: The caller holds mu; settling also retires late UI requests.
 func (s *permissionService) finishPrompt(id string, prompt *pendingPrompt, decision Decision) {
 	delete(s.pendingRequests, id)
-	close(prompt.done)
+	prompt.settle()
 	s.notify(prompt.ticket.sessionID, prompt.ticket.toolCallID, id, decision.Allowed(), !decision.Allowed())
 	prompt.reply <- decision
 }

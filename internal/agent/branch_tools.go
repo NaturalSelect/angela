@@ -86,6 +86,7 @@ func (t *mergeTool) plan(ctx context.Context) tools.Plan {
 	return tools.Plan{
 		Preview: permission.Preview{
 			Description: "Merge this branch and hand back its proposal:",
+			Translator:  t.c.proposalTranslator(sessionID, doc),
 			Params: tools.MergePermissionsParams{
 				Name: tools.ProposalDocumentName,
 				// The whole proposal reads as an addition. The user is

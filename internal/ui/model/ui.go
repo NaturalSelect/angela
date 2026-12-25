@@ -1205,6 +1205,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if d, ok := m.dialog.Dialog(dialog.ProvidersID).(*dialog.Providers); ok {
 			d.SetProviders(msg.Providers)
 		}
+	case dialog.ProposalTranslatedMsg:
+		if d, ok := m.dialog.Dialog(dialog.PermissionsID).(*dialog.Permissions); ok {
+			d.SetTranslation(msg)
+		}
 	case dialog.SessionsPageMsg:
 		// Routed here for the same reason as ModelsCatalogMsg: a page can
 		// land after another dialog has been stacked on top.

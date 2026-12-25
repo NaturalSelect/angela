@@ -347,7 +347,7 @@ func (m *UI) openPermissionsDialog(perm permission.PermissionRequest) tea.Cmd {
 
 	permDialog := dialog.NewPermissions(m.com, m.com.Workspace, perm, opts...)
 	m.dialog.OpenDialogWithGrace(permDialog)
-	return nil
+	return permDialog.InitialCmd()
 }
 
 // queuePermissionRequest shows perm immediately if no permission

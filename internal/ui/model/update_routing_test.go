@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
+	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/app"
 	"github.com/NaturalSelect/angela/internal/commands"
@@ -699,6 +700,51 @@ func TestUpdate_PermissionRequestEvent_OpensDialog(t *testing.T) {
 	})
 
 	require.True(t, m.dialog.ContainsDialog(dialog.PermissionsID))
+}
+
+func TestUpdate_ProposalTranslatedMsg_ReachesCoveredReasonInput(t *testing.T) {
+	t.Parallel()
+
+	m := newDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
+	cmd := m.openPermissionsDialog(permission.PermissionRequest{
+		ID:          "proposal",
+		ToolName:    toolnames.Merge,
+		Params:      tools.MergePermissionsParams{Name: tools.ProposalDocumentName, NewContent: "Review this."},
+		Translation: func() (string, error) { return "请审阅。", nil },
+	})
+	require.NotNil(t, cmd)
+	p := m.dialog.Dialog(dialog.PermissionsID).(*dialog.Permissions)
+	p.HandleMsg(keyMsg("r"))
+	p.HandleMsg(keyMsg("n"))
+	m.dialog.OpenDialog(idOnlyDialog{id: dialog.QuitID})
+	m.Update(cmd())
+	require.Equal(t, dialog.QuitID, m.dialog.DialogLast().ID())
+	m.dialog.CloseFrontDialog()
+
+	m.dialog.Update(keyMsg("o"))
+	buf := uv.NewScreenBuffer(120, 30)
+	m.dialog.Draw(&buf, buf.Bounds())
+	view := ansi.Strip(buf.Render())
+	require.Contains(t, view, "请审阅。")
+	require.NotContains(t, view, "o show original")
+	resp := m.dialog.Update(keyMsg("enter")).(dialog.ActionPermissionResponse)
+	require.Equal(t, dialog.PermissionDeny, resp.Action)
+	require.Equal(t, "no", resp.Permission.DenyReason)
+}
+
+func TestUpdate_ProposalTranslatedMsg_IgnoresClosedDialog(t *testing.T) {
+	t.Parallel()
+
+	m := newDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
+	cmd := m.openPermissionsDialog(permission.PermissionRequest{
+		ID:          "proposal",
+		ToolName:    toolnames.Merge,
+		Translation: func() (string, error) { return "译文", nil },
+	})
+	require.NotNil(t, cmd)
+	m.dialog.CloseDialog(dialog.PermissionsID)
+	m.Update(cmd())
+	require.False(t, m.dialog.HasDialogs())
 }
 
 func TestUpdate_PermissionNotificationEvent_ClosesMatchingDialog(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
@@ -11,6 +12,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/toolnames"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -256,12 +258,52 @@ func TestMergePreviewCarriesTheProposal(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, plan.Response)
 
+	require.Nil(t, plan.Preview.Translator)
 	params, ok := plan.Preview.Params.(tools.MergePermissionsParams)
 	require.True(t, ok, "the dialog renders a diff off this type")
 	require.Equal(t, "# Plan\n\nStep one.", params.NewContent)
 	require.Empty(t, params.OldContent,
 		"the user approves the whole proposal, not the changes since a merge they declined")
 	require.Equal(t, tools.ProposalDocumentName, params.Name)
+}
+
+func TestMergeTranslatesOnlyThePreview(t *testing.T) {
+	t.Parallel()
+
+	const original = "# Plan\n\nAdd tests."
+	c, id := translationCoordinator(t)
+	c.proposals = tools.NewProposalStore()
+	c.proposals.Set(id, original)
+	done := c.branches.Register(id, "parent")
+	var body []byte
+	server := commitCompletionServer(t, "# 计划\n\n补充测试。", &body)
+	defer server.Close()
+	setMockProviderBaseURL(t, c, server.URL)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c.permissions.SetMode(permission.ModeManual)
+	events := c.permissions.Subscribe(ctx)
+	gated := newPermissionedTool(c.mergeTool(), c.permissions, t.TempDir(), nil)
+	result := make(chan fantasy.ToolResponse, 1)
+	go func() {
+		resp, err := gated.Run(context.WithValue(ctx, tools.SessionIDContextKey, id), mergeCall())
+		assert.NoError(t, err)
+		result <- resp
+	}()
+
+	request := (<-events).Payload
+	require.NotNil(t, request.Translation)
+	translated, err := request.Translation()
+	require.NoError(t, err)
+	require.Equal(t, "# 计划\n\n补充测试。", translated)
+	require.Contains(t, string(body), "Target language: Chinese")
+	require.Contains(t, string(body), "Add tests.")
+	require.True(t, c.permissions.Grant(request))
+	resp := <-result
+	require.False(t, resp.IsError)
+	require.Equal(t, original, resp.Content)
+	require.Equal(t, original, (<-done).Payload)
 }
 
 // The user can abandon a branch while a merge sits at the approval

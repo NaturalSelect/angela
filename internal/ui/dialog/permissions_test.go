@@ -2,7 +2,9 @@ package dialog
 
 import (
 	"context"
+	"errors"
 	"image"
+	"strings"
 	"testing"
 	"time"
 
@@ -358,6 +360,103 @@ func TestPermissions_MergeShowsTheProposalAsPlainContent(t *testing.T) {
 	require.Contains(t, header, tools.ProposalDocumentName)
 	require.NotContains(t, header, "Path",
 		"the proposal is held in memory and has no path to show")
+}
+
+func drawPermissions(p *Permissions) string {
+	scr := uv.NewScreenBuffer(120, 30)
+	p.Draw(scr, scr.Bounds())
+	return ansi.Strip(scr.Render())
+}
+
+func TestPermissions_MergeTranslation(t *testing.T) {
+	t.Parallel()
+
+	p := newMergePermissions(strings.Repeat("Rewrite the parser.\n", 50))
+	params := p.permission.Params
+	p.permission.Translation = func() (string, error) {
+		return strings.Repeat("重写解析器。\n", 50), nil
+	}
+	cmd := p.InitialCmd()
+	require.NotNil(t, cmd)
+	view := drawPermissions(p)
+	require.Contains(t, view, tools.ProposalDocumentName+" (translating…)")
+	require.Contains(t, view, "Rewrite the parser.")
+	require.NotContains(t, view, "o show")
+	p.viewport.SetYOffset(4)
+	require.Nil(t, p.HandleMsg(keyMsg('o')))
+	require.False(t, p.viewportDirty)
+
+	msg := cmd().(ProposalTranslatedMsg)
+	require.False(t, p.viewportDirty, "the command must not update the dialog")
+	p.SetTranslation(msg)
+	view = drawPermissions(p)
+	require.Contains(t, view, tools.ProposalDocumentName+" (translated)")
+	require.Contains(t, view, "重写解析器。")
+	require.NotContains(t, view, "Rewrite the parser.")
+	require.Contains(t, view, "o show original")
+	require.Equal(t, 4, p.viewport.YOffset())
+
+	require.Nil(t, p.HandleMsg(keyMsg('o')))
+	view = drawPermissions(p)
+	require.Contains(t, view, tools.ProposalDocumentName+" (original)")
+	require.Contains(t, view, "Rewrite the parser.")
+	require.NotContains(t, view, "重写解析器。")
+	require.Contains(t, view, "o show translation")
+	require.Equal(t, 4, p.viewport.YOffset())
+
+	require.Nil(t, p.HandleMsg(keyMsg('o')))
+	require.Contains(t, drawPermissions(p), "重写解析器。")
+	resp := p.HandleMsg(keyMsg('a')).(ActionPermissionResponse)
+	require.Equal(t, params, resp.Permission.Params)
+}
+
+func TestPermissions_MergeTranslationDisabled(t *testing.T) {
+	t.Parallel()
+
+	p := newMergePermissions("Rewrite the parser.")
+	require.Nil(t, p.InitialCmd())
+	view := drawPermissions(p)
+	require.Contains(t, view, "Rewrite the parser.")
+	require.NotContains(t, view, tools.ProposalDocumentName+" (")
+	require.NotContains(t, view, "o show")
+	require.Nil(t, p.HandleMsg(keyMsg('o')))
+	require.False(t, p.viewportDirty)
+}
+
+func TestPermissions_MergeTranslationFailure(t *testing.T) {
+	t.Parallel()
+
+	p := newMergePermissions("Rewrite the parser.")
+	p.permission.Translation = func() (string, error) { return "partial text", errors.New("provider unavailable") }
+	cmd := p.InitialCmd()
+	drawPermissions(p)
+	p.SetTranslation(cmd().(ProposalTranslatedMsg))
+	require.True(t, p.viewportDirty)
+	view := drawPermissions(p)
+	require.Contains(t, view, tools.ProposalDocumentName+" (translation failed, showing original)")
+	require.Contains(t, view, "Rewrite the parser.")
+	require.NotContains(t, view, "partial text")
+	require.NotContains(t, view, "o show")
+	require.Nil(t, p.HandleMsg(keyMsg('o')))
+	require.False(t, p.viewportDirty)
+}
+
+func TestPermissions_MergeTranslationIgnoresStaleResult(t *testing.T) {
+	t.Parallel()
+
+	p := newMergePermissions("Review this.")
+	id := p.RequestID()
+	p.permission.Translation = func() (string, error) { return "earlier translation", nil }
+	cmd := p.InitialCmd()
+	p.permission.ID = "next-request"
+	p.permission.Translation = func() (string, error) { return "next translation", nil }
+	drawPermissions(p)
+	msg := cmd().(ProposalTranslatedMsg)
+	require.Equal(t, id, msg.RequestID)
+	require.Equal(t, "earlier translation", msg.Translation)
+	p.SetTranslation(msg)
+	require.False(t, p.viewportDirty)
+	require.Contains(t, drawPermissions(p), "translating…")
 }
 
 // The split/unified switch is offered only where it does something: a

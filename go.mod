@@ -311,4 +311,4 @@ require (
 	modernc.org/memory v1.11.0 // indirect
 )
 
-replace charm.land/fantasy => github.com/NaturalSelect/fantasy v0.0.0-20261218081618-bb7910b3c43b
+replace charm.land/fantasy => github.com/NaturalSelect/fantasy v0.0.0-20261225215340-d91d2a0d621e

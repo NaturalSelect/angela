@@ -87,9 +87,83 @@ rejected key fails registration.
 
 Use a Tailscale auth key, not an OAuth client secret. The key registers new
 Funnel nodes only. It cannot switch an existing node's account or replace
-Angela's pairing links. Concurrent processes use separate nodes, so use a
-reusable key for multiple registrations. Tagged nodes need `funnel` in the
-tailnet policy's `nodeAttrs` for their tag.
+Angela's pairing links. Keep auth keys, sign-in URLs, pairing links and QR
+codes private. A pairing link grants control of the running Angela instance.
+
+### Troubleshoot `/remote` by startup stage
+
+Angela runs its own Tailscale node via `tsnet`. Check that node in the right
+**tailnet**, not the host's Tailscale client. **Connected** in Machines does
+not mean the local node is ready or that Funnel is enabled. Use the last
+message before a timeout. Startup has a three-minute budget. `Esc` cancels.
+
+1. **`NeedsLogin` or `Connecting to Tailscale`** can be transient even with
+   an auth key. When a sign-in URL appears, press `Enter` to open it or `c`
+   to copy it. For **Waiting for Tailscale device approval**, have a tailnet
+   admin approve that device in Machines. Don't rotate a working key.
+2. **Connected but stuck joining the network.** If diagnostics show
+   `PollNetMap` with ``SessionDuration has unsupported `format` tag option``,
+   an older embedded client cannot decode the network map's SSH policy.
+   Update or rebuild **Angela** with a compatible `tailscale.com` dependency
+   (v1.106.8 fixes this with Go 1.27), then restart. Updating the host client
+   or disabling the SSH policy is not the fix.
+3. **`missing Tailscale Funnel hostname`** means Tailscale returned no usable
+   certificate domain. Ask the admin to enable **MagicDNS** and **HTTPS
+   Certificates** on the tailnet's **DNS** page. See https://tailscale.com/s/https.
+   Don't enter a custom hostname or change the auth key.
+4. **`prewarm Tailscale certificate`** means a domain was found but certificate
+   retrieval failed. Check the underlying error for DNS, proxy or issuance
+   limits. This step has a one-minute timeout. Respect any retry time instead
+   of repeatedly registering fresh nodes.
+5. **`"funnel" node attribute not set`** means the certificate step succeeded
+   but the node lacks permission to publish a service to the internet. See
+   the policy example below.
+
+After the admin saves DNS or policy changes, retry **Tailscale Funnel** in
+`/remote`. Success shows Angela's pairing links and QR code.
+
+### Grant Funnel access only to the intended nodes
+
+In **Access controls**, have the tailnet admin add a matching entry to the
+`nodeAttrs` array, creating it if absent. Preserve existing rules. For
+example, use this entry only if `tag:angela` is defined and assigned to the
+Angela nodes:
+
+```json
+{ "target": ["tag:angela"], "attr": ["funnel"] }
+```
+
+For untagged devices, target the intended owner or group. `autogroup:member`
+covers all member-owned devices, not tagged devices. Don't suggest that broad
+grant by default. Both ephemeral and persistent nodes need permission.
+See https://tailscale.com/s/no-funnel.
+
+### Concurrent instances and ephemeral nodes
+
+Each concurrent Funnel instance locks a separate `funnel/node-N` directory
+under Angela's global data directory. Stopping sharing releases the lock but
+keeps credentials for reuse. Don't delete node state to fix DNS or policy.
+
+- **Reusable** controls how many registrations a key can authorize. A one-off
+  key can't register a second node. Use a reusable key for unattended parallel
+  registrations, or sign in to each new node separately.
+- **Ephemeral** controls node lifetime. Tailscale can remove an offline
+  ephemeral node even though its local directory remains. A later start may
+  need fresh registration. Prefer persistent nodes for repeated local use
+  and ephemeral nodes for disposable environments. Changing the key doesn't
+  convert an existing node.
+
+### Outbound proxies
+
+**Custom WSS proxy** is a separate inbound reverse-proxy mode, not a proxy
+setting for Funnel. Check `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their
+lowercase forms in Angela's environment without printing credentials. Control
+requests, certificate requests and DERP relay connections can use a proxy.
+For DERP, check that the HTTPS proxy allows `CONNECT`; a failed proxy dial
+doesn't automatically fall back to direct. `ALL_PROXY` can affect some TCP
+connections via SOCKS5, but UDP hole punching doesn't use these proxies.
+If direct access is allowed, compare with a fresh Angela process without
+those proxy variables. Don't change system-wide settings.
 
 ## `options.tui`
 

@@ -200,6 +200,17 @@ For an agent, use the `agents.<id>.disabled` recipe above instead.
 `allowed_tools` — an agent can't re-enable it.
 **Reference:** `reference/options.md`
 
+### Set up or troubleshoot Tailscale Funnel in `/remote`
+
+**Check first:** match the exact message to the startup stage in
+`angela://skills/angela-config/reference/options.md` under `options.remote`.
+A device marked **Connected** may still lack a certificate domain or Funnel
+permission. Neither is fixed by replacing the auth key.
+**Write:** only for key-based registration, set `options.remote.tailscale_auth_key`
+in system or global config to a startup environment reference such as
+`$FUNNEL_KEY`. Browser login needs no config edit. DNS and access policy
+belong in the Tailscale admin console, not `angela.json`.
+
 ### Options grab-bag (context files, TUI, compaction, skills_paths, ...)
 
 **Ask:** only what that specific field needs — these are independent knobs.
@@ -262,4 +273,4 @@ in priority order.
 | `reference/lsp.md` | `lsp` |
 | `reference/hooks.md` | `hooks` config shape (see the `angela-hooks` skill for authoring) |
 | `reference/permissions.md` | `permissions` |
-| `reference/options.md` | `options`, `env`, `tools`, user-invocable skills |
+| `reference/options.md` | `options`, `/remote` Tailscale Funnel setup and troubleshooting, `env`, `tools`, user-invocable skills |

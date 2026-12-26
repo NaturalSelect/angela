@@ -22,6 +22,7 @@ type translationRequest struct {
 	sessionID string
 	before    string
 	direction translationDirection
+	estimate  *translationEstimate
 }
 
 type translator struct {

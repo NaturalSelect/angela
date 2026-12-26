@@ -29,7 +29,7 @@ func (a *sessionAgent) translateStoredInput(ctx context.Context, call *SessionAg
 		return
 	}
 	translated := user.Clone()
-	text, err := a.translateInput(ctx, &translated)
+	text, estimate, err := a.translateInput(ctx, &translated)
 	if ctx.Err() != nil {
 		return
 	}
@@ -52,19 +52,19 @@ func (a *sessionAgent) translateStoredInput(ctx context.Context, call *SessionAg
 	}
 	*user = translated
 	call.Prompt = text
-	if a.compactTranslations != nil {
+	if a.compactTranslations != nil && estimate.needsCompaction(ctx, a.messages, user.ID) {
 		a.compactTranslations(call.SessionID)
 	}
 }
 
-func (c *coordinator) translateInput(ctx context.Context, user *message.Message) (string, error) {
+func (c *coordinator) translateInput(ctx context.Context, user *message.Message) (string, translationEstimate, error) {
 	tr, enabled := c.newTranslator()
 	if !enabled {
-		return "", nil
+		return "", translationEstimate{}, nil
 	}
 	req := translationRequest{sessionID: user.SessionID, before: user.ID, direction: toWorkingLanguage}
 	user.SetTranslationLanguages(tr.languages())
-	return tr.translateText(ctx, req, user.Content().Text)
+	return tr.translateMessage(ctx, req, user.Content().Text)
 }
 
 func (c *coordinator) translateReply(reply message.Message) {
@@ -80,7 +80,7 @@ func (c *coordinator) translateReply(reply message.Message) {
 	req := translationRequest{sessionID: reply.SessionID, before: reply.ID, direction: toCommunicationLanguage}
 	ctx := message.WithTranslationLanguages(c.lifetime, tr.languages())
 	c.translations.enqueue(ctx, req.sessionID, req.before, func(ctx context.Context) string {
-		translation, err := tr.translateText(ctx, req, text)
+		translation, estimate, err := tr.translateMessage(ctx, req, text)
 		if err == nil {
 			// NOTE: Shutdown waits for a completed reply to reach storage.
 			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), translationWriteTimeout)
@@ -88,7 +88,9 @@ func (c *coordinator) translateReply(reply message.Message) {
 			err = c.messages.SetTranslation(writeCtx, req.before, translation)
 		}
 		if err == nil {
-			tr.scheduleCompaction(req.sessionID)
+			if estimate.needsCompaction(ctx, tr.messages, req.before) {
+				tr.scheduleCompaction(req.sessionID)
+			}
 			return translation
 		}
 		if ctx.Err() != nil || errors.Is(err, session.ErrSessionNotFound) || errors.Is(err, sql.ErrNoRows) {

@@ -776,10 +776,10 @@ func TestTranslationFoldedInputsOnlyTranslateTypedText(t *testing.T) {
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 	var translated []string
-	sa.translateInput = func(ctx context.Context, user *message.Message) (string, error) {
+	sa.translateInput = func(ctx context.Context, user *message.Message) (string, translationEstimate, error) {
 		text := user.Content().Text
 		translated = append(translated, text)
-		return "translated " + text, nil
+		return "translated " + text, translationEstimate{}, nil
 	}
 	att := message.Attachment{FilePath: "notes.txt", MimeType: "text/plain", Content: []byte("raw notes")}
 	sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "follow-up", typed: true, Attachments: []message.Attachment{att}})
@@ -960,9 +960,9 @@ func TestTranslationCancelledInputDoesNotWarn(t *testing.T) {
 	t.Cleanup(broker.Shutdown)
 	events := broker.Subscribe(t.Context())
 	sa.notify = broker
-	sa.translateInput = func(context.Context, *message.Message) (string, error) {
+	sa.translateInput = func(context.Context, *message.Message) (string, translationEstimate, error) {
 		cancel()
-		return "", context.Canceled
+		return "", translationEstimate{}, context.Canceled
 	}
 	sess, err := env.sessions.Create(ctx, "session")
 	require.NoError(t, err)

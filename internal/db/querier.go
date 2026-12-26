@@ -39,7 +39,7 @@ type Querier interface {
 	GetSessionPlaceholder(ctx context.Context, arg GetSessionPlaceholderParams) (string, error)
 	GetToolUsage(ctx context.Context) ([]GetToolUsageRow, error)
 	GetTotalStats(ctx context.Context) (GetTotalStatsRow, error)
-	GetTranslationSummary(ctx context.Context, sessionID string) (TranslationSummary, error)
+	GetTranslationSummary(ctx context.Context, arg GetTranslationSummaryParams) (GetTranslationSummaryRow, error)
 	GetUsageByDay(ctx context.Context) ([]GetUsageByDayRow, error)
 	GetUsageByDayOfWeek(ctx context.Context) ([]GetUsageByDayOfWeekRow, error)
 	GetUsageByHour(ctx context.Context) ([]GetUsageByHourRow, error)

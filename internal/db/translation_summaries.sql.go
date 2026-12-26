@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 )
 
 const advanceTranslationSummary = `-- name: AdvanceTranslationSummary :execrows
@@ -18,13 +19,14 @@ SELECT s.id, ?1, last.id, ?2,
 FROM sessions s JOIN messages last ON last.session_id = s.id AND last.id = ?6
 WHERE s.id = ?7 AND COALESCE(s.summary_message_id, '') = ?1
   AND COALESCE((SELECT t.through_id FROM translation_summaries t WHERE t.session_id = s.id), '') = ?8
+  AND COALESCE((SELECT revision FROM translation_revisions r WHERE r.session_id = s.id), 0) = CAST(?9 AS INTEGER)
   AND last.translation_working = ?2
   AND last.translation_communication = ?3
   AND (SELECT COUNT(*) FROM translation_messages m JOIN messages p ON p.rowid = m.position
        WHERE m.session_id = s.id AND m.is_summary_message = 0 AND m.position <= last.rowid
          AND p.translation_working = ?2
          AND p.translation_communication = ?3
-         AND m.position > COALESCE((SELECT a.rowid FROM messages a WHERE a.id = ?9), 0)) = CAST(?10 AS INTEGER)
+         AND m.position > COALESCE((SELECT a.rowid FROM messages a WHERE a.id = ?10), 0)) = CAST(?11 AS INTEGER)
 ON CONFLICT(session_id) DO UPDATE SET
     owner_summary_id = excluded.owner_summary_id,
     through_id = excluded.through_id,
@@ -43,6 +45,7 @@ type AdvanceTranslationSummaryParams struct {
 	ThroughID             string `json:"through_id"`
 	SessionID             string `json:"session_id"`
 	PreviousID            string `json:"previous_id"`
+	Revision              int64  `json:"revision"`
 	AfterID               string `json:"after_id"`
 	PairCount             int64  `json:"pair_count"`
 }
@@ -58,6 +61,7 @@ func (q *Queries) AdvanceTranslationSummary(ctx context.Context, arg AdvanceTran
 		arg.ThroughID,
 		arg.SessionID,
 		arg.PreviousID,
+		arg.Revision,
 		arg.AfterID,
 		arg.PairCount,
 	)
@@ -68,20 +72,42 @@ func (q *Queries) AdvanceTranslationSummary(ctx context.Context, arg AdvanceTran
 }
 
 const getTranslationSummary = `-- name: GetTranslationSummary :one
-SELECT session_id, owner_summary_id, through_id, working_language, communication_language, context_window, summary FROM translation_summaries WHERE session_id = ?
+SELECT t.through_id, t.summary, t.working_language, t.communication_language, t.context_window,
+       CAST(COALESCE(r.revision, 0) AS INTEGER) AS revision,
+       CAST(COALESCE((SELECT m.id FROM messages m WHERE m.session_id = s.id
+                      ORDER BY m.rowid DESC LIMIT 1), '') AS TEXT) AS last_message_id
+FROM sessions s
+LEFT JOIN translation_summaries t ON t.session_id = s.id AND t.owner_summary_id = COALESCE(s.summary_message_id, '')
+LEFT JOIN translation_revisions r ON r.session_id = s.id
+WHERE s.id = ?1 AND COALESCE(s.summary_message_id, '') = CAST(?2 AS TEXT)
 `
 
-func (q *Queries) GetTranslationSummary(ctx context.Context, sessionID string) (TranslationSummary, error) {
-	row := q.queryRow(ctx, q.getTranslationSummaryStmt, getTranslationSummary, sessionID)
-	var i TranslationSummary
+type GetTranslationSummaryParams struct {
+	SessionID      string `json:"session_id"`
+	OwnerSummaryID string `json:"owner_summary_id"`
+}
+
+type GetTranslationSummaryRow struct {
+	ThroughID             sql.NullString `json:"through_id"`
+	Summary               sql.NullString `json:"summary"`
+	WorkingLanguage       sql.NullString `json:"working_language"`
+	CommunicationLanguage sql.NullString `json:"communication_language"`
+	ContextWindow         sql.NullInt64  `json:"context_window"`
+	Revision              int64          `json:"revision"`
+	LastMessageID         string         `json:"last_message_id"`
+}
+
+func (q *Queries) GetTranslationSummary(ctx context.Context, arg GetTranslationSummaryParams) (GetTranslationSummaryRow, error) {
+	row := q.queryRow(ctx, q.getTranslationSummaryStmt, getTranslationSummary, arg.SessionID, arg.OwnerSummaryID)
+	var i GetTranslationSummaryRow
 	err := row.Scan(
-		&i.SessionID,
-		&i.OwnerSummaryID,
 		&i.ThroughID,
+		&i.Summary,
 		&i.WorkingLanguage,
 		&i.CommunicationLanguage,
 		&i.ContextWindow,
-		&i.Summary,
+		&i.Revision,
+		&i.LastMessageID,
 	)
 	return i, err
 }

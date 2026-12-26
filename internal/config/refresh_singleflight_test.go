@@ -10,12 +10,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"charm.land/catwalk/pkg/catwalk"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/csync"
+	"github.com/NaturalSelect/angela/internal/lock"
 	"github.com/NaturalSelect/angela/internal/oauth"
 )
 
@@ -266,6 +268,68 @@ func TestRefreshOAuthToken_AdoptsFresherDiskToken(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "at9", pc.OAuthToken.AccessToken)
 	require.Equal(t, "at9", pc.APIKey)
+}
+
+func TestRefreshOAuthToken_PeerStillHoldsLock(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"published", "expired", "missing refresh", "logged out", "canceled"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, "angela.json")
+				store := newRefreshTestStore(t, path, func(context.Context, string, string) (*oauth.Token, error) {
+					t.Error("must not exchange without the refresh lock")
+					return nil, errors.New("unexpected exchange")
+				})
+				before := store.Config()
+				release, err := lock.File(t.Context(), store.refreshLockPath("acme"))
+				require.NoError(t, err)
+				defer release()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- store.RefreshOAuthToken(ctx, ScopeGlobal, "acme") }()
+				synctest.Wait()
+
+				peer := &oauth.Token{AccessToken: "at1", RefreshToken: "rt1", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+				switch mode {
+				case "expired":
+					peer.ExpiresAt = time.Now().Add(-time.Minute).Unix()
+				case "missing refresh":
+					peer.RefreshToken = ""
+				case "logged out":
+					peer = nil
+				}
+				if peer == nil {
+					require.NoError(t, os.Remove(filepath.Join(dir, ".oauth.json")))
+				} else {
+					writeTokenToDisk(t, path, peer)
+				}
+				if mode == "canceled" {
+					cancel()
+				}
+				err = <-done
+				if mode == "published" {
+					require.NoError(t, err)
+					pc, ok := store.Config().Providers.Get("acme")
+					require.True(t, ok)
+					require.Equal(t, peer, pc.OAuthToken)
+					require.Equal(t, peer.AccessToken, pc.APIKey)
+				} else {
+					require.Error(t, err)
+					if mode == "canceled" {
+						require.ErrorIs(t, err, context.Canceled)
+					}
+					require.Same(t, before, store.Config())
+				}
+				disk, err := store.loadTokenFromDisk(ScopeGlobal, "acme")
+				require.NoError(t, err)
+				require.Equal(t, peer, disk)
+				require.NoFileExists(t, filepath.Join(dir, ".gitignore"))
+			})
+		})
+	}
 }
 
 // TestRefreshOAuthToken_IgnoresOlderDiskToken guards against walking

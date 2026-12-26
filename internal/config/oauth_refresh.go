@@ -45,6 +45,17 @@ func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, providerID st
 	defer cancel()
 	release, err := lock.File(lockCtx, s.refreshLockPath(providerID))
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		// NOTE: A peer may publish before releasing the lock. Serialize
+		// read-only adoption with local logout.
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		disk, readErr := s.loadTokenFromDisk(ScopeGlobal, providerID)
+		if readErr == nil && disk != nil && newerOAuthToken(providerID, disk, entry) && !disk.IsExpired() {
+			return s.applyProviderOAuthLocked(ctx, providerID, disk, false)
+		}
 		return fmt.Errorf("acquire refresh lock for provider %s: %w", providerID, err)
 	}
 	defer release()

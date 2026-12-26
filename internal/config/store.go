@@ -567,7 +567,10 @@ func (s *ConfigStore) UpsertProviderModel(scope Scope, providerID string, model 
 	key := fmt.Sprintf("providers.%s.models", EscapePathKey(providerID))
 	return s.editScope(scope, func(files scopeEdits) error {
 		var models []ProviderModel
-		file, path := files.targetForKey(key)
+		file, path, err := files.targetForKey(key)
+		if err != nil {
+			return err
+		}
 		if raw := gjson.GetBytes(file.original, path); raw.Exists() {
 			if uErr := json.Unmarshal([]byte(raw.Raw), &models); uErr != nil {
 				return fmt.Errorf("failed to read models for provider %s: %w", providerID, uErr)

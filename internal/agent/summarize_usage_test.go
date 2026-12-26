@@ -50,7 +50,9 @@ func TestSummaryFailedReturnRowBillsOnce(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		return textThenFinish("<summary>done</summary>", fantasy.FinishReasonStop, fantasy.Usage{InputTokens: 1000, OutputTokens: 100}), nil
+		// NOTE: GenOutputTokens requires a measurable duration.
+		return delayedTextThenFinish("<summary>done</summary>", 20*time.Millisecond, fantasy.FinishReasonStop,
+			fantasy.Usage{InputTokens: 1000, OutputTokens: 100}), nil
 	})
 	require.ErrorContains(t, sa.Summarize(ctx, id, pricedCompactAgent(model), nil, nil), "decode the active agent")
 	_, err = env.conn.ExecContext(ctx, `UPDATE sessions SET active_agent = NULL WHERE id = ?`, id)

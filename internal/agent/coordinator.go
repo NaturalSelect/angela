@@ -406,7 +406,7 @@ func (c *coordinator) forgetDeletedSessions(ctx context.Context, events <-chan p
 			}
 			if ev.Type == pubsub.DeletedEvent {
 				c.active.forget(ev.Payload.ID)
-				c.translations.forgetSummary(ev.Payload.ID)
+				c.translations.cancelCompaction(ev.Payload.ID)
 				c.skillTracker.ForgetSession(ev.Payload.ID)
 				c.forgetSubagentRoute(ev.Payload.ID)
 				c.background.sessionDeleted(ev.Payload.ID)
@@ -588,20 +588,21 @@ func (c *coordinator) compactFor(ctx context.Context, sessionID string, host res
 // currently pointed at.
 func (c *coordinator) buildAgent(agentID string, isSubAgent bool) SessionAgent {
 	return NewSessionAgent(SessionAgentOptions{
-		IsSubAgent:     isSubAgent,
-		MCPClients:     c.mcpClients,
-		AgentID:        agentID,
-		Compaction:     c.cfg.Config().Options.Compaction,
-		IsYolo:         c.permissions.Mode() == permission.ModeYolo,
-		Sessions:       c.sessions,
-		Messages:       c.messages,
-		Notify:         c.notify,
-		RunComplete:    c.runComplete,
-		GenerateTitle:  c.generateSessionTitle,
-		TranslateInput: c.translateInput,
-		TranslateReply: c.translateReply,
-		SkillTracker:   c.skillTracker,
-		Reminders:      c.cfg.Config().Options.Reminders,
+		IsSubAgent:          isSubAgent,
+		MCPClients:          c.mcpClients,
+		AgentID:             agentID,
+		Compaction:          c.cfg.Config().Options.Compaction,
+		IsYolo:              c.permissions.Mode() == permission.ModeYolo,
+		Sessions:            c.sessions,
+		Messages:            c.messages,
+		Notify:              c.notify,
+		RunComplete:         c.runComplete,
+		GenerateTitle:       c.generateSessionTitle,
+		TranslateInput:      c.translateInput,
+		TranslateReply:      c.translateReply,
+		CompactTranslations: c.compactTranslations,
+		SkillTracker:        c.skillTracker,
+		Reminders:           c.cfg.Config().Options.Reminders,
 		ImageToolContext: func() bool {
 			return c.cfg.Config().Options.ImageToolContextEnabled()
 		},

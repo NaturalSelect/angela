@@ -397,8 +397,9 @@ type sessionAgent struct {
 	// caller owns which model and prompt produce it.
 	generateTitle func(ctx context.Context, sessionID, userPrompt string)
 
-	translateInput func(ctx context.Context, user message.Message) (string, error)
-	translateReply func(reply message.Message)
+	translateInput      func(ctx context.Context, user message.Message) (string, error)
+	translateReply      func(reply message.Message)
+	compactTranslations func(sessionID string)
 
 	skillTracker *skills.Tracker
 
@@ -442,8 +443,9 @@ type SessionAgentOptions struct {
 	// first user prompt.
 	GenerateTitle func(ctx context.Context, sessionID, userPrompt string)
 
-	TranslateInput func(ctx context.Context, user message.Message) (string, error)
-	TranslateReply func(reply message.Message)
+	TranslateInput      func(ctx context.Context, user message.Message) (string, error)
+	TranslateReply      func(reply message.Message)
+	CompactTranslations func(sessionID string)
 
 	SkillTracker *skills.Tracker
 
@@ -471,24 +473,25 @@ func NewSessionAgent(
 	opts SessionAgentOptions,
 ) SessionAgent {
 	return &sessionAgent{
-		isSubAgent:       opts.IsSubAgent,
-		mcpClients:       opts.MCPClients,
-		agentID:          opts.AgentID,
-		sessions:         opts.Sessions,
-		messages:         opts.Messages,
-		compaction:       opts.Compaction,
-		isYolo:           opts.IsYolo,
-		notify:           opts.Notify,
-		runComplete:      opts.RunComplete,
-		generateTitle:    opts.GenerateTitle,
-		translateInput:   opts.TranslateInput,
-		translateReply:   opts.TranslateReply,
-		skillTracker:     opts.SkillTracker,
-		reminders:        opts.Reminders,
-		imageToolContext: opts.ImageToolContext,
-		inSandbox:        opts.InSandbox,
-		notices:          opts.Notices,
-		wakeForNotices:   opts.WakeForNotices,
+		isSubAgent:          opts.IsSubAgent,
+		mcpClients:          opts.MCPClients,
+		agentID:             opts.AgentID,
+		sessions:            opts.Sessions,
+		messages:            opts.Messages,
+		compaction:          opts.Compaction,
+		isYolo:              opts.IsYolo,
+		notify:              opts.Notify,
+		runComplete:         opts.RunComplete,
+		generateTitle:       opts.GenerateTitle,
+		translateInput:      opts.TranslateInput,
+		translateReply:      opts.TranslateReply,
+		compactTranslations: opts.CompactTranslations,
+		skillTracker:        opts.SkillTracker,
+		reminders:           opts.Reminders,
+		imageToolContext:    opts.ImageToolContext,
+		inSandbox:           opts.InSandbox,
+		notices:             opts.Notices,
+		wakeForNotices:      opts.WakeForNotices,
 
 		runningBackgroundAgents: opts.RunningBackgroundAgents,
 

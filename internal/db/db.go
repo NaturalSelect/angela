@@ -30,6 +30,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.addSessionUsageStmt, err = db.PrepareContext(ctx, addSessionUsage); err != nil {
 		return nil, fmt.Errorf("error preparing query AddSessionUsage: %w", err)
 	}
+	if q.advanceTranslationSummaryStmt, err = db.PrepareContext(ctx, advanceTranslationSummary); err != nil {
+		return nil, fmt.Errorf("error preparing query AdvanceTranslationSummary: %w", err)
+	}
 	if q.clearSessionSummaryIfMatchesStmt, err = db.PrepareContext(ctx, clearSessionSummaryIfMatches); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearSessionSummaryIfMatches: %w", err)
 	}
@@ -108,6 +111,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getTotalStatsStmt, err = db.PrepareContext(ctx, getTotalStats); err != nil {
 		return nil, fmt.Errorf("error preparing query GetTotalStats: %w", err)
 	}
+	if q.getTranslationSummaryStmt, err = db.PrepareContext(ctx, getTranslationSummary); err != nil {
+		return nil, fmt.Errorf("error preparing query GetTranslationSummary: %w", err)
+	}
 	if q.getUsageByDayStmt, err = db.PrepareContext(ctx, getUsageByDay); err != nil {
 		return nil, fmt.Errorf("error preparing query GetUsageByDay: %w", err)
 	}
@@ -183,6 +189,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.listTranslationPageStmt, err = db.PrepareContext(ctx, listTranslationPage); err != nil {
 		return nil, fmt.Errorf("error preparing query ListTranslationPage: %w", err)
 	}
+	if q.listTranslationPrefixStmt, err = db.PrepareContext(ctx, listTranslationPrefix); err != nil {
+		return nil, fmt.Errorf("error preparing query ListTranslationPrefix: %w", err)
+	}
 	if q.listUserMessagesBySessionStmt, err = db.PrepareContext(ctx, listUserMessagesBySession); err != nil {
 		return nil, fmt.Errorf("error preparing query ListUserMessagesBySession: %w", err)
 	}
@@ -238,6 +247,11 @@ func (q *Queries) Close() error {
 	if q.addSessionUsageStmt != nil {
 		if cerr := q.addSessionUsageStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing addSessionUsageStmt: %w", cerr)
+		}
+	}
+	if q.advanceTranslationSummaryStmt != nil {
+		if cerr := q.advanceTranslationSummaryStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing advanceTranslationSummaryStmt: %w", cerr)
 		}
 	}
 	if q.clearSessionSummaryIfMatchesStmt != nil {
@@ -370,6 +384,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getTotalStatsStmt: %w", cerr)
 		}
 	}
+	if q.getTranslationSummaryStmt != nil {
+		if cerr := q.getTranslationSummaryStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getTranslationSummaryStmt: %w", cerr)
+		}
+	}
 	if q.getUsageByDayStmt != nil {
 		if cerr := q.getUsageByDayStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getUsageByDayStmt: %w", cerr)
@@ -495,6 +514,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listTranslationPageStmt: %w", cerr)
 		}
 	}
+	if q.listTranslationPrefixStmt != nil {
+		if cerr := q.listTranslationPrefixStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listTranslationPrefixStmt: %w", cerr)
+		}
+	}
 	if q.listUserMessagesBySessionStmt != nil {
 		if cerr := q.listUserMessagesBySessionStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listUserMessagesBySessionStmt: %w", cerr)
@@ -606,6 +630,7 @@ type Queries struct {
 	tx                                   *sql.Tx
 	addSessionCostStmt                   *sql.Stmt
 	addSessionUsageStmt                  *sql.Stmt
+	advanceTranslationSummaryStmt        *sql.Stmt
 	clearSessionSummaryIfMatchesStmt     *sql.Stmt
 	createFileStmt                       *sql.Stmt
 	createGeneratedImageStmt             *sql.Stmt
@@ -632,6 +657,7 @@ type Queries struct {
 	getSessionPlaceholderStmt            *sql.Stmt
 	getToolUsageStmt                     *sql.Stmt
 	getTotalStatsStmt                    *sql.Stmt
+	getTranslationSummaryStmt            *sql.Stmt
 	getUsageByDayStmt                    *sql.Stmt
 	getUsageByDayOfWeekStmt              *sql.Stmt
 	getUsageByHourStmt                   *sql.Stmt
@@ -657,6 +683,7 @@ type Queries struct {
 	listSessionsAfterStmt                *sql.Stmt
 	listSessionsHeadStmt                 *sql.Stmt
 	listTranslationPageStmt              *sql.Stmt
+	listTranslationPrefixStmt            *sql.Stmt
 	listUserMessagesBySessionStmt        *sql.Stmt
 	listUserMessagesBySessionBeforeStmt  *sql.Stmt
 	maxFileVersionByPathStmt             *sql.Stmt
@@ -679,6 +706,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		tx:                                   tx,
 		addSessionCostStmt:                   q.addSessionCostStmt,
 		addSessionUsageStmt:                  q.addSessionUsageStmt,
+		advanceTranslationSummaryStmt:        q.advanceTranslationSummaryStmt,
 		clearSessionSummaryIfMatchesStmt:     q.clearSessionSummaryIfMatchesStmt,
 		createFileStmt:                       q.createFileStmt,
 		createGeneratedImageStmt:             q.createGeneratedImageStmt,
@@ -705,6 +733,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getSessionPlaceholderStmt:            q.getSessionPlaceholderStmt,
 		getToolUsageStmt:                     q.getToolUsageStmt,
 		getTotalStatsStmt:                    q.getTotalStatsStmt,
+		getTranslationSummaryStmt:            q.getTranslationSummaryStmt,
 		getUsageByDayStmt:                    q.getUsageByDayStmt,
 		getUsageByDayOfWeekStmt:              q.getUsageByDayOfWeekStmt,
 		getUsageByHourStmt:                   q.getUsageByHourStmt,
@@ -730,6 +759,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		listSessionsAfterStmt:                q.listSessionsAfterStmt,
 		listSessionsHeadStmt:                 q.listSessionsHeadStmt,
 		listTranslationPageStmt:              q.listTranslationPageStmt,
+		listTranslationPrefixStmt:            q.listTranslationPrefixStmt,
 		listUserMessagesBySessionStmt:        q.listUserMessagesBySessionStmt,
 		listUserMessagesBySessionBeforeStmt:  q.listUserMessagesBySessionBeforeStmt,
 		maxFileVersionByPathStmt:             q.maxFileVersionByPathStmt,

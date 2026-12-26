@@ -481,24 +481,16 @@ func (q *Queries) ListRunText(ctx context.Context, arg ListRunTextParams) ([]Lis
 }
 
 const listTranslationPage = `-- name: ListTranslationPage :many
-SELECT m.id, m.role, m.is_summary_message, m.translation,
-       CAST(COALESCE((
-           SELECT json_extract(part.value, '$.data') FROM json_each(m.parts) AS part
-           WHERE json_extract(part.value, '$.type') = 'text' LIMIT 1
-       ), '') AS TEXT) AS text_part
-FROM messages m
+SELECT m.id, m.session_id, m.position, m.role, m.is_summary_message, m.translation, m.text_part
+FROM translation_messages m
 WHERE m.session_id = ?1
-  AND m.role IN ('user', 'assistant')
-  AND (m.id = ?2 OR (m.is_summary_message = 0 AND m.translation <> ''))
-  AND m.rowid >= COALESCE((SELECT s.rowid FROM messages s
+  AND (m.id = ?2 OR m.is_summary_message = 0)
+  AND m.position >= COALESCE((SELECT s.rowid FROM messages s
       WHERE s.id = ?2 AND s.session_id = ?1), 0)
-  AND m.rowid < COALESCE((SELECT b.rowid FROM messages b
+  AND m.position < COALESCE((SELECT b.rowid FROM messages b
       WHERE b.id = ?3 AND b.session_id = ?1),
       CASE WHEN ?3 = '' THEN 9223372036854775807 ELSE 0 END)
-  AND (m.role != 'user' OR NOT EXISTS (
-      SELECT 1 FROM json_each(m.parts) AS part
-      WHERE json_extract(part.value, '$.type') = 'shell_command'))
-ORDER BY m.rowid DESC
+ORDER BY m.position DESC
 LIMIT ?4
 `
 
@@ -509,15 +501,7 @@ type ListTranslationPageParams struct {
 	Lim       int64  `json:"lim"`
 }
 
-type ListTranslationPageRow struct {
-	ID               string         `json:"id"`
-	Role             string         `json:"role"`
-	IsSummaryMessage int64          `json:"is_summary_message"`
-	Translation      sql.NullString `json:"translation"`
-	TextPart         string         `json:"text_part"`
-}
-
-func (q *Queries) ListTranslationPage(ctx context.Context, arg ListTranslationPageParams) ([]ListTranslationPageRow, error) {
+func (q *Queries) ListTranslationPage(ctx context.Context, arg ListTranslationPageParams) ([]TranslationMessage, error) {
 	rows, err := q.query(
 		ctx, q.listTranslationPageStmt, listTranslationPage,
 		arg.SessionID,
@@ -529,11 +513,13 @@ func (q *Queries) ListTranslationPage(ctx context.Context, arg ListTranslationPa
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListTranslationPageRow{}
+	items := []TranslationMessage{}
 	for rows.Next() {
-		var i ListTranslationPageRow
+		var i TranslationMessage
 		if err := rows.Scan(
 			&i.ID,
+			&i.SessionID,
+			&i.Position,
 			&i.Role,
 			&i.IsSummaryMessage,
 			&i.Translation,

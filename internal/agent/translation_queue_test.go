@@ -75,7 +75,7 @@ func TestTranslationShutdownCancelsBackgroundCompaction(t *testing.T) {
 		close(stopped)
 		return translationCall{}, ctx.Err()
 	}
-	tr.compactHistory(id, nil, translationBoundary{}, "last", nil)
+	tr.scheduleCompaction(id)
 	awaitScheduling(t, started)
 	c.CancelAll()
 	select {
@@ -83,7 +83,30 @@ func TestTranslationShutdownCancelsBackgroundCompaction(t *testing.T) {
 	default:
 		t.Fatal("shutdown did not drain the translation compaction")
 	}
-	require.Nil(t, tr.jobs.summary(id))
+	tr.scheduleCompaction(id)
+	require.Empty(t, tr.jobs.compactions)
+}
+
+func TestTranslationDeletionCancelsCompaction(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go c.forgetDeletedSessions(ctx, c.sessions.Subscribe(ctx))
+	tr, _ := c.newTranslator()
+	started := make(chan struct{})
+	tr.modelFor = func(ctx context.Context, _ string, _ config.TranslationPolicy) (translationCall, error) {
+		close(started)
+		<-ctx.Done()
+		return translationCall{}, ctx.Err()
+	}
+	tr.scheduleCompaction(id)
+	awaitScheduling(t, started)
+	require.NoError(t, c.sessions.Delete(ctx, id))
+	waitTranslationCompaction(t, tr, id)
+	tr.jobs.mu.Lock()
+	defer tr.jobs.mu.Unlock()
+	require.NotContains(t, tr.jobs.compactions, id)
 }
 
 func TestTranslationShutdownHonorsDrainDeadline(t *testing.T) {

@@ -86,3 +86,23 @@ type SessionMasking struct {
 	Original    string `json:"original"`
 	Standalone  bool   `json:"standalone"`
 }
+
+type TranslationMessage struct {
+	ID               string         `json:"id"`
+	SessionID        string         `json:"session_id"`
+	Position         interface{}    `json:"position"`
+	Role             string         `json:"role"`
+	IsSummaryMessage int64          `json:"is_summary_message"`
+	Translation      sql.NullString `json:"translation"`
+	TextPart         string         `json:"text_part"`
+}
+
+type TranslationSummary struct {
+	SessionID             string `json:"session_id"`
+	OwnerSummaryID        string `json:"owner_summary_id"`
+	ThroughID             string `json:"through_id"`
+	WorkingLanguage       string `json:"working_language"`
+	CommunicationLanguage string `json:"communication_language"`
+	ContextWindow         int64  `json:"context_window"`
+	Summary               string `json:"summary"`
+}

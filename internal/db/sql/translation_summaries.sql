@@ -1,0 +1,33 @@
+-- name: GetTranslationSummary :one
+SELECT * FROM translation_summaries WHERE session_id = ?;
+
+-- name: ListTranslationPrefix :many
+SELECT m.*
+FROM translation_messages m
+WHERE m.session_id = sqlc.arg(session_id) AND m.is_summary_message = 0
+  AND m.position > COALESCE((SELECT a.rowid FROM messages a WHERE a.id = sqlc.arg(after_id)),
+      CASE WHEN sqlc.arg(after_id) = '' THEN 0 ELSE 9223372036854775807 END)
+  AND m.position < COALESCE((SELECT b.rowid FROM messages b WHERE b.id = sqlc.arg(before_id)),
+      CASE WHEN sqlc.arg(before_id) = '' THEN 9223372036854775807 ELSE 0 END)
+ORDER BY m.position ASC
+LIMIT sqlc.arg(lim);
+
+-- name: AdvanceTranslationSummary :execrows
+INSERT INTO translation_summaries (
+    session_id, owner_summary_id, through_id, working_language, communication_language, context_window, summary
+)
+SELECT s.id, sqlc.arg(owner_summary_id), last.id, sqlc.arg(working_language),
+       sqlc.arg(communication_language), sqlc.arg(context_window), sqlc.arg(summary)
+FROM sessions s JOIN messages last ON last.session_id = s.id AND last.id = sqlc.arg(through_id)
+WHERE s.id = sqlc.arg(session_id) AND COALESCE(s.summary_message_id, '') = sqlc.arg(owner_summary_id)
+  AND COALESCE((SELECT t.through_id FROM translation_summaries t WHERE t.session_id = s.id), '') = sqlc.arg(previous_id)
+  AND (SELECT COUNT(*) FROM translation_messages m
+       WHERE m.session_id = s.id AND m.is_summary_message = 0 AND m.position <= last.rowid
+         AND m.position > COALESCE((SELECT a.rowid FROM messages a WHERE a.id = sqlc.arg(after_id)), 0)) = CAST(sqlc.arg(pair_count) AS INTEGER)
+ON CONFLICT(session_id) DO UPDATE SET
+    owner_summary_id = excluded.owner_summary_id,
+    through_id = excluded.through_id,
+    working_language = excluded.working_language,
+    communication_language = excluded.communication_language,
+    context_window = excluded.context_window,
+    summary = excluded.summary;

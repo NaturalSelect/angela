@@ -862,7 +862,7 @@ func TestTranslationSideQuestionNotStored(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, msgs, 1)
 		tr, _ := c.newTranslator()
-		history, err := tr.loadHistory(t.Context(), translationRequest{sessionID: id}, defaultTranslationWindow, 0)
+		history, _, err := tr.loadHistory(t.Context(), translationRequest{sessionID: id}, defaultTranslationWindow, 0)
 		require.NoError(t, err)
 		require.Len(t, history, 2)
 		require.Equal(t, fantasy.NewUserMessage(tr.render(toWorkingLanguage, "背景")), history[0])

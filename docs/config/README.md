@@ -1327,9 +1327,14 @@ including messages inherited at the fork. Each original prompt or reply is
 paired with its translation. Pending and failed translations are omitted.
 
 History starts at the session's latest accepted summary. If the translator's
-own context fills first, it summarizes older pairs into a bilingual glossary
-in the background. This extra model call counts toward the session cost. The
-glossary stays in memory and never replaces the session's messages or summary.
+context fills first, it summarizes the oldest completed pairs into a bilingual
+glossary in the background. It stops at pending replies and resumes when they
+settle. Each translation uses only the most recent complete pairs that fit,
+without waiting for the glossary. Background calls count toward session cost.
+
+The glossary and its last covered message are saved together in SQLite for
+each session or branch. They never replace messages or the session summary.
+Undoing a covered message or accepting a new session summary resets the glossary.
 Even with `continuation` enabled, the translator sends its reconstructed history.
 On supported providers it uses a separate session cache key. The log entry
 `Translation response received` reports input, output, cache read and cache

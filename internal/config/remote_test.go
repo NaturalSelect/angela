@@ -36,13 +36,12 @@ func TestRemoteOptionsResolve(t *testing.T) {
 }
 
 func TestApplyGlobalOnly_Remote(t *testing.T) {
-	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
-	global := GlobalConfig()
+	base, global := trustedConfigPaths(t)
 	const (
 		project   = "/project/angela.json"
 		workspace = "/project/.angela/angela.json"
 	)
-	systemKey := []byte(`{"options":{"remote":{"tailscale_auth_key":"system-value"}}}`)
+	baseKey := []byte(`{"options":{"remote":{"tailscale_auth_key":"system-value"}}}`)
 	globalKey := []byte(`{"options":{"remote":{"tailscale_auth_key":"global-value"}}}`)
 	emptyKey := []byte(`{"options":{"remote":{"tailscale_auth_key":""}}}`)
 	projectKey := []byte(`{"options":{"debug":true,"remote":{"tailscale_auth_key":"project-value"}}}`)
@@ -54,9 +53,9 @@ func TestApplyGlobalOnly_Remote(t *testing.T) {
 		want   *string
 	}{
 		{"untrusted only", nil, nil, nil},
-		{"system survives project", []string{systemConfigPath}, [][]byte{systemKey}, new("system-value")},
-		{"global overrides system", []string{systemConfigPath, global}, [][]byte{systemKey, globalKey}, new("global-value")},
-		{"empty global clears system", []string{systemConfigPath, global}, [][]byte{systemKey, emptyKey}, new("")},
+		{"base layer survives project", []string{base}, [][]byte{baseKey}, new("system-value")},
+		{"global overrides the base layer", []string{base, global}, [][]byte{baseKey, globalKey}, new("global-value")},
+		{"empty global clears the base layer", []string{base, global}, [][]byte{baseKey, emptyKey}, new("")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var logs bytes.Buffer

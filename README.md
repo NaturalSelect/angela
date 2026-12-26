@@ -298,9 +298,10 @@ to show the blocks again (`q`), copy the browser link (`w`) or WebSocket link
 undo work already accepted by the TUI.
 
 **Treat the QR code and both links like a password for this process.** Anyone
-with one of them can see chats, drafts and command history across sessions, run
-commands, respond to approvals, change permission modes and enter the sandbox.
-Keep secrets out of shared drafts, chats and command lines.
+with one of them can see chats, drafts, model thinking text, tool targets and
+command history across sessions. They can also run commands, respond to
+approvals, change permission modes and enter the sandbox. Keep secrets out of
+shared drafts, chats and command lines.
 
 While the dialog or pairing blocks are visible, clients cannot observe the
 screen or send input. Credential entry, environment settings, onboarding and
@@ -360,17 +361,24 @@ Disconnecting leaves sharing active. Use the same link to reconnect.
 The page follows the terminal's active session, draft, dialogs and approval
 summaries. **Actions** opens the session and model pickers, commands and host
 details. Focus the input to send terminal keys, including `/` for commands,
-Shift+Tab to cycle permissions and Shift+Enter for a newline. Use the keyboard
-button for extra keys. In **Commands**, use Tab to change categories or type
-to filter. Choose a row, check the terminal's highlighted selection, then
-press Enter. This also applies to each path and access control in Sandbox.
+Shift+Tab to cycle permissions and Shift+Enter for a newline. Open **+** for
+extra terminal keys, PNG attachments and terminal browsing. In **Commands**,
+use Tab to change categories or type to filter. Choose a row, check the
+terminal's highlighted selection, then press Enter. This also applies to each
+path and access control in Sandbox.
 
 On connection, resume or session change, the browser requests the latest
 shareable messages. Scroll up or choose **Load earlier messages** to read
-older pages without moving the terminal. The arrows beside **Terminal**
-control the terminal viewport instead. **Follow latest** returns to the end.
-Older hosts share only their visible viewport, so scrolling past its edge
-also scrolls the terminal.
+older pages without moving the terminal. Choose **Browse terminal** to scroll
+the terminal with the arrows beside **Terminal**. **Follow latest** returns to
+the end. Older hosts share only their visible viewport, so scrolling past its
+edge also scrolls the terminal.
+
+While Angela works, the chat shows the current activity and groups tool calls
+with any readable thinking text the model returns. These steps collapse when
+the reply starts or the turn ends. Select the summary to review them. Long
+messages prioritize the reply and keep only the end of the thinking text
+that fits alongside it.
 
 History uses the same filtered text, attachment names and tool statuses as
 the live view. Bash and shell entries show command lines, not their output.
@@ -426,6 +434,11 @@ without a deployment branch.
   ID and discard items no longer visible. Never infer state by replaying keys.
   On `pause` or a paused snapshot, clear shared state and wait for a fresh
   snapshot. Drafts over 64 KiB also pause sharing.
+- `payload.activity` is the current activity label, updated independently of
+  the screen. Keep the previous label when omitted and clear it on an empty
+  string. Assistant items may carry `thinking` alongside `text`, with
+  `thinking_seconds` when thinking finishes. Tool items may include a short
+  `target`. These fields are optional in both the viewport and history.
 - History is optional and independent of the viewport. Only when the screen
   supplies `history_cursor`, send `{"kind":"history","payload":{"history_cursor":"…"}}`
   with that opaque value to subscribe. `payload.history` contains `mode`,

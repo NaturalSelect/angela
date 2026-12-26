@@ -23,7 +23,10 @@ export type Item = {
   id: string
   role: string
   text?: string
+  thinking?: string
+  thinking_seconds?: number
   tool?: string
+  target?: string
   input_rewritten?: boolean
   status?: string
   attachments?: string[]
@@ -61,6 +64,7 @@ type History = {
 }
 export type View = {
   screen: Screen
+  activity: string
   editor: Editor
   panel: Panel
   viewport: Viewport
@@ -74,6 +78,7 @@ type RemoteEvent = {
   payload: {
     paused?: boolean
     screen?: Screen
+    activity?: string
     editor?: Editor
     panel?: Panel
     viewport?: Omit<Viewport, 'items'> & ItemDelta
@@ -206,7 +211,8 @@ export function project(previous: Projection | undefined, event: RemoteEvent): P
   }
   // NOTE: A key at the scroll boundary can be acknowledged without a viewport delta.
   const inputSeq = kind === 'key' || kind === 'wheel' ? seq : session?.inputSeq
-  return { seq, view: { screen, editor, panel, viewport, history, inputSeq } }
+  const activity = payload.activity ?? session?.activity ?? ''
+  return { seq, view: { screen, activity, editor, panel, viewport, history, inputSeq } }
 }
 
 export type Modifiers = { ctrl?: boolean; alt?: boolean; shift?: boolean; super?: boolean }

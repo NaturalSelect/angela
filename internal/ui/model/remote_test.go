@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -341,6 +342,80 @@ func TestRemotePairingPrivacy(t *testing.T) {
 	require.Nil(t, r.filter.Filter(m, old))
 	m.Update(filtered)
 	require.Equal(t, "a", r.key("a").Editor.Draft)
+}
+
+func TestRemoteActivityTicks(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	m.state, m.session = uiChat, &session.Session{ID: "s1"}
+	warmCaches(m, true)
+	r := startControl(t, m)
+	snap := r.attach()
+	require.Equal(t, new("Thinking"), snap.Activity)
+	m.Update(spinner.TickMsg{})
+	require.Equal(t, r.seq, m.control.seq, "an unchanged tick must not publish")
+
+	m.retryStatus = &retryStatus{
+		sessionID: m.session.ID, attempt: 1, maxAttempt: 3, until: time.Now().Add(time.Minute),
+		reason: "\x1b[31mRate\x1b[0m\u202e\nlimited",
+	}
+	m.Update(spinner.TickMsg{})
+	retry := r.receive("result")
+	require.NotNil(t, retry.Activity)
+	require.Contains(t, *retry.Activity, "Retrying 1/3: Rate limited (")
+	require.Equal(t, remote.Changes{Activity: retry.Activity}, retry)
+
+	m.retryStatus.until = time.Now().Add(-time.Second)
+	m.Update(spinner.TickMsg{})
+	require.Equal(t, remote.Changes{Activity: new("Thinking")}, r.receive("result"))
+	m.session.ThinkingStartedAt = time.Now().Add(-10 * time.Second).UnixMilli()
+	m.Update(spinner.TickMsg{})
+	slow := r.receive("result")
+	require.NotNil(t, slow.Activity)
+	require.Contains(t, *slow.Activity, "Thinking (")
+	require.Equal(t, remote.Changes{Activity: slow.Activity}, slow)
+
+	m.chat.AppendMessages(chat.NewToolMessageItem(m.com.Styles, "a", message.ToolCall{
+		ID: "call", Name: "Read", Input: `{"file_path":"/private/main.go","description":"private"}`,
+	}, nil, false, ""))
+	m.Update(plainMsg{})
+	delta := r.receive("result")
+	require.Equal(t, new("Read main.go"), delta.Activity)
+	require.Nil(t, delta.Screen)
+	require.Equal(t, delta.Activity, r.attach().Activity)
+}
+
+func TestRemoteActivityPauseAndClear(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	m.backgroundAgentsCache.set(1)
+	r := startControl(t, m)
+	require.Equal(t, new(""), r.attach().Activity, "no activity on the landing page")
+	m.state, m.session = uiChat, &session.Session{ID: "s1"}
+	m.Update(plainMsg{})
+	delta := r.receive("result")
+	require.False(t, delta.Screen.Busy)
+	require.Equal(t, new("1 background agent running"), delta.Activity)
+	m.session = &session.Session{ID: "s2"}
+	m.Update(plainMsg{})
+	require.Equal(t, delta.Activity, r.receive("result").Activity)
+
+	m.openDialog(dialog.RemoteID)
+	m.Update(plainMsg{})
+	require.Equal(t, remote.Changes{Paused: true}, r.receive("pause"))
+	m.backgroundAgentsCache.set(2)
+	m.Update(spinner.TickMsg{})
+	require.Equal(t, r.seq, m.control.seq)
+	require.Equal(t, remote.Changes{Paused: true}, r.attach())
+	m.dialog.CloseDialog(dialog.RemoteID)
+	m.Update(plainMsg{})
+	require.Equal(t, new("2 background agents running"), r.receive("snapshot").Activity)
+
+	m.backgroundAgentsCache.set(0)
+	m.Update(plainMsg{})
+	require.Equal(t, remote.Changes{Activity: new("")}, r.receive("result"))
+	m.Update(spinner.TickMsg{})
+	require.Equal(t, r.seq, m.control.seq)
 }
 
 func TestRemoteEventBoundary(t *testing.T) {

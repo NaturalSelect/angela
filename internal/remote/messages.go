@@ -43,6 +43,7 @@ type Event struct {
 type Changes struct {
 	Paused   bool      `json:"paused,omitempty"`
 	Screen   *Screen   `json:"screen,omitempty"`
+	Activity *string   `json:"activity,omitempty"`
 	Editor   *Editor   `json:"editor,omitempty"`
 	Viewport *Viewport `json:"viewport,omitempty"`
 	History  *History  `json:"history,omitempty"`
@@ -217,6 +218,9 @@ func (e Event) weight() int {
 	if s := p.Screen; s != nil {
 		n += len(s.SessionID) + len(s.HistoryCursor) + len(s.Page) + len(s.Focus) + len(s.PermissionMode)
 	}
+	if a := p.Activity; a != nil {
+		n += stringEntryWeight(*a)
+	}
 	if d := p.Editor; d != nil {
 		n += len(d.Draft) + stringsWeight(d.Attachments)
 	}
@@ -292,19 +296,27 @@ type Panel struct {
 }
 
 type ChatItem struct {
-	ID             string   `json:"id"`
-	Version        uint64   `json:"version"`
-	Role           string   `json:"role"`
-	Text           string   `json:"text,omitempty"`
-	Tool           string   `json:"tool,omitempty"`
-	InputRewritten bool     `json:"input_rewritten,omitempty"`
-	Status         string   `json:"status,omitempty"`
-	Attachments    []string `json:"attachments,omitempty"`
+	ID              string   `json:"id"`
+	Version         uint64   `json:"version"`
+	Role            string   `json:"role"`
+	Text            string   `json:"text,omitempty"`
+	Thinking        string   `json:"thinking,omitempty"`
+	ThinkingSeconds int64    `json:"thinking_seconds,omitempty"`
+	Tool            string   `json:"tool,omitempty"`
+	Target          string   `json:"target,omitempty"`
+	InputRewritten  bool     `json:"input_rewritten,omitempty"`
+	Status          string   `json:"status,omitempty"`
+	Attachments     []string `json:"attachments,omitempty"`
 }
 
 // NOTE: Queue and page budgets use the same estimate, not JSON length.
 func (item ChatItem) Weight() int {
-	return 128 + len(item.ID) + len(item.Role) + len(item.Text) + len(item.Tool) + len(item.Status) + stringsWeight(item.Attachments)
+	n := 128 + len(item.ID) + len(item.Role) + len(item.Text) + len(item.Thinking) +
+		len(item.Tool) + len(item.Target) + len(item.Status) + stringsWeight(item.Attachments)
+	if item.ThinkingSeconds != 0 {
+		n += 8
+	}
+	return n
 }
 
 func (item ChatItem) HistoryEntryWeight() int {

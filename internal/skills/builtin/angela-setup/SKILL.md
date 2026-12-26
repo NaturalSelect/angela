@@ -7,12 +7,16 @@ description: Use when a new user needs help setting up Angela from scratch — c
 
 You are guiding a new user through Angela's initial configuration. Walk
 through the steps below **in order**, asking one question at a time. Skip
-sections the user says they don't need. Write all configuration to
-`~/.config/angela/angela.json` (the global user config) unless the user asks
-for a project-level config.
+sections the user says they don't need. Run `angela dirs` and check the
+existing settings before editing. Unless the user asks for project config,
+use the global directory (`~/.config/angela` by default or `$ANGELA_GLOBAL_CONFIG`).
+Angela trusts both global files: shared `angela.json`, then private
+`.angela.json`. Project and workspace settings can override them.
 
-Always start by reading the user's existing config (if any) so you don't
-overwrite what they already have.
+Update the highest-priority definition of the full key in the chosen scope.
+New global keys default to the shared file. To keep a static API key private,
+define `providers.<id>.api_key` in the private file **before** the user saves
+it through Angela. A private provider name or endpoint alone isn't enough.
 
 ## Step 1 — Choose a Provider
 
@@ -33,8 +37,11 @@ Guide the user to set the API key via an environment variable and reference
 it with shell expansion (`$VAR` or `${VAR:?message}`). Never write raw API
 keys into config files. **GitHub Copilot is the exception**: tell the user to
 run `angela login copilot` (or `angela login -f copilot` to force
-re-authentication) instead — it runs a device-code OAuth flow and writes the
-resulting token to the global config itself, so there's no key to type in.
+re-authentication) instead. Provider and MCP OAuth tokens go only in
+`.oauth.json` in the global config directory. Never open or edit that file.
+Legacy `providers.<id>.oauth`, a matching `api_key` and `mcp.<name>.oauth_token`
+are ignored, not migrated. Have the user remove them manually, rotate exposed
+credentials and sign in again.
 `angela logout copilot` removes the stored credentials again (`-f` skips the
 confirmation prompt).
 
@@ -398,8 +405,12 @@ create one of those files, no config needed. Only set
 
 After writing the config, verify it works:
 
-1. Run `angela config validate`; fix every error and `warning:` line before
-   continuing.
+1. Run `angela config validate`; fix errors and review `warning:` lines on
+   stderr. It checks the global `.gitignore` without changing it. Normal startup
+   maintains rules for private config, credentials, state, locks and temporary
+   files, respecting negations. If OAuth protection is insufficient, login and
+   refresh are blocked, not valid tokens or logout. Check permissions and
+   conflicting rules; the user must untrack files already tracked by Git.
 2. Run `angela` to start.
 3. Check that the model selector (Ctrl+L, or Ctrl+M) shows the configured
    models.

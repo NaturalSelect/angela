@@ -170,6 +170,7 @@ func (r *testControl) command(name string) *remote.Panel {
 func TestRemoteProgram(t *testing.T) {
 	t.Parallel()
 	m, ws := remoteUI(t)
+	ws.EXPECT().StartupWarnings().Return(nil)
 	ws.EXPECT().ListAllUserMessages(gomock.Any()).Return(nil, nil).AnyTimes()
 	ws.EXPECT().ListSkills(gomock.Any()).Return(nil, nil).AnyTimes()
 	ws.EXPECT().LSPGetStates().Return(nil).AnyTimes()

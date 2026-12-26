@@ -1,7 +1,6 @@
 package dialog
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
@@ -23,7 +22,7 @@ import (
 type OAuthProvider interface {
 	name() string
 	initiateAuth() tea.Msg
-	startPolling(deviceCode string, expiresIn int) tea.Cmd
+	startPolling(code ActionInitiateOAuth) tea.Cmd
 	stopPolling() tea.Msg
 }
 
@@ -43,6 +42,8 @@ const OAuthID = "oauth"
 
 // OAuthTokenStore saves a provider's OAuth credential.
 type OAuthTokenStore interface {
+	EnsureOAuthProtection() error
+	ImportCopilot() (bool, error)
 	SetProviderAPIKey(scope config.Scope, providerID string, apiKey any) error
 }
 
@@ -69,13 +70,8 @@ type OAuth struct {
 
 	frame           *Frame
 	metrics         FrameMetrics
-	deviceCode      string
 	userCode        string
 	verificationURL string
-	expiresIn       int
-	interval        int
-	token           *oauth.Token
-	cancelFunc      context.CancelFunc
 }
 
 var _ Dialog = (*OAuth)(nil)
@@ -181,32 +177,27 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 				return nil
 
 			default:
+				m.oAuthProvider.stopPolling()
 				return ActionClose{}
 			}
 		}
 
 	case ActionInitiateOAuth:
-		m.deviceCode = msg.DeviceCode
 		m.userCode = msg.UserCode
-		m.expiresIn = msg.ExpiresIn
 		m.verificationURL = msg.VerificationURL
-		m.interval = msg.Interval
 		m.State = OAuthStateDisplay
-		return ActionCmd{m.oAuthProvider.startPolling(msg.DeviceCode, msg.ExpiresIn)}
+		return ActionCmd{m.oAuthProvider.startPolling(msg)}
+
+	case copilotImportedMsg:
+		return m.onSuccess
 
 	case ActionCompleteOAuth:
-		// The device flow finished and we have a token. Immediately
-		// persist it and fetch models in the background (this triggers a
-		// config reload that can take a few seconds), showing a spinner.
-		// The success screen is presented only once that work completes,
-		// so it truthfully means "ready to use" rather than gating the
-		// work behind a keypress.
+		// NOTE: Wait for persistence before reporting a successful login.
 		m.State = OAuthStateSaving
-		m.token = msg.Token
 		return ActionCmd{tea.Batch(
 			m.oAuthProvider.stopPolling,
 			m.spinner.Tick,
-			m.saveCredential(),
+			m.saveCredential(msg.Token),
 		)}
 
 	case ActionOAuthErrored:
@@ -227,8 +218,7 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
-// oauthSaveDoneMsg is emitted by the background save command once the
-// credential has been persisted and models fetched.
+// NOTE: The background save has persisted and published the credential.
 type oauthSaveDoneMsg struct{}
 
 // oauthSaveErrMsg is emitted by the background save command when persisting
@@ -366,7 +356,7 @@ func (m *OAuth) innerDialogContent() string {
 			Align(lipgloss.Center).
 			Render(
 				successStyle.Render(m.spinner.View()) +
-					statusTextStyle.Render(" Fetching models..."),
+					statusTextStyle.Render(" Saving credentials..."),
 			)
 
 	case OAuthStateError:
@@ -443,20 +433,11 @@ func (m *OAuth) copyCodeAndOpenURL() tea.Cmd {
 	)
 }
 
-// saveCredential returns a command that persists the OAuth token and
-// triggers the config reload (including model discovery) off the UI update
-// loop. It reports completion via oauthSaveDoneMsg or oauthSaveErrMsg.
-func (m *OAuth) saveCredential() tea.Cmd {
-	// Capture the fields the command needs so it does not race with
-	// dialog state.
-	var (
-		store    = m.store
-		provider = m.provider
-		token    = m.token
-	)
+func (m *OAuth) saveCredential(token *oauth.Token) tea.Cmd {
+	store, provider := m.store, m.provider
 	return func() tea.Msg {
 		if err := store.SetProviderAPIKey(config.ScopeGlobal, string(provider.ID), token); err != nil {
-			return oauthSaveErrMsg{err: fmt.Errorf("failed to save API key: %w", err)}
+			return oauthSaveErrMsg{err: fmt.Errorf("failed to save OAuth credential: %w", err)}
 		}
 		return oauthSaveDoneMsg{}
 	}

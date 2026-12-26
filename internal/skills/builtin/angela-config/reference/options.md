@@ -71,7 +71,7 @@ without writing to disk. Existing messages never get retranslated. ACP ignores t
 
 ## `options.remote`
 
-Set `tailscale_auth_key` in system or global `angela.json` only. Angela ignores
+Set `tailscale_auth_key` in system config or either global file. Angela ignores
 project and workspace values with a warning. Prefer a startup environment
 reference to a literal key:
 

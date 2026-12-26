@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -113,6 +114,25 @@ func TestApp_Reload_PicksUpConfigAndSkills(t *testing.T) {
 	require.Contains(t, summary, "Not reloaded: permission rules")
 }
 
+func TestApp_Reload_ReportsOnlyCurrentConfigWarnings(t *testing.T) {
+	fx := newReloadFixture(t)
+	path := filepath.Join(fx.workDir, ".angela.json")
+	const legacy = `{"mcp":{"old":{"oauth_token":{"access_token":"fixture-credential"}}}}`
+	require.NoError(t, os.WriteFile(path, []byte(legacy), 0o600))
+	for range 2 {
+		report, err := fx.app.Reload(t.Context())
+		require.NoError(t, err)
+		require.Len(t, report.Warnings, 1)
+		require.Contains(t, report.Warnings[0], path)
+		require.Equal(t, 1, strings.Count(report.String(), "Warning: "))
+		require.NotContains(t, report.String(), "fixture-credential")
+	}
+	require.NoError(t, os.Remove(path))
+	report, err := fx.app.Reload(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, report.Warnings)
+}
+
 func TestApp_Reload_InvalidConfigChangesNothing(t *testing.T) {
 	fx := newReloadFixture(t)
 	before := reloadActiveNames(fx.app)
@@ -149,6 +169,12 @@ func TestApp_ReloadForTool_ReturnsSummary(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, notify.TypeConfigReloaded, (<-events).Payload.Type)
 	require.Contains(t, summary, "Reloaded from disk.")
+
+	require.NoError(t, os.WriteFile(filepath.Join(fx.workDir, ".angela.json"), []byte(`{"mcp":{"old":{"oauth_token":{}}}}`), 0o600))
+	summary, err = fx.app.reloadForTool(t.Context())
+	require.NoError(t, err)
+	require.Contains(t, summary, "Warning: ")
+	require.Equal(t, summary, (<-events).Payload.Message)
 
 	require.NoError(t, os.WriteFile(
 		filepath.Join(fx.workDir, "angela.json"), []byte(`not json`), 0o600,

@@ -12,6 +12,13 @@ import (
 // tokens from having a meaningless refresh window.
 const minRefreshBuffer = 30
 
+// NOTE: Dynamic client IDs and automatic ports stay zero in the binding.
+type MCPBinding struct {
+	ServerURL    string `json:"server_url"`
+	ClientID     string `json:"client_id"`
+	CallbackPort int    `json:"callback_port"`
+}
+
 // OAuthClient stores the client registration and authorization-server
 // endpoints captured on the first successful authorization. Persisting
 // them lets a later start rebuild the oauth2 config and refresh a saved

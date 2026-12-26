@@ -129,6 +129,7 @@ func sessionSetup(cmd *cobra.Command) (context.Context, *sessionServices, func()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to initialize config: %w", err)
 	}
+	printWarnings(cmd.ErrOrStderr(), cfg.Warnings())
 	if dataDir == "" {
 		dataDir = cfg.Config().Options.DataDirectory
 	}

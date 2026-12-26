@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/NaturalSelect/angela/internal/config"
@@ -39,7 +41,21 @@ func TestWaitEnter_ReturnsOnNewline(t *testing.T) {
 }
 
 type fakeConfigWorkspace struct {
-	cfg *config.Config
+	cfg       *config.Config
+	guardErr  error
+	guardRuns int
+	importErr error
+	imports   int
+}
+
+func (f *fakeConfigWorkspace) LoginCopilotFromDisk(context.Context) (bool, error) {
+	f.imports++
+	return f.importErr == nil, f.importErr
+}
+
+func (f *fakeConfigWorkspace) EnsureOAuthProtection() error {
+	f.guardRuns++
+	return f.guardErr
 }
 
 func (f *fakeConfigWorkspace) Config() *config.Config { return f.cfg }
@@ -48,9 +64,26 @@ func (*fakeConfigWorkspace) SetProviderAPIKey(config.Scope, string, any) error {
 	panic("unexpected credential write")
 }
 
-// TestLoginCopilot_AlreadyLoggedInSkipsReauth covers the only branch of
-// loginCopilot reachable without a real GitHub device-code network flow:
-// an existing OAuth token short-circuits before any network call.
+func TestLoginCopilot_ProtectionFailureStopsLogin(t *testing.T) {
+	t.Parallel()
+
+	for _, force := range []bool{false, true} {
+		ws := &fakeConfigWorkspace{guardErr: errors.New("unprotected OAuth store")}
+		require.ErrorIs(t, loginCopilot(ws, force), ws.guardErr)
+		require.Equal(t, 1, ws.guardRuns)
+		require.Zero(t, ws.imports)
+	}
+}
+
+func TestLoginCopilot_ImportDoesNotWriteTwiceOrFallBack(t *testing.T) {
+	for _, err := range []error{nil, errors.New("import failed")} {
+		ws := &fakeConfigWorkspace{importErr: err}
+		require.ErrorIs(t, loginCopilot(ws, true), err)
+		require.Equal(t, 1, ws.guardRuns)
+		require.Equal(t, 1, ws.imports)
+	}
+}
+
 func TestLoginCopilot_AlreadyLoggedInSkipsReauth(t *testing.T) {
 	getOutput := swapStdoutPipe(t)
 
@@ -63,4 +96,5 @@ func TestLoginCopilot_AlreadyLoggedInSkipsReauth(t *testing.T) {
 	err := loginCopilot(ws, false)
 	require.NoError(t, err)
 	require.Contains(t, getOutput(), "already logged in")
+	require.Zero(t, ws.guardRuns)
 }

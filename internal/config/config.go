@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -186,7 +187,7 @@ type ProviderConfig struct {
 	// The original API key template before resolution (for re-resolution on auth errors).
 	APIKeyTemplate string `json:"-"`
 	// OAuthToken for providers that use OAuth2 authentication.
-	OAuthToken *oauth.Token `json:"oauth,omitempty" jsonschema:"description=OAuth2 token for authentication with the provider"`
+	OAuthToken *oauth.Token `json:"-" jsonschema:"-"`
 	// Marks the provider as disabled.
 	Disable bool `json:"disable,omitempty" jsonschema:"description=Whether this provider is disabled,default=false"`
 
@@ -301,6 +302,14 @@ func wrapCatwalkModels(models []catwalk.Model, existing []ProviderModel) []Provi
 	return out
 }
 
+// NOTE: OAuth tokens are opaque values, never shell templates.
+func (c *ProviderConfig) ResolveAPIKey(resolver VariableResolver) (string, error) {
+	if c.OAuthToken != nil {
+		return c.OAuthToken.AccessToken, nil
+	}
+	return resolver.ResolveValue(c.APIKey)
+}
+
 // IsDecisionOnly reports whether the provider has decision models and no
 // chat models, so it needs no base_url, models list or model discovery.
 func (c *ProviderConfig) IsDecisionOnly() bool {
@@ -336,6 +345,15 @@ func (c *ProviderConfig) ToProvider() catwalk.Provider {
 	}
 
 	return provider
+}
+
+// NOTE: The OAuth access token doubles as an API key only in memory.
+func (c ProviderConfig) MarshalJSON() ([]byte, error) {
+	type providerFields ProviderConfig
+	if c.OAuthToken != nil {
+		c.APIKey = ""
+	}
+	return json.Marshal(providerFields(c))
 }
 
 func (c *ProviderConfig) SetupGitHubCopilot() {
@@ -400,16 +418,6 @@ type MCPConfig struct {
 	// exact-match callback URL (e.g. GitHub OAuth Apps). When omitted,
 	// Angela picks the first free port from its default range.
 	OAuthCallbackPort int `json:"oauth_callback_port,omitempty" jsonschema:"description=Fixed localhost port for the OAuth callback, required by providers that enforce exact-match redirect URIs"`
-
-	// OAuthToken is the persisted OAuth token for this server. It is
-	// managed internally and stored in the global data config.
-	OAuthToken *oauth.Token `json:"oauth_token,omitempty" jsonschema:"-"`
-}
-
-// isOrphanedToken reports whether this entry is a leftover OAuth token
-// with no real server config.
-func (m MCPConfig) isOrphanedToken() bool {
-	return m.Type == "" && m.Command == "" && m.URL == "" && m.OAuthToken != nil
 }
 
 type LSPConfig struct {

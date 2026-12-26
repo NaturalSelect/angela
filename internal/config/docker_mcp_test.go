@@ -170,6 +170,41 @@ func TestDisableDockerMCP(t *testing.T) {
 	})
 }
 
+func TestDisableDockerMCPKeepsOtherScopesPrivate(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	local, state := filepath.Join(project, "angela.json"), filepath.Join(workspace, "angela.json")
+	docs := map[string]string{
+		GlobalConfig():        `{"mcp":{"docker":{"type":"stdio","command":"docker"},"shared":{"type":"stdio","command":"shared"}}}`,
+		GlobalPrivateConfig(): `{"mcp":{"docker":{"args":["private"]},"personal":{"type":"stdio","command":"private"}}}`,
+		local:                 `{"mcp":{"docker":{"type":"stdio","command":"project"},"local":{"type":"stdio","command":"project"}}}`,
+		state:                 `{"mcp":{"state":{"type":"stdio","command":"workspace"}}}`,
+	}
+	for path, raw := range docs {
+		require.NoError(t, os.WriteFile(path, []byte(raw), 0o600))
+	}
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	store.AddRuntimeMCP(map[string]MCPConfig{"runtime": {Type: MCPStdio, Command: "runtime"}})
+	before := store.Config()
+	require.NoError(t, store.DisableDockerMCP())
+	require.True(t, before.IsDockerMCPEnabled())
+	require.False(t, store.Config().IsDockerMCPEnabled())
+	require.Len(t, store.Config().MCP, 5)
+	docs[GlobalConfig()] = `{"mcp":{"shared":{"type":"stdio","command":"shared"}}}`
+	docs[GlobalPrivateConfig()] = `{"mcp":{"personal":{"type":"stdio","command":"private"}}}`
+	for path, want := range docs {
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.JSONEq(t, want, string(got))
+	}
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.Equal(t, "project", store.Config().MCP[DockerMCPName].Command)
+	before = store.Config()
+	require.NoError(t, os.WriteFile(GlobalPrivateConfig(), []byte(`{`), 0o600))
+	require.Error(t, store.DisableDockerMCP())
+	require.Same(t, before, store.Config())
+}
+
 func TestEnableDockerMCPWithRealDockerWhenAvailable(t *testing.T) {
 	t.Parallel()
 

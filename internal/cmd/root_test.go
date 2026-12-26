@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,6 +157,9 @@ func TestPermissionModeFromFlags(t *testing.T) {
 // sandbox_test.go) for the --sandbox-* flags.
 func newSetupWorkspaceTestCmd(t *testing.T, dataDir string) *cobra.Command {
 	t.Helper()
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
+	t.Setenv("ANGELA_DISABLE_METRICS", "true")
 	cmd := newSandboxTestCmd(t)
 	cmd.Flags().Bool("debug", false, "")
 	cmd.Flags().Bool("yolo", false, "")
@@ -162,6 +167,59 @@ func newSetupWorkspaceTestCmd(t *testing.T, dataDir string) *cobra.Command {
 	cmd.Flags().String("data-dir", dataDir, "")
 	cmd.Flags().String("cwd", "", "")
 	return cmd
+}
+
+func TestSetupLocalWorkspace_StartupWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		blocked, fail bool
+	}{
+		{"run repairs protection", "run", false, false},
+		{"run warns without blocking", "run", true, false},
+		{"TUI handles its own warnings", "angela", true, false},
+		{"failed TUI falls back to stderr", "angela", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateSessionEnv(t)
+			t.Setenv("HOME", t.TempDir())
+			cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+			cmd.Use = tc.command
+			cmd.SetContext(t.Context())
+			var stdout, stderr bytes.Buffer
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+			require.NoError(t, os.WriteFile(config.GlobalPrivateConfig(), []byte(legacyMCPConfig), 0o600))
+			ignore := filepath.Join(filepath.Dir(config.GlobalConfig()), ".gitignore")
+			if tc.blocked {
+				require.NoError(t, os.WriteFile(ignore, []byte("!/.oauth.json\n"), 0o600))
+			}
+			if tc.fail {
+				require.NoError(t, cmd.Flags().Set("sandbox-ro", "/extra"))
+			}
+
+			ws, cleanup, err := setupLocalWorkspace(cmd)
+			if cleanup != nil {
+				t.Cleanup(cleanup)
+			}
+			if tc.fail {
+				require.ErrorContains(t, err, "--sandbox-ro")
+			} else {
+				require.NoError(t, err)
+				if !tc.blocked {
+					require.NoError(t, ws.Store().CheckOAuthProtection())
+				}
+			}
+			require.Empty(t, stdout.String())
+			got := stderr.String()
+			if tc.command == "angela" && !tc.fail {
+				require.Empty(t, got)
+				got = strings.Join(ws.StartupWarnings(), "\n")
+			}
+			require.Equal(t, 1, strings.Count(got, "log in again"))
+			require.Equal(t, tc.blocked, strings.Contains(got, ".gitignore"))
+			require.NotContains(t, got, "fixture-credential")
+		})
+	}
 }
 
 // TestSetupLocalWorkspace_SandboxFlagErrorPropagates covers the early

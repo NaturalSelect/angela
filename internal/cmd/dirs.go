@@ -1,27 +1,25 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
-	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/charmbracelet/x/exp/charmtone"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
+
+	"github.com/NaturalSelect/angela/internal/config"
 )
 
 var dirsCmd = &cobra.Command{
 	Use:   "dirs",
-	Short: "Show config directories",
-	Long: `Show where Angela reads its configuration from,
-including any project-level config files discovered
-from the current directory up to the project root.`,
-	Example: `
-# Show all directories
-angela dirs
-  `,
+	Short: "Show config file paths in merge order",
+	Long: `Show system and global config paths, including the shared and private
+files, followed by project files discovered up to the project root.`,
+	Example: `angela dirs`,
 	Run: func(cmd *cobra.Command, args []string) {
 		entries := collectDirs(cmd)
 		if term.IsTerminal(os.Stdout.Fd()) {
@@ -29,60 +27,41 @@ angela dirs
 			return
 		}
 		for _, e := range entries {
-			cmd.Println(e)
+			fmt.Fprintln(cmd.OutOrStdout(), e)
 		}
 	},
 }
 
 func collectDirs(cmd *cobra.Command) []string {
-	var dirs []string
-
-	dirs = append(dirs, filepath.Dir(config.GlobalConfig()))
-
 	cwd, err := ResolveCwd(cmd)
 	if err != nil {
-		return dirs
+		return []string{config.GlobalConfig(), config.GlobalPrivateConfig()}
 	}
-
-	for _, p := range config.ProjectConfigs(cwd) {
-		d := filepath.Dir(p)
-		// Skip the global config dir, already shown.
-		if d == filepath.Dir(config.GlobalConfig()) {
-			continue
-		}
-		dirs = append(dirs, d)
-	}
-
-	return dirs
+	// NOTE: Platforms without a system config use an empty path.
+	return slices.DeleteFunc(config.ProjectConfigs(cwd), func(p string) bool { return p == "" })
 }
 
 func printDirs(cmd *cobra.Command, dirs []string) {
 	labelStyle := lipgloss.NewStyle().Bold(true).Foreground(charmtone.Charple)
-
+	out := cmd.OutOrStdout()
 	labels := make([]string, len(dirs))
 	longest := 0
-	for i := range dirs {
-		l := dirLabel(i)
-		labels[i] = l + ":"
-		if len(labels[i]) > longest {
-			longest = len(labels[i])
+	for i, path := range dirs {
+		switch {
+		case path == config.GlobalConfig():
+			labels[i] = "Global (shared):"
+		case path == config.GlobalPrivateConfig():
+			labels[i] = "Global (private):"
+		case i == 0:
+			labels[i] = "System:"
+		default:
+			labels[i] = "Project:"
 		}
+		longest = max(longest, len(labels[i]))
 	}
 
 	for i, d := range dirs {
-		lipgloss.Println(labelStyle.Render(labels[i]) +
-			strings.Repeat(" ", longest-len(labels[i])) +
-			" " + d)
+		fmt.Fprintln(out, labelStyle.Render(labels[i])+strings.Repeat(" ", longest-len(labels[i])), d)
 	}
-
-	lipgloss.Println(lipgloss.NewStyle().Foreground(charmtone.Squid).Render("Configs merge from top to bottom"))
-}
-
-func dirLabel(i int) string {
-	switch i {
-	case 0:
-		return "Config"
-	default:
-		return "Project"
-	}
+	fmt.Fprintln(out, lipgloss.NewStyle().Foreground(charmtone.Squid).Render("Configs merge from top to bottom"))
 }

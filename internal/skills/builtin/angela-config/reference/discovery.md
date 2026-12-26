@@ -21,22 +21,21 @@ conflict. Missing or empty files are skipped; a file with invalid JSON is a
 hard error.
 
 1. `/etc/angela/angela.json` — system-wide (Unix only; not read on Windows).
-2. **Global user config** — `$ANGELA_GLOBAL_CONFIG/angela.json` when that
-   variable is set, otherwise `$XDG_CONFIG_HOME/angela/angela.json` when
-   `XDG_CONFIG_HOME` is set, else `~/.config/angela/angela.json`
-   (`%USERPROFILE%\.config\angela\angela.json` on Windows).
-3. **Project configs** — Angela walks up from the working directory looking
+2. **Shared global config** — `angela.json` in `$ANGELA_GLOBAL_CONFIG` if
+   set, otherwise `$XDG_CONFIG_HOME/angela` (default `~/.config/angela` or
+   `%USERPROFILE%\.config\angela` on Windows).
+3. **Private global config** — `.angela.json` in that same directory. Both
+   global files are trusted; a project `.angela.json` is not a global file.
+4. **Project configs** — Angela walks up from the working directory looking
    for `.angela.json` and `angela.json` in each directory.
-4. **Workspace config** — `<data_directory>/angela.json` (default
+5. **Workspace config** — `<data_directory>/angela.json` (default
    `.angela/angela.json`; see `options.data_directory`). Loaded last, so it
    outranks every layer above, including the closest project config.
 
-Angela writes to the global and workspace files itself — model selection,
-recent models, OAuth tokens — so both are hand-editable and machine-updated.
 If a setting seems to override your project config for no visible reason,
 check `.angela/angela.json` first.
 
-The upward walk in step 3 stops at the **git working tree root** when one can be
+The upward walk in step 4 stops at the **git working tree root** when one can be
 detected, otherwise at the working directory itself. An unrelated
 `angela.json` sitting above the project is therefore never picked up.
 
@@ -62,9 +61,31 @@ higher-priority layer, and **arrays are concatenated**. For agents:
   instead of appending; `""` and `[]` clear them. The same rule applies from
   config to tree-wide agent choice to session choice. See `reference/agents.md`.
 
-Run `angela dirs` to print exactly which files the current working directory
-resolves to, and `angela config validate` to load them and report errors or
-warnings.
+`angela dirs` lists candidate paths through the project layer. Run
+`angela config validate` for the files actually loaded (including workspace),
+errors and `warning:` lines on stderr. It checks `.gitignore` without editing it.
+
+### Writes and credentials
+
+A write looks only in the requested scope, global or workspace. Angela updates
+its highest-priority definition of the full key and removes all definitions
+in that scope on deletion. New global keys go to shared `angela.json`. Define
+`providers.<id>.api_key` in private `.angela.json` **before** saving a private
+static key through Angela. A private `base_url` alone won't redirect the key.
+Use `$VAR` references, not literal secrets.
+
+OAuth tokens are stored only in `.oauth.json` beside the global files. Never
+inspect it for troubleshooting. Inline `providers.<id>.oauth`, an `api_key`
+matching its access token and `mcp.<name>.oauth_token` are ignored, not migrated.
+Have the user remove those entries manually, rotate exposed secrets and sign
+in again. Keep distinct static keys and the MCP `oauth` boolean.
+
+Normal startup maintains the global directory's `.gitignore` for private config,
+credentials, state, locks and temporary files. It respects negations (`!`).
+If OAuth files or their temporary files aren't protected, new authorization
+and refresh are blocked, not valid tokens or logout. Check for conflicting
+rules or filesystem permissions. Git already tracking a file? The user must
+untrack it separately; ignores cannot remove it from Git.
 
 ## Shell expansion
 
@@ -139,7 +160,7 @@ sets variables for the Angela *process* (see `reference/options.md`).
 
 | Variable                               | Effect                                               |
 | --------------------------------------- | ----------------------------------------------------- |
-| `ANGELA_GLOBAL_CONFIG`                | Directory holding the global `angela.json`            |
+| `ANGELA_GLOBAL_CONFIG`                | Directory for both global configs and `.oauth.json`   |
 | `ANGELA_CACHE_DIR`                    | Directory for the provider catalog cache              |
 | `ANGELA_SKILLS_DIR`                   | Replace the default global skills directories         |
 | `ANGELA_AGENTS_DIR`                   | Replace the default global agent-markdown directory   |

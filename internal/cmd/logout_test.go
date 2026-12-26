@@ -40,14 +40,14 @@ func TestLogoutCmd_ValidArgs(t *testing.T) {
 	require.True(t, validPlatforms["github-copilot"])
 }
 
-// removeRecorder records the fields logout removes.
+// NOTE: Logout can remove only an OAuth entry, never a static API key.
 type removeRecorder struct {
 	mu   sync.Mutex
 	keys []string
 	err  error
 }
 
-func (r *removeRecorder) RemoveConfigField(_ config.Scope, key string) error {
+func (r *removeRecorder) DeleteProviderOAuth(key string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.keys = append(r.keys, key)
@@ -101,17 +101,13 @@ func TestPickLoggedInProvider_IgnoresProvidersWithoutAToken(t *testing.T) {
 	require.Contains(t, getOutput(), "not logged in to any platform")
 }
 
-// TestLogoutCopilot_RemovesBothConfigFields pins that both the api_key and
-// oauth fields are always removed: cmp.Or evaluates both call arguments
-// unconditionally before picking the first error, so neither removal is
-// ever short-circuited by the other's result.
-func TestLogoutCopilot_RemovesBothConfigFields(t *testing.T) {
+func TestLogoutCopilot_RemovesOnlyProviderOAuth(t *testing.T) {
 	getOutput := swapStdoutPipe(t)
 	ws := &removeRecorder{}
 
 	require.NoError(t, logoutCopilot(ws))
 	require.Contains(t, getOutput(), "Successfully logged out")
-	require.ElementsMatch(t, []string{"providers.copilot.api_key", "providers.copilot.oauth"}, ws.removed())
+	require.Equal(t, []string{"copilot"}, ws.removed())
 }
 
 // TestLogoutCopilot_PropagatesRemoveError covers a config store that
@@ -121,7 +117,7 @@ func TestLogoutCopilot_PropagatesRemoveError(t *testing.T) {
 	ws := &removeRecorder{err: boom}
 
 	require.ErrorIs(t, logoutCopilot(ws), boom)
-	require.Len(t, ws.removed(), 2, "the second removal still runs after the first fails")
+	require.Equal(t, []string{"copilot"}, ws.removed())
 }
 
 func TestExitOnSignal_ExitsWithFailureCode(t *testing.T) {

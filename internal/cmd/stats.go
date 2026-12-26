@@ -154,6 +154,7 @@ func runStats(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return fmt.Errorf("failed to initialize config: %w", err)
 		}
+		printWarnings(cmd.ErrOrStderr(), cfg.Warnings())
 		if dataDir == "" {
 			dataDir = cfg.Config().Options.DataDirectory
 		}
@@ -212,6 +213,7 @@ func runStats(cmd *cobra.Command, _ []string) error {
 	if outputDataDir == "" {
 		cfg, err := config.Init("", "", false)
 		if err == nil {
+			printWarnings(cmd.ErrOrStderr(), cfg.Warnings())
 			outputDataDir = cfg.Config().Options.DataDirectory
 		}
 	}

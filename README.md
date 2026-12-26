@@ -104,13 +104,13 @@ See the [full provider list](./docs/config/) for all supported variables.
 | `angela describe <base> [head]` | Print a generated description of a branch's changes against a base branch |
 | `angela session ...`         | `list`, `show`, `last`, `rename`, `delete`, `export`     |
 | `angela agent ...`           | `list` configured agents, `create` one from a description |
-| `angela config validate`     | Load `angela.json` and report errors and warnings        |
+| `angela config validate`     | Check the merged config and OAuth ignore rules           |
 | `angela models [term]`       | List models from known providers                         |
 | `angela login` / `logout`    | Sign in to or out of a platform (`copilot`)              |
 | `angela logs`                | Show the log for the current project                     |
 | `angela stats`               | Show token usage, cost, and activity statistics          |
 | `angela vacuum` (`gc`)       | Compact the database and delete temporary files older than an hour (`--dry-run` previews, `--trim-session[=DAYS]` also deletes sessions unused for DAYS, default 30) |
-| `angela dirs`                | Show config directories                                  |
+| `angela dirs`                | Show config paths in merge order                         |
 | `angela projects`            | List known project directories                           |
 | `angela pprof ...`           | Export runtime profiles of a running Angela process      |
 | `angela acp`                 | Run as an ACP agent over stdio (see [Editor integration](#editor-integration-acp)) |
@@ -486,7 +486,7 @@ without a deployment branch.
 
 ## Configuration
 
-Angela is configured with `angela.json`. No config is required to get started.
+Angela reads `angela.json` and `.angela.json`. Neither is required to get started.
 
 To chat in a different language from the model, set
 `options.translation.communication_language` to the language you use, then
@@ -514,21 +514,29 @@ See [translation settings](docs/config/README.md#translation) for costs and beha
 }
 ```
 
-Config files are discovered by walking up from the working directory to the
-git worktree root. Multiple layers are deep-merged (project overrides global):
+Angela merges these files in order, with later settings taking precedence:
 
-| Priority | Path                                                       |
-| -------- | ---------------------------------------------------------- |
-| 1        | `./.angela.json`                                           |
-| 2        | `./angela.json`                                            |
-| 3        | `~/.config/angela/angela.json` (`$ANGELA_GLOBAL_CONFIG/angela.json` if set) |
-| 4        | `/etc/angela/angela.json` (Unix-like systems only)         |
+1. System: `/etc/angela/angela.json` (Unix-like systems only).
+2. Global: shared `angela.json`, then private `.angela.json` in the same
+   directory (`~/.config/angela` by default, or `$ANGELA_GLOBAL_CONFIG`).
+   Both are trusted: selected fields support `$VAR` and `$(cmd)` expansion.
+3. Project: `angela.json`, then `.angela.json` from the git worktree root down
+   to the working directory (only the working directory outside a repo).
+4. Workspace: `<data_directory>/angela.json` (usually `.angela/angela.json`).
 
-Run `angela dirs` to see which files were found, and `angela config validate`
-to check them for errors.
+Angela updates the highest-priority definition of the full key in the selected
+scope and deletes all definitions in that scope on removal. **New global keys
+go in shared `angela.json`.** For a private static API key, define
+`providers.<id>.api_key` in the global `.angela.json` first. Prefer `$VAR`.
 
-Selected string fields (API keys, headers, URLs) support `$VAR` and `$(cmd)`
-shell expansion.
+OAuth tokens live only in `.oauth.json` beside the global files. Old inline
+credentials are ignored, not migrated. [Remove them and sign in again](./docs/config/README.md#oauth-credentials-and-git);
+rotate any exposed secrets. Angela maintains `.gitignore` in that directory
+and respects negations, but cannot untrack files already in Git. Inadequate
+protection blocks authorization and refresh, not valid tokens or logout.
+
+Run `angela dirs` to see config paths and `angela config validate` to check
+loaded files and `.gitignore` protection without changing the ignore rules.
 
 An MCP server can also run in a container. Set `"type": "container"` with an
 `image` (and optional `args`, `env`, `volumes`, `network`), or with a
@@ -771,7 +779,7 @@ skill directories replaces the built-in one.
 
 | Variable                              | Effect                                              |
 | ------------------------------------- | --------------------------------------------------- |
-| `ANGELA_GLOBAL_CONFIG`                | Directory that holds the global `angela.json`       |
+| `ANGELA_GLOBAL_CONFIG`                | Directory for both global configs and `.oauth.json` |
 | `ANGELA_CACHE_DIR`                    | Directory for the provider catalog cache            |
 | `ANGELA_SKILLS_DIR`                   | Replace the default global skills directories       |
 | `ANGELA_AGENTS_DIR`                   | Replace the default global agent markdown directory |

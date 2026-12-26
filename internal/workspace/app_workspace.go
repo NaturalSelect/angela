@@ -7,6 +7,7 @@ import (
 	"iter"
 	"log/slog"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -22,7 +23,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/images"
 	"github.com/NaturalSelect/angela/internal/lsp"
 	"github.com/NaturalSelect/angela/internal/message"
-	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/question"
@@ -36,9 +36,10 @@ import (
 // AppWorkspace implements the Workspace interface by delegating
 // directly to an in-process [app.App] instance.
 type AppWorkspace struct {
-	app      *app.App
-	store    *config.ConfigStore
-	inDocker bool
+	app             *app.App
+	store           *config.ConfigStore
+	inDocker        bool
+	startupWarnings []string
 
 	envOverrides env.Overrides
 
@@ -51,12 +52,17 @@ type AppWorkspace struct {
 
 // NewAppWorkspace creates a new AppWorkspace wrapping the given app
 // and config store.
-func NewAppWorkspace(a *app.App, store *config.ConfigStore) *AppWorkspace {
+func NewAppWorkspace(a *app.App, store *config.ConfigStore, startupWarnings ...string) *AppWorkspace {
 	return &AppWorkspace{
-		app:      a,
-		store:    store,
-		inDocker: sandbox.InDocker(),
+		app:             a,
+		store:           store,
+		inDocker:        sandbox.InDocker(),
+		startupWarnings: startupWarnings,
 	}
+}
+
+func (w *AppWorkspace) StartupWarnings() []string {
+	return slices.Clone(w.startupWarnings)
 }
 
 // -- Sessions --
@@ -649,11 +655,19 @@ func (w *AppWorkspace) SetConfigField(scope config.Scope, key string, value any)
 	return w.store.SetConfigField(scope, key, value)
 }
 
+func (w *AppWorkspace) SetConfigFields(scope config.Scope, fields map[string]any) error {
+	return w.store.SetConfigFields(scope, fields)
+}
+
 func (w *AppWorkspace) RemoveConfigField(scope config.Scope, key string) error {
 	return w.store.RemoveConfigField(scope, key)
 }
 
-func (w *AppWorkspace) ImportCopilot() (*oauth.Token, bool) {
+func (w *AppWorkspace) EnsureOAuthProtection() error {
+	return w.store.EnsureOAuthProtection()
+}
+
+func (w *AppWorkspace) ImportCopilot() (bool, error) {
 	return w.store.ImportCopilot()
 }
 

@@ -82,11 +82,19 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 // RefreshStalenessSnapshot captures fresh snapshots of all tracked config files.
 // Call this after reloading config to clear dirty state.
 func (s *ConfigStore) RefreshStalenessSnapshot() error {
+	s.refreshSnapshots(s.trackedConfigPaths)
+	return nil
+}
+
+func (s *ConfigStore) refreshSnapshots(paths []string) {
 	if s.snapshots == nil {
 		s.snapshots = make(map[string]fileSnapshot)
 	}
 
-	for _, path := range s.trackedConfigPaths {
+	for _, path := range paths {
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
 		info, err := os.Stat(path)
 		exists := err == nil && !info.IsDir()
 
@@ -102,8 +110,6 @@ func (s *ConfigStore) RefreshStalenessSnapshot() error {
 
 		s.snapshots[path] = snapshot
 	}
-
-	return nil
 }
 
 // CaptureStalenessSnapshot captures snapshots for the given paths, building the
@@ -111,7 +117,8 @@ func (s *ConfigStore) RefreshStalenessSnapshot() error {
 func (s *ConfigStore) CaptureStalenessSnapshot(paths []string) {
 	// Build unique set of normalized paths
 	seen := make(map[string]struct{})
-	for _, p := range paths {
+	stack := s.configStack()
+	for _, p := range slices.Concat(paths, stack.global, []string{stack.workspace}) {
 		if p == "" {
 			continue
 		}
@@ -121,20 +128,6 @@ func (s *ConfigStore) CaptureStalenessSnapshot(paths []string) {
 			abs = p
 		}
 		seen[abs] = struct{}{}
-	}
-
-	// Also track workspace and global config paths if set
-	if s.workspacePath != "" {
-		abs, err := filepath.Abs(s.workspacePath)
-		if err == nil {
-			seen[abs] = struct{}{}
-		}
-	}
-	if s.globalDataPath != "" {
-		abs, err := filepath.Abs(s.globalDataPath)
-		if err == nil {
-			seen[abs] = struct{}{}
-		}
 	}
 
 	// Build sorted list for deterministic ordering

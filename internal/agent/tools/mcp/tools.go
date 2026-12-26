@@ -46,7 +46,7 @@ func (clients *ClientSet) RunTool(ctx context.Context, cfg *config.ConfigStore, 
 		Arguments: args,
 	})
 	if err != nil {
-		return ToolResult{}, err
+		return ToolResult{}, c.safeError(err)
 	}
 
 	var textParts []string
@@ -123,7 +123,7 @@ func getTools(ctx context.Context, session *ClientSession) ([]*Tool, error) {
 	// which is valid per MCP spec, but we still need to call ListTools to discover tools.
 	result, err := session.ListTools(ctx, &mcp.ListToolsParams{})
 	if err != nil {
-		return nil, err
+		return nil, session.safeError(err)
 	}
 	return result.Tools, nil
 }

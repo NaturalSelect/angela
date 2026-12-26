@@ -116,7 +116,7 @@ func (c *coordinator) newImageClient(picks map[string]config.ModelSelection) too
 			return nil, selectionErr
 		}
 
-		apiKey, _ := keyResolver.ResolveValue(providerCfg.APIKey)
+		apiKey, _ := providerCfg.ResolveAPIKey(keyResolver)
 		baseURL, _ := urlResolver.ResolveValue(providerCfg.BaseURL)
 
 		client, err := imagegen.New(ctx, imagegen.Endpoint{

@@ -5,8 +5,8 @@ description: Use when the user wants to change how Angela is configured — add 
 
 # Angela Configuration
 
-Angela is configured with `angela.json` — a single JSON format used at every
-layer (system, global, project, workspace) and deep-merged at startup (exact
+Angela uses one JSON format for `angela.json` and `.angela.json`. The system,
+global, project and workspace layers are deep-merged at startup (exact
 precedence in `reference/discovery.md`). When the user wants something
 changed, make the change: locate the right file, write the minimal edit, and
 validate it. Don't just describe the field and leave the edit to them —
@@ -30,8 +30,8 @@ Follow this every time, regardless of what's being changed:
    a recipe doesn't cover, View
    `angela://skills/angela-config/reference/<topic>.md` for that one topic —
    don't read the whole reference tree speculatively.
-2. **Locate the file to edit.** Run `angela dirs` to see the config files
-   that apply here, then use the scope table below to pick one. If it
+2. **Locate the file to edit.** Run `angela dirs` to see candidate paths
+   in merge order, then use the scope table below to pick one. If it
    doesn't exist yet, start it from `{}`.
 3. **Read it first.** View the target file's current contents before
    editing. Config files deep-merge rather than get overwritten, but you can
@@ -43,7 +43,8 @@ Follow this every time, regardless of what's being changed:
 5. **Make the minimal edit.** Add or change only the keys the request
    needs; leave the rest of the file untouched. Use Write only for a
    brand-new file.
-6. **Validate.** Run `angela config validate`. A non-zero exit is a hard
+6. **Validate.** Run `angela config validate` and check stderr as well as
+   stdout. It checks but never edits `.gitignore`. A non-zero exit is a hard
    error — fix it and rerun. Treat every `warning:` line the same way,
    especially "Ignoring agent with unrecognized configuration" (it means the
    whole agent override was dropped). Repeat until it exits
@@ -64,11 +65,23 @@ Follow this every time, regardless of what's being changed:
 
 | Change | Write to |
 | --- | --- |
-| Providers, API keys, slots, TUI/attribution/notification preferences — anything personal | Global: `~/.config/angela/angela.json` (or `$ANGELA_GLOBAL_CONFIG`) |
-| MCP servers, LSPs, permission rules, hooks, `context_paths`, `skills_paths` specific to this repo | Project: `angela.json` at the repo root (`.angela.json` instead if the user wants it untracked by git) |
+| Providers, slots, TUI/attribution/notification defaults | Shared global `angela.json` in `~/.config/angela` by default, or `$ANGELA_GLOBAL_CONFIG` |
+| Machine-specific overrides, private API key references | Private global `.angela.json` in the same directory; both global files are trusted |
+| MCP servers, LSPs, permission rules, hooks, `context_paths`, `skills_paths` specific to this repo | Project: `angela.json` at the repo root, or `.angela.json` for overrides (check Git ignores separately) |
 | Anything written to `<data_directory>/angela.json` (default `.angela/angela.json`) | Only when the user explicitly asks — it's Angela's own highest-priority layer and overrides every other file |
 
 If it's genuinely ambiguous, ask — don't guess between global and project.
+Within that scope update the highest-priority definition of the **full key**.
+Private global overrides shared global, but **new global keys default to the
+shared file**. To keep a static API key private, define `providers.<id>.api_key`
+in the private file before the user saves it through Angela. Defining only
+`providers.<id>` there is not enough.
+
+OAuth credentials belong only in the global `.oauth.json`. Never read, print
+or hand-edit it. Legacy `providers.<id>.oauth`, its matching `api_key` and
+`mcp.<name>.oauth_token` are ignored, not migrated. Tell the user to remove
+those values manually, rotate exposed secrets and sign in again. See
+`reference/discovery.md` for Git protection and recovery.
 
 ## Recipes
 
@@ -229,8 +242,9 @@ not to enable the feature.
 ### Remove or undo a setting
 
 **Ask:** nothing extra.
-**Do:** delete the key from the file that defines it. Deleting it from a
-*higher*-priority file doesn't remove the lower layer's value. For agent
+**Do:** to remove a key from a scope, delete all definitions in that scope,
+just as Angela does. To undo only an override, remove just that definition;
+the lower layer's value may become visible again. For agent
 model presets, explicitly set `model.variant` to `[]` to clear them. If
 unsure which file defines a setting, check each candidate from `angela dirs`
 in priority order.

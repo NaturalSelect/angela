@@ -761,22 +761,13 @@ func TestSetConfigField_AutoReloadSkipsWhenNoWorkingDir(t *testing.T) {
 	require.Contains(t, string(data), "foo")
 }
 
-// TestAutoReloadDisabledDuringReload verifies that auto-reload is suppressed
-// during ReloadFromDisk to prevent re-entrant/nested reload calls.
-func TestAutoReloadDisabledDuringReload(t *testing.T) {
+func TestIgnoredAnthropicCredentialsAreNotRemoved(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "angela.json")
 
-	// This one is the writer the others were racing: the OAuth config
-	// below makes configureProviders call RemoveConfigField(ScopeGlobal),
-	// which without this isolation rewrites the real user data
-	// directory — deleting a developer's anthropic config as a side
-	// effect of running the suite.
 	t.Setenv("ANGELA_GLOBAL_CONFIG", dir)
 	t.Setenv("ANGELA_CACHE_DIR", dir)
 
-	// Create initial config with a provider that will trigger config modification during reload
-	// (simulating the anthropic OAuth token removal case)
 	initialConfig := `{
 		"providers": {
 			"anthropic": {
@@ -787,17 +778,13 @@ func TestAutoReloadDisabledDuringReload(t *testing.T) {
 	}`
 	require.NoError(t, os.WriteFile(configPath, []byte(initialConfig), 0o600))
 
-	// Load will trigger configureProviders which removes anthropic OAuth config.
-	// This should NOT cause infinite recursion — writeMu prevents re-entrant reloads.
 	store, err := Load(dir, dir, false)
 	require.NoError(t, err)
+	require.Len(t, store.Warnings(), 1)
+	onDisk, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	require.Equal(t, initialConfig, string(onDisk))
 
-	// Capture snapshot and verify reload also works without recursion
-	store.globalDataPath = configPath
-	store.CaptureStalenessSnapshot([]string{configPath})
-
-	// Modify file and reload — this should work without re-entrancy issues
-	time.Sleep(10 * time.Millisecond)
 	require.NoError(t, os.WriteFile(configPath, []byte(`{"options": {"debug": true}}`), 0o600))
 
 	err = store.ReloadFromDisk(context.Background())
@@ -844,20 +831,17 @@ func TestLoadTokenFromDisk_ReturnsNewerToken(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "angela.json")
 
-	// Create config file with a newer token on disk
 	configContent := `{
 		"providers": {
 			"acme": {
-				"oauth": {
 					"access_token": "newer-token-from-disk",
 					"refresh_token": "refresh-abc",
 					"expires_in": 3600,
 					"expires_at": 9999999999
-				}
 			}
 		}
 	}`
-	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".oauth.json"), []byte(configContent), 0o600))
 
 	store := &ConfigStore{
 		config:         &Config{},
@@ -879,20 +863,17 @@ func TestLoadTokenFromDisk_ReturnsNilWhenSameToken(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "angela.json")
 
-	// Create config file with the same token
 	configContent := `{
 		"providers": {
 			"acme": {
-				"oauth": {
 					"access_token": "same-token",
 					"refresh_token": "refresh-abc",
 					"expires_in": 3600,
 					"expires_at": 9999999999
-				}
 			}
 		}
 	}`
-	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".oauth.json"), []byte(configContent), 0o600))
 
 	store := &ConfigStore{
 		config:         &Config{},
@@ -967,21 +948,12 @@ func TestRefreshOAuthToken_UsesDiskTokenWhenDifferent(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "angela.json")
 
-	// Create config file with a newer token on disk
-	configContent := `{
-		"providers": {
-			"acme": {
-				"api_key": "newer-access-token",
-				"oauth": {
-					"access_token": "newer-access-token",
-					"refresh_token": "refresh-abc",
-					"expires_in": 3600,
-					"expires_at": 9999999999
-				}
-			}
-		}
-	}`
-	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0o600))
+	writeTokenToDisk(t, configPath, &oauth.Token{
+		AccessToken:  "newer-access-token",
+		RefreshToken: "refresh-abc",
+		ExpiresIn:    3600,
+		ExpiresAt:    9999999999,
+	})
 
 	// Set up store with an older in-memory token
 	oldToken := &oauth.Token{

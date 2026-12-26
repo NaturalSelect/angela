@@ -16,7 +16,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/images"
 	"github.com/NaturalSelect/angela/internal/lsp"
 	"github.com/NaturalSelect/angela/internal/message"
-	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/question"
 	"github.com/NaturalSelect/angela/internal/sandbox"
@@ -286,6 +285,8 @@ type Workspace interface {
 
 	// Config (read-only data)
 	Config() *config.Config
+	// NOTE: Startup warnings are a snapshot, not a read from disk.
+	StartupWarnings() []string
 	WorkingDir() string
 	Resolver() config.VariableResolver
 
@@ -307,8 +308,10 @@ type Workspace interface {
 	SetCompactMode(scope config.Scope, enabled bool) error
 	SetProviderAPIKey(scope config.Scope, providerID string, apiKey any) error
 	SetConfigField(scope config.Scope, key string, value any) error
+	SetConfigFields(scope config.Scope, fields map[string]any) error
 	RemoveConfigField(scope config.Scope, key string) error
-	ImportCopilot() (*oauth.Token, bool)
+	EnsureOAuthProtection() error
+	ImportCopilot() (bool, error)
 
 	// Project lifecycle
 	ProjectNeedsInitialization() (bool, error)

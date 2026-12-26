@@ -261,8 +261,8 @@ func (m *ModelConfig) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	dialogStyle := t.Dialog.View.Width(m.metrics.Width)
 	helpView := m.frame.RenderHelp(&m.help, m, m.metrics.ContentWidth)
 
-	footer := t.Dialog.SecondaryText.Render("This will be written in your global configuration:") + "\n" +
-		t.Dialog.SecondaryText.Render(config.GlobalConfig())
+	footer := t.Dialog.SecondaryText.Render("Existing global settings stay in their file.") + "\n" +
+		t.Dialog.SecondaryText.Render("New settings go in shared angela.json.")
 	if m.err != "" {
 		footer = t.Dialog.TitleError.PaddingLeft(1).Render(m.err)
 	}

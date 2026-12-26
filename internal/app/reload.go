@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/NaturalSelect/angela/internal/agent/notify"
@@ -63,8 +64,10 @@ func (app *App) Reload(ctx context.Context) (ReloadReport, error) {
 		MCPServers:  len(app.config.Config().MCP),
 	}
 
-	if warning := app.config.TranslationPolicy().Warning; warning != "" {
-		report.Warnings = append(report.Warnings, warning)
+	for _, warning := range append(app.config.Warnings(), app.config.TranslationPolicy().Warning) {
+		if warning != "" && !slices.Contains(report.Warnings, warning) {
+			report.Warnings = append(report.Warnings, warning)
+		}
 	}
 
 	if app.Skills != nil {
@@ -98,6 +101,11 @@ func (app *App) reloadForTool(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	app.agentNotifications.Publish(pubsub.UpdatedEvent, notify.Notification{Type: notify.TypeConfigReloaded})
-	return report.String(), nil
+	summary := report.String()
+	n := notify.Notification{Type: notify.TypeConfigReloaded}
+	if len(report.Warnings) > 0 {
+		n.Message = summary
+	}
+	app.agentNotifications.Publish(pubsub.UpdatedEvent, n)
+	return summary, nil
 }

@@ -273,19 +273,11 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 		return util.ReportError(errors.New("configuration not found"))
 	}
 
-	var (
-		providerID   = msg.Model.Provider
-		isCopilot    = providerID == string(catwalk.InferenceProviderCopilot)
-		isConfigured = func() bool { _, ok := cfg.Providers.Get(providerID); return ok }
-		isOnboarding = m.state == uiOnboarding
-	)
+	_, isConfigured := cfg.Providers.Get(msg.Model.Provider)
+	isOnboarding := m.state == uiOnboarding
 
-	// Attempt to import GitHub Copilot tokens from VSCode if available.
-	if isCopilot && !isConfigured() && !msg.ReAuthenticate {
-		m.com.Workspace.ImportCopilot()
-	}
-
-	if !isConfigured() || msg.ReAuthenticate {
+	// NOTE: Successful Copilot import replays this action with fresh config.
+	if !isConfigured || msg.ReAuthenticate {
 		m.dialog.CloseDialog(dialog.ModelsID)
 		if msg.ReAuthenticate && !isOnboarding {
 			return m.openAuthenticationDialog(msg.Provider, dialog.ActionReAuthenticated{})

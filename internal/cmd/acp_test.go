@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -167,7 +168,11 @@ func TestRunACP_Conversation(t *testing.T) {
 	require.NoError(t, err)
 	writeModelsFixtureConfig(t, cwd)
 
-	p := startACP(t, acpTestBase(t))
+	require.NoError(t, os.WriteFile(filepath.Join(cwd, ".angela.json"), []byte(legacyMCPConfig), 0o600))
+	var stderr bytes.Buffer
+	base := acpTestBase(t)
+	base.WarningWriter = &stderr
+	p := startACP(t, base)
 
 	init := p.result(p.call(1, "initialize", initializeParams()))
 	require.EqualValues(t, 1, init["protocolVersion"])
@@ -186,6 +191,8 @@ func TestRunACP_Conversation(t *testing.T) {
 	require.Equal(t, sessionID, sessions[0].(map[string]any)["sessionId"])
 
 	p.finish()
+	require.Equal(t, 1, strings.Count(stderr.String(), "warning:"))
+	require.NotContains(t, stderr.String(), "fixture-credential")
 }
 
 func TestRunACP_RefusesASecondProject(t *testing.T) {

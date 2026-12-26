@@ -10,10 +10,10 @@
 > language, and it will make the edit and check it with
 > `angela config validate` before reporting back.
 
-Angela is configured with JSON. By default, global config lives at
-`~/.config/angela/angela.json` on Unix-like systems and
-`%USERPROFILE%\.config\angela\angela.json` on Windows. It is read when Angela
-starts and configures the agent. The file must be strict JSON: comments and
+Angela reads two global files at startup: shared `angela.json`, then private
+`.angela.json`. Both live in `~/.config/angela` by default
+(`%USERPROFILE%\.config\angela` on Windows). Set `ANGELA_GLOBAL_CONFIG` to
+change the directory. Both files must be strict JSON: comments and
 trailing commas are rejected. Some examples below are tagged `jsonc` and carry
 `//` comments as explanation, so strip those before copying them.
 
@@ -63,14 +63,13 @@ see [Security](#security).
 
 ## Security
 
-`angela.json` is a trusted file. Guard it carefully and don't download random
-configs without reading them first.
+Both global files are trusted, including a shared `angela.json` synced through
+Git. Review changes before using them. A project `.angela.json` does not gain
+this trust just because it has the same name as the private global file.
 
-That said, a project-level `angela.json` — found by walking up from the
-working directory to the git worktree root — is loaded automatically just by
-being there, even in a repository you just cloned and haven't read yet. The
-global and system configs are always user- or admin-authored, so they get
-full shell expansion, `$(cmd)` included, everywhere it's offered. A
+Angela loads project files automatically from the working directory up to the
+git worktree root, even in a repository you just cloned. The system and both
+global configs get full shell expansion, `$(cmd)` included, wherever offered. A
 project-level config is more restricted: the fields most likely to matter for
 credential exfiltration or a hostile takeover only expand plain
 `$VAR`/`${VAR}` and a leading `~`, never `$(cmd)`:
@@ -89,6 +88,28 @@ arbitrary program; restricting command substitution inside them would not
 add any safety. A project config can still point an MCP or LSP server's
 `command` at anything, so the advice above stands: don't launch Angela in a
 directory whose config you haven't read.
+
+### OAuth credentials and Git
+
+Angela stores provider and MCP OAuth tokens only in `.oauth.json` in the
+**global config directory**. It is not a config layer. Use `angela login copilot`
+or the MCP sign-in dialog rather than pasting a token into a config file.
+
+**Upgrading:** Angela ignores `providers.<id>.oauth`, an `api_key` matching
+that entry's access token, and `mcp.<name>.oauth_token` in config files.
+It neither migrates nor deletes them. Remove these entries and any copies of
+the tokens manually, then sign in again. Keep unrelated static API keys and
+MCP's `"oauth": true` setting. Revoke or rotate any credentials ever exposed.
+
+On normal startup Angela maintains `.gitignore` in the global config directory
+for `.angela.json`, `.oauth.json`, local state such as `recent_models.json` and
+`projects.json`, locks and temporary files. It respects negations (`!`). If
+`.oauth.json` or its temporary files are not protected, Angela warns and blocks
+new authorization and token refresh. Valid tokens and logout still work.
+Check permissions and conflicting rules with `angela config validate`; it
+checks protection without changing `.gitignore`. Git ignores do not apply to
+already tracked files. Stop tracking those yourself (for example, run
+`git rm --cached -- .oauth.json` in that directory if Git tracks it).
 
 ### Data masking
 
@@ -141,18 +162,19 @@ Requests without a session keep mappings in memory for that request only.
 
 ## Where config lives
 
-Angela merges config from the following layers, with lower numbers taking
-precedence:
+Angela merges files in this order, **later files taking precedence**:
 
-| Priority | Layer     | Unix-like                                                      | Windows                                                            |
-| -------- | --------- | -------------------------------------------------------------- | ------------------------------------------------------------------ |
-| 1        | Workspace | `<data_directory>/angela.json`                                 | `<data_directory>\angela.json`                                     |
-| 2        | Project   | `.angela.json` and `angela.json` in the working directory and each parent up to the git root | same |
-| 3        | Global    | `$XDG_CONFIG_HOME/angela/angela.json` (default `~/.config/angela/angela.json`) | `%XDG_CONFIG_HOME%\angela\angela.json` (default `%USERPROFILE%\.config\angela\angela.json`) |
-| 4        | System    | `/etc/angela/angela.json`                                      | not used                                                           |
+| Layer | Path |
+| --- | --- |
+| System | `/etc/angela/angela.json` (not used on Windows) |
+| Global, shared | `<global>/angela.json` |
+| Global, private | `<global>/.angela.json` |
+| Project | `angela.json`, then `.angela.json` in each directory from the git root down to the working directory |
+| Workspace | `<data_directory>/angela.json` (usually `.angela/angela.json`) |
 
-`ANGELA_GLOBAL_CONFIG` replaces the directory of the global layer: Angela then
-reads `$ANGELA_GLOBAL_CONFIG/angela.json`.
+`<global>` is `$ANGELA_GLOBAL_CONFIG` if set, otherwise `$XDG_CONFIG_HOME/angela`
+(default `~/.config/angela`, or `%USERPROFILE%\.config\angela` on Windows).
+The override is a directory, not a filename.
 
 Project config is discovered by walking up from the working directory to the
 git worktree root, or only the working directory itself outside a git
@@ -176,6 +198,23 @@ Layers are merged key by key, and the higher priority wins. Exceptions:
   `variant` replaces the presets without changing the source. See
   [Agent models](#agent-models).
 
+### Where changes are saved
+
+When Angela saves a setting, it looks **only in the requested scope** (global
+or workspace), not across the merged config. It updates the highest-priority
+file in that scope that defines the **full key**. A new global key goes in
+shared `angela.json`; a workspace write stays in `<data_directory>/angela.json`.
+Removing a key through Angela removes **all** its definitions in that scope,
+so a value from another scope may become visible.
+
+For example, a private `providers.acme.base_url` does not make a new
+`providers.acme.api_key` private. To keep a static key private, define
+`providers.acme.api_key` in the global `.angela.json` **before** saving it in
+the TUI. Prefer an environment reference such as `$ACME_API_KEY` to a literal
+secret. Check shared files for secrets before committing them.
+
+### Data directories
+
 Angela keeps application data in two kinds of data directory:
 
 - The global data directory is `$XDG_DATA_HOME/angela` when that variable is
@@ -190,7 +229,7 @@ Angela keeps application data in two kinds of data directory:
 
 ## Configuration Reference
 
-All configuration is done through `angela.json`. For the complete schema, see
+`angela.json` and `.angela.json` use the same schema. See
 [`schema.json`](../../schema.json).
 
 ### Providers
@@ -327,8 +366,8 @@ A few less common fields are not in the example:
   - `ANGELA_DISABLE_ANTHROPIC_CACHE` turns off all cache breakpoints, and with
     them this setting.
 - `aws_auth_refresh` is a shell command run when Bedrock credentials expire.
-- `oauth` holds a token that Angela stores itself, for example after
-  `angela login`. Do not write it by hand.
+- For OAuth use [interactive login](#oauth-credentials-and-git), not a provider
+  `oauth` field.
 - `request_compression` compresses request bodies of 1 KB or more with one
   `Content-Encoding`: `{"encoding": "br", "level": "6"}`. `encoding` is `gzip`,
   `br`, `zstd` or `deflate`, and `level` is an optional string in that
@@ -980,8 +1019,8 @@ the file completions are capped at depth 2 and 100 items unless you set
 
 Some older options were renamed. `options.attribution.co_authored_by` is
 deprecated in favor of `trailer_style`. `options.disable_notifications` and
-`options.notification_style` were folded into `notifications`, and Angela
-rewrites them in the global config file on startup.
+`options.notification_style` are read as `notifications` without rewriting
+your files on startup.
 
 #### Funnel authentication
 
@@ -1084,7 +1123,7 @@ for every field.
 
 `WebFetch` fetches pages directly by default. To use [DeepSeek Fetch](https://api-docs.deepseek.com/zh-cn/api/fetch/)
 for Markdown extraction, set `tools.web_fetch.engine` to `deepseek` in the
-system or global `angela.json`. Setting environment variables alone does not
+system config or either global file. Setting environment variables alone does not
 turn it on. No search is needed first. `Fetch` still requests text, HTML,
 Markdown or raw API responses directly.
 
@@ -1315,7 +1354,7 @@ Some settings can also come from the environment or the command line.
 
 | Variable                              | Effect                                                                   |
 | ------------------------------------- | ------------------------------------------------------------------------ |
-| `ANGELA_GLOBAL_CONFIG`                | Directory that holds the global `angela.json`                            |
+| `ANGELA_GLOBAL_CONFIG`                | Directory for both global configs and `.oauth.json`                      |
 | `XDG_CONFIG_HOME`                     | Base of the default global config directory                              |
 | `XDG_DATA_HOME`                       | Base of the global data directory                                        |
 | `ANGELA_CACHE_DIR`                    | Directory for the provider catalog cache, instead of the data directory  |
@@ -1346,10 +1385,11 @@ Some settings can also come from the environment or the command line.
 | `--no-docker-sandbox`                 | Applies Landlock even inside a detected container                        |
 | `--sandbox-allow-docker-socket`       | Lets the sandbox connect to detected Docker/Podman daemon sockets, which are blocked by default |
 
-To see which config directories Angela reads, run `angela dirs`. To check a file
-after you edit it, run `angela config validate`. To refresh the provider
-catalog, run `angela update-providers`. See the [README](../../README.md) for
-the details.
+Run `angela dirs` to list system, global and project paths in merge order.
+`angela config validate` lists the files actually loaded (including workspace
+config), reports `warning:` lines on stderr and fails on errors. To refresh
+the provider catalog, run `angela update-providers`. See the
+[README](../../README.md) for the details.
 
 ## Composing configs
 

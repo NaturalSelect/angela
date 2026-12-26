@@ -515,8 +515,15 @@ func (m *UI) syncTranslationPolicy() {
 // Init initializes the UI model.
 func (m *UI) Init() tea.Cmd {
 	var cmds []tea.Cmd
-	if m.translation.Warning != "" {
-		cmds = append(cmds, util.ReportWarn(m.translation.Warning))
+	// NOTE: Competing toasts would overwrite each other in the status bar.
+	var warnings []string
+	for _, warning := range append(m.com.Workspace.StartupWarnings(), m.translation.Warning) {
+		if warning != "" && !slices.Contains(warnings, warning) {
+			warnings = append(warnings, warning)
+		}
+	}
+	if len(warnings) > 0 {
+		cmds = append(cmds, util.ReportWarn(strings.Join(warnings, "; ")))
 	}
 	if m.state == uiOnboarding {
 		if cmd := m.openOnboardingStep(onboardingStepProvider); cmd != nil {
@@ -2337,7 +2344,7 @@ func (m *UI) disableDockerMCP() tea.Msg {
 		return util.ReportError(err)()
 	}
 
-	return util.NewInfoMsg("Docker MCP disabled successfully")
+	return util.NewInfoMsg("Docker MCP disabled. Other scopes may re-enable it on reload.")
 }
 
 // sandboxEnteredMsg reports that EnterSandbox succeeded and permissions

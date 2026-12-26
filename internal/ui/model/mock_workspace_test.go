@@ -23,7 +23,6 @@ import (
 	images "github.com/NaturalSelect/angela/internal/images"
 	lsp "github.com/NaturalSelect/angela/internal/lsp"
 	message "github.com/NaturalSelect/angela/internal/message"
-	oauth "github.com/NaturalSelect/angela/internal/oauth"
 	permission "github.com/NaturalSelect/angela/internal/permission"
 	question "github.com/NaturalSelect/angela/internal/question"
 	sandbox "github.com/NaturalSelect/angela/internal/sandbox"
@@ -468,6 +467,18 @@ func (mr *MockWorkspaceMockRecorder) EnableDockerMCP(ctx any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EnableDockerMCP", reflect.TypeOf((*MockWorkspace)(nil).EnableDockerMCP), ctx)
 }
 
+func (m *MockWorkspace) EnsureOAuthProtection() error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "EnsureOAuthProtection")
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+func (mr *MockWorkspaceMockRecorder) EnsureOAuthProtection() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EnsureOAuthProtection", reflect.TypeOf((*MockWorkspace)(nil).EnsureOAuthProtection))
+}
+
 // EnterSandbox mocks base method.
 func (m *MockWorkspace) EnterSandbox(ctx context.Context, cfg sandbox.Config) error {
 	m.ctrl.T.Helper()
@@ -584,11 +595,11 @@ func (mr *MockWorkspaceMockRecorder) GetSessionTree(ctx, sessionID any) *gomock.
 }
 
 // ImportCopilot mocks base method.
-func (m *MockWorkspace) ImportCopilot() (*oauth.Token, bool) {
+func (m *MockWorkspace) ImportCopilot() (bool, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ImportCopilot")
-	ret0, _ := ret[0].(*oauth.Token)
-	ret1, _ := ret[1].(bool)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
@@ -1323,6 +1334,18 @@ func (mr *MockWorkspaceMockRecorder) SetConfigField(scope, key, value any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetConfigField", reflect.TypeOf((*MockWorkspace)(nil).SetConfigField), scope, key, value)
 }
 
+func (m *MockWorkspace) SetConfigFields(scope config.Scope, fields map[string]any) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetConfigFields", scope, fields)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+func (mr *MockWorkspaceMockRecorder) SetConfigFields(scope, fields any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetConfigFields", reflect.TypeOf((*MockWorkspace)(nil).SetConfigFields), scope, fields)
+}
+
 // SetCurrentSession mocks base method.
 func (m *MockWorkspace) SetCurrentSession(ctx context.Context, sessionID string) error {
 	m.ctrl.T.Helper()
@@ -1403,6 +1426,18 @@ func (m *MockWorkspace) SkillStates() []*skills.SkillState {
 func (mr *MockWorkspaceMockRecorder) SkillStates() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SkillStates", reflect.TypeOf((*MockWorkspace)(nil).SkillStates))
+}
+
+func (m *MockWorkspace) StartupWarnings() []string {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StartupWarnings")
+	ret0, _ := ret[0].([]string)
+	return ret0
+}
+
+func (mr *MockWorkspaceMockRecorder) StartupWarnings() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartupWarnings", reflect.TypeOf((*MockWorkspace)(nil).StartupWarnings))
 }
 
 // TranslationPolicy mocks base method.

@@ -55,6 +55,7 @@ var logsCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("failed to load configuration: %v", err)
 		}
+		printWarnings(cmd.ErrOrStderr(), cfg.Warnings())
 		logsFile := filepath.Join(cfg.Config().Options.DataDirectory, "logs", "angela.log")
 		_, err = os.Stat(logsFile)
 		if os.IsNotExist(err) {

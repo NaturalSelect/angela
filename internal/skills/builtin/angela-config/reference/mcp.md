@@ -32,10 +32,13 @@ Angela has no native computer use. For GUI control, deploy an MCP server on
 the computer to be operated and add it here (`stdio` if local, `http`/`sse`
 if remote).
 
-The token from an `oauth` login is persisted to `oauth_token` by Angela
-itself — it isn't meant to be hand-written. The server name `docker` is
-reserved: enabling Docker MCP support configures it automatically as
-`docker mcp gateway run`.
+Use `oauth: true` to enable login. Angela stores tokens only in `.oauth.json`
+in the global config directory. Inline `mcp.<name>.oauth_token` is ignored,
+not migrated. Ask the user to remove it manually, rotate exposed credentials
+and sign in again. See `reference/discovery.md` for Git protection.
+
+The server name `docker` is reserved: enabling Docker MCP support configures
+it automatically as `docker mcp gateway run`.
 
 `command`, `args`, and `env` keep full shell expansion (`$(cmd)` included) no
 matter which config layer sets them — restricting command substitution

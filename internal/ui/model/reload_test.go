@@ -4,9 +4,11 @@ import (
 	"errors"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 )
@@ -17,6 +19,22 @@ const reloadSummaryWithWarning = "Reloaded from disk.\n" +
 	"MCP servers configured: 1\n" +
 	"Warning: agents were not refreshed: boom\n" +
 	"Not reloaded: permission rules."
+
+func TestInitCombinesStartupWarningsIntoOneToast(t *testing.T) {
+	t.Parallel()
+
+	m, ws := newMockBusyUI(t)
+	m.translation.Warning = "translation disabled"
+	ws.EXPECT().StartupWarnings().Return([]string{"sign in again", "check .gitignore", "sign in again", m.translation.Warning})
+	batch, ok := m.Init()().(tea.BatchMsg)
+	require.True(t, ok)
+	// NOTE: Leave unrelated startup commands (including I/O) unexecuted.
+	toast, ok := batch[0]().(util.InfoMsg)
+	require.True(t, ok)
+	require.Equal(t, util.InfoTypeWarn, toast.Type)
+	require.Equal(t, "sign in again; check .gitignore; translation disabled", toast.Msg)
+	require.Zero(t, m.chat.Len())
+}
 
 func TestReloadCmd_ReturnsReportForUpdate(t *testing.T) {
 	t.Parallel()
@@ -92,6 +110,28 @@ func TestUpdate_ReloadDone_WithoutSessionKeepsWarningsInToast(t *testing.T) {
 	require.Equal(t, util.InfoTypeWarn, infos[0].Type)
 	require.Contains(t, infos[0].Msg, "agents were not refreshed: boom",
 		"with no chat notice the toast is the only place the warning can show")
+}
+
+func TestToolReloadShowsOneToastAndOneNotice(t *testing.T) {
+	t.Parallel()
+
+	m, ws := newMockBusyUI(t)
+	ws.EXPECT().TranslationPolicy().Return(config.TranslationPolicy{Warning: "translation disabled"})
+	cmd := m.handleAgentNotification(notify.Notification{
+		Type:    notify.TypeConfigReloaded,
+		Message: reloadSummaryWithWarning + "\nWarning: translation disabled",
+	})
+	var infos []util.InfoMsg
+	for _, msg := range runCmds(m, cmd) {
+		if info, ok := msg.(util.InfoMsg); ok {
+			infos = append(infos, info)
+		}
+	}
+	require.Len(t, infos, 1)
+	require.Equal(t, util.InfoTypeWarn, infos[0].Type)
+	require.Contains(t, infos[0].Msg, "2 warning")
+	require.NotContains(t, infos[0].Msg, "\n")
+	require.Equal(t, 1, m.chat.Len())
 }
 
 func TestReloadWarnings(t *testing.T) {

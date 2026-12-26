@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"cmp"
 	"fmt"
 	"os"
 	"os/signal"
@@ -78,7 +77,7 @@ angela logout copilot
 
 		switch provider {
 		case "copilot", "github", "github-copilot":
-			return logoutCopilot(ws)
+			return logoutCopilot(ws.Store())
 		default:
 			return fmt.Errorf("unknown platform: %s", provider)
 		}
@@ -86,14 +85,11 @@ angela logout copilot
 }
 
 type copilotLogoutStore interface {
-	RemoveConfigField(scope config.Scope, key string) error
+	DeleteProviderOAuth(providerID string) error
 }
 
 func logoutCopilot(ws copilotLogoutStore) error {
-	if err := cmp.Or(
-		ws.RemoveConfigField(config.ScopeGlobal, "providers.copilot.api_key"),
-		ws.RemoveConfigField(config.ScopeGlobal, "providers.copilot.oauth"),
-	); err != nil {
+	if err := ws.DeleteProviderOAuth("copilot"); err != nil {
 		return err
 	}
 

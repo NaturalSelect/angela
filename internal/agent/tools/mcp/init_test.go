@@ -701,30 +701,6 @@ func TestMCPConfigEqual(t *testing.T) {
 		}(), false},
 		{"different timeout", base, func() config.MCPConfig { m := base; m.Timeout = 60; return m }(), false},
 		{"different type", base, func() config.MCPConfig { m := base; m.Type = config.MCPStdio; return m }(), false},
-		{
-			"OAuthToken ignored",
-			base,
-			func() config.MCPConfig {
-				m := base
-				m.OAuthToken = &oauth.Token{AccessToken: "x"}
-				return m
-			}(),
-			true,
-		},
-		{
-			"both OAuthToken ignored",
-			func() config.MCPConfig {
-				m := base
-				m.OAuthToken = &oauth.Token{AccessToken: "x"}
-				return m
-			}(),
-			func() config.MCPConfig {
-				m := base
-				m.OAuthToken = &oauth.Token{AccessToken: "y"}
-				return m
-			}(),
-			true,
-		},
 		{"disabled vs enabled", base, func() config.MCPConfig { m := base; m.Disabled = true; return m }(), false},
 		{"oauth flag", base, func() config.MCPConfig { m := base; m.OAuth = true; return m }(), false},
 		{"container image", base, func() config.MCPConfig { m := base; m.Image = "mcp/time"; return m }(), false},
@@ -741,32 +717,20 @@ func TestMCPConfigEqual(t *testing.T) {
 	}
 }
 
-// TestMCPConfigEqualExhaustive guards ConfigEqual against drift. It
-// enumerates every field of config.MCPConfig via reflection and fails if a
-// field is neither compared by ConfigEqual nor explicitly excluded here.
-// Adding a field to MCPConfig now forces a conscious decision about whether
-// it should trigger a server restart, rather than being silently ignored.
+// NOTE: Every MCP configuration field must participate in restart decisions.
 func TestMCPConfigEqualExhaustive(t *testing.T) {
 	t.Parallel()
-
-	// Fields intentionally excluded from the comparison.
-	excluded := map[string]bool{
-		"OAuthToken": true, // internally managed, refreshed out-of-band.
-	}
 
 	typ := reflect.TypeOf(config.MCPConfig{})
 	for i := range typ.NumField() {
 		name := typ.Field(i).Name
-		if excluded[name] {
-			continue
-		}
 		// Build two configs that differ only in this field and assert the
 		// difference is detected.
 		a := config.MCPConfig{}
 		b := config.MCPConfig{}
 		setDistinct(typ.Field(i).Type, reflect.ValueOf(&a).Elem().Field(i))
 		require.False(t, ConfigEqual(a, b),
-			"ConfigEqual ignores field %q; add it to the comparison or to the excluded set", name)
+			"ConfigEqual ignores field %q", name)
 	}
 }
 
@@ -874,10 +838,9 @@ func TestInitClient_SupersededMidConnectSkipsOAuthRecovery(t *testing.T) {
 	clients.cleanupServer(t, name)
 
 	m := config.MCPConfig{
-		Type:       config.MCPHttp,
-		URL:        "https://example.com/mcp",
-		OAuth:      true,
-		OAuthToken: &oauth.Token{AccessToken: "stale"},
+		Type:  config.MCPHttp,
+		URL:   "https://example.com/mcp",
+		OAuth: true,
 	}
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: m}})
 
@@ -1327,10 +1290,9 @@ func TestGetOrRenewClient_StaleRebuildSkipsOAuthRecovery(t *testing.T) {
 	clients.cleanupServer(t, name)
 
 	m := config.MCPConfig{
-		Type:       config.MCPHttp,
-		URL:        "https://example.com/mcp",
-		OAuth:      true,
-		OAuthToken: &oauth.Token{AccessToken: "stale"},
+		Type:  config.MCPHttp,
+		URL:   "https://example.com/mcp",
+		OAuth: true,
 	}
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: m}})
 
@@ -1577,12 +1539,255 @@ func TestArmInitDisarmInit(t *testing.T) {
 	require.NoError(t, clients.WaitForInit(context.Background()), "disarming again must unblock WaitForInit immediately")
 }
 
-func TestHasUsableToken(t *testing.T) {
-	t.Parallel()
+// NOTE: Keep the real trust and runtime resolvers, replacing only storage.
+type testOAuthStore struct {
+	*config.ConfigStore
+	records                         map[oauth.MCPBinding]*oauth.Token
+	loads, checks, saves, deletes   int
+	loadErr, protectionErr, saveErr error
+}
 
-	require.False(t, hasUsableToken(nil))
-	require.False(t, hasUsableToken(&oauth.Token{}))
-	require.True(t, hasUsableToken(&oauth.Token{AccessToken: "tok"}))
+func (s *testOAuthStore) LoadMCPOAuth(name string, binding oauth.MCPBinding) (*oauth.Token, error) {
+	s.loads++
+	if name != "shared" {
+		return nil, errors.New("unexpected server name")
+	}
+	return s.records[binding], s.loadErr
+}
+
+func (s *testOAuthStore) SaveMCPOAuth(name string, binding oauth.MCPBinding, token *oauth.Token) error {
+	s.saves++
+	if name != "shared" {
+		return errors.New("unexpected server name")
+	}
+	if s.saveErr != nil {
+		return s.saveErr
+	}
+	s.records[binding] = token
+	return nil
+}
+
+func (s *testOAuthStore) DeleteMCPOAuth(name string, binding oauth.MCPBinding) error {
+	s.deletes++
+	if name != "shared" {
+		return errors.New("unexpected server name")
+	}
+	delete(s.records, binding)
+	return nil
+}
+
+func (s *testOAuthStore) EnsureOAuthProtection() error {
+	s.checks++
+	return s.protectionErr
+}
+
+func TestMCPTransportOAuthBinding(t *testing.T) {
+	t.Parallel()
+	const endpoint = "http://127.0.0.1:4321/private"
+	binding := oauth.MCPBinding{ServerURL: endpoint, ClientID: "registered", CallbackPort: 41001}
+	saved := &oauth.Token{
+		AccessToken: "cached", ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		Client: &oauth.OAuthClient{ClientID: binding.ClientID, TokenURL: endpoint + "/token"},
+	}
+	for _, typ := range []config.MCPType{config.MCPHttp, config.MCPSSE} {
+		t.Run(string(typ), func(t *testing.T) {
+			t.Parallel()
+			store := &testOAuthStore{
+				ConfigStore: config.NewTestStore(&config.Config{}),
+				records:     map[oauth.MCPBinding]*oauth.Token{binding: saved},
+			}
+			clients := NewClientSet()
+			m := config.MCPConfig{
+				Type: typ, OAuth: true, URL: endpoint + "/", OAuthClientID: binding.ClientID,
+				OAuthCallbackPort: binding.CallbackPort,
+			}
+			tr, h, err := clients.createHTTPTransport(t.Context(), store, "shared", m, config.IdentityResolver())
+			require.NoError(t, err)
+			t.Cleanup(h.Close)
+			require.Equal(t, "cached", h.Token().AccessToken)
+			if typ == config.MCPHttp {
+				require.Same(t, h, tr.(*mcp.StreamableClientTransport).OAuthHandler)
+			} else {
+				require.Same(t, h, tr.(*mcp.SSEClientTransport).HTTPClient.Transport.(*oauthRoundTripper).handler)
+			}
+			for _, mutate := range []func(*config.MCPConfig){
+				func(m *config.MCPConfig) { m.URL += "another" },
+				func(m *config.MCPConfig) { m.OAuthClientID = "another" },
+				func(m *config.MCPConfig) { m.OAuthClientID = "" },
+				func(m *config.MCPConfig) { m.OAuthCallbackPort++ },
+				func(m *config.MCPConfig) { m.OAuthCallbackPort = 0 },
+			} {
+				changed := m
+				mutate(&changed)
+				tr, h, err := clients.createHTTPTransport(t.Context(), store, "shared", changed, config.IdentityResolver())
+				require.ErrorIs(t, err, mcpoauth.ErrInteractiveAuthRequired)
+				require.NotContains(t, err.Error(), "private")
+				require.Nil(t, tr)
+				require.Nil(t, h)
+
+				_, h, err = clients.createHTTPTransport(mcpoauth.WithInteractive(t.Context()), store, "shared", changed, config.IdentityResolver())
+				require.NoError(t, err)
+				t.Cleanup(h.Close)
+				ts, err := h.TokenSource(t.Context())
+				require.NoError(t, err)
+				require.Nil(t, ts, "interactive login must start without the old credentials")
+			}
+			require.Zero(t, store.checks)
+			require.Zero(t, store.saves)
+			require.Zero(t, store.deletes)
+			require.Same(t, saved, store.records[binding])
+		})
+	}
+}
+
+func TestMCPTransportOAuthCapturesResolvedBinding(t *testing.T) {
+	var exchanges atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		exchanges.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"fresh","refresh_token":"rotated","expires_in":3600}`)
+	}))
+	t.Cleanup(srv.Close)
+	for _, clientID := range []string{"", "registered"} {
+		binding := oauth.MCPBinding{ServerURL: srv.URL + "/mcp", ClientID: clientID}
+		other := oauth.MCPBinding{ServerURL: srv.URL + "/different", ClientID: "new-client"}
+		t.Setenv("MCP_TEST_ENDPOINT", binding.ServerURL+"/")
+		t.Setenv("MCP_TEST_CLIENT", clientID)
+		m := config.MCPConfig{Type: config.MCPHttp, OAuth: true, URL: "$MCP_TEST_ENDPOINT", OAuthClientID: "$MCP_TEST_CLIENT"}
+		registered := clientID
+		if registered == "" {
+			registered = "dynamically-issued"
+		}
+		saved := &oauth.Token{
+			AccessToken: "old", RefreshToken: "refresh", ExpiresAt: time.Now().Add(-time.Hour).Unix(),
+			Client: &oauth.OAuthClient{ClientID: registered, TokenURL: srv.URL + "/token"},
+		}
+		store := &testOAuthStore{
+			ConfigStore: config.NewTestStore(&config.Config{}),
+			records:     map[oauth.MCPBinding]*oauth.Token{binding: saved},
+		}
+		clients := NewClientSet()
+		_, h, err := clients.createHTTPTransport(t.Context(), store, "shared", m, config.IdentityResolver())
+		require.NoError(t, err)
+		t.Cleanup(h.Close)
+		t.Setenv("MCP_TEST_ENDPOINT", other.ServerURL)
+		t.Setenv("MCP_TEST_CLIENT", other.ClientID)
+		_, _, err = clients.createHTTPTransport(t.Context(), store, "shared", m, config.IdentityResolver())
+		require.ErrorIs(t, err, mcpoauth.ErrInteractiveAuthRequired)
+		ts, err := h.TokenSource(t.Context())
+		require.NoError(t, err)
+		_, err = ts.Token()
+		require.NoError(t, err)
+		require.Equal(t, 1, store.checks)
+		require.Equal(t, 1, store.saves)
+		require.Len(t, store.records, 1)
+		require.Equal(t, "fresh", store.records[binding].AccessToken)
+		require.Equal(t, registered, store.records[binding].Client.ClientID)
+		store.records[other] = saved
+		err = clients.connectionError("shared", clients.currentGen("shared"), h, mcpoauth.ErrInteractiveAuthRequired)
+		require.ErrorIs(t, err, mcpoauth.ErrInteractiveAuthRequired)
+		require.Equal(t, 1, store.deletes)
+		require.NotContains(t, store.records, binding)
+		require.Same(t, saved, store.records[other])
+	}
+	require.Equal(t, int32(2), exchanges.Load())
+}
+
+func TestMCPSSEOAuthStorageFailures(t *testing.T) {
+	t.Parallel()
+	var exchanges, requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			exchanges.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"access_token":"fresh","expires_in":3600}`)
+			return
+		}
+		requests.Add(1)
+	}))
+	t.Cleanup(srv.Close)
+	binding := oauth.MCPBinding{ServerURL: srv.URL + "/mcp?private=credential/"}
+	m := config.MCPConfig{Type: config.MCPSSE, OAuth: true, URL: binding.ServerURL}
+	failure := errors.New(binding.ServerURL)
+	store := &testOAuthStore{
+		ConfigStore: config.NewTestStore(&config.Config{}),
+		records: map[oauth.MCPBinding]*oauth.Token{binding: {
+			AccessToken: "old", RefreshToken: "refresh", ExpiresAt: time.Now().Add(-time.Hour).Unix(),
+			Client: &oauth.OAuthClient{ClientID: "dynamic", TokenURL: srv.URL + "/token"},
+		}},
+		loadErr: failure, protectionErr: failure, saveErr: failure,
+	}
+	clients := NewClientSet()
+	_, _, err := clients.createHTTPTransport(t.Context(), store, "shared", m, config.IdentityResolver())
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "private")
+	store.loadErr = nil
+	tr, h, err := clients.createHTTPTransport(t.Context(), store, "shared", m, config.IdentityResolver())
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+	for _, want := range []error{mcpoauth.ErrProtection, mcpoauth.ErrSave} {
+		conn, err := tr.Connect(t.Context())
+		require.Nil(t, conn)
+		require.Error(t, err)
+		err = clients.connectionError("shared", clients.currentGen("shared"), h, err)
+		require.ErrorIs(t, err, want)
+		require.NotContains(t, err.Error(), "private")
+		require.Zero(t, store.deletes)
+		require.Zero(t, requests.Load())
+		if want == mcpoauth.ErrProtection {
+			require.Zero(t, exchanges.Load())
+			store.protectionErr = nil
+		}
+	}
+	require.Equal(t, int32(1), exchanges.Load())
+	require.Equal(t, 1, store.saves)
+}
+
+func TestMCPTransportRuntimeOAuthIsIsolated(t *testing.T) {
+	t.Parallel()
+	binding := oauth.MCPBinding{ServerURL: "http://127.0.0.1:4321/mcp", ClientID: "$(false)"}
+	m := config.MCPConfig{Type: config.MCPHttp, OAuth: true, URL: binding.ServerURL, OAuthClientID: binding.ClientID}
+	store := &testOAuthStore{
+		ConfigStore: config.NewTestStore(&config.Config{}),
+		records: map[oauth.MCPBinding]*oauth.Token{binding: {
+			AccessToken: "disk", Client: &oauth.OAuthClient{ClientID: binding.ClientID, TokenURL: binding.ServerURL},
+		}},
+	}
+	store.AddRuntimeMCP(map[string]config.MCPConfig{"shared": m})
+	clients := NewClientSet()
+	require.NoError(t, clients.InitializeSingle(t.Context(), "shared", store.ConfigStore))
+	info, ok := clients.GetState("shared")
+	require.True(t, ok)
+	require.Equal(t, StateNeedsAuth, info.State)
+	require.NoError(t, info.Error)
+	_, h, err := clients.createHTTPTransport(mcpoauth.WithInteractive(t.Context()), store, "shared", m, store.Resolver())
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+	require.Nil(t, h.Token())
+	require.NoError(t, h.ClearToken())
+	require.Zero(t, store.loads)
+	require.Zero(t, store.saves)
+	require.Zero(t, store.deletes)
+	require.Equal(t, "disk", store.records[binding].AccessToken)
+}
+
+func TestMCPTransportOnlyResolvesOAuthFieldsWhenEnabled(t *testing.T) {
+	t.Parallel()
+	for _, typ := range []config.MCPType{config.MCPHttp, config.MCPSSE} {
+		m := config.MCPConfig{
+			Type: typ, URL: "http://127.0.0.1:4321/mcp",
+			OAuthClientID: "$(false)", OAuthClientSecret: "$(false)",
+		}
+		clients := NewClientSet()
+		tr, h, err := clients.createTransport(t.Context(), nil, "shared", m, shellResolverWithPath(t, nil))
+		require.NoError(t, err)
+		require.NotNil(t, tr)
+		require.Nil(t, h)
+		m.OAuth = true
+		_, _, err = clients.createTransport(t.Context(), nil, "shared", m, shellResolverWithPath(t, nil))
+		require.ErrorContains(t, err, "oauth_client_id")
+		require.NotContains(t, err.Error(), "$(false)")
+	}
 }
 
 func TestIsOAuthInitErr(t *testing.T) {
@@ -1678,7 +1883,7 @@ func TestOAuthRoundTripper(t *testing.T) {
 		h := NewMockOAuthHandler(ctrl)
 		h.EXPECT().TokenSource(gomock.Any()).Return(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "secret-tok"}), nil)
 
-		rt := newOAuthRoundTripper(h, http.DefaultTransport)
+		rt := newOAuthRoundTripper(h, http.DefaultTransport, nil)
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
 		require.NoError(t, err)
 
@@ -1703,7 +1908,7 @@ func TestOAuthRoundTripper(t *testing.T) {
 		h := NewMockOAuthHandler(ctrl)
 		h.EXPECT().TokenSource(gomock.Any()).Return(nil, nil)
 
-		rt := newOAuthRoundTripper(h, http.DefaultTransport)
+		rt := newOAuthRoundTripper(h, http.DefaultTransport, nil)
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
 		require.NoError(t, err)
 
@@ -1711,6 +1916,22 @@ func TestOAuthRoundTripper(t *testing.T) {
 		require.NoError(t, err)
 		defer resp.Body.Close()
 		require.False(t, sawHeader, "no Authorization header should be set, got %q", gotAuth)
+	})
+
+	t.Run("SSE cannot redirect credentials to another origin", func(t *testing.T) {
+		t.Parallel()
+		original, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://127.0.0.1:1001/mcp", nil)
+		require.NoError(t, err)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1:1002/private", nil)
+		require.NoError(t, err)
+		rt := newOAuthRoundTripper(NewMockOAuthHandler(gomock.NewController(t)), nil, original.URL)
+		resp, err := rt.RoundTrip(req)
+		if resp != nil {
+			defer resp.Body.Close()
+		}
+		require.Nil(t, resp)
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "private")
 	})
 
 	t.Run("token source error aborts before the request is sent", func(t *testing.T) {
@@ -1723,7 +1944,7 @@ func TestOAuthRoundTripper(t *testing.T) {
 			t.Fatal("base transport must not be called when TokenSource errors")
 			return nil, nil
 		})
-		rt := newOAuthRoundTripper(h, base)
+		rt := newOAuthRoundTripper(h, base, nil)
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.invalid", nil)
 		require.NoError(t, err)
 
@@ -1736,7 +1957,7 @@ func TestOAuthRoundTripper(t *testing.T) {
 		require.Contains(t, err.Error(), "oauth token source")
 	})
 
-	t.Run("401 then failed Authorize returns the original response", func(t *testing.T) {
+	t.Run("401 then failed Authorize propagates the error", func(t *testing.T) {
 		t.Parallel()
 		handler, seen := countingHandler(100) // always 401
 		srv := httptest.NewServer(handler)
@@ -1745,16 +1966,18 @@ func TestOAuthRoundTripper(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		h := NewMockOAuthHandler(ctrl)
 		h.EXPECT().TokenSource(gomock.Any()).Return(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "tok"}), nil).Times(1)
-		h.EXPECT().Authorize(gomock.Any(), gomock.Any(), gomock.Any()).Return(errors.New("authorize failed"))
+		h.EXPECT().Authorize(gomock.Any(), gomock.Any(), gomock.Any()).Return(mcpoauth.ErrSave)
 
-		rt := newOAuthRoundTripper(h, http.DefaultTransport)
+		rt := newOAuthRoundTripper(h, http.DefaultTransport, nil)
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
 		require.NoError(t, err)
 
 		resp, err := rt.RoundTrip(req)
-		require.NoError(t, err, "a failed Authorize is swallowed; the original response is returned")
-		defer resp.Body.Close()
-		require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+		if resp != nil {
+			defer resp.Body.Close()
+		}
+		require.ErrorIs(t, err, mcpoauth.ErrSave)
+		require.Nil(t, resp)
 		require.Equal(t, 1, *seen, "no retry should be attempted when Authorize fails")
 	})
 
@@ -1769,7 +1992,7 @@ func TestOAuthRoundTripper(t *testing.T) {
 		h.EXPECT().TokenSource(gomock.Any()).Return(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "tok"}), nil).Times(2)
 		h.EXPECT().Authorize(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 
-		rt := newOAuthRoundTripper(h, http.DefaultTransport)
+		rt := newOAuthRoundTripper(h, http.DefaultTransport, nil)
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
 		require.NoError(t, err)
 
@@ -1932,7 +2155,7 @@ func TestMCPAuthURL_HandlerPresent(t *testing.T) {
 
 	clients := NewClientSet()
 	const name = "test-mcpauthurl-handler-present"
-	handler, err := mcpoauth.NewHandler(name, "https://example.com/mcp", nil, nil, func(*oauth.Token) {}, false, 0)
+	handler, err := mcpoauth.NewHandler(name, "https://example.com/mcp", nil, nil, mcpoauth.Persistence{}, false, 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { handler.Close() })
 	clients.authURLs.Set(name, handler)
@@ -1953,7 +2176,7 @@ func TestClearMCPData(t *testing.T) {
 	clients.allPrompts.Set(name, []*Prompt{{Name: "p"}})
 	clients.allResources.Set(name, []*Resource{{Name: "r", URI: "res://r"}})
 
-	handler, err := mcpoauth.NewHandler(name, "https://example.com/mcp", nil, nil, func(*oauth.Token) {}, false, 0)
+	handler, err := mcpoauth.NewHandler(name, "https://example.com/mcp", nil, nil, mcpoauth.Persistence{}, false, 0)
 	require.NoError(t, err)
 	clients.authURLs.Set(name, handler)
 

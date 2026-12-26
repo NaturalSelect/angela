@@ -67,8 +67,7 @@ WHERE m.session_id = sqlc.arg(session_id)
 ORDER BY m.rowid ASC;
 
 -- name: ListTranslationPage :many
-SELECT m.id, m.role, m.is_summary_message,
-       CASE WHEN m.role = 'user' THEN COALESCE(m.translation, '') ELSE '' END AS original,
+SELECT m.id, m.role, m.is_summary_message, m.translation,
        CAST(COALESCE((
            SELECT json_extract(part.value, '$.data') FROM json_each(m.parts) AS part
            WHERE json_extract(part.value, '$.type') = 'text' LIMIT 1
@@ -76,7 +75,7 @@ SELECT m.id, m.role, m.is_summary_message,
 FROM messages m
 WHERE m.session_id = sqlc.arg(session_id)
   AND m.role IN ('user', 'assistant')
-  AND (m.is_summary_message = 0 OR m.id = sqlc.arg(summary_id))
+  AND (m.id = sqlc.arg(summary_id) OR (m.is_summary_message = 0 AND m.translation <> ''))
   AND m.rowid >= COALESCE((SELECT s.rowid FROM messages s
       WHERE s.id = sqlc.arg(summary_id) AND s.session_id = sqlc.arg(session_id)), 0)
   AND m.rowid < COALESCE((SELECT b.rowid FROM messages b

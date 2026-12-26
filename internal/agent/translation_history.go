@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"html"
 	"slices"
 	"strings"
 
@@ -13,18 +14,44 @@ import (
 
 func (tr translator) render(direction translationDirection, text string) string {
 	source, target := tr.policy.WorkingLanguage, tr.policy.CommunicationLanguage
-	speaker, purpose := "assistant", "communication"
+	speaker := "assistant"
 	if direction == toWorkingLanguage {
 		source, target = target, source
-		speaker, purpose = "user", "working"
+		speaker = "user"
 	}
-	return fmt.Sprintf("Speaker: %s\nSource language: %s\nTarget language: %s (%s language)\n\n<input>\n%s\n</input>", speaker, source, target, purpose, text)
+	// NOTE: Split CDATA terminators so Markdown and code stay literal.
+	text = strings.ReplaceAll(text, "]]>", "]]]]><![CDATA[>")
+	return fmt.Sprintf(`<request speaker="%s" source="%s" target="%s">
+<input><![CDATA[%s]]></input>
+</request>`, speaker, html.EscapeString(source), html.EscapeString(target), text)
 }
 
-type translationBoundary struct {
-	summaryID string
-	window    int64
-	droppedID string
+type translationTurn struct {
+	id       string
+	messages [2]fantasy.Message
+}
+
+func (tr translator) replayTurn(msg message.Message) (translationTurn, bool) {
+	// NOTE: Storage always puts the working language in the text part.
+	source, target := msg.Content().Text, msg.Translation
+	if strings.TrimSpace(source) == "" || strings.TrimSpace(target) == "" {
+		return translationTurn{}, false
+	}
+	direction := toCommunicationLanguage
+	if msg.Role != message.Assistant {
+		if !IsTranslatablePrompt(msg) {
+			return translationTurn{}, false
+		}
+		source, target = target, source
+		direction = toWorkingLanguage
+	}
+	return translationTurn{id: msg.ID, messages: [2]fantasy.Message{
+		fantasy.NewUserMessage(tr.render(direction, source)),
+		{
+			Role:    fantasy.MessageRoleAssistant,
+			Content: []fantasy.MessagePart{fantasy.TextPart{Text: translationTagOpen + target + translationTagClose}},
+		},
+	}}, true
 }
 
 func (tr translator) loadHistory(ctx context.Context, req translationRequest, window, reserved int64) ([]fantasy.Message, error) {
@@ -35,10 +62,7 @@ func (tr translator) loadHistory(ctx context.Context, req translationRequest, wi
 	if err != nil {
 		return nil, err
 	}
-	if window <= 0 {
-		window = 32000
-	}
-	budget := min(window/2, window-reserved)
+	budget := window - reserved
 	if budget <= 0 {
 		if req.before != "" {
 			// NOTE: A zero limit still checks for undo.
@@ -46,17 +70,12 @@ func (tr translator) loadHistory(ctx context.Context, req translationRequest, wi
 		}
 		return nil, err
 	}
-	var stop string
-	if cached, ok := tr.boundaries.Load(sess.ID); ok {
-		boundary := cached.(translationBoundary)
-		if boundary.window == window && boundary.summaryID == sess.SummaryMessageID {
-			stop = boundary.droppedID
-		}
-	}
 
+	previous := tr.jobs.summary(sess.ID)
+	boundary := translationBoundary{ownerSummaryID: sess.SummaryMessageID, window: window, policy: tr.policy}
 	const pageSize = 32
-	var history []fantasy.Message
-	var ids []string
+	var turns []translationTurn
+	var prefix []fantasy.Message
 	var total int64
 	before := req.before
 pages:
@@ -66,56 +85,53 @@ pages:
 			return nil, err
 		}
 		for _, msg := range page {
-			if msg.ID == stop {
+			// NOTE: Undo or an older request can exclude the summary's last turn.
+			var summary string
+			switch {
+			case previous != nil && previous.boundary == boundary && msg.ID == previous.throughID:
+				summary = previous.text
+			case msg.IsSummaryMessage:
+				summary = msg.Content().Text
+			}
+			if summary != "" {
+				background := fantasy.NewUserMessage("<context>\n" + html.EscapeString(summary) + "\n</context>")
+				if n := estimateMessageTokens([]fantasy.Message{background}); total+n <= budget {
+					prefix = append(prefix, background)
+					total += n
+				}
 				break pages
 			}
-			block := tr.renderMessage(msg)
-			if block == "" {
+			turn, ok := tr.replayTurn(msg)
+			if !ok {
 				continue
 			}
-			ids = append(ids, msg.ID)
-			history = append(history, fantasy.NewUserMessage(block))
-			total += estimateMessageTokens(history[len(history)-1:])
-			if total > budget {
+			n := estimateMessageTokens(turn.messages[:])
+			if total+n > budget {
 				break pages
 			}
+			turns = append(turns, turn)
+			total += n
 		}
 		if len(page) < pageSize {
 			break
 		}
 		before = page[len(page)-1].ID
 	}
-	if total > budget && budget < window/2 {
-		// NOTE: A large request must not evict the next request's prefix.
-		history = history[:len(history)-1]
-	} else if total > budget {
-		// NOTE: Drop a chunk so appends keep the same cached prefix.
-		var dropped int64
-		for len(history) > 0 && dropped < max(1, window/4) {
-			last := len(history) - 1
-			dropped += estimateMessageTokens(history[last:])
-			history[last] = fantasy.Message{}
-			history = history[:last]
+	slices.Reverse(turns)
+	history := make([]fantasy.Message, 0, len(prefix)+2*len(turns))
+	history = append(history, prefix...)
+	// NOTE: One unusually large request should not evict the shared prefix.
+	compact := total >= max(window/2, budget*3/4)
+	prefixTokens := estimateMessageTokens(prefix)
+	for i, turn := range turns {
+		history = append(history, turn.messages[:]...)
+		if compact && i < len(turns)-1 {
+			prefixTokens += estimateMessageTokens(turn.messages[:])
+			if prefixTokens >= total/2 {
+				tr.compactHistory(sess.ID, previous, boundary, turn.id, history)
+				compact = false
+			}
 		}
-		tr.boundaries.Store(sess.ID, translationBoundary{sess.SummaryMessageID, window, ids[len(history)]})
 	}
-	slices.Reverse(history)
 	return history, nil
-}
-
-func (tr translator) renderMessage(msg message.Message) string {
-	text := msg.TypedText()
-	if strings.TrimSpace(text) == "" {
-		return ""
-	}
-	switch {
-	case msg.IsSummaryMessage:
-		return "<context>\n" + text + "\n</context>"
-	case msg.Role == message.Assistant:
-		return tr.render(toCommunicationLanguage, text)
-	case IsTranslatablePrompt(msg):
-		return tr.render(toWorkingLanguage, text)
-	default:
-		return ""
-	}
 }

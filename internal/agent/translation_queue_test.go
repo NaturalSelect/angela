@@ -5,11 +5,13 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/config"
 )
 
 func TestReplyTranslationsRunsJobsInOrder(t *testing.T) {
 	t.Parallel()
-	var queue replyTranslations
+	var queue translationJobs
 	var got []int
 	for _, n := range []int{1, 2, 3} {
 		queue.enqueue(t.Context(), "session", "reply", func(context.Context) string {
@@ -61,9 +63,32 @@ func TestCancelAllDrainsTranslationsAndRejectsNewJobs(t *testing.T) {
 	require.Empty(t, c.translations.snapshot(id))
 }
 
+func TestTranslationShutdownCancelsBackgroundCompaction(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	tr, _ := c.newTranslator()
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	tr.modelFor = func(ctx context.Context, _ string, _ config.TranslationPolicy) (translationCall, error) {
+		close(started)
+		<-ctx.Done()
+		close(stopped)
+		return translationCall{}, ctx.Err()
+	}
+	tr.compactHistory(id, nil, translationBoundary{}, "last", nil)
+	awaitScheduling(t, started)
+	c.CancelAll()
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("shutdown did not drain the translation compaction")
+	}
+	require.Nil(t, tr.jobs.summary(id))
+}
+
 func TestTranslationShutdownHonorsDrainDeadline(t *testing.T) {
 	t.Parallel()
-	var queue replyTranslations
+	var queue translationJobs
 	started := make(chan struct{})
 	release := make(chan struct{})
 	queue.enqueue(t.Context(), "session", "reply", func(context.Context) string {
@@ -82,7 +107,7 @@ func TestTranslationShutdownHonorsDrainDeadline(t *testing.T) {
 
 func TestReplyTranslationsWaitIsScopedToSession(t *testing.T) {
 	t.Parallel()
-	var queue replyTranslations
+	var queue translationJobs
 	done := make(chan struct{})
 	queue.enqueue(t.Context(), "other", "reply", func(context.Context) string {
 		<-done

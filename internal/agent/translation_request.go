@@ -18,7 +18,14 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 )
 
-const translationTimeout = time.Minute
+const (
+	translationTimeout           = time.Minute
+	defaultTranslationWindow     = 32_000
+	translationTagOpen           = "<translation>"
+	translationTagClose          = "</translation>"
+	translationFormatInstruction = "\n\nReturn exactly one " + translationTagOpen + "..." + translationTagClose +
+		" block with nothing before or after it. Inside the tags, write only the translation of <input> as raw Markdown. Do not copy the request attributes, context, or CDATA markers."
+)
 
 type translationCall struct {
 	model         Model
@@ -33,28 +40,46 @@ type translationCall struct {
 	modelProvider func() fantasy.LanguageModel
 }
 
+func (call translationCall) contextWindow() int64 {
+	if window := int64(call.model.CatwalkCfg.ContextWindow); window > 0 {
+		return window
+	}
+	return defaultTranslationWindow
+}
+
+func (call translationCall) promptTokens() int64 {
+	messages := []fantasy.Message{fantasy.NewSystemMessage(call.system), fantasy.NewUserMessage(call.request)}
+	return estimateMessageTokens(prependSystemPromptPrefix(messages, call.prefix)) + estimateMessageTokens(call.history)
+}
+
 func (tr translator) prepareTranslation(ctx context.Context, req translationRequest, text string, structured bool) (translationCall, error) {
 	call, err := tr.modelFor(ctx, req.sessionID, tr.policy)
 	if err != nil {
 		return translationCall{}, fmt.Errorf("failed to resolve the translate agent: %w", err)
 	}
 	call.request = tr.render(req.direction, text)
-	reserved := approxTokenCount(text)
+	window := call.contextWindow()
+	var reserved int64
 	if call.maxTokens != nil {
-		reserved = *call.maxTokens
+		window -= *call.maxTokens
+	} else {
+		reserved = approxTokenCount(text)
 	}
 	if structured {
-		call.request = "Translate each JSON array entry independently. Return a translations array in the same order.\n" + call.request
+		call.system += "\n\nTranslate each JSON array entry in <input> independently. Return a JSON object with a single translations array in the original order. Do not wrap entries in XML."
 		call.schema = schema.Generate(reflect.TypeOf(translatedFields{}))
 		encoded, err := json.Marshal(call.schema)
 		if err != nil {
 			return translationCall{}, err
 		}
 		reserved += approxTokenCount(string(encoded)) + approxTokenCount(translationSchemaName)
+	} else {
+		call.system += translationFormatInstruction
+		if call.maxTokens == nil {
+			reserved += approxTokenCount(translationTagOpen + translationTagClose)
+		}
 	}
-	messages := []fantasy.Message{fantasy.NewSystemMessage(call.system), fantasy.NewUserMessage(call.request)}
-	reserved += estimateMessageTokens(prependSystemPromptPrefix(messages, call.prefix))
-	call.history, err = tr.loadHistory(ctx, req, int64(call.model.CatwalkCfg.ContextWindow), reserved)
+	call.history, err = tr.loadHistory(ctx, req, window, reserved+call.promptTokens())
 	return call, err
 }
 
@@ -108,12 +133,7 @@ func translationOptions(provider config.ProviderConfig, model config.ProviderMod
 }
 
 func (call translationCall) prepareMessages(messages []fantasy.Message) []fantasy.Message {
-	// NOTE: Every source block is a user message, including the previous tip.
-	for i := range messages {
-		if messages[i].Role == fantasy.MessageRoleSystem || i >= len(messages)-2 {
-			messages[i].ProviderOptions = getCacheControlOptions(call.model.PromptCacheTTL)
-		}
-	}
+	applyCacheBreakpoints(messages, call.model)
 	return prependSystemPromptPrefix(messages, call.prefix)
 }
 
@@ -158,6 +178,24 @@ func (tr translator) streamTranslation(ctx context.Context, req translationReque
 	if err != nil {
 		return "", err
 	}
+	response, err := tr.streamTranslationCall(ctx, req.sessionID, call)
+	if err != nil {
+		return "", err
+	}
+	translation, ok := extractTaggedText(response, translationTagOpen, translationTagClose)
+	if !ok {
+		return "", errors.New("translation output missing " + translationTagOpen + " tags or containing an empty message")
+	}
+	// NOTE: Literal tags in the source may be part of a code sample.
+	for _, tag := range []string{translationTagOpen, translationTagClose} {
+		if strings.Count(translation, tag) > strings.Count(text, tag) {
+			return "", errors.New("translation returned extra " + tag + " tags")
+		}
+	}
+	return translation, nil
+}
+
+func (tr translator) streamTranslationCall(ctx context.Context, sessionID string, call translationCall) (string, error) {
 	translateAgent := fantasy.NewAgent(call.model.Model, fantasy.WithSystemPrompt(call.system),
 		fantasy.WithUserAgent(userAgent), fantasy.WithStreamIdleTimeout(streamIdleTimeout))
 	sampling := call.model.CatwalkCfg.Options
@@ -166,7 +204,7 @@ func (tr translator) streamTranslation(ctx context.Context, req translationReque
 		Messages:         call.history,
 		OnAuthRefresh:    call.onAuthRefresh,
 		ModelProvider:    call.modelProvider,
-		Headers:          sessionHeaders(req.sessionID),
+		Headers:          sessionHeaders(sessionID),
 		ProviderOptions:  call.options,
 		MaxOutputTokens:  call.maxTokens,
 		Temperature:      sampling.Temperature,
@@ -179,7 +217,7 @@ func (tr translator) streamTranslation(ctx context.Context, req translationReque
 		},
 	})
 	if resp != nil {
-		tr.recordTranslationUsage(ctx, req.sessionID, call.model, resp.TotalUsage, addOpenrouterCosts(nil, resp.Steps))
+		tr.recordTranslationUsage(ctx, sessionID, call.model, resp.TotalUsage, addOpenrouterCosts(nil, resp.Steps))
 	}
 	if err != nil {
 		return "", err
@@ -187,11 +225,7 @@ func (tr translator) streamTranslation(ctx context.Context, req translationReque
 	if err := checkTranslationFinish(resp.Response.FinishReason, false); err != nil {
 		return "", err
 	}
-	translation := strings.TrimSpace(ResponseText(resp))
-	if translation == "" {
-		return "", errors.New("translation returned an empty message")
-	}
-	return translation, nil
+	return ResponseText(resp), nil
 }
 
 const translationSchemaName = "translation"

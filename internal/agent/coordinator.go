@@ -262,8 +262,7 @@ type coordinator struct {
 
 	runTranslation *config.TranslationPolicy
 	// Keep reply translations in order across turns and executor changes.
-	translations          replyTranslations
-	translationBoundaries sync.Map
+	translations translationJobs
 
 	// providers keeps the providers whose Responses continuation state has
 	// to outlive a turn. The zero value is ready to use.
@@ -407,6 +406,7 @@ func (c *coordinator) forgetDeletedSessions(ctx context.Context, events <-chan p
 			}
 			if ev.Type == pubsub.DeletedEvent {
 				c.active.forget(ev.Payload.ID)
+				c.translations.forgetSummary(ev.Payload.ID)
 				c.skillTracker.ForgetSession(ev.Payload.ID)
 				c.forgetSubagentRoute(ev.Payload.ID)
 				c.background.sessionDeleted(ev.Payload.ID)
@@ -976,7 +976,7 @@ func (c *coordinator) CancelAll() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*translationWriteTimeout)
 	defer cancel()
 	if err := c.translations.shutdown(ctx); err != nil {
-		slog.Warn("Timed out draining reply translations", "error", err)
+		slog.Warn("Timed out draining translation jobs", "error", err)
 	}
 }
 

@@ -1761,18 +1761,22 @@ func (a *sessionAgent) runQueued(ctx context.Context, call SessionAgentCall, cur
 }
 
 func extractSummaryTag(text string) (string, bool) {
-	_, body, ok := strings.Cut(text, summaryTagOpen)
+	return extractTaggedText(text, summaryTagOpen, summaryTagClose)
+}
+
+func extractTaggedText(text, openTag, closeTag string) (string, bool) {
+	_, body, ok := strings.Cut(text, openTag)
 	if !ok {
 		return "", false
 	}
 
 	// NOTE: The body may quote either tag without its counterpart.
-	end := strings.LastIndex(body, summaryTagClose)
+	end := strings.LastIndex(body, closeTag)
 	if end < 0 {
 		return "", false
 	}
-	summary := strings.TrimSpace(body[:end])
-	return summary, summary != ""
+	body = strings.TrimSpace(body[:end])
+	return body, body != ""
 }
 
 // finalizeTruncatedToolCalls closes out any tool call whose input was

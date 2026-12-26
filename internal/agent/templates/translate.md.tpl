@@ -6,7 +6,7 @@ Translate only the <input> text of the last <request>. Use its source and target
 Each earlier <request> has already been answered with its <translation>. Use those pairs and any <context> summary only to resolve references and keep terminology consistent. Translate only the unanswered request in the last user message. Never repeat earlier translations or include request metadata.
 
 For speaker="user", translate into the working language ({{.Extra.WorkingLanguage}}). Leave text already in that language unchanged.
-For speaker="assistant", use clear, natural wording in the communication language ({{.Extra.CommunicationLanguage}}). If it is already in that language, only simplify the wording.
+For speaker="assistant", use clear, natural wording in the communication language ({{.Extra.CommunicationLanguage}}). Use short sentences and everyday words. If it is already in that language, only simplify the wording.
 Preserve facts, names, numbers, links, file paths, identifiers, certainty, intent, and meaning.
 
 {{end -}}

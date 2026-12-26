@@ -126,6 +126,50 @@ func TestReloadFromDisk_RemovedFunnelEnv(t *testing.T) {
 	require.Equal(t, "trusted", os.Getenv("TS_CLIENT_ID"))
 }
 
+func TestReloadFromDisk_UnresolvableFunnelEnv(t *testing.T) {
+	workDir, dataDir := isolateReloadEnv(t)
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	t.Setenv("TS_AUDIENCE", "")
+	require.NoError(t, os.Unsetenv("TS_AUDIENCE"))
+	t.Setenv("FUNNEL_TEST_COPY", "")
+	t.Setenv("FUNNEL_TEST_OTHER", "")
+	startup, first := os.Getenv("XDG_DATA_HOME"), t.TempDir()
+	t.Setenv("FUNNEL_TEST_DIR", first)
+	globalDir := os.Getenv("ANGELA_GLOBAL_CONFIG")
+	const valid = `{"env":{
+		"XDG_DATA_HOME":"$FUNNEL_TEST_DIR", "TS_AUDIENCE":"global", "FUNNEL_TEST_OTHER":"keep"
+	}}`
+	writeJSONConfig(t, globalDir, valid)
+	writeJSONConfig(t, workDir, `{"providers":{"local":{
+		"base_url":"http://localhost", "models":[{"id":"test"}],
+		"extra_headers":{"X-Dir":"$XDG_DATA_HOME"}
+	}}}`)
+	writeJSONConfig(t, dataDir, `{"env":{
+		"XDG_DATA_HOME":"/workspace", "TS_AUDIENCE":"workspace", "FUNNEL_TEST_DIR":"/workspace",
+		"FUNNEL_TEST_COPY":"${XDG_DATA_HOME}:${TS_AUDIENCE-unset}"
+	}}`)
+	store, err := config.Load(workDir, dataDir, false)
+	require.NoError(t, err)
+	require.Equal(t, first, os.Getenv("XDG_DATA_HOME"))
+	require.Equal(t, "global", os.Getenv("TS_AUDIENCE"))
+
+	writeJSONConfig(t, globalDir, `{"env":{"XDG_DATA_HOME":"$", "TS_AUDIENCE":"$", "FUNNEL_TEST_OTHER":"$"}}`)
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.Equal(t, startup, os.Getenv("XDG_DATA_HOME"))
+	_, present := os.LookupEnv("TS_AUDIENCE")
+	require.False(t, present)
+	require.Equal(t, "keep", os.Getenv("FUNNEL_TEST_OTHER"))
+	require.Equal(t, startup+":unset", os.Getenv("FUNNEL_TEST_COPY"))
+	provider, ok := store.Config().Providers.Get("local")
+	require.True(t, ok)
+	require.Equal(t, startup, provider.ExtraHeaders["X-Dir"])
+
+	writeJSONConfig(t, globalDir, valid)
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.Equal(t, first, os.Getenv("XDG_DATA_HOME"))
+	require.Equal(t, first+":global", os.Getenv("FUNNEL_TEST_COPY"))
+}
+
 func TestLoad_RemoteAuthKeyUsesStartupEnvironment(t *testing.T) {
 	workDir, dataDir := isolateReloadEnv(t)
 	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")

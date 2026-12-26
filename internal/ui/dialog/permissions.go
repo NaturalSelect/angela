@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/filepathext"
 	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
@@ -914,7 +916,8 @@ func (p *Permissions) renderBashContent(width int) string {
 		return ""
 	}
 
-	cmd := common.StripBashDisplayPrefix(params.Command, p.workingDir.WorkingDir())
+	dir := filepathext.SmartJoin(p.workingDir.WorkingDir(), cmp.Or(params.WorkingDir, p.permission.Path))
+	cmd := common.StripBashDisplayPrefix(params.Command, dir)
 	// Chroma resets the style after every token; without an explicit
 	// background each reset also clears renderContentPanel's fill, so the
 	// panel's own background must be threaded through here too (as

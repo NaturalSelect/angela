@@ -522,6 +522,42 @@ func TestSetTranslationSerializesWithFlushAndUpdate(t *testing.T) {
 	require.Equal(t, "你好", stored.Translation)
 }
 
+func TestTimerFlushReschedulesUpdatesDuringWrite(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	write := &slowUpdateQuerier{started: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(write.release) })
+	defer release()
+	svc, id := newTestService(t, WithDebounce(5*time.Millisecond), func(s *service) {
+		write.Querier = s.q
+		s.q = write
+	})
+	msg, err := svc.Create(ctx, id, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+	events := svc.Subscribe(ctx)
+	msg.AppendContent("first")
+	require.NoError(t, svc.Update(ctx, msg))
+	select {
+	case <-write.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timer did not start the write")
+	}
+	msg.AppendContent(" second")
+	require.NoError(t, svc.Update(ctx, msg))
+	release()
+	for _, want := range []string{"first", "first second"} {
+		select {
+		case event := <-events:
+			require.Equal(t, want, event.Payload.Content().Text)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timer did not publish %q", want)
+		}
+	}
+	stored, err := svc.Get(ctx, msg.ID)
+	require.NoError(t, err)
+	require.Equal(t, "first second", stored.Content().Text)
+}
+
 func TestUpdate_DebouncesTextDeltas(t *testing.T) {
 	t.Parallel()
 

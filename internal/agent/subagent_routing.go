@@ -435,20 +435,20 @@ func (c *coordinator) beginCostWindow(ctx context.Context, id string) error {
 	return nil
 }
 
-func (c *coordinator) endCostWindow(ctx context.Context, id string) (float64, error) {
+func (c *coordinator) endCostWindow(ctx context.Context, id string) (delta float64, parentID string, err error) {
 	c.billingMu.Lock()
 	defer c.billingMu.Unlock()
 	window := c.billing[id]
 	window.turns--
 	if window.turns > 0 {
-		return 0, nil
+		return 0, "", nil
 	}
 	delete(c.billing, id)
 	sess, err := c.sessions.Get(ctx, id)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	return sess.TurnCost() - window.baseline, nil
+	return sess.TurnCost() - window.baseline, sess.ParentSessionID, nil
 }
 
 func (c *coordinator) rollingUpCost(ctx context.Context, sessionID string, turn func() (*fantasy.AgentResult, error)) func() (*fantasy.AgentResult, error) {
@@ -473,7 +473,7 @@ func (c *coordinator) trackCost(ctx context.Context, sessionID, waitingParent st
 }
 
 func (c *coordinator) updateParentSessionCost(ctx context.Context, sessionID, waitingParent string) error {
-	delta, err := c.endCostWindow(ctx, sessionID)
+	delta, parentID, err := c.endCostWindow(ctx, sessionID)
 	if err != nil {
 		return fmt.Errorf("get child session: %w", err)
 	}
@@ -483,25 +483,28 @@ func (c *coordinator) updateParentSessionCost(ctx context.Context, sessionID, wa
 	if waitingParent != "" {
 		return c.sessions.AddCost(ctx, waitingParent, delta)
 	}
-	return c.addCostToAncestors(ctx, sessionID, delta)
+	return c.rollUpCost(ctx, parentID, delta)
 }
 
 // NOTE: Adding a charge and choosing its owner must not straddle a snapshot.
-func (c *coordinator) addCostToAncestors(ctx context.Context, sessionID string, delta float64) error {
+func (c *coordinator) rollUpCost(ctx context.Context, sessionID string, delta float64) error {
+	if sessionID == "" {
+		return nil
+	}
 	c.billingMu.Lock()
 	defer c.billingMu.Unlock()
 	for {
+		if err := c.sessions.AddCost(ctx, sessionID, delta); err != nil {
+			return fmt.Errorf("add cost to parent session %q: %w", sessionID, err)
+		}
+		if c.billing[sessionID] != nil {
+			return nil
+		}
 		sess, err := c.sessions.Get(ctx, sessionID)
 		if err != nil {
 			return fmt.Errorf("get session %q: %w", sessionID, err)
 		}
 		if sess.ParentSessionID == "" {
-			return nil
-		}
-		if err := c.sessions.AddCost(ctx, sess.ParentSessionID, delta); err != nil {
-			return fmt.Errorf("add cost to parent session %q: %w", sess.ParentSessionID, err)
-		}
-		if c.billing[sess.ParentSessionID] != nil {
 			return nil
 		}
 		sessionID = sess.ParentSessionID

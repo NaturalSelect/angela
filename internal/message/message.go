@@ -627,6 +627,9 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 			p.dirty = true
 		} else {
 			s.recordFlushLocked(p, snap)
+			if p.dirty && !syncCaller {
+				s.scheduleFlushLocked(id, p)
+			}
 		}
 		// If a delta arrived during the SQL write and we are a sync
 		// caller, the user expects that delta to land too.

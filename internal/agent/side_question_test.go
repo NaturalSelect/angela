@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -9,9 +11,10 @@ import (
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
-	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+
+	"github.com/NaturalSelect/angela/internal/config"
 )
 
 // sideQuestionAgent builds the agent a side question runs on. Like a real
@@ -23,6 +26,44 @@ func sideQuestionAgent(model fantasy.LanguageModel, tools ...fantasy.AgentTool) 
 		FormalTools:  tools,
 		ActualTools:  tools,
 		SystemPrompt: "side",
+	}
+}
+
+func TestSideQuestionBillsUsageWithoutChangingContext(t *testing.T) {
+	t.Parallel()
+	for _, finish := range []string{"stop", "length"} {
+		t.Run(finish, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			c := newModelPrefTestCoordinator(t, nil)
+			priceMockModels(t, c)
+			parent, child := exploreChild(t, c)
+			createUserPrompt(t, c, child, "hello")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeCompletionWithUsage(w, "answer", 10, 5, finish)
+			}))
+			defer server.Close()
+			setMockProviderBaseURL(t, c, server.URL)
+			exchange, err := c.AskSideQuestion(ctx, child, "what now?")
+			if finish == "length" {
+				require.ErrorIs(t, err, ErrOutputTruncated)
+				require.Empty(t, exchange.Answer.Working)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, "answer", exchange.Answer.Working)
+			}
+			for _, id := range []string{child, parent} {
+				sess, err := c.sessions.Get(ctx, id)
+				require.NoError(t, err)
+				require.InDelta(t, 0.015, sess.Cost, 1e-9)
+				require.Zero(t, sess.PromptTokens)
+				require.Zero(t, sess.CompletionTokens)
+				if id == child {
+					require.EqualValues(t, 10, sess.UncachedInputTokens)
+					require.EqualValues(t, 5, sess.GenOutputTokens)
+				}
+			}
+		})
 	}
 }
 
@@ -39,8 +80,19 @@ func TestSideQuestion_DoesNotPersist(t *testing.T) {
 	require.NoError(t, err)
 
 	sideModel := newMockLanguageModel(t)
-	sideModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
-		Return(streamOf([]string{"the answer"}, fantasy.FinishReasonStop), nil)
+	stream := fantasy.StreamResponse(func(yield func(fantasy.StreamPart) bool) {
+		for _, part := range []fantasy.StreamPart{
+			{Type: fantasy.StreamPartTypeTextStart, ID: "a"},
+			{Type: fantasy.StreamPartTypeTextDelta, ID: "a", Delta: "the "},
+			{Type: fantasy.StreamPartTypeTextEnd, ID: "a"},
+		} {
+			if !yield(part) {
+				return
+			}
+		}
+		streamOf([]string{"answer"}, fantasy.FinishReasonStop)(yield)
+	})
+	sideModel.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(stream, nil)
 
 	answer, err := sa.SideQuestion(t.Context(), sessID, "what did we just talk about?", sideQuestionAgent(sideModel), nil)
 	require.NoError(t, err)

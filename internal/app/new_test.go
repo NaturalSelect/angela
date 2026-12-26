@@ -20,6 +20,8 @@ import (
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/openaicompat"
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/config"
@@ -31,7 +33,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/update"
-	"github.com/stretchr/testify/require"
 )
 
 // mustConnectTestDB opens a real, migrated SQLite database in dataDir for
@@ -432,9 +433,11 @@ func TestFinalResponseText(t *testing.T) {
 
 	t.Run("text of the final response", func(t *testing.T) {
 		t.Parallel()
-		got, err := finalResponseText(result("done"), nil)
+		run := result("\nfirst ")
+		run.Response.Content = append(run.Response.Content, fantasy.ReasoningContent{Text: "private"}, &fantasy.TextContent{Text: "second\n"})
+		got, err := finalResponseText(run, nil)
 		require.NoError(t, err)
-		require.Equal(t, "done", got)
+		require.Equal(t, "\nfirst second\n", got)
 	})
 
 	t.Run("a response without text is an empty result, not an error", func(t *testing.T) {

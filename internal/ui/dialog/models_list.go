@@ -6,9 +6,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/sahilm/fuzzy"
+
 	"github.com/NaturalSelect/angela/internal/ui/list"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
-	"github.com/sahilm/fuzzy"
 )
 
 // ModelsList is a list specifically for model items and groups.
@@ -110,17 +111,15 @@ func (f *ModelsList) SetSelected(index int) {
 	}
 }
 
-// SetSelectedItem sets the selected item in the list by item ID.
+// NOTE: Keep the fallback selection if the model is no longer visible.
 func (f *ModelsList) SetSelectedItem(itemID string) {
 	if itemID == "" {
 		return
 	}
 
-	// Walk the selectable model items using the same helpers that
-	// keyboard navigation uses, so we stay in sync with the flat
-	// list layout.
-	for ok := f.SelectFirst(); ok; ok = f.SelectNext() {
-		if mi, is := f.SelectedItem().(*ModelItem); is && mi.ID() == itemID {
+	for i := range f.List.Len() {
+		if item, ok := f.ItemAt(i).(*ModelItem); ok && item.ID() == itemID {
+			f.List.SetSelected(i)
 			return
 		}
 	}

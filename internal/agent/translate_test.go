@@ -175,13 +175,13 @@ func TestTranslatorFreezesLanguagesButNotMasking(t *testing.T) {
 	tr, enabled := c.newTranslator()
 	require.True(t, enabled)
 	req := translationRequest{sessionID: id, direction: toCommunicationLanguage}
-	first, err := tr.prepareTranslation(t.Context(), req, "Hello")
+	first, err := tr.prepareTranslation(t.Context(), req, "Hello", false)
 	require.NoError(t, err)
 	require.False(t, first.model.dataMasking)
 
 	c.cfg.Config().Options.Translation.CommunicationLanguage = "French"
 	c.cfg.SetDataMaskingMode(config.MaskingOn)
-	second, err := tr.prepareTranslation(t.Context(), req, "Hello")
+	second, err := tr.prepareTranslation(t.Context(), req, "Hello", false)
 	require.NoError(t, err)
 	require.True(t, second.model.dataMasking)
 	require.Contains(t, second.request, "Target language: Chinese")
@@ -823,7 +823,7 @@ func TestTranslationSideQuestionNotStored(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, msgs, 1)
 		tr, _ := c.newTranslator()
-		history, err := tr.loadHistory(t.Context(), translationRequest{sessionID: id}, 0)
+		history, err := tr.loadHistory(t.Context(), translationRequest{sessionID: id}, 0, 0)
 		require.NoError(t, err)
 		require.Equal(t, []fantasy.Message{fantasy.NewUserMessage(tr.render(toWorkingLanguage, "背景"))}, history)
 	}

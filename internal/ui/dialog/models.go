@@ -238,9 +238,14 @@ func (m *Models) loadCatalogCmd() tea.Cmd {
 // returns the command that records any recent-model entries that no
 // longer resolve, or nil when every entry still does.
 func (m *Models) SetProviders(providers []catwalk.Provider) tea.Cmd {
+	// NOTE: The user may have navigated while the catalog was in flight.
+	selected, _ := m.list.SelectedItem().(*ModelItem)
 	m.providers = providers
 	m.catalogLoaded = true
 	m.setProviderItems()
+	if selected != nil {
+		m.list.SetSelectedItem(selected.ID())
+	}
 	return m.pruneRecentsCmd()
 }
 
@@ -636,7 +641,8 @@ func (m *Models) setProviderItems() {
 	m.syncCustomItem(m.input.Value())
 	m.list.ScrollToTop()
 	m.scrollPending = true
-	if m.input.Value() != "" {
+	// NOTE: A missing current model may still arrive with the catalog.
+	if m.list.query != "" || (m.catalogLoaded && selectedItemID == "") {
 		m.list.SelectFirst()
 	} else {
 		m.list.SetSelectedItem(selectedItemID)

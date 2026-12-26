@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"charm.land/fantasy"
 
@@ -151,7 +152,7 @@ func (c *coordinator) executeSubAgent(ctx context.Context, sess session.Session,
 		return subAgentOutcome{Failure: fmt.Sprintf("Failed to generate response: %s", err), Err: err}
 	}
 
-	output := subAgentOutput(result)
+	output := ResponseText(result)
 	if OutputTruncated(result) {
 		return subAgentOutcome{Failure: subAgentTruncatedNotice(output)}
 	}
@@ -182,10 +183,16 @@ func subAgentTruncatedNotice(partial string) string {
 	return notice + " Partial output follows.\n\n" + partial
 }
 
-// subAgentOutput extracts the final text answer from a sub-agent run.
-func subAgentOutput(result *fantasy.AgentResult) string {
+// NOTE: Fantasy's Content.Text returns only the first text block.
+func ResponseText(result *fantasy.AgentResult) string {
 	if result == nil {
 		return ""
 	}
-	return result.Response.Content.Text()
+	var text strings.Builder
+	for _, part := range result.Response.Content {
+		if block, ok := fantasy.AsContentType[fantasy.TextContent](part); ok {
+			text.WriteString(block.Text)
+		}
+	}
+	return text.String()
 }

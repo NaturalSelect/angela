@@ -112,6 +112,10 @@ func TestJSONStream(t *testing.T) {
 		fmt.Fprintf(&escaped, `\u%04x`, c)
 	}
 	text := fmt.Sprintf(`{"%s":["%s",{"nested":"%s"},"a\"%s",9007199254740993],"other":"%s"}`, token, token, escaped.String(), token, placeholder())
+	encoded, err := json.Marshal(value)
+	require.NoError(t, err)
+	deep := strings.Repeat("[", maxJSONDepth+1) + `{"` + token + `":"` + escaped.String() + `", "n":9007199254740993}` + strings.Repeat("]", maxJSONDepth+1)
+	require.Equal(t, strings.Replace(deep, `"`+escaped.String()+`"`, string(encoded), 1), m.RestoreJSON(deep))
 	want := m.RestoreJSON(text)
 	for i := 0; i <= len(text); i++ {
 		var stream JSONStream

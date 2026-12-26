@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -24,7 +26,7 @@ func storedHistory(t *testing.T, tr translator, msgs []message.Message, window i
 		})
 		require.NoError(t, err)
 	}
-	history, err := stored.loadHistory(t.Context(), translationRequest{sessionID: id}, window)
+	history, err := stored.loadHistory(t.Context(), translationRequest{sessionID: id}, window, 0)
 	require.NoError(t, err)
 	return history
 }
@@ -76,6 +78,44 @@ func TestTranslationHistoryBoundsSourceBlocks(t *testing.T) {
 	require.Equal(t, []fantasy.Message{fantasy.NewUserMessage(tr.render(toCommunicationLanguage, "recent"))}, storedHistory(t, tr, msgs, 512))
 }
 
+func TestTranslationReservesInputAndOutputBeforeHistory(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	tr, _ := c.newTranslator()
+	for range 20 {
+		createUserPrompt(t, c, id, "context")
+	}
+	tr.modelFor = func(context.Context, string, config.TranslationPolicy) (translationCall, error) {
+		call := translationCall{
+			system: strings.Repeat("s", 400), prefix: strings.Repeat("p", 400),
+			maxTokens: new(int64(300)),
+		}
+		call.model.CatwalkCfg.ContextWindow = 1024
+		return call, nil
+	}
+	req := translationRequest{sessionID: id}
+	text := `["` + strings.Repeat("x", 1024) + `"]`
+	for _, structured := range []bool{false, true} {
+		call, err := tr.prepareTranslation(t.Context(), req, text, structured)
+		require.NoError(t, err)
+		require.NotEmpty(t, call.history)
+		require.Contains(t, call.request, text)
+		messages := []fantasy.Message{fantasy.NewSystemMessage(call.prefix), fantasy.NewSystemMessage(call.system), fantasy.NewUserMessage(call.request)}
+		total := estimateMessageTokens(messages) + estimateMessageTokens(call.history) + *call.maxTokens
+		if structured {
+			require.Contains(t, call.request, "JSON array")
+			encoded, err := json.Marshal(call.schema)
+			require.NoError(t, err)
+			require.Contains(t, string(encoded), "translations")
+			total += approxTokenCount(string(encoded)) + approxTokenCount(translationSchemaName)
+		}
+		require.LessOrEqual(t, total, int64(1024))
+	}
+	large, err := tr.prepareTranslation(t.Context(), req, strings.Repeat("x", 2400), false)
+	require.NoError(t, err)
+	require.Empty(t, large.history)
+}
+
 func TestTranslationHistoryKeepsPrefixAfterEviction(t *testing.T) {
 	t.Parallel()
 	c, id := translationCoordinator(t)
@@ -89,12 +129,17 @@ func TestTranslationHistoryKeepsPrefixAfterEviction(t *testing.T) {
 		add(strings.Repeat("x", n+1))
 	}
 	req := translationRequest{sessionID: id}
-	first, err := tr.loadHistory(ctx, req, 4096)
+	first, err := tr.loadHistory(ctx, req, 4096, 0)
 	require.NoError(t, err)
 	require.NotEmpty(t, first)
 	require.LessOrEqual(t, estimateMessageTokens(first), int64(2048))
+	tight, err := tr.loadHistory(ctx, req, 4096, 3900)
+	require.NoError(t, err)
+	require.NotEmpty(t, tight)
+	require.LessOrEqual(t, estimateMessageTokens(tight), int64(196))
+	require.Equal(t, first[len(first)-len(tight):], tight)
 	add("next")
-	next, err := tr.loadHistory(ctx, req, 4096)
+	next, err := tr.loadHistory(ctx, req, 4096, 0)
 	require.NoError(t, err)
 	require.Len(t, next, len(first)+1)
 	require.Equal(t, first, next[:len(first)])
@@ -121,16 +166,16 @@ func TestTranslationHistoryStopsAtCurrentMessage(t *testing.T) {
 	require.NoError(t, err)
 	tr, _ := c.newTranslator()
 	req := translationRequest{sessionID: id, before: current}
-	history, err := tr.loadHistory(ctx, req, 0)
+	history, err := tr.loadHistory(ctx, req, 0, 0)
 	require.NoError(t, err)
 	require.Equal(t, []fantasy.Message{fantasy.NewUserMessage("<context>\nadopted\n</context>")}, history)
 	req.before = old
-	history, err = tr.loadHistory(ctx, req, 0)
+	history, err = tr.loadHistory(ctx, req, 0, 0)
 	require.NoError(t, err)
 	require.Empty(t, history)
 	_, err = c.messages.DeleteFrom(ctx, id, current)
 	require.NoError(t, err)
 	req.before = current
-	_, err = tr.loadHistory(ctx, req, 0)
+	_, err = tr.loadHistory(ctx, req, 0, 0)
 	require.ErrorIs(t, err, sql.ErrNoRows)
 }

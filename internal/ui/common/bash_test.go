@@ -28,6 +28,18 @@ func TestStripBashDisplayPrefix(t *testing.T) {
 			want:       "cd /tmp && ls -la",
 		},
 		{
+			name:       "a relative target is not the execution directory",
+			cmd:        "cd sub && pwd",
+			workingDir: "sub",
+			want:       "cd sub && pwd",
+		},
+		{
+			name:       "shell syntax in the directory name is not a literal argument",
+			cmd:        "cd /work && echo hi && pwd",
+			workingDir: "/work && echo hi",
+			want:       "cd /work && echo hi && pwd",
+		},
+		{
 			name:       "no cd prefix is left untouched",
 			cmd:        "ls -la",
 			workingDir: "/home/user/project",

@@ -16,6 +16,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
 
@@ -650,6 +651,38 @@ func TestRunSubAgentDoesNotFreezeTheDispatchersPicks(t *testing.T) {
 		"the tree's pick table was copied onto the child's row and will outrank its later picks")
 	require.Nil(t, stored.ActiveAgent.Think,
 		"the dispatcher's thinking flag was frozen onto the child's row")
+}
+
+type sessionReadCounter struct {
+	session.Service
+	reads map[string]int
+}
+
+func (s sessionReadCounter) Get(ctx context.Context, id string) (session.Session, error) {
+	s.reads[id]++
+	return s.Service.Get(ctx, id)
+}
+
+func TestCostWindowReusesClosingSnapshot(t *testing.T) {
+	t.Parallel()
+	c := newModelPrefTestCoordinator(t, nil)
+	parent, child := exploreChild(t, c)
+	reads := make(map[string]int)
+	c.sessions = sessionReadCounter{c.sessions, reads}
+	for _, id := range []string{parent, child} {
+		finish := c.trackCost(t.Context(), id, "")
+		require.NoError(t, c.sessions.AddCost(t.Context(), id, 0.25))
+		finish()
+		require.Equal(t, 2, reads[id])
+	}
+}
+
+func (c *coordinator) addCostToAncestors(ctx context.Context, sessionID string, delta float64) error {
+	sess, err := c.sessions.Get(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	return c.rollUpCost(ctx, sess.ParentSessionID, delta)
 }
 
 // Cost has to climb the whole chain, one level at a time. Stats count only

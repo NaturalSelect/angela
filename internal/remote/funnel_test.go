@@ -4,18 +4,28 @@ package remote
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/ipn/ipnstate"
 
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/remote/remotetest"
 )
 
 func requireFunnelNodeReleased(t *testing.T, stateDir string) {
@@ -177,41 +187,139 @@ func (l *fakeFunnelListener) Close() error {
 	return nil
 }
 
+func funnelTLS(t *testing.T, host string) (net.Listener, *http.Client) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		DNSNames:  []string{host},
+		NotBefore: time.Now().Add(-time.Minute),
+		NotAfter:  time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, pub, priv)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { ln.Close() })
+	listener := tls.NewListener(ln, &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}},
+	})
+	// NOTE: Redirect only TCP so TLS and HTTP use the public name.
+	client := &http.Client{Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: roots},
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, network, ln.Addr().String())
+		},
+	}}
+	t.Cleanup(client.CloseIdleConnections)
+	return listener, client
+}
+
 func TestFunnelEndpointLifecycle(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	listener := &fakeFunnelListener{}
-	var closed bool
+	const host = "node.example.ts.net"
+	listener, client := funnelTLS(t, host)
+	dataDir := t.TempDir()
+	stateDir := filepath.Join(dataDir, "funnel")
+	messages := make(chan any, 16)
+	c := New(func(msg any) {
+		if _, ok := msg.(Progress); !ok {
+			messages <- msg
+		}
+	}, func() string { return dataDir })
+	t.Cleanup(c.Close)
+	closed := make(chan struct{})
 	var certHost string
-	ep, err := openFunnelWith(t.Context(), stateDir, nil, func(dir string) (funnelNode, error) {
+	start := func(dir string) (funnelNode, error) {
 		require.Equal(t, filepath.Join(stateDir, "node-0"), dir)
 		return funnelNode{
 			up: func(context.Context) (*ipnstate.Status, error) {
 				return &ipnstate.Status{CertDomains: []string{"Node.Example.ts.net."}}, nil
 			},
-			certPair: func(_ context.Context, host string) ([]byte, []byte, error) {
-				certHost = host
+			certPair: func(_ context.Context, name string) ([]byte, []byte, error) {
+				certHost = name
 				return nil, nil, nil
 			},
 			listen: func() (net.Listener, error) { return listener, nil },
-			close:  func() error { closed = true; return nil },
+			close:  func() error { close(closed); return nil },
 		}, nil
-	})
+	}
+	c.openFunnel = func(ctx context.Context, dir, _ string, report func(Progress)) (endpoint, error) {
+		return openFunnelWith(ctx, dir, report, start)
+	}
+	shareCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	link, err := c.Start(shareCtx, Connection{Mode: Funnel})
 	require.NoError(t, err)
-	require.Equal(t, "wss", ep.scheme)
-	require.Equal(t, "node.example.ts.net", ep.host)
-	require.Equal(t, ep.host, certHost)
-	require.Same(t, listener, ep.listener)
-	require.False(t, listener.closed)
-	require.False(t, closed)
+	require.Equal(t, host, certHost)
+	addr, token, _ := strings.Cut(link, "#")
+	require.Equal(t, "wss://"+host+"/ws", addr)
+	key, err := base64.RawURLEncoding.DecodeString(token)
+	require.NoError(t, err)
+	require.Len(t, key, 32)
 
 	dir, unlock, err := allocateFunnelNode(stateDir)
 	require.NoError(t, err)
 	defer unlock()
 	require.Equal(t, filepath.Join(stateDir, "node-1"), dir)
-	ep.release()
-	require.True(t, listener.closed)
-	require.True(t, closed)
+
+	// NOTE: The client must outlive the share to observe the close.
+	ctx, stop := context.WithTimeout(t.Context(), ioTimeout)
+	defer stop()
+	dial := func(addr, authority, origin string) (*websocket.Conn, error) {
+		return remotetest.Dial(ctx, addr, &websocket.DialOptions{
+			HTTPClient: client, Host: authority, HTTPHeader: http.Header{"Origin": {origin}},
+		})
+	}
+	_, err = dial("wss://other.invalid/ws", "", webOrigin)
+	require.ErrorAs(t, err, new(x509.HostnameError))
+	_, err = dial(addr, listener.Addr().String(), webOrigin)
+	require.Error(t, err)
+	_, err = dial(addr, "", "https://other.invalid")
+	require.Error(t, err)
+	conn, err := dial(addr, "", webOrigin)
+	require.NoError(t, err)
+	defer conn.CloseNow()
+	require.Empty(t, messages)
+	peer, err := remotetest.Handshake(ctx, conn, key)
+	require.NoError(t, err)
+	attach := next[Attach](t, messages)
+	require.True(t, attach.First)
+	snapshot := Event{Seq: 1, Kind: "snapshot"}
+	require.True(t, c.Publish(attach.Generation, snapshot))
+	var got Event
+	require.NoError(t, json.Unmarshal(peer.Receive(t, ctx), &got))
+	require.Equal(t, snapshot, got)
+	peer.SendInput(t, ctx, []byte(`{"kind":"paste","payload":{"text":"draft"}}`))
+	delivery := next[Delivery](t, messages)
+	require.Equal(t, "draft", delivery.Input.Payload.Text)
+	require.True(t, c.Accepts(delivery))
+	select {
+	case <-closed:
+		t.Fatal("Funnel node closed while paired")
+	default:
+	}
+
+	cancel()
+	_, _, err = conn.Read(ctx)
+	require.Error(t, err)
+	require.NoError(t, ctx.Err())
+	select {
+	case <-closed:
+	case <-ctx.Done():
+		t.Fatal("cancellation did not close the Funnel node")
+	}
+	c.Close()
+	require.False(t, c.Connected(attach.Generation))
+	require.False(t, c.Accepts(delivery))
+	require.ErrorIs(t, listener.Close(), net.ErrClosed)
 	requireFunnelNodeReleased(t, stateDir)
 }
 

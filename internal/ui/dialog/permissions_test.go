@@ -9,14 +9,15 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
-	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/stretchr/testify/require"
 )
 
 func newTestPermissions(t *testing.T) *Permissions {
@@ -29,6 +30,41 @@ func newTestPermissions(t *testing.T) *Permissions {
 		ToolName:   "bash",
 	}
 	return NewPermissions(com, testWorkingDir(""), perm)
+}
+
+func TestPermissionsBashUsesExecutionDirectory(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, workingDir, command, want string
+	}{
+		{"change from subdirectory", "sub", "cd /work && pwd", "cd /work && pwd"},
+		{"resolved subdirectory", "/work/sub", "cd /work && pwd", "cd /work && pwd"},
+		{"relative cd is another change", "sub", "cd sub && pwd", "cd sub && pwd"},
+		{"already in subdirectory", "sub", "cd /work/sub && pwd", "pwd"},
+		{"already in absolute directory", "/other", "cd /other && pwd", "pwd"},
+		{"default directory", "", "cd /work && pwd", "pwd"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newTestPermissions(t)
+			p.workingDir = testWorkingDir("/work")
+			p.permission.Params = tools.BashPermissionsParams{WorkingDir: tc.workingDir, Command: tc.command}
+			require.Equal(t, tc.want, strings.TrimSpace(ansi.Strip(p.renderBashContent(100))))
+		})
+	}
+}
+
+func TestPermissionsBashShowsSameDirectoryChangeAsRemote(t *testing.T) {
+	t.Parallel()
+	p := newTestPermissions(t)
+	p.workingDir = testWorkingDir("/work")
+	p.permission.ToolName = toolnames.Bash
+	p.permission.Path = "/work/sub"
+	p.permission.Params = tools.PreviewOf(toolnames.Bash, `{"working_dir":"sub","command":"cd /work && pwd"}`, "/work").Params
+	panel, ok := RemotePanel(p)
+	require.True(t, ok)
+	require.Equal(t, "Working directory: /work/sub\nCommand:\ncd /work && pwd", panel.Text)
+	require.Contains(t, ansi.Strip(p.renderContent(100)), "cd /work && pwd")
 }
 
 func TestPermissionsWebFetchRoute(t *testing.T) {

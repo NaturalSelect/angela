@@ -31,20 +31,39 @@ func TestBashToolPending(t *testing.T) {
 func TestBashToolLabelsOriginalRequestUntilResult(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
-	call := message.ToolCall{ID: "b1", Name: toolnames.Bash, Input: `{"command":"git status"}`, Finished: true}
-	item := NewBashToolMessageItem(&sty, call, nil, false, "")
+	call := message.ToolCall{ID: "b1", Name: toolnames.Bash, Input: `{"command":"cd /work && git status"}`, Finished: true}
+	item := NewBashToolMessageItem(&sty, call, nil, false, "/work")
 	for _, status := range []ToolStatus{ToolStatusRunning, ToolStatusAwaitingPermission} {
 		item.SetStatus(status)
 		out := ansi.Strip(item.Render(100))
-		require.Contains(t, out, "Original model request: git status")
+		require.Contains(t, out, "Original model request: cd /work && git status")
 		require.NotContains(t, out, "Hook changed")
 	}
 	item.SetResult(&message.ToolResult{Metadata: `{"hook":{"input_rewrite":true}}`})
-	require.Contains(t, ansi.Strip(item.Render(100)), "Hook changed input. Original command: git status")
+	require.Contains(t, ansi.Strip(item.Render(100)), "Hook changed input. Original command: cd /work && git status")
 	item.SetResult(&message.ToolResult{})
 	out := ansi.Strip(item.Render(100))
 	require.Contains(t, out, "git status")
 	require.NotContains(t, out, "Original")
+	require.NotContains(t, out, "cd /work", "a completed, unchanged command can omit a redundant cd")
+}
+
+func TestBashToolKeepsDirectoryChange(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	call := message.ToolCall{ID: "b1", Name: toolnames.Bash, Input: `{"working_dir":"sub","command":"cd /work && pwd"}`, Finished: true}
+	item := NewBashToolMessageItem(&sty, call, nil, false, "/work")
+	for _, result := range []*message.ToolResult{
+		nil,
+		{Metadata: `{"working_directory":"/work","hook":{"input_rewrite":true}}`},
+		{Metadata: `{"working_directory":"/work/sub"}`},
+		{},
+	} {
+		item.SetResult(result)
+		remote := RemoteItem(item, 1024)
+		require.Equal(t, "cd /work && pwd", remote.Text)
+		require.Contains(t, ansi.Strip(item.Render(100)), remote.Text)
+	}
 }
 
 func TestBashMetadataReusedUntilResultChanges(t *testing.T) {

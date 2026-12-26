@@ -11,6 +11,7 @@ import (
 
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
+
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
 )
@@ -201,8 +202,8 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	// attempts a retry throws away, or the ones of a compaction that fails
 	// outright, would never reach the session cost.
 	defer func() {
-		if !billed && !usageIsZero(spentUsage) {
-			a.chargeDiscardedSummary(context.WithoutCancel(ctx), compact.Model, sessionID, spentUsage, spentCost, genDuration)
+		if !billed {
+			a.chargeOutOfContextUsage(context.WithoutCancel(ctx), compact.Model, sessionID, spentUsage, spentCost, genDuration)
 		}
 	}()
 	for attempt := 1; ; attempt++ {

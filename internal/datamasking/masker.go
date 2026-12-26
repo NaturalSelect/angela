@@ -210,8 +210,9 @@ func (m *Masker) RestoreJSON(s string) string {
 	if !strings.Contains(s, prefix) && !strings.Contains(s, `\u`) || !json.Valid([]byte(s)) {
 		return s
 	}
-	out, _ := transformJSON(s, func(_, value string) string { return m.RestoreText(value) })
-	return out
+	// NOTE: Model output can nest markers deeper than the masking limit.
+	var stream JSONStream
+	return stream.Restore(m, s) + stream.Flush()
 }
 
 const maxJSONDepth = 64

@@ -14,13 +14,17 @@ import (
 	"sync"
 	"time"
 
+	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 
 	"github.com/NaturalSelect/angela/internal/lock"
 )
 
-const funnelSupported = true
+const (
+	funnelSupported      = true
+	funnelStartupTimeout = 3 * time.Minute
+)
 
 type funnelNode struct {
 	up       func(context.Context) (*ipnstate.Status, error)
@@ -32,22 +36,32 @@ type funnelNode struct {
 func openFunnel(ctx context.Context, stateDir, authKey string, report func(Progress)) (endpoint, error) {
 	return openFunnelWith(ctx, stateDir, report, func(dir string) (funnelNode, error) {
 		srv := &tsnet.Server{
-			Dir:      dir,
-			AuthKey:  authKey,
-			Hostname: filepath.Base(dir),
-			Logf:     func(string, ...any) {},
-			UserLogf: func(format string, args ...any) { reportLogf(report, format, args...) },
+			Dir: dir,
+			// NOTE: Project env must not redirect auth via TS_CONTROL_URL.
+			ControlURL: ipn.DefaultControlURL,
+			AuthKey:    authKey,
+			Hostname:   filepath.Base(dir),
+			UserLogf:   func(string, ...any) {},
 		}
 		lc, err := srv.LocalClient()
 		if err != nil {
 			// NOTE: tsnet cleans up failed starts before Close is safe.
 			return funnelNode{}, err
 		}
-		if status, err := lc.Status(ctx); err == nil {
-			reportProgress(report, "Tailscale: "+status.BackendState, status.AuthURL)
-		}
 		return funnelNode{
-			up:       srv.Up,
+			up: func(ctx context.Context) (*ipnstate.Status, error) {
+				watch, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState)
+				if err != nil {
+					return nil, err
+				}
+				err = waitForFunnelNetwork(watch.Next, report)
+				_ = watch.Close()
+				if err != nil {
+					return nil, err
+				}
+				// NOTE: Up also resets persisted serving rules before sharing.
+				return srv.Up(ctx)
+			},
 			certPair: lc.CertPair,
 			listen:   func() (net.Listener, error) { return srv.ListenFunnel("tcp", ":443", tsnet.FunnelOnly()) },
 			close:    srv.Close,
@@ -68,6 +82,8 @@ func openFunnelWith(ctx context.Context, stateDir string, report func(Progress),
 		return endpoint{}, err
 	}
 
+	ctx, cancelStartup := context.WithTimeout(ctx, funnelStartupTimeout)
+	defer cancelStartup()
 	reportProgress(report, "Connecting to Tailscale", "")
 	node, err := start(nodeDir)
 	if err != nil {
@@ -104,6 +120,7 @@ func openFunnelWith(ctx context.Context, stateDir string, report func(Progress),
 	if err != nil {
 		return fail(err)
 	}
+	reportProgress(report, "Preparing Tailscale HTTPS certificate", "")
 	certCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	if _, _, err := node.certPair(certCtx, host); err != nil {
@@ -166,17 +183,25 @@ func funnelURL(raw string) string {
 	return raw
 }
 
-func reportLogf(report func(Progress), format string, args ...any) {
-	text := fmt.Sprintf(format, args...)
-	if report == nil || text == "" {
-		return
-	}
-	// NOTE: Ordinary status logs must not overwrite a pending sign-in link.
-	for _, field := range strings.Fields(text) {
-		field = strings.Trim(field, "()[]{}<>,.;")
-		if link := funnelURL(field); link != "" {
-			report(Progress{Text: text, URL: link})
-			return
+func waitForFunnelNetwork(next func() (ipn.Notify, error), report func(Progress)) error {
+	for {
+		n, err := next()
+		if err != nil {
+			return err
+		}
+		if n.ErrMessage != nil {
+			return errors.New(*n.ErrMessage)
+		}
+		// NOTE: NeedsLogin can precede or follow the URL, even with an auth key.
+		switch {
+		case n.State != nil && *n.State == ipn.Running:
+			return nil
+		case n.State != nil && *n.State == ipn.NeedsMachineAuth:
+			reportProgress(report, "Waiting for Tailscale device approval", "")
+		case n.BrowseToURL != nil:
+			reportProgress(report, "Sign in to Tailscale in your browser", *n.BrowseToURL)
+		case n.LoginFinished != nil || n.State != nil && *n.State == ipn.Starting:
+			reportProgress(report, "Joining the Tailscale network", "")
 		}
 	}
 }

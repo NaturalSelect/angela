@@ -140,14 +140,6 @@ func checkOAuthGitignore(path, text string) error {
 			}
 		}
 		glob, negated := strings.CutPrefix(line, "!")
-		// NOTE: Git parses classes and escapes differently. Assume
-		// ambiguous exceptions match and exclusions do not.
-		if strings.ContainsAny(glob, "[\\") {
-			if !negated {
-				continue
-			}
-			glob = "*"
-		}
 		glob = strings.TrimPrefix(glob, "/")
 		for {
 			dir, rest, ok := strings.Cut(glob, "/")
@@ -155,6 +147,14 @@ func checkOAuthGitignore(path, text string) error {
 				break
 			}
 			glob = rest
+		}
+		// NOTE: Git parses classes and escapes differently. Fail closed
+		// unless the literal parts rule out both credential filenames.
+		if i := strings.IndexAny(glob, "[\\"); i >= 0 {
+			if !negated || strings.Contains(glob[:i], "/") || !mayMatchOAuthFilename(glob) {
+				continue
+			}
+			glob = "*"
 		}
 		if strings.Contains(glob, "/") || glob == "" || strings.HasPrefix(glob, "!") {
 			continue
@@ -197,6 +197,17 @@ func checkOAuthGitignore(path, text string) error {
 		return fmt.Errorf("OAuth temporary files are not protected: add /.oauth.json.*.tmp to %s and remove any matching negation (!)", path)
 	}
 	return nil
+}
+
+// NOTE: A slash inside a character class need not denote a directory.
+func mayMatchOAuthFilename(glob string) bool {
+	const prefix = ".oauth.json."
+	if i := strings.IndexAny(glob, "*?[\\"); i >= 0 && !strings.HasPrefix(prefix, glob[:min(i, len(prefix))]) {
+		return false
+	}
+	glob = strings.TrimRight(glob, " ")
+	suffix := glob[strings.LastIndexAny(glob, "*?[]\\")+1:]
+	return strings.HasSuffix(".oauth.json", suffix) || strings.HasSuffix(".tmp", suffix) || strings.HasSuffix(suffix, ".tmp")
 }
 
 // NOTE: Check every uint64 suffix class so exceptions like !*.42.tmp count.

@@ -800,7 +800,8 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       await expect(page.getByRole('button', { name: '4 tools' })).toHaveAttribute('aria-expanded', 'true')
       for (const id of ['preview', 'running']) {
         const preview = page.locator(`[data-id="${id}"]`)
-        await expect(preview).toContainText('Original model request:')
+        await expect(preview.locator('code')).toHaveText(id === 'preview' ? 'git status' : 'git diff')
+        await expect(preview).not.toContainText('Original model request:')
         await expect(preview).not.toContainText('A hook changed')
       }
       await expect(page.locator('[data-id="shell"]')).not.toContainText('Original model request:')

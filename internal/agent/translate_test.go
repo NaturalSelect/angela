@@ -207,7 +207,10 @@ func TestTranslationPromptWorkspaceOnlyForCustomTemplate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "context.txt")
 	require.NoError(t, os.WriteFile(path, []byte("project words"), 0o600))
 	agent.ContextPaths = []string{path}
-	agent.Prompt = `{{.Extra.WorkingLanguage}}: {{range .ContextFiles}}{{.Content}}{{end}}`
+	agent.Prompt = config.AgentPrompt{
+		Action:  config.PromptReplace,
+		Content: `{{.Extra.WorkingLanguage}}: {{range .ContextFiles}}{{.Content}}{{end}}`,
+	}
 	cfg.Agents[agent.ID] = agent
 	call, err := c.translationModel(t.Context(), id, c.cfg.TranslationPolicy())
 	require.NoError(t, err)
@@ -217,6 +220,13 @@ func TestTranslationPromptWorkspaceOnlyForCustomTemplate(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, call.system, "English: project words")
 	require.Contains(t, call.system, "<translation>...</translation>")
+
+	agent.Prompt.Action = config.PromptAppend
+	cfg.Agents[agent.ID] = agent
+	call, err = c.translationModel(t.Context(), id, c.cfg.TranslationPolicy())
+	require.NoError(t, err)
+	require.Contains(t, call.system, "Translate only the <input>")
+	require.True(t, strings.HasSuffix(call.system, "\n\nEnglish: project words"))
 }
 
 func TestDispatchVisibleTranslator(t *testing.T) {

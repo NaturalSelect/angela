@@ -997,10 +997,7 @@ type Agent struct {
 	// default applies.
 	MaxTokens *int64 `json:"max_tokens,omitempty" jsonschema:"description=Cap on the agent's output tokens; zero means the model default"`
 
-	// Prompt is the system prompt text. When set it replaces the
-	// built-in template for this agent. The text is parsed as a Go
-	// template with the same data as built-in templates.
-	Prompt string `json:"prompt,omitempty" jsonschema:"description=Custom system prompt text (Go template)"`
+	Prompt AgentPrompt `json:"prompt,omitzero" jsonschema:"description=Replace or append to the system prompt (Go template). A string replaces it."`
 
 	// Temperature overrides the model's default sampling temperature.
 	Temperature *float64 `json:"temperature,omitempty" jsonschema:"description=Sampling temperature override,minimum=0,maximum=1"`
@@ -1790,9 +1787,7 @@ func mergeAgent(base, override Agent) Agent {
 		base.Mode = override.Mode
 	}
 	base.Model = base.Model.overlaidBy(override.Model)
-	if override.Prompt != "" {
-		base.Prompt = override.Prompt
-	}
+	base.Prompt = base.Prompt.overlaidBy(override.Prompt)
 	if override.Temperature != nil {
 		base.Temperature = override.Temperature
 	}

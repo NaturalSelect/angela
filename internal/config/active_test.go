@@ -124,14 +124,14 @@ func TestActiveAgentStateRoundTripKeepsModelAndRefreshesDefinition(t *testing.T)
 
 	// Meanwhile the config file changed the agent's prompt.
 	agent := cfg.Agents["coder"]
-	agent.Prompt = "You are new."
+	agent.Prompt = AgentPrompt{Action: PromptReplace, Content: "You are new."}
 	cfg.Agents["coder"] = agent
 
 	restored, ok := cfg.Restore(state)
 	require.True(t, ok)
 
 	// Definition follows the config file...
-	require.Equal(t, "You are new.", restored.Agent.Prompt)
+	require.Equal(t, agent.Prompt, restored.Agent.Prompt)
 	// ...while the model selection stays the session's own.
 	require.Equal(t, "groq", restored.Model.Provider)
 	require.Equal(t, "llama", restored.Model.Model)

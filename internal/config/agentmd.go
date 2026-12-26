@@ -265,7 +265,7 @@ func ParseAgentContent(content string) (Agent, error) {
 	}
 
 	if prompt != "" {
-		agent.Prompt = prompt
+		agent.Prompt = AgentPrompt{Action: PromptReplace, Content: prompt}
 	}
 
 	return agent, nil

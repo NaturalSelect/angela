@@ -57,12 +57,12 @@ func TestActiveAgentPicksUpConfigEditsButKeepsItsModel(t *testing.T) {
 	// A config edit to the agent's prompt must reach the session.
 	cfg := coord.cfg.Config()
 	reviewer := cfg.Agents[testReviewerAgent]
-	reviewer.Prompt = "You are new."
+	reviewer.Prompt = config.AgentPrompt{Action: config.PromptReplace, Content: "You are new."}
 	cfg.Agents[testReviewerAgent] = reviewer
 
 	after, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
-	require.Equal(t, "You are new.", after.Agent.Prompt,
+	require.Equal(t, reviewer.Prompt, after.Agent.Prompt,
 		"prompt edits must take effect on the next resolution")
 	require.Equal(t, "large-model", after.Model.Model,
 		"the session's own model must survive a config edit")

@@ -59,99 +59,24 @@ var generateAgentPromptTmpl []byte
 //go:embed templates/branch_preamble.md.tpl
 var branchPreambleTmpl []byte
 
-func coderPrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
-	systemPrompt, err := prompt.NewPrompt(config.AgentCoder, string(coderPromptTmpl), opts...)
-	if err != nil {
-		return nil, err
-	}
-	return systemPrompt, nil
+var builtinPromptForAgent = map[string]string{
+	config.AgentCoder:         string(coderPromptTmpl),
+	config.AgentCoDesign:      string(coDesignPromptTmpl),
+	config.AgentDeepResearch:  string(deepResearchPromptTmpl),
+	config.AgentExplore:       string(explorePromptTmpl),
+	config.AgentGeneral:       string(generalPromptTmpl),
+	config.AgentPlan:          string(planPromptTmpl),
+	config.AgentTitle:         string(titlePromptTmpl),
+	config.AgentCompact:       string(summaryPromptTmpl),
+	config.AgentWebFetch:      string(webFetchPromptTmpl),
+	config.AgentGenerateAgent: string(generateAgentPromptTmpl),
+	config.AgentInitialize:    string(initializePromptTmpl),
+	config.AgentCommit:        string(commitPromptTmpl),
+	config.AgentDescribe:      string(describePromptTmpl),
+	config.AgentTranslate:     string(translatePromptTmpl),
 }
 
-func explorePrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
-	systemPrompt, err := prompt.NewPrompt(config.AgentExplore, string(explorePromptTmpl), opts...)
-	if err != nil {
-		return nil, err
-	}
-	return systemPrompt, nil
-}
-
-func generalPrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
-	systemPrompt, err := prompt.NewPrompt(config.AgentGeneral, string(generalPromptTmpl), opts...)
-	if err != nil {
-		return nil, err
-	}
-	return systemPrompt, nil
-}
-
-func planPrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
-	return prompt.NewPrompt(config.AgentPlan, string(planPromptTmpl), opts...)
-}
-
-func deepResearchPrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
-	return prompt.NewPrompt(config.AgentDeepResearch, string(deepResearchPromptTmpl), opts...)
-}
-
-func coDesignPrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
-	return prompt.NewPrompt(config.AgentCoDesign, string(coDesignPromptTmpl), opts...)
-}
-
-func titlePrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
-	return prompt.NewPrompt(config.AgentTitle, string(titlePromptTmpl), opts...)
-}
-
-func compactPrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
-	return prompt.NewPrompt(config.AgentCompact, string(summaryPromptTmpl), opts...)
-}
-
-func webFetchPrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
-	return prompt.NewPrompt(config.AgentWebFetch, string(webFetchPromptTmpl), opts...)
-}
-
-func generateAgentPrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
-	return prompt.NewPrompt(config.AgentGenerateAgent, string(generateAgentPromptTmpl), opts...)
-}
-
-func initializePrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
-	return prompt.NewPrompt(config.AgentInitialize, string(initializePromptTmpl), opts...)
-}
-
-func commitPrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
-	return prompt.NewPrompt(config.AgentCommit, string(commitPromptTmpl), opts...)
-}
-
-func describePrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
-	return prompt.NewPrompt(config.AgentDescribe, string(describePromptTmpl), opts...)
-}
-
-func translatePrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
-	return prompt.NewPrompt(config.AgentTranslate, string(translatePromptTmpl), append(opts, prompt.WithExtraOnly())...)
-}
-
-// builtinPromptForAgent returns the built-in prompt for a known agent
-// ID. Returns nil for unknown IDs — the caller falls back to the
-// general template.
-var builtinPromptForAgent = map[string]func(...prompt.Option) (*prompt.Prompt, error){
-	config.AgentCoder:         coderPrompt,
-	config.AgentCoDesign:      coDesignPrompt,
-	config.AgentDeepResearch:  deepResearchPrompt,
-	config.AgentExplore:       explorePrompt,
-	config.AgentGeneral:       generalPrompt,
-	config.AgentPlan:          planPrompt,
-	config.AgentTitle:         titlePrompt,
-	config.AgentCompact:       compactPrompt,
-	config.AgentWebFetch:      webFetchPrompt,
-	config.AgentGenerateAgent: generateAgentPrompt,
-	config.AgentInitialize:    initializePrompt,
-	config.AgentCommit:        commitPrompt,
-	config.AgentDescribe:      describePrompt,
-	config.AgentTranslate:     translatePrompt,
-}
-
-// builtinPromptTemplateFile names the template each built-in prompt is
-// embedded from. The map above holds closures, which reflection cannot
-// see through, so this parallel table is what lets a test prove every
-// template under templates/ is actually reachable as an agent prompt.
-// Adding a template without registering it here fails that test.
+// NOTE: The coverage test checks that every template is configurable.
 var builtinPromptTemplateFile = map[string]string{
 	config.AgentCoder:         "coder.md.tpl",
 	config.AgentCoDesign:      "co_design.md.tpl",
@@ -169,40 +94,26 @@ var builtinPromptTemplateFile = map[string]string{
 	config.AgentTranslate:     "translate.md.tpl",
 }
 
-// agentPrompt resolves the system prompt for an agent. If the agent
-// config has a custom Prompt string it is used as a template;
-// otherwise the built-in template for the agent ID is used, falling
-// back to the general template for unknown IDs. The agent's own
-// ContextPaths (set by three-layer config resolution) always take
-// precedence over the global default, on every path.
 func agentPrompt(agentCfg config.Agent, opts ...prompt.Option) (*prompt.Prompt, error) {
 	opts = append(opts, prompt.WithContextPaths(agentCfg.ContextPaths))
-
-	// Applied here rather than inside any one template so that all three
-	// resolutions below carry it, including a custom prompt that replaces
-	// the template outright.
+	// NOTE: The branch rules must survive even a full replacement.
 	if agentCfg.Mode == config.AgentModeBranch {
 		opts = append(opts, prompt.WithPreamble(string(branchPreambleTmpl)))
 	}
 
-	if agentCfg.Prompt != "" {
-		return prompt.NewPrompt(agentCfg.ID, agentCfg.Prompt, opts...)
+	// NOTE: Custom translation templates can reference workspace data.
+	if agentCfg.ID == config.AgentTranslate && agentCfg.Prompt.Content == "" {
+		opts = append(opts, prompt.WithExtraOnly())
 	}
 
-	if fn, ok := builtinPromptForAgent[agentCfg.ID]; ok {
-		return fn(opts...)
+	base, ok := builtinPromptForAgent[agentCfg.ID]
+	if !ok {
+		base = builtinPromptForAgent[config.AgentGeneral]
+		if agentCfg.Mode == config.AgentModeCompact {
+			base = builtinPromptForAgent[config.AgentCompact]
+		}
 	}
-
-	// A custom compact-mode agent without its own Prompt should still
-	// get the summarization template rather than the general one: it
-	// exists to change the model or slot, not to become a general
-	// assistant.
-	if agentCfg.Mode == config.AgentModeCompact {
-		return compactPrompt(opts...)
-	}
-
-	// Unknown agent ID — use the general template.
-	return generalPrompt(opts...)
+	return prompt.NewPrompt(agentCfg.ID, agentCfg.Prompt.ApplyTo(base), opts...)
 }
 
 // InitializePrompt renders the user message that seeds project

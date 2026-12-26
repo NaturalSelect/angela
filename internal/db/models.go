@@ -99,6 +99,11 @@ type TranslationMessage struct {
 	TextPart         string         `json:"text_part"`
 }
 
+type TranslationRevision struct {
+	SessionID string `json:"session_id"`
+	Revision  int64  `json:"revision"`
+}
+
 type TranslationSummary struct {
 	SessionID             string `json:"session_id"`
 	OwnerSummaryID        string `json:"owner_summary_id"`

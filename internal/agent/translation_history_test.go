@@ -425,9 +425,10 @@ func TestTranslationCompactionCatchesUpFromOverflow(t *testing.T) {
 	for _, prompt := range prompts[1:] {
 		require.Contains(t, prompt, "<context>\nremember terms\n</context>")
 	}
-	history, overflow, err := tr.loadHistory(t.Context(), req, window, 0)
+	history, estimate, err := tr.loadHistory(t.Context(), req, window, 0)
 	require.NoError(t, err)
-	require.False(t, overflow)
+	require.False(t, estimate.overflow)
+	require.Equal(t, estimateMessageTokens(history), estimate.tokens)
 	require.Contains(t, fmt.Sprint(history), "source-119")
 	all := strings.Join(prompts, "") + fmt.Sprint(history)
 	for i := range 120 {
@@ -578,6 +579,123 @@ func TestTranslationCompactionFailureRetriesSamePrefix(t *testing.T) {
 	require.EqualValues(t, 3, calls.Load())
 }
 
+func TestTranslationCompactionSkipsSmallStoredWrites(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c, id := translationCoordinator(t)
+	server := commitCompletionServer(t, "<translation>translated</translation>", nil)
+	t.Cleanup(server.Close)
+	setMockProviderBaseURL(t, c, server.URL)
+	tr, _ := c.newTranslator()
+	sa := c.rootExecutor.(*sessionAgent)
+	for range 3 {
+		call := SessionAgentCall{SessionID: id, Prompt: "question", typed: true}
+		user, err := sa.createUserMessage(ctx, call)
+		require.NoError(t, err)
+		sa.translateStoredInput(ctx, &call, &user)
+		require.Equal(t, "translated", user.Content().Text)
+		reply := storeTranslationReply(t, c, id, "answer", "")
+		c.translateReply(reply)
+		require.NoError(t, c.WaitForTranslations(ctx, id))
+		stored, err := c.messages.Get(ctx, reply.ID)
+		require.NoError(t, err)
+		require.Equal(t, "translated", stored.Translation)
+	}
+	waitTranslationCompaction(t, tr, id)
+	// NOTE: Even a worker that never calls the model allocates this map.
+	require.Nil(t, tr.jobs.compactions)
+}
+
+func TestTranslationCompactionThreshold(t *testing.T) {
+	t.Parallel()
+	for _, resumed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resumed=%t", resumed), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			c, id := translationCoordinator(t)
+			const window = 2048
+			serveTranslationCompaction(t, c, window, func(prompt string) string {
+				if strings.Contains(prompt, "bilingual glossary") {
+					return "<summary>glossary</summary>"
+				}
+				return "<translation>" + strings.Repeat("y", 400) + "</translation>"
+			})
+			tr, _ := c.newTranslator()
+			model, err := tr.modelFor(ctx, id, tr.policy)
+			require.NoError(t, err)
+			threshold := model.compactionThreshold()
+			size := threshold - 100
+			if resumed {
+				size = threshold
+			}
+			first := storeTranslationReply(t, c, id, strings.Repeat("x", int(size)*4), "译文")
+			req := translationRequest{sessionID: id}
+			call, err := tr.prepareTranslation(ctx, req, "small", false)
+			require.NoError(t, err)
+			require.Len(t, call.history, 2)
+			require.Equal(t, resumed, estimateMessageTokens(call.history) >= threshold)
+			if !resumed {
+				c.translateReply(storeTranslationReply(t, c, id, "small", ""))
+				require.NoError(t, c.WaitForTranslations(ctx, id))
+			}
+			waitTranslationCompaction(t, tr, id)
+			summary, err := tr.translationSummary(ctx, id, window)
+			require.NoError(t, err)
+			require.Equal(t, first.ID, summary.ThroughID)
+		})
+	}
+}
+
+func TestTranslationCompactionRechecksIncompleteEstimates(t *testing.T) {
+	t.Parallel()
+	for _, delayed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("delayed=%t", delayed), func(t *testing.T) {
+			t.Parallel()
+			c, id := translationCoordinator(t)
+			tr, _ := c.newTranslator()
+			ctx := message.WithTranslationLanguages(t.Context(), tr.languages())
+			const window = 1024
+			var reply message.Message
+			if delayed {
+				reply = storeTranslationReply(t, c, id, "pending", "")
+			}
+			first := storeTranslationReply(t, c, id, strings.Repeat("x", 3000), "original")
+			if !delayed {
+				previous, err := tr.translationSummary(ctx, id, window)
+				require.NoError(t, err)
+				saved, err := c.messages.AdvanceTranslationSummary(ctx, previous, first.ID, "prior glossary", 1)
+				require.NoError(t, err)
+				require.True(t, saved)
+				reply = storeTranslationReply(t, c, id, "pending", "")
+			}
+			var prompts csync.Slice[string]
+			serveTranslationCompaction(t, c, window, func(prompt string) string {
+				if strings.Contains(prompt, "bilingual glossary") {
+					prompts.Append(prompt)
+					return "<summary>new glossary</summary>"
+				}
+				if !delayed {
+					assert.Contains(t, prompt, "prior glossary")
+					assert.NoError(t, c.messages.SetTranslation(ctx, first.ID, "correction"))
+				}
+				return "<translation>completed</translation>"
+			})
+			c.translateReply(reply)
+			require.NoError(t, c.WaitForTranslations(ctx, id))
+			waitTranslationCompaction(t, tr, id)
+			summary, err := tr.translationSummary(ctx, id, window)
+			require.NoError(t, err)
+			require.Equal(t, first.ID, summary.ThroughID)
+			all := strings.Join(prompts.Copy(), "\n")
+			if delayed {
+				require.Contains(t, all, "completed")
+			} else {
+				require.Contains(t, all, "correction")
+			}
+		})
+	}
+}
+
 func TestTranslationCompactionAfterStoredWrites(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"prompt", "reply", "inherited reply"} {
@@ -650,6 +768,8 @@ func TestTranslationCompactionInvalidatesAfterLateReply(t *testing.T) {
 	require.Contains(t, fmt.Sprint(history[2]), "follow-up")
 
 	// NOTE: Correcting the languages alone can change the prefix.
+	previous, err = tr.translationSummary(ctx, id, defaultTranslationWindow)
+	require.NoError(t, err)
 	saved, err = c.messages.AdvanceTranslationSummary(ctx, previous, followUp.ID, "both replies", 2)
 	require.NoError(t, err)
 	require.True(t, saved)
@@ -674,6 +794,8 @@ func TestTranslationCompactionRejectsChangedPrefix(t *testing.T) {
 	saved, err := c.messages.AdvanceTranslationSummary(ctx, previous, last.ID, "stale", 1)
 	require.NoError(t, err)
 	require.False(t, saved)
+	previous, err = tr.translationSummary(ctx, id, defaultTranslationWindow)
+	require.NoError(t, err)
 	saved, err = c.messages.AdvanceTranslationSummary(ctx, previous, last.ID, "current", 2)
 	require.NoError(t, err)
 	require.True(t, saved)
@@ -685,6 +807,61 @@ func TestTranslationCompactionRejectsChangedPrefix(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, history, 4)
 	require.Contains(t, fmt.Sprint(history), "更正")
+
+	// NOTE: A source-only edit also leaves the pair count unchanged.
+	previous, err = tr.translationSummary(ctx, id, defaultTranslationWindow)
+	require.NoError(t, err)
+	late.SetContent("corrected source")
+	require.NoError(t, c.messages.Update(ctx, late))
+	require.NoError(t, c.messages.Flush(ctx, late.ID))
+	saved, err = c.messages.AdvanceTranslationSummary(ctx, previous, last.ID, "old source", 2)
+	require.NoError(t, err)
+	require.False(t, saved)
+
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("correction during model call/existing=%t", existing), func(t *testing.T) {
+			t.Parallel()
+			c, id := translationCoordinator(t)
+			tr, _ := c.newTranslator()
+			ctx := message.WithTranslationLanguages(t.Context(), tr.languages())
+			const window = 1024
+			if existing {
+				anchor := storeTranslationReply(t, c, id, "anchor", "anchor translation")
+				initial, err := tr.translationSummary(ctx, id, window)
+				require.NoError(t, err)
+				saved, err := c.messages.AdvanceTranslationSummary(ctx, initial, anchor.ID, "prior glossary", 1)
+				require.NoError(t, err)
+				require.True(t, saved)
+			}
+			first := storeTranslationReply(t, c, id, "first", "old target")
+			for range 36 {
+				storeTranslationReply(t, c, id, "later", "译文")
+			}
+			var calls atomic.Int32
+			serveTranslationCompaction(t, c, window, func(prompt string) string {
+				if calls.Add(1) == 1 {
+					assert.Contains(t, prompt, "old target")
+					assert.NoError(t, c.messages.SetTranslation(ctx, first.ID, "new target"))
+					return "<summary>stale glossary</summary>"
+				}
+				assert.Contains(t, prompt, "new target")
+				return "<summary>corrected glossary</summary>"
+			})
+			before, err := tr.translationSummary(ctx, id, window)
+			require.NoError(t, err)
+			advanced, err := tr.compactPrefix(ctx, id, "")
+			require.NoError(t, err)
+			require.False(t, advanced)
+			after, err := tr.translationSummary(ctx, id, window)
+			require.NoError(t, err)
+			require.Equal(t, before.ThroughID, after.ThroughID)
+			require.Equal(t, before.Text, after.Text)
+			advanced, err = tr.compactPrefix(ctx, id, "")
+			require.NoError(t, err)
+			require.True(t, advanced)
+			require.EqualValues(t, 2, calls.Load())
+		})
+	}
 }
 
 func TestTranslationCompactionFollowsOwnerSummary(t *testing.T) {

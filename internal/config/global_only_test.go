@@ -8,10 +8,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func trustedConfigPaths(t *testing.T) (base, global string) {
+	t.Helper()
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	if systemConfigPath == "" {
+		// NOTE: Windows has no system config, so use both global layers.
+		return GlobalConfig(), GlobalPrivateConfig()
+	}
+	return systemConfigPath, GlobalConfig()
+}
+
 // NOTE: t.Setenv forbids t.Parallel, and GlobalConfig reads the environment.
 func TestApplyGlobalOnly(t *testing.T) {
-	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
-	global := GlobalConfig()
+	base, global := trustedConfigPaths(t)
 	const (
 		project   = "/project/angela.json"
 		workspace = "/project/.angela/angela.json"
@@ -51,14 +60,14 @@ func TestApplyGlobalOnly(t *testing.T) {
 			wantEnv: map[string]string{"DOCKER_HOST": "unix:///g.sock", "OTHER": "x"},
 		},
 		{
-			name:    "system env keeps the engine variables",
-			paths:   []string{systemConfigPath},
+			name:    "base layer keeps the engine variables",
+			paths:   []string{base},
 			layers:  []string{`{"env":{"CONTAINER_HOST":"unix:///s.sock"}}`},
 			wantEnv: map[string]string{"CONTAINER_HOST": "unix:///s.sock"},
 		},
 		{
-			name:  "global env wins over system env",
-			paths: []string{systemConfigPath, global},
+			name:  "global env wins over the base layer",
+			paths: []string{base, global},
 			layers: []string{
 				`{"env":{"DOCKER_HOST":"unix:///s.sock"}}`,
 				`{"env":{"DOCKER_HOST":"unix:///g.sock"}}`,
@@ -149,8 +158,7 @@ func TestApplyGlobalOnly(t *testing.T) {
 }
 
 func TestApplyGlobalOnly_WebSearchBaseURLs(t *testing.T) {
-	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
-	global := GlobalConfig()
+	base, global := trustedConfigPaths(t)
 	const (
 		project   = "/project/angela.json"
 		workspace = "/project/.angela/angela.json"
@@ -182,14 +190,14 @@ func TestApplyGlobalOnly_WebSearchBaseURLs(t *testing.T) {
 			want:   map[string]string{"deepseek": "https://g.example/v1"},
 		},
 		{
-			name:   "system sets a base URL",
-			paths:  []string{systemConfigPath},
+			name:   "base layer sets a base URL",
+			paths:  []string{base},
 			layers: []string{`{"tools":{"web_search":{"base_urls":{"tavily":"https://s.example"}}}}`},
 			want:   map[string]string{"tavily": "https://s.example"},
 		},
 		{
-			name:  "global overrides system by engine and keeps the rest",
-			paths: []string{systemConfigPath, global},
+			name:  "global overrides the base layer by engine and keeps the rest",
+			paths: []string{base, global},
 			layers: []string{
 				`{"tools":{"web_search":{"base_urls":{"exa":"https://s.example","tavily":"https://s.example"}}}}`,
 				`{"tools":{"web_search":{"base_urls":{"exa":"https://g.example"}}}}`,

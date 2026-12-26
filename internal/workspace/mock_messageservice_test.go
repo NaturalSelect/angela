@@ -42,6 +42,21 @@ func (m *MockMessageService) EXPECT() *MockMessageServiceMockRecorder {
 	return m.recorder
 }
 
+// AdvanceTranslationSummary mocks base method.
+func (m *MockMessageService) AdvanceTranslationSummary(ctx context.Context, previous message.TranslationSummary, throughID, text string, pairCount int) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AdvanceTranslationSummary", ctx, previous, throughID, text, pairCount)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AdvanceTranslationSummary indicates an expected call of AdvanceTranslationSummary.
+func (mr *MockMessageServiceMockRecorder) AdvanceTranslationSummary(ctx, previous, throughID, text, pairCount any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AdvanceTranslationSummary", reflect.TypeOf((*MockMessageService)(nil).AdvanceTranslationSummary), ctx, previous, throughID, text, pairCount)
+}
+
 // Create mocks base method.
 func (m *MockMessageService) Create(ctx context.Context, sessionID string, params message.CreateMessageParams) (message.Message, error) {
 	m.ctrl.T.Helper()
@@ -203,6 +218,21 @@ func (mr *MockMessageServiceMockRecorder) GetLastMessageID(ctx, sessionID any) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLastMessageID", reflect.TypeOf((*MockMessageService)(nil).GetLastMessageID), ctx, sessionID)
 }
 
+// GetTranslationSummary mocks base method.
+func (m *MockMessageService) GetTranslationSummary(ctx context.Context, boundary message.TranslationBoundary) (message.TranslationSummary, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetTranslationSummary", ctx, boundary)
+	ret0, _ := ret[0].(message.TranslationSummary)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetTranslationSummary indicates an expected call of GetTranslationSummary.
+func (mr *MockMessageServiceMockRecorder) GetTranslationSummary(ctx, boundary any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetTranslationSummary", reflect.TypeOf((*MockMessageService)(nil).GetTranslationSummary), ctx, boundary)
+}
+
 // List mocks base method.
 func (m *MockMessageService) List(ctx context.Context, sessionID string) ([]message.Message, error) {
 	m.ctrl.T.Helper()
@@ -322,6 +352,21 @@ func (m *MockMessageService) ListTranslationPage(ctx context.Context, sessionID,
 func (mr *MockMessageServiceMockRecorder) ListTranslationPage(ctx, sessionID, summaryID, beforeID, limit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListTranslationPage", reflect.TypeOf((*MockMessageService)(nil).ListTranslationPage), ctx, sessionID, summaryID, beforeID, limit)
+}
+
+// ListTranslationPrefix mocks base method.
+func (m *MockMessageService) ListTranslationPrefix(ctx context.Context, sessionID, afterID, beforeID string, limit int) ([]message.Message, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListTranslationPrefix", ctx, sessionID, afterID, beforeID, limit)
+	ret0, _ := ret[0].([]message.Message)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListTranslationPrefix indicates an expected call of ListTranslationPrefix.
+func (mr *MockMessageServiceMockRecorder) ListTranslationPrefix(ctx, sessionID, afterID, beforeID, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListTranslationPrefix", reflect.TypeOf((*MockMessageService)(nil).ListTranslationPrefix), ctx, sessionID, afterID, beforeID, limit)
 }
 
 // ListUserMessages mocks base method.

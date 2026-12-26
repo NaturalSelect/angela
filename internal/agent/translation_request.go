@@ -47,6 +47,14 @@ func (call translationCall) contextWindow() int64 {
 	return defaultTranslationWindow
 }
 
+func (call translationCall) historyWindow() int64 {
+	window := call.contextWindow()
+	if call.maxTokens != nil {
+		window -= *call.maxTokens
+	}
+	return window
+}
+
 func (call translationCall) promptTokens() int64 {
 	messages := []fantasy.Message{fantasy.NewSystemMessage(call.system), fantasy.NewUserMessage(call.request)}
 	return estimateMessageTokens(prependSystemPromptPrefix(messages, call.prefix)) + estimateMessageTokens(call.history)
@@ -58,11 +66,9 @@ func (tr translator) prepareTranslation(ctx context.Context, req translationRequ
 		return translationCall{}, fmt.Errorf("failed to resolve the translate agent: %w", err)
 	}
 	call.request = tr.render(req.direction, text)
-	window := call.contextWindow()
+	window := call.historyWindow()
 	var reserved int64
-	if call.maxTokens != nil {
-		window -= *call.maxTokens
-	} else {
+	if call.maxTokens == nil {
 		reserved = approxTokenCount(text)
 	}
 	if structured {
@@ -79,7 +85,12 @@ func (tr translator) prepareTranslation(ctx context.Context, req translationRequ
 			reserved += approxTokenCount(translationTagOpen + translationTagClose)
 		}
 	}
-	call.history, err = tr.loadHistory(ctx, req, window, reserved+call.promptTokens())
+	var overflow bool
+	call.history, overflow, err = tr.loadHistory(ctx, req, window, reserved+call.promptTokens())
+	if err == nil && overflow && window > 0 {
+		// NOTE: A resumed session may already be over budget before its first write.
+		tr.scheduleCompaction(req.sessionID)
+	}
 	return call, err
 }
 

@@ -69,10 +69,8 @@ func (r *translationJobs) shutdown(ctx context.Context) error {
 	r.closed = true
 	var tails []chan struct{}
 	for _, task := range r.compactions {
-		if task.cancel != nil {
-			task.cancel()
-			tails = append(tails, task.done)
-		}
+		task.cancel()
+		tails = append(tails, task.done)
 	}
 	for _, queue := range r.pending {
 		for _, reply := range queue {
@@ -88,6 +86,15 @@ func (r *translationJobs) shutdown(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+	}
+	return nil
+}
+
+func (r *translationJobs) firstPending(sessionID string) *replyTranslation {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if queue := r.pending[sessionID]; len(queue) > 0 {
+		return queue[0]
 	}
 	return nil
 }

@@ -76,6 +76,9 @@ type Service interface {
 	ListSince(ctx context.Context, sessionID, sinceMessageID string) ([]Message, error)
 	ListRunText(ctx context.Context, sessionID, afterID, throughID string) ([]Message, error)
 	ListTranslationPage(ctx context.Context, sessionID, summaryID, beforeID string, limit int) ([]Message, error)
+	ListTranslationPrefix(ctx context.Context, sessionID, afterID, beforeID string, limit int) ([]Message, error)
+	GetTranslationSummary(ctx context.Context, boundary TranslationBoundary) (TranslationSummary, error)
+	AdvanceTranslationSummary(ctx context.Context, previous TranslationSummary, throughID, text string, pairCount int) (bool, error)
 	// NOTE: The next cursor names the first unread message, inclusive.
 	ListSincePage(ctx context.Context, sessionID, sinceMessageID string, limit int) ([]Message, string, error)
 	// NOTE: Returns the last inserted ID or "" if the session is empty.
@@ -823,6 +826,20 @@ func (s *service) ListTranslationPage(ctx context.Context, sessionID, summaryID,
 		_, err = s.q.GetSessionMessageID(ctx, db.GetSessionMessageIDParams{ID: beforeID, SessionID: sessionID})
 		return nil, err
 	}
+	return decodeTranslationMessages(rows)
+}
+
+func (s *service) ListTranslationPrefix(ctx context.Context, sessionID, afterID, beforeID string, limit int) ([]Message, error) {
+	rows, err := s.q.ListTranslationPrefix(ctx, db.ListTranslationPrefixParams{
+		SessionID: sessionID, AfterID: afterID, BeforeID: beforeID, Lim: int64(limit),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return decodeTranslationMessages(rows)
+}
+
+func decodeTranslationMessages(rows []db.TranslationMessage) ([]Message, error) {
 	msgs := make([]Message, len(rows))
 	for i, row := range rows {
 		msg := Message{ID: row.ID, Role: MessageRole(row.Role), IsSummaryMessage: row.IsSummaryMessage != 0, Translation: row.Translation.String}

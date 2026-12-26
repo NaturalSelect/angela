@@ -612,9 +612,10 @@ A custom `translate` prompt replaces the built-in translation rules. Translate
 only the `<input>` text in the final `<request>`. Its `speaker`, `source` and
 `target` attributes identify the speaker and languages. Previous turns pair a
 user-role `<request>` with an assistant-role `<translation>`. Use these pairs
-and any `<context>` summary for terminology, not as new requests. Angela
-appends the output format to your prompt. Text translations require a single
-`<translation>...</translation>` block. Question forms use structured JSON.
+and any `<context>` summary for terminology, not as new requests. The context
+can contain the session summary or a saved glossary of older translation pairs.
+Angela appends the output format to your prompt. Text translations require a
+single `<translation>...</translation>` block. Question forms use structured JSON.
 
 ### JSON Configuration (`angela.json`)
 

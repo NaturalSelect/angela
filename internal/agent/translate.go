@@ -52,6 +52,9 @@ func (a *sessionAgent) translateStoredInput(ctx context.Context, call *SessionAg
 	}
 	*user = translated
 	call.Prompt = text
+	if a.compactTranslations != nil {
+		a.compactTranslations(call.SessionID)
+	}
 }
 
 func (c *coordinator) translateInput(ctx context.Context, user message.Message) (string, error) {
@@ -83,6 +86,7 @@ func (c *coordinator) translateReply(reply message.Message) {
 			err = c.messages.SetTranslation(writeCtx, req.before, translation)
 		}
 		if err == nil {
+			tr.scheduleCompaction(req.sessionID)
 			return translation
 		}
 		if ctx.Err() != nil || errors.Is(err, session.ErrSessionNotFound) || errors.Is(err, sql.ErrNoRows) {
@@ -117,6 +121,7 @@ func (c *coordinator) inheritTranslations(sessionID string, copies map[string]st
 			return source.text
 		})
 	}
+	c.compactTranslations(sessionID)
 }
 
 func (c *coordinator) WaitForTranslations(ctx context.Context, sessionID string) error {

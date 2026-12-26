@@ -65,7 +65,7 @@ func TestPrepare(t *testing.T) {
 
 		q, err := Prepare(t.Context(), conn)
 		require.Nil(t, q)
-		require.ErrorContains(t, err, "CreateMessage")
+		require.ErrorContains(t, err, "AdvanceTranslationSummary")
 	})
 
 	t.Run("missing read_files table fails on the first query needing it", func(t *testing.T) {

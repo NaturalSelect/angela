@@ -65,8 +65,7 @@ func TestToolWebFetchResolve(t *testing.T) {
 }
 
 func TestApplyGlobalOnly_WebFetch(t *testing.T) {
-	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
-	global := GlobalConfig()
+	base, global := trustedConfigPaths(t)
 	const (
 		project   = "/project/angela.json"
 		workspace = "/project/.angela/angela.json"
@@ -82,7 +81,7 @@ func TestApplyGlobalOnly_WebFetch(t *testing.T) {
 		warned int
 	}{
 		{name: "project and workspace cannot set it", paths: []string{project, workspace}, layers: []string{`{"tools":{"web_fetch":` + evil + `}}`, evilCase}, warned: 6},
-		{name: "global and system merge field by field", paths: []string{systemConfigPath, global}, layers: []string{
+		{name: "trusted layers merge field by field", paths: []string{base, global}, layers: []string{
 			`{"tools":{"web_fetch":{"engine":"direct","base_url":"https://s.example","api_key":"$S"}}}`,
 			`{"tools":{"web_fetch":{"engine":"deepseek","api_key":""}}}`,
 		}, want: ToolWebFetch{Engine: new("deepseek"), BaseURL: new("https://s.example"), APIKey: new("")}},

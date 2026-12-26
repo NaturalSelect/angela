@@ -29,6 +29,7 @@ type Querier interface {
 	GetGeneratedImage(ctx context.Context, id string) (GeneratedImage, error)
 	GetHourDayHeatmap(ctx context.Context) ([]GetHourDayHeatmapRow, error)
 	GetLastAssistantMessageBySession(ctx context.Context, sessionID string) (Message, error)
+	GetLastMessageIDBySession(ctx context.Context, sessionID string) (string, error)
 	GetLastSession(ctx context.Context) (Session, error)
 	GetMessage(ctx context.Context, id string) (Message, error)
 	GetRecentActivity(ctx context.Context) ([]GetRecentActivityRow, error)

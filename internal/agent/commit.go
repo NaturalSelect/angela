@@ -8,8 +8,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"charm.land/fantasy"
-
 	"github.com/NaturalSelect/angela/internal/config"
 )
 
@@ -49,33 +47,13 @@ func (c *coordinator) GenerateCommitMessage(ctx context.Context, sessionID, diff
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve the commit agent: %w", err)
 	}
-	providerCfg, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
-	systemPromptPrefix := providerCfg.SystemPromptPrefix
-
-	agent := fantasy.NewAgent(
-		model.Model,
-		fantasy.WithSystemPrompt(systemPrompt),
-		fantasy.WithMaxOutputTokens(titleMaxTokens(active.Agent, model)),
-		fantasy.WithUserAgent(userAgent),
-		fantasy.WithStreamIdleTimeout(streamIdleTimeout),
-	)
-	resp, err := agent.Stream(withModelSession(ctx, sessionID), fantasy.AgentStreamCall{
-		Prompt:          fmt.Sprintf("Write a commit message for the following staged changes (git diff --cached):\n\n%s", diff),
-		Headers:         sessionHeaders(sessionID),
-		ProviderOptions: speedOnlyOptions(providerCfg, model.CatwalkCfg),
-		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
-			prepared.Messages = prependSystemPromptPrefix(opts.Messages, systemPromptPrefix)
-			return callCtx, prepared, nil
-		},
-	})
+	prompt := fmt.Sprintf("Write a commit message for the following staged changes (git diff --cached):\n\n%s", diff)
+	text, err := c.generateChangeText(ctx, sessionID, active.Agent, model, systemPrompt, prompt)
 	if err != nil {
 		return "", err
 	}
 
-	if OutputTruncated(resp) {
-		return "", ErrOutputTruncated
-	}
-	message := strings.TrimSpace(ResponseText(resp))
+	message := strings.TrimSpace(text)
 	message = strings.Trim(message, "`")
 	message = strings.TrimSpace(message)
 	if message == "" {

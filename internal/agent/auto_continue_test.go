@@ -8,13 +8,14 @@ import (
 
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/pubsub"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 // largeWindowAgent builds a resolvedAgent around model with a large
@@ -650,7 +651,7 @@ func TestRun_ResumeAfterCompactionSendsOneFinishedNotification(t *testing.T) {
 // output token limit, the same way Anthropic ends a stream when
 // max_tokens is reached while a tool_use block is still being
 // generated.
-func pendingToolCallThenMaxTokens() fantasy.StreamResponse {
+func pendingToolCallThenMaxTokens(usage fantasy.Usage) fantasy.StreamResponse {
 	return func(yield func(fantasy.StreamPart) bool) {
 		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolInputStart, ID: "call-truncated", ToolCallName: "some_tool"}) {
 			return
@@ -658,8 +659,29 @@ func pendingToolCallThenMaxTokens() fantasy.StreamResponse {
 		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolInputDelta, ID: "call-truncated", Delta: `{"arg": "partial`}) {
 			return
 		}
-		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonLength})
+		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonLength, Usage: usage})
 	}
+}
+
+func TestRun_AutoCompactionDoesNotResumeTruncatedTool(t *testing.T) {
+	t.Parallel()
+	sa, env := summarizeGomockEnv(t)
+	sess, err := env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	model := newMockLanguageModel(t)
+	model.EXPECT().Stream(gomock.Any(), gomock.Any()).
+		Return(pendingToolCallThenMaxTokens(fantasy.Usage{InputTokens: 900}), nil)
+	compact := newMockLanguageModel(t)
+	compact.EXPECT().Stream(gomock.Any(), gomock.Any()).
+		Return(streamOf([]string{"<summary>done</summary>"}, fantasy.FinishReasonStop), nil)
+	agent := largeWindowAgent(model)
+	agent.Model.CatwalkCfg.ContextWindow = 1000
+	res, err := sa.Run(t.Context(), SessionAgentCall{
+		Agent: agent, Compact: pricedCompactAgent(compact), SessionID: sess.ID, Prompt: "hello",
+	})
+	require.NoError(t, err)
+	require.True(t, OutputTruncated(res))
+	require.Zero(t, sa.QueuedPrompts(sess.ID))
 }
 
 // TestRun_FinalizesToolCallTruncatedByMaxTokens is the regression for a
@@ -677,7 +699,7 @@ func TestRun_FinalizesToolCallTruncatedByMaxTokens(t *testing.T) {
 
 	model := newMockLanguageModel(t)
 	model.EXPECT().Stream(gomock.Any(), gomock.Any()).
-		Return(pendingToolCallThenMaxTokens(), nil)
+		Return(pendingToolCallThenMaxTokens(fantasy.Usage{}), nil)
 
 	res, err := sa.Run(t.Context(), SessionAgentCall{
 		Agent:     largeWindowAgent(model),

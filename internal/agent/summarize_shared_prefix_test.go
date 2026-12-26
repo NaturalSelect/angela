@@ -10,9 +10,10 @@ import (
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
-	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+
+	"github.com/NaturalSelect/angela/internal/config"
 )
 
 // messageText joins the text parts of a message.
@@ -52,6 +53,26 @@ func sharedPrefixCompact(model *MockLanguageModel, tools ...fantasy.AgentTool) r
 		SystemPrompt:       "HOST SYSTEM PROMPT",
 		SupplementalPrompt: "SUMMARY INSTRUCTIONS",
 	}
+}
+
+func TestSummarizeRejectsTruncatedTextlessFinalStep(t *testing.T) {
+	t.Parallel()
+	sa, env := summarizeGomockEnv(t)
+	id := seedSession(t, sa, env)
+	model := newMockLanguageModel(t)
+	gomock.InOrder(
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).
+			Return(streamOfTextThenToolCall("<summary>provisional</summary>", "counter"), nil),
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).
+			Return(streamOf(nil, fantasy.FinishReasonLength), nil),
+	)
+	var runs atomic.Int32
+	compact := sharedPrefixCompact(model, newCountingTool("counter", &runs))
+	require.ErrorContains(t, sa.Summarize(t.Context(), id, compact, nil, nil), "output token limit")
+	sess, err := env.sessions.Get(t.Context(), id)
+	require.NoError(t, err)
+	require.Empty(t, sess.SummaryMessageID)
+	require.Zero(t, runs.Load())
 }
 
 // TestSummarizeSharedPrefixSendsTheHostsRequestShape pins what makes the

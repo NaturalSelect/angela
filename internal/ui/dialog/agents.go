@@ -306,11 +306,22 @@ func (a *Agents) setAgentItems(candidates []config.Agent, currentAgent string) {
 	a.list.ScrollToSelected()
 }
 
+// NOTE: Only offer agents that can use a session tree's model pick.
+func IsAgentModelTarget(agent config.Agent) bool {
+	switch agent.ID {
+	case config.AgentDecision:
+		return false
+	case config.AgentInitialize, config.AgentGenerateAgent:
+		return !agent.IsHidden()
+	default:
+		return true
+	}
+}
+
 func agentModelTargets(cfg *config.Config) []config.Agent {
 	agents := make([]config.Agent, 0, len(cfg.Agents))
 	for _, agentCfg := range cfg.Agents {
-		// NOTE: Decision calls read configuration, not session tree picks.
-		if agentCfg.ID == config.AgentDecision {
+		if !IsAgentModelTarget(agentCfg) {
 			continue
 		}
 		agents = append(agents, agentCfg)

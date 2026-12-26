@@ -409,19 +409,13 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 }
 
 func (s *service) SaveStep(ctx context.Context, step Session) (Session, error) {
-	q := s.q
-	var tx *sql.Tx
-	if step.SummaryMessageID != "" {
-		// NOTE: A failed scan must roll back the summary charge.
-		var err error
-		tx, err = s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return Session{}, err
-		}
-		defer func() { _ = tx.Rollback() }()
-		q = q.WithTx(tx)
+	// NOTE: A failed scan must roll back before fallback billing.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Session{}, err
 	}
-	row, err := q.SaveSessionStep(ctx, db.SaveSessionStepParams{
+	defer func() { _ = tx.Rollback() }()
+	row, err := s.q.WithTx(tx).SaveSessionStep(ctx, db.SaveSessionStepParams{
 		ID:                  step.ID,
 		PromptTokens:        step.PromptTokens,
 		CompletionTokens:    step.CompletionTokens,
@@ -442,10 +436,8 @@ func (s *service) SaveStep(ctx context.Context, step Session) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
-			return Session{}, err
-		}
+	if err := tx.Commit(); err != nil {
+		return Session{}, err
 	}
 	return s.publishSaved(saved, step.EstimatedUsage), nil
 }

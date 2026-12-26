@@ -41,6 +41,50 @@ func TestGenerateChangeDescriptionFailsWhenDescribeAgentIsNotConfigured(t *testi
 	require.ErrorContains(t, err, "failed to resolve the describe agent")
 }
 
+func TestSessionChangeTextBillsEveryResponse(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, text, finish string }{
+		{"accepted", "Add a test", "stop"},
+		{"empty", "   ", "stop"},
+		{"truncated", "partial", "length"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			c := newModelPrefTestCoordinator(t, nil)
+			priceMockModels(t, c)
+			parent, child := exploreChild(t, c)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeCompletionWithUsage(w, tc.text, 10, 5, tc.finish)
+			}))
+			defer server.Close()
+			setMockProviderBaseURL(t, c, server.URL)
+			_, describeErr := c.GenerateChangeDescription(ctx, child, "main", "dev", "+line")
+			_, commitErr := c.GenerateCommitMessage(ctx, child, "+line")
+			for _, err := range []error{describeErr, commitErr} {
+				switch tc.name {
+				case "accepted":
+					require.NoError(t, err)
+				case "empty":
+					require.ErrorContains(t, err, "empty")
+				case "truncated":
+					require.ErrorIs(t, err, ErrOutputTruncated)
+				}
+			}
+			for _, id := range []string{child, parent} {
+				sess, err := c.sessions.Get(ctx, id)
+				require.NoError(t, err)
+				require.InDelta(t, 0.03, sess.Cost, 1e-9)
+				require.Zero(t, sess.PromptTokens)
+				require.Zero(t, sess.CompletionTokens)
+				if id == child {
+					require.EqualValues(t, 20, sess.UncachedInputTokens)
+				}
+			}
+		})
+	}
+}
+
 func TestChangeTextRejectsTruncatedOutput(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

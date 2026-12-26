@@ -993,14 +993,8 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	// stale. Its attachments travel with its prompt so the two never
 	// come from different messages.
 	var latestFolded *SessionAgentCall
-	// haltedByTool marks a step whose tool results ended the turn on
-	// purpose (a hook halt, a denied permission, a successful merge),
-	// as opposed to one cut short mid-tool-use. sessionEnded narrows
-	// that further to the one case with nothing left to resume at
-	// all: a branch that just merged.
-	var haltedByTool, sessionEnded bool
-	var stepStart time.Time
-	var stepGenDuration time.Duration
+	var sessionEnded bool
+	pendingUsage := streamUsage{model: &runModel}
 	var stepTTFT time.Duration
 	sanitizedToolCalls := make(map[string]bool)
 	var toolResultWriteErr, stepWriteErr error
@@ -1164,17 +1158,16 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 		},
 		MaxRetries: &maxRetries,
 		OnChunk: func(part fantasy.StreamPart) error {
-			if stepTTFT == 0 && !stepStart.IsZero() && isModelOutputPart(part.Type) {
-				stepTTFT = time.Since(stepStart)
+			if stepTTFT == 0 && !pendingUsage.started.IsZero() && isModelOutputPart(part.Type) {
+				stepTTFT = time.Since(pendingUsage.started)
 			}
 			return nil
 		},
-		OnStepStart: func(stepNumber int) error {
-			stepStart = time.Now()
-			stepGenDuration = 0
+		OnStepStart: func(int) error {
+			pendingUsage.started = time.Now()
 			stepTTFT = 0
 			retryAttempt = 0
-			a.setThinkingStart(ctx, call.SessionID, stepStart)
+			a.setThinkingStart(ctx, call.SessionID, pendingUsage.started)
 			return nil
 		},
 		OnRetry: func(err *fantasy.ProviderError, delay time.Duration) {
@@ -1207,11 +1200,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 					Message:          reason,
 				})
 			}
-			// OnRetry fires before the backoff sleep, so push stepStart
-			// forward by the delay here. Otherwise the wait between
-			// attempts would be counted as generation time once the
-			// step's stream eventually finishes.
-			stepStart = time.Now().Add(delay)
+			pendingUsage.retry(err, delay)
 			stepTTFT = 0
 		},
 		OnAuthRefresh: authRefreshRebuilding(call.SessionID, call.Agent, call.OnAuthRefresh, retryModel),
@@ -1262,10 +1251,8 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 			}
 			return toolResultWriteErr
 		},
-		OnStreamFinish: func(_ fantasy.Usage, reason fantasy.FinishReason, _ fantasy.ProviderMetadata) error {
-			if !stepStart.IsZero() {
-				stepGenDuration = time.Since(stepStart)
-			}
+		OnStreamFinish: func(usage fantasy.Usage, reason fantasy.FinishReason, metadata fantasy.ProviderMetadata) error {
+			pendingUsage.record(usage, metadata)
 			// NOTE: OnStepFinish would wait for tools before translating.
 			if a.translateReply != nil && !call.NonInteractive && genCtx.Err() == nil && reason != fantasy.FinishReasonError {
 				a.translateReply(*currentAssistant)
@@ -1313,7 +1300,6 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 						continue
 					}
 					finishReason = message.FinishReasonEndTurn
-					haltedByTool = true
 					if tr.ToolName == toolnames.Merge {
 						if _, failed := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentError](tr.Result); !failed {
 							sessionEnded = true
@@ -1340,15 +1326,15 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 			// NOTE: set after the fact rather than passed to AddFinish
 			// above, since usage is only known once fallbackStepUsage
 			// runs; see SetFinishUsage.
-			currentAssistant.SetFinishUsage(usage.OutputTokens, stepGenDuration, stepTTFT)
+			currentAssistant.SetFinishUsage(usage.OutputTokens, pendingUsage.duration, stepTTFT)
 			if !estimated {
 				// Estimated usage (fallbackStepUsage) never carries real
 				// cache data, so recording it would falsely read as a 0%
 				// cache-hit step instead of "unknown".
 				currentAssistant.SetFinishCacheUsage(usage.InputTokens, usage.CacheReadTokens, usage.CacheCreationTokens)
 			}
-			a.updateSessionUsage(runModel, &step, usage, openrouterCost(stepResult.ProviderMetadata), estimated)
-			addLifetimeUsage(&step, usage, stepGenDuration)
+			a.updateSessionUsage(runModel, &step, usage, &pendingUsage.cost, estimated)
+			addLifetimeUsage(&step, usage, pendingUsage.duration)
 			if ttftMs := stepTTFT.Milliseconds(); ttftMs > 0 {
 				step.TTFTTotalMs += ttftMs
 				step.TTFTStepCount++
@@ -1365,6 +1351,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 			)
 			updatedSession, sessionErr := a.sessions.SaveStep(ctx, step)
 			if sessionErr == nil {
+				pendingUsage = streamUsage{model: &runModel}
 				currentSession = updatedSession
 			}
 			return errors.Join(sessionErr, a.messages.Update(ctx, *currentAssistant))
@@ -1399,6 +1386,8 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 		},
 	})
 
+	// NOTE: Cancellation during tools can skip OnStepFinish entirely.
+	pendingUsage.chargeOutOfContext(ctx, a.sessions, call.SessionID)
 	a.eventPromptResponded(call.SessionID, runModel, time.Since(startTime).Truncate(time.Second))
 	if toolResultWriteErr != nil {
 		err = toolResultWriteErr
@@ -1549,13 +1538,8 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 		return handOffAfterCancel(nil)
 	}
 
-	// A pending tool call only means the turn was cut short — and
-	// needs resuming — when nothing already resolved it on purpose.
-	// haltedByTool means a tool result ended the turn deliberately (a
-	// hook halt, a denied permission, a successful merge), so the
-	// calls sitting on currentAssistant already got their answer; they
-	// are not abandoned mid-flight.
-	pendingToolUse := len(currentAssistant.ToolCalls()) > 0 && !haltedByTool
+	// NOTE: Truncated and halted calls remain on the message too.
+	pendingToolUse := currentAssistant.FinishReason() == message.FinishReasonToolUse && len(currentAssistant.ToolCalls()) > 0
 	// Nothing left to compact for either of two reasons: a
 	// non-interactive (sub-agent) session is created fresh for every
 	// Task/Agent tool call and is never resumed later (see
@@ -1642,8 +1626,8 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 		// answered by a new run the user did not ask for. turnCanceled is
 		// read before cancel() above, because a Cancel stops genCtx only
 		// and ctx alone would not show it.
-		if a.wakeForNotices != nil && !turnCanceled && ctx.Err() == nil && a.notices.Has(call.SessionID) {
-			a.wakeForNotices(call.SessionID)
+		if !turnCanceled {
+			a.wakePendingNotices(ctx, call.SessionID)
 		}
 		return result, err
 	}
@@ -1657,6 +1641,12 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 		return nil, runErr
 	}
 	return result, nil
+}
+
+func (a *sessionAgent) wakePendingNotices(ctx context.Context, sessionID string) {
+	if a.wakeForNotices != nil && ctx.Err() == nil && a.notices.Has(sessionID) {
+		a.wakeForNotices(sessionID)
+	}
 }
 
 // queuedHandoff is the next prompt a finished turn passes the session to.
@@ -1781,7 +1771,8 @@ func extractSummaryTag(text string) (string, bool) {
 	if end < 0 {
 		return "", false
 	}
-	return strings.TrimSpace(body[:end]), true
+	summary := strings.TrimSpace(body[:end])
+	return summary, summary != ""
 }
 
 // finalizeTruncatedToolCalls closes out any tool call whose input was

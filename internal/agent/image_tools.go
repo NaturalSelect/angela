@@ -6,6 +6,7 @@ import (
 
 	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openaicompat"
+
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/imagegen"
@@ -70,12 +71,21 @@ func (c *coordinator) imageSelection(cfg *config.Config, picks map[string]config
 		model = config.SelectedModel{Provider: defaultImageProvider, Model: imagegen.DefaultModel}
 	}
 
-	providerCfg, ok := cfg.Providers.Get(model.Provider)
+	providerCfg, err := ImageModelProvider(cfg, model.Provider)
+	if err != nil {
+		return config.SelectedModel{}, config.ProviderConfig{}, err
+	}
+	return model, providerCfg, nil
+}
+
+// NOTE: Check image provider eligibility without expanding credentials.
+func ImageModelProvider(cfg *config.Config, id string) (config.ProviderConfig, error) {
+	providerCfg, ok := cfg.Providers.Get(id)
 	if !ok {
-		return config.SelectedModel{}, config.ProviderConfig{}, fmt.Errorf("provider %q is not configured", model.Provider)
+		return config.ProviderConfig{}, fmt.Errorf("provider %q is not configured", id)
 	}
 	if providerCfg.Disable {
-		return config.SelectedModel{}, config.ProviderConfig{}, fmt.Errorf("provider %q is disabled", model.Provider)
+		return config.ProviderConfig{}, fmt.Errorf("provider %q is disabled", id)
 	}
 
 	switch providerCfg.Type {
@@ -83,16 +93,16 @@ func (c *coordinator) imageSelection(cfg *config.Config, picks map[string]config
 		// Supported: the OpenAI Images API itself, and
 		// OpenAI-compatible gateways that proxy it.
 	default:
-		return config.SelectedModel{}, config.ProviderConfig{}, fmt.Errorf(
-			"provider %q has type %q, which does not support image generation", model.Provider, providerCfg.Type,
+		return config.ProviderConfig{}, fmt.Errorf(
+			"provider %q has type %q, which does not support image generation", id, providerCfg.Type,
 		)
 	}
 
 	if providerCfg.APIKey == "" {
-		return config.SelectedModel{}, config.ProviderConfig{}, fmt.Errorf("provider %q has no api_key configured", model.Provider)
+		return config.ProviderConfig{}, fmt.Errorf("provider %q has no api_key configured", id)
 	}
 
-	return model, providerCfg, nil
+	return providerCfg, nil
 }
 
 // NOTE: Pin the destination and policy together, but expand credentials on use.

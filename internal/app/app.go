@@ -500,13 +500,16 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 
 	messageEvents := app.Messages.Subscribe(ctx)
 	if policy.Enabled {
-		tail, err := app.Messages.ListTail(ctx, sess.ID, 1)
+		after, err := app.Messages.GetLastMessageID(ctx, sess.ID)
 		if err != nil {
 			return "", err
 		}
-		out := translatedRunOutput{output: output, warnings: os.Stderr, messages: app.Messages, sessionID: sess.ID}
-		if len(tail.Messages) > 0 {
-			out.after = tail.Messages[0].ID
+		out := translatedRunOutput{
+			output:    output,
+			warnings:  os.Stderr,
+			messages:  app.Messages,
+			sessionID: sess.ID,
+			after:     after,
 		}
 		done := app.AgentCoordinator.Submit(ctx, nil, sess.ID, prompt, attachments...)
 		return out.stream(ctx, app.AgentCoordinator, messageEvents, done, stopSpinner, progress && stderrTTY)

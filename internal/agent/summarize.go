@@ -135,14 +135,7 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	retryModel := &atomic.Pointer[fantasy.LanguageModel]{}
 	retryModel.Store(&compact.Model.Model)
 
-	var (
-		stepStarted time.Time
-		// NOTE: attemptDuration joins genDuration only once the attempt's
-		// usage is counted, so a failed attempt's steps never divide into
-		// tokens that were dropped.
-		attemptDuration time.Duration
-		genDuration     time.Duration
-	)
+	spent := streamUsage{model: &compact.Model}
 	streamCall := fantasy.AgentStreamCall{
 		Prompt:          summaryPromptText,
 		Messages:        aiMsgs,
@@ -152,21 +145,10 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 		ModelProvider: func() fantasy.LanguageModel {
 			return *retryModel.Load()
 		},
-		PrepareStep: a.prepareStepFor(compact),
-		OnStepStart: func(int) error {
-			stepStarted = time.Now()
-			return nil
-		},
-		OnStreamFinish: func(fantasy.Usage, fantasy.FinishReason, fantasy.ProviderMetadata) error {
-			if !stepStarted.IsZero() {
-				attemptDuration += time.Since(stepStarted)
-			}
-			return nil
-		},
-		OnRetry: func(_ *fantasy.ProviderError, delay time.Duration) {
-			// NOTE: Fires before the backoff sleep, so the wait is not counted as generation time.
-			stepStarted = time.Now().Add(delay)
-		},
+		PrepareStep:    a.prepareStepFor(compact),
+		OnStepStart:    spent.start,
+		OnStreamFinish: spent.finish,
+		OnRetry:        spent.retry,
 		OnReasoningDelta: func(id string, text string) error {
 			summaryMessage.AppendReasoningContent(text)
 			return a.messages.Update(genCtx, summaryMessage)
@@ -192,18 +174,14 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	}
 
 	var (
-		resp       *fantasy.AgentResult
-		extracted  string
-		spentUsage fantasy.Usage
-		spentCost  *float64
-		billed     bool
+		resp      *fantasy.AgentResult
+		extracted string
+		billed    bool
 	)
-	// NOTE: Every response is paid for, adopted or not. Without this, the
-	// attempts a retry throws away, or the ones of a compaction that fails
-	// outright, would never reach the session cost.
 	defer func() {
+		spent.report(a, sessionID)
 		if !billed {
-			a.chargeOutOfContextUsage(context.WithoutCancel(ctx), compact.Model, sessionID, spentUsage, spentCost, genDuration)
+			spent.chargeOutOfContext(ctx, a.sessions, sessionID)
 		}
 	}()
 	for attempt := 1; ; attempt++ {
@@ -221,10 +199,6 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 			return nil, err
 		}
 
-		spentUsage = addUsage(spentUsage, resp.TotalUsage)
-		spentCost = addOpenrouterCosts(spentCost, resp.Steps)
-		genDuration += attemptDuration
-		attemptDuration = 0
 		slog.Info(
 			"Summary response received",
 			"session_id", sessionID,
@@ -235,7 +209,7 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 			"cache_creation_tokens", resp.TotalUsage.CacheCreationTokens,
 		)
 
-		if resp.Response.FinishReason == fantasy.FinishReasonLength {
+		if OutputTruncated(resp) {
 			// Accepting this as SummaryMessageID would make the truncated
 			// text the session's only memory of everything before it,
 			// discarding the rest of the history the summary was supposed
@@ -263,16 +237,17 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 		// of adopting arbitrary task output as SummaryMessageID and
 		// permanently discarding everything before it.
 		if attempt >= summaryMaxAttempts {
-			summaryMessage.AddFinish(message.FinishReasonError, "Summarization Error", "the model's response was not wrapped in "+summaryTagOpen+" tags")
+			err := errors.New("summarization output missing " + summaryTagOpen + " tags or containing an empty summary")
+			summaryMessage.AddFinish(message.FinishReasonError, "Summarization Error", err.Error())
 			if updateErr := a.messages.Update(ctx, summaryMessage); updateErr != nil {
 				return nil, updateErr
 			}
-			return nil, errors.New("summarization output missing " + summaryTagOpen + " tags")
+			return nil, err
 		}
 
 		// NOTE: Only the final attempt's text stays on the message, so the
 		// retry does not concatenate onto the rejected output.
-		slog.Warn("Summary was not wrapped in tags, retrying", "session_id", sessionID, "attempt", attempt, "max_attempts", summaryMaxAttempts)
+		slog.Warn("Summary was empty or missing tags, retrying", "session_id", sessionID, "attempt", attempt, "max_attempts", summaryMaxAttempts)
 		summaryMessage.ResetStreamedContent()
 		if updateErr := a.messages.Update(genCtx, summaryMessage); updateErr != nil {
 			return nil, updateErr
@@ -288,14 +263,12 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 
 	finished = true
 
-	step := session.Session{ID: sessionID, SummaryMessageID: summaryMessage.ID}
-	a.updateSessionUsage(compact.Model, &step, spentUsage, spentCost, false)
-	addLifetimeUsage(&step, spentUsage, genDuration)
+	step := spent.delta(sessionID)
+	step.SummaryMessageID = summaryMessage.ID
 
-	// Just in case, get just the last usage info.
+	// NOTE: Only the adopted answer remains in the context.
 	usage := resp.Response.Usage
 	step.CompletionTokens = summaryCompletionTokens(usage, summaryMessage)
-	step.PromptTokens = 0
 	step.EstimatedUsage = usageIsZero(usage)
 	_, err = a.sessions.SaveStep(genCtx, step)
 	if err != nil {
@@ -306,6 +279,9 @@ func (a *sessionAgent) summarizeAndResume(ctx context.Context, sessionID string,
 	a.endThinking(ctx, sessionID, owner)
 	handoff := a.dequeueNext(ctx, SessionAgentCall{SessionID: sessionID}, owner, resumeOnly)
 	if handoff == nil {
+		if !resumeOnly {
+			a.wakePendingNotices(genCtx, sessionID)
+		}
 		return nil, nil
 	}
 	return a.runDequeued(ctx, handoff)

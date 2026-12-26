@@ -3,7 +3,9 @@ package agent
 import (
 	"testing"
 
+	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/openai"
+	"charm.land/fantasy/providers/openaicompat"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/config"
@@ -42,6 +44,50 @@ func TestImageSelectionFollowsAgentModelPick(t *testing.T) {
 	model, _, err := coord.imageSelection(coord.cfg.Config(), imagePick("gpt-image-2"))
 	require.NoError(t, err)
 	require.Equal(t, config.SelectedModel{Provider: "openai", Model: "gpt-image-2"}, model)
+}
+
+func TestImageModelPickRejectsUnusableProvidersWithoutLosingTreePick(t *testing.T) {
+	t.Parallel()
+
+	coord := newImagePickCoordinator(t)
+	cfg := coord.cfg.Config()
+	id := newVariantSession(t, coord)
+	gateway, _ := cfg.Providers.Get(defaultImageProvider)
+	gateway.ID, gateway.Type = "gateway", openaicompat.Name
+	cfg.Providers.Set(gateway.ID, gateway)
+	pick := func(provider string) error {
+		_, err := coord.EditActiveAgent(t.Context(), id, config.ActiveAgentEdit{
+			ForAgent: config.AgentImage,
+			Model:    &config.SelectedModel{Provider: provider, Model: "gpt-image-2"},
+		})
+		return err
+	}
+	require.NoError(t, pick(gateway.ID))
+
+	unsupported := gateway
+	unsupported.ID, unsupported.Type = "claude", anthropic.Name
+	cfg.Providers.Set(unsupported.ID, unsupported)
+	require.ErrorContains(t, pick(unsupported.ID), "does not support image generation")
+	keyless := gateway
+	keyless.ID, keyless.APIKey = "keyless", ""
+	cfg.Providers.Set(keyless.ID, keyless)
+	require.ErrorContains(t, pick(keyless.ID), "no api_key configured")
+
+	stored, err := coord.sessions.Get(t.Context(), id)
+	require.NoError(t, err)
+	active, err := coord.activeAgentFor(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, stored.ActiveAgent.AgentPicks, active.AgentPicks)
+	model, _, err := coord.imageSelection(cfg, active.AgentPicks)
+	require.NoError(t, err)
+	require.Equal(t, config.SelectedModel{Provider: gateway.ID, Model: "gpt-image-2"}, model)
+
+	active, err = coord.EditActiveAgent(t.Context(), id, config.ActiveAgentEdit{ForAgent: config.AgentImage, Inherit: true})
+	require.NoError(t, err)
+	require.True(t, active.AgentPicks[config.AgentImage].Inherited)
+	model, _, err = coord.imageSelection(cfg, active.AgentPicks)
+	require.NoError(t, err)
+	require.Equal(t, config.SelectedModel{Provider: defaultImageProvider, Model: imagegen.DefaultModel}, model)
 }
 
 func TestImageSelectionInheritedPickUsesDefault(t *testing.T) {

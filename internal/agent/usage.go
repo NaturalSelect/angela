@@ -44,15 +44,59 @@ func addOpenrouterCosts(total *float64, steps []fantasy.StepResult) *float64 {
 	return total
 }
 
-// NOTE: These responses are billed but never enter the conversation.
-func (a *sessionAgent) chargeOutOfContextUsage(ctx context.Context, model Model, sessionID string, usage fantasy.Usage, cost *float64, genDuration time.Duration) {
-	if usageIsZero(usage) && cost == nil {
+// NOTE: A tool or later step can fail after the provider reports usage.
+type streamUsage struct {
+	model    *Model
+	started  time.Time
+	duration time.Duration
+	tokens   fantasy.Usage
+	cost     float64
+}
+
+func (u *streamUsage) start(int) error {
+	u.started = time.Now()
+	return nil
+}
+
+func (u *streamUsage) retry(_ *fantasy.ProviderError, delay time.Duration) {
+	// NOTE: Fantasy invokes this before sleeping for the backoff.
+	u.started = time.Now().Add(delay)
+}
+
+func (u *streamUsage) finish(usage fantasy.Usage, _ fantasy.FinishReason, metadata fantasy.ProviderMetadata) error {
+	u.record(usage, metadata)
+	return nil
+}
+
+func (u *streamUsage) record(usage fantasy.Usage, metadata fantasy.ProviderMetadata) {
+	u.duration += time.Since(u.started)
+	u.tokens = addUsage(u.tokens, usage)
+	u.cost += u.model.billedCost(u.model.usageCost(usage), openrouterCost(metadata))
+}
+
+func (u *streamUsage) empty() bool {
+	return usageIsZero(u.tokens) && u.cost == 0
+}
+
+func (u *streamUsage) report(a *sessionAgent, sessionID string) {
+	if !u.empty() {
+		a.eventTokensUsed(sessionID, *u.model, u.tokens, u.model.usageCost(u.tokens))
+	}
+}
+
+func (u *streamUsage) delta(sessionID string) session.Session {
+	charge := session.Session{ID: sessionID, Cost: u.cost}
+	addLifetimeUsage(&charge, u.tokens, u.duration)
+	return charge
+}
+
+func (u *streamUsage) chargeOutOfContext(ctx context.Context, sessions session.Service, sessionID string) {
+	if u.empty() {
 		return
 	}
-	charge := session.Session{ID: sessionID}
-	a.updateSessionUsage(model, &charge, usage, cost, false)
-	addLifetimeUsage(&charge, usage, genDuration)
-	if err := a.sessions.AddUsage(ctx, charge); err != nil {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := sessions.AddUsage(writeCtx, u.delta(sessionID)); err != nil {
 		slog.Error("Failed to record out-of-context usage", "session_id", sessionID, "error", err)
 	}
 }
@@ -101,12 +145,12 @@ func (a *sessionAgent) updateSessionUsage(model Model, session *session.Session,
 		session.EstimatedUsage = estimated
 	}
 
-	cost := model.usageCost(usage)
-
+	var cost float64
 	if !estimated {
+		cost = model.usageCost(usage)
 		a.eventTokensUsed(session.ID, model, usage, cost)
-		session.Cost += model.billedCost(cost, overrideCost)
 	}
+	session.Cost += model.billedCost(cost, overrideCost)
 	updateSessionTokenCounters(session, usage)
 }
 

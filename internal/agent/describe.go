@@ -50,18 +50,35 @@ func (c *coordinator) GenerateChangeDescription(ctx context.Context, sessionID, 
 	if language := strings.TrimSpace(cfg.Options.DescribeLanguage); language != "" {
 		systemPrompt += fmt.Sprintf("\n\nWrite the description in %s, translating the section headings as well. Keep code identifiers, paths, and branch names unchanged.", language)
 	}
-	providerCfg, _ := cfg.Providers.Get(model.ModelCfg.Provider)
+	prompt := fmt.Sprintf("Write a description of the changes on %q relative to %q.\n\n%s", head, base, changes)
+	text, err := c.generateChangeText(ctx, sessionID, active.Agent, model, systemPrompt, prompt)
+	if err != nil {
+		return "", err
+	}
+	description := stripCodeFence(text)
+	if description == "" {
+		return "", errors.New("change description generation returned an empty description")
+	}
+	return description, nil
+}
+
+func (c *coordinator) generateChangeText(ctx context.Context, sessionID string, target config.Agent, model Model, systemPrompt, prompt string) (string, error) {
+	providerCfg, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	systemPromptPrefix := providerCfg.SystemPromptPrefix
 
 	agent := fantasy.NewAgent(
 		model.Model,
 		fantasy.WithSystemPrompt(systemPrompt),
-		fantasy.WithMaxOutputTokens(titleMaxTokens(active.Agent, model)),
+		fantasy.WithMaxOutputTokens(titleMaxTokens(target, model)),
 		fantasy.WithUserAgent(userAgent),
 		fantasy.WithStreamIdleTimeout(streamIdleTimeout),
 	)
+	spent := streamUsage{model: &model}
 	resp, err := agent.Stream(withModelSession(ctx, sessionID), fantasy.AgentStreamCall{
-		Prompt:          fmt.Sprintf("Write a description of the changes on %q relative to %q.\n\n%s", head, base, changes),
+		Prompt:          prompt,
+		OnStepStart:     spent.start,
+		OnStreamFinish:  spent.finish,
+		OnRetry:         spent.retry,
 		Headers:         sessionHeaders(sessionID),
 		ProviderOptions: speedOnlyOptions(providerCfg, model.CatwalkCfg),
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
@@ -69,6 +86,10 @@ func (c *coordinator) GenerateChangeDescription(ctx context.Context, sessionID, 
 			return callCtx, prepared, nil
 		},
 	})
+	if sessionID != "" && !spent.empty() {
+		defer c.trackCost(ctx, sessionID, "")()
+		spent.chargeOutOfContext(ctx, c.sessions, sessionID)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -76,9 +97,5 @@ func (c *coordinator) GenerateChangeDescription(ctx context.Context, sessionID, 
 	if OutputTruncated(resp) {
 		return "", ErrOutputTruncated
 	}
-	description := stripCodeFence(ResponseText(resp))
-	if description == "" {
-		return "", errors.New("change description generation returned an empty description")
-	}
-	return description, nil
+	return ResponseText(resp), nil
 }

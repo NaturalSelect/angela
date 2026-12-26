@@ -98,12 +98,12 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 	if err := c.seedForkingStep(ctx, sess.ID, params, background, copies); err != nil {
 		return forkedBranch{}, fmt.Errorf("copy forking step into branch: %w", err)
 	}
-	copied, err := c.messages.ListTail(ctx, sess.ID, 1)
+	baseID, err := c.messages.GetLastMessageID(ctx, sess.ID)
 	if err != nil {
 		return forkedBranch{}, fmt.Errorf("read forked conversation: %w", err)
 	}
-	if len(copied.Messages) > 0 {
-		sess.BaseMessageID = copied.Messages[0].ID
+	if baseID != "" {
+		sess.BaseMessageID = baseID
 		sess.SummaryMessageID = copies[parentSession.SummaryMessageID]
 		if sess, err = c.sessions.Save(ctx, sess); err != nil {
 			return forkedBranch{}, fmt.Errorf("record branch starting point: %w", err)

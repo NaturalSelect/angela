@@ -363,12 +363,14 @@ func TestNewAgentModelTarget_ID(t *testing.T) {
 	require.Equal(t, AgentModelAgentsID, a.ID())
 }
 
-func TestNewAgentModelTarget_SkipsOnlyDecision(t *testing.T) {
+func TestNewAgentModelTarget_SkipsWorkflowsThatIgnoreTreePicks(t *testing.T) {
 	t.Parallel()
 
 	cfg := agentsTestConfig()
 	cfg.Agents[config.AgentDecision] = config.Agent{ID: config.AgentDecision, Mode: config.AgentModePrimary}
-	cfg.Agents[config.AgentImage] = config.Agent{ID: config.AgentImage, Mode: config.AgentModeSubagent, Hidden: hiddenAgent()}
+	for _, id := range []string{config.AgentImage, config.AgentInitialize, config.AgentGenerateAgent} {
+		cfg.Agents[id] = config.Agent{ID: id, Mode: config.AgentModeSubagent, Hidden: hiddenAgent()}
+	}
 	com := common.DefaultCommon(&agentsWorkspace{cfg: cfg})
 	targets, err := NewAgentModelTarget(com, config.AgentDecision)
 	require.NoError(t, err)
@@ -425,11 +427,15 @@ func TestNewAgentModelTarget_SelectEmitsAgentModelTarget(t *testing.T) {
 func TestAgentModelTargets_IncludesHiddenAndSubagent(t *testing.T) {
 	t.Parallel()
 
-	agents := agentModelTargets(agentsTestConfig())
+	cfg := agentsTestConfig()
+	for _, id := range []string{config.AgentInitialize, config.AgentGenerateAgent} {
+		cfg.Agents[id] = config.Agent{ID: id, Mode: config.AgentModeSubagent, Hidden: new(false)}
+	}
+	agents := agentModelTargets(cfg)
 
 	ids := make([]string, len(agents))
 	for i, a := range agents {
 		ids[i] = a.ID
 	}
-	require.Equal(t, []string{config.AgentCoder, "ghost", "reviewer", "task"}, ids)
+	require.Equal(t, []string{config.AgentCoder, config.AgentGenerateAgent, "ghost", config.AgentInitialize, "reviewer", "task"}, ids)
 }

@@ -8,12 +8,13 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/toolnames"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 func scheduledCalls(names ...string) fantasy.StreamResponse {
@@ -37,6 +38,41 @@ func awaitScheduling[T any](t *testing.T, ch <-chan T) T {
 		var zero T
 		return zero
 	}
+}
+
+func TestCancelDuringToolBillsCompletedStreamsOnce(t *testing.T) {
+	t.Parallel()
+	sa, env := summarizeGomockEnv(t)
+	ctx := t.Context()
+	sess, err := env.sessions.Create(ctx, "cancel during tool")
+	require.NoError(t, err)
+	model := newMockLanguageModel(t)
+	gomock.InOrder(
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).
+			Return(delayedToolCallThenFinish(20*time.Millisecond, fantasy.Usage{InputTokens: 500, OutputTokens: 50}), nil),
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).
+			Return(delayedToolCallThenFinish(20*time.Millisecond, fantasy.Usage{InputTokens: 1000, OutputTokens: 100}), nil),
+	)
+	var runs atomic.Int32
+	tool := tools.NewParallelTool("some_tool", "query", func(context.Context, struct{}, fantasy.ToolCall) tools.Result {
+		if runs.Add(1) == 2 {
+			sa.Cancel(sess.ID)
+		}
+		return tools.Ok("done")
+	})
+	agent := pricedCompactAgent(model)
+	agent.FormalTools = []fantasy.AgentTool{tool}
+	agent.ActualTools = agent.FormalTools
+	_, err = sa.Run(ctx, SessionAgentCall{SessionID: sess.ID, Prompt: "test", Agent: agent})
+	require.ErrorIs(t, err, context.Canceled)
+	require.EqualValues(t, 2, runs.Load())
+	stored, err := env.sessions.Get(ctx, sess.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.018, stored.Cost, 1e-9)
+	require.EqualValues(t, 1500, stored.UncachedInputTokens)
+	require.EqualValues(t, 150, stored.GenOutputTokens)
+	require.EqualValues(t, 500, stored.PromptTokens)
+	require.EqualValues(t, 50, stored.CompletionTokens)
 }
 
 func TestStepWriteFailurePreservesFinishedReply(t *testing.T) {

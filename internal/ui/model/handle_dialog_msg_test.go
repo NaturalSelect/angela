@@ -1802,6 +1802,31 @@ func TestHandleDialogMsg_ActionSelectAgentModel(t *testing.T) {
 		require.Equal(t, util.InfoTypeWarn, msg.Type)
 	})
 
+	t.Run("incompatible image provider fails before picking variants or recording a model", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := agentModelTestConfig()
+		cfg.Agents[config.AgentImage] = config.Agent{ID: config.AgentImage}
+		provider, _ := cfg.Providers.Get("acme")
+		provider.Type = "anthropic"
+		cfg.Providers.Set("acme", provider)
+		ws := NewMockWorkspace(gomock.NewController(t))
+		ws.EXPECT().Config().Return(cfg).AnyTimes()
+		m := newHandleDialogUI(t, ws)
+		m.dialog = dialog.NewOverlay(idOnlyDialog{id: dialog.AgentModelModelsID})
+
+		cmd := m.handleDialogMsg(dialog.ActionSelectAgentModel{
+			AgentID: config.AgentImage,
+			Model:   config.SelectedModel{Provider: "acme", Model: "fancy"},
+		})
+		require.NotNil(t, cmd)
+		msg := cmd().(util.InfoMsg)
+		require.Equal(t, util.InfoTypeError, msg.Type)
+		require.Contains(t, msg.Msg, "anthropic")
+		require.Contains(t, msg.Msg, "does not support image generation")
+		require.False(t, m.dialog.HasDialogs())
+	})
+
 	t.Run("no variants picks for the named agent whatever the session runs", func(t *testing.T) {
 		t.Parallel()
 

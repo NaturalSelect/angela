@@ -301,6 +301,25 @@ func TestRun_NoticeWakeOnBusySessionIsDroppedAndTheTurnWakesAfterwards(t *testin
 	require.Equal(t, 1, e.wakeCount(), "a turn that ended normally with notices left wakes the session")
 }
 
+func TestManualSummaryWakesPendingNoticesAfterRelease(t *testing.T) {
+	t.Parallel()
+	e := newNoticeAgentEnv(t)
+	id := seedSession(t, e.sa, e.env)
+	model := newMockLanguageModel(t)
+	model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
+		require.True(t, e.sa.IsSessionBusy(id))
+		e.inbox.Post(id, "<agent-notification>done</agent-notification>")
+		return streamOf([]string{"<summary>done</summary>"}, fantasy.FinishReasonStop), nil
+	})
+	var wakes []string
+	e.sa.wakeForNotices = func(sessionID string) {
+		require.False(t, e.sa.IsSessionBusy(sessionID))
+		wakes = append(wakes, sessionID)
+	}
+	require.NoError(t, e.sa.Summarize(t.Context(), id, pricedCompactAgent(model), nil, nil))
+	require.Equal(t, []string{id}, wakes)
+}
+
 func TestRun_CanceledTurnLeavesNoticesAndDoesNotWake(t *testing.T) {
 	t.Parallel()
 

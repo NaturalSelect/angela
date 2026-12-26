@@ -120,6 +120,21 @@ func (q *Queries) GetLastAssistantMessageBySession(ctx context.Context, sessionI
 	return i, err
 }
 
+const getLastMessageIDBySession = `-- name: GetLastMessageIDBySession :one
+SELECT id
+FROM messages
+WHERE session_id = ?
+ORDER BY rowid DESC
+LIMIT 1
+`
+
+func (q *Queries) GetLastMessageIDBySession(ctx context.Context, sessionID string) (string, error) {
+	row := q.queryRow(ctx, q.getLastMessageIDBySessionStmt, getLastMessageIDBySession, sessionID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getMessage = `-- name: GetMessage :one
 SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, agent, translation
 FROM messages

@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
 
+	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/imagegen"
 	"github.com/NaturalSelect/angela/internal/stringext"
@@ -331,8 +332,19 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 			if err != nil {
 				return util.ReportError(err)()
 			}
+			toast := modelChangedMsg()
+			if !active.SessionModel.HasSource() &&
+				active.ModelCfg.Provider == msg.Model.Provider && active.ModelCfg.Model == msg.Model.Model {
+				source := "the agent's configuration"
+				tree := active.AgentPicks[active.AgentID]
+				if tree.Provider == msg.Model.Provider && tree.Model == msg.Model.Model {
+					source = "the session tree"
+				}
+				name := cmp.Or(active.CatwalkCfg.Name, active.ModelCfg.Model)
+				toast = util.NewInfoMsg(fmt.Sprintf("Already using %s. This session still follows %s", name, source))
+			}
 			return modelSwitchedMsg{
-				toast:   modelChangedMsg(),
+				toast:   toast,
 				model:   active.CatwalkCfg,
 				current: active.Variants,
 			}
@@ -432,7 +444,7 @@ func (m *UI) recordRecentModelCmd(name config.SlotName, model config.SelectedMod
 // NOTE: Session overrides only affect the target through inheritance.
 func agentModelDialogTarget(cfg *config.Config, agentID string, host *workspace.ActiveAgent) (dialog.AgentModelTarget, bool) {
 	agent, ok := cfg.Agents[agentID]
-	if !ok || agentID == config.AgentDecision {
+	if !ok || !dialog.IsAgentModelTarget(agent) {
 		return dialog.AgentModelTarget{}, false
 	}
 	var dispatcher config.ActiveAgent
@@ -490,7 +502,11 @@ func (m *UI) handleSelectAgentModel(msg dialog.ActionSelectAgentModel) tea.Cmd {
 	if cfg == nil {
 		return util.ReportError(errors.New("configuration not found"))
 	}
-	if _, ok := cfg.Providers.Get(msg.Model.Provider); !ok {
+	if msg.AgentID == config.AgentImage {
+		if _, err := agent.ImageModelProvider(cfg, msg.Model.Provider); err != nil {
+			return util.ReportError(err)
+		}
+	} else if _, ok := cfg.Providers.Get(msg.Model.Provider); !ok {
 		return util.ReportWarn("Configure this provider first via Switch Model (ctrl+l).")
 	}
 

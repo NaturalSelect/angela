@@ -188,6 +188,21 @@ func (mr *MockMessageServiceMockRecorder) GetLastAssistantMessage(ctx, sessionID
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLastAssistantMessage", reflect.TypeOf((*MockMessageService)(nil).GetLastAssistantMessage), ctx, sessionID)
 }
 
+// GetLastMessageID mocks base method.
+func (m *MockMessageService) GetLastMessageID(ctx context.Context, sessionID string) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetLastMessageID", ctx, sessionID)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetLastMessageID indicates an expected call of GetLastMessageID.
+func (mr *MockMessageServiceMockRecorder) GetLastMessageID(ctx, sessionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLastMessageID", reflect.TypeOf((*MockMessageService)(nil).GetLastMessageID), ctx, sessionID)
+}
+
 // List mocks base method.
 func (m *MockMessageService) List(ctx context.Context, sessionID string) ([]message.Message, error) {
 	m.ctrl.T.Helper()

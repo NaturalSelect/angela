@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"charm.land/fantasy"
 
@@ -51,20 +50,22 @@ func (a *sessionAgent) SideQuestion(ctx context.Context, sessionID, question str
 	}
 	sideAgent := newRequestAgent(resolved, a.bindRequestTools(resolved), agentOpts...)
 
-	started := time.Now()
+	spent := streamUsage{model: &resolved.Model}
 	resp, err := sideAgent.Stream(withModelSession(ctx, sessionID), fantasy.AgentStreamCall{
 		Prompt:          resolved.composeUserPrompt(question),
 		Messages:        aiMsgs,
 		Headers:         sessionHeaders(sessionID),
 		ProviderOptions: opts,
 		PrepareStep:     a.prepareStepFor(resolved),
+		OnStepStart:     spent.start,
+		OnStreamFinish:  spent.finish,
+		OnRetry:         spent.retry,
 		// NOTE: tool_choice stays at the turn's default of auto. Changing it
 		// invalidates the message cache on Anthropic.
 		StopWhen: []fantasy.StopCondition{fantasy.StepCountIs(inheritedPrefixMaxSteps)},
 	})
-	if resp != nil {
-		a.chargeOutOfContextUsage(context.WithoutCancel(ctx), resolved.Model, sessionID, resp.TotalUsage, addOpenrouterCosts(nil, resp.Steps), time.Since(started))
-	}
+	spent.report(a, sessionID)
+	spent.chargeOutOfContext(ctx, a.sessions, sessionID)
 	if err != nil {
 		return "", err
 	}

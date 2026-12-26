@@ -692,6 +692,31 @@ func TestRegenerateTitleLosesTheRaceToATurn(t *testing.T) {
 	require.InDelta(t, 0.015, after.Cost, 1e-9)
 }
 
+func TestAutomaticTitleBillsFailedRename(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c, env := newModelPrefTestCoordinatorEnv(t, nil)
+	priceMockModels(t, c)
+	parent, child := exploreChild(t, c)
+	_, err := env.conn.ExecContext(ctx, `CREATE TRIGGER reject_generated_title BEFORE UPDATE OF title ON sessions
+		WHEN NEW.title = 'Generated title' BEGIN SELECT RAISE(ABORT, 'rename refused'); END`)
+	require.NoError(t, err)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeTitleCompletion(w, "Generated title", 10, 5)
+	}))
+	defer server.Close()
+	setMockProviderBaseURL(t, c, server.URL)
+	c.generateSessionTitle(ctx, child, "first prompt")
+	for _, id := range []string{child, parent} {
+		stored, err := c.sessions.Get(ctx, id)
+		require.NoError(t, err)
+		require.InDelta(t, 0.015, stored.Cost, 1e-9)
+		if id == child {
+			require.Equal(t, DefaultSessionName, stored.Title)
+		}
+	}
+}
+
 func TestRegenerateTitleBillsFailedRename(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

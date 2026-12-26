@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/filetracker"
@@ -17,8 +20,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/reminder"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/toolnames"
-	"github.com/google/uuid"
-	"github.com/stretchr/testify/require"
 )
 
 // fixture wires a real, temporary-database-backed undo.Service the
@@ -613,12 +614,12 @@ func TestUndoPreservesEarlierEditToSameFile(t *testing.T) {
 					require.NoError(t, err)
 					_, err = f.messages.ForkSession(ctx, parent, child, "", forkCall.ID)
 					require.NoError(t, err)
-					copied, err := f.messages.List(ctx, child)
+					baseID, err := f.messages.GetLastMessageID(ctx, child)
 					require.NoError(t, err)
-					require.NotEmpty(t, copied)
+					require.NotEmpty(t, baseID)
 					sess, err := f.sessions.Get(ctx, child)
 					require.NoError(t, err)
-					sess.BaseMessageID = copied[len(copied)-1].ID
+					sess.BaseMessageID = baseID
 					_, err = f.sessions.Save(ctx, sess)
 					require.NoError(t, err)
 

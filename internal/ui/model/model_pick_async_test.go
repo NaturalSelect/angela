@@ -6,14 +6,15 @@ import (
 	"testing"
 
 	"charm.land/catwalk/pkg/catwalk"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 	"github.com/NaturalSelect/angela/internal/workspace"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 const pickProviderID = "acme"
@@ -133,12 +134,17 @@ func TestASessionPickReportsPlainSuccess(t *testing.T) {
 	pinTTLs(t)
 
 	ws := pickMockWorkspace(t)
-	active := workspace.ActiveAgent{AgentID: config.AgentCoder}
+	pick := pickAction(config.SlotMain)
+	active := workspace.ActiveAgent{
+		AgentID:      config.AgentCoder,
+		ModelCfg:     pick.Model,
+		SessionModel: config.ModelSelection{Provider: pick.Model.Provider, Model: pick.Model.Model},
+	}
 	m := newBusyUIWithWorkspace(ws)
 	warmCaches(m, false)
-	m.agentActive = active
+	m.agentActive = workspace.ActiveAgent{AgentID: config.AgentCoder}
 
-	cmd := m.handleSelectModel(pickAction(config.SlotMain))
+	cmd := m.handleSelectModel(pick)
 
 	ws.EXPECT().RecordRecentModel(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 	ws.EXPECT().AgentEditActive(gomock.Any(), gomock.Any(), gomock.Any()).Return(active, nil)
@@ -153,6 +159,36 @@ func TestASessionPickReportsPlainSuccess(t *testing.T) {
 	require.True(t, found, "expected a modelSwitchedMsg carrying the toast")
 	require.Equal(t, util.InfoTypeInfo, toast.Type)
 	require.Equal(t, "Main model changed to picked-model", toast.Msg)
+}
+
+func TestReselectingTreeModelStillFollowsSessionTree(t *testing.T) {
+	pinTTLs(t)
+
+	ws := pickMockWorkspace(t)
+	m := newBusyUIWithWorkspace(ws)
+	warmCaches(m, false)
+	pick := pickAction(config.SlotMain)
+	active := workspace.ActiveAgent{
+		AgentID:      config.AgentCoder,
+		ModelCfg:     pick.Model,
+		SessionModel: config.ModelSelection{Variant: &config.VariantStack{"high"}},
+		AgentPicks: map[string]config.ModelSelection{
+			config.AgentCoder: {Provider: pick.Model.Provider, Model: pick.Model.Model},
+		},
+	}
+	ws.EXPECT().RecordRecentModel(config.ScopeGlobal, config.SlotMain, pick.Model).Return(nil)
+	ws.EXPECT().AgentEditActive(gomock.Any(), "s1", config.ActiveAgentEdit{Model: &pick.Model}).Return(active, nil)
+
+	var toast util.InfoMsg
+	for _, msg := range runCmds(m, m.handleSelectModel(pick)) {
+		if switched, ok := msg.(modelSwitchedMsg); ok {
+			toast = switched.toast.(util.InfoMsg)
+		}
+	}
+	require.Equal(t, util.InfoTypeInfo, toast.Type)
+	require.Contains(t, toast.Msg, "picked-model")
+	require.Contains(t, toast.Msg, "still follows the session tree")
+	require.NotContains(t, toast.Msg, "model changed")
 }
 
 func TestASessionPickIsAcceptedWhileBusy(t *testing.T) {

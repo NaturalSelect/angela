@@ -253,6 +253,25 @@ func TestRemoteLoginBrowserFailure(t *testing.T) {
 	require.NotContains(t, msg.Msg, link)
 }
 
+func TestRemoteFunnelConfirmationWarnsBeforeSharing(t *testing.T) {
+	t.Parallel()
+
+	d := NewRemote(common.DefaultCommon(nil))
+	d.mode = remote.Funnel
+	d.focused = d.formContinueIndex()
+	require.Nil(t, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
+	require.Equal(t, remoteStageConfirm, d.stage)
+
+	scr := uv.NewScreenBuffer(85, 24)
+	d.Draw(scr, scr.Bounds())
+	view := ansi.Strip(scr.Render())
+	require.Contains(t, view, "Public internet via Tailscale Funnel")
+	require.Contains(t, view, "Anyone with either link")
+	require.Contains(t, view, "run commands")
+	require.Contains(t, view, "change permissions")
+	require.Contains(t, view, "Start sharing")
+}
+
 func TestRemoteDialogNavigation(t *testing.T) {
 	t.Parallel()
 	d := NewRemote(common.DefaultCommon(nil))

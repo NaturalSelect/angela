@@ -9,13 +9,14 @@ import (
 
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/pubsub"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 // streamOf builds a fantasy.StreamResponse that yields chunks as many
@@ -280,6 +281,8 @@ func TestSummarizeRetriesWhenSummaryTagsAreMissing(t *testing.T) {
 		compactModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
 			Return(streamOf([]string{"rambling plain prose, no tags"}, fantasy.FinishReasonStop), nil),
 		compactModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
+			Return(streamOf([]string{"<summary> \n\t </summary>"}, fantasy.FinishReasonStop), nil),
+		compactModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
 			Return(streamOf([]string{"<summary>", "the real summary", "</summary>"}, fantasy.FinishReasonStop), nil),
 	)
 
@@ -471,7 +474,7 @@ func TestExtractSummaryTagUsesLastClose(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, body, got)
 	}
-	for _, text := range []string{"missing</summary>", "<summary>missing", "</summary>before<summary>"} {
+	for _, text := range []string{"missing</summary>", "<summary>missing", "</summary>before<summary>", "<summary></summary>", "<summary>  </summary>"} {
 		_, ok := extractSummaryTag(text)
 		require.False(t, ok, text)
 	}

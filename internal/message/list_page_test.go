@@ -6,10 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/NaturalSelect/angela/internal/db"
-	"github.com/NaturalSelect/angela/internal/reminder"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/db"
+	"github.com/NaturalSelect/angela/internal/reminder"
 )
 
 func addMessage(t *testing.T, svc Service, sessionID string, role MessageRole, text string) string {
@@ -92,6 +93,52 @@ func TestListSincePage(t *testing.T) {
 	}
 	_, _, err = svc.ListSincePage(ctx, sess, "", 0)
 	require.Error(t, err)
+}
+
+func TestGetLastMessageIDUsesSessionInsertionOrder(t *testing.T) {
+	t.Parallel()
+
+	f := newPromptFixture(t)
+	ctx := t.Context()
+	id, err := f.svc.GetLastMessageID(ctx, f.sess)
+	require.NoError(t, err)
+	require.Empty(t, id)
+
+	f.add(t, Assistant, "call", 200)
+	last := f.add(t, Tool, "result", 100)
+	other := newTestSession(t, db.New(f.conn))
+	addMessage(t, f.svc, other.ID, User, "elsewhere")
+
+	id, err = f.svc.GetLastMessageID(ctx, f.sess)
+	require.NoError(t, err)
+	require.Equal(t, last, id)
+}
+
+func TestGetLastMessageIDPropagatesCancellation(t *testing.T) {
+	t.Parallel()
+
+	svc, sess := newTestService(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := svc.GetLastMessageID(ctx, sess)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestGetLastMessageIDSkipsAttachmentDecoding(t *testing.T) {
+	t.Parallel()
+
+	f := newPromptFixture(t)
+	ctx := t.Context()
+	last := f.add(t, User, "attachment", 100)
+	const parts = `[{"type":"binary","data":{"Data":"!"}}]`
+	_, err := f.conn.ExecContext(ctx, "UPDATE messages SET parts = ? WHERE id = ?", parts, last)
+	require.NoError(t, err)
+	_, err = f.svc.ListTail(ctx, f.sess, 1)
+	require.Error(t, err)
+
+	id, err := f.svc.GetLastMessageID(ctx, f.sess)
+	require.NoError(t, err)
+	require.Equal(t, last, id)
 }
 
 func BenchmarkMessageHistory(b *testing.B) {

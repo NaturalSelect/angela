@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
+	"charm.land/fantasy/providers/openrouter"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
@@ -29,6 +31,42 @@ func sideQuestionAgent(model fantasy.LanguageModel, tools ...fantasy.AgentTool) 
 	}
 }
 
+func TestSideQuestionBillsProviderCostBeforeLaterFailure(t *testing.T) {
+	t.Parallel()
+	sa, env := summarizeGomockEnv(t)
+	id := seedSession(t, sa, env)
+	ctx := t.Context()
+	before, err := env.sessions.Get(ctx, id)
+	require.NoError(t, err)
+	model := newMockLanguageModel(t)
+	first := fantasy.StreamResponse(func(yield func(fantasy.StreamPart) bool) {
+		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: "1", ToolCallName: "counter", ToolCallInput: "{}"}) {
+			return
+		}
+		yield(fantasy.StreamPart{
+			Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonToolCalls,
+			Usage: fantasy.Usage{InputTokens: 1000, OutputTokens: 100},
+			ProviderMetadata: fantasy.ProviderMetadata{
+				openrouter.Name: &openrouter.ProviderMetadata{Usage: openrouter.UsageAccounting{Cost: 0.25}},
+			},
+		})
+	})
+	failure := errors.New("next step failed")
+	gomock.InOrder(
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(first, nil),
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(nil, failure),
+	)
+	var runs atomic.Int32
+	_, err = sa.SideQuestion(ctx, id, "what now?", sideQuestionAgent(model, newCountingTool("counter", &runs)), nil)
+	require.ErrorIs(t, err, failure)
+	after, err := env.sessions.Get(ctx, id)
+	require.NoError(t, err)
+	require.InDelta(t, 0.25, after.Cost-before.Cost, 1e-9)
+	require.EqualValues(t, 1000, after.UncachedInputTokens-before.UncachedInputTokens)
+	require.Equal(t, before.PromptTokens, after.PromptTokens)
+	require.Equal(t, before.CompletionTokens, after.CompletionTokens)
+}
+
 func TestSideQuestionBillsUsageWithoutChangingContext(t *testing.T) {
 	t.Parallel()
 	for _, finish := range []string{"stop", "length"} {
@@ -40,6 +78,8 @@ func TestSideQuestionBillsUsageWithoutChangingContext(t *testing.T) {
 			parent, child := exploreChild(t, c)
 			createUserPrompt(t, c, child, "hello")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				// NOTE: GenOutputTokens needs nonzero time.
+				time.Sleep(20 * time.Millisecond)
 				writeCompletionWithUsage(w, "answer", 10, 5, finish)
 			}))
 			defer server.Close()

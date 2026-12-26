@@ -38,6 +38,16 @@ func pricedCompactAgent(model *MockLanguageModel) resolvedAgent {
 
 func TestSummaryFailedReturnRowBillsOnce(t *testing.T) {
 	t.Parallel()
+	testFailedReturnRowBillsOnce(t, true)
+}
+
+func TestTurnFailedReturnRowBillsOnce(t *testing.T) {
+	t.Parallel()
+	testFailedReturnRowBillsOnce(t, false)
+}
+
+func testFailedReturnRowBillsOnce(t *testing.T, summary bool) {
+	t.Helper()
 	sa, env := summarizeGomockEnv(t)
 	id := seedSession(t, sa, env)
 	ctx := t.Context()
@@ -54,7 +64,13 @@ func TestSummaryFailedReturnRowBillsOnce(t *testing.T) {
 		return delayedTextThenFinish("<summary>done</summary>", 20*time.Millisecond, fantasy.FinishReasonStop,
 			fantasy.Usage{InputTokens: 1000, OutputTokens: 100}), nil
 	})
-	require.ErrorContains(t, sa.Summarize(ctx, id, pricedCompactAgent(model), nil, nil), "decode the active agent")
+	agent := pricedCompactAgent(model)
+	if summary {
+		err = sa.Summarize(ctx, id, agent, nil, nil)
+	} else {
+		_, err = sa.Run(ctx, SessionAgentCall{SessionID: id, Prompt: "continue", Agent: agent})
+	}
+	require.ErrorContains(t, err, "decode the active agent")
 	_, err = env.conn.ExecContext(ctx, `UPDATE sessions SET active_agent = NULL WHERE id = ?`, id)
 	require.NoError(t, err)
 	after, err := env.sessions.Get(ctx, id)
@@ -245,53 +261,42 @@ func TestSummarizeAddsRejectedAttemptsToTheLifetimeCountersWithoutACost(t *testi
 	require.GreaterOrEqual(t, after.GenDurationMs-before.GenDurationMs, summaryMaxAttempts*delay.Milliseconds())
 }
 
-func TestSummarizeDoesNotCountAFailedAttemptsStepsAsGenerationTime(t *testing.T) {
+func TestSummarizeBillsCompletedStepsEvenWhenTheNextStepFails(t *testing.T) {
 	t.Parallel()
 
-	const (
-		rejectedDelay = 20 * time.Millisecond
-		failedDelay   = 500 * time.Millisecond
-	)
+	const delay = 20 * time.Millisecond
 
 	sa, env := summarizeGomockEnv(t)
 	sessID := seedSession(t, sa, env)
 	before, err := env.sessions.Get(t.Context(), sessID)
 	require.NoError(t, err)
 
-	var firstStepOfFailedAttempt fantasy.StreamResponse = func(yield func(fantasy.StreamPart) bool) {
-		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: "tool-1", ToolCallName: "counter", ToolCallInput: "{}"}) {
-			return
-		}
-		time.Sleep(failedDelay)
-		yield(fantasy.StreamPart{
-			Type:         fantasy.StreamPartTypeFinish,
-			FinishReason: fantasy.FinishReasonToolCalls,
-			Usage:        fantasy.Usage{InputTokens: 1000, OutputTokens: 100},
-		})
-	}
+	usage := fantasy.Usage{InputTokens: 1000, OutputTokens: 100}
 
 	var runs atomic.Int32
 	compactModel := newMockLanguageModel(t)
 	gomock.InOrder(
 		compactModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
-			Return(delayedTextThenFinish("plain prose, no tags", rejectedDelay, fantasy.FinishReasonStop,
-				fantasy.Usage{InputTokens: 1000, OutputTokens: 100}), nil),
+			Return(delayedTextThenFinish("plain prose, no tags", delay, fantasy.FinishReasonStop, usage), nil),
 		compactModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
-			Return(firstStepOfFailedAttempt, nil),
+			Return(delayedToolCallThenFinish(delay, usage), nil),
 		compactModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
 			Return(nil, errors.New("the provider rejected the request")),
 	)
 
-	require.Error(t, sa.Summarize(t.Context(), sessID, sharedPrefixCompact(compactModel, newCountingTool("counter", &runs)), nil, nil))
+	compact := sharedPrefixCompact(compactModel, newCountingTool("some_tool", &runs))
+	compact.Model = pricedCompactAgent(compactModel).Model
+	require.ErrorContains(t, sa.Summarize(t.Context(), sessID, compact, nil, nil), "provider rejected")
 
 	after, err := env.sessions.Get(t.Context(), sessID)
 	require.NoError(t, err)
-	// Only the rejected attempt's response was counted, and only its tokens.
-	require.EqualValues(t, 100, after.GenOutputTokens-before.GenOutputTokens)
-	generated := after.GenDurationMs - before.GenDurationMs
-	require.GreaterOrEqual(t, generated, rejectedDelay.Milliseconds())
-	require.Less(t, generated, failedDelay.Milliseconds()/2,
-		"time spent in an attempt whose tokens were dropped must not be divided into the counted tokens")
+	require.InDelta(t, 0.024, after.Cost-before.Cost, 1e-9)
+	require.EqualValues(t, 2000, after.UncachedInputTokens-before.UncachedInputTokens)
+	require.EqualValues(t, 200, after.GenOutputTokens-before.GenOutputTokens)
+	require.GreaterOrEqual(t, after.GenDurationMs-before.GenDurationMs, 2*delay.Milliseconds())
+	require.Empty(t, after.SummaryMessageID)
+	require.Equal(t, before.PromptTokens, after.PromptTokens)
+	require.Equal(t, before.CompletionTokens, after.CompletionTokens)
 }
 
 func TestAddLifetimeUsage(t *testing.T) {

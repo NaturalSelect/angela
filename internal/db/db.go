@@ -81,6 +81,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getLastAssistantMessageBySessionStmt, err = db.PrepareContext(ctx, getLastAssistantMessageBySession); err != nil {
 		return nil, fmt.Errorf("error preparing query GetLastAssistantMessageBySession: %w", err)
 	}
+	if q.getLastMessageIDBySessionStmt, err = db.PrepareContext(ctx, getLastMessageIDBySession); err != nil {
+		return nil, fmt.Errorf("error preparing query GetLastMessageIDBySession: %w", err)
+	}
 	if q.getLastSessionStmt, err = db.PrepareContext(ctx, getLastSession); err != nil {
 		return nil, fmt.Errorf("error preparing query GetLastSession: %w", err)
 	}
@@ -320,6 +323,11 @@ func (q *Queries) Close() error {
 	if q.getLastAssistantMessageBySessionStmt != nil {
 		if cerr := q.getLastAssistantMessageBySessionStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getLastAssistantMessageBySessionStmt: %w", cerr)
+		}
+	}
+	if q.getLastMessageIDBySessionStmt != nil {
+		if cerr := q.getLastMessageIDBySessionStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getLastMessageIDBySessionStmt: %w", cerr)
 		}
 	}
 	if q.getLastSessionStmt != nil {
@@ -615,6 +623,7 @@ type Queries struct {
 	getGeneratedImageStmt                *sql.Stmt
 	getHourDayHeatmapStmt                *sql.Stmt
 	getLastAssistantMessageBySessionStmt *sql.Stmt
+	getLastMessageIDBySessionStmt        *sql.Stmt
 	getLastSessionStmt                   *sql.Stmt
 	getMessageStmt                       *sql.Stmt
 	getRecentActivityStmt                *sql.Stmt
@@ -687,6 +696,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getGeneratedImageStmt:                q.getGeneratedImageStmt,
 		getHourDayHeatmapStmt:                q.getHourDayHeatmapStmt,
 		getLastAssistantMessageBySessionStmt: q.getLastAssistantMessageBySessionStmt,
+		getLastMessageIDBySessionStmt:        q.getLastMessageIDBySessionStmt,
 		getLastSessionStmt:                   q.getLastSessionStmt,
 		getMessageStmt:                       q.getMessageStmt,
 		getRecentActivityStmt:                q.getRecentActivityStmt,

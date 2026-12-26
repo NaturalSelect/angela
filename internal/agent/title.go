@@ -149,10 +149,8 @@ func (c *coordinator) generateSessionTitle(ctx context.Context, sessionID, userP
 		return
 	}
 
-	// Atomically update only title and usage fields to avoid overriding other
-	// concurrent session updates.
 	if err := c.saveAutomaticTitle(ctx, sessionID, &title); err != nil {
-		slog.Error("Failed to save session title and usage", "error", err)
+		slog.Error("Failed to save session title", "error", err)
 		return
 	}
 	titleSaved = true
@@ -160,9 +158,11 @@ func (c *coordinator) generateSessionTitle(ctx context.Context, sessionID, userP
 
 // NOTE: Only the final check and write need to exclude manual renames.
 func (c *coordinator) saveAutomaticTitle(ctx context.Context, sessionID string, title *sessionTitle) error {
-	// NOTE: A title can finish after the turn that requested it.
-	if title != nil && title.cost != 0 {
-		defer c.trackCost(ctx, sessionID, "")()
+	// NOTE: A billing error must not trigger a fallback rename.
+	if title != nil {
+		if err := c.recordTitleCost(ctx, sessionID, title.cost); err != nil {
+			slog.Error("Failed to record automatic title cost", "error", err)
+		}
 	}
 	if initial, guarded := ctx.Value(initialTitleKey{}).(string); guarded {
 		unlock, ok := c.LockSession(ctx, sessionID)
@@ -175,17 +175,13 @@ func (c *coordinator) saveAutomaticTitle(ctx context.Context, sessionID string, 
 			return err
 		}
 		if sess.Title != initial {
-			if title != nil && title.cost != 0 {
-				return c.sessions.AddCost(ctx, sessionID, title.cost)
-			}
 			return nil
 		}
 	}
 	if title == nil {
 		return c.sessions.Rename(ctx, sessionID, DefaultSessionName)
 	}
-	// NOTE: Title tokens are not part of the session's context.
-	return c.sessions.UpdateTitleAndUsage(ctx, sessionID, title.text, 0, 0, title.cost)
+	return c.sessions.Rename(ctx, sessionID, title.text)
 }
 
 // RegenerateTitle names a session again from the prompt that opened it.

@@ -565,6 +565,12 @@ func applyAgentPickEdit(cfg *config.Config, picks map[string]config.ModelSelecti
 	if err != nil {
 		return nil, false, err
 	}
+	// NOTE: Inherited images use the OpenAI default, not a chat model.
+	if targetID == config.AgentImage && pick.NamesModel() {
+		if _, err := ImageModelProvider(cfg, pick.Provider); err != nil {
+			return nil, false, err
+		}
+	}
 	moved = moved || changed
 
 	if edit.Variant != nil {

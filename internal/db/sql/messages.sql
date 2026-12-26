@@ -20,6 +20,13 @@ WHERE messages.session_id = sqlc.arg(session_id)
 ORDER BY rowid ASC
 LIMIT sqlc.arg(lim);
 
+-- name: GetLastMessageIDBySession :one
+SELECT id
+FROM messages
+WHERE session_id = ?
+ORDER BY rowid DESC
+LIMIT 1;
+
 -- name: ListMessagesBySessionTail :many
 SELECT *
 FROM messages

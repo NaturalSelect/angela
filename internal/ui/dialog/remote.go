@@ -501,7 +501,7 @@ func (d *Remote) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 func (d *Remote) connectionLabel() string {
 	switch d.mode {
 	case remote.Funnel:
-		return "Tailscale Funnel"
+		return "Public internet via Tailscale Funnel"
 	case remote.ProxyMode:
 		return fmt.Sprintf("WSS via %s · local port %d", d.proxy.Host, d.proxy.Port)
 	default:

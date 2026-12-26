@@ -78,6 +78,8 @@ type Service interface {
 	ListTranslationPage(ctx context.Context, sessionID, summaryID, beforeID string, limit int) ([]Message, error)
 	// NOTE: The next cursor names the first unread message, inclusive.
 	ListSincePage(ctx context.Context, sessionID, sinceMessageID string, limit int) ([]Message, string, error)
+	// NOTE: Returns the last inserted ID or "" if the session is empty.
+	GetLastMessageID(ctx context.Context, sessionID string) (string, error)
 	// NOTE: ListTail skips the search for a prompt before the page.
 	ListTail(ctx context.Context, sessionID string, limit int) (Page, error)
 
@@ -858,6 +860,14 @@ func (s *service) ListSincePage(ctx context.Context, sessionID, sinceMessageID s
 		return nil, "", err
 	}
 	return msgs, next, nil
+}
+
+func (s *service) GetLastMessageID(ctx context.Context, sessionID string) (string, error) {
+	id, err := s.q.GetLastMessageIDBySession(ctx, sessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }
 
 func (s *service) ListTail(ctx context.Context, sessionID string, limit int) (Page, error) {

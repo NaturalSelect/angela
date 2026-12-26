@@ -239,9 +239,11 @@ For HTTP servers that require OAuth 2.1:
 
 Without a usable saved token the server starts in a "needs authentication"
 state instead of connecting, and the TUI opens an auth dialog (`enter` opens
-the browser, `c` copies the URL, `s` skips). Angela persists the token in the
-global data config. If a saved token is later rejected (for example an expired
-refresh token), Angela clears it and returns the server to "needs
+the browser, `c` copies the URL, `s` skips). Angela stores tokens only in
+`.oauth.json` beside the trusted global `angela.json` and `.angela.json`
+(default `~/.config/angela`, or `$ANGELA_GLOBAL_CONFIG`). Never inspect or
+edit that credential file. If a saved token is rejected (for example, an
+expired refresh token), Angela clears it and returns the server to "needs
 authentication". For servers without dynamic client registration (GitHub,
 Slack), provide `oauth_client_id` and optionally `oauth_client_secret`.
 
@@ -325,9 +327,16 @@ Run `angela --debug` to see the full error.
 var or empty result is silently omitted rather than sent as `"Header: "`.
 Check that the env var is set in the shell Angela starts from.
 
-**OAuth token not refreshing** — the `oauth_token` field in the global data
-config holds the persisted token. Removing that entry forces a fresh auth
-flow on next startup. Do not hand-write `oauth_token`.
+**OAuth token not refreshing** — run `angela config validate`. It checks the
+global `.gitignore` without editing it. Normal startup maintains the rules
+but respects negations. If credentials or their temporary files aren't
+protected, authorization and refresh are blocked; valid tokens and logout
+still work. Check permissions and conflicting rules. Already tracked files
+must be untracked separately.
+
+**Legacy `mcp.<name>.oauth_token`** — ignored, never migrated. Have the user
+manually remove it, rotate exposed credentials and sign in again. Keep the
+`oauth: true` flag.
 
 **Tool not visible to an agent** — check `allowed_mcp` on the agent and
 `enabled_tools`/`disabled_tools` on the server (both use the bare tool name,

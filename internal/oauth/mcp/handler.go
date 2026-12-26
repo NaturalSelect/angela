@@ -15,12 +15,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/NaturalSelect/angela/internal/oauth"
-	"github.com/NaturalSelect/angela/internal/oauth/callback"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"github.com/pkg/browser"
 	"golang.org/x/oauth2"
+
+	"github.com/NaturalSelect/angela/internal/oauth"
+	"github.com/NaturalSelect/angela/internal/oauth/callback"
 )
 
 // ErrInteractiveAuthRequired is returned by Authorize when a server needs
@@ -58,16 +59,18 @@ var callbackPorts = []int{
 	40709, 40710, 40711, 40712, 40713,
 }
 
+// NOTE: A runtime-only server gets no storage callbacks.
+type Persistence struct {
+	EnsureProtection func() error
+	Save             func(*oauth.Token) error
+	Delete           func() error
+}
+
 // Handler implements auth.OAuthHandler for MCP HTTP servers. It wraps
 // the go-sdk AuthorizationCodeHandler and persists the token (plus the
 // client registration and endpoints needed to refresh it) so that
 // restarts and background refreshes never force the user back through
 // the browser.
-//
-// Persistence is wired through the SDK's own hooks: NewTokenSource is
-// invoked after the code exchange and for every refresh, and
-// InitialTokenSource injects a restored token at startup. That removes
-// the need to hand-roll authorization-server discovery.
 type Handler struct {
 	inner    auth.OAuthHandler
 	receiver *callbackReceiver
@@ -83,36 +86,24 @@ type Handler struct {
 	// blocking initialization.
 	interactive bool
 
-	mu             sync.Mutex
-	cachedToken    *oauth2.Token
-	authURL        string
-	serverURL      string
-	onTokenRefresh func(*oauth.Token)
+	mu          sync.Mutex
+	cachedToken *oauth2.Token
+	authURL     string
+	persistence Persistence
 
-	// suppressBrowser, when true, prevents openURL from being invoked
-	// (the authorization URL is still recorded and logged). Used when
-	// the flow is driven remotely, e.g. by a connected client that opens
-	// the browser on its own machine.
+	// NOTE: A remote client opens the URL on its own machine.
 	suppressBrowser bool
 }
 
 var _ auth.OAuthHandler = (*Handler)(nil)
 
-// NewHandler creates a new OAuth handler for an MCP server. savedToken,
-// if present, restores a prior session: its access/refresh tokens and
-// captured client registration are injected so the SDK can use and
-// silently refresh them without a browser round-trip. preregistered, if
-// set, supplies an explicit OAuth client for servers that do not support
-// dynamic client registration. onTokenRefresh is called whenever a token
-// is obtained or refreshed so the caller can persist it. interactive
-// permits the browser flow; pass false for background connections
-// (startup) so a bad token never opens a browser.
+// NOTE: Background connections may restore tokens but never open a browser.
 func NewHandler(
 	serverName string,
 	serverURL string,
 	savedToken *oauth.Token,
 	preregistered *oauth.OAuthClient,
-	onTokenRefresh func(*oauth.Token),
+	persistence Persistence,
 	interactive bool,
 	callbackPort int,
 ) (*Handler, error) {
@@ -154,11 +145,10 @@ func NewHandler(
 	redirectURL := fmt.Sprintf("http://localhost:%d%s", port, callbackPath)
 
 	h := &Handler{
-		receiver:       receiver,
-		serverURL:      serverURL,
-		openURL:        browser.OpenURL,
-		interactive:    interactive,
-		onTokenRefresh: onTokenRefresh,
+		receiver:    receiver,
+		openURL:     browser.OpenURL,
+		interactive: interactive,
+		persistence: persistence,
 	}
 	receiver.handler = h
 
@@ -169,11 +159,10 @@ func NewHandler(
 	// discovered endpoints, which we persist alongside the token so a
 	// later start can refresh without rediscovery.
 	newTokenSource := func(ctx context.Context, cfg *oauth2.Config, tok *oauth2.Token) (oauth2.TokenSource, error) {
-		h.persist(cfg, tok)
-		base := cfg.TokenSource(ctx, tok)
-		return NewSavingTokenSource(base, cfg, tok, func(c *oauth2.Config, t *oauth2.Token) {
-			h.persist(c, t)
-		}), nil
+		if err := h.persist(cfg, tok); err != nil {
+			return nil, err
+		}
+		return h.tokenSource(ctx, cfg, tok), nil
 	}
 
 	cfg := &auth.AuthorizationCodeHandlerConfig{
@@ -196,16 +185,17 @@ func NewHandler(
 		},
 	}
 
-	// Restore a saved client registration as a pre-registered client so
 	// Use a pre-registered client so the SDK skips dynamic registration.
 	// An explicitly configured client (for servers that don't support DCR,
 	// like GitHub or Slack) takes precedence over one captured from a
 	// previous registration.
 	client := preregistered
-	if client == nil || client.ClientID == "" {
-		if savedToken != nil && savedToken.Client != nil {
-			client = savedToken.Client
+	if client != nil && client.ClientID != "" {
+		if !CanRestore(savedToken, client.ClientID) {
+			savedToken = nil
 		}
+	} else if hasRefreshableToken(savedToken) {
+		client = savedToken.Client
 	}
 	if client != nil && client.ClientID != "" {
 		cfg.PreregisteredClient = &oauthex.ClientCredentials{
@@ -237,28 +227,36 @@ func NewHandler(
 				AuthStyle: oauth2.AuthStyle(savedToken.Client.AuthStyle),
 			},
 		}
-		base := oc.TokenSource(context.Background(), restored)
-		cfg.InitialTokenSource = NewSavingTokenSource(base, oc, restored, func(c *oauth2.Config, t *oauth2.Token) {
-			h.persist(c, t)
-		})
+		if preregistered != nil && preregistered.ClientID != "" {
+			oc.ClientSecret = preregistered.ClientSecret
+		}
+		cfg.InitialTokenSource = h.tokenSource(context.Background(), oc, restored)
 		h.cachedToken = restored
 	}
 
 	inner, err := auth.NewAuthorizationCodeHandler(cfg)
 	if err != nil {
 		receiver.close()
-		return nil, fmt.Errorf("failed to create OAuth handler: %w", err)
+		return nil, errors.New("failed to create MCP OAuth handler")
 	}
 	h.inner = inner
 
 	slog.Info(
 		"MCP OAuth handler created",
 		"name", serverName,
-		"redirect_url", redirectURL,
 		"restored_token", h.cachedToken != nil,
 	)
 
 	return h, nil
+}
+
+func (h *Handler) tokenSource(ctx context.Context, cfg *oauth2.Config, tok *oauth2.Token) oauth2.TokenSource {
+	return NewSavingTokenSource(cfg.TokenSource(ctx, tok), cfg, tok, h.persistence.EnsureProtection, h.persist)
+}
+
+// NOTE: An explicit client must match the stored registration.
+func CanRestore(t *oauth.Token, clientID string) bool {
+	return hasRefreshableToken(t) && (clientID == "" || t.Client.ClientID == clientID)
 }
 
 // hasRefreshableToken reports whether a saved token carries enough state
@@ -313,17 +311,18 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	// Never open a browser for a background connection (e.g. startup). The
 	// caller surfaces a needs-auth state and the user triggers the
 	// interactive flow via a handler created with interactive=true.
-	if !h.interactive {
-		return ErrInteractiveAuthRequired
+	preflight := ErrInteractiveAuthRequired
+	if h.interactive {
+		preflight = ensureProtected(h.persistence.EnsureProtection)
+	}
+	if preflight != nil {
+		if resp != nil && resp.Body != nil {
+			resp.Body.Close()
+		}
+		return preflight
 	}
 	if err := h.inner.Authorize(ctx, req, resp); err != nil {
-		// The SDK reports this when the server supports none of the
-		// registration methods offered and no client was pre-registered.
-		// Point the user at the config field that fixes it.
-		if strings.Contains(err.Error(), "no configured client registration methods") {
-			return fmt.Errorf("%q does not support automatic OAuth client registration; register an OAuth app with the provider and set oauth_client_id (and oauth_client_secret if required) for this MCP server: %w", h.serverURL, err)
-		}
-		return err
+		return SafeError(err)
 	}
 	ts, err := h.inner.TokenSource(ctx)
 	if err != nil {
@@ -343,18 +342,47 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	return nil
 }
 
-// persist records the latest token in memory and hands a serialisable
-// copy (including the client registration and endpoints from cfg) to the
-// caller-supplied saver.
-func (h *Handler) persist(cfg *oauth2.Config, tok *oauth2.Token) {
-	h.mu.Lock()
-	h.cachedToken = tok
-	h.mu.Unlock()
-
-	if h.onTokenRefresh == nil {
-		return
+// NOTE: SDK errors can include request URLs, OAuth parameters and bodies.
+func SafeError(err error) error {
+	if err == nil {
+		return nil
 	}
+	for _, known := range []error{ErrProtection, ErrSave, ErrInteractiveAuthRequired, context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, known) {
+			return known
+		}
+	}
+	switch {
+	case strings.Contains(err.Error(), "no configured client registration methods"):
+		return errors.New("no configured client registration methods supported; set oauth_client_id and, if required, oauth_client_secret")
+	case strings.Contains(err.Error(), "access_denied"):
+		return errors.New("MCP OAuth authorization failed: access_denied")
+	case strings.Contains(err.Error(), "issuer"):
+		return errors.New("MCP OAuth issuer validation failed")
+	}
+	return errors.New("MCP OAuth connection failed")
+}
 
+// NOTE: ClearToken only affects the credentials captured at construction.
+func (h *Handler) ClearToken() error {
+	if h.persistence.Delete != nil && h.persistence.Delete() != nil {
+		return errors.New("failed to delete MCP OAuth credentials")
+	}
+	return nil
+}
+
+func (h *Handler) persist(cfg *oauth2.Config, tok *oauth2.Token) error {
+	if h.persistence.Save != nil && h.persistence.Save(storedToken(cfg, tok)) != nil {
+		return ErrSave
+	}
+	h.mu.Lock()
+	cached := *tok
+	h.cachedToken = &cached
+	h.mu.Unlock()
+	return nil
+}
+
+func storedToken(cfg *oauth2.Config, tok *oauth2.Token) *oauth.Token {
 	out := &oauth.Token{
 		AccessToken:  tok.AccessToken,
 		RefreshToken: tok.RefreshToken,
@@ -372,7 +400,7 @@ func (h *Handler) persist(cfg *oauth2.Config, tok *oauth2.Token) {
 			AuthStyle:    int(cfg.Endpoint.AuthStyle),
 		}
 	}
-	h.onTokenRefresh(out)
+	return out
 }
 
 // Close shuts down the callback server.
@@ -560,7 +588,7 @@ func (r *callbackReceiver) handleCallback(w http.ResponseWriter, req *http.Reque
 	// out from under this write and show the user a browser error instead
 	// of the success page. Writing first keeps the response on the wire.
 	if err := callback.Serve(w, result); err != nil {
-		slog.Warn("Failed to render OAuth callback page", "error", err)
+		slog.Warn("Failed to render OAuth callback page")
 	}
 
 	// A redirect with no flight waiting means the tab was reloaded or
@@ -568,7 +596,7 @@ func (r *callbackReceiver) handleCallback(w http.ResponseWriter, req *http.Reque
 	// the outcome accurately, so do not disturb any later authorization.
 	if flight := r.current(); flight != nil {
 		if result.Failed() {
-			flight.settle(nil, fmt.Errorf("OAuth error: %s: %s", result.ErrorCode, result.ErrorDescription))
+			flight.settle(nil, SafeError(errors.New(result.ErrorCode)))
 		} else {
 			flight.settle(&auth.AuthorizationResult{
 				Code:  query.Get("code"),
@@ -606,13 +634,9 @@ func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *aut
 	r.handler.mu.Unlock()
 
 	if suppress {
-		slog.Info("Browser suppressed; remote client must open the authorization URL", "url", authURL)
+		slog.Info("Browser suppressed; remote client must open the authorization URL")
 	} else if err := open(authURL); err != nil {
-		// If the browser can't be opened (headless, remote SSH), keep
-		// the callback listener running and tell the user to open the
-		// URL manually.
-		slog.Warn("Failed to open browser automatically", "error", err)
-		slog.Info("Please open the following URL in your browser to authorize", "url", authURL)
+		slog.Warn("Failed to open browser automatically for MCP OAuth authorization")
 	}
 
 	return r.await(ctx, flight, true)
@@ -628,7 +652,7 @@ func (r *callbackReceiver) await(ctx context.Context, flight *authFlight, owned 
 			r.release()
 		}
 		if flight.err != nil {
-			slog.Error("MCP OAuth authorization failed", "error", flight.err)
+			slog.Error("MCP OAuth authorization failed")
 			return nil, flight.err
 		}
 		slog.Info("MCP OAuth authorization completed")
@@ -712,7 +736,7 @@ func (rt *metadataFixupRoundTripper) RoundTrip(req *http.Request) (*http.Respons
 		return resp, nil
 	}
 
-	slog.Debug("Normalized OAuth metadata issuer trailing slash", "url", req.URL.String())
+	slog.Debug("Normalized OAuth metadata issuer trailing slash")
 	resp.Body = io.NopCloser(bytes.NewReader(fixed))
 	resp.ContentLength = int64(len(fixed))
 	resp.Header.Set("Content-Length", fmt.Sprintf("%d", len(fixed)))
@@ -748,8 +772,7 @@ func newOAuthMetadataClient(base http.RoundTripper, serverURL string) *http.Clie
 				return fmt.Errorf("stopped after 10 redirects")
 			}
 			if originalHost != "" && isMetadataEndpoint(req.URL.Path) && req.URL.Host != originalHost {
-				slog.Debug("Rewriting OAuth metadata redirect back to original host",
-					"from", req.URL.Host, "to", originalHost)
+				slog.Debug("Rewriting OAuth metadata redirect back to original host")
 				req.URL.Host = originalHost
 				req.URL.Scheme = originalScheme
 				req.Host = originalHost

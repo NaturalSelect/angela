@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 
 	"charm.land/log/v2"
@@ -159,8 +160,8 @@ angela run --continue "Follow up on your last response"
 		}
 
 		policy := ws.TranslationPolicy()
-		if policy.Warning != "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), policy.Warning)
+		if policy.Warning != "" && !slices.Contains(ws.StartupWarnings(), policy.Warning) {
+			fmt.Fprintln(cmd.ErrOrStderr(), "warning:", policy.Warning)
 		}
 		prompt, attachments := runPrompt(prompt, input, policy.Enabled)
 		final, err := ws.App().RunNonInteractive(ctx, os.Stdout, prompt, largeModel, smallModel, newSpinner, sessionID, useLast, attachments...)

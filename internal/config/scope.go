@@ -6,7 +6,7 @@ import "fmt"
 type Scope int
 
 const (
-	// ScopeGlobal targets the global config (~/.config/angela/angela.json).
+	// NOTE: Shared and private files belong to one writable scope.
 	ScopeGlobal Scope = iota
 	// ScopeWorkspace targets the workspace config (.angela/angela.json).
 	ScopeWorkspace

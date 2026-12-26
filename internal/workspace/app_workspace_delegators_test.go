@@ -506,12 +506,14 @@ func TestAppWorkspace_RemoveConfigField(t *testing.T) {
 }
 
 func TestAppWorkspace_ImportCopilot_NothingOnDisk(t *testing.T) {
-	// Not parallel: newAWFixtureWithStore calls t.Setenv.
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "false")
+	t.Setenv("LOCALAPPDATA", t.TempDir())
 	fx, _ := newAWFixtureWithStore(t)
 
-	tok, imported := fx.ws.ImportCopilot()
+	require.NoError(t, fx.ws.EnsureOAuthProtection())
+	imported, err := fx.ws.ImportCopilot()
+	require.NoError(t, err)
 	require.False(t, imported)
-	require.Nil(t, tok)
 }
 
 func TestAppWorkspace_RefreshOAuthToken_UnknownProvider(t *testing.T) {

@@ -2,6 +2,8 @@ package config
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,47 +13,23 @@ import (
 	"time"
 
 	"charm.land/catwalk/pkg/catwalk"
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/oauth"
-	"github.com/stretchr/testify/require"
 )
 
-// writeTokenToDisk persists token as the acme provider credential in the
-// config file at path, mimicking what another angela instance would leave
-// behind after a successful refresh.
+// NOTE: Simulate a peer rotating the credential in the global sidecar.
 func writeTokenToDisk(t *testing.T, path string, token *oauth.Token) {
 	t.Helper()
-	configContent := fmt.Sprintf(`{
-		"providers": {
-			"acme": {
-				"base_url": %q,
-				"api_key": %q,
-				"models": [{"id": "acme-model", "name": "Acme Model"}],
-				"oauth": {
-					"access_token": %q,
-					"refresh_token": %q,
-					"expires_in": %d,
-					"expires_at": %d
-				}
-			}
-		}
-	}`, acmeBaseURL, token.AccessToken, token.AccessToken, token.RefreshToken, token.ExpiresIn, token.ExpiresAt)
-	require.NoError(t, os.WriteFile(path, []byte(configContent), 0o600))
+	data, err := json.Marshal(map[string]map[string]*oauth.Token{"providers": {"acme": token}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(path), ".oauth.json"), data, 0o600))
 }
 
-// acmeBaseURL is the base URL given to the acme test fixture provider.
-// configureProviders drops any custom provider without one, and without
-// at least one model, during the reload that RefreshOAuthToken triggers
-// after a successful exchange, so the fixture needs both to survive past
-// the refresh.
 const acmeBaseURL = "https://acme.example.test/v1"
 
-// newRefreshTestStore builds a ConfigStore whose acme provider holds an
-// expired OAuth token, persisted both in memory and on disk at configPath.
-// Stores that share a configPath also share the per-provider refresh lock,
-// which lets a single test process faithfully simulate two angela instances:
-// lock.File opens a fresh descriptor per call, so two stores block each
-// other on the same lock file exactly as two processes would.
+// NOTE: Independent stores share a file lock just like separate processes.
 func newRefreshTestStore(t *testing.T, configPath string, exchange func(ctx context.Context, providerID, refreshToken string) (*oauth.Token, error)) *ConfigStore {
 	t.Helper()
 
@@ -124,6 +102,10 @@ func TestRefreshOAuthToken_InProcessSingleFlight(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "at1", pc.OAuthToken.AccessToken)
 	require.Equal(t, "rt1", pc.OAuthToken.RefreshToken)
+	disk, err := store.loadTokenFromDisk(ScopeGlobal, "acme")
+	require.NoError(t, err)
+	require.Equal(t, pc.OAuthToken, disk)
+	require.NoFileExists(t, configPath)
 }
 
 // TestRefreshOAuthToken_CrossProcessAdopt verifies that when two instances
@@ -310,4 +292,145 @@ func TestRefreshOAuthToken_IgnoresOlderDiskToken(t *testing.T) {
 	pc, ok := store.config.Providers.Get("acme")
 	require.True(t, ok)
 	require.Equal(t, "rt1", pc.OAuthToken.RefreshToken)
+}
+
+func TestRefreshOAuthToken_RedactsExchangeFailure(t *testing.T) {
+	t.Parallel()
+
+	rejected := &oauth.TokenExchangeError{StatusCode: 400, Body: `{"error":"invalid_grant","detail":"sensitive"}`}
+	store := newRefreshTestStore(t, filepath.Join(t.TempDir(), "angela.json"), func(context.Context, string, string) (*oauth.Token, error) {
+		return nil, rejected
+	})
+	err := store.RefreshOAuthToken(t.Context(), ScopeGlobal, "acme")
+	require.ErrorIs(t, err, rejected)
+	require.NotContains(t, err.Error(), "sensitive")
+	var exchangeErr *oauth.TokenExchangeError
+	require.ErrorAs(t, err, &exchangeErr)
+	require.True(t, exchangeErr.IsRefreshTokenRevoked())
+}
+
+func TestRefreshOAuthToken_RechecksPeerAfterFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"adopt", "retry", "blocked retry"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "angela.json")
+			expires := time.Now().Add(-time.Minute)
+			if mode == "adopt" {
+				expires = time.Now().Add(time.Hour)
+			}
+			peer := &oauth.Token{AccessToken: "peer", RefreshToken: "rt2", ExpiresAt: expires.Unix()}
+			var calls []string
+			store := newRefreshTestStore(t, path, func(_ context.Context, _, refresh string) (*oauth.Token, error) {
+				calls = append(calls, refresh)
+				if len(calls) == 1 {
+					writeTokenToDisk(t, path, peer)
+					if mode == "blocked retry" {
+						blockOAuthProtection(t, dir)
+					}
+					return nil, errors.New("exchange failed")
+				}
+				return &oauth.Token{AccessToken: "retry", RefreshToken: "rt3"}, nil
+			})
+			before := store.Config()
+			err := store.RefreshOAuthToken(t.Context(), ScopeGlobal, "acme")
+			if mode == "blocked retry" {
+				require.Error(t, err)
+				require.Same(t, before, store.Config())
+				require.Equal(t, []string{"rt0"}, calls)
+				return
+			}
+			require.NoError(t, err)
+			pc, ok := store.Config().Providers.Get("acme")
+			require.True(t, ok)
+			if mode == "adopt" {
+				require.Equal(t, []string{"rt0"}, calls)
+				require.Equal(t, peer, pc.OAuthToken)
+			} else {
+				require.Equal(t, []string{"rt0", "rt2"}, calls)
+				require.Equal(t, "retry", pc.APIKey)
+			}
+		})
+	}
+}
+
+func TestRefreshOAuthToken_NoFallbackOrPartialPublication(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"logged out", "corrupt", "unprotected", "protection lost", "save failed"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := filepath.Join(dir, ".oauth.json")
+			calls := 0
+			store := newRefreshTestStore(t, filepath.Join(dir, "angela.json"), func(context.Context, string, string) (*oauth.Token, error) {
+				calls++
+				switch mode {
+				case "protection lost":
+					blockOAuthProtection(t, dir)
+				case "save failed":
+					require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
+				}
+				return &oauth.Token{AccessToken: "not-published"}, nil
+			})
+			before := store.Config()
+			wantCalls := 0
+			switch mode {
+			case "logged out":
+				require.NoError(t, os.Remove(path))
+			case "corrupt":
+				require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
+			case "unprotected":
+				blockOAuthProtection(t, dir)
+			default:
+				wantCalls = 1
+			}
+			require.Error(t, store.RefreshOAuthToken(t.Context(), ScopeGlobal, "acme"))
+			require.Equal(t, wantCalls, calls)
+			require.Same(t, before, store.Config())
+			pc, _ := before.Providers.Get("acme")
+			require.Equal(t, "at0", pc.APIKey)
+			require.NoFileExists(t, store.globalDataPath)
+			if mode == "logged out" {
+				require.NoFileExists(t, path)
+			}
+		})
+	}
+}
+
+func TestRefreshOAuthToken_MergesLatestSnapshotAfterExchange(t *testing.T) {
+	t.Parallel()
+
+	var store *ConfigStore
+	path := filepath.Join(t.TempDir(), "angela.json")
+	store = newRefreshTestStore(t, path, func(context.Context, string, string) (*oauth.Token, error) {
+		// NOTE: Simulate a reload and an unrelated sidecar edit during I/O.
+		require.True(t, store.writeMu.TryLock())
+		cfg, pc, err := store.providerForWriteLocked("acme")
+		require.NoError(t, err)
+		pc.Name = "updated"
+		cfg.Providers.Set("acme", pc)
+		cfg.Providers.Set("other", ProviderConfig{ID: "other"})
+		store.setConfig(cfg)
+		store.writeMu.Unlock()
+		require.True(t, store.mu.TryLock())
+		store.mu.Unlock()
+		require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "other", &oauth.Token{AccessToken: "other"}))
+		return &oauth.Token{AccessToken: "rotated"}, nil
+	})
+	before := store.Config()
+	require.NoError(t, store.RefreshOAuthToken(t.Context(), ScopeGlobal, "acme"))
+	original, _ := before.Providers.Get("acme")
+	require.Equal(t, "Acme", original.Name)
+	require.Equal(t, "at0", original.APIKey)
+	pc, _ := store.Config().Providers.Get("acme")
+	require.Equal(t, "updated", pc.Name)
+	require.Equal(t, "rotated", pc.APIKey)
+	other, ok := store.Config().Providers.Get("other")
+	require.True(t, ok)
+	disk, err := store.loadTokenFromDisk(ScopeGlobal, "other")
+	require.NoError(t, err)
+	require.Equal(t, other.OAuthToken, disk)
 }

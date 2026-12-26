@@ -37,6 +37,7 @@ angela models gpt5`,
 			return err
 		}
 
+		printWarnings(cmd.ErrOrStderr(), cfg.Warnings())
 		term := strings.ToLower(strings.Join(args, " "))
 
 		type providerEntry struct {

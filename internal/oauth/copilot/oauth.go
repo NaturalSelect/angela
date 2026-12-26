@@ -54,8 +54,7 @@ func RequestDeviceCode(ctx context.Context) (*DeviceCode, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("device code request failed: %s - %s", resp.Status, string(body))
+		return nil, fmt.Errorf("device code request failed: HTTP %d", resp.StatusCode)
 	}
 
 	var dc DeviceCode
@@ -66,7 +65,7 @@ func RequestDeviceCode(ctx context.Context) (*DeviceCode, error) {
 }
 
 // PollForToken polls GitHub for the access token after user authorization.
-func PollForToken(ctx context.Context, dc *DeviceCode) (*oauth.Token, error) {
+func PollForToken(ctx context.Context, dc *DeviceCode, ensureProtection func() error) (*oauth.Token, error) {
 	interval := max(dc.Interval, 5)
 	deadline := time.Now().Add(time.Duration(dc.ExpiresIn) * time.Second)
 	ticker := time.NewTicker(time.Duration(interval) * time.Second)
@@ -79,7 +78,7 @@ func PollForToken(ctx context.Context, dc *DeviceCode) (*oauth.Token, error) {
 		case <-ticker.C:
 		}
 
-		token, err := tryGetToken(ctx, dc.DeviceCode)
+		token, err := tryGetToken(ctx, dc.DeviceCode, ensureProtection)
 		if err == errPending {
 			continue
 		}
@@ -102,7 +101,11 @@ var (
 	errSlowDown = fmt.Errorf("slow_down")
 )
 
-func tryGetToken(ctx context.Context, deviceCode string) (*oauth.Token, error) {
+func tryGetToken(ctx context.Context, deviceCode string, ensureProtection func() error) (*oauth.Token, error) {
+	// NOTE: Protection may change while the user authorizes the device.
+	if err := ensureProtection(); err != nil {
+		return nil, err
+	}
 	data := url.Values{}
 	data.Set("client_id", clientID)
 	data.Set("device_code", deviceCode)
@@ -136,13 +139,16 @@ func tryGetToken(ctx context.Context, deviceCode string) (*oauth.Token, error) {
 		if result.AccessToken == "" {
 			return nil, errPending
 		}
+		if err := ensureProtection(); err != nil {
+			return nil, err
+		}
 		return getCopilotToken(ctx, result.AccessToken)
 	case "authorization_pending":
 		return nil, errPending
 	case "slow_down":
 		return nil, errSlowDown
 	default:
-		return nil, fmt.Errorf("authorization failed: %s", result.Error)
+		return nil, errors.New("GitHub authorization failed")
 	}
 }
 
@@ -173,7 +179,7 @@ func getCopilotToken(ctx context.Context, githubToken string) (*oauth.Token, err
 		return nil, ErrNotAvailable
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("copilot token request failed: %s - %s", resp.Status, string(body))
+		return nil, fmt.Errorf("copilot token request failed: HTTP %d", resp.StatusCode)
 	}
 
 	var result struct {

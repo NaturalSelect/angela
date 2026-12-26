@@ -1,13 +1,21 @@
 package cmd
 
 import (
+	"bytes"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/config"
 )
+
+const legacyMCPConfig = `{"mcp":{"old":{"oauth_token":{"access_token":"fixture-credential"}}}}`
 
 // newConfigTestCmd builds a standalone command carrying only the flags
 // configValidateCmd's RunE reads directly (via the cmd parameter),
@@ -94,15 +102,55 @@ func TestConfigValidateCmd_UnknownAgentField(t *testing.T) {
 	}`)
 
 	cmd := newConfigTestCmd(t, cwd, t.TempDir())
-	getOutput := swapStdoutPipe(t)
+	var stderr bytes.Buffer
+	cmd.SetErr(&stderr)
 
 	err = configValidateCmd.RunE(cmd, nil)
 	require.NoError(t, err)
 
-	out := getOutput()
+	out := stderr.String()
 	require.Contains(t, out, "warning:")
 	require.Contains(t, out, "Ignoring agent with unrecognized configuration")
 	require.NotContains(t, out, "spare-slot")
+}
+
+func TestConfigValidateCmd_PrivateWarningsAndReadOnlyProtection(t *testing.T) {
+	isolateSessionEnv(t)
+	global := t.TempDir()
+	t.Setenv("ANGELA_GLOBAL_CONFIG", global)
+	writeConfigFile(t, global, `{}`)
+	require.NoError(t, os.WriteFile(config.GlobalPrivateConfig(), []byte(legacyMCPConfig), 0o600))
+	ignore := filepath.Join(global, ".gitignore")
+	const rules = "# keep my rules\n"
+	require.NoError(t, os.WriteFile(ignore, []byte(rules), 0o600))
+
+	var stdout, stderr bytes.Buffer
+	cmd := newConfigTestCmd(t, "", t.TempDir())
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	require.NoError(t, configValidateCmd.RunE(cmd, nil))
+	require.Contains(t, stdout.String(), "loaded: "+config.GlobalConfig()+"\nloaded: "+config.GlobalPrivateConfig())
+	require.NotContains(t, stdout.String(), "warning:")
+	require.Contains(t, stdout.String(), fmt.Sprintf("%d warning(s)", strings.Count(stderr.String(), "warning:")))
+	require.Equal(t, 1, strings.Count(stderr.String(), "log in again"))
+	require.Contains(t, stderr.String(), ".gitignore")
+	require.NotContains(t, stdout.String()+stderr.String(), "fixture-credential")
+	got, err := os.ReadFile(ignore)
+	require.NoError(t, err)
+	require.Equal(t, rules, string(got))
+	require.NoFileExists(t, ignore+".lock")
+}
+
+func TestPrintWarningsDeduplicatesInLoadOrder(t *testing.T) {
+	t.Parallel()
+
+	collector := &warnCollector{}
+	slog.New(collector).Warn("Ignored credentials", "provider", "acme", "access_token", "fixture-credential")
+	warnings := append(collector.messages(), "second", "Ignored credentials provider=acme", "")
+	var stderr bytes.Buffer
+	count := printWarnings(&stderr, warnings)
+	require.Equal(t, 2, count)
+	require.Equal(t, "warning: Ignored credentials provider=acme\nwarning: second\n", stderr.String())
 }
 
 // TestConfigValidateCmd_InvalidHookMatcher covers a hard-error path

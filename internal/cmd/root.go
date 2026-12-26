@@ -134,8 +134,10 @@ func vscodeContextFromFlags(cmd *cobra.Command) bool {
 	return f != nil && f.Value.String() != "true"
 }
 
+const rootCommandName = "angela"
+
 var rootCmd = &cobra.Command{
-	Use:   "angela",
+	Use:   rootCommandName,
 	Short: "A terminal-first AI assistant for software development",
 	Long:  "A glamorous, terminal-first AI assistant for software development and adjacent tasks",
 	Example: `
@@ -202,6 +204,7 @@ angela --continue
 		if sessionID != "" {
 			sess, err := resolveWorkspaceSessionID(cmd.Context(), ws, sessionID)
 			if err != nil {
+				printWarnings(cmd.ErrOrStderr(), ws.StartupWarnings())
 				return err
 			}
 			sessionID = sess.ID
@@ -410,6 +413,8 @@ type sandboxResolver func(workingDir, dataDir string, permissions *config.Permis
 // localWorkspaceOptions is everything openLocalWorkspace needs, so callers
 // other than the cobra commands can build a workspace too.
 type localWorkspaceOptions struct {
+	WarningWriter    io.Writer
+	TUI              bool
 	Cwd              string
 	DataDir          string
 	Debug            bool
@@ -449,6 +454,8 @@ func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspa
 	allowDockerSocket, _ := cmd.Flags().GetBool("sandbox-allow-docker-socket")
 
 	return localWorkspaceOptions{
+		WarningWriter:            cmd.ErrOrStderr(),
+		TUI:                      cmd.Name() == rootCommandName,
 		Cwd:                      cwd,
 		DataDir:                  dataDir,
 		Debug:                    debug,
@@ -485,11 +492,19 @@ func setupLocalWorkspace(cmd *cobra.Command) (*workspace.AppWorkspace, func(), e
 
 // openLocalWorkspace builds an AppWorkspace for o.Cwd. The returned cleanup
 // shuts the app down, which AppWorkspace.Shutdown does as well.
-func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (*workspace.AppWorkspace, func(), error) {
+func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *workspace.AppWorkspace, cleanup func(), err error) {
 	store, err := config.Init(o.Cwd, o.DataDir, o.Debug)
 	if err != nil {
 		return nil, nil, err
 	}
+
+	// NOTE: Only a successful TUI startup can deliver these in Init.
+	warnings := store.Warnings()
+	defer func() {
+		if o.WarningWriter != nil && (ws == nil || !o.TUI) {
+			printWarnings(o.WarningWriter, warnings)
+		}
+	}()
 
 	cfg := store.Config()
 
@@ -522,6 +537,11 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (*workspac
 
 	if err := os.MkdirAll(cfg.Options.DataDirectory, 0o700); err != nil {
 		return nil, nil, fmt.Errorf("failed to create data directory: %q %w", cfg.Options.DataDirectory, err)
+	}
+
+	// NOTE: The global directory must exist before sandbox path discovery.
+	if err := store.EnsureOAuthProtection(); err != nil {
+		warnings = append(warnings, err.Error())
 	}
 
 	// Entered before the database connection and any other child
@@ -593,8 +613,8 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (*workspac
 		event.Init()
 	}
 
-	ws := workspace.NewAppWorkspace(appInstance, store)
-	cleanup := func() { appInstance.Shutdown() }
+	ws = workspace.NewAppWorkspace(appInstance, store, warnings...)
+	cleanup = func() { appInstance.Shutdown() }
 	return ws, cleanup, nil
 }
 

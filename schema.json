@@ -623,27 +623,6 @@
       "additionalProperties": false,
       "type": "object"
     },
-    "OAuthClient": {
-      "properties": {
-        "client_id": {
-          "type": "string"
-        },
-        "client_secret": {
-          "type": "string"
-        },
-        "auth_url": {
-          "type": "string"
-        },
-        "token_url": {
-          "type": "string"
-        },
-        "auth_style": {
-          "type": "integer"
-        }
-      },
-      "additionalProperties": false,
-      "type": "object"
-    },
     "Options": {
       "properties": {
         "data_masking": {
@@ -990,10 +969,6 @@
           "examples": [
             "$OPENAI_API_KEY"
           ]
-        },
-        "oauth": {
-          "$ref": "#/$defs/Token",
-          "description": "OAuth2 token for authentication with the provider"
         },
         "disable": {
           "type": "boolean",
@@ -1407,32 +1382,6 @@
       },
       "additionalProperties": false,
       "type": "object"
-    },
-    "Token": {
-      "properties": {
-        "access_token": {
-          "type": "string"
-        },
-        "refresh_token": {
-          "type": "string"
-        },
-        "expires_in": {
-          "type": "integer"
-        },
-        "expires_at": {
-          "type": "integer"
-        },
-        "client": {
-          "$ref": "#/$defs/OAuthClient"
-        }
-      },
-      "additionalProperties": false,
-      "type": "object",
-      "required": [
-        "access_token",
-        "expires_in",
-        "expires_at"
-      ]
     },
     "ToolGlob": {
       "properties": {

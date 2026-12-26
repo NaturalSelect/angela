@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"sync"
 	"time"
@@ -121,13 +122,23 @@ func (s *ConfigStore) EnableDockerMCP() error {
 
 // DisableDockerMCP removes Docker MCP configuration and persists the change.
 func (s *ConfigStore) DisableDockerMCP() error {
-	return s.update(ScopeGlobal, func(c *Config) map[string]any {
-		if c.MCP == nil {
-			return nil
-		}
-		delete(c.MCP, DockerMCPName)
-		return map[string]any{"mcp": c.MCP}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	written, err := s.writeScopeLocked(ScopeGlobal, func(files scopeEdits) error {
+		return files.remove("mcp." + DockerMCPName)
 	})
+	if err := s.reconcileWriteLocked(written, err); err != nil {
+		return err
+	}
+	if cfg := s.Config(); cfg.IsDockerMCPEnabled() {
+		if s.workingDir != "" {
+			slog.Warn("Docker MCP remains configured outside global settings and may return on reload")
+		}
+		next := cfg.cloneForWrite()
+		delete(next.MCP, DockerMCPName)
+		s.setConfig(next)
+	}
+	return nil
 }
 
 // RemoveDockerMCPInMemory removes the Docker MCP entry from the in-memory

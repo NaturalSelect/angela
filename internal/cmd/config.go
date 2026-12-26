@@ -3,12 +3,14 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"sync"
 
-	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/spf13/cobra"
+
+	"github.com/NaturalSelect/angela/internal/config"
 )
 
 func init() {
@@ -23,9 +25,9 @@ var configCmd = &cobra.Command{
 
 var configValidateCmd = &cobra.Command{
 	Use:   "validate",
-	Short: "Load angela.json and report errors and warnings",
+	Short: "Load all configuration layers and report errors and warnings",
 	Long: `Load the effective configuration the same way angela itself does —
-merging every discovered layer (system, global, project, workspace) — and
+merging system, shared and private global, project and workspace files — and
 report what happened:
 
   - hard errors that would stop angela from starting
@@ -33,13 +35,12 @@ report what happened:
     such as an agent override dropped for an unrecognized field
 
 A warning does not fail the command; angela would start anyway, just not
-with the setting the warning refers to.
+with the setting the warning refers to. Warnings go to stderr. This command
+checks the global .gitignore for OAuth protection without changing it.
 
 Loading configuration can have side effects also seen when running
 "angela models" or "angela agent list": it may fetch the provider catalog
-from Catwalk (unless ANGELA_DISABLE_PROVIDER_AUTO_UPDATE is set) and may
-write back to the global config file, e.g. to record a valid selected
-model.`,
+from Catwalk (unless ANGELA_DISABLE_PROVIDER_AUTO_UPDATE is set).`,
 	Example: `# Validate the effective configuration
 angela config validate`,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -51,10 +52,7 @@ angela config validate`,
 		dataDir, _ := cmd.Flags().GetString("data-dir")
 		debug, _ := cmd.Flags().GetBool("debug")
 
-		// config.Init logs configuration problems as warnings rather
-		// than returning them as diagnostics (see the FIXME on
-		// Execute's slog.DiscardHandler setup), so this is the only
-		// way to surface them here instead of discarding them.
+		// NOTE: Some diagnostics are still only reported through slog.
 		collector := &warnCollector{}
 		prev := slog.Default()
 		slog.SetDefault(slog.New(collector))
@@ -62,22 +60,35 @@ angela config validate`,
 
 		store, err := config.Init(cwd, dataDir, debug)
 		if err != nil {
+			printWarnings(cmd.ErrOrStderr(), collector.messages())
 			return err
 		}
 
 		paths := store.LoadedPaths()
 		for _, p := range paths {
-			fmt.Println("loaded:", p)
+			fmt.Fprintln(cmd.OutOrStdout(), "loaded:", p)
 		}
 
-		warnings := collector.messages()
-		for _, w := range warnings {
-			fmt.Println("warning:", w)
+		warnings := append(collector.messages(), store.Warnings()...)
+		if err := store.CheckOAuthProtection(); err != nil {
+			warnings = append(warnings, err.Error())
 		}
-
-		fmt.Printf("ok: %d file(s) loaded, %d warning(s)\n", len(paths), len(warnings))
+		count := printWarnings(cmd.ErrOrStderr(), warnings)
+		fmt.Fprintf(cmd.OutOrStdout(), "ok: %d file(s) loaded, %d warning(s)\n", len(paths), count)
 		return nil
 	},
+}
+
+func printWarnings(w io.Writer, warnings []string) int {
+	seen := make(map[string]bool, len(warnings))
+	for _, warning := range warnings {
+		if warning == "" || seen[warning] {
+			continue
+		}
+		seen[warning] = true
+		fmt.Fprintln(w, "warning:", warning)
+	}
+	return len(seen)
 }
 
 // warnCollector is a slog.Handler that captures warning-and-above log
@@ -99,6 +110,11 @@ func (c *warnCollector) Handle(_ context.Context, r slog.Record) error {
 	var sb strings.Builder
 	sb.WriteString(r.Message)
 	r.Attrs(func(a slog.Attr) bool {
+		// NOTE: Do not expose credential attributes in validation output.
+		switch strings.ToLower(a.Key) {
+		case "api_key", "oauth", "oauth_token", "access_token", "refresh_token", "oauth_client_secret", "authorization":
+			return true
+		}
 		fmt.Fprintf(&sb, " %s=%v", a.Key, a.Value.Any())
 		return true
 	})

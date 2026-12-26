@@ -3,219 +3,146 @@ package config
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 
 	"charm.land/catwalk/pkg/catwalk"
+	"github.com/tidwall/gjson"
+
 	"github.com/NaturalSelect/angela/internal/env"
 	"github.com/NaturalSelect/angela/internal/lock"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/oauth/copilot"
-	"github.com/tidwall/gjson"
 )
 
-// RefreshOAuthToken refreshes the OAuth token for the given provider.
-//
-// Some providers rotate refresh tokens: each exchange consumes the
-// caller's refresh token, issues a new pair, and revokes the old one. If
-// two angela instances (or two goroutines) refresh concurrently with the
-// same stored refresh token, the second exchange reuses an already-revoked
-// token, trips the provider's reuse detection, and revokes the entire
-// token family — leaving both with dead tokens even though each refresh
-// "succeeded".
-//
-// To prevent that, refreshes are single-flighted at two levels:
-//
-//   - In-process: refreshSF collapses concurrent goroutines for the same
-//     provider into one attempt.
-//   - Cross-process: a per-provider advisory lock is held across the whole
-//     read-decide-exchange-write cycle, so only one process exchanges at a
-//     time. A process that acquires the lock after a peer rotated finds the
-//     peer's fresh token on disk and adopts it instead of exchanging.
-func (s *ConfigStore) RefreshOAuthToken(ctx context.Context, scope Scope, providerID string) error {
-	key := fmt.Sprintf("%d\x00%s", scope, providerID)
-	_, err, _ := s.refreshSF.Do(key, func() (any, error) {
-		return nil, s.refreshOAuthTokenLocked(ctx, scope, providerID)
+// NOTE: Reusing a rotating refresh token can revoke the whole token family.
+func (s *ConfigStore) RefreshOAuthToken(ctx context.Context, _ Scope, providerID string) error {
+	_, err, _ := s.refreshSF.Do(providerID, func() (any, error) {
+		return nil, s.refreshOAuthTokenLocked(ctx, providerID)
 	})
 	return err
 }
 
-// refreshOAuthTokenLocked performs the cross-process single-flighted
-// refresh. It is invoked through refreshSF, so at most one goroutine per
-// provider runs it at a time within this process.
-func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, scope Scope, providerID string) error {
+func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, providerID string) error {
 	cfg := s.Config()
-	providerConfig, exists := cfg.Providers.Get(providerID)
+	if cfg == nil || cfg.Providers == nil {
+		return fmt.Errorf("provider %s not found", providerID)
+	}
+	provider, exists := cfg.Providers.Get(providerID)
 	if !exists {
 		return fmt.Errorf("provider %s not found", providerID)
 	}
-	if providerConfig.OAuthToken == nil {
+	entry := provider.OAuthToken
+	if entry == nil {
 		return fmt.Errorf("provider %s does not have an OAuth token", providerID)
 	}
-	entryToken := providerConfig.OAuthToken
 
-	// Acquire the per-provider cross-process refresh lock. This is a
-	// dedicated lock file, not the config-write lock, and it does not take
-	// s.mu — so the network exchange below cannot stall unrelated config
-	// operations. The deadline exceeds the exchange timeout so that a peer
-	// mid-exchange has time to publish a token we can adopt. Lock ordering:
-	// the refresh lock is always taken before the config-write lock (via
-	// SetConfigFields), never the reverse, so no deadlock is possible.
 	lockCtx, cancel := context.WithTimeout(ctx, refreshLockDeadline)
 	defer cancel()
-	release, lockErr := lock.File(lockCtx, s.refreshLockPath(providerID))
-	if lockErr != nil {
-		// Could not acquire the lock (peer wedged or deadline hit). Prefer a
-		// usable token already on disk over forcing our own exchange, which
-		// would risk reusing a rotated refresh token.
-		if diskToken := s.usableDiskToken(scope, providerID, entryToken); diskToken != nil {
-			slog.Warn("Refresh lock unavailable; adopting token from disk", "provider", providerID, "error", lockErr)
-			return s.applyToken(providerConfig, diskToken, providerID)
-		}
-		return fmt.Errorf("acquire refresh lock for provider %s: %w", providerID, lockErr)
+	release, err := lock.File(lockCtx, s.refreshLockPath(providerID))
+	if err != nil {
+		return fmt.Errorf("acquire refresh lock for provider %s: %w", providerID, err)
 	}
 	defer release()
 
-	// Now that we hold the lock, disk is the authority on which credential
-	// is current: a peer may have rotated ours away while we waited. Adopt
-	// a newer token outright when it is still usable, and otherwise switch
-	// to its refresh token for the exchange below. Presenting our own
-	// already-rotated refresh token would trip the provider's reuse
-	// detection and revoke the whole family, forcing an interactive login.
-	if diskToken := s.newerDiskToken(scope, providerID, entryToken); diskToken != nil {
-		if !diskToken.IsExpired() {
-			slog.Info("Adopting token refreshed by another session", "provider", providerID)
-			return s.applyToken(providerConfig, diskToken, providerID)
+	// NOTE: Recheck after waiting or failing so a peer's logout always wins.
+	var exchangeErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		disk, err := s.loadTokenFromDisk(ScopeGlobal, providerID)
+		if err != nil {
+			return err
 		}
-		slog.Info("Exchanging with refresh token rotated by another session", "provider", providerID)
-		entryToken = diskToken
-	}
-
-	// Disk still holds our token (or no newer peer token exists) and we hold
-	// the lock, so we are the sole exchanger. Perform the exchange.
-	refreshedToken, refreshErr := s.exchange(ctx, providerID, entryToken.RefreshToken)
-	if refreshErr != nil {
-		// The exchange may have failed because a peer rotated the refresh
-		// token in a window we did not cover. Re-check disk: adopt a usable
-		// token, or retry once with the peer's newer refresh token.
-		if diskToken := s.newerDiskToken(scope, providerID, entryToken); diskToken != nil {
-			if !diskToken.IsExpired() {
-				slog.Info("Adopting token refreshed by another session after exchange failure", "provider", providerID)
-				return s.applyToken(providerConfig, diskToken, providerID)
+		if disk == nil {
+			return fmt.Errorf("provider %s no longer has a stored OAuth token", providerID)
+		}
+		if newerOAuthToken(providerID, disk, entry) {
+			if !disk.IsExpired() {
+				slog.Info("Adopting token refreshed by another session", "provider", providerID)
+				return s.applyProviderOAuth(providerID, disk, false)
 			}
-			slog.Info("Retrying exchange with refresh token rotated by another session", "provider", providerID)
-			refreshedToken, refreshErr = s.exchange(ctx, providerID, diskToken.RefreshToken)
+			// NOTE: An expired peer token may hold the only valid refresh token.
+			entry = disk
+		} else if exchangeErr != nil {
+			break
+		}
+		if err := s.EnsureOAuthProtection(); err != nil {
+			return err
+		}
+		var token *oauth.Token
+		token, exchangeErr = s.exchange(ctx, providerID, entry.RefreshToken)
+		if exchangeErr == nil {
+			return s.applyProviderOAuth(providerID, token, true)
 		}
 	}
-	if refreshErr != nil {
-		return fmt.Errorf("failed to refresh OAuth token for provider %s: %w", providerID, refreshErr)
-	}
-
-	slog.Info("Successfully refreshed OAuth token", "provider", providerID)
-	if err := s.applyToken(providerConfig, refreshedToken, providerID); err != nil {
-		return err
-	}
-
-	if err := s.SetConfigFields(scope, map[string]any{
-		fmt.Sprintf("providers.%s.api_key", providerID): refreshedToken.AccessToken,
-		fmt.Sprintf("providers.%s.oauth", providerID):   refreshedToken,
-	}); err != nil {
-		return fmt.Errorf("failed to persist refreshed token: %w", err)
-	}
-	return nil
+	return fmt.Errorf("failed to refresh OAuth token for provider %s: %w", providerID, exchangeErr)
 }
 
-// newerDiskToken returns the on-disk token for the provider when it is
-// newer than entryToken — i.e. another session (possibly in another
-// process) has already rotated the credential. It returns nil when disk
-// holds nothing newer than what we started with.
-//
-// Newness is judged by expiry as well as identity, so a config file that
-// somehow holds an older token cannot drag us backwards. The result may
-// itself be expired: providers that rotate refresh tokens invalidate ours
-// the moment a peer refreshes, so the peer's refresh token is the only one
-// the provider will still accept even after its access token ages out.
-// Callers decide whether to adopt the token wholesale or merely borrow its
-// refresh token.
-func (s *ConfigStore) newerDiskToken(scope Scope, providerID string, entryToken *oauth.Token) *oauth.Token {
-	diskToken, err := s.loadTokenFromDisk(scope, providerID)
-	if err != nil {
-		slog.Warn("Failed to read token from config file", "provider", providerID, "error", err)
-		return nil
+func newerOAuthToken(providerID string, disk, entry *oauth.Token) bool {
+	if disk.AccessToken == entry.AccessToken && disk.RefreshToken == entry.RefreshToken {
+		return false
 	}
-	if diskToken == nil {
-		return nil
+	if disk.RefreshToken == "" && entry.RefreshToken != "" {
+		return false
 	}
-	if diskToken.AccessToken == entryToken.AccessToken {
-		// Same token we started with; nobody rotated since.
-		return nil
+	// NOTE: A changed GitHub token means a new login regardless of expiry.
+	if providerID == string(catwalk.InferenceProviderCopilot) && disk.RefreshToken != entry.RefreshToken {
+		return true
 	}
-	if diskToken.RefreshToken == "" && entryToken.RefreshToken != "" {
-		// Adopting would strand us with no way to refresh later, and
-		// there is nothing to borrow for an exchange.
-		return nil
-	}
-	if diskToken.ExpiresAt < entryToken.ExpiresAt {
-		// Older than ours; nothing to gain from adopting it.
-		return nil
-	}
-	return diskToken
+	return disk.ExpiresAt >= entry.ExpiresAt
 }
 
-// usableDiskToken returns the on-disk token only when it is both newer
-// than entryToken and still valid, meaning it can be adopted as-is with
-// no exchange at all.
-func (s *ConfigStore) usableDiskToken(scope Scope, providerID string, entryToken *oauth.Token) *oauth.Token {
-	diskToken := s.newerDiskToken(scope, providerID, entryToken)
-	if diskToken == nil || diskToken.IsExpired() {
-		return nil
+// NOTE: Preserve errors.As without logging credentials from response bodies.
+type oauthExchangeFailure struct{ cause error }
+
+func (e oauthExchangeFailure) Error() string {
+	var rejected *oauth.TokenExchangeError
+	if errors.As(e.cause, &rejected) {
+		return fmt.Sprintf("token exchange failed: HTTP %d", rejected.StatusCode)
 	}
-	return diskToken
+	return "token exchange failed"
 }
 
-// exchange performs the provider-specific OAuth token exchange. Tests may
-// override it via the exchangeToken field; production uses the real
-// provider clients.
+func (e oauthExchangeFailure) Unwrap() error { return e.cause }
+
 func (s *ConfigStore) exchange(ctx context.Context, providerID, refreshToken string) (*oauth.Token, error) {
-	if s.exchangeToken != nil {
-		return s.exchangeToken(ctx, providerID, refreshToken)
-	}
-	switch providerID {
-	case string(catwalk.InferenceProviderCopilot):
-		return copilot.RefreshToken(ctx, refreshToken)
+	var token *oauth.Token
+	var err error
+	switch {
+	case s.exchangeToken != nil:
+		token, err = s.exchangeToken(ctx, providerID, refreshToken)
+	case providerID == string(catwalk.InferenceProviderCopilot):
+		token, err = copilot.RefreshToken(ctx, refreshToken)
 	default:
 		return nil, fmt.Errorf("OAuth refresh not supported for provider %s", providerID)
 	}
+	if err != nil {
+		return nil, oauthExchangeFailure{err}
+	}
+	return token, nil
 }
 
-// withRefreshLock runs fn while holding the per-provider cross-process
-// refresh lock, so a credential write cannot interleave with a peer's
-// token exchange. Acquisition is best effort: when the lock cannot be
-// taken in time, fn runs anyway rather than blocking a write the user is
-// waiting on.
+// NOTE: Only the provider lock spans the network exchange.
 func (s *ConfigStore) withRefreshLock(providerID string, fn func() error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), credentialWriteLockDeadline)
 	defer cancel()
 	release, err := lock.File(ctx, s.refreshLockPath(providerID))
 	if err != nil {
-		slog.Warn("Writing credentials without the refresh lock", "provider", providerID, "error", err)
-		return fn()
+		return fmt.Errorf("acquire refresh lock for provider %s: %w", providerID, err)
 	}
 	defer release()
 	return fn()
 }
 
-// refreshLockPath returns the path to the per-provider cross-process refresh
-// lock file. Lock files live under a dedicated locks/ subdirectory of the
-// data dir so they do not clutter the config directory. The file is created
-// on demand by lock.File and is never removed (flock keys on inode, not
-// path).
 func (s *ConfigStore) refreshLockPath(providerID string) string {
-	dir := filepath.Join(filepath.Dir(s.globalDataPath), lockDirName)
-	_ = os.MkdirAll(dir, 0o755)
-	return filepath.Join(dir, fmt.Sprintf("%s.refresh.lock", providerID))
+	dir := s.LockDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, url.PathEscape(providerID)+".refresh.lock")
 }
 
 const lockDirName = "locks"
@@ -235,52 +162,6 @@ func (s *ConfigStore) LockDir() string {
 	return dir
 }
 
-// applyToken updates the in-memory provider config with the given token.
-func (s *ConfigStore) applyToken(providerConfig ProviderConfig, token *oauth.Token, providerID string) error {
-	providerConfig.OAuthToken = token
-	providerConfig.APIKey = token.AccessToken
-	if providerID == string(catwalk.InferenceProviderCopilot) {
-		providerConfig.SetupGitHubCopilot()
-	}
-	s.Config().Providers.Set(providerID, providerConfig)
-	return nil
-}
-
-// loadTokenFromDisk reads the OAuth token for the given provider from the
-// config file on disk. Returns nil if the token is not found or matches the
-// current in-memory token.
-func (s *ConfigStore) loadTokenFromDisk(scope Scope, providerID string) (*oauth.Token, error) {
-	path, err := s.configPath(scope)
-	if err != nil {
-		return nil, err
-	}
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-
-	oauthKey := fmt.Sprintf("providers.%s.oauth", providerID)
-	oauthResult := gjson.Get(string(data), oauthKey)
-	if !oauthResult.Exists() {
-		return nil, nil
-	}
-
-	var token oauth.Token
-	if err := json.Unmarshal([]byte(oauthResult.Raw), &token); err != nil {
-		return nil, err
-	}
-
-	if token.AccessToken == "" {
-		return nil, nil
-	}
-
-	return &token, nil
-}
-
 // NewTestStore creates a ConfigStore for testing purposes.
 func NewTestStore(cfg *Config, loadedPaths ...string) *ConfigStore {
 	return &ConfigStore{
@@ -291,35 +172,83 @@ func NewTestStore(cfg *Config, loadedPaths ...string) *ConfigStore {
 	}
 }
 
-// ImportCopilot attempts to import a GitHub Copilot token from disk.
-func (s *ConfigStore) ImportCopilot() (*oauth.Token, bool) {
-	if s.HasConfigField(ScopeGlobal, "providers.copilot.api_key") || s.HasConfigField(ScopeGlobal, "providers.copilot.oauth") {
-		return nil, false
+// NOTE: An unresolved key template can be absent from the provider table.
+func (s *ConfigStore) hasCopilotKey() (bool, error) {
+	if cfg := s.Config(); cfg != nil && cfg.Providers != nil {
+		if p, ok := cfg.Providers.Get(string(catwalk.InferenceProviderCopilot)); ok && (p.OAuthToken != nil || p.APIKey != "") {
+			return true, nil
+		}
 	}
-
-	diskToken, hasDiskToken := copilot.RefreshTokenFromDisk()
-	if !hasDiskToken {
-		return nil, false
+	var layers configLayers
+	for _, path := range newConfigStack(s.globalDataPath, "").global {
+		data, err := readConfigFile(path)
+		if err != nil {
+			return false, err
+		}
+		if !json.Valid(data) {
+			return false, fmt.Errorf("invalid JSON in config file %s", path)
+		}
+		data, err = layers.prepareLayer(path, data)
+		if err != nil {
+			return false, err
+		}
+		if gjson.GetBytes(data, "providers.copilot.api_key").Str != "" {
+			return true, nil
+		}
 	}
+	return false, nil
+}
 
-	slog.Info("Found existing GitHub Copilot token on disk. Authenticating...")
-	token, err := copilot.RefreshToken(context.TODO(), diskToken)
-	if err != nil {
-		slog.Error("Unable to import GitHub Copilot token", "error", err)
-		return nil, false
-	}
+// NOTE: Only a missing editor token permits fallback to device login.
+func (s *ConfigStore) ImportCopilot() (bool, error) {
+	return s.importCopilot(context.Background(), false)
+}
 
-	if err := s.SetProviderAPIKey(ScopeGlobal, string(catwalk.InferenceProviderCopilot), token); err != nil {
-		return token, false
-	}
+// NOTE: Only explicit login may replace existing credentials.
+func (s *ConfigStore) LoginCopilotFromDisk(ctx context.Context) (bool, error) {
+	return s.importCopilot(ctx, true)
+}
 
-	if err := s.SetConfigFields(ScopeGlobal, map[string]any{
-		"providers.copilot.api_key": token.AccessToken,
-		"providers.copilot.oauth":   token,
-	}); err != nil {
-		slog.Error("Unable to save GitHub Copilot token to disk", "error", err)
-	}
-
-	slog.Info("GitHub Copilot successfully imported")
-	return token, true
+func (s *ConfigStore) importCopilot(ctx context.Context, explicit bool) (bool, error) {
+	id := string(catwalk.InferenceProviderCopilot)
+	var imported bool
+	err := s.withRefreshLock(id, func() error {
+		if !explicit {
+			configured, err := s.hasCopilotKey()
+			if err != nil || configured {
+				return err
+			}
+		}
+		stored, err := s.loadTokenFromDisk(ScopeGlobal, id)
+		if err != nil {
+			return err
+		}
+		if stored != nil && !explicit {
+			if err := s.applyProviderOAuth(id, stored, false); err != nil {
+				return err
+			}
+			imported = true
+			return nil
+		}
+		if err := s.EnsureOAuthProtection(); err != nil {
+			return err
+		}
+		githubToken, found := copilot.RefreshTokenFromDisk()
+		if !found || githubToken == "" {
+			return nil
+		}
+		if err := s.EnsureOAuthProtection(); err != nil {
+			return err
+		}
+		token, err := s.exchange(ctx, id, githubToken)
+		if err != nil {
+			return fmt.Errorf("import GitHub Copilot token: %w", err)
+		}
+		if err := s.loginProviderLocked(id, token); err != nil {
+			return err
+		}
+		imported = true
+		return nil
+	})
+	return imported, err
 }

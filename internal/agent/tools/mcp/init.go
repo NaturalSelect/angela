@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"slices"
@@ -63,7 +64,17 @@ func (s *ClientSession) Close() error {
 	if s.oauthHandler != nil {
 		s.oauthHandler.Close()
 	}
-	return s.ClientSession.Close()
+	return s.safeError(s.ClientSession.Close())
+}
+
+func (s *ClientSession) safeError(err error) error {
+	if err == nil || s.oauthHandler == nil {
+		return err
+	}
+	if isOAuthInitErr(err) {
+		return mcpoauth.ErrInteractiveAuthRequired
+	}
+	return mcpoauth.SafeError(err)
 }
 
 // ClientSet manages the MCP sessions and registries for one workspace.
@@ -542,65 +553,22 @@ func (clients *ClientSet) suppressLock(name string) *sync.Mutex {
 // resulting session is only committed if the generation is still current, so
 // a config change that restarts the server mid-connect discards this attempt.
 func (clients *ClientSet) initClient(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, gen uint64, resolver config.VariableResolver) error {
-	// NOTE: A removal can land between launching this attempt and it running.
-	// This check spares the token clear below; the state writes are gated
-	// again, since a removal can also land between here and them.
-	if clients.currentGen(name) != gen {
-		return context.Canceled
-	}
-
-	// OAuth MCPs without a usable cached token require user interaction
-	// (browser auth). If a cached token exists with an access token
-	// (even if expired), try connecting first so the SDK can attempt a
-	// silent refresh. Only defer to the UI if no token is available at
-	// all or the token is structurally invalid (empty access token).
-	if m.OAuth && m.Type == config.MCPHttp && !hasUsableToken(m.OAuthToken) {
-		if m.OAuthToken != nil {
-			clearOAuthToken(cfg, name)
-		}
-		if !clients.commitIfCurrent(name, gen, func() {
-			clients.updateState(name, StateNeedsAuth, nil, nil, Counts{})
-			clients.clearMCPData(name)
-		}) {
-			return context.Canceled
-		}
-		slog.Info("MCP server requires OAuth authentication", "name", name)
-		return nil
-	}
-
 	if !clients.commitIfCurrent(name, gen, func() {
 		clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
 	}) {
 		return context.Canceled
 	}
 	_, err := clients.connectAndRegister(ctx, cfg, name, m, gen, resolver, channelEnabled(cfg.Overrides().EnabledChannels, name))
-	if err != nil {
-		// NOTE: A teardown ran mid-connect, so this attempt no longer owns
-		// the server. Touching its state or OAuth token would resurrect a
-		// removed server or wipe the token a newer attempt is using.
-		if clients.currentGen(name) != gen {
-			return err
-		}
-		// If an OAuth MCP fails because the saved token is no longer
-		// valid (e.g. refresh token expired or revoked) or no token
-		// could be obtained, clear the stale token and prompt the user
-		// to re-authenticate instead of leaving the server stuck in
-		// StateError.
-		if m.OAuth && m.Type == config.MCPHttp && isOAuthInitErr(err) {
-			if m.OAuthToken != nil {
-				clearOAuthToken(cfg, name)
-			}
-			if !clients.commitIfCurrent(name, gen, func() {
-				clients.updateState(name, StateNeedsAuth, nil, nil, Counts{})
-			}) {
-				return err
-			}
-			slog.Info("MCP OAuth token is no longer valid, re-authentication required", "name", name, "error", err)
+	if err != nil && usesOAuth(m) && isOAuthInitErr(err) {
+		if clients.commitIfCurrent(name, gen, func() {
+			clients.clearMCPData(name)
+			clients.updateState(name, StateNeedsAuth, nil, nil, Counts{})
+		}) {
+			slog.Info("MCP server requires OAuth authentication", "name", name)
 			return nil
 		}
-		return err
 	}
-	return nil
+	return err
 }
 
 // connectAndRegister creates a session, lists tools and prompts,
@@ -639,6 +607,7 @@ func (clients *ClientSet) connectAndRegister(ctx context.Context, cfg *config.Co
 		return getTools(c, session)
 	})
 	if err != nil {
+		err = clients.connectionError(name, gen, session.oauthHandler, err)
 		slog.Error("Error listing tools", "error", err)
 		clients.failIfCurrent(name, gen, err)
 		closeSession(name, session)
@@ -649,6 +618,7 @@ func (clients *ClientSet) connectAndRegister(ctx context.Context, cfg *config.Co
 		return getPrompts(c, session)
 	})
 	if err != nil {
+		err = clients.connectionError(name, gen, session.oauthHandler, err)
 		slog.Error("Error listing prompts", "error", err)
 		clients.failIfCurrent(name, gen, err)
 		closeSession(name, session)
@@ -731,6 +701,9 @@ func (clients *ClientSet) goInitClient(ctx context.Context, cfg *config.ConfigSt
 					err = fmt.Errorf("panic: %s", v)
 				default:
 					err = fmt.Errorf("panic: %v", v)
+				}
+				if usesOAuth(m) {
+					err = errors.New("MCP OAuth initialization failed")
 				}
 				clients.failIfCurrent(name, gen, err)
 				slog.Error("Panic in MCP client initialization", "error", err, "name", name)
@@ -847,6 +820,8 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 	if sess, ok := clients.sessions.Get(name); ok {
 		if err := pingSession(ctx, sess, timeout); err == nil {
 			return sess, nil
+		} else if errors.Is(err, mcpoauth.ErrProtection) || errors.Is(err, mcpoauth.ErrSave) {
+			return nil, err
 		}
 	}
 
@@ -876,6 +851,9 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 	if pingErr == nil {
 		return sess, nil
 	}
+	if errors.Is(pingErr, mcpoauth.ErrProtection) || errors.Is(pingErr, mcpoauth.ErrSave) {
+		return nil, pingErr
+	}
 
 	// NOTE: The server was removed or restarted while we were pinging.
 	// Recording StateError now would recreate an entry the teardown deleted.
@@ -900,10 +878,7 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 		// If an OAuth MCP fails to reconnect because the token is no
 		// longer valid, clear the stale token and prompt the user to
 		// re-authenticate instead of leaving it in an error state.
-		oauthLapsed := m.OAuth && m.Type == config.MCPHttp
-		if oauthLapsed && m.OAuthToken != nil && isOAuthInitErr(err) {
-			clearOAuthToken(cfg, name)
-		}
+		oauthLapsed := usesOAuth(m) && isOAuthInitErr(err)
 		committed := clients.commitIfCurrent(name, gen, func() {
 			clients.clearMCPData(name)
 			if oauthLapsed {
@@ -911,7 +886,7 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 			}
 		})
 		if committed && oauthLapsed {
-			slog.Info("MCP OAuth session expired, re-authentication required", "name", name, "error", err)
+			slog.Info("MCP OAuth session expired, re-authentication required", "name", name)
 		}
 		return nil, err
 	}
@@ -931,6 +906,7 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 	// the reported counts still advertise capabilities that are gone.
 	toolList, err := getTools(ctx, newSess)
 	if err != nil {
+		err = clients.connectionError(name, gen, newSess.oauthHandler, err)
 		clients.failIfCurrent(name, gen, err)
 		closeSession(name, newSess)
 		return nil, err
@@ -938,6 +914,7 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 
 	prompts, err := getPrompts(ctx, newSess)
 	if err != nil {
+		err = clients.connectionError(name, gen, newSess.oauthHandler, err)
 		clients.failIfCurrent(name, gen, err)
 		closeSession(name, newSess)
 		return nil, err
@@ -945,6 +922,7 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 
 	resources, err := getResources(ctx, newSess)
 	if err != nil {
+		err = clients.connectionError(name, gen, newSess.oauthHandler, err)
 		clients.failIfCurrent(name, gen, err)
 		closeSession(name, newSess)
 		return nil, err
@@ -974,7 +952,7 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 func pingSession(ctx context.Context, s *ClientSession, timeout time.Duration) error {
 	pingCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return s.Ping(pingCtx, nil)
+	return s.safeError(s.Ping(pingCtx, nil))
 }
 
 // closeSession closes an MCP session, logging only unexpected errors. EOF,
@@ -1077,6 +1055,24 @@ func (clients *ClientSet) failIfCurrent(name string, gen uint64, err error) {
 	})
 }
 
+// NOTE: Stale attempts must not erase a newer session's credentials.
+func (clients *ClientSet) connectionError(name string, gen uint64, handler *mcpoauth.Handler, err error) error {
+	if handler == nil {
+		return err
+	}
+	if !isOAuthInitErr(err) {
+		return mcpoauth.SafeError(err)
+	}
+	if handler.Token() != nil {
+		var clearErr error
+		clients.commitIfCurrent(name, gen, func() { clearErr = handler.ClearToken() })
+		if clearErr != nil {
+			return clearErr
+		}
+	}
+	return mcpoauth.ErrInteractiveAuthRequired
+}
+
 func (clients *ClientSet) createSession(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, gen uint64, resolver config.VariableResolver, channelOptIn bool) (*ClientSession, error) {
 	timeout := mcpTimeout(ctx, m)
 	mcpCtx, cancel := context.WithCancel(ctx)
@@ -1084,8 +1080,10 @@ func (clients *ClientSet) createSession(ctx context.Context, cfg *config.ConfigS
 
 	transport, oauthHandler, err := clients.createTransport(mcpCtx, cfg, name, m, resolver)
 	if err != nil {
-		clients.failIfCurrent(name, gen, err)
-		slog.Error("Error creating MCP client", "error", err, "name", name)
+		if !errors.Is(err, mcpoauth.ErrInteractiveAuthRequired) {
+			clients.failIfCurrent(name, gen, err)
+			slog.Error("Error creating MCP client", "error", err, "name", name)
+		}
 		cancel()
 		cancelTimer.Stop()
 		return nil, err
@@ -1139,7 +1137,9 @@ func (clients *ClientSet) createSession(ctx context.Context, cfg *config.ConfigS
 			// through the deprecation window.
 			LoggingMessageHandler: func(ctx context.Context, req *mcp.LoggingMessageRequest) { //nolint:staticcheck
 				level := parseLevel(string(req.Params.Level))
-				slog.Log(ctx, level, "MCP log", "name", name, "logger", req.Params.Logger, "data", req.Params.Data)
+				if oauthHandler == nil {
+					slog.Log(ctx, level, "MCP log", "name", name, "logger", req.Params.Logger, "data", req.Params.Data)
+				}
 			},
 		},
 	)
@@ -1148,6 +1148,7 @@ func (clients *ClientSet) createSession(ctx context.Context, cfg *config.ConfigS
 	if err != nil {
 		err = maybeStdioErr(err, transport, stdioCheckDefaultTimeout)
 		err = maybeContainerErr(err, started)
+		err = clients.connectionError(name, gen, oauthHandler, err)
 		clients.failIfCurrent(name, gen, maybeTimeoutErr(err, timeout))
 		slog.Error("MCP client failed to initialize", "error", err, "name", name)
 		cancel()
@@ -1213,7 +1214,7 @@ func maybeTimeoutErr(err error, timeout time.Duration) error {
 // ConfigStore.MCPFieldResolver when a config store is available. Unit
 // tests exercise createTransport directly with a nil cfg and their own
 // resolver, bypassing trust routing entirely.
-func mcpFieldResolver(cfg *config.ConfigStore, resolver config.VariableResolver, name, field string) config.VariableResolver {
+func mcpFieldResolver(cfg mcpHTTPConfig, resolver config.VariableResolver, name, field string) config.VariableResolver {
 	if cfg == nil {
 		return resolver
 	}
@@ -1221,6 +1222,13 @@ func mcpFieldResolver(cfg *config.ConfigStore, resolver config.VariableResolver,
 }
 
 func (clients *ClientSet) createTransport(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, resolver config.VariableResolver) (mcp.Transport, *mcpoauth.Handler, error) {
+	if m.Type == config.MCPHttp || m.Type == config.MCPSSE {
+		var httpCfg mcpHTTPConfig
+		if cfg != nil {
+			httpCfg = cfg
+		}
+		return clients.createHTTPTransport(ctx, httpCfg, name, m, resolver)
+	}
 	// NOTE: Values an editor passes are literal. Expanding them would let a
 	// "$(...)" in an argument or header run a command, and would mangle a
 	// literal "$" in a token.
@@ -1258,137 +1266,130 @@ func (clients *ClientSet) createTransport(ctx context.Context, cfg *config.Confi
 	case config.MCPContainer:
 		transport, err := clients.createContainerTransport(ctx, cfg, name, m, resolver)
 		return transport, nil, err
-	case config.MCPHttp:
-		url, err := m.ResolvedURL(mcpFieldResolver(cfg, resolver, name, "url"))
-		if err != nil {
-			return nil, nil, err
-		}
-		if strings.TrimSpace(url) == "" {
-			return nil, nil, fmt.Errorf("mcp http config requires a non-empty 'url' field")
-		}
-
-		// OAuth-enabled HTTP transport. The handler persists the token
-		// (and the client registration/endpoints needed to refresh it)
-		// on every exchange and refresh via this saver.
-		if m.OAuth {
-			tokenSaver := func(tok *oauth.Token) {
-				if err := cfg.SetConfigField(config.ScopeGlobal, fmt.Sprintf("mcp.%s.oauth_token", name), tok); err != nil {
-					slog.Warn("Failed to persist MCP OAuth token", "name", name, "error", err)
-				} else {
-					slog.Info("Persisted MCP OAuth token", "name", name)
-				}
-			}
-
-			// A pre-registered client is required for servers that do not
-			// support dynamic client registration (e.g. GitHub, Slack).
-			// Resolve the credentials through the shell like other config
-			// values so $VAR and $(cmd) work.
-			var preregistered *oauth.OAuthClient
-			if strings.TrimSpace(m.OAuthClientID) != "" {
-				clientID, err := mcpFieldResolver(cfg, resolver, name, "oauth_client_id").ResolveValue(m.OAuthClientID)
-				if err != nil {
-					return nil, nil, fmt.Errorf("oauth_client_id: %w", err)
-				}
-				clientSecret, err := mcpFieldResolver(cfg, resolver, name, "oauth_client_secret").ResolveValue(m.OAuthClientSecret)
-				if err != nil {
-					return nil, nil, fmt.Errorf("oauth_client_secret: %w", err)
-				}
-				preregistered = &oauth.OAuthClient{
-					ClientID:     strings.TrimSpace(clientID),
-					ClientSecret: strings.TrimSpace(clientSecret),
-				}
-			}
-
-			// Normalize trailing slash for PRM discovery compatibility.
-			normalizedURL := strings.TrimSuffix(url, "/")
-			oauthHandler, oauthErr := mcpoauth.NewHandler(name, normalizedURL, m.OAuthToken, preregistered, tokenSaver, mcpoauth.IsInteractive(ctx), m.OAuthCallbackPort)
-			if oauthErr != nil {
-				return nil, nil, fmt.Errorf("failed to create OAuth handler for mcp %q: %w", name, oauthErr)
-			}
-			clients.authURLs.Set(name, oauthHandler)
-			return &mcp.StreamableClientTransport{
-				Endpoint:     url,
-				OAuthHandler: oauthHandler,
-			}, oauthHandler, nil
-		}
-
-		headers, err := m.ResolvedHeaders(mcpFieldResolver(cfg, resolver, name, "headers"))
-		if err != nil {
-			return nil, nil, err
-		}
-		client := &http.Client{
-			Transport: &headerRoundTripper{
-				headers: headers,
-			},
-		}
-		return &mcp.StreamableClientTransport{
-			Endpoint:   url,
-			HTTPClient: client,
-		}, nil, nil
-	case config.MCPSSE:
-		url, err := m.ResolvedURL(mcpFieldResolver(cfg, resolver, name, "url"))
-		if err != nil {
-			return nil, nil, err
-		}
-		if strings.TrimSpace(url) == "" {
-			return nil, nil, fmt.Errorf("mcp sse config requires a non-empty 'url' field")
-		}
-		headers, err := m.ResolvedHeaders(mcpFieldResolver(cfg, resolver, name, "headers"))
-		if err != nil {
-			return nil, nil, err
-		}
-
-		var transport http.RoundTripper = &headerRoundTripper{headers: headers}
-		var oauthHandler *mcpoauth.Handler
-
-		// SSE transports don't support the SDK's OAuthHandler natively,
-		// so we wrap the HTTP transport with our own round-tripper that
-		// injects bearer tokens and handles 401-triggered authorization.
-		// Based on Bruno Krugel's oauthRoundTripper from PR #3396.
-		if m.OAuth {
-			tokenSaver := func(tok *oauth.Token) {
-				if err := cfg.SetConfigField(config.ScopeGlobal, fmt.Sprintf("mcp.%s.oauth_token", name), tok); err != nil {
-					slog.Warn("Failed to persist MCP OAuth token", "name", name, "error", err)
-				} else {
-					slog.Info("Persisted MCP OAuth token", "name", name)
-				}
-			}
-
-			var preregistered *oauth.OAuthClient
-			if strings.TrimSpace(m.OAuthClientID) != "" {
-				clientID, err := mcpFieldResolver(cfg, resolver, name, "oauth_client_id").ResolveValue(m.OAuthClientID)
-				if err != nil {
-					return nil, nil, fmt.Errorf("oauth_client_id: %w", err)
-				}
-				clientSecret, err := mcpFieldResolver(cfg, resolver, name, "oauth_client_secret").ResolveValue(m.OAuthClientSecret)
-				if err != nil {
-					return nil, nil, fmt.Errorf("oauth_client_secret: %w", err)
-				}
-				preregistered = &oauth.OAuthClient{
-					ClientID:     strings.TrimSpace(clientID),
-					ClientSecret: strings.TrimSpace(clientSecret),
-				}
-			}
-
-			// Normalize trailing slash for PRM discovery compatibility.
-			normalizedURL := strings.TrimSuffix(url, "/")
-			handler, oauthErr := mcpoauth.NewHandler(name, normalizedURL, m.OAuthToken, preregistered, tokenSaver, mcpoauth.IsInteractive(ctx), m.OAuthCallbackPort)
-			if oauthErr != nil {
-				return nil, nil, fmt.Errorf("failed to create OAuth handler for mcp %q: %w", name, oauthErr)
-			}
-			oauthHandler = handler
-			clients.authURLs.Set(name, handler)
-			transport = newOAuthRoundTripper(handler, transport)
-		}
-
-		client := &http.Client{Transport: transport}
-		return &mcp.SSEClientTransport{
-			Endpoint:   url,
-			HTTPClient: client,
-		}, oauthHandler, nil
 	default:
 		return nil, nil, fmt.Errorf("unsupported mcp type: %s", m.Type)
 	}
+}
+
+type mcpHTTPConfig interface {
+	IsRuntimeMCP(string) bool
+	MCPFieldResolver(string, string) config.VariableResolver
+	LoadMCPOAuth(string, oauth.MCPBinding) (*oauth.Token, error)
+	SaveMCPOAuth(string, oauth.MCPBinding, *oauth.Token) error
+	DeleteMCPOAuth(string, oauth.MCPBinding) error
+	EnsureOAuthProtection() error
+}
+
+func (clients *ClientSet) createHTTPTransport(ctx context.Context, cfg mcpHTTPConfig, name string, m config.MCPConfig, resolver config.VariableResolver) (mcp.Transport, *mcpoauth.Handler, error) {
+	// NOTE: Editor servers must not borrow credentials even for the same URL.
+	if cfg != nil && cfg.IsRuntimeMCP(name) {
+		cfg = nil
+		resolver = config.IdentityResolver()
+	}
+	endpoint, err := m.ResolvedURL(mcpFieldResolver(cfg, resolver, name, "url"))
+	if err != nil {
+		if m.OAuth {
+			return nil, nil, errors.New("failed to resolve MCP OAuth server URL")
+		}
+		return nil, nil, err
+	}
+	if strings.TrimSpace(endpoint) == "" {
+		return nil, nil, fmt.Errorf("mcp %s config requires a non-empty 'url' field", m.Type)
+	}
+
+	client := &http.Client{}
+	if !m.OAuth || m.Type == config.MCPSSE {
+		headers, err := m.ResolvedHeaders(mcpFieldResolver(cfg, resolver, name, "headers"))
+		if err != nil {
+			if m.OAuth {
+				return nil, nil, errors.New("failed to resolve MCP OAuth headers")
+			}
+			return nil, nil, err
+		}
+		client.Transport = &headerRoundTripper{headers: headers}
+	}
+
+	var handler *mcpoauth.Handler
+	if m.OAuth {
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return nil, nil, errors.New("invalid MCP OAuth server URL")
+		}
+		handler, err = newOAuthHandler(ctx, cfg, name, m, endpoint, resolver)
+		if err != nil {
+			return nil, nil, err
+		}
+		clients.authURLs.Set(name, handler)
+		// NOTE: Neither SSE endpoints nor redirects may change origin.
+		if m.Type == config.MCPSSE {
+			client.Transport = newOAuthRoundTripper(handler, client.Transport, u)
+		}
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 || req.URL.Scheme != u.Scheme || req.URL.Host != u.Host {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		}
+	}
+	if m.Type == config.MCPSSE {
+		return &mcp.SSEClientTransport{Endpoint: endpoint, HTTPClient: client}, handler, nil
+	}
+	transport := &mcp.StreamableClientTransport{Endpoint: endpoint, HTTPClient: client}
+	if handler != nil {
+		transport.OAuthHandler = handler
+	}
+	return transport, handler, nil
+}
+
+func newOAuthHandler(ctx context.Context, cfg mcpHTTPConfig, name string, m config.MCPConfig, endpoint string, resolver config.VariableResolver) (*mcpoauth.Handler, error) {
+	// NOTE: A trailing slash inside a query value can be significant.
+	end := strings.IndexAny(endpoint, "?#")
+	if end < 0 {
+		end = len(endpoint)
+	}
+	binding := oauth.MCPBinding{
+		ServerURL:    strings.TrimRight(endpoint[:end], "/") + endpoint[end:],
+		CallbackPort: m.OAuthCallbackPort,
+	}
+	var client *oauth.OAuthClient
+	if strings.TrimSpace(m.OAuthClientID) != "" {
+		id, err := mcpFieldResolver(cfg, resolver, name, "oauth_client_id").ResolveValue(m.OAuthClientID)
+		if err != nil {
+			return nil, errors.New("failed to resolve oauth_client_id")
+		}
+		binding.ClientID = strings.TrimSpace(id)
+		if binding.ClientID != "" {
+			secret, err := mcpFieldResolver(cfg, resolver, name, "oauth_client_secret").ResolveValue(m.OAuthClientSecret)
+			if err != nil {
+				return nil, errors.New("failed to resolve oauth_client_secret")
+			}
+			client = &oauth.OAuthClient{ClientID: binding.ClientID, ClientSecret: strings.TrimSpace(secret)}
+		}
+	}
+
+	// NOTE: Environment changes must not redirect later writes or deletions.
+	var saved *oauth.Token
+	var persistence mcpoauth.Persistence
+	if cfg != nil {
+		var err error
+		saved, err = cfg.LoadMCPOAuth(name, binding)
+		if err != nil {
+			return nil, errors.New("failed to load MCP OAuth credentials")
+		}
+		persistence = mcpoauth.Persistence{
+			EnsureProtection: cfg.EnsureOAuthProtection,
+			Save:             func(tok *oauth.Token) error { return cfg.SaveMCPOAuth(name, binding, tok) },
+			Delete:           func() error { return cfg.DeleteMCPOAuth(name, binding) },
+		}
+	}
+	interactive := mcpoauth.IsInteractive(ctx)
+	if !mcpoauth.CanRestore(saved, binding.ClientID) {
+		saved = nil
+		if !interactive {
+			return nil, mcpoauth.ErrInteractiveAuthRequired
+		}
+	}
+	return mcpoauth.NewHandler(name, binding.ServerURL, saved, client, persistence, interactive, binding.CallbackPort)
 }
 
 type headerRoundTripper struct {
@@ -1409,13 +1410,17 @@ func (rt headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 type oauthRoundTripper struct {
 	base    http.RoundTripper
 	handler auth.OAuthHandler
+	origin  *url.URL
 }
 
-func newOAuthRoundTripper(handler auth.OAuthHandler, base http.RoundTripper) *oauthRoundTripper {
-	return &oauthRoundTripper{base: base, handler: handler}
+func newOAuthRoundTripper(handler auth.OAuthHandler, base http.RoundTripper, origin *url.URL) *oauthRoundTripper {
+	return &oauthRoundTripper{base: base, handler: handler, origin: origin}
 }
 
 func (rt *oauthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if rt.origin != nil && (req.URL.Scheme != rt.origin.Scheme || req.URL.Host != rt.origin.Host) {
+		return nil, errors.New("MCP OAuth endpoint origin changed")
+	}
 	resp, err := rt.doRequestWithToken(req)
 	if err != nil {
 		return nil, err
@@ -1423,7 +1428,8 @@ func (rt *oauthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		if authErr := rt.handler.Authorize(req.Context(), req, resp); authErr != nil {
-			return resp, nil
+			resp.Body.Close()
+			return nil, authErr
 		}
 		resp.Body.Close()
 		return rt.doRequestWithToken(req.Clone(req.Context()))
@@ -1439,7 +1445,10 @@ func (rt *oauthRoundTripper) doRequestWithToken(req *http.Request) (*http.Respon
 	}
 	if ts != nil {
 		token, err := ts.Token()
-		if err == nil && token != nil {
+		if err != nil {
+			return nil, err
+		}
+		if token != nil {
 			req.Header.Set("Authorization", "Bearer "+token.AccessToken)
 		}
 	}
@@ -1464,11 +1473,8 @@ func mcpTimeout(ctx context.Context, m config.MCPConfig) time.Duration {
 	return 10 * time.Second
 }
 
-// hasUsableToken returns true if the saved OAuth token has an access
-// token that can be used or refreshed. A token with an empty access
-// token is structurally invalid and should be treated as missing.
-func hasUsableToken(tok *oauth.Token) bool {
-	return tok != nil && tok.AccessToken != ""
+func usesOAuth(m config.MCPConfig) bool {
+	return m.OAuth && (m.Type == config.MCPHttp || m.Type == config.MCPSSE)
 }
 
 // isOAuthInitErr returns true if the error indicates the OAuth token
@@ -1478,6 +1484,9 @@ func hasUsableToken(tok *oauth.Token) bool {
 //   - "no token available": the handler had no cached token to use
 //   - interactive authorization was required but withheld during startup
 func isOAuthInitErr(err error) bool {
+	if errors.Is(err, mcpoauth.ErrProtection) || errors.Is(err, mcpoauth.ErrSave) {
+		return false
+	}
 	if errors.Is(err, mcpoauth.ErrInteractiveAuthRequired) {
 		return true
 	}
@@ -1489,16 +1498,6 @@ func isOAuthInitErr(err error) bool {
 	return strings.Contains(msg, "invalid_grant") ||
 		strings.Contains(msg, "invalid_client") ||
 		strings.Contains(msg, "no token available")
-}
-
-// clearOAuthToken removes the persisted OAuth token for a named MCP
-// server from the global config so subsequent startups don't retry
-// with a known-bad refresh token.
-func clearOAuthToken(cfg *config.ConfigStore, name string) {
-	key := fmt.Sprintf("mcp.%s.oauth_token", name)
-	if err := cfg.RemoveConfigField(config.ScopeGlobal, key); err != nil {
-		slog.Warn("Failed to clear stale MCP OAuth token", "name", name, "error", err)
-	}
 }
 
 // clearMCPData removes a stale MCP server's tools, prompts,

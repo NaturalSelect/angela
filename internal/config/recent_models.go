@@ -123,9 +123,7 @@ func (s *ConfigStore) RecordRecentModel(scope Scope, modelType SlotName, model S
 	return s.recordRecentModelLocked(scope, modelType, model)
 }
 
-// recordRecentModelLocked is the lock-free core of RecordRecentModel,
-// also used by UpdatePreferredModel and Load's fallback-correction path
-// to fold a model into the recents list. Caller must hold writeMu.
+// NOTE: Caller holds writeMu across recording and selecting a model.
 func (s *ConfigStore) recordRecentModelLocked(scope Scope, modelType SlotName, model SelectedModel) error {
 	nc := s.Config().cloneForWrite()
 	updated, changed := nextRecentModels(nc, modelType, model)

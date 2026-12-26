@@ -12,7 +12,6 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"charm.land/catwalk/pkg/catwalk"
 	"github.com/stretchr/testify/assert"
@@ -20,7 +19,6 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/env"
-	"github.com/NaturalSelect/angela/internal/oauth"
 )
 
 func TestMain(m *testing.M) {
@@ -43,6 +41,11 @@ func TestConfig_LoadFromBytes(t *testing.T) {
 	pc, _ := loadedConfig.Providers.Get("openai")
 	require.Equal(t, "key2", pc.APIKey)
 	require.Equal(t, "https://api.openai.com/v2", pc.BaseURL)
+}
+
+func loadFromConfigPaths(ctx context.Context, paths []string) (*Config, []string, [][]byte, error) {
+	l := configLayers{stack: newConfigStack(GlobalConfig(), "")}
+	return l.loadFromConfigPaths(ctx, paths)
 }
 
 func TestLookupConfigs_BoundedByProject(t *testing.T) {
@@ -314,24 +317,6 @@ func TestConfig_setDefaults(t *testing.T) {
 		for _, path := range defaultContextPaths {
 			require.Contains(t, cfg.Options.ContextPaths, path)
 		}
-	})
-
-	t.Run("prunes orphaned OAuth token MCP entries but keeps real ones", func(t *testing.T) {
-		cfg := &Config{
-			MCP: map[string]MCPConfig{
-				"orphan":     {OAuthToken: &oauth.Token{AccessToken: "stale"}},
-				"real-http":  {Type: MCPHttp, URL: "https://example.com/mcp", OAuthToken: &oauth.Token{AccessToken: "live"}},
-				"real-stdio": {Type: MCPStdio, Command: "npx"},
-				"malformed":  {Command: "npx"}, // missing type but has a command: surface the error, don't prune
-			},
-		}
-
-		cfg.setDefaults(t.TempDir(), "")
-
-		require.NotContains(t, cfg.MCP, "orphan", "orphaned token entry should be pruned")
-		require.Contains(t, cfg.MCP, "real-http")
-		require.Contains(t, cfg.MCP, "real-stdio")
-		require.Contains(t, cfg.MCP, "malformed", "malformed entry should survive so its error surfaces")
 	})
 
 	t.Run("resolves relative configured data directory from working directory", func(t *testing.T) {
@@ -2133,7 +2118,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		require.Equal(t, "anthropic", small.Provider)
 		require.Equal(t, int64(200), cfg.GetModel(small.Provider, small.Model).DefaultMaxTokens)
 	})
-	t.Run("resolve and persist fallback under writeMu does not deadlock", func(t *testing.T) {
+	t.Run("resolve fallbacks without persisting model choices", func(t *testing.T) {
 		dir := t.TempDir()
 		globalPath := filepath.Join(dir, "angela.json")
 		require.NoError(t, os.WriteFile(globalPath, []byte(`{}`), 0o600))
@@ -2164,49 +2149,16 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		err := cfg.configureProviders(context.Background(), store, env, resolver, knownProviders)
 		require.NoError(t, err)
 
-		// Simulate the Load path: resolve (pure), then persist fallbacks
-		// under writeMu using updateLocked. Before the refactor, the
-		// combined configureSelectedModels(persist=true) self-deadlocked
-		// because UpdatePreferredModel re-acquired writeMu.
-		done := make(chan error, 1)
-		go func() {
-			resolved, resolveErr := resolveSelectedModels(cfg, knownProviders)
-			if resolveErr != nil {
-				done <- resolveErr
-				return
-			}
-			resolved.install(cfg)
-
-			store.writeMu.Lock()
-			defer store.writeMu.Unlock()
-			if resolved.MainFallback {
-				if err := store.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
-					return store.updatePreferredModelFields(c, SlotMain, resolved.Main)
-				}); err != nil {
-					done <- err
-					return
-				}
-			}
-			if resolved.ChoreFallback {
-				if err := store.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
-					return store.updatePreferredModelFields(c, SlotChore, resolved.Chore)
-				}); err != nil {
-					done <- err
-					return
-				}
-			}
-			done <- nil
-		}()
-
-		select {
-		case err := <-done:
-			require.NoError(t, err)
-			// Should have fallen back to defaults.
-			require.Equal(t, "large-model", cfg.Slots[SlotMain].Model)
-			require.Equal(t, "small-model", cfg.Slots[SlotChore].Model)
-		case <-time.After(5 * time.Second):
-			t.Fatal("resolve + persist deadlocked under writeMu")
-		}
+		resolved, err := resolveSelectedModels(cfg, knownProviders)
+		require.NoError(t, err)
+		resolved.install(cfg)
+		require.True(t, resolved.MainFallback)
+		require.True(t, resolved.ChoreFallback)
+		require.Equal(t, "large-model", cfg.Slots[SlotMain].Model)
+		require.Equal(t, "small-model", cfg.Slots[SlotChore].Model)
+		onDisk, err := os.ReadFile(globalPath)
+		require.NoError(t, err)
+		require.Equal(t, "{}", string(onDisk))
 	})
 }
 

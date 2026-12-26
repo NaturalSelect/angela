@@ -19,12 +19,19 @@ func NewOAuthCopilot(
 	provider catwalk.Provider,
 	onSuccess Action,
 ) (*OAuth, tea.Cmd) {
-	return newOAuth(com, store, isOnboarding, provider, onSuccess, &OAuthCopilot{})
+	pick, selecting := onSuccess.(ActionSelectModel)
+	return newOAuth(com, store, isOnboarding, provider, onSuccess, &OAuthCopilot{
+		store:     store,
+		tryImport: selecting && pick.Model.Provider != "" && !pick.ReAuthenticate,
+	})
 }
 
+type copilotImportedMsg struct{}
+
 type OAuthCopilot struct {
-	deviceCode *copilot.DeviceCode
-	cancelFunc func()
+	store      OAuthTokenStore
+	tryImport  bool
+	cancelFunc context.CancelFunc
 }
 
 var _ OAuthProvider = (*OAuthCopilot)(nil)
@@ -34,6 +41,18 @@ func (m *OAuthCopilot) name() string {
 }
 
 func (m *OAuthCopilot) initiateAuth() tea.Msg {
+	if m.tryImport {
+		imported, err := m.store.ImportCopilot()
+		if err != nil {
+			return ActionOAuthErrored{Error: err}
+		}
+		if imported {
+			return copilotImportedMsg{}
+		}
+	}
+	if err := m.store.EnsureOAuthProtection(); err != nil {
+		return ActionOAuthErrored{Error: err}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -41,8 +60,6 @@ func (m *OAuthCopilot) initiateAuth() tea.Msg {
 	if err != nil {
 		return ActionOAuthErrored{Error: fmt.Errorf("failed to initiate device auth: %w", err)}
 	}
-
-	m.deviceCode = deviceCode
 
 	return ActionInitiateOAuth{
 		DeviceCode:      deviceCode.DeviceCode,
@@ -53,12 +70,14 @@ func (m *OAuthCopilot) initiateAuth() tea.Msg {
 	}
 }
 
-func (m *OAuthCopilot) startPolling(deviceCode string, expiresIn int) tea.Cmd {
+func (m *OAuthCopilot) startPolling(code ActionInitiateOAuth) tea.Cmd {
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancelFunc = cancel
+	dc := &copilot.DeviceCode{DeviceCode: code.DeviceCode, ExpiresIn: code.ExpiresIn, Interval: code.Interval}
+	ensureProtection := m.store.EnsureOAuthProtection
 	return func() tea.Msg {
-		ctx, cancel := context.WithCancel(context.Background())
-		m.cancelFunc = cancel
-
-		token, err := copilot.PollForToken(ctx, m.deviceCode)
+		defer cancel()
+		token, err := copilot.PollForToken(ctx, dc, ensureProtection)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil // cancelled, don't report error.

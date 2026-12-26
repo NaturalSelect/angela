@@ -491,7 +491,7 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 		}
 	}
 
-	apiKey, _ := f.cfg.ProviderFieldResolver(providerCfg.ID, "api_key").ResolveValue(providerCfg.APIKey)
+	apiKey, _ := providerCfg.ResolveAPIKey(f.cfg.ProviderFieldResolver(providerCfg.ID, "api_key"))
 	baseURL, _ := f.cfg.ProviderFieldResolver(providerCfg.ID, "base_url").ResolveValue(providerCfg.BaseURL)
 
 	in := providerBuildInputs{

@@ -1,0 +1,240 @@
+package config
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func initConfigRepo(t *testing.T, dir string) func(string, ...string) string {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("Git is not installed")
+	}
+	run := func(input string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), git, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "HOME="+dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
+			"GIT_DIR="+filepath.Join(dir, ".git"), "GIT_WORK_TREE="+dir, "GIT_CONFIG_COUNT=0")
+		cmd.Stdin = strings.NewReader(input)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return string(out)
+	}
+	run("", "init", "-q")
+	return run
+}
+
+func TestOAuthProtectionGitignore(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run := initConfigRepo(t, dir)
+	store := &ConfigStore{globalDataPath: filepath.Join(dir, "angela.json")}
+	require.NoError(t, store.EnsureOAuthProtection())
+	require.NoError(t, store.CheckOAuthProtection())
+	ignored := []string{".angela.json", ".oauth.json", "recent_models.json", "projects.json", "locks/provider.lock"}
+	for _, base := range []string{"angela.json", ".angela.json", ".oauth.json", "recent_models.json", ".gitignore"} {
+		ignored = append(ignored, base+".lock", base+".18446744073709551615.tmp")
+	}
+	paths := []string{"angela.json", ".gitignore", "locks", "projects.json.lock", "other.tmp"}
+	for _, name := range ignored {
+		paths = append(paths, name, "nested/"+name)
+	}
+	out := run(strings.Join(paths, "\n")+"\n", "check-ignore", "--no-index", "--stdin")
+	require.ElementsMatch(t, ignored, strings.Fields(out))
+}
+
+func TestOAuthProtectionPreservesGitignore(t *testing.T) {
+	t.Parallel()
+	for _, original := range []string{
+		"# retained\n/.oauth.json\ncustom",
+		"\ufeff# retained\r\n/.oauth.json  \r\ncustom\r\n",
+		"# retained\r\n/.oauth.json\r\n!projects.json\r\ncustom",
+	} {
+		t.Run(original, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := filepath.Join(dir, ".gitignore")
+			store := &ConfigStore{globalDataPath: filepath.Join(dir, "angela.json")}
+			require.NoError(t, os.WriteFile(path, []byte(original), 0o640))
+			before, err := os.Stat(path)
+			require.NoError(t, err)
+			require.NoError(t, store.EnsureOAuthProtection())
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			text := string(data)
+			fields := strings.Fields(text)
+			require.Subset(t, fields, globalGitignoreRules)
+			require.Len(t, fields, len(globalGitignoreRules)+len(strings.Fields(original))-1)
+			require.Equal(t, strings.HasSuffix(original, "\n"), strings.HasSuffix(text, "\n"))
+			if strings.Contains(original, "!") {
+				require.True(t, strings.HasSuffix(text, "!projects.json\r\ncustom"))
+				require.Less(t, strings.Index(text, "/projects.json\r\n"), strings.Index(text, "!projects.json"))
+			} else {
+				require.True(t, strings.HasPrefix(text, original+"\n") || strings.HasPrefix(text, original+"/"))
+			}
+			if strings.Contains(original, "\r\n") {
+				require.NotContains(t, strings.ReplaceAll(text, "\r\n", ""), "\n")
+			}
+			stamp := time.Unix(1000000000, 0)
+			require.NoError(t, os.Chtimes(path, stamp, stamp))
+			require.NoError(t, store.EnsureOAuthProtection())
+			after, err := os.Stat(path)
+			require.NoError(t, err)
+			require.Equal(t, before.Mode().Perm(), after.Mode().Perm())
+			require.True(t, after.ModTime().Equal(stamp))
+		})
+	}
+}
+
+func TestOAuthProtectionNegations(t *testing.T) {
+	t.Parallel()
+	for _, exception := range []string{
+		"!.oauth.json", "!/.oauth.json", "!*.json", "!/**", "!/.oa?th*.json", "!**/.[!x]auth.json",
+		"!*.tmp", "!/.oauth.json.*.tmp", "!**/.oauth.json.[7-9]4*.tmp", "!*.42.tmp", "!*.[[:digit:]]*.tmp",
+		"!/.oauth.json.18446744073709551615.tmp", "!/.oauth.json.?????????????.tmp",
+	} {
+		t.Run(exception, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := filepath.Join(dir, ".gitignore")
+			store := &ConfigStore{globalDataPath: filepath.Join(dir, "angela.json")}
+			for _, existing := range []string{"", "/.oauth.json\n/.oauth.json.*.tmp\n"} {
+				original := "# private-marker\n" + existing + exception
+				require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+				for _, check := range []func() error{store.CheckOAuthProtection, store.EnsureOAuthProtection} {
+					err := check()
+					require.ErrorContains(t, err, ".gitignore")
+					require.ErrorContains(t, err, ".oauth.json")
+					require.NotContains(t, err.Error(), "private-marker")
+					data, err := os.ReadFile(path)
+					require.NoError(t, err)
+					require.Equal(t, original, string(data))
+				}
+			}
+		})
+	}
+}
+
+func TestOAuthProtectionRuleOrder(t *testing.T) {
+	t.Parallel()
+	for _, rules := range []string{
+		"!*.json\n/.oauth.json\n!*.tmp\n/.oauth.json.*.tmp\n",
+		"*.json\n*.tmp\n!*.42.tmp\n/.oauth.json.42.tmp\n",
+		"/.oauth.json\n/.oauth.json.*.tmp\n!nested/*.json\n!.oauth.json/\n# !*.tmp\n",
+		"/.oauth.json\n/.oauth.json.*.tmp\n!/.oauth.json.18446744073709551616.tmp\n",
+	} {
+		dir := t.TempDir()
+		store := &ConfigStore{globalDataPath: filepath.Join(dir, "angela.json")}
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(rules), 0o600))
+		require.NoError(t, store.CheckOAuthProtection(), rules)
+		require.NoError(t, store.EnsureOAuthProtection(), rules)
+	}
+}
+
+func TestCheckOAuthProtectionReadOnly(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "global")
+	store := &ConfigStore{globalDataPath: filepath.Join(dir, "angela.json")}
+	path := filepath.Join(dir, ".gitignore")
+	require.ErrorContains(t, store.CheckOAuthProtection(), ".gitignore")
+	require.NoDirExists(t, dir)
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	for _, rules := range []string{"/.oauth.json\n", "/.oauth.json.*.tmp\n", "*.json\n*.tmp\n"} {
+		require.NoError(t, os.WriteFile(path, []byte(rules), 0o600))
+		err := store.CheckOAuthProtection()
+		if strings.HasPrefix(rules, "*") {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, ".oauth.json")
+		}
+		require.NoFileExists(t, path+".lock")
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, rules, string(data))
+	}
+}
+
+func TestOAuthProtectionUnsafePaths(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := &ConfigStore{globalDataPath: filepath.Join(dir, "angela.json")}
+	path := filepath.Join(dir, ".gitignore")
+	require.NoError(t, os.Mkdir(path, 0o700))
+	require.ErrorContains(t, store.CheckOAuthProtection(), ".gitignore")
+	require.ErrorContains(t, store.EnsureOAuthProtection(), ".gitignore")
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.WriteFile(path, []byte("# private-marker\x00"), 0o600))
+	err := store.EnsureOAuthProtection()
+	require.ErrorContains(t, err, ".gitignore")
+	require.NotContains(t, err.Error(), "private-marker")
+	require.NoError(t, os.Remove(path))
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.WriteFile(path, []byte("*.json\n*.tmp\n"), 0))
+		require.ErrorContains(t, store.CheckOAuthProtection(), ".gitignore")
+		require.ErrorContains(t, store.EnsureOAuthProtection(), ".gitignore")
+		require.NoError(t, os.Remove(path))
+		require.NoError(t, os.Symlink("missing", path))
+		require.ErrorContains(t, store.EnsureOAuthProtection(), ".gitignore")
+		require.NoError(t, os.Remove(path))
+		require.NoError(t, os.Chmod(dir, 0o555))
+		err := store.EnsureOAuthProtection()
+		require.NoError(t, os.Chmod(dir, 0o700))
+		require.ErrorContains(t, err, ".gitignore")
+		require.NoFileExists(t, path)
+	}
+	require.NoError(t, os.WriteFile(path, []byte("# read only"), 0o444))
+	require.ErrorContains(t, store.EnsureOAuthProtection(), ".gitignore")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "# read only", string(data))
+}
+
+func TestOAuthProtectionNoGlobalPath(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("ANGELA_GLOBAL_CONFIG", dir)
+	for _, global := range []string{"", "angela.json"} {
+		store := &ConfigStore{globalDataPath: global}
+		require.Error(t, store.EnsureOAuthProtection())
+		require.Error(t, store.CheckOAuthProtection())
+	}
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+func TestOAuthProtectionConcurrent(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "global")
+	global := filepath.Join(dir, "angela.json")
+	start := make(chan struct{})
+	errs := make(chan error, 8)
+	var wg sync.WaitGroup
+	for range cap(errs) {
+		wg.Go(func() {
+			store := &ConfigStore{globalDataPath: global}
+			<-start
+			errs <- store.EnsureOAuthProtection()
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".gitignore"))
+	require.NoError(t, err)
+	require.ElementsMatch(t, globalGitignoreRules, strings.Fields(string(data)))
+}

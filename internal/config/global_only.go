@@ -49,14 +49,14 @@ type globalOnlyProbe struct {
 }
 
 // NOTE: Filter before applyEnv. A repository can ship its own sidecar.
-func applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
+func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
 	trustedEnv := map[string]string{}
 	trustedBaseURLs := map[string]string{}
 	var trustedFetch ToolWebFetch
 	var trustedRemote RemoteOptions
 	for i, layer := range layers {
 		path := paths[i]
-		trusted := trustedConfigLayer(path)
+		trusted := stack.trustedConfigLayer(path)
 
 		var probe globalOnlyProbe
 		// NOTE: A layer that did not load cannot affect the merge.

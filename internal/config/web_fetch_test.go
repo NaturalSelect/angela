@@ -107,7 +107,7 @@ func TestApplyGlobalOnly_WebFetch(t *testing.T) {
 			cfg, err := loadFromBytes(raw)
 			require.NoError(t, err)
 
-			applyGlobalOnly(cfg, tt.paths, raw)
+			newConfigStack(GlobalConfig(), "").applyGlobalOnly(cfg, tt.paths, raw)
 
 			require.Equal(t, tt.want, cfg.Tools.WebFetch)
 			require.Equal(t, tt.warned, bytes.Count(logs.Bytes(), []byte("Ignoring web fetch setting")))

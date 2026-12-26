@@ -43,6 +43,7 @@ angela agent list`,
 			return err
 		}
 
+		printWarnings(cmd.ErrOrStderr(), cfg.Warnings())
 		agents := cfg.Config().Agents
 		if len(agents) == 0 {
 			fmt.Println("No agents configured.")

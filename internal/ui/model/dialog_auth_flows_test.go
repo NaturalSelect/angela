@@ -439,11 +439,7 @@ func TestMCPAuthDialog_KeyPressesNeverPanicAcrossStates(t *testing.T) {
 // ---------------------------------------------------------------------
 // OAuth device-flow dialog (internal/ui/dialog/oauth.go), driven through
 // the GitHub Copilot provider (internal/ui/dialog/oauth_copilot.go).
-// The constructor's own returned Cmd batches a real network call
-// (copilot.RequestDeviceCode / PollForToken); every test in this section
-// discards it and drives the dialog purely through synthetic Action
-// messages, exactly as the production event loop would once those real
-// commands complete.
+// NOTE: Stop at the mock before device login to avoid live requests.
 // ---------------------------------------------------------------------
 
 func oauthCopilotDlg(t *testing.T) (*dialog.OAuth, catwalk.Provider, config.SelectedModel) {
@@ -456,6 +452,48 @@ func oauthCopilotDlg(t *testing.T) (*dialog.OAuth, catwalk.Provider, config.Sele
 	model := config.SelectedModel{Model: "gpt-test"}
 	oa, _ := dialog.NewOAuthCopilot(m.com, m.com.Workspace, false, provider, dialog.ActionSelectModel{Provider: provider, Model: model, ModelType: config.SlotMain})
 	return oa, provider, model
+}
+
+func TestOAuthDialog_ImportAndProtection(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"imported", "import error", "device login blocked", "reauth blocked"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ws := NewMockWorkspace(gomock.NewController(t))
+			m := newDialogUI(t, ws)
+			provider := catwalk.Provider{ID: catwalk.InferenceProviderCopilot}
+			var success dialog.Action = dialog.ActionSelectModel{
+				Provider: provider,
+				Model:    config.SelectedModel{Provider: string(provider.ID), Model: "model"},
+			}
+			blocked := errors.New("unprotected OAuth store")
+			switch mode {
+			case "imported":
+				ws.EXPECT().ImportCopilot().Return(true, nil)
+			case "import error":
+				ws.EXPECT().ImportCopilot().Return(false, blocked)
+			case "device login blocked":
+				gomock.InOrder(
+					ws.EXPECT().ImportCopilot().Return(false, nil),
+					ws.EXPECT().EnsureOAuthProtection().Return(blocked),
+				)
+			case "reauth blocked":
+				success = dialog.ActionReAuthenticated{}
+				ws.EXPECT().EnsureOAuthProtection().Return(blocked)
+			}
+			oa, cmd := dialog.NewOAuthCopilot(m.com, ws, false, provider, success)
+			batch := cmd().(tea.BatchMsg)
+			msg := batch[1]()
+			if mode == "imported" {
+				require.Equal(t, success, oa.HandleMsg(msg))
+				return
+			}
+			require.ErrorIs(t, msg.(dialog.ActionOAuthErrored).Error, blocked)
+			oa.HandleMsg(msg)
+			require.Equal(t, dialog.OAuthStateError, oa.State)
+		})
+	}
 }
 
 func TestOAuthDialog_InitializingState_CopyCopyURLSubmitAreGuardedNoOps(t *testing.T) {

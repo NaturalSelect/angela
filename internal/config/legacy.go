@@ -1,0 +1,98 @@
+package config
+
+import (
+	"fmt"
+	"iter"
+	"slices"
+	"strings"
+
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+)
+
+func (s *ConfigStore) Warnings() []string {
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
+	return slices.Clone(s.warnings)
+}
+
+type inlineCredential struct {
+	path  string
+	field string
+	entry gjson.Result
+	token gjson.Result
+}
+
+func inlineCredentials(data []byte) iter.Seq[inlineCredential] {
+	return func(yield func(inlineCredential) bool) {
+		for section, entries := range jsonObjectFields(gjson.ParseBytes(data)) {
+			var field string
+			switch {
+			case strings.EqualFold(section, "providers"):
+				field = "oauth"
+			case strings.EqualFold(section, "mcp"):
+				field = "oauth_token"
+			default:
+				continue
+			}
+			for name, entry := range jsonObjectFields(entries) {
+				for key, value := range jsonObjectFields(entry) {
+					if strings.EqualFold(key, field) && !yield(inlineCredential{section + "." + EscapePathKey(name), key, entry, value}) {
+						return
+					}
+				}
+			}
+		}
+	}
+}
+
+// NOTE: Strip mirrored keys before merging so real keys from lower layers survive.
+func (c inlineCredential) strip(data []byte) ([]byte, error) {
+	if strings.EqualFold(c.field, "oauth_token") {
+		if len(c.entry.Map()) == 1 {
+			return sjson.DeleteBytes(data, c.path)
+		}
+	} else {
+		for name, token := range jsonObjectFields(c.token) {
+			if !strings.EqualFold(name, "access_token") || token.Str == "" {
+				continue
+			}
+			for field, value := range jsonObjectFields(c.entry) {
+				if strings.EqualFold(field, "api_key") && value.Str == token.Str {
+					var err error
+					data, err = sjson.DeleteBytes(data, c.path+"."+field)
+					if err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+	}
+	return sjson.DeleteBytes(data, c.path+"."+c.field)
+}
+
+func (l *configLayers) prepareLayer(path string, data []byte) ([]byte, error) {
+	for c := range inlineCredentials(data) {
+		var err error
+		data, err = c.strip(data)
+		if err != nil {
+			return nil, fmt.Errorf("cannot ignore legacy credentials in %s", path)
+		}
+		warning := fmt.Sprintf("Ignoring inline %s credentials in %s. Remove the old credentials and any copied access token manually, then log in again.", strings.ToLower(c.field), path)
+		if !slices.Contains(l.warnings, warning) {
+			l.warnings = append(l.warnings, warning)
+		}
+	}
+	options := gjson.GetBytes(data, "options")
+	if options.Get("notifications").Exists() {
+		return data, nil
+	}
+	style := options.Get("notification_style").String()
+	if style == "" && options.Get("disable_notifications").Bool() {
+		style = "disabled"
+	}
+	if style == "" {
+		return data, nil
+	}
+	return sjson.SetBytes(data, "options.notifications", style)
+}

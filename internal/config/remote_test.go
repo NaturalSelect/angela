@@ -68,7 +68,7 @@ func TestApplyGlobalOnly_Remote(t *testing.T) {
 			layers := append(tt.layers, projectKey, workspaceKey)
 			cfg, err := loadFromBytes(layers)
 			require.NoError(t, err)
-			applyGlobalOnly(cfg, paths, layers)
+			newConfigStack(GlobalConfig(), "").applyGlobalOnly(cfg, paths, layers)
 			require.Equal(t, tt.want, cfg.Options.Remote.TailscaleAuthKey)
 			require.True(t, cfg.Options.Debug)
 			require.Equal(t, 2, bytes.Count(logs.Bytes(), []byte("Ignoring remote control setting")))

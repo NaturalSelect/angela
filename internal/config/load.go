@@ -42,20 +42,18 @@ const defaultCatwalkURL = "https://catwalk.charm.land"
 // configLayers holds the validated config before provider setup, along with
 // the paths and layer contents needed for staleness and trust checks.
 type configLayers struct {
-	cfg           *Config
-	configPaths   []string
-	loadedPaths   []string
-	layers        [][]byte
-	workspacePath string
+	cfg         *Config
+	configPaths []string
+	loadedPaths []string
+	layers      [][]byte
+	stack       ConfigStack
+	warnings    []string
 }
 
 func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath string, debug bool, baseEnv env.Env) (configLayers, error) {
-	// Migrate deprecated disable_notifications before loading config.
-	migrateDisableNotifications()
-
-	configPaths := lookupConfigs(workingDir)
-
-	cfg, loadedPaths, layers, err := loadFromConfigPaths(ctx, configPaths)
+	loaded := configLayers{stack: discoverConfigStack(workingDir, globalDataPath)}
+	loaded.configPaths = loaded.stack.paths()
+	cfg, loadedPaths, layers, err := loaded.loadFromConfigPaths(ctx, loaded.configPaths)
 	if err != nil {
 		return configLayers{}, fmt.Errorf("failed to load config: %w", err)
 	}
@@ -68,6 +66,7 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 	legacyRecentModels := cfg.RecentModels
 
 	workspacePath := filepath.Join(cfg.Options.DataDirectory, fmt.Sprintf("%s.json", appName))
+	loaded.stack.workspace = workspacePath
 
 	if debug {
 		cfg.Options.Debug = true
@@ -78,7 +77,11 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 		if !json.Valid(wsData) {
 			return configLayers{}, fmt.Errorf("invalid JSON in config file %s", workspacePath)
 		}
-		merged, mergeErr := loadFromBytes(append([][]byte{mustMarshalConfig(cfg)}, wsData))
+		wsData, err = loaded.prepareLayer(workspacePath, wsData)
+		if err != nil {
+			return configLayers{}, err
+		}
+		merged, mergeErr := loadFromBytes([][]byte{mustMarshalConfig(cfg), wsData})
 		if errors.Is(mergeErr, errInvalidSlotAlias) || errors.Is(mergeErr, errInlineAgentModel) {
 			return configLayers{}, fmt.Errorf("workspace config %s: %w", workspacePath, mergeErr)
 		}
@@ -102,7 +105,7 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 
 	// Settings only the system and global config may change, applied
 	// before applyEnv so a project env cannot set them first.
-	applyGlobalOnly(cfg, loadedPaths, layers)
+	loaded.stack.applyGlobalOnly(cfg, loadedPaths, layers)
 
 	// Validate hooks after all config merging is complete so workspace
 	// hooks also get their matcher regexes compiled.
@@ -141,13 +144,10 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 		assignIfNil(&cfg.Options.TUI.Transparent, true)
 	}
 
-	return configLayers{
-		cfg:           cfg,
-		configPaths:   configPaths,
-		loadedPaths:   loadedPaths,
-		layers:        layers,
-		workspacePath: workspacePath,
-	}, nil
+	loaded.cfg = cfg
+	loaded.loadedPaths = loadedPaths
+	loaded.layers = layers
+	return loaded, nil
 }
 
 // Load loads the configuration from the default paths and returns a
@@ -168,7 +168,9 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 		debug:          debug,
 		baseEnv:        baseEnv,
 		globalDataPath: globalDataPath,
-		workspacePath:  loaded.workspacePath,
+		workspacePath:  loaded.stack.workspace,
+		stack:          loaded.stack,
+		warnings:       loaded.warnings,
 		loadedPaths:    loaded.loadedPaths,
 	}
 
@@ -188,15 +190,8 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	liveEnv := env.New()
 	store.resolver = NewShellVariableResolver(liveEnv)
 	store.envOnlyResolver = NewEnvOnlyVariableResolver(liveEnv)
-	dataTrust := computeDataFieldTrust(loaded.loadedPaths, loaded.layers, func(path string) bool {
-		return trustedConfigLayer(path) || path == store.workspacePath
-	})
+	dataTrust := loaded.dataTrust()
 	store.dataTrust = dataTrust
-
-	// Hold writeMu during initial load to prevent configureProviders
-	// from triggering auto-reload via RemoveConfigField.
-	store.writeMu.Lock()
-	defer store.writeMu.Unlock()
 
 	candidate, updates := cfg.stageEnv(baseEnv, nil)
 	if err := cfg.configureProviders(ctx, store, candidate, NewShellVariableResolver(candidate), store.knownProviders, withDataTrust(dataTrust)); err != nil {
@@ -210,6 +205,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	// provider is chosen). cfg is not published yet, so it is resolved
 	// in place rather than through the store.
 	prepareResolvedConfig(cfg)
+	store.captureStalenessSnapshot(loaded.configPaths)
 
 	if !cfg.IsConfigured() {
 		slog.Warn("No providers configured")
@@ -222,23 +218,6 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 		return nil, fmt.Errorf("failed to configure selected models: %w", err)
 	}
 	resolved.install(cfg)
-
-	// NOTE: Never persist an automatic fallback over an alias.
-	if resolved.MainFallback && resolved.mainSlot == SlotMain {
-		if err := store.updatePreferredModelLocked(ScopeGlobal, SlotMain, resolved.Main); err != nil {
-			return nil, fmt.Errorf("failed to update preferred main model: %w", err)
-		}
-	}
-	if resolved.ChoreFallback && resolved.choreSlot == SlotChore {
-		if err := store.updatePreferredModelLocked(ScopeGlobal, SlotChore, resolved.Chore); err != nil {
-			return nil, fmt.Errorf("failed to update preferred chore model: %w", err)
-		}
-	}
-
-	// Capture initial staleness snapshot. Track every discovered config path,
-	// not just the ones that loaded, so a config file created after startup
-	// is detected as a change.
-	store.captureStalenessSnapshot(append(slices.Clone(loaded.configPaths), loaded.loadedPaths...))
 
 	applyEnv(updates)
 	return store, nil
@@ -353,18 +332,19 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			prepared.ExtraParams = make(map[string]string)
 		}
 
-		switch {
-		case p.ID == catwalk.InferenceProviderAnthropic && config.OAuthToken != nil:
-			// Claude Code subscription is not supported anymore. Remove to show onboarding.
-			// RemoveConfigField persists the deletion to disk. The in-memory
-			// state is kept consistent by the Providers.Del call below; any
-			// concurrent reload that races with this write will also see the
-			// removal because it re-reads from disk.
-			store.RemoveConfigField(ScopeGlobal, "providers.anthropic")
-			c.Providers.Del(string(p.ID))
-			continue
-		case p.ID == catwalk.InferenceProviderCopilot && config.OAuthToken != nil:
-			prepared.SetupGitHubCopilot()
+		if p.ID == catwalk.InferenceProviderCopilot && !prepared.Disable && store.globalDataPath != "" {
+			token, err := store.loadTokenFromDisk(ScopeGlobal, prepared.ID)
+			if err != nil {
+				return fmt.Errorf("read Copilot credentials: %w", err)
+			}
+			if token != nil {
+				prepared.OAuthToken = token
+				prepared.APIKey = token.AccessToken
+				prepared.APIKeyTemplate = ""
+				prepared.SetupGitHubCopilot()
+				c.Providers.Set(prepared.ID, prepared)
+				continue
+			}
 		}
 
 		switch p.ID {
@@ -387,7 +367,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			endpoint, err := providerFieldResolver(dataTrust, resolver, envOnly, string(p.ID), "base_url").ResolveValue(p.APIEndpoint)
 			if err != nil || endpoint == "" {
 				if configExists {
-					slog.Warn("Skipping Azure provider due to missing API endpoint", "provider", p.ID, "error", err)
+					slog.Warn("Skipping Azure provider due to missing API endpoint", "provider", p.ID)
 					c.Providers.Del(string(p.ID))
 				}
 				continue
@@ -502,7 +482,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		// Apply discovery results if available.
 		if result, ok := discoveryResults[id]; ok {
 			if result.err != nil {
-				slog.Warn("Model discovery failed", "provider", id, "error", result.err)
+				slog.Warn("Model discovery failed", "provider", id)
 				if len(providerConfig.Models) == 0 {
 					slog.Warn("Skipping provider with no models after failed discovery", "provider", id)
 					c.Providers.Del(id)
@@ -526,7 +506,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		}
 		baseURL, err := providerFieldResolver(dataTrust, resolver, envOnly, id, "base_url").ResolveValue(providerConfig.BaseURL)
 		if !decisionOnly && (baseURL == "" || err != nil) {
-			slog.Warn("Skipping custom provider due to missing API endpoint", "provider", id, "error", err)
+			slog.Warn("Skipping custom provider due to missing API endpoint", "provider", id)
 			c.Providers.Del(id)
 			continue
 		}
@@ -646,7 +626,7 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous map[string]string) (env.
 func resolveEnvVar(resolver VariableResolver, key, value string) (string, bool) {
 	resolved, err := resolver.ResolveValue(value)
 	if err != nil {
-		slog.Warn("Skipping env var due to resolution failure.", "key", key, "error", err)
+		slog.Warn("Skipping env var due to resolution failure.", "key", key)
 		return "", false
 	}
 	if key == "" || strings.ContainsAny(key, "=\x00") || strings.IndexByte(resolved, 0) >= 0 {
@@ -694,13 +674,6 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	}
 	if c.MCP == nil {
 		c.MCP = make(map[string]MCPConfig)
-	}
-	// Drop orphaned OAuth token entries left behind when a user removes
-	// an MCP from angela.json. See MCPConfig.isOrphanedToken.
-	for name, m := range c.MCP {
-		if m.isOrphanedToken() {
-			delete(c.MCP, name)
-		}
 	}
 	if c.LSP == nil {
 		c.LSP = make(map[string]LSPConfig)
@@ -1061,31 +1034,7 @@ func (r resolvedModels) install(cfg *Config) {
 // up. Global user-level config locations are always included
 // regardless of the boundary.
 func lookupConfigs(cwd string) []string {
-	// Prepend the global user config. Missing files are skipped when
-	// loaded.
-	configPaths := []string{
-		systemConfigPath,
-		GlobalConfig(),
-	}
-
-	// Ordered high-to-low priority within a directory. LookupBounded returns
-	// matches in this order, and the later reverse + merge make the earliest
-	// listed name win on conflict. So .angela.json beats angela.json.
-	configNames := []string{
-		"." + appName + ".json",
-		appName + ".json",
-	}
-
-	foundConfigs, err := fsext.LookupBounded(cwd, projectBoundary(cwd), configNames...)
-	if err != nil {
-		// returns at least default configs
-		return dedupeConfigPathsByIdentity(configPaths)
-	}
-
-	// reverse order so last config has more priority
-	slices.Reverse(foundConfigs)
-
-	return dedupeConfigPathsByIdentity(append(configPaths, foundConfigs...))
+	return discoverConfigStack(cwd, GlobalConfig()).paths()
 }
 
 // dedupeConfigPathsByIdentity drops entries that resolve to the same
@@ -1132,7 +1081,7 @@ func dedupeConfigPathsByIdentity(paths []string) []string {
 // can run computeDataFieldTrust over the same layers once any
 // additional, non-lookupConfigs layers (e.g. the workspace runtime
 // sidecar) have also been merged in.
-func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []string, [][]byte, error) {
+func (l *configLayers) loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []string, [][]byte, error) {
 	var configs [][]byte
 	var loaded []string
 	e := env.New()
@@ -1156,7 +1105,11 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 			return nil, nil, nil, fmt.Errorf("invalid JSON in config file %s", path)
 		}
 
-		data, err = expandPermissionRulePatterns(ctx, path, data, e)
+		data, err = l.prepareLayer(path, data)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		data, err = expandPermissionRulePatterns(ctx, l.stack.trustedConfigLayer(path), data, e)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("config file %s: %w", path, err)
 		}
@@ -1172,14 +1125,10 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 	return cfg, loaded, configs, nil
 }
 
-// trustedConfigLayer reports whether path is the system or global
-// config file. Both are user- or admin-authored and never auto-loaded
-// from a cloned repository, unlike a project-level angela.json found by
-// lookupConfigs, so values they contribute may use the full shell
-// resolver (command substitution included). Used for both
-// permission-rule patterns and provider/MCP data fields.
-func trustedConfigLayer(path string) bool {
-	return path == systemConfigPath || path == GlobalConfig()
+func (l configLayers) dataTrust() *dataFieldTrust {
+	return computeDataFieldTrust(l.loadedPaths, l.layers, func(path string) bool {
+		return l.stack.trustedConfigLayer(path) || path == l.stack.workspace
+	})
 }
 
 // expandPermissionRulePatterns resolves tilde and environment-variable
@@ -1192,12 +1141,11 @@ func trustedConfigLayer(path string) bool {
 // cloned, untrusted repository -- with no confirmation gate. A pattern
 // with no "$" or "~" is left untouched (and the file bytes are not
 // rewritten) so the common case costs nothing.
-func expandPermissionRulePatterns(ctx context.Context, path string, data []byte, e env.Env) ([]byte, error) {
+func expandPermissionRulePatterns(ctx context.Context, trusted bool, data []byte, e env.Env) ([]byte, error) {
 	rules := gjson.GetBytes(data, "permissions.rules")
 	if !rules.IsArray() {
 		return data, nil
 	}
-	trusted := trustedConfigLayer(path)
 
 	out := data
 	for i, rule := range rules.Array() {
@@ -1507,7 +1455,7 @@ func stripFields(layers [][]byte, section wholeFieldSection) ([][]byte, error) {
 		var delErr error
 		gjson.GetBytes(layer, section.name).ForEach(func(id, _ gjson.Result) bool {
 			for _, field := range section.fields {
-				out, delErr = sjson.DeleteBytes(out, section.name+"."+escapePathKey(id.String())+"."+field)
+				out, delErr = sjson.DeleteBytes(out, section.name+"."+EscapePathKey(id.String())+"."+field)
 				if delErr != nil {
 					return false
 				}
@@ -1522,18 +1470,13 @@ func stripFields(layers [][]byte, section wholeFieldSection) ([][]byte, error) {
 	return stripped, nil
 }
 
-// escapePathKey quotes the characters gjson and sjson read as path
-// syntax, so an arbitrary agent ID addresses its own key and no other.
-func escapePathKey(key string) string {
-	var b strings.Builder
-	for _, r := range key {
-		switch r {
-		case '.', '*', '?', '\\':
-			b.WriteByte('\\')
-		}
-		b.WriteRune(r)
+func EscapePathKey(key string) string {
+	// NOTE: Unlike gjson, sjson treats a leading colon as a type hint.
+	escaped := gjson.Escape(key)
+	if strings.HasPrefix(escaped, ":") {
+		return `\` + escaped
 	}
-	return b.String()
+	return escaped
 }
 
 func hasAWSCredentials(env env.Env) bool {
@@ -1574,59 +1517,6 @@ func hasAWSCredentials(env env.Env) bool {
 	}
 
 	return false
-}
-
-// migrateDisableNotifications migrates the deprecated disable_notifications
-// and notification_style fields to the unified notifications field. If
-// disable_notifications is true, it sets notifications to "disabled". If
-// notification_style is set, it moves the value to notifications.
-// Regardless of value, it removes the deprecated fields from the global
-// config file if it contains them.
-func migrateDisableNotifications() {
-	globalConfig := GlobalConfig()
-
-	data, err := os.ReadFile(globalConfig)
-	if err != nil {
-		return
-	}
-
-	var wasDisabled bool
-	var styleValue string
-	needsClean := false
-	if gjson.Get(string(data), "options.disable_notifications").Exists() {
-		needsClean = true
-		wasDisabled = gjson.Get(string(data), "options.disable_notifications").Bool()
-	}
-	if v := gjson.Get(string(data), "options.notification_style"); v.Exists() {
-		needsClean = true
-		styleValue = v.String()
-	}
-	if !needsClean {
-		return
-	}
-
-	// Determine the value to persist: notification_style takes precedence,
-	// then disable_notifications: true maps to "disabled".
-	migratedValue := styleValue
-	if migratedValue == "" && wasDisabled {
-		migratedValue = "disabled"
-	}
-
-	updated := string(data)
-	if migratedValue != "" && !gjson.Get(updated, "options.notifications").Exists() {
-		if v, err := sjson.Set(updated, "options.notifications", migratedValue); err == nil {
-			updated = v
-			slog.Info("Migrated notification settings to notifications field", "value", migratedValue)
-		}
-	}
-	updated, _ = sjson.Delete(updated, "options.disable_notifications")
-	updated, _ = sjson.Delete(updated, "options.notification_style")
-	if updated == string(data) {
-		return
-	}
-	if err := fsext.WriteFileAtomic(globalConfig, []byte(updated), 0o600); err != nil {
-		slog.Warn("Failed to write migrated config", "path", globalConfig, "error", err)
-	}
 }
 
 // GlobalConfig returns the global configuration file path for the application.

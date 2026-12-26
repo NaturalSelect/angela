@@ -5,6 +5,12 @@ Field reference. The procedure lives in `angela://skills/angela-config/SKILL.md`
 `providers` maps a provider ID to its configuration. A slot's `provider`
 references that ID. Agents reference the slot through `model.slot`.
 
+For private static keys, define `providers.<id>.api_key` in the global
+`.angela.json` before saving through Angela. Otherwise new keys go to shared
+`angela.json`. Prefer environment references. Interactive login uses only the
+global `.oauth.json`. Inline `oauth` and a matching `api_key` are ignored, not
+migrated; see `reference/discovery.md` for cleanup and sign-in.
+
 | Field                  | Type              | Notes                                                          |
 | ---------------------- | ----------------- | -------------------------------------------------------------- |
 | `id`                   | string            | Provider identifier                                             |
@@ -27,7 +33,6 @@ references that ID. Agents reference the slot through `model.slot`.
 | `anthropic_beta`       | object            | `{"enable": [...], "disable": [...]}` of `anthropic-beta` values to force on or off; `type: anthropic` only, see below |
 | `request_compression`  | object            | `{"encoding": "gzip\|br\|zstd\|deflate", "level": "..."}` compresses request bodies of 1 KB or more; off unless set, see below |
 | `aws_auth_refresh`     | string            | Shell command run when Bedrock credentials expire               |
-| `oauth`                | object            | OAuth2 token Angela persists after an interactive login (e.g. Copilot); not meant to be hand-written |
 | `models`               | array             | Model catalog, see below. A custom provider left with no models (listed or discovered) is skipped, except `typesafe` |
 
 ```json

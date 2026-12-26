@@ -44,7 +44,7 @@ func decisionSelection(cfg *config.Config) (config.SelectedModel, config.Provide
 // buildDecisionModel builds the fantasy decision model for the selection
 // from decisionSelection. Only Gemini and TypeSafe providers offer one.
 func (f modelFactory) buildDecisionModel(ctx context.Context, model config.SelectedModel, providerCfg config.ProviderConfig) (fantasy.DecisionModel, error) {
-	apiKey, err := f.cfg.ProviderFieldResolver(providerCfg.ID, "api_key").ResolveValue(providerCfg.APIKey)
+	apiKey, err := providerCfg.ResolveAPIKey(f.cfg.ProviderFieldResolver(providerCfg.ID, "api_key"))
 	if err != nil {
 		return nil, fmt.Errorf("resolve api_key of provider %q: %w", model.Provider, err)
 	}

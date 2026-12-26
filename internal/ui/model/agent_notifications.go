@@ -65,10 +65,11 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 			cmds = append(cmds, cmd)
 		}
 	case notify.TypeConfigReloaded:
-		m.syncTranslationPolicy()
-		if m.translation.Warning != "" {
-			return util.ReportWarn(m.translation.Warning)
+		// NOTE: A tool reload with warnings carries the same report as /reload.
+		if n.Message != "" {
+			return tea.Batch(m.handleReloadDone(reloadDoneMsg{summary: n.Message})...)
 		}
+		m.syncTranslationPolicy()
 		return nil
 	case notify.TypeTranslationFailed:
 		// Translation can fail while a turn is still running or after it

@@ -3,7 +3,6 @@ package dialog
 import (
 	"errors"
 	"image"
-	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -28,22 +27,20 @@ type customProviderWorkspace struct {
 	workspace.Workspace
 
 	cfg      *config.Config
-	calls    []string
+	calls    []map[string]any
 	survives bool
 	setErr   error
 }
 
 func (w *customProviderWorkspace) Config() *config.Config { return w.cfg }
 
-func (w *customProviderWorkspace) SetConfigField(_ config.Scope, key string, value any) error {
-	w.calls = append(w.calls, key)
+func (w *customProviderWorkspace) SetConfigFields(_ config.Scope, fields map[string]any) error {
+	w.calls = append(w.calls, fields)
 	if w.setErr != nil {
 		return w.setErr
 	}
 	if w.survives {
-		pc, _ := value.(config.ProviderConfig)
-		pc.ID = strings.TrimPrefix(key, "providers.")
-		w.cfg.Providers.Set(pc.ID, pc)
+		w.cfg.Providers.Set("my-server", config.ProviderConfig{ID: "my-server"})
 	}
 	return nil
 }
@@ -148,11 +145,7 @@ func TestCustomProviderValidSubmitStartsVerification(t *testing.T) {
 	require.Empty(t, ws.calls, "verification happens before anything is written")
 }
 
-// TestCustomProviderSaveWritesTheWholeProviderAtOnce pins the atomic
-// write: splitting the object into several writes would let an
-// intermediate reload run model discovery without the API key or
-// before the base URL landed.
-func TestCustomProviderSaveWritesTheWholeProviderAtOnce(t *testing.T) {
+func TestCustomProviderSaveBatchesFullPaths(t *testing.T) {
 	t.Parallel()
 
 	ws := &customProviderWorkspace{survives: true}
@@ -163,15 +156,12 @@ func TestCustomProviderSaveWritesTheWholeProviderAtOnce(t *testing.T) {
 
 	msg := d.save()
 
-	require.Equal(t, []string{"providers.my-server"}, ws.calls,
-		"the whole provider must land in a single write")
-
-	pc, ok := ws.cfg.Providers.Get("my-server")
-	require.True(t, ok)
-	require.Equal(t, catwalk.TypeOpenAICompat, pc.Type)
-	require.Equal(t, "https://api.example.com", pc.BaseURL)
-	require.Equal(t, "sk-test", pc.APIKey)
-	require.Empty(t, pc.Models, "models are left for auto-discovery when the endpoint succeeds")
+	require.Equal(t, []map[string]any{{
+		"providers.my-server.type":     catwalk.TypeOpenAICompat,
+		"providers.my-server.name":     "My Server",
+		"providers.my-server.base_url": "https://api.example.com",
+		"providers.my-server.api_key":  "sk-test",
+	}}, ws.calls)
 
 	saved, ok := msg.(customProviderSavedMsg)
 	require.True(t, ok)
@@ -200,7 +190,9 @@ func TestCustomProviderMissingModelsAsksForOneThenRetries(t *testing.T) {
 	d.inputs[customProviderFieldBaseURL].SetValue("https://api.example.com")
 
 	msg := d.save()
-	require.Equal(t, []string{"providers.my-server"}, ws.calls)
+	require.Len(t, ws.calls, 1)
+	require.NotContains(t, ws.calls[0], "providers.my-server.api_key")
+	require.NotContains(t, ws.calls[0], "providers.my-server.models")
 
 	action := d.HandleMsg(msg)
 	require.Nil(t, action)
@@ -215,7 +207,7 @@ func TestCustomProviderMissingModelsAsksForOneThenRetries(t *testing.T) {
 	action = d.HandleMsg(enter)
 	require.Nil(t, action)
 	require.Contains(t, d.message, "model ID is required")
-	require.Equal(t, []string{"providers.my-server"}, ws.calls, "a local validation failure never reaches the config")
+	require.Len(t, ws.calls, 1, "a local validation failure never reaches the config")
 
 	// A filled-in model id skips straight to saving: the endpoint was
 	// already probed once, so re-verifying an unchanged URL would only
@@ -225,7 +217,8 @@ func TestCustomProviderMissingModelsAsksForOneThenRetries(t *testing.T) {
 	require.Equal(t, ActionChangeCustomProviderState{State: CustomProviderStateSaving}, action)
 
 	msg2 := d.save()
-	require.Equal(t, []string{"providers.my-server", "providers.my-server"}, ws.calls)
+	require.Len(t, ws.calls, 2)
+	require.Equal(t, []config.ProviderModel{{Model: catwalk.Model{ID: "llama-3.1-70b", Name: "llama-3.1-70b"}}}, ws.calls[1]["providers.my-server.models"])
 	saved2, ok := msg2.(customProviderSavedMsg)
 	require.True(t, ok)
 	require.True(t, saved2.noModels, "the mock still never lands a reload, mirroring an endpoint that keeps yielding nothing")

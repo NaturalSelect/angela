@@ -420,6 +420,23 @@ func TestRunSessionList_JSONEmpty(t *testing.T) {
 	require.Empty(t, out)
 }
 
+func TestRunSessionList_ConfigWarningsStayOffJSON(t *testing.T) {
+	isolateSessionEnv(t)
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	require.NoError(t, os.WriteFile(config.GlobalPrivateConfig(), []byte(legacyMCPConfig), 0o600))
+	cmd := newSessionRunCmd(t, t.TempDir())
+	sessionListJSON = true
+	defer func() { sessionListJSON = false }()
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+
+	require.NoError(t, runSessionList(cmd, nil))
+	require.True(t, json.Valid(stdout.Bytes()))
+	require.Equal(t, 1, strings.Count(stderr.String(), "warning:"))
+	require.NotContains(t, stdout.String()+stderr.String(), "fixture-credential")
+}
+
 func TestRunSessionList_JSONWithSessions(t *testing.T) {
 	isolateSessionEnv(t)
 	dataDir := t.TempDir()

@@ -109,6 +109,7 @@ func NewAPIKeyInput(
 		m.inputs[i] = input
 	}
 	m.inputs[apiKeyFieldKey].Placeholder = "Enter your API key..."
+	m.inputs[apiKeyFieldKey].EchoMode = textinput.EchoPassword
 	m.inputs[apiKeyFieldBaseURL].Placeholder = cmp.Or(provider.APIEndpoint, "Provider default")
 	m.inputs[apiKeyFieldBaseURL].SetValue(m.customBaseURL())
 	m.inputs[apiKeyFieldKey].Focus()
@@ -266,8 +267,8 @@ func (m *APIKeyInput) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		m.headerView(),
 		m.fieldView(apiKeyFieldKey),
 		m.fieldView(apiKeyFieldBaseURL),
-		textStyle.Render("This will be written in your global configuration:"),
-		textStyle.Render(config.GlobalConfig()),
+		textStyle.Render("New global settings go in shared angela.json."),
+		textStyle.Render("Private: set api_key in global .angela.json first."),
 		"",
 		helpView,
 	}, "\n")
@@ -450,12 +451,8 @@ func (m *APIKeyInput) verifyAPIKey() tea.Msg {
 	return ActionChangeAPIKeyState{APIKeyInputStateError}
 }
 
-// saveBaseURL persists the endpoint override. It runs before the API key
-// is written: landing it first makes the provider exist in the config, so
-// SetProviderAPIKey takes its update path and leaves the override alone
-// instead of resetting it to the catalog endpoint.
 func (m *APIKeyInput) saveBaseURL() error {
-	field := fmt.Sprintf("providers.%s.base_url", m.provider.ID)
+	field := "providers." + config.EscapePathKey(string(m.provider.ID)) + ".base_url"
 
 	if value := strings.TrimSpace(m.inputs[apiKeyFieldBaseURL].Value()); value != "" {
 		if err := m.store.SetConfigField(config.ScopeGlobal, field, value); err != nil {
@@ -473,10 +470,7 @@ func (m *APIKeyInput) saveBaseURL() error {
 }
 
 func (m *APIKeyInput) saveKeyAndContinue() Action {
-	// Set the API key first: it touches the OS keyring and is the more
-	// failure-prone of the two writes. Saving the base URL second means
-	// a keyring error never leaves a half-configured provider whose URL
-	// was already reloaded into the running config.
+	// NOTE: Leave the endpoint alone if saving the API key fails.
 	err := m.store.SetProviderAPIKey(config.ScopeGlobal, string(m.provider.ID), m.inputs[apiKeyFieldKey].Value())
 	if err != nil {
 		return ActionCmd{util.ReportError(fmt.Errorf("failed to save API key: %w", err))}

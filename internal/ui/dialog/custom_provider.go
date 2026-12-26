@@ -53,9 +53,6 @@ var customProviderFieldLabels = [customProviderFieldCount]string{
 }
 
 // customProviderIDPattern is what a provider name must sanitize down to.
-// Config field paths are plain dotted JSON paths with no escaping, so
-// the id must never contain '.' or characters sjson would treat
-// specially.
 var customProviderIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
 // customProviderSavedMsg carries the result of a save attempt back into
@@ -74,7 +71,7 @@ type customProviderSavedMsg struct {
 // settings.
 type ProviderConfigStore interface {
 	Resolver() config.VariableResolver
-	SetConfigField(scope config.Scope, key string, value any) error
+	SetConfigFields(scope config.Scope, fields map[string]any) error
 }
 
 // CustomProvider is the onboarding entry point for a provider absent
@@ -143,6 +140,7 @@ func NewCustomProvider(com *common.Common, store ProviderConfigStore, isOnboardi
 	m.inputs[customProviderFieldName].Placeholder = "e.g. my-local-server"
 	m.inputs[customProviderFieldBaseURL].Placeholder = "https://api.example.com/v1"
 	m.inputs[customProviderFieldAPIKey].Placeholder = "Leave blank if none"
+	m.inputs[customProviderFieldAPIKey].EchoMode = textinput.EchoPassword
 	m.inputs[customProviderFieldModelID].Placeholder = "e.g. llama-3.1-70b"
 	m.inputs[customProviderFieldName].Focus()
 
@@ -394,8 +392,8 @@ func (m *CustomProvider) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	rows = append(
 		rows,
-		textStyle.Render("This will be written in your global configuration:"),
-		textStyle.Render(config.GlobalConfig()),
+		textStyle.Render("New keys go in shared angela.json. Use $ENV_VAR"),
+		textStyle.Render("or predefine api_key in global .angela.json."),
 		"",
 		helpView,
 	)
@@ -570,27 +568,26 @@ func (m *CustomProvider) verifyConnection() tea.Msg {
 	return ActionChangeCustomProviderState{CustomProviderStateError}
 }
 
-// save writes the whole provider object in a single call. Splitting it
-// into several writes would let an intermediate autoReload run model
-// discovery without the API key or before the base URL landed, and a
-// custom provider that discovers nothing is dropped from memory by the
-// config loader on the very next reload.
+// NOTE: Batch the fields so discovery sees the endpoint and key together.
 func (m *CustomProvider) save() tea.Msg {
 	start := time.Now()
 
 	id := m.providerID()
-	pc := config.ProviderConfig{
-		Name:    strings.TrimSpace(m.inputs[customProviderFieldName].Value()),
-		Type:    catwalk.TypeOpenAICompat,
-		BaseURL: strings.TrimSpace(m.inputs[customProviderFieldBaseURL].Value()),
-		APIKey:  m.inputs[customProviderFieldAPIKey].Value(),
+	prefix := "providers." + config.EscapePathKey(id) + "."
+	fields := map[string]any{
+		prefix + "name":     strings.TrimSpace(m.inputs[customProviderFieldName].Value()),
+		prefix + "type":     catwalk.TypeOpenAICompat,
+		prefix + "base_url": strings.TrimSpace(m.inputs[customProviderFieldBaseURL].Value()),
+	}
+	if key := m.inputs[customProviderFieldAPIKey].Value(); key != "" {
+		fields[prefix+"api_key"] = key
 	}
 	if m.needsModel {
 		modelID := strings.TrimSpace(m.inputs[customProviderFieldModelID].Value())
-		pc.Models = []config.ProviderModel{{Model: catwalk.Model{ID: modelID, Name: modelID}}}
+		fields[prefix+"models"] = []config.ProviderModel{{Model: catwalk.Model{ID: modelID, Name: modelID}}}
 	}
 
-	err := m.store.SetConfigField(config.ScopeGlobal, "providers."+id, pc)
+	err := m.store.SetConfigFields(config.ScopeGlobal, fields)
 
 	elapsed := time.Since(start)
 	minimum := 750 * time.Millisecond

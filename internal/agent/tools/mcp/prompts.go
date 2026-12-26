@@ -27,7 +27,7 @@ func (clients *ClientSet) GetPromptMessages(ctx context.Context, cfg *config.Con
 		Arguments: args,
 	})
 	if err != nil {
-		return nil, err
+		return nil, c.safeError(err)
 	}
 
 	var messages []string
@@ -73,7 +73,7 @@ func getPrompts(ctx context.Context, c *ClientSession) ([]*Prompt, error) {
 	}
 	result, err := c.ListPrompts(ctx, &mcp.ListPromptsParams{})
 	if err != nil {
-		return nil, err
+		return nil, c.safeError(err)
 	}
 	return result.Prompts, nil
 }

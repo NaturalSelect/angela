@@ -400,7 +400,8 @@ func TestTranslationRefreshesChoreProvider(t *testing.T) {
 			})
 			cfg.Slots[config.SlotChore] = config.SlotDefinition{Provider: "copilot", Model: "chore"}
 			// NOTE: Simulate a peer that already refreshed the disk token.
-			require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(`{"providers":{"copilot":{"oauth":{"access_token":"updated","expires_at":9999999999}}}}`), 0o600))
+			path := filepath.Join(config.GlobalWorkspaceDir(), ".oauth.json")
+			require.NoError(t, os.WriteFile(path, []byte(`{"providers":{"copilot":{"access_token":"updated","expires_at":9999999999}}}`), 0o600))
 			tr, _ := c.newTranslator()
 			req := translationRequest{sessionID: id, direction: toWorkingLanguage}
 			if tc.structured {

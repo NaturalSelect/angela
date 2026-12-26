@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"charm.land/lipgloss/v2"
@@ -62,26 +63,6 @@ func swapStdoutPipe(t *testing.T) func() string {
 	}
 }
 
-func TestDirLabel(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		i    int
-		want string
-	}{
-		{"index zero is Config", 0, "Config"},
-		{"index one is Project", 1, "Project"},
-		{"later indexes are Project", 4, "Project"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			require.Equal(t, tt.want, dirLabel(tt.i))
-		})
-	}
-}
-
 func newDirsTestCmd(t *testing.T) *cobra.Command {
 	t.Helper()
 	cmd := &cobra.Command{}
@@ -89,24 +70,18 @@ func newDirsTestCmd(t *testing.T) *cobra.Command {
 	return cmd
 }
 
-// TestCollectDirs_GlobalAndSystemOnly covers a project directory with no
-// angela.json: only the global config dir and the fixed system config dir
-// should be listed, and the global dir must not be duplicated even though
-// config.ProjectConfigs always includes it too.
 func TestCollectDirs_GlobalAndSystemOnly(t *testing.T) {
-	t.Setenv("ANGELA_GLOBAL_CONFIG", "")
-	xdgConfig := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
-
+	global := t.TempDir()
+	t.Setenv("ANGELA_GLOBAL_CONFIG", global)
 	t.Chdir(t.TempDir())
 
 	dirs := collectDirs(newDirsTestCmd(t))
-
-	require.NotEmpty(t, dirs)
-	require.Equal(t, filepath.Dir(config.GlobalConfig()), dirs[0])
-	for _, d := range dirs[1:] {
-		require.NotEqual(t, dirs[0], d, "the global config dir must not be listed twice")
-	}
+	require.NotContains(t, dirs, "")
+	shared := filepath.Join(global, "angela.json")
+	private := filepath.Join(global, ".angela.json")
+	index := slices.Index(dirs, shared)
+	require.GreaterOrEqual(t, index, 0)
+	require.Equal(t, []string{shared, private}, dirs[index:])
 }
 
 // TestCollectDirs_IncludesProjectConfig covers the case that motivates the
@@ -123,24 +98,25 @@ func TestCollectDirs_IncludesProjectConfig(t *testing.T) {
 
 	dirs := collectDirs(newDirsTestCmd(t))
 
-	require.Contains(t, dirs, projectDir)
+	require.Contains(t, dirs, filepath.Join(projectDir, "angela.json"))
+	require.Equal(t, config.GlobalPrivateConfig(), dirs[len(dirs)-2])
 }
 
-// TestPrintDirs_LabelsEachEntry pins the output shape: one labeled line per
-// directory (Config for the first, Project for the rest) plus the trailing
-// hint line, with values wide enough apart that a longer label doesn't
-// clip a shorter one.
 func TestPrintDirs_LabelsEachEntry(t *testing.T) {
-	getOutput := swapStdoutPipe(t)
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	cmd := newDirsTestCmd(t)
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	printDirs(cmd, []string{"/system/config", config.GlobalConfig(), config.GlobalPrivateConfig(), "/project/angela.json"})
 
-	printDirs(newDirsTestCmd(t), []string{"/global/config", "/project/one", "/project/two"})
-
-	out := getOutput()
-	require.Contains(t, out, "Config:")
-	require.Contains(t, out, "/global/config")
+	out := buf.String()
+	require.Contains(t, out, "System:")
+	require.Contains(t, out, "Global (shared):")
+	require.Contains(t, out, config.GlobalConfig())
+	require.Contains(t, out, "Global (private):")
+	require.Contains(t, out, config.GlobalPrivateConfig())
 	require.Contains(t, out, "Project:")
-	require.Contains(t, out, "/project/one")
-	require.Contains(t, out, "/project/two")
+	require.Contains(t, out, "/project/angela.json")
 	require.Contains(t, out, "Configs merge from top to bottom")
 }
 

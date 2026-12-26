@@ -1,58 +1,64 @@
 package mcpoauth
 
 import (
-	"log/slog"
-	"sync"
+	"errors"
 
 	"golang.org/x/oauth2"
 )
 
-// NewSavingTokenSource wraps an oauth2.TokenSource and calls saver whenever
-// the access token changes (i.e. on refresh). This ensures refreshed tokens
-// are persisted automatically without re-prompting the user.
-//
-// Returns nil if wrapped is nil. Returns wrapped directly if saver is nil.
-func NewSavingTokenSource(wrapped oauth2.TokenSource, config *oauth2.Config, initialToken *oauth2.Token, saver func(*oauth2.Config, *oauth2.Token)) oauth2.TokenSource {
-	if wrapped == nil {
-		return nil
+var (
+	ErrProtection = errors.New("MCP OAuth credential protection unavailable")
+	ErrSave       = errors.New("failed to save MCP OAuth credentials")
+)
+
+func ensureProtected(ensure func() error) error {
+	if ensure != nil && ensure() != nil {
+		return ErrProtection
 	}
-	if saver == nil {
+	return nil
+}
+
+// NOTE: Cache outside the saver so a failed write never publishes a token.
+func NewSavingTokenSource(
+	wrapped oauth2.TokenSource,
+	config *oauth2.Config,
+	initialToken *oauth2.Token,
+	ensure func() error,
+	saver func(*oauth2.Config, *oauth2.Token) error,
+) oauth2.TokenSource {
+	if wrapped == nil || (ensure == nil && saver == nil) {
 		return wrapped
 	}
-	var accessToken string
-	if initialToken != nil {
-		accessToken = initialToken.AccessToken
-	}
-	return &savingTokenSource{
-		src:         wrapped,
-		saver:       saver,
-		config:      config,
-		accessToken: accessToken,
-	}
+	return oauth2.ReuseTokenSource(initialToken, &savingTokenSource{
+		src:    wrapped,
+		config: config,
+		ensure: ensure,
+		saver:  saver,
+	})
 }
 
 type savingTokenSource struct {
-	mu          sync.Mutex
-	src         oauth2.TokenSource
-	saver       func(*oauth2.Config, *oauth2.Token)
-	config      *oauth2.Config
-	accessToken string
+	src    oauth2.TokenSource
+	config *oauth2.Config
+	ensure func() error
+	saver  func(*oauth2.Config, *oauth2.Token) error
 }
 
 func (s *savingTokenSource) Token() (*oauth2.Token, error) {
-	tok, err := s.src.Token()
-	if err != nil {
-		slog.Debug("Token refresh failed", "error", err)
+	if err := ensureProtected(s.ensure); err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	changed := s.accessToken != tok.AccessToken
-	if changed {
-		s.accessToken = tok.AccessToken
+	tok, err := s.src.Token()
+	if err != nil {
+		// NOTE: Preserve SDK recovery codes but never expose response bodies.
+		var retrieve *oauth2.RetrieveError
+		if errors.As(err, &retrieve) && (retrieve.ErrorCode == "invalid_grant" || retrieve.ErrorCode == "invalid_client") {
+			return nil, &oauth2.RetrieveError{ErrorCode: retrieve.ErrorCode}
+		}
+		return nil, errors.New("MCP OAuth token refresh failed")
 	}
-	s.mu.Unlock()
-	if changed {
-		s.saver(s.config, tok)
+	if s.saver != nil && s.saver(s.config, tok) != nil {
+		return nil, ErrSave
 	}
 	return tok, nil
 }

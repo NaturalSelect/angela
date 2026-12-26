@@ -287,12 +287,48 @@ func TestAPIKeyInputEnterSubmitsFromEitherField(t *testing.T) {
 	}
 }
 
-func TestAPIKeyInputPersistsBaseURLBeforeAPIKey(t *testing.T) {
+func TestGlobalConfigSaveHints(t *testing.T) {
+	t.Parallel()
+
+	keys := newAPIKeyDialogIn(t, &apiKeyWorkspace{}, true)
+	custom := newCustomProviderDialog(t, &customProviderWorkspace{}, nil)
+	keys.inputs[apiKeyFieldKey].SetValue("fixture-credential")
+	custom.inputs[customProviderFieldAPIKey].SetValue("fixture-credential")
+	for _, tc := range []struct {
+		dialog Dialog
+		hint   string
+	}{
+		{keys, "api_key in global .angela.json first"},
+		{custom, "$ENV_VAR"},
+		{newModelConfigDialog(t, config.ProviderModel{}), "stay in their file"},
+	} {
+		scr := uv.NewScreenBuffer(90, 40)
+		tc.dialog.Draw(scr, image.Rect(0, 0, 90, 40))
+		view := ansi.Strip(scr.Render())
+		require.Contains(t, view, "shared angela.json")
+		require.Contains(t, view, tc.hint)
+		require.NotContains(t, view, "fixture-credential")
+	}
+}
+
+func TestAPIKeyInputEscapesProviderPathButNotID(t *testing.T) {
+	t.Parallel()
+
+	ws := &apiKeyWorkspace{}
+	d := newAPIKeyDialog(t, ws)
+	d.provider.ID = "acme.test"
+	d.inputs[apiKeyFieldKey].SetValue("fixture")
+	d.inputs[apiKeyFieldBaseURL].SetValue("https://relay.example.com")
+	require.IsType(t, ActionSelectModel{}, d.saveKeyAndContinue())
+	require.Equal(t, []string{"apikey acme.test=fixture", `set providers.acme\.test.base_url=https://relay.example.com`}, ws.calls)
+}
+
+func TestAPIKeyInputPersistsAPIKeyBeforeBaseURL(t *testing.T) {
 	t.Parallel()
 
 	const field = "providers." + apiKeyProviderID + ".base_url"
 
-	t.Run("custom base URL is written before the key", func(t *testing.T) {
+	t.Run("custom base URL is written after the key", func(t *testing.T) {
 		t.Parallel()
 
 		ws := &apiKeyWorkspace{}

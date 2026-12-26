@@ -15,11 +15,9 @@ import (
 
 	"charm.land/catwalk/pkg/catwalk"
 	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/NaturalSelect/angela/internal/env"
-	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/lock"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/permission"
@@ -123,20 +121,7 @@ type RuntimeOverrides struct {
 // ConfigStore is the single entry point for all config access. It owns the
 // pure-data Config, runtime state (working directory, resolver, known
 // providers), and persistence to both global and workspace config files.
-//
-// mu serialises all config file mutations (SetConfigFields,
-// RemoveConfigField, RefreshOAuthToken) to prevent both in-process
-// goroutine races and, together with the shared lock.File, cross-process
-// races on the config file.
-//
-// writeMu serialises every operation that produces a new in-memory Config:
-// the typed copy-on-write mutators (SetCompactMode, UpdatePreferredModel,
-// ...) and ReloadFromDisk. Typed mutators take Lock; autoReload takes
-// TryLock so a write triggered re-entrantly during a reload (e.g.
-// configureProviders calling RemoveConfigField) skips the nested reload
-// instead of deadlocking. This is what lets published Configs be treated
-// as immutable: a mutator clones, mutates the clone, and swaps it in under
-// writeMu rather than mutating the live Config in place.
+// NOTE: Snapshot writers take writeMu before mu and sorted file locks.
 type ConfigStore struct {
 	config             *Config
 	workingDir         string
@@ -148,6 +133,8 @@ type ConfigStore struct {
 	globalDataPath     string   // ~/.config/angela/angela.json
 	workspacePath      string   // .angela/angela.json
 	loadedPaths        []string // config files that were successfully loaded
+	stack              ConfigStack
+	warnings           []string
 	knownProviders     []catwalk.Provider
 	overrides          RuntimeOverrides
 	trackedConfigPaths []string                // unique, normalized config file paths
@@ -329,49 +316,38 @@ func (s *ConfigStore) LoadedPaths() []string {
 	return slices.Clone(s.loadedPaths)
 }
 
-// lockPath acquires both the in-process mutex and a cross-process flock
-// on the given file. It also guards sidecar files (see recent_models.go)
-// that live outside the scoped config files. Callers that need to do I/O
-// between reading and writing (e.g. an HTTP token exchange) must use
-// lockPath explicitly rather than atomicWrite.
-//
-// The returned release function drops both locks. Callers must call it
-// as soon as the file access is complete — no I/O should be performed
-// while the lock is held.
-func (s *ConfigStore) lockPath(path string) (func(), error) {
+// NOTE: Sort a copy so lock order never changes layer precedence.
+func (s *ConfigStore) lockPath(paths ...string) (func(), error) {
+	ordered := slices.Clone(paths)
+	for i, path := range ordered {
+		ordered[i] = filepath.Clean(path)
+	}
+	slices.Sort(ordered)
 	s.mu.Lock()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	var releases []func()
+	unlock := func() {
+		for _, release := range slices.Backward(releases) {
+			release()
+		}
 		s.mu.Unlock()
-		return nil, fmt.Errorf("create config directory: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), configLockDeadline)
 	defer cancel()
-	release, err := lock.File(ctx, path+".lock")
-	if err != nil {
-		s.mu.Unlock()
-		return nil, fmt.Errorf("acquire config lock: %w", err)
+	for _, path := range slices.Compact(ordered) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			unlock()
+			return nil, fmt.Errorf("create config directory: %w", err)
+		}
+		release, err := lock.File(ctx, path+".lock")
+		if err != nil {
+			unlock()
+			return nil, fmt.Errorf("acquire config lock: %w", err)
+		}
+		releases = append(releases, release)
 	}
-	return func() {
-		release()
-		s.mu.Unlock()
-	}, nil
+	return unlock, nil
 }
 
-// atomicWrite handles the lock-read-transform-write-unlock cycle for
-// config file mutations. The fn callback receives the current file
-// contents (raw bytes, or {} if the file is missing) and must return the
-// new contents. fn must be pure — no I/O, no network calls.
-func (s *ConfigStore) atomicWrite(scope Scope, fn func(current []byte) ([]byte, error)) error {
-	path, err := s.configPath(scope)
-	if err != nil {
-		return err
-	}
-	return s.atomicWriteAt(path, fn)
-}
-
-// atomicWriteAt is the path-based core of atomicWrite, also used to
-// persist sidecar files (see recent_models.go) that live outside the
-// scoped config files.
 func (s *ConfigStore) atomicWriteAt(path string, fn func(current []byte) ([]byte, error)) error {
 	unlock, err := s.lockPath(path)
 	if err != nil {
@@ -379,13 +355,9 @@ func (s *ConfigStore) atomicWriteAt(path string, fn func(current []byte) ([]byte
 	}
 	defer unlock()
 
-	data, err := os.ReadFile(path)
+	data, err := readConfigFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			data = []byte("{}")
-		} else {
-			return fmt.Errorf("read config file: %w", err)
-		}
+		return err
 	}
 
 	newData, err := fn(data)
@@ -393,7 +365,7 @@ func (s *ConfigStore) atomicWriteAt(path string, fn func(current []byte) ([]byte
 		return err
 	}
 
-	return fsext.WriteFileAtomic(path, indentJSON(newData), 0o600)
+	return writeConfigFile(path, newData)
 }
 
 // indentJSON pretty-prints config JSON so the file stays readable and
@@ -410,29 +382,25 @@ func indentJSON(data []byte) []byte {
 
 // configPath returns the file path for the given scope.
 func (s *ConfigStore) configPath(scope Scope) (string, error) {
-	switch scope {
-	case ScopeWorkspace:
-		if s.workspacePath == "" {
-			return "", ErrNoWorkspaceConfig
-		}
-		return s.workspacePath, nil
-	default:
-		return s.globalDataPath, nil
+	paths, err := s.configStack().scopePaths(scope)
+	if err != nil {
+		return "", err
 	}
+	return paths[0], nil
 }
 
 // HasConfigField checks whether a key exists in the config file for the given
 // scope.
 func (s *ConfigStore) HasConfigField(scope Scope, key string) bool {
-	path, err := s.configPath(scope)
-	if err != nil {
-		return false
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
+	paths, _ := s.configStack().scopePaths(scope)
+	for _, path := range paths {
+		if data, err := os.ReadFile(path); err == nil && gjson.GetBytes(data, key).Exists() {
+			return true
+		}
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	return gjson.Get(string(data), key).Exists()
+	return false
 }
 
 // SetConfigField sets a key/value pair in the config file for the given scope.
@@ -442,55 +410,8 @@ func (s *ConfigStore) SetConfigField(scope Scope, key string, value any) error {
 	return s.SetConfigFields(scope, map[string]any{key: value})
 }
 
-// SetConfigFields sets multiple key/value pairs in the config file for the
-// given scope in a single write, then reloads in-memory state from disk.
-//
-// Use this for arbitrary external edits where the in-memory effect of the
-// change is not known ahead of time. The typed mutators (which know exactly
-// what changed) go through update instead and skip the reload.
-//
-// The write is protected by an in-process mutex and a cross-process flock
-// to prevent races between concurrent writers in different processes.
 func (s *ConfigStore) SetConfigFields(scope Scope, kv map[string]any) error {
-	if err := s.writeConfigFields(scope, kv); err != nil {
-		return err
-	}
-	// Auto-reload to keep in-memory state fresh after config edits.
-	// We use context.Background() since this is an internal operation that
-	// shouldn't be cancelled by user context.
-	if err := s.autoReload(context.Background()); err != nil {
-		// Log warning but don't fail the write - disk is already updated.
-		slog.Warn("Config file updated but failed to reload in-memory state", "error", err)
-	}
-	return nil
-}
-
-// writeConfigFields persists key/value pairs to the config file. It does not
-// touch in-memory config state or the staleness snapshot: callers either
-// reload (SetConfigFields, whose reload recaptures the snapshot) or have
-// already published an updated clone and capture the snapshot themselves
-// (update). Both of those run under writeMu, which is what keeps the
-// snapshot map free of concurrent writers.
-func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any) error {
-	// Sort keys for deterministic output regardless of map iteration
-	// order. This also ensures consistent results when callers pass
-	// overlapping JSONPath keys (e.g. "a" and "a.b").
-	keys := make([]string, 0, len(kv))
-	for k := range kv {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-
-	return s.atomicWrite(scope, func(data []byte) ([]byte, error) {
-		v := string(data)
-		for _, key := range keys {
-			var sErr error
-			if v, sErr = sjson.Set(v, key, kv[key]); sErr != nil {
-				return nil, fmt.Errorf("failed to set config field %s: %w", key, sErr)
-			}
-		}
-		return []byte(v), nil
-	})
+	return s.editScope(scope, func(files scopeEdits) error { return files.set(kv) })
 }
 
 // mutateInMemory applies a copy-on-write change to the config without
@@ -530,16 +451,17 @@ func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]
 		s.setConfig(nc)
 		return nil
 	}
-	if err := s.writeConfigFields(scope, fields); err != nil {
+	written, err := s.writeScopeLocked(scope, func(files scopeEdits) error { return files.set(fields) })
+	if err != nil {
 		s.overrides.Slots = pinned
-		return err
+		return s.reconcileWriteLocked(written, err)
 	}
 	s.setConfig(nc)
-	// Refresh the staleness snapshot so the file watcher does not treat
-	// our own write as an external change. Safe to touch the snapshot map
-	// here because we hold writeMu.
-	if path, err := s.configPath(scope); err == nil {
-		s.captureStalenessSnapshot(append(slices.Clone(s.loadedPaths), path))
+	// NOTE: Do not acknowledge external edits in files we did not write.
+	if len(s.trackedConfigPaths) == 0 {
+		s.captureStalenessSnapshot(s.loadedPaths)
+	} else {
+		s.refreshSnapshots(written)
 	}
 	return nil
 }
@@ -586,28 +508,9 @@ func (s *ConfigStore) pinPreferredModelLocked(c *Config, modelType SlotName, mod
 //
 // The write is protected by an in-process mutex and a cross-process flock.
 func (s *ConfigStore) RemoveConfigField(scope Scope, key string) error {
-	err := s.atomicWrite(scope, func(data []byte) ([]byte, error) {
-		v, sErr := sjson.Delete(string(data), key)
-		if sErr != nil {
-			return nil, fmt.Errorf("failed to delete config field %s: %w", key, sErr)
-		}
-		return []byte(v), nil
-	})
-	if err != nil {
-		return err
-	}
-
-	if err := s.autoReload(context.Background()); err != nil {
-		slog.Warn("Config file updated but failed to reload in-memory state", "error", err)
-	}
-
-	return nil
+	return s.editScope(scope, func(files scopeEdits) error { return files.remove(key) })
 }
 
-// UpdatePreferredModel updates the preferred model for the given type and
-// persists it to the config file at the given scope. The selected model and
-// the recent-models list are written together in a single config write.
-//
 // ScopeEphemeral skips the config file and applies in memory only, like
 // OverridePreferredModel: the model dialog uses it for a pick made
 // before any session exists, where there is nothing to scope the
@@ -625,20 +528,13 @@ func (s *ConfigStore) UpdatePreferredModel(scope Scope, modelType SlotName, mode
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.updatePreferredModelLocked(scope, modelType, model)
-}
 
-// updatePreferredModelLocked is the lock-free core of UpdatePreferredModel
-// for non-ephemeral scopes, also used by Load's fallback-correction path.
-// It folds the pick into the recents list first (see recent_models.go),
-// matching what a direct RecordRecentModel call would do, then persists
-// the selection itself. Caller must hold writeMu.
-func (s *ConfigStore) updatePreferredModelLocked(scope Scope, modelType SlotName, model SelectedModel) error {
 	if err := s.recordRecentModelLocked(scope, modelType, model); err != nil {
 		return err
 	}
 	return s.updateLocked(scope, func(c *Config) map[string]any {
-		return s.updatePreferredModelFields(c, modelType, model)
+		s.pinPreferredModelLocked(c, modelType, model)
+		return map[string]any{"slots." + EscapePathKey(string(modelType)): c.Slots[modelType]}
 	})
 }
 
@@ -664,12 +560,12 @@ func (s *ConfigStore) UpsertProviderModel(scope Scope, providerID string, model 
 		return fmt.Errorf("provider %q is not configured or known", providerID)
 	}
 
-	key := fmt.Sprintf("providers.%s.models", escapePathKey(providerID))
-	err := s.atomicWrite(scope, func(data []byte) ([]byte, error) {
+	key := fmt.Sprintf("providers.%s.models", EscapePathKey(providerID))
+	return s.editScope(scope, func(files scopeEdits) error {
 		var models []ProviderModel
-		if raw := gjson.Get(string(data), key); raw.Exists() {
+		if raw := gjson.GetBytes(files.targetForKey(key).original, key); raw.Exists() {
 			if uErr := json.Unmarshal([]byte(raw.Raw), &models); uErr != nil {
-				return nil, fmt.Errorf("failed to read models for provider %s: %w", providerID, uErr)
+				return fmt.Errorf("failed to read models for provider %s: %w", providerID, uErr)
 			}
 		}
 
@@ -679,26 +575,8 @@ func (s *ConfigStore) UpsertProviderModel(scope Scope, providerID string, model 
 			models = append(models, model)
 		}
 
-		v, sErr := sjson.Set(string(data), key, models)
-		if sErr != nil {
-			return nil, fmt.Errorf("failed to write models for provider %s: %w", providerID, sErr)
-		}
-		return []byte(v), nil
+		return files.set(map[string]any{key: models})
 	})
-	if err != nil {
-		return err
-	}
-
-	// Use a blocking reload instead of autoReload. autoReload skips
-	// when another goroutine holds writeMu, which can leave the
-	// in-memory config stale — the model is persisted but unresolved.
-	// Callers like onboarding depend on the model being available
-	// immediately for UpdatePreferredModel and InitCoderAgent.
-	if err := s.ReloadFromDisk(context.Background()); err != nil {
-		slog.Warn("Config file updated but failed to reload in-memory state", "error", err)
-	}
-
-	return nil
 }
 
 // isKnownProvider reports whether providerID exists in the active
@@ -724,17 +602,6 @@ func (s *ConfigStore) isKnownProvider(providerID string) bool {
 	return false
 }
 
-// updatePreferredModelFields builds the fields map for persisting a preferred
-// model change. Shared between UpdatePreferredModel and direct updateLocked
-// callers (e.g. Load). Caller must hold writeMu.
-func (s *ConfigStore) updatePreferredModelFields(c *Config, modelType SlotName, model SelectedModel) map[string]any {
-	s.pinPreferredModelLocked(c, modelType, model)
-
-	return map[string]any{
-		fmt.Sprintf("slots.%s", modelType): c.Slots[modelType],
-	}
-}
-
 // SetCompactMode sets the compact mode setting and persists it.
 func (s *ConfigStore) SetCompactMode(scope Scope, enabled bool) error {
 	return s.update(scope, func(c *Config) map[string]any {
@@ -745,76 +612,23 @@ func (s *ConfigStore) SetCompactMode(scope Scope, enabled bool) error {
 
 // SetProviderAPIKey sets the API key for a provider and persists it.
 func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey any) error {
-	var providerConfig ProviderConfig
-	var exists bool
-	var setKeyOrToken func()
-
 	switch v := apiKey.(type) {
 	case string:
-		if err := s.SetConfigField(scope, fmt.Sprintf("providers.%s.api_key", providerID), v); err != nil {
-			return fmt.Errorf("failed to save api key to config file: %w", err)
+		key := "providers." + EscapePathKey(providerID) + ".api_key"
+		if err := s.SetConfigField(scope, key, v); err != nil {
+			return fmt.Errorf("failed to save API key: %w", err)
 		}
-		setKeyOrToken = func() { providerConfig.APIKey = v }
+		s.SignalAuthComplete(providerID)
+		return nil
+	case oauth.Token:
+		return s.SetProviderAPIKey(scope, providerID, &v)
 	case *oauth.Token:
-		// Hold the refresh lock across the write so a peer's in-flight
-		// token exchange cannot land on top of a credential the user just
-		// obtained interactively — which would silently invalidate the
-		// login they only just completed.
-		if err := s.withRefreshLock(providerID, func() error {
-			return s.SetConfigFields(scope, map[string]any{
-				fmt.Sprintf("providers.%s.api_key", providerID): v.AccessToken,
-				fmt.Sprintf("providers.%s.oauth", providerID):   v,
-			})
-		}); err != nil {
-			return err
-		}
-		setKeyOrToken = func() {
-			providerConfig.APIKey = v.AccessToken
-			providerConfig.OAuthToken = v
-			switch providerID {
-			case string(catwalk.InferenceProviderCopilot):
-				providerConfig.SetupGitHubCopilot()
-			}
-		}
+		return s.withRefreshLock(providerID, func() error {
+			return s.loginProviderLocked(providerID, v)
+		})
+	default:
+		return fmt.Errorf("unsupported credential type for provider %s", providerID)
 	}
-
-	cfg := s.Config()
-	providerConfig, exists = cfg.Providers.Get(providerID)
-	if exists {
-		setKeyOrToken()
-		cfg.Providers.Set(providerID, providerConfig)
-	} else {
-		var foundProvider *catwalk.Provider
-		for _, p := range s.knownProviders {
-			if string(p.ID) == providerID {
-				foundProvider = &p
-				break
-			}
-		}
-
-		if foundProvider != nil {
-			providerConfig = ProviderConfig{
-				ID:           providerID,
-				Name:         foundProvider.Name,
-				BaseURL:      foundProvider.APIEndpoint,
-				Type:         foundProvider.Type,
-				Disable:      false,
-				ExtraHeaders: make(map[string]string),
-				ExtraParams:  make(map[string]string),
-				Models:       wrapCatwalkModels(foundProvider.Models, nil),
-			}
-			setKeyOrToken()
-		} else {
-			return fmt.Errorf("provider with ID %s not found in known providers", providerID)
-		}
-		cfg.Providers.Set(providerID, providerConfig)
-	}
-
-	// Signal here rather than at a caller: this is where a credential
-	// actually lands, and every path that stores one reaches it. A turn
-	// parked in WaitForTokenChangeSince is waiting for exactly this.
-	s.SignalAuthComplete(providerID)
-	return nil
 }
 
 // ReloadFromDisk re-runs the config load/merge flow and updates the in-memory
@@ -862,9 +676,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	}
 
 	// Reconfigure providers
-	dataTrust := computeDataFieldTrust(loaded.loadedPaths, loaded.layers, func(path string) bool {
-		return trustedConfigLayer(path) || path == loaded.workspacePath
-	})
+	dataTrust := loaded.dataTrust()
 
 	providers, err := Providers(cfg)
 	if err != nil {
@@ -908,37 +720,14 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	s.envOnlyResolver = NewEnvOnlyVariableResolver(liveEnv)
 	s.dataTrust = dataTrust
 	s.knownProviders = providers
-	s.workspacePath = loaded.workspacePath
+	s.stack = loaded.stack
+	s.workspacePath = loaded.stack.workspace
+	s.warnings = loaded.warnings
 
 	// Rebuild staleness tracking. Track every discovered config path, not
 	// just the ones that loaded, so a config file created after this reload
 	// is detected as a change on the next staleness check.
-	s.captureStalenessSnapshot(append(slices.Clone(loaded.configPaths), loaded.loadedPaths...))
+	s.captureStalenessSnapshot(loaded.configPaths)
 
 	return nil
-}
-
-// autoReload conditionally reloads config from disk after writes.
-// It returns nil (no error) for expected skip cases: when auto-reload is
-// disabled during load/reload flows, or when working directory is not set
-// (e.g., during testing). Only actual reload failures return an error.
-func (s *ConfigStore) autoReload(ctx context.Context) error {
-	if s.workingDir == "" {
-		return nil // Expected skip: working directory not set
-	}
-	// Skip if a reload is already in progress. This handles both
-	// concurrent auto-reloads after parallel writes and re-entrant
-	// calls from configureProviders during a reload.
-	//
-	// Note: if a write completes after the in-progress reload has
-	// already read the config file, that write won't be reflected in
-	// memory until the next reload. This is acceptable because writes
-	// are rare and the next user action or file-watch tick will pick
-	// up the change. Callers that need guaranteed fresh state after a
-	// write should call ReloadFromDisk explicitly.
-	if !s.writeMu.TryLock() {
-		return nil
-	}
-	defer s.writeMu.Unlock()
-	return s.reloadFromDiskLocked(ctx)
 }

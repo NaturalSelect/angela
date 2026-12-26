@@ -51,7 +51,7 @@ func (clients *ClientSet) ReadResource(ctx context.Context, cfg *config.ConfigSt
 	}
 	result, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
 	if err != nil {
-		return nil, err
+		return nil, session.safeError(err)
 	}
 	return result.Contents, nil
 }
@@ -89,10 +89,10 @@ func getResources(ctx context.Context, c *ClientSession) ([]*Resource, error) {
 	if err != nil {
 		// Handle "Method not found" errors from MCP servers that don't support resources/list.
 		if isMethodNotFoundError(err) {
-			slog.Warn("MCP server does not support resources/list", "error", err)
+			slog.Warn("MCP server does not support resources/list", "error", c.safeError(err))
 			return nil, nil
 		}
-		return nil, err
+		return nil, c.safeError(err)
 	}
 	return result.Resources, nil
 }

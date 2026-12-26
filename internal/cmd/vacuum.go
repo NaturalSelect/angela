@@ -88,6 +88,7 @@ func runVacuum(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("failed to initialize config: %w", err)
 	}
+	printWarnings(cmd.ErrOrStderr(), cfg.Warnings())
 	dataDir = cfg.Config().Options.DataDirectory
 	out := cmd.OutOrStdout()
 

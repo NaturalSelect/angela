@@ -71,47 +71,61 @@ func testTranslator(t *testing.T, url string) translator {
 	return tr
 }
 
-func TestTranslateTextUsesPromptAndReturnsTrimmedText(t *testing.T) {
+func writeTranslationCompletion(w http.ResponseWriter, text string) {
+	writeTitleCompletion(w, "<translation>"+text+"</translation>", 1, 1)
+}
+
+func TestTranslateTextStripsMetadataOutsideTranslation(t *testing.T) {
 	t.Parallel()
 
 	var body []byte
-	server := commitCompletionServer(t, "\n  Use simpler words.  \n", &body)
+	server := commitCompletionServer(t, "Speaker: assistant\nSource language: Chinese\nTarget language: English\n\n<translation>\n  Use simpler words.  \n</translation>\nDone.", &body)
 	defer server.Close()
 
 	tr := testTranslator(t, server.URL)
 	got, err := tr.translateText(t.Context(), translationRequest{direction: toCommunicationLanguage}, "Explain this response.")
 	require.NoError(t, err)
 	require.Equal(t, "Use simpler words.", got)
-	require.Contains(t, string(body), "Explain this response.")
-	require.Contains(t, string(body), "Target language: English (communication language)")
-	require.Contains(t, string(body), "Preserve Markdown structure")
-	require.Contains(t, string(body), "Copy fenced code blocks byte for byte")
-	require.Contains(t, string(body), "Output only the translated text.")
+	request := gjson.GetBytes(body, "messages|@reverse|0.content").String()
+	require.Contains(t, request, `<request speaker="assistant" source="Chinese" target="English">`)
+	require.Contains(t, request, "Explain this response.")
+	require.NotContains(t, request, "Speaker:")
+	system := gjson.GetBytes(body, "messages.0.content").String()
+	require.Contains(t, system, "Preserve Markdown structure")
+	require.Contains(t, system, "Copy fenced code blocks byte for byte")
+	require.Contains(t, system, "exactly one <translation>...</translation> block")
 }
 
 func TestTranslateTextKeepsMarkdownResponseIntact(t *testing.T) {
 	t.Parallel()
 
-	const translated = "## Summary\n\nKeep `code` and fenced blocks unchanged.\n\n```go\nfmt.Println(\"hello\")\n```"
-	server := commitCompletionServer(t, translated, nil)
+	const translated = "## Summary\n\nKeep `code` and fenced blocks unchanged.\n\n```go\nfmt.Println(\"</translation> & <input>\")\n```"
+	server := commitCompletionServer(t, "<translation>"+translated+"</translation>", nil)
 	defer server.Close()
 
 	tr := testTranslator(t, server.URL)
-	got, err := tr.translateText(t.Context(), translationRequest{direction: toCommunicationLanguage}, "Rewrite the Markdown.")
+	got, err := tr.translateText(t.Context(), translationRequest{direction: toCommunicationLanguage}, translated)
 	require.NoError(t, err)
 	require.Equal(t, translated, got)
 }
 
-func TestTranslateTextRejectsEmptyModelResponse(t *testing.T) {
+func TestTranslateTextRejectsInvalidTranslationBlocks(t *testing.T) {
 	t.Parallel()
 
-	server := commitCompletionServer(t, " \n\t", nil)
-	defer server.Close()
-
-	tr := testTranslator(t, server.URL)
-	got, err := tr.translateText(t.Context(), translationRequest{direction: toCommunicationLanguage}, "Rewrite this.")
-	require.Empty(t, got)
-	require.ErrorContains(t, err, "translation returned an empty message")
+	for _, response := range []string{
+		" \n\t",
+		"Speaker: assistant\nWrong turn.",
+		"<translation>Incomplete",
+		"<translation> \n</translation>",
+		"<translation>Old turn.</translation>\n<translation>New turn.</translation>",
+	} {
+		server := commitCompletionServer(t, response, nil)
+		tr := testTranslator(t, server.URL)
+		got, err := tr.translateText(t.Context(), translationRequest{direction: toCommunicationLanguage}, "Rewrite this.")
+		server.Close()
+		require.Empty(t, got)
+		require.ErrorContains(t, err, "<translation>")
+	}
 }
 
 func translationCoordinator(t *testing.T) (*coordinator, string) {
@@ -148,6 +162,11 @@ func TestTranslationPromptWorkspaceOnlyForCustomTemplate(t *testing.T) {
 	call, err := c.translationModel(t.Context(), id, c.cfg.TranslationPolicy())
 	require.NoError(t, err)
 	require.Equal(t, "English: project words", call.system)
+	tr, _ := c.newTranslator()
+	call, err = tr.prepareTranslation(t.Context(), translationRequest{}, "你好", false)
+	require.NoError(t, err)
+	require.Contains(t, call.system, "English: project words")
+	require.Contains(t, call.system, "<translation>...</translation>")
 }
 
 func TestDispatchVisibleTranslator(t *testing.T) {
@@ -166,6 +185,7 @@ func TestDispatchVisibleTranslator(t *testing.T) {
 	require.Contains(t, resolved.SystemPrompt, "English")
 	require.Contains(t, resolved.SystemPrompt, "Chinese")
 	require.NotContains(t, resolved.SystemPrompt, "<input>")
+	require.NotContains(t, resolved.SystemPrompt, "<translation>")
 }
 
 func TestTranslatorFreezesLanguagesButNotMasking(t *testing.T) {
@@ -184,24 +204,24 @@ func TestTranslatorFreezesLanguagesButNotMasking(t *testing.T) {
 	second, err := tr.prepareTranslation(t.Context(), req, "Hello", false)
 	require.NoError(t, err)
 	require.True(t, second.model.dataMasking)
-	require.Contains(t, second.request, "Target language: Chinese")
+	require.Contains(t, second.request, `target="Chinese"`)
 	require.Equal(t, first.request, second.request)
 	next, _ := c.newTranslator()
-	require.Contains(t, next.render(req.direction, "Hello"), "Target language: French")
+	require.Contains(t, next.render(req.direction, "Hello"), `target="French"`)
 }
 
 func TestMergeReasonUsesApprovalLanguagePair(t *testing.T) {
 	t.Parallel()
 	c, id := translationCoordinator(t)
 	var body []byte
-	server := commitCompletionServer(t, "Add tests.", &body)
+	server := commitCompletionServer(t, "<translation>Add tests.</translation>", &body)
 	defer server.Close()
 	setMockProviderBaseURL(t, c, server.URL)
 
 	translator := c.proposalTranslator(id, "# Plan")
 	require.NoError(t, c.cfg.SetTranslationEnabled(false))
 	require.Equal(t, "Add tests.", translator.TranslateReason(t.Context(), "补充测试。"))
-	require.Contains(t, string(body), "Target language: English")
+	require.Contains(t, gjson.GetBytes(body, "messages|@reverse|0.content").String(), `target="English"`)
 	require.Contains(t, string(body), "补充测试。")
 }
 
@@ -239,13 +259,15 @@ func TestTranslationCacheBreakpoints(t *testing.T) {
 	call := translationCall{model: Model{PromptCacheTTL: anthropic.CacheTTL1h}, prefix: "provider"}
 	system := fantasy.NewSystemMessage("translate")
 	source := fantasy.NewUserMessage("source")
+	answer := fantasy.Message{Role: fantasy.MessageRoleAssistant}
 	for _, tc := range []struct {
 		messages []fantasy.Message
 		marked   []int
 	}{
 		{[]fantasy.Message{source}, []int{0}},
 		{[]fantasy.Message{system, source}, []int{0, 1}},
-		{[]fantasy.Message{system, source, source, source}, []int{0, 2, 3}},
+		{[]fantasy.Message{system, source, answer, source}, []int{0, 1, 3}},
+		{[]fantasy.Message{system, source, answer, source, answer, source}, []int{0, 3, 5}},
 	} {
 		prepared := call.prepareMessages(tc.messages)
 		require.Equal(t, fantasy.NewSystemMessage(call.prefix), prepared[0])
@@ -299,7 +321,7 @@ func TestTranslationRequestSettings(t *testing.T) {
 					fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"translation","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, `{"translations":["Hello"]}`)
 					return
 				}
-				writeTitleCompletion(w, "Hello", 1, 1)
+				writeTranslationCompletion(w, "Hello")
 			}))
 			defer server.Close()
 			cfg := c.cfg.Config()
@@ -385,7 +407,7 @@ func TestTranslationRefreshesChoreProvider(t *testing.T) {
 					fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"translation","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, `{"translations":["Hello"]}`)
 					return
 				}
-				writeTitleCompletion(w, "Hello", 1, 1)
+				writeTranslationCompletion(w, "Hello")
 			}))
 			defer server.Close()
 			expires := time.Now().Add(time.Hour).Unix()
@@ -427,7 +449,7 @@ func TestTranslationResponsesTextAndCacheKey(t *testing.T) {
 	for _, typ := range []catwalk.Type{openai.Name, openaicompat.Name, "litellm", "ollama"} {
 		t.Run(string(typ), func(t *testing.T) {
 			t.Parallel()
-			server := newFakeResponsesServer(t, responsesTextEvents("resp_1", "\nEdit the file. ", "Do not commit.\n"))
+			server := newFakeResponsesServer(t, responsesTextEvents("resp_1", "<translation>\nEdit the file. ", "Do not commit.\n</translation>"))
 			c, id := translationCoordinator(t)
 			cfg := c.cfg.Config()
 			cfg.Providers.Set("gateway", config.ProviderConfig{
@@ -472,9 +494,9 @@ func TestTranslationRunAndSubmit(t *testing.T) {
 		}
 		last := gjson.GetBytes(data, "messages|@reverse|0.content").String()
 		switch {
-		case strings.Contains(last, "Target language: English (working language)"):
+		case strings.Contains(last, `target="English"`):
 			assert.Contains(t, body, "small-model")
-			assert.Contains(t, last, "Source language: Chinese")
+			assert.Contains(t, last, `source="Chinese"`)
 			assert.Contains(t, last, "解释一下")
 			messages, err := c.messages.List(r.Context(), id)
 			assert.NoError(t, err)
@@ -483,12 +505,12 @@ func TestTranslationRunAndSubmit(t *testing.T) {
 				assert.Equal(t, "解释一下", last.Content().Text)
 				assert.Empty(t, last.Translation)
 			}
-			writeTitleCompletion(w, "Explain it", 1, 1)
-		case strings.Contains(last, "Target language: Chinese (communication language)"):
+			writeTranslationCompletion(w, "Explain it")
+		case strings.Contains(last, `target="Chinese"`):
 			assert.Contains(t, body, "small-model")
-			assert.Contains(t, last, "Source language: English")
+			assert.Contains(t, last, `source="English"`)
 			assert.Contains(t, last, "The answer")
-			writeTitleCompletion(w, "答案", 1, 1)
+			writeTranslationCompletion(w, "答案")
 		default:
 			assert.Contains(t, body, "large-model")
 			assert.Contains(t, body, "Explain it")
@@ -544,11 +566,18 @@ func serveTranslationTurns(t *testing.T, c *coordinator, record func([]string)) 
 			return
 		}
 		var messages []string
-		for _, msg := range gjson.GetBytes(body, "messages").Array() {
-			messages = append(messages, msg.Raw)
+		for i, msg := range gjson.GetBytes(body, "messages").Array() {
+			role := "user"
+			if i == 0 {
+				role = "system"
+			} else if i%2 == 0 {
+				role = "assistant"
+			}
+			assert.Equal(t, role, msg.Get("role").String())
+			messages = append(messages, msg.Get("content").String())
 		}
 		record(messages)
-		writeTitleCompletion(w, fmt.Sprintf("translation-%d", len(messages)-1), 1, 1)
+		writeTranslationCompletion(w, fmt.Sprintf("translation-%d", len(messages)/2))
 	}))
 	t.Cleanup(server.Close)
 	setMockProviderBaseURL(t, c, server.URL)
@@ -579,7 +608,7 @@ func TestGeneratedPromptSkipsTranslationAndHistory(t *testing.T) {
 	t.Fatal("missing generated prompt")
 }
 
-func TestTranslationRequestsExtendPreviousRequest(t *testing.T) {
+func TestTranslationRequestsExtendCompletedPairs(t *testing.T) {
 	t.Parallel()
 	c, id := translationCoordinator(t)
 	var requests csync.Slice[[]string]
@@ -594,12 +623,13 @@ func TestTranslationRequestsExtendPreviousRequest(t *testing.T) {
 	calls := requests.Copy()
 	require.Len(t, calls, 4)
 	for i, source := range []string{"问题一", "answer-1", "问题二", "answer-2"} {
-		require.Len(t, calls[i], i+2)
+		require.Len(t, calls[i], 2*i+2)
 		if i > 0 {
-			require.Equal(t, calls[i-1], calls[i][:i+1])
+			require.Equal(t, calls[i-1], calls[i][:2*i])
+			require.Equal(t, fmt.Sprintf("<translation>translation-%d</translation>", i), calls[i][2*i])
 		}
-		require.Contains(t, calls[i][i+1], source)
-		require.NotContains(t, strings.Join(calls[i], ""), "translation-")
+		require.Contains(t, calls[i][2*i+1], "<request speaker=")
+		require.Contains(t, calls[i][2*i+1], source)
 	}
 }
 
@@ -652,23 +682,30 @@ func TestTranslationFollowUpsOvertakePendingReplies(t *testing.T) {
 	require.Len(t, pending, 4)
 	third := pending[3]
 	require.Len(t, third, 6)
-	for i, text := range []string{"问题1", "answer-1", "问题2", "answer-2", "问题3"} {
+	for i, text := range []string{"问题1", "translation-1", "问题2", "translation-2", "问题3"} {
 		require.Contains(t, third[i+1], text)
 	}
+	require.NotContains(t, strings.Join(third, ""), "answer-")
 	close(release)
 	require.NoError(t, c.WaitForTranslations(ctx, id))
 	require.Equal(t, []string{"translation-2", "translation-4", "translation-6"}, replyTranslations())
 	settled := requests.Copy()
 	require.Len(t, settled, 6)
-	require.Equal(t, third[:5], settled[4])
-	require.Len(t, settled[5], 7)
-	require.Contains(t, settled[5][6], "answer-3")
+	require.Len(t, settled[4], 8)
+	require.Equal(t, pending[1], settled[4][:4])
+	require.Contains(t, settled[4][4], "<translation>translation-2</translation>")
+	require.Equal(t, third[3:5], settled[4][5:7])
+	require.Contains(t, settled[4][7], "answer-2")
+	require.Len(t, settled[5], 12)
+	require.Equal(t, settled[4], settled[5][:8])
+	require.Contains(t, settled[5][11], "answer-3")
 	run(4)
 	require.NoError(t, c.WaitForTranslations(ctx, id))
 	calls := requests.Copy()
 	require.Len(t, calls, 8)
-	require.Len(t, calls[6], 8)
-	require.Equal(t, third, calls[6][:len(third)])
+	require.Len(t, calls[6], 14)
+	require.Equal(t, settled[5], calls[6][:12])
+	require.Contains(t, calls[6][12], "<translation>translation-6</translation>")
 }
 
 func TestTranslationFoldedInputsOnlyTranslateTypedText(t *testing.T) {
@@ -746,7 +783,7 @@ func TestTranslationFailureKeepsOriginalText(t *testing.T) {
 func TestTranslationAvailableInsideTool(t *testing.T) {
 	t.Parallel()
 	c, id := translationCoordinator(t)
-	server := commitCompletionServer(t, "翻译", nil)
+	server := commitCompletionServer(t, "<translation>翻译</translation>", nil)
 	defer server.Close()
 	setMockProviderBaseURL(t, c, server.URL)
 	model := newMockLanguageModel(t)
@@ -782,15 +819,16 @@ func TestTranslationSideQuestionNotStored(t *testing.T) {
 			assert.NoError(t, err)
 			last := gjson.GetBytes(body, "messages|@reverse|0.content").String()
 			if gjson.GetBytes(body, "model").String() == "small-model" {
-				assert.Len(t, gjson.GetBytes(body, "messages").Array(), 3)
+				assert.Len(t, gjson.GetBytes(body, "messages").Array(), 4)
 				assert.Contains(t, gjson.GetBytes(body, "messages.1.content").String(), "背景")
+				assert.Equal(t, "<translation>background</translation>", gjson.GetBytes(body, "messages.2.content").String())
 			}
 			var reply string
 			switch {
-			case strings.Contains(last, "Target language: English"):
+			case strings.Contains(last, `target="English"`):
 				assert.Contains(t, last, "问题")
 				reply = "Question"
-			case strings.Contains(last, "Target language: Chinese"):
+			case strings.Contains(last, `target="Chinese"`):
 				assert.Contains(t, last, "Answer")
 				reply = "回答"
 			default:
@@ -805,7 +843,7 @@ func TestTranslationSideQuestionNotStored(t *testing.T) {
 			if fail {
 				reply = " "
 			}
-			writeTitleCompletion(w, reply, 1, 1)
+			writeTranslationCompletion(w, reply)
 		}))
 		setMockProviderBaseURL(t, c, server.URL)
 		exchange, err := c.AskSideQuestion(t.Context(), id, "问题")
@@ -824,9 +862,11 @@ func TestTranslationSideQuestionNotStored(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, msgs, 1)
 		tr, _ := c.newTranslator()
-		history, err := tr.loadHistory(t.Context(), translationRequest{sessionID: id}, 0, 0)
+		history, err := tr.loadHistory(t.Context(), translationRequest{sessionID: id}, defaultTranslationWindow, 0)
 		require.NoError(t, err)
-		require.Equal(t, []fantasy.Message{fantasy.NewUserMessage(tr.render(toWorkingLanguage, "背景"))}, history)
+		require.Len(t, history, 2)
+		require.Equal(t, fantasy.NewUserMessage(tr.render(toWorkingLanguage, "背景")), history[0])
+		require.Equal(t, "<translation>background</translation>", history[1].Content[0].(fantasy.TextPart).Text)
 	}
 }
 
@@ -1056,7 +1096,7 @@ func TestTranslationReplyQueueOutlivesTurn(t *testing.T) {
 			reply = "first"
 		}
 		translated = append(translated, reply)
-		writeTitleCompletion(w, reply, 1, 1)
+		writeTranslationCompletion(w, reply)
 	}))
 	defer server.Close()
 	setMockProviderBaseURL(t, c, server.URL)

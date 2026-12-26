@@ -1565,13 +1565,12 @@ func TestBackgroundBranchInheritsDelayedTranslationsAcrossForks(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "回答", msgs[0].Translation)
 	tr, _ := coord.newTranslator()
-	history, err := tr.loadHistory(ctx, translationRequest{sessionID: parent}, 0, 0)
+	history, err := tr.loadHistory(ctx, translationRequest{sessionID: parent}, defaultTranslationWindow, 0)
 	require.NoError(t, err)
-	require.Equal(t, []fantasy.Message{
-		fantasy.NewUserMessage(tr.render(toCommunicationLanguage, "answer")),
-		fantasy.NewUserMessage(tr.render(toWorkingLanguage, "outer")),
-		fantasy.NewUserMessage(tr.render(toWorkingLanguage, "inner")),
-	}, history)
+	require.Len(t, history, 2)
+	require.Equal(t, fantasy.NewUserMessage(tr.render(toCommunicationLanguage, "answer")), history[0])
+	require.Equal(t, fantasy.MessageRoleAssistant, history[1].Role)
+	require.Equal(t, "<translation>回答</translation>", history[1].Content[0].(fantasy.TextPart).Text)
 }
 
 func TestBackgroundBranchCountsTowardSessionLimit(t *testing.T) {

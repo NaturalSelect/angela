@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"log/slog"
-	"sync"
 
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/config"
@@ -26,12 +25,13 @@ type translationRequest struct {
 }
 
 type translator struct {
-	policy     config.TranslationPolicy
-	sessions   session.Service
-	messages   message.Service
-	boundaries *sync.Map
-	notify     pubsub.Publisher[notify.Notification]
-	modelFor   func(context.Context, string, config.TranslationPolicy) (translationCall, error)
+	policy   config.TranslationPolicy
+	sessions session.Service
+	messages message.Service
+	jobs     *translationJobs
+	lifetime context.Context
+	notify   pubsub.Publisher[notify.Notification]
+	modelFor func(context.Context, string, config.TranslationPolicy) (translationCall, error)
 }
 
 func (c *coordinator) translationPolicy() config.TranslationPolicy {
@@ -45,12 +45,13 @@ func (c *coordinator) translationPolicy() config.TranslationPolicy {
 func (c *coordinator) newTranslator() (translator, bool) {
 	policy := c.translationPolicy()
 	return translator{
-		policy:     policy,
-		sessions:   c.sessions,
-		messages:   c.messages,
-		boundaries: &c.translationBoundaries,
-		notify:     c.notify,
-		modelFor:   c.translationModel,
+		policy:   policy,
+		sessions: c.sessions,
+		messages: c.messages,
+		jobs:     &c.translations,
+		lifetime: c.lifetime,
+		notify:   c.notify,
+		modelFor: c.translationModel,
 	}, policy.Enabled
 }
 

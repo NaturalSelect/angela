@@ -34,14 +34,14 @@ func TestRunNonInteractiveTranslation(t *testing.T) {
 		last := gjson.GetBytes(data, "messages|@reverse|0.content").String()
 		text := "title"
 		switch {
-		case strings.Contains(last, "Target language: English"):
+		case strings.Contains(last, `target="English"`):
 			assert.Contains(t, last, "请解释")
 			assert.NotContains(t, string(data), "raw-file")
-			text = "Explain"
-		case strings.Contains(last, "Target language: Chinese"):
+			text = "<translation>Explain</translation>"
+		case strings.Contains(last, `target="Chinese"`):
 			assert.Contains(t, last, "working answer")
 			assert.NotContains(t, string(data), "raw-file")
-			text = "交流译文"
+			text = "Speaker: assistant\n<translation>交流译文</translation>"
 		case strings.Contains(last, "raw-file"):
 			assert.Contains(t, last, "Explain")
 			assert.NotContains(t, last, "请解释")
@@ -76,12 +76,12 @@ func TestRunNonInteractiveTranslationAcrossReload(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		text := "title"
 		switch {
-		case strings.Contains(last.Get("content").String(), "Target language: English"):
+		case strings.Contains(last.Get("content").String(), `target="English"`):
 			translations.Add(1)
-			text = "Reload"
-		case strings.Contains(last.Get("content").String(), "Target language: Chinese"):
+			text = "<translation>Reload</translation>"
+		case strings.Contains(last.Get("content").String(), `target="Chinese"`):
 			translations.Add(1)
-			text = "答案"
+			text = "<translation>答案</translation>"
 		case last.Get("role").String() == "tool":
 			assert.Contains(t, last.String(), "Reloaded from disk")
 			text = "Answer"

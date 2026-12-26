@@ -481,8 +481,7 @@ func (q *Queries) ListRunText(ctx context.Context, arg ListRunTextParams) ([]Lis
 }
 
 const listTranslationPage = `-- name: ListTranslationPage :many
-SELECT m.id, m.role, m.is_summary_message,
-       CASE WHEN m.role = 'user' THEN COALESCE(m.translation, '') ELSE '' END AS original,
+SELECT m.id, m.role, m.is_summary_message, m.translation,
        CAST(COALESCE((
            SELECT json_extract(part.value, '$.data') FROM json_each(m.parts) AS part
            WHERE json_extract(part.value, '$.type') = 'text' LIMIT 1
@@ -490,7 +489,7 @@ SELECT m.id, m.role, m.is_summary_message,
 FROM messages m
 WHERE m.session_id = ?1
   AND m.role IN ('user', 'assistant')
-  AND (m.is_summary_message = 0 OR m.id = ?2)
+  AND (m.id = ?2 OR (m.is_summary_message = 0 AND m.translation <> ''))
   AND m.rowid >= COALESCE((SELECT s.rowid FROM messages s
       WHERE s.id = ?2 AND s.session_id = ?1), 0)
   AND m.rowid < COALESCE((SELECT b.rowid FROM messages b
@@ -511,11 +510,11 @@ type ListTranslationPageParams struct {
 }
 
 type ListTranslationPageRow struct {
-	ID               string `json:"id"`
-	Role             string `json:"role"`
-	IsSummaryMessage int64  `json:"is_summary_message"`
-	Original         string `json:"original"`
-	TextPart         string `json:"text_part"`
+	ID               string         `json:"id"`
+	Role             string         `json:"role"`
+	IsSummaryMessage int64          `json:"is_summary_message"`
+	Translation      sql.NullString `json:"translation"`
+	TextPart         string         `json:"text_part"`
 }
 
 func (q *Queries) ListTranslationPage(ctx context.Context, arg ListTranslationPageParams) ([]ListTranslationPageRow, error) {
@@ -537,7 +536,7 @@ func (q *Queries) ListTranslationPage(ctx context.Context, arg ListTranslationPa
 			&i.ID,
 			&i.Role,
 			&i.IsSummaryMessage,
-			&i.Original,
+			&i.Translation,
 			&i.TextPart,
 		); err != nil {
 			return nil, err

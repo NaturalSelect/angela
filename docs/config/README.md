@@ -1321,10 +1321,16 @@ the conversation between the saved texts. Old messages are never translated
 retroactively. Changing languages does not replace earlier translations.
 Undo, prompt history and session titles use what you actually typed.
 
-The hidden `translate` agent uses the `chore` slot by default. Each request
-includes a limited history starting at the latest accepted summary. It uses
-what you typed and what the assistant originally wrote, not earlier translations.
-Even with `continuation` enabled, the translator sends this history in full.
+The hidden `translate` agent uses the `chore` slot by default. It rebuilds its
+conversation from completed translations in the current session or branch,
+including messages inherited at the fork. Each original prompt or reply is
+paired with its translation. Pending and failed translations are omitted.
+
+History starts at the session's latest accepted summary. If the translator's
+own context fills first, it summarizes older pairs into a bilingual glossary
+in the background. This extra model call counts toward the session cost. The
+glossary stays in memory and never replaces the session's messages or summary.
+Even with `continuation` enabled, the translator sends its reconstructed history.
 On supported providers it uses a separate session cache key. The log entry
 `Translation response received` reports input, output, cache read and cache
 creation tokens separately from the main model's usage.
@@ -1334,8 +1340,8 @@ receives the translated prompt. Replies stream in the working language and are
 replaced in place by plain-language translations. A follow-up does not wait
 for earlier replies to finish translating. On failure Angela warns and keeps
 the original text. Tool output, reasoning, attachments and summaries are not
-translated. Question forms translate in both directions. `/btw` translations
-stay in memory.
+translated. Question forms translate in both directions. Question, `Merge`,
+and `/btw` translations use the same history without adding turns to it.
 
 For `Merge` approval, the terminal shows the original proposal immediately.
 You can answer while it translates. Once the translation appears, press `o`

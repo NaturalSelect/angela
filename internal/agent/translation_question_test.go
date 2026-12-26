@@ -21,29 +21,40 @@ import (
 	"github.com/NaturalSelect/angela/internal/question"
 )
 
-func TestTranslationQuestionFields(t *testing.T) {
+func TestTranslationQuestionFieldsInBranch(t *testing.T) {
 	t.Parallel()
-	c, id := translationCoordinator(t)
+	c, parent := translationCoordinator(t)
 	priceMockModels(t, c)
-	_, err := c.messages.Create(t.Context(), id, message.CreateMessageParams{Role: message.Assistant, Translation: "旧译文", Parts: []message.ContentPart{message.TextContent{Text: "original answer"}}})
+	ctx := t.Context()
+	_, err := c.messages.Create(ctx, parent, message.CreateMessageParams{Role: message.Assistant, Translation: "旧译文", Parts: []message.ContentPart{message.TextContent{Text: "original answer"}}})
+	require.NoError(t, err)
+	cut, err := c.messages.Create(ctx, parent, message.CreateMessageParams{Role: message.Assistant, Translation: "仅父会话", Parts: []message.ContentPart{message.TextContent{Text: "parent only"}}})
+	require.NoError(t, err)
+	branch, err := c.sessions.CreateTaskSession(ctx, "call", parent, "branch")
+	require.NoError(t, err)
+	id := branch.ID
+	_, err = c.messages.ForkSession(ctx, parent, id, "", cut.ID)
 	require.NoError(t, err)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
 		last := gjson.GetBytes(body, "messages|@reverse|0.content").String()
 		assert.NotContains(t, last, "pick_id")
-		assert.Len(t, gjson.GetBytes(body, "messages").Array(), 3)
+		assert.NotContains(t, string(body), "parent only")
+		assert.Len(t, gjson.GetBytes(body, "messages").Array(), 4)
 		assert.Contains(t, gjson.GetBytes(body, "messages.1.content").String(), "original answer")
-		assert.NotContains(t, string(body), "旧译文")
+		assert.Equal(t, "assistant", gjson.GetBytes(body, "messages.2.role").String())
+		assert.Equal(t, "<translation>旧译文</translation>", gjson.GetBytes(body, "messages.2.content").String())
 		assert.Equal(t, buildPromptCacheKey(id, config.AgentTranslate), gjson.GetBytes(body, "prompt_cache_key").String())
 		var translated []string
-		if strings.Contains(last, "Target language: Chinese") {
+		if strings.Contains(last, `target="Chinese"`) {
 			assert.Contains(t, last, "Ready to go?")
 			assert.Contains(t, last, "Review your answers above and confirm.")
 			translated = []string{"标签", "选哪个？", "描述", "第一个", "说明", "第二个", "备注？", "详情", "确认？", "复核"}
 		} else {
-			assert.Contains(t, last, "Target language: English")
+			assert.Contains(t, last, `target="English"`)
 			assert.Contains(t, last, "原文")
+			assert.NotContains(t, string(body), "选哪个？")
 			translated = []string{"original", "note"}
 		}
 		content, _ := json.Marshal(translatedFields{Translations: translated})
@@ -104,9 +115,12 @@ func TestQuestionTranslationIsLocalOnContinuationAndReplay(t *testing.T) {
 		assert.NoError(t, err)
 		last := gjson.GetBytes(body, "messages|@reverse|0.content").String()
 		if gjson.GetBytes(body, "model").String() == "small-model" {
-			if strings.Contains(last, "Translate each JSON array entry") {
+			if !gjson.GetBytes(body, "stream").Bool() {
+				system := gjson.GetBytes(body, "messages.0.content").String()
+				assert.NotContains(t, system, translationFormatInstruction)
+				assert.Contains(t, system, "Return a JSON object")
 				fields := []string{"为什么？", "请说明"}
-				if strings.Contains(last, "Target language: English") {
+				if strings.Contains(last, `target="English"`) {
 					assert.Contains(t, last, "用户原因")
 					fields = []string{"user reason"}
 				}
@@ -118,7 +132,7 @@ func TestQuestionTranslationIsLocalOnContinuationAndReplay(t *testing.T) {
 			assert.NotContains(t, string(body), "为什么？")
 			assert.NotContains(t, string(body), "用户原因")
 			assert.NotContains(t, string(body), "User provided: user reason")
-			writeTitleCompletion(w, "translated", 1, 1)
+			writeTranslationCompletion(w, "translated")
 			return
 		}
 		assert.NotContains(t, string(body), "为什么？")

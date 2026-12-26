@@ -20,14 +20,14 @@ func TestLiveTranslationTranslatesOnlyLastBlock(t *testing.T) {
 	})
 	cfg.Slots[config.SlotChore] = config.SlotDefinition{Provider: "live", Model: model}
 	for _, entry := range []struct {
-		role message.MessageRole
-		text string
+		role                   message.MessageRole
+		working, communication string
 	}{
-		{message.User, "你能记住这个代号吗？" + liveSecretWord},
-		{message.Assistant, "Your code name is " + liveSecretWord + "."},
+		{message.User, "Can you remember this code name? " + liveSecretWord, "你能记住这个代号吗？" + liveSecretWord},
+		{message.Assistant, "Your code name is " + liveSecretWord + ".", "你的代号是" + liveSecretWord + "。"},
 	} {
 		_, err := c.messages.Create(t.Context(), id, message.CreateMessageParams{
-			Role: entry.role, Parts: []message.ContentPart{message.TextContent{Text: entry.text}},
+			Role: entry.role, Translation: entry.communication, Parts: []message.ContentPart{message.TextContent{Text: entry.working}},
 		})
 		require.NoError(t, err)
 	}
@@ -44,6 +44,10 @@ func TestLiveTranslationTranslatesOnlyLastBlock(t *testing.T) {
 	for _, text := range []string{question, reply} {
 		require.NotContains(t, text, liveSecretWord)
 		require.NotContains(t, text, "<input>")
+		require.NotContains(t, text, "<translation>")
+		require.NotContains(t, text, "<context")
+		require.NotContains(t, text, "<request")
+		require.NotContains(t, text, "<![CDATA[")
 		require.NotContains(t, text, "Speaker:")
 	}
 }

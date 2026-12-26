@@ -825,7 +825,7 @@ func (s *service) ListTranslationPage(ctx context.Context, sessionID, summaryID,
 	}
 	msgs := make([]Message, len(rows))
 	for i, row := range rows {
-		msg := Message{ID: row.ID, Role: MessageRole(row.Role), IsSummaryMessage: row.IsSummaryMessage != 0, Translation: row.Original}
+		msg := Message{ID: row.ID, Role: MessageRole(row.Role), IsSummaryMessage: row.IsSummaryMessage != 0, Translation: row.Translation.String}
 		if err := msg.decodeTextPart(row.TextPart); err != nil {
 			return nil, err
 		}

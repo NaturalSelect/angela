@@ -9,6 +9,7 @@ import (
 	"charm.land/fantasy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
@@ -276,8 +277,12 @@ func TestMergeTranslatesOnlyThePreview(t *testing.T) {
 	c.proposals = tools.NewProposalStore()
 	c.proposals.Set(id, original)
 	done := c.branches.Register(id, "parent")
+	_, err := c.messages.Create(t.Context(), id, message.CreateMessageParams{
+		Role: message.User, Translation: "计划", Parts: []message.ContentPart{message.TextContent{Text: "Plan"}},
+	})
+	require.NoError(t, err)
 	var body []byte
-	server := commitCompletionServer(t, "# 计划\n\n补充测试。", &body)
+	server := commitCompletionServer(t, "<translation># 计划\n\n补充测试。</translation>", &body)
 	defer server.Close()
 	setMockProviderBaseURL(t, c, server.URL)
 
@@ -298,8 +303,13 @@ func TestMergeTranslatesOnlyThePreview(t *testing.T) {
 	translated, err := request.Translation()
 	require.NoError(t, err)
 	require.Equal(t, "# 计划\n\n补充测试。", translated)
-	require.Contains(t, string(body), "Target language: Chinese")
+	require.Contains(t, gjson.GetBytes(body, "messages|@reverse|0.content").String(), `target="Chinese"`)
 	require.Contains(t, string(body), "Add tests.")
+	require.Contains(t, gjson.GetBytes(body, "messages.1.content").String(), "计划")
+	require.Equal(t, "<translation>Plan</translation>", gjson.GetBytes(body, "messages.2.content").String())
+	msgs, err := c.messages.List(ctx, id)
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
 	require.True(t, c.permissions.Grant(request))
 	resp := <-result
 	require.False(t, resp.IsError)

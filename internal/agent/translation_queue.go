@@ -17,13 +17,14 @@ type replyTranslation struct {
 }
 
 // NOTE: Serialize replies within a session, not across sessions.
-type replyTranslations struct {
-	mu      sync.Mutex
-	closed  bool
-	pending map[string][]*replyTranslation
+type translationJobs struct {
+	mu          sync.Mutex
+	closed      bool
+	pending     map[string][]*replyTranslation
+	compactions map[string]*translationCompaction
 }
 
-func (r *replyTranslations) enqueue(ctx context.Context, sessionID, messageID string, job func(context.Context) string) {
+func (r *translationJobs) enqueue(ctx context.Context, sessionID, messageID string, job func(context.Context) string) {
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -63,10 +64,16 @@ func (r *replyTranslations) enqueue(ctx context.Context, sessionID, messageID st
 	}()
 }
 
-func (r *replyTranslations) shutdown(ctx context.Context) error {
+func (r *translationJobs) shutdown(ctx context.Context) error {
 	r.mu.Lock()
 	r.closed = true
 	var tails []chan struct{}
+	for _, task := range r.compactions {
+		if task.cancel != nil {
+			task.cancel()
+			tails = append(tails, task.done)
+		}
+	}
 	for _, queue := range r.pending {
 		for _, reply := range queue {
 			reply.cancel()
@@ -85,13 +92,13 @@ func (r *replyTranslations) shutdown(ctx context.Context) error {
 	return nil
 }
 
-func (r *replyTranslations) snapshot(sessionID string) []*replyTranslation {
+func (r *translationJobs) snapshot(sessionID string) []*replyTranslation {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.pending[sessionID])
 }
 
-func (r *replyTranslations) wait(ctx context.Context, sessionID string) error {
+func (r *translationJobs) wait(ctx context.Context, sessionID string) error {
 	queue := r.snapshot(sessionID)
 	if len(queue) == 0 {
 		return nil

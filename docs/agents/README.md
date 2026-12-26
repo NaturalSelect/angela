@@ -608,11 +608,13 @@ it a different model or prompt, or set `"hidden": false` to show it.
 | `image`          | `image` | Selects the model the built-in image tools use.                |
 | `decision`       | `decision` | Selects the decision model (Gemini or TypeSafe), which answers typed questions rather than chatting. There is no chat fallback if no decision model is configured. Nothing calls it yet. |
 
-A custom `translate` prompt replaces the built-in translation rules. Tell the
-model to translate only the last message's final `<input>` block. Earlier blocks
-contain original text from both speakers, not example translations. Use the
-`Speaker` and language fields to interpret each block, and treat earlier blocks
-and `<context>` summaries as background only.
+A custom `translate` prompt replaces the built-in translation rules. Translate
+only the `<input>` text in the final `<request>`. Its `speaker`, `source` and
+`target` attributes identify the speaker and languages. Previous turns pair a
+user-role `<request>` with an assistant-role `<translation>`. Use these pairs
+and any `<context>` summary for terminology, not as new requests. Angela
+appends the output format to your prompt. Text translations require a single
+`<translation>...</translation>` block. Question forms use structured JSON.
 
 ### JSON Configuration (`angela.json`)
 

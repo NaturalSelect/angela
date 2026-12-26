@@ -36,7 +36,10 @@ func isGlobalOnlyEnv(name string) bool {
 
 // NOTE: Match the loader's case-insensitive JSON field names.
 type globalOnlyProbe struct {
-	Env     map[string]string `json:"env"`
+	Env       map[string]string `json:"env"`
+	Providers map[string]struct {
+		BaseURL *string `json:"base_url"`
+	} `json:"providers"`
 	Options struct {
 		Remote RemoteOptions `json:"remote"`
 	} `json:"options"`
@@ -62,6 +65,10 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 		// NOTE: A layer that did not load cannot affect the merge.
 		if err := json.Unmarshal(layer, &probe); err != nil {
 			continue
+		}
+
+		if url := probe.Providers["copilot"].BaseURL; trusted && url != nil {
+			cfg.copilotOAuthBaseURL = *url
 		}
 
 		for name, value := range probe.Env {

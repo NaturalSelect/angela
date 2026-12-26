@@ -28,6 +28,7 @@ const (
 	APIKeyInputStateInitial APIKeyInputState = iota
 	APIKeyInputStateVerifying
 	APIKeyInputStateVerified
+	APIKeyInputStateSaving
 	APIKeyInputStateError
 )
 
@@ -49,8 +50,6 @@ var apiKeyFieldLabels = [apiKeyFieldCount]string{
 // APIKeyStore resolves provider variables and saves API keys and endpoints.
 type APIKeyStore interface {
 	Resolver() config.VariableResolver
-	SetConfigField(scope config.Scope, key string, value any) error
-	RemoveConfigField(scope config.Scope, key string) error
 	SetProviderAPIKey(scope config.Scope, providerID string, apiKey any) error
 }
 
@@ -188,6 +187,15 @@ func (m *APIKeyInput) focusInput(newIndex int) {
 // HandleMsg implements [Dialog].
 func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
+	case apiKeySavedMsg:
+		if msg.dialog != m {
+			return nil
+		}
+		if msg.err != nil {
+			m.state = msg.previous
+			return ActionCmd{util.ReportError(msg.err)}
+		}
+		return m.onSuccess
 	case ActionChangeAPIKeyState:
 		m.state = msg.State
 		switch m.state {
@@ -206,8 +214,8 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 		}
 	case tea.KeyPressMsg:
 		switch {
-		case m.state == APIKeyInputStateVerifying:
-			// do nothing
+		case m.state == APIKeyInputStateVerifying || m.state == APIKeyInputStateSaving:
+			return nil
 		case key.Matches(msg, m.keyMap.Close):
 			switch m.state {
 			case APIKeyInputStateVerified:
@@ -236,6 +244,9 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 			}
 		}
 	case tea.PasteMsg:
+		if !m.editing() {
+			return nil
+		}
 		var cmd tea.Cmd
 		m.inputs[m.focused], cmd = m.inputs[m.focused].Update(msg)
 		if cmd != nil {
@@ -313,6 +324,8 @@ func (m *APIKeyInput) dialogTitle() string {
 		return textStyle.Render("Enter your ") + accentStyle.Render(fmt.Sprintf("%s Key", m.provider.Name)) + textStyle.Render(".")
 	case APIKeyInputStateVerifying:
 		return textStyle.Render("Verifying your ") + accentStyle.Render(fmt.Sprintf("%s Key", m.provider.Name)) + textStyle.Render("...")
+	case APIKeyInputStateSaving:
+		return textStyle.Render("Saving your ") + accentStyle.Render(m.provider.Name) + textStyle.Render(" key...")
 	case APIKeyInputStateVerified:
 		return accentStyle.Render(fmt.Sprintf("%s Key", m.provider.Name)) + textStyle.Render(" validated.")
 	case APIKeyInputStateError:
@@ -332,7 +345,7 @@ func (m *APIKeyInput) syncInputs() {
 		switch m.state {
 		case APIKeyInputStateInitial:
 			m.inputs[i].SetStyles(t.TextInput)
-		case APIKeyInputStateVerifying, APIKeyInputStateVerified:
+		case APIKeyInputStateVerifying, APIKeyInputStateVerified, APIKeyInputStateSaving:
 			ts := t.TextInput
 			ts.Blurred.Prompt = ts.Focused.Prompt
 			m.inputs[i].SetStyles(ts)
@@ -451,34 +464,22 @@ func (m *APIKeyInput) verifyAPIKey() tea.Msg {
 	return ActionChangeAPIKeyState{APIKeyInputStateError}
 }
 
-func (m *APIKeyInput) saveBaseURL() error {
-	field := "providers." + config.EscapePathKey(string(m.provider.ID)) + ".base_url"
-
-	if value := strings.TrimSpace(m.inputs[apiKeyFieldBaseURL].Value()); value != "" {
-		if err := m.store.SetConfigField(config.ScopeGlobal, field, value); err != nil {
-			return fmt.Errorf("failed to save base URL: %w", err)
-		}
-		return nil
-	}
-	if m.customBaseURL() == "" {
-		return nil
-	}
-	if err := m.store.RemoveConfigField(config.ScopeGlobal, field); err != nil {
-		return fmt.Errorf("failed to clear base URL: %w", err)
-	}
-	return nil
+type apiKeySavedMsg struct {
+	dialog   *APIKeyInput
+	previous APIKeyInputState
+	err      error
 }
 
 func (m *APIKeyInput) saveKeyAndContinue() Action {
-	// NOTE: Leave the endpoint alone if saving the API key fails.
-	err := m.store.SetProviderAPIKey(config.ScopeGlobal, string(m.provider.ID), m.inputs[apiKeyFieldKey].Value())
-	if err != nil {
-		return ActionCmd{util.ReportError(fmt.Errorf("failed to save API key: %w", err))}
+	store, id := m.store, string(m.provider.ID)
+	update := config.APIKeyUpdate{Key: m.inputs[apiKeyFieldKey].Value()}
+	if url := strings.TrimSpace(m.inputs[apiKeyFieldBaseURL].Value()); url != "" || m.customBaseURL() != "" {
+		update.BaseURL = &url
 	}
-
-	if err := m.saveBaseURL(); err != nil {
-		return ActionCmd{util.ReportError(err)}
-	}
-
-	return m.onSuccess
+	previous := m.state
+	m.state = APIKeyInputStateSaving
+	return ActionCmd{func() tea.Msg {
+		err := store.SetProviderAPIKey(config.ScopeGlobal, id, update)
+		return apiKeySavedMsg{dialog: m, previous: previous, err: err}
+	}}
 }

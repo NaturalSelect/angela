@@ -68,9 +68,11 @@ ORDER BY m.rowid ASC;
 
 -- name: ListTranslationPage :many
 SELECT m.*
-FROM translation_messages m
+FROM translation_messages m JOIN messages p ON p.rowid = m.position
 WHERE m.session_id = sqlc.arg(session_id)
-  AND (m.id = sqlc.arg(summary_id) OR m.is_summary_message = 0)
+  AND (m.id = sqlc.arg(summary_id) OR (m.is_summary_message = 0
+       AND p.translation_working = sqlc.arg(working_language)
+       AND p.translation_communication = sqlc.arg(communication_language)))
   AND m.position >= COALESCE((SELECT s.rowid FROM messages s
       WHERE s.id = sqlc.arg(summary_id) AND s.session_id = sqlc.arg(session_id)), 0)
   AND m.position < COALESCE((SELECT b.rowid FROM messages b
@@ -100,10 +102,12 @@ INSERT INTO messages (
     agent,
     is_summary_message,
     translation,
+    translation_working,
+    translation_communication,
     created_at,
     updated_at
 ) VALUES (
-    ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s', 'now'), strftime('%s', 'now')
+    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s', 'now'), strftime('%s', 'now')
 )
 RETURNING *;
 
@@ -115,6 +119,10 @@ SET
     translation = CASE WHEN role = 'user'
         THEN COALESCE(sqlc.narg(translation), translation)
         ELSE COALESCE(translation, sqlc.narg(translation)) END,
+    translation_working = CASE WHEN (role = 'user' OR translation IS NULL) AND sqlc.narg(translation) IS NOT NULL
+        THEN sqlc.arg(translation_working) ELSE translation_working END,
+    translation_communication = CASE WHEN (role = 'user' OR translation IS NULL) AND sqlc.narg(translation) IS NOT NULL
+        THEN sqlc.arg(translation_communication) ELSE translation_communication END,
     updated_at = strftime('%s', 'now')
 WHERE id = sqlc.arg(id)
 RETURNING translation;
@@ -123,6 +131,8 @@ RETURNING translation;
 UPDATE messages
 SET
     translation = ?,
+    translation_working = ?,
+    translation_communication = ?,
     updated_at = strftime('%s', 'now')
 WHERE id = ?
 RETURNING *;

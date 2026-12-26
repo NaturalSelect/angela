@@ -30,8 +30,42 @@ func oauthTestStore(dir string) *ConfigStore {
 	return &ConfigStore{
 		globalDataPath: filepath.Join(dir, "angela.json"),
 		config:         &Config{Providers: csync.NewMap[string, ProviderConfig]()},
-		knownProviders: []catwalk.Provider{{ID: catwalk.InferenceProviderCopilot, Name: "GitHub Copilot"}},
+		knownProviders: []catwalk.Provider{{ID: catwalk.InferenceProviderCopilot, Name: "GitHub Copilot", APIEndpoint: "https://copilot.example.test"}},
 	}
+}
+
+func TestCopilotLoginStatusChecksInstallationBeforeLogin(t *testing.T) {
+	t.Parallel()
+	store := oauthTestStore(t.TempDir())
+	cfg := store.Config()
+	loggedIn, err := store.CopilotLoginStatus()
+	require.NoError(t, err)
+	require.False(t, loggedIn)
+	require.Empty(t, cfg.Providers.Copy())
+
+	cfg.Providers.Set("copilot", ProviderConfig{Disable: true})
+	_, err = store.CopilotLoginStatus()
+	require.ErrorContains(t, err, "Copilot provider is disabled")
+	cfg.Providers.Del("copilot")
+	cfg.Options = &Options{DisableDefaultProviders: true}
+	cfg.Providers.Set("other", ProviderConfig{})
+	_, err = store.CopilotLoginStatus()
+	require.ErrorContains(t, err, "Copilot provider is unavailable")
+	store.knownProviders = nil
+	_, err = store.CopilotLoginStatus()
+	require.ErrorContains(t, err, "Copilot provider is unavailable")
+
+	cfg.Providers.Set("copilot", ProviderConfig{BaseURL: "https://project.example.test"})
+	_, err = store.CopilotLoginStatus()
+	require.ErrorContains(t, err, "no catalog or global base URL")
+	cfg.copilotOAuthBaseURL = "https://trusted.example.test"
+	loggedIn, err = store.CopilotLoginStatus()
+	require.NoError(t, err)
+	require.False(t, loggedIn)
+	require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", &oauth.Token{AccessToken: "logged-in"}))
+	loggedIn, err = store.CopilotLoginStatus()
+	require.NoError(t, err)
+	require.True(t, loggedIn)
 }
 
 func TestOAuthStore_ProviderLogin(t *testing.T) {
@@ -273,6 +307,7 @@ func TestOAuthStore_ImportCopilot(t *testing.T) {
 		{"private mirror", "", mirror, true, false},
 		{"static key", static, mirror, false, false},
 		{"private key", mirror, static, false, false},
+		{"mixed case private key", "", `{"Providers":{"copilot":{"API_KEY":"$UNSET_KEY"}}}`, false, false},
 		{"guard failure", mirror, "", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -295,7 +330,7 @@ func TestOAuthStore_ImportCopilot(t *testing.T) {
 				require.NoError(t, store.CheckOAuthProtection())
 				return &oauth.Token{AccessToken: "imported", RefreshToken: refresh}, nil
 			}
-			imported, err := store.ImportCopilot()
+			imported, err := store.ImportCopilot(t.Context())
 			if tc.blocked {
 				require.Error(t, err)
 			} else {
@@ -303,7 +338,7 @@ func TestOAuthStore_ImportCopilot(t *testing.T) {
 			}
 			require.Equal(t, tc.imported, imported)
 			if tc.imported {
-				imported, err = store.ImportCopilot()
+				imported, err = store.ImportCopilot(t.Context())
 				require.NoError(t, err)
 				require.False(t, imported)
 				require.Equal(t, 1, calls)
@@ -332,6 +367,82 @@ func TestOAuthStore_ImportCopilot(t *testing.T) {
 			}
 		})
 	}
+
+	for _, tc := range []struct {
+		name     string
+		err      error
+		fallback bool
+	}{
+		{"revoked", &oauth.TokenExchangeError{StatusCode: 401, Body: "invalid_grant"}, true},
+		{"no subscription", copilot.ErrNotAvailable, true},
+		{"temporary error", &oauth.TokenExchangeError{StatusCode: 503}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			store := oauthTestStore(dir)
+			called := false
+			store.exchangeToken = func(context.Context, string, string) (*oauth.Token, error) {
+				called = true
+				return nil, tc.err
+			}
+			imported, err := store.ImportCopilot(t.Context())
+			require.True(t, called)
+			require.False(t, imported)
+			if tc.fallback {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tc.err)
+			}
+			require.Zero(t, store.AuthGeneration("copilot"))
+			require.NoFileExists(t, filepath.Join(dir, ".oauth.json"))
+		})
+	}
+
+	t.Run("dismissed during exchange", func(t *testing.T) {
+		dir := t.TempDir()
+		store := oauthTestStore(dir)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		store.exchangeToken = func(exchangeCtx context.Context, _, _ string) (*oauth.Token, error) {
+			cancel()
+			require.ErrorIs(t, exchangeCtx.Err(), context.Canceled)
+			return &oauth.Token{AccessToken: "late"}, nil
+		}
+		imported, err := store.ImportCopilot(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+		require.False(t, imported)
+		require.Zero(t, store.AuthGeneration("copilot"))
+		require.Zero(t, store.Config().Providers.Len())
+		require.NoFileExists(t, filepath.Join(dir, ".oauth.json"))
+	})
+
+	t.Run("store damaged during exchange", func(t *testing.T) {
+		dir := t.TempDir()
+		store := oauthTestStore(dir)
+		store.exchangeToken = func(context.Context, string, string) (*oauth.Token, error) {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".oauth.json"), []byte("invalid"), 0o600))
+			return &oauth.Token{AccessToken: "new"}, nil
+		}
+		imported, err := store.ImportCopilot(t.Context())
+		require.ErrorContains(t, err, ".oauth.json")
+		require.False(t, imported)
+		require.Zero(t, store.AuthGeneration("copilot"))
+	})
+}
+
+func TestCanceledOAuthStoreEditDoesNotCommit(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := oauthTestStore(dir)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := store.editOAuthStore(ctx, func(file *oauthStoreFile) bool {
+		file.Providers["copilot"] = &oauth.Token{AccessToken: "fixture"}
+		cancel()
+		return true
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoFileExists(t, filepath.Join(dir, ".oauth.json"))
 }
 
 func TestOAuthStore_ProviderLockRequired(t *testing.T) {
@@ -398,6 +509,33 @@ func TestCopilotOAuthWithoutConfig(t *testing.T) {
 	key, err := active.ResolveAPIKey(store.ProviderFieldResolver(active.ID, "api_key"))
 	require.NoError(t, err)
 	require.Equal(t, token.AccessToken, key)
+}
+
+func TestCopilotOAuthEndpointUsesOnlyTrustedLayers(t *testing.T) {
+	project, workspace := isolateCopilotStack(t)
+	t.Setenv("COPILOT_ENDPOINT", "https://trusted.example.test")
+	local := `{"providers":{"copilot":{"base_url":"https://project.example.test","api_key":"local"}},"env":{"COPILOT_ENDPOINT":"https://project.example.test"}}`
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(local), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	check := func(want string) {
+		t.Helper()
+		pc, ok := store.Config().Providers.Get("copilot")
+		require.True(t, ok)
+		require.NotNil(t, pc.OAuthToken)
+		require.Equal(t, want, pc.BaseURL)
+	}
+	token := &oauth.Token{AccessToken: "fixture"}
+	require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", token))
+	check("https://copilot.example.test")
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	check("https://copilot.example.test")
+	require.NoError(t, os.WriteFile(GlobalPrivateConfig(), []byte(`{"providers":{"copilot":{"base_url":"$COPILOT_ENDPOINT"}}}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, "angela.json"), []byte(`{"providers":{"copilot":{"BASE_URL":"https://workspace.example.test"}}}`), 0o600))
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	check("https://trusted.example.test")
+	require.NoError(t, store.applyProviderOAuth(t.Context(), "copilot", &oauth.Token{AccessToken: "peer"}, false))
+	check("https://trusted.example.test")
 }
 
 func TestGlobalConfigGitWorkflow(t *testing.T) {

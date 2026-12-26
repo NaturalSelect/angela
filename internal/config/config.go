@@ -356,8 +356,31 @@ func (c ProviderConfig) MarshalJSON() ([]byte, error) {
 	return json.Marshal(providerFields(c))
 }
 
-func (c *ProviderConfig) SetupGitHubCopilot() {
-	maps.Copy(c.ExtraHeaders, copilot.Headers())
+// NOTE: The merged endpoint and live environment can come from a project.
+func (c *Config) setupCopilotOAuth(p *ProviderConfig, catalog []catwalk.Provider, baseEnv envSnapshot) error {
+	endpoint := c.copilotOAuthBaseURL
+	if endpoint == "" {
+		for _, known := range catalog {
+			if known.ID == catwalk.InferenceProviderCopilot {
+				endpoint = known.APIEndpoint
+				break
+			}
+		}
+	}
+	if endpoint == "" {
+		return fmt.Errorf("no catalog or global base URL configured for Copilot OAuth")
+	}
+	resolved, err := resolveWebBaseURL(baseEnv, endpoint)
+	if err != nil {
+		return fmt.Errorf("invalid Copilot OAuth base URL: %w", err)
+	}
+	p.BaseURL = resolved
+	p.ExtraHeaders = maps.Clone(p.ExtraHeaders)
+	if p.ExtraHeaders == nil {
+		p.ExtraHeaders = make(map[string]string)
+	}
+	maps.Copy(p.ExtraHeaders, copilot.Headers())
+	return nil
 }
 
 type MCPType string
@@ -395,11 +418,7 @@ type MCPConfig struct {
 	Network string   `json:"network,omitempty" jsonschema:"description=Network mode for container MCP servers,enum=bridge,enum=none,enum=host,default=bridge"`
 	Workdir string   `json:"workdir,omitempty" jsonschema:"description=Working directory inside the container for container MCP servers"`
 
-	// OAuth enables the MCP OAuth 2.1 authorization flow for HTTP
-	// transport servers. When true, the client uses dynamic client
-	// registration and opens a browser for the user to authorize.
-	// Tokens are persisted automatically. Only supported for type=http.
-	OAuth bool `json:"oauth,omitempty" jsonschema:"description=Enable OAuth 2.1 authorization flow for this MCP server (HTTP transport only),default=false"`
+	OAuth bool `json:"oauth,omitempty" jsonschema:"description=Enable OAuth 2.1 authorization for HTTP or SSE MCP servers,default=false"`
 
 	// OAuthClientID is an optional pre-registered OAuth client ID. Set
 	// it for servers that do not support dynamic client registration
@@ -1224,6 +1243,8 @@ type Config struct {
 	// this struct's own JSON encoding, so auto-recorded picks never
 	// touch the hand-edited config.
 	RecentModels map[SlotName][]SelectedModel `json:"recent_models,omitempty" jsonschema:"-"`
+
+	copilotOAuthBaseURL string
 
 	// The providers that are configured
 	Providers *csync.Map[string, ProviderConfig] `json:"providers,omitempty" jsonschema:"description=AI provider configurations"`

@@ -170,16 +170,20 @@ func getCopilotToken(ctx context.Context, githubToken string) (*oauth.Token, err
 	}
 	defer resp.Body.Close()
 
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		// NOTE: Do not expose GitHub's response body.
+		return nil, &oauth.TokenExchangeError{StatusCode: resp.StatusCode, Body: "invalid_grant"}
+	case http.StatusForbidden:
+		return nil, ErrNotAvailable
+	case http.StatusOK:
+	default:
+		return nil, fmt.Errorf("copilot token request failed: HTTP %d", resp.StatusCode)
+	}
+
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
-	}
-
-	if resp.StatusCode == http.StatusForbidden {
-		return nil, ErrNotAvailable
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("copilot token request failed: HTTP %d", resp.StatusCode)
 	}
 
 	var result struct {

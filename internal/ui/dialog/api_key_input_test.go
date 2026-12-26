@@ -1,7 +1,7 @@
 package dialog
 
 import (
-	"fmt"
+	"errors"
 	"image"
 	"strings"
 	"testing"
@@ -25,30 +25,21 @@ const (
 	apiKeyCatalogEndpoint = "https://api.acme.com"
 )
 
-// apiKeyWorkspace records the config writes the dialog performs, in order,
-// so tests can pin both the values and their sequence.
 type apiKeyWorkspace struct {
 	workspace.Workspace
 
 	cfg   *config.Config
-	calls []string
+	calls []config.APIKeyUpdate
+	id    string
+	err   error
 }
 
 func (w *apiKeyWorkspace) Config() *config.Config { return w.cfg }
 
-func (w *apiKeyWorkspace) SetConfigField(_ config.Scope, key string, value any) error {
-	w.calls = append(w.calls, fmt.Sprintf("set %s=%v", key, value))
-	return nil
-}
-
-func (w *apiKeyWorkspace) RemoveConfigField(_ config.Scope, key string) error {
-	w.calls = append(w.calls, "remove "+key)
-	return nil
-}
-
 func (w *apiKeyWorkspace) SetProviderAPIKey(_ config.Scope, providerID string, apiKey any) error {
-	w.calls = append(w.calls, fmt.Sprintf("apikey %s=%v", providerID, apiKey))
-	return nil
+	w.calls = append(w.calls, apiKey.(config.APIKeyUpdate))
+	w.id = providerID
+	return w.err
 }
 
 // apiKeyConfig mirrors what configureProviders leaves behind: built-in
@@ -311,7 +302,7 @@ func TestGlobalConfigSaveHints(t *testing.T) {
 	}
 }
 
-func TestAPIKeyInputEscapesProviderPathButNotID(t *testing.T) {
+func TestAPIKeyInputWaitsForSave(t *testing.T) {
 	t.Parallel()
 
 	ws := &apiKeyWorkspace{}
@@ -319,16 +310,27 @@ func TestAPIKeyInputEscapesProviderPathButNotID(t *testing.T) {
 	d.provider.ID = "acme.test"
 	d.inputs[apiKeyFieldKey].SetValue("fixture")
 	d.inputs[apiKeyFieldBaseURL].SetValue("https://relay.example.com")
-	require.IsType(t, ActionSelectModel{}, d.saveKeyAndContinue())
-	require.Equal(t, []string{"apikey acme.test=fixture", `set providers.acme\.test.base_url=https://relay.example.com`}, ws.calls)
+	d.state = APIKeyInputStateVerified
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	save := d.HandleMsg(enter).(ActionCmd)
+	require.Empty(t, ws.calls)
+	require.Nil(t, d.HandleMsg(enter))
+	ws.err = errors.New("write failed")
+	result := save.Cmd()
+	require.Equal(t, "acme.test", ws.id)
+	require.Len(t, ws.calls, 1)
+	require.IsType(t, ActionCmd{}, d.HandleMsg(result))
+	require.Equal(t, APIKeyInputStateVerified, d.state)
+	ws.err = nil
+	result = d.HandleMsg(enter).(ActionCmd).Cmd()
+	require.Nil(t, newAPIKeyDialog(t, ws).HandleMsg(result))
+	require.IsType(t, ActionSelectModel{}, d.HandleMsg(result))
 }
 
-func TestAPIKeyInputPersistsAPIKeyBeforeBaseURL(t *testing.T) {
+func TestAPIKeyInputPersistsKeyAndURLTogether(t *testing.T) {
 	t.Parallel()
 
-	const field = "providers." + apiKeyProviderID + ".base_url"
-
-	t.Run("custom base URL is written after the key", func(t *testing.T) {
+	t.Run("custom base URL is written with the key", func(t *testing.T) {
 		t.Parallel()
 
 		ws := &apiKeyWorkspace{}
@@ -336,11 +338,8 @@ func TestAPIKeyInputPersistsAPIKeyBeforeBaseURL(t *testing.T) {
 		d.inputs[apiKeyFieldKey].SetValue("sk-test")
 		d.inputs[apiKeyFieldBaseURL].SetValue("https://relay.example.com")
 
-		require.IsType(t, ActionSelectModel{}, d.saveKeyAndContinue())
-		require.Equal(t, []string{
-			"apikey " + apiKeyProviderID + "=sk-test",
-			"set " + field + "=https://relay.example.com",
-		}, ws.calls)
+		require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.saveKeyAndContinue().(ActionCmd).Cmd()))
+		require.Equal(t, []config.APIKeyUpdate{{Key: "sk-test", BaseURL: new("https://relay.example.com")}}, ws.calls)
 	})
 
 	t.Run("empty base URL writes nothing", func(t *testing.T) {
@@ -350,8 +349,8 @@ func TestAPIKeyInputPersistsAPIKeyBeforeBaseURL(t *testing.T) {
 		d := newAPIKeyDialog(t, ws)
 		d.inputs[apiKeyFieldKey].SetValue("sk-test")
 
-		require.IsType(t, ActionSelectModel{}, d.saveKeyAndContinue())
-		require.Equal(t, []string{"apikey " + apiKeyProviderID + "=sk-test"}, ws.calls,
+		require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.saveKeyAndContinue().(ActionCmd).Cmd()))
+		require.Equal(t, []config.APIKeyUpdate{{Key: "sk-test"}}, ws.calls,
 			"an untouched base URL must not overwrite the catalog default with an empty string")
 	})
 
@@ -363,11 +362,8 @@ func TestAPIKeyInputPersistsAPIKeyBeforeBaseURL(t *testing.T) {
 		d.inputs[apiKeyFieldKey].SetValue("sk-test")
 		d.inputs[apiKeyFieldBaseURL].SetValue("")
 
-		require.IsType(t, ActionSelectModel{}, d.saveKeyAndContinue())
-		require.Equal(t, []string{
-			"apikey " + apiKeyProviderID + "=sk-test",
-			"remove " + field,
-		}, ws.calls)
+		require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.saveKeyAndContinue().(ActionCmd).Cmd()))
+		require.Equal(t, []config.APIKeyUpdate{{Key: "sk-test", BaseURL: new("")}}, ws.calls)
 	})
 }
 
@@ -395,11 +391,8 @@ func TestAPIKeyInputSaveAnywayOnlyEscapesTheErrorState(t *testing.T) {
 		d.inputs[apiKeyFieldBaseURL].SetValue("https://relay.example.com")
 		d.state = APIKeyInputStateError
 
-		require.IsType(t, ActionSelectModel{}, d.HandleMsg(ctrlY))
-		require.Equal(t, []string{
-			"apikey " + apiKeyProviderID + "=sk-test",
-			"set providers." + apiKeyProviderID + ".base_url=https://relay.example.com",
-		}, ws.calls)
+		require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.HandleMsg(ctrlY).(ActionCmd).Cmd()))
+		require.Equal(t, []config.APIKeyUpdate{{Key: "sk-test", BaseURL: new("https://relay.example.com")}}, ws.calls)
 	})
 
 	t.Run("advertised only in the error state", func(t *testing.T) {

@@ -9,6 +9,33 @@ import (
 	"github.com/NaturalSelect/angela/internal/db"
 )
 
+type TranslationLanguages struct {
+	Working, Communication string
+}
+
+// NOTE: Copied prompts and forked steps carry the original text part.
+func (m *Message) SetTranslationLanguages(languages TranslationLanguages) {
+	for i, part := range m.Parts {
+		if text, ok := part.(TextContent); ok {
+			text.Languages = languages
+			m.Parts[i] = text
+			return
+		}
+	}
+}
+
+type translationLanguagesKey struct{}
+
+// NOTE: A queued translation can outlive the current language policy.
+func WithTranslationLanguages(ctx context.Context, languages TranslationLanguages) context.Context {
+	return context.WithValue(ctx, translationLanguagesKey{}, languages)
+}
+
+func TranslationLanguagesFromContext(ctx context.Context) TranslationLanguages {
+	languages, _ := ctx.Value(translationLanguagesKey{}).(TranslationLanguages)
+	return languages
+}
+
 type TranslationBoundary struct {
 	SessionID, OwnerSummaryID              string
 	WorkingLanguage, CommunicationLanguage string

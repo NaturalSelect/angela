@@ -38,7 +38,7 @@ export function Menu({
           if (e.target === e.currentTarget) menu.current?.close()
         }}
         onKeyDown={(e) => {
-          // NOTE: Restore terminal focus after keyup so the host gets neither half of a menu key.
+          // NOTE: Wait for keyup so the host gets neither half of a menu key.
           if (e.key === 'Enter') activation.current = e.target
           if (e.key === 'Escape' || e.key === 'Enter') e.preventDefault()
         }}

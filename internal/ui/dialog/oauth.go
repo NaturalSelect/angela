@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -21,9 +22,8 @@ import (
 
 type OAuthProvider interface {
 	name() string
-	initiateAuth() tea.Msg
-	startPolling(code ActionInitiateOAuth) tea.Cmd
-	stopPolling() tea.Msg
+	initiateAuth(ctx context.Context) tea.Msg
+	poll(ctx context.Context, code ActionInitiateOAuth) tea.Msg
 }
 
 // OAuthState represents the current state of the device flow.
@@ -37,18 +37,24 @@ const (
 	OAuthStateError
 )
 
-// OAuthID is the identifier for the model selection dialog.
 const OAuthID = "oauth"
 
 // OAuthTokenStore saves a provider's OAuth credential.
 type OAuthTokenStore interface {
 	EnsureOAuthProtection() error
-	ImportCopilot() (bool, error)
+	ImportCopilot(ctx context.Context) (bool, error)
 	SetProviderAPIKey(scope config.Scope, providerID string, apiKey any) error
 }
 
-// OAuth handles the OAuth flow authentication.
+// NOTE: A reopened dialog has the same ID but a different attempt.
+type OAuthResult struct {
+	Attempt *OAuth
+	Msg     tea.Msg
+}
+
 type OAuth struct {
+	ctx          context.Context
+	cancel       context.CancelFunc
 	com          *common.Common
 	store        OAuthTokenStore
 	isOnboarding bool
@@ -88,6 +94,7 @@ func newOAuth(
 	t := com.Styles
 
 	m := OAuth{}
+	m.ctx, m.cancel = context.WithCancel(context.Background())
 	m.com = com
 	m.store = store
 	m.isOnboarding = isOnboarding
@@ -122,7 +129,26 @@ func newOAuth(
 	)
 	m.keyMap.Close = CloseKey
 
-	return &m, tea.Batch(m.spinner.Tick, m.oAuthProvider.initiateAuth)
+	return &m, tea.Batch(m.spinner.Tick, m.command(oAuthProvider.initiateAuth))
+}
+
+func (m *OAuth) onDismiss() {
+	m.cancel()
+}
+
+// NOTE: A queued save can start after the dialog has already closed.
+func (m *OAuth) command(run func(context.Context) tea.Msg) tea.Cmd {
+	ctx := m.ctx
+	return func() tea.Msg {
+		if ctx.Err() != nil {
+			return nil
+		}
+		msg := run(ctx)
+		if ctx.Err() != nil || msg == nil {
+			return nil
+		}
+		return OAuthResult{Attempt: m, Msg: msg}
+	}
 }
 
 // ID implements Dialog.
@@ -177,39 +203,69 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 				return nil
 
 			default:
-				m.oAuthProvider.stopPolling()
+				m.cancel()
 				return ActionClose{}
 			}
 		}
 
+	case OAuthResult:
+		if msg.Attempt == m && m.ctx.Err() == nil {
+			return m.handleResult(msg.Msg)
+		}
+	}
+	return nil
+}
+
+func (m *OAuth) handleResult(msg tea.Msg) Action {
+	switch msg := msg.(type) {
 	case ActionInitiateOAuth:
+		if m.State != OAuthStateInitializing {
+			return nil
+		}
 		m.userCode = msg.UserCode
 		m.verificationURL = msg.VerificationURL
 		m.State = OAuthStateDisplay
-		return ActionCmd{m.oAuthProvider.startPolling(msg)}
+		provider := m.oAuthProvider
+		return ActionCmd{m.command(func(ctx context.Context) tea.Msg {
+			return provider.poll(ctx, msg)
+		})}
 
 	case copilotImportedMsg:
+		if m.State != OAuthStateInitializing {
+			return nil
+		}
+		m.cancel()
 		return m.onSuccess
 
 	case ActionCompleteOAuth:
+		if m.State != OAuthStateDisplay {
+			return nil
+		}
 		// NOTE: Wait for persistence before reporting a successful login.
 		m.State = OAuthStateSaving
-		return ActionCmd{tea.Batch(
-			m.oAuthProvider.stopPolling,
-			m.spinner.Tick,
-			m.saveCredential(msg.Token),
-		)}
+		return ActionCmd{m.saveCredential(msg.Token)}
 
 	case ActionOAuthErrored:
+		if m.State != OAuthStateInitializing && m.State != OAuthStateDisplay {
+			return nil
+		}
+		m.cancel()
 		m.State = OAuthStateError
-		cmd := tea.Batch(m.oAuthProvider.stopPolling, util.ReportError(msg.Error))
-		return ActionCmd{cmd}
+		return ActionCmd{util.ReportError(msg.Error)}
 
 	case oauthSaveDoneMsg:
+		if m.State != OAuthStateSaving {
+			return nil
+		}
+		m.cancel()
 		m.State = OAuthStateSuccess
 		return nil
 
 	case oauthSaveErrMsg:
+		if m.State != OAuthStateSaving {
+			return nil
+		}
+		m.cancel()
 		// Save failed; surface the error and move to the error state so
 		// the user can dismiss and retry the flow.
 		m.State = OAuthStateError
@@ -421,24 +477,25 @@ func (m *OAuth) copyCodeAndOpenURL() tea.Cmd {
 	if m.State != OAuthStateDisplay {
 		return nil
 	}
+	verificationURL := m.verificationURL
 	return common.CopyToClipboardWithCallback(
 		m.userCode,
 		"Code copied and URL opened",
-		func() tea.Msg {
-			if err := browser.OpenURL(m.verificationURL); err != nil {
+		m.command(func(context.Context) tea.Msg {
+			if err := browser.OpenURL(verificationURL); err != nil {
 				return ActionOAuthErrored{fmt.Errorf("failed to open browser: %w", err)}
 			}
 			return nil
-		},
+		}),
 	)
 }
 
 func (m *OAuth) saveCredential(token *oauth.Token) tea.Cmd {
 	store, provider := m.store, m.provider
-	return func() tea.Msg {
+	return m.command(func(context.Context) tea.Msg {
 		if err := store.SetProviderAPIKey(config.ScopeGlobal, string(provider.ID), token); err != nil {
 			return oauthSaveErrMsg{err: fmt.Errorf("failed to save OAuth credential: %w", err)}
 		}
 		return oauthSaveDoneMsg{}
-	}
+	})
 }

@@ -133,6 +133,8 @@ func (c ReasoningContent) toAIParts() []fantasy.MessagePart {
 type TextContent struct {
 	Text      string `json:"text"`
 	Generated bool   `json:"generated,omitempty"`
+	// NOTE: Store languages with the translation, not the stream parts.
+	Languages TranslationLanguages `json:"-"`
 }
 
 func (tc TextContent) String() string {

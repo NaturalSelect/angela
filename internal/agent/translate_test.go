@@ -18,6 +18,7 @@ import (
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openaicompat"
+	"charm.land/fantasy/providers/openrouter"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -109,6 +110,33 @@ func TestTranslateTextKeepsMarkdownResponseIntact(t *testing.T) {
 	require.Equal(t, translated, got)
 }
 
+func TestTranslateTextRequiresOuterTagsAroundLiteralTags(t *testing.T) {
+	t.Parallel()
+	for _, sample := range []string{
+		"```xml\n</translation>\n```\nAfter the example.",
+		"Use `<translation>` and `</translation>` here.",
+		"Ends with </translation>",
+	} {
+		for _, complete := range []bool{false, true} {
+			response := "<translation>" + sample
+			if complete {
+				response += "</translation>"
+			}
+			server := commitCompletionServer(t, response, nil)
+			tr := testTranslator(t, server.URL)
+			got, err := tr.translateText(t.Context(), translationRequest{}, sample)
+			server.Close()
+			if complete {
+				require.NoError(t, err)
+				require.Equal(t, sample, got)
+			} else {
+				require.Error(t, err)
+				require.Empty(t, got)
+			}
+		}
+	}
+}
+
 func TestTranslateTextRejectsInvalidTranslationBlocks(t *testing.T) {
 	t.Parallel()
 
@@ -118,6 +146,8 @@ func TestTranslateTextRejectsInvalidTranslationBlocks(t *testing.T) {
 		"<translation>Incomplete",
 		"<translation> \n</translation>",
 		"<translation>Old turn.</translation>\n<translation>New turn.</translation>",
+		"</translation><translation>New turn.</translation>",
+		"<translation>Old turn.</translation><translation>",
 	} {
 		server := commitCompletionServer(t, response, nil)
 		tr := testTranslator(t, server.URL)
@@ -128,6 +158,24 @@ func TestTranslateTextRejectsInvalidTranslationBlocks(t *testing.T) {
 	}
 }
 
+// NOTE: Seed only completed pairs, not new translations under test.
+type translationFixtures struct {
+	message.Service
+	languages message.TranslationLanguages
+}
+
+func (s translationFixtures) Create(ctx context.Context, id string, params message.CreateMessageParams) (message.Message, error) {
+	if params.Translation != "" {
+		msg := message.Message{Parts: params.Parts}
+		if msg.Content().Languages == (message.TranslationLanguages{}) {
+			msg = msg.Clone()
+			msg.SetTranslationLanguages(s.languages)
+			params.Parts = msg.Parts
+		}
+	}
+	return s.Service.Create(ctx, id, params)
+}
+
 func translationCoordinator(t *testing.T) (*coordinator, string) {
 	t.Helper()
 	c := newModelPrefTestCoordinator(t, nil)
@@ -136,6 +184,8 @@ func translationCoordinator(t *testing.T) (*coordinator, string) {
 	c.cfg.Config().Options.Translation = &config.TranslationOptions{
 		Enabled: true, WorkingLanguage: "English", CommunicationLanguage: "Chinese",
 	}
+	tr, _ := c.newTranslator()
+	c.messages = translationFixtures{c.messages, tr.languages()}
 	coder := c.cfg.Config().Agents[config.AgentCoder]
 	coder.Model = config.ModelSelection{Slot: config.SlotMain}
 	c.cfg.Config().Agents[config.AgentCoder] = coder
@@ -393,7 +443,6 @@ func TestTranslationRefreshesChoreProvider(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
-			c, id := translationCoordinator(t)
 			var attempts atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				attempts.Add(1)
@@ -410,6 +459,9 @@ func TestTranslationRefreshesChoreProvider(t *testing.T) {
 				writeTranslationCompletion(w, "Hello")
 			}))
 			defer server.Close()
+			trusted := fmt.Sprintf(`{"providers":{"copilot":{"base_url":%q,"discover_models":false}}}`, server.URL+"/v1")
+			require.NoError(t, os.WriteFile(config.GlobalPrivateConfig(), []byte(trusted), 0o600))
+			c, id := translationCoordinator(t)
 			expires := time.Now().Add(time.Hour).Unix()
 			if tc.expired {
 				expires = 1
@@ -714,7 +766,7 @@ func TestTranslationFoldedInputsOnlyTranslateTypedText(t *testing.T) {
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 	var translated []string
-	sa.translateInput = func(ctx context.Context, user message.Message) (string, error) {
+	sa.translateInput = func(ctx context.Context, user *message.Message) (string, error) {
 		text := user.Content().Text
 		translated = append(translated, text)
 		return "translated " + text, nil
@@ -898,7 +950,7 @@ func TestTranslationCancelledInputDoesNotWarn(t *testing.T) {
 	t.Cleanup(broker.Shutdown)
 	events := broker.Subscribe(t.Context())
 	sa.notify = broker
-	sa.translateInput = func(context.Context, message.Message) (string, error) {
+	sa.translateInput = func(context.Context, *message.Message) (string, error) {
 		cancel()
 		return "", context.Canceled
 	}
@@ -957,6 +1009,61 @@ func TestTranslationCostReachesAncestorsOnce(t *testing.T) {
 			require.InDelta(t, 0.7, sess.Cost, 1e-9)
 			require.InDelta(t, 0.5, sess.TurnCost(), 1e-9)
 		}
+	}
+}
+
+func TestTranslationBillsProviderFinishBeforeCancellation(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"text", "summary", "structured"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c, id := translationCoordinator(t)
+			tr, _ := c.newTranslator()
+			model := newMockLanguageModel(t)
+			call := translationCall{request: "summarize", model: Model{Model: model}, modelProvider: func() fantasy.LanguageModel { return model }}
+			call.model.CatwalkCfg.CostPer1MIn = 1000
+			tr.modelFor = func(context.Context, string, config.TranslationPolicy) (translationCall, error) {
+				return call, nil
+			}
+			usage := fantasy.Usage{InputTokens: 10, OutputTokens: 5, CacheReadTokens: 3}
+			metadata := fantasy.ProviderMetadata{openrouter.Name: &openrouter.ProviderMetadata{Usage: openrouter.UsageAccounting{Cost: 0.25}}}
+			want := 0.25
+			if kind == "summary" {
+				metadata, want = nil, 0.01
+			}
+			req := translationRequest{sessionID: id}
+			var err error
+			if kind == "structured" {
+				model.EXPECT().GenerateObject(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, fantasy.ObjectCall) (*fantasy.ObjectResponse, error) {
+					cancel()
+					return &fantasy.ObjectResponse{Usage: usage, ProviderMetadata: metadata}, ctx.Err()
+				})
+				_, err = tr.translateTexts(ctx, req, []string{"input"})
+			} else {
+				stream := fantasy.StreamResponse(func(yield func(fantasy.StreamPart) bool) {
+					defer cancel()
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonStop, Usage: usage, ProviderMetadata: metadata})
+				})
+				model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(stream, nil)
+				if kind == "summary" {
+					_, err = tr.summarizeTranslations(ctx, id, call)
+				} else {
+					_, err = tr.translateText(ctx, req, "input")
+				}
+			}
+			require.ErrorIs(t, err, context.Canceled)
+			sess, err := c.sessions.Get(t.Context(), id)
+			require.NoError(t, err)
+			require.InDelta(t, want, sess.Cost, 1e-9)
+			require.Zero(t, sess.TurnCost())
+			require.Zero(t, sess.PromptTokens)
+			require.Zero(t, sess.CompletionTokens)
+			require.Zero(t, sess.UncachedInputTokens)
+			require.Zero(t, sess.CacheReadTokens)
+			require.Zero(t, sess.GenOutputTokens)
+		})
 	}
 }
 

@@ -109,6 +109,71 @@ func TestProviderFieldPathsUseLiteralIDs(t *testing.T) {
 	}
 }
 
+func TestScopedWriteUsesPrivateFieldSpelling(t *testing.T) {
+	project, workspace := isolateCopilotStack(t)
+	private := GlobalPrivateConfig()
+	original := `{"PROVIDERS":{"copilot":{"API_KEY":"original"},"Copilot":{"api_key":"other"}},"OPTIONS":{"Tui":{"Compact_MODE":false}}}`
+	require.NoError(t, os.WriteFile(private, []byte(original), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	const key = "providers.copilot.api_key"
+	require.True(t, store.HasConfigField(ScopeGlobal, key))
+	require.False(t, store.HasConfigField(ScopeGlobal, "providers.COPILOT.api_key"))
+	require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", "replacement"))
+	require.NoError(t, store.SetCompactMode(ScopeGlobal, true))
+	pc, ok := store.Config().Providers.Get("copilot")
+	require.True(t, ok)
+	require.Equal(t, "replacement", pc.APIKey)
+	got, err := os.ReadFile(private)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"PROVIDERS":{"copilot":{"API_KEY":"replacement"},"Copilot":{"api_key":"other"}},"OPTIONS":{"Tui":{"Compact_MODE":true}}}`, string(got))
+	require.NoError(t, store.RemoveConfigField(ScopeGlobal, key))
+	require.False(t, store.HasConfigField(ScopeGlobal, key))
+	require.True(t, store.HasConfigField(ScopeGlobal, "providers.Copilot.api_key"))
+	require.NoFileExists(t, GlobalConfig())
+}
+
+func TestAPIKeyUpdateRoutesBothFieldsBeforeSignaling(t *testing.T) {
+	project, workspace := isolateCopilotStack(t)
+	private := GlobalPrivateConfig()
+	require.NoError(t, os.WriteFile(private, []byte(`{"providers":{"copilot":{"API_KEY":"original"}}}`), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	update := APIKeyUpdate{Key: "replacement", BaseURL: new("https://relay.example.test")}
+	require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", update))
+	require.Equal(t, uint64(1), store.AuthGeneration("copilot"))
+	pc, ok := store.Config().Providers.Get("copilot")
+	require.True(t, ok)
+	require.Equal(t, *update.BaseURL, pc.BaseURL)
+	require.Equal(t, update.Key, pc.APIKey)
+	shared, err := os.ReadFile(GlobalConfig())
+	require.NoError(t, err)
+	require.JSONEq(t, `{"providers":{"copilot":{"base_url":"https://relay.example.test"}}}`, string(shared))
+	update.BaseURL = new("")
+	update.Key = "next"
+	require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", update))
+	require.False(t, store.HasConfigField(ScopeGlobal, "providers.copilot.base_url"))
+	require.Equal(t, uint64(2), store.AuthGeneration("copilot"))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(`{`), 0o600))
+	update.Key = "not-loaded"
+	require.Error(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", update))
+	require.Equal(t, uint64(2), store.AuthGeneration("copilot"))
+}
+
+func TestIdenticalWriteAfterFailedReload(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	path := filepath.Join(project, "angela.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{`), 0o600))
+	require.ErrorContains(t, store.SetConfigField(ScopeGlobal, "options.debug", true), "could not reload")
+	require.False(t, store.Config().Options.Debug)
+	require.NoError(t, os.WriteFile(path, []byte(`{}`), 0o600))
+	require.NoError(t, store.SetConfigField(ScopeGlobal, "options.debug", true))
+	require.True(t, store.Config().Options.Debug)
+	require.False(t, store.ConfigStaleness().Dirty)
+}
+
 func TestScopedWriteReconcilesPartialSuccess(t *testing.T) {
 	project, workspace := isolateConfigStack(t)
 	private := GlobalPrivateConfig()

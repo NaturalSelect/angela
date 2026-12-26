@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -511,7 +512,13 @@ func TestAppWorkspace_ImportCopilot_NothingOnDisk(t *testing.T) {
 	fx, _ := newAWFixtureWithStore(t)
 
 	require.NoError(t, fx.ws.EnsureOAuthProtection())
-	imported, err := fx.ws.ImportCopilot()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	imported, err := fx.ws.ImportCopilot(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	require.False(t, imported)
+
+	imported, err = fx.ws.ImportCopilot(t.Context())
 	require.NoError(t, err)
 	require.False(t, imported)
 }

@@ -2,6 +2,7 @@ package mcpoauth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -185,11 +186,11 @@ func TestHandler_FreshAuthorize(t *testing.T) {
 		mu    sync.Mutex
 		saved *oauth.Token
 	)
-	h, err := NewHandler("test", mcpURL, nil, nil, Persistence{Save: func(tok *oauth.Token) error {
+	h, err := NewHandler(t.Context(), "test", mcpURL, nil, nil, Persistence{Update: func(_ context.Context, _, tok *oauth.Token) (*oauth.Token, error) {
 		mu.Lock()
 		saved = tok
 		mu.Unlock()
-		return nil
+		return tok, nil
 	}}, true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
@@ -227,9 +228,9 @@ func TestHandler_PreregisteredClientSkipsDCR(t *testing.T) {
 
 	preregistered := &oauth.OAuthClient{ClientID: "configured-client"}
 	var saved *oauth.Token
-	h, err := NewHandler("test", mcpURL, nil, preregistered, Persistence{Save: func(tok *oauth.Token) error {
+	h, err := NewHandler(t.Context(), "test", mcpURL, nil, preregistered, Persistence{Update: func(_ context.Context, _, tok *oauth.Token) (*oauth.Token, error) {
 		saved = tok
-		return nil
+		return tok, nil
 	}}, true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
@@ -262,7 +263,7 @@ func TestHandler_RestoreSkipsBrowser(t *testing.T) {
 		},
 	}
 
-	h, err := NewHandler("test", mcpURL, saved, nil, Persistence{
+	h, err := NewHandler(t.Context(), "test", mcpURL, saved, nil, Persistence{
 		EnsureProtection: func() error {
 			t.Fatal("reading a valid token must not require a writable credential store")
 			return nil
@@ -308,11 +309,11 @@ func TestHandler_RefreshPersists(t *testing.T) {
 		mu    sync.Mutex
 		saver *oauth.Token
 	)
-	h, err := NewHandler("test", mcpURL, saved, nil, Persistence{Save: func(tok *oauth.Token) error {
+	h, err := NewHandler(t.Context(), "test", mcpURL, saved, nil, Persistence{Update: func(_ context.Context, _, tok *oauth.Token) (*oauth.Token, error) {
 		mu.Lock()
 		saver = tok
 		mu.Unlock()
-		return nil
+		return tok, nil
 	}}, false, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
@@ -348,7 +349,7 @@ func TestHandler_AuthorizationPersistenceFailures(t *testing.T) {
 			base, endpoint := newFakeAS(t, fakeASOpts{clientID: "dynamic", accessToken: "fresh", exchanges: &exchanges})
 			failure := errors.New("private credential at " + base)
 			var checks, saves int
-			h, err := NewHandler("test", endpoint, nil, nil, Persistence{
+			h, err := NewHandler(t.Context(), "test", endpoint, nil, nil, Persistence{
 				EnsureProtection: func() error {
 					checks++
 					if tt.failProtection {
@@ -356,9 +357,9 @@ func TestHandler_AuthorizationPersistenceFailures(t *testing.T) {
 					}
 					return nil
 				},
-				Save: func(*oauth.Token) error {
+				Update: func(context.Context, *oauth.Token, *oauth.Token) (*oauth.Token, error) {
 					saves++
-					return failure
+					return nil, failure
 				},
 			}, true, 0)
 			require.NoError(t, err)
@@ -390,7 +391,7 @@ func TestHandler_RefreshAfterAuthorizationRechecksProtection(t *testing.T) {
 		tokenExpiresIn: 1, exchanges: &exchanges,
 	})
 	checks := 0
-	h, err := NewHandler("test", endpoint, nil, nil, Persistence{
+	h, err := NewHandler(t.Context(), "test", endpoint, nil, nil, Persistence{
 		EnsureProtection: func() error {
 			checks++
 			if checks > 1 {
@@ -420,12 +421,12 @@ func TestHandler_RestoredRefreshPersistenceFailures(t *testing.T) {
 	failure := errors.New("private credential at " + base)
 	protectionErr, saveErr := failure, failure
 	var saves int
-	h, err := NewHandler("test", endpoint, saved, nil, Persistence{
+	h, err := NewHandler(t.Context(), "test", endpoint, saved, nil, Persistence{
 		EnsureProtection: func() error { return protectionErr },
-		Save: func(tok *oauth.Token) error {
+		Update: func(_ context.Context, _, tok *oauth.Token) (*oauth.Token, error) {
 			saves++
 			require.Equal(t, "rotated", tok.RefreshToken)
-			return saveErr
+			return tok, saveErr
 		},
 	}, false, 0)
 	require.NoError(t, err)
@@ -455,6 +456,41 @@ func TestHandler_RestoredRefreshPersistenceFailures(t *testing.T) {
 	require.Equal(t, int32(1), exchanges.Load(), "retry the save without another exchange")
 }
 
+func TestHandler_RefreshAdoptsConcurrentLogin(t *testing.T) {
+	t.Parallel()
+	base, endpoint := newFakeAS(t, fakeASOpts{refreshedToken: "superseded"})
+	saved := &oauth.Token{
+		AccessToken: "old", RefreshToken: "grant",
+		Client: &oauth.OAuthClient{ClientID: "dynamic", TokenURL: base + "/token"},
+	}
+	login := &oauth.Token{AccessToken: "new-login", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	h, err := NewHandler(t.Context(), "test", endpoint, saved, nil, Persistence{
+		Update: func(_ context.Context, previous, next *oauth.Token) (*oauth.Token, error) {
+			require.Equal(t, saved, previous)
+			require.Equal(t, "superseded", next.AccessToken)
+			return login, nil
+		},
+	}, false, 0)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+	ts, err := h.TokenSource(t.Context())
+	require.NoError(t, err)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint, nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer old")
+	rejected := h.Authorize(t.Context(), req, &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody})
+	require.ErrorIs(t, rejected, ErrInteractiveAuthRequired)
+	for range 2 {
+		tok, err := ts.Token()
+		require.NoError(t, err)
+		require.Equal(t, login.AccessToken, tok.AccessToken)
+	}
+	require.Equal(t, login.AccessToken, h.Token().AccessToken)
+	require.ErrorIs(t, h.ClearToken(SafeError(fmt.Errorf("list failed: %w", rejected))), ErrTokenReplaced)
+	err = h.Authorize(t.Context(), req, &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody})
+	require.ErrorIs(t, err, ErrTokenReplaced)
+}
+
 func TestHandler_RejectsMismatchedSavedRegistration(t *testing.T) {
 	t.Parallel()
 	base, endpoint := newFakeAS(t, fakeASOpts{})
@@ -463,7 +499,7 @@ func TestHandler_RejectsMismatchedSavedRegistration(t *testing.T) {
 		Client: &oauth.OAuthClient{ClientID: "old-client", TokenURL: base + "/token"},
 	}
 	client := &oauth.OAuthClient{ClientID: "new-client"}
-	h, err := NewHandler("test", endpoint, saved, client, Persistence{}, true, 0)
+	h, err := NewHandler(t.Context(), "test", endpoint, saved, client, Persistence{}, true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	ts, err := h.TokenSource(t.Context())
@@ -484,7 +520,7 @@ func TestHandler_RefreshErrorsDoNotExposeCredentials(t *testing.T) {
 		AccessToken: "expired", RefreshToken: "refresh",
 		Client: &oauth.OAuthClient{ClientID: "registered", TokenURL: srv.URL + "/token?private=1"},
 	}
-	h, err := NewHandler("test", srv.URL, saved, nil, Persistence{}, false, 0)
+	h, err := NewHandler(t.Context(), "test", srv.URL, saved, nil, Persistence{}, false, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	ts, err := h.TokenSource(t.Context())
@@ -500,7 +536,7 @@ func TestHandler_RefreshErrorsDoNotExposeCredentials(t *testing.T) {
 
 func TestHasRefreshableToken(t *testing.T) {
 	t.Parallel()
-	full := &oauth.Token{AccessToken: "a", Client: &oauth.OAuthClient{TokenURL: "https://x/token"}}
+	full := &oauth.Token{AccessToken: "a", RefreshToken: "grant", Client: &oauth.OAuthClient{TokenURL: "https://x/token"}}
 	tests := []struct {
 		name string
 		tok  *oauth.Token
@@ -510,6 +546,7 @@ func TestHasRefreshableToken(t *testing.T) {
 		{"no access token", &oauth.Token{Client: &oauth.OAuthClient{TokenURL: "x"}}, false},
 		{"no client", &oauth.Token{AccessToken: "a"}, false},
 		{"no token url", &oauth.Token{AccessToken: "a", Client: &oauth.OAuthClient{}}, false},
+		{"no refresh token", &oauth.Token{AccessToken: "a", Client: full.Client}, false},
 		{"complete", full, true},
 	}
 	for _, tt := range tests {
@@ -520,48 +557,37 @@ func TestHasRefreshableToken(t *testing.T) {
 	}
 }
 
-// NOTE: A static source lets tests simulate a refresh without HTTP.
-type staticSource struct{ tok *oauth2.Token }
-
-func (s staticSource) Token() (*oauth2.Token, error) { return s.tok, nil }
-
-func TestSavingTokenSource_FiresOnRefreshOnly(t *testing.T) {
+func TestHandler_AccessOnlyToken(t *testing.T) {
 	t.Parallel()
+	for _, client := range []*oauth.OAuthClient{nil, {ClientID: "registered", TokenURL: "https://example.test/token"}} {
+		saved := &oauth.Token{AccessToken: "cached", ExpiresAt: time.Now().Add(5 * time.Second).Unix(), Client: client}
+		require.True(t, CanRestore(saved, ""))
+		require.False(t, CanRestore(saved, "another"))
+		h, err := NewHandler(t.Context(), "test", "https://example.test/mcp", saved, nil, Persistence{
+			EnsureProtection: func() error { return errors.New("must not refresh") },
+		}, false, 0)
+		require.NoError(t, err)
+		t.Cleanup(h.Close)
+		ts, err := h.TokenSource(t.Context())
+		require.NoError(t, err)
+		tok, err := ts.Token()
+		require.NoError(t, err)
+		require.Equal(t, "cached", tok.AccessToken)
 
-	tok := &oauth2.Token{AccessToken: "same"}
-	var calls int
-	save := func(*oauth2.Config, *oauth2.Token) error {
-		calls++
-		return nil
+		expired := *saved
+		expired.ExpiresAt = time.Now().Add(-time.Second).Unix()
+		require.False(t, CanRestore(&expired, ""))
+		cfg, old := h.restore(&expired)
+		_, err = h.tokenSource(&expired, cfg, old).Token()
+		require.ErrorIs(t, err, ErrInteractiveAuthRequired)
 	}
-	ts := NewSavingTokenSource(staticSource{tok}, nil, tok, nil, save)
-
-	_, err := ts.Token()
-	require.NoError(t, err)
-	_, err = ts.Token()
-	require.NoError(t, err)
-	require.Zero(t, calls, "unchanged token must not trigger the saver")
-
-	changing := &oauth2.Token{AccessToken: "new"}
-	expired := &oauth2.Token{AccessToken: tok.AccessToken, Expiry: time.Now().Add(-time.Hour)}
-	ts2 := NewSavingTokenSource(staticSource{changing}, nil, expired, nil, save)
-	_, err = ts2.Token()
-	require.NoError(t, err)
-	require.Equal(t, 1, calls, "changed token must trigger the saver once")
-}
-
-func TestSavingTokenSource_NilInputs(t *testing.T) {
-	t.Parallel()
-	require.Nil(t, NewSavingTokenSource(nil, nil, nil, nil, nil))
-	src := staticSource{&oauth2.Token{AccessToken: "x"}}
-	require.Equal(t, oauth2.TokenSource(src), NewSavingTokenSource(src, nil, nil, nil, nil))
 }
 
 // TestHandler_AuthorizeError proves an OAuth error in the callback surfaces
 // as an authorization failure rather than a captured token.
 func TestHandler_AuthorizeError(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
-	h, err := NewHandler("test", mcpURL, nil, nil, Persistence{}, true, 0)
+	h, err := NewHandler(t.Context(), "test", mcpURL, nil, nil, Persistence{}, true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -593,7 +619,7 @@ func TestHandler_AuthorizeError(t *testing.T) {
 // ErrInteractiveAuthRequired so the caller can surface a needs-auth state.
 func TestHandler_BackgroundAuthorizeRefused(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
-	h, err := NewHandler("test", mcpURL, nil, nil, Persistence{}, false, 0)
+	h, err := NewHandler(t.Context(), "test", mcpURL, nil, nil, Persistence{}, false, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = func(string) error {
@@ -603,6 +629,12 @@ func TestHandler_BackgroundAuthorizeRefused(t *testing.T) {
 
 	err = authorizeWith401(t, h, base, mcpURL)
 	require.ErrorIs(t, err, ErrInteractiveAuthRequired)
+	resp := &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header), Body: http.NoBody}
+	require.ErrorIs(t, h.Authorize(t.Context(), nil, resp), errForbidden)
+	resp.Header.Set("WWW-Authenticate", `Bearer error_description="insufficient_scope"`)
+	require.ErrorIs(t, h.Authorize(t.Context(), nil, resp), errForbidden)
+	resp.Header.Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
+	require.ErrorIs(t, h.Authorize(t.Context(), nil, resp), ErrInteractiveAuthRequired)
 }
 
 // TestHandler_BrowserSuppressed proves SetBrowserSuppress prevents the
@@ -611,7 +643,7 @@ func TestHandler_BackgroundAuthorizeRefused(t *testing.T) {
 // returned restore function re-enables the browser.
 func TestHandler_BrowserSuppressed(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
-	h, err := NewHandler("test", mcpURL, nil, nil, Persistence{}, true, 0)
+	h, err := NewHandler(t.Context(), "test", mcpURL, nil, nil, Persistence{}, true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -866,7 +898,7 @@ func TestHandler_PassesIssuerThrough(t *testing.T) {
 		accessToken:  "a",
 		issSupported: true,
 	})
-	h, err := NewHandler("test", mcpURL, nil, nil, Persistence{}, true, 0)
+	h, err := NewHandler(t.Context(), "test", mcpURL, nil, nil, Persistence{}, true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -892,7 +924,7 @@ func TestHandler_RejectsWrongIssuer(t *testing.T) {
 		accessToken:  "a",
 		issSupported: true,
 	})
-	h, err := NewHandler("test", mcpURL, nil, nil, Persistence{}, true, 0)
+	h, err := NewHandler(t.Context(), "test", mcpURL, nil, nil, Persistence{}, true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -947,7 +979,7 @@ func TestConnect_OneLoginOpensOneTab(t *testing.T) {
 	})
 	endpoint := newFakeMCP(t, authServer)
 
-	h, err := NewHandler("test", endpoint, nil, nil, Persistence{}, true, 0)
+	h, err := NewHandler(t.Context(), "test", endpoint, nil, nil, Persistence{}, true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 

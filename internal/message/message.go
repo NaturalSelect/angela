@@ -331,16 +331,23 @@ func (s *service) insert(ctx context.Context, sessionID string, params CreateMes
 			return Message{}, err
 		}
 	}
+	var languages TranslationLanguages
+	if params.Translation != "" {
+		msg := Message{Parts: params.Parts}
+		languages = msg.Content().Languages
+	}
 	dbMessage, err := q.CreateMessage(ctx, db.CreateMessageParams{
-		ID:               uuid.New().String(),
-		SessionID:        sessionID,
-		Role:             string(params.Role),
-		Parts:            string(partsJSON),
-		Translation:      sql.NullString{String: params.Translation, Valid: params.Translation != ""},
-		Model:            sql.NullString{String: string(params.Model), Valid: true},
-		Provider:         sql.NullString{String: params.Provider, Valid: params.Provider != ""},
-		Agent:            sql.NullString{String: params.Agent, Valid: params.Agent != ""},
-		IsSummaryMessage: isSummary,
+		ID:                       uuid.New().String(),
+		SessionID:                sessionID,
+		Role:                     string(params.Role),
+		Parts:                    string(partsJSON),
+		Translation:              sql.NullString{String: params.Translation, Valid: params.Translation != ""},
+		TranslationWorking:       languages.Working,
+		TranslationCommunication: languages.Communication,
+		Model:                    sql.NullString{String: string(params.Model), Valid: true},
+		Provider:                 sql.NullString{String: params.Provider, Valid: params.Provider != ""},
+		Agent:                    sql.NullString{String: params.Agent, Valid: params.Agent != ""},
+		IsSummaryMessage:         isSummary,
 	})
 	if err != nil {
 		// NOTE: A message's only foreign key is its session.
@@ -374,15 +381,17 @@ func (s *service) ForkSession(ctx context.Context, srcSessionID, dstSessionID, s
 		// decode/encode round trip would be a chance to lose something.
 		newID := uuid.New().String()
 		_, err := s.q.CreateMessage(ctx, db.CreateMessageParams{
-			ID:               newID,
-			SessionID:        dstSessionID,
-			Role:             row.Role,
-			Parts:            row.Parts,
-			Translation:      row.Translation,
-			Model:            row.Model,
-			Provider:         row.Provider,
-			Agent:            row.Agent,
-			IsSummaryMessage: row.IsSummaryMessage,
+			ID:                       newID,
+			SessionID:                dstSessionID,
+			Role:                     row.Role,
+			Parts:                    row.Parts,
+			Translation:              row.Translation,
+			TranslationWorking:       row.TranslationWorking,
+			TranslationCommunication: row.TranslationCommunication,
+			Model:                    row.Model,
+			Provider:                 row.Provider,
+			Agent:                    row.Agent,
+			IsSummaryMessage:         row.IsSummaryMessage,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("copying message %d of %d into %s: %w", i+1, cut-since, dstSessionID, err)
@@ -495,9 +504,15 @@ func (s *service) SetTranslation(ctx context.Context, id, translation string) er
 	}
 
 	var msg Message
+	var languages TranslationLanguages
+	if translation != "" {
+		languages = TranslationLanguagesFromContext(ctx)
+	}
 	row, err := s.q.SetMessageTranslation(ctx, db.SetMessageTranslationParams{
-		ID:          id,
-		Translation: sql.NullString{String: translation, Valid: translation != ""},
+		ID:                       id,
+		Translation:              sql.NullString{String: translation, Valid: translation != ""},
+		TranslationWorking:       languages.Working,
+		TranslationCommunication: languages.Communication,
 	})
 	if err == nil {
 		msg, err = s.fromDBItem(row)
@@ -513,6 +528,7 @@ func (s *service) SetTranslation(ctx context.Context, id, translation string) er
 		// Merge into any delta that arrived while SQL was in flight.
 		if p.dirty {
 			p.latest.Translation = translation
+			p.latest.SetTranslationLanguages(languages)
 		}
 	} else if !p.dirty && !p.hasFlushed && s.pending[id] == p {
 		delete(s.pending, id)
@@ -675,11 +691,14 @@ func (s *service) write(ctx context.Context, msg *Message) error {
 		finishedAt.Valid = true
 	}
 	// NOTE: A late tool snapshot may predate the stored translation.
+	languages := msg.Content().Languages
 	translation, err := s.q.UpdateMessage(ctx, db.UpdateMessageParams{
-		ID:          msg.ID,
-		Parts:       string(parts),
-		Translation: sql.NullString{String: msg.Translation, Valid: msg.Translation != ""},
-		FinishedAt:  finishedAt,
+		ID:                       msg.ID,
+		Parts:                    string(parts),
+		Translation:              sql.NullString{String: msg.Translation, Valid: msg.Translation != ""},
+		TranslationWorking:       languages.Working,
+		TranslationCommunication: languages.Communication,
+		FinishedAt:               finishedAt,
 	})
 	if err != nil {
 		return err
@@ -815,7 +834,9 @@ func (m *Message) decodeTextPart(part string) error {
 }
 
 func (s *service) ListTranslationPage(ctx context.Context, sessionID, summaryID, beforeID string, limit int) ([]Message, error) {
+	languages := TranslationLanguagesFromContext(ctx)
 	rows, err := s.q.ListTranslationPage(ctx, db.ListTranslationPageParams{
+		WorkingLanguage: languages.Working, CommunicationLanguage: languages.Communication,
 		SessionID: sessionID, SummaryID: summaryID, BeforeID: beforeID, Lim: int64(limit),
 	})
 	if err != nil {
@@ -830,7 +851,9 @@ func (s *service) ListTranslationPage(ctx context.Context, sessionID, summaryID,
 }
 
 func (s *service) ListTranslationPrefix(ctx context.Context, sessionID, afterID, beforeID string, limit int) ([]Message, error) {
+	languages := TranslationLanguagesFromContext(ctx)
 	rows, err := s.q.ListTranslationPrefix(ctx, db.ListTranslationPrefixParams{
+		WorkingLanguage: languages.Working, CommunicationLanguage: languages.Communication,
 		SessionID: sessionID, AfterID: afterID, BeforeID: beforeID, Lim: int64(limit),
 	})
 	if err != nil {
@@ -1090,7 +1113,7 @@ func (s *service) fromDBItem(item db.Message) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-	return Message{
+	msg := Message{
 		ID:               item.ID,
 		SessionID:        item.SessionID,
 		Role:             MessageRole(item.Role),
@@ -1102,7 +1125,11 @@ func (s *service) fromDBItem(item db.Message) (Message, error) {
 		CreatedAt:        item.CreatedAt,
 		UpdatedAt:        item.UpdatedAt,
 		IsSummaryMessage: item.IsSummaryMessage != 0,
-	}, nil
+	}
+	if msg.Translation != "" {
+		msg.SetTranslationLanguages(TranslationLanguages{item.TranslationWorking, item.TranslationCommunication})
+	}
+	return msg, nil
 }
 
 type partType string

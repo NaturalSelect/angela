@@ -62,7 +62,7 @@ func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, providerID st
 		if newerOAuthToken(providerID, disk, entry) {
 			if !disk.IsExpired() {
 				slog.Info("Adopting token refreshed by another session", "provider", providerID)
-				return s.applyProviderOAuth(providerID, disk, false)
+				return s.applyProviderOAuth(ctx, providerID, disk, false)
 			}
 			// NOTE: An expired peer token may hold the only valid refresh token.
 			entry = disk
@@ -75,7 +75,7 @@ func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, providerID st
 		var token *oauth.Token
 		token, exchangeErr = s.exchange(ctx, providerID, entry.RefreshToken)
 		if exchangeErr == nil {
-			return s.applyProviderOAuth(providerID, token, true)
+			return s.applyProviderOAuth(ctx, providerID, token, true)
 		}
 	}
 	return fmt.Errorf("failed to refresh OAuth token for provider %s: %w", providerID, exchangeErr)
@@ -126,14 +126,20 @@ func (s *ConfigStore) exchange(ctx context.Context, providerID, refreshToken str
 }
 
 // NOTE: Only the provider lock spans the network exchange.
-func (s *ConfigStore) withRefreshLock(providerID string, fn func() error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), credentialWriteLockDeadline)
+func (s *ConfigStore) withRefreshLock(ctx context.Context, providerID string, fn func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	lockCtx, cancel := context.WithTimeout(ctx, credentialWriteLockDeadline)
 	defer cancel()
-	release, err := lock.File(ctx, s.refreshLockPath(providerID))
+	release, err := lock.File(lockCtx, s.refreshLockPath(providerID))
 	if err != nil {
 		return fmt.Errorf("acquire refresh lock for provider %s: %w", providerID, err)
 	}
 	defer release()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return fn()
 }
 
@@ -192,16 +198,16 @@ func (s *ConfigStore) hasCopilotKey() (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if gjson.GetBytes(data, "providers.copilot.api_key").Str != "" {
+		if gjson.GetBytes(data, configFieldPath(data, "providers.copilot.api_key")).Str != "" {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// NOTE: Only a missing editor token permits fallback to device login.
-func (s *ConfigStore) ImportCopilot() (bool, error) {
-	return s.importCopilot(context.Background(), false)
+// NOTE: Missing or rejected editor credentials allow device login.
+func (s *ConfigStore) ImportCopilot(ctx context.Context) (bool, error) {
+	return s.importCopilot(ctx, false)
 }
 
 // NOTE: Only explicit login may replace existing credentials.
@@ -212,7 +218,7 @@ func (s *ConfigStore) LoginCopilotFromDisk(ctx context.Context) (bool, error) {
 func (s *ConfigStore) importCopilot(ctx context.Context, explicit bool) (bool, error) {
 	id := string(catwalk.InferenceProviderCopilot)
 	var imported bool
-	err := s.withRefreshLock(id, func() error {
+	err := s.withRefreshLock(ctx, id, func() error {
 		if !explicit {
 			configured, err := s.hasCopilotKey()
 			if err != nil || configured {
@@ -223,8 +229,11 @@ func (s *ConfigStore) importCopilot(ctx context.Context, explicit bool) (bool, e
 		if err != nil {
 			return err
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if stored != nil && !explicit {
-			if err := s.applyProviderOAuth(id, stored, false); err != nil {
+			if err := s.applyProviderOAuth(ctx, id, stored, false); err != nil {
 				return err
 			}
 			imported = true
@@ -240,11 +249,22 @@ func (s *ConfigStore) importCopilot(ctx context.Context, explicit bool) (bool, e
 		if err := s.EnsureOAuthProtection(); err != nil {
 			return err
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		token, err := s.exchange(ctx, id, githubToken)
+		// NOTE: Dismissal can race a successful exchange.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
+			var rejected *oauth.TokenExchangeError
+			if errors.Is(err, copilot.ErrNotAvailable) || (errors.As(err, &rejected) && rejected.IsRefreshTokenRevoked()) {
+				return nil
+			}
 			return fmt.Errorf("import GitHub Copilot token: %w", err)
 		}
-		if err := s.loginProviderLocked(id, token); err != nil {
+		if err := s.loginProviderLocked(ctx, id, token); err != nil {
 			return err
 		}
 		imported = true

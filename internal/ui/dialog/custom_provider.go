@@ -92,7 +92,8 @@ type CustomProvider struct {
 	// any models from the endpoint. A custom provider with zero models
 	// does not survive a config reload, so a manual model id is the
 	// only way such an endpoint can be kept.
-	needsModel bool
+	needsModel       bool
+	savedConnections map[string]providerConnection
 
 	// message is shown in place of the state-driven title when set:
 	// a local validation failure, or the hint that asks for a model id.
@@ -127,6 +128,7 @@ func NewCustomProvider(com *common.Common, store ProviderConfigStore, isOnboardi
 	m.store = store
 	m.isOnboarding = isOnboarding
 	m.catalog = catalog
+	m.savedConnections = make(map[string]providerConnection)
 	m.frame = NewFrame(t, FrameSpec{MaxWidth: 60})
 
 	m.inputs = make([]textinput.Model, customProviderFieldCount)
@@ -282,6 +284,9 @@ func (m *CustomProvider) HandleMsg(msg tea.Msg) Action {
 			}
 		}
 	case tea.PasteMsg:
+		if !m.editing() {
+			return nil
+		}
 		var cmd tea.Cmd
 		m.inputs[m.focused], cmd = m.inputs[m.focused].Update(msg)
 		if cmd != nil {
@@ -303,10 +308,7 @@ func (m *CustomProvider) handleSubmit() Action {
 		}
 		m.message = ""
 		m.messageIsError = false
-		if m.needsModel {
-			// Already probed once to get here; re-probing the same
-			// endpoint over a field that did not change would just
-			// delay the retry.
+		if previous, ok := m.savedConnections[m.providerID()]; ok && previous == m.connection() {
 			return ActionChangeCustomProviderState{State: CustomProviderStateSaving}
 		}
 		return ActionChangeCustomProviderState{State: CustomProviderStateVerifying}
@@ -327,6 +329,7 @@ func (m *CustomProvider) handleSaved(msg customProviderSavedMsg) Action {
 		return ActionCmd{util.ReportError(msg.err)}
 	}
 	if msg.noModels {
+		m.savedConnections[m.providerID()] = m.connection()
 		retried := m.needsModel
 		m.needsModel = true
 		m.state = CustomProviderStateInitial
@@ -546,12 +549,13 @@ func (m *CustomProvider) ShortHelp() []key.Binding {
 func (m *CustomProvider) verifyConnection() tea.Msg {
 	start := time.Now()
 
+	connection := m.connection()
 	pc := config.ProviderConfig{
 		ID:      m.providerID(),
 		Name:    strings.TrimSpace(m.inputs[customProviderFieldName].Value()),
 		Type:    catwalk.TypeOpenAICompat,
-		BaseURL: strings.TrimSpace(m.inputs[customProviderFieldBaseURL].Value()),
-		APIKey:  m.inputs[customProviderFieldAPIKey].Value(),
+		BaseURL: connection.url,
+		APIKey:  connection.key,
 	}
 	err := pc.TestConnection(m.store.Resolver())
 
@@ -568,19 +572,33 @@ func (m *CustomProvider) verifyConnection() tea.Msg {
 	return ActionChangeCustomProviderState{CustomProviderStateError}
 }
 
+type providerConnection struct {
+	url string
+	key string
+}
+
+func (m *CustomProvider) connection() providerConnection {
+	return providerConnection{
+		url: strings.TrimSpace(m.inputs[customProviderFieldBaseURL].Value()),
+		key: m.inputs[customProviderFieldAPIKey].Value(),
+	}
+}
+
 // NOTE: Batch the fields so discovery sees the endpoint and key together.
 func (m *CustomProvider) save() tea.Msg {
 	start := time.Now()
 
 	id := m.providerID()
 	prefix := "providers." + config.EscapePathKey(id) + "."
+	connection := m.connection()
 	fields := map[string]any{
 		prefix + "name":     strings.TrimSpace(m.inputs[customProviderFieldName].Value()),
 		prefix + "type":     catwalk.TypeOpenAICompat,
-		prefix + "base_url": strings.TrimSpace(m.inputs[customProviderFieldBaseURL].Value()),
+		prefix + "base_url": connection.url,
 	}
-	if key := m.inputs[customProviderFieldAPIKey].Value(); key != "" {
-		fields[prefix+"api_key"] = key
+	// NOTE: Only clear a key this form previously saved.
+	if connection.key != "" || m.savedConnections[id].key != "" {
+		fields[prefix+"api_key"] = connection.key
 	}
 	if m.needsModel {
 		modelID := strings.TrimSpace(m.inputs[customProviderFieldModelID].Value())

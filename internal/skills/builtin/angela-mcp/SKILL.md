@@ -50,7 +50,7 @@ minimal edit, run `angela config validate`, report whether a restart is needed.
 | `disabled` | bool | Default `false`. Disables without removing the entry. |
 | `enabled_tools` | array | Allow-list of tool names from this server, as the server names them (no `MCP_<server>_` prefix). |
 | `disabled_tools` | array | Deny-list of tool names from this server, same naming. Applied after `enabled_tools`, so it wins on a conflict. |
-| `oauth` | bool | OAuth 2.1 flow. **http transport only.** Opens a browser; token is persisted automatically. `headers` are not sent on an http server with `oauth` enabled. |
+| `oauth` | bool | OAuth 2.1 for `http` and `sse`. Opens a browser and saves the token. The `http` transport omits configured `headers` when OAuth is enabled. |
 | `oauth_client_id` | string | Pre-registered client ID (e.g. for GitHub, Slack). Shell-expanded; `$(cmd)` only from system/global config. |
 | `oauth_client_secret` | string | Secret paired with `oauth_client_id`. Same expansion rules. |
 | `oauth_callback_port` | int | Pin the redirect port when the provider requires an exact-match callback URL. |
@@ -223,7 +223,7 @@ rules.
 
 ## OAuth Flow
 
-For HTTP servers that require OAuth 2.1:
+For HTTP or SSE servers that require OAuth 2.1:
 
 ```json
 {

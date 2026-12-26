@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 
 	"charm.land/catwalk/pkg/catwalk"
@@ -97,12 +98,12 @@ func (s *ConfigStore) loadTokenFromDisk(_ Scope, providerID string) (*oauth.Toke
 }
 
 // NOTE: Only additions need Git protection; logout must always work.
-func (s *ConfigStore) editOAuthStore(edit func(*oauthStoreFile) bool) error {
+func (s *ConfigStore) editOAuthStore(ctx context.Context, edit func(*oauthStoreFile) bool) error {
 	path, err := s.oauthStorePath()
 	if err != nil {
 		return err
 	}
-	unlock, err := s.lockPath(path)
+	unlock, err := s.lockPath(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -113,11 +114,14 @@ func (s *ConfigStore) editOAuthStore(edit func(*oauthStoreFile) bool) error {
 		return err
 	}
 	if !edit(store) {
-		return nil
+		return ctx.Err()
 	}
 	data, err := json.MarshalIndent(store, "", "  ")
 	if err != nil {
 		return errors.New("cannot encode OAuth credentials")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return fsext.WriteFileAtomic(path, append(data, '\n'), 0o600)
 }
@@ -140,44 +144,65 @@ func (s *ConfigStore) LoadMCPOAuth(name string, binding oauth.MCPBinding) (*oaut
 }
 
 func (s *ConfigStore) SaveMCPOAuth(name string, binding oauth.MCPBinding, token *oauth.Token) error {
-	if token == nil || token.AccessToken == "" {
-		return errors.New("missing MCP access token")
-	}
-	if err := s.EnsureOAuthProtection(); err != nil {
-		return err
-	}
-	return s.editOAuthStore(func(store *oauthStoreFile) bool {
-		records := store.MCP[name]
-		for i := range records {
-			if records[i].Binding == binding {
-				records[i].Token = token
-				return true
-			}
-		}
-		store.MCP[name] = append(records, mcpOAuthRecord{Binding: binding, Token: token})
-		return true
-	})
+	_, err := s.UpdateMCPOAuth(context.Background(), name, binding, nil, token)
+	return err
 }
 
 func (s *ConfigStore) DeleteMCPOAuth(name string, binding oauth.MCPBinding) error {
-	return s.editOAuthStore(func(store *oauthStoreFile) bool {
+	previous, err := s.LoadMCPOAuth(name, binding)
+	if err != nil || previous == nil {
+		return err
+	}
+	_, err = s.UpdateMCPOAuth(context.Background(), name, binding, previous, nil)
+	return err
+}
+
+// NOTE: Only an explicit login can replace another instance's credential.
+// Refresh and rejection must still match the full stored registration.
+func (s *ConfigStore) UpdateMCPOAuth(ctx context.Context, name string, binding oauth.MCPBinding, previous, next *oauth.Token) (*oauth.Token, error) {
+	if next == nil && previous == nil || next != nil && next.AccessToken == "" {
+		return nil, errors.New("missing MCP access token")
+	}
+	if next != nil {
+		if err := s.EnsureOAuthProtection(); err != nil {
+			return nil, err
+		}
+	}
+	var current *oauth.Token
+	err := s.editOAuthStore(ctx, func(store *oauthStoreFile) bool {
 		records := store.MCP[name]
 		for i, record := range records {
 			if record.Binding != binding {
 				continue
 			}
-			if len(records) == 1 {
+			if previous != nil && !reflect.DeepEqual(previous, record.Token) {
+				current = record.Token
+				return false
+			}
+			current = next
+			if next != nil {
+				records[i].Token = next
+			} else if len(records) == 1 {
 				delete(store.MCP, name)
 			} else {
 				store.MCP[name] = slices.Delete(records, i, i+1)
 			}
 			return true
 		}
-		return false
+		if previous != nil {
+			return false
+		}
+		current = next
+		store.MCP[name] = append(records, mcpOAuthRecord{Binding: binding, Token: next})
+		return true
 	})
+	if err != nil {
+		return nil, err
+	}
+	return current, nil
 }
 
-// NOTE: cloneForWrite shares Providers, so copy the latest table under writeMu.
+// NOTE: Copy the shared provider table while holding writeMu.
 func (s *ConfigStore) providerForWriteLocked(id string) (*Config, ProviderConfig, error) {
 	current := s.Config()
 	if current == nil {
@@ -192,32 +217,54 @@ func (s *ConfigStore) providerForWriteLocked(id string) (*Config, ProviderConfig
 		providers = make(map[string]ProviderConfig)
 	}
 	cfg.Providers = csync.NewMapFrom(providers)
-	if provider, ok := cfg.Providers.Get(id); ok {
-		return cfg, provider, nil
-	}
-	for _, p := range s.knownProviders {
-		if string(p.ID) == id {
-			return cfg, ProviderConfig{
-				ID:           id,
-				Name:         p.Name,
-				BaseURL:      p.APIEndpoint,
-				Type:         p.Type,
-				ExtraHeaders: maps.Clone(p.DefaultHeaders),
-				ExtraParams:  make(map[string]string),
-				Models:       wrapCatwalkModels(p.Models, nil),
-			}, nil
+	provider, ok := cfg.Providers.Get(id)
+	if !ok {
+		i := slices.IndexFunc(s.knownProviders, func(p catwalk.Provider) bool { return string(p.ID) == id })
+		if i < 0 || cfg.Options != nil && cfg.Options.DisableDefaultProviders {
+			return nil, ProviderConfig{}, fmt.Errorf("provider with ID %s not found in known providers", id)
+		}
+		p := s.knownProviders[i]
+		provider = ProviderConfig{
+			ID:           id,
+			Name:         p.Name,
+			BaseURL:      p.APIEndpoint,
+			Type:         p.Type,
+			ExtraHeaders: maps.Clone(p.DefaultHeaders),
+			ExtraParams:  make(map[string]string),
+			Models:       wrapCatwalkModels(p.Models, nil),
 		}
 	}
-	return nil, ProviderConfig{}, fmt.Errorf("provider with ID %s not found in known providers", id)
+	if id == string(catwalk.InferenceProviderCopilot) {
+		if provider.Disable {
+			return nil, ProviderConfig{}, errors.New("the Copilot provider is disabled")
+		}
+		if err := cfg.setupCopilotOAuth(&provider, s.knownProviders, s.baseEnv); err != nil {
+			return nil, ProviderConfig{}, err
+		}
+	}
+	return cfg, provider, nil
+}
+
+func (s *ConfigStore) CopilotLoginStatus() (loggedIn bool, err error) {
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
+	_, provider, err := s.providerForWriteLocked(string(catwalk.InferenceProviderCopilot))
+	if err != nil {
+		return false, fmt.Errorf("GitHub Copilot provider is unavailable; check options.disable_default_providers and the global Copilot base URL: %w", err)
+	}
+	return provider.OAuthToken != nil, nil
 }
 
 // NOTE: Adopting a peer's saved token needs neither a write nor a Git guard.
-func (s *ConfigStore) applyProviderOAuth(id string, token *oauth.Token, persist bool) error {
+func (s *ConfigStore) applyProviderOAuth(ctx context.Context, id string, token *oauth.Token, persist bool) error {
 	if token == nil || token.AccessToken == "" {
 		return errors.New("missing provider access token")
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	cfg, provider, err := s.providerForWriteLocked(id)
 	if err != nil {
 		return err
@@ -226,18 +273,11 @@ func (s *ConfigStore) applyProviderOAuth(id string, token *oauth.Token, persist 
 	provider.OAuthToken = clonePtr(token)
 	provider.OAuthToken.Client = clonePtr(token.Client)
 	provider.APIKey = token.AccessToken
-	if id == string(catwalk.InferenceProviderCopilot) {
-		provider.ExtraHeaders = maps.Clone(provider.ExtraHeaders)
-		if provider.ExtraHeaders == nil {
-			provider.ExtraHeaders = make(map[string]string)
-		}
-		provider.SetupGitHubCopilot()
-	}
 	if persist {
 		if err := s.EnsureOAuthProtection(); err != nil {
 			return err
 		}
-		if err := s.editOAuthStore(func(store *oauthStoreFile) bool {
+		if err := s.editOAuthStore(ctx, func(store *oauthStoreFile) bool {
 			store.Providers[id] = provider.OAuthToken
 			return true
 		}); err != nil {
@@ -249,8 +289,8 @@ func (s *ConfigStore) applyProviderOAuth(id string, token *oauth.Token, persist 
 	return nil
 }
 
-func (s *ConfigStore) loginProviderLocked(providerID string, token *oauth.Token) error {
-	if err := s.applyProviderOAuth(providerID, token, true); err != nil {
+func (s *ConfigStore) loginProviderLocked(ctx context.Context, providerID string, token *oauth.Token) error {
+	if err := s.applyProviderOAuth(ctx, providerID, token, true); err != nil {
 		return err
 	}
 	s.SignalAuthComplete(providerID)
@@ -259,10 +299,11 @@ func (s *ConfigStore) loginProviderLocked(providerID string, token *oauth.Token)
 
 // NOTE: Reload restores any independently configured static API key.
 func (s *ConfigStore) DeleteProviderOAuth(providerID string) error {
-	return s.withRefreshLock(providerID, func() error {
+	ctx := context.Background()
+	return s.withRefreshLock(ctx, providerID, func() error {
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
-		if err := s.editOAuthStore(func(store *oauthStoreFile) bool {
+		if err := s.editOAuthStore(ctx, func(store *oauthStoreFile) bool {
 			_, found := store.Providers[providerID]
 			delete(store.Providers, providerID)
 			return found

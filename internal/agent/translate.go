@@ -28,7 +28,8 @@ func (a *sessionAgent) translateStoredInput(ctx context.Context, call *SessionAg
 	if !IsTranslatablePrompt(*user) || ctx.Err() != nil {
 		return
 	}
-	text, err := a.translateInput(ctx, *user)
+	translated := user.Clone()
+	text, err := a.translateInput(ctx, &translated)
 	if ctx.Err() != nil {
 		return
 	}
@@ -39,7 +40,6 @@ func (a *sessionAgent) translateStoredInput(ctx context.Context, call *SessionAg
 	if text == "" {
 		return
 	}
-	translated := user.Clone()
 	translated.SetContent(text)
 	translated.Translation = call.Prompt
 	if err := a.messages.Update(ctx, translated); err != nil {
@@ -57,12 +57,13 @@ func (a *sessionAgent) translateStoredInput(ctx context.Context, call *SessionAg
 	}
 }
 
-func (c *coordinator) translateInput(ctx context.Context, user message.Message) (string, error) {
+func (c *coordinator) translateInput(ctx context.Context, user *message.Message) (string, error) {
 	tr, enabled := c.newTranslator()
 	if !enabled {
 		return "", nil
 	}
 	req := translationRequest{sessionID: user.SessionID, before: user.ID, direction: toWorkingLanguage}
+	user.SetTranslationLanguages(tr.languages())
 	return tr.translateText(ctx, req, user.Content().Text)
 }
 
@@ -77,7 +78,8 @@ func (c *coordinator) translateReply(reply message.Message) {
 		return
 	}
 	req := translationRequest{sessionID: reply.SessionID, before: reply.ID, direction: toCommunicationLanguage}
-	c.translations.enqueue(c.lifetime, req.sessionID, req.before, func(ctx context.Context) string {
+	ctx := message.WithTranslationLanguages(c.lifetime, tr.languages())
+	c.translations.enqueue(ctx, req.sessionID, req.before, func(ctx context.Context) string {
 		translation, err := tr.translateText(ctx, req, text)
 		if err == nil {
 			// NOTE: Shutdown waits for a completed reply to reach storage.
@@ -106,7 +108,8 @@ func (c *coordinator) inheritTranslations(sessionID string, copies map[string]st
 		if !copied {
 			continue
 		}
-		c.translations.enqueue(c.lifetime, sessionID, id, func(ctx context.Context) string {
+		ctx := message.WithTranslationLanguages(c.lifetime, source.languages)
+		c.translations.enqueue(ctx, sessionID, id, func(ctx context.Context) string {
 			select {
 			case <-source.done:
 			case <-ctx.Done():

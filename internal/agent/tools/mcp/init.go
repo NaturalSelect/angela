@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -58,6 +59,8 @@ type ClientSession struct {
 	*mcp.ClientSession
 	cancel       context.CancelFunc
 	oauthHandler *mcpoauth.Handler
+	// NOTE: List-change notifications can require a newer grant.
+	cfg *config.ConfigStore
 }
 
 // Close cancels the session context and then closes the underlying session.
@@ -66,14 +69,15 @@ func (s *ClientSession) Close() error {
 	if s.oauthHandler != nil {
 		s.oauthHandler.Close()
 	}
-	return s.safeError(s.ClientSession.Close())
+	return s.safeError("close", s.ClientSession.Close())
 }
 
-func (s *ClientSession) safeError(err error) error {
+// NOTE: Only local method names are safe, never tool names or URIs.
+func (s *ClientSession) safeError(method string, err error) error {
 	if err == nil || s.oauthHandler == nil {
 		return err
 	}
-	return mcpoauth.SafeError(err)
+	return fmt.Errorf("MCP %s: %w", method, mcpoauth.SafeError(err))
 }
 
 // ClientSet manages the MCP sessions and registries for one workspace.
@@ -612,13 +616,17 @@ func (clients *ClientSet) connectOnce(ctx context.Context, cfg *config.ConfigSto
 	if cfg.IsRuntimeMCP(name) {
 		listTimeout = mcpTimeout(ctx, m)
 	}
+	var stopListing func() bool
 	if session.oauthHandler != nil {
 		// NOTE: The SDK detaches the refresh context during listing.
-		stop := context.AfterFunc(ctx, session.oauthHandler.Close)
-		defer stop()
+		stopListing = context.AfterFunc(ctx, session.oauthHandler.Close)
+		defer stopListing()
 	}
 	fail := func(err error) (*ClientSession, error) {
-		err = clients.connectionError(name, gen, session.oauthHandler, err)
+		// NOTE: List errors already carry a sanitized operation name.
+		if isOAuthInitErr(err) {
+			err = clients.connectionError(name, gen, session.oauthHandler, err)
+		}
 		clients.failIfCurrent(name, gen, err)
 		closeSession(name, session)
 		return nil, err
@@ -652,6 +660,15 @@ func (clients *ClientSet) connectOnce(ctx context.Context, cfg *config.ConfigSto
 	// the network calls above must find nothing of ours to clean up, so
 	// publish everything in one commit that rejects a stale generation.
 	committed := clients.commitIfCurrent(name, gen, func() {
+		if stopListing != nil {
+			// NOTE: Cancellation may have won while waiting for this lock.
+			if !stopListing() || ctx.Err() != nil {
+				err = ctx.Err()
+				return
+			}
+			session.oauthHandler.EndInteractive()
+			session.cfg = cfg
+		}
 		counts := Counts{Tools: clients.updateTools(cfg, name, toolList), Prompts: len(prompts)}
 		clients.updatePrompts(name, prompts)
 		if renew {
@@ -660,6 +677,9 @@ func (clients *ClientSet) connectOnce(ctx context.Context, cfg *config.ConfigSto
 		clients.sessions.Set(name, session)
 		clients.updateState(name, StateConnected, nil, session, counts, withConfig(m))
 	})
+	if err != nil {
+		return fail(err)
+	}
 	if !committed {
 		slog.Debug("Discarding stale MCP session after config change", "name", name)
 		closeSession(name, session)
@@ -829,6 +849,51 @@ func (clients *ClientSet) commitIfCurrent(name string, gen uint64, publish func(
 	return true
 }
 
+// NOTE: Renewal can replace a session without changing its generation.
+func (clients *ClientSet) commitSession(name string, gen uint64, session *ClientSession, publish func()) bool {
+	var committed bool
+	clients.commitIfCurrent(name, gen, func() {
+		if current, ok := clients.sessions.Get(name); ok && current == session {
+			publish()
+			committed = true
+		}
+	})
+	return committed
+}
+
+func (clients *ClientSet) refreshFailed(ctx context.Context, name string, gen uint64, session *ClientSession, err error) {
+	mu := clients.renewLock(name)
+	mu.Lock()
+	defer mu.Unlock()
+
+	var retry *config.MCPConfig
+	detached := clients.commitSession(name, gen, session, func() {
+		if session.oauthHandler != nil && isOAuthInitErr(err) {
+			err = rejectCredential(session.oauthHandler, err)
+		}
+		clients.sessions.Del(name)
+		switch {
+		case session.oauthHandler != nil && isOAuthInitErr(err):
+			clients.clearMCPData(name)
+			clients.updateState(name, StateNeedsAuth, nil, nil, Counts{})
+		case errors.Is(err, mcpoauth.ErrTokenReplaced) && session.cfg != nil:
+			clients.clearMCPData(name)
+			info, _ := clients.states.Get(name)
+			retry = &info.Config
+			clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(*retry))
+		default:
+			clients.updateState(name, StateError, err, nil, Counts{})
+		}
+	})
+	if !detached {
+		return
+	}
+	closeSession(name, session)
+	if retry != nil && clients.currentGen(name) == gen {
+		_, _ = clients.reconnect(ctx, session.cfg, name, *retry, gen)
+	}
+}
+
 func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.ConfigStore, name string) (*ClientSession, error) {
 	// NOTE: The generation is captured with the config it belongs to, before
 	// any ping. A teardown landing during a ping or while waiting for the
@@ -890,6 +955,11 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 		return nil, context.Canceled
 	}
 
+	return clients.reconnect(ctx, cfg, name, m, gen)
+}
+
+// NOTE: The caller holds the renewal lock across all three lists.
+func (clients *ClientSet) reconnect(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, gen uint64) (*ClientSession, error) {
 	newSess, err := clients.connectAndRegister(ctx, cfg, name, m, gen, cfg.Resolver(), true)
 	if err != nil {
 		// NOTE: A teardown ran while rebuilding; the newer attempt owns the
@@ -920,7 +990,7 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 func pingSession(ctx context.Context, s *ClientSession, timeout time.Duration) error {
 	pingCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return s.safeError(s.Ping(pingCtx, nil))
+	return s.safeError("ping", s.Ping(pingCtx, nil))
 }
 
 // closeSession closes an MCP session, logging only unexpected errors. EOF,
@@ -999,9 +1069,7 @@ func (clients *ClientSet) updateState(name string, state State, err error, clien
 		// resources behind lets a disconnected server keep advertising
 		// capabilities the agent can no longer fulfil, the same divergence the
 		// tool clear prevents.
-		clients.allTools.Del(name)
-		clients.allPrompts.Del(name)
-		clients.allResources.Del(name)
+		clients.clearMCPData(name)
 	}
 	clients.states.Set(name, info)
 
@@ -1031,9 +1099,15 @@ func (clients *ClientSet) connectionError(name string, gen uint64, handler *mcpo
 	if !isOAuthInitErr(err) {
 		return mcpoauth.SafeError(err)
 	}
-	var clearErr error
-	clients.commitIfCurrent(name, gen, func() { clearErr = handler.ClearToken(err) })
-	if clearErr != nil {
+	if !clients.commitIfCurrent(name, gen, func() { err = rejectCredential(handler, err) }) {
+		return context.Canceled
+	}
+	return err
+}
+
+// NOTE: The caller holds the server's commit lock during invalidation.
+func rejectCredential(handler *mcpoauth.Handler, err error) error {
+	if clearErr := handler.ClearToken(err); clearErr != nil {
 		return clearErr
 	}
 	return mcpoauth.ErrInteractiveAuthRequired
@@ -1048,9 +1122,10 @@ func (clients *ClientSet) createSession(ctx context.Context, cfg *config.ConfigS
 		parent = context.WithoutCancel(ctx)
 	}
 	mcpCtx, cancel := context.WithCancel(parent)
+	var stopCaller func() bool
 	if usesOAuth(m) {
-		stop := context.AfterFunc(ctx, cancel)
-		defer stop()
+		stopCaller = context.AfterFunc(ctx, cancel)
+		defer stopCaller()
 	}
 	cancelTimer := time.AfterFunc(timeout, cancel)
 
@@ -1127,6 +1202,19 @@ func (clients *ClientSet) createSession(ctx context.Context, cfg *config.ConfigS
 	)
 
 	session, err := client.Connect(mcpCtx, transport, nil)
+	stoppedTimer := cancelTimer.Stop()
+	if err == nil && stopCaller != nil {
+		// NOTE: Neither callback may cancel an established session.
+		if !stopCaller() || ctx.Err() != nil {
+			err = ctx.Err()
+		} else if !stoppedTimer {
+			err = context.DeadlineExceeded
+		}
+		if err != nil {
+			cancel()
+			_ = session.Close()
+		}
+	}
 	if err != nil {
 		err = maybeStdioErr(err, transport, stdioCheckDefaultTimeout)
 		err = maybeContainerErr(err, started)
@@ -1137,11 +1225,9 @@ func (clients *ClientSet) createSession(ctx context.Context, cfg *config.ConfigS
 		clients.failIfCurrent(name, gen, maybeTimeoutErr(err, timeout))
 		slog.Error("MCP client failed to initialize", "error", err, "name", name)
 		cancel()
-		cancelTimer.Stop()
 		return nil, err
 	}
 
-	cancelTimer.Stop()
 	slog.Debug("MCP client initialized", "name", name)
 
 	// Resolve the channel gate: open only for a server that both declares
@@ -1284,6 +1370,11 @@ func (clients *ClientSet) createHTTPTransport(ctx context.Context, cfg mcpHTTPCo
 
 	client := &http.Client{}
 	if !m.OAuth || m.Type == config.MCPSSE {
+		if m.OAuth {
+			// NOTE: Static headers run after the OAuth transport.
+			m.Headers = maps.Clone(m.Headers)
+			maps.DeleteFunc(m.Headers, func(k, _ string) bool { return strings.EqualFold(k, "Authorization") })
+		}
 		headers, err := m.ResolvedHeaders(mcpFieldResolver(cfg, resolver, name, "headers"))
 		if err != nil {
 			if m.OAuth {

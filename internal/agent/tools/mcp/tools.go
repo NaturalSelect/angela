@@ -46,7 +46,7 @@ func (clients *ClientSet) RunTool(ctx context.Context, cfg *config.ConfigStore, 
 		Arguments: args,
 	})
 	if err != nil {
-		return ToolResult{}, c.safeError(err)
+		return ToolResult{}, c.safeError("tools/call", err)
 	}
 
 	var textParts []string
@@ -104,11 +104,11 @@ func (clients *ClientSet) RefreshTools(ctx context.Context, cfg *config.ConfigSt
 
 	tools, err := getTools(ctx, session)
 	if err != nil {
-		clients.failIfCurrent(name, gen, err)
+		clients.refreshFailed(ctx, name, gen, session, err)
 		return
 	}
 
-	clients.commitIfCurrent(name, gen, func() {
+	clients.commitSession(name, gen, session, func() {
 		toolCount := clients.updateTools(cfg, name, tools)
 
 		prev, _ := clients.states.Get(name)
@@ -123,7 +123,7 @@ func getTools(ctx context.Context, session *ClientSession) ([]*Tool, error) {
 	// which is valid per MCP spec, but we still need to call ListTools to discover tools.
 	result, err := session.ListTools(ctx, &mcp.ListToolsParams{})
 	if err != nil {
-		return nil, session.safeError(err)
+		return nil, session.safeError("tools/list", err)
 	}
 	return result.Tools, nil
 }

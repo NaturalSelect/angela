@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"github.com/pkg/browser"
 	"golang.org/x/oauth2"
@@ -69,11 +70,7 @@ type Persistence struct {
 	Update           func(ctx context.Context, previous, next *oauth.Token) (*oauth.Token, error)
 }
 
-// Handler implements auth.OAuthHandler for MCP HTTP servers. It wraps
-// the go-sdk AuthorizationCodeHandler and persists the token (plus the
-// client registration and endpoints needed to refresh it) so that
-// restarts and background refreshes never force the user back through
-// the browser.
+// NOTE: A refresh needs the client registration as well as the token.
 type Handler struct {
 	inner    auth.OAuthHandler
 	receiver *callbackReceiver
@@ -246,7 +243,7 @@ func NewHandler(
 	return h, nil
 }
 
-// NOTE: Access-only tokens are usable until their actual expiry.
+// NOTE: An access-only token with no expiry is local to the login session.
 func CanRestore(t *oauth.Token, clientID string) bool {
 	if t == nil || t.AccessToken == "" || clientID != "" && (t.Client == nil || t.Client.ClientID != clientID) {
 		return false
@@ -288,6 +285,15 @@ func (h *Handler) SetBrowserSuppress(suppress bool) func() {
 		h.suppressBrowser = prev
 		h.mu.Unlock()
 	}
+}
+
+// NOTE: Token refresh must outlive the interactive login.
+func (h *Handler) EndInteractive() {
+	h.mu.Lock()
+	h.interactive = false
+	h.authURL = ""
+	h.mu.Unlock()
+	h.receiver.close()
 }
 
 // Token returns the current OAuth token, or nil if not yet authorized.
@@ -337,18 +343,20 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	// caller surfaces a needs-auth state and the user triggers the
 	// interactive flow via a handler created with interactive=true.
 	preflight := ErrInteractiveAuthRequired
-	if h.interactive {
-		preflight = ensureProtected(h.persistence.EnsureProtection)
-	} else if req != nil {
+	h.mu.Lock()
+	interactive := h.interactive
+	if !interactive && req != nil {
 		// NOTE: A concurrent request may have refreshed this handler.
 		bearer := req.Header.Get("Authorization")
-		h.mu.Lock()
 		if h.record != nil && bearer != "" && bearer != "Bearer "+h.record.AccessToken {
 			preflight = ErrTokenReplaced
 		} else {
 			preflight = &tokenRejection{revision: h.revision, cause: ErrInteractiveAuthRequired}
 		}
-		h.mu.Unlock()
+	}
+	h.mu.Unlock()
+	if interactive {
+		preflight = ensureProtected(h.persistence.EnsureProtection)
 	}
 	if preflight != nil {
 		if resp != nil && resp.Body != nil {
@@ -408,6 +416,10 @@ func SafeError(err error) error {
 	if RejectedGrant(err) != nil {
 		return ErrInteractiveAuthRequired
 	}
+	var rpc *jsonrpc.Error
+	if errors.As(err, &rpc) {
+		return safeProtocolError(rpc)
+	}
 	switch {
 	case strings.Contains(err.Error(), "no configured client registration methods"):
 		return errors.New("no configured client registration methods supported; set oauth_client_id and, if required, oauth_client_secret")
@@ -417,6 +429,38 @@ func SafeError(err error) error {
 		return errors.New("MCP OAuth issuer validation failed")
 	}
 	return errors.New("MCP OAuth connection failed")
+}
+
+// NOTE: Server messages and data can contain arguments or private URLs.
+func safeProtocolError(rpc *jsonrpc.Error) error {
+	var label string
+	switch rpc.Code {
+	case jsonrpc.CodeParseError:
+		label = "parse error"
+	case jsonrpc.CodeInvalidRequest:
+		label = "invalid request"
+	case jsonrpc.CodeMethodNotFound:
+		label = "method not found"
+	case jsonrpc.CodeInvalidParams:
+		// NOTE: The SDK uses invalid params for unknown tools and prompts.
+		switch {
+		case strings.HasPrefix(rpc.Message, `unknown tool "`):
+			label = "unknown tool"
+		case strings.HasPrefix(rpc.Message, `unknown prompt "`):
+			label = "unknown prompt"
+		case rpc.Message == "Resource not found":
+			label = "resource not found"
+		default:
+			label = "invalid params"
+		}
+	case jsonrpc.CodeInternalError:
+		label = "internal server error"
+	case -32002:
+		label = "resource not found"
+	default:
+		return errors.New("MCP protocol error")
+	}
+	return &jsonrpc.Error{Code: rpc.Code, Message: label}
 }
 
 func (h *Handler) ClearToken(cause error) error {

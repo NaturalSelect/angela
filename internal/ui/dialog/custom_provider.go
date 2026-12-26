@@ -198,8 +198,13 @@ func (m *CustomProvider) validate() error {
 		return errors.New("name must start with a letter or digit, and contain only lowercase letters, digits, - or _")
 	}
 	if cfg := m.com.Config(); cfg != nil {
-		if _, ok := cfg.Providers.Get(id); ok {
+		setup := cfg.ProviderSetup(id)
+		previous, retry := m.savedConnections[id]
+		if setup.Reserved && (!retry || setup.BaseURL != previous.url || setup.LocalEndpoint) {
 			return fmt.Errorf("a provider named %q already exists", id)
+		}
+		if setup.HasKey && previous.key == "" && m.connection().key == "" {
+			return errors.New("re-enter the stored key or its $ENV_VAR for this URL")
 		}
 	}
 	for _, p := range m.catalog {
@@ -247,9 +252,9 @@ func (m *CustomProvider) HandleMsg(msg tea.Msg) Action {
 		m.state = msg.State
 		switch m.state {
 		case CustomProviderStateVerifying:
-			return ActionCmd{tea.Batch(m.spinner.Tick, m.verifyConnection)}
+			return ActionCmd{tea.Batch(m.spinner.Tick, credentialCommand(m, m.verifyConnection))}
 		case CustomProviderStateSaving:
-			return ActionCmd{tea.Batch(m.spinner.Tick, m.save)}
+			return ActionCmd{tea.Batch(m.spinner.Tick, credentialCommand(m, m.save))}
 		}
 	case spinner.TickMsg:
 		switch m.state {
@@ -269,7 +274,7 @@ func (m *CustomProvider) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, m.keyMap.Close):
 			return ActionClose{}
 		case m.state == CustomProviderStateError && key.Matches(msg, m.keyMap.SaveAnyway):
-			return ActionChangeCustomProviderState{State: CustomProviderStateSaving}
+			return m.submit(CustomProviderStateSaving)
 		case key.Matches(msg, m.keyMap.Submit):
 			return m.handleSubmit()
 		case m.editing() && key.Matches(msg, m.keyMap.Next):
@@ -301,23 +306,27 @@ func (m *CustomProvider) HandleMsg(msg tea.Msg) Action {
 func (m *CustomProvider) handleSubmit() Action {
 	switch m.state {
 	case CustomProviderStateInitial:
-		if err := m.validate(); err != nil {
-			m.message = err.Error()
-			m.messageIsError = true
-			return nil
-		}
-		m.message = ""
-		m.messageIsError = false
 		if previous, ok := m.savedConnections[m.providerID()]; ok && previous == m.connection() {
-			return ActionChangeCustomProviderState{State: CustomProviderStateSaving}
+			return m.submit(CustomProviderStateSaving)
 		}
-		return ActionChangeCustomProviderState{State: CustomProviderStateVerifying}
-	case CustomProviderStateError:
-		return ActionChangeCustomProviderState{State: CustomProviderStateVerifying}
 	case CustomProviderStateVerified:
-		return ActionChangeCustomProviderState{State: CustomProviderStateSaving}
+		return m.submit(CustomProviderStateSaving)
 	}
-	return nil
+	return m.submit(CustomProviderStateVerifying)
+}
+
+func (m *CustomProvider) submit(next CustomProviderState) Action {
+	if err := m.validate(); err != nil {
+		m.message = err.Error()
+		m.messageIsError = true
+		if m.state == CustomProviderStateVerified {
+			m.state = CustomProviderStateInitial
+		}
+		return nil
+	}
+	m.message = ""
+	m.messageIsError = false
+	return ActionChangeCustomProviderState{State: next}
 }
 
 // handleSaved reacts to a finished save attempt: success hands control
@@ -446,7 +455,9 @@ func (m *CustomProvider) dialogTitle() string {
 	case CustomProviderStateVerified:
 		return accentStyle.Render("Endpoint") + textStyle.Render(" looks good.")
 	case CustomProviderStateError:
-		return errorStyle.Render("Could not reach the endpoint. Try again?")
+		if m.message == "" {
+			return errorStyle.Render("Could not reach the endpoint. Try again?")
+		}
 	case CustomProviderStateSaving:
 		return textStyle.Render("Saving provider") + accentStyle.Render("...")
 	}

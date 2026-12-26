@@ -156,8 +156,8 @@ func (m *APIKeyInput) customBaseURL() string {
 	if cfg == nil {
 		return ""
 	}
-	pc, ok := cfg.Providers.Get(string(m.provider.ID))
-	if !ok || pc.BaseURL == m.provider.APIEndpoint {
+	pc := cfg.ProviderSetup(string(m.provider.ID))
+	if pc.BaseURL == m.provider.APIEndpoint {
 		return ""
 	}
 	return pc.BaseURL
@@ -200,7 +200,7 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 		m.state = msg.State
 		switch m.state {
 		case APIKeyInputStateVerifying:
-			cmd := tea.Batch(m.spinner.Tick, m.verifyAPIKey)
+			cmd := tea.Batch(m.spinner.Tick, credentialCommand(m, m.verifyAPIKey))
 			return ActionCmd{cmd}
 		}
 	case spinner.TickMsg:
@@ -228,6 +228,9 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, m.keyMap.Submit):
 			switch m.state {
 			case APIKeyInputStateInitial, APIKeyInputStateError:
+				if err := m.checkEndpoint(); err != nil {
+					return ActionCmd{util.ReportError(err)}
+				}
 				return ActionChangeAPIKeyState{State: APIKeyInputStateVerifying}
 			case APIKeyInputStateVerified:
 				return m.saveKeyAndContinue()
@@ -470,7 +473,17 @@ type apiKeySavedMsg struct {
 	err      error
 }
 
+func (m *APIKeyInput) checkEndpoint() error {
+	if cfg := m.com.Config(); cfg != nil && cfg.ProviderSetup(string(m.provider.ID)).LocalEndpoint {
+		return fmt.Errorf("remove the project or workspace base_url for %s before saving a global key", m.provider.ID)
+	}
+	return nil
+}
+
 func (m *APIKeyInput) saveKeyAndContinue() Action {
+	if err := m.checkEndpoint(); err != nil {
+		return ActionCmd{util.ReportError(err)}
+	}
 	store, id := m.store, string(m.provider.ID)
 	update := config.APIKeyUpdate{Key: m.inputs[apiKeyFieldKey].Value()}
 	if url := strings.TrimSpace(m.inputs[apiKeyFieldBaseURL].Value()); url != "" || m.customBaseURL() != "" {

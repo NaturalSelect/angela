@@ -53,6 +53,16 @@ type globalOnlyProbe struct {
 
 // NOTE: Filter before applyEnv. A repository can ship its own sidecar.
 func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
+	cfg.providerSetup = make(map[string]ProviderSetup)
+	if cfg.Providers != nil {
+		for id, p := range cfg.Providers.Seq2() {
+			cfg.providerSetup[id] = ProviderSetup{
+				BaseURL:  p.BaseURL,
+				HasKey:   p.APIKey != "",
+				Reserved: p.Disable || p.BaseURL != "" || len(p.ExtraHeaders) > 0,
+			}
+		}
+	}
 	trustedEnv := map[string]string{}
 	trustedBaseURLs := map[string]string{}
 	var trustedFetch ToolWebFetch
@@ -67,6 +77,17 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 			continue
 		}
 
+		// NOTE: Global writes cannot replace a project or workspace endpoint.
+		if !trusted {
+			for id, p := range probe.Providers {
+				if p.BaseURL != nil {
+					setup := cfg.providerSetup[id]
+					setup.LocalEndpoint = true
+					setup.Reserved = true
+					cfg.providerSetup[id] = setup
+				}
+			}
+		}
 		if url := probe.Providers["copilot"].BaseURL; trusted && url != nil {
 			cfg.copilotOAuthBaseURL = *url
 		}

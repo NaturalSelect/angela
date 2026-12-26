@@ -1289,6 +1289,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	for pending := m.dialog.TakePending(); pending != nil; pending = m.dialog.TakePending() {
+		cmds = append(cmds, m.handleDialogMsg(pending))
+	}
+
 	// This logic gets triggered on any message type, but should it?
 	switch m.focus {
 	case uiFocusMain:

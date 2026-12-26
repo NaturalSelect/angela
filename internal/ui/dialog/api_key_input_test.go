@@ -2,7 +2,12 @@ package dialog
 
 import (
 	"errors"
+	"fmt"
 	"image"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -242,6 +247,97 @@ func TestAPIKeyInputPrefillsOnlyCustomBaseURL(t *testing.T) {
 		d := newAPIKeyDialog(t, &apiKeyWorkspace{})
 		require.Empty(t, d.inputs[apiKeyFieldBaseURL].Value())
 	})
+}
+
+func TestAPIKeyResultStaysWithOriginalDialog(t *testing.T) {
+	t.Parallel()
+	ws := &apiKeyWorkspace{}
+	owner := newAPIKeyDialog(t, ws)
+	other := newAPIKeyDialog(t, ws)
+	overlay := NewOverlay(owner, other)
+	verified := ActionChangeAPIKeyState{State: APIKeyInputStateVerified}
+	result := credentialCommand(owner, func() tea.Msg { return verified })()
+	require.Nil(t, overlay.Update(result))
+	require.Nil(t, overlay.TakePending())
+	overlay.CloseFrontDialog()
+	require.Equal(t, verified, overlay.TakePending())
+	require.Nil(t, overlay.TakePending())
+
+	overlay.CloseFrontDialog()
+	overlay.OpenDialog(other)
+	require.Nil(t, overlay.Update(result))
+	require.Nil(t, overlay.TakePending())
+	require.Equal(t, APIKeyInputStateInitial, other.state)
+}
+
+func TestAPIKeyOnboardingUsesConfiguredEndpointWithoutKey(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "0")
+	t.Setenv("OPENAI_API_KEY", "")
+	requests := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.URL.Path
+		fmt.Fprint(w, `{}`)
+	}))
+	defer server.Close()
+	endpoint := server.URL + "/v1"
+	body := fmt.Sprintf(`{"providers":{"openai":{"base_url":%q}}}`, endpoint)
+	require.NoError(t, os.WriteFile(config.GlobalPrivateConfig(), []byte(body), 0o600))
+	store, err := config.Load(t.TempDir(), t.TempDir(), false)
+	require.NoError(t, err)
+	_, ok := store.Config().Providers.Get("openai")
+	require.False(t, ok)
+	com := common.DefaultCommon(workspace.NewAppWorkspace(nil, store))
+	catalog, err := config.Providers(store.Config())
+	require.NoError(t, err)
+	var provider catwalk.Provider
+	for _, p := range catalog {
+		if p.ID == "openai" {
+			provider = p
+			break
+		}
+	}
+	require.NotEmpty(t, provider.APIEndpoint)
+	for _, clear := range []bool{false, true} {
+		d, _ := NewAPIKeyInput(com, store, true, provider, ActionSelectModel{})
+		require.Equal(t, endpoint, d.baseURL())
+		d.inputs[apiKeyFieldKey].SetValue("fixture")
+		if clear {
+			d.inputs[apiKeyFieldBaseURL].SetValue("")
+			require.Equal(t, provider.APIEndpoint, d.baseURL())
+		} else {
+			require.Equal(t, ActionChangeAPIKeyState{APIKeyInputStateVerified}, d.verifyAPIKey())
+			require.Len(t, requests, 1)
+			require.Equal(t, "/v1/models", <-requests)
+		}
+		require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.saveKeyAndContinue().(ActionCmd).Cmd()))
+		saved, ok := store.Config().Providers.Get("openai")
+		require.True(t, ok)
+		require.Equal(t, d.baseURL(), saved.BaseURL)
+	}
+}
+
+func TestAPIKeyGlobalSaveRejectsLocalEndpoint(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "0")
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	project := t.TempDir()
+	body := `{"providers":{"acme":{"base_url":"https://project.invalid","discover_models":false}}}`
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(body), 0o600))
+	store, err := config.Load(project, t.TempDir(), false)
+	require.NoError(t, err)
+	ws := &apiKeyWorkspace{cfg: store.Config()}
+	d := newAPIKeyDialogIn(t, ws, true)
+	require.ErrorContains(t, d.checkEndpoint(), "project or workspace")
+	d.inputs[apiKeyFieldBaseURL].SetValue("")
+	require.IsType(t, ActionCmd{}, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
+	d.state = APIKeyInputStateError
+	cmd := d.HandleMsg(tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl}).(ActionCmd)
+	cmd.Cmd()
+	require.Empty(t, ws.calls)
 }
 
 func TestAPIKeyInputFocusWrapsBetweenFields(t *testing.T) {

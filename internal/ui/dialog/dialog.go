@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"slices"
 	"time"
 
 	"charm.land/bubbles/v2/key"
@@ -64,6 +65,7 @@ const (
 // Overlay manages multiple dialogs as an overlay.
 type Overlay struct {
 	dialogs       []Dialog
+	pending       []credentialResult
 	remoteRequest string
 
 	// Grace period state for the front dialog. Only active when the
@@ -171,6 +173,9 @@ func (d *Overlay) CloseFrontDialog() {
 const reopenGraceWindow = 500 * time.Millisecond
 
 func (d *Overlay) removeDialog(idx int) {
+	d.pending = slices.DeleteFunc(d.pending, func(result credentialResult) bool {
+		return result.target == d.dialogs[idx]
+	})
 	// NOTE: Programmatic dismissal bypasses the close key handler.
 	if dlg, ok := d.dialogs[idx].(interface{ onDismiss() }); ok {
 		dlg.onDismiss()
@@ -219,6 +224,30 @@ func (d *Overlay) BringToFront(dialogID string) {
 	}
 }
 
+type credentialResult struct {
+	target Dialog
+	msg    tea.Msg
+}
+
+func credentialCommand(target Dialog, cmd tea.Cmd) tea.Cmd {
+	return func() tea.Msg { return credentialResult{target, cmd()} }
+}
+
+// NOTE: A success action can close the front dialog, so wait for its owner.
+func (d *Overlay) TakePending() tea.Msg {
+	if d == nil || len(d.pending) == 0 {
+		return nil
+	}
+	front := d.DialogLast()
+	for i, result := range d.pending {
+		if result.target == front {
+			d.pending = slices.Delete(d.pending, i, i+1)
+			return result.msg
+		}
+	}
+	return nil
+}
+
 // Update handles dialog updates.
 func (d *Overlay) Update(msg tea.Msg) tea.Msg {
 	if len(d.dialogs) == 0 {
@@ -237,7 +266,29 @@ func (d *Overlay) Update(msg tea.Msg) tea.Msg {
 		return nil
 	}
 
-	return dialog.HandleMsg(msg)
+	var target Dialog
+	switch result := msg.(type) {
+	case OAuthResult:
+		target = result.Attempt
+	case apiKeySavedMsg:
+		target = result.dialog
+	case credentialResult:
+		target, msg = result.target, result.msg
+	}
+	if target != nil && target != dialog {
+		if slices.Contains(d.dialogs, target) {
+			d.pending = append(d.pending, credentialResult{target, msg})
+		}
+		return nil
+	}
+
+	action := dialog.HandleMsg(msg)
+	switch action.(type) {
+	case ActionChangeCustomProviderState, ActionChangeAPIKeyState:
+		// NOTE: Freeze the validated inputs before another key can arrive.
+		return dialog.HandleMsg(action)
+	}
+	return action
 }
 
 // StartLoading starts the loading state for the front dialog if it

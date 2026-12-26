@@ -95,6 +95,11 @@ Angela stores provider and MCP OAuth tokens only in `.oauth.json` in the
 **global config directory**. It is not a config layer. Use `angela login copilot`
 or the MCP sign-in dialog rather than pasting a token into a config file.
 
+For Copilot OAuth, Angela uses the catalog endpoint unless the system or global
+config sets `providers.copilot.base_url`. Use a literal URL or a single `$VAR`
+from the startup environment. Project and workspace settings cannot redirect
+this credential.
+
 **Upgrading:** Angela ignores `providers.<id>.oauth`, an `api_key` matching
 that entry's access token, and `mcp.<name>.oauth_token` in config files.
 It neither migrates nor deletes them. Remove these entries and any copies of
@@ -681,7 +686,7 @@ model IDs into slots does not change saved session choices.
       "disabled": false,
       "disabled_tools": [],            // tools from this server to hide
       "enabled_tools": [],             // allow only these tools
-      "oauth": false,                  // enable OAuth 2.1 flow (HTTP only)
+      "oauth": false,                  // enable OAuth 2.1 for HTTP or SSE
       "oauth_client_id": "",           // pre-registered OAuth client ID
       "oauth_client_secret": "",       // pre-registered OAuth client secret
       "oauth_callback_port": 0         // fixed localhost port for OAuth callback

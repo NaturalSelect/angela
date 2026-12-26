@@ -3,7 +3,6 @@ package dialog
 import (
 	"context"
 	"fmt"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
@@ -29,9 +28,8 @@ func NewOAuthCopilot(
 type copilotImportedMsg struct{}
 
 type OAuthCopilot struct {
-	store      OAuthTokenStore
-	tryImport  bool
-	cancelFunc context.CancelFunc
+	store     OAuthTokenStore
+	tryImport bool
 }
 
 var _ OAuthProvider = (*OAuthCopilot)(nil)
@@ -40,9 +38,9 @@ func (m *OAuthCopilot) name() string {
 	return "GitHub Copilot"
 }
 
-func (m *OAuthCopilot) initiateAuth() tea.Msg {
+func (m *OAuthCopilot) initiateAuth(ctx context.Context) tea.Msg {
 	if m.tryImport {
-		imported, err := m.store.ImportCopilot()
+		imported, err := m.store.ImportCopilot(ctx)
 		if err != nil {
 			return ActionOAuthErrored{Error: err}
 		}
@@ -50,11 +48,15 @@ func (m *OAuthCopilot) initiateAuth() tea.Msg {
 			return copilotImportedMsg{}
 		}
 	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	if err := m.store.EnsureOAuthProtection(); err != nil {
 		return ActionOAuthErrored{Error: err}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	if ctx.Err() != nil {
+		return nil
+	}
 
 	deviceCode, err := copilot.RequestDeviceCode(ctx)
 	if err != nil {
@@ -70,28 +72,11 @@ func (m *OAuthCopilot) initiateAuth() tea.Msg {
 	}
 }
 
-func (m *OAuthCopilot) startPolling(code ActionInitiateOAuth) tea.Cmd {
-	ctx, cancel := context.WithCancel(context.Background())
-	m.cancelFunc = cancel
+func (m *OAuthCopilot) poll(ctx context.Context, code ActionInitiateOAuth) tea.Msg {
 	dc := &copilot.DeviceCode{DeviceCode: code.DeviceCode, ExpiresIn: code.ExpiresIn, Interval: code.Interval}
-	ensureProtection := m.store.EnsureOAuthProtection
-	return func() tea.Msg {
-		defer cancel()
-		token, err := copilot.PollForToken(ctx, dc, ensureProtection)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil // cancelled, don't report error.
-			}
-			return ActionOAuthErrored{Error: err}
-		}
-
-		return ActionCompleteOAuth{Token: token}
+	token, err := copilot.PollForToken(ctx, dc, m.store.EnsureOAuthProtection)
+	if err != nil {
+		return ActionOAuthErrored{Error: err}
 	}
-}
-
-func (m *OAuthCopilot) stopPolling() tea.Msg {
-	if m.cancelFunc != nil {
-		m.cancelFunc()
-	}
-	return nil
+	return ActionCompleteOAuth{Token: token}
 }

@@ -539,7 +539,7 @@
         },
         "oauth": {
           "type": "boolean",
-          "description": "Enable OAuth 2.1 authorization flow for this MCP server (HTTP transport only)",
+          "description": "Enable OAuth 2.1 authorization for HTTP or SSE MCP servers",
           "default": false
         },
         "oauth_client_id": {

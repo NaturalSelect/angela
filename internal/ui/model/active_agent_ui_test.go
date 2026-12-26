@@ -376,7 +376,9 @@ func TestReAuthArrivingBeforeTheProbeIsNotDropped(t *testing.T) {
 	auth := m.dialog.Dialog(dialog.APIKeyInputID)
 	auth.HandleMsg(dialog.ActionChangeAPIKeyState{State: dialog.APIKeyInputStateVerified})
 	m.dialog = dialog.NewOverlay(auth)
-	runCmds(m, m.handleDialogMsg(keyMsg("enter")))
+	saved := runCmds(m, m.handleDialogMsg(keyMsg("enter")))
+	require.Len(t, saved, 1)
+	runCmds(m, m.handleDialogMsg(saved[0]))
 	require.False(t, m.dialog.ContainsDialog(dialog.APIKeyInputID))
 	require.Equal(t, active.ModelCfg, m.activeAgent().ModelCfg)
 }

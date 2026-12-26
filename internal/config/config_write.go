@@ -45,11 +45,10 @@ func writeConfigFile(path string, data []byte) error {
 
 func (files scopeEdits) set(fields map[string]any) error {
 	for _, key := range slices.Sorted(maps.Keys(fields)) {
-		file := files.targetForKey(key)
-		path := key
+		file, path := files.targetForKey(key)
 		// NOTE: Without a type hint sjson creates an array for numeric IDs.
-		if section, rest, ok := strings.Cut(key, "."); ok {
-			switch section {
+		if section, rest, ok := strings.Cut(path, "."); ok {
+			switch strings.ToLower(section) {
 			case "providers", "slots", "mcp", "agents", "lsp":
 				path = section + ".:" + rest
 			}
@@ -66,10 +65,11 @@ func (files scopeEdits) set(fields map[string]any) error {
 func (files scopeEdits) remove(key string) error {
 	for i := range files {
 		file := &files[i]
-		if !gjson.GetBytes(file.original, key).Exists() {
+		path := configFieldPath(file.original, key)
+		if !gjson.GetBytes(file.original, path).Exists() {
 			continue
 		}
-		updated, err := sjson.DeleteBytes(file.updated, key)
+		updated, err := sjson.DeleteBytes(file.updated, path)
 		if err != nil {
 			return fmt.Errorf("failed to delete config field %s: %w", key, err)
 		}
@@ -110,7 +110,7 @@ func (s *ConfigStore) writeScopeLocked(scope Scope, edit func(scopeEdits) error)
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := s.lockPath(paths...)
+	unlock, err := s.lockPath(context.Background(), paths...)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +142,7 @@ func (s *ConfigStore) editScope(scope Scope, edit func(scopeEdits) error) error 
 }
 
 func (s *ConfigStore) reconcileWriteLocked(written []string, writeErr error) error {
-	if len(written) > 0 && s.workingDir != "" {
+	if s.workingDir != "" && (len(written) > 0 || writeErr == nil && s.configStalenessLocked().Dirty) {
 		if err := s.reloadFromDiskLocked(context.Background()); err != nil {
 			return errors.Join(writeErr, fmt.Errorf("updated %v but could not reload configuration: %w", written, err))
 		}

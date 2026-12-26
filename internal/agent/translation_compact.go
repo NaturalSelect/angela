@@ -159,6 +159,7 @@ type translationBatch struct {
 }
 
 func (tr translator) translationPrefix(ctx context.Context, previous message.TranslationSummary, before string, total, threshold, budget int64) (translationBatch, error) {
+	ctx = message.WithTranslationLanguages(ctx, tr.languages())
 	var batch translationBatch
 	after := previous.StartID()
 	var scanned int

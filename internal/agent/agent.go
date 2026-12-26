@@ -397,7 +397,7 @@ type sessionAgent struct {
 	// caller owns which model and prompt produce it.
 	generateTitle func(ctx context.Context, sessionID, userPrompt string)
 
-	translateInput      func(ctx context.Context, user message.Message) (string, error)
+	translateInput      func(ctx context.Context, user *message.Message) (string, error)
 	translateReply      func(reply message.Message)
 	compactTranslations func(sessionID string)
 
@@ -443,7 +443,7 @@ type SessionAgentOptions struct {
 	// first user prompt.
 	GenerateTitle func(ctx context.Context, sessionID, userPrompt string)
 
-	TranslateInput      func(ctx context.Context, user message.Message) (string, error)
+	TranslateInput      func(ctx context.Context, user *message.Message) (string, error)
 	TranslateReply      func(reply message.Message)
 	CompactTranslations func(sessionID string)
 

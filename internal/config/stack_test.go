@@ -90,6 +90,36 @@ func TestTypedWriteKeepsPendingPrivateChange(t *testing.T) {
 	require.True(t, store.Config().Options.Debug)
 }
 
+func TestTypedWriteKeepsExternalEditInSameFile(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	path := GlobalPrivateConfig()
+	require.NoError(t, os.WriteFile(path, []byte(`{"options":{"tui":{"compact_mode":false}}}`), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte(`{"options":{"debug":true,"tui":{"compact_mode":false}}}`), 0o600))
+	require.NoError(t, store.SetCompactMode(ScopeGlobal, true))
+	require.Contains(t, store.ConfigStaleness().Changed, path)
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.True(t, store.Config().Options.Debug)
+	require.True(t, store.Config().Options.TUI.CompactMode)
+}
+
+func TestLegacyMCPOrphansAfterMerge(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	legacy := `{"MCP":{"orphan":{"OAUTH_TOKEN":{},"timeout":12},"inherited":{"oauth_token":{},"timeout":18},"later":{"oauth_token":{},"timeout":24}}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(`{"MCP":{"inherited":{"type":"stdio","command":"test"}}}`), 0o600))
+	require.NoError(t, os.WriteFile(GlobalPrivateConfig(), []byte(legacy), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, "angela.json"), []byte(`{"mcp":{"later":{"type":"http","url":"https://example.test"}}}`), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	servers := store.Config().MCP
+	require.NotContains(t, servers, "orphan")
+	require.Equal(t, "test", servers["inherited"].Command)
+	require.Equal(t, 18, servers["inherited"].Timeout)
+	require.Equal(t, MCPHttp, servers["later"].Type)
+	require.Equal(t, 24, servers["later"].Timeout)
+}
+
 func TestPrivateLayerProjectAliasIsUntrusted(t *testing.T) {
 	project, workspace := isolateConfigStack(t)
 	private := GlobalPrivateConfig()

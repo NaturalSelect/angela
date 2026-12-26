@@ -7,11 +7,12 @@ import (
 	"os/signal"
 
 	"charm.land/lipgloss/v2"
+	"github.com/pkg/browser"
+	"github.com/spf13/cobra"
+
 	"github.com/NaturalSelect/angela/internal/clipboard"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/oauth/copilot"
-	"github.com/pkg/browser"
-	"github.com/spf13/cobra"
 )
 
 var loginCmd = &cobra.Command{
@@ -60,22 +61,21 @@ func init() {
 }
 
 type copilotLoginStore interface {
-	Config() *config.Config
+	CopilotLoginStatus() (bool, error)
 	EnsureOAuthProtection() error
 	LoginCopilotFromDisk(ctx context.Context) (bool, error)
 	SetProviderAPIKey(scope config.Scope, providerID string, apiKey any) error
 }
 
 func loginCopilot(ws copilotLoginStore, force bool) error {
-	if !force {
-		cfg := ws.Config()
-		if cfg != nil && cfg.Providers != nil {
-			if pc, ok := cfg.Providers.Get("copilot"); ok && pc.OAuthToken != nil {
-				fmt.Println("You are already logged in to GitHub Copilot.")
-				fmt.Println("Use --force to re-authenticate.")
-				return nil
-			}
-		}
+	loggedIn, err := ws.CopilotLoginStatus()
+	if err != nil {
+		return err
+	}
+	if !force && loggedIn {
+		fmt.Println("You are already logged in to GitHub Copilot.")
+		fmt.Println("Use --force to re-authenticate.")
+		return nil
 	}
 
 	if err := ws.EnsureOAuthProtection(); err != nil {

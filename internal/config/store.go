@@ -317,7 +317,7 @@ func (s *ConfigStore) LoadedPaths() []string {
 }
 
 // NOTE: Sort a copy so lock order never changes layer precedence.
-func (s *ConfigStore) lockPath(paths ...string) (func(), error) {
+func (s *ConfigStore) lockPath(ctx context.Context, paths ...string) (func(), error) {
 	ordered := slices.Clone(paths)
 	for i, path := range ordered {
 		ordered[i] = filepath.Clean(path)
@@ -331,7 +331,7 @@ func (s *ConfigStore) lockPath(paths ...string) (func(), error) {
 		}
 		s.mu.Unlock()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), configLockDeadline)
+	ctx, cancel := context.WithTimeout(ctx, configLockDeadline)
 	defer cancel()
 	for _, path := range slices.Compact(ordered) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -349,7 +349,7 @@ func (s *ConfigStore) lockPath(paths ...string) (func(), error) {
 }
 
 func (s *ConfigStore) atomicWriteAt(path string, fn func(current []byte) ([]byte, error)) error {
-	unlock, err := s.lockPath(path)
+	unlock, err := s.lockPath(context.Background(), path)
 	if err != nil {
 		return err
 	}
@@ -396,7 +396,7 @@ func (s *ConfigStore) HasConfigField(scope Scope, key string) bool {
 	defer s.writeMu.RUnlock()
 	paths, _ := s.configStack().scopePaths(scope)
 	for _, path := range paths {
-		if data, err := os.ReadFile(path); err == nil && gjson.GetBytes(data, key).Exists() {
+		if data, err := os.ReadFile(path); err == nil && gjson.GetBytes(data, configFieldPath(data, key)).Exists() {
 			return true
 		}
 	}
@@ -451,17 +451,21 @@ func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]
 		s.setConfig(nc)
 		return nil
 	}
-	written, err := s.writeScopeLocked(scope, func(files scopeEdits) error { return files.set(fields) })
+	var pending StalenessResult
+	written, err := s.writeScopeLocked(scope, func(files scopeEdits) error {
+		pending = s.configStalenessLocked()
+		return files.set(fields)
+	})
 	if err != nil {
 		s.overrides.Slots = pinned
 		return s.reconcileWriteLocked(written, err)
 	}
 	s.setConfig(nc)
-	// NOTE: Do not acknowledge external edits in files we did not write.
+	// NOTE: The clone lacks external edits, even in a file we just wrote.
 	if len(s.trackedConfigPaths) == 0 {
 		s.captureStalenessSnapshot(s.loadedPaths)
 	} else {
-		s.refreshSnapshots(written)
+		s.refreshSnapshots(slices.DeleteFunc(written, pending.includes))
 	}
 	return nil
 }
@@ -563,7 +567,8 @@ func (s *ConfigStore) UpsertProviderModel(scope Scope, providerID string, model 
 	key := fmt.Sprintf("providers.%s.models", EscapePathKey(providerID))
 	return s.editScope(scope, func(files scopeEdits) error {
 		var models []ProviderModel
-		if raw := gjson.GetBytes(files.targetForKey(key).original, key); raw.Exists() {
+		file, path := files.targetForKey(key)
+		if raw := gjson.GetBytes(file.original, path); raw.Exists() {
 			if uErr := json.Unmarshal([]byte(raw.Raw), &models); uErr != nil {
 				return fmt.Errorf("failed to read models for provider %s: %w", providerID, uErr)
 			}
@@ -610,12 +615,33 @@ func (s *ConfigStore) SetCompactMode(scope Scope, enabled bool) error {
 	})
 }
 
+type APIKeyUpdate struct {
+	Key string
+	// NOTE: Nil keeps the override, an empty URL restores the default.
+	BaseURL *string
+}
+
 // SetProviderAPIKey sets the API key for a provider and persists it.
 func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey any) error {
 	switch v := apiKey.(type) {
 	case string:
-		key := "providers." + EscapePathKey(providerID) + ".api_key"
-		if err := s.SetConfigField(scope, key, v); err != nil {
+		return s.SetProviderAPIKey(scope, providerID, APIKeyUpdate{Key: v})
+	case APIKeyUpdate:
+		prefix := "providers." + EscapePathKey(providerID) + "."
+		err := s.editScope(scope, func(files scopeEdits) error {
+			fields := map[string]any{prefix + "api_key": v.Key}
+			if v.BaseURL != nil && *v.BaseURL != "" {
+				fields[prefix+"base_url"] = *v.BaseURL
+			}
+			if err := files.set(fields); err != nil {
+				return err
+			}
+			if v.BaseURL != nil && *v.BaseURL == "" {
+				return files.remove(prefix + "base_url")
+			}
+			return nil
+		})
+		if err != nil {
 			return fmt.Errorf("failed to save API key: %w", err)
 		}
 		s.SignalAuthComplete(providerID)
@@ -623,8 +649,9 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 	case oauth.Token:
 		return s.SetProviderAPIKey(scope, providerID, &v)
 	case *oauth.Token:
-		return s.withRefreshLock(providerID, func() error {
-			return s.loginProviderLocked(providerID, v)
+		ctx := context.Background()
+		return s.withRefreshLock(ctx, providerID, func() error {
+			return s.loginProviderLocked(ctx, providerID, v)
 		})
 	default:
 		return fmt.Errorf("unsupported credential type for provider %s", providerID)

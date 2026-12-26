@@ -18,8 +18,12 @@ SELECT s.id, ?1, last.id, ?2,
 FROM sessions s JOIN messages last ON last.session_id = s.id AND last.id = ?6
 WHERE s.id = ?7 AND COALESCE(s.summary_message_id, '') = ?1
   AND COALESCE((SELECT t.through_id FROM translation_summaries t WHERE t.session_id = s.id), '') = ?8
-  AND (SELECT COUNT(*) FROM translation_messages m
+  AND last.translation_working = ?2
+  AND last.translation_communication = ?3
+  AND (SELECT COUNT(*) FROM translation_messages m JOIN messages p ON p.rowid = m.position
        WHERE m.session_id = s.id AND m.is_summary_message = 0 AND m.position <= last.rowid
+         AND p.translation_working = ?2
+         AND p.translation_communication = ?3
          AND m.position > COALESCE((SELECT a.rowid FROM messages a WHERE a.id = ?9), 0)) = CAST(?10 AS INTEGER)
 ON CONFLICT(session_id) DO UPDATE SET
     owner_summary_id = excluded.owner_summary_id,
@@ -84,27 +88,33 @@ func (q *Queries) GetTranslationSummary(ctx context.Context, sessionID string) (
 
 const listTranslationPrefix = `-- name: ListTranslationPrefix :many
 SELECT m.id, m.session_id, m.position, m.role, m.is_summary_message, m.translation, m.text_part
-FROM translation_messages m
+FROM translation_messages m JOIN messages p ON p.rowid = m.position
 WHERE m.session_id = ?1 AND m.is_summary_message = 0
-  AND m.position > COALESCE((SELECT a.rowid FROM messages a WHERE a.id = ?2),
-      CASE WHEN ?2 = '' THEN 0 ELSE 9223372036854775807 END)
-  AND m.position < COALESCE((SELECT b.rowid FROM messages b WHERE b.id = ?3),
-      CASE WHEN ?3 = '' THEN 9223372036854775807 ELSE 0 END)
+  AND p.translation_working = ?2
+  AND p.translation_communication = ?3
+  AND m.position > COALESCE((SELECT a.rowid FROM messages a WHERE a.id = ?4),
+      CASE WHEN ?4 = '' THEN 0 ELSE 9223372036854775807 END)
+  AND m.position < COALESCE((SELECT b.rowid FROM messages b WHERE b.id = ?5),
+      CASE WHEN ?5 = '' THEN 9223372036854775807 ELSE 0 END)
 ORDER BY m.position ASC
-LIMIT ?4
+LIMIT ?6
 `
 
 type ListTranslationPrefixParams struct {
-	SessionID string `json:"session_id"`
-	AfterID   string `json:"after_id"`
-	BeforeID  string `json:"before_id"`
-	Lim       int64  `json:"lim"`
+	SessionID             string `json:"session_id"`
+	WorkingLanguage       string `json:"working_language"`
+	CommunicationLanguage string `json:"communication_language"`
+	AfterID               string `json:"after_id"`
+	BeforeID              string `json:"before_id"`
+	Lim                   int64  `json:"lim"`
 }
 
 func (q *Queries) ListTranslationPrefix(ctx context.Context, arg ListTranslationPrefixParams) ([]TranslationMessage, error) {
 	rows, err := q.query(
 		ctx, q.listTranslationPrefixStmt, listTranslationPrefix,
 		arg.SessionID,
+		arg.WorkingLanguage,
+		arg.CommunicationLanguage,
 		arg.AfterID,
 		arg.BeforeID,
 		arg.Lim,

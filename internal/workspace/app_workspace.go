@@ -667,8 +667,8 @@ func (w *AppWorkspace) EnsureOAuthProtection() error {
 	return w.store.EnsureOAuthProtection()
 }
 
-func (w *AppWorkspace) ImportCopilot() (bool, error) {
-	return w.store.ImportCopilot()
+func (w *AppWorkspace) ImportCopilot(ctx context.Context) (bool, error) {
+	return w.store.ImportCopilot(ctx)
 }
 
 func (w *AppWorkspace) RefreshOAuthToken(ctx context.Context, scope config.Scope, providerID string) error {

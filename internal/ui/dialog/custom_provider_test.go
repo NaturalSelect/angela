@@ -229,6 +229,30 @@ func TestCustomProviderMissingModelsAsksForOneThenRetries(t *testing.T) {
 	require.NotNil(t, cmdAction.Cmd)
 }
 
+func TestCustomProviderRetryChecksChangedCredentials(t *testing.T) {
+	t.Parallel()
+	ws := &customProviderWorkspace{}
+	d := newCustomProviderDialog(t, ws, nil)
+	d.inputs[customProviderFieldName].SetValue("My Server")
+	d.inputs[customProviderFieldBaseURL].SetValue("https://first.example.test")
+	d.inputs[customProviderFieldAPIKey].SetValue("fixture")
+	require.Nil(t, d.HandleMsg(d.save()))
+	d.inputs[customProviderFieldModelID].SetValue("manual")
+	d.inputs[customProviderFieldAPIKey].SetValue("")
+	verify := ActionChangeCustomProviderState{State: CustomProviderStateVerifying}
+	require.Equal(t, verify, d.handleSubmit())
+	d.inputs[customProviderFieldAPIKey].SetValue("fixture")
+	d.inputs[customProviderFieldBaseURL].SetValue("https://second.example.test")
+	require.Equal(t, verify, d.handleSubmit())
+	d.inputs[customProviderFieldAPIKey].SetValue("")
+	require.Equal(t, verify, d.handleSubmit())
+	ws.survives = true
+	require.IsType(t, ActionSelectProvider{}, d.HandleMsg(d.save()))
+	require.Len(t, ws.calls, 2)
+	require.Equal(t, "", ws.calls[1]["providers.my-server.api_key"])
+	require.Equal(t, "https://second.example.test", ws.calls[1]["providers.my-server.base_url"])
+}
+
 // TestCustomProviderSaveErrorIsReported pins that a write failure
 // returns the form to the verified stage so the user can retry, rather
 // than leaving it stuck on the saving spinner.

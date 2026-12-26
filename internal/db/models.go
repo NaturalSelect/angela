@@ -35,18 +35,20 @@ type GeneratedImage struct {
 }
 
 type Message struct {
-	ID               string         `json:"id"`
-	SessionID        string         `json:"session_id"`
-	Role             string         `json:"role"`
-	Parts            string         `json:"parts"`
-	Model            sql.NullString `json:"model"`
-	CreatedAt        int64          `json:"created_at"`
-	UpdatedAt        int64          `json:"updated_at"`
-	FinishedAt       sql.NullInt64  `json:"finished_at"`
-	Provider         sql.NullString `json:"provider"`
-	IsSummaryMessage int64          `json:"is_summary_message"`
-	Agent            sql.NullString `json:"agent"`
-	Translation      sql.NullString `json:"translation"`
+	ID                       string         `json:"id"`
+	SessionID                string         `json:"session_id"`
+	Role                     string         `json:"role"`
+	Parts                    string         `json:"parts"`
+	Model                    sql.NullString `json:"model"`
+	CreatedAt                int64          `json:"created_at"`
+	UpdatedAt                int64          `json:"updated_at"`
+	FinishedAt               sql.NullInt64  `json:"finished_at"`
+	Provider                 sql.NullString `json:"provider"`
+	IsSummaryMessage         int64          `json:"is_summary_message"`
+	Agent                    sql.NullString `json:"agent"`
+	Translation              sql.NullString `json:"translation"`
+	TranslationWorking       string         `json:"translation_working"`
+	TranslationCommunication string         `json:"translation_communication"`
 }
 
 type ReadFile struct {

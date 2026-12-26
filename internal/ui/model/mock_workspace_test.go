@@ -467,6 +467,7 @@ func (mr *MockWorkspaceMockRecorder) EnableDockerMCP(ctx any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EnableDockerMCP", reflect.TypeOf((*MockWorkspace)(nil).EnableDockerMCP), ctx)
 }
 
+// EnsureOAuthProtection mocks base method.
 func (m *MockWorkspace) EnsureOAuthProtection() error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "EnsureOAuthProtection")
@@ -474,6 +475,7 @@ func (m *MockWorkspace) EnsureOAuthProtection() error {
 	return ret0
 }
 
+// EnsureOAuthProtection indicates an expected call of EnsureOAuthProtection.
 func (mr *MockWorkspaceMockRecorder) EnsureOAuthProtection() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EnsureOAuthProtection", reflect.TypeOf((*MockWorkspace)(nil).EnsureOAuthProtection))
@@ -595,18 +597,18 @@ func (mr *MockWorkspaceMockRecorder) GetSessionTree(ctx, sessionID any) *gomock.
 }
 
 // ImportCopilot mocks base method.
-func (m *MockWorkspace) ImportCopilot() (bool, error) {
+func (m *MockWorkspace) ImportCopilot(ctx context.Context) (bool, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ImportCopilot")
+	ret := m.ctrl.Call(m, "ImportCopilot", ctx)
 	ret0, _ := ret[0].(bool)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // ImportCopilot indicates an expected call of ImportCopilot.
-func (mr *MockWorkspaceMockRecorder) ImportCopilot() *gomock.Call {
+func (mr *MockWorkspaceMockRecorder) ImportCopilot(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ImportCopilot", reflect.TypeOf((*MockWorkspace)(nil).ImportCopilot))
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ImportCopilot", reflect.TypeOf((*MockWorkspace)(nil).ImportCopilot), ctx)
 }
 
 // ImportReport mocks base method.
@@ -1334,6 +1336,7 @@ func (mr *MockWorkspaceMockRecorder) SetConfigField(scope, key, value any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetConfigField", reflect.TypeOf((*MockWorkspace)(nil).SetConfigField), scope, key, value)
 }
 
+// SetConfigFields mocks base method.
 func (m *MockWorkspace) SetConfigFields(scope config.Scope, fields map[string]any) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SetConfigFields", scope, fields)
@@ -1341,6 +1344,7 @@ func (m *MockWorkspace) SetConfigFields(scope config.Scope, fields map[string]an
 	return ret0
 }
 
+// SetConfigFields indicates an expected call of SetConfigFields.
 func (mr *MockWorkspaceMockRecorder) SetConfigFields(scope, fields any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetConfigFields", reflect.TypeOf((*MockWorkspace)(nil).SetConfigFields), scope, fields)
@@ -1428,6 +1432,7 @@ func (mr *MockWorkspaceMockRecorder) SkillStates() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SkillStates", reflect.TypeOf((*MockWorkspace)(nil).SkillStates))
 }
 
+// StartupWarnings mocks base method.
 func (m *MockWorkspace) StartupWarnings() []string {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "StartupWarnings")
@@ -1435,6 +1440,7 @@ func (m *MockWorkspace) StartupWarnings() []string {
 	return ret0
 }
 
+// StartupWarnings indicates an expected call of StartupWarnings.
 func (mr *MockWorkspaceMockRecorder) StartupWarnings() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartupWarnings", reflect.TypeOf((*MockWorkspace)(nil).StartupWarnings))

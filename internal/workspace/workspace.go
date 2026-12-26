@@ -311,7 +311,7 @@ type Workspace interface {
 	SetConfigFields(scope config.Scope, fields map[string]any) error
 	RemoveConfigField(scope config.Scope, key string) error
 	EnsureOAuthProtection() error
-	ImportCopilot() (bool, error)
+	ImportCopilot(ctx context.Context) (bool, error)
 
 	// Project lifecycle
 	ProjectNeedsInitialization() (bool, error)

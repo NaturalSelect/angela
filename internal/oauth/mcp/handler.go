@@ -32,6 +32,8 @@ import (
 // user then triggers the interactive flow explicitly.
 var ErrInteractiveAuthRequired = errors.New("interactive OAuth authorization required")
 
+var errForbidden = errors.New("MCP OAuth access forbidden")
+
 // interactiveKey marks a context as permitting the interactive browser flow.
 type interactiveKey struct{}
 
@@ -62,8 +64,9 @@ var callbackPorts = []int{
 // NOTE: A runtime-only server gets no storage callbacks.
 type Persistence struct {
 	EnsureProtection func() error
-	Save             func(*oauth.Token) error
-	Delete           func() error
+	LockRefresh      func(context.Context) (func(), error)
+	Load             func() (*oauth.Token, error)
+	Update           func(ctx context.Context, previous, next *oauth.Token) (*oauth.Token, error)
 }
 
 // Handler implements auth.OAuthHandler for MCP HTTP servers. It wraps
@@ -86,8 +89,14 @@ type Handler struct {
 	// blocking initialization.
 	interactive bool
 
+	ctx           context.Context
+	cancel        context.CancelFunc
+	preregistered *oauth.OAuthClient
+
 	mu          sync.Mutex
 	cachedToken *oauth2.Token
+	record      *oauth.Token
+	revision    uint64
 	authURL     string
 	persistence Persistence
 
@@ -99,6 +108,7 @@ var _ auth.OAuthHandler = (*Handler)(nil)
 
 // NOTE: Background connections may restore tokens but never open a browser.
 func NewHandler(
+	ctx context.Context,
 	serverName string,
 	serverURL string,
 	savedToken *oauth.Token,
@@ -144,11 +154,15 @@ func NewHandler(
 
 	redirectURL := fmt.Sprintf("http://localhost:%d%s", port, callbackPath)
 
+	ctx, cancel := context.WithCancel(ctx)
 	h := &Handler{
-		receiver:    receiver,
-		openURL:     browser.OpenURL,
-		interactive: interactive,
-		persistence: persistence,
+		ctx:           ctx,
+		cancel:        cancel,
+		preregistered: preregistered,
+		receiver:      receiver,
+		openURL:       browser.OpenURL,
+		interactive:   interactive,
+		persistence:   persistence,
 	}
 	receiver.handler = h
 
@@ -158,11 +172,12 @@ func NewHandler(
 	// resolved oauth2.Config carries the registered client ID and
 	// discovered endpoints, which we persist alongside the token so a
 	// later start can refresh without rediscovery.
-	newTokenSource := func(ctx context.Context, cfg *oauth2.Config, tok *oauth2.Token) (oauth2.TokenSource, error) {
-		if err := h.persist(cfg, tok); err != nil {
+	newTokenSource := func(_ context.Context, cfg *oauth2.Config, tok *oauth2.Token) (oauth2.TokenSource, error) {
+		record := storedToken(cfg, tok)
+		if _, err := h.persist(h.ctx, nil, record); err != nil {
 			return nil, err
 		}
-		return h.tokenSource(ctx, cfg, tok), nil
+		return h.tokenSource(record, cfg, tok), nil
 	}
 
 	cfg := &auth.AuthorizationCodeHandlerConfig{
@@ -190,11 +205,9 @@ func NewHandler(
 	// like GitHub or Slack) takes precedence over one captured from a
 	// previous registration.
 	client := preregistered
-	if client != nil && client.ClientID != "" {
-		if !CanRestore(savedToken, client.ClientID) {
-			savedToken = nil
-		}
-	} else if hasRefreshableToken(savedToken) {
+	if !h.canRestore(savedToken) {
+		savedToken = nil
+	} else if client == nil || client.ClientID == "" {
 		client = savedToken.Client
 	}
 	if client != nil && client.ClientID != "" {
@@ -212,31 +225,14 @@ func NewHandler(
 	// it directly (and refreshes it) instead of triggering the browser
 	// flow. Seed the saver with the restored token so only a genuine
 	// refresh writes to disk; a plain restart causes no token churn.
-	if hasRefreshableToken(savedToken) {
-		restored := &oauth2.Token{
-			AccessToken:  savedToken.AccessToken,
-			RefreshToken: savedToken.RefreshToken,
-			Expiry:       time.Unix(savedToken.ExpiresAt, 0),
-		}
-		oc := &oauth2.Config{
-			ClientID:     savedToken.Client.ClientID,
-			ClientSecret: savedToken.Client.ClientSecret,
-			Endpoint: oauth2.Endpoint{
-				AuthURL:   savedToken.Client.AuthURL,
-				TokenURL:  savedToken.Client.TokenURL,
-				AuthStyle: oauth2.AuthStyle(savedToken.Client.AuthStyle),
-			},
-		}
-		if preregistered != nil && preregistered.ClientID != "" {
-			oc.ClientSecret = preregistered.ClientSecret
-		}
-		cfg.InitialTokenSource = h.tokenSource(context.Background(), oc, restored)
-		h.cachedToken = restored
+	if savedToken != nil {
+		oc, restored := h.restore(savedToken)
+		cfg.InitialTokenSource = h.tokenSource(savedToken, oc, restored)
 	}
 
 	inner, err := auth.NewAuthorizationCodeHandler(cfg)
 	if err != nil {
-		receiver.close()
+		h.Close()
 		return nil, errors.New("failed to create MCP OAuth handler")
 	}
 	h.inner = inner
@@ -250,20 +246,24 @@ func NewHandler(
 	return h, nil
 }
 
-func (h *Handler) tokenSource(ctx context.Context, cfg *oauth2.Config, tok *oauth2.Token) oauth2.TokenSource {
-	return NewSavingTokenSource(cfg.TokenSource(ctx, tok), cfg, tok, h.persistence.EnsureProtection, h.persist)
-}
-
-// NOTE: An explicit client must match the stored registration.
+// NOTE: Access-only tokens are usable until their actual expiry.
 func CanRestore(t *oauth.Token, clientID string) bool {
-	return hasRefreshableToken(t) && (clientID == "" || t.Client.ClientID == clientID)
+	if t == nil || t.AccessToken == "" || clientID != "" && (t.Client == nil || t.Client.ClientID != clientID) {
+		return false
+	}
+	return t.ExpiresAt > time.Now().Unix() || hasRefreshableToken(t)
 }
 
-// hasRefreshableToken reports whether a saved token carries enough state
-// to be used and refreshed without re-authorizing: an access token plus
-// the token endpoint captured previously.
 func hasRefreshableToken(t *oauth.Token) bool {
-	return t != nil && t.AccessToken != "" && t.Client != nil && t.Client.TokenURL != ""
+	return t != nil && t.AccessToken != "" && t.RefreshToken != "" && t.Client != nil && t.Client.TokenURL != ""
+}
+
+func (h *Handler) canRestore(t *oauth.Token) bool {
+	var clientID string
+	if h.preregistered != nil {
+		clientID = h.preregistered.ClientID
+	}
+	return CanRestore(t, clientID)
 }
 
 // AuthURL returns the last authorization URL opened in the browser.
@@ -304,16 +304,51 @@ func (h *Handler) TokenSource(ctx context.Context) (oauth2.TokenSource, error) {
 	return h.inner.TokenSource(ctx)
 }
 
+// NOTE: A rejection can outlive the token. Carry only its revision.
+type tokenRejection struct {
+	revision uint64
+	cause    error
+}
+
+func (r *tokenRejection) Error() string { return r.cause.Error() }
+func (r *tokenRejection) Unwrap() error { return r.cause }
+
+func (h *Handler) rejected(record *oauth.Token, cause error) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if record != h.record {
+		return ErrTokenReplaced
+	}
+	return &tokenRejection{revision: h.revision, cause: cause}
+}
+
 // Authorize implements auth.OAuthHandler. It runs the SDK authorization
 // flow; the resulting token is captured and persisted through the
 // NewTokenSource saver.
 func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.Response) error {
+	// NOTE: A bare 403 denies access without rejecting the credential.
+	if resp != nil && resp.StatusCode == http.StatusForbidden && !scopeChallenge(resp.Header) {
+		if resp.Body != nil {
+			resp.Body.Close()
+		}
+		return errForbidden
+	}
 	// Never open a browser for a background connection (e.g. startup). The
 	// caller surfaces a needs-auth state and the user triggers the
 	// interactive flow via a handler created with interactive=true.
 	preflight := ErrInteractiveAuthRequired
 	if h.interactive {
 		preflight = ensureProtected(h.persistence.EnsureProtection)
+	} else if req != nil {
+		// NOTE: A concurrent request may have refreshed this handler.
+		bearer := req.Header.Get("Authorization")
+		h.mu.Lock()
+		if h.record != nil && bearer != "" && bearer != "Bearer "+h.record.AccessToken {
+			preflight = ErrTokenReplaced
+		} else {
+			preflight = &tokenRejection{revision: h.revision, cause: ErrInteractiveAuthRequired}
+		}
+		h.mu.Unlock()
 	}
 	if preflight != nil {
 		if resp != nil && resp.Body != nil {
@@ -321,6 +356,11 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 		}
 		return preflight
 	}
+	// NOTE: The SDK can detach the request context during login.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(h.ctx, cancel)
+	defer stop()
 	if err := h.inner.Authorize(ctx, req, resp); err != nil {
 		return SafeError(err)
 	}
@@ -329,9 +369,6 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 		return err
 	}
 	if ts == nil {
-		// The SDK short-circuits non-authorization responses (e.g. a
-		// genuine 403) without establishing a token source. Leave any
-		// restored token in place.
 		return nil
 	}
 	// Reading the token drives the saver, which persists it.
@@ -342,15 +379,34 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	return nil
 }
 
+func scopeChallenge(header http.Header) bool {
+	challenges, err := oauthex.ParseWWWAuthenticate(header.Values("WWW-Authenticate"))
+	if err == nil {
+		for _, c := range challenges {
+			if c.Scheme == "bearer" && c.Params["error"] != "" {
+				return c.Params["error"] == "insufficient_scope"
+			}
+		}
+	}
+	return false
+}
+
 // NOTE: SDK errors can include request URLs, OAuth parameters and bodies.
 func SafeError(err error) error {
 	if err == nil {
 		return nil
 	}
-	for _, known := range []error{ErrProtection, ErrSave, ErrInteractiveAuthRequired, context.Canceled, context.DeadlineExceeded} {
+	var rejected *tokenRejection
+	if errors.As(err, &rejected) {
+		return rejected
+	}
+	for _, known := range []error{ErrProtection, ErrSave, ErrInteractiveAuthRequired, ErrTokenReplaced, errForbidden, context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, known) {
 			return known
 		}
+	}
+	if RejectedGrant(err) != nil {
+		return ErrInteractiveAuthRequired
 	}
 	switch {
 	case strings.Contains(err.Error(), "no configured client registration methods"):
@@ -363,22 +419,24 @@ func SafeError(err error) error {
 	return errors.New("MCP OAuth connection failed")
 }
 
-// NOTE: ClearToken only affects the credentials captured at construction.
-func (h *Handler) ClearToken() error {
-	if h.persistence.Delete != nil && h.persistence.Delete() != nil {
+func (h *Handler) ClearToken(cause error) error {
+	h.mu.Lock()
+	record, revision := h.record, h.revision
+	h.mu.Unlock()
+	var rejected *tokenRejection
+	if errors.As(cause, &rejected) && rejected.revision != revision {
+		return ErrTokenReplaced
+	}
+	if record == nil || h.persistence.Update == nil {
+		return nil
+	}
+	current, err := h.persistence.Update(h.ctx, record, nil)
+	if err != nil {
 		return errors.New("failed to delete MCP OAuth credentials")
 	}
-	return nil
-}
-
-func (h *Handler) persist(cfg *oauth2.Config, tok *oauth2.Token) error {
-	if h.persistence.Save != nil && h.persistence.Save(storedToken(cfg, tok)) != nil {
-		return ErrSave
+	if current != nil {
+		return ErrTokenReplaced
 	}
-	h.mu.Lock()
-	cached := *tok
-	h.cachedToken = &cached
-	h.mu.Unlock()
 	return nil
 }
 
@@ -389,8 +447,8 @@ func storedToken(cfg *oauth2.Config, tok *oauth2.Token) *oauth.Token {
 	}
 	if !tok.Expiry.IsZero() {
 		out.ExpiresIn = int(time.Until(tok.Expiry).Seconds())
+		out.ExpiresAt = tok.Expiry.Unix()
 	}
-	out.SetExpiresAt()
 	if cfg != nil {
 		out.Client = &oauth.OAuthClient{
 			ClientID:     cfg.ClientID,
@@ -403,8 +461,8 @@ func storedToken(cfg *oauth2.Config, tok *oauth2.Token) *oauth.Token {
 	return out
 }
 
-// Close shuts down the callback server.
 func (h *Handler) Close() {
+	h.cancel()
 	h.receiver.close()
 }
 

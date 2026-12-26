@@ -17,6 +17,7 @@ func (s *ConfigStore) Warnings() []string {
 }
 
 type inlineCredential struct {
+	name  string
 	path  string
 	field string
 	entry gjson.Result
@@ -37,7 +38,7 @@ func inlineCredentials(data []byte) iter.Seq[inlineCredential] {
 			}
 			for name, entry := range jsonObjectFields(entries) {
 				for key, value := range jsonObjectFields(entry) {
-					if strings.EqualFold(key, field) && !yield(inlineCredential{section + "." + EscapePathKey(name), key, entry, value}) {
+					if strings.EqualFold(key, field) && !yield(inlineCredential{name, section + "." + EscapePathKey(name), key, entry, value}) {
 						return
 					}
 				}
@@ -46,13 +47,9 @@ func inlineCredentials(data []byte) iter.Seq[inlineCredential] {
 	}
 }
 
-// NOTE: Strip mirrored keys before merging so real keys from lower layers survive.
+// NOTE: Strip mirrors before merging to preserve lower-layer keys.
 func (c inlineCredential) strip(data []byte) ([]byte, error) {
-	if strings.EqualFold(c.field, "oauth_token") {
-		if len(c.entry.Map()) == 1 {
-			return sjson.DeleteBytes(data, c.path)
-		}
-	} else {
+	if strings.EqualFold(c.field, "oauth") {
 		for name, token := range jsonObjectFields(c.token) {
 			if !strings.EqualFold(name, "access_token") || token.Str == "" {
 				continue
@@ -73,6 +70,9 @@ func (c inlineCredential) strip(data []byte) ([]byte, error) {
 
 func (l *configLayers) prepareLayer(path string, data []byte) ([]byte, error) {
 	for c := range inlineCredentials(data) {
+		if strings.EqualFold(c.field, "oauth_token") {
+			l.legacyMCP = append(l.legacyMCP, c.name)
+		}
 		var err error
 		data, err = c.strip(data)
 		if err != nil {

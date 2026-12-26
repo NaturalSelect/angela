@@ -4,6 +4,7 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -19,13 +21,13 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"golang.org/x/oauth2"
 
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/containermcp"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/executil"
 	"github.com/NaturalSelect/angela/internal/home"
+	"github.com/NaturalSelect/angela/internal/lock"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	mcpoauth "github.com/NaturalSelect/angela/internal/oauth/mcp"
 	"github.com/NaturalSelect/angela/internal/pubsub"
@@ -70,9 +72,6 @@ func (s *ClientSession) Close() error {
 func (s *ClientSession) safeError(err error) error {
 	if err == nil || s.oauthHandler == nil {
 		return err
-	}
-	if isOAuthInitErr(err) {
-		return mcpoauth.ErrInteractiveAuthRequired
 	}
 	return mcpoauth.SafeError(err)
 }
@@ -428,7 +427,7 @@ func (clients *ClientSet) AuthenticateMCP(ctx context.Context, cfg *config.Confi
 		return fmt.Errorf("mcp '%s' not found in configuration", name)
 	}
 
-	if !m.OAuth || m.Type != config.MCPHttp {
+	if !usesOAuth(m) {
 		return fmt.Errorf("mcp '%s' does not use OAuth authentication", name)
 	}
 
@@ -440,7 +439,7 @@ func (clients *ClientSet) AuthenticateMCP(ctx context.Context, cfg *config.Confi
 
 	// The OAuth handler persists the token automatically as it is
 	// exchanged, so a successful connection has already saved it.
-	_, err := clients.connectAndRegister(ctx, cfg, name, m, clients.currentGen(name), cfg.Resolver(), channelEnabled(cfg.Overrides().EnabledChannels, name))
+	_, err := clients.connectAndRegister(ctx, cfg, name, m, clients.currentGen(name), cfg.Resolver(), false)
 	if err != nil {
 		return err
 	}
@@ -495,7 +494,7 @@ func (clients *ClientSet) BeginAuth(cfg *config.ConfigStore, name string) (finis
 	if !exists {
 		return nil, nil, fmt.Errorf("mcp '%s' not found in configuration", name)
 	}
-	if !m.OAuth || m.Type != config.MCPHttp {
+	if !usesOAuth(m) {
 		return nil, nil, fmt.Errorf("mcp '%s' does not use OAuth authentication", name)
 	}
 
@@ -533,7 +532,7 @@ func (clients *ClientSet) BeginAuth(cfg *config.ConfigStore, name string) (finis
 // suppression enabled on the freshly created handler.
 func (clients *ClientSet) runAuthFlow(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig) error {
 	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
-	_, err := clients.connectAndRegister(ctx, cfg, name, m, clients.currentGen(name), cfg.Resolver(), channelEnabled(cfg.Overrides().EnabledChannels, name))
+	_, err := clients.connectAndRegister(ctx, cfg, name, m, clients.currentGen(name), cfg.Resolver(), false)
 	return err
 }
 
@@ -558,7 +557,7 @@ func (clients *ClientSet) initClient(ctx context.Context, cfg *config.ConfigStor
 	}) {
 		return context.Canceled
 	}
-	_, err := clients.connectAndRegister(ctx, cfg, name, m, gen, resolver, channelEnabled(cfg.Overrides().EnabledChannels, name))
+	_, err := clients.connectAndRegister(ctx, cfg, name, m, gen, resolver, false)
 	if err != nil && usesOAuth(m) && isOAuthInitErr(err) {
 		if clients.commitIfCurrent(name, gen, func() {
 			clients.clearMCPData(name)
@@ -581,7 +580,17 @@ func (clients *ClientSet) initClient(ctx context.Context, cfg *config.ConfigStor
 // is closed and discarded instead of being registered over whatever the
 // newer attempt is doing. This is what makes a config change that lands
 // mid-connect converge on the latest config rather than a stale one.
-func (clients *ClientSet) connectAndRegister(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, gen uint64, resolver config.VariableResolver, channelOptIn bool) (*ClientSession, error) {
+func (clients *ClientSet) connectAndRegister(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, gen uint64, resolver config.VariableResolver, renew bool) (*ClientSession, error) {
+	session, err := clients.connectOnce(ctx, cfg, name, m, gen, resolver, renew)
+	// NOTE: Retry once if a peer replaced the rejected token.
+	if errors.Is(err, mcpoauth.ErrTokenReplaced) && ctx.Err() == nil && clients.currentGen(name) == gen {
+		return clients.connectOnce(ctx, cfg, name, m, gen, resolver, renew)
+	}
+	return session, err
+}
+
+func (clients *ClientSet) connectOnce(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, gen uint64, resolver config.VariableResolver, renew bool) (*ClientSession, error) {
+	channelOptIn := channelEnabled(cfg.Overrides().EnabledChannels, name)
 	session, err := clients.newSession(ctx, cfg, name, m, gen, resolver, channelOptIn)
 	if err != nil {
 		return nil, err
@@ -603,40 +612,53 @@ func (clients *ClientSet) connectAndRegister(ctx context.Context, cfg *config.Co
 	if cfg.IsRuntimeMCP(name) {
 		listTimeout = mcpTimeout(ctx, m)
 	}
+	if session.oauthHandler != nil {
+		// NOTE: The SDK detaches the refresh context during listing.
+		stop := context.AfterFunc(ctx, session.oauthHandler.Close)
+		defer stop()
+	}
+	fail := func(err error) (*ClientSession, error) {
+		err = clients.connectionError(name, gen, session.oauthHandler, err)
+		clients.failIfCurrent(name, gen, err)
+		closeSession(name, session)
+		return nil, err
+	}
 	toolList, err := listBounded(ctx, listTimeout, "tools", func(c context.Context) ([]*Tool, error) {
 		return getTools(c, session)
 	})
 	if err != nil {
-		err = clients.connectionError(name, gen, session.oauthHandler, err)
-		slog.Error("Error listing tools", "error", err)
-		clients.failIfCurrent(name, gen, err)
-		closeSession(name, session)
-		return nil, err
+		return fail(err)
 	}
 
 	prompts, err := listBounded(ctx, listTimeout, "prompts", func(c context.Context) ([]*Prompt, error) {
 		return getPrompts(c, session)
 	})
 	if err != nil {
-		err = clients.connectionError(name, gen, session.oauthHandler, err)
-		slog.Error("Error listing prompts", "error", err)
-		clients.failIfCurrent(name, gen, err)
-		closeSession(name, session)
-		return nil, err
+		return fail(err)
+	}
+
+	// NOTE: Renewal clears the resource registry too.
+	var resources []*Resource
+	if renew {
+		resources, err = listBounded(ctx, listTimeout, "resources", func(c context.Context) ([]*Resource, error) {
+			return getResources(c, session)
+		})
+		if err != nil {
+			return fail(err)
+		}
 	}
 
 	// NOTE: Listing is read-only on purpose. A teardown that lands during
 	// the network calls above must find nothing of ours to clean up, so
 	// publish everything in one commit that rejects a stale generation.
 	committed := clients.commitIfCurrent(name, gen, func() {
-		toolCount := clients.updateTools(cfg, name, toolList)
+		counts := Counts{Tools: clients.updateTools(cfg, name, toolList), Prompts: len(prompts)}
 		clients.updatePrompts(name, prompts)
+		if renew {
+			counts.Resources = clients.updateResources(name, resources)
+		}
 		clients.sessions.Set(name, session)
-
-		clients.updateState(name, StateConnected, nil, session, Counts{
-			Tools:   toolCount,
-			Prompts: len(prompts),
-		}, withConfig(m))
+		clients.updateState(name, StateConnected, nil, session, counts, withConfig(m))
 	})
 	if !committed {
 		slog.Debug("Discarding stale MCP session after config change", "name", name)
@@ -868,7 +890,7 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 		return nil, context.Canceled
 	}
 
-	newSess, err := clients.newSession(ctx, cfg, name, m, gen, cfg.Resolver(), channelEnabled(cfg.Overrides().EnabledChannels, name))
+	newSess, err := clients.connectAndRegister(ctx, cfg, name, m, gen, cfg.Resolver(), true)
 	if err != nil {
 		// NOTE: A teardown ran while rebuilding; the newer attempt owns the
 		// registries and the server's state now.
@@ -891,60 +913,6 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 		return nil, err
 	}
 
-	// A reconcile teardown ran while we were rebuilding: a newer attempt owns
-	// this server now. Bail before writing to any shared registry so we don't
-	// clobber the newer attempt's registrations; just drop our own session.
-	if clients.currentGen(name) != gen {
-		closeSession(name, newSess)
-		return nil, context.Canceled
-	}
-
-	// StateError cleared this server's tools, prompts, and resources from the
-	// registry. Re-list them on the fresh session and recompute the counts
-	// from what actually registered. Otherwise the agent reconnects with
-	// empty registries (the next tool call fails with "tool not found") while
-	// the reported counts still advertise capabilities that are gone.
-	toolList, err := getTools(ctx, newSess)
-	if err != nil {
-		err = clients.connectionError(name, gen, newSess.oauthHandler, err)
-		clients.failIfCurrent(name, gen, err)
-		closeSession(name, newSess)
-		return nil, err
-	}
-
-	prompts, err := getPrompts(ctx, newSess)
-	if err != nil {
-		err = clients.connectionError(name, gen, newSess.oauthHandler, err)
-		clients.failIfCurrent(name, gen, err)
-		closeSession(name, newSess)
-		return nil, err
-	}
-
-	resources, err := getResources(ctx, newSess)
-	if err != nil {
-		err = clients.connectionError(name, gen, newSess.oauthHandler, err)
-		clients.failIfCurrent(name, gen, err)
-		closeSession(name, newSess)
-		return nil, err
-	}
-
-	// NOTE: Listing is read-only on purpose. A teardown that lands during
-	// the network calls above must find nothing of ours to clean up, so
-	// publish everything in one commit that rejects a stale generation.
-	committed := clients.commitIfCurrent(name, gen, func() {
-		var counts Counts
-		counts.Tools = clients.updateTools(cfg, name, toolList)
-		clients.updatePrompts(name, prompts)
-		counts.Prompts = len(prompts)
-		counts.Resources = clients.updateResources(name, resources)
-
-		clients.sessions.Set(name, newSess)
-		clients.updateState(name, StateConnected, nil, newSess, counts, withConfig(m))
-	})
-	if !committed {
-		closeSession(name, newSess)
-		return nil, context.Canceled
-	}
 	return newSess, nil
 }
 
@@ -1063,19 +1031,27 @@ func (clients *ClientSet) connectionError(name string, gen uint64, handler *mcpo
 	if !isOAuthInitErr(err) {
 		return mcpoauth.SafeError(err)
 	}
-	if handler.Token() != nil {
-		var clearErr error
-		clients.commitIfCurrent(name, gen, func() { clearErr = handler.ClearToken() })
-		if clearErr != nil {
-			return clearErr
-		}
+	var clearErr error
+	clients.commitIfCurrent(name, gen, func() { clearErr = handler.ClearToken(err) })
+	if clearErr != nil {
+		return clearErr
 	}
 	return mcpoauth.ErrInteractiveAuthRequired
 }
 
 func (clients *ClientSet) createSession(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, gen uint64, resolver config.VariableResolver, channelOptIn bool) (*ClientSession, error) {
 	timeout := mcpTimeout(ctx, m)
-	mcpCtx, cancel := context.WithCancel(ctx)
+	parent := ctx
+	if usesOAuth(m) {
+		// NOTE: The session must outlive login or the tool call that
+		// renewed it. Follow the caller only while connecting.
+		parent = context.WithoutCancel(ctx)
+	}
+	mcpCtx, cancel := context.WithCancel(parent)
+	if usesOAuth(m) {
+		stop := context.AfterFunc(ctx, cancel)
+		defer stop()
+	}
 	cancelTimer := time.AfterFunc(timeout, cancel)
 
 	transport, oauthHandler, err := clients.createTransport(mcpCtx, cfg, name, m, resolver)
@@ -1093,6 +1069,12 @@ func (clients *ClientSet) createSession(ctx context.Context, cfg *config.ConfigS
 	// remote auth), suppress the handler's local browser open; the caller
 	// surfaces MCPAuthURL(name) to the user on their own machine.
 	if oauthHandler != nil {
+		if !clients.commitIfCurrent(name, gen, func() { clients.authURLs.Set(name, oauthHandler) }) {
+			oauthHandler.Close()
+			cancel()
+			cancelTimer.Stop()
+			return nil, context.Canceled
+		}
 		if suppress, _ := ctx.Value(suppressBrowserKey{}).(bool); suppress {
 			oauthHandler.SetBrowserSuppress(true)
 		}
@@ -1149,6 +1131,9 @@ func (clients *ClientSet) createSession(ctx context.Context, cfg *config.ConfigS
 		err = maybeStdioErr(err, transport, stdioCheckDefaultTimeout)
 		err = maybeContainerErr(err, started)
 		err = clients.connectionError(name, gen, oauthHandler, err)
+		if oauthHandler != nil {
+			oauthHandler.Close()
+		}
 		clients.failIfCurrent(name, gen, maybeTimeoutErr(err, timeout))
 		slog.Error("MCP client failed to initialize", "error", err, "name", name)
 		cancel()
@@ -1275,8 +1260,8 @@ type mcpHTTPConfig interface {
 	IsRuntimeMCP(string) bool
 	MCPFieldResolver(string, string) config.VariableResolver
 	LoadMCPOAuth(string, oauth.MCPBinding) (*oauth.Token, error)
-	SaveMCPOAuth(string, oauth.MCPBinding, *oauth.Token) error
-	DeleteMCPOAuth(string, oauth.MCPBinding) error
+	UpdateMCPOAuth(context.Context, string, oauth.MCPBinding, *oauth.Token, *oauth.Token) (*oauth.Token, error)
+	LockDir() string
 	EnsureOAuthProtection() error
 }
 
@@ -1319,7 +1304,6 @@ func (clients *ClientSet) createHTTPTransport(ctx context.Context, cfg mcpHTTPCo
 		if err != nil {
 			return nil, nil, err
 		}
-		clients.authURLs.Set(name, handler)
 		// NOTE: Neither SSE endpoints nor redirects may change origin.
 		if m.Type == config.MCPSSE {
 			client.Transport = newOAuthRoundTripper(handler, client.Transport, u)
@@ -1378,8 +1362,19 @@ func newOAuthHandler(ctx context.Context, cfg mcpHTTPConfig, name string, m conf
 		}
 		persistence = mcpoauth.Persistence{
 			EnsureProtection: cfg.EnsureOAuthProtection,
-			Save:             func(tok *oauth.Token) error { return cfg.SaveMCPOAuth(name, binding, tok) },
-			Delete:           func() error { return cfg.DeleteMCPOAuth(name, binding) },
+			Load:             func() (*oauth.Token, error) { return cfg.LoadMCPOAuth(name, binding) },
+			Update: func(ctx context.Context, previous, next *oauth.Token) (*oauth.Token, error) {
+				return cfg.UpdateMCPOAuth(ctx, name, binding, previous, next)
+			},
+			LockRefresh: func(ctx context.Context) (func(), error) {
+				dir := cfg.LockDir()
+				if dir == "" {
+					return nil, errors.New("MCP OAuth lock directory unavailable")
+				}
+				// NOTE: URLs can contain secrets.
+				key := fmt.Sprintf("%q:%q:%q:%d", name, binding.ServerURL, binding.ClientID, binding.CallbackPort)
+				return lock.File(ctx, filepath.Join(dir, fmt.Sprintf("mcp-%x.lock", sha256.Sum256([]byte(key)))))
+			},
 		}
 	}
 	interactive := mcpoauth.IsInteractive(ctx)
@@ -1389,7 +1384,7 @@ func newOAuthHandler(ctx context.Context, cfg mcpHTTPConfig, name string, m conf
 			return nil, mcpoauth.ErrInteractiveAuthRequired
 		}
 	}
-	return mcpoauth.NewHandler(name, binding.ServerURL, saved, client, persistence, interactive, binding.CallbackPort)
+	return mcpoauth.NewHandler(ctx, name, binding.ServerURL, saved, client, persistence, interactive, binding.CallbackPort)
 }
 
 type headerRoundTripper struct {
@@ -1432,7 +1427,17 @@ func (rt *oauthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 			return nil, authErr
 		}
 		resp.Body.Close()
-		return rt.doRequestWithToken(req.Clone(req.Context()))
+		retry := req.Clone(req.Context())
+		if req.Body != nil && req.Body != http.NoBody {
+			if req.GetBody == nil {
+				return nil, errors.New("cannot replay MCP OAuth request")
+			}
+			retry.Body, err = req.GetBody()
+			if err != nil {
+				return nil, err
+			}
+		}
+		return rt.doRequestWithToken(retry)
 	}
 
 	return resp, nil
@@ -1477,27 +1482,12 @@ func usesOAuth(m config.MCPConfig) bool {
 	return m.OAuth && (m.Type == config.MCPHttp || m.Type == config.MCPSSE)
 }
 
-// isOAuthInitErr returns true if the error indicates the OAuth token
-// is missing, no longer valid, or cannot be refreshed. This covers:
-//   - invalid_grant: expired or revoked refresh tokens
-//   - invalid_client: deleted or deactivated client registrations
-//   - "no token available": the handler had no cached token to use
-//   - interactive authorization was required but withheld during startup
+// NOTE: Never invalidate credentials based on server-controlled text.
 func isOAuthInitErr(err error) bool {
 	if errors.Is(err, mcpoauth.ErrProtection) || errors.Is(err, mcpoauth.ErrSave) {
 		return false
 	}
-	if errors.Is(err, mcpoauth.ErrInteractiveAuthRequired) {
-		return true
-	}
-	var rErr *oauth2.RetrieveError
-	if errors.As(err, &rErr) {
-		return rErr.ErrorCode == "invalid_grant" || rErr.ErrorCode == "invalid_client"
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "invalid_grant") ||
-		strings.Contains(msg, "invalid_client") ||
-		strings.Contains(msg, "no token available")
+	return errors.Is(err, mcpoauth.ErrInteractiveAuthRequired) || mcpoauth.RejectedGrant(err) != nil
 }
 
 // clearMCPData removes a stale MCP server's tools, prompts,

@@ -171,6 +171,10 @@ func (d *Overlay) CloseFrontDialog() {
 const reopenGraceWindow = 500 * time.Millisecond
 
 func (d *Overlay) removeDialog(idx int) {
+	// NOTE: Programmatic dismissal bypasses the close key handler.
+	if dlg, ok := d.dialogs[idx].(interface{ onDismiss() }); ok {
+		dlg.onDismiss()
+	}
 	if idx == len(d.dialogs)-1 {
 		d.lastClosedID = d.dialogs[idx].ID()
 		d.lastClosedAt = time.Now()

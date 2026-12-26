@@ -1,12 +1,16 @@
 package config
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 )
@@ -94,18 +98,29 @@ func createGlobalGitignore(path string) error {
 	return os.Link(tmp.Name(), path)
 }
 
-// NOTE: Translate Git character classes to go-git's filepath.Match syntax.
-var gitignoreClasses = strings.NewReplacer(
-	"[!", "[^", "[:digit:]", "0-9", "[:xdigit:]", "0-9a-fA-F",
-	"[:alpha:]", "a-zA-Z", "[:alnum:]", "a-zA-Z0-9", "[:lower:]", "a-z", "[:upper:]", "A-Z",
-	"[:graph:]", "!-~", "[:print:]", " -~", "[:punct:]", ".",
-	"[:blank:]", " \t", "[:space:]", " \t-\r", "[:cntrl:]", "\x00-\x1f\x7f",
-)
+func gitIgnoreCase(dir string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "config", "--type=bool", "--default=false", "--get", "core.ignoreCase")
+	cmd.Dir = dir
+	// NOTE: Use the credential directory's repository, not the caller's.
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(entry), "GIT_") {
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return false, err
+	}
+	return strconv.ParseBool(strings.TrimSpace(string(out)))
+}
 
 func checkOAuthGitignore(path, text string) error {
 	if len(text) > maxGlobalGitignoreSize {
 		return fmt.Errorf("cannot protect OAuth credentials: reduce %s to at most 1 MiB", path)
 	}
+	ignoreCase := sync.OnceValues(func() (bool, error) { return gitIgnoreCase(filepath.Dir(path)) })
 	var globs []string
 	credential := gitignore.NoMatch
 	tempsCovered := false
@@ -114,16 +129,36 @@ func checkOAuthGitignore(path, text string) error {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		// NOTE: At the root, /** and **/name reduce to ** and name.
+		// NOTE: All credential filenames are lowercase ASCII.
+		if strings.ContainsAny(line, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+			fold, err := ignoreCase()
+			if err != nil {
+				return fmt.Errorf("cannot verify .oauth.json protection in %s: read Git core.ignoreCase: %w", path, err)
+			}
+			if fold {
+				line = strings.ToLower(line)
+			}
+		}
 		glob, negated := strings.CutPrefix(line, "!")
+		// NOTE: Git parses classes and escapes differently. Assume
+		// ambiguous exceptions match and exclusions do not.
+		if strings.ContainsAny(glob, "[\\") {
+			if !negated {
+				continue
+			}
+			glob = "*"
+		}
 		glob = strings.TrimPrefix(glob, "/")
-		for strings.HasPrefix(glob, "**/") {
-			glob = glob[3:]
+		for {
+			dir, rest, ok := strings.Cut(glob, "/")
+			if !ok || len(dir) < 2 || strings.Trim(dir, "*") != "" {
+				break
+			}
+			glob = rest
 		}
 		if strings.Contains(glob, "/") || glob == "" || strings.HasPrefix(glob, "!") {
 			continue
 		}
-		glob = gitignoreClasses.Replace(glob)
 		if negated {
 			glob = "!" + glob
 			tempsCovered = false
@@ -148,8 +183,8 @@ func checkOAuthGitignore(path, text string) error {
 	var rules, prefixes []gitignore.Pattern
 	for _, glob := range globs {
 		rules = append(rules, gitignore.ParsePattern(glob, nil))
-		// NOTE: Only digits and classes distinguish equal-length numbers.
-		if i := strings.IndexAny(glob, "0123456789["); i >= 0 {
+		// NOTE: Only digits distinguish equal-length suffixes.
+		if i := strings.IndexAny(glob, "0123456789"); i >= 0 {
 			if len(prefixes)+len(glob)-i > 2048 {
 				return fmt.Errorf("cannot verify OAuth temporary files: simplify the patterns in %s", path)
 			}

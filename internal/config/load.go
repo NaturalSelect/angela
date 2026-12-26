@@ -48,6 +48,7 @@ type configLayers struct {
 	layers      [][]byte
 	stack       ConfigStack
 	warnings    []string
+	legacyMCP   []string
 }
 
 func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath string, debug bool, baseEnv env.Env) (configLayers, error) {
@@ -94,6 +95,14 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 			cfg.setDefaults(workingDir, dataDir)
 			loadedPaths = append(loadedPaths, workspacePath)
 			layers = append(layers, wsData)
+		}
+	}
+
+	// NOTE: A legacy entry can inherit a server from another layer.
+	for _, name := range loaded.legacyMCP {
+		server := cfg.MCP[name]
+		if server.Type == "" && server.Command == "" && server.URL == "" {
+			delete(cfg.MCP, name)
 		}
 	}
 
@@ -341,7 +350,9 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 				prepared.OAuthToken = token
 				prepared.APIKey = token.AccessToken
 				prepared.APIKeyTemplate = ""
-				prepared.SetupGitHubCopilot()
+				if err := c.setupCopilotOAuth(&prepared, knownProviders, store.baseEnv); err != nil {
+					return err
+				}
 				c.Providers.Set(prepared.ID, prepared)
 				continue
 			}

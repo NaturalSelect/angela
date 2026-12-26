@@ -197,10 +197,11 @@ func (tr translator) streamTranslation(ctx context.Context, req translationReque
 	if !ok {
 		return "", errors.New("translation output missing " + translationTagOpen + " tags or containing an empty message")
 	}
-	// NOTE: Literal tags in the source may be part of a code sample.
+	// NOTE: A literal tag in a code sample can mask a missing delimiter.
 	for _, tag := range []string{translationTagOpen, translationTagClose} {
-		if strings.Count(translation, tag) > strings.Count(text, tag) {
-			return "", errors.New("translation returned extra " + tag + " tags")
+		literals := strings.Count(text, tag)
+		if strings.Count(translation, tag) != literals || strings.Count(response, tag) != literals+1 {
+			return "", errors.New("translation returned mismatched " + translationTagOpen + " tags")
 		}
 	}
 	return translation, nil
@@ -223,13 +224,15 @@ func (tr translator) streamTranslationCall(ctx context.Context, sessionID string
 		TopK:             sampling.TopK,
 		PresencePenalty:  sampling.PresencePenalty,
 		FrequencyPenalty: sampling.FrequencyPenalty,
+		// NOTE: Cancellation can discard the result after billing.
+		OnStreamFinish: func(usage fantasy.Usage, _ fantasy.FinishReason, metadata fantasy.ProviderMetadata) error {
+			tr.recordTranslationUsage(ctx, sessionID, call.model, usage, openrouterCost(metadata))
+			return nil
+		},
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (context.Context, fantasy.PrepareStepResult, error) {
 			return callCtx, fantasy.PrepareStepResult{Messages: call.prepareMessages(opts.Messages)}, nil
 		},
 	})
-	if resp != nil {
-		tr.recordTranslationUsage(ctx, sessionID, call.model, resp.TotalUsage, addOpenrouterCosts(nil, resp.Steps))
-	}
 	if err != nil {
 		return "", err
 	}
@@ -275,11 +278,13 @@ func (tr translator) translateTexts(ctx context.Context, req translationRequest,
 	}
 	retry := fantasy.RetryWithExponentialBackoffRespectingRetryHeaders[*fantasy.ObjectResponse](fantasy.RetryOptions{OnAuthRefresh: call.onAuthRefresh})
 	resp, err := retry(ctx, func() (*fantasy.ObjectResponse, error) {
-		return generateObjectWithDeadline(ctx, call.modelProvider(), obj)
+		// NOTE: Retry discards responses returned with errors.
+		resp, err := generateObjectWithDeadline(ctx, call.modelProvider(), obj)
+		if resp != nil {
+			tr.recordTranslationUsage(ctx, req.sessionID, call.model, resp.Usage, openrouterCost(resp.ProviderMetadata))
+		}
+		return resp, err
 	})
-	if resp != nil {
-		tr.recordTranslationUsage(ctx, req.sessionID, call.model, resp.Usage, openrouterCost(resp.ProviderMetadata))
-	}
 	if err != nil {
 		return nil, err
 	}

@@ -5,12 +5,15 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/NaturalSelect/angela/internal/message"
 )
 
 const translationWriteTimeout = 5 * time.Second
 
 type replyTranslation struct {
 	messageID string
+	languages message.TranslationLanguages
 	done      chan struct{}
 	cancel    context.CancelFunc
 	text      string
@@ -31,7 +34,12 @@ func (r *translationJobs) enqueue(ctx context.Context, sessionID, messageID stri
 		return
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	reply := &replyTranslation{messageID: messageID, done: make(chan struct{}), cancel: cancel}
+	reply := &replyTranslation{
+		messageID: messageID,
+		languages: message.TranslationLanguagesFromContext(ctx),
+		done:      make(chan struct{}),
+		cancel:    cancel,
+	}
 	if r.pending == nil {
 		r.pending = make(map[string][]*replyTranslation)
 	}

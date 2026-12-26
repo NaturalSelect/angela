@@ -32,7 +32,17 @@ type StalenessResult struct {
 func (s *ConfigStore) ConfigStaleness() StalenessResult {
 	s.writeMu.RLock()
 	defer s.writeMu.RUnlock()
+	return s.configStalenessLocked()
+}
 
+func (r StalenessResult) includes(path string) bool {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	return slices.Contains(r.Changed, path) || slices.Contains(r.Missing, path) || r.Errors[path] != nil
+}
+
+func (s *ConfigStore) configStalenessLocked() StalenessResult {
 	var result StalenessResult
 	result.Errors = make(map[string]error)
 

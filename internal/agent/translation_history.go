@@ -33,6 +33,13 @@ type translationPair struct {
 	source, target string
 }
 
+func (tr translator) languages() message.TranslationLanguages {
+	if tr.policy.CommunicationLanguage == "" || tr.policy.WorkingLanguage == "" {
+		return message.TranslationLanguages{}
+	}
+	return message.TranslationLanguages{Working: tr.policy.WorkingLanguage, Communication: tr.policy.CommunicationLanguage}
+}
+
 func storedTranslationPair(msg message.Message) (translationPair, bool) {
 	// NOTE: Storage always puts the working language in the text part.
 	working, communication := msg.Content().Text, msg.Translation
@@ -80,6 +87,7 @@ func (tr translator) loadHistory(ctx context.Context, req translationRequest, wi
 	if req.sessionID == "" {
 		return nil, false, nil
 	}
+	ctx = message.WithTranslationLanguages(ctx, tr.languages())
 	previous, err := tr.translationSummary(ctx, req.sessionID, window)
 	if err != nil {
 		return nil, false, err

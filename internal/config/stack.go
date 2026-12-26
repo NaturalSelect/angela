@@ -3,7 +3,9 @@ package config
 import (
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/tidwall/gjson"
 
@@ -68,13 +70,72 @@ func (stack ConfigStack) scopePaths(scope Scope) ([]string, error) {
 	}
 }
 
-func (files scopeEdits) targetForKey(key string) *configFileEdit {
+func (files scopeEdits) targetForKey(key string) (*configFileEdit, string) {
 	for i := len(files) - 1; i > 0; i-- {
-		if gjson.GetBytes(files[i].original, key).Exists() {
-			return &files[i]
+		path := configFieldPath(files[i].original, key)
+		if gjson.GetBytes(files[i].original, path).Exists() {
+			return &files[i], path
 		}
 	}
-	return &files[0]
+	return &files[0], configFieldPath(files[0].original, key)
+}
+
+func cutConfigPath(key string) (string, string) {
+	for i := 0; i < len(key); i++ {
+		switch key[i] {
+		case '\\':
+			i++
+		case '.':
+			return key[:i], key[i+1:]
+		}
+	}
+	return key, ""
+}
+
+// NOTE: JSON folds struct field names, but never user-defined map keys.
+func configFieldPath(data []byte, key string) string {
+	if gjson.GetBytes(data, key).Exists() {
+		return key
+	}
+	obj := gjson.ParseBytes(data)
+	typ := reflect.TypeFor[Config]()
+	var path strings.Builder
+	for key != "" {
+		part, rest := cutConfigPath(key)
+		key = rest
+		if typ.Kind() == reflect.Pointer {
+			typ = typ.Elem()
+		}
+		switch typ.Kind() {
+		case reflect.Struct:
+			for field := range typ.Fields() {
+				name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+				if name == "-" || !strings.EqualFold(name, part) {
+					continue
+				}
+				for spelling := range jsonObjectFields(obj) {
+					if strings.EqualFold(spelling, name) {
+						part = spelling
+					}
+				}
+				if typ == reflect.TypeFor[Config]() && name == "providers" {
+					// NOTE: JSON sees a plain map.
+					typ = reflect.TypeFor[map[string]ProviderConfig]()
+				} else {
+					typ = field.Type
+				}
+				break
+			}
+		case reflect.Map, reflect.Slice:
+			typ = typ.Elem()
+		}
+		if path.Len() > 0 {
+			path.WriteByte('.')
+		}
+		path.WriteString(part)
+		obj = obj.Get(part)
+	}
+	return path.String()
 }
 
 func (s *ConfigStore) configStack() ConfigStack {

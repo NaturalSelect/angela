@@ -123,6 +123,33 @@ func TestOAuthProtectionNegations(t *testing.T) {
 	}
 }
 
+func TestOAuthProtectionMatchesGit(t *testing.T) {
+	t.Parallel()
+	for _, exception := range []string{
+		"![-.]*.json", "![.-]*.json", "!.*.[a-z-]*", "!*.JSON",
+		"![-.]*.tmp", "![.-]*.tmp", "!*.4[2-].tmp", "!*.42.TMP",
+	} {
+		t.Run(exception, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			git := initConfigRepo(t, dir)
+			store := oauthTestStore(dir)
+			rules := "/.oauth.json\n/.oauth.json.*.tmp\n" + exception + "\n"
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(rules), 0o600))
+			for _, name := range []string{".oauth.json", ".oauth.json.42.tmp"} {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o600))
+			}
+			for _, fold := range []string{"false", "true"} {
+				git("", "config", "core.ignoreCase", fold)
+				exposed := git("", "ls-files", "--others", "--exclude-standard", "--", ".oauth.json", ".oauth.json.42.tmp")
+				for _, check := range []func() error{store.CheckOAuthProtection, store.EnsureOAuthProtection} {
+					require.Equal(t, exposed != "", check() != nil, "core.ignoreCase=%s, exposed: %s", fold, exposed)
+				}
+			}
+		})
+	}
+}
+
 func TestOAuthProtectionRuleOrder(t *testing.T) {
 	t.Parallel()
 	for _, rules := range []string{

@@ -21,6 +21,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
+	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/reminder"
 )
@@ -91,6 +92,109 @@ func TestTranslationHistoryReplaysOnlyCompletedPairs(t *testing.T) {
 	}
 	require.Equal(t, want, storedHistory(t, msgs, defaultTranslationWindow))
 	require.Equal(t, "解释一下", openingPrompt([]message.Message{prompt}))
+}
+
+func TestTranslationHistoryKeepsStoredLanguagesAcrossReload(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c, env := newModelPrefTestCoordinatorEnv(t, nil)
+	c.lifetime = ctx
+	c.cfg.Config().Options.Translation = &config.TranslationOptions{
+		Enabled: true, WorkingLanguage: "English", CommunicationLanguage: "Chinese",
+	}
+	sess, err := c.sessions.Create(ctx, "languages")
+	require.NoError(t, err)
+	id := sess.ID
+	server := commitCompletionServer(t, "<translation>translated</translation>", nil)
+	t.Cleanup(server.Close)
+	setMockProviderBaseURL(t, c, server.URL)
+	original, _ := c.newTranslator()
+	// NOTE: Legacy translations are displayable but not safe to replay.
+	legacy := storeTranslationReply(t, c, id, "legacy", "unlabelled")
+	require.Equal(t, "unlabelled", legacy.DisplayText(true))
+	sa := c.rootExecutor.(*sessionAgent)
+	call := SessionAgentCall{SessionID: id, Prompt: "问题", typed: true}
+	user, err := sa.createUserMessage(ctx, call)
+	require.NoError(t, err)
+	sa.translateStoredInput(ctx, &call, &user)
+	reply := storeTranslationReply(t, c, id, "old answer", "")
+	c.translateReply(reply)
+	require.NoError(t, c.WaitForTranslations(ctx, id))
+	waitTranslationCompaction(t, original, id)
+	// NOTE: A tool may still have a pre-translation snapshot.
+	require.NoError(t, env.messages.Update(ctx, reply))
+	require.NoError(t, env.messages.Flush(ctx, reply.ID))
+
+	c.messages = message.NewService(db.New(env.conn))
+	req := translationRequest{sessionID: id}
+	history := func(tr translator) []fantasy.Message {
+		t.Helper()
+		tr.jobs = &translationJobs{}
+		got, _, err := tr.loadHistory(ctx, req, defaultTranslationWindow, 0)
+		require.NoError(t, err)
+		return got
+	}
+	fresh, _ := c.newTranslator()
+	stored := history(fresh)
+	require.Len(t, stored, 4)
+	require.Contains(t, fmt.Sprint(stored[0]), "问题")
+	require.Contains(t, fmt.Sprint(stored[2]), "old answer")
+	c.cfg.Config().Options.Translation.WorkingLanguage = "German"
+	next, _ := c.newTranslator()
+	require.Empty(t, history(next))
+	c.cfg.Config().Options.Translation.WorkingLanguage = "English"
+	c.cfg.Config().Options.Translation.CommunicationLanguage = "French"
+	next, _ = c.newTranslator()
+	require.Empty(t, history(next))
+	current := storeTranslationReply(t, c, id, "new answer", "")
+	c.translateReply(current)
+	require.NoError(t, c.WaitForTranslations(ctx, id))
+	waitTranslationCompaction(t, next, id)
+	currentHistory := history(next)
+	require.Len(t, currentHistory, 2)
+	require.Contains(t, fmt.Sprint(currentHistory[0]), "new answer")
+	require.Equal(t, stored, history(fresh))
+}
+
+func TestTranslationQueuedBeforeLanguageChangeSurvivesFork(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c, id := translationCoordinator(t)
+	server := commitCompletionServer(t, "<translation>回答</translation>", nil)
+	t.Cleanup(server.Close)
+	setMockProviderBaseURL(t, c, server.URL)
+	original, _ := c.newTranslator()
+	stored := storeTranslationReply(t, c, id, "previous", "之前")
+	reply := storeTranslationReply(t, c, id, "answer", "")
+	fork := storeTranslationReply(t, c, id, "fork", "")
+	release := make(chan struct{})
+	c.translations.enqueue(ctx, id, "blocker", func(ctx context.Context) string {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return ""
+	})
+	c.translateReply(reply)
+	c.cfg.Config().Options.Translation.CommunicationLanguage = "French"
+	child, err := c.sessions.CreateTaskSession(ctx, "branch", id, "fork")
+	require.NoError(t, err)
+	pending := c.translations.snapshot(id)
+	copies, err := c.messages.ForkSession(ctx, id, child.ID, "", fork.ID)
+	require.NoError(t, err)
+	c.inheritTranslations(child.ID, copies, pending)
+	close(release)
+	for _, sessionID := range []string{id, child.ID} {
+		require.NoError(t, c.WaitForTranslations(ctx, sessionID))
+		waitTranslationCompaction(t, original, sessionID)
+	}
+	for _, messageID := range []string{reply.ID, copies[reply.ID], copies[stored.ID]} {
+		msg, err := c.messages.Get(ctx, messageID)
+		require.NoError(t, err)
+		require.NotEmpty(t, msg.Translation)
+		require.Equal(t, original.languages(), msg.Content().Languages)
+	}
 }
 
 func TestTranslationHistoryNeverSplitsPairs(t *testing.T) {
@@ -331,6 +435,41 @@ func TestTranslationCompactionCatchesUpFromOverflow(t *testing.T) {
 	}
 }
 
+func TestTranslationCompactionFiltersOtherLanguages(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c, id := translationCoordinator(t)
+	const window = 1024
+	var prompts csync.Slice[string]
+	serveTranslationCompaction(t, c, window, func(prompt string) string {
+		prompts.Append(prompt)
+		return "<summary>current glossary</summary>"
+	})
+	old := storeTranslationReply(t, c, id, "previous answer", "旧答案")
+	original, _ := c.newTranslator()
+	previous, err := original.translationSummary(ctx, id, window)
+	require.NoError(t, err)
+	saved, err := c.messages.AdvanceTranslationSummary(ctx, previous, old.ID, "previous glossary", 1)
+	require.NoError(t, err)
+	require.True(t, saved)
+	c.cfg.Config().Options.Translation.CommunicationLanguage = "French"
+	tr, _ := c.newTranslator()
+	for i := range 40 {
+		msg := storeTranslationReply(t, c, id, fmt.Sprintf("current-%02d", i), "")
+		require.NoError(t, c.messages.SetTranslation(message.WithTranslationLanguages(ctx, tr.languages()), msg.ID, "nouveau"))
+	}
+	tr.scheduleCompaction(id)
+	waitTranslationCompaction(t, tr, id)
+	summary, err := tr.translationSummary(ctx, id, window)
+	require.NoError(t, err)
+	require.Equal(t, "current glossary", summary.Text)
+	all := strings.Join(prompts.Copy(), "\n")
+	require.Contains(t, all, "current-00")
+	require.Contains(t, all, `target="French"`)
+	require.NotContains(t, all, "previous")
+	require.NotContains(t, all, "旧答案")
+}
+
 func TestTranslationCompactionDoesNotSkipPendingReply(t *testing.T) {
 	t.Parallel()
 	for _, success := range []bool{true, false} {
@@ -345,7 +484,9 @@ func TestTranslationCompactionDoesNotSkipPendingReply(t *testing.T) {
 			})
 			pending := storeTranslationReply(t, c, id, "pending-source", "")
 			release := make(chan struct{})
-			c.translations.enqueue(t.Context(), id, pending.ID, func(ctx context.Context) string {
+			tr, _ := c.newTranslator()
+			ctx := message.WithTranslationLanguages(t.Context(), tr.languages())
+			c.translations.enqueue(ctx, id, pending.ID, func(ctx context.Context) string {
 				select {
 				case <-release:
 				case <-ctx.Done():
@@ -360,7 +501,6 @@ func TestTranslationCompactionDoesNotSkipPendingReply(t *testing.T) {
 			for i := range 36 {
 				storeTranslationReply(t, c, id, fmt.Sprintf("later-%02d", i), "译文")
 			}
-			tr, _ := c.newTranslator()
 			started := make(chan struct{}, 1)
 			tr.modelFor = func(ctx context.Context, sessionID string, policy config.TranslationPolicy) (translationCall, error) {
 				select {
@@ -471,7 +611,8 @@ func TestTranslationCompactionAfterStoredWrites(t *testing.T) {
 				require.NoError(t, err)
 				id = child.ID
 				msg = storeTranslationReply(t, c, id, text, "")
-				source := &replyTranslation{messageID: "parent", done: make(chan struct{}), text: "stored-translation"}
+				tr, _ := c.newTranslator()
+				source := &replyTranslation{messageID: "parent", languages: tr.languages(), done: make(chan struct{}), text: "stored-translation"}
 				c.inheritTranslations(id, map[string]string{"parent": msg.ID}, []*replyTranslation{source})
 				close(source.done)
 			}
@@ -486,11 +627,45 @@ func TestTranslationCompactionAfterStoredWrites(t *testing.T) {
 	}
 }
 
+func TestTranslationCompactionInvalidatesAfterLateReply(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c, id := translationCoordinator(t)
+	tr, _ := c.newTranslator()
+	late := storeTranslationReply(t, c, id, "delayed reply", "")
+	followUp := storeTranslationReply(t, c, id, "follow-up", "后来")
+	previous, err := tr.translationSummary(ctx, id, defaultTranslationWindow)
+	require.NoError(t, err)
+	// NOTE: A separate compactor cannot see our queue.
+	saved, err := c.messages.AdvanceTranslationSummary(ctx, previous, followUp.ID, "missing the reply", 1)
+	require.NoError(t, err)
+	require.True(t, saved)
+	require.NoError(t, c.messages.SetTranslation(message.WithTranslationLanguages(ctx, tr.languages()), late.ID, "回答"))
+	tr.jobs = &translationJobs{}
+	history, _, err := tr.loadHistory(ctx, translationRequest{sessionID: id}, defaultTranslationWindow, 0)
+	require.NoError(t, err)
+	require.Len(t, history, 4)
+	require.Contains(t, fmt.Sprint(history[0]), "delayed reply")
+	require.Contains(t, fmt.Sprint(history[1]), "回答")
+	require.Contains(t, fmt.Sprint(history[2]), "follow-up")
+
+	// NOTE: Correcting the languages alone can change the prefix.
+	saved, err = c.messages.AdvanceTranslationSummary(ctx, previous, followUp.ID, "both replies", 2)
+	require.NoError(t, err)
+	require.True(t, saved)
+	other := message.TranslationLanguages{Working: "German", Communication: "Chinese"}
+	require.NoError(t, c.messages.SetTranslation(message.WithTranslationLanguages(ctx, other), late.ID, "回答"))
+	summary, err := tr.translationSummary(ctx, id, defaultTranslationWindow)
+	require.NoError(t, err)
+	require.Empty(t, summary.ThroughID)
+}
+
 func TestTranslationCompactionRejectsChangedPrefix(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	c, id := translationCoordinator(t)
 	tr, _ := c.newTranslator()
+	ctx = message.WithTranslationLanguages(ctx, tr.languages())
 	late := storeTranslationReply(t, c, id, "late", "")
 	last := storeTranslationReply(t, c, id, "last", "译文")
 	previous, err := tr.translationSummary(ctx, id, defaultTranslationWindow)

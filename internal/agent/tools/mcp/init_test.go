@@ -846,7 +846,7 @@ func TestInitClient_SupersededMidConnectSkipsOAuthRecovery(t *testing.T) {
 
 	clients.stubNewSession(t, func() (*ClientSession, error) {
 		clients.removeServer(name)
-		return nil, errors.New("invalid_grant")
+		return nil, &oauth2.RetrieveError{ErrorCode: "invalid_grant"}
 	})
 
 	err := clients.initClient(t.Context(), cfg, name, m, clients.currentGen(name), cfg.Resolver())
@@ -1303,7 +1303,7 @@ func TestGetOrRenewClient_StaleRebuildSkipsOAuthRecovery(t *testing.T) {
 
 	clients.stubNewSession(t, func() (*ClientSession, error) {
 		clients.removeServer(name)
-		return nil, errors.New("invalid_grant")
+		return nil, &oauth2.RetrieveError{ErrorCode: "invalid_grant"}
 	})
 
 	_, err := clients.getOrRenewClient(t.Context(), cfg, name)
@@ -1542,6 +1542,7 @@ func TestArmInitDisarmInit(t *testing.T) {
 // NOTE: Keep the real trust and runtime resolvers, replacing only storage.
 type testOAuthStore struct {
 	*config.ConfigStore
+	lockDir                         string
 	records                         map[oauth.MCPBinding]*oauth.Token
 	loads, checks, saves, deletes   int
 	loadErr, protectionErr, saveErr error
@@ -1555,25 +1556,26 @@ func (s *testOAuthStore) LoadMCPOAuth(name string, binding oauth.MCPBinding) (*o
 	return s.records[binding], s.loadErr
 }
 
-func (s *testOAuthStore) SaveMCPOAuth(name string, binding oauth.MCPBinding, token *oauth.Token) error {
-	s.saves++
-	if name != "shared" {
-		return errors.New("unexpected server name")
-	}
-	if s.saveErr != nil {
-		return s.saveErr
-	}
-	s.records[binding] = token
-	return nil
-}
+func (s *testOAuthStore) LockDir() string { return s.lockDir }
 
-func (s *testOAuthStore) DeleteMCPOAuth(name string, binding oauth.MCPBinding) error {
-	s.deletes++
+func (s *testOAuthStore) UpdateMCPOAuth(ctx context.Context, name string, binding oauth.MCPBinding, previous, next *oauth.Token) (*oauth.Token, error) {
 	if name != "shared" {
-		return errors.New("unexpected server name")
+		return nil, errors.New("unexpected server name")
 	}
-	delete(s.records, binding)
-	return nil
+	if previous != nil && !reflect.DeepEqual(previous, s.records[binding]) {
+		return s.records[binding], nil
+	}
+	if next == nil {
+		s.deletes++
+		delete(s.records, binding)
+		return nil, nil
+	}
+	s.saves++
+	if s.saveErr != nil {
+		return nil, s.saveErr
+	}
+	s.records[binding] = next
+	return next, nil
 }
 
 func (s *testOAuthStore) EnsureOAuthProtection() error {
@@ -1593,6 +1595,7 @@ func TestMCPTransportOAuthBinding(t *testing.T) {
 		t.Run(string(typ), func(t *testing.T) {
 			t.Parallel()
 			store := &testOAuthStore{
+				lockDir:     t.TempDir(),
 				ConfigStore: config.NewTestStore(&config.Config{}),
 				records:     map[oauth.MCPBinding]*oauth.Token{binding: saved},
 			}
@@ -1663,6 +1666,7 @@ func TestMCPTransportOAuthCapturesResolvedBinding(t *testing.T) {
 			Client: &oauth.OAuthClient{ClientID: registered, TokenURL: srv.URL + "/token"},
 		}
 		store := &testOAuthStore{
+			lockDir:     t.TempDir(),
 			ConfigStore: config.NewTestStore(&config.Config{}),
 			records:     map[oauth.MCPBinding]*oauth.Token{binding: saved},
 		}
@@ -1710,6 +1714,7 @@ func TestMCPSSEOAuthStorageFailures(t *testing.T) {
 	m := config.MCPConfig{Type: config.MCPSSE, OAuth: true, URL: binding.ServerURL}
 	failure := errors.New(binding.ServerURL)
 	store := &testOAuthStore{
+		lockDir:     t.TempDir(),
 		ConfigStore: config.NewTestStore(&config.Config{}),
 		records: map[oauth.MCPBinding]*oauth.Token{binding: {
 			AccessToken: "old", RefreshToken: "refresh", ExpiresAt: time.Now().Add(-time.Hour).Unix(),
@@ -1748,6 +1753,7 @@ func TestMCPTransportRuntimeOAuthIsIsolated(t *testing.T) {
 	binding := oauth.MCPBinding{ServerURL: "http://127.0.0.1:4321/mcp", ClientID: "$(false)"}
 	m := config.MCPConfig{Type: config.MCPHttp, OAuth: true, URL: binding.ServerURL, OAuthClientID: binding.ClientID}
 	store := &testOAuthStore{
+		lockDir:     t.TempDir(),
 		ConfigStore: config.NewTestStore(&config.Config{}),
 		records: map[oauth.MCPBinding]*oauth.Token{binding: {
 			AccessToken: "disk", Client: &oauth.OAuthClient{ClientID: binding.ClientID, TokenURL: binding.ServerURL},
@@ -1764,7 +1770,7 @@ func TestMCPTransportRuntimeOAuthIsIsolated(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	require.Nil(t, h.Token())
-	require.NoError(t, h.ClearToken())
+	require.NoError(t, h.ClearToken(mcpoauth.ErrInteractiveAuthRequired))
 	require.Zero(t, store.loads)
 	require.Zero(t, store.saves)
 	require.Zero(t, store.deletes)
@@ -1803,9 +1809,11 @@ func TestIsOAuthInitErr(t *testing.T) {
 		{"retrieve error invalid_grant", &oauth2.RetrieveError{ErrorCode: "invalid_grant"}, true},
 		{"retrieve error invalid_client", &oauth2.RetrieveError{ErrorCode: "invalid_client"}, true},
 		{"retrieve error other code", &oauth2.RetrieveError{ErrorCode: "server_error"}, false},
-		{"message contains invalid_grant", errors.New("token refresh failed: invalid_grant"), true},
-		{"message contains invalid_client", errors.New("register failed: invalid_client"), true},
-		{"message contains no token available", errors.New("no token available"), true},
+		{"message contains invalid_grant", errors.New("token refresh failed: invalid_grant"), false},
+		{"message contains invalid_client", errors.New("register failed: invalid_client"), false},
+		{"message contains no token available", errors.New("no token available"), false},
+		{"server version error", errors.New("invalid_client_version"), false},
+		{"other retrieve error", &oauth2.RetrieveError{ErrorCode: "invalid_client_version"}, false},
 		{"unrelated error", errors.New("connection refused"), false},
 	}
 	for _, tt := range tests {
@@ -2155,7 +2163,7 @@ func TestMCPAuthURL_HandlerPresent(t *testing.T) {
 
 	clients := NewClientSet()
 	const name = "test-mcpauthurl-handler-present"
-	handler, err := mcpoauth.NewHandler(name, "https://example.com/mcp", nil, nil, mcpoauth.Persistence{}, false, 0)
+	handler, err := mcpoauth.NewHandler(t.Context(), name, "https://example.com/mcp", nil, nil, mcpoauth.Persistence{}, false, 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { handler.Close() })
 	clients.authURLs.Set(name, handler)
@@ -2176,7 +2184,7 @@ func TestClearMCPData(t *testing.T) {
 	clients.allPrompts.Set(name, []*Prompt{{Name: "p"}})
 	clients.allResources.Set(name, []*Resource{{Name: "r", URI: "res://r"}})
 
-	handler, err := mcpoauth.NewHandler(name, "https://example.com/mcp", nil, nil, mcpoauth.Persistence{}, false, 0)
+	handler, err := mcpoauth.NewHandler(t.Context(), name, "https://example.com/mcp", nil, nil, mcpoauth.Persistence{}, false, 0)
 	require.NoError(t, err)
 	clients.authURLs.Set(name, handler)
 

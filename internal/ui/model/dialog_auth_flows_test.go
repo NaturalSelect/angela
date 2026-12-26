@@ -454,6 +454,10 @@ func oauthCopilotDlg(t *testing.T) (*dialog.OAuth, catwalk.Provider, config.Sele
 	return oa, provider, model
 }
 
+func deliverOAuth(oa *dialog.OAuth, msg tea.Msg) dialog.Action {
+	return oa.HandleMsg(dialog.OAuthResult{Attempt: oa, Msg: msg})
+}
+
 func TestOAuthDialog_ImportAndProtection(t *testing.T) {
 	t.Parallel()
 
@@ -470,12 +474,12 @@ func TestOAuthDialog_ImportAndProtection(t *testing.T) {
 			blocked := errors.New("unprotected OAuth store")
 			switch mode {
 			case "imported":
-				ws.EXPECT().ImportCopilot().Return(true, nil)
+				ws.EXPECT().ImportCopilot(gomock.Any()).Return(true, nil)
 			case "import error":
-				ws.EXPECT().ImportCopilot().Return(false, blocked)
+				ws.EXPECT().ImportCopilot(gomock.Any()).Return(false, blocked)
 			case "device login blocked":
 				gomock.InOrder(
-					ws.EXPECT().ImportCopilot().Return(false, nil),
+					ws.EXPECT().ImportCopilot(gomock.Any()).Return(false, nil),
 					ws.EXPECT().EnsureOAuthProtection().Return(blocked),
 				)
 			case "reauth blocked":
@@ -489,7 +493,7 @@ func TestOAuthDialog_ImportAndProtection(t *testing.T) {
 				require.Equal(t, success, oa.HandleMsg(msg))
 				return
 			}
-			require.ErrorIs(t, msg.(dialog.ActionOAuthErrored).Error, blocked)
+			require.ErrorIs(t, msg.(dialog.OAuthResult).Msg.(dialog.ActionOAuthErrored).Error, blocked)
 			oa.HandleMsg(msg)
 			require.Equal(t, dialog.OAuthStateError, oa.State)
 		})
@@ -519,7 +523,7 @@ func TestOAuthDialog_DisplayState_ReachedViaActionInitiateOAuth(t *testing.T) {
 	t.Parallel()
 
 	oa, _, _ := oauthCopilotDlg(t)
-	action := oa.HandleMsg(dialog.ActionInitiateOAuth{
+	action := deliverOAuth(oa, dialog.ActionInitiateOAuth{
 		DeviceCode: "d1", UserCode: "ABCD-1234", ExpiresIn: 900,
 		VerificationURL: "https://github.com/login/device", Interval: 5,
 	})
@@ -527,14 +531,14 @@ func TestOAuthDialog_DisplayState_ReachedViaActionInitiateOAuth(t *testing.T) {
 
 	ac, ok := action.(dialog.ActionCmd)
 	require.True(t, ok, "must kick off polling")
-	require.NotNil(t, ac.Cmd, "startPolling would hit the real GitHub API; only the action shape is checked")
+	require.NotNil(t, ac.Cmd, "polling would hit the real GitHub API; only the action shape is checked")
 }
 
 func TestOAuthDialog_DisplayState_CopyCopyURLSubmitReturnNonNilCmds(t *testing.T) {
 	t.Parallel()
 
 	oa, _, _ := oauthCopilotDlg(t)
-	oa.HandleMsg(dialog.ActionInitiateOAuth{
+	deliverOAuth(oa, dialog.ActionInitiateOAuth{
 		DeviceCode: "d1", UserCode: "ABCD-1234", ExpiresIn: 900,
 		VerificationURL: "https://github.com/login/device", Interval: 5,
 	})
@@ -552,14 +556,14 @@ func TestOAuthDialog_SavingState_SubmitAndCloseAreIgnored(t *testing.T) {
 	t.Parallel()
 
 	oa, _, _ := oauthCopilotDlg(t)
-	oa.HandleMsg(dialog.ActionInitiateOAuth{
+	deliverOAuth(oa, dialog.ActionInitiateOAuth{
 		DeviceCode: "d1", UserCode: "ABCD-1234", ExpiresIn: 900,
 		VerificationURL: "https://github.com/login/device", Interval: 5,
 	})
 
-	action := oa.HandleMsg(dialog.ActionCompleteOAuth{Token: &oauth.Token{AccessToken: "tok"}})
+	action := deliverOAuth(oa, dialog.ActionCompleteOAuth{Token: &oauth.Token{AccessToken: "tok"}})
 	require.Equal(t, dialog.OAuthStateSaving, oa.State)
-	_, ok := action.(dialog.ActionCmd) // stopPolling + spinner.Tick + saveCredential batch; not invoked here.
+	_, ok := action.(dialog.ActionCmd)
 	require.True(t, ok)
 
 	require.Nil(t, oa.HandleMsg(keyMsg("enter")), "submit must be ignored while a save is in flight")
@@ -578,15 +582,9 @@ func TestOAuthDialog_CompleteOAuth_SaveCredentialSuccessReachesSuccessState(t *t
 	tok := &oauth.Token{AccessToken: "tok-123"}
 	ws.EXPECT().SetProviderAPIKey(config.ScopeGlobal, "test-copilot", tok).Return(nil)
 
-	ac := oa.HandleMsg(dialog.ActionCompleteOAuth{Token: tok}).(dialog.ActionCmd)
-	batch, ok := ac.Cmd().(tea.BatchMsg)
-	require.True(t, ok)
-	require.Len(t, batch, 3, "stopPolling, spinner.Tick, saveCredential")
-
-	// Only the save step (index 2) is invoked: index 0 cancels a context
-	// nothing else holds, and index 1 is the spinner's real Tick, kept
-	// unexecuted purely to keep this test fast and deterministic.
-	oa.HandleMsg(batch[2]())
+	deliverOAuth(oa, dialog.ActionInitiateOAuth{})
+	ac := deliverOAuth(oa, dialog.ActionCompleteOAuth{Token: tok}).(dialog.ActionCmd)
+	oa.HandleMsg(ac.Cmd())
 	require.Equal(t, dialog.OAuthStateSuccess, oa.State)
 	require.Equal(t, dialog.ActionReAuthenticated{}, oa.HandleMsg(keyMsg("enter")))
 }
@@ -604,10 +602,9 @@ func TestOAuthDialog_CompleteOAuth_SaveCredentialErrorReachesErrorState(t *testi
 	boom := errors.New("disk full")
 	ws.EXPECT().SetProviderAPIKey(config.ScopeGlobal, "test-copilot", tok).Return(boom)
 
-	ac := oa.HandleMsg(dialog.ActionCompleteOAuth{Token: tok}).(dialog.ActionCmd)
-	batch := ac.Cmd().(tea.BatchMsg)
-
-	action2 := oa.HandleMsg(batch[2]())
+	deliverOAuth(oa, dialog.ActionInitiateOAuth{})
+	ac := deliverOAuth(oa, dialog.ActionCompleteOAuth{Token: tok}).(dialog.ActionCmd)
+	action2 := oa.HandleMsg(ac.Cmd())
 	require.Equal(t, dialog.OAuthStateError, oa.State)
 	ac2, ok := action2.(dialog.ActionCmd)
 	require.True(t, ok)
@@ -629,9 +626,9 @@ func TestOAuthDialog_SuccessState_SubmitConfirmsAndSelectsModel(t *testing.T) {
 
 	tok := &oauth.Token{AccessToken: "tok-123"}
 	ws.EXPECT().SetProviderAPIKey(config.ScopeGlobal, "test-copilot", tok).Return(nil)
-	ac := oa.HandleMsg(dialog.ActionCompleteOAuth{Token: tok}).(dialog.ActionCmd)
-	batch := ac.Cmd().(tea.BatchMsg)
-	oa.HandleMsg(batch[2]())
+	deliverOAuth(oa, dialog.ActionInitiateOAuth{})
+	ac := deliverOAuth(oa, dialog.ActionCompleteOAuth{Token: tok}).(dialog.ActionCmd)
+	oa.HandleMsg(ac.Cmd())
 	require.Equal(t, dialog.OAuthStateSuccess, oa.State)
 
 	action := oa.HandleMsg(keyMsg("enter"))
@@ -654,9 +651,9 @@ func TestOAuthDialog_SuccessState_CloseAlsoConfirmsAndSelectsModel(t *testing.T)
 
 	tok := &oauth.Token{AccessToken: "tok-123"}
 	ws.EXPECT().SetProviderAPIKey(config.ScopeGlobal, "test-copilot", tok).Return(nil)
-	ac := oa.HandleMsg(dialog.ActionCompleteOAuth{Token: tok}).(dialog.ActionCmd)
-	batch := ac.Cmd().(tea.BatchMsg)
-	oa.HandleMsg(batch[2]())
+	deliverOAuth(oa, dialog.ActionInitiateOAuth{})
+	ac := deliverOAuth(oa, dialog.ActionCompleteOAuth{Token: tok}).(dialog.ActionCmd)
+	oa.HandleMsg(ac.Cmd())
 
 	action := oa.HandleMsg(keyMsg("esc"))
 	require.Equal(t, dialog.ActionSelectModel{Provider: provider, Model: model, ModelType: config.SlotMain}, action)
@@ -666,9 +663,7 @@ func TestOAuthDialog_ErroredState_CloseClosesDialog(t *testing.T) {
 	t.Parallel()
 
 	oa, _, _ := oauthCopilotDlg(t)
-	// Errored also carries a real ActionCmd (stop polling + toast the
-	// error); only the state transition matters here.
-	_, ok := oa.HandleMsg(dialog.ActionOAuthErrored{Error: errors.New("boom")}).(dialog.ActionCmd)
+	_, ok := deliverOAuth(oa, dialog.ActionOAuthErrored{Error: errors.New("boom")}).(dialog.ActionCmd)
 	require.True(t, ok)
 	require.Equal(t, dialog.OAuthStateError, oa.State)
 	require.Equal(t, dialog.ActionClose{}, oa.HandleMsg(keyMsg("esc")))
@@ -687,13 +682,13 @@ func TestOAuthDialog_KeyPressesInEveryStateNeverPanic(t *testing.T) {
 	}{
 		{"initializing", func(*dialog.OAuth) {}},
 		{"display", func(oa *dialog.OAuth) {
-			oa.HandleMsg(dialog.ActionInitiateOAuth{
+			deliverOAuth(oa, dialog.ActionInitiateOAuth{
 				DeviceCode: "d", UserCode: "U", ExpiresIn: 1,
 				VerificationURL: "https://x", Interval: 1,
 			})
 		}},
 		{"error", func(oa *dialog.OAuth) {
-			oa.HandleMsg(dialog.ActionOAuthErrored{Error: errors.New("boom")})
+			deliverOAuth(oa, dialog.ActionOAuthErrored{Error: errors.New("boom")})
 		}},
 	}
 	for _, st := range setups {

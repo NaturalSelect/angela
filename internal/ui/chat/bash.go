@@ -79,11 +79,8 @@ func (b *BashToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		params.Command = "failed to parse command"
 	}
 
-	// NOTE: Hook rewrites are only known once the result arrives.
 	var label string
-	if !opts.HasResult() {
-		label = "Original model request: "
-	} else if opts.metadata.inputRewritten() {
+	if opts.metadata.inputRewritten() {
 		label = "Hook changed input. Original command: "
 	}
 
@@ -95,7 +92,7 @@ func (b *BashToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 
 	// NOTE: Keep the original request intact for comparison.
 	cmd := params.Command
-	if label == "" {
+	if opts.HasResult() && label == "" {
 		dir := params.WorkingDir
 		if meta := opts.metadata.bash; meta != nil {
 			dir = cmp.Or(meta.WorkingDirectory, dir)

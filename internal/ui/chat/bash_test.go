@@ -28,7 +28,7 @@ func TestBashToolPending(t *testing.T) {
 	require.Contains(t, out, toolnames.Bash)
 }
 
-func TestBashToolLabelsOriginalRequestUntilResult(t *testing.T) {
+func TestBashToolLabelsOnlyRewrittenInput(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
 	call := message.ToolCall{ID: "b1", Name: toolnames.Bash, Input: `{"command":"cd /work && git status"}`, Finished: true}
@@ -36,7 +36,8 @@ func TestBashToolLabelsOriginalRequestUntilResult(t *testing.T) {
 	for _, status := range []ToolStatus{ToolStatusRunning, ToolStatusAwaitingPermission} {
 		item.SetStatus(status)
 		out := ansi.Strip(item.Render(100))
-		require.Contains(t, out, "Original model request: cd /work && git status")
+		require.Contains(t, out, "cd /work && git status")
+		require.NotContains(t, out, "Original")
 		require.NotContains(t, out, "Hook changed")
 	}
 	item.SetResult(&message.ToolResult{Metadata: `{"hook":{"input_rewrite":true}}`})

@@ -103,9 +103,9 @@ Name so the call site reads clearly without opening the definition: use verb or 
 
 Default to writing no comments. Only add one when the WHY is non-obvious: a hidden constraint, a subtle invariant, a workaround for a specific bug, behavior that would surprise a reader. If removing the comment wouldn't confuse a future reader, don't write it.
 
-Keep every comment short and make it explain WHY, not narrate WHAT the code does, since well-named identifiers already do that. The one exception is a genuinely complex algorithm step, which may get a brief comment describing what it does. Don't reference the current task, fix, or callers ("used by X", "added for the Y flow", "handles the case from issue #123"), since those belong in the PR description and rot as the codebase evolves. Never write multi-paragraph docstrings or multi-line comment blocks — one short line max.
+Keep every comment short and make it explain WHY, not narrate WHAT the code does, since well-named identifiers already do that. The one exception is a genuinely complex algorithm step, which may get a brief comment describing what it does. Don't reference the current task, fix, or callers ("used by X", "added for the Y flow", "handles the case from issue #123"), since those belong in the PR description and rot as the codebase evolves. Prefer one short line. Never write multi-paragraph comments or docstrings.
 
-Every comment you do write must start with a `// NOTE:`, `// FIXME:`, or `// TODO:` marker (e.g., `// NOTE: Hooks run before permission checks.`).
+Start each comment with exactly one marker: `// NOTE:`, `// FIXME:`, or `// TODO:`. If the comment wraps, use plain `//` on continuation lines. Never put marked comments on consecutive lines.
 
 Don't create planning, decision, or analysis documents unless the user asks for them — work from conversation context, not intermediate files.
 

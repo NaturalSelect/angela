@@ -27,6 +27,7 @@ type remoteState struct {
 	paused     bool
 	applying   *remote.Controls
 	screen     remote.Screen
+	activity   string
 	editor     remote.Editor
 	panel      remote.Panel
 	viewport   remote.Viewport
@@ -139,6 +140,7 @@ func (m *UI) projectRemote(full bool, panel remote.Panel, draft string) remote.C
 	screen := m.remoteScreen()
 	delta.History = m.projectRemoteHistory(&screen)
 	switchSession := screen.SessionID != r.screen.SessionID
+	delta.Activity = m.remoteActivity(full || switchSession)
 	if full || r.screen != screen {
 		r.screen = screen
 		delta.Screen = &screen
@@ -159,6 +161,19 @@ func (m *UI) projectRemote(full bool, panel remote.Panel, draft string) remote.C
 	}
 	delta.Viewport = m.remoteViewport(full || switchSession)
 	return delta
+}
+
+// NOTE: Changing the screen on each tick would invalidate pending input.
+func (m *UI) remoteActivity(full bool) *string {
+	var activity string
+	if m.state == uiChat && m.isSessionWorking() {
+		activity = chat.RemoteActivityText(m.currentActivity())
+	}
+	if !full && activity == m.control.activity {
+		return nil
+	}
+	m.control.activity = activity
+	return &activity
 }
 
 func (m *UI) remoteViewport(full bool) *remote.Viewport {
@@ -188,7 +203,14 @@ func (m *UI) publishRemoteEvent(msg tea.Msg) {
 	var e remote.Event
 	switch msg.(type) {
 	case spinner.TickMsg:
-		return
+		if r.paused {
+			return
+		}
+		e.Payload.Activity = m.remoteActivity(false)
+		if e.Payload.Activity == nil {
+			return
+		}
+		e.Kind = "result"
 	case anim.StepMsg:
 		if r.paused {
 			return

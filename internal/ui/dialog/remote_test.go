@@ -267,6 +267,7 @@ func TestRemoteFunnelConfirmationWarnsBeforeSharing(t *testing.T) {
 	view := ansi.Strip(scr.Render())
 	require.Contains(t, view, "Public internet via Tailscale Funnel")
 	require.Contains(t, view, "Anyone with either link")
+	require.Contains(t, view, "model thinking")
 	require.Contains(t, view, "run commands")
 	require.Contains(t, view, "change permissions")
 	require.Contains(t, view, "Start sharing")

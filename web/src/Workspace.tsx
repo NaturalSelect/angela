@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import { Chat, useChatNavigation } from './Chat'
 import { Composer } from './Composer'
+import { Menu } from './Menu'
 import type { Input, Panel, Press, Screen, Send, View } from './protocol'
 
 const moveRetryMs = 1000
@@ -351,60 +352,26 @@ function Actions({
   modal: boolean
   press: Press
 }) {
-  const menu = useRef<HTMLDialogElement>(null)
-  const activation = useRef<EventTarget | null>(null)
-  useLayoutEffect(() => {
-    if (modal) menu.current?.close()
-  }, [modal])
   return (
-    <>
-      <button disabled={modal} aria-haspopup="dialog" onClick={() => menu.current?.showModal()}>
-        Actions <ChevronDown />
-      </button>
-      <dialog
-        className="menu"
-        ref={menu}
-        aria-label="Actions"
-        onKeyDown={(e) => {
-          // NOTE: Restore terminal focus after keyup so the host gets neither half of a menu key.
-          if (e.key === 'Enter') activation.current = e.target
-          if (e.key === 'Escape' || e.key === 'Enter') e.preventDefault()
-        }}
-        onKeyUp={(e) => {
-          if (e.key === 'Escape') menu.current?.close()
-          if (e.key === 'Enter' && activation.current === e.target && e.target instanceof HTMLButtonElement)
-            e.target.click()
-          activation.current = null
-        }}
-      >
-        <div className="row">
-          <h2>Actions</h2>
-          <button aria-label="Close actions" onClick={() => menu.current?.close()}>
-            <X />
-          </button>
-        </div>
-        <nav>
-          {actions.map(({ label, key, icon: Icon }) => (
-            <button
-              key={key}
-              disabled={modal}
-              onClick={() => {
-                menu.current?.close()
-                press(key, { ctrl: true })
-              }}
-            >
-              <Icon /> {label} <kbd>Ctrl {key.toUpperCase()}</kbd>
-            </button>
-          ))}
-        </nav>
+    <Menu
+      label="Actions"
+      disabled={modal}
+      trigger={<>Actions <ChevronDown /></>}
+      footer={
         <div className="details">
           <strong>{host}</strong>
           <small>
             {screen.width} × {screen.height} · Focus: {screen.focus} · Sandbox {screen.sandbox ? 'on' : 'off'}
           </small>
         </div>
-      </dialog>
-    </>
+      }
+    >
+      {actions.map(({ label, key, icon: Icon }) => (
+        <button key={key} onClick={() => press(key, { ctrl: true })}>
+          <Icon /> {label} <kbd>Ctrl {key.toUpperCase()}</kbd>
+        </button>
+      ))}
+    </Menu>
   )
 }
 
@@ -469,7 +436,13 @@ export function Workspace({
                 choose={keys.choose}
               />
             )}
-            <Composer view={view} send={keys.send} press={press} selectionPending={keys.pending} />
+            <Composer
+              view={view}
+              send={keys.send}
+              press={press}
+              selectionPending={keys.pending}
+              browseTerminal={() => navigation.wheel('up')}
+            />
           </section>
         </div>
       </div>

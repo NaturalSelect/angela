@@ -454,6 +454,33 @@ func TestHistoryWireAndQueueWeight(t *testing.T) {
 	before := e.weight()
 	e.Payload.Panel.Options[0].FieldIndex = &index
 	require.Greater(t, e.weight(), before)
+	before = e.weight()
+	e.Payload.Activity = &field
+	item := &e.Payload.History.Items[0]
+	item.Thinking, item.Target = field, field
+	require.GreaterOrEqual(t, e.weight()-before, 3*len(field))
+	before = e.weight()
+	item.ThinkingSeconds = 5
+	require.Greater(t, e.weight(), before)
+}
+
+func TestActivityAndThinkingWire(t *testing.T) {
+	t.Parallel()
+	data, err := json.Marshal(Changes{Activity: new("")})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"activity":""}`, string(data))
+	items := []ChatItem{
+		{ID: "a", Role: "assistant", Thinking: "checking"},
+		{ID: "b", Role: "assistant", Thinking: "done", ThinkingSeconds: 3},
+		{ID: "c", Role: "tool", Tool: "Read", Target: "main.go"},
+	}
+	data, err = json.Marshal(items)
+	require.NoError(t, err)
+	require.JSONEq(t, `[
+		{"id":"a","version":0,"role":"assistant","thinking":"checking"},
+		{"id":"b","version":0,"role":"assistant","thinking":"done","thinking_seconds":3},
+		{"id":"c","version":0,"role":"tool","tool":"Read","target":"main.go"}
+	]`, string(data))
 }
 
 func TestHistoryEntryWeight(t *testing.T) {

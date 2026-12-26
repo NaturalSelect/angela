@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { expect, test, type Page } from '@playwright/test'
+import { chatRows, summarizeSteps } from '../src/rows'
 import { parseLink, project, type HistoryPage, type Item, type Projection, type Screen } from '../src/protocol'
 
 const site = 'https://naturalselect.github.io/angela/'
@@ -108,6 +109,36 @@ test('viewport deltas are ordered, evict invisible content and require a fresh s
   const paused = project(next, { seq: 10, kind: 'pause', payload: { paused: true } })
   expect(paused.view).toBeNull()
   expect(() => project(paused, { seq: 11, kind: 'key', payload: snapshot })).toThrow()
+})
+
+test('activity deltas preserve the input target and clear on completion or a fresh snapshot', () => {
+  const first = project(undefined, { seq: 1, kind: 'snapshot', payload: snapshot })
+  expect(first.view?.activity).toBe('')
+  const tick = project(first, { seq: 2, kind: 'result', payload: { activity: 'Thinking (6s)' } })
+  expect(tick.view?.screen).toBe(first.view?.screen)
+  expect(tick.view?.activity).toBe('Thinking (6s)')
+  const next = project(tick, { seq: 3, kind: 'message', payload: { viewport: snapshot.viewport } })
+  expect(next.view?.activity).toBe('Thinking (6s)')
+  expect(project(next, { seq: 4, kind: 'result', payload: { activity: '' } }).view?.activity).toBe('')
+  expect(project(next, { seq: 4, kind: 'snapshot', payload: snapshot }).view?.activity).toBe('')
+})
+
+test('chat steps group adjacent tools and thinking without duplicating a mixed reply', () => {
+  const original = { id: 'a', role: 'assistant', thinking: 'First', thinking_seconds: 5 }
+  const read = { id: 'b', role: 'tool', tool: 'Read', target: 'main.go', status: 'success' }
+  const failed = { id: 'c', role: 'tool', tool: 'Bash', text: 'go test', status: 'error' }
+  const reply = { id: 'd', role: 'assistant', thinking: 'Next', thinking_seconds: 7, text: 'Answer' }
+  const old = { id: 'old', role: 'assistant', text: 'Older host' }
+  const rows = chatRows([original, read, { id: 'empty', role: 'assistant' }, failed, reply, read, old])
+  expect(rows).toMatchObject([
+    { kind: 'steps', steps: [original, read, failed, reply] },
+    { kind: 'message', item: reply },
+    { kind: 'steps', steps: [read] },
+    { kind: 'message', item: old },
+  ])
+  expect(summarizeSteps([original, read, failed, reply])).toBe('Thought for 12s · 2 tools · 1 failed')
+  expect(summarizeSteps([read])).toBe('1 tool')
+  expect(summarizeSteps([{ ...original, thinking_seconds: undefined }])).toBe('Thought')
 })
 
 function historySnapshot(items: Item[]) {
@@ -765,7 +796,8 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     })
     await expect(page.locator('article strong')).toHaveText('Reply')
     await expect(page.locator('article img')).toHaveCount(0)
-    await test.step('show command text literally below the tool status', async () => {
+    await test.step('pending approval keeps its group open and shows commands literally', async () => {
+      await expect(page.getByRole('button', { name: '4 tools' })).toHaveAttribute('aria-expanded', 'true')
       for (const id of ['preview', 'running']) {
         const preview = page.locator(`[data-id="${id}"]`)
         await expect(preview).toContainText('Original model request:')
@@ -933,6 +965,134 @@ async function pair(page: Page, qr: Buffer, next: () => Promise<unknown>) {
   expect(await next()).toBe('attached')
 }
 
+test('live reasoning and tools fold into the reply and remain available after reconnect', async ({ page, context }) => {
+  await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+  await openClient(page)
+  const { next, publish, stop } = startHost()
+  try {
+    const qr = Buffer.from(await next(), 'base64')
+    const chat = { ...screen, page: 'chat', session_id: 'work', history_cursor: 'latest', supports_images: true }
+    const busy = { ...chat, busy: true }
+    async function connect(working: boolean) {
+      await pair(page, qr, next)
+      publish('snapshot', { ...snapshot, screen: working ? busy : chat, activity: working ? 'Thinking' : '' })
+      expect(await next()).toEqual({ kind: 'history', payload: { history_cursor: 'latest' } })
+    }
+    const prompt = { id: 'prompt', role: 'user', text: 'Check the build' }
+    const thought = { id: 'first', role: 'assistant', thinking: '**Checking** the build' }
+    const read = { id: 'tool', role: 'tool', tool: 'Read', target: 'main.go', status: 'running' }
+    const done = { ...read, status: 'success' }
+    const reply = { id: 'reply', role: 'assistant', thinking: 'Checked the entry point', thinking_seconds: 4, text: 'Ready' }
+    const finished = { ...thought, thinking_seconds: 8 }
+    const tail = (items: Item[]) => ({ mode: 'tail', cursor: 'latest', ids: items.map((item) => item.id), items })
+    const history = tail([prompt, finished, done, reply])
+    const summary = page.locator('.step-summary')
+    const more = page.getByRole('button', { name: 'More options' })
+    const field = page.getByLabel('Terminal input')
+    const activity = page.locator('.turn-activity')
+    await connect(true)
+    publish('history', { history: tail([prompt, thought]) })
+    await expect(page.locator('.thought strong')).toHaveText('Checking')
+    await expect(summary).toHaveAttribute('aria-expanded', 'true')
+    await expect(activity).toHaveText('Thinking')
+    publish('result', { activity: 'Thinking (6s)' })
+    await expect(activity).toHaveText('Thinking (6s)')
+    await field.press('x')
+    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'x' } })
+    expect(await next()).toMatchObject({ kind: 'key_release', payload: { key: 'x' } })
+    publish('message', {
+      history: tail([prompt, { ...thought, thinking: 'Updated ![alt](https://example.invalid/image) <img src="x" />' }]),
+    })
+    await expect(page.locator('.thought')).toContainText('Updated alt')
+    await expect(page.locator('.thought img')).toHaveCount(0)
+    publish('message', {
+      activity: 'Read main.go',
+      history: tail([prompt, finished, read, { id: 'queued', role: 'user', status: 'queued', text: 'Later' }]),
+    })
+    await expect(page.locator('.tool')).toContainText('main.go')
+    await expect(page.locator('.tool')).toContainText('Running')
+    publish('message', { history })
+    await expect(summary).toHaveText('Thought for 12s · 1 tool')
+    await expect(summary).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.getByText('Ready', { exact: true })).toBeVisible()
+    await summary.click()
+    publish('result', { screen: chat, activity: '' })
+    await expect(activity).toHaveCount(0)
+    await expect(page.getByText(reply.thinking)).toBeVisible()
+    await expect(page.locator('[data-id="reply"]')).toHaveCount(1)
+    await expect(field).toBeFocused()
+    await page.getByLabel('Disconnect').click()
+    await connect(false)
+    publish('history', { history })
+    await expect(summary).toHaveAttribute('aria-expanded', 'false')
+    await summary.click()
+    await expect(page.getByText(reply.thinking)).toBeVisible()
+    await more.click()
+    const chooser = page.waitForEvent('filechooser')
+    await page.getByRole('button', { name: 'Attach PNG' }).click()
+    await (await chooser).setFiles([])
+    await expect(page.getByRole('dialog')).toBeHidden()
+    await more.click()
+    await page.getByRole('button', { name: 'Terminal keys' }).click()
+    await expect(page.getByRole('dialog')).toBeHidden()
+    await expect(page.getByRole('button', { name: 'New line' })).toBeVisible()
+    await more.click()
+    await page.getByRole('button', { name: 'Terminal keys' }).click()
+    for (const colorScheme of ['dark', 'light'] as const) {
+      await page.emulateMedia({ colorScheme })
+      const background = colorScheme === 'dark' ? 'rgb(0, 0, 0)' : 'rgb(255, 255, 255)'
+      await expect(page.locator('html')).toHaveCSS('background-color', background)
+      for (const [width, height] of [[1440, 800], [720, 360], [360, 720]]) {
+        await page.setViewportSize({ width, height })
+        const send = page.getByRole('button', { name: 'Send' })
+        await expect(send).toBeInViewport({ ratio: 1 })
+        await expect(more).toBeInViewport({ ratio: 1 })
+        const box = (await send.boundingBox())!
+        expect(box.width).toBeCloseTo(box.height, 0)
+        expect(await page.locator('.composer').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+        const input = (await field.boundingBox())!
+        expect(input.height).toBeLessThan(48)
+        if (width > 680) expect(Math.abs(input.y - box.y)).toBeLessThan(6)
+        else expect(input.y + input.height).toBeLessThanOrEqual(box.y)
+      }
+    }
+  } finally {
+    stop()
+  }
+})
+
+test('long steps stay open while reading and collapse on return to the latest reply', async ({ page, context }) => {
+  await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+  await openClient(page)
+  const { next, publish, stop } = startHost()
+  try {
+    await pair(page, Buffer.from(await next(), 'base64'), next)
+    const chat = { ...screen, page: 'chat', session_id: 'long' }
+    const thought = { id: 'a', role: 'assistant', thinking: 'Long update.\n\n'.repeat(80) }
+    const tools = ['Read', 'Edit', 'Bash'].map((tool) => ({ id: tool, role: 'tool', tool, status: 'success' }))
+    const viewport = { ...snapshot.viewport, ids: ['a', 'Read', 'Edit', 'Bash'], items: [thought, ...tools] }
+    publish('snapshot', { ...snapshot, screen: { ...chat, busy: true }, viewport })
+    const log = page.locator('.log')
+    const summary = page.getByRole('button', { name: 'Thought · 3 tools' })
+    await expect(summary).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.locator('.tool').last()).toBeInViewport()
+    await log.evaluate((el) => { el.scrollTop = 320 })
+    const latest = page.getByTitle('Follow latest')
+    await expect(latest).toBeVisible()
+    const reply = { id: 'b', role: 'assistant', text: 'Ready' }
+    publish('result', { screen: chat, viewport: { ...viewport, ids: [...viewport.ids, 'b'], items: [reply] } })
+    await expect(page.getByText('Ready', { exact: true })).not.toBeInViewport()
+    await expect(page.getByText('Ready', { exact: true })).toHaveCount(1)
+    await expect(summary).toHaveAttribute('aria-expanded', 'true')
+    expect(await log.evaluate((el) => el.scrollTop)).toBe(320)
+    await latest.click()
+    await expect(summary).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.getByText('Ready', { exact: true })).toBeInViewport()
+  } finally {
+    stop()
+  }
+})
+
 test('mobile panels keep the current row visible and bind Sandbox controls to their paths', async ({
   page,
   context,
@@ -1075,7 +1235,9 @@ test('chat navigation reveals the terminal selection before opening it', async (
       viewport: viewport('outside'),
     })
     expect(await next()).toEqual({ kind: 'history', payload: { history_cursor: cursor } })
-    publish('history', { history: { mode: 'tail', cursor, ids: ['recent'], items: [item('recent')] } })
+    publish('history', {
+      history: { mode: 'tail', cursor, ids: ['recent'], items: [{ id: 'recent', role: 'assistant', text: 'Recent' }] },
+    })
     const field = page.getByLabel('Terminal input')
     const enter = page.getByRole('button', { name: 'Enter', exact: true })
     const recent = page.locator('[data-id="recent"]')
@@ -1201,8 +1363,11 @@ test('history restores after reconnect, paginates locally and ignores stale resp
     await expect(page.getByText('Start of conversation')).toBeVisible()
     await page.getByTitle('Follow latest').click()
     await expect(page.getByText('Updated')).toBeInViewport()
-    await page.getByLabel('Scroll terminal up').click()
+    await expect(page.getByLabel('Scroll terminal up')).toHaveCount(0)
+    await page.getByRole('button', { name: 'More options' }).click()
+    await page.getByRole('button', { name: 'Browse terminal' }).click()
     expect(await next()).toMatchObject({ kind: 'wheel', payload: { button: 'up' } })
+    await expect(page.getByLabel('Scroll terminal up')).toBeVisible()
     await expect(page.getByText('Message live')).toBeInViewport()
     await page.getByTitle('Follow latest').click()
     expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'end', ctrl: true } })

@@ -1,73 +1,25 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react'
-import {
-  ArrowDown,
-  ArrowUp,
-  Check,
-  ChevronsDown,
-  CircleAlert,
-  CircleSlash,
-  File,
-  History,
-  LoaderCircle,
-  Shield,
-  SquareTerminal,
-  Terminal,
-} from 'lucide-react'
-import Markdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+import { ArrowDown, ArrowUp, File, History, SquareTerminal } from 'lucide-react'
+import { SafeMarkdown } from './SafeMarkdown'
+import { Steps } from './Steps'
+import { chatRows } from './rows'
 import { chatKeyAction } from './keyboard'
 import type { Item, MessagePage, Send, View } from './protocol'
 
-const toolStates = {
-  success: [Check, 'Done'],
-  running: [LoaderCircle, 'Running'],
-  error: [CircleAlert, 'Failed'],
-  awaiting_permission: [Shield, 'Awaiting permission'],
-  canceled: [CircleSlash, 'Canceled'],
-} as const
-
-const Message = memo(function Message({ item, selected }: { item: Item; selected: boolean }) {
+const Message = memo(function Message({ row, item, selected }: { row: string; item: Item; selected: boolean }) {
   const { id, role, text, status, attachments } = item
-  if (role === 'tool') {
-    const [Icon, label] = toolStates[status as keyof typeof toolStates] ?? [Terminal, status]
-    const pendingBash = item.tool === 'Bash' && (status === 'running' || status === 'awaiting_permission')
-    return (
-      <div className="tool" data-id={id} data-status={status} aria-current={selected}>
-        <Icon className={status === 'running' ? 'spin' : undefined} />
-        {item.tool}
-        {label && <small>{label}</small>}
-        {text && pendingBash && !item.input_rewritten && <small>Original model request:</small>}
-        {item.input_rewritten && <small>A hook changed the input. Original command:</small>}
-        {text && <code className="plain">{text}</code>}
-      </div>
-    )
-  }
   const author = role === 'assistant' ? 'Angela' : role === 'user' ? 'You' : role.replace('_', ' ')
-  if (!text && !status && !attachments?.length) return null
   return (
-    <article className={role} data-id={id} data-status={status} aria-label={author} aria-current={selected}>
+    <article
+      className={role}
+      data-row={row}
+      data-id={id}
+      data-status={status}
+      aria-label={author}
+      aria-current={selected}
+    >
       {role === 'side_question' && <small>Side question</small>}
-      {role === 'assistant' ? (
-        <Markdown
-          remarkPlugins={[remarkGfm]}
-          skipHtml
-          components={{
-            img: ({ alt }) => <span>{alt || 'Image'}</span>,
-            a: ({ href, children }) =>
-              href && /^https?:\/\//i.test(href) ? (
-                <a href={href} target="_blank" rel="noopener noreferrer">
-                  {children}
-                </a>
-              ) : (
-                <span>{children}</span>
-              ),
-          }}
-        >
-          {text}
-        </Markdown>
-      ) : (
-        <div className="plain">{text}</div>
-      )}
+      {role === 'assistant' ? <SafeMarkdown text={text ?? ''} /> : <div className="plain">{text}</div>}
       {attachments?.map((name, i) => (
         <small key={i}>
           <File />
@@ -82,13 +34,35 @@ const Message = memo(function Message({ item, selected }: { item: Item; selected
 const Messages = memo(function Messages({
   items,
   selected,
+  working = false,
+  following = true,
 }: {
   items: Item[] | MessagePage
   selected?: string
+  working?: boolean
+  following?: boolean
 }) {
-  return Array.from(items.values(), (item) => (
-    <Message key={item.id} item={item} selected={selected === item.id} />
-  ))
+  const rows = chatRows(items.values())
+  let last = rows.length - 1
+  while (last >= 0) {
+    const row = rows[last]
+    if (row.kind !== 'message' || row.item.status !== 'queued') break
+    last--
+  }
+  return rows.map((row, i) =>
+    row.kind === 'message' ? (
+      <Message key={row.id} row={row.id} item={row.item} selected={selected === row.item.id} />
+    ) : (
+      <Steps
+        key={row.id}
+        id={row.id}
+        steps={row.steps}
+        selected={selected}
+        active={working && i === last}
+        following={following}
+      />
+    ),
+  )
 })
 
 const EarlierMessages = memo(function EarlierMessages({
@@ -156,7 +130,14 @@ export function useChatNavigation(view: View, send: Send) {
     }
   }
 
-  return { log, terminal, send: route, latest }
+  function wheel(button: 'up' | 'down') {
+    route({
+      kind: 'wheel',
+      payload: { x: Math.floor(screen.width / 2), y: Math.floor(screen.height / 2), button },
+    })
+  }
+
+  return { log, terminal, send: route, latest, wheel }
 }
 
 export function Chat({
@@ -169,7 +150,7 @@ export function Chat({
   modal: boolean
 }) {
   const { viewport, screen, history } = view
-  const { log, terminal, send } = navigation
+  const { log, terminal, send, wheel } = navigation
   const lastWheel = useRef(0)
   const lastTop = useRef(0)
   const [following, setFollowing] = useState(true)
@@ -179,13 +160,8 @@ export function Chat({
   const items = local && history.tail ? history.tail : viewport.items
   const selected = screen.focus === 'chat' ? viewport.selected : undefined
   const follow = local || (viewport.follow && (!terminal || !selected || selected === items.at(-1)?.id))
+  const showTerminal = !local || screen.focus === 'chat'
 
-  function wheel(button: 'up' | 'down') {
-    send({
-      kind: 'wheel',
-      payload: { x: Math.floor(screen.width / 2), y: Math.floor(screen.height / 2), button },
-    })
-  }
   function latest() {
     anchor.current = null
     setFollowing(true)
@@ -195,10 +171,10 @@ export function Chat({
   function rememberPosition() {
     const el = log.current!
     const top = el.getBoundingClientRect().top
-    let node = el.querySelector('[data-id]')
+    let node = el.querySelector('[data-row]')
     while (node && node.getBoundingClientRect().bottom <= top) node = node.nextElementSibling
-    anchor.current = node
-      ? { id: node.getAttribute('data-id')!, top: node.getBoundingClientRect().top - top }
+    anchor.current = node?.hasAttribute('data-row')
+      ? { id: node.getAttribute('data-row')!, top: node.getBoundingClientRect().top - top }
       : null
   }
   function earlier() {
@@ -225,13 +201,13 @@ export function Chat({
     const saved = anchor.current
     if (local && saved && history.status === 'ready') {
       // NOTE: The anchor may have moved from the live window to an older page.
-      const node = el.querySelector(`[data-id="${CSS.escape(saved.id)}"]`)
+      const node = el.querySelector(`[data-row="${CSS.escape(saved.id)}"]`)
       if (node) el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.top
       anchor.current = null
     } else if (follow && following) el.scrollTop = el.scrollHeight
     else if (!follow) el.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
     lastTop.current = el.scrollTop
-  }, [pages, items, follow, following, local, history?.status, modal, viewport.selected])
+  }, [pages, items, follow, following, local, history?.status, modal, viewport.selected, screen.busy, view.activity])
 
   return (
     <div className="conversation" inert={modal}>
@@ -283,18 +259,18 @@ export function Chat({
               </div>
             )}
             {pages && <EarlierMessages pages={pages} selected={selected} />}
-            <Messages items={items} selected={selected} />
+            <Messages items={items} selected={selected} working={follow && screen.busy} following={following} />
+            {follow && view.activity && <div className="turn-activity">{view.activity}</div>}
           </div>
         )}
       </div>
-      {screen.page === 'chat' && (
+      {screen.page === 'chat' && (!following || terminal || screen.focus === 'chat') && (
+        <button className="follow" title="Follow latest" aria-label="Follow latest" onClick={latest}>
+          <ArrowDown />
+        </button>
+      )}
+      {screen.page === 'chat' && showTerminal && (
         <div className="scroll-controls">
-          {(!following || terminal || screen.focus === 'chat') && (
-            <button title="Follow latest" onClick={latest}>
-              <ChevronsDown /> Follow latest
-            </button>
-          )}
-          <span className="spacer" />
           <small>{terminal ? 'Terminal view' : 'Terminal'}</small>
           <button aria-label="Scroll terminal up" onClick={() => wheel('up')}>
             <ArrowUp />

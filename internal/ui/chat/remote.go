@@ -3,6 +3,7 @@ package chat
 import (
 	"cmp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -106,9 +107,17 @@ func RemoteItem(item MessageItem, budget int) remote.ChatItem {
 		out.Role = "assistant"
 		if m.summaryFolded {
 			out.Status = "summary"
-		} else {
-			text = m.displayText()
+			return out
 		}
+		out.Text = remoteText(m.displayText(), budget)
+		if !m.message.IsSummaryMessage {
+			reasoning := m.message.ReasoningContent()
+			out.Thinking = remoteThinking(strings.TrimSpace(reasoning.Thinking), budget-len(out.Text))
+			if out.Thinking != "" && reasoning.FinishedAt != 0 {
+				out.ThinkingSeconds = int64(m.message.ThinkingDuration() / time.Second)
+			}
+		}
+		return out
 	case *SystemNoticeItem:
 		out.Role, text = "system", m.text
 	case *SideQuestionItem:
@@ -134,10 +143,13 @@ func RemoteItem(item MessageItem, budget int) remote.ChatItem {
 
 	case ToolMessageItem:
 		out.Role = "tool"
-		out.Tool = remoteText(m.ToolCall().Name, min(256, budget))
+		call := m.ToolCall()
+		out.Tool = remoteText(call.Name, min(256, budget))
 		out.Status = remoteToolStatus(m.Status())
 		if bash, ok := m.(*BashToolMessageItem); ok {
 			text, out.InputRewritten = bash.originalCommand()
+		} else if remaining := budget - len(out.Tool); remaining > 0 {
+			out.Target = remoteText(ToolCallTarget(call, 120), min(256, remaining))
 		}
 
 	default:
@@ -168,6 +180,24 @@ func remoteToolStatus(status ToolStatus) string {
 	}
 }
 
+// NOTE: Keep the latest text visible as long thoughts stream in.
+func remoteThinking(s string, budget int) string {
+	if budget <= 0 {
+		return ""
+	}
+	if len(s) > budget && strings.Contains(s, "\x1b") {
+		s = ansi.Strip(s)
+	}
+	if len(s) <= budget {
+		return remotePlainText(s, budget)
+	}
+	if budget < len("…") {
+		return ""
+	}
+	budget -= len("…")
+	return "…" + remotePlainText(s[len(s)-budget:], budget)
+}
+
 func remoteCommand(command string, budget int) string {
 	if len(command) <= budget {
 		return remotePlainText(command, budget)
@@ -176,6 +206,10 @@ func remoteCommand(command string, budget int) string {
 		return ""
 	}
 	return remotePlainText(command, budget-len("…")) + "…"
+}
+
+func RemoteActivityText(s string) string {
+	return strings.Join(strings.Fields(remoteText(s, 512)), " ")
 }
 
 func remoteText(s string, budget int) string {

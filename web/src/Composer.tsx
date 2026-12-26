@@ -7,11 +7,13 @@ import {
   CornerDownLeft,
   ImagePlus,
   Keyboard,
-  SendHorizontal,
+  Plus,
   Shield,
+  SquareTerminal,
   Terminal,
 } from 'lucide-react'
 import { committedText, editingDraft, keyboardInput } from './keyboard'
+import { Menu } from './Menu'
 import type { Press, Send, View } from './protocol'
 
 const maxPaste = 5 * 1024 * 1024
@@ -50,7 +52,7 @@ function activeText({ screen, editor, panel }: View) {
       ? 'Type to filter or press Esc to dismiss'
       : editor.shell_mode
         ? 'Enter a shell command'
-        : 'Message Angela or type / for commands'
+        : 'Message Angela or type /'
   return { text: editor.draft, cursor, hint }
 }
 
@@ -59,14 +61,17 @@ export function Composer({
   send,
   press,
   selectionPending,
+  browseTerminal,
 }: {
   view: View
   send: Send
   press: Press
   selectionPending: boolean
+  browseTerminal: () => void
 }) {
   const { panel, screen } = view
   const field = useRef<HTMLTextAreaElement>(null)
+  const picker = useRef<HTMLInputElement>(null)
   const caret = useRef<HTMLSpanElement>(null)
   const composing = useRef(false)
   const images = useRef<{ reader: FileReader; files: File[] } | null>(null)
@@ -206,6 +211,7 @@ export function Composer({
   const selected = panel.options?.[panel.selected]
   const enter = selected?.label
   const modal = !!panel.id && !browsing
+  const sending = editor && !shell && !modal
   const disabled =
     selectionPending ||
     (modal &&
@@ -214,7 +220,7 @@ export function Composer({
         (completing && !selected?.id) ||
         (panel.id === 'commands' && !selected)))
   return (
-    <div className="composer">
+    <div className="composer" data-browsing={browsing}>
       {shell && (
         <small className="shell-mode">
           <Terminal /> Shell command
@@ -286,33 +292,50 @@ export function Composer({
       </div>
       <div className="controls">
         <div className="actions">
-          <button
-            title="Terminal keys"
-            aria-label="Terminal keys"
-            aria-pressed={keys}
-            onClick={() => setKeys(!keys)}
-          >
-            <Keyboard />
-          </button>
-          {editor && !shell && (
-            <label
-              className="button"
-              title={imageUnavailable || 'Attach PNG'}
-              aria-disabled={!!imageUnavailable}
+          {modal || browsing ? (
+            <button
+              title="Terminal keys"
+              aria-label="Terminal keys"
+              aria-pressed={keys}
+              onClick={() => setKeys(!keys)}
             >
-              <ImagePlus />
-              <input
-                type="file"
-                aria-label="Attach PNG"
-                disabled={!!imageUnavailable}
-                accept="image/png"
-                multiple
-                onChange={(e) => {
-                  if (e.target.files) void attach(e.target.files)
-                  e.target.value = ''
-                }}
-              />
-            </label>
+              <Keyboard />
+            </button>
+          ) : (
+            <Menu label="More options" trigger={<Plus />}>
+              {sending && (
+                <button
+                  title={imageUnavailable}
+                  disabled={!!imageUnavailable}
+                  onClick={() => picker.current?.click()}
+                >
+                  <ImagePlus /> Attach PNG
+                </button>
+              )}
+              <button aria-pressed={keys} onClick={() => setKeys(!keys)}>
+                <Keyboard /> Terminal keys
+              </button>
+              {screen.page === 'chat' && (
+                <button onClick={browseTerminal}>
+                  <SquareTerminal /> Browse terminal
+                </button>
+              )}
+            </Menu>
+          )}
+          {sending && (
+            <input
+              hidden
+              ref={picker}
+              type="file"
+              aria-label="Attach PNG"
+              disabled={!!imageUnavailable}
+              accept="image/png"
+              multiple
+              onChange={(e) => {
+                if (e.target.files) void attach(e.target.files)
+                e.target.value = ''
+              }}
+            />
           )}
           {!modal && (
             <button
@@ -338,7 +361,12 @@ export function Composer({
               {enter}
             </span>
           )}
-          <button className="primary" disabled={disabled || reading} onClick={() => pressEnter()}>
+          <button
+            className={sending ? 'primary send' : 'primary'}
+            aria-label={sending ? 'Send' : undefined}
+            disabled={disabled || reading}
+            onClick={() => pressEnter()}
+          >
             {completing ? (
               <>
                 <CornerDownLeft /> Insert
@@ -347,10 +375,8 @@ export function Composer({
               <>
                 <Terminal /> Run
               </>
-            ) : editor ? (
-              <>
-                <SendHorizontal /> Send
-              </>
+            ) : sending ? (
+              <ArrowUp />
             ) : (
               <>
                 <CornerDownLeft /> Enter

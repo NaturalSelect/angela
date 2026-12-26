@@ -82,14 +82,33 @@ func TestRemoteChatPublicFields(t *testing.T) {
 	msg := &message.Message{
 		ID: "a", Role: message.Assistant, Model: "private", Provider: "private",
 		Parts: []message.ContentPart{
-			message.ReasoningContent{Thinking: "private"},
+			message.ReasoningContent{
+				Thinking: "\x1b[31mchecking\x1b[0m\x00\u202e <system-reminder> tags", StartedAt: 10, FinishedAt: 17,
+				Signature: "private", ThoughtSignature: "private", ToolID: "private",
+				ResponsesItems: []message.ResponsesReasoningItem{{
+					ItemID: "private", EncryptedContent: new("private"), Summary: []string{"private"},
+				}},
+			},
 			message.TextContent{Text: "public"},
 			message.ToolCall{ID: "call", Input: "private"},
 			message.Finish{Message: "private", Details: "private"},
 		},
 	}
-	a := NewAssistantMessageItem(&sty, msg)
-	require.Equal(t, remote.ChatItem{ID: "a", Role: "assistant", Text: "public"}, RemoteItem(a, 1024))
+	a := NewAssistantMessageItem(&sty, msg).(*AssistantMessageItem)
+	require.Equal(t, remote.ChatItem{
+		ID: "a", Role: "assistant", Text: "public", Thinking: "checking <system-reminder> tags", ThinkingSeconds: 7,
+	}, RemoteItem(a, 1024))
+	public := remote.ChatItem{ID: "a", Role: "assistant", Text: "public"}
+	reasoning := msg.ReasoningContent()
+	reasoning.Thinking = ""
+	msg.Parts[0] = reasoning
+	require.Equal(t, public, RemoteItem(a, 1024), "provider metadata is not a fallback for missing text")
+	msg.IsSummaryMessage = true
+	reasoning.Thinking = "private"
+	msg.Parts[0] = reasoning
+	require.Equal(t, public, RemoteItem(a, 1024))
+	a.SetSummaryFolded(true)
+	require.Equal(t, remote.ChatItem{ID: "a", Version: a.Version(), Role: "assistant", Status: "summary"}, RemoteItem(a, 1024))
 
 	user := &message.Message{ID: "u", Role: message.User, Parts: []message.ContentPart{
 		message.TextContent{Text: message.WrapInterruptedPrompt("prompt")},
@@ -109,18 +128,43 @@ func TestRemoteChatPublicFields(t *testing.T) {
 	require.Empty(t, RemoteItem(item, 1024).Text)
 }
 
+func TestRemoteThinkingBudget(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	msg := &message.Message{ID: "a", Role: message.Assistant, Parts: []message.ContentPart{
+		message.ReasoningContent{Thinking: strings.Repeat("界", 12000) + "最新", StartedAt: 10},
+		message.TextContent{Text: "answer"},
+	}}
+	item := NewAssistantMessageItem(&sty, msg)
+	got := RemoteItem(item, 64<<10)
+	require.Equal(t, "answer", got.Text)
+	require.True(t, strings.HasPrefix(got.Thinking, "…"))
+	require.True(t, strings.HasSuffix(got.Thinking, "最新"))
+	require.True(t, utf8.ValidString(got.Thinking))
+	require.InDelta(t, 32<<10, len(got.Text)+len(got.Thinking), 2)
+	require.Zero(t, got.ThinkingSeconds)
+	require.Equal(t, "…最新", RemoteItem(item, len("answer…最新")+1).Thinking)
+	require.Empty(t, RemoteItem(item, len("answer")+2).Thinking)
+	require.Equal(t, remote.ChatItem{ID: "a", Role: "assistant", Text: "ans"}, RemoteItem(item, 3))
+}
+
 func TestRemoteChatTools(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	tool := NewToolMessageItem(&sty, "a", message.ToolCall{ID: "call", Name: "Read", Input: "private"}, nil, false, "")
+	tool := NewToolMessageItem(&sty, "a", message.ToolCall{
+		ID: "call", Name: "Read", Input: `{"file_path":"/private/file.go",`,
+	}, nil, false, "")
 	require.Equal(t, remote.ChatItem{ID: "call", Role: "tool", Tool: "Read", Status: "running"}, RemoteItem(tool, 1024))
+	tool.SetToolCall(message.ToolCall{ID: "call", Name: "Read", Input: `{"file_path":"/private/file.go","description":"private"}`})
+	require.Equal(t, "file", RemoteItem(tool, len("Readfile")).Target)
+	tool.SetToolCall(message.ToolCall{ID: "call", Name: "Read", Input: `{"file_path":"/private/\u001b[31mfile.go\u001b[0m\u202e","description":"private"}`})
 	tool.SetStatus(ToolStatusAwaitingPermission)
 	require.Equal(t, "awaiting_permission", RemoteItem(tool, 1024).Status)
 	result := &message.ToolResult{Content: "\x1b[31mvisible\x1b[0m\x00" + reminder.Wrap("private"), Data: "private", Metadata: "private"}
 	tool.SetResult(result)
 	got := RemoteItem(tool, 1024)
-	require.Equal(t, remote.ChatItem{ID: "call", Version: tool.Version(), Role: "tool", Tool: "Read", Status: "success"}, got)
+	require.Equal(t, remote.ChatItem{ID: "call", Version: tool.Version(), Role: "tool", Tool: "Read", Target: "file.go", Status: "success"}, got)
 	tool.SetResult(&message.ToolResult{IsError: true, Content: "error"})
 	require.Equal(t, "error", RemoteItem(tool, 1024).Status)
 
@@ -144,6 +188,7 @@ func TestRemoteBashCommand(t *testing.T) {
 	item.SetStatus(ToolStatusAwaitingPermission)
 	got := RemoteItem(item, 1024)
 	require.Equal(t, "echo 界\ngit status", got.Text)
+	require.Empty(t, got.Target)
 	require.Equal(t, "awaiting_permission", got.Status)
 	item.SetResult(&message.ToolResult{Content: "private", Metadata: "private"})
 	require.Equal(t, got.Text, RemoteItem(item, 1024).Text)

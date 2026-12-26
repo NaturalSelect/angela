@@ -161,10 +161,20 @@ func TestRemoteHistoryPrivacy(t *testing.T) {
 	}}
 	hidden := &message.Message{ID: "secret-reminder", Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: reminder.Wrap("secret")}}}
 	assistant := &message.Message{ID: "a", Role: message.Assistant, Parts: []message.ContentPart{
-		message.ReasoningContent{Thinking: "secret"}, message.TextContent{Text: "answer"},
+		message.ReasoningContent{
+			Thinking: "checking files", StartedAt: 10, FinishedAt: 13,
+			Signature: "secret", ThoughtSignature: "secret", ToolID: "secret",
+			ResponsesItems: []message.ResponsesReasoningItem{{
+				ItemID: "secret", EncryptedContent: new("secret"), Summary: []string{"secret"}, Finalized: true,
+			}},
+		},
+		message.TextContent{Text: "answer"},
+		message.Finish{Message: "secret", Details: "secret"},
 	}}
-	tool := chat.NewToolMessageItem(&sty, "a", message.ToolCall{ID: "call", Name: "Read", Input: "secret"}, nil, false, "")
-	tool.SetResult(&message.ToolResult{Content: "secret"})
+	tool := chat.NewToolMessageItem(&sty, "a", message.ToolCall{
+		ID: "call", Name: "Write", Input: `{"file_path":"/secret/main.go","content":"secret"}`,
+	}, nil, false, "")
+	tool.SetResult(&message.ToolResult{Content: "secret", Metadata: "secret", Data: "secret"})
 	shell := chat.NewShellItem(&sty, "pwd", "secret-result", 0)
 	bash := chat.NewToolMessageItem(&sty, "a", message.ToolCall{
 		ID: "bash", Name: "Bash", Input: `{"command":"git status","description":"secret"}`, Finished: true,
@@ -178,13 +188,58 @@ func TestRemoteHistoryPrivacy(t *testing.T) {
 	require.Equal(t, "hello", p.Items[0].Text)
 	require.Equal(t, []string{"photo.png"}, p.Items[0].Attachments)
 	require.Equal(t, "answer", p.Items[1].Text)
+	require.Equal(t, "checking files", p.Items[1].Thinking)
+	require.Equal(t, int64(3), p.Items[1].ThinkingSeconds)
 	require.Equal(t, "success", p.Items[2].Status)
+	require.Equal(t, "main.go", p.Items[2].Target)
+	require.Empty(t, p.Items[2].Text)
 	require.Equal(t, "shell", p.Items[3].Tool)
 	require.Equal(t, "pwd", p.Items[3].Text)
 	require.Equal(t, "git status", p.Items[4].Text)
 	data, err := json.Marshal(p.History)
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "secret")
+}
+
+func TestRemoteHistoryThinkingStream(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	m.state, m.session = uiChat, &session.Session{ID: "s1"}
+	warmCaches(m, true)
+	reasoning := message.ReasoningContent{Thinking: "checking", StartedAt: 10}
+	msg := message.Message{ID: "a", SessionID: m.session.ID, Role: message.Assistant, Parts: []message.ContentPart{reasoning}}
+	m.chat.SetMessages(chat.NewAssistantMessageItem(m.com.Styles, &msg))
+	m.updateLayoutAndSize()
+	r := startControl(t, m)
+	snap := r.attach()
+	tail := r.history(snap.Screen.HistoryCursor)
+	require.Len(t, tail.Items, 1)
+	require.Equal(t, "checking", tail.Items[0].Thinking)
+	require.Zero(t, tail.Items[0].ThinkingSeconds)
+	require.NotNil(t, snap.Viewport)
+	require.Equal(t, tail.Items, snap.Viewport.Items)
+
+	update := func(seconds int64) {
+		t.Helper()
+		next := msg
+		next.Parts = []message.ContentPart{reasoning}
+		m.Update(pubsub.Event[message.Message]{Type: pubsub.UpdatedEvent, Payload: next})
+		delta := r.receive("message")
+		require.Nil(t, delta.Screen)
+		require.Nil(t, delta.Activity)
+		require.NotNil(t, delta.History)
+		require.Equal(t, tail.Cursor, delta.History.Cursor)
+		require.Equal(t, tail.IDs, delta.History.IDs)
+		require.Len(t, delta.History.Items, 1)
+		require.Equal(t, reasoning.Thinking, delta.History.Items[0].Thinking)
+		require.Equal(t, seconds, delta.History.Items[0].ThinkingSeconds)
+		require.NotNil(t, delta.Viewport)
+		require.Equal(t, delta.History.Items, delta.Viewport.Items)
+	}
+	reasoning.Thinking += " files"
+	update(0)
+	reasoning.FinishedAt = 15
+	update(5)
 }
 
 func TestRemoteHistoryBudgetAndCache(t *testing.T) {

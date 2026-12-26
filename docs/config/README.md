@@ -101,11 +101,13 @@ It neither migrates nor deletes them. Remove these entries and any copies of
 the tokens manually, then sign in again. Keep unrelated static API keys and
 MCP's `"oauth": true` setting. Revoke or rotate any credentials ever exposed.
 
-On normal startup Angela maintains `.gitignore` in the global config directory
-for `.angela.json`, `.oauth.json`, local state such as `recent_models.json` and
-`projects.json`, locks and temporary files. It respects negations (`!`). If
-`.oauth.json` or its temporary files are not protected, Angela warns and blocks
-new authorization and token refresh. Valid tokens and logout still work.
+Angela creates `.gitignore` in the global config directory only if it is
+missing. The defaults ignore `.angela.json`, `.oauth.json`, local state such
+as `recent_models.json` and `projects.json`, locks and temporary files.
+Angela never edits an existing `.gitignore`. If you manage it yourself, make
+sure it ignores `/.oauth.json` and `/.oauth.json.*.tmp`. If either is exposed,
+Angela warns and blocks new authorization and token refresh. Valid tokens and
+logout still work.
 Check permissions and conflicting rules with `angela config validate`; it
 checks protection without changing `.gitignore`. Git ignores do not apply to
 already tracked files. Stop tracking those yourself (for example, run

@@ -9,8 +9,6 @@ import (
 	"strings"
 
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
-
-	"github.com/NaturalSelect/angela/internal/fsext"
 )
 
 const maxGlobalGitignoreSize = 1 << 20
@@ -24,7 +22,7 @@ var globalGitignoreRules = []string{
 	"/.gitignore.lock", "/.gitignore.*.tmp",
 }
 
-// NOTE: EnsureOAuthProtection repairs the global rules before credential I/O.
+// NOTE: Existing rules belong to the user, even when the file is empty.
 func (s *ConfigStore) EnsureOAuthProtection() error {
 	return s.oauthProtection(true)
 }
@@ -34,113 +32,66 @@ func (s *ConfigStore) CheckOAuthProtection() error {
 	return s.oauthProtection(false)
 }
 
-func (s *ConfigStore) oauthProtection(repair bool) error {
+func (s *ConfigStore) oauthProtection(create bool) error {
 	dir := filepath.Dir(s.globalDataPath)
 	if dir == "." {
 		return fmt.Errorf("cannot protect OAuth credentials: set a global configuration directory")
 	}
 	path := filepath.Join(dir, ".gitignore")
-	text, _, err := readGlobalGitignore(path)
-	if err != nil {
-		return err
-	}
-	if !repair || completeGitignore(text) == text {
-		return checkOAuthGitignore(path, text)
-	}
-
-	if info, err := os.Stat(dir); err == nil && info.Mode().Perm()&0o222 == 0 {
-		return fmt.Errorf("cannot protect OAuth credentials: make the directory containing %s writable", path)
-	}
-	if info, err := os.Lstat(path + ".lock"); err == nil && !info.Mode().IsRegular() {
-		return fmt.Errorf("cannot protect OAuth credentials: replace %s.lock with a regular file", path)
-	}
-	// NOTE: Re-read under the sidecar lock, without taking writeMu.
-	unlock, err := s.lockPath(path)
-	if err != nil {
-		return fmt.Errorf("cannot protect OAuth credentials: check the lock and permissions for %s: %w", path, err)
-	}
-	defer unlock()
-	text, mode, err := readGlobalGitignore(path)
-	if err != nil {
-		return err
-	}
-	updated := completeGitignore(text)
-	if err := checkOAuthGitignore(path, updated); err != nil {
-		return err
-	}
-	if updated == text {
-		return nil
-	}
-	// NOTE: Atomic rename would otherwise replace a read-only file.
-	if mode.Perm()&0o222 == 0 {
-		return fmt.Errorf("cannot protect OAuth credentials: make %s writable or add the missing rules manually", path)
-	}
-	if err := fsext.WriteFileAtomic(path, []byte(updated), mode); err != nil {
-		return fmt.Errorf("cannot protect OAuth credentials: allow atomic updates to %s: %w", path, err)
-	}
-	return nil
-}
-
-func readGlobalGitignore(path string) (string, os.FileMode, error) {
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
-		return "", 0o600, nil
+		if !create {
+			return checkOAuthGitignore(path, "")
+		}
+		if err := createGlobalGitignore(path); err != nil && !os.IsExist(err) {
+			return fmt.Errorf("cannot protect OAuth credentials: create %s: %w", path, err)
+		}
+		info, err = os.Lstat(path)
 	}
 	if err != nil {
-		return "", 0, fmt.Errorf("cannot protect OAuth credentials: check access to %s: %w", path, err)
+		return fmt.Errorf("cannot protect OAuth credentials: check access to %s: %w", path, err)
 	}
 	// NOTE: Git does not follow symlinks when reading a worktree .gitignore.
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0o444 == 0 {
-		return "", 0, fmt.Errorf("cannot protect OAuth credentials: make %s a readable regular file", path)
+		return fmt.Errorf("cannot protect OAuth credentials: make %s a readable regular file", path)
 	}
 	// NOTE: Bound memory use before parsing a user-supplied rule file.
 	if info.Size() > maxGlobalGitignoreSize {
-		return "", 0, fmt.Errorf("cannot protect OAuth credentials: reduce %s to at most 1 MiB", path)
+		return fmt.Errorf("cannot protect OAuth credentials: reduce %s to at most 1 MiB", path)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", 0, fmt.Errorf("cannot protect OAuth credentials: check read permissions for %s: %w", path, err)
+		return fmt.Errorf("cannot protect OAuth credentials: check read permissions for %s: %w", path, err)
 	}
 	text := string(data)
 	if strings.IndexByte(text, 0) >= 0 {
-		return "", 0, fmt.Errorf("cannot protect OAuth credentials: remove NUL bytes from %s", path)
+		return fmt.Errorf("cannot protect OAuth credentials: remove NUL bytes from %s", path)
 	}
-	return text, info.Mode().Perm(), nil
+	return checkOAuthGitignore(path, text)
 }
 
-func completeGitignore(text string) string {
-	seen := make(map[string]bool)
-	insert := len(text)
-	body := strings.TrimPrefix(text, "\ufeff")
-	pos := len(text) - len(body)
-	for raw := range strings.Lines(body) {
-		line := strings.TrimRight(raw, " \r\n")
-		seen[line] = true
-		// NOTE: Never override an existing negation with a generated rule.
-		if strings.HasPrefix(line, "!") && insert == len(text) {
-			insert = pos
-		}
-		pos += len(raw)
+func createGlobalGitignore(path string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
 	}
-	var missing []string
-	for _, rule := range globalGitignoreRules {
-		if !seen[rule] {
-			missing = append(missing, rule)
-		}
+	if info, err := os.Stat(dir); err == nil && info.Mode().Perm()&0o222 == 0 {
+		return os.ErrPermission
 	}
-	if len(missing) == 0 {
-		return text
+	tmp, err := os.CreateTemp(dir, ".gitignore.*.tmp")
+	if err != nil {
+		return err
 	}
-	eol := "\n"
-	if strings.Contains(text, "\r\n") {
-		eol = "\r\n"
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(strings.Join(globalGitignoreRules, "\n") + "\n"); err != nil {
+		tmp.Close()
+		return err
 	}
-	before := text[:insert]
-	if before != "" && before != "\ufeff" && !strings.HasSuffix(before, "\n") {
-		// NOTE: Keep an unterminated last line unterminated after appending.
-		return before + eol + strings.Join(missing, eol)
+	if err := tmp.Close(); err != nil {
+		return err
 	}
-	return before + strings.Join(missing, eol) + eol + text[insert:]
+	// NOTE: Unlike rename, Link cannot replace a file created concurrently.
+	return os.Link(tmp.Name(), path)
 }
 
 // NOTE: Translate Git character classes to go-git's filepath.Match syntax.

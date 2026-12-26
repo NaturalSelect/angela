@@ -55,39 +55,37 @@ func TestOAuthProtectionGitignore(t *testing.T) {
 
 func TestOAuthProtectionPreservesGitignore(t *testing.T) {
 	t.Parallel()
-	for _, original := range []string{
-		"# retained\n/.oauth.json\ncustom",
-		"\ufeff# retained\r\n/.oauth.json  \r\ncustom\r\n",
-		"# retained\r\n/.oauth.json\r\n!projects.json\r\ncustom",
+	for _, tc := range []struct {
+		name, original, missing string
+	}{
+		{"empty", "", "/.oauth.json"},
+		{"custom only", "# retained\ncustom", "/.oauth.json"},
+		{"missing temp rule", "# retained\n/.oauth.json\ncustom", "/.oauth.json.*.tmp"},
+		{"minimal rules", "\ufeff# retained\r\n/.oauth.json  \r\n/.oauth.json.*.tmp\r\ncustom", ""},
+		{"wildcards", "*.json\n*.tmp\n!projects.json\n", ""},
 	} {
-		t.Run(original, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			path := filepath.Join(dir, ".gitignore")
 			store := &ConfigStore{globalDataPath: filepath.Join(dir, "angela.json")}
-			require.NoError(t, os.WriteFile(path, []byte(original), 0o640))
-			before, err := os.Stat(path)
-			require.NoError(t, err)
-			require.NoError(t, store.EnsureOAuthProtection())
-			data, err := os.ReadFile(path)
-			require.NoError(t, err)
-			text := string(data)
-			fields := strings.Fields(text)
-			require.Subset(t, fields, globalGitignoreRules)
-			require.Len(t, fields, len(globalGitignoreRules)+len(strings.Fields(original))-1)
-			require.Equal(t, strings.HasSuffix(original, "\n"), strings.HasSuffix(text, "\n"))
-			if strings.Contains(original, "!") {
-				require.True(t, strings.HasSuffix(text, "!projects.json\r\ncustom"))
-				require.Less(t, strings.Index(text, "/projects.json\r\n"), strings.Index(text, "!projects.json"))
-			} else {
-				require.True(t, strings.HasPrefix(text, original+"\n") || strings.HasPrefix(text, original+"/"))
-			}
-			if strings.Contains(original, "\r\n") {
-				require.NotContains(t, strings.ReplaceAll(text, "\r\n", ""), "\n")
-			}
+			require.NoError(t, os.WriteFile(path, []byte(tc.original), 0o640))
 			stamp := time.Unix(1000000000, 0)
 			require.NoError(t, os.Chtimes(path, stamp, stamp))
-			require.NoError(t, store.EnsureOAuthProtection())
+			before, err := os.Stat(path)
+			require.NoError(t, err)
+			for range 2 {
+				err := store.EnsureOAuthProtection()
+				if tc.missing != "" {
+					require.ErrorContains(t, err, tc.missing)
+				} else {
+					require.NoError(t, err)
+				}
+			}
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, tc.original, string(data))
+			require.NoFileExists(t, path+".lock")
 			after, err := os.Stat(path)
 			require.NoError(t, err)
 			require.Equal(t, before.Mode().Perm(), after.Mode().Perm())
@@ -212,6 +210,17 @@ func TestOAuthProtectionNoGlobalPath(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Empty(t, entries)
+}
+
+func TestCreateGlobalGitignoreDoesNotReplaceConcurrentFile(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), ".gitignore")
+	const original = "# created after the initial check\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	require.ErrorIs(t, createGlobalGitignore(path), os.ErrExist)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, original, string(data))
 }
 
 func TestOAuthProtectionConcurrent(t *testing.T) {

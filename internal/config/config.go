@@ -1242,6 +1242,7 @@ type Config struct {
 	RecentModels map[SlotName][]SelectedModel `json:"recent_models,omitempty" jsonschema:"-"`
 
 	copilotOAuthBaseURL string
+	providerSetup       map[string]ProviderSetup
 
 	// The providers that are configured
 	Providers *csync.Map[string, ProviderConfig] `json:"providers,omitempty" jsonschema:"description=AI provider configurations"`
@@ -1313,6 +1314,23 @@ func (c *Config) ensureTUI() *TUIOptions {
 		c.Options.TUI = &TUIOptions{}
 	}
 	return c.Options.TUI
+}
+
+// NOTE: Setup needs the endpoint even if discovery or key lookup failed.
+type ProviderSetup struct {
+	BaseURL       string
+	LocalEndpoint bool
+	HasKey        bool
+	Reserved      bool
+}
+
+func (c *Config) ProviderSetup(id string) ProviderSetup {
+	setup := c.providerSetup[id]
+	if p, ok := c.Providers.Get(id); ok {
+		setup.Reserved = true
+		setup.BaseURL = cmp.Or(setup.BaseURL, p.BaseURL)
+	}
+	return setup
 }
 
 // NOTE: Decision-only providers have no chat models, so they are never

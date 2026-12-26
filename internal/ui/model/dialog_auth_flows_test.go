@@ -458,6 +458,58 @@ func deliverOAuth(oa *dialog.OAuth, msg tea.Msg) dialog.Action {
 	return oa.HandleMsg(dialog.OAuthResult{Attempt: oa, Msg: msg})
 }
 
+func TestCredentialSaveUnderQuit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		oauth bool
+		err   error
+	}{
+		{name: "API key saved"},
+		{name: "API key failure", err: errors.New("write failed")},
+		{name: "OAuth saved", oauth: true},
+		{name: "OAuth failure", oauth: true, err: errors.New("write failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, ws := newMockBusyUI(t)
+			provider := catwalk.Provider{ID: "test"}
+			ws.EXPECT().SetProviderAPIKey(config.ScopeGlobal, "test", gomock.Any()).Return(tc.err)
+			var save tea.Cmd
+			var auth *dialog.OAuth
+			if tc.oauth {
+				auth, _ = dialog.NewOAuthCopilot(m.com, ws, false, provider, dialog.ActionReAuthenticated{})
+				m.dialog.OpenDialog(auth)
+				deliverOAuth(auth, dialog.ActionInitiateOAuth{UserCode: "code"})
+				save = deliverOAuth(auth, dialog.ActionCompleteOAuth{Token: &oauth.Token{}}).(dialog.ActionCmd).Cmd
+			} else {
+				keys, _ := dialog.NewAPIKeyInput(m.com, ws, false, provider, dialog.ActionReAuthenticated{})
+				m.dialog.OpenDialog(keys)
+				keys.HandleMsg(dialog.ActionChangeAPIKeyState{State: dialog.APIKeyInputStateError})
+				save = m.handleDialogMsg(tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl})
+			}
+			m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+			require.Equal(t, dialog.QuitID, m.dialog.DialogLast().ID())
+			m.Update(save())
+			require.Equal(t, dialog.QuitID, m.dialog.DialogLast().ID())
+			m.Update(keyMsg("esc"))
+			if tc.oauth {
+				want := dialog.OAuthStateSuccess
+				if tc.err != nil {
+					want = dialog.OAuthStateError
+				}
+				require.Equal(t, want, auth.State)
+			} else if tc.err != nil {
+				require.Equal(t, dialog.APIKeyInputID, m.dialog.DialogLast().ID())
+			}
+			if tc.oauth || tc.err != nil {
+				m.Update(keyMsg("esc"))
+			}
+			require.False(t, m.dialog.HasDialogs())
+		})
+	}
+}
+
 func TestOAuthDialog_ImportAndProtection(t *testing.T) {
 	t.Parallel()
 

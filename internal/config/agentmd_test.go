@@ -46,7 +46,7 @@ func TestDiscoverAgentFiles_ProjectOverridesGlobal(t *testing.T) {
 
 	agents := DiscoverAgentFiles(cfg.Options.AgentPaths)
 	require.Contains(t, agents, "foo")
-	require.Equal(t, "project body", agents["foo"].Prompt)
+	require.Equal(t, "project body", agents["foo"].Prompt.Content)
 }
 
 // TestDiscoverAgentFiles_SkipsSymlinkedFile stops a link inside a
@@ -245,7 +245,7 @@ func TestParseAgentFile_Validation(t *testing.T) {
 			require.Equal(t, []string{"bash"}, agent.DisabledTools)
 			require.NotNil(t, agent.Disabled)
 			require.False(t, *agent.Disabled)
-			require.Equal(t, "You are a reviewer.", agent.Prompt)
+			require.Equal(t, AgentPrompt{Action: PromptReplace, Content: "You are a reviewer."}, agent.Prompt)
 		})
 	}
 }
@@ -310,7 +310,7 @@ func TestRenderAgentFile_RoundTrip(t *testing.T) {
 	require.Equal(t, &AllowedToolSet{Kind: ToolSetScope, Tools: []string{"read", "grep"}}, agent.AllowedTools)
 	require.Equal(t, []string{"bash"}, agent.DisabledTools)
 	require.False(t, *agent.Disabled)
-	require.Equal(t, body, agent.Prompt)
+	require.Equal(t, AgentPrompt{Action: PromptReplace, Content: body}, agent.Prompt)
 }
 
 func TestRenderAgentFile_RejectsInlineModel(t *testing.T) {

@@ -140,7 +140,7 @@ func TestCompactForUsesHostsCustomCompactAgent(t *testing.T) {
 	myCompact := coord.cfg.Config().Agents[config.AgentCompact]
 	myCompact.ID = "my-compact"
 	myCompact.Model = config.ModelSelection{Slot: config.SlotChore}
-	myCompact.Prompt = "CUSTOM SUMMARY PROMPT"
+	myCompact.Prompt = config.AgentPrompt{Action: config.PromptReplace, Content: "CUSTOM SUMMARY PROMPT"}
 	coord.cfg.Config().Agents["my-compact"] = myCompact
 
 	coderCfg := coord.cfg.Config().Agents[config.AgentCoder]

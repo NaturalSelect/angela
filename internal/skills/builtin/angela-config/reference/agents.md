@@ -21,7 +21,7 @@ is `compact`. An agent you define from scratch defaults to `mode: subagent`,
 | `mode`           | string | `primary` (drives a session), `subagent` (dispatched via the Agent tool), `branch` (dispatched like a subagent, but forks the caller's transcript and talks to the user), `compact` (only ever summarizes another agent's session; always hidden and toolless whatever else is configured) |
 | `model`          | object | Model source and optional presets, or a preset override alone. See below. |
 | `max_tokens`     | int    | Output-token cap; omit for the model default                        |
-| `prompt`         | string | Replaces the built-in system prompt. Parsed as a Go template        |
+| `prompt`         | object \| string | `{ "action": "append", "content": "..." }` extends the existing system prompt. Use `"replace"` or a plain string to replace it. Both forms support Go templates. |
 | `temperature`    | number | 0–1                                                                 |
 | `disabled`       | bool   | Turn the agent off                                                  |
 | `hidden`         | bool   | Keep it out of dispatch lists and UI completion while still resolvable by ID |

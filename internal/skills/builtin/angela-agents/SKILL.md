@@ -61,7 +61,7 @@ retired `sketch` agent is ignored with a warning; move its settings to
 | `mode` | string | `primary`, `subagent`, `branch`, or `compact`. |
 | `model` | object | One model source with optional `variant`, or just `variant` (see Agent Models). |
 | `max_tokens` | int | Output-token cap; omit for model default. |
-| `prompt` | string | Replaces the built-in system prompt (Go template). |
+| `prompt` | object \| string | `{ "action": "append", "content": "..." }` extends the existing system prompt. Use `"replace"` or a plain string to replace it. Both forms support Go templates. |
 | `temperature` | number | 0–1. |
 | `disabled` | bool | Turn the agent off. `coder` can never be disabled. |
 | `hidden` | bool | Keep out of dispatch lists while still resolvable by ID. |

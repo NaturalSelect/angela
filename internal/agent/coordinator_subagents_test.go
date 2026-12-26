@@ -117,7 +117,7 @@ func TestDispatchIsolatesExecuteTimeTemplateError(t *testing.T) {
 		Name:         "Broken",
 		Description:  "parses fine, fails at execute time",
 		Mode:         config.AgentModeSubagent,
-		Prompt:       "{{.NoSuchField}}",
+		Prompt:       config.AgentPrompt{Action: config.PromptReplace, Content: "{{.NoSuchField}}"},
 		AllowedTools: &config.AllowedToolSet{Kind: config.ToolSetScope, Tools: []string{toolnames.Read}},
 		AllowedMCP:   &config.AllowedMCPSet{Kind: config.ToolSetScope},
 	}
@@ -136,7 +136,7 @@ func TestDispatchIsolatesExecuteTimeTemplateError(t *testing.T) {
 	require.NoError(t, err, "an unrelated subagent must still dispatch")
 
 	// Fixing the prompt takes effect on the next dispatch.
-	brokenCfg.Prompt = "now valid"
+	brokenCfg.Prompt.Content = "now valid"
 	coord.cfg.Config().Agents["broken"] = brokenCfg
 	coord.reconcileSubagents()
 

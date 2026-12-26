@@ -608,8 +608,8 @@ it a different model or prompt, or set `"hidden": false` to show it.
 | `image`          | `image` | Selects the model the built-in image tools use.                |
 | `decision`       | `decision` | Selects the decision model (Gemini or TypeSafe), which answers typed questions rather than chatting. There is no chat fallback if no decision model is configured. Nothing calls it yet. |
 
-A custom `translate` prompt replaces the built-in translation rules. Translate
-only the `<input>` text in the final `<request>`. Its `speaker`, `source` and
+Use `append` to keep the built-in `translate` rules. If you replace them,
+translate only the `<input>` text in the final `<request>`. Its `speaker`, `source` and
 `target` attributes identify the speaker and languages. Previous turns pair a
 user-role `<request>` with an assistant-role `<translation>`. Use these pairs
 and any `<context>` summary for terminology, not as new requests. The context
@@ -624,7 +624,8 @@ single `<translation>...</translation>` block. Question forms use structured JSO
   "agents": {
     "explore": {
       "model": { "slot": "chore" },
-      "description": "Custom description"
+      "description": "Custom description",
+      "prompt": { "action": "append", "content": "Include line numbers in your findings." }
     },
     "my-reviewer": {
       "description": "Reviews code for bugs",
@@ -634,6 +635,13 @@ single `<translation>...</translation>` block. Question forms use structured JSO
   }
 }
 ```
+
+Use `"action": "append"` to add instructions after the existing prompt, separated
+by a blank line. This keeps the built-in template, Markdown body, or prompt from
+an earlier config file. Multiple appends apply in configuration order.
+
+Use `"action": "replace"` to discard the earlier prompt. A string is shorthand
+for `{ "action": "replace", "content": "..." }`. Both forms support Go templates.
 
 Setting `"disabled": true` suppresses an agent wherever it was defined —
 including the built-in defaults and markdown files — rather than only
@@ -764,7 +772,7 @@ nothing is written.
 | `description`   | string          | ""           | What the agent does                               |
 | `mode`          | string          | `subagent`   | How the agent can be used                        |
 | `model`         | object          | `{ "slot": "main" }` | Model source and/or variant presets (see [Agent Models](#agent-models) for built-in defaults and inheritance). |
-| `prompt`        | string          | ""           | Custom system prompt (Go template)               |
+| `prompt`        | object or string | inherited   | Replace or append to the system prompt (Go template). A string replaces it. |
 | `temperature`   | *float64        | nil          | Sampling temperature override                    |
 | `allowed_tools` | array, `"all"`, or `"inherited"` | `"inherited"` | Tool whitelist. `"inherited"` takes the coder's resolved set; `"all"` grants every tool; `[]` denies all tools; an array grants exactly those names. `coder` itself cannot inherit. |
 | `disabled_tools`| []string        | nil          | Tools to remove from the allowed set             |

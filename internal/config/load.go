@@ -259,6 +259,27 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		knownProviders = nil
 	}
 
+	// NOTE: Explicit Copilot providers can use OAuth without the catalog.
+	restoreCopilotOAuth := func(p *ProviderConfig) error {
+		if p.Disable || store.globalDataPath == "" {
+			return nil
+		}
+		token, err := store.loadTokenFromDisk(ScopeGlobal, p.ID)
+		if err != nil {
+			return fmt.Errorf("read Copilot credentials: %w", err)
+		}
+		if token == nil {
+			return nil
+		}
+		if err := c.setupCopilotOAuth(p, knownProviders, store.baseEnv); err != nil {
+			return err
+		}
+		p.OAuthToken = token
+		p.APIKey = token.AccessToken
+		p.APIKeyTemplate = ""
+		return nil
+	}
+
 	for _, p := range knownProviders {
 		knownProviderNames[string(p.ID)] = true
 		config, configExists := c.Providers.Get(string(p.ID))
@@ -341,18 +362,12 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			prepared.ExtraParams = make(map[string]string)
 		}
 
-		if p.ID == catwalk.InferenceProviderCopilot && !prepared.Disable && store.globalDataPath != "" {
-			token, err := store.loadTokenFromDisk(ScopeGlobal, prepared.ID)
-			if err != nil {
-				return fmt.Errorf("read Copilot credentials: %w", err)
+		if p.ID == catwalk.InferenceProviderCopilot {
+			if err := restoreCopilotOAuth(&prepared); err != nil {
+				return err
 			}
-			if token != nil {
-				prepared.OAuthToken = token
-				prepared.APIKey = token.AccessToken
-				prepared.APIKeyTemplate = ""
-				if err := c.setupCopilotOAuth(&prepared, knownProviders, store.baseEnv); err != nil {
-					return err
-				}
+			// NOTE: Login falls back to the catalog for absent providers.
+			if prepared.Disable || prepared.OAuthToken != nil {
 				c.Providers.Set(prepared.ID, prepared)
 				continue
 			}
@@ -537,6 +552,11 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			providerConfig.ExtraHeaders[k] = resolved
 		}
 
+		if id == string(catwalk.InferenceProviderCopilot) {
+			if err := restoreCopilotOAuth(&providerConfig); err != nil {
+				return err
+			}
+		}
 		c.Providers.Set(id, providerConfig)
 	}
 

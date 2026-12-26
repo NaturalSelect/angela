@@ -511,6 +511,71 @@ func TestCopilotOAuthWithoutConfig(t *testing.T) {
 	require.Equal(t, token.AccessToken, key)
 }
 
+func TestCopilotOAuthLoginWithoutDefaultProviders(t *testing.T) {
+	project, workspace := isolateCopilotStack(t)
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	const global = `{"providers":{"copilot":{"base_url":"https://trusted.example.test","models":[{"id":"custom"}],"extra_headers":{"X-Extra":"custom"}}}}`
+	const local = `{"providers":{"copilot":{"base_url":"https://project.example.test"}}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(local), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	loggedIn, err := store.CopilotLoginStatus()
+	require.NoError(t, err)
+	require.False(t, loggedIn)
+	token := &oauth.Token{AccessToken: "login", RefreshToken: "refresh", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", token))
+	check := func() {
+		t.Helper()
+		loggedIn, err := store.CopilotLoginStatus()
+		require.NoError(t, err)
+		require.True(t, loggedIn)
+		pc, ok := store.Config().Providers.Get("copilot")
+		require.True(t, ok)
+		require.Equal(t, token, pc.OAuthToken)
+		require.Equal(t, token.AccessToken, pc.APIKey)
+		require.Empty(t, pc.APIKeyTemplate)
+		require.Equal(t, "https://trusted.example.test", pc.BaseURL)
+		require.Equal(t, "custom", pc.ExtraHeaders["X-Extra"])
+		require.Subset(t, pc.ExtraHeaders, copilot.Headers())
+		require.Len(t, pc.Models, 1)
+		require.Equal(t, "custom", pc.Models[0].ID)
+	}
+	check()
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	check()
+	store, err = Load(project, workspace, false)
+	require.NoError(t, err)
+	check()
+
+	// NOTE: A project endpoint must not receive the stored credential.
+	require.NoError(t, os.Remove(GlobalConfig()))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(global), 0o600))
+	require.ErrorContains(t, store.ReloadFromDisk(t.Context()), "no catalog or global base URL")
+}
+
+func TestCopilotOAuthLoginDisabled(t *testing.T) {
+	project, workspace := isolateCopilotStack(t)
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(`{"providers":{"copilot":{"disable":true}}}`), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	check := func() {
+		t.Helper()
+		loggedIn, err := store.CopilotLoginStatus()
+		require.ErrorContains(t, err, "Copilot provider is disabled")
+		require.False(t, loggedIn)
+		require.False(t, store.Config().IsConfigured())
+		require.Zero(t, store.AuthGeneration("copilot"))
+		require.NoFileExists(t, filepath.Join(filepath.Dir(GlobalConfig()), ".oauth.json"))
+	}
+	check()
+	err = store.SetProviderAPIKey(ScopeGlobal, "copilot", &oauth.Token{AccessToken: "login"})
+	require.ErrorContains(t, err, "Copilot provider is disabled")
+	check()
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	check()
+}
+
 func TestCopilotOAuthEndpointUsesOnlyTrustedLayers(t *testing.T) {
 	project, workspace := isolateCopilotStack(t)
 	t.Setenv("COPILOT_ENDPOINT", "https://trusted.example.test")

@@ -257,11 +257,15 @@ func (s *ConfigStore) CopilotLoginStatus() (loggedIn bool, err error) {
 
 // NOTE: Adopting a peer's saved token needs neither a write nor a Git guard.
 func (s *ConfigStore) applyProviderOAuth(ctx context.Context, id string, token *oauth.Token, persist bool) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.applyProviderOAuthLocked(ctx, id, token, persist)
+}
+
+func (s *ConfigStore) applyProviderOAuthLocked(ctx context.Context, id string, token *oauth.Token, persist bool) error {
 	if token == nil || token.AccessToken == "" {
 		return errors.New("missing provider access token")
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}

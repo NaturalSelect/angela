@@ -112,6 +112,46 @@ func TestModelSelectionConfigLayers(t *testing.T) {
 	}
 }
 
+func TestModelSelectionLayerFieldCase(t *testing.T) {
+	t.Parallel()
+	base := []byte(`{"agents":{
+		"scout":{"description":"keep","disabled_tools":["old"],"model":{"slot":"main","variant":"old"}},
+		"Scout":{"model":{"inherited":true,"variant":["a","b"]}}
+	}}`)
+	for _, upper := range []string{
+		`{"agents":{"scout":{"disabled_tools":["new"],"Model":{"Slot":"chore"}},"Scout":{"MODEL":{"Variant":"new"}}}}`,
+		`{"Agents":{"scout":{"disabled_tools":["new"],"model":{"SLOT":"chore"}},"Scout":{"mOdEl":{"variant":"new"}}}}`,
+		`{"Agents":{"Scout":{"model":{"slot":"ignored"}}},
+		  "agents":{"scout":{"disabled_tools":["new"],"model":{"Slot":"main"},"Model":{"slot":"chore"}},
+		            "Scout":{"model":{"variant":"new"}}}}`,
+	} {
+		cfg, err := loadFromBytes([][]byte{base, []byte(upper)})
+		require.NoError(t, err)
+		require.Equal(t, ModelSelection{Slot: SlotChore}, cfg.AgentConfigs["scout"].Model)
+		require.Equal(t, "keep", cfg.AgentConfigs["scout"].Description)
+		require.Equal(t, []string{"new"}, cfg.AgentConfigs["scout"].DisabledTools)
+		require.Equal(t, ModelSelection{Inherited: true, Variant: variantPick("new")}, cfg.AgentConfigs["Scout"].Model)
+	}
+}
+
+func TestAgentConfigRejectsInlineModelFieldCase(t *testing.T) {
+	t.Parallel()
+	slot := []byte(`{"agents":{"scout":{"model":{"slot":"chore"}}}}`)
+	for _, inline := range []string{
+		`{"agents":{"scout":{"Model":{"Provider":"p","Model":"m"}}}}`,
+		`{"Agents":{"scout":{"model":{"PROVIDER":null}}}}`,
+		`{"AGENTS":{"scout":{"MoDel":{"Slot":"main","mODEL":""}}}}`,
+		`{"agents":{"scout":{"Model":{"Provider":"p"},"model":{"slot":"main"}}}}`,
+		`{"Agents":{"scout":{"Model":{"Provider":"p"}}},"agents":{"scout":{"model":{"slot":"main"}}}}`,
+	} {
+		for _, layers := range [][][]byte{{[]byte(inline), slot}, {slot, []byte(inline)}} {
+			_, err := loadFromBytes(layers)
+			require.ErrorIs(t, err, errInlineAgentModel, inline)
+			require.ErrorContains(t, err, `agent "scout"`, inline)
+		}
+	}
+}
+
 func TestModelSelectionRejectsUnknownAndRetiredFields(t *testing.T) {
 	t.Parallel()
 	_, err := loadFromBytes([][]byte{[]byte(`{"agents":{"scout":{"model":{"slto":"main"}}}}`)})

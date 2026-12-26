@@ -1,12 +1,15 @@
 package agent
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
-	"github.com/stretchr/testify/require"
 )
 
 // TestGenerateChangeDescriptionRejectsEmptyChanges pins that blank input
@@ -36,6 +39,36 @@ func TestGenerateChangeDescriptionFailsWhenDescribeAgentIsNotConfigured(t *testi
 	got, err := coord.GenerateChangeDescription(t.Context(), "sess", "main", "feature", "Diff:\ndiff --git a/x b/x\n+added line")
 	require.Empty(t, got)
 	require.ErrorContains(t, err, "failed to resolve the describe agent")
+}
+
+func TestChangeTextRejectsTruncatedOutput(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeCompletionWithUsage(w, "partial", 10, 5, "length")
+	}))
+	defer server.Close()
+	c := newModelPrefTestCoordinator(t, nil)
+	setMockProviderBaseURL(t, c, server.URL)
+	description, err := c.GenerateChangeDescription(t.Context(), "", "main", "dev", "+line")
+	require.ErrorIs(t, err, ErrOutputTruncated)
+	require.Empty(t, description)
+	commit, err := c.GenerateCommitMessage(t.Context(), "", "+line")
+	require.ErrorIs(t, err, ErrOutputTruncated)
+	require.Empty(t, commit)
+}
+
+func TestChangeDescriptionKeepsAllTextBlocks(t *testing.T) {
+	t.Parallel()
+	server := newFakeResponsesServer(t, responsesTextEvents("resp_1", "```markdown\nFirst ", "second\n```"))
+	c := newModelPrefTestCoordinator(t, nil)
+	provider, ok := c.cfg.Config().Providers.Get("mock")
+	require.True(t, ok)
+	provider.UseResponses = new(true)
+	provider.BaseURL = server.server.URL
+	c.cfg.Config().Providers.Set("mock", provider)
+	got, err := c.GenerateChangeDescription(t.Context(), "", "main", "dev", "+line")
+	require.NoError(t, err)
+	require.Equal(t, "First second", got)
 }
 
 // TestGenerateChangeDescriptionRejectsEmptyModelResponse pins that a model

@@ -612,7 +612,7 @@ func finalResponseText(result *fantasy.AgentResult, err error) (string, error) {
 	if agent.OutputTruncated(result) {
 		return "", agent.ErrOutputTruncated
 	}
-	return result.Response.Content.Text(), nil
+	return agent.ResponseText(result), nil
 }
 
 // installedCoordinator returns nil until a provider is configured and the

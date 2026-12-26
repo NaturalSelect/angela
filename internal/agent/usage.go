@@ -8,6 +8,7 @@ import (
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/openrouter"
+
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
 )
@@ -43,20 +44,16 @@ func addOpenrouterCosts(total *float64, steps []fantasy.StepResult) *float64 {
 	return total
 }
 
-// chargeDiscardedSummary bills summarize responses that never became the
-// session's summary.
-//
-// NOTE: Only the cost and the lifetime counters are written. The context
-// size counters have no part in these responses, and a Save would write
-// back a whole row that may be stale.
-func (a *sessionAgent) chargeDiscardedSummary(ctx context.Context, model Model, sessionID string, usage fantasy.Usage, cost *float64, genDuration time.Duration) {
-	// A scratch session lets updateSessionUsage and addLifetimeUsage keep
-	// owning the pricing and counting rules instead of repeating them here.
+// NOTE: These responses are billed but never enter the conversation.
+func (a *sessionAgent) chargeOutOfContextUsage(ctx context.Context, model Model, sessionID string, usage fantasy.Usage, cost *float64, genDuration time.Duration) {
+	if usageIsZero(usage) && cost == nil {
+		return
+	}
 	charge := session.Session{ID: sessionID}
 	a.updateSessionUsage(model, &charge, usage, cost, false)
 	addLifetimeUsage(&charge, usage, genDuration)
 	if err := a.sessions.AddUsage(ctx, charge); err != nil {
-		slog.Error("Failed to record the usage of discarded summaries", "session_id", sessionID, "error", err)
+		slog.Error("Failed to record out-of-context usage", "session_id", sessionID, "error", err)
 	}
 }
 

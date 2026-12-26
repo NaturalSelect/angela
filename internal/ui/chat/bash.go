@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/filepathext"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/common"
@@ -92,13 +93,19 @@ func (b *BashToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return renderJobTool(sty, opts, cappedWidth, "Start", meta.ShellID, description, content)
 	}
 
-	// Regular bash command.
+	// NOTE: Keep the original request intact for comparison.
 	cmd := params.Command
+	if label == "" {
+		dir := params.WorkingDir
+		if meta := opts.metadata.bash; meta != nil {
+			dir = cmp.Or(meta.WorkingDirectory, dir)
+		}
+		cmd = common.StripBashDisplayPrefix(cmd, filepathext.SmartJoin(b.workingDir, dir))
+	}
 	if !opts.ExpandedContent {
 		cmd = strings.ReplaceAll(cmd, "\n", " ")
 	}
 	cmd = strings.ReplaceAll(cmd, "\t", "    ")
-	cmd = common.StripBashDisplayPrefix(cmd, b.workingDir)
 	if highlighted, err := common.SyntaxHighlightLexerName(sty, cmd, "bash", nil); err == nil {
 		cmd = highlighted
 	}

@@ -40,10 +40,8 @@ var ErrNoTitlePrompt = errors.New("session has no prompt to title")
 // sessionTitle is a title the title agent produced, together with what
 // producing it cost.
 type sessionTitle struct {
-	text             string
-	promptTokens     int64
-	completionTokens int64
-	cost             float64
+	text string
+	cost float64
 }
 
 // titleClaims records the sessions whose title is being written, so the
@@ -186,7 +184,8 @@ func (c *coordinator) saveAutomaticTitle(ctx context.Context, sessionID string, 
 	if title == nil {
 		return c.sessions.Rename(ctx, sessionID, DefaultSessionName)
 	}
-	return c.sessions.UpdateTitleAndUsage(ctx, sessionID, title.text, title.promptTokens, title.completionTokens, title.cost)
+	// NOTE: Title tokens are not part of the session's context.
+	return c.sessions.UpdateTitleAndUsage(ctx, sessionID, title.text, 0, 0, title.cost)
 }
 
 // RegenerateTitle names a session again from the prompt that opened it.
@@ -240,11 +239,16 @@ func (c *coordinator) saveRegeneratedTitle(ctx context.Context, sessionID string
 	if err := c.sessions.Rename(ctx, sessionID, title.text); err != nil {
 		return fmt.Errorf("save session title: %w", err)
 	}
-	if title.cost == 0 {
+	return c.recordTitleCost(ctx, sessionID, title.cost)
+}
+
+func (c *coordinator) recordTitleCost(ctx context.Context, sessionID string, cost float64) error {
+	if cost == 0 {
 		return nil
 	}
+	ctx = context.WithoutCancel(ctx)
 	defer c.trackCost(ctx, sessionID, "")()
-	if err := c.sessions.AddCost(ctx, sessionID, title.cost); err != nil {
+	if err := c.sessions.AddCost(ctx, sessionID, cost); err != nil {
 		return fmt.Errorf("save session title cost: %w", err)
 	}
 	return nil
@@ -336,8 +340,7 @@ func titleRequestPrompt(content, guidance string) string {
 }
 
 // requestSessionTitle asks the title agent to name a conversation that
-// opened with userPrompt, steered by guidance when it is not blank. It
-// persists nothing.
+// opened with userPrompt, steered by guidance when it is not blank.
 func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPrompt, guidance string) (sessionTitle, error) {
 	// NOTE: An unreadable session should not prevent titling.
 	host := c.instanceFor(ctx, sessionID)
@@ -370,14 +373,19 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPr
 		fantasy.WithStreamIdleTimeout(streamIdleTimeout),
 	)
 	resp, err := agent.Stream(withModelSession(ctx, sessionID), streamCall)
-	if err != nil {
-		return sessionTitle{}, fmt.Errorf("generate the title: %w", err)
+	var cost float64
+	if resp != nil {
+		cost = model.billedCost(model.usageCost(resp.TotalUsage), addOpenrouterCosts(nil, resp.Steps))
 	}
-	if resp.Response.FinishReason == fantasy.FinishReasonLength {
-		return sessionTitle{}, errors.New("title generation hit the output token limit")
+	if err == nil && OutputTruncated(resp) {
+		err = ErrOutputTruncated
+	}
+	if err != nil {
+		// NOTE: Neither title writer sees a rejected response.
+		return sessionTitle{}, errors.Join(fmt.Errorf("generate the title: %w", err), c.recordTitleCost(ctx, sessionID, cost))
 	}
 
-	title := strings.ReplaceAll(resp.Response.Content.Text(), "\n", " ")
+	title := strings.ReplaceAll(ResponseText(resp), "\n", " ")
 
 	// Remove thinking tags if present.
 	title = thinkTagRegex.ReplaceAllString(title, "")
@@ -396,14 +404,7 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPr
 		title = cmp.Or(fallback, DefaultSessionName)
 	}
 
-	cost := model.billedCost(model.usageCost(resp.TotalUsage), addOpenrouterCosts(nil, resp.Steps))
-
-	return sessionTitle{
-		text:             title,
-		promptTokens:     resp.TotalUsage.InputTokens + resp.TotalUsage.CacheCreationTokens,
-		completionTokens: resp.TotalUsage.OutputTokens,
-		cost:             cost,
-	}, nil
+	return sessionTitle{text: title, cost: cost}, nil
 }
 
 // titleMaxTokens honours the agent's configured cap, falling back to the

@@ -552,6 +552,72 @@ func TestTheCatalogLandingKeepsTheTypedFilter(t *testing.T) {
 		"the catalog landing must not drop the typed filter")
 }
 
+func TestModelsCatalogKeepsNavigatedSelection(t *testing.T) {
+	t.Parallel()
+	for _, query := range []string{"model", ""} {
+		t.Run("filter="+query, func(t *testing.T) {
+			t.Parallel()
+			m := newModelsDialog(t, &configWorkspace{cfg: modelsConfig(t)}, nil)
+			typeQuery(m, query)
+			require.Equal(t, globalModelID, selectedModelID(t, m))
+			m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown})
+			require.Equal(t, sessionModelID, selectedModelID(t, m))
+
+			// NOTE: Model IDs can repeat across providers.
+			catalog := twoProviderCatalog()
+			catalog[1].Models[0].ID = sessionModelID
+			m.SetProviders([]catwalk.Provider{catalog[1], catalog[0]})
+			action, ok := m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}).(ActionSelectModel)
+			require.True(t, ok)
+			require.Equal(t, config.SelectedModel{Provider: testProviderID, Model: sessionModelID}, action.Model)
+		})
+	}
+}
+
+func TestModelsCatalogSelectsSessionModelWhenAvailable(t *testing.T) {
+	t.Parallel()
+	active := &workspace.ActiveAgent{ModelCfg: config.SelectedModel{Provider: otherProviderID, Model: otherModelID}}
+	m := newModelsDialog(t, &configWorkspace{cfg: modelsConfig(t)}, active)
+	m.SetProviders(twoProviderCatalog())
+	require.Equal(t, otherModelID, selectedModelID(t, m))
+	m.SetProviders(catalogFor())
+	require.Equal(t, globalModelID, selectedModelID(t, m), "the old row index now points to inheritance")
+}
+
+func TestModelsCatalogKeepsNavigatedInheritance(t *testing.T) {
+	t.Parallel()
+	m := newModelsDialog(t, &configWorkspace{cfg: modelsConfig(t)}, nil)
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyUp})
+	require.Equal(t, "inherited", selectedModelID(t, m))
+	m.SetProviders(twoProviderCatalog())
+	require.Equal(t, ActionSelectInheritedModel{}, m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
+}
+
+func TestModelsCatalogFallsBackWhenSelectionNoLongerMatches(t *testing.T) {
+	t.Parallel()
+	m := newModelsDialog(t, &configWorkspace{cfg: modelsConfig(t)}, nil)
+	m.SetProviders(twoProviderCatalog())
+	typeQuery(m, "model")
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyUp})
+	require.Equal(t, otherModelID, selectedModelID(t, m))
+
+	catalog := twoProviderCatalog()
+	catalog[1].Models[0].Name = "Other"
+	m.SetProviders(catalog)
+	require.Equal(t, []string{globalModelID, sessionModelID}, visibleModelIDs(m))
+	require.Equal(t, globalModelID, selectedModelID(t, m))
+}
+
+func TestModelsFilterEditSelectsFirstMatch(t *testing.T) {
+	t.Parallel()
+	m := newModelsDialog(t, &configWorkspace{cfg: modelsConfig(t)}, nil)
+	typeQuery(m, "mode")
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown})
+	require.Equal(t, sessionModelID, selectedModelID(t, m))
+	typeQuery(m, "l")
+	require.Equal(t, globalModelID, selectedModelID(t, m))
+}
+
 const (
 	otherProviderID = "globex"
 	otherModelID    = "globex-model"

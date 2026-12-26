@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"charm.land/fantasy"
 
@@ -50,6 +51,7 @@ func (a *sessionAgent) SideQuestion(ctx context.Context, sessionID, question str
 	}
 	sideAgent := newRequestAgent(resolved, a.bindRequestTools(resolved), agentOpts...)
 
+	started := time.Now()
 	resp, err := sideAgent.Stream(withModelSession(ctx, sessionID), fantasy.AgentStreamCall{
 		Prompt:          resolved.composeUserPrompt(question),
 		Messages:        aiMsgs,
@@ -60,11 +62,17 @@ func (a *sessionAgent) SideQuestion(ctx context.Context, sessionID, question str
 		// invalidates the message cache on Anthropic.
 		StopWhen: []fantasy.StopCondition{fantasy.StepCountIs(inheritedPrefixMaxSteps)},
 	})
+	if resp != nil {
+		a.chargeOutOfContextUsage(context.WithoutCancel(ctx), resolved.Model, sessionID, resp.TotalUsage, addOpenrouterCosts(nil, resp.Steps), time.Since(started))
+	}
 	if err != nil {
 		return "", err
 	}
+	if OutputTruncated(resp) {
+		return "", ErrOutputTruncated
+	}
 
-	answer := resp.Response.Content.Text()
+	answer := ResponseText(resp)
 	if answer == "" {
 		return "", errors.New("side question returned an empty answer")
 	}
@@ -124,6 +132,9 @@ func (c *coordinator) AskSideQuestion(ctx context.Context, sessionID, question s
 		} else {
 			tr.reportFailure(ctx, sessionID, "Side question", err)
 		}
+	}
+	if target.child {
+		defer c.trackCost(ctx, sessionID, "")()
 	}
 	exchange.Answer.Working, err = executor.SideQuestion(ctx, sessionID, exchange.Question.Working, resolved, opts)
 	if err != nil {

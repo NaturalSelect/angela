@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"maps"
 	"os"
@@ -601,42 +602,58 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous map[string]string) (env.
 		return env.New(), nil
 	}
 	snapshot := snapshotProcessEnv()
-	updates := make([]envUpdate, 0, len(c.Env))
-	// NOTE: Expansions must see restored values before reload commits.
+	// NOTE: Invalid replacements must not retain the last Funnel override.
+	funnel := make(map[string]envUpdate)
 	for k := range previous {
-		if _, kept := c.Env[k]; kept || !isFunnelEnv(k) {
+		if isFunnelEnv(k) {
+			key := envKey(k)
+			value, present := baseEnv[key]
+			funnel[key] = envUpdate{key: k, value: value, unset: !present}
+		}
+	}
+	startup := NewShellVariableResolver(baseEnv)
+	var ordinary []string
+	for _, k := range slices.Sorted(maps.Keys(c.Env)) {
+		if !isFunnelEnv(k) {
+			ordinary = append(ordinary, k)
 			continue
 		}
-		key := envKey(k)
-		value, present := baseEnv[key]
-		if present {
-			snapshot[key] = value
-		} else {
-			delete(snapshot, key)
+		if value, ok := resolveEnvVar(startup, k, c.Env[k]); ok {
+			funnel[envKey(k)] = envUpdate{key: k, value: value}
 		}
-		updates = append(updates, envUpdate{key: k, value: value, unset: !present})
+	}
+
+	// NOTE: Expand ordinary variables against the final Funnel values.
+	updates := make([]envUpdate, 0, len(funnel)+len(ordinary))
+	for key, u := range funnel {
+		if u.unset {
+			delete(snapshot, key)
+		} else {
+			snapshot[key] = u.value
+		}
+		updates = append(updates, u)
 	}
 	staged := NewShellVariableResolver(snapshot)
-	startup := NewShellVariableResolver(baseEnv)
-	for _, k := range slices.Sorted(maps.Keys(c.Env)) {
-		resolver := staged
-		if isFunnelEnv(k) {
-			// NOTE: Project variables must not affect trusted values.
-			resolver = startup
+	for _, k := range ordinary {
+		if value, ok := resolveEnvVar(staged, k, c.Env[k]); ok {
+			snapshot[envKey(k)] = value
+			updates = append(updates, envUpdate{key: k, value: value})
 		}
-		resolved, err := resolver.ResolveValue(c.Env[k])
-		if err != nil {
-			slog.Warn("Skipping env var due to resolution failure.", "key", k, "value", c.Env[k], "error", err)
-			continue
-		}
-		if k == "" || strings.ContainsAny(k, "=\x00") || strings.IndexByte(resolved, 0) >= 0 {
-			slog.Warn("Skipping invalid env var", "key", k)
-			continue
-		}
-		snapshot[envKey(k)] = resolved
-		updates = append(updates, envUpdate{key: k, value: resolved})
 	}
 	return snapshot, updates
+}
+
+func resolveEnvVar(resolver VariableResolver, key, value string) (string, bool) {
+	resolved, err := resolver.ResolveValue(value)
+	if err != nil {
+		slog.Warn("Skipping env var due to resolution failure.", "key", key, "error", err)
+		return "", false
+	}
+	if key == "" || strings.ContainsAny(key, "=\x00") || strings.IndexByte(resolved, 0) >= 0 {
+		slog.Warn("Skipping invalid env var", "key", key)
+		return "", false
+	}
+	return resolved, true
 }
 
 func (c *Config) setDefaults(workingDir, dataDir string) {
@@ -1237,7 +1254,7 @@ func loadFromBytes(configs [][]byte) (*Config, error) {
 		return nil, err
 	}
 	for _, section := range wholeFieldSections {
-		winners[section.name] = lastFieldLayer(configs, section)
+		winners[section.name] = lastFieldLayer(stripped, section)
 		var err error
 		if stripped, err = stripFields(stripped, section); err != nil {
 			return nil, err
@@ -1269,36 +1286,93 @@ func loadFromBytes(configs [][]byte) (*Config, error) {
 	return &config, nil
 }
 
+// NOTE: A map would lose repeated fields and their decode order.
+func jsonObjectFields(obj gjson.Result) iter.Seq2[string, gjson.Result] {
+	return func(yield func(string, gjson.Result) bool) {
+		if obj.IsObject() {
+			obj.ForEach(func(key, value gjson.Result) bool { return yield(key.Str, value) })
+		}
+	}
+}
+
 // NOTE: A deep merge can splice two mutually exclusive sources together.
 func mergeAgentModelLayers(layers [][]byte) (map[string]ModelSelection, error) {
 	selections := make(map[string]ModelSelection)
 	for i, layer := range layers {
-		for id, agent := range gjson.GetBytes(layer, agentsSection).Map() {
-			raw := agent.Get("model")
-			if !raw.Exists() {
+		var agents map[string]json.RawMessage
+		var models map[string]ModelSelection
+		for name, section := range jsonObjectFields(gjson.ParseBytes(layer)) {
+			if !strings.EqualFold(name, agentsSection) {
 				continue
 			}
-			// NOTE: Reject even empty IDs before a closer layer can hide them.
-			for key := range raw.Map() {
-				if strings.EqualFold(key, "provider") || strings.EqualFold(key, "model") {
-					return nil, fmt.Errorf("agent %q: invalid model: %w", id, errInlineAgentModel)
+			var err error
+			layers[i], err = sjson.DeleteBytes(layers[i], name)
+			if err != nil {
+				return nil, fmt.Errorf("failed to isolate agents: %w", err)
+			}
+			if models == nil {
+				models = make(map[string]ModelSelection)
+			}
+			if section.Type == gjson.Null {
+				agents = nil
+				clear(models)
+				continue
+			}
+			if !section.IsObject() {
+				return nil, fmt.Errorf("agents must be an object")
+			}
+			if agents == nil {
+				agents = make(map[string]json.RawMessage)
+			}
+			// NOTE: Repeated IDs replace entries within a layer, case intact.
+			for id, agent := range jsonObjectFields(section) {
+				agents[id], models[id], err = splitAgentModel(agent)
+				if err != nil {
+					return nil, fmt.Errorf("agent %q: invalid model: %w", id, err)
 				}
 			}
-			var selection ModelSelection
-			decoder := json.NewDecoder(strings.NewReader(raw.Raw))
-			decoder.DisallowUnknownFields()
-			if err := decoder.Decode(&selection); err != nil {
-				return nil, fmt.Errorf("agent %q: invalid model: %w", id, err)
-			}
-			selections[id] = selections[id].overlaidBy(selection)
-			var err error
-			layers[i], err = sjson.DeleteBytes(layers[i], agentsSection+"."+escapePathKey(id)+".model")
-			if err != nil {
-				return nil, fmt.Errorf("agent %q: failed to isolate model: %w", id, err)
-			}
+		}
+		if models == nil {
+			continue
+		}
+		for id, model := range models {
+			selections[id] = selections[id].overlaidBy(model)
+		}
+		// NOTE: The generic merge and permission lists use exact keys.
+		var err error
+		layers[i], err = sjson.SetBytes(layers[i], agentsSection, agents)
+		if err != nil {
+			return nil, fmt.Errorf("failed to restore agents: %w", err)
 		}
 	}
 	return selections, nil
+}
+
+func splitAgentModel(agent gjson.Result) (json.RawMessage, ModelSelection, error) {
+	doc := json.RawMessage(agent.Raw)
+	var selection ModelSelection
+	for field, raw := range jsonObjectFields(agent) {
+		if !strings.EqualFold(field, "model") {
+			continue
+		}
+		// NOTE: Reject even empty IDs before a closer layer can hide them.
+		for key := range jsonObjectFields(raw) {
+			if strings.EqualFold(key, "provider") || strings.EqualFold(key, "model") {
+				return nil, selection, errInlineAgentModel
+			}
+		}
+		decoder := json.NewDecoder(strings.NewReader(raw.Raw))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&selection); err != nil {
+			return nil, selection, err
+		}
+		var err error
+		doc, err = sjson.DeleteBytes(doc, field)
+		if err != nil {
+			return nil, selection, err
+		}
+	}
+	return doc, selection, nil
 }
 
 // dropAgentsWithUnknownFields discards agents carrying keys Angela

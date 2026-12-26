@@ -26,19 +26,35 @@ type translationCall struct {
 	prefix        string
 	history       []fantasy.Message
 	request       string
+	schema        schema.Schema
 	options       fantasy.ProviderOptions
 	maxTokens     *int64
 	onAuthRefresh fantasy.OnAuthRefreshFunc
 	modelProvider func() fantasy.LanguageModel
 }
 
-func (tr translator) prepareTranslation(ctx context.Context, req translationRequest, text string) (translationCall, error) {
+func (tr translator) prepareTranslation(ctx context.Context, req translationRequest, text string, structured bool) (translationCall, error) {
 	call, err := tr.modelFor(ctx, req.sessionID, tr.policy)
 	if err != nil {
 		return translationCall{}, fmt.Errorf("failed to resolve the translate agent: %w", err)
 	}
-	call.history, err = tr.loadHistory(ctx, req, int64(call.model.CatwalkCfg.ContextWindow))
 	call.request = tr.render(req.direction, text)
+	reserved := approxTokenCount(text)
+	if call.maxTokens != nil {
+		reserved = *call.maxTokens
+	}
+	if structured {
+		call.request = "Translate each JSON array entry independently. Return a translations array in the same order.\n" + call.request
+		call.schema = schema.Generate(reflect.TypeOf(translatedFields{}))
+		encoded, err := json.Marshal(call.schema)
+		if err != nil {
+			return translationCall{}, err
+		}
+		reserved += approxTokenCount(string(encoded)) + approxTokenCount(translationSchemaName)
+	}
+	messages := []fantasy.Message{fantasy.NewSystemMessage(call.system), fantasy.NewUserMessage(call.request)}
+	reserved += estimateMessageTokens(prependSystemPromptPrefix(messages, call.prefix))
+	call.history, err = tr.loadHistory(ctx, req, int64(call.model.CatwalkCfg.ContextWindow), reserved)
 	return call, err
 }
 
@@ -138,7 +154,7 @@ func (tr translator) streamTranslation(ctx context.Context, req translationReque
 		return "", errors.New("no text to translate")
 	}
 	ctx = translationContext(ctx, req.sessionID)
-	call, err := tr.prepareTranslation(ctx, req, text)
+	call, err := tr.prepareTranslation(ctx, req, text, false)
 	if err != nil {
 		return "", err
 	}
@@ -171,18 +187,14 @@ func (tr translator) streamTranslation(ctx context.Context, req translationReque
 	if err := checkTranslationFinish(resp.Response.FinishReason, false); err != nil {
 		return "", err
 	}
-	var translated strings.Builder
-	for _, part := range resp.Response.Content {
-		if block, ok := fantasy.AsContentType[fantasy.TextContent](part); ok {
-			translated.WriteString(block.Text)
-		}
-	}
-	translation := strings.TrimSpace(translated.String())
+	translation := strings.TrimSpace(ResponseText(resp))
 	if translation == "" {
 		return "", errors.New("translation returned an empty message")
 	}
 	return translation, nil
 }
+
+const translationSchemaName = "translation"
 
 type translatedFields struct {
 	Translations []string `json:"translations" description:"One translation per input string in the same order"`
@@ -195,17 +207,17 @@ func (tr translator) translateTexts(ctx context.Context, req translationRequest,
 	if err != nil {
 		return nil, err
 	}
-	call, err := tr.prepareTranslation(ctx, req, string(input))
+	call, err := tr.prepareTranslation(ctx, req, string(input), true)
 	if err != nil {
 		return nil, err
 	}
 	messages := append([]fantasy.Message{fantasy.NewSystemMessage(call.system)}, call.history...)
-	messages = append(messages, fantasy.NewUserMessage("Translate each JSON array entry independently. Return a translations array in the same order.\n"+call.request))
+	messages = append(messages, fantasy.NewUserMessage(call.request))
 	sampling := call.model.CatwalkCfg.Options
 	obj := fantasy.ObjectCall{
 		Prompt:           call.prepareMessages(messages),
-		Schema:           schema.Generate(reflect.TypeOf(translatedFields{})),
-		SchemaName:       "translation",
+		Schema:           call.schema,
+		SchemaName:       translationSchemaName,
 		Headers:          sessionHeaders(req.sessionID),
 		UserAgent:        userAgent,
 		ProviderOptions:  call.options,

@@ -1,14 +1,22 @@
 package common
 
 import (
-	"fmt"
+	"path/filepath"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/NaturalSelect/angela/internal/filepathext"
 )
 
-// StripBashDisplayPrefix removes a leading "cd <path> && " prefix from a
-// command for display purposes, but only when the cd target is exactly the
-// project working directory.
 func StripBashDisplayPrefix(cmd, workingDir string) string {
-	prefix := fmt.Sprintf("cd %s && ", workingDir)
-	return strings.TrimPrefix(cmd, prefix)
+	if !strings.HasPrefix(cmd, "cd ") || !filepathext.SmartIsAbs(workingDir) {
+		return cmd
+	}
+	workingDir = filepath.ToSlash(workingDir)
+	// NOTE: Shell syntax in an unquoted path can change the command.
+	if quoted, err := syntax.Quote(workingDir, syntax.LangBash); err != nil || quoted != workingDir {
+		return cmd
+	}
+	return strings.TrimPrefix(cmd, "cd "+workingDir+" && ")
 }

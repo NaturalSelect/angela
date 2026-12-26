@@ -70,6 +70,7 @@ type startup struct {
 type Controller struct {
 	send          func(any)
 	globalDataDir func() string
+	openFunnel    func(context.Context, string, string, func(Progress)) (endpoint, error)
 
 	mu       sync.Mutex
 	sharing  *share
@@ -103,7 +104,7 @@ type peer struct {
 }
 
 func New(send func(any), globalDataDir func() string) *Controller {
-	return &Controller{send: send, globalDataDir: globalDataDir}
+	return &Controller{send: send, globalDataDir: globalDataDir, openFunnel: openFunnel}
 }
 
 func (c *Controller) Start(ctx context.Context, conn Connection) (string, error) {
@@ -173,7 +174,7 @@ func (c *Controller) openEndpoint(ctx context.Context, conn Connection) (endpoin
 	var publicHost string
 	switch conn.Mode {
 	case Funnel:
-		return openFunnel(ctx, c.funnelStateDir(), conn.AuthKey, func(progress Progress) { c.notify(progress) })
+		return c.openFunnel(ctx, c.funnelStateDir(), conn.AuthKey, func(progress Progress) { c.notify(progress) })
 	case ProxyMode:
 		var err error
 		publicHost, err = conn.Proxy.publicHost()

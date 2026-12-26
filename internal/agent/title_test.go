@@ -416,11 +416,15 @@ func TestRegenerateTitleSendsTheGuidance(t *testing.T) {
 // reply carrying content and a final usage chunk, so the title call has
 // tokens to report.
 func writeTitleCompletion(w http.ResponseWriter, content string, promptTokens, completionTokens int) {
+	writeCompletionWithUsage(w, content, promptTokens, completionTokens, "stop")
+}
+
+func writeCompletionWithUsage(w http.ResponseWriter, content string, promptTokens, completionTokens int, finish string) {
 	encoded, _ := json.Marshal(content)
 	w.Header().Set("Content-Type", "text/event-stream")
 	fmt.Fprint(w, "data: "+`{"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"}}]}`+"\n\n")
 	fmt.Fprintf(w, "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":%s}}]}\n\n", encoded)
-	fmt.Fprint(w, "data: "+`{"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\n\n")
+	fmt.Fprintf(w, `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":%q}]}`+"\n\n", finish)
 	fmt.Fprintf(w, "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d}}\n\n",
 		promptTokens, completionTokens, promptTokens+completionTokens)
 	fmt.Fprint(w, "data: [DONE]\n\n")
@@ -448,6 +452,41 @@ func markBusy(t *testing.T, coord *coordinator, sessionID string) func() {
 	ac := &activeCancel{cancel: func() {}}
 	sa.activeRequests.Set(sessionID, ac)
 	return func() { sa.activeRequests.CompareAndDelete(sessionID, ac) }
+}
+
+func TestRejectedTitleStillBilled(t *testing.T) {
+	t.Parallel()
+	for _, manual := range []bool{false, true} {
+		t.Run(fmt.Sprintf("manual=%t", manual), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			c := newModelPrefTestCoordinator(t, nil)
+			priceMockModels(t, c)
+			parent, child := exploreChild(t, c)
+			createUserPrompt(t, c, child, "first prompt")
+			require.NoError(t, c.sessions.Rename(ctx, child, "Original"))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeCompletionWithUsage(w, "Incomplete", 10, 5, "length")
+			}))
+			defer server.Close()
+			setMockProviderBaseURL(t, c, server.URL)
+			want := DefaultSessionName
+			if manual {
+				require.ErrorIs(t, c.RegenerateTitle(ctx, child, ""), ErrOutputTruncated)
+				want = "Original"
+			} else {
+				c.generateSessionTitle(ctx, child, "first prompt")
+			}
+			for _, id := range []string{parent, child} {
+				sess, err := c.sessions.Get(ctx, id)
+				require.NoError(t, err)
+				require.InDelta(t, 0.015, sess.Cost, 1e-9)
+				if id == child {
+					require.Equal(t, want, sess.Title)
+				}
+			}
+		})
+	}
 }
 
 func TestDetachedTitleBilledOnceAcrossTurnBoundary(t *testing.T) {
@@ -488,6 +527,8 @@ func TestDetachedTitleBilledOnceAcrossTurnBoundary(t *testing.T) {
 				sess, err := c.sessions.Get(ctx, id)
 				require.NoError(t, err)
 				require.InDelta(t, 0.515, sess.Cost, 1e-9)
+				require.Zero(t, sess.PromptTokens)
+				require.Zero(t, sess.CompletionTokens)
 			}
 		})
 	}

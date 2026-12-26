@@ -27,7 +27,7 @@ type translationBoundary struct {
 	droppedID string
 }
 
-func (tr translator) loadHistory(ctx context.Context, req translationRequest, window int64) ([]fantasy.Message, error) {
+func (tr translator) loadHistory(ctx context.Context, req translationRequest, window, reserved int64) ([]fantasy.Message, error) {
 	if req.sessionID == "" {
 		return nil, nil
 	}
@@ -37,6 +37,10 @@ func (tr translator) loadHistory(ctx context.Context, req translationRequest, wi
 	}
 	if window <= 0 {
 		window = 32000
+	}
+	budget := min(window/2, window-reserved)
+	if budget <= 0 {
+		return nil, nil
 	}
 	var stop string
 	if cached, ok := tr.boundaries.Load(sess.ID); ok {
@@ -68,7 +72,7 @@ pages:
 			ids = append(ids, msg.ID)
 			history = append(history, fantasy.NewUserMessage(block))
 			total += estimateMessageTokens(history[len(history)-1:])
-			if total > window/2 {
+			if total > budget {
 				break pages
 			}
 		}
@@ -77,7 +81,10 @@ pages:
 		}
 		before = page[len(page)-1].ID
 	}
-	if total > window/2 {
+	if total > budget && budget < window/2 {
+		// NOTE: A large request must not evict the next request's prefix.
+		history = history[:len(history)-1]
+	} else if total > budget {
 		// NOTE: Drop a chunk so appends keep the same cached prefix.
 		var dropped int64
 		for len(history) > 0 && dropped < max(1, window/4) {

@@ -1565,7 +1565,7 @@ func TestBackgroundBranchInheritsDelayedTranslationsAcrossForks(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "回答", msgs[0].Translation)
 	tr, _ := coord.newTranslator()
-	history, err := tr.loadHistory(ctx, translationRequest{sessionID: parent}, 0)
+	history, err := tr.loadHistory(ctx, translationRequest{sessionID: parent}, 0, 0)
 	require.NoError(t, err)
 	require.Equal(t, []fantasy.Message{
 		fantasy.NewUserMessage(tr.render(toCommunicationLanguage, "answer")),

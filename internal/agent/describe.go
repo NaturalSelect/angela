@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"charm.land/fantasy"
+
 	"github.com/NaturalSelect/angela/internal/config"
 )
 
@@ -72,7 +73,10 @@ func (c *coordinator) GenerateChangeDescription(ctx context.Context, sessionID, 
 		return "", err
 	}
 
-	description := stripCodeFence(resp.Response.Content.Text())
+	if OutputTruncated(resp) {
+		return "", ErrOutputTruncated
+	}
+	description := stripCodeFence(ResponseText(resp))
 	if description == "" {
 		return "", errors.New("change description generation returned an empty description")
 	}

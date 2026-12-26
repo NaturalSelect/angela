@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"charm.land/fantasy"
+
 	"github.com/NaturalSelect/angela/internal/config"
 )
 
@@ -71,7 +72,10 @@ func (c *coordinator) GenerateCommitMessage(ctx context.Context, sessionID, diff
 		return "", err
 	}
 
-	message := strings.TrimSpace(resp.Response.Content.Text())
+	if OutputTruncated(resp) {
+		return "", ErrOutputTruncated
+	}
+	message := strings.TrimSpace(ResponseText(resp))
 	message = strings.Trim(message, "`")
 	message = strings.TrimSpace(message)
 	if message == "" {

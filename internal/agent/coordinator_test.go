@@ -211,7 +211,9 @@ func TestRunSubAgent(t *testing.T) {
 		require.NoError(t, err)
 
 		agent, resolved := newMockAgent(t, providerID, 4096, func(_ context.Context, _ SessionAgentCall) (*fantasy.AgentResult, error) {
-			return agentResultWithText("the answer"), nil
+			result := agentResultWithText("the ")
+			result.Response.Content = append(result.Response.Content, fantasy.ReasoningContent{Text: "hidden"}, fantasy.TextContent{Text: "answer"})
+			return result, nil
 		})
 
 		resp := coord.runSubAgent(t.Context(), subAgentParams{

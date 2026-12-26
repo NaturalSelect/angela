@@ -45,7 +45,10 @@ func writeConfigFile(path string, data []byte) error {
 
 func (files scopeEdits) set(fields map[string]any) error {
 	for _, key := range slices.Sorted(maps.Keys(fields)) {
-		file, path := files.targetForKey(key)
+		file, path, err := files.targetForKey(key)
+		if err != nil {
+			return err
+		}
 		// NOTE: Without a type hint sjson creates an array for numeric IDs.
 		if section, rest, ok := strings.Cut(path, "."); ok {
 			switch strings.ToLower(section) {
@@ -65,7 +68,10 @@ func (files scopeEdits) set(fields map[string]any) error {
 func (files scopeEdits) remove(key string) error {
 	for i := range files {
 		file := &files[i]
-		path := configFieldPath(file.original, key)
+		path, err := file.editPath(key)
+		if err != nil {
+			return err
+		}
 		if !gjson.GetBytes(file.original, path).Exists() {
 			continue
 		}

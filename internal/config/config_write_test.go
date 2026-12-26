@@ -109,6 +109,39 @@ func TestProviderFieldPathsUseLiteralIDs(t *testing.T) {
 	}
 }
 
+func TestScopedEditsRejectAmbiguousFields(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, data, key string
+	}{
+		{"leaf", `{"options":{"debug":false,"DEBUG":true}}`, "options.debug"},
+		{"parent", `{"OPTIONS":{"debug":false},"options":{"debug":true}}`, "options.debug"},
+		{"repeated", `{"options":{"debug":true,"debug":false}}`, "options.debug"},
+		{"provider", `{"providers":{"a.b":{"base_url":"one","BASE_URL":"two"}}}`, `providers.a\.b.base_url`},
+		{"embedded field", `{"providers":{"a":{"models":[{"id":"one","ID":"two"}]}}}`, "providers.a.models.0.id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := newUpsertStore(t, "provider")
+			private := privateConfigPath(store.globalDataPath)
+			require.NoError(t, os.WriteFile(private, []byte(tc.data), 0o600))
+			for _, err := range []error{
+				store.SetConfigField(ScopeGlobal, tc.key, false),
+				store.SetConfigFields(ScopeGlobal, map[string]any{"another": true, tc.key: false}),
+				store.RemoveConfigField(ScopeGlobal, tc.key),
+			} {
+				require.ErrorContains(t, err, "ambiguous")
+				require.ErrorContains(t, err, tc.key)
+				require.ErrorContains(t, err, private)
+			}
+			got, err := os.ReadFile(private)
+			require.NoError(t, err)
+			require.Equal(t, tc.data, string(got))
+			require.NoFileExists(t, store.globalDataPath)
+		})
+	}
+}
+
 func TestScopedWriteUsesPrivateFieldSpelling(t *testing.T) {
 	project, workspace := isolateCopilotStack(t)
 	private := GlobalPrivateConfig()

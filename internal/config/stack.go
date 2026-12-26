@@ -70,14 +70,25 @@ func (stack ConfigStack) scopePaths(scope Scope) ([]string, error) {
 	}
 }
 
-func (files scopeEdits) targetForKey(key string) (*configFileEdit, string) {
-	for i := len(files) - 1; i > 0; i-- {
-		path := configFieldPath(files[i].original, key)
-		if gjson.GetBytes(files[i].original, path).Exists() {
-			return &files[i], path
+func (files scopeEdits) targetForKey(key string) (*configFileEdit, string, error) {
+	for i := len(files) - 1; ; i-- {
+		file := &files[i]
+		path, err := file.editPath(key)
+		if err != nil {
+			return nil, "", err
+		}
+		if i == 0 || gjson.GetBytes(file.original, path).Exists() {
+			return file, path, nil
 		}
 	}
-	return &files[0], configFieldPath(files[0].original, key)
+}
+
+func (file *configFileEdit) editPath(key string) (string, error) {
+	path, duplicate := resolveConfigFieldPath(file.updated, key)
+	if duplicate != "" {
+		return "", fmt.Errorf("ambiguous config field %s in %s: keep only one spelling of %q", key, file.path, duplicate)
+	}
+	return path, nil
 }
 
 func cutConfigPath(key string) (string, string) {
@@ -92,11 +103,17 @@ func cutConfigPath(key string) (string, string) {
 	return key, ""
 }
 
-// NOTE: JSON folds struct field names, but never user-defined map keys.
+// NOTE: Only reads can take an exact match without checking aliases.
 func configFieldPath(data []byte, key string) string {
 	if gjson.GetBytes(data, key).Exists() {
 		return key
 	}
+	path, _ := resolveConfigFieldPath(data, key)
+	return path
+}
+
+// NOTE: JSON folds struct field names, but never user-defined map keys.
+func resolveConfigFieldPath(data []byte, key string) (pathName, duplicate string) {
 	obj := gjson.ParseBytes(data)
 	typ := reflect.TypeFor[Config]()
 	var path strings.Builder
@@ -108,24 +125,35 @@ func configFieldPath(data []byte, key string) string {
 		}
 		switch typ.Kind() {
 		case reflect.Struct:
-			for field := range typ.Fields() {
+			// NOTE: Models have embedded catalog fields and wire-only names.
+			if typ == reflect.TypeFor[ProviderModel]() {
+				typ = reflect.TypeFor[providerModelWire]()
+			}
+			next := reflect.TypeFor[any]()
+			for _, field := range reflect.VisibleFields(typ) {
 				name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 				if name == "-" || !strings.EqualFold(name, part) {
 					continue
 				}
+				found := false
 				for spelling := range jsonObjectFields(obj) {
-					if strings.EqualFold(spelling, name) {
-						part = spelling
+					if !strings.EqualFold(spelling, name) {
+						continue
 					}
+					if found {
+						duplicate = name
+					}
+					part, found = spelling, true
 				}
 				if typ == reflect.TypeFor[Config]() && name == "providers" {
 					// NOTE: JSON sees a plain map.
-					typ = reflect.TypeFor[map[string]ProviderConfig]()
+					next = reflect.TypeFor[map[string]ProviderConfig]()
 				} else {
-					typ = field.Type
+					next = field.Type
 				}
 				break
 			}
+			typ = next
 		case reflect.Map, reflect.Slice:
 			typ = typ.Elem()
 		}
@@ -135,7 +163,7 @@ func configFieldPath(data []byte, key string) string {
 		path.WriteString(part)
 		obj = obj.Get(part)
 	}
-	return path.String()
+	return path.String(), duplicate
 }
 
 func (s *ConfigStore) configStack() ConfigStack {

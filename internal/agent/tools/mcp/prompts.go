@@ -27,7 +27,7 @@ func (clients *ClientSet) GetPromptMessages(ctx context.Context, cfg *config.Con
 		Arguments: args,
 	})
 	if err != nil {
-		return nil, c.safeError(err)
+		return nil, c.safeError("prompts/get", err)
 	}
 
 	var messages []string
@@ -54,11 +54,11 @@ func (clients *ClientSet) RefreshPrompts(ctx context.Context, name string) {
 
 	prompts, err := getPrompts(ctx, session)
 	if err != nil {
-		clients.failIfCurrent(name, gen, err)
+		clients.refreshFailed(ctx, name, gen, session, err)
 		return
 	}
 
-	clients.commitIfCurrent(name, gen, func() {
+	clients.commitSession(name, gen, session, func() {
 		clients.updatePrompts(name, prompts)
 
 		prev, _ := clients.states.Get(name)
@@ -73,7 +73,7 @@ func getPrompts(ctx context.Context, c *ClientSession) ([]*Prompt, error) {
 	}
 	result, err := c.ListPrompts(ctx, &mcp.ListPromptsParams{})
 	if err != nil {
-		return nil, c.safeError(err)
+		return nil, c.safeError("prompts/list", err)
 	}
 	return result.Prompts, nil
 }

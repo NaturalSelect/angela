@@ -34,7 +34,7 @@ func (clients *ClientSet) ListResources(ctx context.Context, cfg *config.ConfigS
 		return nil, err
 	}
 
-	clients.commitIfCurrent(name, gen, func() {
+	clients.commitSession(name, gen, session, func() {
 		resourceCount := clients.updateResources(name, resources)
 		prev, _ := clients.states.Get(name)
 		prev.Counts.Resources = resourceCount
@@ -51,7 +51,7 @@ func (clients *ClientSet) ReadResource(ctx context.Context, cfg *config.ConfigSt
 	}
 	result, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
 	if err != nil {
-		return nil, session.safeError(err)
+		return nil, session.safeError("resources/read", err)
 	}
 	return result.Contents, nil
 }
@@ -68,11 +68,11 @@ func (clients *ClientSet) RefreshResources(ctx context.Context, name string) {
 
 	resources, err := getResources(ctx, session)
 	if err != nil {
-		clients.failIfCurrent(name, gen, err)
+		clients.refreshFailed(ctx, name, gen, session, err)
 		return
 	}
 
-	clients.commitIfCurrent(name, gen, func() {
+	clients.commitSession(name, gen, session, func() {
 		resourceCount := clients.updateResources(name, resources)
 
 		prev, _ := clients.states.Get(name)
@@ -89,10 +89,10 @@ func getResources(ctx context.Context, c *ClientSession) ([]*Resource, error) {
 	if err != nil {
 		// Handle "Method not found" errors from MCP servers that don't support resources/list.
 		if isMethodNotFoundError(err) {
-			slog.Warn("MCP server does not support resources/list", "error", c.safeError(err))
+			slog.Warn("MCP server does not support resources/list", "error", c.safeError("resources/list", err))
 			return nil, nil
 		}
-		return nil, c.safeError(err)
+		return nil, c.safeError("resources/list", err)
 	}
 	return result.Resources, nil
 }

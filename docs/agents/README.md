@@ -497,10 +497,11 @@ Keep any agent-specific `variant` alongside `slot`.
 literal slot, not the host. The format of slot and provider definitions is
 unchanged.
 
-Moving model IDs into slots does not reset saved model choices. Sessions
-from before the `model` object was introduced keep their agent and `think`
-setting but reopen on the configured model. Select a model again if you
-want an override for one of those sessions.
+Angela automatically migrates session and tree-wide model choices from the
+previous storage format, including inheritance and explicitly cleared presets.
+You don't need to define slots for those saved choices. Older sessions that
+predate the split between session and tree-wide choices keep their agent and
+`think` setting but use the configured model.
 
 ### Restricting Delegation (`allowed_agents`)
 

@@ -280,7 +280,8 @@ two reusable links.
   an automatically managed HTTPS domain. On first use, open the Tailscale
   login URL locally if prompted. Login does not grant Funnel access. If the
   tailnet policy denies access, enable Funnel for this node separately and
-  restart sharing.
+  restart sharing. Android and NetBSD builds support **Local only** and
+  **Custom WSS proxy**, but do not include Tailscale Funnel.
 
 - Open the **Browser** link or scan the QR code with your device's camera to
   open the GitHub Pages client and connect automatically. The QR code contains

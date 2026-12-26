@@ -9,13 +9,14 @@ import (
 
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/pubsub"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 func summarizeTestAgent(t *testing.T, model *gatedStreamModel) (*sessionAgent, fakeEnv, Model) {
@@ -113,8 +114,16 @@ func TestSummarizeCancelOnFinalUpdate(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	sa.messages = cancelSummaryOnFinish{env.messages, cancel}
-	compact := resolvedAgent{Model: Model{Model: &finishStreamModel{text: "<summary>done</summary>"}}, SystemPrompt: "summarize"}
-	require.ErrorIs(t, sa.Summarize(ctx, id, compact, nil, nil), context.Canceled)
+	before, err := env.sessions.Get(ctx, id)
+	require.NoError(t, err)
+	model := newMockLanguageModel(t)
+	model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(textThenFinish("<summary>done</summary>", fantasy.FinishReasonStop, fantasy.Usage{InputTokens: 1000, OutputTokens: 100}), nil)
+	require.ErrorIs(t, sa.Summarize(ctx, id, pricedCompactAgent(model), nil, nil), context.Canceled)
+	after, err := env.sessions.Get(t.Context(), id)
+	require.NoError(t, err)
+	require.Empty(t, after.SummaryMessageID)
+	require.InDelta(t, 0.012, after.Cost-before.Cost, 1e-9)
+	require.EqualValues(t, 1000, after.UncachedInputTokens-before.UncachedInputTokens)
 	msgs, err := env.messages.List(t.Context(), id)
 	require.NoError(t, err)
 	require.NotEmpty(t, msgs)

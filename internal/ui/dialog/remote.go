@@ -35,8 +35,14 @@ const (
 	remoteStageSharing
 )
 
+type remoteController interface {
+	Start(context.Context, remote.Connection) (string, error)
+	Stop()
+}
+
 type Remote struct {
 	com         *common.Common
+	controller  remoteController
 	frame       *Frame
 	help        help.Model
 	spinner     spinner.Model
@@ -76,7 +82,8 @@ func NewRemote(com *common.Common) *Remote {
 	h := help.New()
 	h.Styles = t.DialogHelpStyles()
 	return &Remote{
-		com: com, help: h, modes: remote.Modes(), mode: remote.Local,
+		com: com, controller: com.Remote, help: h,
+		modes: remote.Modes(), mode: remote.Local,
 		proxyHost: newInput("Public WSS host", 260),
 		proxyPort: newInput("Local port", 5),
 		frame:     NewFrame(t, FrameSpec{Title: "Remote Control", MaxWidth: 64, HeightRatio: 1}),
@@ -153,7 +160,7 @@ func (d *Remote) change(start bool) Action {
 	} else {
 		d.progress.Text = "Stopping sharing…"
 	}
-	controller, stop := d.com.Remote, d.current.Link != ""
+	controller, stop := d.controller, d.current.Link != ""
 	return ActionCmd{Cmd: tea.Batch(
 		d.spinner.Tick,
 		func() tea.Msg {
@@ -320,7 +327,7 @@ func (d *Remote) cancel() Action {
 			d.progress = remote.Progress{}
 			// NOTE: Esc may precede delivery of a successful Start.
 			d.cancelWait = 2
-			controller := d.com.Remote
+			controller := d.controller
 			return ActionCmd{Cmd: func() tea.Msg {
 				controller.Stop()
 				return RemoteChanged{}

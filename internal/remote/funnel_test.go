@@ -36,6 +36,23 @@ func requireFunnelNodeReleased(t *testing.T, stateDir string) {
 	require.Equal(t, filepath.Join(stateDir, "node-0"), dir)
 }
 
+func TestControllerForwardsFunnelAuthKey(t *testing.T) {
+	t.Parallel()
+	c := New(nil, nil)
+	t.Cleanup(c.Close)
+	offline := errors.New("offline Funnel opener")
+	var got string
+	c.openFunnel = func(_ context.Context, _, authKey string, _ func(Progress)) (endpoint, error) {
+		got = authKey
+		return endpoint{}, offline
+	}
+	for _, want := range []string{"synthetic-first", "synthetic-second"} {
+		_, err := c.Start(t.Context(), Connection{Mode: Funnel, AuthKey: want})
+		require.ErrorIs(t, err, offline)
+		require.True(t, got == want, "Funnel opener did not receive the current auth key")
+	}
+}
+
 func TestFunnelStateDirAfterReload(t *testing.T) {
 	startup, override := t.TempDir(), t.TempDir()
 	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())

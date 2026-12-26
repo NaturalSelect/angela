@@ -3,8 +3,10 @@ package cmd
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -30,6 +32,7 @@ func TestAgentListCmd_ListsBuiltinAndCustomAgents(t *testing.T) {
 	body := `{
   "slots": {
     "shared": {"provider": "acme", "model": "large-model"},
+    "快速": {"provider": "acme", "model": "small-model"},
     "inherited": {"provider": "acme", "model": "small-model"}
   },
   "agents": {
@@ -39,6 +42,7 @@ func TestAgentListCmd_ListsBuiltinAndCustomAgents(t *testing.T) {
       "model": {"slot": "main"}
     },
     "reviewer": {"model": {"slot": "shared"}},
+    "quick": {"description":"Fast review", "model":{"slot":"快速"}},
     "follower": {"model": {"inherited": true}},
     "literal": {"model": {"slot": "inherited"}},
     "preset": {"model": {"variant": ["fast"]}}
@@ -64,6 +68,14 @@ func TestAgentListCmd_ListsBuiltinAndCustomAgents(t *testing.T) {
 	require.Regexp(t, `follower\s+subagent\s+inherited\s`, out)
 	require.Regexp(t, `literal\s+subagent\s+slot:inherited\s`, out)
 	require.Regexp(t, `preset\s+subagent\s+main\s`, out)
+	require.Regexp(t, `quick\s+subagent\s+快速\s+Fast review`, out)
+	column := func(description string) int {
+		prefix, _, found := strings.Cut(out, description)
+		require.True(t, found)
+		return ansi.StringWidth(prefix[strings.LastIndexByte(prefix, '\n')+1:])
+	}
+	require.Equal(t, column("DESCRIPTION"), column("Custom test agent for listing"))
+	require.Equal(t, column("DESCRIPTION"), column("Fast review"))
 }
 
 // TestAgentListCmd_ResolveCwdErrorPropagates covers the ResolveCwd

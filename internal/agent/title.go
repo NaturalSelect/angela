@@ -216,30 +216,25 @@ func (c *coordinator) RegenerateTitle(ctx context.Context, sessionID, guidance s
 	if err != nil {
 		return err
 	}
-	return c.saveRegeneratedTitle(ctx, sessionID, title)
+	// NOTE: A rejected rename still consumed a provider response.
+	return errors.Join(
+		c.saveRegeneratedTitle(ctx, sessionID, title.text),
+		c.recordTitleCost(ctx, sessionID, title.cost),
+	)
 }
 
-// saveRegeneratedTitle stores a regenerated title and the cost of
-// producing it.
-//
-// NOTE: The write happens under the session's dispatch lock because a turn
-// or a compaction saves the whole session row when it finishes, so a title
-// written while one is running would be reverted. The lock keeps one from
-// starting between the busy check and the write.
-//
-// NOTE: The token counters are not touched. They hold the session's current
-// context size, which the title call has no part in.
-func (c *coordinator) saveRegeneratedTitle(ctx context.Context, sessionID string, title sessionTitle) error {
+// NOTE: Keep a turn from starting between the busy check and rename.
+func (c *coordinator) saveRegeneratedTitle(ctx context.Context, sessionID, title string) error {
 	if unlock, ok := c.LockSession(ctx, sessionID); ok {
 		defer unlock()
 	}
 	if c.IsSessionBusy(sessionID) {
 		return ErrSessionBusy
 	}
-	if err := c.sessions.Rename(ctx, sessionID, title.text); err != nil {
+	if err := c.sessions.Rename(ctx, sessionID, title); err != nil {
 		return fmt.Errorf("save session title: %w", err)
 	}
-	return c.recordTitleCost(ctx, sessionID, title.cost)
+	return nil
 }
 
 func (c *coordinator) recordTitleCost(ctx context.Context, sessionID string, cost float64) error {

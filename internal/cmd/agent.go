@@ -5,9 +5,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
+
+	"github.com/NaturalSelect/angela/internal/config"
 )
 
 func init() {
@@ -57,9 +58,12 @@ angela agent list`,
 		}
 		sort.Strings(ids)
 
-		// Header.
-		const row = "%-15s %-12s %-*s %s\n"
-		fmt.Printf(row, "ID", "MODE", modelWidth, "MODEL", "DESCRIPTION")
+		// NOTE: fmt pads by rune count, not terminal cells.
+		printRow := func(id, mode, model, description string) {
+			padding := strings.Repeat(" ", modelWidth-ansi.StringWidth(model))
+			fmt.Printf("%-15s %-12s %s%s %s\n", id, mode, model, padding, description)
+		}
+		printRow("ID", "MODE", "MODEL", "DESCRIPTION")
 		fmt.Println(strings.Repeat("-", 62+modelWidth))
 
 		for _, id := range ids {
@@ -68,7 +72,7 @@ angela agent list`,
 			if mode == "" {
 				mode = string(config.AgentModeSubagent)
 			}
-			fmt.Printf(row, id, mode, modelWidth, a.Model.String(), truncateDescription(a.Description))
+			printRow(id, mode, a.Model.String(), truncateDescription(a.Description))
 		}
 
 		return nil

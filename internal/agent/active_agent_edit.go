@@ -598,11 +598,16 @@ func applyModelChoice(cfg *config.Config, agentID string, pick config.ModelSelec
 		}
 		return config.ModelSelection{Inherited: true}, true, nil
 	}
-	if edit.Model == nil || sameModel(*edit.Model, current) {
+	stale := pick.NamesModel() && !cfg.IsModelAvailable(pick.Provider, pick.Model)
+	if edit.Model == nil {
 		// NOTE: An unavailable model would hide the new preset too.
-		if edit.Variant != nil && pick.NamesModel() && !cfg.IsModelAvailable(pick.Provider, pick.Model) {
+		if stale {
 			return config.ModelSelection{}, true, nil
 		}
+		return pick, false, nil
+	}
+	// NOTE: Explicitly selecting the fallback must replace a stale pick.
+	if !stale && len(edit.Model.Variant) == 0 && sameModel(*edit.Model, current) {
 		return pick, false, nil
 	}
 	if err := cfg.ValidateAgentModelOverride(agentID, *edit.Model); err != nil {

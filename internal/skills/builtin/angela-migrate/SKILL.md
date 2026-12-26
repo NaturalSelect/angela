@@ -337,8 +337,9 @@ lower-layer overrides, while `variant` alone keeps the source. `""` and
 Remove **both** old agent-level fields. Leaving either one rejects the
 markdown file or drops the entire JSON agent entry with a warning,
 including `disabled` and tool restrictions. Moving IDs to slots does not
-reset session overrides. Only sessions from before the `model` object keep
-the agent and `think` but lose their old model overrides.
+reset session overrides. Angela automatically migrates model, inheritance
+and preset choices saved in the previous session and tree-wide format.
+Older sessions that predate these two layers still use the configured model.
 
 ### Context Files
 

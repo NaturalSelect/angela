@@ -40,7 +40,11 @@ func (tr translator) loadHistory(ctx context.Context, req translationRequest, wi
 	}
 	budget := min(window/2, window-reserved)
 	if budget <= 0 {
-		return nil, nil
+		if req.before != "" {
+			// NOTE: A zero limit still checks for undo.
+			_, err = tr.messages.ListTranslationPage(ctx, sess.ID, sess.SummaryMessageID, req.before, 0)
+		}
+		return nil, err
 	}
 	var stop string
 	if cached, ok := tr.boundaries.Load(sess.ID); ok {

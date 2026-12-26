@@ -18,11 +18,15 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
+	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tailcfg"
+	"tailscale.com/types/empty"
 
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/remote/remotetest"
@@ -34,6 +38,15 @@ func requireFunnelNodeReleased(t *testing.T, stateDir string) {
 	require.NoError(t, err)
 	defer unlock()
 	require.Equal(t, filepath.Join(stateDir, "node-0"), dir)
+}
+
+func TestFunnelDecodesNetworkMapWithSSHPolicy(t *testing.T) {
+	t.Parallel()
+	// NOTE: A rejected map leaves tsnet retrying even after login succeeds.
+	const response = `{"SSHPolicy":{"rules":[{"action":{"sessionDuration":1000000000}}]}}`
+	var networkMap tailcfg.MapResponse
+	require.NoError(t, json.Unmarshal([]byte(response), &networkMap))
+	require.Equal(t, time.Second, networkMap.SSHPolicy.Rules[0].Action.SessionDuration)
 }
 
 func TestControllerForwardsFunnelAuthKey(t *testing.T) {
@@ -247,9 +260,7 @@ func TestFunnelEndpointLifecycle(t *testing.T) {
 	stateDir := filepath.Join(dataDir, "funnel")
 	messages := make(chan any, 16)
 	c := New(func(msg any) {
-		if _, ok := msg.(Progress); !ok {
-			messages <- msg
-		}
+		messages <- msg
 	}, func() string { return dataDir })
 	t.Cleanup(c.Close)
 	closed := make(chan struct{})
@@ -276,6 +287,9 @@ func TestFunnelEndpointLifecycle(t *testing.T) {
 	link, err := c.Start(shareCtx, Connection{Mode: Funnel})
 	require.NoError(t, err)
 	require.Equal(t, host, certHost)
+	require.Equal(t, Progress{Text: "Connecting to Tailscale"}, next[Progress](t, messages))
+	require.Equal(t, Progress{Text: "Preparing Tailscale HTTPS certificate"}, next[Progress](t, messages))
+	require.Equal(t, Progress{Text: "Enabling Tailscale Funnel"}, next[Progress](t, messages))
 	addr, token, _ := strings.Cut(link, "#")
 	require.Equal(t, "wss://"+host+"/ws", addr)
 	key, err := base64.RawURLEncoding.DecodeString(token)
@@ -381,9 +395,65 @@ func TestFunnelProgressOnlyOffersTailscaleHTTPSLinks(t *testing.T) {
 		require.Empty(t, got.URL)
 	}
 	const login = "https://login.tailscale.com/a/test"
-	reportLogf(report, "Login: (%s)", login)
-	reportLogf(report, "Waiting for authentication")
+	reportProgress(report, "login", login)
 	require.Equal(t, login, got.URL)
+}
+
+func TestFunnelLoginProgress(t *testing.T) {
+	t.Parallel()
+	const login = "https://login.tailscale.com/a/test"
+	notifications := []ipn.Notify{
+		{State: new(ipn.NeedsLogin)},
+		{BrowseToURL: new(login)},
+		{State: new(ipn.NeedsLogin)},
+		{LoginFinished: &empty.Message{}},
+		{State: new(ipn.NeedsMachineAuth)},
+		{State: new(ipn.Starting)},
+		{State: new(ipn.Running)},
+	}
+	var progress []Progress
+	err := waitForFunnelNetwork(func() (ipn.Notify, error) {
+		n := notifications[0]
+		notifications = notifications[1:]
+		return n, nil
+	}, func(p Progress) { progress = append(progress, p) })
+	require.NoError(t, err)
+	require.Empty(t, notifications)
+	require.Equal(t, []Progress{
+		{Text: "Sign in to Tailscale in your browser", URL: login},
+		{Text: "Joining the Tailscale network"},
+		{Text: "Waiting for Tailscale device approval"},
+		{Text: "Joining the Tailscale network"},
+	}, progress)
+}
+
+func TestFunnelLoginError(t *testing.T) {
+	t.Parallel()
+	err := waitForFunnelNetwork(func() (ipn.Notify, error) {
+		return ipn.Notify{ErrMessage: new("registration failed")}, nil
+	}, nil)
+	require.ErrorContains(t, err, "registration failed")
+}
+
+func TestFunnelStartupTimeoutReleasesNode(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		stateDir := t.TempDir()
+		closed := false
+		ep, err := openFunnelWith(t.Context(), stateDir, nil, func(string) (funnelNode, error) {
+			return funnelNode{
+				up: func(ctx context.Context) (*ipnstate.Status, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				},
+				close: func() error { closed = true; return nil },
+			}, nil
+		})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Nil(t, ep.listener)
+		require.True(t, closed)
+		requireFunnelNodeReleased(t, stateDir)
+	})
 }
 
 func TestAllocateFunnelNodeUsesIndependentDirectories(t *testing.T) {

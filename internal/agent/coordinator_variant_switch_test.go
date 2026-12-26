@@ -391,6 +391,68 @@ func switchModelEdit(model string) config.ActiveAgentEdit {
 	}
 }
 
+func TestSelectingFallbackReplacesUnavailableSessionPick(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c := newVariantTestCoordinator(t)
+	id := newVariantSession(t, c)
+	_, err := c.EditActiveAgent(ctx, id, switchModelEdit("large-model"))
+	require.NoError(t, err)
+	cfg := c.cfg.Config()
+	original, ok := cfg.Providers.Get("mock")
+	require.True(t, ok)
+	limited := original
+	limited.Models = nil
+	for _, model := range original.Models {
+		if model.ID != "large-model" {
+			limited.Models = append(limited.Models, model)
+		}
+	}
+	cfg.Providers.Set("mock", limited)
+	fallback, err := c.activeAgentFor(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, "small-model", fallback.Model.Model)
+	_, err = c.EditActiveAgent(ctx, id, switchModelEdit("small-model"))
+	require.NoError(t, err)
+	cfg.Providers.Set("mock", original)
+	c.active.forget(id)
+	active, err := c.activeAgentFor(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, config.ModelSelection{Provider: "mock", Model: "small-model"}, active.SessionModel)
+	require.Equal(t, "small-model", active.Model.Model)
+}
+
+func TestSameModelEditAppliesEmbeddedPreset(t *testing.T) {
+	t.Parallel()
+	for name, target := range map[string]string{"session": "", "tree": config.AgentCoder} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newVariantTestCoordinator(t)
+			id := newVariantSession(t, c)
+			edit := switchModelEdit("small-model")
+			edit.ForAgent = target
+			if target != "" {
+				_, err := c.EditActiveAgent(t.Context(), id, edit)
+				require.NoError(t, err)
+			}
+			edit.Model.Variant = config.VariantStack{"deep"}
+			active, err := c.EditActiveAgent(t.Context(), id, edit)
+			require.NoError(t, err)
+			require.Equal(t, *edit.Model, active.Model)
+			edit.Model.Variant = nil
+			_, err = c.EditActiveAgent(t.Context(), id, edit)
+			require.NoError(t, err)
+			c.active.forget(id)
+			active, err = c.activeAgentFor(t.Context(), id)
+			require.NoError(t, err)
+			require.Equal(t, config.VariantStack{"deep"}, active.Model.Variant)
+			edit.Model.Variant = config.VariantStack{"missing"}
+			_, err = c.EditActiveAgent(t.Context(), id, edit)
+			require.ErrorIs(t, err, config.ErrAgentOverrideUnknownVariant)
+		})
+	}
+}
+
 func TestModelSwitchStoresTheNewModelsEmbeddedPreset(t *testing.T) {
 	t.Parallel()
 

@@ -13,12 +13,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/zeebo/xxh3"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/event"
 	"github.com/NaturalSelect/angela/internal/pubsub"
-	"github.com/google/uuid"
-	"github.com/zeebo/xxh3"
 )
 
 // ErrSessionNotFound reports that a session the caller named does not
@@ -400,12 +401,27 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	return s.publishSaved(dbSession, session.EstimatedUsage)
+	saved, err := s.fromDBItem(dbSession)
+	if err != nil {
+		return Session{}, err
+	}
+	return s.publishSaved(saved, session.EstimatedUsage), nil
 }
 
 func (s *service) SaveStep(ctx context.Context, step Session) (Session, error) {
-	// NOTE: A full Save would overwrite concurrent title charges.
-	row, err := s.q.SaveSessionStep(ctx, db.SaveSessionStepParams{
+	q := s.q
+	var tx *sql.Tx
+	if step.SummaryMessageID != "" {
+		// NOTE: A failed scan must roll back the summary charge.
+		var err error
+		tx, err = s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return Session{}, err
+		}
+		defer func() { _ = tx.Rollback() }()
+		q = q.WithTx(tx)
+	}
+	row, err := q.SaveSessionStep(ctx, db.SaveSessionStepParams{
 		ID:                  step.ID,
 		PromptTokens:        step.PromptTokens,
 		CompletionTokens:    step.CompletionTokens,
@@ -422,19 +438,24 @@ func (s *service) SaveStep(ctx context.Context, step Session) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	return s.publishSaved(row, step.EstimatedUsage)
-}
-
-func (s *service) publishSaved(dbSession db.Session, estimatedUsage bool) (Session, error) {
-	s.setEstimatedUsageState(dbSession.ID, estimatedUsage)
-	session, err := s.fromDBItem(dbSession)
+	saved, err := s.fromDBItem(row)
 	if err != nil {
 		return Session{}, err
 	}
-	session.EstimatedUsage = estimatedUsage
-	s.applyThinkingState(&session)
-	s.Publish(pubsub.UpdatedEvent, session)
-	return session, nil
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return Session{}, err
+		}
+	}
+	return s.publishSaved(saved, step.EstimatedUsage), nil
+}
+
+func (s *service) publishSaved(saved Session, estimatedUsage bool) Session {
+	s.setEstimatedUsageState(saved.ID, estimatedUsage)
+	saved.EstimatedUsage = estimatedUsage
+	s.applyThinkingState(&saved)
+	s.Publish(pubsub.UpdatedEvent, saved)
+	return saved
 }
 
 func (s *service) UpdateTodos(ctx context.Context, id string, todos []Todo) error {

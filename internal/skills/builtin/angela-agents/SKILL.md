@@ -290,5 +290,5 @@ Built-in defaults < markdown files < `angela.json`. For models, apply the
 agent's tree-wide choice next and the current session's choice last. Setting
 a source replaces the whole selection and drops the previous `variant`
 override, even for the same source. Setting only `variant` replaces the
-presets, not the source. Sessions saved in the old format keep their agent
-and `think`, but reopen on the configured model instead of their old choice.
+presets, not the source. Angela automatically migrates saved session and
+tree-wide choices from the previous format, including preset overrides.

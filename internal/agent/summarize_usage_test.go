@@ -12,10 +12,11 @@ import (
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/openrouter"
-	"github.com/NaturalSelect/angela/internal/config"
-	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+
+	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/session"
 )
 
 // pricedCompactAgent bills 10 per million input tokens and 20 per million
@@ -33,6 +34,35 @@ func pricedCompactAgent(model *MockLanguageModel) resolvedAgent {
 		},
 		SystemPrompt: "summarize",
 	}
+}
+
+func TestSummaryFailedReturnRowBillsOnce(t *testing.T) {
+	t.Parallel()
+	sa, env := summarizeGomockEnv(t)
+	id := seedSession(t, sa, env)
+	ctx := t.Context()
+	before, err := env.sessions.Get(ctx, id)
+	require.NoError(t, err)
+	model := newMockLanguageModel(t)
+	model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, _ fantasy.Call) (fantasy.StreamResponse, error) {
+		// NOTE: Fail decoding the row after the UPDATE.
+		_, err := env.conn.ExecContext(ctx, `UPDATE sessions SET active_agent = '{"agent":[]}' WHERE id = ?`, id)
+		if err != nil {
+			return nil, err
+		}
+		return textThenFinish("<summary>done</summary>", fantasy.FinishReasonStop, fantasy.Usage{InputTokens: 1000, OutputTokens: 100}), nil
+	})
+	require.ErrorContains(t, sa.Summarize(ctx, id, pricedCompactAgent(model), nil, nil), "decode the active agent")
+	_, err = env.conn.ExecContext(ctx, `UPDATE sessions SET active_agent = NULL WHERE id = ?`, id)
+	require.NoError(t, err)
+	after, err := env.sessions.Get(ctx, id)
+	require.NoError(t, err)
+	require.InDelta(t, 0.012, after.Cost-before.Cost, 1e-9)
+	require.EqualValues(t, 1000, after.UncachedInputTokens-before.UncachedInputTokens)
+	require.EqualValues(t, 100, after.GenOutputTokens-before.GenOutputTokens)
+	require.Empty(t, after.SummaryMessageID)
+	require.Equal(t, before.PromptTokens, after.PromptTokens)
+	require.Equal(t, before.CompletionTokens, after.CompletionTokens)
 }
 
 func TestSummarizeChargesTheAttemptsItRetried(t *testing.T) {

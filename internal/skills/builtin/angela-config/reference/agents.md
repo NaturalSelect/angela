@@ -87,10 +87,9 @@ To migrate, change `{ "slot": "main", "variant": "deep" }` to
 `{ "model": { "slot": "main", "variant": "deep" } }`. Convert the old
 `slot: inherited` to `model: { inherited: true }`. `model: { slot: inherited }`
 now names an ordinary slot. Move inline IDs to `slots.<name>` or reuse a
-matching slot, keeping agent-specific presets in `model.variant`. This
-change does not reset concrete model choices saved by the TUI. Sessions
-from before the `model` object retain the agent and `think` but reopen on
-the configured model.
+matching slot, keeping agent-specific presets in `model.variant`. Angela
+migrates saved session and tree-wide choices from the previous format
+automatically. You don't need to create slots for those choices.
 
 ```json
 {

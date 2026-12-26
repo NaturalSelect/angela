@@ -4,7 +4,7 @@ import "log/slog"
 
 type ActiveAgent struct {
 	Agent Agent
-	// NOTE: Model includes the effective presets, never a live slot reference.
+	// NOTE: Model holds resolved presets, not a live slot reference.
 	Model SelectedModel
 
 	SessionModel ModelSelection

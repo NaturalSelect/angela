@@ -938,6 +938,56 @@ func TestTranslationBillsRejectedResponse(t *testing.T) {
 	require.Zero(t, sess.CompletionTokens)
 }
 
+func TestQueuedTranslationSkipsUndoneReplyWithoutHistoryBudget(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		writeTitleCompletion(w, "translation", 10, 5)
+	}))
+	defer server.Close()
+	setMockProviderBaseURL(t, c, server.URL)
+	priceMockModels(t, c)
+	cfg := c.cfg.Config()
+	provider, ok := cfg.Providers.Get("mock")
+	require.True(t, ok)
+	for i := range provider.Models {
+		provider.Models[i].ContextWindow = 128
+	}
+	cfg.Providers.Set("mock", provider)
+	agent := cfg.Agents[config.AgentTranslate]
+	agent.MaxTokens = new(int64(128))
+	cfg.Agents[config.AgentTranslate] = agent
+	gate := make(chan struct{})
+	c.translations.enqueue(ctx, id, "gate", func(ctx context.Context) string {
+		select {
+		case <-ctx.Done():
+		case <-gate:
+		}
+		return ""
+	})
+	reply, err := c.messages.Create(ctx, id, message.CreateMessageParams{Role: message.Assistant, Parts: []message.ContentPart{message.TextContent{Text: "removed reply"}}})
+	require.NoError(t, err)
+	tr, _ := c.newTranslator()
+	req := translationRequest{sessionID: id, before: reply.ID, direction: toCommunicationLanguage}
+	call, err := tr.prepareTranslation(ctx, req, reply.Content().Text, false)
+	require.NoError(t, err)
+	require.Empty(t, call.history)
+	require.GreaterOrEqual(t, *call.maxTokens, int64(call.model.CatwalkCfg.ContextWindow))
+	c.translateReply(reply)
+	_, err = c.messages.DeleteFrom(ctx, id, reply.ID)
+	require.NoError(t, err)
+	close(gate)
+	require.NoError(t, c.WaitForTranslations(ctx, id))
+	require.Zero(t, requests.Load())
+	stored, err := c.sessions.Get(ctx, id)
+	require.NoError(t, err)
+	require.Zero(t, stored.Cost)
+}
+
 func TestTranslationFailureAfterUndoIsSilent(t *testing.T) {
 	t.Parallel()
 	c, id := translationCoordinator(t)

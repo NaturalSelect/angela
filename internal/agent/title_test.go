@@ -676,11 +676,12 @@ func TestRegenerateTitleLosesTheRaceToATurn(t *testing.T) {
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		endTurn = markBusy(t, coord, sess.ID)
-		writeTitleCompletion(w, "Fix login bug", 1, 1)
+		writeTitleCompletion(w, "Fix login bug", 10, 5)
 	}))
 	defer server.Close()
 	setMockProviderBaseURL(t, coord, server.URL)
 
+	priceMockModels(t, coord)
 	require.ErrorIs(t, coord.RegenerateTitle(t.Context(), sess.ID, ""), ErrSessionBusy)
 	require.NotNil(t, endTurn, "the model must have been called before the session turned busy")
 	endTurn()
@@ -688,6 +689,34 @@ func TestRegenerateTitleLosesTheRaceToATurn(t *testing.T) {
 	after, err := coord.sessions.Get(t.Context(), sess.ID)
 	require.NoError(t, err)
 	require.Equal(t, "Original Title", after.Title)
+	require.InDelta(t, 0.015, after.Cost, 1e-9)
+}
+
+func TestRegenerateTitleBillsFailedRename(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c, env := newModelPrefTestCoordinatorEnv(t, nil)
+	parent, child := exploreChild(t, c)
+	createUserPrompt(t, c, child, "first prompt")
+	before, err := c.sessions.Get(ctx, child)
+	require.NoError(t, err)
+	_, err = env.conn.ExecContext(ctx, `CREATE TRIGGER reject_rename BEFORE UPDATE OF title ON sessions
+		BEGIN SELECT RAISE(ABORT, 'rename refused'); END`)
+	require.NoError(t, err)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeTitleCompletion(w, "New title", 10, 5)
+	}))
+	defer server.Close()
+	setMockProviderBaseURL(t, c, server.URL)
+	priceMockModels(t, c)
+	require.ErrorContains(t, c.RegenerateTitle(ctx, child, ""), "rename refused")
+	after, err := c.sessions.Get(ctx, child)
+	require.NoError(t, err)
+	require.Equal(t, before.Title, after.Title)
+	require.InDelta(t, 0.015, after.Cost, 1e-9)
+	root, err := c.sessions.Get(ctx, parent)
+	require.NoError(t, err)
+	require.InDelta(t, 0.015, root.Cost, 1e-9)
 }
 
 // TestRegenerateTitleWaitsForTheAutomaticTitle pins that a regeneration

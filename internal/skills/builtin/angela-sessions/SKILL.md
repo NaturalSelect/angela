@@ -93,10 +93,10 @@ duration, and a todo list (`content`, `status`, `active_form` — mirrors the
 `todos` tool state). `ParentSessionID` links a forked or branch session back
 to its origin.
 
-Sessions saved before the move to `agents.<id>.model` keep their active
-agent and `think` setting, but not their old model selections. Reopening one
-uses the current configuration. Pick a model again to override it for the
-session or for an agent across the session tree.
+On upgrade, Angela automatically migrates session and tree-wide model
+choices from the previous format, including inheritance and cleared presets.
+Sessions that predate the split between session and tree-wide choices keep
+their active agent and `think` setting but use the configured model.
 
 ## Sub-Agent and Branch Sessions
 

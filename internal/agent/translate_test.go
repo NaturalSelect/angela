@@ -92,9 +92,15 @@ func TestTranslateTextStripsMetadataOutsideTranslation(t *testing.T) {
 	require.Contains(t, request, "Explain this response.")
 	require.NotContains(t, request, "Speaker:")
 	system := gjson.GetBytes(body, "messages.0.content").String()
-	require.Contains(t, system, "Preserve Markdown structure")
-	require.Contains(t, system, "Copy fenced code blocks byte for byte")
+	requireMarkdownInstructions(t, system)
 	require.Contains(t, system, "exactly one <translation>...</translation> block")
+}
+
+func requireMarkdownInstructions(t *testing.T, system string) {
+	t.Helper()
+	require.Contains(t, system, "Preserve Markdown structure")
+	require.Contains(t, system, "inline code, link destinations, and image URLs unchanged")
+	require.Contains(t, system, "Copy fenced code blocks byte for byte")
 }
 
 func TestTranslateTextKeepsMarkdownResponseIntact(t *testing.T) {
@@ -207,7 +213,10 @@ func TestTranslationPromptWorkspaceOnlyForCustomTemplate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "context.txt")
 	require.NoError(t, os.WriteFile(path, []byte("project words"), 0o600))
 	agent.ContextPaths = []string{path}
-	agent.Prompt = `{{.Extra.WorkingLanguage}}: {{range .ContextFiles}}{{.Content}}{{end}}`
+	agent.Prompt = config.AgentPrompt{
+		Action:  config.PromptReplace,
+		Content: `{{.Extra.WorkingLanguage}}: {{range .ContextFiles}}{{.Content}}{{end}}`,
+	}
 	cfg.Agents[agent.ID] = agent
 	call, err := c.translationModel(t.Context(), id, c.cfg.TranslationPolicy())
 	require.NoError(t, err)
@@ -217,6 +226,13 @@ func TestTranslationPromptWorkspaceOnlyForCustomTemplate(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, call.system, "English: project words")
 	require.Contains(t, call.system, "<translation>...</translation>")
+
+	agent.Prompt.Action = config.PromptAppend
+	cfg.Agents[agent.ID] = agent
+	call, err = c.translationModel(t.Context(), id, c.cfg.TranslationPolicy())
+	require.NoError(t, err)
+	require.Contains(t, call.system, "Translate only the <input>")
+	require.True(t, strings.HasSuffix(call.system, "\n\nEnglish: project words"))
 }
 
 func TestDispatchVisibleTranslator(t *testing.T) {
@@ -234,6 +250,7 @@ func TestDispatchVisibleTranslator(t *testing.T) {
 	require.NotContains(t, resolved.SystemPrompt, "<no value>")
 	require.Contains(t, resolved.SystemPrompt, "English")
 	require.Contains(t, resolved.SystemPrompt, "Chinese")
+	requireMarkdownInstructions(t, resolved.SystemPrompt)
 	require.NotContains(t, resolved.SystemPrompt, "<input>")
 	require.NotContains(t, resolved.SystemPrompt, "<translation>")
 }
@@ -766,10 +783,10 @@ func TestTranslationFoldedInputsOnlyTranslateTypedText(t *testing.T) {
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 	var translated []string
-	sa.translateInput = func(ctx context.Context, user *message.Message) (string, error) {
+	sa.translateInput = func(ctx context.Context, user *message.Message) (string, translationEstimate, error) {
 		text := user.Content().Text
 		translated = append(translated, text)
-		return "translated " + text, nil
+		return "translated " + text, translationEstimate{}, nil
 	}
 	att := message.Attachment{FilePath: "notes.txt", MimeType: "text/plain", Content: []byte("raw notes")}
 	sa.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "follow-up", typed: true, Attachments: []message.Attachment{att}})
@@ -950,9 +967,9 @@ func TestTranslationCancelledInputDoesNotWarn(t *testing.T) {
 	t.Cleanup(broker.Shutdown)
 	events := broker.Subscribe(t.Context())
 	sa.notify = broker
-	sa.translateInput = func(context.Context, *message.Message) (string, error) {
+	sa.translateInput = func(context.Context, *message.Message) (string, translationEstimate, error) {
 		cancel()
-		return "", context.Canceled
+		return "", translationEstimate{}, context.Canceled
 	}
 	sess, err := env.sessions.Create(ctx, "session")
 	require.NoError(t, err)

@@ -73,22 +73,11 @@ func openFunnelWith(ctx context.Context, stateDir string, report func(Progress),
 	if !filepath.IsAbs(stateDir) {
 		return endpoint{}, errors.New("remote Funnel requires an absolute state directory")
 	}
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return endpoint{}, fmt.Errorf("create Funnel state directory: %w", err)
-	}
-
-	nodeDir, unlock, err := allocateFunnelNode(stateDir)
-	if err != nil {
-		return endpoint{}, err
-	}
-
 	ctx, cancelStartup := context.WithTimeout(ctx, funnelStartupTimeout)
 	defer cancelStartup()
-	reportProgress(report, "Connecting to Tailscale", "")
-	node, err := start(nodeDir)
+	node, unlock, err := startFunnelNode(ctx, stateDir, report, start)
 	if err != nil {
-		unlock()
-		return endpoint{}, fmt.Errorf("start Tailscale: %w", err)
+		return endpoint{}, err
 	}
 	closeNode := sync.OnceFunc(func() { _ = node.close() })
 	var listener net.Listener
@@ -144,7 +133,51 @@ func openFunnelWith(ctx context.Context, stateDir string, report func(Progress),
 	return endpoint{listener: listener, scheme: "wss", host: host, release: release}, nil
 }
 
+func startFunnelNode(ctx context.Context, stateDir string, report func(Progress), start func(string) (funnelNode, error)) (funnelNode, func(), error) {
+	type result struct {
+		node   funnelNode
+		unlock func()
+		err    error
+	}
+	// NOTE: LocalClient cannot be canceled. Only a rendezvous hands off
+	// ownership of the node and the lock protecting its state files.
+	ready := make(chan result)
+	go func() {
+		dir, unlock, err := allocateFunnelNode(stateDir)
+		var node funnelNode
+		if err == nil {
+			if ctx.Err() != nil {
+				unlock()
+				return
+			}
+			reportProgress(report, "Connecting to Tailscale", "")
+			node, err = start(dir)
+			if err != nil {
+				unlock()
+				err = fmt.Errorf("start Tailscale: %w", err)
+			}
+		}
+		select {
+		case ready <- result{node, unlock, err}:
+		case <-ctx.Done():
+			if err == nil {
+				_ = node.close()
+				unlock()
+			}
+		}
+	}()
+	select {
+	case r := <-ready:
+		return r.node, r.unlock, r.err
+	case <-ctx.Done():
+		return funnelNode{}, nil, ctx.Err()
+	}
+}
+
 func allocateFunnelNode(stateDir string) (string, func(), error) {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return "", nil, fmt.Errorf("create Funnel state directory: %w", err)
+	}
 	for n := 0; ; n++ {
 		name := fmt.Sprintf("node-%d", n)
 		lockPath := filepath.Join(stateDir, name+".lock")

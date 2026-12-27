@@ -223,12 +223,23 @@ func TestAgentPrompt_BranchPreamble(t *testing.T) {
 
 	t.Run("custom prompt", func(t *testing.T) {
 		out := build(t, config.Agent{
-			ID: "pairing", Mode: config.AgentModeBranch, Prompt: customMarker,
+			ID: "pairing", Mode: config.AgentModeBranch,
+			Prompt: config.AgentPrompt{Action: config.PromptReplace, Content: customMarker},
 		})
 		require.True(t, strings.HasPrefix(out, preamble),
 			"the branch rules must lead the prompt, not trail the user's")
 		require.Contains(t, out, customMarker,
 			"the preamble replaced the user's prompt instead of fronting it")
+	})
+
+	t.Run("append to built-in template", func(t *testing.T) {
+		branch := config.Agent{ID: config.AgentPlan, Mode: config.AgentModeBranch}
+		base := build(t, branch)
+		branch.Prompt = config.AgentPrompt{Action: config.PromptAppend, Content: "Review {{.WorkingDir}}."}
+		out := build(t, branch)
+		require.True(t, strings.HasPrefix(out, strings.TrimRight(base, "\r\n")))
+		require.Equal(t, 1, strings.Count(out, preamble))
+		require.True(t, strings.HasSuffix(out, "\n\nReview "+filepath.ToSlash(dir)+"."))
 	})
 
 	t.Run("built-in template", func(t *testing.T) {
@@ -243,7 +254,8 @@ func TestAgentPrompt_BranchPreamble(t *testing.T) {
 
 	t.Run("not a branch", func(t *testing.T) {
 		out := build(t, config.Agent{
-			ID: "pairing", Mode: config.AgentModeSubagent, Prompt: customMarker,
+			ID: "pairing", Mode: config.AgentModeSubagent,
+			Prompt: config.AgentPrompt{Action: config.PromptReplace, Content: customMarker},
 		})
 		require.False(t, strings.HasPrefix(out, preamble),
 			"an ordinary subagent was told it is a branch")
@@ -429,10 +441,6 @@ func TestCoDesignPrompt_LeavesDetailsToThePlans(t *testing.T) {
 	require.NotContains(t, tpl, "// detail:")
 }
 
-// TestCommitPrompt_Builds pins that the commit agent's built-in
-// template resolves and renders like any other internal-agent prompt,
-// the same way compactPrompt and webFetchPrompt are exercised only
-// through their own constructors elsewhere.
 func TestCommitPrompt_Builds(t *testing.T) {
 	dir := t.TempDir()
 	globalDir := t.TempDir()
@@ -449,7 +457,7 @@ func TestCommitPrompt_Builds(t *testing.T) {
 	store, err := config.Init(dir, "", false)
 	require.NoError(t, err)
 
-	p, err := commitPrompt()
+	p, err := agentPrompt(config.Agent{ID: config.AgentCommit})
 	require.NoError(t, err)
 
 	out, err := p.Build(context.Background(), "", "", store)

@@ -2,7 +2,12 @@ package dialog
 
 import (
 	"errors"
+	"fmt"
 	"image"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sync/atomic"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -126,6 +131,85 @@ func TestCustomProviderValidationBlocksSubmit(t *testing.T) {
 			require.Empty(t, ws.calls, "validation failure must not touch the config")
 		})
 	}
+}
+
+func TestCustomProviderRevalidatesFailedProbe(t *testing.T) {
+	t.Parallel()
+	for _, key := range []tea.KeyPressMsg{{Code: tea.KeyEnter}, {Code: 'y', Mod: tea.ModCtrl}} {
+		t.Run(key.String(), func(t *testing.T) {
+			t.Parallel()
+			ws := &customProviderWorkspace{}
+			d := newCustomProviderDialog(t, ws, []catwalk.Provider{{ID: "known"}})
+			ws.cfg.Providers.Set("taken", config.ProviderConfig{ID: "taken"})
+			d.inputs[customProviderFieldName].SetValue("new")
+			d.inputs[customProviderFieldBaseURL].SetValue("https://example.test")
+			d.HandleMsg(ActionChangeCustomProviderState{CustomProviderStateError})
+			for _, id := range []string{"known", "taken", "bad.name"} {
+				d.inputs[customProviderFieldName].SetValue(id)
+				require.Nil(t, d.HandleMsg(key))
+				require.True(t, d.messageIsError)
+				require.Contains(t, d.dialogTitle(), d.message)
+			}
+			d.inputs[customProviderFieldName].SetValue("new")
+			d.inputs[customProviderFieldBaseURL].SetValue("")
+			require.Nil(t, d.HandleMsg(key))
+			require.Contains(t, d.message, "base URL is required")
+			d.inputs[customProviderFieldBaseURL].SetValue("https://example.test")
+			d.needsModel = true
+			require.Nil(t, d.HandleMsg(key))
+			require.Contains(t, d.message, "model ID is required")
+			d.inputs[customProviderFieldModelID].SetValue("model")
+			want := CustomProviderStateVerifying
+			if key.Mod == tea.ModCtrl {
+				want = CustomProviderStateSaving
+			}
+			require.Equal(t, ActionChangeCustomProviderState{want}, d.HandleMsg(key))
+			require.Empty(t, ws.calls)
+		})
+	}
+}
+
+func TestCustomProviderReservesFailedDiscoveryAndKeepsKeyPrivate(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "0")
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	var probes atomic.Int32
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probes.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer old.Close()
+	body := fmt.Sprintf(`{"providers":{"taken":{"base_url":%q,"api_key":"old-key"},"private":{"api_key":""},"stub":{"api_key":"preset"}}}`, old.URL)
+	require.NoError(t, os.WriteFile(config.GlobalPrivateConfig(), []byte(body), 0o600))
+	store, err := config.Load(t.TempDir(), t.TempDir(), false)
+	require.NoError(t, err)
+	require.Positive(t, probes.Load())
+	_, ok := store.Config().Providers.Get("taken")
+	require.False(t, ok)
+	com := common.DefaultCommon(workspace.NewAppWorkspace(nil, store))
+	d, _ := NewCustomProvider(com, store, true, nil)
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	d.inputs[customProviderFieldBaseURL].SetValue("https://other.invalid")
+	d.inputs[customProviderFieldName].SetValue("taken")
+	require.Nil(t, d.HandleMsg(enter))
+	require.Contains(t, d.message, "already exists")
+	d.inputs[customProviderFieldName].SetValue("stub")
+	require.Nil(t, d.HandleMsg(enter))
+	require.Contains(t, d.message, "re-enter")
+	d.inputs[customProviderFieldName].SetValue("private")
+	d.inputs[customProviderFieldAPIKey].SetValue("new-key")
+	d.needsModel = true
+	d.inputs[customProviderFieldModelID].SetValue("manual")
+	require.NoError(t, d.validate())
+	require.IsType(t, ActionSelectProvider{}, d.HandleMsg(d.save()))
+	shared, err := os.ReadFile(config.GlobalConfig())
+	require.NoError(t, err)
+	require.NotContains(t, string(shared), "new-key")
+	private, err := os.ReadFile(config.GlobalPrivateConfig())
+	require.NoError(t, err)
+	require.Contains(t, string(private), "new-key")
+	require.Contains(t, string(private), old.URL)
 }
 
 // TestCustomProviderValidSubmitStartsVerification pins that a valid

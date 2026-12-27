@@ -435,6 +435,41 @@ func TestFunnelLoginError(t *testing.T) {
 	require.ErrorContains(t, err, "registration failed")
 }
 
+func TestFunnelDeadlineDuringInitialization(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		startErr error
+	}{
+		{name: "late node"},
+		{name: "late error", startErr: errors.New("start failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				stateDir := t.TempDir()
+				closed := false
+				before := time.Now()
+				ep, err := openFunnelWith(t.Context(), stateDir, nil, func(string) (funnelNode, error) {
+					time.Sleep(funnelStartupTimeout + time.Minute)
+					return funnelNode{close: func() error { closed = true; return nil }}, tc.startErr
+				})
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Nil(t, ep.listener)
+				require.Equal(t, funnelStartupTimeout, time.Since(before))
+				dir, release, err := allocateFunnelNode(stateDir)
+				require.NoError(t, err)
+				defer release()
+				require.Equal(t, filepath.Join(stateDir, "node-1"), dir)
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				require.Equal(t, tc.startErr == nil, closed)
+				requireFunnelNodeReleased(t, stateDir)
+			})
+		})
+	}
+}
+
 func TestFunnelStartupTimeoutReleasesNode(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

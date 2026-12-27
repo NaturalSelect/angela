@@ -44,8 +44,8 @@
           "description": "Cap on the agent's output tokens; zero means the model default"
         },
         "prompt": {
-          "type": "string",
-          "description": "Custom system prompt text (Go template)"
+          "$ref": "#/$defs/AgentPrompt",
+          "description": "Replace or append to the system prompt (Go template). A string replaces it."
         },
         "temperature": {
           "type": "number",
@@ -90,6 +90,33 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "AgentPrompt": {
+      "oneOf": [
+        {
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "replace",
+                "append"
+              ]
+            },
+            "content": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "action",
+            "content"
+          ]
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "AllowedAgentSet": {
       "oneOf": [

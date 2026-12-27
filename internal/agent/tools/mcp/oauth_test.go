@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
@@ -210,6 +211,31 @@ func TestMCPOAuthStaleRejectionAdoptsNewLogin(t *testing.T) {
 	require.Equal(t, newer, got)
 }
 
+func oauthListServer(t *testing.T, method string, status int, reject func(*http.Request) bool) *httptest.Server {
+	t.Helper()
+	server := oauthMCPServer()
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			data, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(data))
+			var req struct {
+				Method string          `json:"method"`
+				ID     json.RawMessage `json:"id"`
+			}
+			if json.Unmarshal(data, &req) == nil && req.Method == method && reject(r) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"invalid_client_version"}}`, req.ID)
+				return
+			}
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 func TestMCPOAuthRenewListFailures(t *testing.T) {
 	for _, tc := range []struct {
 		method string
@@ -222,28 +248,11 @@ func TestMCPOAuthRenewListFailures(t *testing.T) {
 		{"tools/list", http.StatusOK},
 	} {
 		t.Run(fmt.Sprintf("%s/%d", tc.method, tc.status), func(t *testing.T) {
-			server := oauthMCPServer()
-			handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
 			var rejected atomic.Bool
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodPost {
-					data, _ := io.ReadAll(r.Body)
-					r.Body = io.NopCloser(bytes.NewReader(data))
-					var req struct {
-						Method string          `json:"method"`
-						ID     json.RawMessage `json:"id"`
-					}
-					if json.Unmarshal(data, &req) == nil && req.Method == tc.method {
-						rejected.Store(true)
-						w.Header().Set("Content-Type", "application/json")
-						w.WriteHeader(tc.status)
-						_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"invalid_client_version"}}`, req.ID)
-						return
-					}
-				}
-				handler.ServeHTTP(w, r)
-			}))
-			t.Cleanup(srv.Close)
+			srv := oauthListServer(t, tc.method, tc.status, func(*http.Request) bool {
+				rejected.Store(true)
+				return true
+			})
 			m := config.MCPConfig{Type: config.MCPHttp, URL: srv.URL + "/mcp", OAuth: true}
 			store := oauthStore(t, m)
 			binding := oauth.MCPBinding{ServerURL: m.URL}
@@ -284,7 +293,174 @@ func TestMCPOAuthRenewListFailures(t *testing.T) {
 	}
 }
 
+func TestMCPOAuthRefreshListFailures(t *testing.T) {
+	for _, tc := range []struct {
+		method   string
+		status   int
+		replaced bool
+	}{
+		{"tools/list", http.StatusUnauthorized, false},
+		{"prompts/list", http.StatusUnauthorized, false},
+		{"resources/list", http.StatusUnauthorized, false},
+		{"tools/list", http.StatusUnauthorized, true},
+		{"prompts/list", http.StatusUnauthorized, true},
+		{"resources/list", http.StatusUnauthorized, true},
+		{"tools/list", http.StatusForbidden, false},
+		{"prompts/list", http.StatusOK, false},
+	} {
+		t.Run(fmt.Sprintf("%s/%d/replaced=%t", tc.method, tc.status, tc.replaced), func(t *testing.T) {
+			var reject, retried atomic.Bool
+			srv := oauthListServer(t, tc.method, tc.status, func(r *http.Request) bool {
+				if r.Header.Get("Authorization") == "Bearer replacement" {
+					retried.Store(true)
+					return false
+				}
+				return reject.Load()
+			})
+			m := config.MCPConfig{Type: config.MCPHttp, URL: srv.URL + "/mcp", OAuth: true}
+			store := oauthStore(t, m)
+			binding := oauth.MCPBinding{ServerURL: m.URL}
+			saved := &oauth.Token{AccessToken: "cached", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+			require.NoError(t, store.SaveMCPOAuth("shared", binding, saved))
+			clients := NewClientSet()
+			clients.cleanupServer(t, "shared")
+			require.NoError(t, clients.InitializeSingle(t.Context(), "shared", store))
+			before, _ := clients.GetState("shared")
+			require.Equal(t, StateConnected, before.State)
+			clients.allTools.Set("shared", []*Tool{{Name: "old"}})
+			clients.allPrompts.Set("shared", []*Prompt{{Name: "old"}})
+			clients.allResources.Set("shared", []*Resource{{Name: "old"}})
+			if tc.replaced {
+				saved = &oauth.Token{AccessToken: "replacement", ExpiresAt: saved.ExpiresAt}
+				require.NoError(t, store.SaveMCPOAuth("shared", binding, saved))
+			}
+			reject.Store(true)
+			switch tc.method {
+			case "tools/list":
+				clients.RefreshTools(t.Context(), store, "shared")
+			case "prompts/list":
+				clients.RefreshPrompts(t.Context(), "shared")
+			case "resources/list":
+				clients.RefreshResources(t.Context(), "shared")
+			}
+			info, _ := clients.GetState("shared")
+			got, err := store.LoadMCPOAuth("shared", binding)
+			require.NoError(t, err)
+			require.Empty(t, clients.allTools.Copy())
+			require.Empty(t, clients.allPrompts.Copy())
+			require.Empty(t, clients.allResources.Copy())
+			if tc.status != http.StatusUnauthorized {
+				require.Equal(t, StateError, info.State)
+				require.ErrorContains(t, info.Error, tc.method)
+				require.NotContains(t, info.Error.Error(), "invalid_client_version")
+				require.Equal(t, saved, got)
+				return
+			}
+			require.NoError(t, info.Error)
+			if tc.replaced {
+				require.Equal(t, StateConnected, info.State)
+				require.NotSame(t, before.Client, info.Client)
+				require.True(t, retried.Load())
+				require.Equal(t, saved, got)
+				// NOTE: The old session can still have pending requests.
+				clients.refreshFailed(t.Context(), "shared", clients.currentGen("shared"), before.Client, mcpoauth.ErrInteractiveAuthRequired)
+				current, _ := clients.GetState("shared")
+				require.Same(t, info.Client, current.Client)
+			} else {
+				require.Equal(t, StateNeedsAuth, info.State)
+				require.Empty(t, clients.sessions.Copy())
+				require.Empty(t, clients.authURLs.Copy())
+				require.Nil(t, got)
+			}
+		})
+	}
+}
+
+func TestMCPOAuthProtocolErrors(t *testing.T) {
+	t.Parallel()
+	clients := NewClientSet()
+	clients.cleanupServer(t, "shared")
+	cfg := config.NewTestStore(&config.Config{})
+	session := liveSessionIntercept(t, "known", "prompt", "res://present", func(_ context.Context, method string) error {
+		if method == "prompts/get" {
+			return &jsonrpc.Error{
+				Code: jsonrpc.CodeInvalidParams, Message: "access_denied: invalid_grant at https://private.example",
+				Data: json.RawMessage(`{"body":"secret"}`),
+			}
+		}
+		return nil
+	})
+	h, err := mcpoauth.NewHandler(t.Context(), "shared", "https://example.test", nil, nil, mcpoauth.Persistence{}, false, 0)
+	require.NoError(t, err)
+	session.oauthHandler = h
+	clients.sessions.Set("shared", session)
+	check := func(err error, want string) {
+		t.Helper()
+		require.EqualError(t, err, want)
+		require.False(t, isOAuthInitErr(err))
+		var rpc *jsonrpc.Error
+		require.ErrorAs(t, err, &rpc)
+		require.EqualValues(t, jsonrpc.CodeInvalidParams, rpc.Code)
+		require.Empty(t, rpc.Data)
+	}
+	_, err = clients.RunTool(t.Context(), cfg, "shared", "private-tool", `{"key":"secret"}`)
+	check(err, "MCP tools/call: unknown tool")
+	_, err = clients.GetPromptMessages(t.Context(), cfg, "shared", "prompt", map[string]string{"key": "secret"})
+	check(err, "MCP prompts/get: invalid params")
+	_, err = clients.ReadResource(t.Context(), cfg, "shared", "https://private.example/?key=secret")
+	check(err, "MCP resources/read: resource not found")
+	require.True(t, isOAuthInitErr(session.safeError("tools/list", mcpoauth.ErrInteractiveAuthRequired)))
+}
+
+func TestMCPOAuthCancelAfterLastList(t *testing.T) {
+	t.Parallel()
+	clients := NewClientSet()
+	clients.cleanupServer(t, "shared")
+	m := config.MCPConfig{Type: config.MCPHttp, OAuth: true, URL: "https://example.test"}
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{"shared": m}})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	server, err := oauthMCPServer().Connect(t.Context(), serverTransport, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = server.Close() })
+	client := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil)
+	client.AddSendingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			result, err := next(ctx, method, req)
+			if method == "prompts/list" && err == nil {
+				// NOTE: Cancel after the last successful list, before commit.
+				cancel()
+			}
+			return result, err
+		}
+	})
+	sessionCtx, closeClient := context.WithCancel(t.Context())
+	defer closeClient()
+	conn, err := client.Connect(sessionCtx, clientTransport, nil)
+	require.NoError(t, err)
+	h, err := mcpoauth.NewHandler(sessionCtx, "shared", m.URL, nil, nil, mcpoauth.Persistence{}, false, 0)
+	require.NoError(t, err)
+	clients.stubNewSession(t, func() (*ClientSession, error) {
+		clients.authURLs.Set("shared", h)
+		return &ClientSession{ClientSession: conn, cancel: closeClient, oauthHandler: h}, nil
+	})
+	require.ErrorIs(t, clients.InitializeSingle(ctx, "shared", cfg), context.Canceled)
+	require.ErrorIs(t, sessionCtx.Err(), context.Canceled)
+	info, _ := clients.GetState("shared")
+	require.NotEqual(t, StateConnected, info.State)
+	require.Empty(t, clients.sessions.Copy())
+	require.Empty(t, clients.authURLs.Copy())
+}
+
 func TestMCPOAuthSSEInteractive(t *testing.T) {
+	t.Run("refreshable", func(t *testing.T) { testSSELogin(t, false) })
+	t.Run("access only without expiry", func(t *testing.T) { testSSELogin(t, true) })
+}
+
+func testSSELogin(t *testing.T, noExpiry bool) {
+	t.Helper()
+	var reject atomic.Bool
 	server := oauthMCPServer()
 	sse := mcp.NewSSEHandler(func(*http.Request) *mcp.Server { return server }, nil)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -299,11 +475,19 @@ func TestMCPOAuthSSEInteractive(t *testing.T) {
 			if r.FormValue("grant_type") == "refresh_token" {
 				_, _ = io.WriteString(w, `{"access_token":"refreshed","expires_in":3600}`)
 			} else {
+				if noExpiry {
+					_, _ = io.WriteString(w, `{"access_token":"authorized"}`)
+					return
+				}
 				// NOTE: Refresh one second after login.
 				_, _ = io.WriteString(w, `{"access_token":"authorized","refresh_token":"grant","expires_in":11}`)
 			}
 		default:
-			if auth := r.Header.Get("Authorization"); auth != "Bearer authorized" && auth != "Bearer refreshed" {
+			auth := r.Header.Get("Authorization")
+			if auth == "static" || r.Header.Get("X-Tenant") != "workspace" {
+				t.Error("OAuth must own Authorization and preserve the tenant header")
+			}
+			if reject.Load() || auth != "Bearer authorized" && auth != "Bearer refreshed" {
 				w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+base+`/.well-known/oauth-protected-resource/mcp"`)
 				w.WriteHeader(http.StatusUnauthorized)
 				return
@@ -312,7 +496,10 @@ func TestMCPOAuthSSEInteractive(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	m := config.MCPConfig{Type: config.MCPSSE, URL: srv.URL + "/mcp", OAuth: true, OAuthClientID: "client"}
+	m := config.MCPConfig{
+		Type: config.MCPSSE, URL: srv.URL + "/mcp", OAuth: true, OAuthClientID: "client",
+		Headers: map[string]string{"authorization": "static", "Authorization": "static", "X-Tenant": "workspace"},
+	}
 	store := oauthStore(t, m)
 	binding := oauth.MCPBinding{ServerURL: m.URL, ClientID: m.OAuthClientID}
 	expired := expiredGrant(srv.URL + "/token")
@@ -344,6 +531,25 @@ func TestMCPOAuthSSEInteractive(t *testing.T) {
 	require.NoError(t, <-done)
 	info, _ = clients.GetState("shared")
 	require.Equal(t, StateConnected, info.State)
+	require.Empty(t, clients.MCPAuthURL("shared"))
+	if noExpiry {
+		require.NoError(t, info.Client.Ping(ctx, nil))
+		clients.teardown("shared")
+		reloaded, err := config.Load(t.TempDir(), t.TempDir(), false)
+		require.NoError(t, err)
+		got, err := reloaded.LoadMCPOAuth("shared", binding)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		require.Zero(t, got.ExpiresAt)
+		require.Empty(t, got.RefreshToken)
+		require.False(t, mcpoauth.CanRestore(got, binding.ClientID))
+		restarted := NewClientSet()
+		restarted.cleanupServer(t, "shared")
+		require.NoError(t, restarted.InitializeSingle(ctx, "shared", reloaded))
+		info, _ = restarted.GetState("shared")
+		require.Equal(t, StateNeedsAuth, info.State)
+		return
+	}
 	require.Eventually(t, func() bool {
 		return info.Client.Ping(ctx, nil) == nil && info.Client.oauthHandler.Token().AccessToken == "refreshed"
 	}, 3*time.Second, 100*time.Millisecond, "the stream and token source must outlive the login context")
@@ -352,4 +558,10 @@ func TestMCPOAuthSSEInteractive(t *testing.T) {
 	require.Equal(t, "refreshed", got.AccessToken)
 	clients.teardown("shared")
 	require.NoError(t, clients.AuthenticateMCP(ctx, store, "shared"))
+	info, _ = clients.GetState("shared")
+	// NOTE: Never open a browser even if the regression returns.
+	info.Client.oauthHandler.SetBrowserSuppress(true)
+	reject.Store(true)
+	require.ErrorIs(t, info.Client.Ping(ctx, nil), mcpoauth.ErrInteractiveAuthRequired)
+	require.Empty(t, clients.MCPAuthURL("shared"))
 }

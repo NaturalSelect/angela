@@ -74,7 +74,10 @@ func TestResolveAgents_CustomAgentDefaultsToBaseTools(t *testing.T) {
 	cfg := &Config{
 		Options: &Options{},
 		AgentConfigs: map[string]Agent{
-			"reviewer": {Description: "Reviews code", Mode: AgentModeSubagent, Prompt: "Review the diff."},
+			"reviewer": {
+				Description: "Reviews code", Mode: AgentModeSubagent,
+				Prompt: AgentPrompt{Action: PromptReplace, Content: "Review the diff."},
+			},
 		},
 	}
 

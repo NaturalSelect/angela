@@ -21,7 +21,7 @@ func addReviewerAgent(t *testing.T, coord *coordinator) {
 		Description:  "reviews code",
 		Mode:         config.AgentModePrimary,
 		Model:        config.ModelSelection{Slot: config.SlotMain},
-		Prompt:       "you review",
+		Prompt:       config.AgentPrompt{Action: config.PromptReplace, Content: "you review"},
 		AllowedTools: coder.AllowedTools,
 		AllowedMCP:   coder.AllowedMCP,
 	}

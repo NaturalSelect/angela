@@ -65,6 +65,7 @@ func (tr translator) prepareTranslation(ctx context.Context, req translationRequ
 	if err != nil {
 		return translationCall{}, fmt.Errorf("failed to resolve the translate agent: %w", err)
 	}
+	threshold := call.compactionThreshold()
 	call.request = tr.render(req.direction, text)
 	window := call.historyWindow()
 	var reserved int64
@@ -85,10 +86,14 @@ func (tr translator) prepareTranslation(ctx context.Context, req translationRequ
 			reserved += approxTokenCount(translationTagOpen + translationTagClose)
 		}
 	}
-	var overflow bool
-	call.history, overflow, err = tr.loadHistory(ctx, req, window, reserved+call.promptTokens())
-	if err == nil && overflow && window > 0 {
-		// NOTE: A resumed session may already be over budget before its first write.
+	var estimate translationEstimate
+	call.history, estimate, err = tr.loadHistory(ctx, req, window, reserved+call.promptTokens())
+	estimate.threshold = threshold
+	if req.estimate != nil {
+		*req.estimate = estimate
+	}
+	if err == nil && window > 0 && estimate.full() {
+		// NOTE: A resumed session may already be over budget.
 		tr.scheduleCompaction(req.sessionID)
 	}
 	return call, err
@@ -174,6 +179,13 @@ func translationContext(ctx context.Context, sessionID string) context.Context {
 	return context.WithValue(withModelSession(ctx, sessionID), requestBoundAuthKey{}, true)
 }
 
+func (tr translator) translateMessage(ctx context.Context, req translationRequest, text string) (string, translationEstimate, error) {
+	var estimate translationEstimate
+	req.estimate = &estimate
+	translated, err := tr.translateText(ctx, req, text)
+	return translated, estimate, err
+}
+
 func (tr translator) translateText(ctx context.Context, req translationRequest, text string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, translationTimeout)
 	defer cancel()
@@ -203,6 +215,10 @@ func (tr translator) streamTranslation(ctx context.Context, req translationReque
 		if strings.Count(translation, tag) != literals || strings.Count(response, tag) != literals+1 {
 			return "", errors.New("translation returned mismatched " + translationTagOpen + " tags")
 		}
+	}
+	if req.estimate != nil {
+		turn := translationTurn(call.request, translation)
+		req.estimate.tokens += estimateMessageTokens(turn[:])
 	}
 	return translation, nil
 }

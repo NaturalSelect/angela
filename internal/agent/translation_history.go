@@ -56,11 +56,15 @@ func storedTranslationPair(msg message.Message) (translationPair, bool) {
 }
 
 func (tr translator) replayTurn(pair translationPair) [2]fantasy.Message {
+	return translationTurn(tr.render(pair.direction, pair.source), pair.target)
+}
+
+func translationTurn(request, translation string) [2]fantasy.Message {
 	return [2]fantasy.Message{
-		fantasy.NewUserMessage(tr.render(pair.direction, pair.source)),
+		fantasy.NewUserMessage(request),
 		{
 			Role:    fantasy.MessageRoleAssistant,
-			Content: []fantasy.MessagePart{fantasy.TextPart{Text: translationTagOpen + pair.target + translationTagClose}},
+			Content: []fantasy.MessagePart{fantasy.TextPart{Text: translationTagOpen + translation + translationTagClose}},
 		},
 	}
 }
@@ -83,34 +87,42 @@ func (tr translator) translationSummary(ctx context.Context, sessionID string, w
 	})
 }
 
-func (tr translator) loadHistory(ctx context.Context, req translationRequest, window, reserved int64) ([]fantasy.Message, bool, error) {
+type translationEstimate struct {
+	previous  message.TranslationSummary
+	tokens    int64
+	overflow  bool
+	threshold int64
+}
+
+func (tr translator) loadHistory(ctx context.Context, req translationRequest, window, reserved int64) ([]fantasy.Message, translationEstimate, error) {
+	var estimate translationEstimate
 	if req.sessionID == "" {
-		return nil, false, nil
+		return nil, estimate, nil
 	}
 	ctx = message.WithTranslationLanguages(ctx, tr.languages())
 	previous, err := tr.translationSummary(ctx, req.sessionID, window)
 	if err != nil {
-		return nil, false, err
+		return nil, estimate, err
 	}
+	estimate.previous = previous
 	budget := window - reserved
 	if budget <= 0 {
 		if req.before != "" {
 			// NOTE: A zero limit still checks for undo.
 			_, err = tr.messages.ListTranslationPage(ctx, req.sessionID, previous.OwnerSummaryID, req.before, 0)
 		}
-		return nil, true, err
+		estimate.overflow = true
+		return nil, estimate, err
 	}
 
 	var turns [][2]fantasy.Message
 	var prefix []fantasy.Message
-	var total int64
-	var overflow bool
 	before := req.before
 pages:
 	for {
 		page, err := tr.messages.ListTranslationPage(ctx, req.sessionID, previous.OwnerSummaryID, before, translationPageSize)
 		if err != nil {
-			return nil, false, err
+			return nil, estimate, err
 		}
 		for _, msg := range page {
 			// NOTE: A delayed request or undo can exclude the glossary's last pair.
@@ -120,10 +132,12 @@ pages:
 					text = msg.Content().Text
 				}
 				background := translationContextMessages(text)
-				if total+estimateMessageTokens(background) <= budget {
+				n := estimateMessageTokens(background)
+				if estimate.tokens+n <= budget {
 					prefix = background
+					estimate.tokens += n
 				} else {
-					overflow = true
+					estimate.overflow = true
 				}
 				break pages
 			}
@@ -133,12 +147,12 @@ pages:
 			}
 			turn := tr.replayTurn(pair)
 			n := estimateMessageTokens(turn[:])
-			if total+n > budget {
-				overflow = true
+			if estimate.tokens+n > budget {
+				estimate.overflow = true
 				break pages
 			}
 			turns = append(turns, turn)
-			total += n
+			estimate.tokens += n
 		}
 		if len(page) < translationPageSize {
 			break
@@ -151,5 +165,5 @@ pages:
 	for _, turn := range turns {
 		history = append(history, turn[:]...)
 	}
-	return history, overflow, nil
+	return history, estimate, nil
 }

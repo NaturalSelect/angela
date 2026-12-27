@@ -56,12 +56,12 @@ func TestRestartTakesDefinitionsFromConfigAndModelFromTheSession(t *testing.T) {
 	coord.active.forget(sess.ID)
 	cfg := coord.cfg.Config()
 	reviewer := cfg.Agents[testReviewerAgent]
-	reviewer.Prompt = "You are new."
+	reviewer.Prompt = config.AgentPrompt{Action: config.PromptReplace, Content: "You are new."}
 	cfg.Agents[testReviewerAgent] = reviewer
 
 	restored, err := coord.activeAgentFor(t.Context(), sess.ID)
 	require.NoError(t, err)
-	require.Equal(t, "You are new.", restored.Agent.Prompt,
+	require.Equal(t, reviewer.Prompt, restored.Agent.Prompt,
 		"the definition must come from the config as it stands now")
 	require.Equal(t, "large-model", restored.Model.Model,
 		"the model must come from the session's own record")

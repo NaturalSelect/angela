@@ -259,6 +259,27 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		knownProviders = nil
 	}
 
+	// NOTE: Explicit Copilot providers can use OAuth without the catalog.
+	restoreCopilotOAuth := func(p *ProviderConfig) error {
+		if p.Disable || store.globalDataPath == "" {
+			return nil
+		}
+		token, err := store.loadTokenFromDisk(ScopeGlobal, p.ID)
+		if err != nil {
+			return fmt.Errorf("read Copilot credentials: %w", err)
+		}
+		if token == nil {
+			return nil
+		}
+		if err := c.setupCopilotOAuth(p, knownProviders, store.baseEnv); err != nil {
+			return err
+		}
+		p.OAuthToken = token
+		p.APIKey = token.AccessToken
+		p.APIKeyTemplate = ""
+		return nil
+	}
+
 	for _, p := range knownProviders {
 		knownProviderNames[string(p.ID)] = true
 		config, configExists := c.Providers.Get(string(p.ID))
@@ -341,18 +362,12 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			prepared.ExtraParams = make(map[string]string)
 		}
 
-		if p.ID == catwalk.InferenceProviderCopilot && !prepared.Disable && store.globalDataPath != "" {
-			token, err := store.loadTokenFromDisk(ScopeGlobal, prepared.ID)
-			if err != nil {
-				return fmt.Errorf("read Copilot credentials: %w", err)
+		if p.ID == catwalk.InferenceProviderCopilot {
+			if err := restoreCopilotOAuth(&prepared); err != nil {
+				return err
 			}
-			if token != nil {
-				prepared.OAuthToken = token
-				prepared.APIKey = token.AccessToken
-				prepared.APIKeyTemplate = ""
-				if err := c.setupCopilotOAuth(&prepared, knownProviders, store.baseEnv); err != nil {
-					return err
-				}
+			// NOTE: Login falls back to the catalog for absent providers.
+			if prepared.Disable || prepared.OAuthToken != nil {
 				c.Providers.Set(prepared.ID, prepared)
 				continue
 			}
@@ -537,6 +552,11 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			providerConfig.ExtraHeaders[k] = resolved
 		}
 
+		if id == string(catwalk.InferenceProviderCopilot) {
+			if err := restoreCopilotOAuth(&providerConfig); err != nil {
+				return err
+			}
+		}
 		c.Providers.Set(id, providerConfig)
 	}
 
@@ -1208,7 +1228,7 @@ func loadFromBytes(configs [][]byte) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	selections, err := mergeAgentModelLayers(stripped)
+	overrides, err := mergeAgentLayers(stripped)
 	if err != nil {
 		return nil, err
 	}
@@ -1229,10 +1249,9 @@ func loadFromBytes(configs [][]byte) (*Config, error) {
 		return nil, err
 	}
 	dropAgentsWithUnknownFields(&config, data)
-	for id, selection := range selections {
+	for id, override := range overrides {
 		if agent, ok := config.AgentConfigs[id]; ok {
-			agent.Model = selection
-			config.AgentConfigs[id] = agent
+			config.AgentConfigs[id] = mergeAgent(agent, override)
 		}
 	}
 	if err := applyAgentFields(&config, winners[agentsSection]); err != nil {
@@ -1254,12 +1273,12 @@ func jsonObjectFields(obj gjson.Result) iter.Seq2[string, gjson.Result] {
 	}
 }
 
-// NOTE: A deep merge can splice two mutually exclusive sources together.
-func mergeAgentModelLayers(layers [][]byte) (map[string]ModelSelection, error) {
-	selections := make(map[string]ModelSelection)
+// NOTE: A deep merge would mix model sources and lose earlier prompts.
+func mergeAgentLayers(layers [][]byte) (map[string]Agent, error) {
+	overrides := make(map[string]Agent)
 	for i, layer := range layers {
 		var agents map[string]json.RawMessage
-		var models map[string]ModelSelection
+		var entries map[string]Agent
 		for name, section := range jsonObjectFields(gjson.ParseBytes(layer)) {
 			if !strings.EqualFold(name, agentsSection) {
 				continue
@@ -1269,12 +1288,12 @@ func mergeAgentModelLayers(layers [][]byte) (map[string]ModelSelection, error) {
 			if err != nil {
 				return nil, fmt.Errorf("failed to isolate agents: %w", err)
 			}
-			if models == nil {
-				models = make(map[string]ModelSelection)
+			if entries == nil {
+				entries = make(map[string]Agent)
 			}
 			if section.Type == gjson.Null {
 				agents = nil
-				clear(models)
+				clear(entries)
 				continue
 			}
 			if !section.IsObject() {
@@ -1285,17 +1304,17 @@ func mergeAgentModelLayers(layers [][]byte) (map[string]ModelSelection, error) {
 			}
 			// NOTE: Repeated IDs replace entries within a layer, case intact.
 			for id, agent := range jsonObjectFields(section) {
-				agents[id], models[id], err = splitAgentModel(agent)
+				agents[id], entries[id], err = splitAgentOverrides(agent)
 				if err != nil {
-					return nil, fmt.Errorf("agent %q: invalid model: %w", id, err)
+					return nil, fmt.Errorf("agent %q: %w", id, err)
 				}
 			}
 		}
-		if models == nil {
+		if entries == nil {
 			continue
 		}
-		for id, model := range models {
-			selections[id] = selections[id].overlaidBy(model)
+		for id, entry := range entries {
+			overrides[id] = mergeAgent(overrides[id], entry)
 		}
 		// NOTE: The generic merge and permission lists use exact keys.
 		var err error
@@ -1304,34 +1323,44 @@ func mergeAgentModelLayers(layers [][]byte) (map[string]ModelSelection, error) {
 			return nil, fmt.Errorf("failed to restore agents: %w", err)
 		}
 	}
-	return selections, nil
+	return overrides, nil
 }
 
-func splitAgentModel(agent gjson.Result) (json.RawMessage, ModelSelection, error) {
+func splitAgentOverrides(agent gjson.Result) (json.RawMessage, Agent, error) {
 	doc := json.RawMessage(agent.Raw)
-	var selection ModelSelection
+	var override Agent
 	for field, raw := range jsonObjectFields(agent) {
-		if !strings.EqualFold(field, "model") {
-			continue
-		}
-		// NOTE: Reject even empty IDs before a closer layer can hide them.
-		for key := range jsonObjectFields(raw) {
-			if strings.EqualFold(key, "provider") || strings.EqualFold(key, "model") {
-				return nil, selection, errInlineAgentModel
+		switch {
+		case strings.EqualFold(field, "model"):
+			if err := decodeAgentModel(raw, &override.Model); err != nil {
+				return nil, override, fmt.Errorf("invalid model: %w", err)
 			}
-		}
-		decoder := json.NewDecoder(strings.NewReader(raw.Raw))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&selection); err != nil {
-			return nil, selection, err
+		case strings.EqualFold(field, "prompt"):
+			if err := json.Unmarshal([]byte(raw.Raw), &override.Prompt); err != nil {
+				return nil, override, fmt.Errorf("invalid prompt: %w", err)
+			}
+		default:
+			continue
 		}
 		var err error
 		doc, err = sjson.DeleteBytes(doc, field)
 		if err != nil {
-			return nil, selection, err
+			return nil, override, err
 		}
 	}
-	return doc, selection, nil
+	return doc, override, nil
+}
+
+func decodeAgentModel(raw gjson.Result, selection *ModelSelection) error {
+	// NOTE: Reject even empty IDs before a closer layer can hide them.
+	for key := range jsonObjectFields(raw) {
+		if strings.EqualFold(key, "provider") || strings.EqualFold(key, "model") {
+			return errInlineAgentModel
+		}
+	}
+	decoder := json.NewDecoder(strings.NewReader(raw.Raw))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(selection)
 }
 
 // dropAgentsWithUnknownFields discards agents carrying keys Angela

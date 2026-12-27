@@ -44,28 +44,40 @@ type TranslationBoundary struct {
 
 type TranslationSummary struct {
 	TranslationBoundary
-	ThroughID  string
-	Text       string
-	previousID string
+	ThroughID     string
+	Text          string
+	previousID    string
+	lastMessageID string
+	revision      int64
 }
 
 func (s TranslationSummary) StartID() string {
 	return cmp.Or(s.ThroughID, s.OwnerSummaryID)
 }
 
+// NOTE: Only an uncontested tail write preserves the history estimate.
+func (s TranslationSummary) FollowsWrite(previous TranslationSummary, messageID string) bool {
+	return s.lastMessageID == messageID && s.revision == previous.revision+1 &&
+		s.TranslationBoundary == previous.TranslationBoundary &&
+		s.ThroughID == previous.ThroughID && s.Text == previous.Text
+}
+
 func (s *service) GetTranslationSummary(ctx context.Context, boundary TranslationBoundary) (TranslationSummary, error) {
 	result := TranslationSummary{TranslationBoundary: boundary}
-	row, err := s.q.GetTranslationSummary(ctx, boundary.SessionID)
+	row, err := s.q.GetTranslationSummary(ctx, db.GetTranslationSummaryParams{
+		SessionID: boundary.SessionID, OwnerSummaryID: boundary.OwnerSummaryID,
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, nil
 	}
 	if err != nil {
 		return TranslationSummary{}, err
 	}
-	result.previousID = row.ThroughID
-	if row.OwnerSummaryID == boundary.OwnerSummaryID && row.ContextWindow == boundary.ContextWindow &&
-		row.WorkingLanguage == boundary.WorkingLanguage && row.CommunicationLanguage == boundary.CommunicationLanguage {
-		result.ThroughID, result.Text = row.ThroughID, row.Summary
+	result.previousID = row.ThroughID.String
+	result.revision, result.lastMessageID = row.Revision, row.LastMessageID
+	if row.ContextWindow.Int64 == boundary.ContextWindow && row.WorkingLanguage.String == boundary.WorkingLanguage &&
+		row.CommunicationLanguage.String == boundary.CommunicationLanguage {
+		result.ThroughID, result.Text = row.ThroughID.String, row.Summary.String
 	}
 	return result, nil
 }
@@ -75,7 +87,7 @@ func (s *service) AdvanceTranslationSummary(ctx context.Context, previous Transl
 	n, err := s.q.AdvanceTranslationSummary(ctx, db.AdvanceTranslationSummaryParams{
 		SessionID: previous.SessionID, OwnerSummaryID: previous.OwnerSummaryID,
 		WorkingLanguage: previous.WorkingLanguage, CommunicationLanguage: previous.CommunicationLanguage,
-		ContextWindow: previous.ContextWindow, PreviousID: previous.previousID,
+		ContextWindow: previous.ContextWindow, PreviousID: previous.previousID, Revision: previous.revision,
 		AfterID: previous.StartID(), PairCount: int64(pairCount), ThroughID: throughID, Summary: text,
 	})
 	return n != 0, err

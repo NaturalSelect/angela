@@ -708,6 +708,16 @@ model IDs into slots does not change saved session choices.
 > the `mcp` section above. Use `stdio` when the server runs on the same
 > machine as Angela, or `http`/`sse` when it runs on a remote machine.
 
+#### OAuth for HTTP and SSE servers
+
+With `"oauth": true`, Angela manages the `Authorization` header. Sign in from
+`/mcp` when the server shows **needs auth**. Angela can refresh a saved token
+in the background without opening a browser. If the server supplies only an
+access token, Angela can reuse it after a restart only if it has a known
+expiry time that has not passed. Without an expiry or a refresh token, the
+login works for the current connection, but you must sign in again after a
+restart or reconnect.
+
 #### Container servers
 
 A `container` server runs the MCP server in a container that Angela starts

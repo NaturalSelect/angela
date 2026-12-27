@@ -123,8 +123,8 @@ func TestAttach_WaitsForAnAttemptAlreadyInFlight(t *testing.T) {
 	// NOTE: This is the state the first of two back-to-back session
 	// requests leaves behind: connecting with the same config. The second
 	// must not restart it, and must still wait for it.
-	clients.states.Set(name, ClientInfo{Name: name, State: StateStarting, PendingConfig: &m})
-	settle := clients.trackAttempt(name)
+	_, attempt, err := clients.beginAttempt(t.Context(), store, name, m, nil)
+	require.NoError(t, err)
 
 	settled := clients.Attach(t.Context(), store, added)
 	requirePending(t, settled, "Attach must wait for the attempt that is already running")
@@ -132,7 +132,7 @@ func TestAttach_WaitsForAnAttemptAlreadyInFlight(t *testing.T) {
 	info, _ := clients.states.Get(name)
 	require.Equal(t, StateStarting, info.State, "the running attempt must not be restarted")
 
-	settle()
+	clients.settleAttempt(name, attempt)
 	requireSettled(t, settled)
 }
 
@@ -144,9 +144,9 @@ func TestAttach_StopsWaitingWhenItsContextEnds(t *testing.T) {
 	m := config.MCPConfig{Type: config.MCPStdio, Command: "angela-test-no-such-mcp-binary"}
 	store := config.NewTestStore(&config.Config{})
 	added := store.AddRuntimeMCP(map[string]config.MCPConfig{name: m})
-	clients.states.Set(name, ClientInfo{Name: name, State: StateStarting, PendingConfig: &m})
-	settle := clients.trackAttempt(name)
-	t.Cleanup(settle)
+	_, attempt, err := clients.beginAttempt(t.Context(), store, name, m, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { clients.settleAttempt(name, attempt) })
 
 	ctx, cancel := context.WithCancel(t.Context())
 	settled := clients.Attach(ctx, store, added)

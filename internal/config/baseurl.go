@@ -17,19 +17,31 @@ func (p ProviderConfig) resolveBaseURL(resolver VariableResolver) (string, error
 	// NOTE: Catalog variables are optional. Explicit templates are not.
 	if err == nil && p.BaseURL == "" && endpoint == "" {
 		switch p.Type {
-		case catwalk.TypeOpenAI, catwalk.TypeOpenAICompat, catwalk.TypeOpenRouter:
+		case catwalk.TypeOpenAI, catwalk.TypeOpenAICompat:
 			return "https://api.openai.com/v1", nil
 		case catwalk.TypeAnthropic:
 			return "https://api.anthropic.com", nil
 		case catwalk.TypeGoogle:
 			return "https://generativelanguage.googleapis.com", nil
 		}
-		return "", nil
+		return p.adapterBaseURL("")
 	}
 	if err != nil || strings.TrimSpace(NormalizeBaseURL(endpoint, p.Type)) == "" || p.localBaseURL != "" && !validProviderURL(endpoint) {
 		return "", fmt.Errorf("cannot resolve base_url for provider %s", p.ID)
 	}
-	return endpoint, nil
+	return p.adapterBaseURL(endpoint)
+}
+
+func (p ProviderConfig) adapterBaseURL(endpoint string) (string, error) {
+	if p.Type != catwalk.TypeOpenRouter {
+		return endpoint, nil
+	}
+	// NOTE: Fantasy's OpenRouter adapter always uses this endpoint.
+	const fixed = "https://openrouter.ai/api/v1"
+	if endpoint != "" && NormalizeBaseURL(endpoint, p.Type) != fixed {
+		return "", fmt.Errorf("provider %s does not support a custom base_url", p.ID)
+	}
+	return fixed, nil
 }
 
 // NOTE: An unset host in "$ENDPOINT/v1" leaves a nonempty path.
@@ -46,6 +58,10 @@ func (c *Config) bindProviderEndpoint(p *ProviderConfig, trust *dataFieldTrust, 
 	setup := c.providerSetup[p.ID]
 	resolver := providerFieldResolver(trust, shell, envOnly, p.ID, "base_url")
 	if setup.LocalEndpoint {
+		// NOTE: Cloud SDKs can authenticate with ambient credentials.
+		if p.Type == catwalk.TypeVertexAI || p.Type == catwalk.TypeBedrock && p.APIKey == "" {
+			return fmt.Errorf("cannot use cloud credentials with a local base_url for %s", p.ID)
+		}
 		if p.APIKey != "" && (!setup.LocalKey || !setup.HasKey) {
 			return fmt.Errorf("cannot use a global key with a local base_url for %s", p.ID)
 		}
@@ -67,7 +83,7 @@ func (c *Config) bindProviderEndpoint(p *ProviderConfig, trust *dataFieldTrust, 
 // NOTE: Only local templates follow live environment changes between builds.
 func (p ProviderConfig) ResolveBaseURL() (string, error) {
 	if p.localBaseURL == "" || p.OAuthToken != nil {
-		return p.BaseURL, nil
+		return p.adapterBaseURL(p.BaseURL)
 	}
 	p.BaseURL = p.localBaseURL
 	if p.localBaseURLShell {
@@ -108,7 +124,7 @@ func NormalizeBaseURL(baseURL string, providerType catwalk.Type) string {
 // version segment.
 func isOpenAIStyle(providerType catwalk.Type) bool {
 	switch providerType {
-	case catwalk.TypeOpenAI, catwalk.TypeOpenAICompat, catwalk.TypeOpenRouter:
+	case catwalk.TypeOpenAI, catwalk.TypeOpenAICompat, catwalk.TypeOpenRouter, catwalk.TypeVercel:
 		return true
 	default:
 		return discover.IsKnownCustomProvider(string(providerType))

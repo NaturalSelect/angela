@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -62,6 +63,7 @@ type APIKeyInput struct {
 	provider    catwalk.Provider
 	setup       *config.Config
 	verified    *config.APIKeyUpdate
+	saveFailed  bool
 	endpointErr error
 	onSuccess   Action
 
@@ -196,6 +198,10 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 		}
 		if msg.err != nil {
 			m.state = msg.previous
+			m.saveFailed = true
+			if errors.Is(msg.err, config.ErrProviderVerificationRequired) || m.setup != m.com.Config() {
+				m.resetVerification()
+			}
 			return ActionCmd{util.ReportError(msg.err)}
 		}
 		return m.onSuccess
@@ -204,6 +210,7 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 		switch m.state {
 		case APIKeyInputStateVerifying:
 			m.endpointErr = nil
+			m.saveFailed = false
 			m.verified = nil
 			cmd := tea.Batch(m.spinner.Tick, credentialCommand(m, m.verifyAPIKey()))
 			return ActionCmd{cmd}
@@ -222,12 +229,10 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 		case m.state == APIKeyInputStateVerifying || m.state == APIKeyInputStateSaving:
 			return nil
 		case key.Matches(msg, m.keyMap.Close):
-			switch m.state {
-			case APIKeyInputStateVerified:
+			if m.state == APIKeyInputStateVerified && !m.saveFailed {
 				return m.saveKeyAndContinue()
-			default:
-				return ActionClose{}
 			}
+			return ActionClose{}
 		case m.state == APIKeyInputStateError && key.Matches(msg, m.keyMap.SaveAnyway):
 			return m.saveKeyAndContinue()
 		case key.Matches(msg, m.keyMap.Submit):
@@ -505,8 +510,15 @@ func (m *APIKeyInput) checkEndpoint() error {
 	return nil
 }
 
+func (m *APIKeyInput) resetVerification() {
+	m.state = APIKeyInputStateInitial
+	m.verified = nil
+	m.setup = m.com.Config()
+}
+
 func (m *APIKeyInput) saveKeyAndContinue() Action {
 	if err := m.checkEndpoint(); err != nil {
+		m.resetVerification()
 		return ActionCmd{util.ReportError(err)}
 	}
 	store, id := m.store, string(m.provider.ID)

@@ -50,11 +50,9 @@ func liveSessionWithCapabilities(t *testing.T, toolName, promptName, resourceURI
 	return liveSessionIntercept(t, toolName, promptName, resourceURI, nil)
 }
 
-// liveSessionIntercept is liveSessionWithCapabilities with a server-side
-// hook. The before func runs for every incoming request and may block it, or
-// fail it by returning an error. Tests use it to hold a call in flight while
-// a teardown lands.
-func liveSessionIntercept(t *testing.T, toolName, promptName, resourceURI string, before func(ctx context.Context, method string) error) *ClientSession {
+// NOTE: The server hook can block or reject a request. Sending middleware
+// can delay the reply on the client even after the caller cancels.
+func liveSessionIntercept(t *testing.T, toolName, promptName, resourceURI string, before func(ctx context.Context, method string) error, sending ...mcp.Middleware) *ClientSession {
 	t.Helper()
 
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
@@ -94,6 +92,7 @@ func liveSessionIntercept(t *testing.T, toolName, promptName, resourceURI string
 
 	ctx, cancel := context.WithCancel(context.Background())
 	client := mcp.NewClient(&mcp.Implementation{Name: "angela-test"}, nil)
+	client.AddSendingMiddleware(sending...)
 	clientSession, err := client.Connect(ctx, clientTransport, nil)
 	require.NoError(t, err)
 

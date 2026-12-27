@@ -128,6 +128,7 @@ type ConfigStore struct {
 	workingDir         string
 	debug              bool // Debug flag passed to Load, reapplied on reload.
 	baseEnv            envSnapshot
+	appliedEnv         map[string]string
 	resolver           VariableResolver
 	envOnlyResolver    VariableResolver // env-var-only fallback for untrusted provider/MCP data fields; see dataFieldTrust
 	dataTrust          *dataFieldTrust
@@ -686,12 +687,8 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 
 func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *providerKeyChange) error {
 	var dataDir string
-	var previousEnv map[string]string
-	if cur := s.Config(); cur != nil {
-		previousEnv = cur.Env
-		if cur.Options != nil {
-			dataDir = cur.Options.DataDirectory
-		}
+	if cur := s.Config(); cur != nil && cur.Options != nil {
+		dataDir = cur.Options.DataDirectory
 	}
 	loaded, err := loadConfigLayers(ctx, s.workingDir, dataDir, s.globalDataPath, s.debug, s.baseEnv, edits)
 	if err != nil {
@@ -735,7 +732,7 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 			}
 		}
 	}
-	candidate, updates := cfg.stageEnv(s.baseEnv, previousEnv, loaded.globalEnv)
+	candidate, updates := cfg.stageEnv(s.baseEnv, s.appliedEnv, loaded.globalEnv)
 	if err := cfg.configureProviders(ctx, s, candidate, NewShellVariableResolver(candidate), providers, withDataTrust(dataTrust), withProviderKeyChange(key)); err != nil {
 		return fmt.Errorf("failed to configure providers during reload: %w", err)
 	}
@@ -785,7 +782,7 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 		}
 		defer unlock()
 	}
-	applyEnv(updates)
+	s.applyEnv(cfg, updates)
 	s.setConfig(cfg)
 	s.loadedPaths = loaded.loadedPaths
 	liveEnv := env.New()

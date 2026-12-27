@@ -58,9 +58,8 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 	if cfg.Providers != nil {
 		for id, p := range cfg.Providers.Seq2() {
 			cfg.providerSetup[id] = ProviderSetup{
-				BaseURL:  p.BaseURL,
-				HasKey:   p.APIKey != "",
-				Reserved: p.Disable || p.BaseURL != "" || len(p.ExtraHeaders) > 0,
+				BaseURL: p.BaseURL,
+				HasKey:  p.APIKey != "",
 			}
 		}
 	}
@@ -80,13 +79,14 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 
 		for id, p := range probe.Providers {
 			setup := cfg.providerSetup[id]
+			setup.Reserved = setup.Reserved || providerNameReserved(layer, id)
 			if path == systemConfigPath && p.BaseURL != nil {
 				setup.systemURL = *p.BaseURL
 			}
 			if !trusted {
 				setup.LocalEndpoint = setup.LocalEndpoint || p.BaseURL != nil
 				setup.LocalKey = setup.LocalKey || p.APIKey != nil
-				setup.Reserved = setup.Reserved || setup.LocalEndpoint || setup.LocalKey
+				setup.Reserved = setup.Reserved || setup.LocalKey
 			}
 			cfg.providerSetup[id] = setup
 		}

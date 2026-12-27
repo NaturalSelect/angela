@@ -244,7 +244,7 @@ func TestBuildBedrockProviderUsesConfiguredRegion(t *testing.T) {
 	t.Parallel()
 
 	coord := newModelPrefTestCoordinator(t, nil)
-	provider, err := coord.models().buildBedrockProvider("", map[string]string{"X-Test": "1"}, string(catwalk.InferenceProviderBedrockEurope))
+	provider, err := coord.models().buildBedrockProvider("", "", map[string]string{"X-Test": "1"}, string(catwalk.InferenceProviderBedrockEurope))
 	require.NoError(t, err)
 	require.NotNil(t, provider)
 }

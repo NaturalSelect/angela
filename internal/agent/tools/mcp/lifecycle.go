@@ -14,7 +14,8 @@ import (
 type reinitAction int
 
 const (
-	reinitDisable reinitAction = iota + 1
+	reinitDetach reinitAction = iota
+	reinitDisable
 	reinitRemove
 	reinitStart
 )
@@ -143,8 +144,7 @@ func (clients *ClientSet) RunningWithDifferentConfig(name string, m config.MCPCo
 // sessions it starts, so it must outlive the request that asked for them.
 func (clients *ClientSet) Attach(ctx context.Context, cfg *config.ConfigStore, names []string) <-chan struct{} {
 	clients.attachMu.Lock()
-	current := cfg.Config().MCP
-	running := clients.states.Copy()
+	current, running := clients.reconcileSnapshot(cfg)
 	wanted := make(config.MCPs, len(names))
 	runningWanted := make(map[string]ClientInfo, len(names))
 	for _, name := range names {
@@ -159,7 +159,7 @@ func (clients *ClientSet) Attach(ctx context.Context, cfg *config.ConfigStore, n
 	for name, action := range reconcile(wanted, runningWanted) {
 		switch action {
 		case reinitDisable:
-			clients.DisableSingle(cfg, name)
+			clients.stopServer(name, cfg, reinitDisable)
 		case reinitStart:
 			m := wanted[name]
 			slog.Info("Connecting MCP server", "name", name)
@@ -188,18 +188,26 @@ func (clients *ClientSet) Attach(ctx context.Context, cfg *config.ConfigStore, n
 	return settled
 }
 
+// NOTE: A removal must see StateStarting if an attempt has already
+// checked the old config, even if the server has never connected.
+func (clients *ClientSet) reconcileSnapshot(cfg *config.ConfigStore) (config.MCPs, map[string]ClientInfo) {
+	clients.attemptsMu.Lock()
+	defer clients.attemptsMu.Unlock()
+	return cfg.Config().MCP, clients.states.Copy()
+}
+
 // reconcileOnce applies one reconciliation pass against the current config.
 func (clients *ClientSet) reconcileOnce(ctx context.Context, cfg *config.ConfigStore) {
-	current := cfg.Config().MCP
-	actions := reconcile(current, clients.states.Copy())
+	current, running := clients.reconcileSnapshot(cfg)
+	actions := reconcile(current, running)
 	for name, action := range actions {
 		switch action {
 		case reinitRemove:
 			slog.Info("Removing MCP server no longer in config", "name", name)
-			clients.removeServer(name)
+			clients.stopServer(name, cfg, reinitRemove)
 		case reinitDisable:
 			slog.Info("Disabling MCP server", "name", name)
-			clients.DisableSingle(cfg, name)
+			clients.stopServer(name, cfg, reinitDisable)
 		case reinitStart:
 			m := current[name]
 			if _, exists := clients.states.Get(name); exists {
@@ -220,8 +228,7 @@ func (clients *ClientSet) reconcileOnce(ctx context.Context, cfg *config.ConfigS
 // to 0, and a stale in-flight attempt that captured 0 would then pass the
 // currentGen check and resurrect the removed server.
 func (clients *ClientSet) removeServer(name string) {
-	gen := clients.teardown(name)
-	clients.commitIfCurrent(name, gen, func() { clients.states.Del(name) })
+	clients.stopServer(name, nil, reinitRemove)
 }
 
 // ConfigEqual reports whether two MCPConfig values are equal, ignoring

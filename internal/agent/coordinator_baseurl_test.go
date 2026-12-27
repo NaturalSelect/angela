@@ -1,14 +1,18 @@
 package agent
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
-	"github.com/NaturalSelect/angela/internal/config"
+	"charm.land/fantasy/providers/openrouter"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/config"
 )
 
 // generateWithCapturedPath drives providerCfg all the way through
@@ -42,6 +46,72 @@ func generateWithCapturedPath(t *testing.T, coord *coordinator, providerCfg conf
 		Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")},
 	})
 	return gotPath
+}
+
+type providerRequests []string
+
+func (r *providerRequests) RoundTrip(req *http.Request) (*http.Response, error) {
+	*r = append(*r, req.URL.String())
+	status := http.StatusOK
+	if req.Method == http.MethodPost {
+		status = http.StatusBadRequest
+	}
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{}`)),
+		Request:    req,
+	}, nil
+}
+
+func TestProviderRejectsIgnoredEndpoints(t *testing.T) {
+	t.Parallel()
+	factory := newModelPrefTestCoordinator(t, nil).models()
+	model := config.ProviderModel{Model: catwalk.Model{ID: "claude-test"}}
+	for _, typ := range []catwalk.Type{catwalk.TypeOpenRouter, catwalk.TypeVertexAI} {
+		cfg := config.ProviderConfig{ID: "test", Type: typ, BaseURL: "https://relay.invalid"}
+		_, err := factory.buildProvider(cfg, model, false, false)
+		require.ErrorContains(t, err, "base_url")
+	}
+}
+
+func TestProviderRequestsUseVerifiedEndpoint(t *testing.T) {
+	coord := newModelPrefTestCoordinator(t, nil)
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	const relay = "https://relay.invalid/prefix"
+	for _, tc := range []struct {
+		typ                             catwalk.Type
+		key, override, probe, inference string
+	}{
+		{catwalk.TypeOpenRouter, "fixture", openrouter.DefaultURL + "/responses", openrouter.DefaultURL + "/credits", openrouter.DefaultURL + "/chat/completions"},
+		{catwalk.TypeOpenAICompat, "fixture", relay + "/responses", relay + "/models", relay + "/chat/completions"},
+		{catwalk.TypeVercel, "vck_fixture", relay + "/chat/completions", "", relay + "/chat/completions"},
+		{catwalk.TypeBedrock, "ABSKfixture", relay, "", relay + "/model/test-model/invoke"},
+	} {
+		t.Run(string(tc.typ), func(t *testing.T) {
+			var requests providerRequests
+			http.DefaultTransport = &requests
+			catalog := catwalk.Provider{ID: catwalk.InferenceProvider(tc.typ), Type: tc.typ}
+			dest, err := coord.cfg.Config().GlobalProviderDestination(catalog, tc.override)
+			require.NoError(t, err)
+			require.NoError(t, dest.TestKey(tc.key, config.IdentityResolver()))
+			if tc.probe != "" {
+				require.Equal(t, providerRequests{tc.probe}, requests)
+			} else {
+				require.Empty(t, requests)
+			}
+			requests = nil
+			cfg := config.ProviderConfig{ID: dest.ID, Type: dest.Type, BaseURL: dest.BaseURL, APIKey: tc.key}
+			model := config.ProviderModel{Model: catwalk.Model{ID: "test-model"}}
+			provider, err := coord.models().buildProvider(cfg, model, false, false)
+			require.NoError(t, err)
+			lm, err := provider.LanguageModel(t.Context(), model.ID)
+			require.NoError(t, err)
+			_, _ = lm.Generate(t.Context(), fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")}})
+			require.Equal(t, providerRequests{tc.inference}, requests)
+		})
+	}
 }
 
 // TestBuildAnthropicProviderNormalizesUserSuppliedV1 pins the exact bug

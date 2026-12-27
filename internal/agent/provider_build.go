@@ -315,7 +315,7 @@ func (f modelFactory) buildOpenaiProvider(baseURL, apiKey string, headers map[st
 	return openai.New(opts...)
 }
 
-func (f modelFactory) buildOpenrouterProvider(_, apiKey string, headers map[string]string) (fantasy.Provider, error) {
+func (f modelFactory) buildOpenrouterProvider(apiKey string, headers map[string]string) (fantasy.Provider, error) {
 	opts := []openrouter.Option{
 		openrouter.WithAPIKey(apiKey),
 	}
@@ -326,9 +326,12 @@ func (f modelFactory) buildOpenrouterProvider(_, apiKey string, headers map[stri
 	return openrouter.New(opts...)
 }
 
-func (f modelFactory) buildVercelProvider(_, apiKey string, headers map[string]string) (fantasy.Provider, error) {
+func (f modelFactory) buildVercelProvider(baseURL, apiKey string, headers map[string]string) (fantasy.Provider, error) {
 	opts := []vercel.Option{
 		vercel.WithAPIKey(apiKey),
+	}
+	if baseURL != "" {
+		opts = append(opts, vercel.WithBaseURL(config.NormalizeBaseURL(baseURL, catwalk.TypeVercel)))
 	}
 	opts = append(opts, vercel.WithHTTPClient(f.providerHTTPClient()))
 	if len(headers) > 0 {
@@ -408,9 +411,12 @@ func (f modelFactory) buildAzureProvider(baseURL, apiKey string, headers map[str
 	return azure.New(opts...)
 }
 
-func (f modelFactory) buildBedrockProvider(apiKey string, headers map[string]string, providerID string) (fantasy.Provider, error) {
+func (f modelFactory) buildBedrockProvider(baseURL, apiKey string, headers map[string]string, providerID string) (fantasy.Provider, error) {
 	var opts []bedrock.Option
 	opts = append(opts, bedrock.WithHTTPClient(f.providerHTTPClient()))
+	if baseURL != "" {
+		opts = append(opts, bedrock.WithBaseURL(baseURL))
+	}
 	if len(headers) > 0 {
 		opts = append(opts, bedrock.WithHeaders(headers))
 	}
@@ -452,9 +458,11 @@ func (f modelFactory) buildGoogleProvider(baseURL, apiKey string, headers map[st
 	return google.New(opts...)
 }
 
-func (f modelFactory) buildGoogleVertexProvider(headers map[string]string, options map[string]string, compression *config.RequestCompression) (fantasy.Provider, error) {
-	opts := []google.Option{}
-	opts = append(opts, google.WithHTTPClient(f.providerHTTPClient()))
+func (f modelFactory) buildGoogleVertexProvider(baseURL string, headers map[string]string, options map[string]string, compression *config.RequestCompression) (fantasy.Provider, error) {
+	opts := []google.Option{
+		google.WithBaseURL(baseURL),
+		google.WithHTTPClient(f.providerHTTPClient()),
+	}
 	if len(headers) > 0 {
 		opts = append(opts, google.WithHeaders(headers))
 	}
@@ -576,17 +584,24 @@ func (f modelFactory) buildResolvedProvider(in providerBuildInputs) (fantasy.Pro
 	case anthropic.Name:
 		return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, compression, in.Continuation)
 	case openrouter.Name:
-		return f.buildOpenrouterProvider(baseURL, apiKey, headers)
+		return f.buildOpenrouterProvider(apiKey, headers)
 	case vercel.Name:
 		return f.buildVercelProvider(baseURL, apiKey, headers)
 	case azure.Name:
 		return f.buildAzureProvider(baseURL, apiKey, headers, providerCfg.ExtraParams)
 	case bedrock.Name:
-		return f.buildBedrockProvider(apiKey, headers, providerCfg.ID)
+		if baseURL != "" && providerCfg.APIKey != "" && apiKey == "" {
+			return nil, fmt.Errorf("cannot resolve the Bedrock API key for %s", providerCfg.ID)
+		}
+		return f.buildBedrockProvider(baseURL, apiKey, headers, providerCfg.ID)
 	case google.Name:
 		return f.buildGoogleProvider(baseURL, apiKey, headers, compression)
-	case "google-vertex":
-		return f.buildGoogleVertexProvider(headers, providerCfg.ExtraParams, compression)
+	case catwalk.TypeVertexAI:
+		// NOTE: Fantasy delegates Claude to a separate client without the URL.
+		if baseURL != "" && (strings.Contains(in.ModelID, "anthropic") || strings.Contains(in.ModelID, "claude")) {
+			return nil, fmt.Errorf("cannot use a custom Vertex AI base_url for %s", in.ModelID)
+		}
+		return f.buildGoogleVertexProvider(baseURL, headers, providerCfg.ExtraParams, compression)
 	default:
 		if !isOpenAICompatProvider(providerCfg.Type) {
 			return nil, fmt.Errorf("provider type not supported: %q", providerCfg.Type)

@@ -124,6 +124,11 @@ func TestReloadFromDisk_RemovedFunnelEnv(t *testing.T) {
 	require.Equal(t, startupDir, config.GlobalDataDir())
 	require.Equal(t, "startup:unset", os.Getenv("FUNNEL_TEST_COPY"))
 	require.Equal(t, "trusted", os.Getenv("TS_CLIENT_ID"))
+
+	t.Setenv("TS_AUTHKEY", "runtime")
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.Equal(t, "runtime", os.Getenv("TS_AUTHKEY"))
+	require.Equal(t, "runtime:unset", os.Getenv("FUNNEL_TEST_COPY"))
 }
 
 func TestReloadFromDisk_UnresolvableFunnelEnv(t *testing.T) {

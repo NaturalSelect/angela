@@ -643,6 +643,9 @@ an earlier config file. Multiple appends apply in configuration order.
 Use `"action": "replace"` to discard the earlier prompt. A string is shorthand
 for `{ "action": "replace", "content": "..." }`. Both forms support Go templates.
 
+An empty replacement, including `"prompt": ""`, clears earlier JSON overrides
+and restores the Markdown or built-in prompt. An empty append does nothing.
+
 Setting `"disabled": true` suppresses an agent wherever it was defined —
 including the built-in defaults and markdown files — rather than only
 overriding one defined in a lower layer. Setting it on `coder` is ignored: the

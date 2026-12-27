@@ -45,6 +45,69 @@ func TestGlobalProviderDestinationRejectsHostlessURL(t *testing.T) {
 	}
 }
 
+func TestOpenRouterRejectsUnsupportedEndpointBeforeSave(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	p := catwalk.Provider{ID: catwalk.InferenceProviderOpenRouter, Type: catwalk.TypeOpenRouter}
+	providerOnce.Do(func() { providerList = []catwalk.Provider{p} })
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	defaultDest, err := store.Config().GlobalProviderDestination(p, "")
+	require.NoError(t, err)
+	require.Equal(t, "https://openrouter.ai/api/v1", defaultDest.BaseURL)
+	const override = "https://relay.invalid/v1"
+	_, err = store.Config().GlobalProviderDestination(p, override)
+	require.ErrorContains(t, err, "does not support a custom base_url")
+	update := APIKeyUpdate{Key: "fixture", BaseURL: new(override)}
+	require.ErrorContains(t, store.SetProviderAPIKey(ScopeGlobal, "openrouter", update), "does not support a custom base_url")
+	require.NoFileExists(t, GlobalConfig())
+	require.Zero(t, store.AuthGeneration("openrouter"))
+}
+
+func TestCloudProvidersRejectLocalEndpointWithImplicitCredentials(t *testing.T) {
+	t.Parallel()
+	for _, typ := range []catwalk.Type{catwalk.TypeBedrock, catwalk.TypeVertexAI} {
+		p := ProviderConfig{ID: "cloud", Type: typ, BaseURL: "https://project.invalid"}
+		cfg := Config{providerSetup: map[string]ProviderSetup{p.ID: {LocalEndpoint: true}}}
+		err := cfg.bindProviderEndpoint(&p, nil, IdentityResolver(), IdentityResolver())
+		require.ErrorContains(t, err, "local base_url")
+	}
+}
+
+func TestCreateCustomProviderDiscoversAtProbedURL(t *testing.T) {
+	for _, suffix := range []string{"/chat/completions", "/responses"} {
+		t.Run(suffix, func(t *testing.T) {
+			project, workspace := isolateConfigStack(t)
+			paths := make(chan string, 2)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				paths <- r.URL.Path
+				if r.URL.Path != "/v1/models" {
+					http.NotFound(w, r)
+					return
+				}
+				fmt.Fprint(w, `{"data":[{"id":"discovered"}]}`)
+			}))
+			defer server.Close()
+			t.Setenv("TEST_GATEWAY", server.URL)
+			store, err := Load(project, workspace, false)
+			require.NoError(t, err)
+			template := "$TEST_GATEWAY/v1" + suffix
+			p := catwalk.Provider{ID: "gateway", Type: catwalk.TypeOpenAICompat}
+			dest, err := store.Config().GlobalProviderDestination(p, template)
+			require.NoError(t, err)
+			require.NoError(t, dest.TestKey("fixture", IdentityResolver()))
+			saved, err := store.CreateCustomProvider(CustomProviderUpdate{
+				Name: "Gateway", BaseURL: template, Key: "fixture", Destination: *dest,
+			})
+			require.NoError(t, err)
+			require.Len(t, paths, 2)
+			require.Equal(t, "/v1/models", <-paths)
+			require.Equal(t, "/v1/models", <-paths)
+			require.Equal(t, "discovered", saved.Models[0].ID)
+			require.Equal(t, template, store.Config().ProviderSetup("gateway").BaseURL)
+		})
+	}
+}
+
 func TestCreateCustomProviderRejectsNewCollision(t *testing.T) {
 	project, workspace := isolateConfigStack(t)
 	store, err := Load(project, workspace, false)

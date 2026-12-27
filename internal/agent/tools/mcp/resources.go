@@ -31,7 +31,7 @@ func (clients *ClientSet) ListResources(ctx context.Context, cfg *config.ConfigS
 
 	resources, err := getResources(ctx, session)
 	if err != nil {
-		return nil, err
+		return nil, clients.operationError(ctx, name, gen, session, err)
 	}
 
 	clients.commitSession(name, gen, session, func() {
@@ -45,13 +45,14 @@ func (clients *ClientSet) ListResources(ctx context.Context, cfg *config.ConfigS
 
 // ReadResource reads the contents of a resource from an MCP server.
 func (clients *ClientSet) ReadResource(ctx context.Context, cfg *config.ConfigStore, name, uri string) ([]*ResourceContents, error) {
+	gen := clients.currentGen(name)
 	session, err := clients.getOrRenewClient(ctx, cfg, name)
 	if err != nil {
 		return nil, err
 	}
 	result, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
 	if err != nil {
-		return nil, session.safeError("resources/read", err)
+		return nil, clients.operationError(ctx, name, gen, session, session.safeError("resources/read", err))
 	}
 	return result.Contents, nil
 }
@@ -68,7 +69,7 @@ func (clients *ClientSet) RefreshResources(ctx context.Context, name string) {
 
 	resources, err := getResources(ctx, session)
 	if err != nil {
-		clients.refreshFailed(ctx, name, gen, session, err)
+		clients.sessionFailed(ctx, name, gen, session, err)
 		return
 	}
 

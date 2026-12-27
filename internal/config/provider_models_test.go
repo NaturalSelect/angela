@@ -100,6 +100,34 @@ func TestUpsertProviderModel_LeavesTheCatalogOutOfTheConfigFile(t *testing.T) {
 		"only the registered model belongs in the config file")
 }
 
+func TestUpsertProviderModel_RejectsAmbiguousFields(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		field, entry string
+	}{
+		{"id", `{"id":"one","ID":"two"}`},
+		{"max_tokens", `{"id":"other","max_tokens":1,"MAX_TOKENS":2}`},
+		{"think", `{"id":"other","think":true,"th\u0069nk":false}`},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			t.Parallel()
+			store := newUpsertStore(t, "acme")
+			private := privateConfigPath(store.globalDataPath)
+			original := `{"providers":{"acme":{"models":[{"id":"target"},` + tc.entry + `]}}}`
+			require.NoError(t, os.WriteFile(private, []byte(original), 0o600))
+
+			err := store.UpsertProviderModel(ScopeGlobal, "acme", ProviderModel{Model: catwalk.Model{ID: "target", Name: "new"}})
+			require.ErrorContains(t, err, "ambiguous")
+			require.ErrorContains(t, err, "providers.acme.models.1."+tc.field)
+			require.ErrorContains(t, err, private)
+			got, err := os.ReadFile(private)
+			require.NoError(t, err)
+			require.Equal(t, original, string(got))
+			require.NoFileExists(t, store.globalDataPath)
+		})
+	}
+}
+
 func TestUpsertProviderModel_RejectsEmptyIdentifiers(t *testing.T) {
 	t.Parallel()
 

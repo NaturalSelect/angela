@@ -229,6 +229,10 @@ type credentialResult struct {
 	msg    tea.Msg
 }
 
+func waitForCredentialSpinner(start time.Time) {
+	time.Sleep(750*time.Millisecond - time.Since(start))
+}
+
 func credentialCommand(target Dialog, cmd tea.Cmd) tea.Cmd {
 	return func() tea.Msg { return credentialResult{target, cmd()} }
 }

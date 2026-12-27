@@ -18,6 +18,7 @@ func (clients *ClientSet) Prompts() iter.Seq2[string, []*Prompt] {
 
 // GetPromptMessages retrieves the content of an MCP prompt with the given arguments.
 func (clients *ClientSet) GetPromptMessages(ctx context.Context, cfg *config.ConfigStore, clientName, promptName string, args map[string]string) ([]string, error) {
+	gen := clients.currentGen(clientName)
 	c, err := clients.getOrRenewClient(ctx, cfg, clientName)
 	if err != nil {
 		return nil, err
@@ -27,7 +28,7 @@ func (clients *ClientSet) GetPromptMessages(ctx context.Context, cfg *config.Con
 		Arguments: args,
 	})
 	if err != nil {
-		return nil, c.safeError("prompts/get", err)
+		return nil, clients.operationError(ctx, clientName, gen, c, c.safeError("prompts/get", err))
 	}
 
 	var messages []string
@@ -54,7 +55,7 @@ func (clients *ClientSet) RefreshPrompts(ctx context.Context, name string) {
 
 	prompts, err := getPrompts(ctx, session)
 	if err != nil {
-		clients.refreshFailed(ctx, name, gen, session, err)
+		clients.sessionFailed(ctx, name, gen, session, err)
 		return
 	}
 

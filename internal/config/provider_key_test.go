@@ -1,0 +1,129 @@
+package config
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"charm.land/catwalk/pkg/catwalk"
+	"github.com/stretchr/testify/require"
+)
+
+type unexpectedProbe struct{ calls int }
+
+func (p *unexpectedProbe) RoundTrip(*http.Request) (*http.Response, error) {
+	p.calls++
+	return nil, fmt.Errorf("unexpected request")
+}
+
+func TestConnectionRejectsUnresolvedOverride(t *testing.T) {
+	transport := &unexpectedProbe{}
+	previous := http.DefaultTransport
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	resolver := NewShellVariableResolver(envSnapshot{"EMPTY_ENDPOINT": ""})
+	for _, typ := range []catwalk.Type{catwalk.TypeOpenAI, catwalk.TypeOpenAICompat, catwalk.TypeOpenRouter, catwalk.TypeGoogle, catwalk.TypeAnthropic} {
+		for _, template := range []string{"$EMPTY_ENDPOINT", "${EMPTY_ENDPOINT:?required}", "$(false)"} {
+			p := ProviderConfig{ID: "test", Type: typ, BaseURL: template, APIKey: "fixture"}
+			require.ErrorContains(t, p.TestConnection(resolver), "base_url")
+		}
+	}
+	require.Zero(t, transport.calls)
+}
+
+func TestGlobalKeyRejectsChangedSetupBeforeWriting(t *testing.T) {
+	for _, tc := range []struct {
+		name, layer, contents, want string
+	}{
+		{"new project endpoint", "project", `{"providers":{"copilot":{"base_url":"https://project.invalid"}}}`, "project or workspace"},
+		{"new workspace endpoint", "workspace", `{"providers":{"copilot":{"BASE_URL":"https://workspace.invalid"}}}`, "project or workspace"},
+		{"shadowed key", "project", `{"providers":{"copilot":{"api_key":"$UNSET_PROJECT_KEY"}}}`, "project or workspace"},
+		{"empty key", "workspace", `{"providers":{"copilot":{"API_KEY":""}}}`, "project or workspace"},
+		{"global endpoint", "global", `{"providers":{"copilot":{"base_url":"https://changed.invalid"}}}`, "endpoint"},
+		{"global environment", "global", `{"env":{"REVIEW_ENDPOINT":"https://changed.invalid"},"providers":{"copilot":{"base_url":"$REVIEW_ENDPOINT"}}}`, "endpoint"},
+		{"disabled provider", "project", `{"providers":{"copilot":{"disable":true}}}`, "submitted key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, workspace := isolateCopilotStack(t)
+			store, err := Load(project, workspace, false)
+			require.NoError(t, err)
+			before := store.Config()
+			destination, err := before.GlobalProviderDestination(store.KnownProviders()[0], "")
+			require.NoError(t, err)
+			path := map[string]string{
+				"project":   filepath.Join(project, "angela.json"),
+				"workspace": filepath.Join(workspace, "angela.json"),
+				"global":    GlobalConfig(),
+			}[tc.layer]
+			require.NoError(t, os.WriteFile(path, []byte(tc.contents), 0o600))
+			err = store.SetProviderAPIKey(ScopeGlobal, "copilot", APIKeyUpdate{Key: "fixture", Destination: destination})
+			require.ErrorContains(t, err, tc.want)
+			require.Same(t, before, store.Config())
+			require.Zero(t, store.AuthGeneration("copilot"))
+			if tc.layer != "global" {
+				require.NoFileExists(t, GlobalConfig())
+			}
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, tc.contents, string(got))
+		})
+	}
+}
+
+func TestGlobalKeyRequiresEffectiveCredential(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	t.Setenv("EMPTY_CUSTOM_KEY", "")
+	original := `{"providers":{"custom":{"base_url":"https://custom.invalid","models":[{"id":"manual"}]}}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(original), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	require.ErrorContains(t, store.SetProviderAPIKey(ScopeGlobal, "custom", "$EMPTY_CUSTOM_KEY"), "submitted key")
+	require.Zero(t, store.AuthGeneration("custom"))
+	got, err := os.ReadFile(GlobalConfig())
+	require.NoError(t, err)
+	require.Equal(t, original, string(got))
+}
+
+func TestGlobalKeyCannotClearSystemEndpoint(t *testing.T) {
+	t.Parallel()
+	if systemConfigPath == "" {
+		t.Skip("no system config on this platform")
+	}
+	layers := [][]byte{[]byte(`{"providers":{"openai":{"base_url":"https://system.invalid"}}}`)}
+	cfg, err := loadFromBytes(layers)
+	require.NoError(t, err)
+	ConfigStack{}.applyGlobalOnly(cfg, []string{systemConfigPath}, layers)
+	change := providerKeyChange{scope: ScopeGlobal, id: "openai", APIKeyUpdate: APIKeyUpdate{BaseURL: new("")}}
+	require.ErrorContains(t, change.checkSetup(cfg), "system base_url")
+}
+
+func TestGlobalKeyUsesTrustedEnvironmentAcrossReloads(t *testing.T) {
+	project, workspace := isolateCopilotStack(t)
+	t.Setenv("REVIEW_SOURCE", "https://trusted.example.test")
+	t.Setenv("REVIEW_ENDPOINT", "")
+	global := `{"env":{"REVIEW_ENDPOINT":"$REVIEW_SOURCE/v1"},"providers":{"copilot":{"base_url":"$REVIEW_ENDPOINT"}}}`
+	local := `{"env":{"REVIEW_SOURCE":"https://other.invalid","REVIEW_ENDPOINT":"https://project.invalid"}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
+	path := filepath.Join(project, "angela.json")
+	require.NoError(t, os.WriteFile(path, []byte(local), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	require.Equal(t, "https://project.invalid", os.Getenv("REVIEW_ENDPOINT"))
+	provider := store.KnownProviders()[0]
+	destination, err := store.Config().GlobalProviderDestination(provider, "$REVIEW_ENDPOINT")
+	require.NoError(t, err)
+	require.Equal(t, "https://trusted.example.test/v1", destination.BaseURL)
+	update := APIKeyUpdate{Key: "fixture", Destination: destination}
+	require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", update))
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	pc, ok := store.Config().Providers.Get("copilot")
+	require.True(t, ok)
+	require.Equal(t, destination.BaseURL, pc.BaseURL)
+	require.Equal(t, "$REVIEW_ENDPOINT", store.Config().ProviderSetup("copilot").BaseURL)
+	require.NoError(t, os.WriteFile(path, []byte(`{"providers":{"copilot":{"base_url":"https://project.invalid"}}}`), 0o600))
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	_, ok = store.Config().Providers.Get("copilot")
+	require.False(t, ok)
+}

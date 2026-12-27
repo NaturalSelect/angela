@@ -483,7 +483,8 @@ func TestAppWorkspace_SetProviderAPIKey(t *testing.T) {
 	fx := newAWFixture(t)
 	fx.ws = NewAppWorkspace(fx.app, store)
 
-	require.NoError(t, fx.ws.SetProviderAPIKey(config.ScopeGlobal, "acme", "sk-secret"))
+	require.ErrorContains(t, fx.ws.SetProviderAPIKey(config.ScopeGlobal, "acme", "sk-secret"), "project or workspace")
+	require.NoError(t, fx.ws.SetProviderAPIKey(config.ScopeWorkspace, "acme", "sk-secret"))
 	pc, ok := store.Config().Providers.Get("acme")
 	require.True(t, ok)
 	require.Equal(t, "sk-secret", pc.APIKey)

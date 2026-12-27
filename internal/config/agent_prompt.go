@@ -55,11 +55,18 @@ func (AgentPrompt) JSONSchemaExtend(schema *jsonschema.Schema) {
 }
 
 func (p AgentPrompt) ApplyTo(base string) string {
+	if p.Content == "" {
+		return base
+	}
 	return AgentPrompt{Action: PromptReplace, Content: base}.overlaidBy(p).Content
 }
 
 func (p AgentPrompt) overlaidBy(closer AgentPrompt) AgentPrompt {
 	if closer.Content == "" {
+		if closer.Action == PromptReplace {
+			// NOTE: Clearing JSON restores the Markdown or built-in prompt.
+			return AgentPrompt{}
+		}
 		return p
 	}
 	if closer.Action == PromptReplace || p.Content == "" {

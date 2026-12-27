@@ -211,7 +211,7 @@ func TestMCPOAuthStaleRejectionAdoptsNewLogin(t *testing.T) {
 	require.Equal(t, newer, got)
 }
 
-func oauthListServer(t *testing.T, method string, status int, reject func(*http.Request) bool) *httptest.Server {
+func oauthMethodServer(t *testing.T, method string, status int, reject func(*http.Request) bool) *httptest.Server {
 	t.Helper()
 	server := oauthMCPServer()
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
@@ -249,7 +249,7 @@ func TestMCPOAuthRenewListFailures(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%s/%d", tc.method, tc.status), func(t *testing.T) {
 			var rejected atomic.Bool
-			srv := oauthListServer(t, tc.method, tc.status, func(*http.Request) bool {
+			srv := oauthMethodServer(t, tc.method, tc.status, func(*http.Request) bool {
 				rejected.Store(true)
 				return true
 			})
@@ -293,6 +293,27 @@ func TestMCPOAuthRenewListFailures(t *testing.T) {
 	}
 }
 
+// NOTE: A peer can replace a grant while the session still uses the old one.
+func connectedOAuthClient(t *testing.T, binding oauth.MCPBinding, replace bool) (*ClientSet, *config.ConfigStore, *oauth.Token) {
+	t.Helper()
+	store := oauthStore(t, config.MCPConfig{Type: config.MCPHttp, URL: binding.ServerURL, OAuth: true})
+	saved := &oauth.Token{AccessToken: "original", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	require.NoError(t, store.SaveMCPOAuth("shared", binding, saved))
+	clients := NewClientSet()
+	clients.cleanupServer(t, "shared")
+	require.NoError(t, clients.InitializeSingle(t.Context(), "shared", store))
+	info, _ := clients.GetState("shared")
+	require.Equal(t, StateConnected, info.State)
+	clients.allTools.Set("shared", []*Tool{{Name: "old"}})
+	clients.allPrompts.Set("shared", []*Prompt{{Name: "old"}})
+	clients.allResources.Set("shared", []*Resource{{Name: "old"}})
+	if replace {
+		saved = &oauth.Token{AccessToken: "replacement", ExpiresAt: saved.ExpiresAt}
+		require.NoError(t, store.SaveMCPOAuth("shared", binding, saved))
+	}
+	return clients, store, saved
+}
+
 func TestMCPOAuthRefreshListFailures(t *testing.T) {
 	for _, tc := range []struct {
 		method   string
@@ -310,30 +331,16 @@ func TestMCPOAuthRefreshListFailures(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%s/%d/replaced=%t", tc.method, tc.status, tc.replaced), func(t *testing.T) {
 			var reject, retried atomic.Bool
-			srv := oauthListServer(t, tc.method, tc.status, func(r *http.Request) bool {
+			srv := oauthMethodServer(t, tc.method, tc.status, func(r *http.Request) bool {
 				if r.Header.Get("Authorization") == "Bearer replacement" {
 					retried.Store(true)
 					return false
 				}
 				return reject.Load()
 			})
-			m := config.MCPConfig{Type: config.MCPHttp, URL: srv.URL + "/mcp", OAuth: true}
-			store := oauthStore(t, m)
-			binding := oauth.MCPBinding{ServerURL: m.URL}
-			saved := &oauth.Token{AccessToken: "cached", ExpiresAt: time.Now().Add(time.Hour).Unix()}
-			require.NoError(t, store.SaveMCPOAuth("shared", binding, saved))
-			clients := NewClientSet()
-			clients.cleanupServer(t, "shared")
-			require.NoError(t, clients.InitializeSingle(t.Context(), "shared", store))
+			binding := oauth.MCPBinding{ServerURL: srv.URL + "/mcp"}
+			clients, store, saved := connectedOAuthClient(t, binding, tc.replaced)
 			before, _ := clients.GetState("shared")
-			require.Equal(t, StateConnected, before.State)
-			clients.allTools.Set("shared", []*Tool{{Name: "old"}})
-			clients.allPrompts.Set("shared", []*Prompt{{Name: "old"}})
-			clients.allResources.Set("shared", []*Resource{{Name: "old"}})
-			if tc.replaced {
-				saved = &oauth.Token{AccessToken: "replacement", ExpiresAt: saved.ExpiresAt}
-				require.NoError(t, store.SaveMCPOAuth("shared", binding, saved))
-			}
 			reject.Store(true)
 			switch tc.method {
 			case "tools/list":
@@ -363,7 +370,7 @@ func TestMCPOAuthRefreshListFailures(t *testing.T) {
 				require.True(t, retried.Load())
 				require.Equal(t, saved, got)
 				// NOTE: The old session can still have pending requests.
-				clients.refreshFailed(t.Context(), "shared", clients.currentGen("shared"), before.Client, mcpoauth.ErrInteractiveAuthRequired)
+				clients.sessionFailed(t.Context(), "shared", clients.currentGen("shared"), before.Client, mcpoauth.ErrInteractiveAuthRequired)
 				current, _ := clients.GetState("shared")
 				require.Same(t, info.Client, current.Client)
 			} else {
@@ -374,6 +381,109 @@ func TestMCPOAuthRefreshListFailures(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMCPOAuthDirectOperationFailures(t *testing.T) {
+	for _, tc := range []struct {
+		method   string
+		status   int
+		replaced bool
+	}{
+		{"tools/call", http.StatusUnauthorized, false},
+		{"resources/list", http.StatusUnauthorized, false},
+		{"resources/read", http.StatusUnauthorized, false},
+		{"prompts/get", http.StatusUnauthorized, false},
+		{"tools/call", http.StatusUnauthorized, true},
+		{"resources/read", http.StatusForbidden, false},
+		{"resources/list", http.StatusOK, false},
+	} {
+		t.Run(fmt.Sprintf("%s/%d/replaced=%t", tc.method, tc.status, tc.replaced), func(t *testing.T) {
+			var calls atomic.Int32
+			srv := oauthMethodServer(t, tc.method, tc.status, func(*http.Request) bool {
+				calls.Add(1)
+				return true
+			})
+			binding := oauth.MCPBinding{ServerURL: srv.URL + "/mcp"}
+			clients, store, saved := connectedOAuthClient(t, binding, tc.replaced)
+			before, _ := clients.GetState("shared")
+			ctx := t.Context()
+
+			var err error
+			switch tc.method {
+			case "tools/call":
+				_, err = clients.RunTool(ctx, store, "shared", "write", `{}`)
+			case "resources/list":
+				_, err = clients.ListResources(ctx, store, "shared")
+			case "resources/read":
+				_, err = clients.ReadResource(ctx, store, "shared", "res://test")
+			case "prompts/get":
+				_, err = clients.GetPromptMessages(ctx, store, "shared", "prompt", nil)
+			}
+			require.ErrorContains(t, err, tc.method)
+			require.NotContains(t, err.Error(), "invalid_client_version")
+			require.Equal(t, int32(1), calls.Load(), "never replay the failed operation")
+			info, _ := clients.GetState("shared")
+			got, loadErr := store.LoadMCPOAuth("shared", binding)
+			require.NoError(t, loadErr)
+			require.NoError(t, info.Error)
+			if tc.status != http.StatusUnauthorized {
+				require.Equal(t, StateConnected, info.State)
+				require.Same(t, before.Client, info.Client)
+				require.Equal(t, saved, got)
+				return
+			}
+			require.ErrorIs(t, err, mcpoauth.ErrInteractiveAuthRequired)
+			require.Empty(t, clients.allTools.Copy())
+			require.Empty(t, clients.allPrompts.Copy())
+			require.Empty(t, clients.allResources.Copy())
+			if tc.replaced {
+				require.Equal(t, StateConnected, info.State)
+				require.NotSame(t, before.Client, info.Client)
+				require.Equal(t, saved, got)
+			} else {
+				require.Equal(t, StateNeedsAuth, info.State)
+				require.Empty(t, clients.sessions.Copy())
+				require.Empty(t, clients.authURLs.Copy())
+				require.Nil(t, got)
+			}
+		})
+	}
+}
+
+func TestMCPOAuthStaleToolRejection(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	srv := oauthMethodServer(t, "tools/call", http.StatusUnauthorized, func(r *http.Request) bool {
+		close(started)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		return true
+	})
+	binding := oauth.MCPBinding{ServerURL: srv.URL + "/mcp"}
+	clients, store, saved := connectedOAuthClient(t, binding, false)
+	before, _ := clients.GetState("shared")
+	t.Cleanup(func() { _ = before.Client.Close() })
+	ctx := t.Context()
+	done := make(chan error, 1)
+	go func() {
+		_, err := clients.RunTool(ctx, store, "shared", "write", `{}`)
+		done <- err
+	}()
+	awaitSignal(t, started)
+	// NOTE: Both sessions belong to the same generation.
+	err := clients.InitializeSingle(ctx, "shared", store)
+	replacement, _ := clients.GetState("shared")
+	close(release)
+	require.NoError(t, err)
+	require.NotSame(t, before.Client, replacement.Client)
+	require.ErrorIs(t, <-done, mcpoauth.ErrInteractiveAuthRequired)
+	current, _ := clients.GetState("shared")
+	require.Equal(t, StateConnected, current.State)
+	require.Same(t, replacement.Client, current.Client)
+	got, err := store.LoadMCPOAuth("shared", binding)
+	require.NoError(t, err)
+	require.Equal(t, saved, got)
 }
 
 func TestMCPOAuthProtocolErrors(t *testing.T) {
@@ -412,11 +522,17 @@ func TestMCPOAuthProtocolErrors(t *testing.T) {
 	require.True(t, isOAuthInitErr(session.safeError("tools/list", mcpoauth.ErrInteractiveAuthRequired)))
 }
 
-func TestMCPOAuthCancelAfterLastList(t *testing.T) {
+func TestMCPCancelAfterLastList(t *testing.T) {
 	t.Parallel()
+	t.Run("OAuth", func(t *testing.T) { testCancelAfterLastList(t, true) })
+	t.Run("non-OAuth", func(t *testing.T) { testCancelAfterLastList(t, false) })
+}
+
+func testCancelAfterLastList(t *testing.T, useOAuth bool) {
+	t.Helper()
 	clients := NewClientSet()
 	clients.cleanupServer(t, "shared")
-	m := config.MCPConfig{Type: config.MCPHttp, OAuth: true, URL: "https://example.test"}
+	m := config.MCPConfig{Type: config.MCPHttp, OAuth: useOAuth, URL: "https://example.test"}
 	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{"shared": m}})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -439,11 +555,14 @@ func TestMCPOAuthCancelAfterLastList(t *testing.T) {
 	defer closeClient()
 	conn, err := client.Connect(sessionCtx, clientTransport, nil)
 	require.NoError(t, err)
-	h, err := mcpoauth.NewHandler(sessionCtx, "shared", m.URL, nil, nil, mcpoauth.Persistence{}, false, 0)
-	require.NoError(t, err)
+	session := &ClientSession{ClientSession: conn, cancel: closeClient}
+	if useOAuth {
+		session.oauthHandler, err = mcpoauth.NewHandler(sessionCtx, "shared", m.URL, nil, nil, mcpoauth.Persistence{}, false, 0)
+		require.NoError(t, err)
+		clients.authURLs.Set("shared", session.oauthHandler)
+	}
 	clients.stubNewSession(t, func() (*ClientSession, error) {
-		clients.authURLs.Set("shared", h)
-		return &ClientSession{ClientSession: conn, cancel: closeClient, oauthHandler: h}, nil
+		return session, nil
 	})
 	require.ErrorIs(t, clients.InitializeSingle(ctx, "shared", cfg), context.Canceled)
 	require.ErrorIs(t, sessionCtx.Err(), context.Canceled)

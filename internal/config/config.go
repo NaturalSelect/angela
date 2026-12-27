@@ -163,7 +163,8 @@ type ProviderConfig struct {
 	// The provider's id.
 	ID string `json:"id,omitempty" jsonschema:"description=Unique identifier for the provider,example=openai"`
 	// The provider's name, used for display purposes.
-	Name string `json:"name,omitempty" jsonschema:"description=Human-readable name for the provider,example=OpenAI"`
+	Name       string `json:"name,omitempty" jsonschema:"description=Human-readable name for the provider,example=OpenAI"`
+	catalogURL string
 	// The provider's API endpoint.
 	BaseURL string `json:"base_url,omitempty" jsonschema:"description=Base URL for the provider's API,format=uri,example=https://api.openai.com/v1"`
 	// The provider type, e.g. "openai", "anthropic", etc. if empty it defaults to openai-compat.
@@ -320,9 +321,11 @@ func (c *ProviderConfig) IsDecisionOnly() bool {
 func (c *ProviderConfig) ToProvider() catwalk.Provider {
 	// Convert config provider to provider.Provider format
 	provider := catwalk.Provider{
-		Name:   c.Name,
-		ID:     catwalk.InferenceProvider(c.ID),
-		Models: make([]catwalk.Model, len(c.Models)),
+		Name:        c.Name,
+		ID:          catwalk.InferenceProvider(c.ID),
+		Type:        c.Type,
+		APIEndpoint: c.catalogURL,
+		Models:      make([]catwalk.Model, len(c.Models)),
 	}
 
 	// Convert models
@@ -1243,6 +1246,7 @@ type Config struct {
 
 	copilotOAuthBaseURL string
 	providerSetup       map[string]ProviderSetup
+	providerEnv         envSnapshot
 
 	// The providers that are configured
 	Providers *csync.Map[string, ProviderConfig] `json:"providers,omitempty" jsonschema:"description=AI provider configurations"`
@@ -1320,6 +1324,8 @@ func (c *Config) ensureTUI() *TUIOptions {
 type ProviderSetup struct {
 	BaseURL       string
 	LocalEndpoint bool
+	LocalKey      bool
+	systemURL     string
 	HasKey        bool
 	Reserved      bool
 }
@@ -1328,7 +1334,9 @@ func (c *Config) ProviderSetup(id string) ProviderSetup {
 	setup := c.providerSetup[id]
 	if p, ok := c.Providers.Get(id); ok {
 		setup.Reserved = true
-		setup.BaseURL = cmp.Or(setup.BaseURL, p.BaseURL)
+		if c.providerSetup == nil {
+			setup.BaseURL = p.BaseURL
+		}
 	}
 	return setup
 }
@@ -2028,6 +2036,14 @@ func (c *Config) SetupAgents() {
 }
 
 func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
+	baseURL, err := c.resolveBaseURL(resolver)
+	if err != nil {
+		return err
+	}
+	return c.testConnection(baseURL, resolver)
+}
+
+func (c *ProviderConfig) testConnection(baseURL string, resolver VariableResolver) error {
 	var (
 		providerID = catwalk.InferenceProvider(c.ID)
 		testURL    = ""
@@ -2051,9 +2067,7 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 
 	switch c.Type {
 	case catwalk.TypeOpenAI, catwalk.TypeOpenAICompat, catwalk.TypeOpenRouter:
-		baseURL, _ := resolver.ResolveValue(c.BaseURL)
 		baseURL = NormalizeBaseURL(baseURL, c.Type)
-		baseURL = cmp.Or(baseURL, "https://api.openai.com/v1")
 
 		switch providerID {
 		case catwalk.InferenceProviderOpenRouter:
@@ -2069,16 +2083,12 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 
 		headers["Authorization"] = "Bearer " + apiKey
 	case catwalk.TypeAnthropic:
-		baseURL, _ := resolver.ResolveValue(c.BaseURL)
 		baseURL = NormalizeBaseURL(baseURL, c.Type)
-		baseURL = cmp.Or(baseURL, "https://api.anthropic.com")
 		testURL = baseURL + "/v1/models"
 
 		headers["x-api-key"] = apiKey
 		headers["anthropic-version"] = "2023-06-01"
 	case catwalk.TypeGoogle:
-		baseURL, _ := resolver.ResolveValue(c.BaseURL)
-		baseURL = cmp.Or(baseURL, "https://generativelanguage.googleapis.com")
 		testURL = baseURL + "/v1beta/models?key=" + url.QueryEscape(apiKey)
 	case catwalk.TypeBedrock:
 		// NOTE: Bedrock has a `/foundation-models` endpoint that we could in

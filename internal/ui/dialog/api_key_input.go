@@ -60,6 +60,8 @@ type APIKeyInput struct {
 	isOnboarding bool
 
 	provider  catwalk.Provider
+	setup     *config.Config
+	verified  *config.APIKeyUpdate
 	onSuccess Action
 
 	frame   *Frame
@@ -96,6 +98,7 @@ func NewAPIKeyInput(
 	m.store = store
 	m.isOnboarding = isOnboarding
 	m.provider = provider
+	m.setup = com.Config()
 	m.onSuccess = onSuccess
 	m.frame = NewFrame(t, FrameSpec{MaxWidth: 60})
 
@@ -149,24 +152,16 @@ func (m *APIKeyInput) ID() string {
 
 // customBaseURL returns the endpoint override already configured for this
 // provider, or "" when it still points at the catalog default.
-// configureProviders copies the catalog endpoint into BaseURL for built-in
-// providers, so equality with it means the user never overrode anything.
 func (m *APIKeyInput) customBaseURL() string {
-	cfg := m.com.Config()
+	cfg := m.setup
 	if cfg == nil {
 		return ""
 	}
 	pc := cfg.ProviderSetup(string(m.provider.ID))
-	if pc.BaseURL == m.provider.APIEndpoint {
+	if pc.BaseURL == m.provider.APIEndpoint && !strings.Contains(pc.BaseURL, "$") {
 		return ""
 	}
 	return pc.BaseURL
-}
-
-// baseURL returns the endpoint to talk to: whatever the user typed, else
-// the catalog default.
-func (m *APIKeyInput) baseURL() string {
-	return cmp.Or(strings.TrimSpace(m.inputs[apiKeyFieldBaseURL].Value()), m.provider.APIEndpoint)
 }
 
 // editing reports whether the user can currently type into the form.
@@ -187,6 +182,9 @@ func (m *APIKeyInput) focusInput(newIndex int) {
 // HandleMsg implements [Dialog].
 func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
+	case apiKeyVerifiedMsg:
+		m.verified = &msg.update
+		m.state = APIKeyInputStateVerified
 	case apiKeySavedMsg:
 		if msg.dialog != m {
 			return nil
@@ -200,7 +198,8 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 		m.state = msg.State
 		switch m.state {
 		case APIKeyInputStateVerifying:
-			cmd := tea.Batch(m.spinner.Tick, credentialCommand(m, m.verifyAPIKey))
+			m.verified = nil
+			cmd := tea.Batch(m.spinner.Tick, credentialCommand(m, m.verifyAPIKey()))
 			return ActionCmd{cmd}
 		}
 	case spinner.TickMsg:
@@ -442,29 +441,40 @@ func (m *APIKeyInput) ShortHelp() []key.Binding {
 	}
 }
 
-func (m *APIKeyInput) verifyAPIKey() tea.Msg {
-	start := time.Now()
+type apiKeyVerifiedMsg struct {
+	update config.APIKeyUpdate
+}
 
-	providerConfig := config.ProviderConfig{
-		ID:      string(m.provider.ID),
-		Name:    m.provider.Name,
-		APIKey:  m.inputs[apiKeyFieldKey].Value(),
-		Type:    m.provider.Type,
-		BaseURL: m.baseURL(),
+func (m *APIKeyInput) submission() func() (config.APIKeyUpdate, error) {
+	cfg, provider := cmp.Or(m.setup, &config.Config{}), m.provider
+	url := strings.TrimSpace(m.inputs[apiKeyFieldBaseURL].Value())
+	update := config.APIKeyUpdate{Key: m.inputs[apiKeyFieldKey].Value()}
+	if url != m.customBaseURL() {
+		update.BaseURL = &url
 	}
-	err := providerConfig.TestConnection(m.store.Resolver())
+	return func() (config.APIKeyUpdate, error) {
+		destination, err := cfg.GlobalProviderDestination(provider, url)
+		update.Destination = destination
+		return update, err
+	}
+}
 
-	// intentionally wait for at least 750ms to make sure the user sees the spinner
-	elapsed := time.Since(start)
-	minimum := 750 * time.Millisecond
-	if elapsed < minimum {
-		time.Sleep(minimum - elapsed)
-	}
+func (m *APIKeyInput) verifyAPIKey() tea.Cmd {
+	submit, store := m.submission(), m.store
+	return func() tea.Msg {
+		start := time.Now()
+		update, err := submit()
+		if err == nil {
+			err = update.Destination.TestKey(update.Key, store.Resolver())
+		}
 
-	if err == nil {
-		return ActionChangeAPIKeyState{APIKeyInputStateVerified}
+		waitForCredentialSpinner(start)
+
+		if err == nil {
+			return apiKeyVerifiedMsg{update}
+		}
+		return ActionChangeAPIKeyState{APIKeyInputStateError}
 	}
-	return ActionChangeAPIKeyState{APIKeyInputStateError}
 }
 
 type apiKeySavedMsg struct {
@@ -474,8 +484,9 @@ type apiKeySavedMsg struct {
 }
 
 func (m *APIKeyInput) checkEndpoint() error {
-	if cfg := m.com.Config(); cfg != nil && cfg.ProviderSetup(string(m.provider.ID)).LocalEndpoint {
-		return fmt.Errorf("remove the project or workspace base_url for %s before saving a global key", m.provider.ID)
+	if cfg := m.com.Config(); cfg != nil {
+		id := string(m.provider.ID)
+		return cfg.ProviderSetup(id).CheckGlobalKey(id)
 	}
 	return nil
 }
@@ -485,14 +496,20 @@ func (m *APIKeyInput) saveKeyAndContinue() Action {
 		return ActionCmd{util.ReportError(err)}
 	}
 	store, id := m.store, string(m.provider.ID)
-	update := config.APIKeyUpdate{Key: m.inputs[apiKeyFieldKey].Value()}
-	if url := strings.TrimSpace(m.inputs[apiKeyFieldBaseURL].Value()); url != "" || m.customBaseURL() != "" {
-		update.BaseURL = &url
-	}
+	verified, submit := m.verified, m.submission()
 	previous := m.state
 	m.state = APIKeyInputStateSaving
 	return ActionCmd{func() tea.Msg {
-		err := store.SetProviderAPIKey(config.ScopeGlobal, id, update)
+		var update config.APIKeyUpdate
+		var err error
+		if verified != nil {
+			update = *verified
+		} else {
+			update, err = submit()
+		}
+		if err == nil {
+			err = store.SetProviderAPIKey(config.ScopeGlobal, id, update)
+		}
 		return apiKeySavedMsg{dialog: m, previous: previous, err: err}
 	}}
 }

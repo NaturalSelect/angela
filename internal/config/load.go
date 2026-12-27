@@ -49,10 +49,12 @@ type configLayers struct {
 	stack       ConfigStack
 	warnings    []string
 	legacyMCP   []string
+	globalEnv   map[string]string
+	edits       scopeEdits
 }
 
-func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath string, debug bool, baseEnv env.Env) (configLayers, error) {
-	loaded := configLayers{stack: discoverConfigStack(workingDir, globalDataPath)}
+func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath string, debug bool, baseEnv env.Env, edits scopeEdits) (configLayers, error) {
+	loaded := configLayers{stack: discoverConfigStack(workingDir, globalDataPath), edits: edits}
 	loaded.configPaths = loaded.stack.paths()
 	cfg, loadedPaths, layers, err := loaded.loadFromConfigPaths(ctx, loaded.configPaths)
 	if err != nil {
@@ -74,7 +76,7 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 	}
 
 	// Load workspace config last so it has highest priority.
-	if wsData, err := os.ReadFile(workspacePath); err == nil && len(wsData) > 0 {
+	if wsData, err := edits.readLayer(workspacePath); err == nil && len(wsData) > 0 {
 		if !json.Valid(wsData) {
 			return configLayers{}, fmt.Errorf("invalid JSON in config file %s", workspacePath)
 		}
@@ -114,7 +116,7 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 
 	// Settings only the system and global config may change, applied
 	// before applyEnv so a project env cannot set them first.
-	loaded.stack.applyGlobalOnly(cfg, loadedPaths, layers)
+	loaded.globalEnv = loaded.stack.applyGlobalOnly(cfg, loadedPaths, layers)
 
 	// Validate hooks after all config merging is complete so workspace
 	// hooks also get their matcher regexes compiled.
@@ -166,7 +168,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	globalDataPath := GlobalConfig()
 	// NOTE: Reuse this snapshot so project env cannot redirect keys on reload.
 	baseEnv := snapshotProcessEnv()
-	loaded, err := loadConfigLayers(ctx, workingDir, dataDir, globalDataPath, debug, baseEnv)
+	loaded, err := loadConfigLayers(ctx, workingDir, dataDir, globalDataPath, debug, baseEnv, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +204,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	dataTrust := loaded.dataTrust()
 	store.dataTrust = dataTrust
 
-	candidate, updates := cfg.stageEnv(baseEnv, nil)
+	candidate, updates := cfg.stageEnv(baseEnv, nil, loaded.globalEnv)
 	if err := cfg.configureProviders(ctx, store, candidate, NewShellVariableResolver(candidate), store.knownProviders, withDataTrust(dataTrust)); err != nil {
 		return nil, fmt.Errorf("failed to configure providers: %w", err)
 	}
@@ -283,11 +285,9 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 	for _, p := range knownProviders {
 		knownProviderNames[string(p.ID)] = true
 		config, configExists := c.Providers.Get(string(p.ID))
+		config.catalogURL = p.APIEndpoint
 		// if the user configured a known provider we need to allow it to override a couple of parameters
 		if configExists {
-			if config.BaseURL != "" {
-				p.APIEndpoint = config.BaseURL
-			}
 			if config.APIKey != "" {
 				p.APIKey = config.APIKey
 			}
@@ -350,7 +350,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		prepared := config
 		prepared.ID = string(p.ID)
 		prepared.Name = p.Name
-		prepared.BaseURL = p.APIEndpoint
 		prepared.APIKey = p.APIKey
 		prepared.APIKeyTemplate = p.APIKey // Store original template for re-resolution
 		prepared.Type = p.Type
@@ -373,6 +372,13 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			}
 		}
 
+		endpoint, err := c.providerEndpoint(prepared, providerFieldResolver(dataTrust, resolver, envOnly, prepared.ID, "base_url"))
+		if err != nil {
+			slog.Warn("Skipping provider with unavailable endpoint", "provider", p.ID, "error", err)
+			c.Providers.Del(prepared.ID)
+			continue
+		}
+		prepared.BaseURL = endpoint
 		switch p.ID {
 		// Handle specific providers that require additional configuration
 		case catwalk.InferenceProviderVertexAI:
@@ -390,15 +396,13 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			prepared.ExtraParams["project"] = project
 			prepared.ExtraParams["location"] = location
 		case catwalk.InferenceProviderAzure:
-			endpoint, err := providerFieldResolver(dataTrust, resolver, envOnly, string(p.ID), "base_url").ResolveValue(p.APIEndpoint)
-			if err != nil || endpoint == "" {
+			if endpoint == "" {
 				if configExists {
 					slog.Warn("Skipping Azure provider due to missing API endpoint", "provider", p.ID)
 					c.Providers.Del(string(p.ID))
 				}
 				continue
 			}
-			prepared.BaseURL = endpoint
 			prepared.ExtraParams["apiVersion"] = env.Get("AZURE_OPENAI_API_VERSION")
 		case catwalk.InferenceProviderBedrock, catwalk.InferenceProviderBedrockEurope:
 			if p.APIKey == "" && !hasAWSCredentials(env) {
@@ -420,6 +424,35 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			}
 		}
 		c.Providers.Set(string(p.ID), prepared)
+	}
+
+	// NOTE: Discovery must use the same grant and destination as inference.
+	for id, pc := range c.Providers.Seq2() {
+		if knownProviderNames[id] || pc.Disable {
+			continue
+		}
+		pc.ID = id
+		pc.Type = cmp.Or(pc.Type, catwalk.TypeOpenAICompat)
+		if id == string(catwalk.InferenceProviderCopilot) {
+			if err := restoreCopilotOAuth(&pc); err != nil {
+				return err
+			}
+		}
+		if pc.OAuthToken == nil && pc.BaseURL != "" {
+			endpoint, err := c.providerEndpoint(pc, providerFieldResolver(dataTrust, resolver, envOnly, id, "base_url"))
+			if err != nil {
+				slog.Warn("Skipping custom provider with unavailable endpoint", "provider", id, "error", err)
+				c.Providers.Del(id)
+				continue
+			}
+			pc.BaseURL = endpoint
+		}
+		if options.key != nil && options.key.id == id {
+			if err := options.key.checkProvider(pc); err != nil {
+				return err
+			}
+		}
+		c.Providers.Set(id, pc)
 	}
 
 	// Discover models concurrently for custom providers that need it.
@@ -447,21 +480,27 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		if !wantsDiscovery && !autoTrigger {
 			continue
 		}
-		providerID := cmp.Or(pc.ID, id)
 		cfg := discover.Config{
-			ID:             providerID,
+			ID:             id,
 			BaseURL:        pc.BaseURL,
-			APIKey:         pc.APIKey,
-			ExtraHeaders:   pc.ExtraHeaders,
 			ExistingModels: providerModelsToCatwalk(pc.Models),
 		}
-		providerType := cmp.Or(pc.Type, catwalk.TypeOpenAICompat)
-		discoveryResolver := discoveryFieldResolver(dataTrust, resolver, envOnly, providerID)
+		discoveryResolver := discoveryFieldResolver(dataTrust, resolver, envOnly, id)
 		wg.Go(func() {
-			models, err := discover.DiscoverModels(discoverCtx, cfg, discoveryResolver)
+			cfg.APIKey, _ = pc.ResolveAPIKey(discoveryResolver)
+			cfg.ExtraHeaders = maps.Clone(pc.ExtraHeaders)
+			for k, v := range cfg.ExtraHeaders {
+				resolved, err := discoveryResolver.ResolveValue(v)
+				if err != nil || resolved == "" {
+					delete(cfg.ExtraHeaders, k)
+					continue
+				}
+				cfg.ExtraHeaders[k] = resolved
+			}
+			models, err := discover.DiscoverModels(discoverCtx, cfg, IdentityResolver())
 			if err == nil && len(models) > 0 {
-				if enricher := discover.GetEnricher(string(providerType)); enricher != nil {
-					models, _ = enricher.EnrichModels(discoverCtx, cfg, discoveryResolver, models)
+				if enricher := discover.GetEnricher(string(pc.Type)); enricher != nil {
+					models, _ = enricher.EnrichModels(discoverCtx, cfg, IdentityResolver(), models)
 				}
 			}
 			mu.Lock()
@@ -478,11 +517,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			continue
 		}
 
-		// Make sure the provider ID is set.
-		providerConfig.ID = id
-		providerConfig.Name = cmp.Or(providerConfig.Name, id) // Use ID as name if not set
-		// Default to OpenAI if not set.
-		providerConfig.Type = cmp.Or(providerConfig.Type, catwalk.TypeOpenAICompat)
+		providerConfig.Name = cmp.Or(providerConfig.Name, id)
 		decisionOnly := providerConfig.IsDecisionOnly()
 		if !decisionOnly && !slices.Contains(catwalk.KnownProviderTypes(), providerConfig.Type) &&
 			!discover.IsKnownCustomProvider(string(providerConfig.Type)) {
@@ -526,15 +561,12 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			continue
 		}
 
-		apiKey, err := providerFieldResolver(dataTrust, resolver, envOnly, id, "api_key").ResolveValue(providerConfig.APIKey)
+		apiKey, err := providerConfig.ResolveAPIKey(providerFieldResolver(dataTrust, resolver, envOnly, id, "api_key"))
 		if apiKey == "" || err != nil {
+			if options.key != nil && options.key.id == id {
+				return fmt.Errorf("cannot resolve the submitted key for provider %s", id)
+			}
 			slog.Warn("Provider is missing API key, this might be OK for local providers", "provider", id)
-		}
-		baseURL, err := providerFieldResolver(dataTrust, resolver, envOnly, id, "base_url").ResolveValue(providerConfig.BaseURL)
-		if !decisionOnly && (baseURL == "" || err != nil) {
-			slog.Warn("Skipping custom provider due to missing API endpoint", "provider", id)
-			c.Providers.Del(id)
-			continue
 		}
 
 		// Custom-provider headers share the MCP error contract; see
@@ -552,11 +584,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			providerConfig.ExtraHeaders[k] = resolved
 		}
 
-		if id == string(catwalk.InferenceProviderCopilot) {
-			if err := restoreCopilotOAuth(&providerConfig); err != nil {
-				return err
-			}
-		}
 		c.Providers.Set(id, providerConfig)
 	}
 
@@ -608,10 +635,12 @@ func applyEnv(updates []envUpdate) {
 	}
 }
 
-func (c *Config) stageEnv(baseEnv envSnapshot, previous map[string]string) (env.Env, []envUpdate) {
-	if len(c.Env) == 0 && len(previous) == 0 {
+func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]string) (env.Env, []envUpdate) {
+	c.providerEnv = baseEnv
+	if len(c.Env) == 0 && len(previous) == 0 && len(global) == 0 {
 		return env.New(), nil
 	}
+	c.providerEnv = maps.Clone(baseEnv)
 	snapshot := snapshotProcessEnv()
 	// NOTE: Invalid replacements must not retain the last Funnel override.
 	funnel := make(map[string]envUpdate)
@@ -641,11 +670,29 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous map[string]string) (env.
 			delete(snapshot, key)
 		} else {
 			snapshot[key] = u.value
+			c.providerEnv[key] = u.value
 		}
 		updates = append(updates, u)
 	}
+	// NOTE: Even indirect endpoint references must exclude project values.
+	trusted := NewShellVariableResolver(c.providerEnv)
+	for _, k := range slices.Sorted(maps.Keys(global)) {
+		if isFunnelEnv(k) {
+			continue
+		}
+		if value, ok := resolveEnvVar(trusted, k, global[k]); ok {
+			c.providerEnv[envKey(k)] = value
+			if global[k] == c.Env[k] {
+				snapshot[envKey(k)] = value
+				updates = append(updates, envUpdate{key: k, value: value})
+			}
+		}
+	}
 	staged := NewShellVariableResolver(snapshot)
 	for _, k := range ordinary {
+		if template, ok := global[k]; ok && template == c.Env[k] {
+			continue
+		}
 		if value, ok := resolveEnvVar(staged, k, c.Env[k]); ok {
 			snapshot[envKey(k)] = value
 			updates = append(updates, envUpdate{key: k, value: value})
@@ -1121,7 +1168,7 @@ func (l *configLayers) loadFromConfigPaths(ctx context.Context, configPaths []st
 		if path == "" {
 			continue
 		}
-		data, err := os.ReadFile(path)
+		data, err := l.edits.readLayer(path)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue

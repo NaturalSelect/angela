@@ -59,7 +59,7 @@ type ClientSession struct {
 	*mcp.ClientSession
 	cancel       context.CancelFunc
 	oauthHandler *mcpoauth.Handler
-	// NOTE: List-change notifications can require a newer grant.
+	// NOTE: Rejected requests can require a newer grant.
 	cfg *config.ConfigStore
 }
 
@@ -660,12 +660,12 @@ func (clients *ClientSet) connectOnce(ctx context.Context, cfg *config.ConfigSto
 	// the network calls above must find nothing of ours to clean up, so
 	// publish everything in one commit that rejects a stale generation.
 	committed := clients.commitIfCurrent(name, gen, func() {
+		// NOTE: Cancellation may have won while waiting for this lock.
+		if (stopListing != nil && !stopListing()) || ctx.Err() != nil {
+			err = ctx.Err()
+			return
+		}
 		if stopListing != nil {
-			// NOTE: Cancellation may have won while waiting for this lock.
-			if !stopListing() || ctx.Err() != nil {
-				err = ctx.Err()
-				return
-			}
 			session.oauthHandler.EndInteractive()
 			session.cfg = cfg
 		}
@@ -861,7 +861,15 @@ func (clients *ClientSet) commitSession(name string, gen uint64, session *Client
 	return committed
 }
 
-func (clients *ClientSet) refreshFailed(ctx context.Context, name string, gen uint64, session *ClientSession, err error) {
+// NOTE: Reconnect on grant replacement, but never replay the operation.
+func (clients *ClientSet) operationError(ctx context.Context, name string, gen uint64, session *ClientSession, err error) error {
+	if session.oauthHandler != nil && (isOAuthInitErr(err) || errors.Is(err, mcpoauth.ErrTokenReplaced)) {
+		clients.sessionFailed(ctx, name, gen, session, err)
+	}
+	return err
+}
+
+func (clients *ClientSet) sessionFailed(ctx context.Context, name string, gen uint64, session *ClientSession, err error) {
 	mu := clients.renewLock(name)
 	mu.Lock()
 	defer mu.Unlock()

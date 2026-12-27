@@ -39,6 +39,7 @@ type globalOnlyProbe struct {
 	Env       map[string]string `json:"env"`
 	Providers map[string]struct {
 		BaseURL *string `json:"base_url"`
+		APIKey  *string `json:"api_key"`
 	} `json:"providers"`
 	Options struct {
 		Remote RemoteOptions `json:"remote"`
@@ -52,7 +53,7 @@ type globalOnlyProbe struct {
 }
 
 // NOTE: Filter before applyEnv. A repository can ship its own sidecar.
-func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) {
+func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) map[string]string {
 	cfg.providerSetup = make(map[string]ProviderSetup)
 	if cfg.Providers != nil {
 		for id, p := range cfg.Providers.Seq2() {
@@ -77,28 +78,26 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 			continue
 		}
 
-		// NOTE: Global writes cannot replace a project or workspace endpoint.
-		if !trusted {
-			for id, p := range probe.Providers {
-				if p.BaseURL != nil {
-					setup := cfg.providerSetup[id]
-					setup.LocalEndpoint = true
-					setup.Reserved = true
-					cfg.providerSetup[id] = setup
-				}
+		for id, p := range probe.Providers {
+			setup := cfg.providerSetup[id]
+			if path == systemConfigPath && p.BaseURL != nil {
+				setup.systemURL = *p.BaseURL
 			}
+			if !trusted {
+				setup.LocalEndpoint = setup.LocalEndpoint || p.BaseURL != nil
+				setup.LocalKey = setup.LocalKey || p.APIKey != nil
+				setup.Reserved = setup.Reserved || setup.LocalEndpoint || setup.LocalKey
+			}
+			cfg.providerSetup[id] = setup
 		}
 		if url := probe.Providers["copilot"].BaseURL; trusted && url != nil {
 			cfg.copilotOAuthBaseURL = *url
 		}
 
 		for name, value := range probe.Env {
-			if !isGlobalOnlyEnv(name) {
-				continue
-			}
 			if trusted {
 				trustedEnv[name] = value
-			} else {
+			} else if isGlobalOnlyEnv(name) {
 				slog.Warn("Ignoring env var outside the system and global config", "key", name, "path", path)
 			}
 		}
@@ -143,6 +142,9 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 		}
 	}
 	for name, value := range trustedEnv {
+		if !isGlobalOnlyEnv(name) {
+			continue
+		}
 		if cfg.Env == nil {
 			cfg.Env = map[string]string{}
 		}
@@ -157,4 +159,5 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 	if cfg.Options != nil {
 		cfg.Options.Remote = trustedRemote
 	}
+	return trustedEnv
 }

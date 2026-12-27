@@ -58,36 +58,37 @@ func (tr translator) scheduleCompaction(sessionID string) {
 func (tr translator) runCompaction(ctx context.Context, sessionID string, task *translationCompaction) {
 	defer task.cancel()
 	jobs := tr.jobs
-	for {
-		// NOTE: Failed replies leave the queue too, so they cannot stall us.
-		var before string
-		var pending <-chan struct{}
-		if head := jobs.firstPending(sessionID); head != nil {
-			before, pending = head.messageID, head.done
-		}
-		advanced, err := tr.compactPrefix(ctx, sessionID, before)
-		if err != nil && ctx.Err() == nil {
-			slog.Warn("Failed to compact translation history", "session_id", sessionID, "error", err)
-		}
-		if !advanced && pending != nil {
+	jobs.mu.Lock()
+	for ctx.Err() == nil {
+		// NOTE: Even replies beyond the prefix bump the session revision.
+		if queue := jobs.pending[sessionID]; len(queue) > 0 {
+			done := queue[len(queue)-1].done
+			jobs.mu.Unlock()
 			select {
-			case <-pending:
+			case <-done:
 			case <-ctx.Done():
 			}
-		}
-		jobs.mu.Lock()
-		if ctx.Err() != nil || (!advanced && pending == nil && task.next == nil) {
-			delete(jobs.compactions, sessionID)
-			close(task.done)
-			jobs.mu.Unlock()
-			return
+			jobs.mu.Lock()
+			continue
 		}
 		if task.next != nil {
 			tr = *task.next
 			task.next = nil
 		}
 		jobs.mu.Unlock()
+
+		more, err := tr.compactPrefix(ctx, sessionID)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("Failed to compact translation history", "session_id", sessionID, "error", err)
+		}
+		jobs.mu.Lock()
+		if !more && task.next == nil {
+			break
+		}
 	}
+	delete(jobs.compactions, sessionID)
+	close(task.done)
+	jobs.mu.Unlock()
 }
 
 // NOTE: Reserve fixed prompt costs before adding request-specific text.
@@ -110,7 +111,7 @@ func (e translationEstimate) needsCompaction(ctx context.Context, messages messa
 	return err != nil || !current.FollowsWrite(e.previous, id)
 }
 
-func (tr translator) compactPrefix(ctx context.Context, sessionID, before string) (bool, error) {
+func (tr translator) compactPrefix(ctx context.Context, sessionID string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, translationTimeout)
 	defer cancel()
 	call, err := tr.modelFor(ctx, sessionID, tr.policy)
@@ -147,14 +148,13 @@ func (tr translator) compactPrefix(ctx context.Context, sessionID, before string
 		background, _ = splitTranslationText(background)
 	}
 	call.history = translationContextMessages(background)
-	batch, err := tr.translationPrefix(ctx, previous, before, estimateMessageTokens(call.history), threshold, budget)
+	batch, err := tr.translationPrefix(ctx, previous, estimateMessageTokens(call.history), threshold, budget)
 	if err != nil || batch.throughID == "" {
 		return false, err
 	}
-	// NOTE: A new queue head may fall inside the pages we just scanned.
-	if before == "" && tr.jobs.firstPending(sessionID) != nil {
-		tr.scheduleCompaction(sessionID)
-		return false, nil
+	// NOTE: A reply queued during the scan may fall inside the prefix.
+	if tr.jobs.firstPending(sessionID) != nil {
+		return true, nil
 	}
 	var text string
 	if batch.oversized != nil {
@@ -176,13 +176,13 @@ type translationBatch struct {
 	oversized *translationPair
 }
 
-func (tr translator) translationPrefix(ctx context.Context, previous message.TranslationSummary, before string, total, threshold, budget int64) (translationBatch, error) {
+func (tr translator) translationPrefix(ctx context.Context, previous message.TranslationSummary, total, threshold, budget int64) (translationBatch, error) {
 	ctx = message.WithTranslationLanguages(ctx, tr.languages())
 	var batch translationBatch
 	after := previous.StartID()
 	var scanned int
 	for {
-		page, err := tr.messages.ListTranslationPrefix(ctx, previous.SessionID, after, before, translationPageSize)
+		page, err := tr.messages.ListTranslationPrefix(ctx, previous.SessionID, after, "", translationPageSize)
 		if err != nil {
 			return translationBatch{}, err
 		}

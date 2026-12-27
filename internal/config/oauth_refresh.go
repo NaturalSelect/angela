@@ -50,7 +50,7 @@ func (s *ConfigStore) refreshCopilotForDiscovery(ctx context.Context, candidate 
 		return nil
 	}
 	if entry.RefreshToken == "" {
-		return errors.New("Copilot credentials expired; sign in again")
+		return errors.New("your Copilot credentials expired; sign in again")
 	}
 
 	// NOTE: Share disk locks without publishing to the store being reloaded.
@@ -67,7 +67,7 @@ func (s *ConfigStore) refreshCopilotForDiscovery(ctx context.Context, candidate 
 	}
 	fresh, _ := staged.Config().Providers.Get(p.ID)
 	if fresh.OAuthToken == nil || fresh.OAuthToken.IsExpired() {
-		return errors.New("Copilot refresh did not yield a usable access token")
+		return errors.New("refreshing Copilot credentials did not return a usable access token")
 	}
 	candidate.Providers.Set(p.ID, fresh)
 	return nil

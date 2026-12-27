@@ -139,18 +139,46 @@ func (c *coordinator) refreshOAuth2Token(ctx context.Context, providerCfg config
 	return nil
 }
 
-func (c *coordinator) refreshApiKeyTemplate(ctx context.Context, providerCfg config.ProviderConfig) error {
-	newAPIKey, err := c.cfg.ProviderFieldResolver(providerCfg.ID, "api_key").ResolveValue(providerCfg.APIKeyTemplate)
+var errProviderChanged = errors.New("provider configuration changed during credential resolution")
+
+// NOTE: Resolver lookup waits for reload to publish the environment and
+// provider map. Command expansion can outlast another reload.
+func (c *coordinator) resolveProviderKey(snapshot *config.Config, provider config.ProviderConfig) (string, error) {
+	lookup := func() config.VariableResolver {
+		r := c.cfg.ProviderFieldResolver(provider.ID, "api_key")
+		if c.cfg.Config().Providers != snapshot.Providers {
+			return nil
+		}
+		return r
+	}
+	resolver := lookup()
+	if resolver == nil {
+		return "", errProviderChanged
+	}
+	key, err := provider.ResolveAPIKey(resolver)
+	if lookup() == nil {
+		return "", errProviderChanged
+	}
+	return key, err
+}
+
+func (c *coordinator) refreshApiKeyTemplate(ctx context.Context, previous config.ProviderConfig) error {
+	// NOTE: A 401 may arrive after a reload replaced the provider map.
+	snapshot := c.cfg.Config()
+	providerCfg, ok := snapshot.Providers.Get(previous.ID)
+	if !ok || providerCfg.Disable || providerCfg.OAuthToken != nil ||
+		providerCfg.Type != previous.Type || providerCfg.BaseURL != previous.BaseURL ||
+		providerCfg.APIKeyTemplate != previous.APIKeyTemplate || providerCfg.APIKey != previous.APIKey {
+		return errProviderChanged
+	}
+	providerCfg.APIKey = providerCfg.APIKeyTemplate
+	newAPIKey, err := c.resolveProviderKey(snapshot, providerCfg)
 	if err != nil {
 		slog.Error("Failed to re-resolve API key after 401 error", "provider", providerCfg.ID, "error", err)
 		return err
 	}
 
 	providerCfg.APIKey = newAPIKey
-	c.cfg.Config().Providers.Set(providerCfg.ID, providerCfg)
-
-	if err := c.UpdateModels(ctx); err != nil {
-		return err
-	}
-	return nil
+	snapshot.Providers.Set(providerCfg.ID, providerCfg)
+	return c.UpdateModels(ctx)
 }

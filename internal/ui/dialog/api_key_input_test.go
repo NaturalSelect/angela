@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -33,13 +34,20 @@ const (
 type apiKeyWorkspace struct {
 	workspace.Workspace
 
-	cfg   *config.Config
-	calls []config.APIKeyUpdate
-	id    string
-	err   error
+	cfg       *config.Config
+	calls     []config.APIKeyUpdate
+	id        string
+	err       error
+	reloadErr error
+	reloads   int
 }
 
 func (w *apiKeyWorkspace) Config() *config.Config { return w.cfg }
+
+func (w *apiKeyWorkspace) ReloadFromDisk(context.Context) error {
+	w.reloads++
+	return w.reloadErr
+}
 
 func (w *apiKeyWorkspace) SetProviderAPIKey(_ config.Scope, providerID string, apiKey any) error {
 	w.calls = append(w.calls, apiKey.(config.APIKeyUpdate))
@@ -65,6 +73,13 @@ func apiKeyConfig(baseURL string) *config.Config {
 func newAPIKeyDialog(t *testing.T, ws *apiKeyWorkspace) *APIKeyInput {
 	t.Helper()
 	return newAPIKeyDialogIn(t, ws, false)
+}
+
+func setAPIKeyProbe(t *testing.T, d *APIKeyInput, verified bool) {
+	t.Helper()
+	update, err := d.submission()()
+	require.NoError(t, err)
+	d.HandleMsg(apiKeyProbeMsg{update: update, verified: verified})
 }
 
 func newAPIKeyDialogIn(t *testing.T, ws *apiKeyWorkspace, onboarding bool) *APIKeyInput {
@@ -257,7 +272,7 @@ func TestAPIKeyResultStaysWithOriginalDialog(t *testing.T) {
 	owner := newAPIKeyDialog(t, ws)
 	other := newAPIKeyDialog(t, ws)
 	overlay := NewOverlay(owner, other)
-	verified := ActionChangeAPIKeyState{State: APIKeyInputStateVerified}
+	verified := apiKeyProbeMsg{verified: true}
 	result := credentialCommand(owner, func() tea.Msg { return verified })()
 	require.Nil(t, overlay.Update(result))
 	require.Nil(t, overlay.TakePending())
@@ -344,6 +359,7 @@ func TestAPIKeyOnboardingUsesConfiguredEndpointWithoutKey(t *testing.T) {
 			d, _ = NewAPIKeyInput(com, store, true, provider, ActionSelectModel{})
 			d.inputs[apiKeyFieldKey].SetValue("fixture")
 			d.inputs[apiKeyFieldBaseURL].SetValue("")
+			setAPIKeyProbe(t, d, true)
 			want = "https://api.openai.com/v1"
 		} else {
 			save := d.saveKeyAndContinue().(ActionCmd).Cmd
@@ -352,10 +368,17 @@ func TestAPIKeyOnboardingUsesConfiguredEndpointWithoutKey(t *testing.T) {
 			require.ErrorContains(t, failed.err, "project or workspace")
 			d.HandleMsg(failed)
 			require.True(t, d.editing())
-			require.Nil(t, d.verified)
+			require.Nil(t, d.probe)
 			require.NoFileExists(t, config.GlobalConfig())
 			require.Zero(t, store.AuthGeneration("openai"))
 			require.NoError(t, os.WriteFile(local, []byte(`{}`), 0o600))
+			overlay := NewOverlay(d)
+			refresh := overlay.Update(tea.KeyPressMsg{Code: tea.KeyEnter}).(ActionCmd).Cmd
+			require.Nil(t, overlay.Update(runWhileDrawing(d, refresh)))
+			require.Equal(t, "$REVIEW_ENDPOINT", d.inputs[apiKeyFieldBaseURL].Value())
+			d.HandleMsg(d.verifyAPIKey()())
+			require.Equal(t, APIKeyInputStateVerified, d.state)
+			require.Equal(t, "/v1/models", <-requests)
 		}
 		result := d.saveKeyAndContinue().(ActionCmd).Cmd().(apiKeySavedMsg)
 		require.NoError(t, result.err)
@@ -371,7 +394,9 @@ func TestAPIKeyInputCanEditOrCloseAfterEndpointChanges(t *testing.T) {
 	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "0")
 	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	requests := make(chan string, 3)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.URL.Path
 		fmt.Fprint(w, `{}`)
 	}))
 	defer server.Close()
@@ -384,19 +409,122 @@ func TestAPIKeyInputCanEditOrCloseAfterEndpointChanges(t *testing.T) {
 	d, _ := NewAPIKeyInput(com, store, true, provider, ActionSelectModel{})
 	d.inputs[apiKeyFieldKey].SetValue("fixture")
 	d.HandleMsg(d.verifyAPIKey()())
-	require.NotNil(t, d.verified)
-	changed := `{"providers":{"openai":{"base_url":"https://changed.invalid"}}}`
+	require.NotNil(t, d.probe)
+	require.Equal(t, "/models", <-requests)
+	changed := fmt.Sprintf(`{"providers":{"openai":{"base_url":%q}}}`, server.URL+"/v2")
 	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(changed), 0o600))
 	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
-	result := d.HandleMsg(enter).(ActionCmd).Cmd().(apiKeySavedMsg)
+	before := store.Config()
+	save := d.HandleMsg(enter).(ActionCmd).Cmd
+	require.Same(t, before, store.Config())
+	result := runWhileDrawing(d, save).(apiKeySavedMsg)
+	require.Same(t, before, d.setup, "only the dialog may update its fields")
+	require.Equal(t, server.URL, d.inputs[apiKeyFieldBaseURL].Value())
 	require.ErrorIs(t, result.err, config.ErrProviderVerificationRequired)
 	require.IsType(t, ActionCmd{}, d.HandleMsg(result))
-	require.Nil(t, d.verified)
+	require.Nil(t, d.probe)
 	require.True(t, d.editing())
 	require.Equal(t, "fixture", d.inputs[apiKeyFieldKey].Value())
+	require.Same(t, store.Config(), d.setup)
+	require.Equal(t, server.URL+"/v2", d.inputs[apiKeyFieldBaseURL].Value())
 	require.Equal(t, ActionChangeAPIKeyState{State: APIKeyInputStateVerifying}, d.HandleMsg(enter))
 	require.IsType(t, ActionClose{}, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEsc}))
 	require.Zero(t, store.AuthGeneration("openai"))
+	require.Empty(t, requests)
+	d.HandleMsg(runWhileDrawing(d, d.verifyAPIKey()))
+	require.Equal(t, APIKeyInputStateVerified, d.state)
+	require.Equal(t, "/v2/models", <-requests)
+	require.Nil(t, d.probe.BaseURL, "a refreshed prefill must not be saved as an edit")
+	require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.HandleMsg(enter).(ActionCmd).Cmd()))
+	require.EqualValues(t, 1, store.AuthGeneration("openai"))
+}
+
+func TestAPIKeySaveAnywayRequiresTheFailedSubmission(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "0")
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("TEST_PROBE_GRANT", "")
+	requests := make(chan string, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.URL.Path + " " + r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	project := t.TempDir()
+	write := func(path, value string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"providers":{"openai":{"base_url":%q}}}`, server.URL+path)
+		require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(body), 0o600))
+		env := fmt.Sprintf(`{"env":{"TEST_PROBE_GRANT":%q}}`, value)
+		require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(env), 0o600))
+	}
+	write("/default", "first-grant")
+	store, err := config.Load(project, t.TempDir(), false)
+	require.NoError(t, err)
+	ws := workspace.NewAppWorkspace(nil, store)
+	provider := catwalk.Provider{ID: "openai", Type: catwalk.TypeOpenAI}
+	d, _ := NewAPIKeyInput(common.DefaultCommon(ws), ws, true, provider, ActionSelectModel{})
+	const template = "$TEST_PROBE_GRANT"
+	url := server.URL + "/entered"
+	d.inputs[apiKeyFieldBaseURL].SetValue(url)
+	ctrlY := tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl}
+	overlay := NewOverlay(d)
+	verify := func() {
+		t.Helper()
+		batch := overlay.Update(tea.KeyPressMsg{Code: tea.KeyEnter}).(ActionCmd).Cmd().(tea.BatchMsg)
+		require.Nil(t, overlay.Update(runWhileDrawing(d, batch[1])))
+	}
+	d.inputs[apiKeyFieldKey].SetValue("$")
+	verify()
+	require.ErrorIs(t, d.endpointErr, config.ErrProviderVerificationRequired)
+	require.NotContains(t, helpKeys(d.ShortHelp()), "ctrl+y")
+	require.Nil(t, d.HandleMsg(ctrlY))
+	require.Empty(t, requests)
+
+	d.inputs[apiKeyFieldKey].SetValue(template)
+	probe := func(want string) {
+		t.Helper()
+		verify()
+		require.Equal(t, APIKeyInputStateError, d.state)
+		require.Contains(t, helpKeys(d.ShortHelp()), "ctrl+y")
+		require.Len(t, requests, 1)
+		require.Equal(t, "/entered/models Bearer "+want, <-requests)
+	}
+	probe("first-grant")
+	for _, field := range []int{apiKeyFieldKey, apiKeyFieldBaseURL} {
+		d.focusInput(field)
+		original := d.inputs[field].Value()
+		d.HandleMsg(tea.PasteMsg{Content: "changed"})
+		require.Contains(t, d.dialogTitle(), "Enter your")
+		require.NotContains(t, helpKeys(d.ShortHelp()), "ctrl+y")
+		require.Nil(t, d.HandleMsg(ctrlY))
+		require.Equal(t, ActionChangeAPIKeyState{State: APIKeyInputStateVerifying}, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
+		d.inputs[field].SetValue(original)
+	}
+
+	// NOTE: The same template now selects a different credential.
+	write("/changed", "second-grant")
+	save := d.HandleMsg(ctrlY).(ActionCmd).Cmd
+	failed := runWhileDrawing(d, save).(apiKeySavedMsg)
+	require.ErrorIs(t, failed.err, config.ErrProviderVerificationRequired)
+	require.IsType(t, ActionCmd{}, d.HandleMsg(failed))
+	require.Zero(t, store.AuthGeneration("openai"))
+	require.Empty(t, requests)
+	require.Equal(t, APIKeyInputStateInitial, d.state)
+	require.Nil(t, d.HandleMsg(ctrlY))
+	require.Equal(t, template, d.inputs[apiKeyFieldKey].Value())
+	require.Equal(t, url, d.inputs[apiKeyFieldBaseURL].Value())
+	require.Equal(t, server.URL+"/changed", d.customBaseURL())
+	probe("second-grant")
+	require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.HandleMsg(ctrlY).(ActionCmd).Cmd()))
+	require.EqualValues(t, 1, store.AuthGeneration("openai"))
+	body, err := os.ReadFile(config.GlobalConfig())
+	require.NoError(t, err)
+	require.Contains(t, string(body), template)
+	require.Contains(t, string(body), url)
+	require.NotContains(t, string(body), "second-grant")
 }
 
 func TestAPIKeyGlobalSaveRejectsLocalEndpoint(t *testing.T) {
@@ -409,15 +537,16 @@ func TestAPIKeyGlobalSaveRejectsLocalEndpoint(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(body), 0o600))
 	store, err := config.Load(project, t.TempDir(), false)
 	require.NoError(t, err)
-	ws := &apiKeyWorkspace{cfg: store.Config()}
+	ws := &apiKeyWorkspace{}
 	d := newAPIKeyDialogIn(t, ws, true)
+	d.inputs[apiKeyFieldKey].SetValue("fixture")
+	setAPIKeyProbe(t, d, false)
+	ws.cfg = store.Config()
 	require.ErrorContains(t, d.checkEndpoint(), "project or workspace")
-	d.inputs[apiKeyFieldBaseURL].SetValue("")
-	require.IsType(t, ActionCmd{}, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
-	d.state = APIKeyInputStateError
 	cmd := d.HandleMsg(tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl}).(ActionCmd)
 	cmd.Cmd()
 	require.Empty(t, ws.calls)
+	require.IsType(t, ActionCmd{}, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
 }
 
 func TestCredentialDialogsShowUnresolvedEndpoint(t *testing.T) {
@@ -515,6 +644,35 @@ func TestGlobalConfigSaveHints(t *testing.T) {
 	}
 }
 
+func TestAPIKeyRefreshFailureRetriesBeforeProbing(t *testing.T) {
+	t.Parallel()
+	ws := &apiKeyWorkspace{err: config.ErrProviderVerificationRequired, reloadErr: errors.New("reload failed")}
+	d := newAPIKeyDialog(t, ws)
+	d.inputs[apiKeyFieldKey].SetValue("fixture")
+	setAPIKeyProbe(t, d, true)
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	save := d.HandleMsg(enter).(ActionCmd).Cmd
+	require.Zero(t, ws.reloads)
+	result := save().(apiKeySavedMsg)
+	require.ErrorIs(t, result.err, ws.reloadErr)
+	require.IsType(t, ActionCmd{}, d.HandleMsg(result))
+	ws.reloadErr = nil
+	refresh := d.HandleMsg(enter).(ActionCmd).Cmd
+	require.Equal(t, 1, ws.reloads)
+	require.Nil(t, d.HandleMsg(enter))
+	ws.cfg = apiKeyConfig("https://new.example.test")
+	other := newAPIKeyDialog(t, ws)
+	overlay := NewOverlay(d, other)
+	require.Nil(t, overlay.Update(refresh()))
+	require.Equal(t, APIKeyInputStateVerifying, d.state)
+	overlay.CloseFrontDialog()
+	require.Nil(t, overlay.Update(overlay.TakePending()))
+	require.Equal(t, 2, ws.reloads)
+	require.Equal(t, "https://new.example.test", d.inputs[apiKeyFieldBaseURL].Value())
+	require.Equal(t, "fixture", d.inputs[apiKeyFieldKey].Value())
+	require.Equal(t, ActionChangeAPIKeyState{State: APIKeyInputStateVerifying}, d.HandleMsg(enter))
+}
+
 func TestAPIKeyInputWaitsForSave(t *testing.T) {
 	t.Parallel()
 
@@ -523,7 +681,7 @@ func TestAPIKeyInputWaitsForSave(t *testing.T) {
 	d.provider.ID = "acme.test"
 	d.inputs[apiKeyFieldKey].SetValue("fixture")
 	d.inputs[apiKeyFieldBaseURL].SetValue("https://relay.example.com")
-	d.state = APIKeyInputStateVerified
+	setAPIKeyProbe(t, d, true)
 	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
 	save := d.HandleMsg(enter).(ActionCmd)
 	require.Empty(t, ws.calls)
@@ -534,6 +692,7 @@ func TestAPIKeyInputWaitsForSave(t *testing.T) {
 	require.Len(t, ws.calls, 1)
 	require.IsType(t, ActionCmd{}, d.HandleMsg(result))
 	require.Equal(t, APIKeyInputStateVerified, d.state)
+	require.Zero(t, ws.reloads, "a transient write error keeps the probe for retry")
 	require.IsType(t, ActionClose{}, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEsc}))
 	ws.err = nil
 	result = d.HandleMsg(enter).(ActionCmd).Cmd()
@@ -563,6 +722,7 @@ func TestAPIKeyInputPersistsKeyAndURLTogether(t *testing.T) {
 		d.inputs[apiKeyFieldKey].SetValue("sk-test")
 		d.inputs[apiKeyFieldBaseURL].SetValue("https://relay.example.com")
 
+		setAPIKeyProbe(t, d, true)
 		require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.saveKeyAndContinue().(ActionCmd).Cmd()))
 		requireAPIKeyUpdate(t, ws, new("https://relay.example.com"), "https://relay.example.com")
 	})
@@ -574,6 +734,7 @@ func TestAPIKeyInputPersistsKeyAndURLTogether(t *testing.T) {
 		d := newAPIKeyDialog(t, ws)
 		d.inputs[apiKeyFieldKey].SetValue("sk-test")
 
+		setAPIKeyProbe(t, d, true)
 		require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.saveKeyAndContinue().(ActionCmd).Cmd()))
 		requireAPIKeyUpdate(t, ws, nil, apiKeyCatalogEndpoint)
 	})
@@ -586,6 +747,7 @@ func TestAPIKeyInputPersistsKeyAndURLTogether(t *testing.T) {
 		d.inputs[apiKeyFieldKey].SetValue("sk-test")
 		d.inputs[apiKeyFieldBaseURL].SetValue("")
 
+		setAPIKeyProbe(t, d, true)
 		require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.saveKeyAndContinue().(ActionCmd).Cmd()))
 		requireAPIKeyUpdate(t, ws, new(""), apiKeyCatalogEndpoint)
 	})
@@ -603,6 +765,9 @@ func TestAPIKeyInputSaveAnywayOnlyEscapesTheErrorState(t *testing.T) {
 		d := newAPIKeyDialog(t, ws)
 
 		d.HandleMsg(ctrlY)
+		d.HandleMsg(ActionChangeAPIKeyState{State: APIKeyInputStateError})
+		require.Nil(t, d.HandleMsg(ctrlY))
+		require.NotContains(t, helpKeys(d.ShortHelp()), "ctrl+y")
 		require.Empty(t, ws.calls)
 	})
 
@@ -613,7 +778,7 @@ func TestAPIKeyInputSaveAnywayOnlyEscapesTheErrorState(t *testing.T) {
 		d := newAPIKeyDialog(t, ws)
 		d.inputs[apiKeyFieldKey].SetValue("sk-test")
 		d.inputs[apiKeyFieldBaseURL].SetValue("https://relay.example.com")
-		d.state = APIKeyInputStateError
+		setAPIKeyProbe(t, d, false)
 
 		require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.HandleMsg(ctrlY).(ActionCmd).Cmd()))
 		requireAPIKeyUpdate(t, ws, new("https://relay.example.com"), "https://relay.example.com")
@@ -625,7 +790,7 @@ func TestAPIKeyInputSaveAnywayOnlyEscapesTheErrorState(t *testing.T) {
 		d := newAPIKeyDialog(t, &apiKeyWorkspace{})
 		require.NotContains(t, helpKeys(d.ShortHelp()), "ctrl+y")
 
-		d.state = APIKeyInputStateError
+		setAPIKeyProbe(t, d, false)
 		require.Contains(t, helpKeys(d.ShortHelp()), "ctrl+y")
 	})
 }

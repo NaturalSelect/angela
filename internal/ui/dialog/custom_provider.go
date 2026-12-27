@@ -72,7 +72,7 @@ type customProviderProbeMsg struct {
 // ProviderConfigStore resolves provider variables and saves provider
 // settings.
 type ProviderConfigStore interface {
-	Resolver() config.VariableResolver
+	credentialStore
 	CreateCustomProvider(update config.CustomProviderUpdate) (config.ProviderConfig, error)
 }
 
@@ -94,8 +94,9 @@ type CustomProvider struct {
 	// any models from the endpoint. A custom provider with zero models
 	// does not survive a config reload, so a manual model id is the
 	// only way such an endpoint can be kept.
-	needsModel bool
-	probe      *customProviderProbeMsg
+	needsModel   bool
+	needsRefresh bool
+	probe        *customProviderProbeMsg
 
 	// message is shown in place of the state-driven title when set:
 	// a local validation failure, or the hint that asks for a model id.
@@ -276,6 +277,12 @@ func (m *CustomProvider) HandleMsg(msg tea.Msg) Action {
 				return ActionCmd{cmd}
 			}
 		}
+	case credentialRefreshedMsg:
+		m.state = CustomProviderStateInitial
+		m.needsRefresh = msg.err != nil
+		if msg.err != nil {
+			return ActionCmd{util.ReportError(msg.err)}
+		}
 	case customProviderSavedMsg:
 		return m.handleSaved(msg)
 	case tea.KeyPressMsg:
@@ -313,7 +320,11 @@ func (m *CustomProvider) HandleMsg(msg tea.Msg) Action {
 }
 
 func (m *CustomProvider) handleSubmit() Action {
-	if m.state == CustomProviderStateVerified || m.needsModel && m.state == CustomProviderStateInitial {
+	if m.needsRefresh {
+		m.state = CustomProviderStateVerifying
+		return retryCredentialRefresh(m, m.store)
+	}
+	if m.probe != nil && m.state != CustomProviderStateError {
 		return m.submit(CustomProviderStateSaving)
 	}
 	return m.submit(CustomProviderStateVerifying)
@@ -354,7 +365,12 @@ func (m *CustomProvider) handleSaved(msg customProviderSavedMsg) Action {
 	}
 	if msg.err != nil {
 		m.state = CustomProviderStateInitial
-		m.probe = nil
+		m.needsRefresh = errors.Is(msg.err, errRefreshProviderSettings)
+		if errors.Is(msg.err, config.ErrProviderVerificationRequired) {
+			m.probe = nil
+		} else if !m.needsModel && m.matchesProbe() && !m.probe.verified {
+			m.state = CustomProviderStateError
+		}
 		return ActionCmd{util.ReportError(msg.err)}
 	}
 	return ActionSelectProvider{Provider: msg.provider, Configured: true}
@@ -572,6 +588,9 @@ func (m *CustomProvider) verifyConnection() tea.Cmd {
 		}
 		err = destination.TestKey(connection.key, store.Resolver())
 		waitForCredentialSpinner(start)
+		if errors.Is(err, config.ErrProviderVerificationRequired) {
+			return endpointErrorMsg{err}
+		}
 		return customProviderProbeMsg{connection: connection, destination: *destination, verified: err == nil}
 	}
 }
@@ -603,6 +622,7 @@ func (m *CustomProvider) save() tea.Cmd {
 	return func() tea.Msg {
 		start := time.Now()
 		saved, err := store.CreateCustomProvider(update)
+		err = refreshAfterRejection(store, err)
 		waitForCredentialSpinner(start)
 
 		if err != nil {

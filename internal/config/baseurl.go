@@ -3,14 +3,39 @@ package config
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"net/url"
+	"regexp"
 	"strings"
+	"sync"
 
 	"charm.land/catwalk/pkg/catwalk"
 
 	"github.com/NaturalSelect/angela/internal/discover"
 	"github.com/NaturalSelect/angela/internal/env"
 )
+
+func openCodeModelsURL(baseURL string) (string, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return "", err
+	}
+	segments := strings.Split(u.EscapedPath(), "/")
+	// NOTE: Accept both /zen/go/v1 and /zen/v1/go without changing a proxy prefix.
+	i := len(segments) - 1
+	if i > 0 && looksVersioned(segments[i]) {
+		i--
+	}
+	if segments[i] == "go" {
+		segments = append(segments[:i], segments[i+1:]...)
+	}
+	u.RawPath = strings.Join(segments, "/") + "/models"
+	u.Path, err = url.PathUnescape(u.RawPath)
+	if err != nil {
+		return "", err
+	}
+	return u.String(), nil
+}
 
 func (p ProviderConfig) resolveBaseURL(resolver VariableResolver) (string, error) {
 	endpoint, err := resolver.ResolveValue(cmp.Or(p.BaseURL, p.catalogURL))
@@ -50,7 +75,60 @@ func validProviderURL(endpoint string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
 }
 
+type deferredProviderEnv struct {
+	base     envSnapshot
+	pending  envSnapshot
+	expanded func() envSnapshot
+}
+
+func deferProviderEnv(base envSnapshot, keys []string, global map[string]string) *deferredProviderEnv {
+	pending := make(envSnapshot, len(keys))
+	for _, k := range keys {
+		pending[envKey(k)] = k
+	}
+	return &deferredProviderEnv{
+		base:    base,
+		pending: pending,
+		expanded: sync.OnceValue(func() envSnapshot {
+			full := maps.Clone(base)
+			resolver := NewShellVariableResolver(full)
+			for _, k := range keys {
+				if value, ok := resolveEnvVar(resolver, k, global[k]); ok {
+					full[envKey(k)] = value
+				}
+			}
+			return full
+		}),
+	}
+}
+
+func (e *deferredProviderEnv) Get(key string) string { return e.expanded().Get(key) }
+func (e *deferredProviderEnv) Env() []string         { return e.expanded().Env() }
+
+var endpointVariable = regexp.MustCompile(`\$(?:[a-zA-Z_][a-zA-Z_0-9]*|\{[a-zA-Z_][a-zA-Z_0-9]*\})`)
+
+func (e *deferredProviderEnv) ResolveValue(template string) (string, error) {
+	// NOTE: Ignore simple references unrelated to deferred variables. Any
+	// other shell expression may read the entire trusted environment.
+	remaining := endpointVariable.ReplaceAllStringFunc(template, func(ref string) string {
+		if e.pending.Get(strings.Trim(ref[1:], "{}")) == "" {
+			return ""
+		}
+		return ref
+	})
+	if strings.ContainsAny(remaining, "$`") {
+		return NewShellVariableResolver(e.expanded()).ResolveValue(template)
+	}
+	return NewShellVariableResolver(e.base).ResolveValue(template)
+}
+
 func (c *Config) globalEndpointResolver() VariableResolver {
+	if deferred, ok := c.providerEnv.(*deferredProviderEnv); ok {
+		return deferred
+	}
+	if c.providerEnv == nil {
+		return NewShellVariableResolver(envSnapshot{})
+	}
 	return NewShellVariableResolver(c.providerEnv)
 }
 
@@ -64,6 +142,9 @@ func (c *Config) bindProviderEndpoint(p *ProviderConfig, trust *dataFieldTrust, 
 		}
 		if p.APIKey != "" && (!setup.LocalKey || !setup.HasKey) {
 			return fmt.Errorf("cannot use a global key with a local base_url for %s", p.ID)
+		}
+		if setup.globalHeaders && len(p.ExtraHeaders) != 0 {
+			return fmt.Errorf("cannot use global headers with a local base_url for %s", p.ID)
 		}
 		if strings.ContainsAny(p.BaseURL, "$`") {
 			p.localBaseURL = p.BaseURL

@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/NaturalSelect/angela/internal/config"
@@ -38,6 +40,17 @@ func TestRetryAfterUnauthorizedRoutesAWSProvidersToSSORefresh(t *testing.T) {
 	require.ErrorIs(t, err, errNoInteractiveAuth)
 }
 
+func mockWithKeyTemplate(t *testing.T, coord *coordinator, template string) config.ProviderConfig {
+	t.Helper()
+	providers := coord.cfg.Config().Providers
+	provider, ok := providers.Get("mock")
+	require.True(t, ok)
+	provider.APIKey = template
+	provider.APIKeyTemplate = template
+	providers.Set(provider.ID, provider)
+	return provider
+}
+
 // TestRetryAfterUnauthorizedRoutesTemplatedKeysToReresolution pins
 // that the API-key-template branch is chosen purely from the template
 // containing a "$", and that a resolution failure propagates.
@@ -49,11 +62,8 @@ func TestRetryAfterUnauthorizedRoutesAWSProvidersToSSORefresh(t *testing.T) {
 // fail on a lone "$". See dataFieldTrust.
 func TestRetryAfterUnauthorizedRoutesTemplatedKeysToReresolution(t *testing.T) {
 	coord := newTrustedGateTestCoordinator(t, false)
-	err := coord.retryAfterUnauthorized(t.Context(), config.ProviderConfig{
-		ID:             "mock",
-		APIKeyTemplate: "$", // A lone "$" is always a resolution error.
-	})
-	require.Error(t, err)
+	err := coord.retryAfterUnauthorized(t.Context(), mockWithKeyTemplate(t, coord, "$"))
+	require.ErrorContains(t, err, "invalid value format")
 }
 
 // TestRetryAfterUnauthorizedPropagatesNonRevokedOAuthErrors pins that
@@ -88,10 +98,8 @@ func TestRefreshApiKeyTemplateResolvesAndStoresTheNewKey(t *testing.T) {
 	coord := newGateTestCoordinator(t, false)
 	t.Setenv("ANGELA_TEST_REFRESH_API_KEY", "fresh-secret")
 
-	err := coord.refreshApiKeyTemplate(t.Context(), config.ProviderConfig{
-		ID:             "mock",
-		APIKeyTemplate: "$ANGELA_TEST_REFRESH_API_KEY",
-	})
+	provider := mockWithKeyTemplate(t, coord, "$ANGELA_TEST_REFRESH_API_KEY")
+	err := coord.refreshApiKeyTemplate(t.Context(), provider)
 	require.NoError(t, err)
 
 	stored, ok := coord.cfg.Config().Providers.Get("mock")
@@ -109,11 +117,39 @@ func TestRefreshApiKeyTemplateResolvesAndStoresTheNewKey(t *testing.T) {
 // fail on a lone "$". See dataFieldTrust.
 func TestRefreshApiKeyTemplateReturnsResolveError(t *testing.T) {
 	coord := newTrustedGateTestCoordinator(t, false)
-	err := coord.refreshApiKeyTemplate(t.Context(), config.ProviderConfig{
-		ID:             "mock",
-		APIKeyTemplate: "$",
-	})
-	require.Error(t, err)
+	err := coord.refreshApiKeyTemplate(t.Context(), mockWithKeyTemplate(t, coord, "$"))
+	require.ErrorContains(t, err, "invalid value format")
+}
+
+func TestAuthRefreshCallbackDoesNotRestoreProviderAfterReload(t *testing.T) {
+	coord := newGateTestCoordinator(t, false)
+	provider := mockWithKeyTemplate(t, coord, "$TEST_REFRESH_KEY")
+	old := coord.cfg.Config()
+	refresh := coord.makeAuthRefreshCallback(provider)
+	require.NotNil(t, refresh)
+
+	t.Setenv("TEST_REFRESH_KEY", "replacement-key")
+	const replacement = `{
+		"options":{"disable_default_providers":true,"disable_provider_auto_update":true},
+		"providers":{"mock":{"type":"openai","base_url":"https://new.example.test/v1",
+			"api_key":"$TEST_REFRESH_KEY","models":[{"id":"mock-model"}]}}
+	}`
+	path := filepath.Join(coord.cfg.WorkingDir(), "angela.json")
+	require.NoError(t, os.WriteFile(path, []byte(replacement), 0o600))
+	require.NoError(t, coord.cfg.ReloadFromDisk(t.Context()))
+	current := mockWithKeyTemplate(t, coord, provider.APIKeyTemplate)
+	require.NotEqual(t, provider.BaseURL, current.BaseURL)
+	_, err := coord.resolveProviderKey(old, provider)
+	require.ErrorIs(t, err, errProviderChanged)
+	require.ErrorIs(t, refresh(t.Context(), nil), errProviderChanged)
+	stored, ok := coord.cfg.Config().Providers.Get(provider.ID)
+	require.True(t, ok)
+	require.Equal(t, current, stored)
+
+	coord.cfg.Config().Providers.Del(provider.ID)
+	require.ErrorIs(t, refresh(t.Context(), nil), errProviderChanged)
+	_, ok = coord.cfg.Config().Providers.Get(provider.ID)
+	require.False(t, ok)
 }
 
 // TestWaitForInteractiveReauthSucceedsWhenAlreadySignaled pins the

@@ -38,8 +38,9 @@ func isGlobalOnlyEnv(name string) bool {
 type globalOnlyProbe struct {
 	Env       map[string]string `json:"env"`
 	Providers map[string]struct {
-		BaseURL *string `json:"base_url"`
-		APIKey  *string `json:"api_key"`
+		BaseURL      *string           `json:"base_url"`
+		APIKey       *string           `json:"api_key"`
+		ExtraHeaders map[string]string `json:"extra_headers"`
 	} `json:"providers"`
 	Options struct {
 		Remote RemoteOptions `json:"remote"`
@@ -63,6 +64,7 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 			}
 		}
 	}
+	globalHeaders := make(map[string]map[string]bool)
 	trustedEnv := map[string]string{}
 	trustedBaseURLs := map[string]string{}
 	var trustedFetch ToolWebFetch
@@ -80,6 +82,19 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 		for id, p := range probe.Providers {
 			setup := cfg.providerSetup[id]
 			setup.Reserved = setup.Reserved || providerNameReserved(layer, id)
+			// NOTE: Header maps merge per key. A local addition does not replace
+			// unrelated global credentials, including vendor-specific headers.
+			for name, value := range p.ExtraHeaders {
+				if !trusted || value == "" {
+					delete(globalHeaders[id], name)
+					continue
+				}
+				if globalHeaders[id] == nil {
+					globalHeaders[id] = make(map[string]bool)
+				}
+				globalHeaders[id][name] = true
+			}
+			setup.globalHeaders = len(globalHeaders[id]) > 0
 			if path == systemConfigPath && p.BaseURL != nil {
 				setup.systemURL = *p.BaseURL
 			}

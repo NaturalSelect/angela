@@ -48,6 +48,79 @@ func generateWithCapturedPath(t *testing.T, coord *coordinator, providerCfg conf
 	return gotPath
 }
 
+type providerTransport func(*http.Request) *http.Response
+
+func (respond providerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer req.Body.Close()
+	}
+	resp := respond(req)
+	resp.Request = req
+	return resp, nil
+}
+
+func stubProviderTransport(t *testing.T, respond providerTransport) {
+	t.Helper()
+	previous := http.DefaultTransport
+	http.DefaultTransport = respond
+	t.Cleanup(func() { http.DefaultTransport = previous })
+}
+
+func providerJSON(body string) *http.Response {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+const chatCompletion = `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`
+
+func TestProviderRedirectsStayOnOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		debug, copilot bool
+	}{
+		{name: "ordinary"},
+		{name: "debug", debug: true},
+		{name: "copilot", copilot: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			coord := newModelPrefTestCoordinator(t, nil)
+			coord.cfg.Config().Options.Debug = tc.debug
+			cfg := config.ProviderConfig{ID: "gateway", Type: catwalk.TypeAnthropic, BaseURL: "https://relay.invalid/v1", APIKey: "fixture"}
+			path := "/messages"
+			if tc.copilot {
+				cfg.ID = string(catwalk.InferenceProviderCopilot)
+				cfg.Type = catwalk.TypeOpenAICompat
+				path = "/chat/completions"
+			}
+			var requests []string
+			stubProviderTransport(t, func(req *http.Request) *http.Response {
+				requests = append(requests, req.URL.String())
+				if tc.copilot && len(requests) == 1 {
+					require.Equal(t, "agent", req.Header.Get("X-Initiator"))
+				}
+				location := "/retry"
+				if len(requests) == 2 {
+					location = "https://other.invalid/third"
+				} else if len(requests) > 2 {
+					return providerJSON(chatCompletion)
+				}
+				return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {location}}, Body: http.NoBody}
+			})
+			model := config.ProviderModel{ID: "m"}
+			p, err := coord.models().buildProvider(cfg, model, false, true)
+			require.NoError(t, err)
+			lm, err := p.LanguageModel(t.Context(), model.ID)
+			require.NoError(t, err)
+			_, err = lm.Generate(t.Context(), fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")}})
+			require.Error(t, err)
+			require.Equal(t, []string{cfg.BaseURL + path, "https://relay.invalid/retry"}, requests)
+		})
+	}
+}
+
 type providerRequests []string
 
 func (r *providerRequests) RoundTrip(req *http.Request) (*http.Response, error) {

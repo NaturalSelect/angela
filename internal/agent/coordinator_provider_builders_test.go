@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"charm.land/catwalk/pkg/catwalk"
@@ -171,6 +172,106 @@ func TestBuildProviderConstructsEveryKnownTypeWithDebug(t *testing.T) {
 			require.NotNil(t, provider)
 		})
 	}
+}
+
+func TestKeylessProvidersDoNotInheritOpenAIKey(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "ambient-key")
+	factory := newModelPrefTestCoordinator(t, nil).models()
+	for _, typ := range []catwalk.Type{catwalk.TypeOpenAI, catwalk.TypeOpenAICompat, "ollama", catwalk.TypeVercel} {
+		t.Run(string(typ), func(t *testing.T) {
+			var got http.Header
+			stubProviderTransport(t, func(req *http.Request) *http.Response {
+				got = req.Header.Clone()
+				return providerJSON(chatCompletion)
+			})
+			for _, tc := range []struct{ key, header, want string }{
+				{},
+				{header: "Custom gateway", want: "Custom gateway"},
+				{key: "provider-key", want: "Bearer provider-key"},
+			} {
+				got = nil
+				cfg := config.ProviderConfig{
+					ID: "local", Type: typ, BaseURL: "http://localhost/v1", APIKey: tc.key,
+					ExtraHeaders: map[string]string{"X-Route": "local"},
+				}
+				if tc.header != "" {
+					cfg.ExtraHeaders["authorization"] = tc.header
+				}
+				p, err := factory.buildProvider(cfg, config.ProviderModel{ID: "m"}, false, false)
+				require.NoError(t, err)
+				lm, err := p.LanguageModel(t.Context(), "m")
+				require.NoError(t, err)
+				_, err = lm.Generate(t.Context(), fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")}})
+				require.NoError(t, err)
+				require.Equal(t, "local", got.Get("X-Route"))
+				require.Equal(t, tc.want, got.Get("Authorization"))
+				if tc.want == "" {
+					require.NotContains(t, got, "Authorization")
+				}
+				require.Equal(t, "ambient-key", os.Getenv("OPENAI_API_KEY"))
+			}
+		})
+	}
+	_, err := factory.buildOpenrouterProvider("", nil)
+	require.ErrorContains(t, err, "API key")
+}
+
+func TestVertexProviderValidatesOptions(t *testing.T) {
+	t.Parallel()
+	factory := newModelPrefTestCoordinator(t, nil).models()
+	cfg := config.ProviderConfig{ID: "vertex", Type: catwalk.TypeVertexAI}
+	for _, modelID := range []string{"gemini-test", "claude-test", "anthropic-test"} {
+		model := config.ProviderModel{ID: modelID}
+		for _, params := range []map[string]string{nil, {"project": "p"}, {"location": "us"}, {"project": " ", "location": "us"}} {
+			cfg.ExtraParams = params
+			_, err := factory.buildProvider(cfg, model, false, false)
+			require.ErrorContains(t, err, "project and location")
+		}
+		cfg.ExtraParams = map[string]string{"project": "p", "location": "us"}
+		cfg.RequestCompression = nil
+		_, err := factory.buildProvider(cfg, model, false, false)
+		require.NoError(t, err)
+		cfg.RequestCompression = &config.RequestCompression{Encoding: config.RequestEncodingGzip}
+		_, err = factory.buildProvider(cfg, model, false, false)
+		if modelID == "gemini-test" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, "request_compression")
+		}
+	}
+}
+
+func TestVertexClaudeForwardsHeaders(t *testing.T) {
+	factory := newModelPrefTestCoordinator(t, nil).models()
+	const creds = `{"type":"authorized_user","client_id":"test","client_secret":"test","refresh_token":"test"}`
+	path := filepath.Join(t.TempDir(), "credentials.json")
+	require.NoError(t, os.WriteFile(path, []byte(creds), 0o600))
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
+	var got *http.Request
+	stubProviderTransport(t, func(req *http.Request) *http.Response {
+		if req.URL.Host == "oauth2.googleapis.com" {
+			return providerJSON(`{"access_token":"vertex-token","token_type":"Bearer","expires_in":3600}`)
+		}
+		got = req
+		return providerJSON(`{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
+	})
+	cfg := config.ProviderConfig{
+		ID: "vertex", Type: catwalk.TypeVertexAI,
+		ExtraParams:  map[string]string{"project": "test-project", "location": "us-central1"},
+		ExtraHeaders: map[string]string{"X-Route": "test"},
+	}
+	model := config.ProviderModel{ID: "claude-test"}
+	p, err := factory.buildProvider(cfg, model, false, false)
+	require.NoError(t, err)
+	lm, err := p.LanguageModel(t.Context(), model.ID)
+	require.NoError(t, err)
+	_, err = lm.Generate(t.Context(), fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")}})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "us-central1-aiplatform.googleapis.com", got.URL.Host)
+	require.Contains(t, got.URL.Path, "/projects/test-project/locations/us-central1/publishers/anthropic/")
+	require.Equal(t, "Bearer vertex-token", got.Header.Get("Authorization"))
+	require.Equal(t, "test", got.Header.Get("X-Route"))
 }
 
 func TestAnthropicBearerAuthIsClientLocal(t *testing.T) {

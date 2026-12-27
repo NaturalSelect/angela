@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -15,7 +16,16 @@ import (
 // httpClient is shared across all discovery and enrichment calls. It
 // has a reasonable timeout so individual requests cannot block forever
 // even if the caller forgets to set a context deadline.
-var httpClient = &http.Client{Timeout: 10 * time.Second}
+var httpClient = &http.Client{Timeout: 10 * time.Second, CheckRedirect: CheckProviderRedirect}
+
+// NOTE: net/http does not strip provider-specific credentials on redirects.
+func CheckProviderRedirect(req *http.Request, via []*http.Request) error {
+	origin := via[0].URL
+	if len(via) >= 10 || req.URL.Scheme != origin.Scheme || req.URL.Host != origin.Host {
+		return errors.New("provider redirect changed origin or exceeded limit")
+	}
+	return nil
+}
 
 // stripV1Suffix removes a trailing /v1 from a base URL. Enricher
 // endpoints (e.g. Ollama's /api/show, LM Studio's /api/v1/models) are

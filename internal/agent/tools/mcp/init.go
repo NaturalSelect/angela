@@ -65,6 +65,14 @@ type ClientSession struct {
 	cfg *config.ConfigStore
 }
 
+func (s *ClientSession) addCancel(parent context.CancelFunc) {
+	cancel := s.cancel
+	s.cancel = func() {
+		parent()
+		cancel()
+	}
+}
+
 // Close cancels the session context and then closes the underlying session.
 func (s *ClientSession) Close() error {
 	s.cancel()
@@ -596,10 +604,26 @@ func (clients *ClientSet) connectOnce(ctx context.Context, cfg *config.ConfigSto
 	if clients.currentGen(name) != gen {
 		return nil, context.Canceled
 	}
+	// NOTE: A renewed stdio process must outlive the turn that started it.
+	// Follow caller cancellation until the session is published.
+	sessionCtx := ctx
+	var cancelSession context.CancelFunc
+	var stopCaller func() bool
+	if renew && !usesOAuth(m) {
+		sessionCtx, cancelSession = context.WithCancel(context.WithoutCancel(ctx))
+		stopCaller = context.AfterFunc(ctx, cancelSession)
+		defer stopCaller()
+	}
 	channelOptIn := channelEnabled(cfg.Overrides().EnabledChannels, name)
-	session, err := clients.newSession(ctx, cfg, name, m, gen, resolver, channelOptIn)
+	session, err := clients.newSession(sessionCtx, cfg, name, m, gen, resolver, channelOptIn)
 	if err != nil {
+		if cancelSession != nil {
+			cancelSession()
+		}
 		return nil, err
+	}
+	if cancelSession != nil {
+		session.addCancel(cancelSession)
 	}
 
 	// A teardown ran while we were connecting: a newer attempt owns this
@@ -664,6 +688,9 @@ func (clients *ClientSet) connectOnce(ctx context.Context, cfg *config.ConfigSto
 	var displaced *ClientSession
 	committed := clients.commitIfCurrent(name, gen, func() {
 		// NOTE: Cancellation may have won while waiting for this lock.
+		if stopCaller != nil {
+			stopCaller()
+		}
 		if (stopListing != nil && !stopListing()) || ctx.Err() != nil {
 			err = ctx.Err()
 			return
@@ -783,18 +810,14 @@ func (clients *ClientSet) settleAttempt(name string, attempt *connectionAttempt)
 	close(attempt.done)
 }
 
-// NOTE: A stdio process is a child of the attempt context and must
-// survive both settlement and the start of its eventual replacement.
+// NOTE: A published session must survive both settlement and the start of
+// a same-config replacement.
 func (clients *ClientSet) publishSessionLocked(name string, session *ClientSession, counts Counts, m config.MCPConfig) {
 	clients.attemptsMu.Lock()
 	defer clients.attemptsMu.Unlock()
 	if attempt := clients.attempts[name]; attempt != nil && attempt.gen == session.gen {
 		delete(clients.attempts, name)
-		cancel := session.cancel
-		session.cancel = func() {
-			attempt.cancel()
-			cancel()
-		}
+		session.addCancel(attempt.cancel)
 	}
 	clients.sessions.Set(name, session)
 	clients.updateState(name, StateConnected, nil, session, counts, withConfig(m))
@@ -834,18 +857,19 @@ func (clients *ClientSet) nextGenLocked(name string) uint64 {
 func (clients *ClientSet) beginAttempt(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, renew *ClientSession) (context.Context, *connectionAttempt, error) {
 	mu := clients.commitLock(name)
 	mu.Lock()
-	var pending *mcpoauth.Handler
+	var retire func()
 	defer func() {
 		mu.Unlock()
-		if pending != nil {
-			pending.Close()
+		if retire != nil {
+			retire()
 		}
 	}()
 	clients.attemptsMu.Lock()
 	defer clients.attemptsMu.Unlock()
 
 	current, _ := clients.sessions.Get(name)
-	if renew != nil && (current != renew || clients.currentGen(name) != renew.gen) {
+	changed := clients.connectedConfigChanged(name, m)
+	if renew != nil && (changed || current != renew || clients.currentGen(name) != renew.gen) {
 		return nil, nil, context.Canceled
 	}
 	if live, ok := cfg.Config().MCP[name]; clients.closed || !ok || !ConfigEqual(live, m) {
@@ -858,11 +882,12 @@ func (clients *ClientSet) beginAttempt(ctx context.Context, cfg *config.ConfigSt
 	ctx, cancel := context.WithCancel(ctx)
 	attempt := &connectionAttempt{gen: clients.nextGenLocked(name), cancel: cancel, done: make(chan struct{})}
 	clients.attempts[name] = attempt
-	// NOTE: Free a superseded login's callback port, but leave an
-	// established session's token source alive until the session closes.
-	pending, _ = clients.authURLs.Take(name)
-	if current != nil && current.oauthHandler == pending {
-		pending = nil
+	if changed {
+		// NOTE: Only a same-config replacement can keep serving until the swap.
+		retire = clients.detachLocked(name)
+	} else if pending, _ := clients.authURLs.Take(name); pending != nil && (current == nil || current.oauthHandler != pending) {
+		// NOTE: Release a superseded login's port, not a live token source.
+		retire = pending.Close
 	}
 	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
 	return ctx, attempt, nil
@@ -998,51 +1023,45 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 	m := cfg.Config().MCP[name]
 	timeout := mcpTimeout(ctx, m)
 
-	// NOTE: Caller cancellation says nothing about shared session health.
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if sess, ok := clients.sessions.Get(name); ok {
+	// NOTE: Only renewable failures return both a session and an error.
+	ping := func() (*ClientSession, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		sess, ok := clients.sessions.Get(name)
+		if !ok {
+			return nil, fmt.Errorf("mcp '%s' not available", name)
+		}
+		if clients.connectedConfigChanged(name, m) || !ConfigEqual(cfg.Config().MCP[name], m) {
+			return nil, context.Canceled
+		}
 		err := pingSession(ctx, sess, timeout)
+		// NOTE: Caller cancellation says nothing about shared session health.
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
-		}
-		if err == nil {
-			return sess, nil
 		}
 		if errors.Is(err, mcpoauth.ErrProtection) || errors.Is(err, mcpoauth.ErrSave) {
 			return nil, err
 		}
+		if err == nil {
+			// NOTE: A same-config attempt can advance gen without replacing sess.
+			if current, _ := clients.sessions.Get(name); current != sess || !ConfigEqual(cfg.Config().MCP[name], m) {
+				return nil, context.Canceled
+			}
+		}
+		return sess, err
+	}
+	if sess, err := ping(); err == nil || sess == nil {
+		return sess, err
 	}
 
-	// Serialize renewals per server. Two concurrent tool calls can both
-	// observe a dead session and race to rebuild it: one may close the
-	// session the other just registered, or overwrite and leak a live
-	// replacement. Under this lock only the first arrival rebuilds; later
-	// arrivals re-check and reuse the healthy result.
+	// NOTE: Recheck under the lock to reuse a concurrent renewal.
 	mu := clients.renewLock(name)
 	mu.Lock()
 	defer mu.Unlock()
-
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	sess, ok := clients.sessions.Get(name)
-	if !ok {
-		return nil, fmt.Errorf("mcp '%s' not available", name)
-	}
-
-	// A concurrent goroutine may have already renewed the session while we
-	// waited for the lock. Reuse it if it is now healthy.
-	pingErr := pingSession(ctx, sess, timeout)
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if pingErr == nil {
-		return sess, nil
-	}
-	if errors.Is(pingErr, mcpoauth.ErrProtection) || errors.Is(pingErr, mcpoauth.ErrSave) {
-		return nil, pingErr
+	sess, err := ping()
+	if err == nil || sess == nil {
+		return sess, err
 	}
 
 	if sess.gen != gen {

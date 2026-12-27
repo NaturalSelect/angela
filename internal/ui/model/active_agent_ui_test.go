@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -374,8 +375,8 @@ func TestReAuthArrivingBeforeTheProbeIsNotDropped(t *testing.T) {
 
 	ws.EXPECT().SetProviderAPIKey(config.ScopeGlobal, "mock", gomock.Any()).Return(nil)
 	auth := m.dialog.Dialog(dialog.APIKeyInputID)
-	auth.HandleMsg(dialog.ActionChangeAPIKeyState{State: dialog.APIKeyInputStateVerified})
 	m.dialog = dialog.NewOverlay(auth)
+	probeDialogKey(t, m.dialog, ws, http.StatusOK)
 	saved := runCmds(m, m.handleDialogMsg(keyMsg("enter")))
 	require.Len(t, saved, 1)
 	runCmds(m, m.handleDialogMsg(saved[0]))

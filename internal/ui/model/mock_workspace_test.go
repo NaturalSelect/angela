@@ -1239,6 +1239,20 @@ func (mr *MockWorkspaceMockRecorder) Reload(ctx any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Reload", reflect.TypeOf((*MockWorkspace)(nil).Reload), ctx)
 }
 
+// ReloadFromDisk mocks base method.
+func (m *MockWorkspace) ReloadFromDisk(ctx context.Context) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReloadFromDisk", ctx)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ReloadFromDisk indicates an expected call of ReloadFromDisk.
+func (mr *MockWorkspaceMockRecorder) ReloadFromDisk(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReloadFromDisk", reflect.TypeOf((*MockWorkspace)(nil).ReloadFromDisk), ctx)
+}
+
 // RemoveConfigField mocks base method.
 func (m *MockWorkspace) RemoveConfigField(scope config.Scope, key string) error {
 	m.ctrl.T.Helper()

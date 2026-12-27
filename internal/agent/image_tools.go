@@ -105,21 +105,29 @@ func ImageModelProvider(cfg *config.Config, id string) (config.ProviderConfig, e
 	return providerCfg, nil
 }
 
-// NOTE: Pin the selection and policy, but expand local templates on use.
+// NOTE: Pin selection and masking, but resolve the endpoint, headers and
+// key together on use because a reload can change the environment.
 func (c *coordinator) newImageClient(picks map[string]config.ModelSelection) tools.ImageClientFactory {
 	cfg, policy := c.cfg.ModelSnapshot()
-	model, providerCfg, selectionErr := c.imageSelection(cfg, picks)
-	keyResolver := c.cfg.ProviderFieldResolver(providerCfg.ID, "api_key")
+	model, _, selectionErr := c.imageSelection(cfg, picks)
 	return func(ctx context.Context) (imagegen.Client, error) {
 		if selectionErr != nil {
 			return nil, selectionErr
 		}
 
+		current := c.cfg.Config()
+		providerCfg, err := ImageModelProvider(current, model.Provider)
+		if err != nil {
+			return nil, err
+		}
 		baseURL, err := providerCfg.ResolveBaseURL()
 		if err != nil {
 			return nil, err
 		}
-		apiKey, _ := providerCfg.ResolveAPIKey(keyResolver)
+		apiKey, err := c.resolveProviderKey(current, providerCfg)
+		if err != nil {
+			return nil, fmt.Errorf("resolve image provider api_key: %w", err)
+		}
 
 		client, err := imagegen.New(ctx, imagegen.Endpoint{
 			ProviderID: providerCfg.ID,

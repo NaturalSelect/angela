@@ -148,6 +148,13 @@ func TestCustomProviderRevalidatesFailedProbe(t *testing.T) {
 			d.inputs[customProviderFieldName].SetValue("new")
 			d.inputs[customProviderFieldBaseURL].SetValue("https://example.test")
 			setCustomProbe(d, false)
+			for _, field := range []int{customProviderFieldAPIKey, customProviderFieldBaseURL} {
+				original := d.inputs[field].Value()
+				d.inputs[field].SetValue(original + "-changed")
+				require.NotContains(t, helpKeys(d.ShortHelp()), "ctrl+y")
+				require.Equal(t, ActionChangeCustomProviderState{CustomProviderStateVerifying}, d.HandleMsg(key))
+				d.inputs[field].SetValue(original)
+			}
 			for _, id := range []string{"known", "taken", "bad.name"} {
 				d.inputs[customProviderFieldName].SetValue(id)
 				require.Nil(t, d.HandleMsg(key))
@@ -179,14 +186,14 @@ func TestCustomProviderKeepsVerifiedDestination(t *testing.T) {
 	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "0")
 	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
 	t.Setenv("CUSTOM_PROVIDER_ENDPOINT", "")
-	var requests, unexpected atomic.Int32
+	var requests, secondRequests atomic.Int32
 	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		fmt.Fprint(w, `{"data":[{"id":"first"}]}`)
 	}))
 	defer first.Close()
 	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		unexpected.Add(1)
+		secondRequests.Add(1)
 		fmt.Fprint(w, `{"data":[{"id":"second"}]}`)
 	}))
 	defer second.Close()
@@ -203,7 +210,15 @@ func TestCustomProviderKeepsVerifiedDestination(t *testing.T) {
 	d, _ := NewCustomProvider(com, store, true, nil)
 	d.inputs[customProviderFieldName].SetValue("local")
 	d.inputs[customProviderFieldBaseURL].SetValue("$CUSTOM_PROVIDER_ENDPOINT")
+	d.inputs[customProviderFieldAPIKey].SetValue("$")
+	d.HandleMsg(runWhileDrawing(d, d.verifyConnection()))
+	require.Contains(t, d.dialogTitle(), "cannot resolve the submitted key")
+	require.NotContains(t, helpKeys(d.ShortHelp()), "ctrl+y")
+	require.Nil(t, d.HandleMsg(tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl}))
+	require.Zero(t, requests.Load())
+
 	d.inputs[customProviderFieldAPIKey].SetValue("fixture")
+	require.Equal(t, ActionChangeCustomProviderState{CustomProviderStateVerifying}, d.handleSubmit())
 	d.HandleMsg(runWhileDrawing(d, d.verifyConnection()))
 	require.Equal(t, CustomProviderStateVerified, d.state)
 	require.EqualValues(t, 1, requests.Load())
@@ -211,18 +226,21 @@ func TestCustomProviderKeepsVerifiedDestination(t *testing.T) {
 	result := runWhileDrawing(d, d.save()).(customProviderSavedMsg)
 	require.ErrorContains(t, result.err, "endpoint for local changed")
 	d.HandleMsg(result)
-	require.Zero(t, unexpected.Load())
+	require.Zero(t, secondRequests.Load())
 	require.Zero(t, store.AuthGeneration("local"))
 	got, err := os.ReadFile(config.GlobalConfig())
 	require.NoError(t, err)
 	require.Equal(t, changed, string(got))
 	require.Equal(t, ActionChangeCustomProviderState{CustomProviderStateVerifying}, d.handleSubmit())
 
-	writeEndpoint(first.URL)
+	require.Equal(t, "$CUSTOM_PROVIDER_ENDPOINT", d.inputs[customProviderFieldBaseURL].Value())
+	require.Equal(t, "fixture", d.inputs[customProviderFieldAPIKey].Value())
 	d.HandleMsg(runWhileDrawing(d, d.verifyConnection()))
 	saved := runWhileDrawing(d, d.save()).(customProviderSavedMsg)
 	require.NoError(t, saved.err)
-	require.Equal(t, "first", saved.provider.Models[0].ID)
+	require.Equal(t, "second", saved.provider.Models[0].ID)
+	require.EqualValues(t, 1, requests.Load())
+	require.EqualValues(t, 2, secondRequests.Load())
 	require.EqualValues(t, 1, store.AuthGeneration("local"))
 	require.Equal(t, "$CUSTOM_PROVIDER_ENDPOINT", store.Config().ProviderSetup("local").BaseURL)
 }
@@ -482,7 +500,10 @@ func TestCustomProviderSaveErrorIsReported(t *testing.T) {
 	require.True(t, ok)
 	require.NotNil(t, cmdAction.Cmd)
 	require.Equal(t, CustomProviderStateInitial, d.state)
-	require.Nil(t, d.probe)
+	require.Equal(t, ActionChangeCustomProviderState{CustomProviderStateSaving}, d.handleSubmit())
+	d.inputs[customProviderFieldAPIKey].SetValue("replacement")
+	require.Equal(t, ActionChangeCustomProviderState{CustomProviderStateVerifying}, d.handleSubmit())
+	require.IsType(t, ActionClose{}, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEsc}))
 }
 
 // TestCustomProviderCursorAccountsForWideRunes verifies that the

@@ -227,10 +227,12 @@ func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent,
 
 // NOTE: Debug mode buffers every body to log it, so only it pays that cost.
 func (f modelFactory) providerHTTPClient() *http.Client {
+	client := &http.Client{}
 	if f.cfg.Config().Options.Debug {
-		return log.NewHTTPClient()
+		client = log.NewHTTPClient()
 	}
-	return &http.Client{}
+	client.CheckRedirect = discover.CheckProviderRedirect
+	return client
 }
 
 func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, compression *config.RequestCompression, continuation config.Continuation) (fantasy.Provider, error) {
@@ -274,6 +276,19 @@ func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map
 	return anthropic.New(opts...)
 }
 
+// NOTE: Fantasy omits empty keys, letting the SDK inherit OPENAI_API_KEY.
+func keylessOpenAI(apiKey string, headers map[string]string) bool {
+	if apiKey != "" {
+		return false
+	}
+	for name := range headers {
+		if strings.EqualFold(name, "Authorization") {
+			return false
+		}
+	}
+	return true
+}
+
 func (f modelFactory) buildOpenaiProvider(baseURL, apiKey string, headers map[string]string, useResponses *bool, compression *config.RequestCompression, continuation config.Continuation) (fantasy.Provider, error) {
 	opts := []openai.Option{
 		openai.WithAPIKey(apiKey),
@@ -288,6 +303,9 @@ func (f modelFactory) buildOpenaiProvider(baseURL, apiKey string, headers map[st
 			openai.WithLanguageModelStreamExtraFunc(openaicompat.StreamExtraFunc),
 			openai.WithLanguageModelExtraContentFunc(openaicompat.ExtraContentFunc),
 		),
+	}
+	if keylessOpenAI(apiKey, headers) {
+		opts = append(opts, openai.WithSDKOptions(openaisdk.WithHeaderDel("Authorization")))
 	}
 	if useResponses != nil {
 		forced := *useResponses
@@ -316,6 +334,10 @@ func (f modelFactory) buildOpenaiProvider(baseURL, apiKey string, headers map[st
 }
 
 func (f modelFactory) buildOpenrouterProvider(apiKey string, headers map[string]string) (fantasy.Provider, error) {
+	// NOTE: OpenRouter has no WithSDKOptions to disable implicit bearer auth.
+	if keylessOpenAI(apiKey, headers) {
+		return nil, fmt.Errorf("openrouter requires an API key or Authorization header")
+	}
 	opts := []openrouter.Option{
 		openrouter.WithAPIKey(apiKey),
 	}
@@ -329,6 +351,9 @@ func (f modelFactory) buildOpenrouterProvider(apiKey string, headers map[string]
 func (f modelFactory) buildVercelProvider(baseURL, apiKey string, headers map[string]string) (fantasy.Provider, error) {
 	opts := []vercel.Option{
 		vercel.WithAPIKey(apiKey),
+	}
+	if keylessOpenAI(apiKey, headers) {
+		opts = append(opts, vercel.WithSDKOptions(openaisdk.WithHeaderDel("Authorization")))
 	}
 	if baseURL != "" {
 		opts = append(opts, vercel.WithBaseURL(config.NormalizeBaseURL(baseURL, catwalk.TypeVercel)))
@@ -344,6 +369,10 @@ func (f modelFactory) buildOpenaiCompatProvider(baseURL, apiKey string, headers 
 	opts := []openaicompat.Option{
 		openaicompat.WithBaseURL(config.NormalizeBaseURL(baseURL, catwalk.TypeOpenAICompat)),
 		openaicompat.WithAPIKey(apiKey),
+	}
+
+	if keylessOpenAI(apiKey, headers) {
+		opts = append(opts, openaicompat.WithSDKOptions(openaisdk.WithHeaderDel("Authorization")))
 	}
 
 	switch {
@@ -363,6 +392,7 @@ func (f modelFactory) buildOpenaiCompatProvider(baseURL, apiKey string, headers 
 	switch providerID {
 	case string(catwalk.InferenceProviderCopilot):
 		httpClient = copilot.NewClient(isSubAgent, f.cfg.Config().Options.Debug)
+		httpClient.CheckRedirect = discover.CheckProviderRedirect
 	default:
 		httpClient = f.providerHTTPClient()
 	}
@@ -458,21 +488,38 @@ func (f modelFactory) buildGoogleProvider(baseURL, apiKey string, headers map[st
 	return google.New(opts...)
 }
 
-func (f modelFactory) buildGoogleVertexProvider(baseURL string, headers map[string]string, options map[string]string, compression *config.RequestCompression) (fantasy.Provider, error) {
+func (f modelFactory) buildGoogleVertexProvider(in providerBuildInputs) (fantasy.Provider, error) {
+	claude := strings.Contains(in.ModelID, "anthropic") || strings.Contains(in.ModelID, "claude")
+	if claude && in.BaseURL != "" {
+		return nil, fmt.Errorf("cannot use a custom Vertex AI base_url for %s", in.ModelID)
+	}
+	project := strings.TrimSpace(in.ProviderCfg.ExtraParams["project"])
+	location := strings.TrimSpace(in.ProviderCfg.ExtraParams["location"])
+	// NOTE: Google.WithVertex panics on missing parameters.
+	if project == "" || location == "" {
+		return nil, fmt.Errorf("missing project and location settings for Vertex AI")
+	}
+
+	if claude {
+		// NOTE: Google's delegate drops headers. Anthropic accepts them
+		// directly but disables request compression on Vertex.
+		if in.Compression != nil {
+			return nil, fmt.Errorf("cannot use request_compression for %s on Vertex AI", in.ModelID)
+		}
+		return anthropic.New(
+			anthropic.WithVertex(project, location),
+			anthropic.WithHTTPClient(f.providerHTTPClient()),
+			anthropic.WithHeaders(in.Headers),
+		)
+	}
+
 	opts := []google.Option{
-		google.WithBaseURL(baseURL),
+		google.WithVertex(project, location),
+		google.WithBaseURL(in.BaseURL),
 		google.WithHTTPClient(f.providerHTTPClient()),
+		google.WithHeaders(in.Headers),
 	}
-	if len(headers) > 0 {
-		opts = append(opts, google.WithHeaders(headers))
-	}
-
-	project := options["project"]
-	location := options["location"]
-
-	opts = append(opts, google.WithVertex(project, location))
-
-	compressionOpts, err := requestCompressionOptions(compression, google.WithRequestCompression, google.WithRequestCompressionLevel)
+	compressionOpts, err := requestCompressionOptions(in.Compression, google.WithRequestCompression, google.WithRequestCompressionLevel)
 	if err != nil {
 		return nil, err
 	}
@@ -597,11 +644,7 @@ func (f modelFactory) buildResolvedProvider(in providerBuildInputs) (fantasy.Pro
 	case google.Name:
 		return f.buildGoogleProvider(baseURL, apiKey, headers, compression)
 	case catwalk.TypeVertexAI:
-		// NOTE: Fantasy delegates Claude to a separate client without the URL.
-		if baseURL != "" && (strings.Contains(in.ModelID, "anthropic") || strings.Contains(in.ModelID, "claude")) {
-			return nil, fmt.Errorf("cannot use a custom Vertex AI base_url for %s", in.ModelID)
-		}
-		return f.buildGoogleVertexProvider(baseURL, headers, providerCfg.ExtraParams, compression)
+		return f.buildGoogleVertexProvider(in)
 	default:
 		if !isOpenAICompatProvider(providerCfg.Type) {
 			return nil, fmt.Errorf("provider type not supported: %q", providerCfg.Type)

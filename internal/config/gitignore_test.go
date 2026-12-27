@@ -129,7 +129,7 @@ func TestOAuthProtectionMatchesGit(t *testing.T) {
 		"![-.]*.json", "![.-]*.json", "!.*.[a-z-]*", "!*.JSON",
 		"![-.]*.tmp", "![.-]*.tmp", "!*.4[2-].tmp", "!*.42.TMP",
 		"!docs/[a-z]*.md", "!**/docs/[a-z]*.json", `!docs/file\ name`, "!notes[0-9].json", "![a-z]*.md",
-		"!**/.[o/]auth.json", `!\.oauth.json`,
+		"!**/.[o/]auth.json", `!\.oauth.json`, "!*.bak[0-9].tmp", "!*.bak[0-9].json", "!*.json.[0-9]*.tmp",
 	} {
 		t.Run(exception, func(t *testing.T) {
 			t.Parallel()

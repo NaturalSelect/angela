@@ -96,8 +96,8 @@ func TestMaskingImageReload(t *testing.T) {
 	writeConfig := func(id string, masking bool) {
 		t.Helper()
 		raw := fmt.Sprintf(`{
-			"providers": {%[1]q: {"base_url":"http://localhost", "api_key":"$TEST_IMAGE_KEY", "data_masking":%[2]t, "models":[{"id":%[1]q}]}},
-			"slots": {"image": {"provider":%[1]q, "model":%[1]q}}
+			"providers": {"gateway": {"base_url":"http://localhost", "api_key":"$TEST_IMAGE_KEY", "data_masking":%[2]t, "models":[{"id":%[1]q}]}},
+			"slots": {"image": {"provider":"gateway", "model":%[1]q}}
 		}`, id, masking)
 		require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(raw), 0o600))
 	}

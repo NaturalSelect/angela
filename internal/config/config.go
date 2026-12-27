@@ -18,6 +18,8 @@ import (
 
 	"charm.land/catwalk/pkg/catwalk"
 	"github.com/NaturalSelect/angela/internal/csync"
+	"github.com/NaturalSelect/angela/internal/discover"
+	"github.com/NaturalSelect/angela/internal/env"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/oauth/copilot"
 	"github.com/NaturalSelect/angela/internal/permission"
@@ -192,6 +194,7 @@ type ProviderConfig struct {
 	APIKeyTemplate string `json:"-"`
 	// OAuthToken for providers that use OAuth2 authentication.
 	OAuthToken *oauth.Token `json:"-" jsonschema:"-"`
+	loginOnly  bool
 	// Marks the provider as disabled.
 	Disable bool `json:"disable,omitempty" jsonschema:"description=Whether this provider is disabled,default=false"`
 
@@ -1249,7 +1252,7 @@ type Config struct {
 
 	copilotOAuthBaseURL string
 	providerSetup       map[string]ProviderSetup
-	providerEnv         envSnapshot
+	providerEnv         env.Env
 
 	// The providers that are configured
 	Providers *csync.Map[string, ProviderConfig] `json:"providers,omitempty" jsonschema:"description=AI provider configurations"`
@@ -1329,6 +1332,7 @@ type ProviderSetup struct {
 	LocalEndpoint bool
 	LocalKey      bool
 	systemURL     string
+	globalHeaders bool
 	HasKey        bool
 	Reserved      bool
 }
@@ -1349,7 +1353,7 @@ func (c *Config) ProviderSetup(id string) ProviderSetup {
 func (c *Config) EnabledProviders() []ProviderConfig {
 	var enabled []ProviderConfig
 	for p := range c.Providers.Seq() {
-		if !p.Disable && !p.IsDecisionOnly() {
+		if !p.Disable && !p.loginOnly && !p.IsDecisionOnly() {
 			enabled = append(enabled, p)
 		}
 	}
@@ -2076,7 +2080,11 @@ func (c *ProviderConfig) testConnection(baseURL string, resolver VariableResolve
 		case catwalk.InferenceProviderOpenRouter:
 			testURL = baseURL + "/credits"
 		case catwalk.InferenceProviderOpenCodeGo:
-			testURL = strings.Replace(baseURL, "/go", "", 1) + "/models"
+			var err error
+			testURL, err = openCodeModelsURL(baseURL)
+			if err != nil {
+				return fmt.Errorf("invalid base_url for provider %s: %w", c.ID, err)
+			}
 		default:
 			testURL = baseURL + "/models"
 		}
@@ -2112,7 +2120,7 @@ func (c *ProviderConfig) testConnection(baseURL string, resolver VariableResolve
 	ctx, cancel := context.WithTimeout(context.Background(), connectionProbeTimeout)
 	defer cancel()
 
-	client := &http.Client{}
+	client := &http.Client{CheckRedirect: discover.CheckProviderRedirect}
 	req, err := http.NewRequestWithContext(ctx, "GET", testURL, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create request for provider %s: %w", c.ID, err)

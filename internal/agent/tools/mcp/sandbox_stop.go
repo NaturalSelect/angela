@@ -36,8 +36,8 @@ func (clients *ClientSet) StopContainerServers(cfg *config.ConfigStore, reason f
 			continue
 		}
 		slog.Info("Stopping container MCP server before the sandbox is entered", "name", name)
-		clients.teardown(name)
-		clients.updateState(name, StateError, err, nil, Counts{})
+		gen := clients.teardown(name)
+		clients.failIfCurrent(name, gen, err)
 		stopped = append(stopped, name)
 	}
 	slices.Sort(stopped)

@@ -163,8 +163,6 @@ func (clients *ClientSet) Attach(ctx context.Context, cfg *config.ConfigStore, n
 		case reinitStart:
 			m := wanted[name]
 			slog.Info("Connecting MCP server", "name", name)
-			clients.teardown(name)
-			clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
 			clients.goInitClient(ctx, cfg, name, m, nil)
 		}
 	}
@@ -209,12 +207,6 @@ func (clients *ClientSet) reconcileOnce(ctx context.Context, cfg *config.ConfigS
 			} else {
 				slog.Info("Initializing new MCP server after config change", "name", name)
 			}
-			// teardown bumps the generation, invalidating any in-flight
-			// attempt for this server. The StateStarting transition records
-			// m as PendingConfig so a subsequent reconcile can tell whether
-			// the attempt now in flight matches the latest config.
-			clients.teardown(name)
-			clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
 			clients.goInitClient(ctx, cfg, name, m, nil)
 		}
 	}
@@ -228,8 +220,8 @@ func (clients *ClientSet) reconcileOnce(ctx context.Context, cfg *config.ConfigS
 // to 0, and a stale in-flight attempt that captured 0 would then pass the
 // currentGen check and resurrect the removed server.
 func (clients *ClientSet) removeServer(name string) {
-	clients.teardown(name)
-	clients.states.Del(name)
+	gen := clients.teardown(name)
+	clients.commitIfCurrent(name, gen, func() { clients.states.Del(name) })
 }
 
 // ConfigEqual reports whether two MCPConfig values are equal, ignoring

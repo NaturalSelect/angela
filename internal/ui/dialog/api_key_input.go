@@ -59,10 +59,11 @@ type APIKeyInput struct {
 	store        APIKeyStore
 	isOnboarding bool
 
-	provider  catwalk.Provider
-	setup     *config.Config
-	verified  *config.APIKeyUpdate
-	onSuccess Action
+	provider    catwalk.Provider
+	setup       *config.Config
+	verified    *config.APIKeyUpdate
+	endpointErr error
+	onSuccess   Action
 
 	frame   *Frame
 	metrics FrameMetrics
@@ -182,6 +183,10 @@ func (m *APIKeyInput) focusInput(newIndex int) {
 // HandleMsg implements [Dialog].
 func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
+	case endpointErrorMsg:
+		m.endpointErr = msg.err
+		m.verified = nil
+		m.state = APIKeyInputStateInitial
 	case apiKeyVerifiedMsg:
 		m.verified = &msg.update
 		m.state = APIKeyInputStateVerified
@@ -198,6 +203,7 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 		m.state = msg.State
 		switch m.state {
 		case APIKeyInputStateVerifying:
+			m.endpointErr = nil
 			m.verified = nil
 			cmd := tea.Batch(m.spinner.Tick, credentialCommand(m, m.verifyAPIKey()))
 			return ActionCmd{cmd}
@@ -323,6 +329,9 @@ func (m *APIKeyInput) dialogTitle() string {
 	)
 	switch m.state {
 	case APIKeyInputStateInitial:
+		if m.endpointErr != nil {
+			return errorStyle.Render(m.endpointErr.Error())
+		}
 		return textStyle.Render("Enter your ") + accentStyle.Render(fmt.Sprintf("%s Key", m.provider.Name)) + textStyle.Render(".")
 	case APIKeyInputStateVerifying:
 		return textStyle.Render("Verifying your ") + accentStyle.Render(fmt.Sprintf("%s Key", m.provider.Name)) + textStyle.Render("...")
@@ -441,6 +450,10 @@ func (m *APIKeyInput) ShortHelp() []key.Binding {
 	}
 }
 
+type endpointErrorMsg struct {
+	err error
+}
+
 type apiKeyVerifiedMsg struct {
 	update config.APIKeyUpdate
 }
@@ -464,9 +477,10 @@ func (m *APIKeyInput) verifyAPIKey() tea.Cmd {
 	return func() tea.Msg {
 		start := time.Now()
 		update, err := submit()
-		if err == nil {
-			err = update.Destination.TestKey(update.Key, store.Resolver())
+		if err != nil {
+			return endpointErrorMsg{err}
 		}
+		err = update.Destination.TestKey(update.Key, store.Resolver())
 
 		waitForCredentialSpinner(start)
 
@@ -507,9 +521,10 @@ func (m *APIKeyInput) saveKeyAndContinue() Action {
 		} else {
 			update, err = submit()
 		}
-		if err == nil {
-			err = store.SetProviderAPIKey(config.ScopeGlobal, id, update)
+		if err != nil {
+			return credentialResult{m, endpointErrorMsg{err}}
 		}
+		err = store.SetProviderAPIKey(config.ScopeGlobal, id, update)
 		return apiKeySavedMsg{dialog: m, previous: previous, err: err}
 	}}
 }

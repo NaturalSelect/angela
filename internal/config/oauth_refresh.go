@@ -41,9 +41,51 @@ func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, providerID st
 		return fmt.Errorf("provider %s does not have an OAuth token", providerID)
 	}
 
-	lockCtx, cancel := context.WithTimeout(ctx, refreshLockDeadline)
-	defer cancel()
-	release, err := lock.File(lockCtx, s.refreshLockPath(providerID))
+	return s.refreshOAuthGrant(ctx, providerID, entry, true)
+}
+
+func (s *ConfigStore) refreshCopilotForDiscovery(ctx context.Context, candidate *Config, p ProviderConfig) error {
+	entry := p.OAuthToken
+	if entry == nil || !entry.IsExpired() {
+		return nil
+	}
+	if entry.RefreshToken == "" {
+		return errors.New("Copilot credentials expired; sign in again")
+	}
+
+	// NOTE: Share disk locks without publishing to the store being reloaded.
+	staged := ConfigStore{
+		config:         candidate,
+		globalDataPath: s.globalDataPath,
+		baseEnv:        s.baseEnv,
+		exchangeToken:  s.exchangeToken,
+	}
+	// NOTE: Only initial Load can wait for a writer that may need writeMu.
+	canWait := candidate == s.Config()
+	if err := staged.refreshOAuthGrant(ctx, p.ID, entry, canWait); err != nil {
+		return err
+	}
+	fresh, _ := staged.Config().Providers.Get(p.ID)
+	if fresh.OAuthToken == nil || fresh.OAuthToken.IsExpired() {
+		return errors.New("Copilot refresh did not yield a usable access token")
+	}
+	candidate.Providers.Set(p.ID, fresh)
+	return nil
+}
+
+func (s *ConfigStore) refreshOAuthGrant(ctx context.Context, providerID string, entry *oauth.Token, canWait bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var release func()
+	var err error
+	if canWait {
+		lockCtx, cancel := context.WithTimeout(ctx, refreshLockDeadline)
+		defer cancel()
+		release, err = lock.File(lockCtx, s.refreshLockPath(providerID))
+	} else {
+		release, err = lock.TryFile(s.refreshLockPath(providerID))
+	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr

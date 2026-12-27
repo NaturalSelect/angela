@@ -491,6 +491,10 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 		}
 	}
 
+	baseURL, err := providerCfg.ResolveBaseURL()
+	if err != nil {
+		return nil, err
+	}
 	apiKey, _ := providerCfg.ResolveAPIKey(f.cfg.ProviderFieldResolver(providerCfg.ID, "api_key"))
 
 	in := providerBuildInputs{
@@ -501,7 +505,7 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 		IsSubAgent:   isSubAgent,
 		Headers:      headers,
 		APIKey:       apiKey,
-		BaseURL:      providerCfg.BaseURL,
+		BaseURL:      baseURL,
 		Compression:  requestCompressionFor(providerCfg),
 	}
 	providerCfg.Models = nil

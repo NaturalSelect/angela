@@ -18,7 +18,6 @@ func (clients *ClientSet) Prompts() iter.Seq2[string, []*Prompt] {
 
 // GetPromptMessages retrieves the content of an MCP prompt with the given arguments.
 func (clients *ClientSet) GetPromptMessages(ctx context.Context, cfg *config.ConfigStore, clientName, promptName string, args map[string]string) ([]string, error) {
-	gen := clients.currentGen(clientName)
 	c, err := clients.getOrRenewClient(ctx, cfg, clientName)
 	if err != nil {
 		return nil, err
@@ -28,7 +27,7 @@ func (clients *ClientSet) GetPromptMessages(ctx context.Context, cfg *config.Con
 		Arguments: args,
 	})
 	if err != nil {
-		return nil, clients.operationError(ctx, clientName, gen, c, c.safeError("prompts/get", err))
+		return nil, clients.operationError(ctx, clientName, c, c.safeError("prompts/get", err))
 	}
 
 	var messages []string
@@ -45,8 +44,6 @@ func (clients *ClientSet) GetPromptMessages(ctx context.Context, cfg *config.Con
 
 // RefreshPrompts updates the prompts advertised by a server.
 func (clients *ClientSet) RefreshPrompts(ctx context.Context, name string) {
-	// NOTE: Read before the session; see RefreshTools.
-	gen := clients.currentGen(name)
 	session, ok := clients.sessions.Get(name)
 	if !ok {
 		slog.Warn("Refresh prompts: no session", "name", name)
@@ -55,11 +52,11 @@ func (clients *ClientSet) RefreshPrompts(ctx context.Context, name string) {
 
 	prompts, err := getPrompts(ctx, session)
 	if err != nil {
-		clients.sessionFailed(ctx, name, gen, session, err)
+		clients.sessionFailed(ctx, name, session, err)
 		return
 	}
 
-	clients.commitSession(name, gen, session, func() {
+	clients.commitSession(name, session, func() {
 		clients.updatePrompts(name, prompts)
 
 		prev, _ := clients.states.Get(name)

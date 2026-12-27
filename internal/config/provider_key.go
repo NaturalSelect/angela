@@ -1,10 +1,15 @@
 package config
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"charm.land/catwalk/pkg/catwalk"
+	"github.com/tidwall/gjson"
 )
 
 type ProviderDestination struct {
@@ -34,6 +39,9 @@ func (c *Config) GlobalProviderDestination(provider catwalk.Provider, override s
 	if err != nil {
 		return nil, err
 	}
+	if override != "" && !validProviderURL(endpoint) {
+		return nil, fmt.Errorf("invalid base_url for %s; enter an HTTP or HTTPS URL", id)
+	}
 	return &ProviderDestination{ID: id, Type: provider.Type, BaseURL: endpoint}, nil
 }
 
@@ -42,9 +50,44 @@ func (d ProviderDestination) TestKey(key string, resolver VariableResolver) erro
 	return p.testConnection(d.BaseURL, resolver)
 }
 
+var ErrCustomProviderNeedsModel = errors.New("could not discover models; enter a model ID")
+
+type CustomProviderUpdate struct {
+	Name        string
+	BaseURL     string
+	Key         string
+	ModelID     string
+	Destination ProviderDestination
+}
+
+func (s *ConfigStore) CreateCustomProvider(u CustomProviderUpdate) (ProviderConfig, error) {
+	id := u.Destination.ID
+	if s.workingDir == "" || id == "" || u.BaseURL == "" || u.Destination.BaseURL == "" {
+		return ProviderConfig{}, errors.New("a verified custom provider endpoint is required")
+	}
+	change := providerKeyChange{
+		scope: ScopeGlobal, id: id, create: true,
+		APIKeyUpdate: APIKeyUpdate{Key: u.Key, BaseURL: &u.BaseURL, Destination: &u.Destination},
+	}
+	prefix := "providers." + EscapePathKey(id) + "."
+	fields := map[string]any{
+		prefix + "name":     u.Name,
+		prefix + "type":     catwalk.TypeOpenAICompat,
+		prefix + "base_url": u.BaseURL,
+	}
+	if u.Key != "" {
+		fields[prefix+"api_key"] = u.Key
+	}
+	if u.ModelID != "" {
+		fields[prefix+"models"] = []ProviderModel{{Model: catwalk.Model{ID: u.ModelID, Name: u.ModelID}}}
+	}
+	return s.saveProviderKey(change, func(files scopeEdits) error { return files.set(fields) })
+}
+
 type providerKeyChange struct {
-	scope Scope
-	id    string
+	scope  Scope
+	id     string
+	create bool
 	APIKeyUpdate
 }
 
@@ -62,8 +105,27 @@ func (k providerKeyChange) checkSetup(c *Config) error {
 	return nil
 }
 
+func (k providerKeyChange) checkAvailable(loaded configLayers, catalog []catwalk.Provider) error {
+	for _, p := range catalog {
+		if string(p.ID) == k.id {
+			return fmt.Errorf("%q is already a known provider", k.id)
+		}
+	}
+	// NOTE: A predeclared api_key routes the secret to the private file.
+	path := "providers." + EscapePathKey(k.id)
+	for _, file := range loaded.edits {
+		entry := gjson.GetBytes(file.original, configFieldPath(file.original, path))
+		for field := range jsonObjectFields(entry) {
+			if !strings.EqualFold(field, "api_key") {
+				return fmt.Errorf("a provider named %q already exists", k.id)
+			}
+		}
+	}
+	return nil
+}
+
 func (k providerKeyChange) checkProvider(p ProviderConfig) error {
-	if p.Disable || p.OAuthToken != nil || p.APIKey != k.Key || k.Key == "" {
+	if p.Disable || p.OAuthToken != nil || p.APIKey != k.Key || !k.create && k.Key == "" {
 		return fmt.Errorf("the submitted key does not configure provider %s", k.id)
 	}
 	if d := k.Destination; d != nil && (d.ID != k.id || d.Type != p.Type || d.BaseURL != p.BaseURL) {
@@ -80,23 +142,44 @@ func (k providerKeyChange) checkActive(c *Config) error {
 	return k.checkProvider(p)
 }
 
-func (s *ConfigStore) saveProviderKey(scope Scope, id string, update APIKeyUpdate, edit func(scopeEdits) error) error {
+func (s *ConfigStore) checkProviderSources(loaded configLayers) error {
+	stack := discoverConfigStack(s.workingDir, s.globalDataPath)
+	if !slices.Equal(stack.paths(), loaded.configPaths) {
+		return fmt.Errorf("configuration layers changed during verification; verify again")
+	}
+	for _, file := range loaded.edits {
+		current, err := readConfigSource(file.path)
+		if err != nil {
+			return err
+		}
+		if (current == nil) != (file.original == nil) || !bytes.Equal(current, file.original) {
+			return fmt.Errorf("configuration changed during verification in %s; verify again", file.path)
+		}
+	}
+	return nil
+}
+
+func (s *ConfigStore) saveProviderKey(change providerKeyChange, edit func(scopeEdits) error) (ProviderConfig, error) {
 	if s.workingDir == "" {
-		return s.editScope(scope, edit)
+		return ProviderConfig{}, s.editScope(change.scope, edit)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	// NOTE: Validate, persist and publish the same candidate, without a second
-	// read that could pair the key with a newly created project endpoint.
-	_, err := s.withScopeFilesLocked(scope, func(files scopeEdits) ([]string, error) {
-		if err := edit(files); err != nil {
-			return nil, err
-		}
-		return nil, s.reloadLocked(context.Background(), files, &providerKeyChange{scope, id, update})
+	var edits scopeEdits
+	_, err := s.withScopeFilesLocked(change.scope, func(files scopeEdits) ([]string, error) {
+		edits = files
+		return nil, edit(files)
 	})
-	if err != nil {
-		return fmt.Errorf("failed to save API key: %w", err)
+	// NOTE: Discovery and shell expansion can outlast the file lock deadline.
+	if err == nil {
+		err = s.reloadLocked(context.Background(), edits, &change)
 	}
-	s.SignalAuthComplete(id)
-	return nil
+	if err != nil {
+		return ProviderConfig{}, err
+	}
+	if change.Key != "" {
+		s.SignalAuthComplete(change.id)
+	}
+	provider, _ := s.Config().Providers.Get(change.id)
+	return provider, nil
 }

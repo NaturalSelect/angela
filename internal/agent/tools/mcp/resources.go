@@ -22,8 +22,6 @@ func (clients *ClientSet) Resources() iter.Seq2[string, []*Resource] {
 
 // ListResources returns the current resources for an MCP server.
 func (clients *ClientSet) ListResources(ctx context.Context, cfg *config.ConfigStore, name string) ([]*Resource, error) {
-	// NOTE: Read before the session; see RefreshTools.
-	gen := clients.currentGen(name)
 	session, err := clients.getOrRenewClient(ctx, cfg, name)
 	if err != nil {
 		return nil, err
@@ -31,10 +29,10 @@ func (clients *ClientSet) ListResources(ctx context.Context, cfg *config.ConfigS
 
 	resources, err := getResources(ctx, session)
 	if err != nil {
-		return nil, clients.operationError(ctx, name, gen, session, err)
+		return nil, clients.operationError(ctx, name, session, err)
 	}
 
-	clients.commitSession(name, gen, session, func() {
+	clients.commitSession(name, session, func() {
 		resourceCount := clients.updateResources(name, resources)
 		prev, _ := clients.states.Get(name)
 		prev.Counts.Resources = resourceCount
@@ -45,22 +43,19 @@ func (clients *ClientSet) ListResources(ctx context.Context, cfg *config.ConfigS
 
 // ReadResource reads the contents of a resource from an MCP server.
 func (clients *ClientSet) ReadResource(ctx context.Context, cfg *config.ConfigStore, name, uri string) ([]*ResourceContents, error) {
-	gen := clients.currentGen(name)
 	session, err := clients.getOrRenewClient(ctx, cfg, name)
 	if err != nil {
 		return nil, err
 	}
 	result, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
 	if err != nil {
-		return nil, clients.operationError(ctx, name, gen, session, session.safeError("resources/read", err))
+		return nil, clients.operationError(ctx, name, session, session.safeError("resources/read", err))
 	}
 	return result.Contents, nil
 }
 
 // RefreshResources updates the resources advertised by a server.
 func (clients *ClientSet) RefreshResources(ctx context.Context, name string) {
-	// NOTE: Read before the session; see RefreshTools.
-	gen := clients.currentGen(name)
 	session, ok := clients.sessions.Get(name)
 	if !ok {
 		slog.Warn("Refresh resources: no session", "name", name)
@@ -69,11 +64,11 @@ func (clients *ClientSet) RefreshResources(ctx context.Context, name string) {
 
 	resources, err := getResources(ctx, session)
 	if err != nil {
-		clients.sessionFailed(ctx, name, gen, session, err)
+		clients.sessionFailed(ctx, name, session, err)
 		return
 	}
 
-	clients.commitSession(name, gen, session, func() {
+	clients.commitSession(name, session, func() {
 		resourceCount := clients.updateResources(name, resources)
 
 		prev, _ := clients.states.Get(name)

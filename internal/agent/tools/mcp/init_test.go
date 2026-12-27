@@ -803,6 +803,17 @@ func awaitSignal(t *testing.T, ch <-chan struct{}) {
 	}
 }
 
+func awaitResult(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for MCP operation")
+		return nil
+	}
+}
+
 // stubNewSession replaces the session constructor for this client set.
 func (clients *ClientSet) stubNewSession(t *testing.T, fn func() (*ClientSession, error)) {
 	t.Helper()
@@ -880,6 +891,126 @@ func TestInitClient_StaleOnEntryLeavesNoState(t *testing.T) {
 	err := clients.initClient(t.Context(), cfg, name, m, launchedGen, cfg.Resolver())
 	require.ErrorIs(t, err, context.Canceled)
 	clients.requireNothingRegistered(t, name)
+}
+
+func TestInitializeSingle_SupersedesPendingConnection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		label string
+		renew bool
+		fail  bool
+	}{
+		{"late failure", false, true},
+		{"late success", false, false},
+		{"late renewal failure", true, true},
+		{"late renewal success", true, false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			t.Parallel()
+			const name = "overlap"
+			clients := NewClientSet()
+			clients.cleanupServer(t, name)
+			cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
+			listing, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			older := liveSessionIntercept(t, "old_tool", "old_prompt", "res://old", func(ctx context.Context, method string) error {
+				if method != "prompts/list" {
+					return nil
+				}
+				close(listing)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				if tc.fail {
+					return errors.New("old prompts failed")
+				}
+				return nil
+			})
+			var closed atomic.Int32
+			cancel := older.cancel
+			older.cancel = func() { closed.Add(1); cancel() }
+			winner := liveSessionWithCapabilities(t, "new_tool", "new_prompt", "res://new")
+			var calls atomic.Int32
+			clients.stubNewSession(t, func() (*ClientSession, error) {
+				if calls.Add(1) == 1 {
+					return older, nil
+				}
+				return winner, nil
+			})
+			ctx := t.Context()
+			first := make(chan error, 1)
+			if tc.renew {
+				dead, _ := liveSession(t, "dead")
+				require.NoError(t, dead.Close())
+				clients.sessions.Set(name, dead)
+				go func() {
+					_, err := clients.getOrRenewClient(ctx, cfg, name)
+					first <- err
+				}()
+			} else {
+				go func() { first <- clients.InitializeSingle(ctx, name, cfg) }()
+			}
+			awaitSignal(t, listing)
+
+			// NOTE: The newer attempt must finish before the first can return.
+			second := make(chan error, 1)
+			go func() { second <- clients.InitializeSingle(ctx, name, cfg) }()
+			require.NoError(t, awaitResult(t, second))
+			_, err := clients.ListResources(ctx, cfg, name)
+			require.NoError(t, err)
+			unblock()
+			err = awaitResult(t, first)
+			if tc.fail {
+				require.ErrorContains(t, err, "old prompts failed")
+			} else {
+				require.ErrorIs(t, err, context.Canceled)
+			}
+			require.EqualValues(t, 1, closed.Load())
+			require.EqualValues(t, 2, calls.Load())
+			info, ok := clients.GetState(name)
+			require.True(t, ok)
+			require.Equal(t, StateConnected, info.State)
+			require.NoError(t, info.Error)
+			require.Same(t, winner, info.Client)
+			require.Same(t, winner, clients.sessions.Copy()[name])
+			require.Equal(t, Counts{Tools: 1, Prompts: 1, Resources: 1}, info.Counts)
+			require.Equal(t, "new_tool", clients.allTools.Copy()[name][0].Name)
+			require.Equal(t, "new_prompt", clients.allPrompts.Copy()[name][0].Name)
+			require.Equal(t, "res://new", clients.allResources.Copy()[name][0].URI)
+			require.NoError(t, winner.Ping(ctx, nil))
+		})
+	}
+}
+
+func TestInitializeSingle_ClosesDisplacedSessionOutsideCommit(t *testing.T) {
+	t.Parallel()
+	const name = "replace"
+	clients := NewClientSet()
+	clients.cleanupServer(t, name)
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
+	old, oldCtx := liveSession(t, "old")
+	winner, winnerCtx := liveSession(t, "new")
+	clients.stubNewSession(t, func() (*ClientSession, error) { return old, nil })
+	require.NoError(t, clients.InitializeSingle(t.Context(), name, cfg))
+	clients.allResources.Set(name, []*Resource{{URI: "res://old"}})
+	clients.stubNewSession(t, func() (*ClientSession, error) { return winner, nil })
+	cancel := old.cancel
+	old.cancel = func() {
+		cancel()
+		mu := clients.commitLock(name)
+		require.True(t, mu.TryLock(), "Close must run outside the commit lock")
+		defer mu.Unlock()
+		info, _ := clients.GetState(name)
+		require.Same(t, winner, info.Client, "the replacement must be published before Close")
+	}
+	require.NoError(t, clients.InitializeSingle(t.Context(), name, cfg))
+	require.ErrorIs(t, oldCtx.Err(), context.Canceled)
+	require.NoError(t, winnerCtx.Err())
+	require.Empty(t, clients.allResources.Copy())
+	require.NoError(t, winner.Ping(t.Context(), nil))
 }
 
 // TestConnectAndRegister_RemovedWhileListing holds the server inside its

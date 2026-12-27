@@ -396,6 +396,21 @@ func (mr *MockWorkspaceMockRecorder) CreateAgentToolSessionID(messageID, toolCal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateAgentToolSessionID", reflect.TypeOf((*MockWorkspace)(nil).CreateAgentToolSessionID), messageID, toolCallID)
 }
 
+// CreateCustomProvider mocks base method.
+func (m *MockWorkspace) CreateCustomProvider(update config.CustomProviderUpdate) (config.ProviderConfig, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CreateCustomProvider", update)
+	ret0, _ := ret[0].(config.ProviderConfig)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CreateCustomProvider indicates an expected call of CreateCustomProvider.
+func (mr *MockWorkspaceMockRecorder) CreateCustomProvider(update any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateCustomProvider", reflect.TypeOf((*MockWorkspace)(nil).CreateCustomProvider), update)
+}
+
 // CreateSession mocks base method.
 func (m *MockWorkspace) CreateSession(ctx context.Context, title string) (session.Session, error) {
 	m.ctrl.T.Helper()
@@ -1334,20 +1349,6 @@ func (m *MockWorkspace) SetConfigField(scope config.Scope, key string, value any
 func (mr *MockWorkspaceMockRecorder) SetConfigField(scope, key, value any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetConfigField", reflect.TypeOf((*MockWorkspace)(nil).SetConfigField), scope, key, value)
-}
-
-// SetConfigFields mocks base method.
-func (m *MockWorkspace) SetConfigFields(scope config.Scope, fields map[string]any) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "SetConfigFields", scope, fields)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// SetConfigFields indicates an expected call of SetConfigFields.
-func (mr *MockWorkspaceMockRecorder) SetConfigFields(scope, fields any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetConfigFields", reflect.TypeOf((*MockWorkspace)(nil).SetConfigFields), scope, fields)
 }
 
 // SetCurrentSession mocks base method.

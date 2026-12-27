@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -648,7 +649,11 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 			}
 			return nil
 		}
-		return s.saveProviderKey(scope, providerID, v, edit)
+		_, err := s.saveProviderKey(providerKeyChange{scope: scope, id: providerID, APIKeyUpdate: v}, edit)
+		if err != nil {
+			return fmt.Errorf("failed to save API key: %w", err)
+		}
+		return nil
 	case oauth.Token:
 		return s.SetProviderAPIKey(scope, providerID, &v)
 	case *oauth.Token:
@@ -724,6 +729,11 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 		if err := key.checkSetup(cfg); err != nil {
 			return err
 		}
+		if key.create {
+			if err := key.checkAvailable(loaded, providers); err != nil {
+				return err
+			}
+		}
 	}
 	candidate, updates := cfg.stageEnv(s.baseEnv, previousEnv, loaded.globalEnv)
 	if err := cfg.configureProviders(ctx, s, candidate, NewShellVariableResolver(candidate), providers, withDataTrust(dataTrust), withProviderKeyChange(key)); err != nil {
@@ -755,9 +765,25 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 		if err := key.checkActive(cfg); err != nil {
 			return err
 		}
-		if _, err := edits.save(); err != nil {
+		paths, err := s.configStack().scopePaths(key.scope)
+		if err != nil {
 			return err
 		}
+		unlock, err := s.lockPath(ctx, paths...)
+		if err != nil {
+			return err
+		}
+		if err := s.checkProviderSources(loaded); err != nil {
+			unlock()
+			return err
+		}
+		written, err := edits.save()
+		if err != nil {
+			err = errors.Join(err, edits.restore(written))
+			unlock()
+			return s.reconcileWriteLocked(written, err)
+		}
+		defer unlock()
 	}
 	applyEnv(updates)
 	s.setConfig(cfg)

@@ -445,6 +445,7 @@ func TestFunnelDeadlineDuringInitialization(t *testing.T) {
 		{name: "late error", startErr: errors.New("start failed")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				stateDir := t.TempDir()
 				closed := false

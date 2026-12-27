@@ -237,7 +237,7 @@ func TestAgentPrompt_BranchPreamble(t *testing.T) {
 		base := build(t, branch)
 		branch.Prompt = config.AgentPrompt{Action: config.PromptAppend, Content: "Review {{.WorkingDir}}."}
 		out := build(t, branch)
-		require.True(t, strings.HasPrefix(out, strings.TrimRight(base, "\n")))
+		require.True(t, strings.HasPrefix(out, strings.TrimRight(base, "\r\n")))
 		require.Equal(t, 1, strings.Count(out, preamble))
 		require.True(t, strings.HasSuffix(out, "\n\nReview "+filepath.ToSlash(dir)+"."))
 	})

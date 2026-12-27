@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -63,7 +64,7 @@ func TestReinitializeReloadsTransportInputs(t *testing.T) {
 	initial := cfg.Config().MCP[name]
 	require.Equal(t, "/one:first", last.Load())
 
-	vars := map[string]string{"TEST_MCP_OTHER": "unrelated"}
+	vars := map[string]string{}
 	project := map[string]any{"env": vars}
 	check := func(changed bool, route, calls string) {
 		t.Helper()
@@ -90,18 +91,69 @@ func TestReinitializeReloadsTransportInputs(t *testing.T) {
 		require.Equal(t, calls, string(data), "only a trusted connection runs the command")
 	}
 	check(false, "/one:first", "x")
+	// NOTE: Commands can use variables not named in the template.
+	vars["TEST_MCP_OTHER"] = "unrelated"
+	check(true, "/one:first", "xx")
 	vars["TEST_MCP_URL"] = srv.URL + "/two"
-	check(true, "/two:first", "xx")
+	check(true, "/two:first", "xxx")
 	vars["TEST_MCP_HEADER"] = "second"
-	check(true, "/two:second", "xxx")
-	check(false, "/two:second", "xxx")
+	check(true, "/two:second", "xxxx")
+	check(false, "/two:second", "xxxx")
 
 	// NOTE: The exact same template from a project is environment-only.
 	project["mcp"] = config.MCPs{name: {Type: m.Type, Headers: m.Headers}}
 	literal := strings.NewReplacer("$TEST_MCP_MARKER", marker, "$TEST_MCP_HEADER", "second").Replace(m.Headers["X-Route"])
-	check(true, "/two:"+literal, "xxx")
+	check(true, "/two:"+literal, "xxxx")
+	vars["TEST_MCP_OTHER"] = "still unrelated"
+	check(false, "/two:"+literal, "xxxx")
 	delete(project, "mcp")
-	check(true, "/two:second", "xxxx")
+	check(true, "/two:second", "xxxxx")
+}
+
+func TestReloadCommandWithoutParameterExpansion(t *testing.T) {
+	if _, err := exec.LookPath("printenv"); err != nil {
+		t.Skip("printenv not available")
+	}
+	for _, command := range []string{"$(printenv REVIEW_MCP_ROUTE)", "`printenv REVIEW_MCP_ROUTE`"} {
+		t.Run(command, func(t *testing.T) {
+			const name = "shared"
+			t.Setenv("REVIEW_MCP_ROUTE", "old")
+			m := config.MCPConfig{Type: config.MCPHttp, URL: "http://127.0.0.1/" + command}
+			cfg := oauthStore(t, m)
+			old := captureResolver(cfg, name, m)
+			require.True(t, old.inputs.current(cfg, name, m))
+			reloadProject(t, cfg, map[string]any{"env": map[string]string{"REVIEW_MCP_ROUTE": "new"}})
+			require.False(t, old.inputs.current(cfg, name, m))
+			current := captureResolver(cfg, name, m)
+			require.False(t, old.inputs.same(current.inputs))
+			for route, r := range map[string]*attemptResolver{"old": old, "new": current} {
+				tr, _, err := NewClientSet().createTransport(t.Context(), cfg, name, m, r)
+				require.NoError(t, err)
+				require.Equal(t, "http://127.0.0.1/"+route, tr.(*mcp.StreamableClientTransport).Endpoint)
+			}
+		})
+	}
+}
+
+func TestNamedInputTracksEffectiveValue(t *testing.T) {
+	const key = "TEST_MCP_NAMED_INPUT"
+	for _, k := range []string{key, "ANGELA_" + key} {
+		t.Setenv(k, "")
+		require.NoError(t, os.Unsetenv(k))
+	}
+	m := config.MCPConfig{Type: config.MCPStdio, Command: "${TEST_MCP_NAMED_INPUT-default}"}
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{"server": m}})
+	unset := captureResolver(cfg, "server", m).inputs
+	t.Setenv("TEST_MCP_OTHER", "unrelated")
+	require.True(t, unset.current(cfg, "server", m))
+	t.Setenv(key, "")
+	require.False(t, unset.current(cfg, "server", m))
+	empty := captureResolver(cfg, "server", m).inputs
+	t.Setenv("ANGELA_"+key, "")
+	t.Setenv(key, "shadowed")
+	require.True(t, empty.current(cfg, "server", m))
+	t.Setenv("ANGELA_"+key, "override")
+	require.False(t, empty.current(cfg, "server", m))
 }
 
 func TestReinitializeReloadsPendingInputs(t *testing.T) {

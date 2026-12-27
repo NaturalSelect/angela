@@ -109,41 +109,92 @@ func TestAuthRefreshSharesOneOpaqueKeyBetweenSessions(t *testing.T) {
 		got = req.Header.Get("Authorization")
 		return providerJSON(chatCompletion)
 	})
-	makeRetry := func(session string) (func() error, func()) {
+	makeRetry := func(session string) (func() error, func(string)) {
 		retry := new(atomic.Pointer[fantasy.LanguageModel])
 		agent := resolvedAgent{RebuildModel: coord.models().rebuilder(active, false)}
 		refresh := authRefreshRebuilding(session, agent, coord.makeAuthRefreshCallback(provider), retry)
 		return func() error {
 				return refresh(t.Context(), &fantasy.ProviderError{StatusCode: http.StatusUnauthorized})
-			}, func() {
+			}, func(want string) {
 				t.Helper()
 				require.NotNil(t, retry.Load())
 				got = ""
 				_, err := (*retry.Load()).Generate(t.Context(), fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")}})
 				require.NoError(t, err)
-				require.Equal(t, "Bearer "+literal, got)
+				require.Equal(t, "Bearer "+want, got)
 			}
 	}
 	first, checkFirst := makeRetry("first")
 	second, checkSecond := makeRetry("second")
 	late, checkLate := makeRetry("late")
-	results := make(chan error, 2)
-	go func() { results <- first() }()
-	go func() { results <- second() }()
-	firstErr, secondErr := <-results, <-results
-	require.NoError(t, firstErr)
-	require.NoError(t, secondErr)
+	refreshPeers := func(want string) {
+		t.Helper()
+		results := make(chan error, 2)
+		go func() { results <- first() }()
+		go func() { results <- second() }()
+		firstErr, secondErr := <-results, <-results
+		require.NoError(t, firstErr)
+		require.NoError(t, secondErr)
+		checkFirst(want)
+		checkSecond(want)
+	}
+	refreshPeers(literal)
 	t.Setenv("TEST_REFRESH_KEY", "another-key")
+	refreshPeers("another-key")
+	t.Setenv("TEST_REFRESH_KEY", "too-late")
 	require.NoError(t, late())
-	checkFirst()
-	checkSecond()
-	checkLate()
+	checkLate(literal)
+	require.NoError(t, late())
+	checkLate("another-key")
 	calls, err := os.ReadFile(marker)
 	require.NoError(t, err)
-	require.Equal(t, "x", string(calls))
+	require.Equal(t, "xx", string(calls))
 	stored, ok := coord.cfg.Config().Providers.Get(provider.ID)
 	require.True(t, ok)
 	require.Equal(t, provider, stored, "a literal credential must not replace a template in config")
+}
+
+func TestAuthRefreshRebuildsLoadedCustomProviderTwice(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
+	t.Setenv("TEST_GATEWAY_KEY", "initial")
+	project := t.TempDir()
+	const local = `{"providers":{"gateway":{"type":"openai","base_url":"https://relay.invalid/v1",
+		"api_key":"$TEST_GATEWAY_KEY","models":[{"id":"m"}]}}}`
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(local), 0o600))
+	store, err := config.Load(project, t.TempDir(), false)
+	require.NoError(t, err)
+	coord := &coordinator{cfg: store}
+	provider, ok := store.Config().Providers.Get("gateway")
+	require.True(t, ok)
+	require.Equal(t, "$TEST_GATEWAY_KEY", provider.APIKeyTemplate)
+	active := config.ActiveAgent{Model: config.SelectedModel{Provider: provider.ID, Model: "m"}}
+	factory := coord.models()
+	model, err := factory.buildModel(t.Context(), active, false)
+	require.NoError(t, err)
+	var retry atomic.Pointer[fantasy.LanguageModel]
+	retry.Store(&model.Model)
+	agent := resolvedAgent{Model: model, RebuildModel: factory.rebuilder(active, false)}
+	refresh := authRefreshRebuilding("session", agent, coord.makeAuthRefreshCallback(provider), &retry)
+	require.NotNil(t, refresh)
+	var got string
+	stubProviderTransport(t, func(req *http.Request) *http.Response {
+		got = req.Header.Get("Authorization")
+		return providerJSON(chatCompletion)
+	})
+	unauthorized := &fantasy.ProviderError{StatusCode: http.StatusUnauthorized}
+	for _, key := range []string{"initial", "first-$TEST_GATEWAY_KEY", "second-$(printf literal)"} {
+		if key != "initial" {
+			t.Setenv("TEST_GATEWAY_KEY", key)
+			require.NoError(t, refresh(t.Context(), unauthorized))
+		}
+		_, err := (*retry.Load()).Generate(t.Context(), fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")}})
+		require.NoError(t, err)
+		require.Equal(t, "Bearer "+key, got)
+	}
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.ErrorIs(t, refresh(t.Context(), unauthorized), errProviderChanged)
 }
 
 func TestAuthRefreshRejectsChangedSourceAfterPeerRefresh(t *testing.T) {

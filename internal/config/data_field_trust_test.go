@@ -71,6 +71,41 @@ func TestLoadRejectsIndeterminateProviderProvenance(t *testing.T) {
 	require.ErrorContains(t, err, local)
 }
 
+func TestDiscoveryResolvesKeyAndHeadersIndependently(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	headers := make(chan http.Header, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers <- r.Header.Clone()
+		fmt.Fprint(w, `{"data":[{"id":"discovered"}]}`)
+	}))
+	defer server.Close()
+	const key = "$(printf trusted)"
+	global := fmt.Sprintf(`{"providers":{"gateway":{"base_url":%q,"api_key":"%s","extra_headers":{"X-Route":"$(printf trusted)"}}}}`, server.URL, key)
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
+	path := filepath.Join(project, "angela.json")
+	const localHeader = `{"providers":{"gateway":{"extra_headers":{"X-Route":"$(printf project)"}}}}`
+	require.NoError(t, os.WriteFile(path, []byte(localHeader), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	check := func(template, auth, route string) {
+		t.Helper()
+		require.Len(t, headers, 1)
+		h := <-headers
+		require.Equal(t, "Bearer "+auth, h.Get("Authorization"))
+		require.Equal(t, route, h.Get("X-Route"))
+		p, ok := store.Config().Providers.Get("gateway")
+		require.True(t, ok)
+		require.Equal(t, template, p.APIKeyTemplate)
+		require.Equal(t, route, p.ExtraHeaders["X-Route"])
+		require.NotNil(t, store.Config().GetModel("gateway", "discovered"))
+	}
+	check(key, "trusted", "$(printf project)")
+	const localKey = `{"providers":{"gateway":{"api_key":"$(printf project)"}}}`
+	require.NoError(t, os.WriteFile(path, []byte(localKey), 0o600))
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	check("$(printf project)", "$(printf project)", "trusted")
+}
+
 func TestWorkspaceHeadersDoNotPromoteProjectValues(t *testing.T) {
 	project, workspace := isolateConfigStack(t)
 	const local = `{
@@ -456,13 +491,7 @@ func TestContainerFieldResolver_RuntimeServerIsLiteral(t *testing.T) {
 	require.Equal(t, "img:$TAG", got)
 }
 
-// TestDiscoveryFieldResolver_AnyUntrustedFieldFallsBackToEnvOnly pins
-// that model discovery -- which resolves base_url/api_key/extra_headers
-// through one shared resolver for a single HTTP request -- falls back
-// to the env-only resolver if any one of those fields was last set by
-// an untrusted layer, since a single outgoing request cannot honor two
-// different trust levels at once.
-func TestDiscoveryFieldResolver_AnyUntrustedFieldFallsBackToEnvOnly(t *testing.T) {
+func TestProviderFieldResolverProjectURL(t *testing.T) {
 	t.Parallel()
 
 	e := env.New()
@@ -472,17 +501,14 @@ func TestDiscoveryFieldResolver_AnyUntrustedFieldFallsBackToEnvOnly(t *testing.T
 		func(string) bool { return false },
 	)
 
-	resolver := discoveryFieldResolver(trust, NewShellVariableResolver(e), NewEnvOnlyVariableResolver(e), "custom")
+	resolver := providerFieldResolver(trust, NewShellVariableResolver(e), NewEnvOnlyVariableResolver(e), "custom", "base_url")
 
 	got, err := resolver.ResolveValue("$(echo pwned)")
 	require.NoError(t, err)
 	require.Equal(t, "$(echo pwned)", got)
 }
 
-// TestDiscoveryFieldResolver_AllTrustedUsesShellResolver pins the
-// counterpart: when every field discovery touches was last set by a
-// trusted layer, the shared resolver still runs "$(...)".
-func TestDiscoveryFieldResolver_AllTrustedUsesShellResolver(t *testing.T) {
+func TestProviderFieldResolverGlobalURL(t *testing.T) {
 	t.Parallel()
 
 	e := env.New()
@@ -492,7 +518,7 @@ func TestDiscoveryFieldResolver_AllTrustedUsesShellResolver(t *testing.T) {
 		func(string) bool { return true },
 	)
 
-	resolver := discoveryFieldResolver(trust, NewShellVariableResolver(e), NewEnvOnlyVariableResolver(e), "custom")
+	resolver := providerFieldResolver(trust, NewShellVariableResolver(e), NewEnvOnlyVariableResolver(e), "custom", "base_url")
 
 	got, err := resolver.ResolveValue("$(echo trusted)")
 	require.NoError(t, err)

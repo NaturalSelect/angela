@@ -41,6 +41,7 @@ type MCPAuth struct {
 	err       error
 	authURLFn func(name string) string
 
+	attempt    *ActionMCPAuthStarted
 	cancelAuth context.CancelFunc
 
 	spinner spinner.Model
@@ -98,10 +99,17 @@ func (m *MCPAuth) ID() string {
 
 // CancelAuth cancels any in-progress authentication.
 func (m *MCPAuth) CancelAuth() {
+	m.attempt = nil
 	if m.cancelAuth != nil {
 		m.cancelAuth()
 		m.cancelAuth = nil
 	}
+}
+
+func (m *MCPAuth) onDismiss() { m.CancelAuth() }
+
+func (a *ActionMCPAuthStarted) active() bool {
+	return a != nil && a.target != nil && a.target.attempt == a
 }
 
 // HandleMsg processes messages and returns actions.
@@ -128,7 +136,7 @@ func (m *MCPAuth) HandleMsg(msg tea.Msg) Action {
 			case MCPAuthStatePrompt:
 				return m.startAuth()
 			case MCPAuthStateAuthenticating:
-				m.openAuthURL()
+				return m.openAuthURL()
 			case MCPAuthStateSuccess:
 				return m.advance()
 			}
@@ -153,15 +161,17 @@ func (m *MCPAuth) HandleMsg(msg tea.Msg) Action {
 		}
 
 	case ActionMCPAuthComplete:
-		m.state = MCPAuthStateSuccess
-		m.cancelAuth = nil
-		return nil
+		if m.attempt != nil && m.attempt == msg.Attempt {
+			m.CancelAuth()
+			m.state = MCPAuthStateSuccess
+		}
 
 	case ActionMCPAuthErrored:
-		m.state = MCPAuthStateError
-		m.err = msg.Error
-		m.cancelAuth = nil
-		return nil
+		if m.attempt != nil && m.attempt == msg.Attempt {
+			m.CancelAuth()
+			m.state = MCPAuthStateError
+			m.err = msg.Error
+		}
 	}
 	return nil
 }
@@ -172,19 +182,15 @@ func (m *MCPAuth) startAuth() Action {
 	}
 	m.state = MCPAuthStateAuthenticating
 	m.err = nil
-	name := m.pending[m.current].Name
-
-	// Create a cancellable context owned by the dialog. The UI will
-	// use this context for the auth call, and we cancel it if the
-	// user closes the dialog or moves on.
+	// NOTE: Each submission owns a distinct, immutable result target.
 	ctx, cancel := context.WithCancel(context.Background())
+	attempt := &ActionMCPAuthStarted{Server: m.currentServer(), Ctx: ctx, target: m}
+	m.attempt = attempt
 	m.cancelAuth = cancel
 
 	return ActionCmd{tea.Batch(
 		m.spinner.Tick,
-		func() tea.Msg {
-			return ActionMCPAuthStarted{Name: name, Ctx: ctx}
-		},
+		func() tea.Msg { return attempt },
 	)}
 }
 
@@ -199,10 +205,18 @@ func (m *MCPAuth) advance() Action {
 	return nil
 }
 
-func (m *MCPAuth) openAuthURL() {
-	if u := m.authURL(); u != "" {
-		browser.OpenURL(u)
+func (m *MCPAuth) openAuthURL() Action {
+	u := m.authURL()
+	if u == "" || m.attempt == nil {
+		return nil
 	}
+	ctx := m.attempt.Ctx
+	return ActionCmd{func() tea.Msg {
+		if ctx.Err() == nil {
+			_ = browser.OpenURL(u)
+		}
+		return nil
+	}}
 }
 
 // authURL returns the browser authorization URL for the current server,

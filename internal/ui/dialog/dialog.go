@@ -274,6 +274,16 @@ func (d *Overlay) Update(msg tea.Msg) tea.Msg {
 	switch result := msg.(type) {
 	case OAuthResult:
 		target = result.Attempt
+	case ActionMCPAuthComplete:
+		if !result.Attempt.active() {
+			return nil
+		}
+		target = result.Attempt.target
+	case ActionMCPAuthErrored:
+		if !result.Attempt.active() {
+			return nil
+		}
+		target = result.Attempt.target
 	case apiKeySavedMsg:
 		target = result.dialog
 	case credentialResult:

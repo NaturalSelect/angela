@@ -38,8 +38,8 @@ func TestTool_NameMCPAndMCPToolName(t *testing.T) {
 	t.Parallel()
 
 	tool := &Tool{
-		mcpName: "git",
-		tool:    &mcp.Tool{Name: "commit"},
+		source: mcp.ToolSource{Name: "git"},
+		tool:   &mcp.Tool{Name: "commit"},
 	}
 
 	require.Equal(t, toolnames.MCPPrefix+"git_commit", tool.Name())
@@ -53,7 +53,7 @@ func TestTool_Info(t *testing.T) {
 	t.Run("extracts properties and required as []any", func(t *testing.T) {
 		t.Parallel()
 		tool := &Tool{
-			mcpName: "git",
+			source: mcp.ToolSource{Name: "git"},
 			tool: &mcp.Tool{
 				Name:        "commit",
 				Description: "Commit staged changes",
@@ -99,7 +99,7 @@ func TestTool_Info(t *testing.T) {
 func TestTool_Run_RequiresSession(t *testing.T) {
 	t.Parallel()
 
-	tool := &Tool{mcpName: "git", tool: &mcp.Tool{Name: "commit"}, clients: mcp.NewClientSet()}
+	tool := &Tool{source: mcp.ToolSource{Name: "git"}, tool: &mcp.Tool{Name: "commit"}, clients: mcp.NewClientSet()}
 
 	resp, err := tool.Run(t.Context(), fantasy.ToolCall{Input: `{}`})
 	require.NoError(t, err)
@@ -114,7 +114,7 @@ func TestTool_Run_InvalidJSONInput(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.NewTestStore(&config.Config{})
-	tool := &Tool{mcpName: "git", tool: &mcp.Tool{Name: "commit"}, cfg: cfg, clients: mcp.NewClientSet()}
+	tool := &Tool{source: mcp.ToolSource{Name: "git"}, tool: &mcp.Tool{Name: "commit"}, cfg: cfg, clients: mcp.NewClientSet()}
 
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session-1")
 	resp, err := tool.Run(ctx, fantasy.ToolCall{Input: `{not valid json`})
@@ -131,7 +131,7 @@ func TestTool_Run_MCPNotConfigured(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.NewTestStore(&config.Config{})
-	tool := &Tool{mcpName: "nonexistent-mcp-zzz-testonly", tool: &mcp.Tool{Name: "commit"}, cfg: cfg, clients: mcp.NewClientSet()}
+	tool := &Tool{source: mcp.ToolSource{Name: "nonexistent-mcp-zzz-testonly"}, tool: &mcp.Tool{Name: "commit"}, cfg: cfg, clients: mcp.NewClientSet()}
 
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session-1")
 	resp, err := tool.Run(ctx, fantasy.ToolCall{Input: `{}`})

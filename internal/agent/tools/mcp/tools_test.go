@@ -128,8 +128,8 @@ func TestTools(t *testing.T) {
 	clients.allTools.Set(name, []*Tool{{Name: "t1"}})
 
 	found := false
-	for k, v := range clients.Tools() {
-		if k == name {
+	for source, v := range clients.Tools() {
+		if source.Name == name {
 			found = true
 			require.Len(t, v, 1)
 			require.Equal(t, "t1", v[0].Name)

@@ -211,18 +211,3 @@ func providerFieldResolver(trust *dataFieldTrust, shell, envOnly VariableResolve
 	}
 	return shell
 }
-
-// discoveryFieldResolver returns the resolver for model discovery's
-// HTTP request, which resolves base_url/api_key/extra_headers through
-// one shared resolver. Trust is evaluated per entity rather than per
-// field here: if any of the fields discovery touches was last set by
-// an untrusted layer, the whole discovery request falls back to
-// env-only resolution.
-func discoveryFieldResolver(trust *dataFieldTrust, shell, envOnly VariableResolver, providerID string) VariableResolver {
-	for _, field := range providerTrustFields {
-		if trust.providerUntrusted(providerID, field) {
-			return envOnly
-		}
-	}
-	return shell
-}

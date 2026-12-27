@@ -333,7 +333,7 @@ type Workspace interface {
 	GetMCPPrompt(clientID, promptID string, args map[string]string) (string, error)
 	EnableDockerMCP(ctx context.Context) error
 	DisableDockerMCP() error
-	MCPAuthenticate(ctx context.Context, name string) error
+	MCPAuthenticate(ctx context.Context, server mcptools.PendingAuthServer) error
 	MCPPendingAuth() []mcptools.PendingAuthServer
 	MCPAuthURL(name string) string
 	// MCPEnable starts a configured MCP server at runtime without

@@ -11,6 +11,7 @@ import (
 	"charm.land/catwalk/pkg/catwalk"
 
 	"github.com/NaturalSelect/angela/internal/agent/tools"
+	mcptools "github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/images"
@@ -393,19 +394,20 @@ type (
 	// using the provided context, which the dialog will cancel if the
 	// user closes it.
 	ActionMCPAuthStarted struct {
-		Name string
-		Ctx  context.Context
+		Server mcptools.PendingAuthServer
+		Ctx    context.Context
+		target *MCPAuth
 	}
 
 	// ActionMCPAuthComplete is sent when MCP authentication succeeds.
 	ActionMCPAuthComplete struct {
-		Name string
+		Attempt *ActionMCPAuthStarted
 	}
 
 	// ActionMCPAuthErrored is sent when MCP authentication fails.
 	ActionMCPAuthErrored struct {
-		Name  string
-		Error error
+		Attempt *ActionMCPAuthStarted
+		Error   error
 	}
 )
 

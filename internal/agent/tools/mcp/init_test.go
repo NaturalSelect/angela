@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -2500,7 +2501,14 @@ func TestHeaderRoundTripper(t *testing.T) {
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
 	require.NoError(t, err)
 
-	resp, err := (&http.Client{Transport: rt}).Do(req)
+	resp, err := rt.RoundTrip(req)
+	if resp != nil {
+		defer resp.Body.Close()
+	}
+	require.Error(t, err, "headers without a bound origin must not be sent")
+	require.Nil(t, resp)
+	rt.origin = req.URL
+	resp, err = (&http.Client{Transport: rt}).Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
@@ -2678,71 +2686,61 @@ func TestCreateTransport_UnsupportedType(t *testing.T) {
 	require.Contains(t, err.Error(), "unsupported mcp type")
 }
 
-// TestStdioCheck uses true/false rather than a command like `go version`:
-// stdioCheck re-execs via old.Path plus old.Args, and old.Args conventionally
-// includes argv[0] as its own first element, so the recheck always runs with
-// one duplicated leading argument. true/false ignore all arguments and exit
-// deterministically either way; a subcommand-sensitive binary would not.
-//
-// The tests pass a generous timeout rather than stdioCheckDefaultTimeout:
-// on loaded or slow CI runners (notably Windows), process spawn alone can
-// eat into a short timeout and trip the "treat a timed-out recheck as no
-// additional info" branch, which would make these assertions flaky rather
-// than testing the intended behavior.
-const testStdioCheckTimeout = 30 * time.Second
-
-func TestStdioCheck(t *testing.T) {
-	t.Parallel()
-
-	if _, err := exec.LookPath("true"); err != nil {
-		t.Skip("true binary not found on PATH")
+func TestInitializeSingle_StdioExit(t *testing.T) {
+	const helper = "ANGELA_TEST_MCP_STDIO_EXIT_MARKER"
+	if marker := os.Getenv(helper); marker != "" {
+		f, err := os.OpenFile(marker, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		require.NoError(t, err)
+		_, err = f.WriteString("x")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		// NOTE: Wait so the first write cannot race exit.
+		_, _ = io.CopyN(io.Discard, os.Stdin, 1)
+		os.Exit(23)
 	}
-
-	t.Run("success returns nil", func(t *testing.T) {
-		t.Parallel()
-		require.NoError(t, stdioCheck(exec.CommandContext(t.Context(), "true"), testStdioCheckTimeout))
-	})
-
-	t.Run("failure returns error with captured output", func(t *testing.T) {
-		t.Parallel()
-		err := stdioCheck(exec.CommandContext(t.Context(), "false"), testStdioCheckTimeout)
-		require.Error(t, err)
-	})
+	t.Parallel()
+	bin, err := os.Executable()
+	require.NoError(t, err)
+	marker := filepath.Join(t.TempDir(), "starts")
+	cfg := config.NewTestStore(&config.Config{})
+	cfg.AddRuntimeMCP(config.MCPs{"stdio": {
+		Type:    config.MCPStdio,
+		Command: bin,
+		Args:    []string{"-test.run=^TestInitializeSingle_StdioExit$"},
+		Env:     map[string]string{helper: marker},
+	}})
+	clients := NewClientSet()
+	err = clients.InitializeSingle(t.Context(), "stdio", cfg)
+	require.True(t, errors.Is(err, mcp.ErrConnectionClosed) || errors.Is(err, io.EOF), "%v", err)
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.Equal(t, 23, exit.ExitCode())
+	info, ok := clients.GetState("stdio")
+	require.True(t, ok)
+	require.Equal(t, StateError, info.State)
+	require.ErrorIs(t, info.Error, exit)
+	starts, err := os.ReadFile(marker)
+	require.NoError(t, err)
+	require.Equal(t, "x", string(starts), "diagnostics must not run the server again")
 }
 
 func TestMaybeStdioErr(t *testing.T) {
 	t.Parallel()
 
-	t.Run("non-EOF error returned unchanged", func(t *testing.T) {
-		t.Parallel()
-		orig := errors.New("boom")
-		got := maybeStdioErr(orig, &mcp.CommandTransport{Command: exec.CommandContext(t.Context(), "true")}, testStdioCheckTimeout)
-		require.Equal(t, orig, got)
-	})
-
-	t.Run("EOF with non-command transport returned unchanged", func(t *testing.T) {
-		t.Parallel()
-		got := maybeStdioErr(io.EOF, &mcp.StreamableClientTransport{Endpoint: "http://example.com"}, testStdioCheckTimeout)
-		require.ErrorIs(t, got, io.EOF)
-		require.Equal(t, io.EOF, got)
-	})
-
-	if _, err := exec.LookPath("true"); err != nil {
-		t.Skip("true/false binaries not found on PATH")
+	conn := NewMockConnection(gomock.NewController(t))
+	tr := &stdioTransport{conn: conn}
+	orig := errors.New("boom")
+	require.Equal(t, orig, maybeStdioErr(orig, tr))
+	require.Equal(t, io.EOF, maybeStdioErr(io.EOF, &mcp.StreamableClientTransport{}))
+	conn.EXPECT().Close().Return(nil)
+	require.Equal(t, io.EOF, maybeStdioErr(io.EOF, tr))
+	for _, cause := range []error{io.EOF, mcp.ErrConnectionClosed} {
+		exit := &exec.ExitError{ProcessState: &os.ProcessState{}}
+		conn.EXPECT().Close().Return(exit)
+		err := maybeStdioErr(fmt.Errorf("initialize: %w", cause), tr)
+		require.ErrorIs(t, err, cause)
+		require.ErrorIs(t, err, exit)
 	}
-
-	t.Run("EOF with command transport that now succeeds stays plain EOF", func(t *testing.T) {
-		t.Parallel()
-		got := maybeStdioErr(io.EOF, &mcp.CommandTransport{Command: exec.CommandContext(t.Context(), "true")}, testStdioCheckTimeout)
-		require.Equal(t, io.EOF, got, "a successful recheck must not join extra output onto the error")
-	})
-
-	t.Run("EOF with command transport that still fails is joined with recheck output", func(t *testing.T) {
-		t.Parallel()
-		got := maybeStdioErr(io.EOF, &mcp.CommandTransport{Command: exec.CommandContext(t.Context(), "false")}, testStdioCheckTimeout)
-		require.ErrorIs(t, got, io.EOF)
-		require.NotEqual(t, io.EOF.Error(), got.Error(), "a failing recheck must join its output onto the error")
-	})
 }
 
 func TestMCPAuthURL_NoHandler(t *testing.T) {

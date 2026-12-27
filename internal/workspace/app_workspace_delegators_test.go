@@ -296,7 +296,7 @@ func TestAppWorkspace_MCPAuthenticate_NotConfigured(t *testing.T) {
 	// Not parallel: newAWFixtureWithStore calls t.Setenv.
 	fx, _ := newAWFixtureWithStore(t)
 
-	err := fx.ws.MCPAuthenticate(t.Context(), "nonexistent-server-xyz")
+	err := fx.ws.MCPAuthenticate(t.Context(), mcp.PendingAuthServer{Name: "nonexistent-server-xyz"})
 	require.ErrorContains(t, err, "not found in configuration")
 }
 

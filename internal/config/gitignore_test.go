@@ -127,6 +127,8 @@ func TestOAuthProtectionMatchesGit(t *testing.T) {
 	t.Parallel()
 	for _, exception := range []string{
 		"![-.]*.json", "![.-]*.json", "!.*.[a-z-]*", "!*.JSON",
+		"![ab]/*", "!**/[ab]/*.tmp", `!\[ab\]/*`, "![[:alpha:]]/*", "![!/]*.json", "![]/.]*.tmp", "!.[]/o]auth.json",
+		"![[:alpha:]./]*.json", `![\]/.]*.tmp`, "![ab]/[xy]*.tmp",
 		"![-.]*.tmp", "![.-]*.tmp", "!*.4[2-].tmp", "!*.42.TMP",
 		"!docs/[a-z]*.md", "!**/docs/[a-z]*.json", `!docs/file\ name`, "!notes[0-9].json", "![a-z]*.md",
 		"!**/.[o/]auth.json", `!\.oauth.json`, "!*.bak[0-9].tmp", "!*.bak[0-9].json", "!*.json.[0-9]*.tmp",

@@ -21,6 +21,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// NOTE: Adapter tests can build several providers outside a single turn.
+func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model config.ProviderModel, think, isSubAgent bool) (fantasy.Provider, error) {
+	in, err := f.providerInputs(providerCfg, model, think, isSubAgent, nil)
+	if err != nil {
+		return nil, err
+	}
+	return f.providerFromInputs(in)
+}
+
 // TestBuildProviderConstructsEveryKnownType pins that buildProvider
 // dispatches every provider type to a working constructor. None of
 // these perform network I/O at construction time, so the assertion is
@@ -276,6 +285,55 @@ func TestKeylessProvidersOnlySendExplicitAuth(t *testing.T) {
 	}
 }
 
+func TestBedrockExplicitLocalKeyWinsOverAmbientToken(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
+	t.Setenv("AWS_BEARER_TOKEN_BEDROCK", "ambient-token")
+	t.Setenv("TEST_BEDROCK_KEY", "local-key")
+	project := t.TempDir()
+	const local = `{"providers":{"relay":{"type":"bedrock","base_url":"https://local.invalid",
+		"api_key":"$TEST_BEDROCK_KEY","extra_headers":{"X-Route":"local"},"models":[{"id":"m"}]}}}`
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(local), 0o600))
+	store, err := config.Load(project, t.TempDir(), false)
+	require.NoError(t, err)
+	require.True(t, store.Config().ProviderSetup("relay").LocalEndpoint)
+	var got *http.Request
+	stubProviderTransport(t, func(req *http.Request) *http.Response {
+		got = req
+		return providerJSON(`{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
+	})
+	factory := (&coordinator{cfg: store}).models()
+	active := config.ActiveAgent{Model: config.SelectedModel{Provider: "relay", Model: "m"}}
+	model, err := factory.buildModel(t.Context(), active, false)
+	require.NoError(t, err)
+	_, err = model.Model.Generate(t.Context(), fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")}})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "https://local.invalid/model/m/invoke", got.URL.String())
+	require.Equal(t, []string{"Bearer local-key"}, got.Header.Values("Authorization"))
+	require.Equal(t, "local", got.Header.Get("X-Route"))
+	require.Equal(t, "ambient-token", os.Getenv("AWS_BEARER_TOKEN_BEDROCK"))
+
+	t.Setenv("TEST_BEDROCK_KEY", "")
+	_, err = factory.buildModel(t.Context(), active, false)
+	require.ErrorContains(t, err, "Bedrock API key")
+}
+
+func TestGeminiRejectsAnthropicDelegation(t *testing.T) {
+	t.Parallel()
+	factory := newModelPrefTestCoordinator(t, nil).models()
+	for _, local := range []bool{false, true} {
+		for _, id := range []string{"claude-test", "vendor/anthropic-test"} {
+			_, err := factory.buildResolvedProvider(providerBuildInputs{
+				ProviderCfg: config.ProviderConfig{ID: "gateway", Type: catwalk.TypeGoogle},
+				ModelID:     id, BaseURL: "https://relay.invalid", LocalEndpoint: local,
+			})
+			require.ErrorContains(t, err, "Gemini provider")
+		}
+	}
+}
+
 func TestVertexProviderValidatesOptions(t *testing.T) {
 	t.Parallel()
 	factory := newModelPrefTestCoordinator(t, nil).models()
@@ -301,12 +359,17 @@ func TestVertexProviderValidatesOptions(t *testing.T) {
 	}
 }
 
-func TestVertexClaudeForwardsHeaders(t *testing.T) {
-	factory := newModelPrefTestCoordinator(t, nil).models()
+func setTestVertexCredentials(t *testing.T) {
+	t.Helper()
 	const creds = `{"type":"authorized_user","client_id":"test","client_secret":"test","refresh_token":"test"}`
 	path := filepath.Join(t.TempDir(), "credentials.json")
 	require.NoError(t, os.WriteFile(path, []byte(creds), 0o600))
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
+}
+
+func TestVertexClaudeForwardsHeaders(t *testing.T) {
+	factory := newModelPrefTestCoordinator(t, nil).models()
+	setTestVertexCredentials(t)
 	var got *http.Request
 	stubProviderTransport(t, func(req *http.Request) *http.Response {
 		if req.URL.Host == "oauth2.googleapis.com" {

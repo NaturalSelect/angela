@@ -20,6 +20,7 @@ import (
 type connectionInputs struct {
 	runtime bool
 	shell   map[string]bool
+	allEnv  bool
 	vars    []string
 	digest  [sha256.Size]byte
 }
@@ -51,10 +52,18 @@ func captureResolver(cfg *config.ConfigStore, name string, m config.MCPConfig) *
 		return &attemptResolver{literal, literal, inputs}
 	}
 	inputs.dependencies(cfg, name, m)
-	slices.Sort(inputs.vars)
-	inputs.vars = slices.Compact(inputs.vars)
 	e := resolverEnv{pairs, expand.ListEnviron(pairs...)}
-	inputs.digest = inputs.fingerprint(e.vars)
+	if inputs.allEnv {
+		inputs.vars = nil
+		inputs.digest = environmentFingerprint(e.vars)
+	} else {
+		slices.Sort(inputs.vars)
+		inputs.vars = slices.Compact(inputs.vars)
+		inputs.digest = inputs.fingerprint(func(key string) (string, bool) {
+			v := e.vars.Get(key)
+			return v.String(), v.IsSet()
+		})
+	}
 	return &attemptResolver{config.NewShellVariableResolver(e), config.NewEnvOnlyVariableResolver(e), inputs}
 }
 
@@ -102,11 +111,10 @@ func (i *connectionInputs) dependencies(cfg *config.ConfigStore, name string, m 
 }
 
 // NOTE: Match os.Expand for untrusted fields and shell.ExpandValue's
-// document grammar for trusted ones. Walking the syntax also finds named
-// references inside defaults and command substitutions without executing
-// them. Commands' external inputs, such as files, are not watched.
+// document grammar for trusted ones. Commands can read any variable, even
+// without a parameter expansion. External inputs like files are not watched.
 func (i *connectionInputs) track(value string, shell bool) {
-	if !strings.Contains(value, "$") {
+	if i.allEnv || !strings.ContainsAny(value, "$`") {
 		return
 	}
 	if !shell {
@@ -122,22 +130,38 @@ func (i *connectionInputs) track(value string, shell bool) {
 		return
 	}
 	syntax.Walk(word, func(node syntax.Node) bool {
-		if p, ok := node.(*syntax.ParamExp); ok {
-			i.vars = append(i.vars, p.Param.Value)
+		switch n := node.(type) {
+		case *syntax.CmdSubst:
+			i.allEnv = true
+			return false
+		case *syntax.ParamExp:
+			i.vars = append(i.vars, n.Param.Value)
 		}
 		return true
 	})
 }
 
-func (i *connectionInputs) fingerprint(vars expand.Environ) [sha256.Size]byte {
+// NOTE: ListEnviron sorts by name and keeps only the effective override.
+func environmentFingerprint(vars expand.Environ) [sha256.Size]byte {
+	h := sha256.New()
+	vars.Each(func(key string, v expand.Variable) bool {
+		io.WriteString(h, key)
+		io.WriteString(h, "=")
+		io.WriteString(h, v.String())
+		io.WriteString(h, "\x00")
+		return true
+	})
+	return [sha256.Size]byte(h.Sum(nil))
+}
+
+func (i *connectionInputs) fingerprint(lookup func(string) (string, bool)) [sha256.Size]byte {
 	h := sha256.New()
 	for _, key := range i.vars {
 		// NOTE: Shell defaults distinguish unset from empty. NUL
 		// cannot occur in environment values.
-		v := vars.Get(key)
-		if v.IsSet() {
+		if value, ok := lookup(key); ok {
 			io.WriteString(h, "=")
-			io.WriteString(h, v.String())
+			io.WriteString(h, value)
 		}
 		io.WriteString(h, "\x00")
 	}
@@ -145,7 +169,7 @@ func (i *connectionInputs) fingerprint(vars expand.Environ) [sha256.Size]byte {
 }
 
 func (i *connectionInputs) same(other *connectionInputs) bool {
-	return i == nil || (i.runtime == other.runtime && maps.Equal(i.shell, other.shell) && i.digest == other.digest)
+	return i == nil || (i.runtime == other.runtime && maps.Equal(i.shell, other.shell) && i.allEnv == other.allEnv && i.digest == other.digest)
 }
 
 func (i *connectionInputs) current(cfg *config.ConfigStore, name string, m config.MCPConfig) bool {
@@ -157,7 +181,12 @@ func (i *connectionInputs) current(cfg *config.ConfigStore, name string, m confi
 		if i == nil {
 			return true
 		}
-		sameEnv := len(i.vars) == 0 || i.digest == i.fingerprint(expand.ListEnviron(env.New().Env()...))
+		sameEnv := true
+		if i.allEnv {
+			sameEnv = i.digest == environmentFingerprint(expand.ListEnviron(env.New().Env()...))
+		} else if len(i.vars) != 0 {
+			sameEnv = i.digest == i.fingerprint(env.Lookup)
+		}
 		samePolicy := cfg.IsRuntimeMCP(name) == i.runtime
 		for field, shell := range i.shell {
 			if (cfg.MCPFieldResolver(name, field) == cfg.Resolver()) != shell {

@@ -107,7 +107,7 @@ func (e *deferredProviderEnv) Env() []string         { return e.expanded().Env()
 
 var endpointVariable = regexp.MustCompile(`\$(?:[a-zA-Z_][a-zA-Z_0-9]*|\{[a-zA-Z_][a-zA-Z_0-9]*\})`)
 
-func (e *deferredProviderEnv) ResolveValue(template string) (string, error) {
+func (e *deferredProviderEnv) needsPending(template string) bool {
 	// NOTE: Ignore simple references unrelated to deferred variables. Any
 	// other shell expression may read the entire trusted environment.
 	remaining := endpointVariable.ReplaceAllStringFunc(template, func(ref string) string {
@@ -116,7 +116,11 @@ func (e *deferredProviderEnv) ResolveValue(template string) (string, error) {
 		}
 		return ref
 	})
-	if strings.ContainsAny(remaining, "$`") {
+	return strings.ContainsAny(remaining, "$`")
+}
+
+func (e *deferredProviderEnv) ResolveValue(template string) (string, error) {
+	if e.needsPending(template) {
 		return NewShellVariableResolver(e.expanded()).ResolveValue(template)
 	}
 	return NewShellVariableResolver(e.base).ResolveValue(template)

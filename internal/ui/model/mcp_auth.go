@@ -3,11 +3,11 @@ package model
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 )
 
@@ -28,15 +28,19 @@ func isAuthTimeout(err error) bool {
 // authenticateMCP runs the OAuth flow for a named MCP server using the
 // provided context. The dialog owns the context and cancels it if the
 // user closes the dialog.
-func (m *UI) authenticateMCP(ctx context.Context, name string) tea.Cmd {
+func (m *UI) authenticateMCP(attempt *dialog.ActionMCPAuthStarted) tea.Cmd {
+	ws := m.com.Workspace
 	return func() tea.Msg {
-		if err := m.com.Workspace.MCPAuthenticate(ctx, name); err != nil {
-			if isAuthTimeout(err) {
-				return dialog.ActionMCPAuthErrored{Name: name, Error: fmt.Errorf("authentication timed out")}
-			}
-			return dialog.ActionMCPAuthErrored{Name: name, Error: err}
+		if attempt.Ctx.Err() != nil {
+			return nil
 		}
-		return dialog.ActionMCPAuthComplete{Name: name}
+		if err := ws.MCPAuthenticate(attempt.Ctx, attempt.Server); err != nil {
+			if isAuthTimeout(err) {
+				err = errors.New("authentication timed out")
+			}
+			return dialog.ActionMCPAuthErrored{Attempt: attempt, Error: err}
+		}
+		return dialog.ActionMCPAuthComplete{Attempt: attempt}
 	}
 }
 

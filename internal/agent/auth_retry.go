@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"charm.land/fantasy"
@@ -126,9 +127,16 @@ func (c *coordinator) makeAuthRefreshCallback(providerCfg config.ProviderConfig)
 		return nil
 	}
 	if providerCfg.OAuthToken == nil && providerCfg.AWSAuthRefresh == "" {
-		refresh := c.pendingKeyRefresh(providerCfg)
+		var pending atomic.Pointer[apiKeyRefresh]
+		pending.Store(c.pendingKeyRefresh(providerCfg))
 		return func(ctx context.Context, _ *fantasy.ProviderError) error {
-			return c.refreshProviderKey(ctx, refresh)
+			refresh := pending.Load()
+			err := c.refreshProviderKey(ctx, refresh)
+			// NOTE: Delayed peers keep their generation.
+			if !errors.Is(err, errProviderChanged) {
+				pending.CompareAndSwap(refresh, refresh.next)
+			}
+			return err
 		}
 	}
 	return func(ctx context.Context, _ *fantasy.ProviderError) error {
@@ -185,6 +193,7 @@ type apiKeyRefresh struct {
 	snapshot *config.Config
 	provider config.ProviderConfig
 	once     sync.Once
+	next     *apiKeyRefresh
 	key      string
 	err      error
 }
@@ -221,6 +230,8 @@ func (c *coordinator) refreshProviderKey(ctx context.Context, refresh *apiKeyRef
 		return errProviderChanged
 	}
 	refresh.once.Do(func() {
+		// NOTE: Rejected peers share the next refresh too.
+		refresh.next = &apiKeyRefresh{snapshot: refresh.snapshot, provider: refresh.provider}
 		provider := refresh.provider
 		provider.APIKey = provider.APIKeyTemplate
 		refresh.key, refresh.err = resolveProviderKey(c.cfg, refresh.snapshot, provider)

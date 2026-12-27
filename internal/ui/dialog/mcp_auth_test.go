@@ -196,8 +196,8 @@ func TestMCPAuth_HandleMsg_AuthResult(t *testing.T) {
 	t.Run("complete moves to success and drops the cancel func", func(t *testing.T) {
 		t.Parallel()
 		m := newTestMCPAuth(t, onePendingServer(), nil)
-		m.cancelAuth = func() {}
-		require.Nil(t, m.HandleMsg(ActionMCPAuthComplete{Name: "server-a"}))
+		m.startAuth()
+		require.Nil(t, m.HandleMsg(ActionMCPAuthComplete{Attempt: m.attempt}))
 		require.Equal(t, MCPAuthStateSuccess, m.state)
 		require.Nil(t, m.cancelAuth)
 	})
@@ -205,9 +205,9 @@ func TestMCPAuth_HandleMsg_AuthResult(t *testing.T) {
 	t.Run("errored moves to error and records it", func(t *testing.T) {
 		t.Parallel()
 		m := newTestMCPAuth(t, onePendingServer(), nil)
-		m.cancelAuth = func() {}
+		m.startAuth()
 		boom := errors.New("boom")
-		require.Nil(t, m.HandleMsg(ActionMCPAuthErrored{Name: "server-a", Error: boom}))
+		require.Nil(t, m.HandleMsg(ActionMCPAuthErrored{Attempt: m.attempt, Error: boom}))
 		require.Equal(t, MCPAuthStateError, m.state)
 		require.Equal(t, boom, m.err)
 		require.Nil(t, m.cancelAuth)

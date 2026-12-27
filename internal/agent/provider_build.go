@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -123,6 +124,8 @@ func effectiveReasoningEffort(model Model) string {
 // NOTE: Freeze masking for a turn, even across credential refreshes.
 type modelFactory struct {
 	cfg       *config.ConfigStore
+	snapshot  *config.Config
+	refresh   *apiKeyRefresh
 	providers *providerCache
 	policy    config.DataMaskingPolicy
 	maskings  datamasking.Store
@@ -131,7 +134,8 @@ type modelFactory struct {
 // models returns a factory over the coordinator's config. It is built per
 // call rather than embedded so cfg keeps a single source of truth.
 func (c *coordinator) models() modelFactory {
-	return modelFactory{cfg: c.cfg, providers: &c.providers, policy: c.cfg.DataMaskingPolicy(), maskings: c.maskings}
+	snapshot, policy := c.cfg.ModelSnapshot()
+	return modelFactory{cfg: c.cfg, snapshot: snapshot, providers: &c.providers, policy: policy, maskings: c.maskings}
 }
 
 // selectedModelDisplayName mirrors modelDisplayName for a model that
@@ -145,13 +149,30 @@ func (f modelFactory) selectedModelDisplayName(sel config.SelectedModel) string 
 }
 
 func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent, isSubAgent bool) (Model, error) {
+	if retry, ok := ctx.Value(apiKeyRetryContext{}).(*apiKeyRetry); ok && retry.refresh != nil {
+		f.refresh = retry.refresh
+		f.snapshot = f.refresh.snapshot
+		return f.buildModelFromSnapshot(ctx, active, isSubAgent)
+	}
+	// NOTE: Rebuilds keep the turn's masking policy, not its credentials.
+	for range 2 {
+		f.snapshot = f.cfg.Config()
+		model, err := f.buildModelFromSnapshot(ctx, active, isSubAgent)
+		if !errors.Is(err, errProviderChanged) {
+			return model, err
+		}
+	}
+	return Model{}, errProviderChanged
+}
+
+func (f modelFactory) buildModelFromSnapshot(ctx context.Context, active config.ActiveAgent, isSubAgent bool) (Model, error) {
 	agent := active.Agent
 	modelCfg := active.Model
 	if modelCfg.Provider == "" || modelCfg.Model == "" {
 		return Model{}, errModelNotSelected
 	}
 
-	providerCfg, ok := f.cfg.Config().Providers.Get(modelCfg.Provider)
+	providerCfg, ok := f.snapshot.Providers.Get(modelCfg.Provider)
 	if !ok || providerCfg.Disable {
 		return Model{}, errModelProviderNotConfigured
 	}
@@ -228,23 +249,59 @@ func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent,
 // NOTE: Debug mode buffers every body to log it, so only it pays that cost.
 func (f modelFactory) providerHTTPClient() *http.Client {
 	client := &http.Client{}
-	if f.cfg.Config().Options.Debug {
+	if f.snapshot.Options.Debug {
 		client = log.NewHTTPClient()
 	}
 	client.CheckRedirect = discover.CheckProviderRedirect
 	return client
 }
 
-func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, compression *config.RequestCompression, continuation config.Continuation) (fantasy.Provider, error) {
+// NOTE: Remove SDK placeholders before logging or sending the request.
+// Gemini overwrites even an explicit X-Goog-Api-Key with its dummy key.
+type keylessTransport struct {
+	base http.RoundTripper
+	auth http.Header
+}
+
+func (t keylessTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	for _, name := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key"} {
+		req.Header.Del(name)
+		if value := t.auth.Get(name); value != "" {
+			req.Header.Set(name, value)
+		}
+	}
+	return t.base.RoundTrip(req)
+}
+
+func keepExplicitAuth(client *http.Client, headers map[string]string) {
+	auth := http.Header{}
+	for _, name := range slices.Sorted(maps.Keys(headers)) {
+		auth.Set(name, headers[name])
+	}
+	client.Transport = keylessTransport{base: cmp.Or(client.Transport, http.DefaultTransport), auth: auth}
+}
+
+func (f modelFactory) buildAnthropicProvider(in providerBuildInputs) (fantasy.Provider, error) {
+	baseURL, apiKey, headers := in.BaseURL, in.APIKey, in.Headers
+	providerID := in.ProviderCfg.ID
 	var opts []anthropic.Option
 	var bearer string
+	client := f.providerHTTPClient()
 
 	switch {
+	case apiKey == "":
+		if in.LocalEndpoint {
+			// NOTE: Only a caller auth header disables both
+			// Fantasy and SDK environment credentials.
+			opts = append(opts, anthropic.WithHeaders(map[string]string{"X-Api-Key": ""}))
+			keepExplicitAuth(client, headers)
+		}
 	case strings.HasPrefix(apiKey, "Bearer "):
 		bearer = apiKey
 	case providerID == string(catwalk.InferenceProviderMiniMax) || providerID == string(catwalk.InferenceProviderMiniMaxChina):
 		bearer = "Bearer " + apiKey
-	case apiKey != "":
+	default:
 		// X-Api-Key header
 		opts = append(opts, anthropic.WithAPIKey(apiKey))
 	}
@@ -260,15 +317,15 @@ func (f modelFactory) buildAnthropicProvider(baseURL, apiKey string, headers map
 		opts = append(opts, anthropic.WithBaseURL(baseURL))
 	}
 
-	opts = append(opts, anthropic.WithHTTPClient(f.providerHTTPClient()))
+	opts = append(opts, anthropic.WithHTTPClient(client))
 
-	compressionOpts, err := requestCompressionOptions(compression, anthropic.WithRequestCompression, anthropic.WithRequestCompressionLevel)
+	compressionOpts, err := requestCompressionOptions(in.Compression, anthropic.WithRequestCompression, anthropic.WithRequestCompressionLevel)
 	if err != nil {
 		return nil, err
 	}
 	opts = append(opts, compressionOpts...)
 
-	continuationOpts, err := continuationOptions(continuation, anthropic.WithMessageThreads, nil)
+	continuationOpts, err := continuationOptions(in.Continuation, anthropic.WithMessageThreads, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -391,7 +448,7 @@ func (f modelFactory) buildOpenaiCompatProvider(baseURL, apiKey string, headers 
 	var httpClient *http.Client
 	switch providerID {
 	case string(catwalk.InferenceProviderCopilot):
-		httpClient = copilot.NewClient(isSubAgent, f.cfg.Config().Options.Debug)
+		httpClient = copilot.NewClient(isSubAgent, f.snapshot.Options.Debug)
 		httpClient.CheckRedirect = discover.CheckProviderRedirect
 	default:
 		httpClient = f.providerHTTPClient()
@@ -470,17 +527,22 @@ func (f modelFactory) buildBedrockProvider(baseURL, apiKey string, headers map[s
 	return bedrock.New(opts...)
 }
 
-func (f modelFactory) buildGoogleProvider(baseURL, apiKey string, headers map[string]string, compression *config.RequestCompression) (fantasy.Provider, error) {
+func (f modelFactory) buildGoogleProvider(in providerBuildInputs) (fantasy.Provider, error) {
 	opts := []google.Option{
-		google.WithBaseURL(baseURL),
-		google.WithGeminiAPIKey(apiKey),
+		google.WithBaseURL(in.BaseURL),
+		google.WithGeminiAPIKey(in.APIKey),
 	}
-	opts = append(opts, google.WithHTTPClient(f.providerHTTPClient()))
-	if len(headers) > 0 {
-		opts = append(opts, google.WithHeaders(headers))
+	client := f.providerHTTPClient()
+	if in.LocalEndpoint && in.APIKey == "" {
+		opts = append(opts, google.WithSkipAuth(true))
+		keepExplicitAuth(client, in.Headers)
+	}
+	opts = append(opts, google.WithHTTPClient(client))
+	if len(in.Headers) > 0 {
+		opts = append(opts, google.WithHeaders(in.Headers))
 	}
 
-	compressionOpts, err := requestCompressionOptions(compression, google.WithRequestCompression, google.WithRequestCompressionLevel)
+	compressionOpts, err := requestCompressionOptions(in.Compression, google.WithRequestCompression, google.WithRequestCompressionLevel)
 	if err != nil {
 		return nil, err
 	}
@@ -528,7 +590,37 @@ func (f modelFactory) buildGoogleVertexProvider(in providerBuildInputs) (fantasy
 	return google.New(opts...)
 }
 
+// NOTE: A local URL can run a command too. Check the snapshot on both
+// sides of its expansion before looking up the key with the same trust.
+func resolveProvider(store *config.ConfigStore, snapshot *config.Config, provider config.ProviderConfig, refresh *apiKeyRefresh) (string, string, error) {
+	if providerKeyResolver(store, snapshot, provider.ID) == nil {
+		return "", "", errProviderChanged
+	}
+	baseURL, err := provider.ResolveBaseURL()
+	if err != nil {
+		if providerKeyResolver(store, snapshot, provider.ID) == nil {
+			return "", "", errProviderChanged
+		}
+		return "", "", err
+	}
+	if refresh != nil {
+		if !refresh.matches(snapshot, provider) || !refresh.current(store) || providerKeyResolver(store, snapshot, provider.ID) == nil {
+			return "", "", errProviderChanged
+		}
+		return baseURL, refresh.key, nil
+	}
+	key, err := resolveProviderKey(store, snapshot, provider)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve api_key of provider %q: %w", provider.ID, err)
+	}
+	return baseURL, key, nil
+}
+
 func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model config.ProviderModel, think bool, isSubAgent bool) (fantasy.Provider, error) {
+	baseURL, apiKey, err := resolveProvider(f.cfg, f.snapshot, providerCfg, f.refresh)
+	if err != nil {
+		return nil, err
+	}
 	headers := maps.Clone(providerCfg.ExtraHeaders)
 	if headers == nil {
 		headers = make(map[string]string)
@@ -546,22 +638,17 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 		}
 	}
 
-	baseURL, err := providerCfg.ResolveBaseURL()
-	if err != nil {
-		return nil, err
-	}
-	apiKey, _ := providerCfg.ResolveAPIKey(f.cfg.ProviderFieldResolver(providerCfg.ID, "api_key"))
-
 	in := providerBuildInputs{
-		DataMasking:  f.policy.EnabledFor(config.SelectedModel{Provider: providerCfg.ID, Model: model.ID}),
-		ModelID:      model.ID,
-		UseResponses: effectiveUseResponses(providerCfg, model),
-		Continuation: continuationFor(providerCfg, model),
-		IsSubAgent:   isSubAgent,
-		Headers:      headers,
-		APIKey:       apiKey,
-		BaseURL:      baseURL,
-		Compression:  requestCompressionFor(providerCfg),
+		DataMasking:   f.policy.EnabledFor(config.SelectedModel{Provider: providerCfg.ID, Model: model.ID}),
+		ModelID:       model.ID,
+		UseResponses:  effectiveUseResponses(providerCfg, model),
+		Continuation:  continuationFor(providerCfg, model),
+		IsSubAgent:    isSubAgent,
+		Headers:       headers,
+		APIKey:        apiKey,
+		BaseURL:       baseURL,
+		LocalEndpoint: f.snapshot.ProviderSetup(providerCfg.ID).LocalEndpoint,
+		Compression:   requestCompressionFor(providerCfg),
 	}
 	providerCfg.Models = nil
 	in.ProviderCfg = providerCfg
@@ -569,7 +656,7 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 	if in.Continuation == "" || f.providers == nil {
 		return f.buildResolvedProvider(in)
 	}
-	fingerprint, err := in.fingerprint(f.cfg.Config().Options.Debug)
+	fingerprint, err := in.fingerprint(f.snapshot.Options.Debug)
 	if err != nil {
 		return nil, err
 	}
@@ -585,16 +672,17 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 // left out of the encoding on purpose, since only azure and vertex read it
 // and neither gets a continuation, so neither is ever cached.
 type providerBuildInputs struct {
-	DataMasking  bool
-	ProviderCfg  config.ProviderConfig
-	ModelID      string
-	UseResponses *bool
-	Continuation config.Continuation
-	IsSubAgent   bool
-	Headers      map[string]string
-	APIKey       string
-	BaseURL      string
-	Compression  *config.RequestCompression
+	DataMasking   bool
+	ProviderCfg   config.ProviderConfig
+	ModelID       string
+	UseResponses  *bool
+	Continuation  config.Continuation
+	IsSubAgent    bool
+	Headers       map[string]string
+	APIKey        string
+	BaseURL       string
+	LocalEndpoint bool
+	Compression   *config.RequestCompression
 }
 
 func (in providerBuildInputs) cacheKey() providerCacheKey {
@@ -622,14 +710,15 @@ func (f modelFactory) buildResolvedProvider(in providerBuildInputs) (fantasy.Pro
 
 	if usesOpenCodeMessages(providerCfg.ID, in.ModelID) {
 		// NOTE: The OpenCode gateway is not known to support message threads.
-		return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, compression, "")
+		in.Continuation = ""
+		return f.buildAnthropicProvider(in)
 	}
 
 	switch providerCfg.Type {
 	case openai.Name:
 		return f.buildOpenaiProvider(baseURL, apiKey, headers, in.UseResponses, compression, in.Continuation)
 	case anthropic.Name:
-		return f.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, compression, in.Continuation)
+		return f.buildAnthropicProvider(in)
 	case openrouter.Name:
 		return f.buildOpenrouterProvider(apiKey, headers)
 	case vercel.Name:
@@ -642,7 +731,12 @@ func (f modelFactory) buildResolvedProvider(in providerBuildInputs) (fantasy.Pro
 		}
 		return f.buildBedrockProvider(baseURL, apiKey, headers, providerCfg.ID)
 	case google.Name:
-		return f.buildGoogleProvider(baseURL, apiKey, headers, compression)
+		// NOTE: Fantasy sends these to an Anthropic client that
+		// ignores the configured Gemini destination and headers.
+		if in.LocalEndpoint && (strings.Contains(in.ModelID, "anthropic") || strings.Contains(in.ModelID, "claude")) {
+			return nil, fmt.Errorf("cannot use a Gemini provider for %s; use Vertex AI", in.ModelID)
+		}
+		return f.buildGoogleProvider(in)
 	case catwalk.TypeVertexAI:
 		return f.buildGoogleVertexProvider(in)
 	default:

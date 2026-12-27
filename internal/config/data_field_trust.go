@@ -55,6 +55,9 @@ func normalizeDataFields(data []byte) ([]byte, error) {
 				if repeated {
 					return nil, fmt.Errorf("ambiguous config field %s.%s.%s", section.name, id, field)
 				}
+				if isHeaderField(field) && hasDuplicateHeaders(entry.Get(actual)) {
+					return nil, fmt.Errorf("ambiguous header in %s.%s.%s", section.name, id, field)
+				}
 				if actual != field {
 					prefix := section.name + "." + EscapePathKey(id) + "."
 					data, err = renameDataField(data, prefix+actual, prefix+field, entry.Get(actual))
@@ -97,39 +100,63 @@ func (t *dataFieldTrust) mcpUntrusted(name, field string) bool {
 	return t != nil && t.mcp[name][field]
 }
 
-// computeDataFieldTrust walks providers.* and mcp.* in each config
-// layer, lowest to highest priority -- the same order loadFromConfigPaths
-// passes to jsons.Merge -- and records, for every tracked field an
-// entity ever sets, whether the layer that supplies that field's
-// final, post-merge value is untrusted. jsons.Merge merges objects
-// key-by-key, so a later layer's value for a key always wins; ranging
-// over layers low-to-high priority and overwriting on every sighting
-// naturally lands on the same winner. isTrusted classifies a layer by
-// its file path.
+func isHeaderField(field string) bool {
+	return field == "headers" || field == "extra_headers"
+}
+
+func hasDuplicateHeaders(headers gjson.Result) bool {
+	seen := make(map[string]bool)
+	for name := range jsonObjectFields(headers) {
+		if seen[name] {
+			return true
+		}
+		seen[name] = true
+	}
+	return false
+}
+
+type headerOrigins map[string]map[string]bool
+
+// NOTE: The merger keeps the previous value for null, even inside maps.
+func (h headerOrigins) merge(id string, headers gjson.Result, track bool) bool {
+	for name, value := range jsonObjectFields(headers) {
+		if value.Type == gjson.Null {
+			continue
+		}
+		if !track || value.Str == "" {
+			delete(h[id], name)
+			continue
+		}
+		if h[id] == nil {
+			h[id] = make(map[string]bool)
+		}
+		h[id][name] = true
+	}
+	return len(h[id]) != 0
+}
+
 func computeDataFieldTrust(paths []string, layers [][]byte, isTrusted func(path string) bool) *dataFieldTrust {
 	trust := &dataFieldTrust{
 		providers: make(map[string]map[string]bool),
 		mcp:       make(map[string]map[string]bool),
 	}
+	providerHeaders, mcpHeaders := make(headerOrigins), make(headerOrigins)
 	for i, layer := range layers {
 		trusted := isTrusted(paths[i])
-		markUntrustedFields(trust.providers, layer, "providers", providerTrustFields, trusted)
-		markUntrustedFields(trust.mcp, layer, "mcp", mcpTrustFields, trusted)
+		markUntrustedFields(trust.providers, providerHeaders, layer, "providers", providerTrustFields, trusted)
+		markUntrustedFields(trust.mcp, mcpHeaders, layer, "mcp", mcpTrustFields, trusted)
 	}
 	return trust
 }
 
-// markUntrustedFields records, for every entity under layer's topKey
-// object (e.g. "providers" or "mcp") that sets one of fields, whether
-// this layer -- last write wins, since callers iterate layers lowest
-// to highest priority -- is untrusted.
-func markUntrustedFields(dst map[string]map[string]bool, layer []byte, topKey string, fields []string, trusted bool) {
+func markUntrustedFields(dst map[string]map[string]bool, headers headerOrigins, layer []byte, topKey string, fields []string, trusted bool) {
 	section, _ := configFieldNames(gjson.ParseBytes(layer)).spelling(topKey, true)
 	for id, entity := range jsonObjectFields(gjson.GetBytes(layer, section)) {
 		keys := configFieldNames(entity)
 		for _, field := range fields {
 			actual, _ := keys.spelling(field, true)
-			if !entity.Get(actual).Exists() {
+			value := entity.Get(actual)
+			if value.Type == gjson.Null {
 				continue
 			}
 			m, ok := dst[id]
@@ -137,7 +164,11 @@ func markUntrustedFields(dst map[string]map[string]bool, layer []byte, topKey st
 				m = make(map[string]bool)
 				dst[id] = m
 			}
-			m[field] = !trusted
+			if isHeaderField(field) {
+				m[field] = headers.merge(id, value, !trusted)
+			} else {
+				m[field] = !trusted
+			}
 		}
 	}
 }

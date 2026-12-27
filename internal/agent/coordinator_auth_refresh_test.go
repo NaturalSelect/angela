@@ -2,9 +2,13 @@ package agent
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+
+	"charm.land/fantasy"
 
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/oauth"
@@ -91,20 +95,84 @@ func TestRefreshOAuth2TokenReturnsErrorForUnknownProvider(t *testing.T) {
 	require.ErrorContains(t, err, "not found")
 }
 
-// TestRefreshApiKeyTemplateResolvesAndStoresTheNewKey pins the happy
-// path: a re-resolved template is written back onto the stored
-// provider config, not just returned. t.Setenv rules out t.Parallel.
-func TestRefreshApiKeyTemplateResolvesAndStoresTheNewKey(t *testing.T) {
-	coord := newGateTestCoordinator(t, false)
-	t.Setenv("ANGELA_TEST_REFRESH_API_KEY", "fresh-secret")
-
-	provider := mockWithKeyTemplate(t, coord, "$ANGELA_TEST_REFRESH_API_KEY")
-	err := coord.refreshApiKeyTemplate(t.Context(), provider)
+func TestAuthRefreshSharesOneOpaqueKeyBetweenSessions(t *testing.T) {
+	coord := newTrustedGateTestCoordinator(t, false)
+	marker := filepath.Join(t.TempDir(), "expansions")
+	t.Setenv("TEST_REFRESH_MARKER", marker)
+	const literal = "fresh-$TEST_OTHER-$(printf expanded)"
+	t.Setenv("TEST_OTHER", "should-not-expand")
+	t.Setenv("TEST_REFRESH_KEY", literal)
+	provider := mockWithKeyTemplate(t, coord, `$(printf x >> "$TEST_REFRESH_MARKER"; printf %s "$TEST_REFRESH_KEY")`)
+	active := instantiate(t, coord, config.AgentCoder)
+	var got string
+	stubProviderTransport(t, func(req *http.Request) *http.Response {
+		got = req.Header.Get("Authorization")
+		return providerJSON(chatCompletion)
+	})
+	makeRetry := func(session string) (func() error, func()) {
+		retry := new(atomic.Pointer[fantasy.LanguageModel])
+		agent := resolvedAgent{RebuildModel: coord.models().rebuilder(active, false)}
+		refresh := authRefreshRebuilding(session, agent, coord.makeAuthRefreshCallback(provider), retry)
+		return func() error {
+				return refresh(t.Context(), &fantasy.ProviderError{StatusCode: http.StatusUnauthorized})
+			}, func() {
+				t.Helper()
+				require.NotNil(t, retry.Load())
+				got = ""
+				_, err := (*retry.Load()).Generate(t.Context(), fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")}})
+				require.NoError(t, err)
+				require.Equal(t, "Bearer "+literal, got)
+			}
+	}
+	first, checkFirst := makeRetry("first")
+	second, checkSecond := makeRetry("second")
+	late, checkLate := makeRetry("late")
+	results := make(chan error, 2)
+	go func() { results <- first() }()
+	go func() { results <- second() }()
+	firstErr, secondErr := <-results, <-results
+	require.NoError(t, firstErr)
+	require.NoError(t, secondErr)
+	t.Setenv("TEST_REFRESH_KEY", "another-key")
+	require.NoError(t, late())
+	checkFirst()
+	checkSecond()
+	checkLate()
+	calls, err := os.ReadFile(marker)
 	require.NoError(t, err)
-
-	stored, ok := coord.cfg.Config().Providers.Get("mock")
+	require.Equal(t, "x", string(calls))
+	stored, ok := coord.cfg.Config().Providers.Get(provider.ID)
 	require.True(t, ok)
-	require.Equal(t, "fresh-secret", stored.APIKey)
+	require.Equal(t, provider, stored, "a literal credential must not replace a template in config")
+}
+
+func TestAuthRefreshRejectsChangedSourceAfterPeerRefresh(t *testing.T) {
+	t.Setenv("TEST_REFRESH_KEY", "fresh")
+	coord := newGateTestCoordinator(t, false)
+	provider := mockWithKeyTemplate(t, coord, "$TEST_REFRESH_KEY")
+	providers := coord.cfg.Config().Providers
+	for _, change := range []func(*config.ProviderConfig){
+		func(p *config.ProviderConfig) { p.Disable = true },
+		func(p *config.ProviderConfig) { p.Type = "google" },
+		func(p *config.ProviderConfig) { p.BaseURL = "https://other.invalid" },
+		func(p *config.ProviderConfig) { p.APIKey = "replacement" },
+		func(p *config.ProviderConfig) { p.APIKeyTemplate = "$OTHER" },
+		func(p *config.ProviderConfig) { p.ExtraHeaders = map[string]string{"Authorization": "Custom"} },
+		func(p *config.ProviderConfig) { p.OAuthToken = &oauth.Token{} },
+		func(p *config.ProviderConfig) { p.AWSAuthRefresh = "other" },
+	} {
+		providers.Set(provider.ID, provider)
+		first := coord.makeAuthRefreshCallback(provider)
+		second := coord.makeAuthRefreshCallback(provider)
+		require.NoError(t, first(t.Context(), nil))
+		changed := provider
+		change(&changed)
+		providers.Set(provider.ID, changed)
+		require.ErrorIs(t, second(t.Context(), nil), errProviderChanged)
+		stored, ok := providers.Get(provider.ID)
+		require.True(t, ok)
+		require.Equal(t, changed, stored)
+	}
 }
 
 // TestRefreshApiKeyTemplateReturnsResolveError pins that a malformed
@@ -139,7 +207,7 @@ func TestAuthRefreshCallbackDoesNotRestoreProviderAfterReload(t *testing.T) {
 	require.NoError(t, coord.cfg.ReloadFromDisk(t.Context()))
 	current := mockWithKeyTemplate(t, coord, provider.APIKeyTemplate)
 	require.NotEqual(t, provider.BaseURL, current.BaseURL)
-	_, err := coord.resolveProviderKey(old, provider)
+	_, err := resolveProviderKey(coord.cfg, old, provider)
 	require.ErrorIs(t, err, errProviderChanged)
 	require.ErrorIs(t, refresh(t.Context(), nil), errProviderChanged)
 	stored, ok := coord.cfg.Config().Providers.Get(provider.ID)

@@ -146,7 +146,8 @@ func TestApplyGlobalOnly(t *testing.T) {
 			cfg, err := loadFromBytes(raw)
 			require.NoError(t, err)
 
-			newConfigStack(GlobalConfig(), "").applyGlobalOnly(cfg, tt.paths, raw)
+			_, err = newConfigStack(GlobalConfig(), "").applyGlobalOnly(cfg, tt.paths, raw)
+			require.NoError(t, err)
 
 			if len(tt.wantEnv) == 0 {
 				require.Empty(t, cfg.Env)
@@ -281,7 +282,8 @@ func TestApplyGlobalOnly_WebSearchBaseURLs(t *testing.T) {
 			cfg, err := loadFromBytes(raw)
 			require.NoError(t, err)
 
-			newConfigStack(GlobalConfig(), "").applyGlobalOnly(cfg, tt.paths, raw)
+			_, err = newConfigStack(GlobalConfig(), "").applyGlobalOnly(cfg, tt.paths, raw)
+			require.NoError(t, err)
 
 			require.Equal(t, tt.want, cfg.Tools.WebSearch.BaseURLs)
 			for _, engine := range tt.warned {
@@ -303,7 +305,8 @@ func TestApplyGlobalOnly_WebSearchKeepsTheOtherFields(t *testing.T) {
 	cfg, err := loadFromBytes(raw)
 	require.NoError(t, err)
 
-	newConfigStack(GlobalConfig(), "").applyGlobalOnly(cfg, []string{global, "/project/angela.json"}, raw)
+	_, err = newConfigStack(GlobalConfig(), "").applyGlobalOnly(cfg, []string{global, "/project/angela.json"}, raw)
+	require.NoError(t, err)
 
 	require.Equal(t, "tavily", cfg.Tools.WebSearch.GetEngine())
 	require.Equal(t, map[string]string{"tavily": "$TAVILY_API_KEY", "exa": "$EXA_API_KEY"}, cfg.Tools.WebSearch.APIKeys)

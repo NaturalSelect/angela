@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"time"
 
 	"charm.land/catwalk/pkg/catwalk"
 
 	"github.com/NaturalSelect/angela/internal/csync"
+	"github.com/NaturalSelect/angela/internal/discover"
 	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/oauth"
 )
@@ -290,12 +292,92 @@ func (s *ConfigStore) applyProviderOAuthLocked(ctx context.Context, id string, t
 		}
 	}
 	cfg.Providers.Set(id, provider)
+	if id == string(catwalk.InferenceProviderCopilot) && provider.loginOnly {
+		// NOTE: Logout and retry need the saved grant even if
+		// discovery fails.
+		err = s.discoverCopilotLocked(ctx, cfg, provider)
+	}
 	s.setConfig(cfg)
+	return err
+}
+
+// NOTE: Discovery errors can contain a URL or a server-supplied reason.
+var ErrCopilotDiscovery = errors.New("GitHub Copilot model discovery failed; retry discovery or run angela login --force copilot")
+
+// NOTE: Unlike a failed write, this error can resume from the saved grant.
+type CopilotDiscoveryError struct {
+	store *ConfigStore
+}
+
+func (e *CopilotDiscoveryError) Error() string {
+	return "OAuth credential saved, but " + ErrCopilotDiscovery.Error()
+}
+
+func (e *CopilotDiscoveryError) Unwrap() error { return ErrCopilotDiscovery }
+
+// NOTE: Recheck the store under the provider lock. A peer may have logged
+// out or replaced the credential while the dialog waited for a retry.
+func (e *CopilotDiscoveryError) Retry(ctx context.Context) error {
+	s := e.store
+	id := string(catwalk.InferenceProviderCopilot)
+	return s.withRefreshLock(ctx, id, func() error {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		token, err := s.loadTokenFromDisk(ScopeGlobal, id)
+		if err != nil {
+			return err
+		}
+		p, ok := s.Config().Providers.Get(id)
+		if !ok || token == nil || !reflect.DeepEqual(token, p.OAuthToken) {
+			return errors.New("the Copilot credentials changed; reopen authentication")
+		}
+		if !p.loginOnly {
+			return nil
+		}
+		if err := s.applyProviderOAuthLocked(ctx, id, token, false); err != nil {
+			return err
+		}
+		s.SignalAuthComplete(id)
+		return nil
+	})
+}
+
+// NOTE: The provider lock is already held. Use the bound OAuth endpoint
+// and resolved headers directly, without reloading or refreshing again.
+func (s *ConfigStore) discoverCopilotLocked(ctx context.Context, cfg *Config, p ProviderConfig) error {
+	if p.OAuthToken.IsExpired() {
+		return &CopilotDiscoveryError{store: s}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	request := discover.Config{
+		ID:           p.ID,
+		BaseURL:      p.BaseURL,
+		APIKey:       p.OAuthToken.AccessToken,
+		ExtraHeaders: p.ExtraHeaders,
+	}
+	models, err := discoverProviderModels(ctx, request, p.Type)
+	if err != nil || len(models) == 0 || ctx.Err() != nil {
+		return &CopilotDiscoveryError{store: s}
+	}
+	ready := p
+	ready.Models = wrapCatwalkModels(models, nil)
+	ready.loginOnly = false
+	cfg.Providers.Set(p.ID, ready)
+	resolved, err := resolveSelectedModels(cfg, s.knownProviders)
+	if err != nil {
+		cfg.Providers.Set(p.ID, p)
+		return fmt.Errorf("%w: %w", &CopilotDiscoveryError{store: s}, err)
+	}
+	resolved.install(cfg)
 	return nil
 }
 
 func (s *ConfigStore) loginProviderLocked(ctx context.Context, providerID string, token *oauth.Token) error {
-	if err := s.applyProviderOAuth(ctx, providerID, token, true); err != nil {
+	// NOTE: Keep publication and notification together across reloads.
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if err := s.applyProviderOAuthLocked(ctx, providerID, token, true); err != nil {
 		return err
 	}
 	s.SignalAuthComplete(providerID)

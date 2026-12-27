@@ -1348,6 +1348,11 @@ func (c *Config) ProviderSetup(id string) ProviderSetup {
 	return setup
 }
 
+// NOTE: Login-only entries support authentication but not model selection.
+func (p *ProviderConfig) IsLoginOnly() bool {
+	return p.loginOnly
+}
+
 // NOTE: Decision-only providers have no chat models, so they are never
 // chat provider candidates.
 func (c *Config) EnabledProviders() []ProviderConfig {

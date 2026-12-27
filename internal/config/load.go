@@ -89,7 +89,7 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 			return configLayers{}, err
 		}
 		merged, mergeErr := loadFromBytes([][]byte{mustMarshalConfig(cfg), wsData})
-		if errors.Is(mergeErr, errInvalidSlotAlias) || errors.Is(mergeErr, errInlineAgentModel) {
+		if errors.Is(mergeErr, errInvalidSlotAlias) || errors.Is(mergeErr, errInlineAgentModel) || errors.Is(mergeErr, errInvalidAgentPrompt) {
 			return configLayers{}, fmt.Errorf("workspace config %s: %w", workspacePath, mergeErr)
 		}
 		if mergeErr != nil {
@@ -120,7 +120,10 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 
 	// Settings only the system and global config may change, applied
 	// before applyEnv so a project env cannot set them first.
-	loaded.globalEnv = loaded.stack.applyGlobalOnly(cfg, loadedPaths, layers)
+	loaded.globalEnv, err = loaded.stack.applyGlobalOnly(cfg, loadedPaths, layers)
+	if err != nil {
+		return configLayers{}, err
+	}
 
 	// Validate hooks after all config merging is complete so workspace
 	// hooks also get their matcher regexes compiled.
@@ -516,9 +519,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			BaseURL:        pc.BaseURL,
 			ExistingModels: providerModelsToCatwalk(pc.Models),
 		}
-		if isOpenAIStyle(pc.Type) {
-			cfg.BaseURL = NormalizeBaseURL(pc.BaseURL, pc.Type)
-		}
 		discoveryResolver := discoveryFieldResolver(dataTrust, resolver, envOnly, id)
 		wg.Go(func() {
 			cfg.APIKey, _ = options.key.resolveAPIKey(&pc, discoveryResolver)
@@ -531,12 +531,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 				}
 				cfg.ExtraHeaders[k] = resolved
 			}
-			models, err := discover.DiscoverModels(discoverCtx, cfg, IdentityResolver())
-			if err == nil && len(models) > 0 {
-				if enricher := discover.GetEnricher(string(pc.Type)); enricher != nil {
-					models, _ = enricher.EnrichModels(discoverCtx, cfg, IdentityResolver(), models)
-				}
-			}
+			models, err := discoverProviderModels(discoverCtx, cfg, pc.Type)
 			mu.Lock()
 			discoveryResults[id] = discoveryResult{models: models, err: err}
 			mu.Unlock()
@@ -590,10 +585,20 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			}
 		}
 		if len(providerConfig.Models) == 0 && !decisionOnly {
-			// NOTE: Login and logout need the entry even before discovery can
-			// authenticate. A failed reload must not displace usable models.
+			// NOTE: Keep login and logout available without
+			// replacing previously usable models.
 			if id == copilotID && c.copilotOAuthBaseURL != "" && needsDiscovery(id, providerConfig) &&
-				(providerConfig.APIKey == "" || copilotRefreshErr != nil && store.Config() == c) {
+				(options.key == nil || options.key.id != id) {
+				current := store.Config()
+				if current != c && current != nil && current.Providers != nil {
+					old, _ := current.Providers.Get(id)
+					// NOTE: Never undo logout.
+					loggedOut := old.OAuthToken != nil && providerConfig.OAuthToken == nil
+					if !loggedOut && !old.Disable && len(old.Models) > 0 {
+						return errors.Join(ErrCopilotDiscovery, copilotRefreshErr)
+					}
+				}
+				slog.Warn("Copilot model discovery failed; keeping provider for login only")
 				providerConfig.loginOnly = true
 			} else {
 				slog.Warn("Skipping custom provider because the provider has no models", "provider", id)
@@ -637,6 +642,26 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 	}
 
 	return nil
+}
+
+// NOTE: Both the loader and OAuth pass already resolved credentials.
+func discoverProviderModels(ctx context.Context, request discover.Config, typ catwalk.Type) ([]catwalk.Model, error) {
+	if isOpenAIStyle(typ) {
+		request.BaseURL = NormalizeBaseURL(request.BaseURL, typ)
+	}
+	models, err := discover.DiscoverModels(ctx, request, IdentityResolver())
+	if err != nil || len(models) == 0 {
+		return nil, err
+	}
+	if enricher := discover.GetEnricher(string(typ)); enricher != nil {
+		models, _ = enricher.EnrichModels(ctx, request, IdentityResolver(), models)
+	}
+	if request.ID == string(catwalk.InferenceProviderCopilot) && len(request.ExistingModels) == 0 {
+		models = slices.DeleteFunc(models, func(m catwalk.Model) bool {
+			return strings.TrimSpace(m.ID) == ""
+		})
+	}
+	return models, nil
 }
 
 type envSnapshot map[string]string
@@ -1476,7 +1501,7 @@ func splitAgentOverrides(agent gjson.Result) (json.RawMessage, Agent, error) {
 			}
 		case strings.EqualFold(field, "prompt"):
 			if err := json.Unmarshal([]byte(raw.Raw), &override.Prompt); err != nil {
-				return nil, override, fmt.Errorf("invalid prompt: %w", err)
+				return nil, override, fmt.Errorf("%w: %w", errInvalidAgentPrompt, err)
 			}
 		default:
 			continue

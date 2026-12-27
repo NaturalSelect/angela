@@ -574,6 +574,9 @@ func authRefreshRebuilding(
 		return nil
 	}
 	return func(ctx context.Context, providerErr *fantasy.ProviderError) error {
+		// NOTE: Only this retry receives the literal key.
+		var retry apiKeyRetry
+		ctx = context.WithValue(ctx, apiKeyRetryContext{}, &retry)
 		if err := onAuthRefresh(ctx, providerErr); err != nil {
 			return err
 		}

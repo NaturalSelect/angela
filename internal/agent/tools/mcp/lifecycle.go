@@ -21,9 +21,8 @@ const (
 )
 
 // reconcile diffs running MCP state against the current config and returns
-// the action to take for each server. It is a pure function: all state is
-// passed in, nothing global is read or mutated, so the reconciliation
-// decision can be tested with plain maps.
+// the action to take for each server. The raw config alone cannot tell
+// whether the same template now refers to different connection inputs.
 //
 // The config a server last connected with lives on its ClientInfo (Config),
 // and the config an in-flight attempt is connecting with lives on
@@ -42,7 +41,7 @@ const (
 //
 // Servers gone from config are removed entirely; enabled-in-config servers
 // marked disabled are disabled.
-func reconcile(current config.MCPs, running map[string]ClientInfo) map[string]reinitAction {
+func reconcile(cfg *config.ConfigStore, current config.MCPs, running map[string]ClientInfo) map[string]reinitAction {
 	actions := map[string]reinitAction{}
 
 	// Servers no longer in config are removed entirely.
@@ -67,11 +66,11 @@ func reconcile(current config.MCPs, running map[string]ClientInfo) map[string]re
 				// Restart only if the config changed since this attempt
 				// started; otherwise let the in-flight attempt settle so
 				// rapid writes don't pile up overlapping init goroutines.
-				if info.PendingConfig != nil && ConfigEqual(*info.PendingConfig, m) {
+				if info.PendingConfig != nil && ConfigEqual(*info.PendingConfig, m) && info.pendingInputs.current(cfg, name, m) {
 					continue
 				}
 			case StateConnected:
-				if ConfigEqual(info.Config, m) {
+				if ConfigEqual(info.Config, m) && info.inputs.current(cfg, name, m) {
 					continue
 				}
 			}
@@ -133,10 +132,18 @@ func (clients *ClientSet) RunningWithDifferentConfig(name string, m config.MCPCo
 	return false
 }
 
-// NOTE: Only a successful connection records a transport type in Config.
-func (clients *ClientSet) connectedConfigChanged(name string, m config.MCPConfig) bool {
+// NOTE: A same-input attempt can advance gen without replacing the
+// session. Check the installed session itself after consulting the store.
+func (clients *ClientSet) currentSession(cfg *config.ConfigStore, name string, m config.MCPConfig, session *ClientSession) bool {
 	info, _ := clients.states.Get(name)
-	return info.Config.Type != "" && !ConfigEqual(info.Config, m)
+	if info.Config.Type != "" && !ConfigEqual(info.Config, m) {
+		return false
+	}
+	if !info.inputs.current(cfg, name, m) {
+		return false
+	}
+	current, _ := clients.sessions.Get(name)
+	return current == session
 }
 
 // Attach starts connecting the named servers, which must already be in the
@@ -150,7 +157,7 @@ func (clients *ClientSet) connectedConfigChanged(name string, m config.MCPConfig
 // sessions it starts, so it must outlive the request that asked for them.
 func (clients *ClientSet) Attach(ctx context.Context, cfg *config.ConfigStore, names []string) <-chan struct{} {
 	clients.attachMu.Lock()
-	current, running := clients.reconcileSnapshot(cfg)
+	current, running, gens := clients.reconcileSnapshot(cfg)
 	wanted := make(config.MCPs, len(names))
 	runningWanted := make(map[string]ClientInfo, len(names))
 	for _, name := range names {
@@ -162,14 +169,14 @@ func (clients *ClientSet) Attach(ctx context.Context, cfg *config.ConfigStore, n
 		}
 	}
 
-	for name, action := range reconcile(wanted, runningWanted) {
+	for name, action := range reconcile(cfg, wanted, runningWanted) {
 		switch action {
 		case reinitDisable:
 			clients.stopServer(name, cfg, reinitDisable)
 		case reinitStart:
 			m := wanted[name]
 			slog.Info("Connecting MCP server", "name", name)
-			clients.goInitClient(ctx, cfg, name, m, nil)
+			clients.goInitClient(ctx, cfg, name, m, gens[name], nil)
 		}
 	}
 	var pending []<-chan struct{}
@@ -196,16 +203,18 @@ func (clients *ClientSet) Attach(ctx context.Context, cfg *config.ConfigStore, n
 
 // NOTE: A removal must see StateStarting if an attempt has already
 // checked the old config, even if the server has never connected.
-func (clients *ClientSet) reconcileSnapshot(cfg *config.ConfigStore) (config.MCPs, map[string]ClientInfo) {
+// Capture generations in the same critical section, even for names
+// without a state entry. A removed server can have a nonzero generation.
+func (clients *ClientSet) reconcileSnapshot(cfg *config.ConfigStore) (config.MCPs, map[string]ClientInfo, map[string]uint64) {
 	clients.attemptsMu.Lock()
 	defer clients.attemptsMu.Unlock()
-	return cfg.Config().MCP, clients.states.Copy()
+	return cfg.Config().MCP, clients.states.Copy(), clients.gens.Copy()
 }
 
 // reconcileOnce applies one reconciliation pass against the current config.
 func (clients *ClientSet) reconcileOnce(ctx context.Context, cfg *config.ConfigStore) {
-	current, running := clients.reconcileSnapshot(cfg)
-	actions := reconcile(current, running)
+	current, running, gens := clients.reconcileSnapshot(cfg)
+	actions := reconcile(cfg, current, running)
 	for name, action := range actions {
 		switch action {
 		case reinitRemove:
@@ -221,7 +230,7 @@ func (clients *ClientSet) reconcileOnce(ctx context.Context, cfg *config.ConfigS
 			} else {
 				slog.Info("Initializing new MCP server after config change", "name", name)
 			}
-			clients.goInitClient(ctx, cfg, name, m, nil)
+			clients.goInitClient(ctx, cfg, name, m, gens[name], nil)
 		}
 	}
 }

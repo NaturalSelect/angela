@@ -277,6 +277,9 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, m.keyMap.Submit):
 			switch m.state {
 			case APIKeyInputStateInitial, APIKeyInputStateError:
+				if strings.TrimSpace(m.inputs[apiKeyFieldKey].Value()) == "" {
+					return ActionCmd{util.ReportError(errors.New("enter an API key"))}
+				}
 				// NOTE: A local override may have been removed since rejection.
 				if m.needsRefresh || m.checkEndpoint() != nil {
 					m.state = APIKeyInputStateVerifying

@@ -215,6 +215,24 @@ func TestDedupeConfigPathsByIdentity_MissingPathsUntouched(t *testing.T) {
 	require.Equal(t, []string{missing, real, missing}, got, "paths that cannot be stat'd must be left untouched")
 }
 
+func TestLoadRejectsInvalidWorkspacePrompt(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	path := filepath.Join(workspace, "angela.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"options":{"debug":true}}`), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	before := store.Config()
+	require.True(t, before.Options.Debug)
+	invalid := `{"options":{"debug":true},"agents":{"scout":{"prompt":{"action":"unsupported","content":"text"}}}}`
+	require.NoError(t, os.WriteFile(path, []byte(invalid), 0o600))
+	err = store.ReloadFromDisk(t.Context())
+	require.ErrorContains(t, err, path)
+	require.ErrorContains(t, err, "prompt action")
+	require.Same(t, before, store.Config())
+	_, err = Load(project, workspace, false)
+	require.ErrorContains(t, err, `agent "scout"`)
+}
+
 func TestLoad_RejectsWorkspaceInlineAgentModel(t *testing.T) {
 	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
 	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")

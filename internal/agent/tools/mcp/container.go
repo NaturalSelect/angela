@@ -35,7 +35,12 @@ func (t *containerTransport) ExitErr() error { return t.session.ExitErr() }
 func (clients *ClientSet) createContainerTransport(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, resolver config.VariableResolver) (mcp.Transport, error) {
 	fieldRes, workDir, lockDir := resolver, "", ""
 	if cfg != nil {
-		fieldRes, workDir, lockDir = cfg.ContainerFieldResolver(name), cfg.WorkingDir(), cfg.LockDir()
+		workDir, lockDir = cfg.WorkingDir(), cfg.LockDir()
+		if r, ok := resolver.(*attemptResolver); ok {
+			fieldRes = r.envOnly
+		} else {
+			fieldRes = cfg.ContainerFieldResolver(name)
+		}
 	}
 
 	g, err := containermcp.FromConfig(ctx, name, m, workDir, fieldRes, resolver)

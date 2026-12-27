@@ -268,6 +268,10 @@ type coordinator struct {
 	// to outlive a turn. The zero value is ready to use.
 	providers providerCache
 
+	// NOTE: Overlapping turns share one expansion of a rejected key.
+	keyRefreshMu sync.Mutex
+	keyRefreshes map[string]*apiKeyRefresh
+
 	// NOTE: Nil only in test struct literals; NewCoordinator always sets it.
 	skills       *skills.Manager
 	skillTracker *skills.Tracker

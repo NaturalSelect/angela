@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -34,6 +35,7 @@ const (
 	OAuthStateDisplay
 	OAuthStateSuccess
 	OAuthStateSaving
+	OAuthStateDiscoveryError
 	OAuthStateError
 )
 
@@ -63,7 +65,8 @@ type OAuth struct {
 	onSuccess     Action
 	oAuthProvider OAuthProvider
 
-	State OAuthState
+	retryDiscovery func(context.Context) error
+	State          OAuthState
 
 	spinner spinner.Model
 	help    help.Model
@@ -188,6 +191,10 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 				// Save in progress; ignore submits until it finishes.
 				return nil
 
+			case OAuthStateDiscoveryError:
+				m.State = OAuthStateSaving
+				return ActionCmd{tea.Batch(m.spinner.Tick, m.retryDiscoveryCmd())}
+
 			default:
 				cmd := m.copyCodeAndOpenURL()
 				return ActionCmd{cmd}
@@ -249,9 +256,7 @@ func (m *OAuth) handleResult(msg tea.Msg) Action {
 		if m.State != OAuthStateInitializing && m.State != OAuthStateDisplay {
 			return nil
 		}
-		m.cancel()
-		m.State = OAuthStateError
-		return ActionCmd{util.ReportError(msg.Error)}
+		return m.authError(msg.Error)
 
 	case oauthSaveDoneMsg:
 		if m.State != OAuthStateSaving {
@@ -265,20 +270,38 @@ func (m *OAuth) handleResult(msg tea.Msg) Action {
 		if m.State != OAuthStateSaving {
 			return nil
 		}
-		m.cancel()
-		// Save failed; surface the error and move to the error state so
-		// the user can dismiss and retry the flow.
-		m.State = OAuthStateError
-		return ActionCmd{util.ReportError(msg.err)}
+		return m.authError(msg.err)
 	}
 	return nil
+}
+
+// NOTE: Both import and device login may save a grant before discovery
+// fails. Keep the attempt alive to retry only the unfinished step.
+func (m *OAuth) authError(err error) Action {
+	if discovery, ok := errors.AsType[*config.CopilotDiscoveryError](err); ok {
+		m.retryDiscovery = discovery.Retry
+		m.State = OAuthStateDiscoveryError
+		return nil
+	}
+	m.cancel()
+	m.State = OAuthStateError
+	return ActionCmd{util.ReportError(err)}
+}
+
+func (m *OAuth) retryDiscoveryCmd() tea.Cmd {
+	retry := m.retryDiscovery
+	return m.command(func(ctx context.Context) tea.Msg {
+		if err := retry(ctx); err != nil {
+			return oauthSaveErrMsg{err: err}
+		}
+		return oauthSaveDoneMsg{}
+	})
 }
 
 // NOTE: The background save has persisted and published the credential.
 type oauthSaveDoneMsg struct{}
 
-// oauthSaveErrMsg is emitted by the background save command when persisting
-// the credential fails.
+// NOTE: Either persistence or subsequent model discovery failed.
 type oauthSaveErrMsg struct {
 	err error
 }
@@ -407,13 +430,21 @@ func (m *OAuth) innerDialogContent() string {
 			Render("Authentication successful!")
 
 	case OAuthStateSaving:
+		status := " Saving credentials..."
+		if m.retryDiscovery != nil {
+			status = " Discovering models..."
+		}
 		return lipgloss.NewStyle().
 			Width(innerWidth).
 			Align(lipgloss.Center).
 			Render(
 				successStyle.Render(m.spinner.View()) +
-					statusTextStyle.Render(" Saving credentials..."),
+					statusTextStyle.Render(status),
 			)
+
+	case OAuthStateDiscoveryError:
+		return errorStyle.Width(innerWidth).Padding(1).
+			Render("Credentials saved, but Copilot model discovery failed.")
 
 	case OAuthStateError:
 		return errorStyle.
@@ -436,6 +467,11 @@ func (m *OAuth) ShortHelp() []key.Binding {
 	switch m.State {
 	case OAuthStateError:
 		return []key.Binding{m.keyMap.Close}
+
+	case OAuthStateDiscoveryError:
+		retry := m.keyMap.Submit
+		retry.SetHelp("enter", "retry discovery")
+		return []key.Binding{retry, m.keyMap.Close}
 
 	case OAuthStateSuccess:
 		return []key.Binding{
@@ -494,7 +530,10 @@ func (m *OAuth) saveCredential(token *oauth.Token) tea.Cmd {
 	store, provider := m.store, m.provider
 	return m.command(func(context.Context) tea.Msg {
 		if err := store.SetProviderAPIKey(config.ScopeGlobal, string(provider.ID), token); err != nil {
-			return oauthSaveErrMsg{err: fmt.Errorf("failed to save OAuth credential: %w", err)}
+			if !errors.Is(err, config.ErrCopilotDiscovery) {
+				err = fmt.Errorf("failed to save OAuth credential: %w", err)
+			}
+			return oauthSaveErrMsg{err: err}
 		}
 		return oauthSaveDoneMsg{}
 	})

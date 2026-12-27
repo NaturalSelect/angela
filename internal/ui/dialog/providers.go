@@ -177,7 +177,7 @@ func (m *Providers) setProviderItems() {
 		if p.Disable {
 			continue
 		}
-		configured = append(configured, NewProviderItem(t, p.ToProvider(), true))
+		configured = append(configured, NewProviderItem(t, p.ToProvider(), !p.IsLoginOnly()))
 	}
 	// Map iteration order is unstable, so the configured block would
 	// otherwise reshuffle on every rebuild.

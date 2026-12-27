@@ -671,7 +671,8 @@ func TestReconcile(t *testing.T) {
 					PendingConfig: s.pending,
 				}
 			}
-			got := reconcile(tc.current, running)
+			cfg := config.NewTestStore(&config.Config{MCP: tc.current})
+			got := reconcile(cfg, tc.current, running)
 			require.Equal(t, tc.want, got)
 		})
 	}
@@ -922,7 +923,7 @@ func TestBeginAttempt_RechecksSnapshotAfterReconcile(t *testing.T) {
 		return nil, errors.New("unexpected connect")
 	})
 	var wg sync.WaitGroup
-	clients.goInitClient(ctx, cfg, name, snapshot, &wg)
+	clients.goInitClient(ctx, cfg, name, snapshot, gen, &wg)
 	wg.Wait()
 	clients.stopServer(name, cfg, reinitDisable)
 	clients.stopServer(name, cfg, reinitRemove)
@@ -931,6 +932,59 @@ func TestBeginAttempt_RechecksSnapshotAfterReconcile(t *testing.T) {
 	info, _ := clients.GetState(name)
 	require.Equal(t, current, info.Config)
 	require.Same(t, winner, info.Client)
+}
+
+func TestStaleReconciliationCannotSupersedeSignIn(t *testing.T) {
+	t.Parallel()
+	for _, initial := range []string{"needs auth", "new", "removed"} {
+		t.Run(initial, func(t *testing.T) {
+			t.Parallel()
+			const name = "login"
+			clients := NewClientSet()
+			clients.cleanupServer(t, name)
+			m := config.MCPConfig{Type: config.MCPHttp, URL: "http://127.0.0.1/mcp", OAuth: true}
+			cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: m}})
+			ctx := t.Context()
+			switch initial {
+			case "needs auth":
+				clients.stubNewSession(t, func() (*ClientSession, error) { return nil, mcpoauth.ErrInteractiveAuthRequired })
+				require.NoError(t, clients.InitializeSingle(ctx, name, cfg))
+				info, _ := clients.GetState(name)
+				require.Equal(t, StateNeedsAuth, info.State)
+			case "removed":
+				clients.removeServer(name)
+			}
+
+			// NOTE: Sign-in starts after the decision, before
+			// admission, with no change to the raw config.
+			current, running, gens := clients.reconcileSnapshot(cfg)
+			require.Equal(t, clients.currentGen(name), gens[name])
+			require.Equal(t, reinitStart, reconcile(cfg, current, running)[name])
+			finish, cancel, err := clients.BeginAuth(cfg, name)
+			require.NoError(t, err)
+			defer cancel()
+			login := clients.attemptDone(name)
+			require.NotNil(t, login)
+			gen := clients.currentGen(name)
+			clients.stubNewSession(t, func() (*ClientSession, error) {
+				t.Error("stale dispatch started a new connection")
+				return nil, errors.New("unexpected connect")
+			})
+			var wg sync.WaitGroup
+			clients.goInitClient(ctx, cfg, name, current[name], gens[name], &wg)
+			wg.Wait()
+			require.Equal(t, gen, clients.currentGen(name))
+			require.Equal(t, login, clients.attemptDone(name))
+
+			attached := clients.Attach(ctx, cfg, []string{name})
+			winner, _ := liveSession(t, "authenticated")
+			clients.stubNewSession(t, func() (*ClientSession, error) { return winner, nil })
+			require.NoError(t, finish(ctx))
+			awaitSignal(t, attached)
+			info, _ := clients.GetState(name)
+			require.Same(t, winner, info.Client)
+		})
+	}
 }
 
 func TestInitialize_CancelsPendingList(t *testing.T) {

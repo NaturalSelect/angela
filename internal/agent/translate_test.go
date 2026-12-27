@@ -92,9 +92,15 @@ func TestTranslateTextStripsMetadataOutsideTranslation(t *testing.T) {
 	require.Contains(t, request, "Explain this response.")
 	require.NotContains(t, request, "Speaker:")
 	system := gjson.GetBytes(body, "messages.0.content").String()
-	require.Contains(t, system, "Preserve Markdown structure")
-	require.Contains(t, system, "Copy fenced code blocks byte for byte")
+	requireMarkdownInstructions(t, system)
 	require.Contains(t, system, "exactly one <translation>...</translation> block")
+}
+
+func requireMarkdownInstructions(t *testing.T, system string) {
+	t.Helper()
+	require.Contains(t, system, "Preserve Markdown structure")
+	require.Contains(t, system, "inline code, link destinations, and image URLs unchanged")
+	require.Contains(t, system, "Copy fenced code blocks byte for byte")
 }
 
 func TestTranslateTextKeepsMarkdownResponseIntact(t *testing.T) {
@@ -244,6 +250,7 @@ func TestDispatchVisibleTranslator(t *testing.T) {
 	require.NotContains(t, resolved.SystemPrompt, "<no value>")
 	require.Contains(t, resolved.SystemPrompt, "English")
 	require.Contains(t, resolved.SystemPrompt, "Chinese")
+	requireMarkdownInstructions(t, resolved.SystemPrompt)
 	require.NotContains(t, resolved.SystemPrompt, "<input>")
 	require.NotContains(t, resolved.SystemPrompt, "<translation>")
 }

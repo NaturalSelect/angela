@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/azure"
+	"charm.land/fantasy/providers/google"
+	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/schema"
 
 	"github.com/NaturalSelect/angela/internal/agent/prompt"
@@ -33,7 +36,7 @@ type translationCall struct {
 	prefix        string
 	history       []fantasy.Message
 	request       string
-	schema        schema.Schema
+	nativeSchema  *schema.Schema
 	options       fantasy.ProviderOptions
 	maxTokens     *int64
 	onAuthRefresh fantasy.OnAuthRefreshFunc
@@ -73,13 +76,22 @@ func (tr translator) prepareTranslation(ctx context.Context, req translationRequ
 		reserved = approxTokenCount(text)
 	}
 	if structured {
-		call.system += "\n\nTranslate each JSON array entry in <input> independently. Return a JSON object with a single translations array in the original order. Do not wrap entries in XML."
-		call.schema = schema.Generate(reflect.TypeOf(translatedFields{}))
-		encoded, err := json.Marshal(call.schema)
-		if err != nil {
-			return translationCall{}, err
+		call.system += "\n\nTranslate each JSON array entry in <input> independently. " +
+			`Return a JSON object of the form {"translations":["..."]} with one string per entry in order. Do not wrap it in XML or code fences.`
+		// NOTE: Other providers emulate schemas by forcing a tool call,
+		// which conflicts with thinking even when enabled upstream.
+		switch call.model.Model.Provider() {
+		case openai.Name, azure.Name, google.Name:
+			call.nativeSchema = new(schema.Generate(reflect.TypeOf(translatedFields{})))
+			encoded, err := json.Marshal(call.nativeSchema)
+			if err != nil {
+				return translationCall{}, err
+			}
+			reserved += approxTokenCount(string(encoded)) + approxTokenCount(translationSchemaName)
 		}
-		reserved += approxTokenCount(string(encoded)) + approxTokenCount(translationSchemaName)
+		if call.maxTokens == nil {
+			reserved += approxTokenCount(`{"translations":[]}`)
+		}
 	} else {
 		call.system += translationFormatInstruction
 		if call.maxTokens == nil {
@@ -252,7 +264,7 @@ func (tr translator) streamTranslationCall(ctx context.Context, sessionID string
 	if err != nil {
 		return "", err
 	}
-	if err := checkTranslationFinish(resp.Response.FinishReason, false); err != nil {
+	if err := checkTranslationFinish(resp.Response.FinishReason); err != nil {
 		return "", err
 	}
 	return ResponseText(resp), nil
@@ -275,14 +287,29 @@ func (tr translator) translateTexts(ctx context.Context, req translationRequest,
 	if err != nil {
 		return nil, err
 	}
+	var raw []byte
+	if call.nativeSchema != nil {
+		raw, err = tr.translateWithSchema(ctx, req.sessionID, call)
+	} else {
+		var text string
+		text, err = tr.streamTranslationCall(ctx, req.sessionID, call)
+		raw = []byte(stripCodeFence(text))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return decodeTranslations(raw, len(texts))
+}
+
+func (tr translator) translateWithSchema(ctx context.Context, sessionID string, call translationCall) ([]byte, error) {
 	messages := append([]fantasy.Message{fantasy.NewSystemMessage(call.system)}, call.history...)
 	messages = append(messages, fantasy.NewUserMessage(call.request))
 	sampling := call.model.CatwalkCfg.Options
 	obj := fantasy.ObjectCall{
 		Prompt:           call.prepareMessages(messages),
-		Schema:           call.schema,
+		Schema:           *call.nativeSchema,
 		SchemaName:       translationSchemaName,
-		Headers:          sessionHeaders(req.sessionID),
+		Headers:          sessionHeaders(sessionID),
 		UserAgent:        userAgent,
 		ProviderOptions:  call.options,
 		MaxOutputTokens:  call.maxTokens,
@@ -297,22 +324,21 @@ func (tr translator) translateTexts(ctx context.Context, req translationRequest,
 		// NOTE: Retry discards responses returned with errors.
 		resp, err := generateObjectWithDeadline(ctx, call.modelProvider(), obj)
 		if resp != nil {
-			tr.recordTranslationUsage(ctx, req.sessionID, call.model, resp.Usage, openrouterCost(resp.ProviderMetadata))
+			tr.recordTranslationUsage(ctx, sessionID, call.model, resp.Usage, openrouterCost(resp.ProviderMetadata))
 		}
 		return resp, err
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := checkTranslationFinish(resp.FinishReason, true); err != nil {
+	if err := checkTranslationFinish(resp.FinishReason); err != nil {
 		return nil, err
 	}
-	return decodeTranslations(resp.Object, len(texts))
+	return json.Marshal(resp.Object)
 }
 
-func checkTranslationFinish(reason fantasy.FinishReason, structured bool) error {
-	// NOTE: Some providers return structured output as a tool call.
-	if reason == fantasy.FinishReasonStop || structured && reason == fantasy.FinishReasonToolCalls {
+func checkTranslationFinish(reason fantasy.FinishReason) error {
+	if reason == fantasy.FinishReasonStop {
 		return nil
 	}
 	if reason == fantasy.FinishReasonLength {
@@ -321,11 +347,7 @@ func checkTranslationFinish(reason fantasy.FinishReason, structured bool) error 
 	return fmt.Errorf("translation did not complete: %s", reason)
 }
 
-func decodeTranslations(object any, count int) ([]string, error) {
-	raw, err := json.Marshal(object)
-	if err != nil {
-		return nil, err
-	}
+func decodeTranslations(raw []byte, count int) ([]string, error) {
 	var fields translatedFields
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err

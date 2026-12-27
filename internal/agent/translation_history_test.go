@@ -225,12 +225,12 @@ func TestTranslationReservesInputAndOutputBeforeHistory(t *testing.T) {
 		require.NoError(t, err)
 	}
 	tr.lifetime = nil
+	call, err := tr.modelFor(t.Context(), id, tr.policy)
+	require.NoError(t, err)
+	call.system, call.prefix = strings.Repeat("s", 400), strings.Repeat("p", 400)
+	call.maxTokens = new(int64(300))
+	call.model.CatwalkCfg.ContextWindow = 1024
 	tr.modelFor = func(context.Context, string, config.TranslationPolicy) (translationCall, error) {
-		call := translationCall{
-			system: strings.Repeat("s", 400), prefix: strings.Repeat("p", 400),
-			maxTokens: new(int64(300)),
-		}
-		call.model.CatwalkCfg.ContextWindow = 1024
 		return call, nil
 	}
 	req := translationRequest{sessionID: id}
@@ -245,7 +245,7 @@ func TestTranslationReservesInputAndOutputBeforeHistory(t *testing.T) {
 		if structured {
 			require.Contains(t, call.system, "JSON array")
 			require.NotContains(t, call.system, "<translation>")
-			encoded, err := json.Marshal(call.schema)
+			encoded, err := json.Marshal(call.nativeSchema)
 			require.NoError(t, err)
 			require.Contains(t, string(encoded), "translations")
 			total += approxTokenCount(string(encoded)) + approxTokenCount(translationSchemaName)

@@ -31,6 +31,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/pubsub"
+	"github.com/NaturalSelect/angela/internal/question"
 )
 
 func TestTranslateTextRejectsEmptyInput(t *testing.T) {
@@ -368,6 +369,48 @@ func TestTranslationPromptCacheKey(t *testing.T) {
 	require.Nil(t, translationOptions(config.ProviderConfig{Type: anthropic.Name}, model, "session-translate"))
 }
 
+func TestQuestionTranslationWithAdaptiveThinking(t *testing.T) {
+	t.Parallel()
+	server := newFakeAnthropicServer(
+		t,
+		anthropicTextEvents("question", `{"translations":["为什么？","请说明"]}`),
+		anthropicTextEvents("answer", `{"translations":["My reason"]}`),
+		anthropicTextEvents("malformed", `{"translations":["partial"`),
+	)
+	c, id := translationCoordinator(t)
+	cfg := c.cfg.Config()
+	const model = "claude-mythos-preview"
+	cfg.Providers.Set("gateway", config.ProviderConfig{
+		ID: "gateway", Type: anthropic.Name, BaseURL: server.server.URL, APIKey: "test-key",
+		Models: []config.ProviderModel{{Model: catwalk.Model{ID: model, DefaultMaxTokens: 512}}},
+	})
+	cfg.Slots[config.SlotChore] = config.SlotDefinition{Provider: "gateway", Model: model}
+
+	tr := c.questionTranslator()
+	original := question.Request{
+		SessionID: id,
+		Questions: []question.Question{{Type: question.TypeFreeText, Text: "Why?", Description: "Explain"}},
+	}
+	display, ok := tr.TranslateQuestions(t.Context(), original)
+	require.True(t, ok)
+	require.Equal(t, "为什么？", display.Questions[0].Text)
+	require.Equal(t, "请说明", display.Questions[0].Description)
+	answers, ok := tr.TranslateAnswers(t.Context(), id, []question.Answer{{FillInText: "我的理由"}})
+	require.True(t, ok)
+	require.Equal(t, "My reason", answers[0].FillInText)
+	display, ok = tr.TranslateQuestions(t.Context(), original)
+	require.False(t, ok)
+	require.Equal(t, original, display)
+
+	requests := server.recorded()
+	require.Len(t, requests, 3)
+	for _, req := range requests {
+		require.Subset(t, req.body["thinking"], map[string]any{"type": "adaptive"})
+		require.NotContains(t, req.body, "tool_choice")
+		require.NotContains(t, req.body, "tools")
+	}
+}
+
 func TestTranslationRequestSettings(t *testing.T) {
 	t.Parallel()
 	for _, structured := range []bool{false, true} {
@@ -384,8 +427,9 @@ func TestTranslationRequestSettings(t *testing.T) {
 				assert.Equal(t, 0.12, gjson.GetBytes(body, "frequency_penalty").Float())
 				assert.Equal(t, 0.34, gjson.GetBytes(body, "presence_penalty").Float())
 				if structured {
-					w.Header().Set("Content-Type", "application/json")
-					fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"translation","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, `{"translations":["Hello"]}`)
+					assert.False(t, gjson.GetBytes(body, "tool_choice").Exists())
+					assert.False(t, gjson.GetBytes(body, "tools").Exists())
+					writeTitleCompletion(w, `{"translations":["Hello"]}`, 1, 1)
 					return
 				}
 				writeTranslationCompletion(w, "Hello")
@@ -470,7 +514,7 @@ func TestTranslationRefreshesChoreProvider(t *testing.T) {
 					return
 				}
 				if tc.structured {
-					fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"translation","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, `{"translations":["Hello"]}`)
+					writeTitleCompletion(w, `{"translations":["Hello"]}`, 1, 1)
 					return
 				}
 				writeTranslationCompletion(w, "Hello")
@@ -1038,7 +1082,9 @@ func TestTranslationBillsProviderFinishBeforeCancellation(t *testing.T) {
 			defer cancel()
 			c, id := translationCoordinator(t)
 			tr, _ := c.newTranslator()
-			model := newMockLanguageModel(t)
+			model := NewMockLanguageModel(gomock.NewController(t))
+			model.EXPECT().Provider().Return(openai.Name).AnyTimes()
+			model.EXPECT().Model().Return("fake-model").AnyTimes()
 			call := translationCall{request: "summarize", model: Model{Model: model}, modelProvider: func() fantasy.LanguageModel { return model }}
 			call.model.CatwalkCfg.CostPer1MIn = 1000
 			tr.modelFor = func(context.Context, string, config.TranslationPolicy) (translationCall, error) {

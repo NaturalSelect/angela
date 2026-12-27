@@ -39,6 +39,7 @@ func TestTranslationQuestionFieldsInBranch(t *testing.T) {
 		body, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
 		last := gjson.GetBytes(body, "messages|@reverse|0.content").String()
+		assert.Equal(t, "json_schema", gjson.GetBytes(body, "response_format.type").String())
 		assert.NotContains(t, last, "pick_id")
 		assert.NotContains(t, string(body), "parent only")
 		assert.Len(t, gjson.GetBytes(body, "messages").Array(), 4)

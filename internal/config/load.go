@@ -224,17 +224,15 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 
 	if !cfg.IsConfigured() {
 		slog.Warn("No providers configured")
-		applyEnv(updates)
-		return store, nil
+	} else {
+		resolved, err := resolveSelectedModels(cfg, store.knownProviders)
+		if err != nil {
+			return nil, fmt.Errorf("failed to configure selected models: %w", err)
+		}
+		resolved.install(cfg)
 	}
 
-	resolved, err := resolveSelectedModels(cfg, store.knownProviders)
-	if err != nil {
-		return nil, fmt.Errorf("failed to configure selected models: %w", err)
-	}
-	resolved.install(cfg)
-
-	applyEnv(updates)
+	store.applyEnv(cfg, updates)
 	return store, nil
 }
 
@@ -377,6 +375,9 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		}
 
 		if err := c.bindProviderEndpoint(&prepared, dataTrust, resolver, envOnly); err != nil {
+			if options.key != nil && options.key.id == prepared.ID {
+				return fmt.Errorf("%w; %w", err, ErrProviderVerificationRequired)
+			}
 			slog.Warn("Skipping provider with unavailable endpoint", "provider", p.ID, "error", err)
 			c.Providers.Del(prepared.ID)
 			continue
@@ -443,7 +444,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		if pc.OAuthToken == nil && pc.BaseURL != "" {
 			if err := c.bindProviderEndpoint(&pc, dataTrust, resolver, envOnly); err != nil {
 				if options.key != nil && options.key.id == id {
-					return err
+					return fmt.Errorf("%w; %w", err, ErrProviderVerificationRequired)
 				}
 				slog.Warn("Skipping custom provider with unavailable endpoint", "provider", id, "error", err)
 				c.Providers.Del(id)
@@ -498,6 +499,9 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			ID:             id,
 			BaseURL:        pc.BaseURL,
 			ExistingModels: providerModelsToCatwalk(pc.Models),
+		}
+		if isOpenAIStyle(pc.Type) {
+			cfg.BaseURL = NormalizeBaseURL(pc.BaseURL, pc.Type)
 		}
 		discoveryResolver := discoveryFieldResolver(dataTrust, resolver, envOnly, id)
 		wg.Go(func() {
@@ -578,7 +582,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		apiKey, err := providerConfig.ResolveAPIKey(providerFieldResolver(dataTrust, resolver, envOnly, id, "api_key"))
 		if apiKey == "" || err != nil {
 			if options.key != nil && options.key.id == id && options.key.Key != "" {
-				return fmt.Errorf("cannot resolve the submitted key for provider %s", id)
+				return fmt.Errorf("cannot resolve the submitted key for provider %s; %w", id, ErrProviderVerificationRequired)
 			}
 			slog.Warn("Provider is missing API key, this might be OK for local providers", "provider", id)
 		}
@@ -638,7 +642,8 @@ type envUpdate struct {
 	unset      bool
 }
 
-func applyEnv(updates []envUpdate) {
+func (s *ConfigStore) applyEnv(cfg *Config, updates []envUpdate) {
+	s.appliedEnv = make(map[string]string, len(updates))
 	for _, u := range updates {
 		var err error
 		if u.unset {
@@ -648,6 +653,8 @@ func applyEnv(updates []envUpdate) {
 		}
 		if err != nil {
 			slog.Warn("Failed to update env var", "key", u.key, "error", err)
+		} else if _, managed := cfg.Env[u.key]; managed && !u.unset {
+			s.appliedEnv[u.key] = u.value
 		}
 	}
 }
@@ -659,13 +666,29 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 	}
 	c.providerEnv = maps.Clone(baseEnv)
 	snapshot := snapshotProcessEnv()
-	// NOTE: Invalid replacements must not retain the last Funnel override.
 	funnel := make(map[string]envUpdate)
-	for k := range previous {
+	replaced := make(envSnapshot)
+	for k, applied := range previous {
+		key := envKey(k)
+		value, present := baseEnv[key]
 		if isFunnelEnv(k) {
-			key := envKey(k)
-			value, present := baseEnv[key]
+			// NOTE: Invalid replacements must not retain the last Funnel override.
 			funnel[key] = envUpdate{key: k, value: value, unset: !present}
+			continue
+		}
+		// NOTE: Don't feed our own output back into the next expansion.
+		// Keep runtime edits and variables no longer managed by config.
+		if _, managed := c.Env[k]; !managed {
+			continue
+		}
+		if current, ok := snapshot[key]; !ok || current != applied {
+			continue
+		}
+		replaced[key] = applied
+		if present {
+			snapshot[key] = value
+		} else {
+			delete(snapshot, key)
 		}
 	}
 	startup := NewShellVariableResolver(baseEnv)
@@ -722,6 +745,8 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 		if ok {
 			snapshot[envKey(k)] = value
 			updates = append(updates, envUpdate{key: k, value: value})
+		} else if current, present := replaced[envKey(k)]; present {
+			snapshot[envKey(k)] = current
 		}
 	}
 	return snapshot, updates

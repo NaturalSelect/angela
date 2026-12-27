@@ -66,17 +66,15 @@ func TestTestConnectionOpenCodeGoStillStripsGoSegment(t *testing.T) {
 	require.Equal(t, "/zen/v1/models", *gotPath)
 }
 
-// TestTestConnectionOpenRouterNormalizesBaseURL pins that OpenRouter's
-// "/credits" probe still fires against a normalized base_url.
-func TestTestConnectionOpenRouterNormalizesBaseURL(t *testing.T) {
+func TestOpenRouterRejectsUnsupportedEndpointBeforeProbe(t *testing.T) {
 	t.Parallel()
 
 	server, gotPath := capturePath(http.StatusOK)
 	defer server.Close()
 
 	c := &ProviderConfig{ID: string(catwalk.InferenceProviderOpenRouter), Type: catwalk.TypeOpenRouter, BaseURL: server.URL + "/api/v1/responses", APIKey: "key"}
-	require.NoError(t, c.TestConnection(IdentityResolver()))
-	require.Equal(t, "/api/v1/credits", *gotPath)
+	require.ErrorContains(t, c.TestConnection(IdentityResolver()), "does not support a custom base_url")
+	require.Empty(t, *gotPath)
 }
 
 // TestTestConnection404HintsMissingVersion pins that a 404 against an

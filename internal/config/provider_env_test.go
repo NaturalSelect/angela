@@ -46,16 +46,52 @@ func TestProviderEnvSeparatesMergedExpansion(t *testing.T) {
 }
 
 func TestStageEnvSharesIdenticalCommand(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
 	path := filepath.Join(t.TempDir(), "calls")
 	t.Setenv("TEST_STAGE_PATH", path)
-	global := map[string]string{"TEST_STAGE_RESULT": `$(printf x >> "$TEST_STAGE_PATH"; printf value)`}
-	cfg := Config{Env: global}
-	candidate, _ := cfg.stageEnv(snapshotProcessEnv(), nil, global)
-	require.Equal(t, "value", candidate.Get("TEST_STAGE_RESULT"))
-	require.Equal(t, "value", cfg.providerEnv.Get("TEST_STAGE_RESULT"))
-	calls, err := os.ReadFile(path)
+	t.Setenv("TEST_STAGE_RESULT", "startup")
+	t.Setenv("TEST_STAGE_Z", "")
+	require.NoError(t, os.Unsetenv("TEST_STAGE_Z"))
+	const global = `{"env":{
+		"TEST_STAGE_RESULT":"$(printf x >> \"$TEST_STAGE_PATH\"; printf value)",
+		"TEST_STAGE_Z":"$TEST_STAGE_RESULT"
+	}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
+	store, err := Load(project, workspace, false)
 	require.NoError(t, err)
-	require.Equal(t, "x", string(calls))
+	for _, want := range []string{"x", "xx", "xxx"} {
+		if want != "x" {
+			require.NoError(t, store.ReloadFromDisk(t.Context()))
+		}
+		require.Equal(t, "value", os.Getenv("TEST_STAGE_Z"))
+		require.Equal(t, "value", store.Config().providerEnv.Get("TEST_STAGE_Z"))
+		calls, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, want, string(calls))
+	}
+}
+
+func TestStageEnvKeepsRuntimeAndProjectInputsSeparate(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	t.Setenv("TEST_STAGE_A", "startup")
+	t.Setenv("TEST_STAGE_B", "")
+	const global = `{"env":{
+		"TEST_STAGE_A":"${TEST_STAGE_A}-global",
+		"TEST_STAGE_B":"$(printf %s \"$TEST_STAGE_A\")"
+	}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	t.Setenv("TEST_STAGE_A", "runtime")
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.Equal(t, "runtime-global", os.Getenv("TEST_STAGE_B"))
+	require.Equal(t, "startup-global", store.Config().providerEnv.Get("TEST_STAGE_B"))
+
+	const local = `{"env":{"TEST_STAGE_A":"project"}}`
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(local), 0o600))
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.Equal(t, "project", os.Getenv("TEST_STAGE_B"))
+	require.Equal(t, "startup-global", store.Config().providerEnv.Get("TEST_STAGE_B"))
 }
 
 func TestLocalProviderEndpointKeepsExpansionPolicy(t *testing.T) {

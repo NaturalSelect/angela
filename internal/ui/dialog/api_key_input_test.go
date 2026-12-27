@@ -351,6 +351,8 @@ func TestAPIKeyOnboardingUsesConfiguredEndpointWithoutKey(t *testing.T) {
 			failed := save().(apiKeySavedMsg)
 			require.ErrorContains(t, failed.err, "project or workspace")
 			d.HandleMsg(failed)
+			require.True(t, d.editing())
+			require.Nil(t, d.verified)
 			require.NoFileExists(t, config.GlobalConfig())
 			require.Zero(t, store.AuthGeneration("openai"))
 			require.NoError(t, os.WriteFile(local, []byte(`{}`), 0o600))
@@ -362,6 +364,39 @@ func TestAPIKeyOnboardingUsesConfiguredEndpointWithoutKey(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, want, saved.BaseURL)
 	}
+}
+
+func TestAPIKeyInputCanEditOrCloseAfterEndpointChanges(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "0")
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{}`)
+	}))
+	defer server.Close()
+	body := fmt.Sprintf(`{"providers":{"openai":{"base_url":%q}}}`, server.URL)
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(body), 0o600))
+	store, err := config.Load(t.TempDir(), t.TempDir(), false)
+	require.NoError(t, err)
+	com := common.DefaultCommon(workspace.NewAppWorkspace(nil, store))
+	provider := catwalk.Provider{ID: "openai", Type: catwalk.TypeOpenAI}
+	d, _ := NewAPIKeyInput(com, store, true, provider, ActionSelectModel{})
+	d.inputs[apiKeyFieldKey].SetValue("fixture")
+	d.HandleMsg(d.verifyAPIKey()())
+	require.NotNil(t, d.verified)
+	changed := `{"providers":{"openai":{"base_url":"https://changed.invalid"}}}`
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(changed), 0o600))
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	result := d.HandleMsg(enter).(ActionCmd).Cmd().(apiKeySavedMsg)
+	require.ErrorIs(t, result.err, config.ErrProviderVerificationRequired)
+	require.IsType(t, ActionCmd{}, d.HandleMsg(result))
+	require.Nil(t, d.verified)
+	require.True(t, d.editing())
+	require.Equal(t, "fixture", d.inputs[apiKeyFieldKey].Value())
+	require.Equal(t, ActionChangeAPIKeyState{State: APIKeyInputStateVerifying}, d.HandleMsg(enter))
+	require.IsType(t, ActionClose{}, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEsc}))
+	require.Zero(t, store.AuthGeneration("openai"))
 }
 
 func TestAPIKeyGlobalSaveRejectsLocalEndpoint(t *testing.T) {
@@ -499,6 +534,7 @@ func TestAPIKeyInputWaitsForSave(t *testing.T) {
 	require.Len(t, ws.calls, 1)
 	require.IsType(t, ActionCmd{}, d.HandleMsg(result))
 	require.Equal(t, APIKeyInputStateVerified, d.state)
+	require.IsType(t, ActionClose{}, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEsc}))
 	ws.err = nil
 	result = d.HandleMsg(enter).(ActionCmd).Cmd()
 	require.Nil(t, newAPIKeyDialog(t, ws).HandleMsg(result))

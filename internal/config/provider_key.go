@@ -47,10 +47,17 @@ func (c *Config) GlobalProviderDestination(provider catwalk.Provider, override s
 
 func (d ProviderDestination) TestKey(key string, resolver VariableResolver) error {
 	p := ProviderConfig{ID: d.ID, Type: d.Type, APIKey: key}
-	return p.testConnection(d.BaseURL, resolver)
+	endpoint, err := p.adapterBaseURL(d.BaseURL)
+	if err != nil {
+		return err
+	}
+	return p.testConnection(endpoint, resolver)
 }
 
-var ErrCustomProviderNeedsModel = errors.New("could not discover models; enter a model ID")
+var (
+	ErrCustomProviderNeedsModel     = errors.New("could not discover models; enter a model ID")
+	ErrProviderVerificationRequired = errors.New("verify the key again")
+)
 
 type CustomProviderUpdate struct {
 	Name        string
@@ -97,10 +104,10 @@ func (k providerKeyChange) checkSetup(c *Config) error {
 	}
 	setup := c.providerSetup[k.id]
 	if err := setup.CheckGlobalKey(k.id); err != nil {
-		return err
+		return fmt.Errorf("%w; %w", err, ErrProviderVerificationRequired)
 	}
 	if k.BaseURL != nil && *k.BaseURL == "" && setup.systemURL != "" {
-		return fmt.Errorf("cannot clear the system base_url for %s; enter the desired endpoint explicitly", k.id)
+		return fmt.Errorf("cannot clear the system base_url for %s; enter the desired endpoint explicitly and %w", k.id, ErrProviderVerificationRequired)
 	}
 	return nil
 }
@@ -111,25 +118,32 @@ func (k providerKeyChange) checkAvailable(loaded configLayers, catalog []catwalk
 			return fmt.Errorf("%q is already a known provider", k.id)
 		}
 	}
-	// NOTE: A predeclared api_key routes the secret to the private file.
-	path := "providers." + EscapePathKey(k.id)
 	for _, file := range loaded.edits {
-		entry := gjson.GetBytes(file.original, configFieldPath(file.original, path))
-		for field := range jsonObjectFields(entry) {
-			if !strings.EqualFold(field, "api_key") {
-				return fmt.Errorf("a provider named %q already exists", k.id)
-			}
+		if providerNameReserved(file.original, k.id) {
+			return fmt.Errorf("a provider named %q already exists", k.id)
 		}
 	}
 	return nil
 }
 
+// NOTE: A predeclared api_key routes the secret to the private file.
+func providerNameReserved(layer []byte, id string) bool {
+	path := "providers." + EscapePathKey(id)
+	entry := gjson.GetBytes(layer, configFieldPath(layer, path))
+	for field := range jsonObjectFields(entry) {
+		if !strings.EqualFold(field, "api_key") {
+			return true
+		}
+	}
+	return false
+}
+
 func (k providerKeyChange) checkProvider(p ProviderConfig) error {
 	if p.Disable || p.OAuthToken != nil || p.APIKey != k.Key || !k.create && k.Key == "" {
-		return fmt.Errorf("the submitted key does not configure provider %s", k.id)
+		return fmt.Errorf("the submitted key does not configure provider %s; %w", k.id, ErrProviderVerificationRequired)
 	}
 	if d := k.Destination; d != nil && (d.ID != k.id || d.Type != p.Type || d.BaseURL != p.BaseURL) {
-		return fmt.Errorf("the endpoint for %s changed; reopen the dialog and verify the key again", k.id)
+		return fmt.Errorf("the endpoint for %s changed; %w", k.id, ErrProviderVerificationRequired)
 	}
 	return nil
 }
@@ -137,7 +151,7 @@ func (k providerKeyChange) checkProvider(p ProviderConfig) error {
 func (k providerKeyChange) checkActive(c *Config) error {
 	p, ok := c.Providers.Get(k.id)
 	if !ok {
-		return fmt.Errorf("provider %s is unavailable with the submitted key", k.id)
+		return fmt.Errorf("provider %s is unavailable with the submitted key; %w", k.id, ErrProviderVerificationRequired)
 	}
 	return k.checkProvider(p)
 }
@@ -145,7 +159,7 @@ func (k providerKeyChange) checkActive(c *Config) error {
 func (s *ConfigStore) checkProviderSources(loaded configLayers) error {
 	stack := discoverConfigStack(s.workingDir, s.globalDataPath)
 	if !slices.Equal(stack.paths(), loaded.configPaths) {
-		return fmt.Errorf("configuration layers changed during verification; verify again")
+		return fmt.Errorf("configuration layers changed during verification; %w", ErrProviderVerificationRequired)
 	}
 	for _, file := range loaded.edits {
 		current, err := readConfigSource(file.path)
@@ -153,7 +167,7 @@ func (s *ConfigStore) checkProviderSources(loaded configLayers) error {
 			return err
 		}
 		if (current == nil) != (file.original == nil) || !bytes.Equal(current, file.original) {
-			return fmt.Errorf("configuration changed during verification in %s; verify again", file.path)
+			return fmt.Errorf("configuration changed during verification in %s; %w", file.path, ErrProviderVerificationRequired)
 		}
 	}
 	return nil

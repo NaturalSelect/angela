@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -262,6 +263,30 @@ func TestCustomProviderClosingManualModelLeavesNoStub(t *testing.T) {
 	require.NotNil(t, store.Config().GetModel("local", "manual"))
 	require.Zero(t, store.AuthGeneration("local"))
 	require.ErrorContains(t, d.validate(), "already exists")
+}
+
+func TestCustomProviderReservesIncompleteEntriesBeforeProbe(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "0")
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	project := t.TempDir()
+	global := `{"providers":{"named":{"name":"Taken"},"disabled":{"disable":false}}}`
+	local := `{"providers":{"partial":{"models":[{"id":"manual"}]}}}`
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(global), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(local), 0o600))
+	store, err := config.Load(project, t.TempDir(), false)
+	require.NoError(t, err)
+	com := common.DefaultCommon(workspace.NewAppWorkspace(nil, store))
+	d, _ := NewCustomProvider(com, store, true, nil)
+	d.inputs[customProviderFieldBaseURL].SetValue("https://other.invalid")
+	for _, id := range []string{"named", "disabled", "partial"} {
+		_, ok := store.Config().Providers.Get(id)
+		require.False(t, ok)
+		d.inputs[customProviderFieldName].SetValue(id)
+		require.Nil(t, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
+		require.Contains(t, d.message, "already exists")
+	}
 }
 
 func TestCustomProviderReservesFailedDiscoveryAndKeepsKeyPrivate(t *testing.T) {

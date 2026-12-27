@@ -492,7 +492,6 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 	}
 
 	apiKey, _ := providerCfg.ResolveAPIKey(f.cfg.ProviderFieldResolver(providerCfg.ID, "api_key"))
-	baseURL, _ := f.cfg.ProviderFieldResolver(providerCfg.ID, "base_url").ResolveValue(providerCfg.BaseURL)
 
 	in := providerBuildInputs{
 		DataMasking:  f.policy.EnabledFor(config.SelectedModel{Provider: providerCfg.ID, Model: model.ID}),
@@ -502,7 +501,7 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 		IsSubAgent:   isSubAgent,
 		Headers:      headers,
 		APIKey:       apiKey,
-		BaseURL:      baseURL,
+		BaseURL:      providerCfg.BaseURL,
 		Compression:  requestCompressionFor(providerCfg),
 	}
 	providerCfg.Models = nil

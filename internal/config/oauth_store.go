@@ -228,6 +228,7 @@ func (s *ConfigStore) providerForWriteLocked(id string) (*Config, ProviderConfig
 			ID:           id,
 			Name:         p.Name,
 			BaseURL:      p.APIEndpoint,
+			catalogURL:   p.APIEndpoint,
 			Type:         p.Type,
 			ExtraHeaders: maps.Clone(p.DefaultHeaders),
 			ExtraParams:  make(map[string]string),

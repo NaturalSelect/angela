@@ -41,6 +41,50 @@ func TestAgentPromptRejectsInvalidConfig(t *testing.T) {
 	}
 }
 
+func TestAgentPromptEmptyOverrides(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "Default.", AgentPrompt{Action: PromptReplace}.ApplyTo("Default."))
+
+	global := []byte(`{"agents":{
+		"coder":{"prompt":"Global."},
+		"helper":{"prompt":{"action":"append","content":"Global."}},
+		"explore":{"prompt":"Keep."},
+		"reviewer":{"prompt":"Keep."}
+	}}`)
+	project := []byte(`{"agents":{
+		"coder":{"prompt":""},
+		"helper":{"prompt":{"action":"replace","content":""}},
+		"explore":{"prompt":{"action":"append","content":""}},
+		"reviewer":{}
+	}}`)
+	workspace := []byte(`{"agents":{
+		"coder":{"prompt":{"action":"append","content":"Workspace."}},
+		"helper":{"prompt":{"action":"append","content":"Workspace."}},
+		"explore":{"prompt":{"action":"replace","content":""}},
+		"reviewer":{"prompt":""}
+	}}`)
+	md := newAgentTestConfig(t, map[string]string{"helper": "Markdown.", "reviewer": "Review."})
+	lower, err := loadFromBytes([][]byte{global, project})
+	require.NoError(t, err)
+	lower.Options = md.Options
+	agents := lower.ResolveAgents()
+	require.Equal(t, "Default.", agents[AgentCoder].Prompt.ApplyTo("Default."))
+	require.Equal(t, "Markdown.", agents["helper"].Prompt.ApplyTo("Default."))
+	require.Equal(t, "Keep.", agents[AgentExplore].Prompt.ApplyTo("Default."))
+	require.Equal(t, "Keep.", agents["reviewer"].Prompt.ApplyTo("Default."))
+
+	for _, layers := range [][][]byte{{global, project, workspace}, {mustMarshalConfig(lower), workspace}} {
+		cfg, err := loadFromBytes(layers)
+		require.NoError(t, err)
+		cfg.Options = md.Options
+		agents := cfg.ResolveAgents()
+		require.Equal(t, "Default.\n\nWorkspace.", agents[AgentCoder].Prompt.ApplyTo("Default."))
+		require.Equal(t, "Markdown.\n\nWorkspace.", agents["helper"].Prompt.ApplyTo("Default."))
+		require.Equal(t, "Default.", agents[AgentExplore].Prompt.ApplyTo("Default."))
+		require.Equal(t, "Review.", agents["reviewer"].Prompt.ApplyTo("Default."))
+	}
+}
+
 func TestAgentPromptLayers(t *testing.T) {
 	t.Parallel()
 	global := []byte(`{"agents":{

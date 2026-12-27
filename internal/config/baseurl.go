@@ -1,11 +1,49 @@
 package config
 
 import (
+	"cmp"
+	"fmt"
 	"strings"
 
 	"charm.land/catwalk/pkg/catwalk"
 	"github.com/NaturalSelect/angela/internal/discover"
 )
+
+func (p ProviderConfig) resolveBaseURL(resolver VariableResolver) (string, error) {
+	endpoint, err := resolver.ResolveValue(cmp.Or(p.BaseURL, p.catalogURL))
+	// NOTE: Catalog variables are optional. Explicit templates are not.
+	if err == nil && p.BaseURL == "" && endpoint == "" {
+		switch p.Type {
+		case catwalk.TypeOpenAI, catwalk.TypeOpenAICompat, catwalk.TypeOpenRouter:
+			return "https://api.openai.com/v1", nil
+		case catwalk.TypeAnthropic:
+			return "https://api.anthropic.com", nil
+		case catwalk.TypeGoogle:
+			return "https://generativelanguage.googleapis.com", nil
+		}
+		return "", nil
+	}
+	if err != nil || strings.TrimSpace(NormalizeBaseURL(endpoint, p.Type)) == "" {
+		return "", fmt.Errorf("cannot resolve base_url for provider %s", p.ID)
+	}
+	return endpoint, nil
+}
+
+func (c *Config) globalEndpointResolver() VariableResolver {
+	return NewShellVariableResolver(c.providerEnv)
+}
+
+func (c *Config) providerEndpoint(p ProviderConfig, resolver VariableResolver) (string, error) {
+	setup := c.providerSetup[p.ID]
+	if setup.LocalEndpoint {
+		if p.APIKey != "" && (!setup.LocalKey || !setup.HasKey) {
+			return "", fmt.Errorf("cannot use a global key with a local base_url for %s", p.ID)
+		}
+	} else if c.providerEnv != nil {
+		resolver = c.globalEndpointResolver()
+	}
+	return p.resolveBaseURL(resolver)
+}
 
 // NormalizeBaseURL rewrites a user-supplied provider base URL to the form
 // the underlying SDK actually expects, regardless of whether the user

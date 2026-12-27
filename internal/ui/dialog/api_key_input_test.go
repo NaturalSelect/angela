@@ -197,7 +197,9 @@ func TestAPIKeyInputBaseURLFallsBackToCatalog(t *testing.T) {
 			d := newAPIKeyDialog(t, &apiKeyWorkspace{})
 			d.inputs[apiKeyFieldBaseURL].SetValue(tc.typed)
 
-			require.Equal(t, tc.want, d.baseURL())
+			update, err := d.submission()()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, update.Destination.BaseURL)
 		})
 	}
 }
@@ -270,12 +272,22 @@ func TestAPIKeyResultStaysWithOriginalDialog(t *testing.T) {
 	require.Equal(t, APIKeyInputStateInitial, other.state)
 }
 
+func runWhileDrawing(d Dialog, cmd tea.Cmd) tea.Msg {
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	for _, width := range []int{80, 60} {
+		d.Draw(uv.NewScreenBuffer(width, 24), image.Rect(0, 0, width, 24))
+	}
+	return <-done
+}
+
 func TestAPIKeyOnboardingUsesConfiguredEndpointWithoutKey(t *testing.T) {
 	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
 	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "0")
 	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("OPENAI_API_ENDPOINT", "")
 	requests := make(chan string, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests <- r.URL.Path
@@ -283,9 +295,13 @@ func TestAPIKeyOnboardingUsesConfiguredEndpointWithoutKey(t *testing.T) {
 	}))
 	defer server.Close()
 	endpoint := server.URL + "/v1"
-	body := fmt.Sprintf(`{"providers":{"openai":{"base_url":%q}}}`, endpoint)
+	t.Setenv("REVIEW_ENDPOINT", endpoint)
+	project := t.TempDir()
+	local := filepath.Join(project, "angela.json")
+	require.NoError(t, os.WriteFile(local, []byte(`{"env":{"REVIEW_ENDPOINT":"http://127.0.0.1:0"}}`), 0o600))
+	body := `{"providers":{"openai":{"base_url":"$REVIEW_ENDPOINT"}}}`
 	require.NoError(t, os.WriteFile(config.GlobalPrivateConfig(), []byte(body), 0o600))
-	store, err := config.Load(t.TempDir(), t.TempDir(), false)
+	store, err := config.Load(project, t.TempDir(), false)
 	require.NoError(t, err)
 	_, ok := store.Config().Providers.Get("openai")
 	require.False(t, ok)
@@ -301,21 +317,50 @@ func TestAPIKeyOnboardingUsesConfiguredEndpointWithoutKey(t *testing.T) {
 	}
 	require.NotEmpty(t, provider.APIEndpoint)
 	for _, clear := range []bool{false, true} {
-		d, _ := NewAPIKeyInput(com, store, true, provider, ActionSelectModel{})
-		require.Equal(t, endpoint, d.baseURL())
-		d.inputs[apiKeyFieldKey].SetValue("fixture")
 		if clear {
-			d.inputs[apiKeyFieldBaseURL].SetValue("")
-			require.Equal(t, provider.APIEndpoint, d.baseURL())
-		} else {
-			require.Equal(t, ActionChangeAPIKeyState{APIKeyInputStateVerified}, d.verifyAPIKey())
-			require.Len(t, requests, 1)
-			require.Equal(t, "/v1/models", <-requests)
+			rows := NewProviders(com, true)
+			rows.SetProviders(catalog)
+			for i, item := range rows.items {
+				if item.ID() == "openai" {
+					rows.list.SetSelected(i)
+					break
+				}
+			}
+			action := rows.HandleMsg(tea.KeyPressMsg{Code: 'e', Mod: tea.ModCtrl}).(ActionSelectProvider)
+			require.True(t, action.ReAuthenticate)
+			require.Equal(t, provider.Type, action.Provider.Type)
+			require.Equal(t, provider.APIEndpoint, action.Provider.APIEndpoint)
+			provider = action.Provider
 		}
-		require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.saveKeyAndContinue().(ActionCmd).Cmd()))
+		d, _ := NewAPIKeyInput(com, store, true, provider, ActionSelectModel{})
+		require.Equal(t, "$REVIEW_ENDPOINT", d.inputs[apiKeyFieldBaseURL].Value())
+		want := endpoint
+		d.inputs[apiKeyFieldKey].SetValue("fixture")
+		d.HandleMsg(runWhileDrawing(d, d.verifyAPIKey()))
+		require.Equal(t, APIKeyInputStateVerified, d.state)
+		require.Len(t, requests, 1)
+		require.Equal(t, "/v1/models", <-requests)
+		if clear {
+			d, _ = NewAPIKeyInput(com, store, true, provider, ActionSelectModel{})
+			d.inputs[apiKeyFieldKey].SetValue("fixture")
+			d.inputs[apiKeyFieldBaseURL].SetValue("")
+			want = "https://api.openai.com/v1"
+		} else {
+			save := d.saveKeyAndContinue().(ActionCmd).Cmd
+			require.NoError(t, os.WriteFile(local, []byte(`{"providers":{"openai":{"base_url":"http://127.0.0.1:0"}}}`), 0o600))
+			failed := save().(apiKeySavedMsg)
+			require.ErrorContains(t, failed.err, "project or workspace")
+			d.HandleMsg(failed)
+			require.NoFileExists(t, config.GlobalConfig())
+			require.Zero(t, store.AuthGeneration("openai"))
+			require.NoError(t, os.WriteFile(local, []byte(`{}`), 0o600))
+		}
+		result := d.saveKeyAndContinue().(ActionCmd).Cmd().(apiKeySavedMsg)
+		require.NoError(t, result.err)
+		require.IsType(t, ActionSelectModel{}, d.HandleMsg(result))
 		saved, ok := store.Config().Providers.Get("openai")
 		require.True(t, ok)
-		require.Equal(t, d.baseURL(), saved.BaseURL)
+		require.Equal(t, want, saved.BaseURL)
 	}
 }
 
@@ -423,6 +468,17 @@ func TestAPIKeyInputWaitsForSave(t *testing.T) {
 	require.IsType(t, ActionSelectModel{}, d.HandleMsg(result))
 }
 
+func requireAPIKeyUpdate(t *testing.T, ws *apiKeyWorkspace, override *string, endpoint string) {
+	t.Helper()
+	require.Len(t, ws.calls, 1)
+	update := ws.calls[0]
+	require.Equal(t, "sk-test", update.Key)
+	require.Equal(t, override, update.BaseURL)
+	require.Equal(t, &config.ProviderDestination{
+		ID: apiKeyProviderID, Type: catwalk.TypeAnthropic, BaseURL: endpoint,
+	}, update.Destination)
+}
+
 func TestAPIKeyInputPersistsKeyAndURLTogether(t *testing.T) {
 	t.Parallel()
 
@@ -435,7 +491,7 @@ func TestAPIKeyInputPersistsKeyAndURLTogether(t *testing.T) {
 		d.inputs[apiKeyFieldBaseURL].SetValue("https://relay.example.com")
 
 		require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.saveKeyAndContinue().(ActionCmd).Cmd()))
-		require.Equal(t, []config.APIKeyUpdate{{Key: "sk-test", BaseURL: new("https://relay.example.com")}}, ws.calls)
+		requireAPIKeyUpdate(t, ws, new("https://relay.example.com"), "https://relay.example.com")
 	})
 
 	t.Run("empty base URL writes nothing", func(t *testing.T) {
@@ -446,8 +502,7 @@ func TestAPIKeyInputPersistsKeyAndURLTogether(t *testing.T) {
 		d.inputs[apiKeyFieldKey].SetValue("sk-test")
 
 		require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.saveKeyAndContinue().(ActionCmd).Cmd()))
-		require.Equal(t, []config.APIKeyUpdate{{Key: "sk-test"}}, ws.calls,
-			"an untouched base URL must not overwrite the catalog default with an empty string")
+		requireAPIKeyUpdate(t, ws, nil, apiKeyCatalogEndpoint)
 	})
 
 	t.Run("cleared override is removed", func(t *testing.T) {
@@ -459,7 +514,7 @@ func TestAPIKeyInputPersistsKeyAndURLTogether(t *testing.T) {
 		d.inputs[apiKeyFieldBaseURL].SetValue("")
 
 		require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.saveKeyAndContinue().(ActionCmd).Cmd()))
-		require.Equal(t, []config.APIKeyUpdate{{Key: "sk-test", BaseURL: new("")}}, ws.calls)
+		requireAPIKeyUpdate(t, ws, new(""), apiKeyCatalogEndpoint)
 	})
 }
 
@@ -488,7 +543,7 @@ func TestAPIKeyInputSaveAnywayOnlyEscapesTheErrorState(t *testing.T) {
 		d.state = APIKeyInputStateError
 
 		require.IsType(t, ActionSelectModel{}, d.HandleMsg(d.HandleMsg(ctrlY).(ActionCmd).Cmd()))
-		require.Equal(t, []config.APIKeyUpdate{{Key: "sk-test", BaseURL: new("https://relay.example.com")}}, ws.calls)
+		requireAPIKeyUpdate(t, ws, new("https://relay.example.com"), "https://relay.example.com")
 	})
 
 	t.Run("advertised only in the error state", func(t *testing.T) {

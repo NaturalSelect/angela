@@ -30,7 +30,11 @@ const Step = memo(function Step({ item, selected }: { item: Item; selected: bool
       {item.tool}
       {item.target && <span>{item.target}</span>}
       {label && <small>{label}</small>}
-      {item.input_rewritten && <small>A hook changed the input. Original command:</small>}
+      {item.input_rewritten ? (
+        <small>A hook changed the input. Original command:</small>
+      ) : item.tool === 'Bash' && text && (status === 'awaiting_permission' || status === 'running') && (
+        <small>Original model request:</small>
+      )}
       {text && <code className="plain">{text}</code>}
     </div>
   )

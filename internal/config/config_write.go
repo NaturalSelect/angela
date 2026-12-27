@@ -112,6 +112,15 @@ func (files scopeEdits) save() ([]string, error) {
 
 // NOTE: Route against the same locked snapshot that will be edited.
 func (s *ConfigStore) writeScopeLocked(scope Scope, edit func(scopeEdits) error) ([]string, error) {
+	return s.withScopeFilesLocked(scope, func(files scopeEdits) ([]string, error) {
+		if err := edit(files); err != nil {
+			return nil, err
+		}
+		return files.save()
+	})
+}
+
+func (s *ConfigStore) withScopeFilesLocked(scope Scope, write func(scopeEdits) ([]string, error)) ([]string, error) {
 	paths, err := s.configStack().scopePaths(scope)
 	if err != nil {
 		return nil, err
@@ -135,10 +144,16 @@ func (s *ConfigStore) writeScopeLocked(scope Scope, edit func(scopeEdits) error)
 		}
 		files[i] = configFileEdit{path: path, original: data, updated: data}
 	}
-	if err := edit(files); err != nil {
-		return nil, err
+	return write(files)
+}
+
+func (files scopeEdits) readLayer(path string) ([]byte, error) {
+	for _, file := range files {
+		if file.path == path && !bytes.Equal(file.original, file.updated) {
+			return file.updated, nil
+		}
 	}
-	return files.save()
+	return os.ReadFile(path)
 }
 
 func (s *ConfigStore) editScope(scope Scope, edit func(scopeEdits) error) error {

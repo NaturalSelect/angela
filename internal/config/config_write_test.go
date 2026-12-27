@@ -119,6 +119,7 @@ func TestScopedEditsRejectAmbiguousFields(t *testing.T) {
 		{"repeated", `{"options":{"debug":true,"debug":false}}`, "options.debug"},
 		{"provider", `{"providers":{"a.b":{"base_url":"one","BASE_URL":"two"}}}`, `providers.a\.b.base_url`},
 		{"embedded field", `{"providers":{"a":{"models":[{"id":"one","ID":"two"}]}}}`, "providers.a.models.0.id"},
+		{"empty map key", `{"mcp":{"":{},"":{}}}`, "mcp..url"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -138,6 +139,40 @@ func TestScopedEditsRejectAmbiguousFields(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.data, string(got))
 			require.NoFileExists(t, store.globalDataPath)
+		})
+	}
+}
+
+func TestScopedEditsRejectDuplicateProviderIDs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		id, entries string
+	}{
+		{"acme", `"acme":{"api_key":"one"},"acme":{"api_key":"two"}`},
+		{`a.b*?\z`, `"a.b*?\\z":{"api_key":"one"},"a\u002eb*?\\z":{"api_key":"two"}`},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			t.Parallel()
+			store := newUpsertStore(t, tc.id)
+			primary, private := store.globalDataPath, privateConfigPath(store.globalDataPath)
+			shared := fmt.Sprintf(`{"providers":{%q:{"api_key":"shared"}}}`, tc.id)
+			ambiguous := `{"providers":{` + tc.entries + `}}`
+			require.NoError(t, os.WriteFile(primary, []byte(shared), 0o600))
+			require.NoError(t, os.WriteFile(private, []byte(ambiguous), 0o600))
+			key := "providers." + EscapePathKey(tc.id) + ".api_key"
+			for _, err := range []error{
+				store.SetProviderAPIKey(ScopeGlobal, tc.id, "replacement"),
+				store.RemoveConfigField(ScopeGlobal, key),
+			} {
+				require.ErrorContains(t, err, "ambiguous")
+				require.ErrorContains(t, err, key)
+				require.ErrorContains(t, err, private)
+			}
+			for path, want := range map[string]string{primary: shared, private: ambiguous} {
+				got, err := os.ReadFile(path)
+				require.NoError(t, err)
+				require.Equal(t, want, string(got))
+			}
 		})
 	}
 }

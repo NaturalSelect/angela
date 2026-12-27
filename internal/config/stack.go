@@ -86,9 +86,31 @@ func (files scopeEdits) targetForKey(key string) (*configFileEdit, string, error
 func (file *configFileEdit) editPath(key string) (string, error) {
 	path, duplicate := resolveConfigFieldPath(file.updated, key)
 	if duplicate != "" {
-		return "", fmt.Errorf("ambiguous config field %s in %s: keep only one spelling of %q", key, file.path, duplicate)
+		return "", file.ambiguousField(key, duplicate)
 	}
 	return path, nil
+}
+
+func (file *configFileEdit) ambiguousField(key, duplicate string) error {
+	return fmt.Errorf("ambiguous config field %s in %s: keep only one spelling of %q", key, file.path, duplicate)
+}
+
+// NOTE: The rewrite includes models other than the target.
+func (file *configFileEdit) checkModelFields(key string, raw gjson.Result) error {
+	fields := reflect.VisibleFields(reflect.TypeFor[providerModelWire]())
+	for i, model := range raw.Array() {
+		keys := configFieldNames(model)
+		for _, field := range fields {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if name == "" || name == "-" {
+				continue
+			}
+			if _, repeated := keys.spelling(name, true); repeated {
+				return file.ambiguousField(fmt.Sprintf("%s.%d.%s", key, i, name), name)
+			}
+		}
+	}
+	return nil
 }
 
 func cutConfigPath(key string) (string, string) {
@@ -101,6 +123,41 @@ func cutConfigPath(key string) (string, string) {
 		}
 	}
 	return key, ""
+}
+
+func unescapePathKey(part string) string {
+	if !strings.Contains(part, `\`) {
+		return part
+	}
+	var key strings.Builder
+	for i := 0; i < len(part); i++ {
+		if part[i] == '\\' && i+1 < len(part) {
+			i++
+		}
+		key.WriteByte(part[i])
+	}
+	return key.String()
+}
+
+type fieldNames []string
+
+func configFieldNames(obj gjson.Result) fieldNames {
+	var names fieldNames
+	for name := range jsonObjectFields(obj) {
+		names = append(names, name)
+	}
+	return names
+}
+
+func (names fieldNames) spelling(name string, foldCase bool) (spelling string, repeated bool) {
+	spelling = name
+	found := false
+	for _, key := range names {
+		if key == name || foldCase && strings.EqualFold(key, name) {
+			spelling, repeated, found = key, found, true
+		}
+	}
+	return spelling, repeated
 }
 
 // NOTE: Only reads can take an exact match without checking aliases.
@@ -135,16 +192,11 @@ func resolveConfigFieldPath(data []byte, key string) (pathName, duplicate string
 				if name == "-" || !strings.EqualFold(name, part) {
 					continue
 				}
-				found := false
-				for spelling := range jsonObjectFields(obj) {
-					if !strings.EqualFold(spelling, name) {
-						continue
-					}
-					if found {
-						duplicate = name
-					}
-					part, found = spelling, true
+				spelling, repeated := configFieldNames(obj).spelling(part, true)
+				if repeated {
+					duplicate = name
 				}
+				part = spelling
 				if typ == reflect.TypeFor[Config]() && name == "providers" {
 					// NOTE: JSON sees a plain map.
 					next = reflect.TypeFor[map[string]ProviderConfig]()
@@ -154,7 +206,13 @@ func resolveConfigFieldPath(data []byte, key string) (pathName, duplicate string
 				break
 			}
 			typ = next
-		case reflect.Map, reflect.Slice:
+		case reflect.Map:
+			if _, repeated := configFieldNames(obj).spelling(unescapePathKey(part), false); repeated {
+				// NOTE: The duplicate may itself be an empty key.
+				duplicate = path.String() + "." + part
+			}
+			typ = typ.Elem()
+		case reflect.Slice:
 			typ = typ.Elem()
 		}
 		if path.Len() > 0 {

@@ -710,13 +710,21 @@ model IDs into slots does not change saved session choices.
 
 #### OAuth for HTTP and SSE servers
 
-With `"oauth": true`, Angela manages the `Authorization` header. Sign in from
-`/mcp` when the server shows **needs auth**. Angela can refresh a saved token
-in the background without opening a browser. If the server supplies only an
-access token, Angela can reuse it after a restart only if it has a known
-expiry time that has not passed. Without an expiry or a refresh token, the
-login works for the current connection, but you must sign in again after a
-restart or reconnect.
+With `"oauth": true`, Angela manages the `Authorization` header. For `http`,
+Angela omits all headers from the `headers` setting. For `sse`, it keeps
+all configured headers except `Authorization`.
+
+When you need to sign in, Angela automatically opens an authentication
+dialog in the terminal. Press **Enter** to open your browser and sign in.
+If you skip sign-in or it fails, open `/mcp`, select the server marked
+**needs authentication** or **error**, and press **Space** to restart it.
+When the dialog reappears, press **Enter** to retry.
+
+Angela can refresh a saved token in the background without opening a browser.
+If the server supplies only an access token, Angela can reuse it after a
+restart only if it has a known expiry time that has not passed. Without an
+expiry or a refresh token, the login works for the current connection, but
+you must sign in again after a restart or reconnect.
 
 #### Container servers
 

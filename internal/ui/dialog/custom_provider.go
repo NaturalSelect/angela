@@ -252,9 +252,9 @@ func (m *CustomProvider) HandleMsg(msg tea.Msg) Action {
 		m.state = msg.State
 		switch m.state {
 		case CustomProviderStateVerifying:
-			return ActionCmd{tea.Batch(m.spinner.Tick, credentialCommand(m, m.verifyConnection))}
+			return ActionCmd{tea.Batch(m.spinner.Tick, credentialCommand(m, m.verifyConnection()))}
 		case CustomProviderStateSaving:
-			return ActionCmd{tea.Batch(m.spinner.Tick, credentialCommand(m, m.save))}
+			return ActionCmd{tea.Batch(m.spinner.Tick, credentialCommand(m, m.save()))}
 		}
 	case spinner.TickMsg:
 		switch m.state {
@@ -557,30 +557,22 @@ func (m *CustomProvider) ShortHelp() []key.Binding {
 
 // verifyConnection probes the endpoint the same way the API key dialog
 // does, before the provider is ever written to disk.
-func (m *CustomProvider) verifyConnection() tea.Msg {
-	start := time.Now()
+func (m *CustomProvider) verifyConnection() tea.Cmd {
+	id, connection, cfg, store := m.providerID(), m.connection(), m.com.Config(), m.store
+	return func() tea.Msg {
+		start := time.Now()
+		destination, err := cfg.GlobalProviderDestination(catwalk.Provider{ID: catwalk.InferenceProvider(id), Type: catwalk.TypeOpenAICompat}, connection.url)
+		if err == nil {
+			err = destination.TestKey(connection.key, store.Resolver())
+		}
 
-	connection := m.connection()
-	pc := config.ProviderConfig{
-		ID:      m.providerID(),
-		Name:    strings.TrimSpace(m.inputs[customProviderFieldName].Value()),
-		Type:    catwalk.TypeOpenAICompat,
-		BaseURL: connection.url,
-		APIKey:  connection.key,
-	}
-	err := pc.TestConnection(m.store.Resolver())
+		waitForCredentialSpinner(start)
 
-	// Intentionally wait for at least 750ms so the user sees the spinner.
-	elapsed := time.Since(start)
-	minimum := 750 * time.Millisecond
-	if elapsed < minimum {
-		time.Sleep(minimum - elapsed)
+		if err == nil {
+			return ActionChangeCustomProviderState{CustomProviderStateVerified}
+		}
+		return ActionChangeCustomProviderState{CustomProviderStateError}
 	}
-
-	if err == nil {
-		return ActionChangeCustomProviderState{CustomProviderStateVerified}
-	}
-	return ActionChangeCustomProviderState{CustomProviderStateError}
 }
 
 type providerConnection struct {
@@ -596,9 +588,8 @@ func (m *CustomProvider) connection() providerConnection {
 }
 
 // NOTE: Batch the fields so discovery sees the endpoint and key together.
-func (m *CustomProvider) save() tea.Msg {
-	start := time.Now()
-
+func (m *CustomProvider) save() tea.Cmd {
+	store, workspace := m.store, m.com.Workspace
 	id := m.providerID()
 	prefix := "providers." + config.EscapePathKey(id) + "."
 	connection := m.connection()
@@ -616,21 +607,20 @@ func (m *CustomProvider) save() tea.Msg {
 		fields[prefix+"models"] = []config.ProviderModel{{Model: catwalk.Model{ID: modelID, Name: modelID}}}
 	}
 
-	err := m.store.SetConfigFields(config.ScopeGlobal, fields)
+	return func() tea.Msg {
+		start := time.Now()
+		err := store.SetConfigFields(config.ScopeGlobal, fields)
 
-	elapsed := time.Since(start)
-	minimum := 750 * time.Millisecond
-	if elapsed < minimum {
-		time.Sleep(minimum - elapsed)
-	}
+		waitForCredentialSpinner(start)
 
-	if err != nil {
-		return customProviderSavedMsg{err: fmt.Errorf("failed to save provider: %w", err)}
-	}
+		if err != nil {
+			return customProviderSavedMsg{err: fmt.Errorf("failed to save provider: %w", err)}
+		}
 
-	saved, ok := m.com.Config().Providers.Get(id)
-	if !ok {
-		return customProviderSavedMsg{noModels: true}
+		saved, ok := workspace.Config().Providers.Get(id)
+		if !ok {
+			return customProviderSavedMsg{noModels: true}
+		}
+		return customProviderSavedMsg{provider: saved.ToProvider()}
 	}
-	return customProviderSavedMsg{provider: saved.ToProvider()}
 }

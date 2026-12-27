@@ -110,19 +110,17 @@ func (c *coordinator) newImageClient(picks map[string]config.ModelSelection) too
 	cfg, policy := c.cfg.ModelSnapshot()
 	model, providerCfg, selectionErr := c.imageSelection(cfg, picks)
 	keyResolver := c.cfg.ProviderFieldResolver(providerCfg.ID, "api_key")
-	urlResolver := c.cfg.ProviderFieldResolver(providerCfg.ID, "base_url")
 	return func(ctx context.Context) (imagegen.Client, error) {
 		if selectionErr != nil {
 			return nil, selectionErr
 		}
 
 		apiKey, _ := providerCfg.ResolveAPIKey(keyResolver)
-		baseURL, _ := urlResolver.ResolveValue(providerCfg.BaseURL)
 
 		client, err := imagegen.New(ctx, imagegen.Endpoint{
 			ProviderID: providerCfg.ID,
 			Model:      model.Model,
-			BaseURL:    baseURL,
+			BaseURL:    providerCfg.BaseURL,
 			APIKey:     apiKey,
 			UserAgent:  userAgent,
 			Headers:    providerCfg.ExtraHeaders,

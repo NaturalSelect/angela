@@ -572,6 +572,9 @@ func (s *ConfigStore) UpsertProviderModel(scope Scope, providerID string, model 
 			return err
 		}
 		if raw := gjson.GetBytes(file.original, path); raw.Exists() {
+			if err := file.checkModelFields(key, raw); err != nil {
+				return err
+			}
 			if uErr := json.Unmarshal([]byte(raw.Raw), &models); uErr != nil {
 				return fmt.Errorf("failed to read models for provider %s: %w", providerID, uErr)
 			}
@@ -621,7 +624,8 @@ func (s *ConfigStore) SetCompactMode(scope Scope, enabled bool) error {
 type APIKeyUpdate struct {
 	Key string
 	// NOTE: Nil keeps the override, an empty URL restores the default.
-	BaseURL *string
+	BaseURL     *string
+	Destination *ProviderDestination
 }
 
 // SetProviderAPIKey sets the API key for a provider and persists it.
@@ -631,7 +635,7 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 		return s.SetProviderAPIKey(scope, providerID, APIKeyUpdate{Key: v})
 	case APIKeyUpdate:
 		prefix := "providers." + EscapePathKey(providerID) + "."
-		err := s.editScope(scope, func(files scopeEdits) error {
+		edit := func(files scopeEdits) error {
 			fields := map[string]any{prefix + "api_key": v.Key}
 			if v.BaseURL != nil && *v.BaseURL != "" {
 				fields[prefix+"base_url"] = *v.BaseURL
@@ -643,12 +647,8 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 				return files.remove(prefix + "base_url")
 			}
 			return nil
-		})
-		if err != nil {
-			return fmt.Errorf("failed to save API key: %w", err)
 		}
-		s.SignalAuthComplete(providerID)
-		return nil
+		return s.saveProviderKey(scope, providerID, v, edit)
 	case oauth.Token:
 		return s.SetProviderAPIKey(scope, providerID, &v)
 	case *oauth.Token:
@@ -676,6 +676,10 @@ func (s *ConfigStore) ReloadFromDisk(ctx context.Context) error {
 
 // reloadFromDiskLocked performs the actual reload. Caller must hold writeMu.
 func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
+	return s.reloadLocked(ctx, nil, nil)
+}
+
+func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *providerKeyChange) error {
 	var dataDir string
 	var previousEnv map[string]string
 	if cur := s.Config(); cur != nil {
@@ -684,7 +688,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 			dataDir = cur.Options.DataDirectory
 		}
 	}
-	loaded, err := loadConfigLayers(ctx, s.workingDir, dataDir, s.globalDataPath, s.debug, s.baseEnv)
+	loaded, err := loadConfigLayers(ctx, s.workingDir, dataDir, s.globalDataPath, s.debug, s.baseEnv, edits)
 	if err != nil {
 		return fmt.Errorf("failed to reload config: %w", err)
 	}
@@ -716,8 +720,13 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		slog.Warn("Reload continuing with the previously known providers", "error", err)
 	}
 
-	candidate, updates := cfg.stageEnv(s.baseEnv, previousEnv)
-	if err := cfg.configureProviders(ctx, s, candidate, NewShellVariableResolver(candidate), providers, withDataTrust(dataTrust)); err != nil {
+	if key != nil {
+		if err := key.checkSetup(cfg); err != nil {
+			return err
+		}
+	}
+	candidate, updates := cfg.stageEnv(s.baseEnv, previousEnv, loaded.globalEnv)
+	if err := cfg.configureProviders(ctx, s, candidate, NewShellVariableResolver(candidate), providers, withDataTrust(dataTrust), withProviderKeyChange(key)); err != nil {
 		return fmt.Errorf("failed to configure providers during reload: %w", err)
 	}
 
@@ -742,6 +751,14 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	prepareResolvedConfig(cfg)
 
 	s.reapplyRuntimeMCP(cfg)
+	if key != nil {
+		if err := key.checkActive(cfg); err != nil {
+			return err
+		}
+		if _, err := edits.save(); err != nil {
+			return err
+		}
+	}
 	applyEnv(updates)
 	s.setConfig(cfg)
 	s.loadedPaths = loaded.loadedPaths

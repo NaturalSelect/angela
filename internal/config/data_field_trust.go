@@ -90,6 +90,7 @@ func markUntrustedFields(dst map[string]map[string]bool, layer []byte, topKey st
 // only Load and reloadFromDiskLocked -- which compute a real
 // dataFieldTrust from the on-disk layers -- need to pass it.
 type configureProvidersOptions struct {
+	key       *providerKeyChange
 	dataTrust *dataFieldTrust
 }
 
@@ -103,6 +104,10 @@ type configureProvidersOption func(*configureProvidersOptions)
 // behavior.
 func withDataTrust(t *dataFieldTrust) configureProvidersOption {
 	return func(o *configureProvidersOptions) { o.dataTrust = t }
+}
+
+func withProviderKeyChange(key *providerKeyChange) configureProvidersOption {
+	return func(o *configureProvidersOptions) { o.key = key }
 }
 
 // providerFieldResolver returns the resolver to use for a specific

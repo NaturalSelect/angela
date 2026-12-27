@@ -37,6 +37,7 @@ func (clients *ClientSet) RunTool(ctx context.Context, cfg *config.ConfigStore, 
 		return ToolResult{}, fmt.Errorf("error parsing parameters: %s", err)
 	}
 
+	gen := clients.currentGen(name)
 	c, err := clients.getOrRenewClient(ctx, cfg, name)
 	if err != nil {
 		return ToolResult{}, err
@@ -46,7 +47,7 @@ func (clients *ClientSet) RunTool(ctx context.Context, cfg *config.ConfigStore, 
 		Arguments: args,
 	})
 	if err != nil {
-		return ToolResult{}, c.safeError("tools/call", err)
+		return ToolResult{}, clients.operationError(ctx, name, gen, c, c.safeError("tools/call", err))
 	}
 
 	var textParts []string
@@ -104,7 +105,7 @@ func (clients *ClientSet) RefreshTools(ctx context.Context, cfg *config.ConfigSt
 
 	tools, err := getTools(ctx, session)
 	if err != nil {
-		clients.refreshFailed(ctx, name, gen, session, err)
+		clients.sessionFailed(ctx, name, gen, session, err)
 		return
 	}
 

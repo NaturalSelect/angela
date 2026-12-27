@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -128,10 +130,10 @@ func TestOAuthStore_StaticKeyUsesEscapedPath(t *testing.T) {
 	project, workspace := isolateConfigStack(t)
 	const id = "acme.eu"
 	local := filepath.Join(project, "angela.json")
-	require.NoError(t, os.WriteFile(local, []byte(`{"providers":{"acme.eu":{"base_url":"https://acme.test","models":[{"id":"test"}]}}}`), 0o600))
+	require.NoError(t, os.WriteFile(local, []byte(`{"providers":{"acme.eu":{"models":[{"id":"test"}]}}}`), 0o600))
 	private := GlobalPrivateConfig()
 	dir := filepath.Dir(private)
-	require.NoError(t, os.WriteFile(private, []byte(`{"providers":{"acme.eu":{"api_key":"old"}}}`), 0o600))
+	require.NoError(t, os.WriteFile(private, []byte(`{"providers":{"acme.eu":{"base_url":"https://acme.test","api_key":"old"}}}`), 0o600))
 	blockOAuthProtection(t, dir)
 	store, err := Load(project, workspace, false)
 	require.NoError(t, err)
@@ -139,7 +141,7 @@ func TestOAuthStore_StaticKeyUsesEscapedPath(t *testing.T) {
 	require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, id, "replacement"))
 	data, err := os.ReadFile(private)
 	require.NoError(t, err)
-	require.JSONEq(t, `{"providers":{"acme.eu":{"api_key":"replacement"}}}`, string(data))
+	require.JSONEq(t, `{"providers":{"acme.eu":{"base_url":"https://acme.test","api_key":"replacement"}}}`, string(data))
 	require.NoFileExists(t, store.globalDataPath)
 	require.NoFileExists(t, filepath.Join(dir, ".oauth.json"))
 	pc, _ := store.Config().Providers.Get(id)
@@ -149,14 +151,15 @@ func TestOAuthStore_StaticKeyUsesEscapedPath(t *testing.T) {
 	require.Equal(t, uint64(1), store.AuthGeneration(id))
 
 	require.NoError(t, store.SetProviderAPIKey(ScopeWorkspace, id, "workspace"))
-	require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, id, "new-global"))
+	require.ErrorContains(t, store.SetProviderAPIKey(ScopeGlobal, id, "new-global"), "project or workspace")
+	require.Equal(t, uint64(2), store.AuthGeneration(id))
 	active, ok := store.Config().Providers.Get(id)
 	require.True(t, ok)
 	require.Equal(t, "workspace", active.APIKey)
 	require.NoError(t, store.RemoveConfigField(ScopeWorkspace, "providers.acme\\.eu.api_key"))
 	active, ok = store.Config().Providers.Get(id)
 	require.True(t, ok)
-	require.Equal(t, "new-global", active.APIKey)
+	require.Equal(t, "replacement", active.APIKey)
 }
 
 func TestOAuthStore_MCPBindings(t *testing.T) {
@@ -547,6 +550,34 @@ func TestCopilotOAuthLoginWithoutDefaultProviders(t *testing.T) {
 	store, err = Load(project, workspace, false)
 	require.NoError(t, err)
 	check()
+
+	requests := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Header.Get("Authorization")
+		if r.Header.Get("Authorization") != "Bearer "+token.AccessToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"id":"discovered"}]}`)
+	}))
+	defer server.Close()
+	discovery := fmt.Sprintf(`{"providers":{"copilot":{"base_url":%q}}}`, server.URL)
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(discovery), 0o600))
+	for _, restart := range []bool{false, true} {
+		if restart {
+			store, err = Load(project, workspace, false)
+		} else {
+			err = store.ReloadFromDisk(t.Context())
+		}
+		require.NoError(t, err)
+		require.Len(t, requests, 1)
+		require.Equal(t, "Bearer "+token.AccessToken, <-requests)
+		pc, ok := store.Config().Providers.Get("copilot")
+		require.True(t, ok)
+		require.Equal(t, server.URL, pc.BaseURL)
+		require.Len(t, pc.Models, 1)
+		require.Equal(t, "discovered", pc.Models[0].ID)
+	}
 
 	// NOTE: A project endpoint must not receive the stored credential.
 	require.NoError(t, os.Remove(GlobalConfig()))

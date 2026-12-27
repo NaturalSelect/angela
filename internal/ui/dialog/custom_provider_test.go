@@ -202,7 +202,10 @@ func TestCustomProviderReservesFailedDiscoveryAndKeepsKeyPrivate(t *testing.T) {
 	d.needsModel = true
 	d.inputs[customProviderFieldModelID].SetValue("manual")
 	require.NoError(t, d.validate())
-	require.IsType(t, ActionSelectProvider{}, d.HandleMsg(d.save()))
+	d.inputs[customProviderFieldBaseURL].SetValue(old.URL)
+	require.Equal(t, ActionChangeCustomProviderState{CustomProviderStateError}, runWhileDrawing(d, d.verifyConnection()))
+	d.inputs[customProviderFieldBaseURL].SetValue("https://other.invalid")
+	require.IsType(t, ActionSelectProvider{}, d.HandleMsg(runWhileDrawing(d, d.save())))
 	shared, err := os.ReadFile(config.GlobalConfig())
 	require.NoError(t, err)
 	require.NotContains(t, string(shared), "new-key")
@@ -238,7 +241,7 @@ func TestCustomProviderSaveBatchesFullPaths(t *testing.T) {
 	d.inputs[customProviderFieldBaseURL].SetValue("https://api.example.com")
 	d.inputs[customProviderFieldAPIKey].SetValue("sk-test")
 
-	msg := d.save()
+	msg := d.save()()
 
 	require.Equal(t, []map[string]any{{
 		"providers.my-server.type":     catwalk.TypeOpenAICompat,
@@ -273,7 +276,7 @@ func TestCustomProviderMissingModelsAsksForOneThenRetries(t *testing.T) {
 	d.inputs[customProviderFieldName].SetValue("my-server")
 	d.inputs[customProviderFieldBaseURL].SetValue("https://api.example.com")
 
-	msg := d.save()
+	msg := d.save()()
 	require.Len(t, ws.calls, 1)
 	require.NotContains(t, ws.calls[0], "providers.my-server.api_key")
 	require.NotContains(t, ws.calls[0], "providers.my-server.models")
@@ -300,7 +303,7 @@ func TestCustomProviderMissingModelsAsksForOneThenRetries(t *testing.T) {
 	action = d.HandleMsg(enter)
 	require.Equal(t, ActionChangeCustomProviderState{State: CustomProviderStateSaving}, action)
 
-	msg2 := d.save()
+	msg2 := d.save()()
 	require.Len(t, ws.calls, 2)
 	require.Equal(t, []config.ProviderModel{{Model: catwalk.Model{ID: "llama-3.1-70b", Name: "llama-3.1-70b"}}}, ws.calls[1]["providers.my-server.models"])
 	saved2, ok := msg2.(customProviderSavedMsg)
@@ -320,7 +323,7 @@ func TestCustomProviderRetryChecksChangedCredentials(t *testing.T) {
 	d.inputs[customProviderFieldName].SetValue("My Server")
 	d.inputs[customProviderFieldBaseURL].SetValue("https://first.example.test")
 	d.inputs[customProviderFieldAPIKey].SetValue("fixture")
-	require.Nil(t, d.HandleMsg(d.save()))
+	require.Nil(t, d.HandleMsg(d.save()()))
 	d.inputs[customProviderFieldModelID].SetValue("manual")
 	d.inputs[customProviderFieldAPIKey].SetValue("")
 	verify := ActionChangeCustomProviderState{State: CustomProviderStateVerifying}
@@ -331,7 +334,7 @@ func TestCustomProviderRetryChecksChangedCredentials(t *testing.T) {
 	d.inputs[customProviderFieldAPIKey].SetValue("")
 	require.Equal(t, verify, d.handleSubmit())
 	ws.survives = true
-	require.IsType(t, ActionSelectProvider{}, d.HandleMsg(d.save()))
+	require.IsType(t, ActionSelectProvider{}, d.HandleMsg(d.save()()))
 	require.Len(t, ws.calls, 2)
 	require.Equal(t, "", ws.calls[1]["providers.my-server.api_key"])
 	require.Equal(t, "https://second.example.test", ws.calls[1]["providers.my-server.base_url"])
@@ -348,7 +351,7 @@ func TestCustomProviderSaveErrorIsReported(t *testing.T) {
 	d.inputs[customProviderFieldName].SetValue("my-server")
 	d.inputs[customProviderFieldBaseURL].SetValue("https://api.example.com")
 
-	msg := d.save()
+	msg := d.save()()
 	saved, ok := msg.(customProviderSavedMsg)
 	require.True(t, ok)
 	require.Error(t, saved.err)

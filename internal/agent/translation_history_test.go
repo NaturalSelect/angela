@@ -12,12 +12,14 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"charm.land/fantasy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+	"go.uber.org/mock/gomock"
 
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
@@ -471,6 +473,57 @@ func TestTranslationCompactionFiltersOtherLanguages(t *testing.T) {
 	require.NotContains(t, all, "旧答案")
 }
 
+func TestTranslationCompactionWaitsForPendingWrite(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	const window = 1024
+	setTranslationWindow(t, c, window)
+	tr, _ := c.newTranslator()
+	call, err := tr.modelFor(t.Context(), id, tr.policy)
+	require.NoError(t, err)
+	first := storeTranslationReply(t, c, id, strings.Repeat("x", 3000), "translated")
+	pending := storeTranslationReply(t, c, id, "pending", "")
+
+	synctest.Test(t, func(t *testing.T) {
+		tr.lifetime = t.Context()
+		ctx := message.WithTranslationLanguages(t.Context(), tr.languages())
+		release := make(chan struct{})
+		tr.jobs.enqueue(ctx, id, pending.ID, func(ctx context.Context) string {
+			<-release
+			assert.NoError(t, c.messages.SetTranslation(ctx, pending.ID, "completed"))
+			tr.scheduleCompaction(id)
+			return "completed"
+		})
+		done := tr.jobs.firstPending(id).done
+
+		// NOTE: An early response arrives after the revision has changed.
+		var scans, requests int
+		model := newMockLanguageModel(t)
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
+			requests++
+			<-done
+			return streamOf([]string{"<summary>glossary</summary>"}, fantasy.FinishReasonStop), nil
+		}).AnyTimes()
+		call.model.Model = model
+		call.modelProvider = func() fantasy.LanguageModel { return model }
+		tr.modelFor = func(context.Context, string, config.TranslationPolicy) (translationCall, error) {
+			scans++
+			return call, nil
+		}
+		tr.scheduleCompaction(id)
+		synctest.Wait()
+		assert.Zero(t, scans)
+		close(release)
+		synctest.Wait()
+		require.Equal(t, 1, requests)
+		require.Equal(t, 2, scans, "one batch and one check for more work")
+	})
+	summary, err := tr.translationSummary(t.Context(), id, window)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, summary.ThroughID)
+	require.Equal(t, "glossary", summary.Text)
+}
+
 func TestTranslationCompactionDoesNotSkipPendingReply(t *testing.T) {
 	t.Parallel()
 	for _, success := range []bool{true, false} {
@@ -502,16 +555,7 @@ func TestTranslationCompactionDoesNotSkipPendingReply(t *testing.T) {
 			for i := range 36 {
 				storeTranslationReply(t, c, id, fmt.Sprintf("later-%02d", i), "译文")
 			}
-			started := make(chan struct{}, 1)
-			tr.modelFor = func(ctx context.Context, sessionID string, policy config.TranslationPolicy) (translationCall, error) {
-				select {
-				case started <- struct{}{}:
-				default:
-				}
-				return c.translationModel(ctx, sessionID, policy)
-			}
 			tr.scheduleCompaction(id)
-			awaitScheduling(t, started)
 			history, _, err := tr.loadHistory(t.Context(), translationRequest{sessionID: id}, window, 0)
 			require.NoError(t, err)
 			require.Contains(t, fmt.Sprint(history), "later-35")
@@ -803,18 +847,29 @@ func TestTranslationCompactionRejectsChangedPrefix(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, saved)
 	require.NoError(t, c.messages.SetTranslation(ctx, late.ID, "更正"))
-	history, _, err := tr.loadHistory(ctx, translationRequest{sessionID: id}, defaultTranslationWindow, 0)
+	req := translationRequest{sessionID: id}
+	history, estimate, err := tr.loadHistory(ctx, req, defaultTranslationWindow, 0)
 	require.NoError(t, err)
 	require.Len(t, history, 4)
 	require.Contains(t, fmt.Sprint(history), "更正")
 
-	// NOTE: A source-only edit also leaves the pair count unchanged.
-	previous, err = tr.translationSummary(ctx, id, defaultTranslationWindow)
+	// NOTE: Keep the corrected translation so only the source changes.
+	late, err = c.messages.Get(ctx, late.ID)
 	require.NoError(t, err)
+	saved, err = c.messages.AdvanceTranslationSummary(ctx, estimate.previous, last.ID, "before source edit", 2)
+	require.NoError(t, err)
+	require.True(t, saved)
 	late.SetContent("corrected source")
 	require.NoError(t, c.messages.Update(ctx, late))
 	require.NoError(t, c.messages.Flush(ctx, late.ID))
-	saved, err = c.messages.AdvanceTranslationSummary(ctx, previous, last.ID, "old source", 2)
+	corrected, updated, err := tr.loadHistory(ctx, req, defaultTranslationWindow, 0)
+	require.NoError(t, err)
+	require.Empty(t, updated.previous.ThroughID)
+	require.Empty(t, updated.previous.Text)
+	require.Len(t, corrected, len(history))
+	require.Equal(t, fantasy.NewUserMessage(tr.render(toCommunicationLanguage, "corrected source")), corrected[0])
+	require.Equal(t, history[1:], corrected[1:])
+	saved, err = c.messages.AdvanceTranslationSummary(ctx, estimate.previous, last.ID, "old source", 2)
 	require.NoError(t, err)
 	require.False(t, saved)
 
@@ -849,14 +904,14 @@ func TestTranslationCompactionRejectsChangedPrefix(t *testing.T) {
 			})
 			before, err := tr.translationSummary(ctx, id, window)
 			require.NoError(t, err)
-			advanced, err := tr.compactPrefix(ctx, id, "")
+			advanced, err := tr.compactPrefix(ctx, id)
 			require.NoError(t, err)
 			require.False(t, advanced)
 			after, err := tr.translationSummary(ctx, id, window)
 			require.NoError(t, err)
 			require.Equal(t, before.ThroughID, after.ThroughID)
 			require.Equal(t, before.Text, after.Text)
-			advanced, err = tr.compactPrefix(ctx, id, "")
+			advanced, err = tr.compactPrefix(ctx, id)
 			require.NoError(t, err)
 			require.True(t, advanced)
 			require.EqualValues(t, 2, calls.Load())
@@ -891,11 +946,30 @@ func TestTranslationCompactionFollowsOwnerSummary(t *testing.T) {
 	saved, err = c.messages.AdvanceTranslationSummary(ctx, inFlight, newer.ID, "stale glossary", 1)
 	require.NoError(t, err)
 	require.False(t, saved)
-	history, _, err := tr.loadHistory(ctx, translationRequest{sessionID: id}, defaultTranslationWindow, 0)
+	req := translationRequest{sessionID: id}
+	history, estimate, err := tr.loadHistory(ctx, req, defaultTranslationWindow, 0)
 	require.NoError(t, err)
 	require.Len(t, history, 3)
 	require.Equal(t, fantasy.NewUserMessage("<context>\nowner context\n</context>"), history[0])
 	require.Contains(t, fmt.Sprint(history[1]), "new")
+
+	saved, err = c.messages.AdvanceTranslationSummary(ctx, estimate.previous, newer.ID, "before owner edit", 1)
+	require.NoError(t, err)
+	require.True(t, saved)
+	owner.SetContent("corrected owner context")
+	require.NoError(t, c.messages.Update(ctx, owner))
+	require.NoError(t, c.messages.Flush(ctx, owner.ID))
+	corrected, updated, err := tr.loadHistory(ctx, req, defaultTranslationWindow, 0)
+	require.NoError(t, err)
+	require.Equal(t, owner.ID, updated.previous.OwnerSummaryID)
+	require.Empty(t, updated.previous.ThroughID)
+	require.Empty(t, updated.previous.Text)
+	require.Len(t, corrected, len(history))
+	require.Equal(t, fantasy.NewUserMessage("<context>\ncorrected owner context\n</context>"), corrected[0])
+	require.Equal(t, history[1:], corrected[1:])
+	saved, err = c.messages.AdvanceTranslationSummary(ctx, estimate.previous, newer.ID, "old owner context", 1)
+	require.NoError(t, err)
+	require.False(t, saved)
 }
 
 func TestTranslationHistoryStopsAtCurrentMessage(t *testing.T) {

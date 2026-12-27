@@ -801,7 +801,7 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
       for (const id of ['preview', 'running']) {
         const preview = page.locator(`[data-id="${id}"]`)
         await expect(preview.locator('code')).toHaveText(id === 'preview' ? 'git status' : 'git diff')
-        await expect(preview).not.toContainText('Original model request:')
+        await expect(preview).toContainText('Original model request:')
         await expect(preview).not.toContainText('A hook changed')
       }
       await expect(page.locator('[data-id="shell"]')).not.toContainText('Original model request:')
@@ -1056,6 +1056,28 @@ test('live reasoning and tools fold into the reply and remain available after re
         if (width > 680) expect(Math.abs(input.y - box.y)).toBeLessThan(6)
         else expect(input.y + input.height).toBeLessThanOrEqual(box.y)
       }
+    }
+  } finally {
+    stop()
+  }
+})
+
+test('Bash identifies the model request until a hook rewrite is reported', async ({ page, context }) => {
+  await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+  await openClient(page)
+  const { next, publish, stop } = startHost()
+  try {
+    await pair(page, Buffer.from(await next(), 'base64'), next)
+    const chat = { ...screen, page: 'chat', session_id: 'rewrite', busy: true }
+    const request = { id: 'bash', role: 'tool', tool: 'Bash', text: 'git status' }
+    const viewport = { ...snapshot.viewport, ids: [request.id], selected: request.id }
+    const row = page.locator('[data-id="bash"]')
+    for (const [status, label] of [['awaiting_permission', 'Awaiting permission'], ['running', 'Running'], ['success', 'Done']]) {
+      const item = { ...request, status, input_rewritten: status === 'success' }
+      publish('snapshot', { ...snapshot, screen: chat, viewport: { ...viewport, items: [item] } })
+      await expect(row).toContainText(label)
+      await expect(row.locator('code')).toHaveText(request.text)
+      await expect(row).toContainText(status === 'success' ? 'A hook changed the input. Original command:' : 'Original model request:')
     }
   } finally {
     stop()

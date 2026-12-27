@@ -71,6 +71,81 @@ func TestStageEnvSharesIdenticalCommand(t *testing.T) {
 	}
 }
 
+func TestStageEnvSkipsUnusedTrustedCommand(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	path := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("TEST_STAGE_PATH", path)
+	t.Setenv("TEST_STAGE_A", "startup")
+	t.Setenv("TEST_STAGE_B", "")
+	const global = `{
+		"env":{"TEST_STAGE_B":"$(printf x >> \"$TEST_STAGE_PATH\"; printf value)"},
+		"providers":{"one":{"base_url":"https://${TEST_STAGE_A}.example.test/v1","models":[{"id":"m"}]}}
+	}`
+	const local = `{"env":{"TEST_STAGE_A":"project"}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(local), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	calls, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "xx", string(calls))
+	require.Equal(t, "value", os.Getenv("TEST_STAGE_B"))
+}
+
+func TestStageEnvResolvesTrustedEndpointOnce(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	path := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("TEST_STAGE_PATH", path)
+	t.Setenv("TEST_STAGE_A", "startup")
+	t.Setenv("TEST_STAGE_B", "")
+	t.Setenv("TEST_STAGE_C", "")
+	const global = `{
+		"env":{"TEST_STAGE_B":"$(printf x >> \"$TEST_STAGE_PATH\"; printf %s \"$TEST_STAGE_A\")","TEST_STAGE_C":"https://$TEST_STAGE_B.example.test"},
+		"providers":{
+			"one":{"base_url":"$TEST_STAGE_C","models":[{"id":"m"}]},
+			"two":{"base_url":"${TEST_STAGE_C}/v1","models":[{"id":"m"}]}
+		}
+	}`
+	const local = `{"env":{"TEST_STAGE_A":"project"}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(local), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	one, _ := store.Config().Providers.Get("one")
+	two, _ := store.Config().Providers.Get("two")
+	require.Equal(t, "https://startup.example.test", one.BaseURL)
+	require.Equal(t, one.BaseURL+"/v1", two.BaseURL)
+	require.Equal(t, "https://project.example.test", os.Getenv("TEST_STAGE_C"))
+	calls, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "xx", string(calls))
+}
+
+func TestStageEnvRetainsManagedValueAfterFailure(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	t.Setenv("TEST_REVIEW_DIR", "base")
+	const valid = `{"env":{"TEST_REVIEW_DIR":"$TEST_REVIEW_DIR/bin"}}`
+	const invalid = `{"env":{"TEST_REVIEW_DIR":"$(false)"}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(valid), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	reload := func(raw string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(GlobalConfig(), []byte(raw), 0o600))
+		require.NoError(t, store.ReloadFromDisk(t.Context()))
+	}
+	for _, raw := range []string{invalid, invalid, valid} {
+		reload(raw)
+		require.Equal(t, "base/bin", os.Getenv("TEST_REVIEW_DIR"))
+	}
+	t.Setenv("TEST_REVIEW_DIR", "runtime")
+	reload(invalid)
+	reload(valid)
+	require.Equal(t, "runtime/bin", os.Getenv("TEST_REVIEW_DIR"))
+}
+
 func TestStageEnvKeepsRuntimeAndProjectInputsSeparate(t *testing.T) {
 	project, workspace := isolateConfigStack(t)
 	t.Setenv("TEST_STAGE_A", "startup")

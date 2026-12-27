@@ -668,6 +668,41 @@ func TestCopilotOAuthLoginWithoutDefaultProviders(t *testing.T) {
 	require.ErrorContains(t, store.ReloadFromDisk(t.Context()), "no catalog or global base URL")
 }
 
+func TestCopilotDiscoveryOnlyLoginRecovery(t *testing.T) {
+	project, workspace := isolateCopilotStack(t)
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	requests := make(chan string, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Header.Get("Authorization")
+		if r.Header.Get("Authorization") != "Bearer renewed" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"id":"available"}]}`)
+	}))
+	defer server.Close()
+	raw := fmt.Sprintf(`{"providers":{"copilot":{"base_url":%q}}}`, server.URL)
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(raw), 0o600))
+	writer := oauthTestStore(filepath.Dir(GlobalConfig()))
+	expired := &oauth.Token{AccessToken: "expired", ExpiresAt: time.Now().Add(-time.Hour).Unix()}
+	require.NoError(t, writer.SetProviderAPIKey(ScopeGlobal, "copilot", expired))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	require.Empty(t, requests)
+	require.False(t, store.Config().IsConfigured())
+	loggedIn, err := store.CopilotLoginStatus()
+	require.NoError(t, err)
+	require.False(t, loggedIn)
+	require.NoError(t, store.DeleteProviderOAuth("copilot"))
+	disk, err := store.loadTokenFromDisk(ScopeGlobal, "copilot")
+	require.NoError(t, err)
+	require.Nil(t, disk)
+	require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", &oauth.Token{AccessToken: "renewed", ExpiresAt: time.Now().Add(time.Hour).Unix()}))
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.NotNil(t, store.Config().GetModel("copilot", "available"))
+	require.True(t, store.Config().IsConfigured())
+}
+
 func TestCopilotOAuthLoginDisabled(t *testing.T) {
 	project, workspace := isolateCopilotStack(t)
 	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(`{"providers":{"copilot":{"disable":true}}}`), 0o600))

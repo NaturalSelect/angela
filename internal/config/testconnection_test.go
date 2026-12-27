@@ -8,6 +8,8 @@ import (
 
 	"charm.land/catwalk/pkg/catwalk"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/discover"
 )
 
 // capturePath starts a test server that records the request path it
@@ -64,6 +66,41 @@ func TestTestConnectionOpenCodeGoStillStripsGoSegment(t *testing.T) {
 	c := &ProviderConfig{ID: string(catwalk.InferenceProviderOpenCodeGo), Type: catwalk.TypeOpenAI, BaseURL: server.URL + "/zen/v1/go", APIKey: "key"}
 	require.NoError(t, c.TestConnection(IdentityResolver()))
 	require.Equal(t, "/zen/v1/models", *gotPath)
+	c.BaseURL = server.URL + "/governance/zen/go/v1"
+	require.NoError(t, c.TestConnection(IdentityResolver()))
+	require.Equal(t, "/governance/zen/v1/models", *gotPath)
+	c.BaseURL = server.URL + "/go/tenant/zen/v1"
+	require.NoError(t, c.TestConnection(IdentityResolver()))
+	require.Equal(t, "/go/tenant/zen/v1/models", *gotPath)
+	endpoint, err := openCodeModelsURL("https://go.example.test/go/a%2Fb/zen/go/v1?tenant=go")
+	require.NoError(t, err)
+	require.Equal(t, "https://go.example.test/go/a%2Fb/zen/v1/models?tenant=go", endpoint)
+}
+
+func TestProviderRedirects(t *testing.T) {
+	t.Parallel()
+	other, received := capturePath(http.StatusOK)
+	defer other.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/local/v1/models":
+			http.Redirect(w, r, "/same", http.StatusFound)
+		case "/same":
+			if r.Header.Get("X-Api-Key") == "test" {
+				w.Write([]byte(`{}`))
+			}
+		default:
+			http.Redirect(w, r, other.URL, http.StatusFound)
+		}
+	}))
+	defer server.Close()
+	p := ProviderConfig{ID: "test", Type: catwalk.TypeAnthropic, BaseURL: server.URL, APIKey: "test"}
+	require.ErrorContains(t, p.TestConnection(IdentityResolver()), "redirect changed origin")
+	_, err := discover.DiscoverModels(t.Context(), discover.Config{BaseURL: server.URL, ExtraHeaders: map[string]string{"X-Api-Key": "test"}}, IdentityResolver())
+	require.ErrorContains(t, err, "redirect changed origin")
+	require.Empty(t, *received)
+	p.BaseURL += "/local"
+	require.NoError(t, p.TestConnection(IdentityResolver()))
 }
 
 func TestOpenRouterRejectsUnsupportedEndpointBeforeProbe(t *testing.T) {

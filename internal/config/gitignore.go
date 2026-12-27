@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -199,11 +200,22 @@ func checkOAuthGitignore(path, text string) error {
 	return nil
 }
 
+var oauthDigits = regexp.MustCompile(`[0-9]+`)
+
 // NOTE: A slash inside a character class need not denote a directory.
 func mayMatchOAuthFilename(glob string) bool {
 	const prefix = ".oauth.json."
 	if i := strings.IndexAny(glob, "*?[\\"); i >= 0 && !strings.HasPrefix(prefix, glob[:min(i, len(prefix))]) {
 		return false
+	}
+	// NOTE: Before the first class or escape every run between wildcards
+	// must appear literally. Collapse decimal digits to cover all temp names.
+	plain, _, _ := strings.Cut(glob, "[")
+	plain, _, _ = strings.Cut(plain, `\`)
+	for _, part := range strings.FieldsFunc(plain, func(r rune) bool { return r == '*' || r == '?' }) {
+		if !strings.Contains(prefix+"0.tmp", oauthDigits.ReplaceAllString(part, "0")) {
+			return false
+		}
 	}
 	glob = strings.TrimRight(glob, " ")
 	suffix := glob[strings.LastIndexAny(glob, "*?[]\\")+1:]

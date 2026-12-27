@@ -2,6 +2,9 @@ package model
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -458,6 +461,21 @@ func deliverOAuth(oa *dialog.OAuth, msg tea.Msg) dialog.Action {
 	return oa.HandleMsg(dialog.OAuthResult{Attempt: oa, Msg: msg})
 }
 
+func probeDialogKey(t *testing.T, overlay *dialog.Overlay, ws *MockWorkspace, status int) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		fmt.Fprint(w, `{}`)
+	}))
+	defer server.Close()
+	ws.EXPECT().Resolver().Return(config.IdentityResolver())
+	overlay.Update(tea.PasteMsg{Content: "fixture"})
+	overlay.Update(keyMsg("tab"))
+	overlay.Update(tea.PasteMsg{Content: server.URL})
+	batch := overlay.Update(keyMsg("enter")).(dialog.ActionCmd).Cmd().(tea.BatchMsg)
+	require.Nil(t, overlay.Update(batch[1]()))
+}
+
 func TestCredentialSaveUnderQuit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -483,9 +501,10 @@ func TestCredentialSaveUnderQuit(t *testing.T) {
 				deliverOAuth(auth, dialog.ActionInitiateOAuth{UserCode: "code"})
 				save = deliverOAuth(auth, dialog.ActionCompleteOAuth{Token: &oauth.Token{}}).(dialog.ActionCmd).Cmd
 			} else {
+				provider.Type = catwalk.TypeOpenAI
 				keys, _ := dialog.NewAPIKeyInput(m.com, ws, false, provider, dialog.ActionReAuthenticated{})
 				m.dialog.OpenDialog(keys)
-				keys.HandleMsg(dialog.ActionChangeAPIKeyState{State: dialog.APIKeyInputStateError})
+				probeDialogKey(t, m.dialog, ws, http.StatusUnauthorized)
 				save = m.handleDialogMsg(tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl})
 			}
 			m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})

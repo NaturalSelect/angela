@@ -627,6 +627,10 @@ func (w *AppWorkspace) IsInDocker() bool {
 
 // -- Config mutations --
 
+func (w *AppWorkspace) ReloadFromDisk(ctx context.Context) error {
+	return w.store.ReloadFromDisk(ctx)
+}
+
 func (w *AppWorkspace) UpdatePreferredModel(scope config.Scope, name config.SlotName, model config.SelectedModel) error {
 	return w.store.UpdatePreferredModel(scope, name, model)
 }

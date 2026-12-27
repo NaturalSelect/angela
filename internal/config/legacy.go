@@ -69,6 +69,10 @@ func (c inlineCredential) strip(data []byte) ([]byte, error) {
 }
 
 func (l *configLayers) prepareLayer(path string, data []byte) ([]byte, error) {
+	data, err := normalizeDataFields(data)
+	if err != nil {
+		return nil, fmt.Errorf("config file %s: %w", path, err)
+	}
 	for c := range inlineCredentials(data) {
 		if strings.EqualFold(c.field, "oauth_token") {
 			l.legacyMCP = append(l.legacyMCP, c.name)

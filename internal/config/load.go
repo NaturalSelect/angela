@@ -246,6 +246,15 @@ func mustMarshalConfig(cfg *Config) []byte {
 	return data
 }
 
+func (p *ProviderConfig) configureVertex(e env.Env) error {
+	project, location := e.Get("VERTEXAI_PROJECT"), e.Get("VERTEXAI_LOCATION")
+	if project == "" || location == "" {
+		return fmt.Errorf("provider %s requires VERTEXAI_PROJECT and VERTEXAI_LOCATION", p.ID)
+	}
+	p.ExtraParams = map[string]string{"project": project, "location": location}
+	return nil
+}
+
 func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env env.Env, resolver VariableResolver, knownProviders []catwalk.Provider, opts ...configureProvidersOption) error {
 	var options configureProvidersOptions
 	for _, opt := range opts {
@@ -254,6 +263,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 	dataTrust := options.dataTrust
 	knownProviderNames := make(map[string]bool)
 	envOnly := NewEnvOnlyVariableResolver(env)
+	options.key.bindKeyResolver(dataTrust, resolver, envOnly)
 
 	// When disable_default_providers is enabled, skip all default/embedded
 	// providers entirely. Users must fully specify any providers they want.
@@ -382,23 +392,16 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			c.Providers.Del(prepared.ID)
 			continue
 		}
-		switch p.ID {
-		// Handle specific providers that require additional configuration
-		case catwalk.InferenceProviderVertexAI:
-			var (
-				project  = env.Get("VERTEXAI_PROJECT")
-				location = env.Get("VERTEXAI_LOCATION")
-			)
-			if project == "" || location == "" {
+		switch {
+		case p.Type == catwalk.TypeVertexAI || p.ID == catwalk.InferenceProviderVertexAI:
+			if err := prepared.configureVertex(env); err != nil {
 				if configExists {
 					slog.Warn("Skipping Vertex AI provider due to missing credentials")
 					c.Providers.Del(string(p.ID))
 				}
 				continue
 			}
-			prepared.ExtraParams["project"] = project
-			prepared.ExtraParams["location"] = location
-		case catwalk.InferenceProviderAzure:
+		case p.ID == catwalk.InferenceProviderAzure:
 			if prepared.BaseURL == "" {
 				if configExists {
 					slog.Warn("Skipping Azure provider due to missing API endpoint", "provider", p.ID)
@@ -407,7 +410,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 				continue
 			}
 			prepared.ExtraParams["apiVersion"] = env.Get("AZURE_OPENAI_API_VERSION")
-		case catwalk.InferenceProviderBedrock, catwalk.InferenceProviderBedrockEurope:
+		case p.ID == catwalk.InferenceProviderBedrock || p.ID == catwalk.InferenceProviderBedrockEurope:
 			if p.APIKey == "" && !hasAWSCredentials(env) {
 				if configExists {
 					slog.Warn("Skipping Bedrock provider due to missing AWS credentials")
@@ -417,7 +420,8 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			}
 		default:
 			// if the provider api or endpoint are missing we skip them
-			v, err := providerFieldResolver(dataTrust, resolver, envOnly, string(p.ID), "api_key").ResolveValue(p.APIKey)
+			keyResolver := providerFieldResolver(dataTrust, resolver, envOnly, prepared.ID, "api_key")
+			v, err := options.key.resolveAPIKey(&prepared, keyResolver)
 			if v == "" || err != nil {
 				if configExists {
 					slog.Warn("Skipping provider due to missing API key", "provider", p.ID)
@@ -430,18 +434,26 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 	}
 
 	// NOTE: Discovery must use the same grant and destination as inference.
+	copilotID := string(catwalk.InferenceProviderCopilot)
 	for id, pc := range c.Providers.Seq2() {
 		if knownProviderNames[id] || pc.Disable {
 			continue
 		}
 		pc.ID = id
 		pc.Type = cmp.Or(pc.Type, catwalk.TypeOpenAICompat)
-		if id == string(catwalk.InferenceProviderCopilot) {
+		if id == copilotID {
 			if err := restoreCopilotOAuth(&pc); err != nil {
 				return err
 			}
 		}
-		if pc.OAuthToken == nil && pc.BaseURL != "" {
+		// NOTE: Keep the global OAuth destination available for login even
+		// when a local override cannot accept the configured headers.
+		setup := c.providerSetup[id]
+		if id == copilotID && pc.APIKey == "" && setup.LocalEndpoint && setup.globalHeaders && c.copilotOAuthBaseURL != "" {
+			if err := c.setupCopilotOAuth(&pc, knownProviders, store.baseEnv); err != nil {
+				return err
+			}
+		} else if pc.OAuthToken == nil && pc.BaseURL != "" {
 			if err := c.bindProviderEndpoint(&pc, dataTrust, resolver, envOnly); err != nil {
 				if options.key != nil && options.key.id == id {
 					return fmt.Errorf("%w; %w", err, ErrProviderVerificationRequired)
@@ -449,6 +461,11 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 				slog.Warn("Skipping custom provider with unavailable endpoint", "provider", id, "error", err)
 				c.Providers.Del(id)
 				continue
+			}
+		}
+		if pc.Type == catwalk.TypeVertexAI {
+			if err := pc.configureVertex(env); err != nil {
+				return err
 			}
 		}
 		if options.key != nil && options.key.id == id {
@@ -472,7 +489,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		return len(pc.Models) == 0
 	}
 	// NOTE: Refresh before starting the shared discovery timeout.
-	copilotID := string(catwalk.InferenceProviderCopilot)
 	var copilotRefreshErr error
 	if pc, ok := c.Providers.Get(copilotID); ok && needsDiscovery(copilotID, pc) {
 		copilotRefreshErr = store.refreshCopilotForDiscovery(ctx, c, pc)
@@ -505,7 +521,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		}
 		discoveryResolver := discoveryFieldResolver(dataTrust, resolver, envOnly, id)
 		wg.Go(func() {
-			cfg.APIKey, _ = pc.ResolveAPIKey(discoveryResolver)
+			cfg.APIKey, _ = options.key.resolveAPIKey(&pc, discoveryResolver)
 			cfg.ExtraHeaders = maps.Clone(pc.ExtraHeaders)
 			for k, v := range cfg.ExtraHeaders {
 				resolved, err := discoveryResolver.ResolveValue(v)
@@ -574,12 +590,20 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			}
 		}
 		if len(providerConfig.Models) == 0 && !decisionOnly {
-			slog.Warn("Skipping custom provider because the provider has no models", "provider", id)
-			c.Providers.Del(id)
-			continue
+			// NOTE: Login and logout need the entry even before discovery can
+			// authenticate. A failed reload must not displace usable models.
+			if id == copilotID && c.copilotOAuthBaseURL != "" && needsDiscovery(id, providerConfig) &&
+				(providerConfig.APIKey == "" || copilotRefreshErr != nil && store.Config() == c) {
+				providerConfig.loginOnly = true
+			} else {
+				slog.Warn("Skipping custom provider because the provider has no models", "provider", id)
+				c.Providers.Del(id)
+				continue
+			}
 		}
 
-		apiKey, err := providerConfig.ResolveAPIKey(providerFieldResolver(dataTrust, resolver, envOnly, id, "api_key"))
+		keyResolver := providerFieldResolver(dataTrust, resolver, envOnly, id, "api_key")
+		apiKey, err := options.key.resolveAPIKey(&providerConfig, keyResolver)
 		if apiKey == "" || err != nil {
 			if options.key != nil && options.key.id == id && options.key.Key != "" {
 				return fmt.Errorf("cannot resolve the submitted key for provider %s; %w", id, ErrProviderVerificationRequired)
@@ -640,11 +664,16 @@ func snapshotProcessEnv() envSnapshot {
 type envUpdate struct {
 	key, value string
 	unset      bool
+	retain     bool
 }
 
 func (s *ConfigStore) applyEnv(cfg *Config, updates []envUpdate) {
 	s.appliedEnv = make(map[string]string, len(updates))
 	for _, u := range updates {
+		if u.retain {
+			s.appliedEnv[u.key] = u.value
+			continue
+		}
 		var err error
 		if u.unset {
 			err = os.Unsetenv(u.key)
@@ -664,7 +693,8 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 	if len(c.Env) == 0 && len(previous) == 0 && len(global) == 0 {
 		return env.New(), nil
 	}
-	c.providerEnv = maps.Clone(baseEnv)
+	trustedEnv := maps.Clone(baseEnv)
+	c.providerEnv = trustedEnv
 	snapshot := snapshotProcessEnv()
 	funnel := make(map[string]envUpdate)
 	replaced := make(envSnapshot)
@@ -716,24 +746,30 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 			delete(snapshot, key)
 		} else {
 			snapshot[key] = u.value
-			c.providerEnv[key] = u.value
+			trustedEnv[key] = u.value
 		}
 		updates = append(updates, u)
 	}
 	// NOTE: Expand in key order, keeping project values out of providerEnv.
-	trusted := NewShellVariableResolver(c.providerEnv)
+	trusted := NewShellVariableResolver(trustedEnv)
 	staged := NewShellVariableResolver(snapshot)
+	var pending []string
 	for _, k := range ordinary {
 		original, inGlobal := global[k]
 		merged, inProcess := c.Env[k]
 		// NOTE: Run substitutions only once when both inputs are identical.
-		share := inGlobal && original == merged && maps.Equal(c.providerEnv, snapshot)
+		share := inGlobal && len(pending) == 0 && original == merged && maps.Equal(trustedEnv, snapshot)
 		var value string
 		var ok bool
-		if inGlobal {
+		command := strings.Contains(original, "$(") || strings.Contains(original, "`")
+		if inGlobal && (len(pending) != 0 || !share && command) {
+			// NOTE: Later templates can depend on this command. Defer the
+			// remaining trusted expansion in order until an endpoint needs it.
+			pending = append(pending, k)
+		} else if inGlobal {
 			value, ok = resolveEnvVar(trusted, k, original)
 			if ok {
-				c.providerEnv[envKey(k)] = value
+				trustedEnv[envKey(k)] = value
 			}
 		}
 		if !inProcess {
@@ -746,8 +782,13 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 			snapshot[envKey(k)] = value
 			updates = append(updates, envUpdate{key: k, value: value})
 		} else if current, present := replaced[envKey(k)]; present {
+			// NOTE: The old value remains ours, not input to a later reload.
 			snapshot[envKey(k)] = current
+			updates = append(updates, envUpdate{key: k, value: current, retain: true})
 		}
+	}
+	if len(pending) > 0 {
+		c.providerEnv = deferProviderEnv(trustedEnv, pending, global)
 	}
 	return snapshot, updates
 }
@@ -967,7 +1008,7 @@ func (c *Config) defaultModelSelection(knownProviders []catwalk.Provider) (large
 	// if no provider found that is known use the first provider configured
 	for _, p := range knownProviders {
 		providerConfig, ok := c.Providers.Get(string(p.ID))
-		if !ok || providerConfig.Disable {
+		if !ok || providerConfig.Disable || providerConfig.loginOnly {
 			continue
 		}
 		defaultLargeModel := c.GetModel(string(p.ID), p.DefaultLargeModelID)
@@ -1067,7 +1108,7 @@ func applyModelOverride(cfg *Config, slot SlotName, fallback, override SelectedM
 		resolved.Variant = override.Variant
 	}
 
-	if _, configured := cfg.Providers.Get(resolved.Provider); !configured {
+	if provider, configured := cfg.Providers.Get(resolved.Provider); !configured || provider.loginOnly {
 		return fallback, true, nil
 	}
 	if err := cfg.slotModelError(slot, resolved); err != nil {

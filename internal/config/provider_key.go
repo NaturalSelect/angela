@@ -3,10 +3,12 @@ package config
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"charm.land/catwalk/pkg/catwalk"
 	"github.com/tidwall/gjson"
@@ -16,6 +18,16 @@ type ProviderDestination struct {
 	ID      string
 	Type    catwalk.Type
 	BaseURL string
+
+	probe *keyFingerprint
+}
+
+type keyFingerprint struct {
+	template, resolved [sha256.Size]byte
+}
+
+func fingerprintKey(template, resolved string) keyFingerprint {
+	return keyFingerprint{sha256.Sum256([]byte(template)), sha256.Sum256([]byte(resolved))}
 }
 
 func (s ProviderSetup) CheckGlobalKey(id string) error {
@@ -45,13 +57,26 @@ func (c *Config) GlobalProviderDestination(provider catwalk.Provider, override s
 	return &ProviderDestination{ID: id, Type: provider.Type, BaseURL: endpoint}, nil
 }
 
-func (d ProviderDestination) TestKey(key string, resolver VariableResolver) error {
-	p := ProviderConfig{ID: d.ID, Type: d.Type, APIKey: key}
+// NOTE: Save-anyway must use the credential from the failed attempt.
+func (d *ProviderDestination) TestKey(key string, resolver VariableResolver) error {
+	// NOTE: An invalid probe must not look like an endpoint-only update.
+	d.probe = new(keyFingerprint)
+	p := ProviderConfig{ID: d.ID, Type: d.Type}
 	endpoint, err := p.adapterBaseURL(d.BaseURL)
 	if err != nil {
 		return err
 	}
-	return p.testConnection(endpoint, resolver)
+	resolved, err := resolver.ResolveValue(key)
+	if err != nil || key != "" && resolved == "" {
+		return fmt.Errorf("cannot resolve the submitted key for provider %s; %w", d.ID, ErrProviderVerificationRequired)
+	}
+	*d.probe = fingerprintKey(key, resolved)
+	p.APIKey = resolved
+	// NOTE: A request error may contain a credential in the URL.
+	if err := p.testConnection(endpoint, IdentityResolver()); err != nil {
+		return fmt.Errorf("could not verify the key for provider %s", d.ID)
+	}
+	return nil
 }
 
 var (
@@ -92,9 +117,10 @@ func (s *ConfigStore) CreateCustomProvider(u CustomProviderUpdate) (ProviderConf
 }
 
 type providerKeyChange struct {
-	scope  Scope
-	id     string
-	create bool
+	scope   Scope
+	id      string
+	create  bool
+	resolve func() (string, error)
 	APIKeyUpdate
 }
 
@@ -115,12 +141,12 @@ func (k providerKeyChange) checkSetup(c *Config) error {
 func (k providerKeyChange) checkAvailable(loaded configLayers, catalog []catwalk.Provider) error {
 	for _, p := range catalog {
 		if string(p.ID) == k.id {
-			return fmt.Errorf("%q is already a known provider", k.id)
+			return fmt.Errorf("%q is already a known provider; %w", k.id, ErrProviderVerificationRequired)
 		}
 	}
 	for _, file := range loaded.edits {
 		if providerNameReserved(file.original, k.id) {
-			return fmt.Errorf("a provider named %q already exists", k.id)
+			return fmt.Errorf("a provider named %q already exists; %w", k.id, ErrProviderVerificationRequired)
 		}
 	}
 	return nil
@@ -138,12 +164,39 @@ func providerNameReserved(layer []byte, id string) bool {
 	return false
 }
 
+// NOTE: A key command may rotate its result between validation and discovery.
+func (k *providerKeyChange) bindKeyResolver(trust *dataFieldTrust, shell, envOnly VariableResolver) {
+	if k == nil || k.Destination == nil || k.Destination.probe == nil {
+		return
+	}
+	resolver := providerFieldResolver(trust, shell, envOnly, k.id, "api_key")
+	template := k.Key
+	k.resolve = sync.OnceValues(func() (string, error) { return resolver.ResolveValue(template) })
+}
+
+func (k *providerKeyChange) resolveAPIKey(p *ProviderConfig, fallback VariableResolver) (string, error) {
+	if k != nil && k.resolve != nil && p.ID == k.id && p.APIKey == k.Key && p.OAuthToken == nil {
+		return k.resolve()
+	}
+	return p.ResolveAPIKey(fallback)
+}
+
 func (k providerKeyChange) checkProvider(p ProviderConfig) error {
 	if p.Disable || p.OAuthToken != nil || p.APIKey != k.Key || !k.create && k.Key == "" {
 		return fmt.Errorf("the submitted key does not configure provider %s; %w", k.id, ErrProviderVerificationRequired)
 	}
-	if d := k.Destination; d != nil && (d.ID != k.id || d.Type != p.Type || d.BaseURL != p.BaseURL) {
+	d := k.Destination
+	if d == nil {
+		return nil
+	}
+	if d.ID != k.id || d.Type != p.Type || d.BaseURL != p.BaseURL {
 		return fmt.Errorf("the endpoint for %s changed; %w", k.id, ErrProviderVerificationRequired)
+	}
+	if d.probe != nil {
+		resolved, err := k.resolve()
+		if err != nil || fingerprintKey(p.APIKey, resolved) != *d.probe {
+			return fmt.Errorf("the submitted key for provider %s changed; %w", k.id, ErrProviderVerificationRequired)
+		}
 	}
 	return nil
 }

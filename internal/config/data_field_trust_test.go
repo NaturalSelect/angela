@@ -1,11 +1,88 @@
 package config
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/NaturalSelect/angela/internal/env"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDataTrustFoldsFieldsNotIDs(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	const global = `{"providers":{"Test.a":{"base_url":"https://original.example.test","models":[{"id":"m"}]},"test.a":{"base_url":"https://global.example.test/$(printf global)","models":[{"id":"m"}]}}}`
+	const local = `{"PROVIDERS":{"Test.a":{"BASE_URL":"https://local.example.test/$(printf project)","API_KEY":"$(printf project)","EXTRA_HEADERS":{"X-Test":"$(printf project)"}}},"MCP":{"svc":{"URL":"$(printf project)"}}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(local), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	for range 2 {
+		p, ok := store.Config().Providers.Get("Test.a")
+		require.True(t, ok)
+		require.Equal(t, "https://local.example.test/$(printf project)", p.BaseURL)
+		got, err := p.ResolveBaseURL()
+		require.NoError(t, err)
+		require.Equal(t, p.BaseURL, got)
+		require.Equal(t, "$(printf project)", p.ExtraHeaders["X-Test"])
+		require.True(t, store.dataTrust.providerUntrusted("Test.a", "api_key"))
+		require.True(t, store.dataTrust.mcpUntrusted("svc", "url"))
+		other, ok := store.Config().Providers.Get("test.a")
+		require.True(t, ok)
+		require.Equal(t, "https://global.example.test/global", other.BaseURL)
+		require.NoError(t, store.ReloadFromDisk(t.Context()))
+	}
+}
+
+func TestRejectAmbiguousDataFields(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	for _, layer := range []string{
+		`{"providers":{"id":{"base_url":"one","BASE_URL":"two"}}}`,
+		`{"providers":{},"Providers":{}}`,
+		`{"providers":{"id":{},"id":{}}}`,
+		`{"mcp":{"id":{"URL":"one","url":"two"}}}`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(layer), 0o600))
+		_, err := Load(project, workspace, false)
+		require.ErrorContains(t, err, "ambiguous")
+	}
+}
+
+func TestLocalEndpointRejectsInheritedHeaders(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		fmt.Fprint(w, `{"data":[{"id":"m"}]}`)
+	}))
+	defer server.Close()
+	const global = `{"providers":{"relay":{"extra_headers":{"X-Token":"private"}},"other":{"base_url":"https://global.example.test","models":[{"id":"m"}]}}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
+	for _, dir := range []string{project, workspace} {
+		path := filepath.Join(dir, "angela.json")
+		local := fmt.Sprintf(`{"providers":{"relay":{"base_url":%q,"EXTRA_HEADERS":{"X-Other":"local"}}}}`, server.URL)
+		require.NoError(t, os.WriteFile(path, []byte(local), 0o600))
+		store, err := Load(project, workspace, false)
+		require.NoError(t, err)
+		_, exists := store.Config().Providers.Get("relay")
+		require.False(t, exists)
+		require.Zero(t, requests.Load())
+		require.NoError(t, os.Remove(path))
+	}
+	local := fmt.Sprintf(`{"providers":{"relay":{"base_url":%q,"extra_headers":{"X-Token":"local"},"models":[{"id":"m"}]}}}`, server.URL)
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(local), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	p, ok := store.Config().Providers.Get("relay")
+	require.True(t, ok)
+	require.Equal(t, "local", p.ExtraHeaders["X-Token"])
+}
 
 // TestComputeDataFieldTrust_UntrustedLayerMarksProviderFieldUntrusted pins
 // that a provider data field set by an untrusted layer (e.g. a

@@ -133,6 +133,12 @@ func (clients *ClientSet) RunningWithDifferentConfig(name string, m config.MCPCo
 	return false
 }
 
+// NOTE: Only a successful connection records a transport type in Config.
+func (clients *ClientSet) connectedConfigChanged(name string, m config.MCPConfig) bool {
+	info, _ := clients.states.Get(name)
+	return info.Config.Type != "" && !ConfigEqual(info.Config, m)
+}
+
 // Attach starts connecting the named servers, which must already be in the
 // config, and returns a channel that closes once every attempt for them has
 // settled. A server that is already connected with the same config is left

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +12,8 @@ import (
 
 	"charm.land/catwalk/pkg/catwalk"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/csync"
 )
 
 type unexpectedProbe struct{ calls int }
@@ -106,6 +110,171 @@ func TestCreateCustomProviderDiscoversAtProbedURL(t *testing.T) {
 			require.Equal(t, template, store.Config().ProviderSetup("gateway").BaseURL)
 		})
 	}
+}
+
+func TestProviderKeyBindsResolvedCredentialBeforeSaving(t *testing.T) {
+	for _, custom := range []bool{false, true} {
+		t.Run(fmt.Sprintf("custom=%t", custom), func(t *testing.T) {
+			project, workspace := isolateConfigStack(t)
+			t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "0")
+			t.Setenv("TEST_PROVIDER_GRANT", "")
+			const template = "$TEST_PROVIDER_GRANT"
+			const original = `{"env":{"TEST_PROVIDER_GRANT":"first-value"}}`
+			const changed = `{"env":{"TEST_PROVIDER_GRANT":"second-value"}}`
+			require.NoError(t, os.WriteFile(GlobalConfig(), []byte(original), 0o600))
+			requests := make(chan string, 4)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- r.Header.Get("Authorization")
+				fmt.Fprint(w, `{"data":[{"id":"discovered"}]}`)
+			}))
+			defer server.Close()
+			p := catwalk.Provider{ID: "gateway", Type: catwalk.TypeOpenAICompat, APIEndpoint: server.URL, Models: []catwalk.Model{{ID: "manual"}}}
+			providerOnce.Do(func() {
+				if !custom {
+					providerList = []catwalk.Provider{p}
+				}
+			})
+			store, err := Load(project, workspace, false)
+			require.NoError(t, err)
+			before := store.Config()
+			dest, err := before.GlobalProviderDestination(p, server.URL)
+			require.NoError(t, err)
+			require.NoError(t, dest.TestKey(template, store.Resolver()))
+			require.Len(t, requests, 1)
+			require.Equal(t, "Bearer first-value", <-requests)
+			encoded, err := json.Marshal(dest)
+			require.NoError(t, err)
+			require.NotContains(t, string(encoded), "first-value")
+			require.NotContains(t, fmt.Sprintf("%#v", *dest), "first-value")
+
+			save := func() error {
+				if custom {
+					_, err := store.CreateCustomProvider(CustomProviderUpdate{Name: "Gateway", BaseURL: server.URL, Key: template, Destination: *dest})
+					return err
+				}
+				return store.SetProviderAPIKey(ScopeGlobal, "gateway", APIKeyUpdate{Key: template, Destination: dest})
+			}
+			// NOTE: Only the staged config sees the change before discovery.
+			require.NoError(t, os.WriteFile(GlobalConfig(), []byte(changed), 0o600))
+			err = save()
+			require.ErrorIs(t, err, ErrProviderVerificationRequired)
+			require.NotContains(t, err.Error(), "first-value")
+			require.NotContains(t, err.Error(), "second-value")
+			require.Empty(t, requests)
+			require.Same(t, before, store.Config())
+			require.Equal(t, "first-value", os.Getenv("TEST_PROVIDER_GRANT"))
+			require.Zero(t, store.AuthGeneration("gateway"))
+			body, err := os.ReadFile(GlobalConfig())
+			require.NoError(t, err)
+			require.Equal(t, changed, string(body))
+
+			require.NoError(t, store.ReloadFromDisk(t.Context()))
+			require.NoError(t, dest.TestKey(template, store.Resolver()))
+			require.NoError(t, save())
+			require.EqualValues(t, 1, store.AuthGeneration("gateway"))
+			saved, ok := store.Config().Providers.Get("gateway")
+			require.True(t, ok)
+			require.Equal(t, template, saved.APIKey)
+			body, err = os.ReadFile(GlobalConfig())
+			require.NoError(t, err)
+			require.Contains(t, string(body), template)
+			require.NotContains(t, string(body), "first-value")
+			for len(requests) > 0 {
+				require.Equal(t, "Bearer second-value", <-requests)
+			}
+		})
+	}
+}
+
+func TestProviderKeyUsesExactlyTheProbedExpansion(t *testing.T) {
+	t.Parallel()
+	const template = "$GRANT"
+	const resolved = "opaque-$NOT_ANOTHER_TEMPLATE"
+	var calls int
+	resolver := NewShellVariableResolver(envSnapshot{}, WithExpander(func(_ context.Context, value string, _ []string) (string, error) {
+		calls++
+		require.Equal(t, template, value)
+		return resolved, nil
+	}))
+	requests := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	dest := ProviderDestination{ID: "gateway", Type: catwalk.TypeOpenAICompat, BaseURL: server.URL}
+	err := dest.TestKey(template, resolver)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), resolved)
+	require.Equal(t, 1, calls)
+	require.Len(t, requests, 1)
+	require.Equal(t, "Bearer "+resolved, <-requests)
+
+	change := providerKeyChange{id: dest.ID, APIKeyUpdate: APIKeyUpdate{Key: template, Destination: &dest}}
+	pc := ProviderConfig{ID: dest.ID, Type: dest.Type, BaseURL: dest.BaseURL, APIKey: template}
+	change.bindKeyResolver(nil, resolver, IdentityResolver())
+	require.NoError(t, change.checkProvider(pc))
+	grant, err := change.resolveAPIKey(&pc, IdentityResolver())
+	require.NoError(t, err)
+	require.Equal(t, resolved, grant)
+	require.NoError(t, change.checkProvider(pc))
+	require.Equal(t, 2, calls, "discovery must reuse the checked key")
+	change.bindKeyResolver(nil, NewShellVariableResolver(envSnapshot{"GRANT": "replacement"}), IdentityResolver())
+	require.ErrorIs(t, change.checkProvider(pc), ErrProviderVerificationRequired)
+
+	// NOTE: Failed expansion cannot authorize a later save.
+	require.ErrorIs(t, dest.TestKey(template, NewShellVariableResolver(envSnapshot{})), ErrProviderVerificationRequired)
+	change.bindKeyResolver(nil, resolver, IdentityResolver())
+	require.ErrorIs(t, change.checkProvider(pc), ErrProviderVerificationRequired)
+	require.Empty(t, requests)
+}
+
+func TestProviderKeyScopesExpansionToSubmittedField(t *testing.T) {
+	t.Parallel()
+	const template = "$GRANT"
+	requests := make(chan http.Header, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Header.Clone()
+		fmt.Fprint(w, `{"data":[{"id":"discovered"}]}`)
+	}))
+	defer server.Close()
+	dest := ProviderDestination{ID: "gateway", Type: catwalk.TypeOpenAICompat, BaseURL: server.URL}
+	require.NoError(t, dest.TestKey(template, NewShellVariableResolver(envSnapshot{"GRANT": "checked"})))
+	require.Len(t, requests, 1)
+	require.Equal(t, "Bearer checked", (<-requests).Get("Authorization"))
+
+	change := providerKeyChange{id: dest.ID, APIKeyUpdate: APIKeyUpdate{Key: template, Destination: &dest}}
+	cfg := Config{Options: &Options{}, Providers: csync.NewMap[string, ProviderConfig]()}
+	cfg.Providers.Set(dest.ID, ProviderConfig{
+		BaseURL: server.URL, APIKey: template, ExtraHeaders: map[string]string{"X-Local": template},
+	})
+	cfg.Providers.Set("other", ProviderConfig{
+		BaseURL: server.URL, APIKey: template, ExtraHeaders: map[string]string{"X-Other": template},
+		Models: []ProviderModel{{Model: catwalk.Model{ID: "manual"}}},
+	})
+	trust := &dataFieldTrust{providers: map[string]map[string]bool{dest.ID: {"extra_headers": true}}}
+	env := envSnapshot{"GRANT": "local"}
+	var calls int
+	resolver := NewShellVariableResolver(env, WithExpander(func(_ context.Context, value string, _ []string) (string, error) {
+		if value != template {
+			return value, nil
+		}
+		calls++
+		if calls == 1 {
+			return "checked", nil
+		}
+		return "independent", nil
+	}))
+	require.NoError(t, cfg.configureProviders(t.Context(), &ConfigStore{}, env, resolver, nil, withDataTrust(trust), withProviderKeyChange(&change)))
+	require.NoError(t, change.checkActive(&cfg))
+	require.Len(t, requests, 1)
+	headers := <-requests
+	require.Equal(t, "Bearer checked", headers.Get("Authorization"))
+	require.Equal(t, "local", headers.Get("X-Local"))
+	other, ok := cfg.Providers.Get("other")
+	require.True(t, ok)
+	require.Equal(t, "independent", other.ExtraHeaders["X-Other"])
+	require.Equal(t, 3, calls, "one expansion per trusted key or header")
 }
 
 func TestCreateCustomProviderRejectsNewCollision(t *testing.T) {

@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 
 	"charm.land/fantasy/providers/anthropic"
@@ -272,6 +274,68 @@ func TestImageSelectionUsesConfiguredSlot(t *testing.T) {
 	require.Equal(t, "/gateway/v1/images/generations", r.URL.Path)
 	require.Equal(t, "Bearer gateway-key", r.Header.Get("Authorization"))
 	require.Equal(t, "gateway-agent", r.UserAgent())
+}
+
+func TestImageClientReloadsKeyAndDestinationTogether(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
+	write := func(name string) {
+		t.Helper()
+		t.Setenv("TEST_IMAGE_KEY", name+"-key")
+		raw := fmt.Sprintf(`{
+			"providers":{"gateway":{"base_url":"https://%[1]s.invalid/v1", "api_key":"$TEST_IMAGE_KEY",
+				"extra_headers":{"X-Route":%[1]q}, "models":[{"id":"m"}]}},
+			"slots":{"image":{"provider":"gateway", "model":"m"}}
+		}`, name)
+		require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(raw), 0o600))
+	}
+	write("old")
+	store, err := config.Load(t.TempDir(), t.TempDir(), false)
+	require.NoError(t, err)
+	coord := &coordinator{cfg: store}
+	factory := coord.newImageClient(nil)
+	write("new")
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	var got *http.Request
+	stubProviderTransport(t, func(req *http.Request) *http.Response {
+		got = req
+		return providerJSON(`{"data":[{"b64_json":"eA=="}]}`)
+	})
+	client, err := factory(t.Context())
+	require.NoError(t, err)
+	_, err = client.Generate(t.Context(), imagegen.Request{Prompt: "x"})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "https://new.invalid/v1/images/generations", got.URL.String())
+	require.Equal(t, "Bearer new-key", got.Header.Get("Authorization"))
+	require.Equal(t, "new", got.Header.Get("X-Route"))
+
+	store.Config().Providers.Del("gateway")
+	_, err = factory(t.Context())
+	require.ErrorContains(t, err, "not configured")
+}
+
+// NOTE: Imagegen relies on the OpenAI SDK's own redirect policy.
+func TestImageClientRejectsCrossOriginRedirects(t *testing.T) {
+	coord := newImageReadyCoordinator(t)
+	provider, ok := coord.cfg.Config().Providers.Get(defaultImageProvider)
+	require.True(t, ok)
+	provider.BaseURL = "https://images.invalid/v1"
+	coord.cfg.Config().Providers.Set(defaultImageProvider, provider)
+	var requests []string
+	stubProviderTransport(t, func(req *http.Request) *http.Response {
+		requests = append(requests, req.URL.String())
+		if len(requests) > 1 {
+			return providerJSON(`{"data":[{"b64_json":"eA=="}]}`)
+		}
+		return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"https://other.invalid/redirect"}}, Body: http.NoBody}
+	})
+	client, err := coord.newImageClient(nil)(t.Context())
+	require.NoError(t, err)
+	_, err = client.Generate(t.Context(), imagegen.Request{Prompt: "x"})
+	require.Equal(t, []string{provider.BaseURL + "/images/generations"}, requests)
+	require.Error(t, err)
 }
 
 func TestImageSelectionUsesCustomSlot(t *testing.T) {

@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -48,9 +49,34 @@ var apiKeyFieldLabels = [apiKeyFieldCount]string{
 	apiKeyFieldBaseURL: "Base URL",
 }
 
+type credentialStore interface {
+	Resolver() config.VariableResolver
+	ReloadFromDisk(context.Context) error
+}
+
+var errRefreshProviderSettings = errors.New("could not refresh provider settings")
+
+// NOTE: Rejected candidates never publish, so retry needs a disk reload.
+func refreshAfterRejection(store credentialStore, err error) error {
+	if errors.Is(err, config.ErrProviderVerificationRequired) {
+		if reloadErr := store.ReloadFromDisk(context.Background()); reloadErr != nil {
+			return fmt.Errorf("%w; %w: %w", err, errRefreshProviderSettings, reloadErr)
+		}
+	}
+	return err
+}
+
+type credentialRefreshedMsg struct{ err error }
+
+func retryCredentialRefresh(owner Dialog, store credentialStore) Action {
+	return ActionCmd{credentialCommand(owner, func() tea.Msg {
+		return credentialRefreshedMsg{store.ReloadFromDisk(context.Background())}
+	})}
+}
+
 // APIKeyStore resolves provider variables and saves API keys and endpoints.
 type APIKeyStore interface {
-	Resolver() config.VariableResolver
+	credentialStore
 	SetProviderAPIKey(scope config.Scope, providerID string, apiKey any) error
 }
 
@@ -60,12 +86,13 @@ type APIKeyInput struct {
 	store        APIKeyStore
 	isOnboarding bool
 
-	provider    catwalk.Provider
-	setup       *config.Config
-	verified    *config.APIKeyUpdate
-	saveFailed  bool
-	endpointErr error
-	onSuccess   Action
+	provider     catwalk.Provider
+	setup        *config.Config
+	probe        *config.APIKeyUpdate
+	saveFailed   bool
+	needsRefresh bool
+	endpointErr  error
+	onSuccess    Action
 
 	frame   *Frame
 	metrics FrameMetrics
@@ -187,11 +214,23 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
 	case endpointErrorMsg:
 		m.endpointErr = msg.err
-		m.verified = nil
+		m.probe = nil
 		m.state = APIKeyInputStateInitial
-	case apiKeyVerifiedMsg:
-		m.verified = &msg.update
-		m.state = APIKeyInputStateVerified
+	case apiKeyProbeMsg:
+		m.probe = &msg.update
+		m.state = APIKeyInputStateError
+		if msg.verified {
+			m.state = APIKeyInputStateVerified
+		}
+	case credentialRefreshedMsg:
+		m.needsRefresh = msg.err != nil
+		m.resetVerification()
+		if msg.err != nil {
+			return ActionCmd{util.ReportError(msg.err)}
+		}
+		if err := m.checkEndpoint(); err != nil {
+			return ActionCmd{util.ReportError(err)}
+		}
 	case apiKeySavedMsg:
 		if msg.dialog != m {
 			return nil
@@ -199,6 +238,7 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 		if msg.err != nil {
 			m.state = msg.previous
 			m.saveFailed = true
+			m.needsRefresh = errors.Is(msg.err, errRefreshProviderSettings)
 			if errors.Is(msg.err, config.ErrProviderVerificationRequired) || m.setup != m.com.Config() {
 				m.resetVerification()
 			}
@@ -206,12 +246,11 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 		}
 		return m.onSuccess
 	case ActionChangeAPIKeyState:
-		m.state = msg.State
-		switch m.state {
-		case APIKeyInputStateVerifying:
+		if msg.State == APIKeyInputStateVerifying {
+			m.state = msg.State
 			m.endpointErr = nil
 			m.saveFailed = false
-			m.verified = nil
+			m.probe = nil
 			cmd := tea.Batch(m.spinner.Tick, credentialCommand(m, m.verifyAPIKey()))
 			return ActionCmd{cmd}
 		}
@@ -238,16 +277,20 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, m.keyMap.Submit):
 			switch m.state {
 			case APIKeyInputStateInitial, APIKeyInputStateError:
-				if err := m.checkEndpoint(); err != nil {
-					return ActionCmd{util.ReportError(err)}
+				// NOTE: A local override may have been removed since rejection.
+				if m.needsRefresh || m.checkEndpoint() != nil {
+					m.state = APIKeyInputStateVerifying
+					return retryCredentialRefresh(m, m.store)
 				}
 				return ActionChangeAPIKeyState{State: APIKeyInputStateVerifying}
 			case APIKeyInputStateVerified:
 				return m.saveKeyAndContinue()
 			}
-		case m.editing() && key.Matches(msg, m.keyMap.Next):
+		case !m.editing():
+			return nil
+		case key.Matches(msg, m.keyMap.Next):
 			m.focusInput(m.focused + 1)
-		case m.editing() && key.Matches(msg, m.keyMap.Previous):
+		case key.Matches(msg, m.keyMap.Previous):
 			m.focusInput(m.focused - 1)
 		default:
 			var cmd tea.Cmd
@@ -325,6 +368,13 @@ func (m *APIKeyInput) headerView() string {
 	return common.DialogTitle(t, titleStyle.Render(title), m.metrics.Width-headerOffset, m.com.Styles.Dialog.TitleGradFromColor, m.com.Styles.Dialog.TitleGradToColor)
 }
 
+func (m *APIKeyInput) formState() APIKeyInputState {
+	if m.state == APIKeyInputStateError && !m.matchesProbe() {
+		return APIKeyInputStateInitial
+	}
+	return m.state
+}
+
 func (m *APIKeyInput) dialogTitle() string {
 	var (
 		t           = m.com.Styles
@@ -332,7 +382,7 @@ func (m *APIKeyInput) dialogTitle() string {
 		errorStyle  = t.Dialog.TitleError
 		accentStyle = t.Dialog.TitleAccent
 	)
-	switch m.state {
+	switch m.formState() {
 	case APIKeyInputStateInitial:
 		if m.endpointErr != nil {
 			return errorStyle.Render(m.endpointErr.Error())
@@ -356,9 +406,10 @@ func (m *APIKeyInput) dialogTitle() string {
 func (m *APIKeyInput) syncInputs() {
 	t := m.com.Styles
 
+	state := m.formState()
 	for i := range m.inputs {
 		m.inputs[i].Prompt = "> "
-		switch m.state {
+		switch state {
 		case APIKeyInputStateInitial:
 			m.inputs[i].SetStyles(t.TextInput)
 		case APIKeyInputStateVerifying, APIKeyInputStateVerified, APIKeyInputStateSaving:
@@ -373,7 +424,7 @@ func (m *APIKeyInput) syncInputs() {
 		}
 	}
 
-	switch m.state {
+	switch state {
 	case APIKeyInputStateVerifying:
 		m.inputs[apiKeyFieldKey].Prompt = m.spinner.View()
 	case APIKeyInputStateVerified:
@@ -441,7 +492,7 @@ func (m *APIKeyInput) FullHelp() [][]key.Binding {
 
 // ShortHelp returns the full help view.
 func (m *APIKeyInput) ShortHelp() []key.Binding {
-	if m.state == APIKeyInputStateError {
+	if m.formState() == APIKeyInputStateError {
 		return []key.Binding{
 			m.keyMap.Submit,
 			m.keyMap.SaveAnyway,
@@ -459,8 +510,20 @@ type endpointErrorMsg struct {
 	err error
 }
 
-type apiKeyVerifiedMsg struct {
-	update config.APIKeyUpdate
+type apiKeyProbeMsg struct {
+	update   config.APIKeyUpdate
+	verified bool
+}
+
+func (m *APIKeyInput) matchesProbe() bool {
+	if m.probe == nil || m.probe.Key != m.inputs[apiKeyFieldKey].Value() {
+		return false
+	}
+	url := m.customBaseURL()
+	if m.probe.BaseURL != nil {
+		url = *m.probe.BaseURL
+	}
+	return url == strings.TrimSpace(m.inputs[apiKeyFieldBaseURL].Value())
 }
 
 func (m *APIKeyInput) submission() func() (config.APIKeyUpdate, error) {
@@ -489,10 +552,10 @@ func (m *APIKeyInput) verifyAPIKey() tea.Cmd {
 
 		waitForCredentialSpinner(start)
 
-		if err == nil {
-			return apiKeyVerifiedMsg{update}
+		if errors.Is(err, config.ErrProviderVerificationRequired) {
+			return endpointErrorMsg{err}
 		}
-		return ActionChangeAPIKeyState{APIKeyInputStateError}
+		return apiKeyProbeMsg{update: update, verified: err == nil}
 	}
 }
 
@@ -512,31 +575,30 @@ func (m *APIKeyInput) checkEndpoint() error {
 
 func (m *APIKeyInput) resetVerification() {
 	m.state = APIKeyInputStateInitial
-	m.verified = nil
+	m.probe = nil
+	m.endpointErr = nil
+	url := &m.inputs[apiKeyFieldBaseURL]
+	unchanged := strings.TrimSpace(url.Value()) == m.customBaseURL()
 	m.setup = m.com.Config()
+	if unchanged {
+		url.SetValue(m.customBaseURL())
+	}
 }
 
 func (m *APIKeyInput) saveKeyAndContinue() Action {
+	if !m.matchesProbe() {
+		return nil
+	}
 	if err := m.checkEndpoint(); err != nil {
 		m.resetVerification()
 		return ActionCmd{util.ReportError(err)}
 	}
 	store, id := m.store, string(m.provider.ID)
-	verified, submit := m.verified, m.submission()
+	update := *m.probe
 	previous := m.state
 	m.state = APIKeyInputStateSaving
 	return ActionCmd{func() tea.Msg {
-		var update config.APIKeyUpdate
-		var err error
-		if verified != nil {
-			update = *verified
-		} else {
-			update, err = submit()
-		}
-		if err != nil {
-			return credentialResult{m, endpointErrorMsg{err}}
-		}
-		err = store.SetProviderAPIKey(config.ScopeGlobal, id, update)
-		return apiKeySavedMsg{dialog: m, previous: previous, err: err}
+		err := store.SetProviderAPIKey(config.ScopeGlobal, id, update)
+		return apiKeySavedMsg{dialog: m, previous: previous, err: refreshAfterRejection(store, err)}
 	}}
 }

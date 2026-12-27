@@ -253,7 +253,7 @@ func (s *ConfigStore) CopilotLoginStatus() (loggedIn bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("GitHub Copilot provider is unavailable; check options.disable_default_providers and the global Copilot base URL: %w", err)
 	}
-	return provider.OAuthToken != nil, nil
+	return provider.OAuthToken != nil && (!provider.loginOnly || !provider.OAuthToken.IsExpired()), nil
 }
 
 // NOTE: Adopting a peer's saved token needs neither a write nor a Git guard.

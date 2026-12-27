@@ -1154,6 +1154,9 @@ func TestInitializeSingle_ClosesDisplacedSessionOutsideCommit(t *testing.T) {
 	clients.stubNewSession(t, func() (*ClientSession, error) {
 		require.NoError(t, established.Err(), "settlement and supersession must not kill the published session")
 		require.Same(t, old, clients.sessions.Copy()[name])
+		usable, err := clients.getOrRenewClient(t.Context(), cfg, name)
+		require.NoError(t, err)
+		require.Same(t, old, usable, "the same config may keep serving until the swap")
 		return winner, nil
 	})
 	cancel := old.cancel
@@ -1171,6 +1174,92 @@ func TestInitializeSingle_ClosesDisplacedSessionOutsideCommit(t *testing.T) {
 	require.NoError(t, winnerCtx.Err())
 	require.Empty(t, clients.allResources.Copy())
 	require.NoError(t, winner.Ping(t.Context(), nil))
+}
+
+func TestReinitialize_DetachesChangedConfigBeforeReplacement(t *testing.T) {
+	t.Parallel()
+	const name = "reconfigure"
+	clients := NewClientSet()
+	clients.cleanupServer(t, name)
+	m := config.MCPConfig{Type: config.MCPStdio, Command: "server"}
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: m}})
+	pinged, resume := make(chan struct{}), make(chan struct{})
+	resumePing := sync.OnceFunc(func() { close(resume) })
+	defer resumePing()
+	var delayPing bool
+	old := liveSessionIntercept(t, "write", "prompt", "res://old", nil, func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			result, err := next(ctx, method, req)
+			if method == "ping" && delayPing && err == nil {
+				close(pinged)
+				<-resume
+			}
+			return result, err
+		}
+	})
+	clients.stubNewSession(t, func() (*ClientSession, error) { return old, nil })
+	ctx := t.Context()
+	require.NoError(t, clients.InitializeSingle(ctx, name, cfg))
+	_, err := clients.ListResources(ctx, cfg, name)
+	require.NoError(t, err)
+	info, _ := clients.GetState(name)
+	require.Equal(t, Counts{Tools: 1, Prompts: 1, Resources: 1}, info.Counts)
+
+	cancel := old.cancel
+	closed := make(chan struct{})
+	old.cancel = func() {
+		cancel()
+		mu := clients.commitLock(name)
+		if mu.TryLock() {
+			mu.Unlock()
+		} else {
+			t.Error("Close must run outside the commit lock")
+		}
+		close(closed)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	replacement := liveSessionWithCapabilities(t, "write", "new_prompt", "res://new")
+	clients.stubNewSession(t, func() (*ClientSession, error) {
+		close(started)
+		<-release
+		return replacement, nil
+	})
+
+	// NOTE: Even a caller with the old config must notice detachment.
+	delayPing = true
+	ping := make(chan error, 1)
+	go func() {
+		_, err := clients.getOrRenewClient(ctx, cfg, name)
+		ping <- err
+	}()
+	awaitSignal(t, pinged)
+	m.DisabledTools = []string{"write"}
+	updated := config.NewTestStore(&config.Config{MCP: config.MCPs{name: m}})
+	go clients.Reinitialize(ctx, updated)
+	awaitSignal(t, started)
+	done := clients.attemptDone(name)
+	require.NotNil(t, done)
+	info, _ = clients.GetState(name)
+	require.Equal(t, StateStarting, info.State)
+	require.Equal(t, &m, info.PendingConfig)
+	require.Empty(t, clients.allTools.Copy())
+	require.Empty(t, clients.allPrompts.Copy())
+	require.Empty(t, clients.allResources.Copy())
+	require.Empty(t, clients.sessions.Copy())
+	resumePing()
+	require.ErrorIs(t, awaitResult(t, ping), context.Canceled)
+	_, err = clients.RunTool(ctx, updated, name, "write", `{}`)
+	require.Error(t, err)
+	awaitSignal(t, closed)
+
+	unblock()
+	awaitSignal(t, done)
+	info, _ = clients.GetState(name)
+	require.Same(t, replacement, info.Client)
+	require.Empty(t, clients.allTools.Copy())
+	require.Equal(t, "new_prompt", clients.allPrompts.Copy()[name][0].Name)
 }
 
 // TestConnectAndRegister_RemovedWhileListing holds the server inside its
@@ -1348,6 +1437,88 @@ func TestGetOrRenewClient_RemovedWhileListing(t *testing.T) {
 	clients.requireNothingRegistered(t, name)
 }
 
+func TestRunTool_StdioRenewalOutlivesTurn(t *testing.T) {
+	const helper = "ANGELA_TEST_MCP_STDIO_RENEWAL"
+	if os.Getenv(helper) == "1" {
+		server := mcp.NewServer(&mcp.Implementation{Name: "stdio"}, nil)
+		mcp.AddTool(server, &mcp.Tool{Name: "read"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil, nil
+		})
+		require.NoError(t, server.Run(t.Context(), &mcp.StdioTransport{}))
+		return
+	}
+	t.Parallel()
+	const name = "renew"
+	clients := NewClientSet()
+	clients.cleanupServer(t, name)
+	bin, err := os.Executable()
+	require.NoError(t, err)
+	m := config.MCPConfig{
+		Type:    config.MCPStdio,
+		Command: bin,
+		Args:    []string{"-test.run=^TestRunTool_StdioRenewalOutlivesTurn$"},
+		Env:     map[string]string{helper: "1"},
+	}
+	cfg := config.NewTestStore(&config.Config{})
+	cfg.AddRuntimeMCP(config.MCPs{name: m})
+	dead, _ := liveSession(t, "read")
+	require.NoError(t, dead.Close())
+	clients.sessions.Set(name, dead)
+	clients.updateState(name, StateConnected, nil, dead, Counts{}, withConfig(m))
+
+	// NOTE: Check the parent context to avoid racing OS signal delivery.
+	var lifetime context.Context
+	clients.newSession = func(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, gen uint64, resolver config.VariableResolver, channels bool) (*ClientSession, error) {
+		lifetime = ctx
+		return clients.createSession(ctx, cfg, name, m, gen, resolver, channels)
+	}
+	turn, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result, err := clients.RunTool(turn, cfg, name, "read", `{}`)
+	require.NoError(t, err)
+	require.Equal(t, "ok", result.Content)
+	cancel()
+	require.NoError(t, lifetime.Err())
+	info, _ := clients.GetState(name)
+	require.NoError(t, pingSession(t.Context(), info.Client, 5*time.Second))
+	require.NoError(t, clients.DisableSingle(cfg, name))
+	require.ErrorIs(t, lifetime.Err(), context.Canceled)
+}
+
+func TestGetOrRenewClient_CanceledBeforeRenewalCommit(t *testing.T) {
+	t.Parallel()
+	const name = "renew"
+	clients := NewClientSet()
+	clients.cleanupServer(t, name)
+	m := config.MCPConfig{Type: config.MCPStdio}
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: m}})
+	dead, _ := liveSession(t, "read")
+	require.NoError(t, dead.Close())
+	clients.sessions.Set(name, dead)
+	clients.updateState(name, StateConnected, nil, dead, Counts{}, withConfig(m))
+	turn, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var lifetime context.Context
+	pending := liveSessionIntercept(t, "read", "prompt", "res://test", nil, func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			result, err := next(ctx, method, req)
+			if method == "resources/list" && err == nil {
+				cancel()
+				awaitSignal(t, lifetime.Done())
+			}
+			return result, err
+		}
+	})
+	clients.newSession = func(ctx context.Context, _ *config.ConfigStore, _ string, _ config.MCPConfig, _ uint64, _ config.VariableResolver, _ bool) (*ClientSession, error) {
+		lifetime = ctx
+		return pending, nil
+	}
+	_, err := clients.getOrRenewClient(turn, cfg, name)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, clients.sessions.Copy())
+	require.Empty(t, clients.allTools.Copy())
+}
+
 func TestGetOrRenewClient_CanceledPingKeepsSession(t *testing.T) {
 	t.Parallel()
 	for _, target := range []int32{1, 2} {
@@ -1411,6 +1582,44 @@ func TestGetOrRenewClient_CanceledPingKeepsSession(t *testing.T) {
 			require.Same(t, sess, clients.sessions.Copy()[name])
 			require.Len(t, clients.allTools.Copy()[name], 1)
 			require.NoError(t, sess.Ping(t.Context(), nil))
+		})
+	}
+}
+
+func TestGetOrRenewClient_RejectsCompletedPingAfterConfigChange(t *testing.T) {
+	t.Parallel()
+	for _, target := range []int{1, 2} {
+		t.Run(fmt.Sprintf("ping_%d", target), func(t *testing.T) {
+			t.Parallel()
+			const name = "changed"
+			clients := NewClientSet()
+			clients.cleanupServer(t, name)
+			cfg := config.NewTestStore(&config.Config{})
+			m := config.MCPConfig{Type: config.MCPStdio, Command: "old"}
+			cfg.AddRuntimeMCP(config.MCPs{name: m})
+			var pings int
+			sess := liveSessionIntercept(t, "tool", "prompt", "res://test", nil, func(next mcp.MethodHandler) mcp.MethodHandler {
+				return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+					result, err := next(ctx, method, req)
+					if method == "ping" && err == nil {
+						pings++
+						if pings < target {
+							return nil, errors.New("transient ping failure")
+						}
+						// NOTE: The ping reply can arrive before reconciliation.
+						cfg.AddRuntimeMCP(config.MCPs{name: {Type: config.MCPStdio, Command: "new"}})
+					}
+					return result, err
+				}
+			})
+			clients.stubNewSession(t, func() (*ClientSession, error) { return sess, nil })
+			require.NoError(t, clients.InitializeSingle(t.Context(), name, cfg))
+			got, err := clients.getOrRenewClient(t.Context(), cfg, name)
+			require.ErrorIs(t, err, context.Canceled)
+			require.Nil(t, got)
+			_, err = clients.getOrRenewClient(t.Context(), cfg, name)
+			require.Error(t, err, "the obsolete session must not be reused before reconciliation")
+			require.Equal(t, target, pings)
 		})
 	}
 }

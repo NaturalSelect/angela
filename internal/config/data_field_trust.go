@@ -1,6 +1,11 @@
 package config
 
-import "github.com/tidwall/gjson"
+import (
+	"fmt"
+
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+)
 
 // providerTrustFields are the ProviderConfig fields covered by the
 // data-field trust split. extra_headers is tracked as a single unit
@@ -18,6 +23,58 @@ var providerTrustFields = []string{"api_key", "base_url", "extra_headers"}
 // trust split. See providerTrustFields for why extra_headers/headers
 // are tracked as a single unit and why command/args/env are excluded.
 var mcpTrustFields = []string{"url", "oauth_client_id", "oauth_client_secret", "headers"}
+
+// NOTE: The merge is case sensitive but JSON struct decoding is not. Fold
+// only field names, never provider IDs, server names, or individual headers.
+func normalizeDataFields(data []byte) ([]byte, error) {
+	for _, section := range []struct {
+		name   string
+		fields []string
+	}{{"providers", providerTrustFields}, {"mcp", mcpTrustFields}} {
+		name, duplicate := configFieldNames(gjson.ParseBytes(data)).spelling(section.name, true)
+		if duplicate {
+			return nil, fmt.Errorf("ambiguous config field %s", section.name)
+		}
+		entries := gjson.GetBytes(data, name)
+		var err error
+		if name != section.name {
+			data, err = renameDataField(data, name, section.name, entries)
+			if err != nil {
+				return nil, err
+			}
+		}
+		seen := make(map[string]bool)
+		for id, entry := range jsonObjectFields(entries) {
+			if seen[id] {
+				return nil, fmt.Errorf("ambiguous config entry %s.%s", section.name, id)
+			}
+			seen[id] = true
+			keys := configFieldNames(entry)
+			for _, field := range section.fields {
+				actual, repeated := keys.spelling(field, true)
+				if repeated {
+					return nil, fmt.Errorf("ambiguous config field %s.%s.%s", section.name, id, field)
+				}
+				if actual != field {
+					prefix := section.name + "." + EscapePathKey(id) + "."
+					data, err = renameDataField(data, prefix+actual, prefix+field, entry.Get(actual))
+					if err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+	}
+	return data, nil
+}
+
+func renameDataField(data []byte, old, canonical string, value gjson.Result) ([]byte, error) {
+	data, err := sjson.DeleteBytes(data, old)
+	if err != nil {
+		return nil, err
+	}
+	return sjson.SetRawBytes(data, canonical, []byte(value.Raw))
+}
 
 // dataFieldTrust records, for provider and MCP config entries, which
 // data fields were last set by an untrusted config layer -- one whose
@@ -67,20 +124,22 @@ func computeDataFieldTrust(paths []string, layers [][]byte, isTrusted func(path 
 // this layer -- last write wins, since callers iterate layers lowest
 // to highest priority -- is untrusted.
 func markUntrustedFields(dst map[string]map[string]bool, layer []byte, topKey string, fields []string, trusted bool) {
-	gjson.GetBytes(layer, topKey).ForEach(func(id, entity gjson.Result) bool {
+	section, _ := configFieldNames(gjson.ParseBytes(layer)).spelling(topKey, true)
+	for id, entity := range jsonObjectFields(gjson.GetBytes(layer, section)) {
+		keys := configFieldNames(entity)
 		for _, field := range fields {
-			if !entity.Get(field).Exists() {
+			actual, _ := keys.spelling(field, true)
+			if !entity.Get(actual).Exists() {
 				continue
 			}
-			m, ok := dst[id.String()]
+			m, ok := dst[id]
 			if !ok {
 				m = make(map[string]bool)
-				dst[id.String()] = m
+				dst[id] = m
 			}
 			m[field] = !trusted
 		}
-		return true
-	})
+	}
 }
 
 // configureProvidersOptions holds optional parameters for

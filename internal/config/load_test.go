@@ -639,6 +639,22 @@ func TestConfig_configureProvidersVertexAIWithCredentials(t *testing.T) {
 	require.Equal(t, "us-central1", vertexProvider.ExtraParams["location"])
 }
 
+func TestCustomVertexProviderParameters(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	t.Setenv("VERTEXAI_PROJECT", "demo")
+	t.Setenv("VERTEXAI_LOCATION", "us-central1")
+	const raw = `{"providers":{"custom-vertex":{"type":"google-vertex","base_url":"https://vertex.example.test","models":[{"id":"gemini-pro"}]}}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(raw), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	p, ok := store.Config().Providers.Get("custom-vertex")
+	require.True(t, ok)
+	require.Equal(t, map[string]string{"project": "demo", "location": "us-central1"}, p.ExtraParams)
+	t.Setenv("VERTEXAI_LOCATION", "")
+	require.ErrorContains(t, store.ReloadFromDisk(t.Context()), "VERTEXAI_LOCATION")
+}
+
 func TestConfig_configureProvidersVertexAIWithoutCredentials(t *testing.T) {
 	knownProviders := []catwalk.Provider{
 		{

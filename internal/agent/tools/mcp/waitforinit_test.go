@@ -2,10 +2,14 @@ package mcp
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/config"
 )
 
 // TestWaitForInit_BlocksUntilInitCompletes pins the contract the
@@ -30,6 +34,45 @@ func TestWaitForInit_BlocksUntilInitCompletes(t *testing.T) {
 	close(clients.initDone)
 	require.NoError(t, clients.WaitForInit(context.Background()),
 		"WaitForInit must return once initialization has completed")
+}
+
+func TestWaitForInit_JoinsReinitialize(t *testing.T) {
+	t.Parallel()
+	const name = "early"
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
+	clients := NewClientSet()
+	clients.cleanupServer(t, name)
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	session, _ := liveSession(t, "early_tool")
+	var calls atomic.Int32
+	clients.stubNewSession(t, func() (*ClientSession, error) {
+		if calls.Add(1) != 1 {
+			return nil, context.Canceled
+		}
+		close(started)
+		<-release
+		return session, nil
+	})
+	clients.ArmInit()
+	clients.Reinitialize(t.Context(), cfg)
+	awaitSignal(t, started)
+	attempt := clients.attemptDone(name)
+	require.NotNil(t, attempt)
+	go clients.Initialize(t.Context(), cfg)
+	wait, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, clients.WaitForInit(wait), context.DeadlineExceeded)
+	require.Equal(t, attempt, clients.attemptDone(name))
+	unblock()
+	ready, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	require.NoError(t, clients.WaitForInit(ready))
+	require.EqualValues(t, 1, calls.Load())
+	tools, _ := clients.allTools.Get(name)
+	require.Len(t, tools, 1)
+	require.Equal(t, "early_tool", tools[0].Name)
 }
 
 // TestWaitForInit_ReturnsWhenNotArmed is the regression test for callers

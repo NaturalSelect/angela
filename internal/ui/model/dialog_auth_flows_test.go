@@ -274,6 +274,13 @@ func mcpAuthDlg(t *testing.T, pending []mcp.PendingAuthServer, authURLFn func(st
 	return auth
 }
 
+func submitMCPAuth(t *testing.T, auth *dialog.MCPAuth) *dialog.ActionMCPAuthStarted {
+	t.Helper()
+	action := auth.HandleMsg(keyMsg("enter")).(dialog.ActionCmd)
+	batch := action.Cmd().(tea.BatchMsg)
+	return batch[1]().(*dialog.ActionMCPAuthStarted)
+}
+
 func TestMCPAuthDialog_PromptState_SubmitStartsAuthForCurrentServer(t *testing.T) {
 	t.Parallel()
 
@@ -287,9 +294,9 @@ func TestMCPAuthDialog_PromptState_SubmitStartsAuthForCurrentServer(t *testing.T
 	require.True(t, ok)
 	require.Len(t, batch, 2, "spinner tick + ActionMCPAuthStarted")
 
-	started, ok := batch[1]().(dialog.ActionMCPAuthStarted)
+	started, ok := batch[1]().(*dialog.ActionMCPAuthStarted)
 	require.True(t, ok)
-	require.Equal(t, "docs", started.Name)
+	require.Equal(t, "docs", started.Server.Name)
 }
 
 func TestMCPAuthDialog_AuthenticatingState_SecondSubmitIsSwallowed(t *testing.T) {
@@ -315,7 +322,7 @@ func TestMCPAuthDialog_ErroredViaAction_SubmitNoLongerStartsAuth(t *testing.T) {
 	pending := []mcp.PendingAuthServer{{Name: "docs"}}
 	auth := mcpAuthDlg(t, pending, nil)
 
-	require.Nil(t, auth.HandleMsg(dialog.ActionMCPAuthErrored{Name: "docs", Error: errors.New("boom")}))
+	require.Nil(t, auth.HandleMsg(dialog.ActionMCPAuthErrored{Attempt: submitMCPAuth(t, auth), Error: errors.New("boom")}))
 
 	// Prompt would return a real ActionCmd here; nil proves the error
 	// transitioned the dialog out of Prompt.
@@ -328,7 +335,7 @@ func TestMCPAuthDialog_SuccessSingleServer_SubmitCloses(t *testing.T) {
 	pending := []mcp.PendingAuthServer{{Name: "docs"}}
 	auth := mcpAuthDlg(t, pending, nil)
 
-	require.Nil(t, auth.HandleMsg(dialog.ActionMCPAuthComplete{Name: "docs"}))
+	require.Nil(t, auth.HandleMsg(dialog.ActionMCPAuthComplete{Attempt: submitMCPAuth(t, auth)}))
 	require.Equal(t, dialog.ActionClose{}, auth.HandleMsg(keyMsg("enter")))
 }
 
@@ -338,15 +345,15 @@ func TestMCPAuthDialog_SuccessMultiServer_SubmitAdvancesToNextServer(t *testing.
 	pending := []mcp.PendingAuthServer{{Name: "docs"}, {Name: "search"}}
 	auth := mcpAuthDlg(t, pending, nil)
 
-	require.Nil(t, auth.HandleMsg(dialog.ActionMCPAuthComplete{Name: "docs"}))
+	require.Nil(t, auth.HandleMsg(dialog.ActionMCPAuthComplete{Attempt: submitMCPAuth(t, auth)}))
 	require.Nil(t, auth.HandleMsg(keyMsg("enter")), "advancing to the second server returns to Prompt with no action")
 
 	action := auth.HandleMsg(keyMsg("enter"))
 	ac, ok := action.(dialog.ActionCmd)
 	require.True(t, ok, "Prompt for the second server must start auth again")
 	batch := ac.Cmd().(tea.BatchMsg)
-	started := batch[1]().(dialog.ActionMCPAuthStarted)
-	require.Equal(t, "search", started.Name)
+	started := batch[1]().(*dialog.ActionMCPAuthStarted)
+	require.Equal(t, "search", started.Server.Name)
 }
 
 func TestMCPAuthDialog_Skip_AdvancesOnlyFromPromptState(t *testing.T) {

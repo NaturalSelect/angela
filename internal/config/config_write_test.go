@@ -120,6 +120,9 @@ func TestScopedEditsRejectAmbiguousFields(t *testing.T) {
 		{"provider", `{"providers":{"a.b":{"base_url":"one","BASE_URL":"two"}}}`, `providers.a\.b.base_url`},
 		{"embedded field", `{"providers":{"a":{"models":[{"id":"one","ID":"two"}]}}}`, "providers.a.models.0.id"},
 		{"empty map key", `{"mcp":{"":{},"":{}}}`, "mcp..url"},
+		{"dynamic leaf", `{"providers":{"a":{"extra_body":{"options":{"mode":1,"mode":2}}}}}`, "providers.a.extra_body.options.mode"},
+		{"dynamic parent", `{"providers":{"a":{"extra_body":{"a":{"b":{},"b":{}}}}}}`, "providers.a.extra_body.a.b.mode"},
+		{"dynamic array", `{"providers":{"a":{"extra_body":{"items":[{"a.b":1,"a\u002eb":2}]}}}}`, `providers.a.extra_body.items.0.a\.b`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -141,6 +144,17 @@ func TestScopedEditsRejectAmbiguousFields(t *testing.T) {
 			require.NoFileExists(t, store.globalDataPath)
 		})
 	}
+}
+
+func TestScopedEditsPreserveDynamicKeyCase(t *testing.T) {
+	t.Parallel()
+	store := newUpsertStore(t, "gateway")
+	const original = `{"providers":{"gateway":{"extra_body":{"options":{"mode":1,"Mode":2}}}}}`
+	require.NoError(t, os.WriteFile(store.globalDataPath, []byte(original), 0o600))
+	require.NoError(t, store.SetConfigField(ScopeGlobal, "providers.gateway.extra_body.options.mode", 3))
+	got, err := os.ReadFile(store.globalDataPath)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"providers":{"gateway":{"extra_body":{"options":{"mode":3,"Mode":2}}}}}`, string(got))
 }
 
 func TestScopedEditsRejectDuplicateProviderIDs(t *testing.T) {

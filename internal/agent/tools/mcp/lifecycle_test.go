@@ -294,7 +294,7 @@ func (clients *ClientSet) registerTools(t *testing.T, cfg *config.ConfigStore, n
 	t.Helper()
 	tools, err := getTools(context.Background(), sess)
 	require.NoError(t, err)
-	return clients.updateTools(cfg, name, tools)
+	return clients.updateTools(cfg.Config().MCP[name], name, tools)
 }
 
 // TestUpdateTools_PopulatesRegistry pins that a live session's listed tools

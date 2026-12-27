@@ -444,6 +444,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		}
 		pc.ID = id
 		pc.Type = cmp.Or(pc.Type, catwalk.TypeOpenAICompat)
+		pc.APIKeyTemplate = pc.APIKey
 		if id == copilotID {
 			if err := restoreCopilotOAuth(&pc); err != nil {
 				return err
@@ -519,12 +520,13 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			BaseURL:        pc.BaseURL,
 			ExistingModels: providerModelsToCatwalk(pc.Models),
 		}
-		discoveryResolver := discoveryFieldResolver(dataTrust, resolver, envOnly, id)
+		keyResolver := providerFieldResolver(dataTrust, resolver, envOnly, id, "api_key")
+		headerResolver := providerFieldResolver(dataTrust, resolver, envOnly, id, "extra_headers")
 		wg.Go(func() {
-			cfg.APIKey, _ = options.key.resolveAPIKey(&pc, discoveryResolver)
+			cfg.APIKey, _ = options.key.resolveAPIKey(&pc, keyResolver)
 			cfg.ExtraHeaders = maps.Clone(pc.ExtraHeaders)
 			for k, v := range cfg.ExtraHeaders {
-				resolved, err := discoveryResolver.ResolveValue(v)
+				resolved, err := headerResolver.ResolveValue(v)
 				if err != nil || resolved == "" {
 					delete(cfg.ExtraHeaders, k)
 					continue
@@ -719,16 +721,15 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 		return env.New(), nil
 	}
 	trustedEnv := maps.Clone(baseEnv)
-	c.providerEnv = trustedEnv
 	snapshot := snapshotProcessEnv()
-	funnel := make(map[string]envUpdate)
+	protected := make(map[string]envUpdate)
 	replaced := make(envSnapshot)
 	for k, applied := range previous {
 		key := envKey(k)
 		value, present := baseEnv[key]
-		if isFunnelEnv(k) {
-			// NOTE: Invalid replacements must not retain the last Funnel override.
-			funnel[key] = envUpdate{key: k, value: value, unset: !present}
+		if isFunnelEnv(k) || isCloudEndpointEnv(k) {
+			// NOTE: Restore startup values on removal or failure.
+			protected[key] = envUpdate{key: k, value: value, unset: !present}
 			continue
 		}
 		// NOTE: Don't feed our own output back into the next expansion.
@@ -760,20 +761,19 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 			continue
 		}
 		if value, ok := resolveEnvVar(startup, k, template); ok {
-			funnel[envKey(k)] = envUpdate{key: k, value: value}
+			protected[envKey(k)] = envUpdate{key: k, value: value}
 		}
 	}
 
 	// NOTE: Expand ordinary variables against the final Funnel values.
-	updates := make([]envUpdate, 0, len(funnel)+len(ordinary))
-	for key, u := range funnel {
+	updates := make([]envUpdate, 0, len(protected)+len(ordinary))
+	for key, u := range protected {
 		if u.unset {
 			delete(snapshot, key)
 		} else {
 			snapshot[key] = u.value
 			trustedEnv[key] = u.value
 		}
-		updates = append(updates, u)
 	}
 	// NOTE: Expand in key order, keeping project values out of providerEnv.
 	trusted := NewShellVariableResolver(trustedEnv)
@@ -782,11 +782,37 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 	for _, k := range ordinary {
 		original, inGlobal := global[k]
 		merged, inProcess := c.Env[k]
-		// NOTE: Run substitutions only once when both inputs are identical.
-		share := inGlobal && len(pending) == 0 && original == merged && maps.Equal(trustedEnv, snapshot)
+		// NOTE: The SDK sees the process value, so even indirect
+		// references in a global override must use trusted inputs.
+		if isCloudEndpointEnv(k) {
+			if len(pending) != 0 {
+				deferred := deferProviderEnv(trustedEnv, pending, global)
+				if deferred.needsPending(original) {
+					trustedEnv = deferred.expanded()
+					trusted = NewShellVariableResolver(trustedEnv)
+					pending = nil
+				}
+			}
+			if value, ok := resolveEnvVar(trusted, k, original); ok {
+				key := envKey(k)
+				if len(pending) == 0 {
+					trustedEnv[key] = value
+				} else {
+					// NOTE: Preserve expansion order.
+					pending = append(pending, k)
+				}
+				snapshot[key] = value
+				protected[key] = envUpdate{key: k, value: value}
+			}
+			continue
+		}
+		// NOTE: Only commands require a full comparison to avoid
+		// running the same substitution twice.
+		command := strings.Contains(original, "$(") || strings.Contains(original, "`")
+		share := inGlobal && len(pending) == 0 && original == merged &&
+			(!shell.NeedsExpansion(original) || command && maps.Equal(trustedEnv, snapshot))
 		var value string
 		var ok bool
-		command := strings.Contains(original, "$(") || strings.Contains(original, "`")
 		if inGlobal && (len(pending) != 0 || !share && command) {
 			// NOTE: Later templates can depend on this command. Defer the
 			// remaining trusted expansion in order until an endpoint needs it.
@@ -812,6 +838,8 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 			updates = append(updates, envUpdate{key: k, value: current, retain: true})
 		}
 	}
+	updates = slices.AppendSeq(updates, maps.Values(protected))
+	c.providerEnv = trustedEnv
 	if len(pending) > 0 {
 		c.providerEnv = deferProviderEnv(trustedEnv, pending, global)
 	}
@@ -819,10 +847,14 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 }
 
 func resolveEnvVar(resolver VariableResolver, key, value string) (string, bool) {
-	resolved, err := resolver.ResolveValue(value)
-	if err != nil {
-		slog.Warn("Skipping env var due to resolution failure.", "key", key)
-		return "", false
+	resolved := value
+	if shell.NeedsExpansion(value) {
+		var err error
+		resolved, err = resolver.ResolveValue(value)
+		if err != nil {
+			slog.Warn("Skipping env var due to resolution failure.", "key", key)
+			return "", false
+		}
 	}
 	if key == "" || strings.ContainsAny(key, "=\x00") || strings.IndexByte(resolved, 0) >= 0 {
 		slog.Warn("Skipping invalid env var", "key", key)

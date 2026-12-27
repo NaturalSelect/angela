@@ -1273,14 +1273,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case chat.ImageReadyMsg:
 		m.chat.SetImageReady(msg.ItemID, msg.Key)
-	case dialog.ActionMCPAuthStarted:
-		cmds = append(cmds, m.authenticateMCP(msg.Ctx, msg.Name))
-	case dialog.ActionMCPAuthComplete, dialog.ActionMCPAuthErrored:
-		if m.dialog.HasDialogs() {
-			if cmd := m.handleDialogMsg(msg); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-		}
+	case *dialog.ActionMCPAuthStarted:
+		cmds = append(cmds, m.authenticateMCP(msg))
 	default:
 		if m.dialog.HasDialogs() {
 			if cmd := m.handleDialogMsg(msg); cmd != nil {

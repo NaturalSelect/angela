@@ -401,7 +401,7 @@ func TestWriteToolPlans(t *testing.T) {
 func TestPreviewOfDynamicMCP(t *testing.T) {
 	t.Parallel()
 
-	tool := &Tool{mcpName: "srv", tool: &mcp.Tool{Name: "do-thing"}}
+	tool := &Tool{source: mcp.ToolSource{Name: "srv"}, tool: &mcp.Tool{Name: "do-thing"}}
 	preview := PreviewOfTool(tool, tool.Name(), `{"a":1}`, "/work")
 	require.Contains(t, preview.Description, "srv/do-thing")
 	require.Equal(t, `{"a":1}`, preview.Params)
@@ -425,7 +425,7 @@ func TestMCPIdentityComesFromTheTool(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			tool := &Tool{mcpName: tc.server, tool: &mcp.Tool{Name: tc.mcpTool}}
+			tool := &Tool{source: mcp.ToolSource{Name: tc.server}, tool: &mcp.Tool{Name: tc.mcpTool}}
 
 			access, ok := AccessOfTool(tool, tool.Name(), `{}`, "/work")
 			require.True(t, ok)

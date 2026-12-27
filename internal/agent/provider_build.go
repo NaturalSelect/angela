@@ -14,6 +14,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
@@ -121,11 +122,70 @@ func effectiveReasoningEffort(model Model) string {
 	return ""
 }
 
+var errModelDestinationChanged = errors.New("model destination changed during the turn")
+
+type modelDestination struct {
+	provider, model, baseURL string
+	typ                      catwalk.Type
+	project, location        string
+}
+
+// NOTE: Cloud SDKs can override an otherwise implicit endpoint.
+type sdkEndpoints struct{ bedrock, vertex, gemini, images string }
+
+func currentSDKEndpoints() sdkEndpoints {
+	return sdkEndpoints{
+		bedrock: os.Getenv("ANTHROPIC_BEDROCK_BASE_URL"),
+		vertex:  os.Getenv("GOOGLE_VERTEX_BASE_URL"),
+		gemini:  os.Getenv("GOOGLE_GEMINI_BASE_URL"),
+		images:  cmp.Or(os.Getenv("OPENAI_BASE_URL"), openai.DefaultURL),
+	}
+}
+
+func (e sdkEndpoints) destination(p config.ProviderConfig, model, baseURL string) modelDestination {
+	if baseURL == "" {
+		switch p.Type {
+		case catwalk.TypeBedrock:
+			baseURL = e.bedrock
+		case catwalk.TypeVertexAI:
+			if !isVertexClaude(model) {
+				baseURL = e.vertex
+			}
+		case catwalk.TypeGoogle:
+			baseURL = e.gemini
+		}
+	}
+	return modelDestination{
+		provider: p.ID, model: model, typ: p.Type,
+		baseURL: config.NormalizeBaseURL(baseURL, p.Type),
+		project: p.ExtraParams["project"], location: p.ExtraParams["location"],
+	}
+}
+
+// NOTE: Compare the resolved endpoint, not a template read after reload.
+type modelBinding struct {
+	once        sync.Once
+	destination modelDestination
+	masking     bool
+}
+
+func (b *modelBinding) bind(dest modelDestination, masking bool) (bool, error) {
+	b.once.Do(func() {
+		b.destination = dest
+		b.masking = masking
+	})
+	if b.destination != dest {
+		return false, errModelDestinationChanged
+	}
+	return b.masking, nil
+}
+
 // NOTE: Freeze masking for a turn, even across credential refreshes.
 type modelFactory struct {
 	cfg       *config.ConfigStore
 	snapshot  *config.Config
-	refresh   *apiKeyRefresh
+	binding   *modelBinding
+	endpoints sdkEndpoints
 	providers *providerCache
 	policy    config.DataMaskingPolicy
 	maskings  datamasking.Store
@@ -134,8 +194,12 @@ type modelFactory struct {
 // models returns a factory over the coordinator's config. It is built per
 // call rather than embedded so cfg keeps a single source of truth.
 func (c *coordinator) models() modelFactory {
+	endpoints := currentSDKEndpoints()
 	snapshot, policy := c.cfg.ModelSnapshot()
-	return modelFactory{cfg: c.cfg, snapshot: snapshot, providers: &c.providers, policy: policy, maskings: c.maskings}
+	return modelFactory{
+		cfg: c.cfg, snapshot: snapshot, providers: &c.providers, policy: policy,
+		maskings: c.maskings, binding: new(modelBinding), endpoints: endpoints,
+	}
 }
 
 // selectedModelDisplayName mirrors modelDisplayName for a model that
@@ -150,14 +214,11 @@ func (f modelFactory) selectedModelDisplayName(sel config.SelectedModel) string 
 
 func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent, isSubAgent bool) (Model, error) {
 	if retry, ok := ctx.Value(apiKeyRetryContext{}).(*apiKeyRetry); ok && retry.refresh != nil {
-		f.refresh = retry.refresh
-		f.snapshot = f.refresh.snapshot
-		return f.buildModelFromSnapshot(ctx, active, isSubAgent)
+		return f.buildModelFromSnapshot(ctx, active, isSubAgent, retry.refresh)
 	}
 	// NOTE: Rebuilds keep the turn's masking policy, not its credentials.
 	for range 2 {
-		f.snapshot = f.cfg.Config()
-		model, err := f.buildModelFromSnapshot(ctx, active, isSubAgent)
+		model, err := f.buildModelFromSnapshot(ctx, active, isSubAgent, nil)
 		if !errors.Is(err, errProviderChanged) {
 			return model, err
 		}
@@ -165,14 +226,20 @@ func (f modelFactory) buildModel(ctx context.Context, active config.ActiveAgent,
 	return Model{}, errProviderChanged
 }
 
-func (f modelFactory) buildModelFromSnapshot(ctx context.Context, active config.ActiveAgent, isSubAgent bool) (Model, error) {
+func (f modelFactory) buildModelFromSnapshot(ctx context.Context, active config.ActiveAgent, isSubAgent bool, refresh *apiKeyRefresh) (Model, error) {
 	agent := active.Agent
 	modelCfg := active.Model
 	if modelCfg.Provider == "" || modelCfg.Model == "" {
 		return Model{}, errModelNotSelected
 	}
 
-	providerCfg, ok := f.snapshot.Providers.Get(modelCfg.Provider)
+	original, _ := f.snapshot.Providers.Get(modelCfg.Provider)
+	current, policy := f.cfg.ModelSnapshot()
+	if refresh != nil && current.Providers != refresh.snapshot.Providers {
+		return Model{}, errProviderChanged
+	}
+	f.snapshot = current
+	providerCfg, ok := current.Providers.Get(modelCfg.Provider)
 	if !ok || providerCfg.Disable {
 		return Model{}, errModelProviderNotConfigured
 	}
@@ -204,7 +271,18 @@ func (f modelFactory) buildModelFromSnapshot(ctx context.Context, active config.
 		return Model{}, err
 	}
 
-	provider, err := f.buildProvider(providerCfg, resolvedCatwalk, think, isSubAgent)
+	in, err := f.providerInputs(providerCfg, resolvedCatwalk, think, isSubAgent, refresh)
+	if err != nil {
+		return Model{}, err
+	}
+	// NOTE: A reload before first use can only tighten masking.
+	dest := currentSDKEndpoints().destination(providerCfg, modelCfg.Model, in.BaseURL)
+	changed := dest != f.endpoints.destination(original, modelCfg.Model, original.BaseURL)
+	in.DataMasking, err = f.binding.bind(dest, in.DataMasking || changed && policy.EnabledFor(modelCfg))
+	if err != nil {
+		return Model{}, err
+	}
+	provider, err := f.providerFromInputs(in)
 	if err != nil {
 		return Model{}, err
 	}
@@ -219,12 +297,15 @@ func (f modelFactory) buildModelFromSnapshot(ctx context.Context, active config.
 		return Model{}, err
 	}
 
-	masking := f.policy.EnabledFor(modelCfg)
-	if masking {
+	// NOTE: The SDK reads implicit endpoints during model construction.
+	if in.BaseURL == "" && providerKeyResolver(f.cfg, current, providerCfg.ID) == nil {
+		return Model{}, errProviderChanged
+	}
+	if in.DataMasking {
 		languageModel = maskingLanguageModel{LanguageModel: languageModel, store: f.maskings}
 	}
 	resolved := Model{
-		dataMasking: masking,
+		dataMasking: in.DataMasking,
 		Model:       languageModel,
 		CatwalkCfg:  resolvedCatwalk,
 		ModelCfg:    modelCfg,
@@ -256,14 +337,13 @@ func (f modelFactory) providerHTTPClient() *http.Client {
 	return client
 }
 
-// NOTE: Remove SDK placeholders before logging or sending the request.
-// Gemini overwrites even an explicit X-Goog-Api-Key with its dummy key.
-type keylessTransport struct {
+// NOTE: Replace SDK defaults before logging or sending the request.
+type explicitAuthTransport struct {
 	base http.RoundTripper
 	auth http.Header
 }
 
-func (t keylessTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (t explicitAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context())
 	for _, name := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key"} {
 		req.Header.Del(name)
@@ -274,12 +354,15 @@ func (t keylessTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(req)
 }
 
-func keepExplicitAuth(client *http.Client, headers map[string]string) {
+func keepExplicitAuth(client *http.Client, headers map[string]string, bearer string) {
 	auth := http.Header{}
 	for _, name := range slices.Sorted(maps.Keys(headers)) {
 		auth.Set(name, headers[name])
 	}
-	client.Transport = keylessTransport{base: cmp.Or(client.Transport, http.DefaultTransport), auth: auth}
+	if bearer != "" {
+		auth.Set("Authorization", "Bearer "+bearer)
+	}
+	client.Transport = explicitAuthTransport{base: cmp.Or(client.Transport, http.DefaultTransport), auth: auth}
 }
 
 func (f modelFactory) buildAnthropicProvider(in providerBuildInputs) (fantasy.Provider, error) {
@@ -295,7 +378,7 @@ func (f modelFactory) buildAnthropicProvider(in providerBuildInputs) (fantasy.Pr
 			// NOTE: Only a caller auth header disables both
 			// Fantasy and SDK environment credentials.
 			opts = append(opts, anthropic.WithHeaders(map[string]string{"X-Api-Key": ""}))
-			keepExplicitAuth(client, headers)
+			keepExplicitAuth(client, headers, "")
 		}
 	case strings.HasPrefix(apiKey, "Bearer "):
 		bearer = apiKey
@@ -499,8 +582,8 @@ func (f modelFactory) buildAzureProvider(baseURL, apiKey string, headers map[str
 }
 
 func (f modelFactory) buildBedrockProvider(baseURL, apiKey string, headers map[string]string, providerID string) (fantasy.Provider, error) {
-	var opts []bedrock.Option
-	opts = append(opts, bedrock.WithHTTPClient(f.providerHTTPClient()))
+	client := f.providerHTTPClient()
+	opts := []bedrock.Option{bedrock.WithHTTPClient(client)}
 	if baseURL != "" {
 		opts = append(opts, bedrock.WithBaseURL(baseURL))
 	}
@@ -510,6 +593,8 @@ func (f modelFactory) buildBedrockProvider(baseURL, apiKey string, headers map[s
 
 	switch {
 	case apiKey != "":
+		// NOTE: The SDK prefers the ambient token to this key.
+		keepExplicitAuth(client, headers, apiKey)
 		opts = append(opts, bedrock.WithAPIKey(apiKey))
 	case os.Getenv("AWS_BEARER_TOKEN_BEDROCK") != "":
 		opts = append(opts, bedrock.WithAPIKey(os.Getenv("AWS_BEARER_TOKEN_BEDROCK")))
@@ -535,7 +620,7 @@ func (f modelFactory) buildGoogleProvider(in providerBuildInputs) (fantasy.Provi
 	client := f.providerHTTPClient()
 	if in.LocalEndpoint && in.APIKey == "" {
 		opts = append(opts, google.WithSkipAuth(true))
-		keepExplicitAuth(client, in.Headers)
+		keepExplicitAuth(client, in.Headers, "")
 	}
 	opts = append(opts, google.WithHTTPClient(client))
 	if len(in.Headers) > 0 {
@@ -550,8 +635,12 @@ func (f modelFactory) buildGoogleProvider(in providerBuildInputs) (fantasy.Provi
 	return google.New(opts...)
 }
 
+func isVertexClaude(modelID string) bool {
+	return strings.Contains(modelID, "anthropic") || strings.Contains(modelID, "claude")
+}
+
 func (f modelFactory) buildGoogleVertexProvider(in providerBuildInputs) (fantasy.Provider, error) {
-	claude := strings.Contains(in.ModelID, "anthropic") || strings.Contains(in.ModelID, "claude")
+	claude := isVertexClaude(in.ModelID)
 	if claude && in.BaseURL != "" {
 		return nil, fmt.Errorf("cannot use a custom Vertex AI base_url for %s", in.ModelID)
 	}
@@ -616,10 +705,10 @@ func resolveProvider(store *config.ConfigStore, snapshot *config.Config, provide
 	return baseURL, key, nil
 }
 
-func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model config.ProviderModel, think bool, isSubAgent bool) (fantasy.Provider, error) {
-	baseURL, apiKey, err := resolveProvider(f.cfg, f.snapshot, providerCfg, f.refresh)
+func (f modelFactory) providerInputs(providerCfg config.ProviderConfig, model config.ProviderModel, think, isSubAgent bool, refresh *apiKeyRefresh) (providerBuildInputs, error) {
+	baseURL, apiKey, err := resolveProvider(f.cfg, f.snapshot, providerCfg, refresh)
 	if err != nil {
-		return nil, err
+		return providerBuildInputs{}, err
 	}
 	headers := maps.Clone(providerCfg.ExtraHeaders)
 	if headers == nil {
@@ -652,7 +741,10 @@ func (f modelFactory) buildProvider(providerCfg config.ProviderConfig, model con
 	}
 	providerCfg.Models = nil
 	in.ProviderCfg = providerCfg
+	return in, nil
+}
 
+func (f modelFactory) providerFromInputs(in providerBuildInputs) (fantasy.Provider, error) {
 	if in.Continuation == "" || f.providers == nil {
 		return f.buildResolvedProvider(in)
 	}
@@ -726,14 +818,14 @@ func (f modelFactory) buildResolvedProvider(in providerBuildInputs) (fantasy.Pro
 	case azure.Name:
 		return f.buildAzureProvider(baseURL, apiKey, headers, providerCfg.ExtraParams)
 	case bedrock.Name:
-		if baseURL != "" && providerCfg.APIKey != "" && apiKey == "" {
+		if apiKey == "" && (in.LocalEndpoint || providerCfg.APIKey != "") {
 			return nil, fmt.Errorf("cannot resolve the Bedrock API key for %s", providerCfg.ID)
 		}
 		return f.buildBedrockProvider(baseURL, apiKey, headers, providerCfg.ID)
 	case google.Name:
 		// NOTE: Fantasy sends these to an Anthropic client that
 		// ignores the configured Gemini destination and headers.
-		if in.LocalEndpoint && (strings.Contains(in.ModelID, "anthropic") || strings.Contains(in.ModelID, "claude")) {
+		if isVertexClaude(in.ModelID) {
 			return nil, fmt.Errorf("cannot use a Gemini provider for %s; use Vertex AI", in.ModelID)
 		}
 		return f.buildGoogleProvider(in)

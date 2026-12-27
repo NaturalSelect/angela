@@ -316,6 +316,7 @@ type ClientInfo struct {
 
 	// NOTE: These follow Config and PendingConfig through state changes.
 	inputs, pendingInputs *connectionInputs
+	authGeneration        uint64
 }
 
 // SubscribeEvents returns a channel for MCP events.
@@ -407,6 +408,19 @@ func (clients *ClientSet) Initialize(ctx context.Context, cfg *config.ConfigStor
 		}
 	}
 	wg.Wait()
+	// NOTE: Reinitialize can win admission before or during this pass.
+	// Successful attempts publish tools before leaving the map.
+	for name, m := range current {
+		if m.Disabled || (actions[name] != reinitStart && running[name].State != StateStarting) {
+			continue
+		}
+		if done := clients.attemptDone(name); done != nil {
+			select {
+			case <-done:
+			case <-ctx.Done():
+			}
+		}
+	}
 	clients.initOnce.Do(func() { close(clients.initDone) })
 	// Non-interactive runs wait for this to finish before sending a prompt, so
 	// the total is the floor on their startup latency. Interactive runs do not
@@ -453,11 +467,17 @@ func (clients *ClientSet) InitializeSingle(ctx context.Context, name string, cfg
 	return clients.initClient(ctx, cfg, name, m, attempt.gen, attempt.resolver)
 }
 
-// AuthenticateMCP initiates the OAuth flow for an MCP server that is in
-// StateNeedsAuth. It creates the OAuth handler (which starts a local
-// callback server), connects to the server (which triggers the browser
-// auth flow on 401), and transitions to StateConnected on success.
+// NOTE: An explicit sign-in need not originate from a pending prompt.
 func (clients *ClientSet) AuthenticateMCP(ctx context.Context, cfg *config.ConfigStore, name string) error {
+	return clients.authenticateMCP(ctx, cfg, name, attemptGuard{generation: clients.currentGen(name), auth: true})
+}
+
+// NOTE: A dialog may approve only the server generation it displayed.
+func (clients *ClientSet) AuthenticatePendingMCP(ctx context.Context, cfg *config.ConfigStore, server PendingAuthServer) error {
+	return clients.authenticateMCP(ctx, cfg, server.Name, attemptGuard{generation: server.Generation, auth: true, requirePending: true})
+}
+
+func (clients *ClientSet) authenticateMCP(ctx context.Context, cfg *config.ConfigStore, name string, guard attemptGuard) error {
 	m, exists := cfg.Config().MCP[name]
 	if !exists {
 		return fmt.Errorf("mcp '%s' not found in configuration", name)
@@ -467,7 +487,7 @@ func (clients *ClientSet) AuthenticateMCP(ctx context.Context, cfg *config.Confi
 		return fmt.Errorf("mcp '%s' does not use OAuth authentication", name)
 	}
 
-	ctx, attempt, err := clients.beginAttempt(ctx, cfg, name, m, nil)
+	ctx, attempt, err := clients.beginAttempt(ctx, cfg, name, m, &guard)
 	if err != nil {
 		return err
 	}
@@ -477,8 +497,17 @@ func (clients *ClientSet) AuthenticateMCP(ctx context.Context, cfg *config.Confi
 
 // PendingAuthServer describes an MCP server awaiting OAuth.
 type PendingAuthServer struct {
-	Name string
-	URL  string
+	Name       string
+	URL        string
+	Generation uint64
+}
+
+// NOTE: A challenge can come from startup or a previously live session.
+func (info ClientInfo) authConfig() (config.MCPConfig, *connectionInputs) {
+	if info.PendingConfig != nil {
+		return *info.PendingConfig, info.pendingInputs
+	}
+	return info.Config, info.inputs
 }
 
 // MCPAuthURL returns the current OAuth authorization URL for the named
@@ -494,14 +523,16 @@ func (clients *ClientSet) MCPAuthURL(name string) string {
 // PendingAuthMCPs returns MCP servers in StateNeedsAuth with their URLs.
 func (clients *ClientSet) PendingAuthMCPs(cfg *config.ConfigStore) []PendingAuthServer {
 	var pending []PendingAuthServer
+	servers := cfg.Config().MCP
 	for name, info := range clients.states.Seq2() {
-		if info.State == StateNeedsAuth {
-			url := ""
-			if m, ok := cfg.Config().MCP[name]; ok {
-				url = m.URL
-			}
-			pending = append(pending, PendingAuthServer{Name: name, URL: url})
+		m, ok := servers[name]
+		if info.State != StateNeedsAuth || !ok || m.Disabled {
+			continue
 		}
+		if original, _ := info.authConfig(); original.Type != "" && !ConfigEqual(original, m) {
+			continue
+		}
+		pending = append(pending, PendingAuthServer{Name: name, URL: m.URL, Generation: info.authGeneration})
 	}
 	slices.SortFunc(pending, func(a, b PendingAuthServer) int {
 		return strings.Compare(a.Name, b.Name)
@@ -519,6 +550,7 @@ func (clients *ClientSet) PendingAuthMCPs(cfg *config.ConfigStore) []PendingAuth
 // returned cancel function aborts the flow without waiting; use it when the
 // caller's context is cancelled.
 func (clients *ClientSet) BeginAuth(cfg *config.ConfigStore, name string) (finish func(ctx context.Context) error, cancel context.CancelFunc, err error) {
+	guard := &attemptGuard{generation: clients.currentGen(name), auth: true}
 	m, exists := cfg.Config().MCP[name]
 	if !exists {
 		return nil, nil, fmt.Errorf("mcp '%s' not found in configuration", name)
@@ -532,7 +564,7 @@ func (clients *ClientSet) BeginAuth(cfg *config.ConfigStore, name string) (finis
 		return nil, nil, fmt.Errorf("mcp '%s' already has an authentication in progress", name)
 	}
 
-	flowCtx, attempt, err := clients.beginAttempt(context.Background(), cfg, name, m, nil)
+	flowCtx, attempt, err := clients.beginAttempt(context.Background(), cfg, name, m, guard)
 	if err != nil {
 		lock.Unlock()
 		return nil, nil, err
@@ -713,7 +745,7 @@ func (clients *ClientSet) connectOnce(ctx context.Context, cfg *config.ConfigSto
 			session.oauthHandler.EndInteractive()
 			session.cfg = cfg
 		}
-		counts := Counts{Tools: clients.updateTools(cfg, name, toolList), Prompts: len(prompts)}
+		counts := Counts{Tools: clients.updateTools(m, name, toolList), Prompts: len(prompts)}
 		clients.updatePrompts(name, prompts)
 		counts.Resources = clients.updateResources(name, resources)
 		displaced, _ = clients.sessions.Get(name)
@@ -861,12 +893,13 @@ func (clients *ClientSet) nextGenLocked(name string) uint64 {
 	return gen
 }
 
-// NOTE: Explicit restarts and interactive sign-ins have no guard. A
-// background decision owns only the generation it observed, including
-// generation zero. A renewal also needs the session whose ping failed.
+// NOTE: Only explicit restarts can override a disabled server. A renewal
+// also needs the session whose ping failed.
 type attemptGuard struct {
-	generation uint64
-	renew      *ClientSession
+	generation     uint64
+	renew          *ClientSession
+	auth           bool
+	requirePending bool
 }
 
 // NOTE: Check the config while claiming ownership so a completed removal
@@ -906,7 +939,19 @@ func (clients *ClientSet) beginAttempt(ctx context.Context, cfg *config.ConfigSt
 		return nil, nil, context.Canceled
 	}
 	current, _ := clients.sessions.Get(name)
-	info, _ := clients.states.Get(name)
+	info, exists := clients.states.Get(name)
+	if guard != nil && guard.auth {
+		if m.Disabled || (exists && info.State == StateDisabled) {
+			return nil, nil, fmt.Errorf("mcp '%s' is disabled", name)
+		}
+		if guard.requirePending {
+			original, inputs := info.authConfig()
+			if info.State != StateNeedsAuth || info.authGeneration != guard.generation ||
+				!ConfigEqual(original, m) || !inputs.same(resolver.inputs) {
+				return nil, nil, context.Canceled
+			}
+		}
+	}
 	changed := info.Config.Type != "" && (!ConfigEqual(info.Config, m) || !info.inputs.same(resolver.inputs))
 	if guard != nil && guard.renew != nil && (changed || current != guard.renew) {
 		return nil, nil, context.Canceled
@@ -1214,6 +1259,9 @@ func (clients *ClientSet) transition(name string, state State, err error, client
 		info.PendingConfig = nil
 		info.inputs, info.pendingInputs = nil, nil
 	case StateError, StateNeedsAuth:
+		if state == StateNeedsAuth {
+			info.authGeneration = clients.currentGen(name)
+		}
 		retire = clients.detachLocked(name)
 	}
 	clients.states.Set(name, info)
@@ -1310,6 +1358,10 @@ func (clients *ClientSet) createSession(ctx context.Context, cfg *config.ConfigS
 		}
 	}
 
+	if cmd, ok := transport.(*mcp.CommandTransport); ok {
+		transport = &stdioTransport{CommandTransport: cmd}
+	}
+
 	// Wrap the transport so channel notifications can be intercepted. The
 	// gate starts undecided: notifications that arrive during capability
 	// negotiation are buffered. After Connect resolves, the gate is opened
@@ -1317,8 +1369,7 @@ func (clients *ClientSet) createSession(ctx context.Context, cfg *config.ConfigS
 	// capability AND was opted in via --channels; otherwise it is closed
 	// (buffer discarded). This prevents early notifications from being lost.
 	channelGate := newChannelGate()
-	started := transport
-	transport = &channelTransport{inner: transport, name: name, gate: channelGate, publish: clients.publishChannelMessage}
+	wrapped := &channelTransport{inner: transport, name: name, gate: channelGate, publish: clients.publishChannelMessage}
 
 	client := mcp.NewClient(
 		&mcp.Implementation{
@@ -1356,23 +1407,14 @@ func (clients *ClientSet) createSession(ctx context.Context, cfg *config.ConfigS
 		},
 	)
 
-	session, err := client.Connect(mcpCtx, transport, nil)
+	session, err := client.Connect(mcpCtx, wrapped, nil)
 	stoppedTimer := cancelTimer.Stop()
-	if err == nil && stopCaller != nil {
-		// NOTE: Neither callback may cancel an established session.
-		if !stopCaller() || ctx.Err() != nil {
-			err = ctx.Err()
-		} else if !stoppedTimer {
-			err = context.DeadlineExceeded
-		}
-		if err != nil {
-			cancel()
-			_ = session.Close()
-		}
+	if err == nil {
+		err = finishConnect(ctx, session, cancel, stopCaller, stoppedTimer)
 	}
 	if err != nil {
-		err = maybeStdioErr(err, transport, stdioCheckDefaultTimeout)
-		err = maybeContainerErr(err, started)
+		err = maybeStdioErr(err, transport)
+		err = maybeContainerErr(err, transport)
 		err = clients.connectionError(name, gen, oauthHandler, err)
 		if oauthHandler != nil {
 			oauthHandler.Close()
@@ -1407,23 +1449,44 @@ func (clients *ClientSet) createSession(ctx context.Context, cfg *config.ConfigS
 	}, nil
 }
 
-// maybeStdioErr if a stdio mcp prints an error in non-json format, it'll fail
-// to parse, and the cli will then close it, causing the EOF error.
-// so, if we got an EOF err, and the transport is STDIO, we try to exec it
-// again with a timeout and collect the output so we can add details to the
-// error.
-// this happens particularly when starting things with npx, e.g. if node can't
-// be found or some other error like that.
-func maybeStdioErr(err error, transport mcp.Transport, timeout time.Duration) error {
-	if !errors.Is(err, io.EOF) {
+// NOTE: A timer can win before its callback cancels the session context.
+// Only OAuth has a caller callback, but all transports have a timer.
+func finishConnect(ctx context.Context, session *mcp.ClientSession, cancel context.CancelFunc, stopCaller func() bool, stoppedTimer bool) error {
+	if stopCaller != nil {
+		stopCaller()
+	}
+	err := ctx.Err()
+	if err == nil && !stoppedTimer {
+		err = context.DeadlineExceeded
+	}
+	if err != nil {
+		cancel()
+		_ = session.Close()
+	}
+	return err
+}
+
+// NOTE: The SDK discards the close error when the handshake fails. Its
+// command connection caches the original Wait result across Close calls.
+type stdioTransport struct {
+	*mcp.CommandTransport
+	conn mcp.Connection
+}
+
+func (t *stdioTransport) Connect(ctx context.Context) (mcp.Connection, error) {
+	conn, err := t.CommandTransport.Connect(ctx)
+	t.conn = conn
+	return conn, err
+}
+
+func maybeStdioErr(err error, transport mcp.Transport) error {
+	if !errors.Is(err, io.EOF) && !errors.Is(err, mcp.ErrConnectionClosed) {
 		return err
 	}
-	ct, ok := transport.(*mcp.CommandTransport)
-	if !ok {
-		return err
-	}
-	if err2 := stdioCheck(ct.Command, timeout); err2 != nil {
-		err = errors.Join(err, err2)
+	if t, ok := transport.(*stdioTransport); ok && t.conn != nil {
+		if exit, ok := errors.AsType[*exec.ExitError](t.conn.Close()); ok {
+			return errors.Join(err, exit)
+		}
 	}
 	return err
 }
@@ -1536,42 +1599,51 @@ func (clients *ClientSet) createHTTPTransport(ctx context.Context, cfg mcpHTTPCo
 		return nil, nil, fmt.Errorf("mcp %s config requires a non-empty 'url' field", m.Type)
 	}
 
-	client := &http.Client{}
+	var headers map[string]string
 	if !m.OAuth || m.Type == config.MCPSSE {
 		if m.OAuth {
 			// NOTE: Static headers run after the OAuth transport.
 			m.Headers = maps.Clone(m.Headers)
 			maps.DeleteFunc(m.Headers, func(k, _ string) bool { return strings.EqualFold(k, "Authorization") })
 		}
-		headers, err := m.ResolvedHeaders(mcpFieldResolver(cfg, resolver, name, "headers"))
+		headers, err = m.ResolvedHeaders(mcpFieldResolver(cfg, resolver, name, "headers"))
 		if err != nil {
 			if m.OAuth {
 				return nil, nil, errors.New("failed to resolve MCP OAuth headers")
 			}
 			return nil, nil, err
 		}
-		client.Transport = &headerRoundTripper{headers: headers}
+	}
+
+	// NOTE: Any configured header can carry credentials. Check the origin
+	// on every request, including SDK-generated SSE endpoint POSTs.
+	rt := &headerRoundTripper{headers: headers}
+	client := &http.Client{Transport: rt}
+	u, err := url.Parse(endpoint)
+	if m.OAuth || len(headers) > 0 || (u != nil && u.User != nil) {
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			if m.OAuth {
+				return nil, nil, errors.New("invalid MCP OAuth server URL")
+			}
+			return nil, nil, errors.New("invalid MCP server URL")
+		}
+		rt.origin = u
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 || !sameOrigin(u, req.URL) {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		}
 	}
 
 	var handler *mcpoauth.Handler
 	if m.OAuth {
-		u, err := url.Parse(endpoint)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			return nil, nil, errors.New("invalid MCP OAuth server URL")
-		}
 		handler, err = newOAuthHandler(ctx, cfg, name, m, endpoint, resolver)
 		if err != nil {
 			return nil, nil, err
 		}
-		// NOTE: Neither SSE endpoints nor redirects may change origin.
 		if m.Type == config.MCPSSE {
-			client.Transport = newOAuthRoundTripper(handler, client.Transport, u)
-		}
-		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 || req.URL.Scheme != u.Scheme || req.URL.Host != u.Host {
-				return http.ErrUseLastResponse
-			}
-			return nil
+			client.Transport = newOAuthRoundTripper(handler, rt, u)
 		}
 	}
 	if m.Type == config.MCPSSE {
@@ -1646,13 +1718,27 @@ func newOAuthHandler(ctx context.Context, cfg mcpHTTPConfig, name string, m conf
 	return mcpoauth.NewHandler(ctx, name, binding.ServerURL, saved, client, persistence, interactive, binding.CallbackPort)
 }
 
+func sameOrigin(origin, target *url.URL) bool {
+	return origin != nil && origin.Scheme == target.Scheme && origin.Host == target.Host
+}
+
 type headerRoundTripper struct {
+	origin  *url.URL
 	headers map[string]string
 }
 
 func (rt headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	for k, v := range rt.headers {
-		req.Header.Set(k, v)
+	if (rt.origin != nil || len(rt.headers) > 0) && !sameOrigin(rt.origin, req.URL) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, errors.New("MCP endpoint origin changed")
+	}
+	if len(rt.headers) > 0 {
+		req = req.Clone(req.Context())
+		for k, v := range rt.headers {
+			req.Header.Set(k, v)
+		}
 	}
 	return http.DefaultTransport.RoundTrip(req)
 }
@@ -1672,9 +1758,13 @@ func newOAuthRoundTripper(handler auth.OAuthHandler, base http.RoundTripper, ori
 }
 
 func (rt *oauthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if rt.origin != nil && (req.URL.Scheme != rt.origin.Scheme || req.URL.Host != rt.origin.Host) {
+	if rt.origin != nil && !sameOrigin(rt.origin, req.URL) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
 		return nil, errors.New("MCP OAuth endpoint origin changed")
 	}
+	req = req.Clone(req.Context())
 	resp, err := rt.doRequestWithToken(req)
 	if err != nil {
 		return nil, err
@@ -1747,25 +1837,4 @@ func isOAuthInitErr(err error) bool {
 		return false
 	}
 	return errors.Is(err, mcpoauth.ErrInteractiveAuthRequired) || mcpoauth.RejectedGrant(err) != nil
-}
-
-// stdioCheckDefaultTimeout bounds how long stdioCheck waits for the
-// recheck to exit in production use.
-const stdioCheckDefaultTimeout = 5 * time.Second
-
-// stdioCheck runs the recheck with an explicit timeout. Production code
-// always passes stdioCheckDefaultTimeout; tests pass a more generous
-// budget so process spawn time on slow or heavily loaded CI runners
-// doesn't trip the "treat a timed-out recheck as no additional info"
-// branch below and make the assertions flaky.
-func stdioCheck(old *exec.Cmd, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, old.Path, old.Args...)
-	cmd.Env = old.Env
-	out, err := cmd.CombinedOutput()
-	if err == nil || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return nil
-	}
-	return fmt.Errorf("%w: %s", err, string(out))
 }

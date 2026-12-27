@@ -24,10 +24,16 @@ type osEnv struct{}
 
 // Get implements Env.
 func (o *osEnv) Get(key string) string {
+	value, _ := Lookup(key)
+	return value
+}
+
+// NOTE: Lookup preserves empty overrides and distinguishes unset variables.
+func Lookup(key string) (string, bool) {
 	if v, ok := os.LookupEnv(angelaPrefix + key); ok {
-		return v
+		return v, true
 	}
-	return os.Getenv(key)
+	return os.LookupEnv(key)
 }
 
 func (o *osEnv) Env() []string {

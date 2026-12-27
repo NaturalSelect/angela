@@ -19,10 +19,10 @@ import (
 // GetMCPTools gets all the currently available MCP tools.
 func GetMCPTools(cfg *config.ConfigStore, wd string, clients *mcp.ClientSet) []*Tool {
 	var result []*Tool
-	for mcpName, tools := range clients.Tools() {
+	for source, tools := range clients.Tools() {
 		for _, tool := range tools {
 			result = append(result, &Tool{
-				mcpName:    mcpName,
+				source:     source,
 				tool:       tool,
 				workingDir: wd,
 				cfg:        cfg,
@@ -35,7 +35,7 @@ func GetMCPTools(cfg *config.ConfigStore, wd string, clients *mcp.ClientSet) []*
 
 // Tool is a tool from a MCP.
 type Tool struct {
-	mcpName         string
+	source          mcp.ToolSource
 	tool            *mcp.Tool
 	cfg             *config.ConfigStore
 	clients         *mcp.ClientSet
@@ -52,11 +52,11 @@ func (m *Tool) ProviderOptions() fantasy.ProviderOptions {
 }
 
 func (m *Tool) Name() string {
-	return toolnames.MCPPrefix + m.mcpName + "_" + m.tool.Name
+	return toolnames.MCPPrefix + m.source.Name + "_" + m.tool.Name
 }
 
 func (m *Tool) MCP() string {
-	return m.mcpName
+	return m.source.Name
 }
 
 func (m *Tool) MCPToolName() string {
@@ -98,7 +98,7 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 		return fantasy.NewTextErrorResponse("session ID is required for creating a new file"), nil
 	}
 
-	result, err := m.clients.RunTool(ctx, m.cfg, m.mcpName, m.tool.Name, params.Input)
+	result, err := m.clients.RunAdvertisedTool(ctx, m.cfg, m.source, m.tool.Name, params.Input)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
@@ -122,7 +122,7 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 		response.Content = result.Content
 		dataDirectory := m.cfg.Config().Options.DataDirectory
 		if savedPath, err := saveMCPMedia(dataDirectory, result.Data, result.MediaType); err != nil {
-			slog.Warn("Failed to save MCP media", "mcp", m.mcpName, "tool", m.tool.Name, "error", err)
+			slog.Warn("Failed to save MCP media", "mcp", m.source.Name, "tool", m.tool.Name, "error", err)
 		} else {
 			response.Content = mediaSavedNote(result.Content, savedPath)
 		}

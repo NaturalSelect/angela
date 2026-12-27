@@ -82,7 +82,15 @@ Header maps merge by exact header name. If any project header remains, Angela
 uses environment-only expansion for the entire map. Adding a workspace header
 cannot enable commands in the other entries. A `null` value keeps an inherited
 header. Use an empty string to remove it. A project or workspace `base_url`
-cannot receive a provider's inherited global headers.
+cannot receive a provider's inherited global headers. Discovery resolves the
+API key independently of headers, just like inference.
+
+Only the startup environment, system config and global config can set the
+Bedrock and Vertex AI SDK endpoints through `ANTHROPIC_BEDROCK_BASE_URL`
+and `GOOGLE_VERTEX_BASE_URL`. The same restriction applies to
+`VERTEXAI_LOCATION`, `VERTEXAI_PROJECT` and their `ANGELA_` overrides,
+since Vertex uses them to build the request URL. References in these
+settings also use only trusted environment values.
 
 Only the system and global configs can set [Web fetch](#web-fetch) options,
 [Web search](#web-search) base URLs and the [Funnel auth key](#funnel-authentication)

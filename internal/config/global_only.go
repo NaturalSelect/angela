@@ -33,8 +33,18 @@ func isFunnelEnv(name string) bool {
 	return slices.ContainsFunc(funnelEnvKeys, func(key string) bool { return strings.EqualFold(key, name) })
 }
 
+// NOTE: Vertex also builds its host and path from location and project.
+func isCloudEndpointEnv(name string) bool {
+	switch strings.ToUpper(name) {
+	case "ANTHROPIC_BEDROCK_BASE_URL", "GOOGLE_VERTEX_BASE_URL",
+		"VERTEXAI_LOCATION", "VERTEXAI_PROJECT", "ANGELA_VERTEXAI_LOCATION", "ANGELA_VERTEXAI_PROJECT":
+		return true
+	}
+	return false
+}
+
 func isGlobalOnlyEnv(name string) bool {
-	return isFunnelEnv(name) || slices.ContainsFunc(globalOnlyEnvKeys, func(key string) bool { return strings.EqualFold(key, name) })
+	return isFunnelEnv(name) || isCloudEndpointEnv(name) || slices.ContainsFunc(globalOnlyEnvKeys, func(key string) bool { return strings.EqualFold(key, name) })
 }
 
 // NOTE: Match the loader's case-insensitive JSON field names.

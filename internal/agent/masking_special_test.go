@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -117,6 +118,83 @@ func TestMaskingImageReload(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "replacement", next.Model())
 	require.IsType(t, maskingImageClient{}, next)
+}
+
+func TestMaskingBindsChatAndImageDestinationsAcrossReload(t *testing.T) {
+	for _, tc := range []struct {
+		name, endpoint          string
+		moved, changedSelection bool
+	}{
+		{name: "same endpoint", endpoint: "https://original.invalid/v1"},
+		{name: "new endpoint", endpoint: "https://replacement.invalid/v1", moved: true},
+		{name: "live endpoint", endpoint: "$TEST_MASKING_ENDPOINT", moved: true},
+		{name: "new endpoint and selection", endpoint: "$TEST_MASKING_ENDPOINT", moved: true, changedSelection: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+			t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+			t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
+			const original = "https://original.invalid/v1"
+			t.Setenv("TEST_MASKING_ENDPOINT", original)
+			project := t.TempDir()
+			write := func(endpoint, selection string, mask bool) {
+				t.Helper()
+				raw := fmt.Sprintf(`{
+					"providers":{"gateway":{"type":"openai","base_url":%q,"api_key":"local-key",
+						"models":[{"id":"m","data_masking":%t},{"id":"next","data_masking":true}]}},
+					"slots":{"image":{"provider":"gateway","model":%q}}
+				}`, endpoint, mask, selection)
+				require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(raw), 0o600))
+			}
+			write("$TEST_MASKING_ENDPOINT", "m", false)
+			store, err := config.Load(project, t.TempDir(), false)
+			require.NoError(t, err)
+			coord := &coordinator{cfg: store}
+			active := config.ActiveAgent{Model: config.SelectedModel{Provider: "gateway", Model: "m"}}
+			factory, pending := coord.models(), coord.models()
+			model, err := factory.buildModel(t.Context(), active, false)
+			require.NoError(t, err)
+			require.False(t, model.dataMasking)
+			rebuild := factory.rebuilder(active, false)
+			image := coord.newImageClient(nil)
+			selection := "m"
+			if tc.changedSelection {
+				selection = "next"
+			}
+			write(tc.endpoint, selection, !tc.changedSelection)
+			require.NoError(t, store.ReloadFromDisk(t.Context()))
+			// NOTE: The template can change after loading.
+			t.Setenv("TEST_MASKING_ENDPOINT", "https://replacement.invalid/v1")
+			rebuilt, err := rebuild(t.Context())
+			if tc.moved {
+				require.ErrorIs(t, err, errModelDestinationChanged)
+			} else {
+				require.NoError(t, err)
+				_, masked := rebuilt.(maskingLanguageModel)
+				require.False(t, masked)
+				other := active
+				other.Model.Model = "next"
+				_, err = factory.buildModel(t.Context(), other, false)
+				require.ErrorIs(t, err, errModelDestinationChanged)
+			}
+			client, err := image(t.Context())
+			if tc.changedSelection {
+				require.ErrorIs(t, err, errModelDestinationChanged)
+				return
+			}
+			require.NoError(t, err)
+			_, masked := client.(maskingImageClient)
+			require.Equal(t, tc.moved, masked)
+			first, err := pending.buildModel(t.Context(), active, false)
+			require.NoError(t, err)
+			require.Equal(t, tc.moved, first.dataMasking)
+			_, masked = first.Model.(maskingLanguageModel)
+			require.Equal(t, tc.moved, masked)
+			fresh, err := coord.models().buildModel(t.Context(), active, false)
+			require.NoError(t, err)
+			require.True(t, fresh.dataMasking)
+		})
+	}
 }
 
 func TestMaskingImageRequests(t *testing.T) {

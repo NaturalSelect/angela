@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 
 	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openaicompat"
@@ -108,21 +110,44 @@ func ImageModelProvider(cfg *config.Config, id string) (config.ProviderConfig, e
 // NOTE: Pin selection and masking, but resolve the endpoint, headers and
 // key together on use because a reload can change the environment.
 func (c *coordinator) newImageClient(picks map[string]config.ModelSelection) tools.ImageClientFactory {
+	endpoints := currentSDKEndpoints()
 	cfg, policy := c.cfg.ModelSnapshot()
-	model, _, selectionErr := c.imageSelection(cfg, picks)
+	picks = maps.Clone(picks)
+	model, original, selectionErr := c.imageSelection(cfg, picks)
+	frozen := policy.EnabledFor(model)
+	initial := endpoints.destination(original, model.Model, cmp.Or(original.BaseURL, endpoints.images))
+	var binding modelBinding
 	return func(ctx context.Context) (imagegen.Client, error) {
 		if selectionErr != nil {
 			return nil, selectionErr
 		}
 
-		current := c.cfg.Config()
+		current, currentPolicy := c.cfg.ModelSnapshot()
 		providerCfg, err := ImageModelProvider(current, model.Provider)
 		if err != nil {
 			return nil, err
 		}
+		// NOTE: Read imagegen's fallback inside the snapshot check.
+		endpoints := currentSDKEndpoints()
 		baseURL, apiKey, err := resolveProvider(c.cfg, current, providerCfg, nil)
 		if err != nil {
 			return nil, fmt.Errorf("resolve image provider: %w", err)
+		}
+
+		baseURL = cmp.Or(baseURL, endpoints.images)
+		dest := endpoints.destination(providerCfg, model.Model, baseURL)
+		masking := frozen
+		if dest != initial {
+			// NOTE: A new slot may omit the old model.
+			selected, _, err := c.imageSelection(current, picks)
+			if err != nil || selected.Provider != model.Provider || selected.Model != model.Model {
+				return nil, errModelDestinationChanged
+			}
+			masking = masking || currentPolicy.EnabledFor(model)
+		}
+		masking, err = binding.bind(dest, masking)
+		if err != nil {
+			return nil, err
 		}
 
 		client, err := imagegen.New(ctx, imagegen.Endpoint{
@@ -134,7 +159,7 @@ func (c *coordinator) newImageClient(picks map[string]config.ModelSelection) too
 			Headers:    providerCfg.ExtraHeaders,
 			Timeout:    cfg.Tools.Image.GetTimeout(),
 		})
-		if err != nil || !policy.EnabledFor(model) {
+		if err != nil || !masking {
 			return client, err
 		}
 		return maskingImageClient{Client: client, store: c.maskings}, nil

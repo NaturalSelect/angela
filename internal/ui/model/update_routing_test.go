@@ -1599,7 +1599,7 @@ func TestUpdate_MCPAuthStarted_DispatchesAuthentication(t *testing.T) {
 
 	m, _ := newMockBusyUI(t)
 
-	_, cmd := m.Update(dialog.ActionMCPAuthStarted{Name: "srv"})
+	_, cmd := m.Update(&dialog.ActionMCPAuthStarted{Server: mcp.PendingAuthServer{Name: "srv"}, Ctx: t.Context()})
 
 	require.NotNil(t, cmd)
 }
@@ -1613,7 +1613,7 @@ func TestUpdate_MCPAuthCompleteErrored_RoutesToDialogWhenOpen(t *testing.T) {
 		m.dialog = dialog.NewOverlay(idOnlyDialog{id: dialog.MCPAuthID})
 
 		require.NotPanics(t, func() {
-			m.Update(dialog.ActionMCPAuthComplete{Name: "srv"})
+			m.Update(dialog.ActionMCPAuthComplete{})
 		})
 	})
 
@@ -1623,7 +1623,7 @@ func TestUpdate_MCPAuthCompleteErrored_RoutesToDialogWhenOpen(t *testing.T) {
 		m.dialog = dialog.NewOverlay(idOnlyDialog{id: dialog.MCPAuthID})
 
 		require.NotPanics(t, func() {
-			m.Update(dialog.ActionMCPAuthErrored{Name: "srv", Error: errors.New("boom")})
+			m.Update(dialog.ActionMCPAuthErrored{Error: errors.New("boom")})
 		})
 	})
 }

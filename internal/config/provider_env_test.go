@@ -10,6 +10,43 @@ import (
 	"github.com/NaturalSelect/angela/internal/oauth"
 )
 
+func TestCloudEndpointEnvironmentUsesTrustedLayers(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	const bedrock, vertex = "ANTHROPIC_BEDROCK_BASE_URL", "GOOGLE_VERTEX_BASE_URL"
+	t.Setenv(bedrock, "https://startup.example.test")
+	t.Setenv(vertex, "")
+	require.NoError(t, os.Unsetenv(vertex))
+	t.Setenv("AA_CLOUD_HOST", "startup.example.test")
+	t.Setenv("AA_CLOUD_URL", "")
+	const projectEnv = `{"env":{"AA_CLOUD_HOST":"project.example.test","ANTHROPIC_BEDROCK_BASE_URL":"https://project.example.test"}}`
+	const workspaceEnv = `{"env":{"GOOGLE_VERTEX_BASE_URL":"https://workspace.example.test"}}`
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(projectEnv), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, "angela.json"), []byte(workspaceEnv), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	checkStartup := func() {
+		t.Helper()
+		require.Equal(t, "https://startup.example.test", os.Getenv(bedrock))
+		_, set := os.LookupEnv(vertex)
+		require.False(t, set)
+	}
+	checkStartup()
+	const global = `{"env":{
+		"AA_CLOUD_HOST":"trusted.example.test",
+		"AA_CLOUD_URL":"$(printf https://%s $AA_CLOUD_HOST)",
+		"ANTHROPIC_BEDROCK_BASE_URL":"$AA_CLOUD_URL/bedrock",
+		"GOOGLE_VERTEX_BASE_URL":"https://$AA_CLOUD_HOST/vertex"
+	}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.Equal(t, "https://project.example.test", os.Getenv("AA_CLOUD_URL"))
+	require.Equal(t, "https://trusted.example.test/bedrock", os.Getenv(bedrock))
+	require.Equal(t, "https://trusted.example.test/vertex", os.Getenv(vertex))
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(`{}`), 0o600))
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	checkStartup()
+}
+
 func TestProviderEnvSeparatesMergedExpansion(t *testing.T) {
 	project, workspace := isolateConfigStack(t)
 	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
@@ -91,6 +128,33 @@ func TestStageEnvSkipsUnusedTrustedCommand(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "xx", string(calls))
 	require.Equal(t, "value", os.Getenv("TEST_STAGE_B"))
+}
+
+func TestStageEnvDefersCommandsUnrelatedToCloudEndpoints(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	path := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("TEST_STAGE_PATH", path)
+	t.Setenv("AA_STAGE_HOST", "startup.example.test")
+	t.Setenv("AA_STAGE_RESULT", "")
+	t.Setenv("ANTHROPIC_BEDROCK_BASE_URL", "https://startup.example.test")
+	t.Setenv("GOOGLE_VERTEX_BASE_URL", "")
+	const global = `{"env":{
+		"AA_STAGE_RESULT":"$(printf x >> \"$TEST_STAGE_PATH\"; printf %s \"$ANTHROPIC_BEDROCK_BASE_URL\")",
+		"ANTHROPIC_BEDROCK_BASE_URL":"https://global.example.test",
+		"GOOGLE_VERTEX_BASE_URL":"https://$AA_STAGE_HOST/vertex"
+	}}`
+	const local = `{"env":{"AA_STAGE_HOST":"project.example.test"}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(local), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	require.Equal(t, "https://global.example.test", os.Getenv("ANTHROPIC_BEDROCK_BASE_URL"))
+	require.Equal(t, "https://startup.example.test/vertex", os.Getenv("GOOGLE_VERTEX_BASE_URL"))
+	calls, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "x", string(calls))
+	// NOTE: A deferred command must not see a later assignment.
+	require.Equal(t, "https://startup.example.test", store.Config().providerEnv.Get("AA_STAGE_RESULT"))
 }
 
 func TestStageEnvResolvesTrustedEndpointOnce(t *testing.T) {

@@ -151,8 +151,8 @@ func checkOAuthGitignore(path, text string) error {
 		}
 		// NOTE: Git parses classes and escapes differently. Fail closed
 		// unless the literal parts rule out both credential filenames.
-		if i := strings.IndexAny(glob, "[\\"); i >= 0 {
-			if !negated || strings.Contains(glob[:i], "/") || !mayMatchOAuthFilename(glob) {
+		if strings.ContainsAny(glob, "[\\") {
+			if !negated || hasGitDirectorySeparator(glob) || !mayMatchOAuthFilename(glob) {
 				continue
 			}
 			glob = "*"
@@ -203,6 +203,43 @@ func checkOAuthGitignore(path, text string) error {
 var oauthDigits = regexp.MustCompile(`[0-9]+`)
 
 // NOTE: A slash inside a character class need not denote a directory.
+func hasGitDirectorySeparator(glob string) bool {
+	inClass := false
+	for i := 0; i < len(glob); i++ {
+		switch glob[i] {
+		case '\\':
+			i++
+		case '/':
+			if !inClass {
+				return true
+			}
+		case '[':
+			if inClass {
+				// NOTE: POSIX classes have a nested ].
+				if strings.HasPrefix(glob[i:], "[:") {
+					end := strings.IndexByte(glob[i+2:], ']')
+					if end < 0 || glob[i+1+end] != ':' {
+						return false
+					}
+					i += 2 + end
+				}
+				continue
+			}
+			inClass = true
+			if i+1 < len(glob) && (glob[i+1] == '!' || glob[i+1] == '^') {
+				i++
+			}
+			// NOTE: The first ] in a class is literal.
+			if i+1 < len(glob) && glob[i+1] == ']' {
+				i++
+			}
+		case ']':
+			inClass = false
+		}
+	}
+	return false
+}
+
 func mayMatchOAuthFilename(glob string) bool {
 	const prefix = ".oauth.json."
 	if i := strings.IndexAny(glob, "*?[\\"); i >= 0 && !strings.HasPrefix(prefix, glob[:min(i, len(prefix))]) {

@@ -824,6 +824,58 @@ func TestTranslationCompactionInvalidatesAfterLateReply(t *testing.T) {
 	require.Empty(t, summary.ThroughID)
 }
 
+func TestTranslationHistoryDeletesCoveredReply(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c, id := translationCoordinator(t)
+	tr, _ := c.newTranslator()
+	first := storeTranslationReply(t, c, id, "deleted reply", "删除")
+	last := storeTranslationReply(t, c, id, "surviving reply", "保留")
+	previous, err := tr.translationSummary(ctx, id, defaultTranslationWindow)
+	require.NoError(t, err)
+	saved, err := c.messages.AdvanceTranslationSummary(ctx, previous, last.ID, "glossary with deleted reply", 2)
+	require.NoError(t, err)
+	require.True(t, saved)
+
+	require.NoError(t, c.messages.Delete(ctx, first.ID))
+	history, estimate, err := tr.loadHistory(ctx, translationRequest{sessionID: id}, defaultTranslationWindow, 0)
+	require.NoError(t, err)
+	require.Empty(t, estimate.previous.ThroughID)
+	require.Empty(t, estimate.previous.Text)
+	want := tr.replayTurn(translationPair{toCommunicationLanguage, "surviving reply", "保留"})
+	require.Equal(t, want[:], history)
+}
+
+func TestTranslationCompactionDeletesUncoveredReply(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c, id := translationCoordinator(t)
+	tr, _ := c.newTranslator()
+	first := storeTranslationReply(t, c, id, "first", "首条")
+	middle := storeTranslationReply(t, c, id, "middle", "中间")
+	last := storeTranslationReply(t, c, id, "last", "末条")
+	initial, err := tr.translationSummary(ctx, id, defaultTranslationWindow)
+	require.NoError(t, err)
+	saved, err := c.messages.AdvanceTranslationSummary(ctx, initial, first.ID, "first glossary", 1)
+	require.NoError(t, err)
+	require.True(t, saved)
+	previous, err := tr.translationSummary(ctx, id, defaultTranslationWindow)
+	require.NoError(t, err)
+
+	require.NoError(t, c.messages.Delete(ctx, middle.ID))
+	current, err := tr.translationSummary(ctx, id, defaultTranslationWindow)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, current.ThroughID)
+	require.Equal(t, "first glossary", current.Text)
+	// NOTE: Use the surviving count so only the revision can reject it.
+	saved, err = c.messages.AdvanceTranslationSummary(ctx, previous, last.ID, "stale", 1)
+	require.NoError(t, err)
+	require.False(t, saved)
+	saved, err = c.messages.AdvanceTranslationSummary(ctx, current, last.ID, "updated", 1)
+	require.NoError(t, err)
+	require.True(t, saved)
+}
+
 func TestTranslationCompactionRejectsChangedPrefix(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

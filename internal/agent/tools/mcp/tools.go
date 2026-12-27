@@ -4,17 +4,21 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"log/slog"
 	"slices"
 	"strings"
 
-	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/NaturalSelect/angela/internal/config"
 )
 
 type Tool = mcp.Tool
+
+var errToolDisabled = errors.New("MCP tool is disabled by configuration")
 
 // ToolResult represents the result of running an MCP tool.
 type ToolResult struct {
@@ -25,21 +29,74 @@ type ToolResult struct {
 	IsError   bool
 }
 
-// Tools returns all available MCP tools.
-func (clients *ClientSet) Tools() iter.Seq2[string, []*Tool] {
-	return clients.allTools.Seq2()
+// NOTE: A renewal can change the session without changing its identity.
+type ToolSource struct {
+	Name   string
+	config *config.MCPConfig
+	inputs *connectionInputs
+}
+
+func (s ToolSource) current(cfg *config.ConfigStore) bool {
+	return s.config != nil && s.inputs != nil && s.inputs.current(cfg, s.Name, *s.config)
+}
+
+func (s ToolSource) matches(info ClientInfo) bool {
+	return info.inputs != nil && ConfigEqual(*s.config, info.Config) && s.inputs.same(info.inputs)
+}
+
+// NOTE: Snapshot each list and its source in the same publication window.
+func (clients *ClientSet) Tools() iter.Seq2[ToolSource, []*Tool] {
+	return func(yield func(ToolSource, []*Tool) bool) {
+		for name := range clients.allTools.Seq2() {
+			mu := clients.commitLock(name)
+			mu.Lock()
+			tools, ok := clients.allTools.Get(name)
+			info, _ := clients.states.Get(name)
+			mu.Unlock()
+			m := info.Config
+			if ok && !yield(ToolSource{Name: name, config: &m, inputs: info.inputs}, tools) {
+				return
+			}
+		}
+	}
 }
 
 // RunTool runs an MCP tool with the given input parameters.
 func (clients *ClientSet) RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string, input string) (ToolResult, error) {
+	return clients.runTool(ctx, cfg, name, toolName, input, nil)
+}
+
+func (clients *ClientSet) RunAdvertisedTool(ctx context.Context, cfg *config.ConfigStore, source ToolSource, toolName, input string) (ToolResult, error) {
+	return clients.runTool(ctx, cfg, source.Name, toolName, input, &source)
+}
+
+func (clients *ClientSet) runTool(ctx context.Context, cfg *config.ConfigStore, name, toolName, input string, source *ToolSource) (ToolResult, error) {
 	var args map[string]any
 	if err := json.Unmarshal([]byte(input), &args); err != nil {
 		return ToolResult{}, fmt.Errorf("error parsing parameters: %s", err)
 	}
 
+	// NOTE: Reject known changes before pinging. Recheck after renewal.
+	if source != nil && !source.current(cfg) {
+		return ToolResult{}, fmt.Errorf("mcp '%s' not available with the advertised configuration", name)
+	}
+	if !toolAllowed(cfg.Config().MCP[name], toolName) {
+		return ToolResult{}, errToolDisabled
+	}
 	c, err := clients.getOrRenewClient(ctx, cfg, name)
 	if err != nil {
 		return ToolResult{}, err
+	}
+	mu := clients.commitLock(name)
+	mu.Lock()
+	current, _ := clients.sessions.Get(name)
+	info, _ := clients.states.Get(name)
+	mu.Unlock()
+	if c != current || source != nil && !source.matches(info) {
+		return ToolResult{}, context.Canceled
+	}
+	if !toolAllowed(info.Config, toolName) {
+		return ToolResult{}, errToolDisabled
 	}
 	result, err := c.CallTool(ctx, &mcp.CallToolParams{
 		Name:      toolName,
@@ -98,6 +155,9 @@ func (clients *ClientSet) RefreshTools(ctx context.Context, cfg *config.ConfigSt
 		return
 	}
 
+	if !clients.currentSession(cfg, name, cfg.Config().MCP[name], session) {
+		return
+	}
 	tools, err := getTools(ctx, session)
 	if err != nil {
 		clients.sessionFailed(ctx, name, session, err)
@@ -105,10 +165,8 @@ func (clients *ClientSet) RefreshTools(ctx context.Context, cfg *config.ConfigSt
 	}
 
 	clients.commitSession(name, session, func() {
-		toolCount := clients.updateTools(cfg, name, tools)
-
 		prev, _ := clients.states.Get(name)
-		prev.Counts.Tools = toolCount
+		prev.Counts.Tools = clients.updateTools(prev.Config, name, tools)
 		clients.updateState(name, StateConnected, nil, session, prev.Counts)
 	})
 }
@@ -124,11 +182,8 @@ func getTools(ctx context.Context, session *ClientSession) ([]*Tool, error) {
 	return result.Tools, nil
 }
 
-func (clients *ClientSet) updateTools(cfg *config.ConfigStore, name string, tools []*Tool) int {
-	mcpCfg, ok := cfg.Config().MCP[name]
-	if ok {
-		tools = filterTools(mcpCfg, tools)
-	}
+func (clients *ClientSet) updateTools(mcpCfg config.MCPConfig, name string, tools []*Tool) int {
+	tools = filterTools(mcpCfg, tools)
 	if len(tools) == 0 {
 		clients.allTools.Del(name)
 		return 0
@@ -140,27 +195,20 @@ func (clients *ClientSet) updateTools(cfg *config.ConfigStore, name string, tool
 // filterTools filters tools based on enabled_tools (allow list) and
 // disabled_tools (deny list) from the MCP config.
 func filterTools(mcpCfg config.MCPConfig, tools []*Tool) []*Tool {
-	if len(mcpCfg.EnabledTools) > 0 {
-		filtered := make([]*Tool, 0, len(mcpCfg.EnabledTools))
-		for _, tool := range tools {
-			if slices.Contains(mcpCfg.EnabledTools, tool.Name) {
-				filtered = append(filtered, tool)
-			}
-		}
-		tools = filtered
+	if len(mcpCfg.EnabledTools) == 0 && len(mcpCfg.DisabledTools) == 0 {
+		return tools
 	}
-
-	if len(mcpCfg.DisabledTools) > 0 {
-		filtered := make([]*Tool, 0, len(tools))
-		for _, tool := range tools {
-			if !slices.Contains(mcpCfg.DisabledTools, tool.Name) {
-				filtered = append(filtered, tool)
-			}
+	filtered := make([]*Tool, 0, len(tools))
+	for _, tool := range tools {
+		if toolAllowed(mcpCfg, tool.Name) {
+			filtered = append(filtered, tool)
 		}
-		tools = filtered
 	}
+	return filtered
+}
 
-	return tools
+func toolAllowed(m config.MCPConfig, name string) bool {
+	return (len(m.EnabledTools) == 0 || slices.Contains(m.EnabledTools, name)) && !slices.Contains(m.DisabledTools, name)
 }
 
 // ensureRawBytes normalizes MCP media data into raw binary bytes.

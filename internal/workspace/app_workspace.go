@@ -788,8 +788,8 @@ func (w *AppWorkspace) DisableDockerMCP() error {
 	return w.store.DisableDockerMCP()
 }
 
-func (w *AppWorkspace) MCPAuthenticate(ctx context.Context, name string) error {
-	return w.app.MCPClients.AuthenticateMCP(ctx, w.store, name)
+func (w *AppWorkspace) MCPAuthenticate(ctx context.Context, server mcptools.PendingAuthServer) error {
+	return w.app.MCPClients.AuthenticatePendingMCP(ctx, w.store, server)
 }
 
 func (w *AppWorkspace) MCPPendingAuth() []mcptools.PendingAuthServer {

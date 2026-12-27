@@ -206,12 +206,14 @@ func resolveConfigFieldPath(data []byte, key string) (pathName, duplicate string
 				break
 			}
 			typ = next
-		case reflect.Map:
+		case reflect.Map, reflect.Interface:
 			if _, repeated := configFieldNames(obj).spelling(unescapePathKey(part), false); repeated {
 				// NOTE: The duplicate may itself be an empty key.
 				duplicate = path.String() + "." + part
 			}
-			typ = typ.Elem()
+			if typ.Kind() == reflect.Map {
+				typ = typ.Elem()
+			}
 		case reflect.Slice:
 			typ = typ.Elem()
 		}

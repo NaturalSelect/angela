@@ -33,6 +33,11 @@ const maxInnerStderrBytes = 512
 // and running through mvdan.
 var NoUnset atomic.Bool
 
+// NOTE: Literal config values need no environment snapshot.
+func NeedsExpansion(value string) bool {
+	return strings.ContainsAny(value, "$`\\'\"")
+}
+
 // ExpandValue expands shell-style substitutions in a single config value.
 //
 // Supported constructs match the bash tool:
@@ -64,7 +69,7 @@ func ExpandValue(ctx context.Context, value string, env []string) (string, error
 	// same string at significant cost. Most config values (literal API
 	// keys, fixed URLs) hit this path, which matters because ExpandValue
 	// runs over every provider/MCP/LSP value on each config reload.
-	if !strings.ContainsAny(value, "$`\\'\"") {
+	if !NeedsExpansion(value) {
 		return value, nil
 	}
 

@@ -438,6 +438,7 @@ func TestDeleteSession_CascadesToFilesAndMessages(t *testing.T) {
 	require.NoError(t, err)
 	_, err = q.CreateMessage(t.Context(), CreateMessageParams{
 		ID: "msg-1", SessionID: session.ID, Role: "user", Parts: "[]",
+		Translation: sql.NullString{String: "translated", Valid: true},
 	})
 	require.NoError(t, err)
 	require.NoError(t, q.RecordFileRead(t.Context(), RecordFileReadParams{SessionID: session.ID, Path: "a.go"}))

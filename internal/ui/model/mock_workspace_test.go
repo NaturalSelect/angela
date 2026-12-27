@@ -886,17 +886,17 @@ func (mr *MockWorkspaceMockRecorder) MCPAuthURL(name any) *gomock.Call {
 }
 
 // MCPAuthenticate mocks base method.
-func (m *MockWorkspace) MCPAuthenticate(ctx context.Context, name string) error {
+func (m *MockWorkspace) MCPAuthenticate(ctx context.Context, server mcp.PendingAuthServer) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "MCPAuthenticate", ctx, name)
+	ret := m.ctrl.Call(m, "MCPAuthenticate", ctx, server)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // MCPAuthenticate indicates an expected call of MCPAuthenticate.
-func (mr *MockWorkspaceMockRecorder) MCPAuthenticate(ctx, name any) *gomock.Call {
+func (mr *MockWorkspaceMockRecorder) MCPAuthenticate(ctx, server any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MCPAuthenticate", reflect.TypeOf((*MockWorkspace)(nil).MCPAuthenticate), ctx, name)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MCPAuthenticate", reflect.TypeOf((*MockWorkspace)(nil).MCPAuthenticate), ctx, server)
 }
 
 // MCPDisable mocks base method.

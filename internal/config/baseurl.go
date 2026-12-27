@@ -3,10 +3,13 @@ package config
 import (
 	"cmp"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"charm.land/catwalk/pkg/catwalk"
+
 	"github.com/NaturalSelect/angela/internal/discover"
+	"github.com/NaturalSelect/angela/internal/env"
 )
 
 func (p ProviderConfig) resolveBaseURL(resolver VariableResolver) (string, error) {
@@ -23,26 +26,54 @@ func (p ProviderConfig) resolveBaseURL(resolver VariableResolver) (string, error
 		}
 		return "", nil
 	}
-	if err != nil || strings.TrimSpace(NormalizeBaseURL(endpoint, p.Type)) == "" {
+	if err != nil || strings.TrimSpace(NormalizeBaseURL(endpoint, p.Type)) == "" || p.localBaseURL != "" && !validProviderURL(endpoint) {
 		return "", fmt.Errorf("cannot resolve base_url for provider %s", p.ID)
 	}
 	return endpoint, nil
+}
+
+// NOTE: An unset host in "$ENDPOINT/v1" leaves a nonempty path.
+func validProviderURL(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
 }
 
 func (c *Config) globalEndpointResolver() VariableResolver {
 	return NewShellVariableResolver(c.providerEnv)
 }
 
-func (c *Config) providerEndpoint(p ProviderConfig, resolver VariableResolver) (string, error) {
+func (c *Config) bindProviderEndpoint(p *ProviderConfig, trust *dataFieldTrust, shell, envOnly VariableResolver) error {
 	setup := c.providerSetup[p.ID]
+	resolver := providerFieldResolver(trust, shell, envOnly, p.ID, "base_url")
 	if setup.LocalEndpoint {
 		if p.APIKey != "" && (!setup.LocalKey || !setup.HasKey) {
-			return "", fmt.Errorf("cannot use a global key with a local base_url for %s", p.ID)
+			return fmt.Errorf("cannot use a global key with a local base_url for %s", p.ID)
+		}
+		if strings.ContainsAny(p.BaseURL, "$`") {
+			p.localBaseURL = p.BaseURL
+			p.localBaseURLShell = !trust.providerUntrusted(p.ID, "base_url")
 		}
 	} else if c.providerEnv != nil {
 		resolver = c.globalEndpointResolver()
 	}
-	return p.resolveBaseURL(resolver)
+	endpoint, err := p.resolveBaseURL(resolver)
+	if err != nil {
+		return err
+	}
+	p.BaseURL = endpoint
+	return nil
+}
+
+// NOTE: Only local templates follow live environment changes between builds.
+func (p ProviderConfig) ResolveBaseURL() (string, error) {
+	if p.localBaseURL == "" || p.OAuthToken != nil {
+		return p.BaseURL, nil
+	}
+	p.BaseURL = p.localBaseURL
+	if p.localBaseURLShell {
+		return p.resolveBaseURL(NewShellVariableResolver(env.New()))
+	}
+	return p.resolveBaseURL(NewEnvOnlyVariableResolver(env.New()))
 }
 
 // NormalizeBaseURL rewrites a user-supplied provider base URL to the form

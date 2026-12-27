@@ -655,8 +655,8 @@ func (w *AppWorkspace) SetConfigField(scope config.Scope, key string, value any)
 	return w.store.SetConfigField(scope, key, value)
 }
 
-func (w *AppWorkspace) SetConfigFields(scope config.Scope, fields map[string]any) error {
-	return w.store.SetConfigFields(scope, fields)
+func (w *AppWorkspace) CreateCustomProvider(update config.CustomProviderUpdate) (config.ProviderConfig, error) {
+	return w.store.CreateCustomProvider(update)
 }
 
 func (w *AppWorkspace) RemoveConfigField(scope config.Scope, key string) error {

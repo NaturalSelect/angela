@@ -76,7 +76,11 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 	}
 
 	// Load workspace config last so it has highest priority.
-	if wsData, err := edits.readLayer(workspacePath); err == nil && len(wsData) > 0 {
+	wsData, err := loaded.readLayer(workspacePath)
+	if err != nil && edits != nil {
+		return configLayers{}, fmt.Errorf("read workspace config: %w", err)
+	}
+	if err == nil && len(wsData) > 0 {
 		if !json.Valid(wsData) {
 			return configLayers{}, fmt.Errorf("invalid JSON in config file %s", workspacePath)
 		}
@@ -372,13 +376,11 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			}
 		}
 
-		endpoint, err := c.providerEndpoint(prepared, providerFieldResolver(dataTrust, resolver, envOnly, prepared.ID, "base_url"))
-		if err != nil {
+		if err := c.bindProviderEndpoint(&prepared, dataTrust, resolver, envOnly); err != nil {
 			slog.Warn("Skipping provider with unavailable endpoint", "provider", p.ID, "error", err)
 			c.Providers.Del(prepared.ID)
 			continue
 		}
-		prepared.BaseURL = endpoint
 		switch p.ID {
 		// Handle specific providers that require additional configuration
 		case catwalk.InferenceProviderVertexAI:
@@ -396,7 +398,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			prepared.ExtraParams["project"] = project
 			prepared.ExtraParams["location"] = location
 		case catwalk.InferenceProviderAzure:
-			if endpoint == "" {
+			if prepared.BaseURL == "" {
 				if configExists {
 					slog.Warn("Skipping Azure provider due to missing API endpoint", "provider", p.ID)
 					c.Providers.Del(string(p.ID))
@@ -439,13 +441,14 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			}
 		}
 		if pc.OAuthToken == nil && pc.BaseURL != "" {
-			endpoint, err := c.providerEndpoint(pc, providerFieldResolver(dataTrust, resolver, envOnly, id, "base_url"))
-			if err != nil {
+			if err := c.bindProviderEndpoint(&pc, dataTrust, resolver, envOnly); err != nil {
+				if options.key != nil && options.key.id == id {
+					return err
+				}
 				slog.Warn("Skipping custom provider with unavailable endpoint", "provider", id, "error", err)
 				c.Providers.Del(id)
 				continue
 			}
-			pc.BaseURL = endpoint
 		}
 		if options.key != nil && options.key.id == id {
 			if err := options.key.checkProvider(pc); err != nil {
@@ -458,6 +461,25 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 	// Discover models concurrently for custom providers that need it.
 	// A provider needs discovery when discover_models is explicitly true,
 	// or when the models list is empty (auto-trigger, unless opted out).
+	needsDiscovery := func(id string, pc ProviderConfig) bool {
+		if knownProviderNames[id] || pc.Disable || pc.BaseURL == "" || pc.IsDecisionOnly() {
+			return false
+		}
+		if pc.AutoDiscoverModels != nil {
+			return *pc.AutoDiscoverModels
+		}
+		return len(pc.Models) == 0
+	}
+	// NOTE: Refresh before starting the shared discovery timeout.
+	copilotID := string(catwalk.InferenceProviderCopilot)
+	var copilotRefreshErr error
+	if pc, ok := c.Providers.Get(copilotID); ok && needsDiscovery(copilotID, pc) {
+		copilotRefreshErr = store.refreshCopilotForDiscovery(ctx, c, pc)
+		if copilotRefreshErr != nil {
+			slog.Warn("Skipping Copilot discovery after failed credential refresh", "error", copilotRefreshErr)
+		}
+	}
+
 	type discoveryResult struct {
 		models []catwalk.Model
 		err    error
@@ -469,15 +491,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 
 	discoverCtx, discoverCancel := context.WithTimeout(ctx, 3*time.Second)
 	for id, pc := range c.Providers.Seq2() {
-		if knownProviderNames[id] {
-			continue
-		}
-		if pc.Disable || pc.BaseURL == "" || pc.IsDecisionOnly() {
-			continue
-		}
-		wantsDiscovery := pc.AutoDiscoverModels != nil && *pc.AutoDiscoverModels
-		autoTrigger := len(pc.Models) == 0 && (pc.AutoDiscoverModels == nil || *pc.AutoDiscoverModels)
-		if !wantsDiscovery && !autoTrigger {
+		if !needsDiscovery(id, pc) || id == copilotID && copilotRefreshErr != nil {
 			continue
 		}
 		cfg := discover.Config{
@@ -544,17 +558,17 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		if result, ok := discoveryResults[id]; ok {
 			if result.err != nil {
 				slog.Warn("Model discovery failed", "provider", id)
-				if len(providerConfig.Models) == 0 {
-					slog.Warn("Skipping provider with no models after failed discovery", "provider", id)
-					c.Providers.Del(id)
-					continue
-				}
 			} else if len(result.models) > 0 {
 				providerConfig.Models = wrapCatwalkModels(result.models, providerConfig.Models)
 				slog.Info("Discovered models for provider", "provider", id, "count", len(result.models))
 			}
 		}
 
+		if options.key != nil && options.key.create && options.key.id == id {
+			if !slices.ContainsFunc(providerConfig.Models, func(m ProviderModel) bool { return strings.TrimSpace(m.ID) != "" }) {
+				return ErrCustomProviderNeedsModel
+			}
+		}
 		if len(providerConfig.Models) == 0 && !decisionOnly {
 			slog.Warn("Skipping custom provider because the provider has no models", "provider", id)
 			c.Providers.Del(id)
@@ -563,7 +577,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 
 		apiKey, err := providerConfig.ResolveAPIKey(providerFieldResolver(dataTrust, resolver, envOnly, id, "api_key"))
 		if apiKey == "" || err != nil {
-			if options.key != nil && options.key.id == id {
+			if options.key != nil && options.key.id == id && options.key.Key != "" {
 				return fmt.Errorf("cannot resolve the submitted key for provider %s", id)
 			}
 			slog.Warn("Provider is missing API key, this might be OK for local providers", "provider", id)
@@ -588,6 +602,9 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 	}
 
 	if c.Providers.Len() == 0 && c.Options.DisableDefaultProviders {
+		if copilotRefreshErr != nil {
+			return copilotRefreshErr
+		}
 		return fmt.Errorf("default providers are disabled and there are no custom providers are configured")
 	}
 
@@ -652,13 +669,19 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 		}
 	}
 	startup := NewShellVariableResolver(baseEnv)
+	keys := slices.AppendSeq(slices.Collect(maps.Keys(c.Env)), maps.Keys(global))
+	slices.Sort(keys)
 	var ordinary []string
-	for _, k := range slices.Sorted(maps.Keys(c.Env)) {
+	for _, k := range slices.Compact(keys) {
 		if !isFunnelEnv(k) {
 			ordinary = append(ordinary, k)
 			continue
 		}
-		if value, ok := resolveEnvVar(startup, k, c.Env[k]); ok {
+		template, present := c.Env[k]
+		if !present {
+			continue
+		}
+		if value, ok := resolveEnvVar(startup, k, template); ok {
 			funnel[envKey(k)] = envUpdate{key: k, value: value}
 		}
 	}
@@ -674,26 +697,29 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 		}
 		updates = append(updates, u)
 	}
-	// NOTE: Even indirect endpoint references must exclude project values.
+	// NOTE: Expand in key order, keeping project values out of providerEnv.
 	trusted := NewShellVariableResolver(c.providerEnv)
-	for _, k := range slices.Sorted(maps.Keys(global)) {
-		if isFunnelEnv(k) {
-			continue
-		}
-		if value, ok := resolveEnvVar(trusted, k, global[k]); ok {
-			c.providerEnv[envKey(k)] = value
-			if global[k] == c.Env[k] {
-				snapshot[envKey(k)] = value
-				updates = append(updates, envUpdate{key: k, value: value})
-			}
-		}
-	}
 	staged := NewShellVariableResolver(snapshot)
 	for _, k := range ordinary {
-		if template, ok := global[k]; ok && template == c.Env[k] {
+		original, inGlobal := global[k]
+		merged, inProcess := c.Env[k]
+		// NOTE: Run substitutions only once when both inputs are identical.
+		share := inGlobal && original == merged && maps.Equal(c.providerEnv, snapshot)
+		var value string
+		var ok bool
+		if inGlobal {
+			value, ok = resolveEnvVar(trusted, k, original)
+			if ok {
+				c.providerEnv[envKey(k)] = value
+			}
+		}
+		if !inProcess {
 			continue
 		}
-		if value, ok := resolveEnvVar(staged, k, c.Env[k]); ok {
+		if !share {
+			value, ok = resolveEnvVar(staged, k, merged)
+		}
+		if ok {
 			snapshot[envKey(k)] = value
 			updates = append(updates, envUpdate{key: k, value: value})
 		}
@@ -1168,7 +1194,7 @@ func (l *configLayers) loadFromConfigPaths(ctx context.Context, configPaths []st
 		if path == "" {
 			continue
 		}
-		data, err := l.edits.readLayer(path)
+		data, err := l.readLayer(path)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue

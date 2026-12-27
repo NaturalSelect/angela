@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -266,7 +267,7 @@ func TestMCPOAuthRenewListFailures(t *testing.T) {
 			clients.updateState("shared", StateConnected, nil, dead, Counts{})
 			var closed bool
 			clients.stubNewSession(t, func() (*ClientSession, error) {
-				s, err := clients.createSession(t.Context(), store, "shared", m, 0, store.Resolver(), false)
+				s, err := clients.createSession(t.Context(), store, "shared", m, clients.currentGen("shared"), store.Resolver(), false)
 				if err == nil {
 					cancel := s.cancel
 					s.cancel = func() { closed = true; cancel() }
@@ -370,7 +371,7 @@ func TestMCPOAuthRefreshListFailures(t *testing.T) {
 				require.True(t, retried.Load())
 				require.Equal(t, saved, got)
 				// NOTE: The old session can still have pending requests.
-				clients.sessionFailed(t.Context(), "shared", clients.currentGen("shared"), before.Client, mcpoauth.ErrInteractiveAuthRequired)
+				clients.sessionFailed(t.Context(), "shared", before.Client, mcpoauth.ErrInteractiveAuthRequired)
 				current, _ := clients.GetState("shared")
 				require.Same(t, info.Client, current.Client)
 			} else {
@@ -450,8 +451,62 @@ func TestMCPOAuthDirectOperationFailures(t *testing.T) {
 	}
 }
 
+func TestMCPOAuthStaleListRejection(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		t.Run(fmt.Sprintf("remote=%t", remote), func(t *testing.T) {
+			started, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			var reject atomic.Bool
+			srv := oauthMethodServer(t, "prompts/list", http.StatusUnauthorized, func(r *http.Request) bool {
+				if !reject.Swap(false) {
+					return false
+				}
+				close(started)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+				return true
+			})
+			binding := oauth.MCPBinding{ServerURL: srv.URL + "/mcp"}
+			clients, store, saved := connectedOAuthClient(t, binding, false)
+			ctx := t.Context()
+			reject.Store(true)
+			first := make(chan error, 1)
+			go func() { first <- clients.InitializeSingle(ctx, "shared", store) }()
+			awaitSignal(t, started)
+
+			// NOTE: The replacement relies on the very same saved grant.
+			authenticate := func(ctx context.Context) error { return clients.AuthenticateMCP(ctx, store, "shared") }
+			if remote {
+				finish, cancel, err := clients.BeginAuth(store, "shared")
+				require.NoError(t, err)
+				defer cancel()
+				authenticate = finish
+			}
+			second := make(chan error, 1)
+			go func() { second <- authenticate(ctx) }()
+			require.NoError(t, awaitResult(t, second))
+			winner, _ := clients.GetState("shared")
+			unblock()
+			require.ErrorIs(t, awaitResult(t, first), context.Canceled)
+			info, _ := clients.GetState("shared")
+			require.Equal(t, StateConnected, info.State)
+			require.Same(t, winner.Client, info.Client)
+			require.Same(t, winner.Client.oauthHandler, clients.authURLs.Copy()["shared"])
+			got, err := store.LoadMCPOAuth("shared", binding)
+			require.NoError(t, err)
+			require.Equal(t, saved, got)
+			require.NoError(t, winner.Client.Ping(ctx, nil))
+		})
+	}
+}
+
 func TestMCPOAuthStaleToolRejection(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	srv := oauthMethodServer(t, "tools/call", http.StatusUnauthorized, func(r *http.Request) bool {
 		close(started)
 		select {
@@ -463,7 +518,17 @@ func TestMCPOAuthStaleToolRejection(t *testing.T) {
 	binding := oauth.MCPBinding{ServerURL: srv.URL + "/mcp"}
 	clients, store, saved := connectedOAuthClient(t, binding, false)
 	before, _ := clients.GetState("shared")
-	t.Cleanup(func() { _ = before.Client.Close() })
+	// NOTE: Let a real 401 reach the caller after the swap but before Close
+	// can turn it into a transport cancellation. Production owns the close.
+	closing, resume := make(chan struct{}), make(chan struct{})
+	resumeClose := sync.OnceFunc(func() { close(resume) })
+	defer resumeClose()
+	cancel := before.Client.cancel
+	before.Client.cancel = func() {
+		close(closing)
+		<-resume
+		cancel()
+	}
 	ctx := t.Context()
 	done := make(chan error, 1)
 	go func() {
@@ -471,13 +536,15 @@ func TestMCPOAuthStaleToolRejection(t *testing.T) {
 		done <- err
 	}()
 	awaitSignal(t, started)
-	// NOTE: Both sessions belong to the same generation.
-	err := clients.InitializeSingle(ctx, "shared", store)
+	replaced := make(chan error, 1)
+	go func() { replaced <- clients.InitializeSingle(ctx, "shared", store) }()
+	awaitSignal(t, closing)
 	replacement, _ := clients.GetState("shared")
-	close(release)
-	require.NoError(t, err)
+	unblock()
 	require.NotSame(t, before.Client, replacement.Client)
-	require.ErrorIs(t, <-done, mcpoauth.ErrInteractiveAuthRequired)
+	require.ErrorIs(t, awaitResult(t, done), mcpoauth.ErrInteractiveAuthRequired)
+	resumeClose()
+	require.NoError(t, awaitResult(t, replaced))
 	current, _ := clients.GetState("shared")
 	require.Equal(t, StateConnected, current.State)
 	require.Same(t, replacement.Client, current.Client)
@@ -559,9 +626,11 @@ func testCancelAfterLastList(t *testing.T, useOAuth bool) {
 	if useOAuth {
 		session.oauthHandler, err = mcpoauth.NewHandler(sessionCtx, "shared", m.URL, nil, nil, mcpoauth.Persistence{}, false, 0)
 		require.NoError(t, err)
-		clients.authURLs.Set("shared", session.oauthHandler)
 	}
 	clients.stubNewSession(t, func() (*ClientSession, error) {
+		if useOAuth {
+			clients.authURLs.Set("shared", session.oauthHandler)
+		}
 		return session, nil
 	})
 	require.ErrorIs(t, clients.InitializeSingle(ctx, "shared", cfg), context.Canceled)

@@ -37,7 +37,6 @@ func (clients *ClientSet) RunTool(ctx context.Context, cfg *config.ConfigStore, 
 		return ToolResult{}, fmt.Errorf("error parsing parameters: %s", err)
 	}
 
-	gen := clients.currentGen(name)
 	c, err := clients.getOrRenewClient(ctx, cfg, name)
 	if err != nil {
 		return ToolResult{}, err
@@ -47,7 +46,7 @@ func (clients *ClientSet) RunTool(ctx context.Context, cfg *config.ConfigStore, 
 		Arguments: args,
 	})
 	if err != nil {
-		return ToolResult{}, clients.operationError(ctx, name, gen, c, c.safeError("tools/call", err))
+		return ToolResult{}, clients.operationError(ctx, name, c, c.safeError("tools/call", err))
 	}
 
 	var textParts []string
@@ -93,10 +92,6 @@ func (clients *ClientSet) RunTool(ctx context.Context, cfg *config.ConfigStore, 
 
 // RefreshTools updates the tools advertised by a server.
 func (clients *ClientSet) RefreshTools(ctx context.Context, cfg *config.ConfigStore, name string) {
-	// NOTE: The generation is read before the session so a teardown at any
-	// later point reads as stale, instead of this refresh recreating the
-	// state entry of a server that was just removed.
-	gen := clients.currentGen(name)
 	session, ok := clients.sessions.Get(name)
 	if !ok {
 		slog.Warn("Refresh tools: no session", "name", name)
@@ -105,11 +100,11 @@ func (clients *ClientSet) RefreshTools(ctx context.Context, cfg *config.ConfigSt
 
 	tools, err := getTools(ctx, session)
 	if err != nil {
-		clients.sessionFailed(ctx, name, gen, session, err)
+		clients.sessionFailed(ctx, name, session, err)
 		return
 	}
 
-	clients.commitSession(name, gen, session, func() {
+	clients.commitSession(name, session, func() {
 		toolCount := clients.updateTools(cfg, name, tools)
 
 		prev, _ := clients.states.Get(name)

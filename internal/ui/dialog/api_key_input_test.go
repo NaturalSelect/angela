@@ -385,6 +385,43 @@ func TestAPIKeyGlobalSaveRejectsLocalEndpoint(t *testing.T) {
 	require.Empty(t, ws.calls)
 }
 
+func TestCredentialDialogsShowUnresolvedEndpoint(t *testing.T) {
+	t.Parallel()
+	ctrlY := tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl}
+	ws := &apiKeyWorkspace{}
+	keys := newAPIKeyDialogIn(t, ws, true)
+	keys.inputs[apiKeyFieldBaseURL].SetValue("$MISSING_PROVIDER_ENDPOINT")
+	keys.HandleMsg(runWhileDrawing(keys, keys.verifyAPIKey()))
+	rows, _ := drawAPIKeyOnboarding(t, keys)
+	require.Contains(t, strings.Join(rows, "\n"), "cannot resolve base_url")
+	require.NotContains(t, helpKeys(keys.ShortHelp()), "ctrl+y")
+	require.Nil(t, keys.HandleMsg(ctrlY))
+	require.Empty(t, ws.calls)
+
+	custom := newCustomProviderDialog(t, &customProviderWorkspace{}, nil)
+	custom.inputs[customProviderFieldName].SetValue("local")
+	custom.inputs[customProviderFieldBaseURL].SetValue("$MISSING_PROVIDER_ENDPOINT")
+	custom.HandleMsg(runWhileDrawing(custom, custom.verifyConnection()))
+	require.Contains(t, custom.dialogTitle(), "cannot resolve base_url")
+	require.NotContains(t, helpKeys(custom.ShortHelp()), "ctrl+y")
+	require.Nil(t, custom.HandleMsg(ctrlY))
+}
+
+func TestAPIKeyInputExplainsMissingCatalogEndpoint(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	body := `{"providers":{"acme":{"base_url":"https://example.test","models":[{"id":"manual"}]}}}`
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(body), 0o600))
+	store, err := config.Load(t.TempDir(), t.TempDir(), false)
+	require.NoError(t, err)
+	d := newAPIKeyDialog(t, &apiKeyWorkspace{cfg: store.Config()})
+	d.provider.APIEndpoint = ""
+	d.inputs[apiKeyFieldBaseURL].SetValue("")
+	d.HandleMsg(d.verifyAPIKey()())
+	require.Contains(t, d.dialogTitle(), "no catalog endpoint")
+	require.NotContains(t, helpKeys(d.ShortHelp()), "ctrl+y")
+}
+
 func TestAPIKeyInputFocusWrapsBetweenFields(t *testing.T) {
 	t.Parallel()
 

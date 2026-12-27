@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/csync"
+	"github.com/NaturalSelect/angela/internal/lock"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/oauth/copilot"
 )
@@ -514,6 +516,12 @@ func TestCopilotOAuthWithoutConfig(t *testing.T) {
 	require.Equal(t, token.AccessToken, key)
 }
 
+type copilotRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f copilotRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
 func TestCopilotOAuthLoginWithoutDefaultProviders(t *testing.T) {
 	project, workspace := isolateCopilotStack(t)
 	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
@@ -563,7 +571,25 @@ func TestCopilotOAuthLoginWithoutDefaultProviders(t *testing.T) {
 	defer server.Close()
 	discovery := fmt.Sprintf(`{"providers":{"copilot":{"base_url":%q}}}`, server.URL)
 	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(discovery), 0o600))
-	for _, restart := range []bool{false, true} {
+
+	// NOTE: Fake the exchange even when Load constructs a new store.
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	var exchanges int
+	http.DefaultTransport = copilotRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme+"://"+r.URL.Host == server.URL {
+			return previous.RoundTrip(r)
+		}
+		if r.URL.String() != "https://api.github.com/copilot_internal/v2/token" || r.Header.Get("Authorization") != "Bearer "+token.RefreshToken {
+			return nil, fmt.Errorf("unexpected Copilot request")
+		}
+		exchanges++
+		response := httptest.NewRecorder()
+		fmt.Fprintf(response, `{"token":%q,"expires_at":%d}`, token.AccessToken, token.ExpiresAt)
+		return response.Result(), nil
+	})
+	checkDiscovery := func(restart bool) {
+		t.Helper()
 		if restart {
 			store, err = Load(project, workspace, false)
 		} else {
@@ -575,9 +601,66 @@ func TestCopilotOAuthLoginWithoutDefaultProviders(t *testing.T) {
 		pc, ok := store.Config().Providers.Get("copilot")
 		require.True(t, ok)
 		require.Equal(t, server.URL, pc.BaseURL)
+		require.Equal(t, token.AccessToken, pc.APIKey)
+		require.Empty(t, pc.APIKeyTemplate)
+		require.NotNil(t, pc.OAuthToken)
+		require.False(t, pc.OAuthToken.IsExpired())
+		require.Equal(t, token.RefreshToken, pc.OAuthToken.RefreshToken)
+		disk, err := store.loadTokenFromDisk(ScopeGlobal, "copilot")
+		require.NoError(t, err)
+		require.Equal(t, pc.OAuthToken, disk)
 		require.Len(t, pc.Models, 1)
 		require.Equal(t, "discovered", pc.Models[0].ID)
 	}
+	checkDiscovery(false)
+	checkDiscovery(true)
+	require.Zero(t, exchanges)
+
+	expired := *token
+	expired.AccessToken = "expired"
+	expired.ExpiresAt = time.Now().Add(-time.Hour).Unix()
+	for i, restart := range []bool{false, true} {
+		require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", &expired))
+		before := store.Config()
+		checkDiscovery(restart)
+		require.Equal(t, i+1, exchanges)
+		old, _ := before.Providers.Get("copilot")
+		require.Equal(t, &expired, old.OAuthToken)
+	}
+
+	// NOTE: The lock owner may itself be waiting for reload's writeMu.
+	require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", &expired))
+	before := store.Config()
+	release, err := lock.TryFile(store.refreshLockPath("copilot"))
+	require.NoError(t, err)
+	err = store.ReloadFromDisk(t.Context())
+	release()
+	require.ErrorIs(t, err, lock.ErrContended)
+	require.Same(t, before, store.Config())
+	require.Empty(t, requests)
+	require.Equal(t, 2, exchanges)
+
+	// NOTE: A successful exchange alone must not publish the candidate.
+	rejected := *token
+	rejected.AccessToken = "rejected-by-discovery"
+	store.exchangeToken = func(context.Context, string, string) (*oauth.Token, error) {
+		return &rejected, nil
+	}
+	require.Error(t, store.ReloadFromDisk(t.Context()))
+	require.Len(t, requests, 1)
+	require.Equal(t, "Bearer "+rejected.AccessToken, <-requests)
+	require.Same(t, before, store.Config())
+
+	// NOTE: A failed refresh must not block manually configured models.
+	require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", &expired))
+	store.exchangeToken = func(context.Context, string, string) (*oauth.Token, error) {
+		return nil, errors.New("offline")
+	}
+	manual := fmt.Sprintf(`{"providers":{"copilot":{"base_url":%q,"discover_models":true,"models":[{"id":"manual"}]}}}`, server.URL)
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(manual), 0o600))
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.Empty(t, requests)
+	require.NotNil(t, store.Config().GetModel("copilot", "manual"))
 
 	// NOTE: A project endpoint must not receive the stored credential.
 	require.NoError(t, os.Remove(GlobalConfig()))

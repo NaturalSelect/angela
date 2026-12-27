@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -31,6 +32,34 @@ func TestConnectionRejectsUnresolvedOverride(t *testing.T) {
 		}
 	}
 	require.Zero(t, transport.calls)
+}
+
+func TestGlobalProviderDestinationRejectsHostlessURL(t *testing.T) {
+	t.Parallel()
+	cfg := Config{providerEnv: envSnapshot{"EMPTY_ENDPOINT": ""}}
+	p := catwalk.Provider{ID: "example", Type: catwalk.TypeOpenAICompat}
+	for _, value := range []string{"$EMPTY_ENDPOINT/v1", "https://", "not a URL"} {
+		destination, err := cfg.GlobalProviderDestination(p, value)
+		require.ErrorContains(t, err, "base_url")
+		require.Nil(t, destination)
+	}
+}
+
+func TestCreateCustomProviderRejectsNewCollision(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	update := CustomProviderUpdate{
+		Name: "Local", BaseURL: "https://verified.invalid", ModelID: "manual",
+		Destination: ProviderDestination{ID: "local", Type: catwalk.TypeOpenAICompat, BaseURL: "https://verified.invalid"},
+	}
+	original := `{"providers":{"local":{"base_url":"https://other.invalid","models":[{"id":"other"}]}}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(original), 0o600))
+	_, err = store.CreateCustomProvider(update)
+	require.ErrorContains(t, err, "already exists")
+	got, err := os.ReadFile(GlobalConfig())
+	require.NoError(t, err)
+	require.Equal(t, original, string(got))
 }
 
 func TestGlobalKeyRejectsChangedSetupBeforeWriting(t *testing.T) {
@@ -68,6 +97,81 @@ func TestGlobalKeyRejectsChangedSetupBeforeWriting(t *testing.T) {
 			got, err := os.ReadFile(path)
 			require.NoError(t, err)
 			require.Equal(t, tc.contents, string(got))
+		})
+	}
+}
+
+func TestProviderKeyChecksForConcurrentEditsAfterDiscovery(t *testing.T) {
+	for _, layer := range []string{"shared", "private", "project", "workspace"} {
+		t.Run(layer, func(t *testing.T) {
+			project, workspace := isolateConfigStack(t)
+			require.NoError(t, os.WriteFile(GlobalConfig(), []byte(`{}`), 0o600))
+			store, err := Load(project, workspace, false)
+			require.NoError(t, err)
+			before := store.Config()
+			peer := &ConfigStore{globalDataPath: GlobalConfig()}
+			peerResult := make(chan error, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if layer == "shared" {
+					peerResult <- peer.SetConfigField(ScopeGlobal, "options.debug", true)
+				} else {
+					path := map[string]string{
+						"private":   GlobalPrivateConfig(),
+						"project":   filepath.Join(project, "angela.json"),
+						"workspace": filepath.Join(workspace, "angela.json"),
+					}[layer]
+					peerResult <- os.WriteFile(path, []byte(`{"providers":{"custom":{"base_url":"https://changed.invalid"}}}`), 0o600)
+				}
+				fmt.Fprint(w, `{"data":[{"id":"discovered"}]}`)
+			}))
+			defer server.Close()
+			update := APIKeyUpdate{Key: "fixture", BaseURL: &server.URL}
+			err = store.SetProviderAPIKey(ScopeGlobal, "custom", update)
+			require.ErrorContains(t, err, "changed during verification")
+			require.NoError(t, <-peerResult)
+			require.Same(t, before, store.Config())
+			require.Zero(t, store.AuthGeneration("custom"))
+			got, err := os.ReadFile(GlobalConfig())
+			require.NoError(t, err)
+			if layer == "shared" {
+				require.JSONEq(t, `{"options":{"debug":true}}`, string(got))
+			} else {
+				require.JSONEq(t, `{}`, string(got))
+			}
+		})
+	}
+}
+
+func TestProviderKeyRollsBackPartialSave(t *testing.T) {
+	for _, original := range []string{"", `{}`, `{"providers":{"copilot":{"base_url":"https://old.invalid"}}}`} {
+		t.Run(fmt.Sprintf("original-%d", len(original)), func(t *testing.T) {
+			project, workspace := isolateCopilotStack(t)
+			if original != "" {
+				require.NoError(t, os.WriteFile(GlobalConfig(), []byte(original), 0o600))
+			}
+			store, err := Load(project, workspace, false)
+			require.NoError(t, err)
+			before := store.Config().ProviderSetup("copilot")
+			update := APIKeyUpdate{Key: "fixture", BaseURL: new("https://new.invalid")}
+			change := providerKeyChange{scope: ScopeGlobal, id: "copilot", APIKeyUpdate: update}
+			_, err = store.saveProviderKey(change, func(files scopeEdits) error {
+				// NOTE: Force the second atomic replacement to fail after validation.
+				files[1].path = filepath.Join(t.TempDir(), "missing", ".angela.json")
+				files[1].updated = []byte(`{"options":{"debug":true}}`)
+				return files.set(map[string]any{"providers.copilot.base_url": *update.BaseURL, "providers.copilot.api_key": update.Key})
+			})
+			require.ErrorContains(t, err, "not attempted")
+			require.ErrorContains(t, err, GlobalConfig())
+			require.Zero(t, store.AuthGeneration("copilot"))
+			require.Equal(t, before, store.Config().ProviderSetup("copilot"))
+			require.False(t, store.ConfigStaleness().Dirty)
+			if original == "" {
+				require.NoFileExists(t, GlobalConfig())
+			} else {
+				got, err := os.ReadFile(GlobalConfig())
+				require.NoError(t, err)
+				require.Equal(t, original, string(got))
+			}
 		})
 	}
 }

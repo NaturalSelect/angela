@@ -105,7 +105,7 @@ func ImageModelProvider(cfg *config.Config, id string) (config.ProviderConfig, e
 	return providerCfg, nil
 }
 
-// NOTE: Pin the destination and policy together, but expand credentials on use.
+// NOTE: Pin the selection and policy, but expand local templates on use.
 func (c *coordinator) newImageClient(picks map[string]config.ModelSelection) tools.ImageClientFactory {
 	cfg, policy := c.cfg.ModelSnapshot()
 	model, providerCfg, selectionErr := c.imageSelection(cfg, picks)
@@ -115,12 +115,16 @@ func (c *coordinator) newImageClient(picks map[string]config.ModelSelection) too
 			return nil, selectionErr
 		}
 
+		baseURL, err := providerCfg.ResolveBaseURL()
+		if err != nil {
+			return nil, err
+		}
 		apiKey, _ := providerCfg.ResolveAPIKey(keyResolver)
 
 		client, err := imagegen.New(ctx, imagegen.Endpoint{
 			ProviderID: providerCfg.ID,
 			Model:      model.Model,
-			BaseURL:    providerCfg.BaseURL,
+			BaseURL:    baseURL,
 			APIKey:     apiKey,
 			UserAgent:  userAgent,
 			Headers:    providerCfg.ExtraHeaders,

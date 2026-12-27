@@ -59,6 +59,8 @@ type ClientSession struct {
 	*mcp.ClientSession
 	cancel       context.CancelFunc
 	oauthHandler *mcpoauth.Handler
+	// NOTE: Set before publication and immutable thereafter.
+	gen uint64
 	// NOTE: Rejected requests can require a newer grant.
 	cfg *config.ConfigStore
 }
@@ -105,11 +107,8 @@ type ClientSet struct {
 	renewMusMu sync.Mutex
 	renewMus   map[string]*sync.Mutex
 
-	// gens hands out a per-server generation number. teardown bumps a
-	// server's generation; an init goroutine captures it at launch and only
-	// commits its session if the generation is still current. A config
-	// change that restarts a server mid-connect thus invalidates the
-	// in-flight attempt instead of letting it register a stale session.
+	// NOTE: Each connection attempt and teardown advances the generation
+	// under the commit lock. Only the latest attempt may publish.
 	gens *csync.Map[string, uint64]
 
 	// commitMus holds one mutex per server. teardown and every generation-
@@ -370,7 +369,7 @@ func (clients *ClientSet) Initialize(ctx context.Context, cfg *config.ConfigStor
 	// Initialize states for all configured MCPs
 	for name, m := range cfg.Config().MCP {
 		if m.Disabled {
-			clients.updateState(name, StateDisabled, nil, nil, Counts{})
+			clients.DisableSingle(cfg, name)
 			slog.Debug("Skipping disabled MCP", "name", name)
 			continue
 		}
@@ -418,7 +417,9 @@ func (clients *ClientSet) InitializeSingle(ctx context.Context, name string, cfg
 		return fmt.Errorf("mcp '%s' not found in configuration", name)
 	}
 
-	return clients.initClient(ctx, cfg, name, m, clients.currentGen(name), cfg.Resolver())
+	gen, settle := clients.beginAttempt(name, m, false)
+	defer settle()
+	return clients.initClient(ctx, cfg, name, m, gen, cfg.Resolver())
 }
 
 // AuthenticateMCP initiates the OAuth flow for an MCP server that is in
@@ -435,19 +436,9 @@ func (clients *ClientSet) AuthenticateMCP(ctx context.Context, cfg *config.Confi
 		return fmt.Errorf("mcp '%s' does not use OAuth authentication", name)
 	}
 
-	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
-
-	// This is the user-initiated flow, so permit the interactive browser
-	// authorization the handler otherwise withholds during startup.
-	ctx = mcpoauth.WithInteractive(ctx)
-
-	// The OAuth handler persists the token automatically as it is
-	// exchanged, so a successful connection has already saved it.
-	_, err := clients.connectAndRegister(ctx, cfg, name, m, clients.currentGen(name), cfg.Resolver(), false)
-	if err != nil {
-		return err
-	}
-	return nil
+	gen, settle := clients.beginAttempt(name, m, false)
+	defer settle()
+	return clients.runAuthFlow(mcpoauth.WithInteractive(ctx), cfg, name, m, gen)
 }
 
 // PendingAuthServer describes an MCP server awaiting OAuth.
@@ -507,17 +498,19 @@ func (clients *ClientSet) BeginAuth(cfg *config.ConfigStore, name string) (finis
 		return nil, nil, fmt.Errorf("mcp '%s' already has an authentication in progress", name)
 	}
 
+	gen, settle := clients.beginAttempt(name, m, false)
 	flowCtx, flowCancel := context.WithCancel(context.Background())
 	flowCtx = mcpoauth.WithInteractive(flowCtx)
 	flowCtx = context.WithValue(flowCtx, suppressBrowserKey{}, true)
 
 	finish = func(ctx context.Context) error {
 		defer lock.Unlock()
+		defer settle()
 		defer flowCancel()
 
 		done := make(chan error, 1)
 		go func() {
-			done <- clients.runAuthFlow(flowCtx, cfg, name, m)
+			done <- clients.runAuthFlow(flowCtx, cfg, name, m, gen)
 		}()
 
 		select {
@@ -532,11 +525,9 @@ func (clients *ClientSet) BeginAuth(cfg *config.ConfigStore, name string) (finis
 	return finish, flowCancel, nil
 }
 
-// runAuthFlow executes the OAuth connect for BeginAuth with browser
-// suppression enabled on the freshly created handler.
-func (clients *ClientSet) runAuthFlow(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig) error {
-	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
-	_, err := clients.connectAndRegister(ctx, cfg, name, m, clients.currentGen(name), cfg.Resolver(), false)
+// NOTE: Unlike startup, interactive flows return authentication failures.
+func (clients *ClientSet) runAuthFlow(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, gen uint64) error {
+	_, err := clients.connectAndRegister(ctx, cfg, name, m, gen, cfg.Resolver(), false)
 	return err
 }
 
@@ -556,17 +547,9 @@ func (clients *ClientSet) suppressLock(name string) *sync.Mutex {
 // resulting session is only committed if the generation is still current, so
 // a config change that restarts the server mid-connect discards this attempt.
 func (clients *ClientSet) initClient(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, gen uint64, resolver config.VariableResolver) error {
-	if !clients.commitIfCurrent(name, gen, func() {
-		clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
-	}) {
-		return context.Canceled
-	}
 	_, err := clients.connectAndRegister(ctx, cfg, name, m, gen, resolver, false)
 	if err != nil && usesOAuth(m) && isOAuthInitErr(err) {
-		if clients.commitIfCurrent(name, gen, func() {
-			clients.clearMCPData(name)
-			clients.updateState(name, StateNeedsAuth, nil, nil, Counts{})
-		}) {
+		if clients.disconnectIfCurrent(name, gen, StateNeedsAuth, nil) {
 			slog.Info("MCP server requires OAuth authentication", "name", name)
 			return nil
 		}
@@ -594,6 +577,9 @@ func (clients *ClientSet) connectAndRegister(ctx context.Context, cfg *config.Co
 }
 
 func (clients *ClientSet) connectOnce(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, gen uint64, resolver config.VariableResolver, renew bool) (*ClientSession, error) {
+	if clients.currentGen(name) != gen {
+		return nil, context.Canceled
+	}
 	channelOptIn := channelEnabled(cfg.Overrides().EnabledChannels, name)
 	session, err := clients.newSession(ctx, cfg, name, m, gen, resolver, channelOptIn)
 	if err != nil {
@@ -659,6 +645,7 @@ func (clients *ClientSet) connectOnce(ctx context.Context, cfg *config.ConfigSto
 	// NOTE: Listing is read-only on purpose. A teardown that lands during
 	// the network calls above must find nothing of ours to clean up, so
 	// publish everything in one commit that rejects a stale generation.
+	var displaced *ClientSession
 	committed := clients.commitIfCurrent(name, gen, func() {
 		// NOTE: Cancellation may have won while waiting for this lock.
 		if (stopListing != nil && !stopListing()) || ctx.Err() != nil {
@@ -671,9 +658,9 @@ func (clients *ClientSet) connectOnce(ctx context.Context, cfg *config.ConfigSto
 		}
 		counts := Counts{Tools: clients.updateTools(cfg, name, toolList), Prompts: len(prompts)}
 		clients.updatePrompts(name, prompts)
-		if renew {
-			counts.Resources = clients.updateResources(name, resources)
-		}
+		counts.Resources = clients.updateResources(name, resources)
+		displaced, _ = clients.sessions.Get(name)
+		session.gen = gen
 		clients.sessions.Set(name, session)
 		clients.updateState(name, StateConnected, nil, session, counts, withConfig(m))
 	})
@@ -686,6 +673,12 @@ func (clients *ClientSet) connectOnce(ctx context.Context, cfg *config.ConfigSto
 		return nil, context.Canceled
 	}
 
+	// NOTE: Retire the previous transport immediately after the swap. Its
+	// outstanding calls may fail and are never replayed. Close can wait for
+	// those calls, so it must not hold the commit lock they need to finish.
+	if displaced != nil && displaced != session {
+		closeSession(name, displaced)
+	}
 	return session, nil
 }
 
@@ -713,8 +706,10 @@ func (clients *ClientSet) DisableSingle(cfg *config.ConfigStore, name string) er
 	// teardown bumps the generation, invalidating any in-flight connect, and
 	// the StateDisabled transition clears the recorded config so a later
 	// re-enable (even with an unchanged config) is seen as new and restarts.
-	clients.teardown(name)
-	clients.updateState(name, StateDisabled, nil, nil, Counts{})
+	gen := clients.teardown(name)
+	clients.commitIfCurrent(name, gen, func() {
+		clients.updateState(name, StateDisabled, nil, nil, Counts{})
+	})
 	slog.Info("Disabled mcp client", "name", name)
 	return nil
 }
@@ -726,8 +721,7 @@ func (clients *ClientSet) DisableSingle(cfg *config.ConfigStore, name string) er
 // captures the server's generation at launch so a concurrent teardown
 // invalidates its result rather than letting it register a stale session.
 func (clients *ClientSet) goInitClient(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, wg *sync.WaitGroup) {
-	gen := clients.currentGen(name)
-	settle := clients.trackAttempt(name)
+	gen, settle := clients.beginAttempt(name, m, true)
 	go func() {
 		defer settle()
 		if wg != nil {
@@ -797,32 +791,57 @@ func (clients *ClientSet) currentGen(name string) uint64 {
 	return g
 }
 
-// teardown closes a server's session and clears its tools, prompts,
-// resources, and auth state, then bumps the server's generation so any
-// in-flight initialization for it is discarded on commit. It leaves the
-// states entry intact; callers decide whether to delete or update it.
-// Shared by DisableSingle, removeServer, and the restart path in
-// Reinitialize.
-func (clients *ClientSet) teardown(name string) {
-	if session := clients.detach(name); session != nil {
-		closeSession(name, session)
-	}
+// NOTE: The caller holds the commit lock across the read and write.
+func (clients *ClientSet) nextGenLocked(name string) uint64 {
+	gen := clients.currentGen(name) + 1
+	clients.gens.Set(name, gen)
+	return gen
 }
 
-// detach is the part of teardown that must be ordered against publishes. It
-// bumps the generation and clears the registries under the commit lock, and
-// returns the session for the caller to close outside it.
-//
-// NOTE: The bump is a read followed by a write. Two unserialized teardowns
-// can both read N and both write N+1, losing a bump that an in-flight
-// attempt relies on to read as stale.
-func (clients *ClientSet) detach(name string) *ClientSession {
+// NOTE: Claim ownership before dispatch, not when the goroutine happens to
+// run. Config restarts detach immediately; explicit connects keep the old
+// transport until the new attempt settles. Neither waits on another list.
+func (clients *ClientSet) beginAttempt(name string, m config.MCPConfig, restart bool) (uint64, func()) {
 	mu := clients.commitLock(name)
 	mu.Lock()
-	defer mu.Unlock()
+	gen := clients.nextGenLocked(name)
+	// NOTE: Cancel a superseded login and free its callback port, but leave
+	// an established session's token source alive until the session closes.
+	pending, _ := clients.authURLs.Take(name)
+	if current, ok := clients.sessions.Get(name); ok && current.oauthHandler == pending {
+		pending = nil
+	}
+	var old *ClientSession
+	if restart {
+		old = clients.detachLocked(name)
+	}
+	settle := clients.trackAttempt(name)
+	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
+	mu.Unlock()
+	if pending != nil {
+		pending.Close()
+	}
+	if old != nil {
+		closeSession(name, old)
+	}
+	return gen, settle
+}
 
-	g, _ := clients.gens.Get(name)
-	clients.gens.Set(name, g+1)
+// NOTE: A new attempt can start while Close waits on outstanding calls.
+// Callers must use the returned generation for any subsequent state change.
+func (clients *ClientSet) teardown(name string) uint64 {
+	mu := clients.commitLock(name)
+	mu.Lock()
+	gen := clients.nextGenLocked(name)
+	old := clients.detachLocked(name)
+	mu.Unlock()
+	if old != nil {
+		closeSession(name, old)
+	}
+	return gen
+}
+
+func (clients *ClientSet) detachLocked(name string) *ClientSession {
 	session, _ := clients.sessions.Take(name)
 	clients.clearMCPData(name)
 	return session
@@ -849,10 +868,11 @@ func (clients *ClientSet) commitIfCurrent(name string, gen uint64, publish func(
 	return true
 }
 
-// NOTE: Renewal can replace a session without changing its generation.
-func (clients *ClientSet) commitSession(name string, gen uint64, session *ClientSession, publish func()) bool {
+// NOTE: A session may still be installed while its successor is connecting.
+// Never let it borrow the successor's generation for a refresh or renewal.
+func (clients *ClientSet) commitSession(name string, session *ClientSession, publish func()) bool {
 	var committed bool
-	clients.commitIfCurrent(name, gen, func() {
+	clients.commitIfCurrent(name, session.gen, func() {
 		if current, ok := clients.sessions.Get(name); ok && current == session {
 			publish()
 			committed = true
@@ -862,42 +882,42 @@ func (clients *ClientSet) commitSession(name string, gen uint64, session *Client
 }
 
 // NOTE: Reconnect on grant replacement, but never replay the operation.
-func (clients *ClientSet) operationError(ctx context.Context, name string, gen uint64, session *ClientSession, err error) error {
+func (clients *ClientSet) operationError(ctx context.Context, name string, session *ClientSession, err error) error {
 	if session.oauthHandler != nil && (isOAuthInitErr(err) || errors.Is(err, mcpoauth.ErrTokenReplaced)) {
-		clients.sessionFailed(ctx, name, gen, session, err)
+		clients.sessionFailed(ctx, name, session, err)
 	}
 	return err
 }
 
-func (clients *ClientSet) sessionFailed(ctx context.Context, name string, gen uint64, session *ClientSession, err error) {
+func (clients *ClientSet) sessionFailed(ctx context.Context, name string, session *ClientSession, err error) {
 	mu := clients.renewLock(name)
 	mu.Lock()
 	defer mu.Unlock()
 
 	var retry *config.MCPConfig
-	detached := clients.commitSession(name, gen, session, func() {
+	var gen uint64
+	detached := clients.commitSession(name, session, func() {
 		if session.oauthHandler != nil && isOAuthInitErr(err) {
 			err = rejectCredential(session.oauthHandler, err)
 		}
-		clients.sessions.Del(name)
 		switch {
 		case session.oauthHandler != nil && isOAuthInitErr(err):
-			clients.clearMCPData(name)
-			clients.updateState(name, StateNeedsAuth, nil, nil, Counts{})
+			clients.transition(name, StateNeedsAuth, nil, nil, Counts{})
 		case errors.Is(err, mcpoauth.ErrTokenReplaced) && session.cfg != nil:
-			clients.clearMCPData(name)
+			clients.detachLocked(name)
 			info, _ := clients.states.Get(name)
 			retry = &info.Config
+			gen = clients.nextGenLocked(name)
 			clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(*retry))
 		default:
-			clients.updateState(name, StateError, err, nil, Counts{})
+			clients.transition(name, StateError, err, nil, Counts{})
 		}
 	})
 	if !detached {
 		return
 	}
 	closeSession(name, session)
-	if retry != nil && clients.currentGen(name) == gen {
+	if retry != nil {
 		_, _ = clients.reconnect(ctx, session.cfg, name, *retry, gen)
 	}
 }
@@ -929,12 +949,8 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 	mu.Lock()
 	defer mu.Unlock()
 
-	// Under the lock the map is stable: any in-flight renewal has finished and
-	// either re-registered its session or failed and left none. A renewal
-	// removes the session transiently (StateError takes it before rebuilding),
-	// so this check must happen here rather than before the lock — otherwise a
-	// caller arriving mid-renewal sees no session and wrongly reports the
-	// server unavailable.
+	// NOTE: A renewal temporarily removes its dead session. Recheck here
+	// after any concurrent renewal, but explicit starts need not wait.
 	sess, ok := clients.sessions.Get(name)
 	if !ok {
 		return nil, fmt.Errorf("mcp '%s' not available", name)
@@ -950,19 +966,16 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 		return nil, pingErr
 	}
 
-	// NOTE: The server was removed or restarted while we were pinging.
-	// Recording StateError now would recreate an entry the teardown deleted.
-	// The commit also keeps a teardown from landing between this check and
-	// the write.
-	if !clients.commitIfCurrent(name, gen, func() {
+	// NOTE: Claim the renewal only if both the config snapshot and the
+	// failed ping still belong to the installed session.
+	if sess.gen != gen || !clients.commitSession(name, sess, func() {
+		gen = clients.nextGenLocked(name)
 		state, _ := clients.states.Get(name)
-		// StateError closes the dead session and clears its tools,
-		// prompts, and resources from the registry.
-		clients.updateState(name, StateError, maybeTimeoutErr(pingErr, timeout), nil, state.Counts)
+		clients.transition(name, StateError, maybeTimeoutErr(pingErr, timeout), nil, state.Counts)
 	}) {
 		return nil, context.Canceled
 	}
-
+	closeSession(name, sess)
 	return clients.reconnect(ctx, cfg, name, m, gen)
 }
 
@@ -978,15 +991,12 @@ func (clients *ClientSet) reconnect(ctx context.Context, cfg *config.ConfigStore
 		// If an OAuth MCP fails to reconnect because the token is no
 		// longer valid, clear the stale token and prompt the user to
 		// re-authenticate instead of leaving it in an error state.
-		oauthLapsed := usesOAuth(m) && isOAuthInitErr(err)
-		committed := clients.commitIfCurrent(name, gen, func() {
-			clients.clearMCPData(name)
-			if oauthLapsed {
-				clients.updateState(name, StateNeedsAuth, nil, nil, Counts{})
+		if usesOAuth(m) && isOAuthInitErr(err) {
+			if clients.disconnectIfCurrent(name, gen, StateNeedsAuth, nil) {
+				slog.Info("MCP OAuth session expired, re-authentication required", "name", name)
 			}
-		})
-		if committed && oauthLapsed {
-			slog.Info("MCP OAuth session expired, re-authentication required", "name", name)
+		} else {
+			clients.commitIfCurrent(name, gen, func() { clients.clearMCPData(name) })
 		}
 		return nil, err
 	}
@@ -1046,6 +1056,15 @@ func withPending(m config.MCPConfig) stateOpt {
 //     StateDisabled clears both so a later re-enable with an unchanged config
 //     is seen as new rather than skipped as already initialized.
 func (clients *ClientSet) updateState(name string, state State, err error, client *ClientSession, counts Counts, opts ...stateOpt) {
+	if old := clients.transition(name, state, err, client, counts, opts...); old != nil {
+		closeSession(name, old)
+	}
+}
+
+// NOTE: Disconnecting under the commit lock must use transition directly
+// and close the detached session after unlocking.
+func (clients *ClientSet) transition(name string, state State, err error, client *ClientSession, counts Counts, opts ...stateOpt) *ClientSession {
+	var old *ClientSession
 	prev, _ := clients.states.Get(name)
 	info := prev
 	info.Name = name
@@ -1062,22 +1081,8 @@ func (clients *ClientSet) updateState(name string, state State, err error, clien
 	case StateDisabled:
 		info.Config = config.MCPConfig{}
 		info.PendingConfig = nil
-	case StateError:
-		// A session that has errored is dead to us. Atomically remove it and
-		// close it so the child process and its stdio pipes are released — the
-		// bare map delete this used to do leaked both. Clearing the tool
-		// registry keeps the agent from advertising tools it can no longer
-		// call: without it, angela_info / the `/mcp` menu and the tool list
-		// handed to the LLM diverge, so a server still reads "connected, N
-		// tools" while every call fails with "tool not found".
-		if old, ok := clients.sessions.Take(name); ok {
-			closeSession(name, old)
-		}
-		// Drop every registry entry for the dead server. Leaving prompts or
-		// resources behind lets a disconnected server keep advertising
-		// capabilities the agent can no longer fulfil, the same divergence the
-		// tool clear prevents.
-		clients.clearMCPData(name)
+	case StateError, StateNeedsAuth:
+		old = clients.detachLocked(name)
 	}
 	clients.states.Set(name, info)
 
@@ -1089,14 +1094,24 @@ func (clients *ClientSet) updateState(name string, state State, err error, clien
 		Error:  err,
 		Counts: counts,
 	})
+	return old
 }
 
 // NOTE: A stale attempt must not record StateError, or it resurrects a
 // server that teardown already removed.
 func (clients *ClientSet) failIfCurrent(name string, gen uint64, err error) {
-	clients.commitIfCurrent(name, gen, func() {
-		clients.updateState(name, StateError, err, nil, Counts{})
+	clients.disconnectIfCurrent(name, gen, StateError, err)
+}
+
+func (clients *ClientSet) disconnectIfCurrent(name string, gen uint64, state State, err error) bool {
+	var old *ClientSession
+	committed := clients.commitIfCurrent(name, gen, func() {
+		old = clients.transition(name, state, err, nil, Counts{})
 	})
+	if old != nil {
+		closeSession(name, old)
+	}
+	return committed
 }
 
 // NOTE: Stale attempts must not erase a newer session's credentials.

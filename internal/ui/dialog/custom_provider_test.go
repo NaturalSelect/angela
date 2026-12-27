@@ -23,31 +23,34 @@ import (
 
 const customProviderCatalogID = "known-co"
 
-// customProviderWorkspace records every config write and, when survives
-// is true, mirrors it into cfg so a later Config().Providers.Get(id)
-// observes it the way a real reload would. Leaving survives false
-// models an endpoint whose provider was written but discovered no
-// models, which the config loader drops on the very next reload.
 type customProviderWorkspace struct {
 	workspace.Workspace
 
 	cfg      *config.Config
-	calls    []map[string]any
+	calls    []config.CustomProviderUpdate
 	survives bool
 	setErr   error
 }
 
 func (w *customProviderWorkspace) Config() *config.Config { return w.cfg }
 
-func (w *customProviderWorkspace) SetConfigFields(_ config.Scope, fields map[string]any) error {
-	w.calls = append(w.calls, fields)
+func (w *customProviderWorkspace) CreateCustomProvider(update config.CustomProviderUpdate) (config.ProviderConfig, error) {
+	w.calls = append(w.calls, update)
 	if w.setErr != nil {
-		return w.setErr
+		return config.ProviderConfig{}, w.setErr
 	}
-	if w.survives {
-		w.cfg.Providers.Set("my-server", config.ProviderConfig{ID: "my-server"})
+	if !w.survives {
+		return config.ProviderConfig{}, config.ErrCustomProviderNeedsModel
 	}
-	return nil
+	return config.ProviderConfig{ID: update.Destination.ID}, nil
+}
+
+func setCustomProbe(d *CustomProvider, verified bool) {
+	d.HandleMsg(customProviderProbeMsg{
+		connection:  d.connection(),
+		destination: config.ProviderDestination{ID: d.providerID(), Type: catwalk.TypeOpenAICompat, BaseURL: d.connection().url},
+		verified:    verified,
+	})
 }
 
 func newCustomProviderDialog(t *testing.T, ws *customProviderWorkspace, catalog []catwalk.Provider) *CustomProvider {
@@ -143,7 +146,7 @@ func TestCustomProviderRevalidatesFailedProbe(t *testing.T) {
 			ws.cfg.Providers.Set("taken", config.ProviderConfig{ID: "taken"})
 			d.inputs[customProviderFieldName].SetValue("new")
 			d.inputs[customProviderFieldBaseURL].SetValue("https://example.test")
-			d.HandleMsg(ActionChangeCustomProviderState{CustomProviderStateError})
+			setCustomProbe(d, false)
 			for _, id := range []string{"known", "taken", "bad.name"} {
 				d.inputs[customProviderFieldName].SetValue(id)
 				require.Nil(t, d.HandleMsg(key))
@@ -167,6 +170,98 @@ func TestCustomProviderRevalidatesFailedProbe(t *testing.T) {
 			require.Empty(t, ws.calls)
 		})
 	}
+}
+
+func TestCustomProviderKeepsVerifiedDestination(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "0")
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("CUSTOM_PROVIDER_ENDPOINT", "")
+	var requests, unexpected atomic.Int32
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		fmt.Fprint(w, `{"data":[{"id":"first"}]}`)
+	}))
+	defer first.Close()
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		unexpected.Add(1)
+		fmt.Fprint(w, `{"data":[{"id":"second"}]}`)
+	}))
+	defer second.Close()
+	writeEndpoint := func(endpoint string) string {
+		t.Helper()
+		data := fmt.Sprintf(`{"env":{"CUSTOM_PROVIDER_ENDPOINT":%q}}`, endpoint)
+		require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(data), 0o600))
+		return data
+	}
+	writeEndpoint(first.URL)
+	store, err := config.Load(t.TempDir(), t.TempDir(), false)
+	require.NoError(t, err)
+	com := common.DefaultCommon(workspace.NewAppWorkspace(nil, store))
+	d, _ := NewCustomProvider(com, store, true, nil)
+	d.inputs[customProviderFieldName].SetValue("local")
+	d.inputs[customProviderFieldBaseURL].SetValue("$CUSTOM_PROVIDER_ENDPOINT")
+	d.inputs[customProviderFieldAPIKey].SetValue("fixture")
+	d.HandleMsg(runWhileDrawing(d, d.verifyConnection()))
+	require.Equal(t, CustomProviderStateVerified, d.state)
+	require.EqualValues(t, 1, requests.Load())
+	changed := writeEndpoint(second.URL)
+	result := runWhileDrawing(d, d.save()).(customProviderSavedMsg)
+	require.ErrorContains(t, result.err, "endpoint for local changed")
+	d.HandleMsg(result)
+	require.Zero(t, unexpected.Load())
+	require.Zero(t, store.AuthGeneration("local"))
+	got, err := os.ReadFile(config.GlobalConfig())
+	require.NoError(t, err)
+	require.Equal(t, changed, string(got))
+	require.Equal(t, ActionChangeCustomProviderState{CustomProviderStateVerifying}, d.handleSubmit())
+
+	writeEndpoint(first.URL)
+	d.HandleMsg(runWhileDrawing(d, d.verifyConnection()))
+	saved := runWhileDrawing(d, d.save()).(customProviderSavedMsg)
+	require.NoError(t, saved.err)
+	require.Equal(t, "first", saved.provider.Models[0].ID)
+	require.EqualValues(t, 1, store.AuthGeneration("local"))
+	require.Equal(t, "$CUSTOM_PROVIDER_ENDPOINT", store.Config().ProviderSetup("local").BaseURL)
+}
+
+func TestCustomProviderClosingManualModelLeavesNoStub(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "0")
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[]}`)
+	}))
+	defer server.Close()
+	store, err := config.Load(t.TempDir(), t.TempDir(), false)
+	require.NoError(t, err)
+	com := common.DefaultCommon(workspace.NewAppWorkspace(nil, store))
+	open := func() *CustomProvider {
+		t.Helper()
+		d, _ := NewCustomProvider(com, store, true, nil)
+		d.inputs[customProviderFieldName].SetValue("local")
+		d.inputs[customProviderFieldBaseURL].SetValue(server.URL)
+		require.NoError(t, d.validate())
+		d.HandleMsg(d.verifyConnection()())
+		require.Equal(t, CustomProviderStateVerified, d.state)
+		require.Nil(t, d.HandleMsg(d.save()()))
+		require.True(t, d.needsModel)
+		return d
+	}
+	d := open()
+	require.IsType(t, ActionClose{}, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEsc}))
+	require.NoFileExists(t, config.GlobalConfig())
+	require.NoFileExists(t, config.GlobalPrivateConfig())
+	require.False(t, store.Config().ProviderSetup("local").Reserved)
+	d = open()
+	d.inputs[customProviderFieldModelID].SetValue("manual")
+	require.Equal(t, ActionChangeCustomProviderState{CustomProviderStateSaving}, d.handleSubmit())
+	require.IsType(t, ActionSelectProvider{}, d.HandleMsg(d.save()()))
+	require.NotNil(t, store.Config().GetModel("local", "manual"))
+	require.Zero(t, store.AuthGeneration("local"))
+	require.ErrorContains(t, d.validate(), "already exists")
 }
 
 func TestCustomProviderReservesFailedDiscoveryAndKeepsKeyPrivate(t *testing.T) {
@@ -203,8 +298,10 @@ func TestCustomProviderReservesFailedDiscoveryAndKeepsKeyPrivate(t *testing.T) {
 	d.inputs[customProviderFieldModelID].SetValue("manual")
 	require.NoError(t, d.validate())
 	d.inputs[customProviderFieldBaseURL].SetValue(old.URL)
-	require.Equal(t, ActionChangeCustomProviderState{CustomProviderStateError}, runWhileDrawing(d, d.verifyConnection()))
-	d.inputs[customProviderFieldBaseURL].SetValue("https://other.invalid")
+	d.HandleMsg(runWhileDrawing(d, d.verifyConnection()))
+	require.Equal(t, CustomProviderStateError, d.state)
+	require.Contains(t, helpKeys(d.ShortHelp()), "ctrl+y")
+	require.Equal(t, ActionChangeCustomProviderState{CustomProviderStateSaving}, d.HandleMsg(tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl}))
 	require.IsType(t, ActionSelectProvider{}, d.HandleMsg(runWhileDrawing(d, d.save())))
 	shared, err := os.ReadFile(config.GlobalConfig())
 	require.NoError(t, err)
@@ -232,7 +329,7 @@ func TestCustomProviderValidSubmitStartsVerification(t *testing.T) {
 	require.Empty(t, ws.calls, "verification happens before anything is written")
 }
 
-func TestCustomProviderSaveBatchesFullPaths(t *testing.T) {
+func TestCustomProviderSavesProbedConnection(t *testing.T) {
 	t.Parallel()
 
 	ws := &customProviderWorkspace{survives: true}
@@ -240,20 +337,18 @@ func TestCustomProviderSaveBatchesFullPaths(t *testing.T) {
 	d.inputs[customProviderFieldName].SetValue("My Server")
 	d.inputs[customProviderFieldBaseURL].SetValue("https://api.example.com")
 	d.inputs[customProviderFieldAPIKey].SetValue("sk-test")
+	setCustomProbe(d, true)
 
 	msg := d.save()()
 
-	require.Equal(t, []map[string]any{{
-		"providers.my-server.type":     catwalk.TypeOpenAICompat,
-		"providers.my-server.name":     "My Server",
-		"providers.my-server.base_url": "https://api.example.com",
-		"providers.my-server.api_key":  "sk-test",
+	require.Equal(t, []config.CustomProviderUpdate{{
+		Name: "My Server", BaseURL: "https://api.example.com", Key: "sk-test",
+		Destination: config.ProviderDestination{ID: "my-server", Type: catwalk.TypeOpenAICompat, BaseURL: "https://api.example.com"},
 	}}, ws.calls)
 
 	saved, ok := msg.(customProviderSavedMsg)
 	require.True(t, ok)
 	require.NoError(t, saved.err)
-	require.False(t, saved.noModels)
 
 	action := d.HandleMsg(msg)
 	got, ok := action.(ActionSelectProvider)
@@ -276,10 +371,11 @@ func TestCustomProviderMissingModelsAsksForOneThenRetries(t *testing.T) {
 	d.inputs[customProviderFieldName].SetValue("my-server")
 	d.inputs[customProviderFieldBaseURL].SetValue("https://api.example.com")
 
+	setCustomProbe(d, true)
 	msg := d.save()()
 	require.Len(t, ws.calls, 1)
-	require.NotContains(t, ws.calls[0], "providers.my-server.api_key")
-	require.NotContains(t, ws.calls[0], "providers.my-server.models")
+	require.Empty(t, ws.calls[0].Key)
+	require.Empty(t, ws.calls[0].ModelID)
 
 	action := d.HandleMsg(msg)
 	require.Nil(t, action)
@@ -287,7 +383,7 @@ func TestCustomProviderMissingModelsAsksForOneThenRetries(t *testing.T) {
 	require.True(t, d.needsModel)
 	require.Equal(t, customProviderFieldModelID, d.focused, "focus moves to the field the user must now fill in")
 	require.False(t, d.messageIsError)
-	require.Contains(t, d.message, "enter a model ID")
+	require.Contains(t, d.message, "Enter a model ID")
 
 	// Submitting without a model id is rejected locally, without a
 	// second write.
@@ -305,10 +401,10 @@ func TestCustomProviderMissingModelsAsksForOneThenRetries(t *testing.T) {
 
 	msg2 := d.save()()
 	require.Len(t, ws.calls, 2)
-	require.Equal(t, []config.ProviderModel{{Model: catwalk.Model{ID: "llama-3.1-70b", Name: "llama-3.1-70b"}}}, ws.calls[1]["providers.my-server.models"])
+	require.Equal(t, "llama-3.1-70b", ws.calls[1].ModelID)
 	saved2, ok := msg2.(customProviderSavedMsg)
 	require.True(t, ok)
-	require.True(t, saved2.noModels, "the mock still never lands a reload, mirroring an endpoint that keeps yielding nothing")
+	require.ErrorIs(t, saved2.err, config.ErrCustomProviderNeedsModel)
 
 	action = d.HandleMsg(msg2)
 	cmdAction, ok := action.(ActionCmd)
@@ -323,6 +419,7 @@ func TestCustomProviderRetryChecksChangedCredentials(t *testing.T) {
 	d.inputs[customProviderFieldName].SetValue("My Server")
 	d.inputs[customProviderFieldBaseURL].SetValue("https://first.example.test")
 	d.inputs[customProviderFieldAPIKey].SetValue("fixture")
+	setCustomProbe(d, true)
 	require.Nil(t, d.HandleMsg(d.save()()))
 	d.inputs[customProviderFieldModelID].SetValue("manual")
 	d.inputs[customProviderFieldAPIKey].SetValue("")
@@ -334,15 +431,13 @@ func TestCustomProviderRetryChecksChangedCredentials(t *testing.T) {
 	d.inputs[customProviderFieldAPIKey].SetValue("")
 	require.Equal(t, verify, d.handleSubmit())
 	ws.survives = true
+	setCustomProbe(d, true)
 	require.IsType(t, ActionSelectProvider{}, d.HandleMsg(d.save()()))
 	require.Len(t, ws.calls, 2)
-	require.Equal(t, "", ws.calls[1]["providers.my-server.api_key"])
-	require.Equal(t, "https://second.example.test", ws.calls[1]["providers.my-server.base_url"])
+	require.Empty(t, ws.calls[1].Key)
+	require.Equal(t, "https://second.example.test", ws.calls[1].BaseURL)
 }
 
-// TestCustomProviderSaveErrorIsReported pins that a write failure
-// returns the form to the verified stage so the user can retry, rather
-// than leaving it stuck on the saving spinner.
 func TestCustomProviderSaveErrorIsReported(t *testing.T) {
 	t.Parallel()
 
@@ -351,6 +446,7 @@ func TestCustomProviderSaveErrorIsReported(t *testing.T) {
 	d.inputs[customProviderFieldName].SetValue("my-server")
 	d.inputs[customProviderFieldBaseURL].SetValue("https://api.example.com")
 
+	setCustomProbe(d, true)
 	msg := d.save()()
 	saved, ok := msg.(customProviderSavedMsg)
 	require.True(t, ok)
@@ -360,7 +456,8 @@ func TestCustomProviderSaveErrorIsReported(t *testing.T) {
 	cmdAction, ok := action.(ActionCmd)
 	require.True(t, ok)
 	require.NotNil(t, cmdAction.Cmd)
-	require.Equal(t, CustomProviderStateVerified, d.state)
+	require.Equal(t, CustomProviderStateInitial, d.state)
+	require.Nil(t, d.probe)
 }
 
 // TestCustomProviderCursorAccountsForWideRunes verifies that the

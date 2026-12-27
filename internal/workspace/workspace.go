@@ -308,7 +308,7 @@ type Workspace interface {
 	SetCompactMode(scope config.Scope, enabled bool) error
 	SetProviderAPIKey(scope config.Scope, providerID string, apiKey any) error
 	SetConfigField(scope config.Scope, key string, value any) error
-	SetConfigFields(scope config.Scope, fields map[string]any) error
+	CreateCustomProvider(update config.CustomProviderUpdate) (config.ProviderConfig, error)
 	RemoveConfigField(scope config.Scope, key string) error
 	EnsureOAuthProtection() error
 	ImportCopilot(ctx context.Context) (bool, error)

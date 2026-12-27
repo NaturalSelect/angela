@@ -51,7 +51,10 @@ func (f modelFactory) buildDecisionModel(ctx context.Context, model config.Selec
 	if apiKey == "" {
 		return nil, fmt.Errorf("provider %q has no api_key configured", model.Provider)
 	}
-	baseURL := providerCfg.BaseURL
+	baseURL, err := providerCfg.ResolveBaseURL()
+	if err != nil {
+		return nil, err
+	}
 	headers := maps.Clone(providerCfg.ExtraHeaders)
 
 	var provider fantasy.Provider

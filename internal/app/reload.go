@@ -58,7 +58,18 @@ func (app *App) Reload(ctx context.Context) (ReloadReport, error) {
 	if err := app.config.ReloadFromDisk(ctx); err != nil {
 		return ReloadReport{}, err
 	}
+	return app.refreshServices(ctx), nil
+}
 
+// NOTE: A credential save can publish the entire config. Reading it again
+// would rerun command substitutions and invalidate the checked candidate.
+func (app *App) ReconcileConfig() {
+	app.reloadMu.Lock()
+	defer app.reloadMu.Unlock()
+	app.refreshServices(app.globalCtx)
+}
+
+func (app *App) refreshServices(ctx context.Context) ReloadReport {
 	report := ReloadReport{
 		ConfigPaths: app.config.LoadedPaths(),
 		MCPServers:  len(app.config.Config().MCP),
@@ -92,7 +103,7 @@ func (app *App) Reload(ctx context.Context) (ReloadReport, error) {
 	// so this must be the app context and not the caller's.
 	app.MCPClients.Reinitialize(app.globalCtx, app.config)
 
-	return report, nil
+	return report
 }
 
 // reloadForTool adapts Reload to the signature the AngelaReload tool expects.

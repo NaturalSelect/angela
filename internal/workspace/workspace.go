@@ -291,7 +291,6 @@ type Workspace interface {
 	Resolver() config.VariableResolver
 
 	// Config mutations
-	// ReloadFromDisk refreshes config without restarting workspace services.
 	ReloadFromDisk(ctx context.Context) error
 	UpdatePreferredModel(scope config.Scope, name config.SlotName, model config.SelectedModel) error
 	// RecordRecentModel adds a model to the recent-models list without

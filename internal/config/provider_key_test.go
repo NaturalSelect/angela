@@ -430,7 +430,8 @@ func TestGlobalKeyCannotClearSystemEndpoint(t *testing.T) {
 	layers := [][]byte{[]byte(`{"providers":{"openai":{"base_url":"https://system.invalid"}}}`)}
 	cfg, err := loadFromBytes(layers)
 	require.NoError(t, err)
-	ConfigStack{}.applyGlobalOnly(cfg, []string{systemConfigPath}, layers)
+	_, err = ConfigStack{}.applyGlobalOnly(cfg, []string{systemConfigPath}, layers)
+	require.NoError(t, err)
 	change := providerKeyChange{scope: ScopeGlobal, id: "openai", APIKeyUpdate: APIKeyUpdate{BaseURL: new("")}}
 	require.ErrorContains(t, change.checkSetup(cfg), "system base_url")
 }

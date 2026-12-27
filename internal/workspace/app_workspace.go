@@ -628,7 +628,15 @@ func (w *AppWorkspace) IsInDocker() bool {
 // -- Config mutations --
 
 func (w *AppWorkspace) ReloadFromDisk(ctx context.Context) error {
+	defer w.reconcileCredentialChange(w.Config())
 	return w.store.ReloadFromDisk(ctx)
+}
+
+func (w *AppWorkspace) reconcileCredentialChange(before *config.Config) {
+	// NOTE: Recovery after a partial write can publish even on error.
+	if w.app != nil && w.Config() != before {
+		w.app.ReconcileConfig()
+	}
 }
 
 func (w *AppWorkspace) UpdatePreferredModel(scope config.Scope, name config.SlotName, model config.SelectedModel) error {
@@ -652,6 +660,11 @@ func (w *AppWorkspace) SetCompactMode(scope config.Scope, enabled bool) error {
 }
 
 func (w *AppWorkspace) SetProviderAPIKey(scope config.Scope, providerID string, apiKey any) error {
+	// NOTE: OAuth updates only the provider, not the config layers.
+	switch apiKey.(type) {
+	case string, config.APIKeyUpdate:
+		defer w.reconcileCredentialChange(w.Config())
+	}
 	return w.store.SetProviderAPIKey(scope, providerID, apiKey)
 }
 
@@ -660,6 +673,7 @@ func (w *AppWorkspace) SetConfigField(scope config.Scope, key string, value any)
 }
 
 func (w *AppWorkspace) CreateCustomProvider(update config.CustomProviderUpdate) (config.ProviderConfig, error) {
+	defer w.reconcileCredentialChange(w.Config())
 	return w.store.CreateCustomProvider(update)
 }
 

@@ -46,10 +46,59 @@ func TestRejectAmbiguousDataFields(t *testing.T) {
 		`{"providers":{},"Providers":{}}`,
 		`{"providers":{"id":{},"id":{}}}`,
 		`{"mcp":{"id":{"URL":"one","url":"two"}}}`,
+		`{"mcp":{"id":{"headers":{"X-Mixed":"one","X-Mixed":null}}}}`,
+		`{"providers":{"id":{"extra_headers":{"X-Mixed":"one","X-Mixed":null}}}}`,
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(layer), 0o600))
 		_, err := Load(project, workspace, false)
 		require.ErrorContains(t, err, "ambiguous")
+	}
+}
+
+func TestLoadRejectsIndeterminateProviderProvenance(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	const global = `{"providers":{"relay":{"api_key":"fixture","base_url":"https://original.example.test","models":[{"id":"model"}]}}}`
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	before := store.Config()
+	local := filepath.Join(project, "angela.json")
+	const layer = `{"env":{"DUP":42,"DUP":"valid"},"providers":{"relay":{"base_url":"https://local.example.test"}}}`
+	require.NoError(t, os.WriteFile(local, []byte(layer), 0o600))
+	require.ErrorContains(t, store.ReloadFromDisk(t.Context()), local)
+	require.Same(t, before, store.Config())
+	_, err = Load(project, workspace, false)
+	require.ErrorContains(t, err, local)
+}
+
+func TestWorkspaceHeadersDoNotPromoteProjectValues(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	const local = `{
+		"providers":{"relay":{"base_url":"https://local.example.test/$(printf project)","extra_headers":{"X-Test":"$(printf project)"},"models":[{"id":"m"}]}},
+		"mcp":{"server":{"type":"http","url":"https://local.example.test/$(printf project)","headers":{"X-Test":"$(printf project)"}}}
+	}`
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(local), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	for _, tc := range []struct{ headers, want string }{
+		{`{"X-Other":"workspace"}`, "$(printf project)"},
+		{`{"X-Test":null}`, "$(printf project)"},
+		{`{"X-Test":"$(printf workspace)"}`, "workspace"},
+	} {
+		layer := fmt.Sprintf(`{"providers":{"relay":{"base_url":null,"EXTRA_HEADERS":%[1]s}},"mcp":{"server":{"url":null,"HEADERS":%[1]s}}}`, tc.headers)
+		require.NoError(t, os.WriteFile(filepath.Join(workspace, "angela.json"), []byte(layer), 0o600))
+		require.NoError(t, store.ReloadFromDisk(t.Context()))
+		pc, ok := store.Config().Providers.Get("relay")
+		require.True(t, ok)
+		require.Equal(t, tc.want, pc.ExtraHeaders["X-Test"])
+		server := store.Config().MCP["server"]
+		headers, err := server.ResolvedHeaders(store.MCPFieldResolver("server", "headers"))
+		require.NoError(t, err)
+		require.Equal(t, tc.want, headers["X-Test"])
+		url, err := store.MCPFieldResolver("server", "url").ResolveValue(server.URL)
+		require.NoError(t, err)
+		require.Equal(t, "https://local.example.test/$(printf project)", url)
+		require.Equal(t, url, pc.BaseURL)
 	}
 }
 
@@ -66,22 +115,30 @@ func TestLocalEndpointRejectsInheritedHeaders(t *testing.T) {
 	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(global), 0o600))
 	for _, dir := range []string{project, workspace} {
 		path := filepath.Join(dir, "angela.json")
-		local := fmt.Sprintf(`{"providers":{"relay":{"base_url":%q,"EXTRA_HEADERS":{"X-Other":"local"}}}}`, server.URL)
-		require.NoError(t, os.WriteFile(path, []byte(local), 0o600))
-		store, err := Load(project, workspace, false)
-		require.NoError(t, err)
-		_, exists := store.Config().Providers.Get("relay")
-		require.False(t, exists)
-		require.Zero(t, requests.Load())
+		for _, override := range []string{
+			`"EXTRA_HEADERS":{"X-Other":"local"}`,
+			`"extra_headers":{"X-Token":null}`,
+			`"extra_headers":{"X-Token":null},"models":[{"id":"manual"}]`,
+		} {
+			local := fmt.Sprintf(`{"providers":{"relay":{"base_url":%q,%s}}}`, server.URL, override)
+			require.NoError(t, os.WriteFile(path, []byte(local), 0o600))
+			store, err := Load(project, workspace, false)
+			require.NoError(t, err)
+			_, exists := store.Config().Providers.Get("relay")
+			require.False(t, exists, "must not publish an inference provider with inherited credentials")
+			require.Zero(t, requests.Load(), "must not discover with inherited credentials")
+		}
 		require.NoError(t, os.Remove(path))
 	}
-	local := fmt.Sprintf(`{"providers":{"relay":{"base_url":%q,"extra_headers":{"X-Token":"local"},"models":[{"id":"m"}]}}}`, server.URL)
-	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(local), 0o600))
-	store, err := Load(project, workspace, false)
-	require.NoError(t, err)
-	p, ok := store.Config().Providers.Get("relay")
-	require.True(t, ok)
-	require.Equal(t, "local", p.ExtraHeaders["X-Token"])
+	for _, token := range []string{"local", ""} {
+		local := fmt.Sprintf(`{"providers":{"relay":{"base_url":%q,"extra_headers":{"X-Token":%q},"models":[{"id":"m"}]}}}`, server.URL, token)
+		require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(local), 0o600))
+		store, err := Load(project, workspace, false)
+		require.NoError(t, err)
+		p, ok := store.Config().Providers.Get("relay")
+		require.True(t, ok)
+		require.Equal(t, token, p.ExtraHeaders["X-Token"])
+	}
 }
 
 // TestComputeDataFieldTrust_UntrustedLayerMarksProviderFieldUntrusted pins

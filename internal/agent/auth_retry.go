@@ -5,7 +5,9 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"charm.land/fantasy"
@@ -123,6 +125,12 @@ func (c *coordinator) makeAuthRefreshCallback(providerCfg config.ProviderConfig)
 		providerCfg.AWSAuthRefresh == "" {
 		return nil
 	}
+	if providerCfg.OAuthToken == nil && providerCfg.AWSAuthRefresh == "" {
+		refresh := c.pendingKeyRefresh(providerCfg)
+		return func(ctx context.Context, _ *fantasy.ProviderError) error {
+			return c.refreshProviderKey(ctx, refresh)
+		}
+	}
 	return func(ctx context.Context, _ *fantasy.ProviderError) error {
 		return c.retryAfterUnauthorized(ctx, providerCfg)
 	}
@@ -143,42 +151,95 @@ var errProviderChanged = errors.New("provider configuration changed during crede
 
 // NOTE: Resolver lookup waits for reload to publish the environment and
 // provider map. Command expansion can outlast another reload.
-func (c *coordinator) resolveProviderKey(snapshot *config.Config, provider config.ProviderConfig) (string, error) {
-	lookup := func() config.VariableResolver {
-		r := c.cfg.ProviderFieldResolver(provider.ID, "api_key")
-		if c.cfg.Config().Providers != snapshot.Providers {
-			return nil
-		}
-		return r
+func providerKeyResolver(store *config.ConfigStore, snapshot *config.Config, id string) config.VariableResolver {
+	resolver := store.ProviderFieldResolver(id, "api_key")
+	if store.Config().Providers != snapshot.Providers {
+		return nil
 	}
-	resolver := lookup()
+	return resolver
+}
+
+func resolveProviderKey(store *config.ConfigStore, snapshot *config.Config, provider config.ProviderConfig) (string, error) {
+	resolver := providerKeyResolver(store, snapshot, provider.ID)
 	if resolver == nil {
 		return "", errProviderChanged
 	}
 	key, err := provider.ResolveAPIKey(resolver)
-	if lookup() == nil {
+	if providerKeyResolver(store, snapshot, provider.ID) == nil {
 		return "", errProviderChanged
 	}
 	return key, err
 }
 
 func (c *coordinator) refreshApiKeyTemplate(ctx context.Context, previous config.ProviderConfig) error {
-	// NOTE: A 401 may arrive after a reload replaced the provider map.
+	return c.refreshProviderKey(ctx, c.pendingKeyRefresh(previous))
+}
+
+type apiKeyRetryContext struct{}
+
+type apiKeyRetry struct {
+	refresh *apiKeyRefresh
+}
+
+type apiKeyRefresh struct {
+	snapshot *config.Config
+	provider config.ProviderConfig
+	once     sync.Once
+	key      string
+	err      error
+}
+
+func (r *apiKeyRefresh) matches(snapshot *config.Config, provider config.ProviderConfig) bool {
+	return r.snapshot.Providers == snapshot.Providers && reflect.DeepEqual(r.provider, provider)
+}
+
+func (r *apiKeyRefresh) current(store *config.ConfigStore) bool {
+	snapshot := store.Config()
+	provider, ok := snapshot.Providers.Get(r.provider.ID)
+	return ok && !provider.Disable && provider.OAuthToken == nil && provider.AWSAuthRefresh == "" && r.matches(snapshot, provider)
+}
+
+// NOTE: Join at dispatch, not on the 401. A second session may see its
+// rejection after the first session has already finished refreshing.
+func (c *coordinator) pendingKeyRefresh(provider config.ProviderConfig) *apiKeyRefresh {
+	c.keyRefreshMu.Lock()
+	defer c.keyRefreshMu.Unlock()
 	snapshot := c.cfg.Config()
-	providerCfg, ok := snapshot.Providers.Get(previous.ID)
-	if !ok || providerCfg.Disable || providerCfg.OAuthToken != nil ||
-		providerCfg.Type != previous.Type || providerCfg.BaseURL != previous.BaseURL ||
-		providerCfg.APIKeyTemplate != previous.APIKeyTemplate || providerCfg.APIKey != previous.APIKey {
+	if pending := c.keyRefreshes[provider.ID]; pending != nil && pending.matches(snapshot, provider) {
+		return pending
+	}
+	if c.keyRefreshes == nil {
+		c.keyRefreshes = make(map[string]*apiKeyRefresh)
+	}
+	pending := &apiKeyRefresh{snapshot: snapshot, provider: provider}
+	c.keyRefreshes[provider.ID] = pending
+	return pending
+}
+
+func (c *coordinator) refreshProviderKey(ctx context.Context, refresh *apiKeyRefresh) error {
+	if !refresh.current(c.cfg) {
 		return errProviderChanged
 	}
-	providerCfg.APIKey = providerCfg.APIKeyTemplate
-	newAPIKey, err := c.resolveProviderKey(snapshot, providerCfg)
-	if err != nil {
-		slog.Error("Failed to re-resolve API key after 401 error", "provider", providerCfg.ID, "error", err)
-		return err
-	}
+	refresh.once.Do(func() {
+		provider := refresh.provider
+		provider.APIKey = provider.APIKeyTemplate
+		refresh.key, refresh.err = resolveProviderKey(c.cfg, refresh.snapshot, provider)
 
-	providerCfg.APIKey = newAPIKey
-	snapshot.Providers.Set(providerCfg.ID, providerCfg)
-	return c.UpdateModels(ctx)
+		// NOTE: New turns must not reuse this retry's credential.
+		c.keyRefreshMu.Lock()
+		if c.keyRefreshes[provider.ID] == refresh {
+			delete(c.keyRefreshes, provider.ID)
+		}
+		c.keyRefreshMu.Unlock()
+	})
+	if !refresh.current(c.cfg) {
+		return errProviderChanged
+	}
+	if refresh.err != nil {
+		return refresh.err
+	}
+	if retry, ok := ctx.Value(apiKeyRetryContext{}).(*apiKeyRetry); ok {
+		retry.refresh = refresh
+	}
+	return nil
 }

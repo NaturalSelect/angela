@@ -216,6 +216,66 @@ func TestKeylessProvidersDoNotInheritOpenAIKey(t *testing.T) {
 	require.ErrorContains(t, err, "API key")
 }
 
+func TestKeylessProvidersOnlySendExplicitAuth(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "ambient-anthropic")
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "ambient-token")
+	t.Setenv("GEMINI_API_KEY", "ambient-gemini")
+	t.Setenv("GOOGLE_API_KEY", "ambient-google")
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
+	project := t.TempDir()
+	const local = `{"providers":{
+		"anthropic":{"type":"anthropic","base_url":"https://local.invalid","models":[{"id":"m"}]},
+		"google":{"type":"google","base_url":"https://local.invalid","models":[{"id":"m"}]}
+	}}`
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(local), 0o600))
+	store, err := config.Load(project, t.TempDir(), false)
+	require.NoError(t, err)
+	factory := (&coordinator{cfg: store}).models()
+	for _, adapter := range []struct {
+		typ              catwalk.Type
+		header, response string
+	}{
+		{catwalk.TypeAnthropic, "x-api-key", `{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`},
+		{catwalk.TypeGoogle, "x-goog-api-key", `{"usageMetadata":{},"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`},
+	} {
+		t.Run(string(adapter.typ), func(t *testing.T) {
+			var got *http.Request
+			stubProviderTransport(t, func(req *http.Request) *http.Response {
+				got = req
+				return providerJSON(adapter.response)
+			})
+			for _, headers := range []map[string]string{
+				{}, {"authorization": "Custom gateway"}, {adapter.header: "gateway-key"},
+			} {
+				got = nil
+				headers["X-Route"] = "local"
+				cfg, ok := store.Config().Providers.Get(string(adapter.typ))
+				require.True(t, ok)
+				cfg.ExtraHeaders = headers
+				p, err := factory.buildProvider(cfg, config.ProviderModel{ID: "m"}, false, false)
+				require.NoError(t, err)
+				lm, err := p.LanguageModel(t.Context(), "m")
+				require.NoError(t, err)
+				_, err = lm.Generate(t.Context(), fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")}})
+				require.NoError(t, err)
+				require.NotNil(t, got)
+				require.Equal(t, "local.invalid", got.URL.Host)
+				require.NotContains(t, got.URL.String(), "ambient-")
+				require.Equal(t, "local", got.Header.Get("X-Route"))
+				for _, name := range []string{"authorization", "x-api-key", "x-goog-api-key"} {
+					if want, ok := headers[name]; ok {
+						require.Equal(t, []string{want}, got.Header.Values(name))
+					} else {
+						require.NotContains(t, got.Header, http.CanonicalHeaderKey(name))
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestVertexProviderValidatesOptions(t *testing.T) {
 	t.Parallel()
 	factory := newModelPrefTestCoordinator(t, nil).models()
@@ -284,7 +344,6 @@ func TestAnthropicBearerAuthIsClientLocal(t *testing.T) {
 		{string(catwalk.InferenceProviderMiniMaxChina), "china-key", "Bearer china-key", ""},
 		// NOTE: A plain key goes out in both headers, so a gateway that reads either one accepts it.
 		{"plain", "plain-key", "Bearer plain-key", "plain-key"},
-		// NOTE: Without a key of its own, the provider falls back to the environment key in both headers.
 		{"ordinary", "", "Bearer " + envKey, envKey},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
@@ -295,7 +354,10 @@ func TestAnthropicBearerAuthIsClientLocal(t *testing.T) {
 				_, _ = io.WriteString(w, `{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
 			}))
 			t.Cleanup(srv.Close)
-			p, err := factory.buildAnthropicProvider(srv.URL, tc.key, map[string]string{}, tc.id, nil, "")
+			p, err := factory.buildAnthropicProvider(providerBuildInputs{
+				BaseURL: srv.URL, APIKey: tc.key, Headers: map[string]string{},
+				ProviderCfg: config.ProviderConfig{ID: tc.id},
+			})
 			require.NoError(t, err)
 			model, err := p.LanguageModel(t.Context(), "test-model")
 			require.NoError(t, err)
@@ -325,7 +387,10 @@ func TestAnthropicBearerKeepsAPIKeyHeaderSetInExtraHeaders(t *testing.T) {
 				_, _ = io.WriteString(w, `{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
 			}))
 			t.Cleanup(srv.Close)
-			p, err := factory.buildAnthropicProvider(srv.URL, "Bearer explicit-key", map[string]string{name: "gateway-key"}, "gateway", nil, "")
+			p, err := factory.buildAnthropicProvider(providerBuildInputs{
+				BaseURL: srv.URL, APIKey: "Bearer explicit-key", Headers: map[string]string{name: "gateway-key"},
+				ProviderCfg: config.ProviderConfig{ID: "gateway"},
+			})
 			require.NoError(t, err)
 			model, err := p.LanguageModel(t.Context(), "test-model")
 			require.NoError(t, err)

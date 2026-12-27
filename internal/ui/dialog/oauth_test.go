@@ -3,8 +3,13 @@ package dialog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
@@ -14,6 +19,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
+	"github.com/NaturalSelect/angela/internal/workspace"
 )
 
 type copilotStore struct {
@@ -42,6 +48,64 @@ func newCopilotAttempt(store *copilotStore) (*OAuth, tea.Cmd) {
 	pick := ActionSelectModel{Provider: provider, Model: config.SelectedModel{Provider: string(provider.ID), Model: "model"}}
 	dlg, cmd := NewOAuthCopilot(&common.Common{Styles: &theme}, store, false, provider, pick)
 	return dlg, cmd().(tea.BatchMsg)[1]
+}
+
+func TestOAuthCopilotPickerAndDiscoveryRetry(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer grant" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if attempts.Add(1) < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"id":"available"}]}`)
+	}))
+	defer server.Close()
+	raw := fmt.Sprintf(`{"providers":{"copilot":{"base_url":%q}}}`, server.URL)
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(raw), 0o600))
+	store, err := config.Load(t.TempDir(), t.TempDir(), false)
+	require.NoError(t, err)
+	ws := workspace.NewAppWorkspace(nil, store)
+	com := common.DefaultCommon(ws)
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	pick := func() ActionSelectProvider {
+		t.Helper()
+		picker := NewProviders(com, true)
+		picker.SetProviders([]catwalk.Provider{{ID: catwalk.InferenceProviderCopilot}})
+		require.Equal(t, []string{"copilot"}, visibleProviderIDs(picker))
+		return picker.HandleMsg(enter).(ActionSelectProvider)
+	}
+	selection := pick()
+	require.False(t, selection.Configured)
+	require.Equal(t, catwalk.InferenceProviderCopilot, selection.Provider.ID)
+	success := ActionSelectModel{Provider: selection.Provider, ModelType: config.SlotMain}
+	dlg, _ := NewOAuthCopilot(com, store, true, selection.Provider, success)
+	dlg.HandleMsg(OAuthResult{dlg, ActionInitiateOAuth{}})
+	grant := &oauth.Token{AccessToken: "grant", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	save := dlg.HandleMsg(OAuthResult{dlg, ActionCompleteOAuth{Token: grant}}).(ActionCmd)
+	require.Nil(t, dlg.HandleMsg(save.Cmd()))
+	for range 2 {
+		require.Equal(t, OAuthStateDiscoveryError, dlg.State)
+		require.Equal(t, "retry discovery", dlg.ShortHelp()[0].Help().Desc)
+		require.False(t, pick().Configured, "saving a grant does not make models available")
+		require.Zero(t, store.AuthGeneration("copilot"))
+		retry := dlg.HandleMsg(enter).(ActionCmd).Cmd().(tea.BatchMsg)[1]
+		require.Nil(t, dlg.HandleMsg(enter), "do not advance or retry twice")
+		require.Nil(t, dlg.HandleMsg(retry()))
+	}
+	require.Equal(t, OAuthStateSuccess, dlg.State)
+	require.Equal(t, uint64(1), store.AuthGeneration("copilot"))
+	require.True(t, pick().Configured)
+	require.Equal(t, success, dlg.HandleMsg(enter))
+	models := NewModels(com, ws, true, nil)
+	models.RestrictToProvider(selection.Provider.ID)
+	require.Equal(t, "available", models.HandleMsg(enter).(ActionSelectModel).Model.Model)
 }
 
 func TestOAuthDismissImport(t *testing.T) {

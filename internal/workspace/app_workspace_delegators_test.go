@@ -481,7 +481,9 @@ func TestAppWorkspace_SetProviderAPIKey(t *testing.T) {
 	}`), 0o644))
 	store := newTestConfigStoreInDir(t, dir)
 	fx := newAWFixture(t)
+	fx.app.SetConfigForTest(store)
 	fx.ws = NewAppWorkspace(fx.app, store)
+	fx.coord.EXPECT().UpdateModels(gomock.Any()).Return(nil)
 
 	require.ErrorContains(t, fx.ws.SetProviderAPIKey(config.ScopeGlobal, "acme", "sk-secret"), "project or workspace")
 	require.NoError(t, fx.ws.SetProviderAPIKey(config.ScopeWorkspace, "acme", "sk-secret"))

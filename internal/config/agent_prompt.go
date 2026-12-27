@@ -3,11 +3,14 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/invopop/jsonschema"
 )
+
+var errInvalidAgentPrompt = errors.New("invalid prompt")
 
 type PromptAction string
 

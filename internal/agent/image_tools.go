@@ -120,13 +120,9 @@ func (c *coordinator) newImageClient(picks map[string]config.ModelSelection) too
 		if err != nil {
 			return nil, err
 		}
-		baseURL, err := providerCfg.ResolveBaseURL()
+		baseURL, apiKey, err := resolveProvider(c.cfg, current, providerCfg, nil)
 		if err != nil {
-			return nil, err
-		}
-		apiKey, err := c.resolveProviderKey(current, providerCfg)
-		if err != nil {
-			return nil, fmt.Errorf("resolve image provider api_key: %w", err)
+			return nil, fmt.Errorf("resolve image provider: %w", err)
 		}
 
 		client, err := imagegen.New(ctx, imagegen.Endpoint{

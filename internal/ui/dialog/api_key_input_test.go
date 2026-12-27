@@ -23,6 +23,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
+	"github.com/NaturalSelect/angela/internal/ui/util"
 	"github.com/NaturalSelect/angela/internal/workspace"
 )
 
@@ -605,6 +606,22 @@ func TestAPIKeyInputFocusWrapsBetweenFields(t *testing.T) {
 	require.Equal(t, apiKeyFieldBaseURL, d.focused, "shift+tab before the first field wraps to the last")
 }
 
+func TestAPIKeyInputRejectsMissingKeyBeforeVerification(t *testing.T) {
+	t.Parallel()
+	ws := &apiKeyWorkspace{}
+	d := newAPIKeyDialog(t, ws)
+	d.provider.ID = catwalk.InferenceProviderMiniMax
+	for _, value := range []string{"", "   "} {
+		d.inputs[apiKeyFieldKey].SetValue(value)
+		action := d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
+		require.IsType(t, ActionCmd{}, action)
+		require.Equal(t, util.NewErrorMsg(errors.New("enter an API key")), action.(ActionCmd).Cmd())
+		require.Equal(t, APIKeyInputStateInitial, d.state)
+		require.Nil(t, d.probe)
+		require.Empty(t, ws.calls)
+	}
+}
+
 func TestAPIKeyInputEnterSubmitsFromEitherField(t *testing.T) {
 	t.Parallel()
 
@@ -612,6 +629,7 @@ func TestAPIKeyInputEnterSubmitsFromEitherField(t *testing.T) {
 	// sits rather than walking the user through every field.
 	for _, field := range []int{apiKeyFieldKey, apiKeyFieldBaseURL} {
 		d := newAPIKeyDialog(t, &apiKeyWorkspace{})
+		d.inputs[apiKeyFieldKey].SetValue("fixture")
 		d.focusInput(field)
 
 		action := d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})

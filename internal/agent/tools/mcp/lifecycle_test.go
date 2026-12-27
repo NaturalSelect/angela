@@ -173,14 +173,14 @@ func TestUpdateState_ConfigBookkeeping(t *testing.T) {
 	changed.URL = "https://other.com/mcp"
 
 	// Connecting records the config and clears any pending attempt.
-	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(base))
+	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(base, nil))
 	clients.updateState(name, StateConnected, nil, nil, Counts{}, withConfig(base))
 	info, _ := clients.GetState(name)
 	require.Equal(t, base, info.Config, "connected state must record its config")
 	require.Nil(t, info.PendingConfig, "connected state must clear the pending config")
 
 	// Starting records the config the attempt is connecting with.
-	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(changed))
+	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(changed, nil))
 	info, _ = clients.GetState(name)
 	require.NotNil(t, info.PendingConfig, "starting state must record the pending config")
 	require.Equal(t, changed, *info.PendingConfig)

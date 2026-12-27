@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"charm.land/catwalk/pkg/catwalk"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -13,7 +14,13 @@ import (
 func (s *ConfigStore) Warnings() []string {
 	s.writeMu.RLock()
 	defer s.writeMu.RUnlock()
-	return slices.Clone(s.warnings)
+	warnings := slices.Clone(s.warnings)
+	if cfg := s.Config(); cfg != nil && cfg.Providers != nil {
+		if p, ok := cfg.Providers.Get(string(catwalk.InferenceProviderCopilot)); ok && p.loginOnly {
+			warnings = append(warnings, ErrCopilotDiscovery.Error())
+		}
+	}
+	return warnings
 }
 
 type inlineCredential struct {

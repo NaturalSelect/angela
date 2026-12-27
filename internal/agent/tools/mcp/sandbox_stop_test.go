@@ -83,7 +83,7 @@ func TestStopContainerServers_StopsAServerThatIsStillStarting(t *testing.T) {
 	clients := NewClientSet()
 	const name = "box-stop-starting"
 	m := config.MCPConfig{Type: config.MCPContainer, Image: "img"}
-	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
+	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m, nil))
 	genBefore := clients.currentGen(name)
 
 	reason := errors.New("blocked")

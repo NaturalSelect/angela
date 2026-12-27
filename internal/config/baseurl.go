@@ -21,7 +21,7 @@ func openCodeModelsURL(baseURL string) (string, error) {
 		return "", err
 	}
 	segments := strings.Split(u.EscapedPath(), "/")
-	// NOTE: Accept both /zen/go/v1 and /zen/v1/go without changing a proxy prefix.
+	// NOTE: Keep proxy prefixes intact for /zen/go/v1 and /zen/v1/go.
 	i := len(segments) - 1
 	if i > 0 && looksVersioned(segments[i]) {
 		i--

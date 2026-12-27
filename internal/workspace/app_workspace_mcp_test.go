@@ -2,14 +2,18 @@ package workspace
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"charm.land/catwalk/pkg/catwalk"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
@@ -49,6 +53,71 @@ func requireSettled(t *testing.T, ch <-chan struct{}) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("MCP attempt did not settle")
 	}
+}
+
+func TestCredentialReloadReconcilesMCP(t *testing.T) {
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "false")
+	store := newTestConfigStore(t)
+	require.NoError(t, os.MkdirAll(filepath.Dir(config.GlobalConfig()), 0o700))
+	writeProvider := func(endpoint string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"providers":{"relay":{"base_url":%q,"models":[{"id":"manual"}]}}}`, endpoint)
+		require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(body), 0o600))
+	}
+	writeMCP := func(endpoint string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"mcp":{"docs":{"type":"http","url":%q}}}`, endpoint)
+		require.NoError(t, os.WriteFile(filepath.Join(store.WorkingDir(), "angela.json"), []byte(body), 0o600))
+	}
+	var firstHits, secondHits atomic.Int64
+	first, second := countingMCPServer(t, &firstHits), countingMCPServer(t, &secondHits)
+	writeProvider("https://original.example.test")
+	writeMCP(first.URL)
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	a := app.NewForTest(t.Context())
+	defer a.ShutdownForTest()
+	a.SetConfigForTest(store)
+	ws := NewAppWorkspace(a, store)
+	clients := a.MCPClients
+	defer clients.Close(t.Context())
+	clients.Initialize(t.Context(), store)
+	checkTool := func(url string, hits *atomic.Int64) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			info := ws.MCPGetStates()["docs"]
+			return info.State == mcptools.StateConnected && info.Config.URL == url
+		}, 5*time.Second, 10*time.Millisecond)
+		before := hits.Load()
+		result, err := clients.RunTool(t.Context(), store, "docs", "ping", `{}`)
+		require.NoError(t, err)
+		require.Equal(t, "pong", result.Content)
+		require.Greater(t, hits.Load(), before)
+	}
+	checkTool(first.URL, &firstHits)
+
+	provider := catwalk.Provider{ID: "relay", Type: catwalk.TypeOpenAICompat}
+	dest, err := ws.Config().GlobalProviderDestination(provider, "https://original.example.test")
+	require.NoError(t, err)
+	writeProvider("https://changed.example.test")
+	writeMCP(second.URL)
+	err = ws.SetProviderAPIKey(config.ScopeGlobal, "relay", config.APIKeyUpdate{Key: "fixture", Destination: dest})
+	require.ErrorIs(t, err, config.ErrProviderVerificationRequired)
+	checkTool(first.URL, &firstHits)
+	require.NoError(t, ws.ReloadFromDisk(t.Context()))
+	checkTool(second.URL, &secondHits)
+
+	writeMCP(first.URL)
+	require.NoError(t, ws.SetProviderAPIKey(config.ScopeGlobal, "relay", "fixture"))
+	checkTool(first.URL, &firstHits)
+
+	writeMCP(second.URL)
+	_, err = ws.CreateCustomProvider(config.CustomProviderUpdate{
+		Name: "Local", BaseURL: "https://local.example.test", ModelID: "manual",
+		Destination: config.ProviderDestination{ID: "local", Type: catwalk.TypeOpenAICompat, BaseURL: "https://local.example.test"},
+	})
+	require.NoError(t, err)
+	checkTool(second.URL, &secondHits)
 }
 
 func TestAppWorkspace_MCPClientSet(t *testing.T) {

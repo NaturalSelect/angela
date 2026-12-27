@@ -44,16 +44,12 @@ func decisionSelection(cfg *config.Config) (config.SelectedModel, config.Provide
 // buildDecisionModel builds the fantasy decision model for the selection
 // from decisionSelection. Only Gemini and TypeSafe providers offer one.
 func (f modelFactory) buildDecisionModel(ctx context.Context, model config.SelectedModel, providerCfg config.ProviderConfig) (fantasy.DecisionModel, error) {
-	apiKey, err := providerCfg.ResolveAPIKey(f.cfg.ProviderFieldResolver(providerCfg.ID, "api_key"))
+	baseURL, apiKey, err := resolveProvider(f.cfg, f.snapshot, providerCfg, nil)
 	if err != nil {
-		return nil, fmt.Errorf("resolve api_key of provider %q: %w", model.Provider, err)
+		return nil, err
 	}
 	if apiKey == "" {
 		return nil, fmt.Errorf("provider %q has no api_key configured", model.Provider)
-	}
-	baseURL, err := providerCfg.ResolveBaseURL()
-	if err != nil {
-		return nil, err
 	}
 	headers := maps.Clone(providerCfg.ExtraHeaders)
 
@@ -61,7 +57,7 @@ func (f modelFactory) buildDecisionModel(ctx context.Context, model config.Selec
 	switch providerCfg.Type {
 	case google.Name:
 		// NOTE: Decision calls are tiny, so request_compression is not applied.
-		provider, err = f.buildGoogleProvider(baseURL, apiKey, headers, nil)
+		provider, err = f.buildGoogleProvider(providerBuildInputs{BaseURL: baseURL, APIKey: apiKey, Headers: headers})
 	case config.ProviderTypeTypeSafe:
 		opts := []typesafe.Option{
 			typesafe.WithAPIKey(apiKey),
@@ -87,18 +83,27 @@ func (f modelFactory) buildDecisionModel(ctx context.Context, model config.Selec
 }
 
 func (c *coordinator) Decide(ctx context.Context, call fantasy.DecisionCall) (*fantasy.DecisionResponse, error) {
-	model, providerCfg, err := decisionSelection(c.cfg.Config())
+	for range 2 {
+		resp, err := c.models().decide(ctx, call)
+		if !errors.Is(err, errProviderChanged) {
+			return resp, err
+		}
+	}
+	return nil, errProviderChanged
+}
+
+func (f modelFactory) decide(ctx context.Context, call fantasy.DecisionCall) (*fantasy.DecisionResponse, error) {
+	model, providerCfg, err := decisionSelection(f.snapshot)
 	if err != nil {
 		return nil, err
 	}
-	factory := c.models()
-	decisionModel, err := factory.buildDecisionModel(ctx, model, providerCfg)
+	decisionModel, err := f.buildDecisionModel(ctx, model, providerCfg)
 	if err != nil {
 		return nil, fmt.Errorf("build the decision model: %w", err)
 	}
 
-	if factory.policy.EnabledFor(model) {
-		if err := maskDecision(ctx, c.maskings, &call); err != nil {
+	if f.policy.EnabledFor(model) {
+		if err := maskDecision(ctx, f.maskings, &call); err != nil {
 			return nil, err
 		}
 	}

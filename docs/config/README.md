@@ -78,6 +78,12 @@ credential exfiltration or a hostile takeover only expand plain
 - Provider data fields: `api_key`, `base_url`, `extra_headers`
 - MCP data fields: `url`, `headers`, `oauth_client_id`, `oauth_client_secret`
 
+Header maps merge by exact header name. If any project header remains, Angela
+uses environment-only expansion for the entire map. Adding a workspace header
+cannot enable commands in the other entries. A `null` value keeps an inherited
+header. Use an empty string to remove it. A project or workspace `base_url`
+cannot receive a provider's inherited global headers.
+
 Only the system and global configs can set [Web fetch](#web-fetch) options,
 [Web search](#web-search) base URLs and the [Funnel auth key](#funnel-authentication)
 `options.remote.tailscale_auth_key`. None supports command substitution.
@@ -407,10 +413,13 @@ starts with `Bearer ` is sent only as the `Authorization` header, and so is
 every key of the MiniMax providers. Any other key is sent twice, as `x-api-key`
 and as `Authorization: Bearer <key>`. A provider that sets `Authorization` or
 `x-api-key` in `extra_headers` and has no
-`api_key` sends only those headers. A provider with neither falls back to
-`ANTHROPIC_API_KEY` from the environment and sends it in both `Authorization`
-and `x-api-key`. A provider with a credential of its own never sends the
-environment key.
+`api_key` sends only those headers. With neither, a trusted Anthropic
+endpoint falls back to `ANTHROPIC_API_KEY` from the environment and sends
+it in both `Authorization` and `x-api-key`.
+
+For Anthropic and Google endpoints set by a project or workspace, omitting
+`api_key` never sends credentials inherited from the SDK environment.
+Explicit authentication headers in `extra_headers` still work.
 
 A model's `variants` are named parameter presets layered over its own
 defaults: each one overrides only the keys it names (`speed`, `think`,

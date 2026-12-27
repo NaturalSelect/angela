@@ -2,10 +2,13 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/tidwall/gjson"
 )
 
 var globalOnlyEnvKeys = []string{
@@ -38,9 +41,9 @@ func isGlobalOnlyEnv(name string) bool {
 type globalOnlyProbe struct {
 	Env       map[string]string `json:"env"`
 	Providers map[string]struct {
-		BaseURL      *string           `json:"base_url"`
-		APIKey       *string           `json:"api_key"`
-		ExtraHeaders map[string]string `json:"extra_headers"`
+		BaseURL      *string         `json:"base_url"`
+		APIKey       *string         `json:"api_key"`
+		ExtraHeaders json.RawMessage `json:"extra_headers"`
 	} `json:"providers"`
 	Options struct {
 		Remote RemoteOptions `json:"remote"`
@@ -54,7 +57,7 @@ type globalOnlyProbe struct {
 }
 
 // NOTE: Filter before applyEnv. A repository can ship its own sidecar.
-func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) map[string]string {
+func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][]byte) (map[string]string, error) {
 	cfg.providerSetup = make(map[string]ProviderSetup)
 	if cfg.Providers != nil {
 		for id, p := range cfg.Providers.Seq2() {
@@ -64,7 +67,7 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 			}
 		}
 	}
-	globalHeaders := make(map[string]map[string]bool)
+	globalHeaders := make(headerOrigins)
 	trustedEnv := map[string]string{}
 	trustedBaseURLs := map[string]string{}
 	var trustedFetch ToolWebFetch
@@ -74,27 +77,15 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 		trusted := stack.trustedConfigLayer(path)
 
 		var probe globalOnlyProbe
-		// NOTE: A layer that did not load cannot affect the merge.
+		// NOTE: Duplicate fields can mask errors during merge.
 		if err := json.Unmarshal(layer, &probe); err != nil {
-			continue
+			return nil, fmt.Errorf("cannot determine config provenance for %s: %w", path, err)
 		}
 
 		for id, p := range probe.Providers {
 			setup := cfg.providerSetup[id]
 			setup.Reserved = setup.Reserved || providerNameReserved(layer, id)
-			// NOTE: Header maps merge per key. A local addition does not replace
-			// unrelated global credentials, including vendor-specific headers.
-			for name, value := range p.ExtraHeaders {
-				if !trusted || value == "" {
-					delete(globalHeaders[id], name)
-					continue
-				}
-				if globalHeaders[id] == nil {
-					globalHeaders[id] = make(map[string]bool)
-				}
-				globalHeaders[id][name] = true
-			}
-			setup.globalHeaders = len(globalHeaders[id]) > 0
+			setup.globalHeaders = globalHeaders.merge(id, gjson.ParseBytes(p.ExtraHeaders), trusted)
 			if path == systemConfigPath && p.BaseURL != nil {
 				setup.systemURL = *p.BaseURL
 			}
@@ -174,5 +165,5 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 	if cfg.Options != nil {
 		cfg.Options.Remote = trustedRemote
 	}
-	return trustedEnv
+	return trustedEnv, nil
 }

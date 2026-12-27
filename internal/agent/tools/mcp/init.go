@@ -152,9 +152,10 @@ type ClientSet struct {
 // NOTE: Publication transfers cancellation to the session. Attach can
 // still be waiting for done after another attempt takes over.
 type connectionAttempt struct {
-	gen    uint64
-	cancel context.CancelFunc
-	done   chan struct{}
+	resolver *attemptResolver
+	gen      uint64
+	cancel   context.CancelFunc
+	done     chan struct{}
 }
 
 // NewClientSet returns an empty set with its own event broker and init gate.
@@ -312,6 +313,9 @@ type ClientInfo struct {
 	// progress rather than the last successful one, which would leave the
 	// server skipped as "starting" and never restarted for the new config.
 	PendingConfig *config.MCPConfig
+
+	// NOTE: These follow Config and PendingConfig through state changes.
+	inputs, pendingInputs *connectionInputs
 }
 
 // SubscribeEvents returns a channel for MCP events.
@@ -389,14 +393,18 @@ func (clients *ClientSet) Initialize(ctx context.Context, cfg *config.ConfigStor
 
 	var wg sync.WaitGroup
 	// Initialize states for all configured MCPs
-	for name, m := range cfg.Config().MCP {
+	current, running, gens := clients.reconcileSnapshot(cfg)
+	actions := reconcile(cfg, current, running)
+	for name, m := range current {
 		if m.Disabled {
 			clients.stopServer(name, cfg, reinitDisable)
 			slog.Debug("Skipping disabled MCP", "name", name)
 			continue
 		}
 
-		clients.goInitClient(ctx, cfg, name, m, &wg)
+		if actions[name] == reinitStart {
+			clients.goInitClient(ctx, cfg, name, m, gens[name], &wg)
+		}
 	}
 	wg.Wait()
 	clients.initOnce.Do(func() { close(clients.initDone) })
@@ -442,7 +450,7 @@ func (clients *ClientSet) InitializeSingle(ctx context.Context, name string, cfg
 		return err
 	}
 	defer clients.settleAttempt(name, attempt)
-	return clients.initClient(ctx, cfg, name, m, attempt.gen, cfg.Resolver())
+	return clients.initClient(ctx, cfg, name, m, attempt.gen, attempt.resolver)
 }
 
 // AuthenticateMCP initiates the OAuth flow for an MCP server that is in
@@ -464,7 +472,7 @@ func (clients *ClientSet) AuthenticateMCP(ctx context.Context, cfg *config.Confi
 		return err
 	}
 	defer clients.settleAttempt(name, attempt)
-	return clients.runAuthFlow(mcpoauth.WithInteractive(ctx), cfg, name, m, attempt.gen)
+	return clients.runAuthFlow(mcpoauth.WithInteractive(ctx), cfg, name, m, attempt)
 }
 
 // PendingAuthServer describes an MCP server awaiting OAuth.
@@ -539,7 +547,7 @@ func (clients *ClientSet) BeginAuth(cfg *config.ConfigStore, name string) (finis
 
 		done := make(chan error, 1)
 		go func() {
-			done <- clients.runAuthFlow(flowCtx, cfg, name, m, attempt.gen)
+			done <- clients.runAuthFlow(flowCtx, cfg, name, m, attempt)
 		}()
 
 		select {
@@ -555,8 +563,8 @@ func (clients *ClientSet) BeginAuth(cfg *config.ConfigStore, name string) (finis
 }
 
 // NOTE: Unlike startup, interactive flows return authentication failures.
-func (clients *ClientSet) runAuthFlow(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, gen uint64) error {
-	_, err := clients.connectAndRegister(ctx, cfg, name, m, gen, cfg.Resolver(), false)
+func (clients *ClientSet) runAuthFlow(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, attempt *connectionAttempt) error {
+	_, err := clients.connectAndRegister(ctx, cfg, name, m, attempt.gen, attempt.resolver, false)
 	return err
 }
 
@@ -639,7 +647,7 @@ func (clients *ClientSet) connectOnce(ctx context.Context, cfg *config.ConfigSto
 	// of a config-file server is documented as a connection timeout, and a
 	// server that is slow to list must not start failing because of it.
 	var listTimeout time.Duration
-	if cfg.IsRuntimeMCP(name) {
+	if runtimeMCP(cfg, resolver, name) {
 		listTimeout = mcpTimeout(ctx, m)
 	}
 	var stopListing func() bool
@@ -693,6 +701,12 @@ func (clients *ClientSet) connectOnce(ctx context.Context, cfg *config.ConfigSto
 		}
 		if (stopListing != nil && !stopListing()) || ctx.Err() != nil {
 			err = ctx.Err()
+			return
+		}
+		// NOTE: Renewal can return without another ping after a
+		// reload, before reconciliation starts.
+		if r, ok := resolver.(*attemptResolver); ok && !r.inputs.current(cfg, name, m) {
+			err = context.Canceled
 			return
 		}
 		if stopListing != nil {
@@ -751,14 +765,9 @@ func (clients *ClientSet) DisableSingle(cfg *config.ConfigStore, name string) er
 	return nil
 }
 
-// goInitClient launches initClient in a goroutine with panic recovery.
-// Shared by Initialize and Reinitialize so the panic-to-state policy
-// lives in one place. wg, if non-nil, is Done when the attempt finishes
-// (success or failure); Initialize uses it to await startup. The goroutine
-// captures the server's generation at launch so a concurrent teardown
-// invalidates its result rather than letting it register a stale session.
-func (clients *ClientSet) goInitClient(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, wg *sync.WaitGroup) {
-	ctx, attempt, err := clients.beginAttempt(ctx, cfg, name, m, nil)
+// NOTE: Only Initialize waits for all admitted starts to finish.
+func (clients *ClientSet) goInitClient(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, expected uint64, wg *sync.WaitGroup) {
+	ctx, attempt, err := clients.beginAttempt(ctx, cfg, name, m, &attemptGuard{generation: expected})
 	if err != nil {
 		return
 	}
@@ -789,7 +798,7 @@ func (clients *ClientSet) goInitClient(ctx context.Context, cfg *config.ConfigSt
 			}
 		}()
 		start := time.Now()
-		err := clients.initClient(ctx, cfg, name, m, attempt.gen, cfg.Resolver())
+		err := clients.initClient(ctx, cfg, name, m, attempt.gen, attempt.resolver)
 		slog.Debug(
 			"MCP client initialization finished",
 			"name", name,
@@ -852,27 +861,54 @@ func (clients *ClientSet) nextGenLocked(name string) uint64 {
 	return gen
 }
 
+// NOTE: Explicit restarts and interactive sign-ins have no guard. A
+// background decision owns only the generation it observed, including
+// generation zero. A renewal also needs the session whose ping failed.
+type attemptGuard struct {
+	generation uint64
+	renew      *ClientSession
+}
+
 // NOTE: Check the config while claiming ownership so a completed removal
 // cannot be undone by an attempt that read the old config.
-func (clients *ClientSet) beginAttempt(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, renew *ClientSession) (context.Context, *connectionAttempt, error) {
+func (clients *ClientSet) beginAttempt(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, guard *attemptGuard) (context.Context, *connectionAttempt, error) {
 	mu := clients.commitLock(name)
-	mu.Lock()
+	var resolver *attemptResolver
+	for {
+		// NOTE: Wait for reload outside both locks. A changed
+		// pointer means the captured inputs may span two configs.
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		before := cfg.Config()
+		if live, ok := before.MCP[name]; !ok || !ConfigEqual(live, m) {
+			return nil, nil, context.Canceled
+		}
+		resolver = captureResolver(cfg, name, m)
+		mu.Lock()
+		clients.attemptsMu.Lock()
+		if before == cfg.Config() {
+			break
+		}
+		clients.attemptsMu.Unlock()
+		mu.Unlock()
+	}
 	var retire func()
 	defer func() {
+		clients.attemptsMu.Unlock()
 		mu.Unlock()
 		if retire != nil {
 			retire()
 		}
 	}()
-	clients.attemptsMu.Lock()
-	defer clients.attemptsMu.Unlock()
 
-	current, _ := clients.sessions.Get(name)
-	changed := clients.connectedConfigChanged(name, m)
-	if renew != nil && (changed || current != renew || clients.currentGen(name) != renew.gen) {
+	if clients.closed || guard != nil && clients.currentGen(name) != guard.generation {
 		return nil, nil, context.Canceled
 	}
-	if live, ok := cfg.Config().MCP[name]; clients.closed || !ok || !ConfigEqual(live, m) {
+	current, _ := clients.sessions.Get(name)
+	info, _ := clients.states.Get(name)
+	changed := info.Config.Type != "" && (!ConfigEqual(info.Config, m) || !info.inputs.same(resolver.inputs))
+	if guard != nil && guard.renew != nil && (changed || current != guard.renew) {
 		return nil, nil, context.Canceled
 	}
 	if err := ctx.Err(); err != nil {
@@ -880,7 +916,7 @@ func (clients *ClientSet) beginAttempt(ctx context.Context, cfg *config.ConfigSt
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
-	attempt := &connectionAttempt{gen: clients.nextGenLocked(name), cancel: cancel, done: make(chan struct{})}
+	attempt := &connectionAttempt{gen: clients.nextGenLocked(name), cancel: cancel, done: make(chan struct{}), resolver: resolver}
 	clients.attempts[name] = attempt
 	if changed {
 		// NOTE: Only a same-config replacement can keep serving until the swap.
@@ -889,7 +925,7 @@ func (clients *ClientSet) beginAttempt(ctx context.Context, cfg *config.ConfigSt
 		// NOTE: Release a superseded login's port, not a live token source.
 		retire = pending.Close
 	}
-	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
+	clients.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m, resolver.inputs))
 	return ctx, attempt, nil
 }
 
@@ -1032,7 +1068,7 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 		if !ok {
 			return nil, fmt.Errorf("mcp '%s' not available", name)
 		}
-		if clients.connectedConfigChanged(name, m) || !ConfigEqual(cfg.Config().MCP[name], m) {
+		if !clients.currentSession(cfg, name, m, sess) {
 			return nil, context.Canceled
 		}
 		err := pingSession(ctx, sess, timeout)
@@ -1043,11 +1079,8 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 		if errors.Is(err, mcpoauth.ErrProtection) || errors.Is(err, mcpoauth.ErrSave) {
 			return nil, err
 		}
-		if err == nil {
-			// NOTE: A same-config attempt can advance gen without replacing sess.
-			if current, _ := clients.sessions.Get(name); current != sess || !ConfigEqual(cfg.Config().MCP[name], m) {
-				return nil, context.Canceled
-			}
+		if err == nil && !clients.currentSession(cfg, name, m, sess) {
+			return nil, context.Canceled
 		}
 		return sess, err
 	}
@@ -1072,13 +1105,13 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 
 // NOTE: The caller holds the renewal lock across all three lists.
 func (clients *ClientSet) reconnect(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, session *ClientSession) (*ClientSession, error) {
-	ctx, attempt, err := clients.beginAttempt(ctx, cfg, name, m, session)
+	ctx, attempt, err := clients.beginAttempt(ctx, cfg, name, m, &attemptGuard{generation: session.gen, renew: session})
 	if err != nil {
 		return nil, err
 	}
 	defer clients.settleAttempt(name, attempt)
 	gen := attempt.gen
-	newSess, err := clients.connectAndRegister(ctx, cfg, name, m, gen, cfg.Resolver(), true)
+	newSess, err := clients.connectAndRegister(ctx, cfg, name, m, gen, attempt.resolver, true)
 	if err != nil {
 		// NOTE: A teardown ran while rebuilding; the newer attempt owns the
 		// registries and the server's state now.
@@ -1131,13 +1164,15 @@ func withConfig(m config.MCPConfig) stateOpt {
 	return func(i *ClientInfo) {
 		i.Config = m
 		i.PendingConfig = nil
+		i.inputs, i.pendingInputs = i.pendingInputs, nil
 	}
 }
 
 // withPending records the config an in-flight attempt is connecting with.
 // Used on StateStarting.
-func withPending(m config.MCPConfig) stateOpt {
+func withPending(m config.MCPConfig, inputs *connectionInputs) stateOpt {
 	return func(i *ClientInfo) {
+		i.pendingInputs = inputs
 		mc := m
 		i.PendingConfig = &mc
 	}
@@ -1177,6 +1212,7 @@ func (clients *ClientSet) transition(name string, state State, err error, client
 	case StateDisabled:
 		info.Config = config.MCPConfig{}
 		info.PendingConfig = nil
+		info.inputs, info.pendingInputs = nil, nil
 	case StateError, StateNeedsAuth:
 		retire = clients.detachLocked(name)
 	}
@@ -1408,7 +1444,20 @@ func mcpFieldResolver(cfg mcpHTTPConfig, resolver config.VariableResolver, name,
 	if cfg == nil {
 		return resolver
 	}
+	if r, ok := resolver.(*attemptResolver); ok {
+		if r.inputs.shell[field] {
+			return r.VariableResolver
+		}
+		return r.envOnly
+	}
 	return cfg.MCPFieldResolver(name, field)
+}
+
+func runtimeMCP(cfg mcpHTTPConfig, resolver config.VariableResolver, name string) bool {
+	if r, ok := resolver.(*attemptResolver); ok {
+		return r.inputs.runtime
+	}
+	return cfg.IsRuntimeMCP(name)
 }
 
 func (clients *ClientSet) createTransport(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, resolver config.VariableResolver) (mcp.Transport, *mcpoauth.Handler, error) {
@@ -1422,7 +1471,7 @@ func (clients *ClientSet) createTransport(ctx context.Context, cfg *config.Confi
 	// NOTE: Values an editor passes are literal. Expanding them would let a
 	// "$(...)" in an argument or header run a command, and would mangle a
 	// literal "$" in a token.
-	if cfg != nil && cfg.IsRuntimeMCP(name) {
+	if _, captured := resolver.(*attemptResolver); !captured && cfg != nil && cfg.IsRuntimeMCP(name) {
 		resolver = config.IdentityResolver()
 	}
 	switch m.Type {
@@ -1472,7 +1521,7 @@ type mcpHTTPConfig interface {
 
 func (clients *ClientSet) createHTTPTransport(ctx context.Context, cfg mcpHTTPConfig, name string, m config.MCPConfig, resolver config.VariableResolver) (mcp.Transport, *mcpoauth.Handler, error) {
 	// NOTE: Editor servers must not borrow credentials even for the same URL.
-	if cfg != nil && cfg.IsRuntimeMCP(name) {
+	if cfg != nil && runtimeMCP(cfg, resolver, name) {
 		cfg = nil
 		resolver = config.IdentityResolver()
 	}

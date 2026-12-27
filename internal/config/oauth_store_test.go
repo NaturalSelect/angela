@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -698,9 +699,151 @@ func TestCopilotDiscoveryOnlyLoginRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, disk)
 	require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", &oauth.Token{AccessToken: "renewed", ExpiresAt: time.Now().Add(time.Hour).Unix()}))
-	require.NoError(t, store.ReloadFromDisk(t.Context()))
 	require.NotNil(t, store.Config().GetModel("copilot", "available"))
 	require.True(t, store.Config().IsConfigured())
+	require.Equal(t, uint64(1), store.AuthGeneration("copilot"))
+	for _, slot := range []SlotName{SlotMain, SlotChore} {
+		model, ok := store.Config().ModelForSlot(slot)
+		require.True(t, ok)
+		require.Equal(t, "copilot", model.Provider)
+		require.Equal(t, "available", model.Model)
+	}
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.NotNil(t, store.Config().GetModel("copilot", "available"))
+}
+
+func TestCopilotDiscoverySavedGrantRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"unauthorized", http.StatusUnauthorized, "private response"},
+		{"unavailable", http.StatusServiceUnavailable, "private response"},
+		{"empty", http.StatusOK, `{"data":[]}`},
+		{"blank ID", http.StatusOK, `{"data":[{"id":" "}]}`},
+	} {
+		for _, other := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/other=%t", tc.name, other), func(t *testing.T) {
+				project, workspace := isolateCopilotStack(t)
+				t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+				var available atomic.Bool
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if available.Load() && r.Header.Get("Authorization") == "Bearer renewed" {
+						fmt.Fprint(w, `{"data":[{"id":"new-model"}]}`)
+						return
+					}
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, tc.body)
+				}))
+				defer server.Close()
+				var extra string
+				if other {
+					extra = `,"other":{"base_url":"https://other.example.test","models":[{"id":"working"}]}`
+				}
+				raw := fmt.Sprintf(`{"providers":{"copilot":{"base_url":%q}%s}}`, server.URL, extra)
+				require.NoError(t, os.WriteFile(GlobalConfig(), []byte(raw), 0o600))
+				writer := oauthTestStore(filepath.Dir(GlobalConfig()))
+				token := &oauth.Token{AccessToken: "saved-grant", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+				require.NoError(t, writer.SetProviderAPIKey(ScopeGlobal, "copilot", token))
+
+				store, err := Load(project, workspace, false)
+				require.NoError(t, err)
+				before := store.Config()
+				pc, ok := before.Providers.Get("copilot")
+				require.True(t, ok)
+				require.True(t, pc.IsLoginOnly())
+				require.Equal(t, token, pc.OAuthToken)
+				require.Empty(t, pc.Models)
+				require.Equal(t, other, before.IsConfigured())
+				if other {
+					model, ok := before.ModelForSlot(SlotMain)
+					require.True(t, ok)
+					require.Equal(t, "other", model.Provider)
+				}
+				loggedIn, err := store.CopilotLoginStatus()
+				require.NoError(t, err)
+				require.True(t, loggedIn)
+				require.Equal(t, []string{ErrCopilotDiscovery.Error()}, store.Warnings())
+				require.NoError(t, store.ReloadFromDisk(t.Context()))
+				require.Equal(t, []string{ErrCopilotDiscovery.Error()}, store.Warnings())
+
+				available.Store(true)
+				fresh := &oauth.Token{AccessToken: "renewed", ExpiresAt: token.ExpiresAt}
+				require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", fresh))
+				require.Empty(t, store.Warnings())
+				require.Nil(t, before.GetModel("copilot", "new-model"))
+				ready := store.Config()
+				require.True(t, ready.IsModelAvailable("copilot", "new-model"))
+				pc, _ = ready.Providers.Get("copilot")
+				require.False(t, pc.IsLoginOnly())
+				require.Equal(t, fresh, pc.OAuthToken)
+
+				available.Store(false)
+				err = store.ReloadFromDisk(t.Context())
+				require.ErrorIs(t, err, ErrCopilotDiscovery)
+				require.NotContains(t, err.Error(), server.URL)
+				require.NotContains(t, err.Error(), fresh.AccessToken)
+				require.Same(t, ready, store.Config())
+				require.NoError(t, store.DeleteProviderOAuth("copilot"))
+				loggedIn, err = store.CopilotLoginStatus()
+				require.NoError(t, err)
+				require.False(t, loggedIn)
+				require.Equal(t, other, store.Config().IsConfigured())
+			})
+		}
+	}
+}
+
+func TestCopilotDiscoveryRetry(t *testing.T) {
+	project, workspace := isolateCopilotStack(t)
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	var available atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if available.Load() && r.Header.Get("Authorization") == "Bearer saved" && r.Header.Get("X-Extra") == "custom" {
+			fmt.Fprint(w, `{"data":[{"id":"recovered"}]}`)
+			return
+		}
+		http.Error(w, "private response", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	raw := fmt.Sprintf(`{"providers":{"copilot":{"base_url":%q,"extra_headers":{"X-Extra":"custom"}}}}`, server.URL)
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(raw), 0o600))
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	token := &oauth.Token{AccessToken: "saved", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	err = store.SetProviderAPIKey(ScopeGlobal, "copilot", token)
+	var failure *CopilotDiscoveryError
+	require.ErrorAs(t, err, &failure)
+	require.ErrorIs(t, err, ErrCopilotDiscovery)
+	require.ErrorContains(t, err, "credential saved")
+	require.NotContains(t, err.Error(), server.URL)
+	require.NotContains(t, err.Error(), "private response")
+	disk, err := store.loadTokenFromDisk(ScopeGlobal, "copilot")
+	require.NoError(t, err)
+	require.Equal(t, token, disk)
+	path, err := store.oauthStorePath()
+	require.NoError(t, err)
+	original, err := os.Stat(path)
+	require.NoError(t, err)
+	require.ErrorIs(t, failure.Retry(t.Context()), ErrCopilotDiscovery)
+	require.False(t, store.Config().IsConfigured())
+	require.Zero(t, store.AuthGeneration("copilot"))
+
+	// NOTE: Retry must not reload unrelated config or rewrite the grant.
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte("invalid"), 0o600))
+	available.Store(true)
+	require.NoError(t, failure.Retry(t.Context()))
+	require.True(t, store.Config().IsModelAvailable("copilot", "recovered"))
+	require.Equal(t, uint64(1), store.AuthGeneration("copilot"))
+	now, err := os.Stat(path)
+	require.NoError(t, err)
+	require.True(t, os.SameFile(original, now))
+
+	peer := oauthTestStore(filepath.Dir(GlobalConfig()))
+	require.NoError(t, peer.DeleteProviderOAuth("copilot"))
+	require.ErrorContains(t, failure.Retry(t.Context()), "credentials changed")
+	require.Equal(t, uint64(1), store.AuthGeneration("copilot"))
 }
 
 func TestCopilotOAuthLoginDisabled(t *testing.T) {

@@ -591,8 +591,14 @@ func TestMCPOAuthProtocolErrors(t *testing.T) {
 
 func TestMCPCancelAfterLastList(t *testing.T) {
 	t.Parallel()
-	t.Run("OAuth", func(t *testing.T) { testCancelAfterLastList(t, true) })
-	t.Run("non-OAuth", func(t *testing.T) { testCancelAfterLastList(t, false) })
+	t.Run("OAuth", func(t *testing.T) {
+		t.Parallel()
+		testCancelAfterLastList(t, true)
+	})
+	t.Run("non-OAuth", func(t *testing.T) {
+		t.Parallel()
+		testCancelAfterLastList(t, false)
+	})
 }
 
 func testCancelAfterLastList(t *testing.T, useOAuth bool) {

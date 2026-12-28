@@ -93,7 +93,7 @@ func TestTranslationHistoryReplaysOnlyCompletedPairs(t *testing.T) {
 		{Role: fantasy.MessageRoleAssistant, Content: []fantasy.MessagePart{fantasy.TextPart{Text: "<translation>如下</translation>"}}},
 	}
 	require.Equal(t, want, storedHistory(t, msgs, defaultTranslationWindow))
-	require.Equal(t, "解释一下", openingPrompt([]message.Message{prompt}))
+	require.Equal(t, "Explain it", openingPrompt([]message.Message{prompt}))
 }
 
 func TestTranslationHistoryKeepsStoredLanguagesAcrossReload(t *testing.T) {

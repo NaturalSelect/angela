@@ -19,6 +19,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/event"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 )
 
@@ -45,9 +46,25 @@ func HashID(id string) string {
 }
 
 type Todo struct {
-	Content    string     `json:"content"`
-	Status     TodoStatus `json:"status"`
-	ActiveForm string     `json:"active_form"`
+	Content     string          `json:"content"`
+	Status      TodoStatus      `json:"status"`
+	ActiveForm  string          `json:"active_form"`
+	Translation TodoTranslation `json:"translation,omitzero"`
+}
+
+type TodoTranslation struct {
+	Content               string `json:"content"`
+	ActiveForm            string `json:"active_form,omitempty"`
+	WorkingLanguage       string `json:"working_language"`
+	CommunicationLanguage string `json:"communication_language"`
+}
+
+func (t Todo) DisplayText(showTranslation bool) string {
+	text := message.BilingualText{Working: t.Content, Communication: t.Translation.Content}
+	if t.Status == TodoStatusInProgress && t.ActiveForm != "" {
+		text = message.BilingualText{Working: t.ActiveForm, Communication: t.Translation.ActiveForm}
+	}
+	return text.Shown(showTranslation)
 }
 
 // HasIncompleteTodos returns true if there are any non-completed todos.
@@ -61,9 +78,10 @@ func HasIncompleteTodos(todos []Todo) bool {
 }
 
 type Session struct {
-	ID              string
-	ParentSessionID string
-	Title           string
+	ID               string
+	ParentSessionID  string
+	Title            string
+	TitleTranslation string
 
 	// Agent names the agent the session runs. It is a projection of
 	// ActiveAgent.Agent kept as its own column so callers that only
@@ -131,6 +149,10 @@ type Session struct {
 	Todos     []Todo
 	CreatedAt int64
 	UpdatedAt int64
+}
+
+func (s Session) DisplayTitle(showTranslation bool) string {
+	return message.BilingualText{Working: s.Title, Communication: s.TitleTranslation}.Shown(showTranslation)
 }
 
 // NOTE: Translation charges already include every ancestor.
@@ -211,6 +233,7 @@ type Service interface {
 	// stale copy of the session can never overwrite it.
 	SetThinkingStartedAt(ctx context.Context, id string, at time.Time) error
 	Rename(ctx context.Context, id string, title string) error
+	RenameWithTranslation(ctx context.Context, id string, title message.BilingualText) error
 	Delete(ctx context.Context, id string) error
 
 	// Agent tool session management
@@ -375,6 +398,7 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 	dbSession, err := s.q.UpdateSession(ctx, db.UpdateSessionParams{
 		ID:               session.ID,
 		Title:            session.Title,
+		TitleTranslation: session.TitleTranslation,
 		PromptTokens:     session.PromptTokens,
 		CompletionTokens: session.CompletionTokens,
 		SummaryMessageID: sql.NullString{
@@ -612,7 +636,11 @@ func (s *service) SetThinkingStartedAt(ctx context.Context, id string, at time.T
 }
 
 func (s *service) Rename(ctx context.Context, id string, title string) error {
-	rows, err := s.q.RenameSession(ctx, db.RenameSessionParams{ID: id, Title: title})
+	return s.RenameWithTranslation(ctx, id, message.BilingualText{Working: title})
+}
+
+func (s *service) RenameWithTranslation(ctx context.Context, id string, title message.BilingualText) error {
+	rows, err := s.q.RenameSession(ctx, db.RenameSessionParams{ID: id, Title: title.Working, TitleTranslation: title.Communication})
 	if err != nil {
 		return fmt.Errorf("rename session: %w", err)
 	}
@@ -849,6 +877,7 @@ func (s *service) sessionFromRow(item db.Session) Session {
 		ID:                  item.ID,
 		ParentSessionID:     item.ParentSessionID.String,
 		Title:               item.Title,
+		TitleTranslation:    item.TitleTranslation,
 		Agent:               item.Agent.String,
 		MessageCount:        item.MessageCount,
 		PromptTokens:        item.PromptTokens,

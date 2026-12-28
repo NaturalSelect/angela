@@ -87,6 +87,7 @@ FROM sessions;
 UPDATE sessions
 SET
     title = sqlc.arg(title),
+    title_translation = sqlc.arg(title_translation),
     prompt_tokens = sqlc.arg(prompt_tokens),
     completion_tokens = sqlc.arg(completion_tokens),
     summary_message_id = sqlc.narg(summary_message_id),
@@ -124,6 +125,7 @@ RETURNING *;
 UPDATE sessions
 SET
     title = ?,
+    title_translation = '',
     prompt_tokens = prompt_tokens + ?,
     completion_tokens = completion_tokens + ?,
     cost = cost + ?,
@@ -179,7 +181,8 @@ WHERE id = ? AND summary_message_id = ?;
 -- name: RenameSession :execrows
 UPDATE sessions
 SET
-    title = ?
+    title = ?,
+    title_translation = ?
 WHERE id = ?;
 
 -- name: DeleteSession :exec

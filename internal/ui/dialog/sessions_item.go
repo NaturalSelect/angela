@@ -52,6 +52,7 @@ type SessionItem struct {
 	updateTitleInput textinput.Model
 	focused          bool
 	hideInfo         bool
+	showTranslation  bool
 }
 
 // Finished implements list.Item. Session items are render-stable
@@ -65,7 +66,7 @@ var _ ListItem = &SessionItem{}
 
 // Filter returns the filterable value of the session.
 func (s *SessionItem) Filter() string {
-	return s.Title
+	return s.DisplayTitle(s.showTranslation)
 }
 
 // ID returns the unique identifier of the session.
@@ -155,12 +156,12 @@ func (s *SessionItem) Render(width int) string {
 			const cursorPadding = 1
 			inputWidth := max(0, width-styles.ItemFocused.GetHorizontalFrameSize()-cursorPadding)
 			s.updateTitleInput.SetWidth(inputWidth)
-			s.updateTitleInput.Placeholder = ansi.Truncate(s.Title, width, "…")
+			s.updateTitleInput.Placeholder = ansi.Truncate(s.Filter(), width, "…")
 			return styles.ItemFocused.Render(s.updateTitleInput.View())
 		}
 	}
 
-	return renderItem(styles, s.Title, info, s.focused, width, s.cache, &s.m)
+	return renderItem(styles, s.Filter(), info, s.focused, width, s.cache, &s.m)
 }
 
 type ListItemStyles struct {
@@ -261,10 +262,10 @@ func (s *SessionItem) SetFocused(focused bool) {
 
 // sessionItems takes a slice of [session.Session]s and convert them to a slice
 // of [ListItem]s.
-func sessionItems(t *styles.Styles, mode sessionsMode, sessions ...session.Session) []list.FilterableItem {
+func sessionItems(t *styles.Styles, mode sessionsMode, showTranslation bool, sessions ...session.Session) []list.FilterableItem {
 	items := make([]list.FilterableItem, len(sessions))
 	for i, s := range sessions {
-		item := &SessionItem{Versioned: list.NewVersioned(), Session: s, t: t, sessionsMode: mode}
+		item := &SessionItem{Versioned: list.NewVersioned(), Session: s, t: t, sessionsMode: mode, showTranslation: showTranslation}
 		if mode == sessionsModeUpdating {
 			item.updateTitleInput = textinput.New()
 			item.updateTitleInput.SetVirtualCursor(false)

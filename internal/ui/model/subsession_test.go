@@ -90,6 +90,17 @@ func simulateLeave(m *UI) {
 	m.session = &session.Session{ID: parent.id, Title: parent.title}
 }
 
+func TestSessionTrailTranslation(t *testing.T) {
+	t.Parallel()
+	m := newSubSessionUI(t)
+	m.sessionStack = []sessionStackFrame{{title: "Root", titleTranslation: "主会话"}}
+	m.session = &session.Session{Title: "Branch", TitleTranslation: "分支"}
+	m.translation.Enabled = true
+	require.Equal(t, []string{"主会话", "分支"}, m.sessionTrail())
+	m.translation.Enabled = false
+	require.Equal(t, []string{"Root", "Branch"}, m.sessionTrail())
+}
+
 // The push is deferred: enterSubSession returns a cmd, and only the
 // resulting loadSessionMsg pushes the parent frame onto the stack.
 func TestEnterSubSessionPushesTheParent(t *testing.T) {

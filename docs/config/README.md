@@ -1363,7 +1363,13 @@ The **Enable Translation** and **Disable Translation** commands apply to all
 sessions in this process without writing the config. They switch both sides of
 the conversation between the saved texts. Old messages are never translated
 retroactively. Changing languages does not replace earlier translations.
-Undo, prompt history and session titles use what you actually typed.
+Undo and prompt history use what you actually typed.
+
+Session titles follow the same toggle. Angela generates a title from the
+working-language prompt and translates the result for display. When you rename
+a session in the terminal, Angela keeps what you typed for display and translates
+it for the model. A branch receives only the working-language parent title.
+If an older title needs translation and that fails, the branch omits the title.
 
 The hidden `translate` agent uses the `chore` slot by default. It rebuilds its
 conversation from completed translations in the current session or branch,
@@ -1388,9 +1394,12 @@ Translation adds model calls, latency and potentially cost. The main model
 receives the translated prompt. Replies stream in the working language and are
 replaced in place by plain-language translations. A follow-up does not wait
 for earlier replies to finish translating. On failure Angela warns and keeps
-the original text. Tool output, reasoning, attachments and summaries are not
-translated. Question forms translate in both directions. Question, `Merge`,
-and `/btw` translations use the same history without adding turns to it.
+the original text. Reasoning, attachments, summaries and raw tool output are
+not translated. Question forms translate in both directions. Todo descriptions
+and in-progress text translate for display only. Changing a task's status
+reuses its saved translation for the same language pair. Titles, Todos,
+questions, `Merge` and `/btw` use the same translation history without adding
+turns to it.
 
 For `Merge` approval, the terminal shows the original proposal immediately.
 You can answer while it translates. Once the translation appears, press `o`

@@ -80,6 +80,7 @@ type Session struct {
 	TtftTotalMs         int64          `json:"ttft_total_ms"`
 	TtftStepCount       int64          `json:"ttft_step_count"`
 	TranslationCost     float64        `json:"translation_cost"`
+	TitleTranslation    string         `json:"title_translation"`
 }
 
 type SessionMasking struct {

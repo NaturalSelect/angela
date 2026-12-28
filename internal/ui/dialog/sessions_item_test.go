@@ -116,14 +116,14 @@ func TestSessionItem_Render_UpdatingMode(t *testing.T) {
 
 	t.Run("blurred shows the plain title row", func(t *testing.T) {
 		t.Parallel()
-		items := sessionItems(&sty, sessionsModeUpdating, session.Session{ID: "sess-1", Title: "My Session"})
+		items := sessionItems(&sty, sessionsModeUpdating, false, session.Session{ID: "sess-1", Title: "My Session"})
 		item := items[0].(*SessionItem)
 		require.Contains(t, ansi.Strip(item.Render(40)), "My Session")
 	})
 
 	t.Run("focused shows the rename input", func(t *testing.T) {
 		t.Parallel()
-		items := sessionItems(&sty, sessionsModeUpdating, session.Session{ID: "sess-1", Title: "My Session"})
+		items := sessionItems(&sty, sessionsModeUpdating, false, session.Session{ID: "sess-1", Title: "My Session"})
 		item := items[0].(*SessionItem)
 		item.SetFocused(true)
 		item.HandleInput(tea.KeyPressMsg{Code: 'X', Text: "X"})
@@ -138,7 +138,7 @@ func TestSessionItem_HandleInputAndCursor(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
-	items := sessionItems(&sty, sessionsModeUpdating, session.Session{ID: "sess-1", Title: "My Session"})
+	items := sessionItems(&sty, sessionsModeUpdating, false, session.Session{ID: "sess-1", Title: "My Session"})
 	item := items[0].(*SessionItem)
 
 	before := item.Version()
@@ -156,7 +156,7 @@ func TestSessionItem_CursorAccountsForWideRunes(t *testing.T) {
 
 	sty := styles.CharmtonePantera()
 
-	asciiItems := sessionItems(&sty, sessionsModeUpdating, session.Session{ID: "sess-1", Title: "My Session"})
+	asciiItems := sessionItems(&sty, sessionsModeUpdating, false, session.Session{ID: "sess-1", Title: "My Session"})
 	asciiItem := asciiItems[0].(*SessionItem)
 	for _, r := range "abc" {
 		asciiItem.HandleInput(tea.KeyPressMsg{Code: r, Text: string(r)})
@@ -164,7 +164,7 @@ func TestSessionItem_CursorAccountsForWideRunes(t *testing.T) {
 	curASCII := asciiItem.Cursor()
 	require.NotNil(t, curASCII)
 
-	cjkItems := sessionItems(&sty, sessionsModeUpdating, session.Session{ID: "sess-1", Title: "My Session"})
+	cjkItems := sessionItems(&sty, sessionsModeUpdating, false, session.Session{ID: "sess-1", Title: "My Session"})
 	cjkItem := cjkItems[0].(*SessionItem)
 	for _, r := range "不好呀" {
 		cjkItem.HandleInput(tea.KeyPressMsg{Code: r, Text: string(r)})
@@ -196,6 +196,18 @@ func TestSessionItem_Render_HighlightsFuzzyMatches(t *testing.T) {
 	require.Contains(t, ansi.Strip(item.Render(40)), "My Session")
 }
 
+func TestSessionItemTranslatedTitle(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	sess := session.Session{ID: "s1", Title: "Login", TitleTranslation: "登录"}
+	for _, show := range []bool{true, false} {
+		item := sessionItems(&sty, sessionsModeNormal, show, sess)[0].(*SessionItem)
+		require.Equal(t, sess.DisplayTitle(show), item.Filter())
+		require.Contains(t, ansi.Strip(item.Render(60)), item.Filter())
+		require.Equal(t, sess, item.Session)
+	}
+}
+
 // TestSessionItems verifies the factory tags every item with the
 // requested mode and, only in updating mode, wires up a focused rename
 // input per session.
@@ -210,7 +222,7 @@ func TestSessionItems(t *testing.T) {
 
 	t.Run("normal mode leaves the rename input unset", func(t *testing.T) {
 		t.Parallel()
-		items := sessionItems(&sty, sessionsModeNormal, sessions...)
+		items := sessionItems(&sty, sessionsModeNormal, false, sessions...)
 		require.Len(t, items, 2)
 		for i, it := range items {
 			si, ok := it.(*SessionItem)
@@ -222,7 +234,7 @@ func TestSessionItems(t *testing.T) {
 
 	t.Run("updating mode focuses a rename input per item", func(t *testing.T) {
 		t.Parallel()
-		items := sessionItems(&sty, sessionsModeUpdating, sessions...)
+		items := sessionItems(&sty, sessionsModeUpdating, false, sessions...)
 		require.Len(t, items, 2)
 		for _, it := range items {
 			si, ok := it.(*SessionItem)

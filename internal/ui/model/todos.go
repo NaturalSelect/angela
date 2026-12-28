@@ -34,7 +34,7 @@ func (m *UI) todosInfo(width, maxItems int, isSection bool) string {
 	if m.session != nil && len(m.session.Todos) > 0 {
 		list = capLines(
 			t,
-			chat.FormatTodosList(t, m.session.Todos, styles.TodoInProgressIcon, width),
+			chat.FormatTodosList(t, m.session.Todos, styles.TodoInProgressIcon, width, m.translation.Enabled),
 			maxItems,
 		)
 	}
@@ -76,14 +76,16 @@ func (m *UI) showTodos() tea.Cmd {
 	}
 
 	t := m.com.Styles
-	text := chat.FormatTodosList(t, m.session.Todos, styles.TodoInProgressIcon, todosNoticeWidth)
+	text := chat.FormatTodosList(t, m.session.Todos, styles.TodoInProgressIcon, todosNoticeWidth, false)
+	translated := chat.FormatTodosList(t, m.session.Todos, styles.TodoInProgressIcon, todosNoticeWidth, true)
 	if text == "" {
 		text = t.Resource.AdditionalText.Render("No todos for this session yet.")
 	}
 
 	item := chat.NewSystemNoticeItem(t, &message.Message{
-		ID:   fmt.Sprintf("todos-notice-%d", todosNoticeSeq.Add(1)),
-		Role: message.System,
+		ID:          fmt.Sprintf("todos-notice-%d", todosNoticeSeq.Add(1)),
+		Role:        message.System,
+		Translation: translated,
 		Parts: []message.ContentPart{
 			message.TextContent{Text: text},
 		},

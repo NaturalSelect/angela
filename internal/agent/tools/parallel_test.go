@@ -103,7 +103,7 @@ func TestSideEffectingToolsAreSchedulingBarriers(t *testing.T) {
 		NewAngelaInfoTool(nil, nil, nil, nil, mcp.NewClientSet()),
 		NewAngelaReloadTool(nil),
 		NewQuestionTool(nil, nil),
-		NewTodosTool(nil),
+		NewTodosTool(nil, nil),
 		NewJobOutputTool(),
 		NewJobKillTool(),
 		NewProposalWriteTool(nil),

@@ -48,13 +48,13 @@ func TestFormatTreeUsage(t *testing.T) {
 			"root  in 1.0k · out 50\n" +
 			"  explore · child  in 200 · out 30\n" +
 			"    grandchild  in 300 · out 20"
-		require.Equal(t, want, formatTreeUsage(usageTestTree(1.5)))
+		require.Equal(t, want, formatTreeUsage(usageTestTree(1.5), false))
 	})
 
 	t.Run("leaves the cost out when nothing was charged", func(t *testing.T) {
 		t.Parallel()
 
-		text := formatTreeUsage(usageTestTree(0))
+		text := formatTreeUsage(usageTestTree(0), false)
 		require.Contains(t, text, "Session tree usage · 3 sessions\n")
 		require.NotContains(t, text, "$")
 	})
@@ -62,7 +62,7 @@ func TestFormatTreeUsage(t *testing.T) {
 	t.Run("leaves the hit rate out without any input", func(t *testing.T) {
 		t.Parallel()
 
-		text := formatTreeUsage(session.Tree{Nodes: []session.TreeNode{{Session: session.Session{ID: "s1", Title: "root"}}}})
+		text := formatTreeUsage(session.Tree{Nodes: []session.TreeNode{{Session: session.Session{ID: "s1", Title: "root"}}}}, false)
 		require.Equal(t, "Session tree usage · 1 session\nin 0 · out 0\nroot  in 0 · out 0", text)
 	})
 }

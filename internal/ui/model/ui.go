@@ -832,7 +832,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.dialog.ContainsDialog(dialog.SessionsID) {
 			break
 		}
-		m.dialog.OpenDialog(dialog.NewSessions(m.com, m.com.Workspace, m.currentSessionID(), msg.page))
+		m.dialog.OpenDialog(dialog.NewSessions(m.com, m.com.Workspace, m.currentSessionID(), msg.page, m.translation.Enabled))
 	case subSessionsLoadedMsg:
 		m.clearPending(subSessionsListingInfo)
 		// Drop a result for a session the user has already navigated
@@ -2247,7 +2247,7 @@ func (m *UI) drawSessionDetails(scr uv.Screen, area uv.Rectangle) {
 
 	detailsHeader := lipgloss.JoinVertical(
 		lipgloss.Left,
-		s.CompactDetails.Title.Width(width).MaxHeight(2).Render(m.session.Title),
+		s.CompactDetails.Title.Width(width).MaxHeight(2).Render(m.session.DisplayTitle(m.translation.Enabled)),
 		common.PrettyPath(s, m.com.Workspace.WorkingDir(), width),
 		m.modelInfo(width),
 		"",

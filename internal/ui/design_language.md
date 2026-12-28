@@ -256,10 +256,11 @@ Code's plain status word omits.
 
 Show only one language per message. Keep the same item while a reply streams
 in the working language and when the translation replaces it. Switching the
-process-wide translation toggle changes both prompts and replies, including
-completed questions and side questions. Copy the visible text. When no second
-version exists, leave the original visible. Do not translate thinking or tool
-output. Show the active language pair in the editor footer only when it fits.
+process-wide translation toggle changes session titles, prompts, replies,
+Todo descriptions and active forms, completed questions and side questions.
+Copy the visible text. When no second version exists, leave the original
+visible. Do not translate thinking or raw tool output. Show the active
+language pair in the editor footer only when it fits.
 
 In `Merge` approval, show the original proposal while translating and keep
 approval and denial available. Show the translation status beside the document

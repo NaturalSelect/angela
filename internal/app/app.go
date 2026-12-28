@@ -628,12 +628,15 @@ func (app *App) installedCoordinator() agent.Coordinator {
 
 // NOTE: Serialize manual renames with the automatic title's final check.
 func (app *App) RenameSession(ctx context.Context, sessionID, title string) error {
-	if coord := app.installedCoordinator(); coord != nil {
-		if unlock, ok := coord.LockSession(ctx, sessionID); ok {
-			defer unlock()
-		}
+	coord := app.installedCoordinator()
+	if coord == nil {
+		return app.Sessions.Rename(ctx, sessionID, title)
 	}
-	return app.Sessions.Rename(ctx, sessionID, title)
+	translated := coord.TranslateTitleInput(ctx, sessionID, title)
+	if unlock, ok := coord.LockSession(ctx, sessionID); ok {
+		defer unlock()
+	}
+	return app.Sessions.RenameWithTranslation(ctx, sessionID, translated)
 }
 
 // NOTE: A title belongs to the app, not the completed command's context.

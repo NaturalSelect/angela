@@ -15,6 +15,7 @@ import (
 	time "time"
 
 	config "github.com/NaturalSelect/angela/internal/config"
+	message "github.com/NaturalSelect/angela/internal/message"
 	pubsub "github.com/NaturalSelect/angela/internal/pubsub"
 	session "github.com/NaturalSelect/angela/internal/session"
 	gomock "go.uber.org/mock/gomock"
@@ -305,6 +306,20 @@ func (m *MockSessionService) Rename(ctx context.Context, id, title string) error
 func (mr *MockSessionServiceMockRecorder) Rename(ctx, id, title any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Rename", reflect.TypeOf((*MockSessionService)(nil).Rename), ctx, id, title)
+}
+
+// RenameWithTranslation mocks base method.
+func (m *MockSessionService) RenameWithTranslation(ctx context.Context, id string, title message.BilingualText) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RenameWithTranslation", ctx, id, title)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RenameWithTranslation indicates an expected call of RenameWithTranslation.
+func (mr *MockSessionServiceMockRecorder) RenameWithTranslation(ctx, id, title any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RenameWithTranslation", reflect.TypeOf((*MockSessionService)(nil).RenameWithTranslation), ctx, id, title)
 }
 
 // Save mocks base method.

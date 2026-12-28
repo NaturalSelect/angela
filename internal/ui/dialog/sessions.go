@@ -56,13 +56,14 @@ type SessionsPageMsg struct {
 
 // Session is a session selector dialog.
 type Session struct {
-	com      *common.Common
-	editor   SessionEditor
-	help     help.Model
-	list     *list.FilterableList
-	input    textinput.Model
-	listRect image.Rectangle
-	sessions []session.Session
+	com             *common.Common
+	editor          SessionEditor
+	help            help.Model
+	list            *list.FilterableList
+	input           textinput.Model
+	listRect        image.Rectangle
+	sessions        []session.Session
+	showTranslation bool
 
 	// next is where the page after the loaded sessions starts.
 	next        session.PageCursor
@@ -97,7 +98,7 @@ var _ Dialog = (*Session)(nil)
 // page, opened on the one matching selectedSessionID. The caller reads the
 // page so that construction never touches the database; the dialog reads the
 // following pages itself as they are needed.
-func NewSessions(com *common.Common, editor SessionEditor, selectedSessionID string, first session.Page) *Session {
+func NewSessions(com *common.Common, editor SessionEditor, selectedSessionID string, first session.Page, showTranslation bool) *Session {
 	s := new(Session)
 	s.sessionsMode = sessionsModeNormal
 	s.com = com
@@ -107,6 +108,7 @@ func NewSessions(com *common.Common, editor SessionEditor, selectedSessionID str
 		MaxWidth:  defaultDialogMaxWidth,
 		MaxHeight: defaultDialogHeight,
 	})
+	s.showTranslation = showTranslation
 	s.sessions = first.Sessions
 	s.next = first.Next
 	s.hasMore = first.HasMore
@@ -115,7 +117,7 @@ func NewSessions(com *common.Common, editor SessionEditor, selectedSessionID str
 	help.Styles = com.Styles.DialogHelpStyles()
 
 	s.help = help
-	s.list = list.NewFilterableList(sessionItems(com.Styles, sessionsModeNormal, first.Sessions...)...)
+	s.list = list.NewFilterableList(sessionItems(com.Styles, sessionsModeNormal, showTranslation, first.Sessions...)...)
 	s.list.Focus()
 	s.selectSession(selectedSessionID)
 
@@ -393,7 +395,7 @@ func (s *Session) endEdit() {
 }
 
 func (s *Session) rebuildRows() {
-	s.list.SetItems(sessionItems(s.com.Styles, s.sessionsMode, s.sessions...)...)
+	s.list.SetItems(sessionItems(s.com.Styles, s.sessionsMode, s.showTranslation, s.sessions...)...)
 	// NOTE: A remote snapshot can precede the next render.
 	s.list.SetFilter(s.input.Value())
 }
@@ -464,6 +466,7 @@ func (s *Session) confirmRenameSession() Action {
 	for i, sess := range s.sessions {
 		if sess.ID == id {
 			s.sessions[i].Title = newTitle
+			s.sessions[i].TitleTranslation = ""
 			return ActionCmd{s.renameSessionCmd(id, newTitle)}
 		}
 	}
@@ -525,7 +528,7 @@ func (s *Session) AppendPage(msg SessionsPageMsg) tea.Cmd {
 	s.sessions = append(s.sessions, msg.Page.Sessions...)
 	s.next = msg.Page.Next
 	s.hasMore = msg.Page.HasMore
-	s.list.AppendItems(sessionItems(s.com.Styles, s.sessionsMode, msg.Page.Sessions...)...)
+	s.list.AppendItems(sessionItems(s.com.Styles, s.sessionsMode, s.showTranslation, msg.Page.Sessions...)...)
 	if s.sessionsMode != sessionsModeNormal {
 		s.syncTarget()
 	} else if s.list.Selected() < 0 && s.list.SelectFirst() {

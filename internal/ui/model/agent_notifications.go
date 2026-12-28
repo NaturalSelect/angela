@@ -48,6 +48,9 @@ func (m *UI) handlePermissionNotification(notification permission.PermissionNoti
 // handleAgentNotification translates domain agent events into desktop
 // notifications using the UI notification backend.
 func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
+	if m.translation.Enabled && n.SessionTitleTranslation != "" {
+		n.SessionTitle = n.SessionTitleTranslation
+	}
 	var cmds []tea.Cmd
 	switch n.Type {
 	case notify.TypeAgentFinished:

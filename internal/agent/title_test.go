@@ -130,9 +130,9 @@ func TestFirstPromptTitleAfterShell(t *testing.T) {
 		title  *sessionTitle
 		want   string
 	}{
-		{"success", false, &sessionTitle{text: "Generated"}, "Generated"},
+		{"success", false, &sessionTitle{text: message.BilingualText{Working: "Generated"}}, "Generated"},
 		{"fallback", false, nil, DefaultSessionName},
-		{"rename before success", true, &sessionTitle{text: "Generated"}, "Manual name"},
+		{"rename before success", true, &sessionTitle{text: message.BilingualText{Working: "Generated"}}, "Manual name"},
 		{"rename before fallback", true, nil, "Manual name"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -543,7 +543,7 @@ func TestForegroundTitleBilledOnceThroughNestedSessions(t *testing.T) {
 	sess, err := c.sessions.Get(ctx, child)
 	require.NoError(t, err)
 	agent, resolved := newMockAgent(t, "mock", 4096, func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
-		require.NoError(t, c.saveAutomaticTitle(ctx, call.SessionID, &sessionTitle{text: "Title", cost: 0.25}))
+		require.NoError(t, c.saveAutomaticTitle(ctx, call.SessionID, &sessionTitle{text: message.BilingualText{Working: "Title"}, cost: 0.25}))
 		require.NoError(t, c.sessions.AddCost(ctx, call.SessionID, 0.5))
 		return agentResultWithText("done"), nil
 	})

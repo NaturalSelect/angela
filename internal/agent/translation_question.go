@@ -21,25 +21,25 @@ func (c *coordinator) questionTranslator() tools.QuestionTranslator {
 	return questionTranslator{tr}
 }
 
-type questionFields struct {
+type translationFields struct {
 	texts  []string
 	assign []func(string)
 }
 
-func (f *questionFields) add(text string, assign func(string)) {
+func (f *translationFields) add(text string, assign func(string)) {
 	if text != "" {
 		f.texts = append(f.texts, text)
 		f.assign = append(f.assign, assign)
 	}
 }
 
-func (f *questionFields) include(fields ...*string) {
+func (f *translationFields) include(fields ...*string) {
 	for _, field := range fields {
 		f.add(*field, func(text string) { *field = text })
 	}
 }
 
-func (t questionTranslator) translateFields(ctx context.Context, sessionID string, direction translationDirection, fields questionFields) error {
+func (t translator) translateFields(ctx context.Context, sessionID string, direction translationDirection, fields translationFields) error {
 	req := translationRequest{sessionID: sessionID, direction: direction}
 	translations, err := t.translateTexts(ctx, req, fields.texts)
 	if err != nil {
@@ -54,7 +54,7 @@ func (t questionTranslator) translateFields(ctx context.Context, sessionID strin
 func (t questionTranslator) TranslateQuestions(ctx context.Context, original question.Request) (question.Request, bool) {
 	display := original.WithDefaults()
 	display.Questions = slices.Clone(original.Questions)
-	var fields questionFields
+	var fields translationFields
 	for i := range display.Questions {
 		q := &display.Questions[i]
 		fields.include(&q.Label, &q.Text, &q.Description)
@@ -78,7 +78,7 @@ func (t questionTranslator) TranslateQuestions(ctx context.Context, original que
 
 func (t questionTranslator) TranslateAnswers(ctx context.Context, sessionID string, original []question.Answer) ([]question.Answer, bool) {
 	answers := slices.Clone(original)
-	var fields questionFields
+	var fields translationFields
 	for i := range answers {
 		a := &answers[i]
 		fields.include(&a.FillInText)

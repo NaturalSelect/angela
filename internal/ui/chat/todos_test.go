@@ -14,6 +14,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTodosToolTranslationAndCopy(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	call := message.ToolCall{ID: "todos", Name: toolnames.Todos, Finished: true, Input: `{"todos":[{"content":"Test","active_form":"Testing","status":"in_progress"}]}`}
+	meta, err := json.Marshal(tools.TodosResponseMetadata{Total: 1, Todos: []session.Todo{{
+		Content: "Test", ActiveForm: "Testing", Status: session.TodoStatusInProgress,
+		Translation: session.TodoTranslation{Content: "测试", ActiveForm: "正在测试"},
+	}}})
+	require.NoError(t, err)
+	result := &message.ToolResult{ToolCallID: call.ID, Content: "updated", Metadata: string(meta)}
+	item := NewTodosToolMessageItem(&sty, call, result, false).(*TodosToolMessageItem)
+	require.Contains(t, ansi.Strip(item.Render(100)), "Testing")
+	item.SetShowTranslation(true)
+	require.Contains(t, ansi.Strip(item.Render(100)), "正在测试")
+	require.NotContains(t, item.formatToolForCopy(), "Testing")
+	require.Contains(t, item.formatToolForCopy(), "正在测试")
+	item.SetCompact(true)
+	require.Contains(t, ansi.Strip(item.Render(100)), "正在测试")
+	item.SetShowTranslation(false)
+	require.NotContains(t, ansi.Strip(item.Render(100)), "正在测试")
+	require.Contains(t, item.formatToolForCopy(), "Testing")
+}
+
 func TestTodosToolMessageItem_Pending(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
@@ -178,7 +201,7 @@ func TestFormatTodosList(t *testing.T) {
 
 	t.Run("empty", func(t *testing.T) {
 		t.Parallel()
-		require.Empty(t, FormatTodosList(&sty, nil, styles.ArrowRightIcon, 80))
+		require.Empty(t, FormatTodosList(&sty, nil, styles.ArrowRightIcon, 80, false))
 	})
 
 	t.Run("sorts completed, then in-progress, then pending", func(t *testing.T) {
@@ -188,7 +211,7 @@ func TestFormatTodosList(t *testing.T) {
 			{Content: "write code", Status: session.TodoStatusCompleted},
 			{Content: "run tests", Status: session.TodoStatusInProgress, ActiveForm: "Running tests"},
 		}
-		out := ansi.Strip(FormatTodosList(&sty, todos, styles.ArrowRightIcon, 80))
+		out := ansi.Strip(FormatTodosList(&sty, todos, styles.ArrowRightIcon, 80, false))
 
 		completedIdx := strings.Index(out, "write code")
 		inProgressIdx := strings.Index(out, "Running tests")
@@ -204,7 +227,7 @@ func TestFormatTodosList(t *testing.T) {
 			{Content: "b", Status: session.TodoStatusPending},
 			{Content: "a", Status: session.TodoStatusCompleted},
 		}
-		_ = FormatTodosList(&sty, todos, styles.ArrowRightIcon, 80)
+		_ = FormatTodosList(&sty, todos, styles.ArrowRightIcon, 80, false)
 		require.Equal(t, "b", todos[0].Content, "FormatTodosList must sort a copy, not the caller's slice")
 	})
 
@@ -213,7 +236,7 @@ func TestFormatTodosList(t *testing.T) {
 		todos := []session.Todo{
 			{Content: "a very long todo description that will not fit in a narrow column", Status: session.TodoStatusPending},
 		}
-		out := FormatTodosList(&sty, todos, styles.ArrowRightIcon, 15)
+		out := FormatTodosList(&sty, todos, styles.ArrowRightIcon, 15, false)
 		require.LessOrEqual(t, ansi.StringWidth(ansi.Strip(out)), 15)
 	})
 }

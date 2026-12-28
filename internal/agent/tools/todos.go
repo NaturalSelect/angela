@@ -32,7 +32,7 @@ type TodosResponseMetadata struct {
 	Total         int            `json:"total"`
 }
 
-func NewTodosTool(sessions session.Service) fantasy.AgentTool {
+func NewTodosTool(sessions session.Service, translate func(context.Context, string, map[string]session.Todo, []session.Todo)) fantasy.AgentTool {
 	return NewTool(
 		toolnames.Todos,
 		todosDescription,
@@ -48,9 +48,9 @@ func NewTodosTool(sessions session.Service) fantasy.AgentTool {
 			}
 
 			isNew := len(currentSession.Todos) == 0
-			oldStatusByContent := make(map[string]session.TodoStatus)
+			previous := make(map[string]session.Todo, len(currentSession.Todos))
 			for _, todo := range currentSession.Todos {
-				oldStatusByContent[todo.Content] = todo.Status
+				previous[todo.Content] = todo
 			}
 
 			for _, item := range params.Todos {
@@ -74,17 +74,17 @@ func NewTodosTool(sessions session.Service) fantasy.AgentTool {
 				}
 
 				newStatus := session.TodoStatus(item.Status)
-				oldStatus, existed := oldStatusByContent[item.Content]
+				old, existed := previous[item.Content]
 
 				if newStatus == session.TodoStatusCompleted {
 					completedCount++
-					if existed && oldStatus != session.TodoStatusCompleted {
+					if existed && old.Status != session.TodoStatusCompleted {
 						justCompleted = append(justCompleted, item.Content)
 					}
 				}
 
 				if newStatus == session.TodoStatusInProgress {
-					if !existed || oldStatus != session.TodoStatusInProgress {
+					if !existed || old.Status != session.TodoStatusInProgress {
 						if item.ActiveForm != "" {
 							justStarted = item.ActiveForm
 						} else {
@@ -94,6 +94,12 @@ func NewTodosTool(sessions session.Service) fantasy.AgentTool {
 				}
 			}
 
+			if translate != nil && len(todos) > 0 {
+				translate(ctx, sessionID, previous, todos)
+				if ctx.Err() != nil {
+					return Halt("User cancelled this todo update")
+				}
+			}
 			if err := sessions.UpdateTodos(ctx, sessionID, todos); err != nil {
 				return FailErr("failed to save todos", err)
 			}

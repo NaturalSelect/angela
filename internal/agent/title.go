@@ -40,7 +40,7 @@ var ErrNoTitlePrompt = errors.New("session has no prompt to title")
 // sessionTitle is a title the title agent produced, together with what
 // producing it cost.
 type sessionTitle struct {
-	text string
+	text message.BilingualText
 	cost float64
 }
 
@@ -181,7 +181,7 @@ func (c *coordinator) saveAutomaticTitle(ctx context.Context, sessionID string, 
 	if title == nil {
 		return c.sessions.Rename(ctx, sessionID, DefaultSessionName)
 	}
-	return c.sessions.Rename(ctx, sessionID, title.text)
+	return c.sessions.RenameWithTranslation(ctx, sessionID, title.text)
 }
 
 // RegenerateTitle names a session again from the prompt that opened it.
@@ -220,14 +220,14 @@ func (c *coordinator) RegenerateTitle(ctx context.Context, sessionID, guidance s
 }
 
 // NOTE: Keep a turn from starting between the busy check and rename.
-func (c *coordinator) saveRegeneratedTitle(ctx context.Context, sessionID, title string) error {
+func (c *coordinator) saveRegeneratedTitle(ctx context.Context, sessionID string, title message.BilingualText) error {
 	if unlock, ok := c.LockSession(ctx, sessionID); ok {
 		defer unlock()
 	}
 	if c.IsSessionBusy(sessionID) {
 		return ErrSessionBusy
 	}
-	if err := c.sessions.Rename(ctx, sessionID, title); err != nil {
+	if err := c.sessions.RenameWithTranslation(ctx, sessionID, title); err != nil {
 		return fmt.Errorf("save session title: %w", err)
 	}
 	return nil
@@ -286,7 +286,7 @@ func attachmentTitleText(mimeType string, data []byte) string {
 }
 
 // callTitlePrompt returns the text a turn's title is derived from: the
-// typed prompt, or the opening of the first text attachment when the user
+// working prompt, or the opening of the first text attachment when the user
 // sent attachments alone, as a large paste does.
 func callTitlePrompt(call SessionAgentCall) string {
 	if call.Prompt != "" {
@@ -300,10 +300,9 @@ func callTitlePrompt(call SessionAgentCall) string {
 	return ""
 }
 
-// messageTitleText returns what a user message offers a title: its typed
-// text, or the opening of its first text attachment.
+// NOTE: The original input is for display, not for the title model.
 func messageTitleText(msg message.Message) string {
-	if text := strings.TrimSpace(msg.TypedText()); text != "" {
+	if text := strings.TrimSpace(msg.Content().Text); text != "" {
 		return text
 	}
 	for _, binary := range msg.BinaryContent() {
@@ -346,6 +345,16 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPr
 	providerCfg, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	systemPromptPrefix := providerCfg.SystemPromptPrefix
 
+	tr, enabled := c.newTranslator()
+	if enabled {
+		systemPrompt += "\nWrite the title in " + tr.policy.WorkingLanguage + "."
+		if strings.TrimSpace(guidance) != "" {
+			guidance, err = tr.translateText(ctx, translationRequest{sessionID: sessionID, direction: toWorkingLanguage}, guidance)
+			if err != nil {
+				return sessionTitle{}, fmt.Errorf("translate title guidance: %w", err)
+			}
+		}
+	}
 	streamCall := fantasy.AgentStreamCall{
 		Prompt:          titleRequestPrompt(userPrompt, guidance),
 		Headers:         sessionHeaders(sessionID),
@@ -395,7 +404,11 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPr
 		title = cmp.Or(fallback, DefaultSessionName)
 	}
 
-	return sessionTitle{text: title, cost: cost}, nil
+	text := message.BilingualText{Working: title}
+	if enabled {
+		text.Communication = tr.translateTitle(ctx, sessionID, title, toCommunicationLanguage)
+	}
+	return sessionTitle{text: text, cost: cost}, nil
 }
 
 // titleMaxTokens honours the agent's configured cap, falling back to the

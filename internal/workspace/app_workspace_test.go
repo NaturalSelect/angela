@@ -329,10 +329,15 @@ func TestAppWorkspace_RenameSession(t *testing.T) {
 			locked = true
 			return func() { locked = false }, true
 		})
-		fx.sessions.EXPECT().Rename(gomock.Any(), "s1", "new").Do(func(context.Context, string, string) {
+		title := message.BilingualText{Working: "new", Communication: "新标题"}
+		fx.coord.EXPECT().TranslateTitleInput(gomock.Any(), "s1", "新标题").DoAndReturn(func(context.Context, string, string) message.BilingualText {
+			require.False(t, locked)
+			return title
+		})
+		fx.sessions.EXPECT().RenameWithTranslation(gomock.Any(), "s1", title).Do(func(context.Context, string, message.BilingualText) {
 			require.True(t, locked)
 		}).Return(nil)
-		require.NoError(t, fx.ws.RenameSession(t.Context(), "s1", "new"))
+		require.NoError(t, fx.ws.RenameSession(t.Context(), "s1", "新标题"))
 		require.False(t, locked)
 	})
 

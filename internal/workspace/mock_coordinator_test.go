@@ -488,6 +488,20 @@ func (mr *MockCoordinatorMockRecorder) TakeQueuedPrompts(sessionID any) *gomock.
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TakeQueuedPrompts", reflect.TypeOf((*MockCoordinator)(nil).TakeQueuedPrompts), sessionID)
 }
 
+// TranslateTitleInput mocks base method.
+func (m *MockCoordinator) TranslateTitleInput(ctx context.Context, sessionID, title string) message.BilingualText {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TranslateTitleInput", ctx, sessionID, title)
+	ret0, _ := ret[0].(message.BilingualText)
+	return ret0
+}
+
+// TranslateTitleInput indicates an expected call of TranslateTitleInput.
+func (mr *MockCoordinatorMockRecorder) TranslateTitleInput(ctx, sessionID, title any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TranslateTitleInput", reflect.TypeOf((*MockCoordinator)(nil).TranslateTitleInput), ctx, sessionID, title)
+}
+
 // UpdateModels mocks base method.
 func (m *MockCoordinator) UpdateModels(ctx context.Context) error {
 	m.ctrl.T.Helper()

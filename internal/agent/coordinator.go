@@ -156,6 +156,7 @@ type Coordinator interface {
 
 	UpdateModels(ctx context.Context) error
 	GenerateTitle(ctx context.Context, sessionID, prompt string)
+	TranslateTitleInput(ctx context.Context, sessionID, title string) message.BilingualText
 	// RegenerateTitle names sessionID again from the prompt that opened
 	// it, for when the automatic attempt failed. A non-blank guidance
 	// tells the title agent what the title should focus on or how it
@@ -690,7 +691,7 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		tools.NewGrepTool(c.cfg.WorkingDir(), c.cfg.Config().Tools.Grep),
 		tools.NewLsTool(c.cfg.WorkingDir(), c.cfg.Config().Tools.Ls),
 		tools.NewSourcegraphTool(pageClient),
-		tools.NewTodosTool(c.sessions),
+		tools.NewTodosTool(c.sessions, c.translateTodos),
 		tools.NewReadTool(readLSPManager, c.filetracker, c.skillTracker, c.cfg.WorkingDir(), c.cfg.Config().Tools.Read, c.cfg.Config().Options.SkillsPaths...),
 		tools.NewWriteTool(c.lspManager, c.history, c.filetracker, c.fileLocks, c.cfg.WorkingDir()),
 	)

@@ -48,6 +48,25 @@ func TestShowTodos_AppendsFormattedList(t *testing.T) {
 	require.Contains(t, out, "Task 3")
 }
 
+func TestTodosTranslationToggle(t *testing.T) {
+	t.Parallel()
+	m := newTestUI()
+	m.session = &session.Session{ID: "s1", Todos: []session.Todo{{
+		Content: "Ship", Status: session.TodoStatusPending,
+		Translation: session.TodoTranslation{Content: "发布"},
+	}}}
+	m.showTodos()
+	item := m.chat.list.ItemAt(0).(*chat.SystemNoticeItem)
+	for _, show := range []bool{false, true, false} {
+		m.translation.Enabled = show
+		m.chat.SetShowTranslation(show)
+		want := m.session.Todos[0].DisplayText(show)
+		require.Contains(t, ansi.Strip(item.Render(120)), want)
+		require.Contains(t, ansi.Strip(m.todosInfo(40, 5, false)), want)
+		require.Contains(t, chat.RemoteItem(item, 1024).Text, want)
+	}
+}
+
 func TestShowTodos_EmptyTodosShowsPlaceholder(t *testing.T) {
 	t.Parallel()
 

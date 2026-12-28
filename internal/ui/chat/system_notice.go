@@ -21,9 +21,10 @@ type SystemNoticeItem struct {
 	*list.Versioned
 	*cachedMessageItem
 
-	id   string
-	text string
-	sty  *styles.Styles
+	id              string
+	text            message.BilingualText
+	showTranslation bool
+	sty             *styles.Styles
 }
 
 var _ MessageItem = (*SystemNoticeItem)(nil)
@@ -34,9 +35,21 @@ func NewSystemNoticeItem(sty *styles.Styles, msg *message.Message) MessageItem {
 		Versioned:         list.NewVersioned(),
 		cachedMessageItem: &cachedMessageItem{},
 		id:                fmt.Sprintf("%s:system-notice", msg.ID),
-		text:              transcriptText(msg),
+		text:              message.BilingualText{Working: transcriptText(msg), Communication: msg.Translation},
 		sty:               sty,
 	}
+}
+
+func (s *SystemNoticeItem) SetShowTranslation(show bool) {
+	if s.text.Communication != "" && s.showTranslation != show {
+		s.showTranslation = show
+		s.clearCache()
+		s.Bump()
+	}
+}
+
+func (s *SystemNoticeItem) displayText() string {
+	return s.text.Shown(s.showTranslation)
 }
 
 // transcriptText returns the text a user reads for msg. An imported report
@@ -73,7 +86,7 @@ func (s *SystemNoticeItem) RawRender(width int) string {
 	content, _, ok := s.getCachedRender(innerWidth)
 	if !ok {
 		content = common.Section(s.sty,
-			s.sty.Messages.AssistantInfoDuration.Render(s.text), innerWidth)
+			s.sty.Messages.AssistantInfoDuration.Render(s.displayText()), innerWidth)
 		s.setCachedRender(content, innerWidth, lipgloss.Height(content))
 	}
 	return content

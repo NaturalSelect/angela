@@ -895,14 +895,6 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	if err != nil {
 		return nil, fmt.Errorf("failed to get session messages: %w", err)
 	}
-	if a.shouldGenerateTitle(currentSession.Title, msgs) {
-		titleCtx := context.WithoutCancel(ctx)
-		if !a.isSubAgent {
-			titleCtx = WithInitialTitle(titleCtx, currentSession.Title)
-		}
-		go a.generateTitle(titleCtx, call.SessionID, callTitlePrompt(call))
-	}
-
 	history, files := a.preparePrompt(msgs, runModel.CatwalkCfg.SupportsImages, call.Attachments...)
 	failedMCP, pendingMCP := a.unavailableMCPServers()
 	var runningBackground []string
@@ -974,6 +966,13 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	call.pending = nil
 	if startsFromUser {
 		a.translateStoredInput(genCtx, &call, &stored.user)
+	}
+	if a.shouldGenerateTitle(currentSession.Title, msgs) {
+		titleCtx := context.WithoutCancel(ctx)
+		if !a.isSubAgent {
+			titleCtx = WithInitialTitle(titleCtx, currentSession.Title)
+		}
+		go a.generateTitle(titleCtx, call.SessionID, callTitlePrompt(call))
 	}
 
 	startTime := time.Now()
@@ -1620,9 +1619,10 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	// sent it).
 	if !skipRunComplete && !call.NonInteractive && a.notify != nil {
 		a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
-			SessionID:    call.SessionID,
-			SessionTitle: currentSession.Title,
-			Type:         notify.TypeAgentFinished,
+			SessionID:               call.SessionID,
+			SessionTitle:            currentSession.Title,
+			SessionTitleTranslation: currentSession.TitleTranslation,
+			Type:                    notify.TypeAgentFinished,
 		})
 	}
 

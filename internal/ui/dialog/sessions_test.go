@@ -80,7 +80,7 @@ func newTestSessionsPage(t *testing.T, first session.Page, selectedID string) (*
 		pages:      make(map[session.PageCursor]session.Page),
 	}
 	com := &common.Common{Styles: &s}
-	return NewSessions(com, ws, selectedID, first), ws
+	return NewSessions(com, ws, selectedID, first, false), ws
 }
 
 func twoTestSessions() []session.Session {
@@ -365,7 +365,7 @@ func TestSessions_FilteredConfirmationPinsID(t *testing.T) {
 					require.Equal(t, []string{"better", "target"}, visibleSessionIDs(d))
 					require.Equal(t, "target", d.selectedSessionItem().ID())
 					if refresh == "replace rows" {
-						d.list.SetItems(sessionItems(d.com.Styles, d.sessionsMode, d.sessions...)...)
+						d.list.SetItems(sessionItems(d.com.Styles, d.sessionsMode, false, d.sessions...)...)
 						d.list.SetSelected(0)
 					}
 					d.HandleMsg(keyMsg('!'))
@@ -424,7 +424,7 @@ func TestSessions_ConfirmationNeedsExistingTarget(t *testing.T) {
 				d.HandleMsg(start)
 				d.HandleMsg(tea.PasteMsg{Content: "replacement"})
 				if removeRow {
-					d.list.SetItems(sessionItems(d.com.Styles, d.sessionsMode, d.sessions[1])...)
+					d.list.SetItems(sessionItems(d.com.Styles, d.sessionsMode, false, d.sessions[1])...)
 				} else {
 					d.removeSession("s1")
 				}
@@ -696,7 +696,7 @@ func TestSessionsRenamePreservesBackgroundUpdates(t *testing.T) {
 	require.NoError(t, err)
 	sty := styles.CharmtonePantera()
 	ws := workspace.NewAppWorkspace(&app.App{Sessions: sessions}, nil)
-	d := NewSessions(&common.Common{Styles: &sty}, ws, before.ID, session.Page{Sessions: []session.Session{before}})
+	d := NewSessions(&common.Common{Styles: &sty}, ws, before.ID, session.Page{Sessions: []session.Session{before}}, false)
 	d.HandleMsg(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
 	d.HandleMsg(tea.KeyPressMsg{Code: 'N', Text: "New title"})
 

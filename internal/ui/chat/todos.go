@@ -3,9 +3,11 @@ package chat
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
@@ -20,6 +22,35 @@ import (
 // TodosToolMessageItem is a message item that represents a todos tool call.
 type TodosToolMessageItem struct {
 	*baseToolMessageItem
+	view *TodosToolRenderContext
+}
+
+func (t *TodosToolMessageItem) SetShowTranslation(show bool) {
+	if t.view.showTranslation != show {
+		t.view.showTranslation = show
+		t.clearCache()
+		t.Bump()
+	}
+}
+
+func (t *TodosToolMessageItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
+	return handleToolCopy(key, t.formatToolForCopy)
+}
+
+func (t *TodosToolMessageItem) formatToolForCopy() string {
+	if t.view.showTranslation && t.result != nil && !t.result.IsError {
+		var meta tools.TodosResponseMetadata
+		if json.Unmarshal([]byte(t.result.Metadata), &meta) == nil && hasTranslatedTodos(meta.Todos) {
+			return ansi.Strip(FormatTodosList(t.sty, meta.Todos, styles.ArrowRightIcon, math.MaxInt, true))
+		}
+	}
+	return t.baseToolMessageItem.formatToolForCopy()
+}
+
+func hasTranslatedTodos(todos []session.Todo) bool {
+	return slices.ContainsFunc(todos, func(todo session.Todo) bool {
+		return todo.Translation.Content != "" || todo.Translation.ActiveForm != ""
+	})
 }
 
 var _ ToolMessageItem = (*TodosToolMessageItem)(nil)
@@ -31,11 +62,12 @@ func NewTodosToolMessageItem(
 	result *message.ToolResult,
 	canceled bool,
 ) ToolMessageItem {
-	return newBaseToolMessageItem(sty, toolCall, result, &TodosToolRenderContext{}, canceled)
+	view := &TodosToolRenderContext{}
+	return &TodosToolMessageItem{baseToolMessageItem: newBaseToolMessageItem(sty, toolCall, result, view, canceled), view: view}
 }
 
 // TodosToolRenderContext renders todos tool messages.
-type TodosToolRenderContext struct{}
+type TodosToolRenderContext struct{ showTranslation bool }
 
 // RenderTool implements the [ToolRenderer] interface.
 func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
@@ -76,7 +108,15 @@ func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 		// If we have metadata, use it for richer display.
 		if opts.HasResult() && opts.Result.Metadata != "" {
 			if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err == nil {
-				if meta.IsNew {
+				if t.showTranslation && hasTranslatedTodos(meta.Todos) {
+					headerText = sty.Tool.TodoRatio.Render(fmt.Sprintf("%d/%d", meta.Completed, meta.Total))
+					for _, todo := range meta.Todos {
+						if todo.Status == session.TodoStatusInProgress {
+							headerText += " · " + todo.DisplayText(true)
+							break
+						}
+					}
+				} else if meta.IsNew {
 					if meta.JustStarted != "" {
 						headerText = fmt.Sprintf("created %d todos, starting first", meta.Total)
 					} else {
@@ -107,7 +147,7 @@ func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 
 				// Always show the full list, so the whole plan stays visible
 				// rather than just the item that just changed.
-				body = FormatTodosList(sty, meta.Todos, styles.ArrowRightIcon, cappedWidth)
+				body = FormatTodosList(sty, meta.Todos, styles.ArrowRightIcon, cappedWidth, t.showTranslation)
 			}
 		}
 	}
@@ -130,7 +170,7 @@ func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 }
 
 // FormatTodosList formats a list of todos for display.
-func FormatTodosList(sty *styles.Styles, todos []session.Todo, inProgressIcon string, width int) string {
+func FormatTodosList(sty *styles.Styles, todos []session.Todo, inProgressIcon string, width int, showTranslation bool) string {
 	if len(todos) == 0 {
 		return ""
 	}
@@ -153,11 +193,7 @@ func FormatTodosList(sty *styles.Styles, todos []session.Todo, inProgressIcon st
 			prefix = sty.Tool.TodoPendingIcon.Render(styles.TodoPendingIcon) + " "
 		}
 
-		text := todo.Content
-		if todo.Status == session.TodoStatusInProgress && todo.ActiveForm != "" {
-			text = todo.ActiveForm
-		}
-		line := prefix + textStyle.Render(text)
+		line := prefix + textStyle.Render(todo.DisplayText(showTranslation))
 		line = ansi.Truncate(line, width, "…")
 
 		lines = append(lines, line)

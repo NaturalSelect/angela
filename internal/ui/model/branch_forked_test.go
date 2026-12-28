@@ -34,6 +34,32 @@ func TestBranchForkedNotifiesWhenNotOnScreen(t *testing.T) {
 	require.Contains(t, info.Msg, "fix the flaky test")
 }
 
+func TestBranchForkedTitleTranslation(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newMockBusyUI(t)
+	warmCaches(m, false)
+	ws.EXPECT().ParseAgentToolSessionID("msg-1$$call-1").Return("msg-1", "call-1", true).Times(2)
+	event := notify.Notification{
+		Type:                    notify.TypeBranchForked,
+		SessionID:               "msg-1$$call-1",
+		SessionTitle:            "Login issue",
+		SessionTitleTranslation: "登录问题",
+	}
+	for _, show := range []bool{true, false} {
+		m.translation.Enabled = show
+		cmd := m.handleAgentNotification(event)
+		require.NotNil(t, cmd)
+		info := cmd().(util.InfoMsg)
+		if show {
+			require.Contains(t, info.Msg, event.SessionTitleTranslation)
+			require.NotContains(t, info.Msg, event.SessionTitle)
+		} else {
+			require.Contains(t, info.Msg, event.SessionTitle)
+			require.NotContains(t, info.Msg, event.SessionTitleTranslation)
+		}
+	}
+}
+
 // TestBranchForkedStaysQuietWhenOnScreen pins the other side: when the
 // agent tool call that forked the branch is already part of the
 // transcript on screen, its waiting state is visible there, so a toast

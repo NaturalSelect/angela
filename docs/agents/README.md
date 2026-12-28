@@ -615,7 +615,8 @@ user-role `<request>` with an assistant-role `<translation>`. Use these pairs
 and any `<context>` summary for terminology, not as new requests. The context
 can contain the session summary or a saved glossary of older translation pairs.
 Angela appends the output format to your prompt. Text translations require a
-single `<translation>...</translation>` block. Question forms use structured JSON.
+single `<translation>...</translation>` block. Question forms and Todo fields
+use structured JSON.
 
 ### JSON Configuration (`angela.json`)
 

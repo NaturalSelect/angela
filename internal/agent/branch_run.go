@@ -102,7 +102,11 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 	if err != nil {
 		return forkedBranch{}, fmt.Errorf("read forked conversation: %w", err)
 	}
-	if baseID != "" {
+	tr, enabled := c.newTranslator()
+	if enabled && sess.Title != "" && sess.Title != defaultAgentSessionTitle {
+		sess.TitleTranslation = tr.translateTitle(ctx, sess.ID, sess.Title, toCommunicationLanguage)
+	}
+	if baseID != "" || sess.TitleTranslation != "" {
 		sess.BaseMessageID = baseID
 		sess.SummaryMessageID = copies[parentSession.SummaryMessageID]
 		if sess, err = c.sessions.Save(ctx, sess); err != nil {
@@ -111,7 +115,7 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 	}
 
 	forkPrompt, err := renderBranchForkPrompt(branchForkPrompt{
-		ParentTitle: parentSession.Title,
+		ParentTitle: tr.parentTitleForContext(ctx, parentSession),
 		Prompt:      params.Prompt,
 		Background:  background,
 	})
@@ -131,9 +135,10 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 
 	if c.notify != nil {
 		c.notify.Publish(pubsub.CreatedEvent, notify.Notification{
-			Type:         notify.TypeBranchForked,
-			SessionID:    sess.ID,
-			SessionTitle: sess.Title,
+			Type:                    notify.TypeBranchForked,
+			SessionID:               sess.ID,
+			SessionTitle:            sess.Title,
+			SessionTitleTranslation: sess.TitleTranslation,
 		})
 	}
 
@@ -154,9 +159,10 @@ func (c *coordinator) awaitBranch(ctx context.Context, branch forkedBranch, para
 		c.branches.Forget(branch.Session.ID)
 		if c.notify != nil {
 			c.notify.Publish(pubsub.CreatedEvent, notify.Notification{
-				Type:         notify.TypeBranchEnded,
-				SessionID:    branch.Session.ID,
-				SessionTitle: branch.Session.Title,
+				Type:                    notify.TypeBranchEnded,
+				SessionID:               branch.Session.ID,
+				SessionTitle:            branch.Session.Title,
+				SessionTitleTranslation: branch.Session.TitleTranslation,
 			})
 		}
 	}()

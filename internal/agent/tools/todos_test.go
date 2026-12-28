@@ -35,7 +35,7 @@ func TestTodosToolPreservesBackgroundUpdates(t *testing.T) {
 		_, err := env.sessions.Save(ctx, sess)
 		require.NoError(t, err)
 		require.NoError(t, env.sessions.AddCost(ctx, id, 0.75))
-	}})
+	}}, nil)
 
 	resp, err := tool.Run(ctx, fantasy.ToolCall{Input: `{"todos":[{"content":"new task","status":"pending"}]}`})
 	require.NoError(t, err)
@@ -53,7 +53,7 @@ func TestTodosToolPreservesBackgroundUpdates(t *testing.T) {
 func TestTodosTool_RequiresSession(t *testing.T) {
 	t.Parallel()
 
-	tool := NewTodosTool(NewMockSessionService(gomock.NewController(t)))
+	tool := NewTodosTool(NewMockSessionService(gomock.NewController(t)), nil)
 
 	resp, err := tool.Run(t.Context(), fantasy.ToolCall{Input: `{"todos":[]}`})
 	require.NoError(t, err)
@@ -69,7 +69,7 @@ func TestTodosTool_GetSessionError(t *testing.T) {
 	sessions := NewMockSessionService(gomock.NewController(t))
 	sessions.EXPECT().Get(gomock.Any(), "session-1").Return(session.Session{}, errors.New("no such session"))
 
-	tool := NewTodosTool(sessions)
+	tool := NewTodosTool(sessions, nil)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session-1")
 
 	resp, err := tool.Run(ctx, fantasy.ToolCall{Input: `{"todos":[]}`})
@@ -87,7 +87,7 @@ func TestTodosTool_InvalidStatus(t *testing.T) {
 	sessions := NewMockSessionService(gomock.NewController(t))
 	sessions.EXPECT().Get(gomock.Any(), "session-1").Return(session.Session{ID: "session-1"}, nil)
 
-	tool := NewTodosTool(sessions)
+	tool := NewTodosTool(sessions, nil)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session-1")
 
 	input, err := json.Marshal(TodosParams{Todos: []TodoItem{{Content: "task", Status: "bogus"}}})
@@ -108,7 +108,7 @@ func TestTodosTool_SaveError(t *testing.T) {
 	sessions.EXPECT().Get(gomock.Any(), "session-1").Return(session.Session{ID: "session-1"}, nil)
 	sessions.EXPECT().UpdateTodos(gomock.Any(), "session-1", gomock.Any()).Return(errors.New("disk full"))
 
-	tool := NewTodosTool(sessions)
+	tool := NewTodosTool(sessions, nil)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session-1")
 
 	input, err := json.Marshal(TodosParams{Todos: []TodoItem{{Content: "task", Status: "pending"}}})
@@ -130,7 +130,7 @@ func TestTodosTool_CreateNewList(t *testing.T) {
 	sessions.EXPECT().Get(gomock.Any(), "session-1").Return(session.Session{ID: "session-1"}, nil)
 	sessions.EXPECT().UpdateTodos(gomock.Any(), "session-1", gomock.Any()).Return(nil)
 
-	tool := NewTodosTool(sessions)
+	tool := NewTodosTool(sessions, nil)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session-1")
 
 	input, err := json.Marshal(TodosParams{Todos: []TodoItem{
@@ -165,7 +165,7 @@ func TestTodosTool_JustCompletedTransition(t *testing.T) {
 	}, nil)
 	sessions.EXPECT().UpdateTodos(gomock.Any(), "session-1", gomock.Any()).Return(nil)
 
-	tool := NewTodosTool(sessions)
+	tool := NewTodosTool(sessions, nil)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session-1")
 
 	input, err := json.Marshal(TodosParams{Todos: []TodoItem{
@@ -198,7 +198,7 @@ func TestTodosTool_JustStartedOnlyOnTransition(t *testing.T) {
 	}, nil)
 	sessions.EXPECT().UpdateTodos(gomock.Any(), "session-1", gomock.Any()).Return(nil)
 
-	tool := NewTodosTool(sessions)
+	tool := NewTodosTool(sessions, nil)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session-1")
 
 	input, err := json.Marshal(TodosParams{Todos: []TodoItem{

@@ -54,10 +54,11 @@ const (
 
 // Notification represents a domain event published by the agent.
 type Notification struct {
-	SessionID    string
-	SessionTitle string
-	Type         Type
-	ProviderID   string
+	SessionID               string
+	SessionTitle            string
+	SessionTitleTranslation string
+	Type                    Type
+	ProviderID              string
 	// RunID, when non-empty, is the caller-supplied correlator
 	// (set via agent.WithRunID) for the run that produced this
 	// notification. It lets observers attribute a TypeAgentError to a

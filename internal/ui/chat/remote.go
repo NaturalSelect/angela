@@ -119,7 +119,7 @@ func RemoteItem(item MessageItem, budget int) remote.ChatItem {
 		}
 		return out
 	case *SystemNoticeItem:
-		out.Role, text = "system", m.text
+		out.Role, text = "system", m.displayText()
 	case *SideQuestionItem:
 		out.Role = "side_question"
 		out.Text = remoteText(m.FilterValue(), budget)

@@ -14,8 +14,9 @@ import (
 
 // NOTE: The breadcrumb needs the title before the parent reloads.
 type sessionStackFrame struct {
-	id    string
-	title string
+	id               string
+	title            string
+	titleTranslation string
 
 	draft editorDraft
 }
@@ -114,9 +115,10 @@ func (m *UI) sessionTrail() []string {
 	}
 	trail := make([]string, 0, len(m.sessionStack)+1)
 	for _, frame := range m.sessionStack {
-		trail = append(trail, frame.title)
+		title := message.BilingualText{Working: frame.title, Communication: frame.titleTranslation}
+		trail = append(trail, title.Shown(m.translation.Enabled))
 	}
-	return append(trail, m.session.Title)
+	return append(trail, m.session.DisplayTitle(m.translation.Enabled))
 }
 
 // selectedAgentTool returns the focused item when it is an agent tool call —
@@ -146,7 +148,10 @@ func (m *UI) enterSubSessionByID(childID string) tea.Cmd {
 	if m.session == nil {
 		return nil
 	}
-	frame := sessionStackFrame{id: m.session.ID, title: m.session.Title, draft: m.captureDraft()}
+	frame := sessionStackFrame{
+		id: m.session.ID, title: m.session.Title, titleTranslation: m.session.TitleTranslation,
+		draft: m.captureDraft(),
+	}
 	// The child starts with an empty box: whatever the parent's held
 	// belongs to the parent, and comes back on the way out rather than
 	// sitting in a transcript it was never composed for.

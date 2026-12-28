@@ -49,10 +49,11 @@ func (m *UI) showTreeUsage() tea.Cmd {
 // in-memory notice that is never written to the session's message history.
 func (m *UI) appendTreeUsageNotice(tree session.Tree) tea.Cmd {
 	item := chat.NewSystemNoticeItem(m.com.Styles, &message.Message{
-		ID:   fmt.Sprintf("tree-usage-notice-%d", treeUsageNoticeSeq.Add(1)),
-		Role: message.System,
+		ID:          fmt.Sprintf("tree-usage-notice-%d", treeUsageNoticeSeq.Add(1)),
+		Role:        message.System,
+		Translation: formatTreeUsage(tree, true),
 		Parts: []message.ContentPart{
-			message.TextContent{Text: formatTreeUsage(tree)},
+			message.TextContent{Text: formatTreeUsage(tree, false)},
 		},
 	})
 	m.chat.AppendMessages(item)
@@ -66,7 +67,7 @@ func (m *UI) appendTreeUsageNotice(tree session.Tree) tea.Cmd {
 // NOTE: Only the header shows a cost. A session's cost already includes
 // its descendants', so a per-line cost would read as additive when it is
 // not.
-func formatTreeUsage(tree session.Tree) string {
+func formatTreeUsage(tree session.Tree, showTranslation bool) string {
 	sessions := "sessions"
 	if len(tree.Nodes) == 1 {
 		sessions = "session"
@@ -84,7 +85,7 @@ func formatTreeUsage(tree session.Tree) string {
 
 	lines := []string{header, totalLine}
 	for _, node := range tree.Nodes {
-		label := node.Session.Title
+		label := node.Session.DisplayTitle(showTranslation)
 		if node.Session.Agent != "" {
 			label = node.Session.Agent + turnStatusSeparator + label
 		}

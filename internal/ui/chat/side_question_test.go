@@ -37,6 +37,14 @@ func TestSideQuestionItemWrapsLongQuestion(t *testing.T) {
 		require.LessOrEqual(t, ansi.StringWidth(line), 60)
 	}
 	require.Equal(t, 8, strings.Count(rendered, "这"), "the whole question must stay visible")
+
+	require.False(t, item.ToggleExpanded())
+	folded := ansi.Strip(item.Render(60))
+	require.NotContains(t, folded, "\n")
+	require.LessOrEqual(t, ansi.StringWidth(folded), 60)
+	require.Contains(t, folded, "…")
+	require.True(t, item.ToggleExpanded())
+	require.Equal(t, rendered, ansi.Strip(item.Render(60)))
 }
 
 func TestSideQuestionItemCompleteRendersMarkdownAnswer(t *testing.T) {
@@ -58,12 +66,50 @@ func TestSideQuestionItemCompleteRendersMarkdownAnswer(t *testing.T) {
 	require.True(t, item.Finished())
 }
 
+func TestSideQuestionItemFoldsToQuestion(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := NewPendingSideQuestionItem(&sty, "why?")
+	item.Complete(message.SideExchange{
+		Question: message.BilingualText{Working: "why?", Communication: "为什么？"},
+		Answer:   message.BilingualText{Working: "because", Communication: "因为"},
+	})
+
+	expanded := ansi.Strip(item.Render(80))
+	require.Contains(t, expanded, styles.FoldOpenIcon)
+	require.Contains(t, expanded, "because")
+	require.True(t, item.HandleMouseClick(ansi.MouseLeft, 3, 0))
+	require.False(t, item.HandleMouseClick(ansi.MouseLeft, 3, 1))
+	require.False(t, item.HandleMouseClick(ansi.MouseRight, 3, 0))
+
+	requireBump(t, "ToggleExpanded", item, func() {
+		require.False(t, item.ToggleExpanded())
+	})
+	folded := ansi.Strip(item.Render(80))
+	require.Contains(t, folded, styles.FoldClosedIcon+" ? why?")
+	require.NotContains(t, folded, "because")
+	require.NotContains(t, folded, "\n")
+
+	item.SetShowTranslation(true)
+	folded = ansi.Strip(item.Render(80))
+	require.Contains(t, folded, "为什么？")
+	require.NotContains(t, folded, "因为")
+	require.True(t, item.HandleMouseClick(ansi.MouseLeft, 3, 0))
+	require.True(t, item.ToggleExpanded())
+	require.Contains(t, ansi.Strip(item.Render(80)), "因为")
+}
+
 func TestSideQuestionItemFailRendersError(t *testing.T) {
 	t.Parallel()
 
 	sty := styles.CharmtonePantera()
 	item := NewPendingSideQuestionItem(&sty, "why?")
+	require.True(t, item.ToggleExpanded(), "pending questions stay open")
+	require.False(t, item.HandleMouseClick(ansi.MouseLeft, 3, 0))
 	item.Fail(errors.New("boom"))
+	require.True(t, item.ToggleExpanded(), "errors stay visible")
+	require.False(t, item.HandleMouseClick(ansi.MouseLeft, 3, 0))
 
 	rendered := ansi.Strip(item.Render(80))
 	require.Contains(t, rendered, "boom")

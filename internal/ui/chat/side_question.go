@@ -36,6 +36,7 @@ type SideQuestionItem struct {
 	showTranslation bool
 	err             error
 	pending         bool
+	folded          bool
 	sty             *styles.Styles
 	anim            *anim.Anim
 }
@@ -43,6 +44,7 @@ type SideQuestionItem struct {
 var (
 	_ list.Highlightable = (*SideQuestionItem)(nil)
 	_ KeyEventHandler    = (*SideQuestionItem)(nil)
+	_ Expandable         = (*SideQuestionItem)(nil)
 	_ Animatable         = (*SideQuestionItem)(nil)
 )
 
@@ -162,9 +164,21 @@ func (s *SideQuestionItem) Render(width int) string {
 	return s.renderHighlighted(out, width, lipgloss.Height(out))
 }
 
-// HandleMouseClick implements MouseClickable so clicks select this item.
-func (s *SideQuestionItem) HandleMouseClick(btn ansi.MouseButton, x, y int) bool {
-	return btn == ansi.MouseLeft
+func (s *SideQuestionItem) canFold() bool {
+	return !s.pending && s.err == nil
+}
+
+func (s *SideQuestionItem) ToggleExpanded() bool {
+	if !s.canFold() {
+		return true
+	}
+	s.folded = !s.folded
+	s.Bump()
+	return !s.folded
+}
+
+func (s *SideQuestionItem) HandleMouseClick(btn ansi.MouseButton, _, y int) bool {
+	return btn == ansi.MouseLeft && y == 0 && s.canFold()
 }
 
 // HandleKeyEvent implements KeyEventHandler for copying the question and
@@ -184,18 +198,27 @@ func (s *SideQuestionItem) RawRender(width int) string {
 	q := strings.ReplaceAll(s.FilterValue(), "\n", " ")
 	q = strings.ReplaceAll(q, "\t", "    ")
 
-	var prompt string
-	if s.focused {
-		prompt = s.sty.Messages.ShellPrompt.Render("?")
-	} else {
-		prompt = s.sty.Messages.ShellPromptBlurred.Render("?")
+	prompt := "?"
+	if s.folded {
+		prompt = styles.FoldClosedIcon + " ?"
+	} else if s.canFold() {
+		prompt = styles.FoldOpenIcon + " ?"
 	}
-	// NOTE: Continuation lines indent past the two-cell "? " prompt.
-	lines := strings.Split(ansi.Wrap(q, max(1, cappedWidth-2), ""), "\n")
+	promptStyle := s.sty.Messages.ShellPromptBlurred
+	if s.focused {
+		promptStyle = s.sty.Messages.ShellPrompt
+	}
+	prefix := promptStyle.Render(prompt) + " "
+	if s.folded {
+		return ansi.Truncate(prefix+s.sty.Messages.ShellCommand.Render(q), cappedWidth, "…")
+	}
+
+	indent := ansi.StringWidth(prefix)
+	lines := strings.Split(ansi.Wrap(q, max(1, cappedWidth-indent), ""), "\n")
 	for i, line := range lines {
 		lines[i] = s.sty.Messages.ShellCommand.Render(line)
 	}
-	header := prompt + " " + strings.Join(lines, "\n  ")
+	header := prefix + strings.Join(lines, "\n"+strings.Repeat(" ", indent))
 
 	if s.pending {
 		return header + "\n" + s.anim.Render()

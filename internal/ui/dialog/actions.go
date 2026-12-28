@@ -166,7 +166,12 @@ type (
 	ActionToggleThinking      struct{}
 	ActionExternalEditor      struct{}
 	ActionCyclePermissionMode struct{}
-	ActionSelectDataMasking   struct {
+	ActionEditSubagentLimits  struct{}
+	ActionSetSubagentLimits   struct {
+		Depth int
+		Max   int
+	}
+	ActionSelectDataMasking struct {
 		Mode config.DataMaskingMode
 	}
 	ActionToggleNotifications     struct{}

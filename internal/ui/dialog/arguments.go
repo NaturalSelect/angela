@@ -16,6 +16,7 @@ import (
 	"golang.org/x/text/language"
 
 	"github.com/NaturalSelect/angela/internal/commands"
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -117,6 +118,18 @@ func NewArguments(com *common.Common, title, description string, arguments []com
 	s.Style = com.Styles.Dialog.Spinner
 	a.spinner = s
 
+	return a
+}
+
+func NewSubagentLimits(com *common.Common, limits config.SubagentLimits) *Arguments {
+	a := NewArguments(com, "Subagent Limits",
+		"Depth 0 disables delegation. Each parent counts only its direct children, including branches. Changes apply to this workspace until restart.",
+		[]commands.Argument{
+			{ID: "DEPTH", Title: "Subagent Depth", Description: "Maximum nesting levels, starting at 0", Required: true},
+			{ID: "MAX", Title: "Maximum Concurrent Subagents", Description: "Enter a maximum of 1 or more per parent", Required: true},
+		}, ActionSetSubagentLimits{})
+	a.SetValue("DEPTH", strconv.Itoa(limits.Depth))
+	a.SetValue("MAX", strconv.Itoa(limits.MaxConcurrent))
 	return a
 }
 
@@ -248,6 +261,17 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 				case ActionRunMCPPrompt:
 					action.Args = args
 					return action
+				case ActionSetSubagentLimits:
+					depth, err := strconv.Atoi(strings.TrimSpace(args["DEPTH"]))
+					if err != nil {
+						a.focusInput(0)
+						return ActionCmd{Cmd: util.ReportWarn("Subagent depth must be a whole number.")}
+					}
+					count, err := strconv.Atoi(strings.TrimSpace(args["MAX"]))
+					if err != nil {
+						return ActionCmd{Cmd: util.ReportWarn("Maximum concurrent subagents must be a whole number.")}
+					}
+					return ActionSetSubagentLimits{Depth: depth, Max: count}
 				case ActionAskSideQuestion:
 					action.Question = args["QUESTION"]
 					return action

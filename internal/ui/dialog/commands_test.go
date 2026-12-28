@@ -59,6 +59,18 @@ func TestToggleTranslationCommand(t *testing.T) {
 	}
 }
 
+func TestSubagentLimitsCommand(t *testing.T) {
+	t.Parallel()
+
+	for _, hasSession := range []bool{false, true} {
+		c := newTestCommands(t, nil, "", hasSession, nil, nil, nil)
+		for _, r := range "subagents" {
+			c.HandleMsg(tea.KeyPressMsg{Code: r, Text: string(r)})
+		}
+		require.Equal(t, ActionEditSubagentLimits{}, c.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
+	}
+}
+
 func TestDataMaskingCommand(t *testing.T) {
 	t.Parallel()
 	for _, active := range []*workspace.ActiveAgent{nil, {ModelCfg: config.SelectedModel{Model: "test"}}} {

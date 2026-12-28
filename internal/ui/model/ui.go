@@ -1446,6 +1446,16 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		}
 
 	// Command dialog messages.
+	case dialog.ActionEditSubagentLimits:
+		m.dialog.CloseDialog(dialog.CommandsID)
+		m.dialog.OpenDialog(dialog.NewSubagentLimits(m.com, m.com.Workspace.SubagentLimits()))
+	case dialog.ActionSetSubagentLimits:
+		limits := config.SubagentLimits{Depth: msg.Depth, MaxConcurrent: msg.Max}
+		if err := m.com.Workspace.SetSubagentLimits(limits); err != nil {
+			return util.ReportWarn(err.Error())
+		}
+		m.dialog.CloseDialog(dialog.ArgumentsID)
+		return util.ReportInfo(fmt.Sprintf("Subagent limits: depth %d, up to %d concurrent children per parent", msg.Depth, msg.Max))
 	case dialog.ActionSelectDataMasking:
 		m.com.Workspace.SetDataMaskingMode(msg.Mode)
 		m.dialog.CloseDialog(dialog.DataMaskingID)

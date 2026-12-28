@@ -79,6 +79,28 @@ func TestAgentToolReportsWhenDispatchFailsAfterTheTypeResolves(t *testing.T) {
 	require.Contains(t, resp.Content, "unavailable")
 }
 
+func TestAgentToolRechecksDepthAtDispatch(t *testing.T) {
+	coord := newGateTestCoordinator(t, true)
+	caller := callerLike(coord, config.AgentModeBranch, nil)
+	tool := buildAgentTool(t, coord, caller, 1)
+	require.NotNil(t, tool)
+
+	require.NoError(t, coord.cfg.SetSubagentLimits(config.SubagentLimits{Depth: 1, MaxConcurrent: 3}))
+	require.Nil(t, buildAgentTool(t, coord, caller, 1))
+	ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, "session-1")
+	ctx = context.WithValue(ctx, tools.MessageIDContextKey, "msg-1")
+	resp, err := tool.Run(ctx, fantasy.ToolCall{
+		ID:    "call-1",
+		Name:  toolnames.Agent,
+		Input: `{"prompt":"look into this","subagent_type":"explore"}`,
+	})
+	require.NoError(t, err)
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "depth limit")
+	require.NoError(t, coord.cfg.SetSubagentLimits(config.SubagentLimits{Depth: 2, MaxConcurrent: 3}))
+	require.NotNil(t, buildAgentTool(t, coord, caller, 1))
+}
+
 func TestAgentToolRequiresSubagentType(t *testing.T) {
 	coord := newGateTestCoordinator(t, false)
 

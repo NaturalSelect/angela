@@ -456,6 +456,14 @@ func (w *AppWorkspace) AgentGenerateChangeDescription(ctx context.Context, sessi
 	return w.app.AgentCoordinator.GenerateChangeDescription(ctx, sessionID, base, head, changes)
 }
 
+func (w *AppWorkspace) SubagentLimits() config.SubagentLimits {
+	return w.store.SubagentLimits()
+}
+
+func (w *AppWorkspace) SetSubagentLimits(limits config.SubagentLimits) error {
+	return w.store.SetSubagentLimits(limits)
+}
+
 func (w *AppWorkspace) TranslationPolicy() config.TranslationPolicy {
 	return w.store.TranslationPolicy()
 }

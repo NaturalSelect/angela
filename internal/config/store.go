@@ -92,6 +92,8 @@ type RuntimeOverrides struct {
 	// TranslationEnabled overrides options.translation.enabled for this
 	// process. Access it via TranslationPolicy and SetTranslationEnabled.
 	TranslationEnabled *bool
+	// NOTE: Only the TUI opts into a shared cap at startup.
+	MaxConcurrentSubagents int
 	// SandboxAllowDockerSocket is set by the --sandbox-allow-docker-socket
 	// flag. It grants the detected Docker/Podman daemon sockets to the
 	// sandbox, which are otherwise left out.
@@ -143,8 +145,9 @@ type ConfigStore struct {
 	snapshots          map[string]fileSnapshot // path -> snapshot at last capture
 
 	// NOTE: The lock guards runtime overrides and swaps of immutable configs.
-	configMu    sync.RWMutex
-	maskingMode DataMaskingMode
+	configMu       sync.RWMutex
+	maskingMode    DataMaskingMode
+	subagentLimits *SubagentLimits
 
 	mu      sync.Mutex   // serialises config file writes
 	writeMu sync.RWMutex // serialises in-memory config production (mutators + reload); RLock for readers
@@ -309,6 +312,42 @@ func (s *ConfigStore) CommitDiffRunes() int {
 		}
 	}
 	return DefaultCommitDiffRunes
+}
+
+const DefaultMaxConcurrentSubagents = 8
+
+type SubagentLimits struct {
+	Depth         int
+	MaxConcurrent int
+}
+
+func (l SubagentLimits) AllowsAnother(active int) bool {
+	return l.MaxConcurrent == 0 || active < l.MaxConcurrent
+}
+
+func (s *ConfigStore) SubagentLimits() SubagentLimits {
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	if s.subagentLimits != nil {
+		return *s.subagentLimits
+	}
+	return SubagentLimits{
+		Depth:         s.config.Options.SubagentMaxDepth(),
+		MaxConcurrent: s.overrides.MaxConcurrentSubagents,
+	}
+}
+
+func (s *ConfigStore) SetSubagentLimits(limits SubagentLimits) error {
+	if limits.Depth < 0 {
+		return errors.New("subagent depth must be at least 0")
+	}
+	if limits.MaxConcurrent < 1 {
+		return errors.New("maximum concurrent subagents must be at least 1")
+	}
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	s.subagentLimits = &limits
+	return nil
 }
 
 // LoadedPaths returns the config file paths that were successfully loaded.

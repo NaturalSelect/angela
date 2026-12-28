@@ -133,6 +133,55 @@ func TestHandleDialogMsg_ActionOpenDialog(t *testing.T) {
 	require.True(t, m.dialog.ContainsDialog(dialog.QuitID))
 }
 
+func TestHandleDialogMsg_SubagentLimits(t *testing.T) {
+	t.Parallel()
+	store := config.NewTestStore(&config.Config{Options: &config.Options{SubagentDepth: new(3)}})
+	store.Overrides().MaxConcurrentSubagents = config.DefaultMaxConcurrentSubagents
+	m, ws := newKeyRoutingUI(t)
+	ws.EXPECT().SubagentLimits().DoAndReturn(store.SubagentLimits).Times(3)
+	ws.EXPECT().SetSubagentLimits(gomock.Any()).DoAndReturn(store.SetSubagentLimits).Times(3)
+	open := func() *dialog.Arguments {
+		t.Helper()
+		for _, r := range "/subagents" {
+			m.handleKeyPressMsg(keyMsg(string(r)))
+		}
+		m.handleKeyPressMsg(keyMsg("enter"))
+		require.False(t, m.dialog.ContainsDialog(dialog.CommandsID))
+		return m.dialog.DialogLast().(*dialog.Arguments)
+	}
+	m.session, m.state = nil, uiLanding
+	form := open()
+	require.Equal(t, "3", form.Value("DEPTH"))
+	require.Equal(t, "8", form.Value("MAX"))
+	m.handleKeyPressMsg(keyMsg("backspace"))
+	m.handleKeyPressMsg(keyMsg("0"))
+	m.handleKeyPressMsg(keyMsg("esc"))
+	require.False(t, m.dialog.HasDialogs())
+
+	form = open()
+	require.Equal(t, "3", form.Value("DEPTH"))
+	m.handleDialogMsg(tea.KeyPressMsg{Code: tea.KeyTab})
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	for _, tc := range []struct{ depth, max string }{{"-1", "4"}, {"0", "0"}} {
+		form.SetValue("DEPTH", tc.depth)
+		form.SetValue("MAX", tc.max)
+		cmd := m.handleDialogMsg(enter)
+		require.Equal(t, util.InfoTypeWarn, cmd().(util.InfoMsg).Type)
+		require.Same(t, form, m.dialog.DialogLast())
+		require.Equal(t, config.SubagentLimits{Depth: 3, MaxConcurrent: 8}, store.SubagentLimits())
+	}
+	m.handleKeyPressMsg(keyMsg("backspace"))
+	m.handleKeyPressMsg(keyMsg("1"))
+	m.handleKeyPressMsg(keyMsg("2"))
+	cmd := m.handleKeyPressMsg(enter)
+	require.Equal(t, util.InfoTypeInfo, cmd().(util.InfoMsg).Type)
+	require.False(t, m.dialog.HasDialogs())
+	m.session, m.state = &session.Session{ID: "s1"}, uiChat
+	form = open()
+	require.Equal(t, "0", form.Value("DEPTH"))
+	require.Equal(t, "12", form.Value("MAX"))
+}
+
 func TestHandleDialogMsg_SelectDataMasking(t *testing.T) {
 	t.Parallel()
 	ws := NewMockWorkspace(gomock.NewController(t))

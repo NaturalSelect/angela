@@ -94,6 +94,26 @@ in its JSON payload or the `ANGELA_AGENT_DEPTH` environment variable — see
 
 A negative `subagent_depth` is rejected when the config loads.
 
+### Adjusting limits in the TUI
+
+Open `/subagents` (**Subagent Limits**) from the landing screen or chat.
+Edit the nesting depth and maximum concurrent sub-agents. Press Tab to move
+between fields, Enter on the last field to apply both, or Esc to cancel.
+Changes apply across sessions in this workspace and survive config reloads.
+They do not change `angela.json`. Restarting restores the configured depth
+and the TUI default of 8 concurrent children per parent.
+
+The maximum must be at least 1. Each parent counts only its direct children,
+including foreground and background agents and branches awaiting a decision.
+For example, with a maximum of 2, a foreground agent and a background branch
+fill the parent's slots. The branch can still launch its own children if depth
+allows. This cap does not apply to `angela run` or `angela acp`.
+
+Lowering either limit never stops running work. New launches are refused
+while the parent is at or above its maximum. Raising the maximum frees
+capacity immediately. If depth prevented a turn from receiving the `Agent`
+tool, increasing depth restores it when the next turn's tools are built.
+
 ## Background Agents
 
 Sub-agents and branches run in the background by default. The `agent` call
@@ -107,8 +127,9 @@ turn if the caller has already finished.
   receive the result.
 - **Foreground calls.** With `run_in_background: false`, or when background
   execution is unavailable, the caller waits and gets the result directly.
-- **Limit.** A session runs at most 8 background agents at once (including
-  background branches). A ninth is refused until one finishes or is stopped.
+- **Limit.** Background agents share the [TUI concurrency limit](#adjusting-limits-in-the-tui)
+  with foreground agents. They keep their slot until they finish, not just
+  until the launch receipt arrives.
 - **Checking and stopping.** An agent that can start background agents also
   gets `AgentStatus` and `AgentStop`, whatever its `allowed_tools` says. You
   can look inside a running one, or stop it, from the **Sub-sessions** entry

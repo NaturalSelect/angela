@@ -15,17 +15,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/session"
 )
 
-// maxBackgroundAgentsPerSession bounds how many background agents one
-// session may have running at once.
-const maxBackgroundAgentsPerSession = 8
-
-var (
-	errBackgroundAgentLimit = fmt.Errorf(
-		"too many background agents are running in this session (limit %d); wait for one to finish or stop one with AgentStop",
-		maxBackgroundAgentsPerSession,
-	)
-	errBackgroundAgentsClosed = errors.New("background agents are unavailable: the application is shutting down")
-)
+var errBackgroundAgentsClosed = errors.New("background agents are unavailable: the application is shutting down")
 
 // backgroundAgentsAvailable is the one gate for the whole feature. The
 // Agent schema and description, the AgentStatus and AgentStop tools, and
@@ -93,22 +83,21 @@ func (r *backgroundAgents) start(info backgroundAgentInfo, cancel context.Cancel
 	if _, exists := r.byID[info.ID]; exists {
 		return fmt.Errorf("background agent %s was already launched", info.ID)
 	}
-	if r.runningLocked(info.ParentSessionID) >= maxBackgroundAgentsPerSession {
-		return errBackgroundAgentLimit
-	}
 	info.Status = tools.BackgroundAgentRunning
 	r.byID[info.ID] = &backgroundAgentEntry{info: info, cancel: cancel}
 	return nil
 }
 
-func (r *backgroundAgents) runningLocked(parentSessionID string) int {
-	var n int
-	for _, e := range r.byID {
-		if e.info.ParentSessionID == parentSessionID && e.info.Status == tools.BackgroundAgentRunning {
-			n++
-		}
+func (c *coordinator) startBackgroundAgent(info backgroundAgentInfo, stop context.CancelFunc) (func(), error) {
+	release, err := c.reserveSubagent(info.ParentSessionID)
+	if err != nil {
+		return nil, err
 	}
-	return n
+	if err := c.background.start(info, stop); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
 
 // abandon drops an agent whose launch failed before it ever ran.
@@ -278,9 +267,8 @@ func (c *coordinator) launchBackgroundAgent(ctx context.Context, params subAgent
 		StartedAt:       time.Now(),
 	}
 
-	// NOTE: The slot is claimed before the sub-session exists, so a launch
-	// refused for the limit leaves nothing behind to clean up.
-	if err := c.background.start(info, cancel); err != nil {
+	release, err := c.startBackgroundAgent(info, cancel)
+	if err != nil {
 		cancel()
 		return tools.Fail(err.Error())
 	}
@@ -288,11 +276,12 @@ func (c *coordinator) launchBackgroundAgent(ctx context.Context, params subAgent
 	if err != nil {
 		cancel()
 		c.background.abandon(agentID)
+		release()
 		return tools.FailErr("create session", err)
 	}
 	c.subSessions.add(subSessionInfo(sess.ID, params, tools.SubSessionKindBackground), cancel)
 
-	go c.runBackgroundAgent(runCtx, cancel, sess, params, info)
+	go c.runBackgroundAgent(runCtx, cancel, sess, params, info, release)
 
 	// NOTE: The agent is already running, so a cancel arriving now must not
 	// replace the receipt: the model would never learn the agent's ID.
@@ -330,9 +319,8 @@ func (c *coordinator) launchBackgroundBranch(ctx context.Context, params subAgen
 		StartedAt:       time.Now(),
 	}
 
-	// NOTE: The slot is claimed before the branch session exists, so a launch
-	// refused for the limit leaves nothing behind to clean up.
-	if err := c.background.start(info, stop); err != nil {
+	release, err := c.startBackgroundAgent(info, stop)
+	if err != nil {
 		cancel()
 		return tools.Fail(err.Error())
 	}
@@ -340,10 +328,11 @@ func (c *coordinator) launchBackgroundBranch(ctx context.Context, params subAgen
 	if err != nil {
 		cancel()
 		c.background.abandon(agentID)
+		release()
 		return tools.Fail(err.Error())
 	}
 
-	go c.runBackgroundBranch(runCtx, cancel, branch, params, info)
+	go c.runBackgroundBranch(runCtx, cancel, branch, params, info, release)
 
 	// NOTE: The branch is already open, so a cancel arriving now must not
 	// replace the receipt: its merge notice would name an agent the model
@@ -353,7 +342,7 @@ func (c *coordinator) launchBackgroundBranch(ctx context.Context, params subAgen
 		MarkCommitted()
 }
 
-func (c *coordinator) runBackgroundBranch(ctx context.Context, cancel context.CancelFunc, branch forkedBranch, params subAgentParams, info backgroundAgentInfo) {
+func (c *coordinator) runBackgroundBranch(ctx context.Context, cancel context.CancelFunc, branch forkedBranch, params subAgentParams, info backgroundAgentInfo, release func()) {
 	defer cancel()
 
 	out, ok := c.awaitBranch(ctx, branch, params)
@@ -363,17 +352,19 @@ func (c *coordinator) runBackgroundBranch(ctx context.Context, cancel context.Ca
 		status = tools.BackgroundAgentCompleted
 		outcome.Text = out.Payload
 	}
+	release()
 	c.announceBackgroundAgentEnd(params, info, status, outcome)
 }
 
 // runBackgroundAgent runs a launched agent to the end, records how it
 // ended, and tells the session that launched it.
-func (c *coordinator) runBackgroundAgent(ctx context.Context, cancel context.CancelFunc, sess session.Session, params subAgentParams, info backgroundAgentInfo) {
+func (c *coordinator) runBackgroundAgent(ctx context.Context, cancel context.CancelFunc, sess session.Session, params subAgentParams, info backgroundAgentInfo, release func()) {
 	defer cancel()
 
 	outcome := c.executeSubAgent(ctx, sess, params, true)
 	status := classifyBackgroundOutcome(ctx, outcome)
 	c.subSessions.end(sess.ID, tools.SubSessionStatusOf(status))
+	release()
 	c.announceBackgroundAgentEnd(params, info, status, outcome)
 }
 

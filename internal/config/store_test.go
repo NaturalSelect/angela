@@ -1104,6 +1104,43 @@ func TestLoad_MaxParallelToolCalls(t *testing.T) {
 	}
 }
 
+func TestSubagentLimitsAreWorkspaceLocal(t *testing.T) {
+	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	resetProviderState()
+	t.Cleanup(resetProviderState)
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(`{"providers":{"local":{"base_url":"http://localhost","models":[{"id":"test"}]}}}`), 0o600))
+	dir := t.TempDir()
+	path := filepath.Join(dir, "angela.json")
+	writeDepth := func(depth int) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte(fmt.Sprintf(`{"options":{"subagent_depth":%d}}`, depth)), 0o600))
+	}
+	writeDepth(1)
+	store, err := Load(dir, t.TempDir(), false)
+	require.NoError(t, err)
+	store.Overrides().MaxConcurrentSubagents = DefaultMaxConcurrentSubagents
+	require.Equal(t, SubagentLimits{Depth: 1, MaxConcurrent: 8}, store.SubagentLimits())
+	writeDepth(3)
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.Equal(t, 3, store.SubagentLimits().Depth)
+
+	chosen := SubagentLimits{Depth: 0, MaxConcurrent: 12}
+	require.NoError(t, store.SetSubagentLimits(chosen))
+	for _, invalid := range []SubagentLimits{{-1, 2}, {4, 0}, {4, -1}} {
+		require.Error(t, store.SetSubagentLimits(invalid))
+		require.Equal(t, chosen, store.SubagentLimits())
+	}
+	writeDepth(4)
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.Equal(t, chosen, store.SubagentLimits())
+	require.Equal(t, 4, store.Config().Options.SubagentMaxDepth())
+	other, err := Load(dir, t.TempDir(), false)
+	require.NoError(t, err)
+	require.Equal(t, SubagentLimits{Depth: 4}, other.SubagentLimits())
+	require.True(t, other.SubagentLimits().AllowsAnother(100))
+}
+
 func TestValidateOptions_RejectsNegativeSubagentDepth(t *testing.T) {
 	t.Parallel()
 

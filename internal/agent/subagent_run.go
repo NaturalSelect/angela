@@ -35,6 +35,12 @@ func (p subAgentParams) waitingParent(background bool) string {
 // It creates a sub-session, runs the agent with the given prompt, and propagates
 // the cost to the parent session.
 func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) tools.Result {
+	release, err := c.reserveSubagent(params.SessionID)
+	if err != nil {
+		return tools.Fail(err.Error())
+	}
+	defer release()
+
 	sess, err := c.prepareSubAgentSession(ctx, params)
 	if err != nil {
 		return tools.FailErr("create session", err)

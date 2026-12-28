@@ -169,6 +169,29 @@ func newSetupWorkspaceTestCmd(t *testing.T, dataDir string) *cobra.Command {
 	return cmd
 }
 
+func TestSetupLocalWorkspace_SubagentLimits(t *testing.T) {
+	for _, command := range []string{"angela", "run", "acp"} {
+		t.Run(command, func(t *testing.T) {
+			isolateSessionEnv(t)
+			cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+			cmd.Use = command
+			cmd.SetContext(t.Context())
+			require.NoError(t, cmd.Flags().Set("cwd", t.TempDir()))
+			ws, cleanup, err := setupLocalWorkspace(cmd)
+			require.NoError(t, err)
+			t.Cleanup(cleanup)
+			limits := ws.Store().SubagentLimits()
+			require.Equal(t, 2, limits.Depth)
+			if command == "angela" {
+				require.True(t, limits.AllowsAnother(7))
+				require.False(t, limits.AllowsAnother(8))
+			} else {
+				require.True(t, limits.AllowsAnother(8))
+			}
+		})
+	}
+}
+
 func TestSetupLocalWorkspace_StartupWarnings(t *testing.T) {
 	for _, tc := range []struct {
 		name, command string

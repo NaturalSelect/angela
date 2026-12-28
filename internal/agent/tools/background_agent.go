@@ -138,7 +138,7 @@ func BackgroundBranchLaunchReceipt(agentID string) string {
 	var b strings.Builder
 	writeBackgroundLaunchHeader(&b, agentID)
 	b.WriteString("The branch is open for the user in the background. Only the user can merge or abandon it. You will be notified automatically when they do.\n")
-	b.WriteString("Do not decide what the branch was forked to settle in the meantime; continue independent work or respond to the user.")
+	b.WriteString("Do not decide or act on what this branch was forked to settle. Continue only independent work. If none remains, end your turn and wait for the notification.")
 	return b.String()
 }
 

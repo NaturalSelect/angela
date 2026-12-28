@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/commands"
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/profiling"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -24,6 +25,32 @@ func newTestArguments(t *testing.T, args []commands.Argument, resultAction Actio
 	t.Helper()
 	com := &common.Common{Styles: testStyles()}
 	return NewArguments(com, "My Command", "does a thing", args, resultAction)
+}
+
+func TestSubagentLimitsForm(t *testing.T) {
+	t.Parallel()
+	com := &common.Common{Styles: testStyles()}
+	form := NewSubagentLimits(com, config.SubagentLimits{Depth: 3, MaxConcurrent: 14})
+	scr := uv.NewScreenBuffer(80, 24)
+	form.Draw(scr, scr.Bounds())
+	view := ansi.Strip(scr.Render())
+	require.Contains(t, view, "Subagent Depth")
+	require.Contains(t, view, "Maximum Concurrent Subagents")
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	require.Nil(t, form.HandleMsg(enter))
+	require.Equal(t, ActionSetSubagentLimits{Depth: 3, Max: 14}, form.HandleMsg(enter))
+
+	for _, tc := range []struct{ depth, max string }{
+		{"", "1"}, {"2", " "}, {"0.5", "2"}, {"2", "many"}, {"2", strings.Repeat("9", 30)},
+	} {
+		form.SetValue("DEPTH", tc.depth)
+		form.SetValue("MAX", tc.max)
+		form.focusInput(1)
+		require.IsType(t, ActionCmd{}, form.HandleMsg(enter))
+	}
+	form.SetValue("DEPTH", " 0 ")
+	form.SetValue("MAX", " 1 ")
+	require.Equal(t, ActionSetSubagentLimits{Depth: 0, Max: 1}, form.HandleMsg(enter))
 }
 
 func TestArguments_ID(t *testing.T) {

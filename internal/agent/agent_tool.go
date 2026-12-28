@@ -121,6 +121,11 @@ func (c *coordinator) agentTool(depth int, caller config.Agent, parent config.Ac
 				return tools.Fail("agent message id missing from context")
 			}
 
+			// NOTE: The user can lower the limit after this turn received its tools.
+			if !c.canDelegateAtDepth(depth) {
+				return tools.Fail("Subagent depth limit reached. Continue without delegating.")
+			}
+
 			// Building the agent can fail on a bad prompt template or
 			// an unreachable provider. That is this dispatch's problem
 			// alone, so it comes back as a tool error rather than

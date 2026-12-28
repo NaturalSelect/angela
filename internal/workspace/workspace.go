@@ -191,6 +191,8 @@ type Workspace interface {
 	// internal agent, without reading or writing the session's message
 	// history.
 	AgentGenerateChangeDescription(ctx context.Context, sessionID, base, head, changes string) (string, error)
+	SubagentLimits() config.SubagentLimits
+	SetSubagentLimits(limits config.SubagentLimits) error
 	TranslationPolicy() config.TranslationPolicy
 	// SetTranslationEnabled overrides translation for this workspace only.
 	SetTranslationEnabled(enabled bool) error

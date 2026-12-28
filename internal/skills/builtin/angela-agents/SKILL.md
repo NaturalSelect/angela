@@ -122,6 +122,13 @@ hop.
 { "options": { "subagent_depth": 3 } }
 ```
 
+In the TUI, `/subagents` (**Subagent Limits**) changes depth and maximum
+concurrent children without editing config. Tab between fields and press Enter
+on the last field to apply, or Esc to cancel. Changes apply to this workspace
+across sessions and config reloads until restart. Lowering either limit does
+not stop running children. Raising depth restores a previously omitted
+`Agent` tool when the next turn's tools are built.
+
 Dispatch runs one way: the top-level session and branches can dispatch
 branches and sub-agents, while a sub-agent can only dispatch sub-agents. Branch
 agents are never dispatched by `angela run`.
@@ -240,7 +247,11 @@ idle. A completed agent's report is available later with `LoadReport`.
 - `AgentStatus` lists the session's background agents (or one, given
   `agent_id`); `AgentStop` ends one. Both are added automatically alongside
   the `Agent` tool, even if `allowed_tools` omits them.
-- At most 8 run at once per session.
+- From TUI startup, each parent can run 8 direct children at once by default.
+  Foreground agents, background agents and branches share that limit. A branch
+  counts until merged or abandoned. `/subagents` accepts a maximum of 1 or
+  more. New launches require a free slot. This cap does not apply to
+  `angela run` or `angela acp`.
 - They survive the launching turn ending or being cancelled; a stop, deleting
   the session, or shutting down ends them. After a restart a launched agent
   with no notice shows as `interrupted`.

@@ -36,6 +36,12 @@ type forkedBranch struct {
 // whatever the user eventually approves through the merge tool —
 // possibly many turns later.
 func (c *coordinator) runBranchAgent(ctx context.Context, params subAgentParams) tools.Result {
+	release, err := c.reserveSubagent(params.SessionID)
+	if err != nil {
+		return tools.Fail(err.Error())
+	}
+	defer release()
+
 	branch, err := c.forkBranch(ctx, params, false)
 	if err != nil {
 		return tools.Fail(err.Error())

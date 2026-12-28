@@ -1419,6 +1419,20 @@ func (mr *MockWorkspaceMockRecorder) SetProviderAPIKey(scope, providerID, apiKey
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetProviderAPIKey", reflect.TypeOf((*MockWorkspace)(nil).SetProviderAPIKey), scope, providerID, apiKey)
 }
 
+// SetSubagentLimits mocks base method.
+func (m *MockWorkspace) SetSubagentLimits(limits config.SubagentLimits) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetSubagentLimits", limits)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetSubagentLimits indicates an expected call of SetSubagentLimits.
+func (mr *MockWorkspaceMockRecorder) SetSubagentLimits(limits any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetSubagentLimits", reflect.TypeOf((*MockWorkspace)(nil).SetSubagentLimits), limits)
+}
+
 // SetTranslationEnabled mocks base method.
 func (m *MockWorkspace) SetTranslationEnabled(enabled bool) error {
 	m.ctrl.T.Helper()
@@ -1459,6 +1473,20 @@ func (m *MockWorkspace) StartupWarnings() []string {
 func (mr *MockWorkspaceMockRecorder) StartupWarnings() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartupWarnings", reflect.TypeOf((*MockWorkspace)(nil).StartupWarnings))
+}
+
+// SubagentLimits mocks base method.
+func (m *MockWorkspace) SubagentLimits() config.SubagentLimits {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SubagentLimits")
+	ret0, _ := ret[0].(config.SubagentLimits)
+	return ret0
+}
+
+// SubagentLimits indicates an expected call of SubagentLimits.
+func (mr *MockWorkspaceMockRecorder) SubagentLimits() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubagentLimits", reflect.TypeOf((*MockWorkspace)(nil).SubagentLimits))
 }
 
 // TranslationPolicy mocks base method.

@@ -547,6 +547,7 @@ func (c *Commands) defaultCommands() []*CommandItem {
 		commands,
 		NewCommandItem(c.com.Styles, "switch_agent", "Switch Agent", "", ActionOpenDialog{AgentsID}).WithAliases("agent"),
 		NewCommandItem(c.com.Styles, "switch_agent_model", "Switch Agent Model", "", ActionOpenDialog{AgentModelAgentsID}).WithAliases("agent-model", "override-model"),
+		NewCommandItem(c.com.Styles, "subagent_limits", "Subagent Limits", "", ActionEditSubagentLimits{}).WithAliases("subagents", "subagent-limits", "depth"),
 		NewCommandItem(c.com.Styles, "manage_mcp", "Manage MCP Servers", "", ActionOpenDialog{MCPServersID}).WithAliases("mcp", "mcps"),
 		NewCommandItem(c.com.Styles, "suspend", "Suspend", "ctrl+z", ActionSuspend{}),
 	)

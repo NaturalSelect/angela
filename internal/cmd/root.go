@@ -534,6 +534,9 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 	overrides.CommitDiffRunes = o.CommitDiffRunes
 	overrides.NonInteractive = o.NonInteractive
 	overrides.NoBranchAgents = o.NoBranchAgents
+	if o.TUI {
+		overrides.MaxConcurrentSubagents = config.DefaultMaxConcurrentSubagents
+	}
 
 	if err := os.MkdirAll(cfg.Options.DataDirectory, 0o700); err != nil {
 		return nil, nil, fmt.Errorf("failed to create data directory: %q %w", cfg.Options.DataDirectory, err)

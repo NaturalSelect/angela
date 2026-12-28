@@ -240,6 +240,10 @@ type coordinator struct {
 	// on a hand-built coordinator, and every use is nil-safe.
 	subSessions *subSessionTree
 
+	// NOTE: Concurrent launches need a slot before their sessions exist.
+	subagentMu     sync.Mutex
+	activeChildren map[string]int
+
 	// lifetime outlives any single turn. A wake runs on it, because the
 	// turn that happens to be finishing is not the one that owns the
 	// work. Nil on a hand-built coordinator, which never wakes.
@@ -621,20 +625,38 @@ func (c *coordinator) buildAgent(agentID string, isSubAgent bool) SessionAgent {
 	})
 }
 
+func (c *coordinator) canDelegateAtDepth(depth int) bool {
+	return depth < c.cfg.SubagentLimits().Depth
+}
+
+func (c *coordinator) reserveSubagent(parentID string) (func(), error) {
+	c.subagentMu.Lock()
+	defer c.subagentMu.Unlock()
+	limits := c.cfg.SubagentLimits()
+	if !limits.AllowsAnother(c.activeChildren[parentID]) {
+		return nil, fmt.Errorf("too many concurrent subagents in this session (limit %d); wait for a child to finish", limits.MaxConcurrent)
+	}
+	if c.activeChildren == nil {
+		c.activeChildren = make(map[string]int)
+	}
+	c.activeChildren[parentID]++
+	return sync.OnceFunc(func() {
+		c.subagentMu.Lock()
+		defer c.subagentMu.Unlock()
+		c.activeChildren[parentID]--
+		if c.activeChildren[parentID] == 0 {
+			delete(c.activeChildren, parentID)
+		}
+	}), nil
+}
+
 // NOTE: Bash attributes commits to this turn's model, not the default.
-//
-// depth is this turn's dispatch depth (0 for a primary turn, 1+ for a
-// subagent). It gates both the question tool and, against
-// Options.SubagentMaxDepth, the agent tool: a turn only holds it while
-// it still has delegation budget left, which keeps the dispatch chain
-// from growing past the configured limit.
 func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, modelName string, depth int) ([]fantasy.AgentTool, error) {
 	var allTools []fantasy.AgentTool
 	isSubAgent := depth > 0
-	canDelegate := depth < c.cfg.Config().Options.SubagentMaxDepth()
 	var manageBackgroundAgents bool
 
-	if canDelegate && agent.AllowedTools.Allows(toolnames.Agent) {
+	if c.canDelegateAtDepth(depth) && agent.AllowedTools.Allows(toolnames.Agent) {
 		agentTool, err := c.agentTool(depth, agent, parent)
 		if err != nil {
 			return nil, err

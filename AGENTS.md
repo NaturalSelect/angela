@@ -155,6 +155,8 @@ lib/
   `.md` description file in `internal/agent/tools/`.
 - **System prompts are Go templates**: `internal/agent/templates/*.md.tpl`
   with runtime data injected.
+- **Prompt changes**: Exercise restraint. Make only the smallest change needed
+  to achieve the intended behavior.
 - **Context files**: Angela reads AGENTS.md, ANGELA.md, CLAUDE.md, GEMINI.md
   (plus `CLAUDE.local.md`, `ANGELA.local.md`, `Angela.local.md` and
   `angela.local.md`) from the working directory for

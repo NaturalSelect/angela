@@ -51,8 +51,8 @@ code.
 
 ### Phase 2: Design
 
-- Decide what changes, where, and in what order, respecting the dependencies
-  between steps.
+- Settle module boundaries, dependencies, and data flow before choosing
+  files and functions. Then order the steps by their dependencies.
 - Plan the change the request asks for, and all of it. A bug-fix plan leaves
   the surrounding code as it is, and a feature plan ships without options
   nobody asked for.
@@ -121,6 +121,14 @@ Write it for the agent that will execute it, in this order:
 
 - **Context** — what exists today that the plan has to fit into.
 - **Goal** — what is true when the work is done.
+- **Module decomposition** — what each module does, what it owns, and what
+  it must leave to others.
+- **Abstraction and dependency design** — show the direction of each
+  dependency. Name the core types, interfaces, and method contracts at module
+  boundaries. Keep version, backend, and protocol details out of shared logic.
+- **Data flow and lifecycle** — trace an input through each handoff and
+  transformation. Show how failures are handled and where any transactions
+  begin and end.
 - **Steps** — each one: the component and file it touches, the responsibility it
   takes on, any behavior or interface change, which earlier step it depends on,
   and how to tell it is finished.

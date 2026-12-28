@@ -144,6 +144,7 @@ func TestAbandonBranchDuringTitleTranslation(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"foreground", "background"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			c := newBackgroundTestCoordinator(t)
 			c.cfg.Config().Options.Translation = &config.TranslationOptions{
 				Enabled: true, WorkingLanguage: "English", CommunicationLanguage: "Chinese",

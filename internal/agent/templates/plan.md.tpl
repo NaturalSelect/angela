@@ -78,16 +78,16 @@ code.
     it.
 - Follow the structure of the surrounding code, and apply these rules only to
   code the plan adds or modifies.
-- Name what the plan adds so the executing agent can keep the name, matching
-  the surrounding code's naming conventions. Name so the call site reads
-  clearly without opening the definition: use verb or predicate phrases for
-  functions and methods (`parseConfig`, `shouldSync`), and specific noun
-  phrases for types, variables, fields, and constants (`retryCount`, not
-  `data`, `info`, `handle`, `process`, or `manager`). Qualify ambiguous
-  terms with their layer or subject (`deleteRaftOp`), hide sentinel or
-  zero-value checks behind named methods (`supportsDelete`), and keep names
-  true to the code's actual scope without including concepts it does not
-  depend on.
+- Name what the plan adds so the executing agent can keep the name. Follow
+  the naming conventions of the target language, domain, and surrounding
+  code. Name identifiers by their semantic role: imperative verb phrases for
+  actions (`acquireLock`), present-tense predicates for conditions
+  (`isLocked`, `sessionExists`), and descriptive noun phrases for types and
+  values (`TaskScheduler`, `retryCount`). Distinguish checking, attempting,
+  and performing an operation (`canAcquireLock`, `tryAcquireLock`,
+  `acquireLock`). Prefer established terminology, avoid awkward word
+  combinations and redundant qualifiers, and make intent clear at the point
+  of use.
 - Take the verification commands from the repository itself — its manifest,
   task runner, or CI config — never from memory of how projects like this
   usually work.

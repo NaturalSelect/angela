@@ -121,9 +121,9 @@ func (c *coordinator) agentTool(depth int, caller config.Agent, parent config.Ac
 				return tools.Fail("agent message id missing from context")
 			}
 
-			// NOTE: The user can lower the limit after this turn received its tools.
-			if !c.canDelegateAtDepth(depth) {
-				return tools.Fail("Subagent depth limit reached. Continue without delegating.")
+			release, err := c.reserveSubagent(sessionID, depth)
+			if err != nil {
+				return tools.Fail(err.Error())
 			}
 
 			// Building the agent can fail on a bad prompt template or
@@ -132,6 +132,7 @@ func (c *coordinator) agentTool(depth int, caller config.Agent, parent config.Ac
 			// taking down the coordinator.
 			agent, resolved, err := c.dispatchSubAgent(ctx, entry, depth+1, parent)
 			if err != nil {
+				release()
 				slog.Error("Failed to build subagent", "agent", agentType, "error", err)
 				return tools.Failf("Subagent %q is unavailable: %v", agentType, err)
 			}
@@ -149,6 +150,7 @@ func (c *coordinator) agentTool(depth int, caller config.Agent, parent config.Ac
 				ToolCallID:     call.ID,
 				Prompt:         params.Prompt,
 				SessionTitle:   title,
+				releaseSlot:    release,
 			}
 			// NOTE: A model that sends run_in_background where the schema
 			// never offered it gets the result in the call instead: nothing

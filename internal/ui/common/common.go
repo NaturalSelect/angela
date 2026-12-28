@@ -6,13 +6,15 @@ import (
 	"os"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/clipboard"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 	"github.com/NaturalSelect/angela/internal/workspace"
-	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // MaxAttachmentSize defines the maximum allowed size for file attachments (5 MB).
@@ -26,6 +28,8 @@ type Common struct {
 	Workspace workspace.Workspace
 	Remote    *remote.Controller
 	Styles    *styles.Styles
+	// NOTE: Renames outlive their dialog and must not block prompt dispatch.
+	SessionRenames agent.DispatchOrder
 	// KittyPlaceholders is a per-launch override from --kitty-placeholders
 	// for Kitty graphics Unicode placeholder support; nil defers to
 	// options.tui.kitty_placeholders or auto-detection.

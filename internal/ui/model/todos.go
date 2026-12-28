@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
@@ -77,9 +78,11 @@ func (m *UI) showTodos() tea.Cmd {
 
 	t := m.com.Styles
 	text := chat.FormatTodosList(t, m.session.Todos, styles.TodoInProgressIcon, todosNoticeWidth, false)
-	translated := chat.FormatTodosList(t, m.session.Todos, styles.TodoInProgressIcon, todosNoticeWidth, true)
+	var translated string
 	if text == "" {
 		text = t.Resource.AdditionalText.Render("No todos for this session yet.")
+	} else if chat.HasTranslatedTodos(m.session.Todos) {
+		translated = chat.FormatTodosList(t, m.session.Todos, styles.TodoInProgressIcon, todosNoticeWidth, true)
 	}
 
 	item := chat.NewSystemNoticeItem(t, &message.Message{

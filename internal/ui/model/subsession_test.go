@@ -6,14 +6,16 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/attachments"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 // newSubSessionWorkspace answers only the ID derivation the navigation
@@ -99,6 +101,52 @@ func TestSessionTrailTranslation(t *testing.T) {
 	require.Equal(t, []string{"主会话", "分支"}, m.sessionTrail())
 	m.translation.Enabled = false
 	require.Equal(t, []string{"Root", "Branch"}, m.sessionTrail())
+}
+
+func TestSessionTrailRefreshesAncestorTitlesWithoutReplacingDrafts(t *testing.T) {
+	t.Parallel()
+	m := newSubSessionUI(t)
+	draft := editorDraft{
+		editorText:  editorText{text: "git status", shell: true},
+		attachments: []message.Attachment{{FileName: "notes.txt"}},
+	}
+	m.sessionStack = []sessionStackFrame{
+		{id: "root", title: "Old", titleTranslation: "旧标题", draft: draft},
+		{id: "middle", title: "Middle"},
+	}
+	m.session = &session.Session{ID: "leaf", Title: "Leaf"}
+	m.Update(pubsub.Event[session.Session]{
+		Type:    pubsub.UpdatedEvent,
+		Payload: session.Session{ID: "root", Title: "New", TitleTranslation: "新标题"},
+	})
+	m.translation.Enabled = false
+	require.Equal(t, []string{"New", "Middle", "Leaf"}, m.sessionTrail())
+	m.translation.Enabled = true
+	require.Equal(t, []string{"新标题", "Middle", "Leaf"}, m.sessionTrail())
+
+	m.Update(pubsub.Event[session.Session]{
+		Type:    pubsub.UpdatedEvent,
+		Payload: session.Session{ID: "root", Title: "Untranslated"},
+	})
+	require.Equal(t, []string{"Untranslated", "Middle", "Leaf"}, m.sessionTrail())
+	require.Equal(t, draft, m.sessionStack[0].draft)
+}
+
+func TestSessionTrailRefreshesParentWhileChildLoads(t *testing.T) {
+	t.Parallel()
+	m := newSubSessionUI(t)
+	m.textarea.SetValue("unsent draft")
+	pending := sessionStackFrame{id: m.session.ID, title: m.session.Title, draft: m.captureDraft()}
+	m.Update(pubsub.Event[session.Session]{
+		Type:    pubsub.UpdatedEvent,
+		Payload: session.Session{ID: "root", Title: "New", TitleTranslation: "新标题"},
+	})
+	m.Update(loadSessionMsg{session: &session.Session{ID: "child", Title: "Child"}, enterFrame: &pending})
+	m.translation.Enabled = true
+	require.Equal(t, []string{"新标题", "Child"}, m.sessionTrail())
+	m.translation.Enabled = false
+	require.Equal(t, []string{"New", "Child"}, m.sessionTrail())
+	require.Equal(t, "unsent draft", m.sessionStack[0].draft.text)
 }
 
 // The push is deferred: enterSubSession returns a cmd, and only the

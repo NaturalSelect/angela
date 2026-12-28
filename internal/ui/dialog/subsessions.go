@@ -372,12 +372,21 @@ func (s *SubSessions) endSelected() Action {
 		return nil
 	}
 	sessionID, end := item.entry.SessionID, item.entry.End
-	item.markEnded()
 	s.setStopFocus(false)
 	if end == SubSessionEndAbort {
 		return ActionAbortSubSession{SessionID: sessionID}
 	}
+	item.markEnded()
 	return ActionStopSubSession{SessionID: sessionID}
+}
+
+func (s *SubSessions) MarkAborted(sessionID string) {
+	for _, item := range s.items {
+		if item.entry.SessionID == sessionID {
+			item.markEnded()
+			return
+		}
+	}
 }
 
 // Cursor returns the cursor position relative to the dialog.

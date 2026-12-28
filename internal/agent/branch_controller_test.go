@@ -9,6 +9,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// NOTE: Controller and merge tests start with an already prepared branch.
+func (b *branchController) Register(branchSessionID, suspendedSessionID string) <-chan branchOutcome {
+	w := b.register(branchSessionID, suspendedSessionID, func() {})
+	w.ready.Store(true)
+	return w.out
+}
+
 func TestBranchControllerDeliversAnOutcomeToTheWaiter(t *testing.T) {
 	t.Parallel()
 

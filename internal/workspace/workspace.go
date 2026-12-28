@@ -135,7 +135,7 @@ type Workspace interface {
 	// AgentAbandonBranch gives a branch up whether or not a turn is
 	// running on it, releasing the parent call suspended on it. This is
 	// the only call that ever abandons a branch outright.
-	AgentAbandonBranch(sessionID string)
+	AgentAbandonBranch(sessionID string) bool
 	AgentIsBusy() bool
 	AgentIsSessionBusy(sessionID string) bool
 	// AgentIsSessionBranch reports whether the process running the

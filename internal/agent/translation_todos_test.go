@@ -21,49 +21,61 @@ import (
 	"github.com/NaturalSelect/angela/internal/session"
 )
 
-func TestTranslationTodos(t *testing.T) {
-	t.Parallel()
-	c, id := translationCoordinator(t)
+func todoTranslationRunner(
+	t *testing.T, c *coordinator, id string, translate func(string) []string,
+) func(string) tools.TodosResponseMetadata {
+	t.Helper()
 	ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, id)
-	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
 		last := gjson.GetBytes(body, "messages|@reverse|0.content").String()
-		assert.Contains(t, last, `target="Chinese"`)
 		assert.Equal(t, "json_schema", gjson.GetBytes(body, "response_format.type").String())
 		assert.NotContains(t, last, "in_progress")
-		var values []string
-		switch calls.Add(1) {
-		case 1:
-			assert.Contains(t, last, `["Write tests","Writing tests","Ship"]`)
-			values = []string{"编写测试", "正在编写测试", "发布"}
-		case 2:
-			assert.Contains(t, last, `["Ship","Shipping"]`)
-			values = []string{"incomplete"}
-		default:
-			t.Error("unexpected translation request")
-		}
-		content, _ := json.Marshal(translatedFields{Translations: values})
+		content, _ := json.Marshal(translatedFields{Translations: translate(last)})
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, content)
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	setMockProviderBaseURL(t, c, server.URL)
 	tool := tools.NewTodosTool(c.sessions, c.translateTodos)
-	run := func(input string) tools.TodosResponseMetadata {
+	return func(input string) tools.TodosResponseMetadata {
 		t.Helper()
 		result, err := tool.Run(ctx, fantasy.ToolCall{Input: input})
 		require.NoError(t, err)
 		require.False(t, result.IsError)
-		require.NotContains(t, result.Content, "编写测试")
 		var meta tools.TodosResponseMetadata
 		require.NoError(t, json.Unmarshal([]byte(result.Metadata), &meta))
+		for _, todo := range meta.Todos {
+			if todo.Translation.Content != "" {
+				require.NotContains(t, result.Content, todo.Translation.Content)
+			}
+		}
 		s, err := c.sessions.Get(ctx, id)
 		require.NoError(t, err)
 		require.Equal(t, meta.Todos, s.Todos)
 		return meta
 	}
+}
+
+func TestTranslationTodos(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	var calls atomic.Int32
+	run := todoTranslationRunner(t, c, id, func(last string) []string {
+		assert.Contains(t, last, `target="Chinese"`)
+		switch calls.Add(1) {
+		case 1:
+			assert.Contains(t, last, `["Write tests","Writing tests","Ship"]`)
+			return []string{"编写测试", "正在编写测试", "发布"}
+		case 2:
+			assert.Contains(t, last, `["Ship","Shipping"]`)
+			return []string{"incomplete"}
+		default:
+			t.Error("unexpected translation request")
+			return nil
+		}
+	})
 	input := `{"todos":[{"content":"Write tests","active_form":"Writing tests","status":"in_progress"},{"content":"Ship","status":"pending"}]}`
 	meta := run(input)
 	require.Equal(t, "Writing tests", meta.JustStarted)
@@ -82,10 +94,138 @@ func TestTranslationTodos(t *testing.T) {
 	require.Equal(t, "编写测试", meta.Todos[0].DisplayText(true))
 	require.Equal(t, "Shipping", meta.Todos[1].DisplayText(true))
 	require.Empty(t, meta.Todos[1].Translation)
-	require.NoError(t, c.cfg.SetTranslationEnabled(false))
-	meta = run(input)
-	require.Equal(t, "Write tests", meta.Todos[0].DisplayText(true))
+}
+
+func TestTranslationTodosDuplicateDescriptions(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	var calls atomic.Int32
+	run := todoTranslationRunner(t, c, id, func(last string) []string {
+		if calls.Add(1) == 1 {
+			assert.Contains(t, last, `["Test","Testing API","Test","Testing UI"]`)
+			return []string{"测试接口", "正在测试接口", "测试界面", "正在测试界面"}
+		}
+		assert.Contains(t, last, `["Ship"]`)
+		return []string{}
+	})
+	first := run(`{"todos":[
+		{"content":"Test","active_form":"Testing API","status":"in_progress"},
+		{"content":"Test","active_form":"Testing UI","status":"pending"}
+	]}`)
+	updated := run(`{"todos":[
+		{"content":"Test","active_form":"Testing UI","status":"in_progress"},
+		{"content":"Test","active_form":"Testing API","status":"completed"},
+		{"content":"Ship","status":"pending"}
+	]}`)
 	require.EqualValues(t, 2, calls.Load())
+	require.Equal(t, first.Todos[1].Translation, updated.Todos[0].Translation)
+	require.Equal(t, first.Todos[0].Translation, updated.Todos[1].Translation)
+	require.Equal(t, "正在测试界面", updated.Todos[0].DisplayText(true))
+	require.Equal(t, "测试接口", updated.Todos[1].DisplayText(true))
+	require.Empty(t, updated.Todos[2].Translation)
+
+	completed := run(`{"todos":[
+		{"content":"Test","active_form":"Testing UI","status":"completed"},
+		{"content":"Test","active_form":"Testing API","status":"completed"}
+	]}`)
+	require.EqualValues(t, 2, calls.Load())
+	require.Equal(t, "测试界面", completed.Todos[0].DisplayText(true))
+	require.Equal(t, "测试接口", completed.Todos[1].DisplayText(true))
+}
+
+func TestTranslationTodosDisabledUpdate(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	var calls atomic.Int32
+	run := todoTranslationRunner(t, c, id, func(string) []string {
+		calls.Add(1)
+		return []string{"测试", "正在测试", "发布"}
+	})
+	first := run(`{"todos":[
+		{"content":"Test","active_form":"Testing","status":"pending"},
+		{"content":"Ship","status":"pending"}
+	]}`)
+	require.NoError(t, c.cfg.SetTranslationEnabled(false))
+	disabled := run(`{"todos":[
+		{"content":"Test","active_form":"Testing","status":"in_progress"},
+		{"content":"Ship","active_form":"Shipping","status":"pending"}
+	]}`)
+	require.EqualValues(t, 1, calls.Load())
+	require.Equal(t, "Testing", disabled.Todos[0].DisplayText(false))
+	require.Equal(t, first.Todos[0].Translation, disabled.Todos[0].Translation)
+	require.Empty(t, disabled.Todos[1].Translation)
+
+	require.NoError(t, c.cfg.SetTranslationEnabled(true))
+	require.Equal(t, "正在测试", disabled.Todos[0].DisplayText(true))
+	enabled := run(`{"todos":[{"content":"Test","active_form":"Testing","status":"completed"}]}`)
+	require.Equal(t, "测试", enabled.Todos[0].DisplayText(true))
+	require.EqualValues(t, 1, calls.Load())
+}
+
+func TestTranslationTodosLanguageChanges(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	var calls atomic.Int32
+	run := todoTranslationRunner(t, c, id, func(string) []string {
+		n := calls.Add(1)
+		return []string{fmt.Sprintf("task %d", n), fmt.Sprintf("active %d", n)}
+	})
+	options := c.cfg.Config().Options.Translation
+	for i, pair := range []struct{ working, communication string }{
+		{"English", "Chinese"},
+		{"German", "Chinese"},
+		{"German", "French"},
+	} {
+		options.WorkingLanguage = pair.working
+		options.CommunicationLanguage = pair.communication
+		meta := run(`{"todos":[{"content":"Test","active_form":"Testing","status":"pending"}]}`)
+		require.Equal(t, session.TodoTranslation{
+			Content:               fmt.Sprintf("task %d", i+1),
+			ActiveForm:            fmt.Sprintf("active %d", i+1),
+			WorkingLanguage:       pair.working,
+			CommunicationLanguage: pair.communication,
+		}, meta.Todos[0].Translation)
+	}
+}
+
+func TestTranslationTodosCancelWhileProviderBlocked(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	previous := []session.Todo{{
+		Content: "Existing", ActiveForm: "Working", Status: session.TodoStatusPending,
+		Translation: session.TodoTranslation{
+			Content: "已有任务", ActiveForm: "正在处理",
+			WorkingLanguage: "English", CommunicationLanguage: "Chinese",
+		},
+	}}
+	require.NoError(t, c.sessions.UpdateTodos(t.Context(), id, previous))
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	setMockProviderBaseURL(t, c, server.URL)
+	tool := tools.NewTodosTool(c.sessions, c.translateTodos)
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), tools.SessionIDContextKey, id))
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := tool.Run(ctx, fantasy.ToolCall{Input: `{"todos":[{"content":"Replacement","status":"pending"}]}`})
+		done <- err
+	}()
+	awaitScheduling(t, started)
+	cancel()
+	require.ErrorIs(t, awaitScheduling(t, done), context.Canceled)
+	stored, err := c.sessions.Get(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, previous, stored.Todos)
 }
 
 func TestTodoTranslationStaysLocalOnContinuationAndReplay(t *testing.T) {

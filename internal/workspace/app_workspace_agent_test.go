@@ -28,7 +28,7 @@ func TestAppWorkspace_Agent_NilCoordinator(t *testing.T) {
 	require.Error(t, fx.ws.AgentRun(t.Context(), "sess-1", message.QueuedPrompt{Prompt: "hi"}))
 
 	fx.ws.AgentCancel("sess-1")
-	fx.ws.AgentAbandonBranch("sess-1")
+	require.False(t, fx.ws.AgentAbandonBranch("sess-1"))
 
 	require.False(t, fx.ws.AgentIsBusy())
 	require.False(t, fx.ws.AgentIsSessionBusy("sess-1"))
@@ -142,7 +142,7 @@ func TestAppWorkspace_AgentAbandonBranch(t *testing.T) {
 	fx := newAWFixture(t)
 	fx.coord.EXPECT().AbandonBranch("sess-1").Return(true)
 
-	fx.ws.AgentAbandonBranch("sess-1")
+	require.True(t, fx.ws.AgentAbandonBranch("sess-1"))
 }
 
 func TestAppWorkspace_AgentIsBusy(t *testing.T) {

@@ -15,12 +15,13 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/session"
 )
 
 const NewSessionTitle = "New Session"
 
-func (a *sessionAgent) shouldGenerateTitle(title string, msgs []message.Message) bool {
-	if !a.isSubAgent && title != NewSessionTitle && title != DefaultSessionName {
+func (a *sessionAgent) shouldGenerateTitle(sess session.Session, msgs []message.Message) bool {
+	if sess.TitleTranslation != "" || (!a.isSubAgent && sess.Title != NewSessionTitle && sess.Title != DefaultSessionName) {
 		return false
 	}
 	return a.generateTitle != nil && !hasUserTextMessage(msgs)
@@ -164,24 +165,19 @@ func (c *coordinator) saveAutomaticTitle(ctx context.Context, sessionID string, 
 			slog.Error("Failed to record automatic title cost", "error", err)
 		}
 	}
+	text := message.BilingualText{Working: DefaultSessionName}
+	if title != nil {
+		text = title.text
+	}
 	if initial, guarded := ctx.Value(initialTitleKey{}).(string); guarded {
 		unlock, ok := c.LockSession(ctx, sessionID)
 		if !ok {
 			return ErrSessionBusy
 		}
 		defer unlock()
-		sess, err := c.sessions.Get(ctx, sessionID)
-		if err != nil {
-			return err
-		}
-		if sess.Title != initial {
-			return nil
-		}
+		return c.sessions.RenameIfProvisional(ctx, sessionID, initial, text)
 	}
-	if title == nil {
-		return c.sessions.Rename(ctx, sessionID, DefaultSessionName)
-	}
-	return c.sessions.RenameWithTranslation(ctx, sessionID, title.text)
+	return c.sessions.RenameWithTranslation(ctx, sessionID, text)
 }
 
 // RegenerateTitle names a session again from the prompt that opened it.
@@ -406,6 +402,7 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPr
 
 	text := message.BilingualText{Working: title}
 	if enabled {
+		text.WorkingLanguage = tr.policy.WorkingLanguage
 		text.Communication = tr.translateTitle(ctx, sessionID, title, toCommunicationLanguage)
 	}
 	return sessionTitle{text: text, cost: cost}, nil

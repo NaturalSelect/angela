@@ -648,7 +648,9 @@ func TestSubSessionsCtrlXAbortsTheWaitingBranch(t *testing.T) {
 	action := s.HandleMsg(ctrlX())
 
 	require.Equal(t, ActionAbortSubSession{SessionID: "branch"}, action)
-	require.Contains(t, renderedRow(s, "branch"), "stopped", "the row shows the outcome at once")
+	require.Contains(t, renderedRow(s, "branch"), "waiting for you")
+	s.MarkAborted("branch")
+	require.Contains(t, renderedRow(s, "branch"), "stopped")
 	require.NotContains(t, renderedRow(s, "branch"), "Abort")
 	require.Nil(t, s.HandleMsg(ctrlX()), "an aborted row cannot be aborted again")
 }
@@ -665,6 +667,7 @@ func TestSubSessionsTabThenEnterAbortsTheWaitingBranch(t *testing.T) {
 	action := s.HandleMsg(enter())
 
 	require.Equal(t, ActionAbortSubSession{SessionID: "branch"}, action)
+	s.MarkAborted("branch")
 	require.Contains(t, renderedRow(s, "branch"), "stopped")
 	require.NotContains(t, renderedRow(s, "branch"), "Abort")
 }
@@ -678,6 +681,7 @@ func TestSubSessionsClickingAbortAbortsTheWaitingBranch(t *testing.T) {
 	action := s.HandleMsg(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: uv.MouseLeft})
 
 	require.Equal(t, ActionAbortSubSession{SessionID: "branch"}, action)
+	s.MarkAborted("branch")
 	require.Contains(t, renderedRow(s, "branch"), "stopped")
 	require.NotContains(t, renderedRow(s, "branch"), "Abort")
 }

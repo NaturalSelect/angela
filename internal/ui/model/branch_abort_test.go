@@ -6,11 +6,13 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/common"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
+	"github.com/NaturalSelect/angela/internal/ui/util"
 )
 
 // cancelCalls records which sessions were asked to cancel, which were
@@ -58,7 +60,7 @@ func newCancelRecordingWorkspace(t *testing.T) (*MockWorkspace, *cancelCalls) {
 	}).AnyTimes()
 	ws.EXPECT().AgentAbandonBranch(gomock.Any()).Do(func(sessionID string) {
 		calls.abandoned = append(calls.abandoned, sessionID)
-	}).AnyTimes()
+	}).Return(true).AnyTimes()
 	ws.EXPECT().GetSession(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, sessionID string) (session.Session, error) {
 			calls.loaded = append(calls.loaded, sessionID)
@@ -233,6 +235,17 @@ func TestEscOnAnOrdinarySessionNeverNavigates(t *testing.T) {
 	require.Equal(t, []string{"root"}, calls.cancelled)
 	require.Empty(t, calls.abandoned, "an ordinary session has no branch to abandon")
 	require.Empty(t, calls.loaded, "cancelling an ordinary turn must not navigate")
+}
+
+func TestAbortBranchRefusalKeepsCurrentView(t *testing.T) {
+	t.Parallel()
+	m, ws := newMockBusyUI(t)
+	m.session.ParentSessionID = "parent"
+	m.sessionIsBranch = true
+	ws.EXPECT().AgentAbandonBranch(m.session.ID).Return(false)
+	msg := m.abortBranch(m.session.ID)().(util.InfoMsg)
+	require.Equal(t, util.InfoTypeWarn, msg.Type)
+	require.True(t, m.viewingBranch())
 }
 
 // TestAbortBranchAbandonsAndReturns pins the /abort handler: it abandons

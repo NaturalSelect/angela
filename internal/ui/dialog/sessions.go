@@ -10,11 +10,12 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/list"
 	"github.com/NaturalSelect/angela/internal/ui/util"
-	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // SessionsID is the identifier for the session selector dialog.
@@ -467,6 +468,7 @@ func (s *Session) confirmRenameSession() Action {
 		if sess.ID == id {
 			s.sessions[i].Title = newTitle
 			s.sessions[i].TitleTranslation = ""
+			s.sessions[i].TitleWorkingLanguage = ""
 			return ActionCmd{s.renameSessionCmd(id, newTitle)}
 		}
 	}
@@ -474,8 +476,13 @@ func (s *Session) confirmRenameSession() Action {
 }
 
 func (s *Session) renameSessionCmd(id, title string) tea.Cmd {
+	// NOTE: Bubble Tea can start the commands in any order.
+	slot := s.com.SessionRenames.Reserve(id)
+	editor := s.editor
 	return func() tea.Msg {
-		err := s.editor.RenameSession(context.TODO(), id, title)
+		ctx := slot.Wait(context.Background())
+		defer slot.Release()
+		err := editor.RenameSession(ctx, id, title)
 		if err != nil {
 			return util.NewErrorMsg(err)
 		}

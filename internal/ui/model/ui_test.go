@@ -4,15 +4,17 @@ import (
 	"testing"
 
 	"charm.land/catwalk/pkg/catwalk"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/NaturalSelect/angela/internal/workspace"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 // TestCurrentModelSupportsImages pins that the file-picker gate reads the
@@ -155,6 +157,23 @@ func newRealUIWithTUI(t *testing.T, sandboxActive bool, tui config.TUIOptions, s
 func TestNew_SeedsTranslationFromWorkspace(t *testing.T) {
 	t.Parallel()
 	require.True(t, newRealUI(t, false).chat.ShowTranslation())
+}
+
+func TestCurrentSessionResumeUsesFinalTranslationPreference(t *testing.T) {
+	t.Parallel()
+	m, ws := newMockBusyUI(t)
+	m.session = &session.Session{ID: "active", Title: "Working", TitleTranslation: "译文"}
+	for _, show := range []bool{true, false} {
+		ws.EXPECT().TranslationPolicy().Return(config.TranslationPolicy{Enabled: show})
+		m.Update(translationToggledMsg{})
+		id, title := m.CurrentSession()
+		require.Equal(t, "active", id)
+		require.Equal(t, m.session.DisplayTitle(show), title)
+	}
+	m.session = nil
+	id, title := m.CurrentSession()
+	require.Empty(t, id)
+	require.Empty(t, title)
 }
 
 // TestNew_SummaryFoldPrecedence pins that --show-summary wins over

@@ -245,9 +245,6 @@ angela --continue
 	},
 }
 
-// printSessionResume prints the session title and resume hint to stdout after
-// the TUI exits, so the user can resume the session with `angela -s <id>`.
-// Nothing is printed when there is no active session.
 func printSessionResume(model *ui.UI) {
 	out := colorprofile.NewWriter(os.Stderr, os.Environ())
 
@@ -258,9 +255,6 @@ func printSessionResume(model *ui.UI) {
 		VersionColor: t.Logo.VersionColor,
 	})
 
-	sess := model.CurrentSession()
-	hasSession := sess != nil && sess.ID != ""
-
 	tw, _, _ := term.GetSize(os.Stdout.Fd())
 	style := lipgloss.NewStyle().Padding(1, 3)
 	contentWidth := tw - style.GetHorizontalFrameSize()
@@ -269,8 +263,8 @@ func printSessionResume(model *ui.UI) {
 		"\nThanks for using Angela! " +
 		lipgloss.NewStyle().Width(contentWidth).Render(randomExitMessage())
 
-	if hasSession {
-		title := strings.ReplaceAll(sess.Title, "\n", " ")
+	if id, title := model.CurrentSession(); id != "" {
+		title = strings.ReplaceAll(title, "\n", " ")
 
 		labelWidth := lipgloss.Width("Session  ")
 		titleWidth := contentWidth - labelWidth
@@ -278,7 +272,7 @@ func printSessionResume(model *ui.UI) {
 			title = ansi.Truncate(title, titleWidth, "…")
 		}
 
-		hash := session.HashID(sess.ID)[:7]
+		hash := session.HashID(id)[:7]
 		sessionLine := lipgloss.NewStyle().Foreground(charmtone.Charple).Render("Session  ") + title
 		continueLine := lipgloss.NewStyle().Foreground(charmtone.Charple).Render("Continue ") + "angela -s " + hash
 		info += "\n\n" + sessionLine + "\n" + continueLine

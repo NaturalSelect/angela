@@ -6,6 +6,10 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	agenttools "github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
@@ -13,10 +17,8 @@ import (
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
+	"github.com/NaturalSelect/angela/internal/ui/util"
 	"github.com/NaturalSelect/angela/internal/workspace"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 const (
@@ -404,11 +406,12 @@ func TestCtrlXInTheListAbortsAWaitingBranch(t *testing.T) {
 	m, ws := newSubSessionListUI(t)
 	openSubSessionsList(t, m, ws, subSession("branch", agenttools.SubSessionKindBranch, agenttools.SubSessionRunning))
 
-	ws.EXPECT().AgentAbandonBranch("branch")
+	ws.EXPECT().AgentAbandonBranch("branch").Return(true)
 	cmd := m.handleDialogMsg(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
 	runCmds(m, cmd)
 
 	require.True(t, m.dialog.ContainsDialog(dialog.SubSessionsID), "the list stays open")
+	require.Nil(t, m.dialog.Update(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl}), "an acknowledged abort disables the action")
 	require.Equal(t, "root", m.session.ID, "the view stays on the parent")
 	require.False(t, m.inSubSession())
 }
@@ -432,8 +435,10 @@ func TestAbortingFromTheListAbandonsOnlyWhenTheCommandRuns(t *testing.T) {
 	cmd := m.abortSubSessionCmd("branch")
 	require.NotNil(t, cmd)
 
-	ws.EXPECT().AgentAbandonBranch("branch")
-	require.Nil(t, cmd())
+	ws.EXPECT().AgentAbandonBranch("branch").Return(false)
+	require.Equal(t, util.InfoTypeWarn, cmd().(util.InfoMsg).Type)
+	ws.EXPECT().AgentAbandonBranch("branch").Return(true)
+	require.Equal(t, branchAbortedMsg{sessionID: "branch"}, cmd())
 }
 
 // A child of unknown kind, or one that has already ended, offers no way to

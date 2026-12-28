@@ -88,16 +88,25 @@ func (r *backgroundAgents) start(info backgroundAgentInfo, cancel context.Cancel
 	return nil
 }
 
-func (c *coordinator) startBackgroundAgent(info backgroundAgentInfo, stop context.CancelFunc) (func(), error) {
-	release, err := c.reserveSubagent(info.ParentSessionID)
-	if err != nil {
-		return nil, err
+func (c *coordinator) startBackgroundAgent(ctx context.Context, params *subAgentParams, info backgroundAgentInfo, stop context.CancelFunc) (err error) {
+	if err := c.ensureSubagentReservation(ctx, params); err != nil {
+		return err
 	}
-	if err := c.background.start(info, stop); err != nil {
-		release()
-		return nil, err
+	defer func() {
+		if err != nil {
+			params.releaseSlot()
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return release, nil
+	// NOTE: Branches adopt their ancestors as part of the fork.
+	if !info.Branch {
+		if err := c.adoptAncestors(ctx, info.ParentSessionID); err != nil {
+			return fmt.Errorf("resolve session ancestors: %w", err)
+		}
+	}
+	return c.background.start(info, stop)
 }
 
 // abandon drops an agent whose launch failed before it ever ran.
@@ -248,14 +257,6 @@ func (r *backgroundAgents) sessionDeleted(sessionID string) {
 // it down. Only a stop, the deletion of one of its sessions, or shutdown
 // does.
 func (c *coordinator) launchBackgroundAgent(ctx context.Context, params subAgentParams, agentType, description string) tools.Result {
-	if err := ctx.Err(); err != nil {
-		return tools.Fail(err.Error())
-	}
-
-	if err := c.adoptAncestors(ctx, params.SessionID); err != nil {
-		return tools.FailErr("resolve session ancestors", err)
-	}
-
 	agentID := tools.AgentID(c.sessions, params.AgentMessageID, params.ToolCallID)
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	info := backgroundAgentInfo{
@@ -267,8 +268,7 @@ func (c *coordinator) launchBackgroundAgent(ctx context.Context, params subAgent
 		StartedAt:       time.Now(),
 	}
 
-	release, err := c.startBackgroundAgent(info, cancel)
-	if err != nil {
+	if err := c.startBackgroundAgent(ctx, &params, info, cancel); err != nil {
 		cancel()
 		return tools.Fail(err.Error())
 	}
@@ -276,12 +276,12 @@ func (c *coordinator) launchBackgroundAgent(ctx context.Context, params subAgent
 	if err != nil {
 		cancel()
 		c.background.abandon(agentID)
-		release()
+		params.releaseSlot()
 		return tools.FailErr("create session", err)
 	}
 	c.subSessions.add(subSessionInfo(sess.ID, params, tools.SubSessionKindBackground), cancel)
 
-	go c.runBackgroundAgent(runCtx, cancel, sess, params, info, release)
+	go c.runBackgroundAgent(runCtx, cancel, sess, params, info)
 
 	// NOTE: The agent is already running, so a cancel arriving now must not
 	// replace the receipt: the model would never learn the agent's ID.
@@ -296,10 +296,6 @@ func (c *coordinator) launchBackgroundAgent(ctx context.Context, params subAgent
 // abandon run on a detached context so cancelling the parent's turn leaves
 // the branch alone.
 func (c *coordinator) launchBackgroundBranch(ctx context.Context, params subAgentParams, agentType, description string) tools.Result {
-	if err := ctx.Err(); err != nil {
-		return tools.Fail(err.Error())
-	}
-
 	agentID := tools.AgentID(c.sessions, params.AgentMessageID, params.ToolCallID)
 	branchSessionID := c.sessions.CreateAgentToolSessionID(params.AgentMessageID, params.ToolCallID)
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -319,8 +315,7 @@ func (c *coordinator) launchBackgroundBranch(ctx context.Context, params subAgen
 		StartedAt:       time.Now(),
 	}
 
-	release, err := c.startBackgroundAgent(info, stop)
-	if err != nil {
+	if err := c.startBackgroundAgent(ctx, &params, info, stop); err != nil {
 		cancel()
 		return tools.Fail(err.Error())
 	}
@@ -328,11 +323,11 @@ func (c *coordinator) launchBackgroundBranch(ctx context.Context, params subAgen
 	if err != nil {
 		cancel()
 		c.background.abandon(agentID)
-		release()
+		params.releaseSlot()
 		return tools.Fail(err.Error())
 	}
 
-	go c.runBackgroundBranch(runCtx, cancel, branch, params, info, release)
+	go c.runBackgroundBranch(runCtx, cancel, branch, params, info)
 
 	// NOTE: The branch is already open, so a cancel arriving now must not
 	// replace the receipt: its merge notice would name an agent the model
@@ -342,7 +337,7 @@ func (c *coordinator) launchBackgroundBranch(ctx context.Context, params subAgen
 		MarkCommitted()
 }
 
-func (c *coordinator) runBackgroundBranch(ctx context.Context, cancel context.CancelFunc, branch forkedBranch, params subAgentParams, info backgroundAgentInfo, release func()) {
+func (c *coordinator) runBackgroundBranch(ctx context.Context, cancel context.CancelFunc, branch forkedBranch, params subAgentParams, info backgroundAgentInfo) {
 	defer cancel()
 
 	out, ok := c.awaitBranch(ctx, branch, params)
@@ -352,19 +347,19 @@ func (c *coordinator) runBackgroundBranch(ctx context.Context, cancel context.Ca
 		status = tools.BackgroundAgentCompleted
 		outcome.Text = out.Payload
 	}
-	release()
+	params.releaseSlot()
 	c.announceBackgroundAgentEnd(params, info, status, outcome)
 }
 
 // runBackgroundAgent runs a launched agent to the end, records how it
 // ended, and tells the session that launched it.
-func (c *coordinator) runBackgroundAgent(ctx context.Context, cancel context.CancelFunc, sess session.Session, params subAgentParams, info backgroundAgentInfo, release func()) {
+func (c *coordinator) runBackgroundAgent(ctx context.Context, cancel context.CancelFunc, sess session.Session, params subAgentParams, info backgroundAgentInfo) {
 	defer cancel()
 
 	outcome := c.executeSubAgent(ctx, sess, params, true)
 	status := classifyBackgroundOutcome(ctx, outcome)
 	c.subSessions.end(sess.ID, tools.SubSessionStatusOf(status))
-	release()
+	params.releaseSlot()
 	c.announceBackgroundAgentEnd(params, info, status, outcome)
 }
 

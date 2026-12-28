@@ -53,7 +53,8 @@ type AddSessionUsageParams struct {
 }
 
 func (q *Queries) AddSessionUsage(ctx context.Context, arg AddSessionUsageParams) (int64, error) {
-	result, err := q.exec(ctx, q.addSessionUsageStmt, addSessionUsage,
+	result, err := q.exec(
+		ctx, q.addSessionUsageStmt, addSessionUsage,
 		arg.Cost,
 		arg.CacheReadTokens,
 		arg.CacheCreationTokens,
@@ -114,7 +115,7 @@ INSERT INTO sessions (
     null,
     strftime('%s', 'now'),
     strftime('%s', 'now')
-) RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation
+) RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation, title_working_language
 `
 
 type CreateSessionParams struct {
@@ -130,7 +131,8 @@ type CreateSessionParams struct {
 }
 
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error) {
-	row := q.queryRow(ctx, q.createSessionStmt, createSession,
+	row := q.queryRow(
+		ctx, q.createSessionStmt, createSession,
 		arg.ID,
 		arg.ParentSessionID,
 		arg.Title,
@@ -166,6 +168,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 		&i.TtftStepCount,
 		&i.TranslationCost,
 		&i.TitleTranslation,
+		&i.TitleWorkingLanguage,
 	)
 	return i, err
 }
@@ -181,7 +184,7 @@ func (q *Queries) DeleteSession(ctx context.Context, id string) error {
 }
 
 const getLastSession = `-- name: GetLastSession :one
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation, title_working_language
 FROM sessions
 ORDER BY updated_at DESC
 LIMIT 1
@@ -214,12 +217,13 @@ func (q *Queries) GetLastSession(ctx context.Context) (Session, error) {
 		&i.TtftStepCount,
 		&i.TranslationCost,
 		&i.TitleTranslation,
+		&i.TitleWorkingLanguage,
 	)
 	return i, err
 }
 
 const getSessionByID = `-- name: GetSessionByID :one
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation, title_working_language
 FROM sessions
 WHERE id = ? LIMIT 1
 `
@@ -251,12 +255,13 @@ func (q *Queries) GetSessionByID(ctx context.Context, id string) (Session, error
 		&i.TtftStepCount,
 		&i.TranslationCost,
 		&i.TitleTranslation,
+		&i.TitleWorkingLanguage,
 	)
 	return i, err
 }
 
 const listChildSessions = `-- name: ListChildSessions :many
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation, title_working_language
 FROM sessions
 WHERE parent_session_id = ?
 ORDER BY created_at ASC, rowid ASC
@@ -295,6 +300,7 @@ func (q *Queries) ListChildSessions(ctx context.Context, parentSessionID sql.Nul
 			&i.TtftStepCount,
 			&i.TranslationCost,
 			&i.TitleTranslation,
+			&i.TitleWorkingLanguage,
 		); err != nil {
 			return nil, err
 		}
@@ -393,7 +399,7 @@ func (q *Queries) ListSessionSummaries(ctx context.Context, arg ListSessionSumma
 }
 
 const listSessions = `-- name: ListSessions :many
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation, title_working_language
 FROM sessions
 WHERE parent_session_id is NULL
 ORDER BY updated_at DESC, id DESC
@@ -432,6 +438,7 @@ func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
 			&i.TtftStepCount,
 			&i.TranslationCost,
 			&i.TitleTranslation,
+			&i.TitleWorkingLanguage,
 		); err != nil {
 			return nil, err
 		}
@@ -447,7 +454,7 @@ func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
 }
 
 const listSessionsAfter = `-- name: ListSessionsAfter :many
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation, title_working_language
 FROM sessions
 WHERE parent_session_id IS NULL
   AND (updated_at < ?1
@@ -495,6 +502,7 @@ func (q *Queries) ListSessionsAfter(ctx context.Context, arg ListSessionsAfterPa
 			&i.TtftStepCount,
 			&i.TranslationCost,
 			&i.TitleTranslation,
+			&i.TitleWorkingLanguage,
 		); err != nil {
 			return nil, err
 		}
@@ -510,7 +518,7 @@ func (q *Queries) ListSessionsAfter(ctx context.Context, arg ListSessionsAfterPa
 }
 
 const listSessionsHead = `-- name: ListSessionsHead :many
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation, title_working_language
 FROM sessions
 WHERE parent_session_id IS NULL
 ORDER BY updated_at DESC, id DESC
@@ -550,6 +558,7 @@ func (q *Queries) ListSessionsHead(ctx context.Context, lim int64) ([]Session, e
 			&i.TtftStepCount,
 			&i.TranslationCost,
 			&i.TitleTranslation,
+			&i.TitleWorkingLanguage,
 		); err != nil {
 			return nil, err
 		}
@@ -584,22 +593,61 @@ func (q *Queries) RecordTranslationCost(ctx context.Context, arg RecordTranslati
 	return parent_session_id, err
 }
 
+const renameProvisionalSession = `-- name: RenameProvisionalSession :execrows
+UPDATE sessions
+SET title = ?1,
+    title_translation = ?2,
+    title_working_language = ?3
+WHERE id = ?4 AND title = ?5 AND title_translation = ''
+`
+
+type RenameProvisionalSessionParams struct {
+	Title                string `json:"title"`
+	TitleTranslation     string `json:"title_translation"`
+	TitleWorkingLanguage string `json:"title_working_language"`
+	ID                   string `json:"id"`
+	InitialTitle         string `json:"initial_title"`
+}
+
+func (q *Queries) RenameProvisionalSession(ctx context.Context, arg RenameProvisionalSessionParams) (int64, error) {
+	result, err := q.exec(
+		ctx, q.renameProvisionalSessionStmt, renameProvisionalSession,
+		arg.Title,
+		arg.TitleTranslation,
+		arg.TitleWorkingLanguage,
+		arg.ID,
+		arg.InitialTitle,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const renameSession = `-- name: RenameSession :execrows
 UPDATE sessions
 SET
     title = ?,
-    title_translation = ?
+    title_translation = ?,
+    title_working_language = ?
 WHERE id = ?
 `
 
 type RenameSessionParams struct {
-	Title            string `json:"title"`
-	TitleTranslation string `json:"title_translation"`
-	ID               string `json:"id"`
+	Title                string `json:"title"`
+	TitleTranslation     string `json:"title_translation"`
+	TitleWorkingLanguage string `json:"title_working_language"`
+	ID                   string `json:"id"`
 }
 
 func (q *Queries) RenameSession(ctx context.Context, arg RenameSessionParams) (int64, error) {
-	result, err := q.exec(ctx, q.renameSessionStmt, renameSession, arg.Title, arg.TitleTranslation, arg.ID)
+	result, err := q.exec(
+		ctx, q.renameSessionStmt, renameSession,
+		arg.Title,
+		arg.TitleTranslation,
+		arg.TitleWorkingLanguage,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -621,7 +669,7 @@ SET
     cache_creation_tokens = cache_creation_tokens + ?,
     uncached_input_tokens = uncached_input_tokens + ?
 WHERE id = ?
-RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation, title_working_language
 `
 
 type SaveSessionStepParams struct {
@@ -640,7 +688,8 @@ type SaveSessionStepParams struct {
 }
 
 func (q *Queries) SaveSessionStep(ctx context.Context, arg SaveSessionStepParams) (Session, error) {
-	row := q.queryRow(ctx, q.saveSessionStepStmt, saveSessionStep,
+	row := q.queryRow(
+		ctx, q.saveSessionStepStmt, saveSessionStep,
 		arg.PromptTokens,
 		arg.CompletionTokens,
 		arg.SummaryMessageID,
@@ -679,8 +728,30 @@ func (q *Queries) SaveSessionStep(ctx context.Context, arg SaveSessionStepParams
 		&i.TtftStepCount,
 		&i.TranslationCost,
 		&i.TitleTranslation,
+		&i.TitleWorkingLanguage,
 	)
 	return i, err
+}
+
+const setForkBoundary = `-- name: SetForkBoundary :execrows
+UPDATE sessions
+SET base_message_id = ?1,
+    summary_message_id = ?2
+WHERE id = ?3
+`
+
+type SetForkBoundaryParams struct {
+	BaseMessageID    sql.NullString `json:"base_message_id"`
+	SummaryMessageID sql.NullString `json:"summary_message_id"`
+	ID               string         `json:"id"`
+}
+
+func (q *Queries) SetForkBoundary(ctx context.Context, arg SetForkBoundaryParams) (int64, error) {
+	result, err := q.exec(ctx, q.setForkBoundaryStmt, setForkBoundary, arg.BaseMessageID, arg.SummaryMessageID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateSession = `-- name: UpdateSession :one
@@ -688,46 +759,50 @@ UPDATE sessions
 SET
     title = ?1,
     title_translation = ?2,
-    prompt_tokens = ?3,
-    completion_tokens = ?4,
-    summary_message_id = ?5,
-    base_message_id = ?6,
-    cost = ?7 + translation_cost,
-    gen_output_tokens = ?8,
-    gen_duration_ms = ?9,
-    ttft_total_ms = ?10,
-    ttft_step_count = ?11,
-    cache_read_tokens = ?12,
-    cache_creation_tokens = ?13,
-    uncached_input_tokens = ?14,
-    todos = ?15
-WHERE id = ?16
-RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation
+    title_working_language = ?3,
+    prompt_tokens = ?4,
+    completion_tokens = ?5,
+    summary_message_id = ?6,
+    base_message_id = ?7,
+    cost = ?8 + translation_cost,
+    gen_output_tokens = ?9,
+    gen_duration_ms = ?10,
+    ttft_total_ms = ?11,
+    ttft_step_count = ?12,
+    cache_read_tokens = ?13,
+    cache_creation_tokens = ?14,
+    uncached_input_tokens = ?15,
+    todos = ?16
+WHERE id = ?17
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, agent, active_agent, gen_output_tokens, gen_duration_ms, cache_read_tokens, cache_creation_tokens, uncached_input_tokens, base_message_id, ttft_total_ms, ttft_step_count, translation_cost, title_translation, title_working_language
 `
 
 type UpdateSessionParams struct {
-	Title               string         `json:"title"`
-	TitleTranslation    string         `json:"title_translation"`
-	PromptTokens        int64          `json:"prompt_tokens"`
-	CompletionTokens    int64          `json:"completion_tokens"`
-	SummaryMessageID    sql.NullString `json:"summary_message_id"`
-	BaseMessageID       sql.NullString `json:"base_message_id"`
-	Cost                float64        `json:"cost"`
-	GenOutputTokens     int64          `json:"gen_output_tokens"`
-	GenDurationMs       int64          `json:"gen_duration_ms"`
-	TtftTotalMs         int64          `json:"ttft_total_ms"`
-	TtftStepCount       int64          `json:"ttft_step_count"`
-	CacheReadTokens     int64          `json:"cache_read_tokens"`
-	CacheCreationTokens int64          `json:"cache_creation_tokens"`
-	UncachedInputTokens int64          `json:"uncached_input_tokens"`
-	Todos               sql.NullString `json:"todos"`
-	ID                  string         `json:"id"`
+	Title                string         `json:"title"`
+	TitleTranslation     string         `json:"title_translation"`
+	TitleWorkingLanguage string         `json:"title_working_language"`
+	PromptTokens         int64          `json:"prompt_tokens"`
+	CompletionTokens     int64          `json:"completion_tokens"`
+	SummaryMessageID     sql.NullString `json:"summary_message_id"`
+	BaseMessageID        sql.NullString `json:"base_message_id"`
+	Cost                 float64        `json:"cost"`
+	GenOutputTokens      int64          `json:"gen_output_tokens"`
+	GenDurationMs        int64          `json:"gen_duration_ms"`
+	TtftTotalMs          int64          `json:"ttft_total_ms"`
+	TtftStepCount        int64          `json:"ttft_step_count"`
+	CacheReadTokens      int64          `json:"cache_read_tokens"`
+	CacheCreationTokens  int64          `json:"cache_creation_tokens"`
+	UncachedInputTokens  int64          `json:"uncached_input_tokens"`
+	Todos                sql.NullString `json:"todos"`
+	ID                   string         `json:"id"`
 }
 
 func (q *Queries) UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error) {
-	row := q.queryRow(ctx, q.updateSessionStmt, updateSession,
+	row := q.queryRow(
+		ctx, q.updateSessionStmt, updateSession,
 		arg.Title,
 		arg.TitleTranslation,
+		arg.TitleWorkingLanguage,
 		arg.PromptTokens,
 		arg.CompletionTokens,
 		arg.SummaryMessageID,
@@ -768,6 +843,7 @@ func (q *Queries) UpdateSession(ctx context.Context, arg UpdateSessionParams) (S
 		&i.TtftStepCount,
 		&i.TranslationCost,
 		&i.TitleTranslation,
+		&i.TitleWorkingLanguage,
 	)
 	return i, err
 }
@@ -800,6 +876,7 @@ UPDATE sessions
 SET
     title = ?,
     title_translation = '',
+    title_working_language = '',
     prompt_tokens = prompt_tokens + ?,
     completion_tokens = completion_tokens + ?,
     cost = cost + ?,
@@ -816,7 +893,8 @@ type UpdateSessionTitleAndUsageParams struct {
 }
 
 func (q *Queries) UpdateSessionTitleAndUsage(ctx context.Context, arg UpdateSessionTitleAndUsageParams) error {
-	_, err := q.exec(ctx, q.updateSessionTitleAndUsageStmt, updateSessionTitleAndUsage,
+	_, err := q.exec(
+		ctx, q.updateSessionTitleAndUsageStmt, updateSessionTitleAndUsage,
 		arg.Title,
 		arg.PromptTokens,
 		arg.CompletionTokens,

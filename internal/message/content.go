@@ -288,8 +288,9 @@ func (m *Message) IsReminder() bool {
 // BilingualText pairs the model's text with an optional user-facing version.
 // For a user prompt, Communication is what the user actually typed.
 type BilingualText struct {
-	Working       string `json:"working"`
-	Communication string `json:"communication,omitempty"`
+	Working         string `json:"working"`
+	WorkingLanguage string `json:"working_language,omitempty"`
+	Communication   string `json:"communication,omitempty"`
 }
 
 // Shown falls back to the model's text when no translation is available.

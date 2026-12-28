@@ -5,8 +5,10 @@ import (
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
+
 	agenttools "github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
@@ -19,6 +21,13 @@ type sessionStackFrame struct {
 	titleTranslation string
 
 	draft editorDraft
+}
+
+func (f *sessionStackFrame) updateTitle(s *session.Session) {
+	if s != nil && f.id == s.ID {
+		f.title = s.Title
+		f.titleTranslation = s.TitleTranslation
+	}
 }
 
 type editorDraft struct {
@@ -299,7 +308,9 @@ func (m *UI) escapeCancels() bool {
 // abandon operation rather than the shared cancel, which spares a busy
 // branch on purpose.
 func (m *UI) abortBranch(sessionID string) tea.Cmd {
-	m.com.Workspace.AgentAbandonBranch(sessionID)
+	if !m.com.Workspace.AgentAbandonBranch(sessionID) {
+		return util.ReportWarn("This branch is no longer available to abort.")
+	}
 	m.stopTurnSpinner()
 	m.invalidateBusyCaches()
 

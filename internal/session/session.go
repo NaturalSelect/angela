@@ -78,10 +78,11 @@ func HasIncompleteTodos(todos []Todo) bool {
 }
 
 type Session struct {
-	ID               string
-	ParentSessionID  string
-	Title            string
-	TitleTranslation string
+	ID                   string
+	ParentSessionID      string
+	Title                string
+	TitleTranslation     string
+	TitleWorkingLanguage string
 
 	// Agent names the agent the session runs. It is a projection of
 	// ActiveAgent.Agent kept as its own column so callers that only
@@ -234,6 +235,8 @@ type Service interface {
 	SetThinkingStartedAt(ctx context.Context, id string, at time.Time) error
 	Rename(ctx context.Context, id string, title string) error
 	RenameWithTranslation(ctx context.Context, id string, title message.BilingualText) error
+	RenameIfProvisional(ctx context.Context, id, initial string, title message.BilingualText) error
+	SetForkBoundary(ctx context.Context, id, baseID, summaryID string) error
 	Delete(ctx context.Context, id string) error
 
 	// Agent tool session management
@@ -396,11 +399,12 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 	}
 
 	dbSession, err := s.q.UpdateSession(ctx, db.UpdateSessionParams{
-		ID:               session.ID,
-		Title:            session.Title,
-		TitleTranslation: session.TitleTranslation,
-		PromptTokens:     session.PromptTokens,
-		CompletionTokens: session.CompletionTokens,
+		ID:                   session.ID,
+		Title:                session.Title,
+		TitleTranslation:     session.TitleTranslation,
+		TitleWorkingLanguage: session.TitleWorkingLanguage,
+		PromptTokens:         session.PromptTokens,
+		CompletionTokens:     session.CompletionTokens,
 		SummaryMessageID: sql.NullString{
 			String: session.SummaryMessageID,
 			Valid:  session.SummaryMessageID != "",
@@ -640,9 +644,42 @@ func (s *service) Rename(ctx context.Context, id string, title string) error {
 }
 
 func (s *service) RenameWithTranslation(ctx context.Context, id string, title message.BilingualText) error {
-	rows, err := s.q.RenameSession(ctx, db.RenameSessionParams{ID: id, Title: title.Working, TitleTranslation: title.Communication})
+	rows, err := s.q.RenameSession(ctx, db.RenameSessionParams{
+		ID: id, Title: title.Working, TitleTranslation: title.Communication, TitleWorkingLanguage: title.WorkingLanguage,
+	})
 	if err != nil {
 		return fmt.Errorf("rename session: %w", err)
+	}
+	if rows == 0 {
+		return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+	}
+	s.publishSessionUpdate(ctx, id)
+	return nil
+}
+
+// NOTE: A manual translation may have exactly the same working title.
+func (s *service) RenameIfProvisional(ctx context.Context, id, initial string, title message.BilingualText) error {
+	rows, err := s.q.RenameProvisionalSession(ctx, db.RenameProvisionalSessionParams{
+		ID: id, InitialTitle: initial, Title: title.Working,
+		TitleTranslation: title.Communication, TitleWorkingLanguage: title.WorkingLanguage,
+	})
+	if err != nil {
+		return fmt.Errorf("rename provisional session: %w", err)
+	}
+	if rows != 0 {
+		s.publishSessionUpdate(ctx, id)
+	}
+	return nil
+}
+
+func (s *service) SetForkBoundary(ctx context.Context, id, baseID, summaryID string) error {
+	rows, err := s.q.SetForkBoundary(ctx, db.SetForkBoundaryParams{
+		ID:               id,
+		BaseMessageID:    sql.NullString{String: baseID, Valid: true},
+		SummaryMessageID: sql.NullString{String: summaryID, Valid: summaryID != ""},
+	})
+	if err != nil {
+		return fmt.Errorf("set fork boundary: %w", err)
 	}
 	if rows == 0 {
 		return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
@@ -874,28 +911,29 @@ func (s *service) sessionFromRow(item db.Session) Session {
 		slog.Error("Failed to unmarshal todos", "session_id", item.ID, "error", err)
 	}
 	return Session{
-		ID:                  item.ID,
-		ParentSessionID:     item.ParentSessionID.String,
-		Title:               item.Title,
-		TitleTranslation:    item.TitleTranslation,
-		Agent:               item.Agent.String,
-		MessageCount:        item.MessageCount,
-		PromptTokens:        item.PromptTokens,
-		CompletionTokens:    item.CompletionTokens,
-		SummaryMessageID:    item.SummaryMessageID.String,
-		BaseMessageID:       item.BaseMessageID.String,
-		Cost:                item.Cost,
-		translationCost:     item.TranslationCost,
-		GenOutputTokens:     item.GenOutputTokens,
-		GenDurationMs:       item.GenDurationMs,
-		TTFTTotalMs:         item.TtftTotalMs,
-		TTFTStepCount:       item.TtftStepCount,
-		CacheReadTokens:     item.CacheReadTokens,
-		CacheCreationTokens: item.CacheCreationTokens,
-		UncachedInputTokens: item.UncachedInputTokens,
-		Todos:               todos,
-		CreatedAt:           item.CreatedAt,
-		UpdatedAt:           item.UpdatedAt,
+		ID:                   item.ID,
+		ParentSessionID:      item.ParentSessionID.String,
+		Title:                item.Title,
+		TitleTranslation:     item.TitleTranslation,
+		TitleWorkingLanguage: item.TitleWorkingLanguage,
+		Agent:                item.Agent.String,
+		MessageCount:         item.MessageCount,
+		PromptTokens:         item.PromptTokens,
+		CompletionTokens:     item.CompletionTokens,
+		SummaryMessageID:     item.SummaryMessageID.String,
+		BaseMessageID:        item.BaseMessageID.String,
+		Cost:                 item.Cost,
+		translationCost:      item.TranslationCost,
+		GenOutputTokens:      item.GenOutputTokens,
+		GenDurationMs:        item.GenDurationMs,
+		TTFTTotalMs:          item.TtftTotalMs,
+		TTFTStepCount:        item.TtftStepCount,
+		CacheReadTokens:      item.CacheReadTokens,
+		CacheCreationTokens:  item.CacheCreationTokens,
+		UncachedInputTokens:  item.UncachedInputTokens,
+		Todos:                todos,
+		CreatedAt:            item.CreatedAt,
+		UpdatedAt:            item.UpdatedAt,
 	}
 }
 

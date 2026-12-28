@@ -2,9 +2,11 @@ package model
 
 import (
 	tea "charm.land/bubbletea/v2"
+
 	agenttools "github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
+	"github.com/NaturalSelect/angela/internal/ui/util"
 )
 
 // noticeOutcomes reads how each background agent ended according to the
@@ -85,14 +87,18 @@ func (m *UI) stopSubSessionCmd(sessionID string) tea.Cmd {
 	}
 }
 
-// abortSubSessionCmd abandons a branch off the Update goroutine. Unlike
+type branchAbortedMsg struct{ sessionID string }
+
+// NOTE: Abandon the branch off the Update goroutine. Unlike
 // abortBranch it leaves the view where it is: the list is still open and the
 // parent either resumes on its own (foreground) or receives a stopped notice
 // (background).
 func (m *UI) abortSubSessionCmd(sessionID string) tea.Cmd {
 	ws := m.com.Workspace
 	return func() tea.Msg {
-		ws.AgentAbandonBranch(sessionID)
-		return nil
+		if !ws.AgentAbandonBranch(sessionID) {
+			return util.ReportWarn("This branch is no longer available to abort.")()
+		}
+		return branchAbortedMsg{sessionID: sessionID}
 	}
 }

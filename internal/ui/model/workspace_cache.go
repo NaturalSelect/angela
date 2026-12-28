@@ -166,6 +166,7 @@ type branchStatusMsg struct {
 	// forSession is the session the probe was scoped to. A result that
 	// raced a session switch describes the wrong one and is discarded.
 	forSession string
+	generation uint64
 	isBranch   bool
 }
 
@@ -329,19 +330,17 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 	return cmds
 }
 
-// dispatchBranchStatusRefresh probes whether the current session is still a
-// live branch, delivering a branchStatusMsg. Called only on notification
-// edges that could resolve one — the session's own turn ending or
-// TypeBranchEnded — so this never runs per frame or off an unrelated state
-// edge.
+// NOTE: Fork and end notifications can race an earlier probe.
 func (m *UI) dispatchBranchStatusRefresh() tea.Cmd {
 	if m.com == nil || m.com.Workspace == nil {
 		return nil
 	}
 	ws := m.com.Workspace
 	sessionID := m.currentSessionID()
+	m.branchProbeGen++
+	generation := m.branchProbeGen
 	return func() tea.Msg {
-		return branchStatusMsg{forSession: sessionID, isBranch: ws.AgentIsSessionBranch(sessionID)}
+		return branchStatusMsg{forSession: sessionID, generation: generation, isBranch: ws.AgentIsSessionBranch(sessionID)}
 	}
 }
 
@@ -350,16 +349,20 @@ func (m *UI) dispatchBranchStatusRefresh() tea.Cmd {
 // an ordinary sub-agent transcript: focus leaves the editor so the
 // read-only notice and the sendMessage/Tab gates take over immediately,
 // without the user having to leave and reload the session to see it.
-func (m *UI) applyBranchStatus(msg branchStatusMsg) {
-	if msg.forSession != m.currentSessionID() || msg.isBranch == m.sessionIsBranch {
-		return
+func (m *UI) applyBranchStatus(msg branchStatusMsg) tea.Cmd {
+	if msg.forSession != m.currentSessionID() || msg.generation != m.branchProbeGen || msg.isBranch == m.sessionIsBranch {
+		return nil
 	}
 	m.sessionIsBranch = msg.isBranch
-	if !msg.isBranch {
-		m.textarea.Blur()
-		m.chat.Focus()
-		m.setState(m.state, uiFocusMain)
+	if msg.isBranch {
+		m.chat.Blur()
+		m.setState(m.state, uiFocusEditor)
+		return m.textarea.Focus()
 	}
+	m.textarea.Blur()
+	m.chat.Focus()
+	m.setState(m.state, uiFocusMain)
+	return nil
 }
 
 // dispatchPromptQueueRefresh returns a command that fetches the queued

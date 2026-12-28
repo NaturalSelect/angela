@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"charm.land/fantasy"
+
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
@@ -32,7 +33,10 @@ type TodosResponseMetadata struct {
 	Total         int            `json:"total"`
 }
 
-func NewTodosTool(sessions session.Service, translate func(context.Context, string, map[string]session.Todo, []session.Todo)) fantasy.AgentTool {
+func NewTodosTool(
+	sessions session.Service,
+	translate func(ctx context.Context, sessionID string, previous, todos []session.Todo),
+) fantasy.AgentTool {
 	return NewTool(
 		toolnames.Todos,
 		todosDescription,
@@ -48,9 +52,9 @@ func NewTodosTool(sessions session.Service, translate func(context.Context, stri
 			}
 
 			isNew := len(currentSession.Todos) == 0
-			previous := make(map[string]session.Todo, len(currentSession.Todos))
+			previousStatus := make(map[string]session.TodoStatus, len(currentSession.Todos))
 			for _, todo := range currentSession.Todos {
-				previous[todo.Content] = todo
+				previousStatus[todo.Content] = todo.Status
 			}
 
 			for _, item := range params.Todos {
@@ -74,17 +78,17 @@ func NewTodosTool(sessions session.Service, translate func(context.Context, stri
 				}
 
 				newStatus := session.TodoStatus(item.Status)
-				old, existed := previous[item.Content]
+				oldStatus, existed := previousStatus[item.Content]
 
 				if newStatus == session.TodoStatusCompleted {
 					completedCount++
-					if existed && old.Status != session.TodoStatusCompleted {
+					if existed && oldStatus != session.TodoStatusCompleted {
 						justCompleted = append(justCompleted, item.Content)
 					}
 				}
 
 				if newStatus == session.TodoStatusInProgress {
-					if !existed || old.Status != session.TodoStatusInProgress {
+					if !existed || oldStatus != session.TodoStatusInProgress {
 						if item.ActiveForm != "" {
 							justStarted = item.ActiveForm
 						} else {
@@ -95,10 +99,10 @@ func NewTodosTool(sessions session.Service, translate func(context.Context, stri
 			}
 
 			if translate != nil && len(todos) > 0 {
-				translate(ctx, sessionID, previous, todos)
-				if ctx.Err() != nil {
-					return Halt("User cancelled this todo update")
-				}
+				translate(ctx, sessionID, currentSession.Todos, todos)
+			}
+			if ctx.Err() != nil {
+				return Halt("User cancelled this todo update")
 			}
 			if err := sessions.UpdateTodos(ctx, sessionID, todos); err != nil {
 				return FailErr("failed to save todos", err)

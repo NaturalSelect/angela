@@ -1,16 +1,19 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"os"
 	"testing"
+	"testing/synctest"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 // openSessions runs the session listing the way the Bubble Tea runtime
@@ -267,6 +270,48 @@ func TestSessionsDialog_RenameConfirmSavesTrimmedTitle(t *testing.T) {
 	ac, ok := action.(dialog.ActionCmd)
 	require.True(t, ok)
 	require.Nil(t, ac.Cmd())
+}
+
+func TestSessionsDialog_RenameInSubmissionOrder(t *testing.T) {
+	t.Parallel()
+	ws := NewMockWorkspace(gomock.NewController(t))
+	m := newDialogUI(t, ws)
+	synctest.Test(t, func(t *testing.T) {
+		submit := func(id, title string) tea.Cmd {
+			t.Helper()
+			m.Update(sessionsListedMsg{page: session.Page{Sessions: []session.Session{{ID: id, Title: "Old"}}}})
+			m.dialog.Update(ctrlKey('r'))
+			m.dialog.Update(tea.PasteMsg{Content: title})
+			action := m.dialog.Update(keyMsg("enter")).(dialog.ActionCmd)
+			m.dialog.CloseDialog(dialog.SessionsID)
+			return action.Cmd
+		}
+
+		first := submit("rename-target", "First")
+		second := submit("rename-target", "Second")
+		other := submit("rename-other", "Other")
+		resume := make(chan struct{})
+		ws.EXPECT().RenameSession(gomock.Any(), "rename-target", "First").DoAndReturn(func(context.Context, string, string) error {
+			<-resume
+			return errors.New("rename failed")
+		})
+		ws.EXPECT().RenameSession(gomock.Any(), "rename-target", "Second").Return(nil)
+		ws.EXPECT().RenameSession(gomock.Any(), "rename-other", "Other").Return(nil)
+
+		// NOTE: After a reopen, Bubble Tea can start the second command first.
+		later := make(chan tea.Msg, 1)
+		go func() { later <- second() }()
+		synctest.Wait()
+		require.Empty(t, later, "the later command overtook the first")
+		earlier := make(chan tea.Msg, 1)
+		go func() { earlier <- first() }()
+		synctest.Wait()
+		require.Empty(t, later, "the first rename is still translating")
+		require.Nil(t, other(), "another session must not wait")
+		close(resume)
+		require.IsType(t, util.InfoMsg{}, <-earlier)
+		require.Nil(t, <-later, "an error must release the next rename")
+	})
 }
 
 func TestSessionsDialog_RenameConfirmWorkspaceErrorSurfaces(t *testing.T) {

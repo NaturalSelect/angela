@@ -88,6 +88,7 @@ UPDATE sessions
 SET
     title = sqlc.arg(title),
     title_translation = sqlc.arg(title_translation),
+    title_working_language = sqlc.arg(title_working_language),
     prompt_tokens = sqlc.arg(prompt_tokens),
     completion_tokens = sqlc.arg(completion_tokens),
     summary_message_id = sqlc.narg(summary_message_id),
@@ -126,6 +127,7 @@ UPDATE sessions
 SET
     title = ?,
     title_translation = '',
+    title_working_language = '',
     prompt_tokens = prompt_tokens + ?,
     completion_tokens = completion_tokens + ?,
     cost = cost + ?,
@@ -182,8 +184,22 @@ WHERE id = ? AND summary_message_id = ?;
 UPDATE sessions
 SET
     title = ?,
-    title_translation = ?
+    title_translation = ?,
+    title_working_language = ?
 WHERE id = ?;
+
+-- name: RenameProvisionalSession :execrows
+UPDATE sessions
+SET title = sqlc.arg(title),
+    title_translation = sqlc.arg(title_translation),
+    title_working_language = sqlc.arg(title_working_language)
+WHERE id = sqlc.arg(id) AND title = sqlc.arg(initial_title) AND title_translation = '';
+
+-- name: SetForkBoundary :execrows
+UPDATE sessions
+SET base_message_id = sqlc.arg(base_message_id),
+    summary_message_id = sqlc.narg(summary_message_id)
+WHERE id = sqlc.arg(id);
 
 -- name: DeleteSession :exec
 DELETE FROM sessions

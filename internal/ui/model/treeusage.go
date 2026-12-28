@@ -48,10 +48,17 @@ func (m *UI) showTreeUsage() tea.Cmd {
 // appendTreeUsageNotice appends the tree's usage to the chat as an
 // in-memory notice that is never written to the session's message history.
 func (m *UI) appendTreeUsageNotice(tree session.Tree) tea.Cmd {
+	var translated string
+	for i := range tree.Nodes {
+		if tree.Nodes[i].Session.TitleTranslation != "" {
+			translated = formatTreeUsage(tree, true)
+			break
+		}
+	}
 	item := chat.NewSystemNoticeItem(m.com.Styles, &message.Message{
 		ID:          fmt.Sprintf("tree-usage-notice-%d", treeUsageNoticeSeq.Add(1)),
 		Role:        message.System,
-		Translation: formatTreeUsage(tree, true),
+		Translation: translated,
 		Parts: []message.ContentPart{
 			message.TextContent{Text: formatTreeUsage(tree, false)},
 		},

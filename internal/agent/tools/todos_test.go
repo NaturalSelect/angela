@@ -7,9 +7,10 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
-	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+
+	"github.com/NaturalSelect/angela/internal/session"
 )
 
 type todoSessionReader struct {
@@ -97,6 +98,22 @@ func TestTodosTool_InvalidStatus(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, `invalid status "bogus"`)
+}
+
+// NOTE: Cancellation must not rely on the store rejecting the write.
+func TestTodosTool_CancelDuringTranslationSkipsSave(t *testing.T) {
+	t.Parallel()
+
+	sessions := NewMockSessionService(gomock.NewController(t))
+	sessions.EXPECT().Get(gomock.Any(), "session-1").Return(session.Session{ID: "session-1"}, nil)
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), SessionIDContextKey, "session-1"))
+	defer cancel()
+	tool := NewTodosTool(sessions, func(context.Context, string, []session.Todo, []session.Todo) {
+		cancel()
+	})
+
+	_, err := tool.Run(ctx, fantasy.ToolCall{Input: `{"todos":[{"content":"task","status":"pending"}]}`})
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 // TestTodosTool_SaveError pins that a save failure is wrapped with

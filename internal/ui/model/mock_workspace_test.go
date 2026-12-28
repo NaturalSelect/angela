@@ -58,9 +58,11 @@ func (m *MockWorkspace) EXPECT() *MockWorkspaceMockRecorder {
 }
 
 // AgentAbandonBranch mocks base method.
-func (m *MockWorkspace) AgentAbandonBranch(sessionID string) {
+func (m *MockWorkspace) AgentAbandonBranch(sessionID string) bool {
 	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "AgentAbandonBranch", sessionID)
+	ret := m.ctrl.Call(m, "AgentAbandonBranch", sessionID)
+	ret0, _ := ret[0].(bool)
+	return ret0
 }
 
 // AgentAbandonBranch indicates an expected call of AgentAbandonBranch.

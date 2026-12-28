@@ -22,6 +22,17 @@ type subAgentParams struct {
 	Prompt         string
 	SessionTitle   string
 	Resolved       resolvedAgent
+	releaseSlot    func()
+}
+
+// NOTE: The Agent tool already reserved capacity before resolution.
+func (c *coordinator) ensureSubagentReservation(ctx context.Context, params *subAgentParams) error {
+	if params.releaseSlot != nil {
+		return nil
+	}
+	release, err := c.reserveSubagent(params.SessionID, c.dispatchDepth(ctx, params.SessionID))
+	params.releaseSlot = release
+	return err
 }
 
 func (p subAgentParams) waitingParent(background bool) string {
@@ -35,11 +46,10 @@ func (p subAgentParams) waitingParent(background bool) string {
 // It creates a sub-session, runs the agent with the given prompt, and propagates
 // the cost to the parent session.
 func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) tools.Result {
-	release, err := c.reserveSubagent(params.SessionID)
-	if err != nil {
+	if err := c.ensureSubagentReservation(ctx, &params); err != nil {
 		return tools.Fail(err.Error())
 	}
-	defer release()
+	defer params.releaseSlot()
 
 	sess, err := c.prepareSubAgentSession(ctx, params)
 	if err != nil {

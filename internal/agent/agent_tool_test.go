@@ -77,6 +77,40 @@ func TestAgentToolReportsWhenDispatchFailsAfterTheTypeResolves(t *testing.T) {
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, "ghost")
 	require.Contains(t, resp.Content, "unavailable")
+	require.Empty(t, coord.activeChildren, "resolution failure must give the slot back")
+}
+
+func TestAgentToolRejectsBeforeResolvingChild(t *testing.T) {
+	coord := newGateTestCoordinator(t, true)
+	caller := callerLike(coord, config.AgentModeBranch, nil)
+	tool := buildAgentTool(t, coord, caller, 1)
+	require.NotNil(t, tool)
+
+	// NOTE: Only resolution should notice the missing configuration.
+	delete(coord.cfg.Config().Agents, config.AgentExplore)
+	ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, "parent")
+	ctx = context.WithValue(ctx, tools.MessageIDContextKey, "msg")
+	release, err := coord.reserveSubagent("parent", 1)
+	require.NoError(t, err)
+	defer release()
+
+	for _, tc := range []struct {
+		limits config.SubagentLimits
+		want   string
+	}{
+		{config.SubagentLimits{Depth: 2, MaxConcurrent: 1}, "limit 1"},
+		{config.SubagentLimits{Depth: 1, MaxConcurrent: 2}, "depth limit"},
+		{config.SubagentLimits{Depth: 2, MaxConcurrent: 2}, "unavailable"},
+	} {
+		require.NoError(t, coord.cfg.SetSubagentLimits(tc.limits))
+		resp, err := tool.Run(ctx, fantasy.ToolCall{
+			ID: "call", Name: toolnames.Agent, Input: `{"prompt":"x","subagent_type":"explore"}`,
+		})
+		require.NoError(t, err)
+		require.True(t, resp.IsError)
+		require.Contains(t, resp.Content, tc.want)
+		require.Equal(t, 1, coord.activeChildren["parent"])
+	}
 }
 
 func TestAgentToolRechecksDepthAtDispatch(t *testing.T) {
@@ -381,9 +415,7 @@ func scopeOf(ids ...string) *config.AllowedAgentSet {
 	return &config.AllowedAgentSet{Kind: config.ToolSetScope, Agents: ids}
 }
 
-// buildAgentTool builds caller's tools at depth and returns the agent tool,
-// or nil when it was left out. It also pins that the background management
-// tools never outlive the agent tool they serve.
+// NOTE: Without running children, management tools require dispatch.
 func buildAgentTool(t *testing.T, coord *coordinator, caller config.Agent, depth int) fantasy.AgentTool {
 	t.Helper()
 

@@ -739,7 +739,10 @@ func (m *UI) activateSession(msg loadSessionMsg) []tea.Cmd {
 	// failed load (which sends ReportError, not loadSessionMsg)
 	// never touches the stack.
 	if msg.enterFrame != nil {
-		m.sessionStack = append(m.sessionStack, *msg.enterFrame)
+		// NOTE: A parent rename may have landed while loading the child.
+		frame := *msg.enterFrame
+		frame.updateTitle(m.session)
+		m.sessionStack = append(m.sessionStack, frame)
 	}
 	if msg.leaveLevel && len(m.sessionStack) > 0 {
 		m.sessionStack = m.sessionStack[:len(m.sessionStack)-1]
@@ -772,6 +775,11 @@ func (m *UI) activateSession(msg loadSessionMsg) []tea.Cmd {
 	m.session = msg.session
 	m.sessionLoadRequestedAt = msg.requestedAt
 	m.sessionIsBranch = isBranch
+	m.branchProbeGen++
+	// NOTE: A fork or abort may have raced the load's liveness check.
+	if m.hasParentSession() && msg.branchEventGen != m.branchEventGen {
+		cmds = append(cmds, m.dispatchBranchStatusRefresh())
+	}
 	m.sessionFiles = msg.files
 	// Session switch: the memoized busy state and queued prompts
 	// belong to the previous session. Drop them and re-fetch

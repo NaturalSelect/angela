@@ -7,6 +7,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/pubsub"
+	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 )
 
@@ -32,6 +33,60 @@ func TestBranchForkedNotifiesWhenNotOnScreen(t *testing.T) {
 	info, ok := cmd().(util.InfoMsg)
 	require.True(t, ok, "expected a util.InfoMsg toast, got %T", cmd())
 	require.Contains(t, info.Msg, "fix the flaky test")
+}
+
+func TestBranchForkedWhileViewingChild(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newMockBusyUI(t)
+	m.session.ParentSessionID = "parent"
+	m.textarea.Blur()
+	warmCaches(m, false)
+	require.True(t, m.viewingSubAgent())
+	ws.EXPECT().AgentIsSessionBranch("s1").Return(true)
+	fork := notify.Notification{Type: notify.TypeBranchForked, SessionID: "s1"}
+	runCmds(m, m.handleAgentNotification(fork))
+	require.True(t, m.viewingBranch())
+	require.True(t, m.textarea.Focused())
+	require.Equal(t, uiFocusEditor, m.focus)
+}
+
+func TestBranchForkedDuringChildLoad(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newMockBusyUI(t)
+	warmCaches(m, false)
+	child := &session.Session{ID: "child", ParentSessionID: m.currentSessionID()}
+	load := loadSessionMsg{session: child, branchEventGen: m.branchEventGen}
+	ws.EXPECT().ParseAgentToolSessionID(child.ID).Return("", "", false)
+	m.handleAgentNotification(notify.Notification{Type: notify.TypeBranchForked, SessionID: child.ID})
+	ws.EXPECT().AgentIsSessionBranch(child.ID).Return(true)
+	cmds := m.activateSession(load)
+	require.NotEmpty(t, cmds)
+	status, ok := cmds[0]().(branchStatusMsg)
+	require.True(t, ok)
+	m.applyBranchStatus(status)
+	require.True(t, m.viewingBranch())
+	require.True(t, m.textarea.Focused())
+}
+
+func TestBranchForkedIgnoresOutOfOrderProbes(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newMockBusyUI(t)
+	warmCaches(m, false)
+	m.session.ParentSessionID = "parent"
+	fork := notify.Notification{Type: notify.TypeBranchForked, SessionID: m.currentSessionID()}
+	end := notify.Notification{Type: notify.TypeBranchEnded, SessionID: m.currentSessionID()}
+	ws.EXPECT().AgentIsSessionBranch(m.currentSessionID()).Return(false)
+	before := m.dispatchBranchStatusRefresh()().(branchStatusMsg)
+	ws.EXPECT().AgentIsSessionBranch(m.currentSessionID()).Return(true).Times(2)
+	runCmds(m, m.handleAgentNotification(fork))
+	m.applyBranchStatus(before)
+	require.True(t, m.viewingBranch())
+	delayed := m.handleAgentNotification(fork)().(branchStatusMsg)
+	ws.EXPECT().AgentIsSessionBranch(m.currentSessionID()).Return(false)
+	runCmds(m, m.handleAgentNotification(end))
+	m.applyBranchStatus(delayed)
+	require.True(t, m.viewingSubAgent())
+	require.False(t, m.textarea.Focused())
 }
 
 func TestBranchForkedTitleTranslation(t *testing.T) {

@@ -49,7 +49,8 @@ type loadSessionMsg struct {
 	// tool call suspended on this session. It is probed in the load
 	// command rather than derived in Update: branch liveness lives in
 	// the agent process, so answering it can cost a round trip.
-	isBranch bool
+	isBranch       bool
+	branchEventGen uint64
 
 	// enterFrame, when set, pushes the parent frame onto sessionStack
 	// after a successful sub-session drill-down. The push is deferred
@@ -124,6 +125,7 @@ func (m *UI) loadSession(sessionID string, opts ...loadSessionOpt) tea.Cmd {
 		o = opts[0]
 	}
 	requestedAt := time.Now()
+	branchEventGen := m.branchEventGen
 	load := func() tea.Msg {
 		start := time.Now()
 		session, err := m.com.Workspace.GetSession(context.Background(), sessionID)
@@ -164,6 +166,7 @@ func (m *UI) loadSession(sessionID string, opts ...loadSessionOpt) tea.Cmd {
 			readFiles:       readFiles,
 			requestedAt:     requestedAt,
 			isBranch:        isBranch,
+			branchEventGen:  branchEventGen,
 			enterFrame:      o.enterFrame,
 			leaveLevel:      o.leaveLevel,
 			clearStack:      o.clearStack,

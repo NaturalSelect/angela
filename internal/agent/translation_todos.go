@@ -6,19 +6,26 @@ import (
 	"github.com/NaturalSelect/angela/internal/session"
 )
 
-func (c *coordinator) translateTodos(ctx context.Context, sessionID string, previous map[string]session.Todo, todos []session.Todo) {
+func (c *coordinator) translateTodos(ctx context.Context, sessionID string, previous, todos []session.Todo) {
 	tr, enabled := c.newTranslator()
-	if !enabled {
-		return
+	// NOTE: Each update replaces the list, even when translations are hidden.
+	type todoText struct{ content, activeForm string }
+	translations := make(map[todoText]session.TodoTranslation)
+	for _, old := range previous {
+		if old.Translation.WorkingLanguage == tr.policy.WorkingLanguage &&
+			old.Translation.CommunicationLanguage == tr.policy.CommunicationLanguage {
+			translations[todoText{old.Content, old.ActiveForm}] = old.Translation
+		}
 	}
-	// NOTE: Each update resends the entire list, often changing only status.
+
 	var fields translationFields
 	for i := range todos {
 		todo := &todos[i]
-		if old, ok := previous[todo.Content]; ok && old.ActiveForm == todo.ActiveForm &&
-			old.Translation.WorkingLanguage == tr.policy.WorkingLanguage &&
-			old.Translation.CommunicationLanguage == tr.policy.CommunicationLanguage {
-			todo.Translation = old.Translation
+		if translation, ok := translations[todoText{todo.Content, todo.ActiveForm}]; ok {
+			todo.Translation = translation
+			continue
+		}
+		if !enabled {
 			continue
 		}
 		fields.add(todo.Content, func(text string) {

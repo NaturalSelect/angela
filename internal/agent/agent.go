@@ -967,11 +967,8 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	if startsFromUser {
 		a.translateStoredInput(genCtx, &call, &stored.user)
 	}
-	if a.shouldGenerateTitle(currentSession.Title, msgs) {
-		titleCtx := context.WithoutCancel(ctx)
-		if !a.isSubAgent {
-			titleCtx = WithInitialTitle(titleCtx, currentSession.Title)
-		}
+	if a.shouldGenerateTitle(currentSession, msgs) {
+		titleCtx := WithInitialTitle(context.WithoutCancel(ctx), currentSession.Title)
 		go a.generateTitle(titleCtx, call.SessionID, callTitlePrompt(call))
 	}
 
@@ -1618,6 +1615,10 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	// nested/non-interactive sessions, and when a resumed turn already
 	// sent it).
 	if !skipRunComplete && !call.NonInteractive && a.notify != nil {
+		// NOTE: A rename can land after the final step was saved.
+		if latest, err := a.sessions.Get(ctx, call.SessionID); err == nil {
+			currentSession = latest
+		}
 		a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
 			SessionID:               call.SessionID,
 			SessionTitle:            currentSession.Title,

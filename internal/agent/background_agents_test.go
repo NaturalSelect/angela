@@ -450,11 +450,11 @@ func TestLaunchBackgroundAgentStopReportsStopped(t *testing.T) {
 	<-started
 
 	require.Equal(t, stopRequested, coord.background.stop(launch.parentID, launch.agentID))
-	_, err := coord.reserveSubagent(launch.parentID)
+	_, err := coord.reserveSubagent(launch.parentID, 0)
 	require.ErrorContains(t, err, "limit 1")
 	finish()
 	notice := launch.awaitNotice(t, coord)
-	release, err := coord.reserveSubagent(launch.parentID)
+	release, err := coord.reserveSubagent(launch.parentID, 0)
 	require.NoError(t, err)
 	release()
 	require.Equal(t, tools.BackgroundAgentStopped, notice.Status)
@@ -524,6 +524,23 @@ func TestFailedSubagentSetupReleasesSlot(t *testing.T) {
 	require.Empty(t, coord.activeChildren)
 }
 
+func TestCanceledBackgroundSetupReleasesReservation(t *testing.T) {
+	coord := newBackgroundTestCoordinator(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, launch := range []func(context.Context, subAgentParams, string, string) tools.Result{
+		coord.launchBackgroundAgent, coord.launchBackgroundBranch,
+	} {
+		release, err := coord.reserveSubagent("parent", 0)
+		require.NoError(t, err)
+		params := subAgentParams{SessionID: "parent", AgentMessageID: "msg", ToolCallID: "call", releaseSlot: release}
+		resp := launch(ctx, params, "agent", "task").Response()
+		require.True(t, resp.IsError)
+		require.Equal(t, context.Canceled.Error(), resp.Content)
+		require.Empty(t, coord.activeChildren)
+	}
+}
+
 func TestConcurrentSubagentReservations(t *testing.T) {
 	t.Parallel()
 	coord := &coordinator{cfg: config.NewTestStore(&config.Config{})}
@@ -532,7 +549,7 @@ func TestConcurrentSubagentReservations(t *testing.T) {
 	var wg sync.WaitGroup
 	for range cap(releases) {
 		wg.Go(func() {
-			if release, err := coord.reserveSubagent("parent"); err == nil {
+			if release, err := coord.reserveSubagent("parent", 0); err == nil {
 				releases <- release
 			}
 		})
@@ -545,6 +562,34 @@ func TestConcurrentSubagentReservations(t *testing.T) {
 		release()
 	}
 	require.Empty(t, coord.activeChildren)
+}
+
+func TestSubagentReservationNeverMixesLimits(t *testing.T) {
+	t.Parallel()
+	coord := &coordinator{cfg: config.NewTestStore(&config.Config{})}
+	full := config.SubagentLimits{Depth: 2, MaxConcurrent: 1}
+	shallow := config.SubagentLimits{Depth: 1, MaxConcurrent: 2}
+	require.NoError(t, coord.cfg.SetSubagentLimits(full))
+	release, err := coord.reserveSubagent("parent", 1)
+	require.NoError(t, err)
+	defer release()
+
+	// NOTE: Only a mix of the two policies could admit a second child.
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 1000 {
+			if release, err := coord.reserveSubagent("parent", 1); err == nil {
+				release()
+				t.Error("admitted a child under a combination of limits that was never set")
+				return
+			}
+		}
+	})
+	for range 1000 {
+		require.NoError(t, coord.cfg.SetSubagentLimits(shallow))
+		require.NoError(t, coord.cfg.SetSubagentLimits(full))
+	}
+	wg.Wait()
 }
 
 func TestSubagentLimitsSharedAcrossLaunchModes(t *testing.T) {
@@ -1064,6 +1109,8 @@ func agentToolInfo(t *testing.T, coord *coordinator, caller config.Agent, depth 
 
 func TestAgentToolDispatchMode(t *testing.T) {
 	coord := newBackgroundTestCoordinator(t)
+	// NOTE: A second reservation would exceed the limit in every mode.
+	require.NoError(t, coord.cfg.SetSubagentLimits(config.SubagentLimits{Depth: 2, MaxConcurrent: 1}))
 	for _, id := range []string{config.AgentExplore, config.AgentPlan} {
 		entry, ok := coord.subagents.Get(id)
 		require.True(t, ok)
@@ -1204,6 +1251,7 @@ func TestWithoutParameterDoesNotMutateTheInnerSchema(t *testing.T) {
 // deep below it, and has to go back to zero everywhere once it ends.
 func TestARunningBackgroundAgentIsCountedAtEveryLevelAboveItsParent(t *testing.T) {
 	coord := newBackgroundTestCoordinator(t)
+	require.NoError(t, coord.cfg.SetSubagentLimits(config.SubagentLimits{Depth: 3, MaxConcurrent: 1}))
 	coord.lifetime = t.Context()
 
 	root, err := coord.sessions.Create(t.Context(), "Root")
@@ -1241,6 +1289,7 @@ func TestARunningBackgroundAgentIsCountedAtEveryLevelAboveItsParent(t *testing.T
 // agent that one launches must still be counted at the root.
 func TestABackgroundAgentLaunchedBelowAForegroundAgentOfAResumedSessionIsCountedAtTheRoot(t *testing.T) {
 	coord := newBackgroundTestCoordinator(t)
+	require.NoError(t, coord.cfg.SetSubagentLimits(config.SubagentLimits{Depth: 3, MaxConcurrent: 1}))
 
 	root, err := coord.sessions.Create(t.Context(), "Root")
 	require.NoError(t, err)

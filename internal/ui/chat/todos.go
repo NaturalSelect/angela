@@ -8,11 +8,12 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // -----------------------------------------------------------------------------
@@ -40,14 +41,14 @@ func (t *TodosToolMessageItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
 func (t *TodosToolMessageItem) formatToolForCopy() string {
 	if t.view.showTranslation && t.result != nil && !t.result.IsError {
 		var meta tools.TodosResponseMetadata
-		if json.Unmarshal([]byte(t.result.Metadata), &meta) == nil && hasTranslatedTodos(meta.Todos) {
+		if json.Unmarshal([]byte(t.result.Metadata), &meta) == nil && HasTranslatedTodos(meta.Todos) {
 			return ansi.Strip(FormatTodosList(t.sty, meta.Todos, styles.ArrowRightIcon, math.MaxInt, true))
 		}
 	}
 	return t.baseToolMessageItem.formatToolForCopy()
 }
 
-func hasTranslatedTodos(todos []session.Todo) bool {
+func HasTranslatedTodos(todos []session.Todo) bool {
 	return slices.ContainsFunc(todos, func(todo session.Todo) bool {
 		return todo.Translation.Content != "" || todo.Translation.ActiveForm != ""
 	})
@@ -79,7 +80,7 @@ func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 	var params tools.TodosParams
 	var meta tools.TodosResponseMetadata
 	var headerText string
-	var body string
+	var todos []session.Todo
 
 	// Parse params for pending state (before result is available).
 	if err := json.Unmarshal([]byte(opts.ToolCall.Input), &params); err == nil {
@@ -108,7 +109,7 @@ func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 		// If we have metadata, use it for richer display.
 		if opts.HasResult() && opts.Result.Metadata != "" {
 			if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err == nil {
-				if t.showTranslation && hasTranslatedTodos(meta.Todos) {
+				if t.showTranslation && HasTranslatedTodos(meta.Todos) {
 					headerText = sty.Tool.TodoRatio.Render(fmt.Sprintf("%d/%d", meta.Completed, meta.Total))
 					for _, todo := range meta.Todos {
 						if todo.Status == session.TodoStatusInProgress {
@@ -145,9 +146,7 @@ func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 					}
 				}
 
-				// Always show the full list, so the whole plan stays visible
-				// rather than just the item that just changed.
-				body = FormatTodosList(sty, meta.Todos, styles.ArrowRightIcon, cappedWidth, t.showTranslation)
+				todos = meta.Todos
 			}
 		}
 	}
@@ -162,6 +161,7 @@ func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 		return joinToolParts(header, earlyState)
 	}
 
+	body := FormatTodosList(sty, todos, styles.ArrowRightIcon, cappedWidth, t.showTranslation)
 	if body == "" {
 		return header
 	}

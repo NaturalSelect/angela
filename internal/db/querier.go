@@ -72,9 +72,11 @@ type Querier interface {
 	MaxFileVersionByPath(ctx context.Context, path string) (int64, error)
 	RecordFileRead(ctx context.Context, arg RecordFileReadParams) error
 	RecordTranslationCost(ctx context.Context, arg RecordTranslationCostParams) (sql.NullString, error)
+	RenameProvisionalSession(ctx context.Context, arg RenameProvisionalSessionParams) (int64, error)
 	RenameSession(ctx context.Context, arg RenameSessionParams) (int64, error)
 	RequestMaskings(ctx context.Context, arg RequestMaskingsParams) ([]SessionMasking, error)
 	SaveSessionStep(ctx context.Context, arg SaveSessionStepParams) (Session, error)
+	SetForkBoundary(ctx context.Context, arg SetForkBoundaryParams) (int64, error)
 	SetMessageTranslation(ctx context.Context, arg SetMessageTranslationParams) (Message, error)
 	UpdateMessage(ctx context.Context, arg UpdateMessageParams) (sql.NullString, error)
 	UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error)

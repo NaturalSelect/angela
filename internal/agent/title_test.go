@@ -19,6 +19,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/session"
 )
 
 // TestTitleMaxTokens pins the three-way precedence: a reasoning model
@@ -120,8 +121,9 @@ func TestFirstPromptTitleAfterShell(t *testing.T) {
 	t.Run("existing title", func(t *testing.T) {
 		t.Parallel()
 		sa, _, _ := newStreamTestAgent(t)
-		require.False(t, sa.shouldGenerateTitle("Manual name", shell))
-		require.True(t, sa.shouldGenerateTitle(DefaultSessionName, shell))
+		require.False(t, sa.shouldGenerateTitle(session.Session{Title: "Manual name"}, shell))
+		require.False(t, sa.shouldGenerateTitle(session.Session{Title: NewSessionTitle, TitleTranslation: "新会话"}, shell))
+		require.True(t, sa.shouldGenerateTitle(session.Session{Title: DefaultSessionName}, shell))
 	})
 
 	for _, tc := range []struct {

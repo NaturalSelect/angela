@@ -531,6 +531,7 @@ func (c *coordinator) configureCall(ctx context.Context, call SessionAgentCall, 
 	if err := c.refreshTokenIfExpired(ctx, provider); err != nil {
 		slog.Error("Failed to refresh OAuth2 token. Proceeding with existing token.", "error", err)
 	}
+	c.restoreBackgroundTools(ctx, call.SessionID, &resolved)
 	call.Agent = resolved
 	call.MaxOutputTokens = resolved.MaxTokens
 	call.ProviderOptions, call.Temperature, call.TopP, call.TopK, call.FrequencyPenalty, call.PresencePenalty = mergeCallOptions(resolved.Model, provider, buildPromptCacheKey(call.SessionID, resolved.ID))
@@ -625,14 +626,14 @@ func (c *coordinator) buildAgent(agentID string, isSubAgent bool) SessionAgent {
 	})
 }
 
-func (c *coordinator) canDelegateAtDepth(depth int) bool {
-	return depth < c.cfg.SubagentLimits().Depth
-}
-
-func (c *coordinator) reserveSubagent(parentID string) (func(), error) {
+// NOTE: Both limits can change after the caller received its tools.
+func (c *coordinator) reserveSubagent(parentID string, callerDepth int) (func(), error) {
 	c.subagentMu.Lock()
 	defer c.subagentMu.Unlock()
 	limits := c.cfg.SubagentLimits()
+	if callerDepth >= limits.Depth {
+		return nil, errors.New("subagent depth limit reached; continue without delegating")
+	}
 	if !limits.AllowsAnother(c.activeChildren[parentID]) {
 		return nil, fmt.Errorf("too many concurrent subagents in this session (limit %d); wait for a child to finish", limits.MaxConcurrent)
 	}
@@ -656,7 +657,7 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 	isSubAgent := depth > 0
 	var manageBackgroundAgents bool
 
-	if c.canDelegateAtDepth(depth) && agent.AllowedTools.Allows(toolnames.Agent) {
+	if agent.AllowedTools.Allows(toolnames.Agent) && depth < c.cfg.SubagentLimits().Depth {
 		agentTool, err := c.agentTool(depth, agent, parent)
 		if err != nil {
 			return nil, err
@@ -670,13 +671,6 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 	}
 
 	logFile := filepath.Join(c.cfg.Config().Options.DataDirectory, "logs", "angela.log")
-
-	// Build hook runner if PreToolUse hooks are configured.
-	var hookRunner *hooks.Runner
-	if preToolHooks := c.cfg.Config().Hooks[hooks.EventPreToolUse]; len(preToolHooks) > 0 {
-		hookRunner = hooks.NewRunner(preToolHooks, c.cfg.WorkingDir(), c.cfg.WorkingDir(),
-			hooks.AgentIdentity{ID: agent.ID, Depth: depth})
-	}
 
 	pageClient := browserhttp.NewClient(browserhttp.Options{})
 	fetchConfig := c.cfg.Config()
@@ -775,10 +769,9 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		filteredTools = append(filteredTools, tools.NewLoadReportTool(c.sessions, c.messages))
 	}
 
-	// NOTE: Past the whitelist, and offered only with an agent tool that
-	// survived it, so allowed_tools cannot strand an agent it let launch.
+	// NOTE: The Agent grant includes management of the work it launches.
 	if manageBackgroundAgents {
-		filteredTools = append(filteredTools, c.agentStatusTool(), c.agentStopTool())
+		filteredTools = append(filteredTools, c.backgroundTools()...)
 	}
 
 	// Appended past the whitelist rather than through it: these are the
@@ -807,7 +800,40 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		return strings.Compare(a.Info().Name, b.Info().Name)
 	})
 
-	return c.wrapTools(filteredTools, hookRunner, agent.AllowYoloMerge), nil
+	return c.wrapTools(filteredTools, c.toolHookRunner(agent.ID, depth), agent.AllowYoloMerge), nil
+}
+
+func (c *coordinator) backgroundTools() []fantasy.AgentTool {
+	return []fantasy.AgentTool{c.agentStatusTool(), c.agentStopTool()}
+}
+
+// NOTE: Lowering the depth must not strand a session's running children.
+func (c *coordinator) restoreBackgroundTools(ctx context.Context, sessionID string, resolved *resolvedAgent) {
+	agent := resolved.Host.Agent
+	if !agent.AllowedTools.Allows(toolnames.Agent) || hasAgentTool(resolved.ActualTools) {
+		return
+	}
+	if !slices.ContainsFunc(c.background.running(sessionID), func(info backgroundAgentInfo) bool {
+		return agent.AllowedAgents.Allows(info.AgentType)
+	}) {
+		return
+	}
+	depth := c.dispatchDepth(ctx, sessionID)
+	if !c.backgroundAgentsAvailable(agent, depth) {
+		return
+	}
+	management := c.wrapTools(c.backgroundTools(), c.toolHookRunner(agent.ID, depth), agent.AllowYoloMerge)
+	resolved.FormalTools = slices.Concat(resolved.FormalTools, management)
+	resolved.ActualTools = slices.Concat(resolved.ActualTools, management)
+}
+
+func (c *coordinator) toolHookRunner(agentID string, depth int) *hooks.Runner {
+	preToolHooks := c.cfg.Config().Hooks[hooks.EventPreToolUse]
+	if len(preToolHooks) == 0 {
+		return nil
+	}
+	return hooks.NewRunner(preToolHooks, c.cfg.WorkingDir(), c.cfg.WorkingDir(),
+		hooks.AgentIdentity{ID: agentID, Depth: depth})
 }
 
 func (c *coordinator) wrapTools(filteredTools []fantasy.AgentTool, hookRunner *hooks.Runner, allowYoloMerge *bool) []fantasy.AgentTool {

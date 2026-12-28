@@ -230,10 +230,10 @@ type UI struct {
 	// turnState holds what the turn status line reports; see turnstatus.go.
 	turnState
 
-	// sessionIsBranch memoizes whether the loaded session is a branch.
-	// Resolving it reads config through the workspace, which the status
-	// line renders too often to afford, so it is settled once per load.
+	// NOTE: Branch notifications may arrive during a load or status probe.
 	sessionIsBranch bool
+	branchEventGen  uint64
+	branchProbeGen  uint64
 
 	// bangState tracks the editor's bang (!) shell mode; see send.go.
 	bangState
@@ -770,8 +770,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busyFetchGen++
 		m.setEditorPrompt(permission.ModeYolo)
 		cmds = append(cmds, util.CmdHandler(util.NewInfoMsg("Entered sandbox — permissions switched to yolo mode")))
+	case branchAbortedMsg:
+		if d, ok := m.dialog.Dialog(dialog.SubSessionsID).(*dialog.SubSessions); ok {
+			d.MarkAborted(msg.sessionID)
+		}
 	case branchStatusMsg:
-		m.applyBranchStatus(msg)
+		if cmd := m.applyBranchStatus(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	case promptQueueMsg:
 		cmds = append(cmds, m.applyPromptQueue(msg)...)
 	case lspStatesMsg:
@@ -1017,6 +1023,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.session != nil && msg.Payload.ID == m.session.ID {
 			m.session = &msg.Payload
+		}
+		for i := range m.sessionStack {
+			m.sessionStack[i].updateTitle(&msg.Payload)
 		}
 	case pubsub.Event[message.Message]:
 		cmds = append(cmds, m.handleMessageEvent(msg)...)
@@ -1431,8 +1440,6 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		cmds = append(cmds, m.stopSubSessionCmd(msg.SessionID))
 
 	case dialog.ActionAbortSubSession:
-		// NOTE: The list stays open, with the row already showing the
-		// abort, and the view stays on the parent the branch suspended.
 		cmds = append(cmds, m.abortSubSessionCmd(msg.SessionID))
 
 	// Open dialog message.
@@ -2128,10 +2135,12 @@ func (m *UI) hasSession() bool {
 	return m.session != nil && m.session.ID != ""
 }
 
-// CurrentSession returns the active session, or nil when there is none.
-// It is safe to call after the TUI has exited.
-func (m *UI) CurrentSession() *session.Session {
-	return m.session
+// NOTE: The exit hint must honor the final translation toggle.
+func (m *UI) CurrentSession() (id, title string) {
+	if !m.hasSession() {
+		return "", ""
+	}
+	return m.session.ID, m.session.DisplayTitle(m.translation.Enabled)
 }
 
 // mimeOf detects the MIME type of the given content.

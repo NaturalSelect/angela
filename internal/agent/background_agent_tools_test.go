@@ -328,6 +328,64 @@ func TestDisablingTheAgentToolRemovesTheBackgroundAgentTools(t *testing.T) {
 	require.NotContains(t, names, toolnames.AgentStop)
 }
 
+func TestBackgroundToolsSurviveLowerDepthForRunningChildren(t *testing.T) {
+	for _, tc := range []struct {
+		agentID string
+		depth   int
+	}{
+		{config.AgentCoder, 0},
+		{config.AgentPlan, 1},
+	} {
+		t.Run(tc.agentID, func(t *testing.T) {
+			coord := newBackgroundTestCoordinator(t)
+			ctx := t.Context()
+			parent, err := coord.sessions.Create(ctx, "Parent")
+			require.NoError(t, err)
+			id := parent.ID
+			if tc.depth > 0 {
+				id = persistedChildSession(t, coord, tc.agentID)
+			}
+			launch := launchTestAgentFrom(t, coord, id, "running", blockedAgent(make(chan struct{})))
+			require.False(t, launch.response.IsError, launch.response.Content)
+			require.NoError(t, coord.cfg.SetSubagentLimits(config.SubagentLimits{Depth: tc.depth, MaxConcurrent: 2}))
+
+			turn, err := coord.turnExecutorFor(ctx, id)
+			require.NoError(t, err)
+			configure := func(sessionID string, resolved resolvedAgent) map[string]fantasy.AgentTool {
+				t.Helper()
+				call, err := coord.configureCall(ctx, SessionAgentCall{SessionID: sessionID}, resolved)
+				require.NoError(t, err)
+				built := make(map[string]fantasy.AgentTool)
+				for _, tool := range call.Agent.bindTools() {
+					built[tool.Info().Name] = tool
+				}
+				require.NotContains(t, built, toolnames.Agent)
+				return built
+			}
+			other, err := coord.sessions.Create(ctx, "Unrelated")
+			require.NoError(t, err)
+			require.NotContains(t, configure(other.ID, turn.resolved), toolnames.AgentStatus)
+			denied := turn.resolved
+			denied.Host.Agent.AllowedTools = &config.AllowedToolSet{Kind: config.ToolSetScope}
+			require.NotContains(t, configure(id, denied), toolnames.AgentStop)
+
+			built := configure(id, turn.resolved)
+			require.Contains(t, built, toolnames.AgentStatus)
+			require.Contains(t, built, toolnames.AgentStop)
+			input := `{"agent_id":"` + launch.agentID + `"}`
+			status := runBackgroundTool(t, built[toolnames.AgentStatus], id, input)
+			require.Contains(t, status.Content, "status: running")
+			stop := runBackgroundTool(t, built[toolnames.AgentStop], id, input)
+			require.False(t, stop.IsError, stop.Content)
+			require.Equal(t, tools.BackgroundAgentStopped, launch.awaitNotice(t, coord).Status)
+
+			after := configure(id, turn.resolved)
+			require.NotContains(t, after, toolnames.AgentStatus)
+			require.NotContains(t, after, toolnames.AgentStop)
+		})
+	}
+}
+
 func TestBackgroundAgentToolsComeWithTheAgentToolWhereBackgroundAgentsWork(t *testing.T) {
 	interactive := newBackgroundTestCoordinator(t)
 	nonInteractive := newHermeticTestCoordinator(t, false, false)

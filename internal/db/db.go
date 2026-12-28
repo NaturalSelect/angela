@@ -207,6 +207,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.recordTranslationCostStmt, err = db.PrepareContext(ctx, recordTranslationCost); err != nil {
 		return nil, fmt.Errorf("error preparing query RecordTranslationCost: %w", err)
 	}
+	if q.renameProvisionalSessionStmt, err = db.PrepareContext(ctx, renameProvisionalSession); err != nil {
+		return nil, fmt.Errorf("error preparing query RenameProvisionalSession: %w", err)
+	}
 	if q.renameSessionStmt, err = db.PrepareContext(ctx, renameSession); err != nil {
 		return nil, fmt.Errorf("error preparing query RenameSession: %w", err)
 	}
@@ -215,6 +218,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.saveSessionStepStmt, err = db.PrepareContext(ctx, saveSessionStep); err != nil {
 		return nil, fmt.Errorf("error preparing query SaveSessionStep: %w", err)
+	}
+	if q.setForkBoundaryStmt, err = db.PrepareContext(ctx, setForkBoundary); err != nil {
+		return nil, fmt.Errorf("error preparing query SetForkBoundary: %w", err)
 	}
 	if q.setMessageTranslationStmt, err = db.PrepareContext(ctx, setMessageTranslation); err != nil {
 		return nil, fmt.Errorf("error preparing query SetMessageTranslation: %w", err)
@@ -544,6 +550,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing recordTranslationCostStmt: %w", cerr)
 		}
 	}
+	if q.renameProvisionalSessionStmt != nil {
+		if cerr := q.renameProvisionalSessionStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing renameProvisionalSessionStmt: %w", cerr)
+		}
+	}
 	if q.renameSessionStmt != nil {
 		if cerr := q.renameSessionStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing renameSessionStmt: %w", cerr)
@@ -557,6 +568,11 @@ func (q *Queries) Close() error {
 	if q.saveSessionStepStmt != nil {
 		if cerr := q.saveSessionStepStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing saveSessionStepStmt: %w", cerr)
+		}
+	}
+	if q.setForkBoundaryStmt != nil {
+		if cerr := q.setForkBoundaryStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setForkBoundaryStmt: %w", cerr)
 		}
 	}
 	if q.setMessageTranslationStmt != nil {
@@ -689,9 +705,11 @@ type Queries struct {
 	maxFileVersionByPathStmt             *sql.Stmt
 	recordFileReadStmt                   *sql.Stmt
 	recordTranslationCostStmt            *sql.Stmt
+	renameProvisionalSessionStmt         *sql.Stmt
 	renameSessionStmt                    *sql.Stmt
 	requestMaskingsStmt                  *sql.Stmt
 	saveSessionStepStmt                  *sql.Stmt
+	setForkBoundaryStmt                  *sql.Stmt
 	setMessageTranslationStmt            *sql.Stmt
 	updateMessageStmt                    *sql.Stmt
 	updateSessionStmt                    *sql.Stmt
@@ -765,9 +783,11 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		maxFileVersionByPathStmt:             q.maxFileVersionByPathStmt,
 		recordFileReadStmt:                   q.recordFileReadStmt,
 		recordTranslationCostStmt:            q.recordTranslationCostStmt,
+		renameProvisionalSessionStmt:         q.renameProvisionalSessionStmt,
 		renameSessionStmt:                    q.renameSessionStmt,
 		requestMaskingsStmt:                  q.requestMaskingsStmt,
 		saveSessionStepStmt:                  q.saveSessionStepStmt,
+		setForkBoundaryStmt:                  q.setForkBoundaryStmt,
 		setMessageTranslationStmt:            q.setMessageTranslationStmt,
 		updateMessageStmt:                    q.updateMessageStmt,
 		updateSessionStmt:                    q.updateSessionStmt,

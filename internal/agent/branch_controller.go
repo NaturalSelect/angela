@@ -1,6 +1,11 @@
 package agent
 
-import "github.com/NaturalSelect/angela/internal/csync"
+import (
+	"context"
+	"sync/atomic"
+
+	"github.com/NaturalSelect/angela/internal/csync"
+)
 
 // branchOutcome is the one thing a branch hands back: either a summary the
 // parent's tool call resolves to, or the reason it was abandoned.
@@ -15,6 +20,8 @@ type branchOutcome struct {
 type branchWaiter struct {
 	suspendedSessionID string
 	out                chan branchOutcome
+	ready              atomic.Bool
+	cancelSetup        context.CancelFunc
 }
 
 // branchController is the rendezvous between a parent dispatch and the branch
@@ -32,18 +39,16 @@ func newBranchController() *branchController {
 	return &branchController{waiters: csync.NewMap[string, *branchWaiter]()}
 }
 
-// Register opens the rendezvous for a branch session and returns the channel
-// its dispatch should wait on. suspendedSessionID is the session whose tool
-// call is blocked on this branch; empty for a background branch, which blocks
-// nobody. The buffer of one is what makes Signal non-blocking, which in turn
-// lets the branch's very first turn merge before anyone is reading.
-func (b *branchController) Register(branchSessionID, suspendedSessionID string) <-chan branchOutcome {
+// NOTE: A branch can be abandoned before it can accept user turns.
+func (b *branchController) register(branchSessionID, suspendedSessionID string, cancelSetup context.CancelFunc) *branchWaiter {
 	w := &branchWaiter{
 		suspendedSessionID: suspendedSessionID,
-		out:                make(chan branchOutcome, 1),
+		cancelSetup:        cancelSetup,
+		// NOTE: Abort and first-turn merges can precede the receiver.
+		out: make(chan branchOutcome, 1),
 	}
 	b.waiters.Set(branchSessionID, w)
-	return w.out
+	return w
 }
 
 // Forget drops the rendezvous. Safe to defer even after Signal already fired.
@@ -65,14 +70,15 @@ func (b *branchController) Signal(branchSessionID string, out branchOutcome) boo
 		return false
 	}
 	w.out <- out
+	w.cancelSetup()
 	return true
 }
 
 // Waiting reports whether a session is an active branch waiting to be
 // resolved.
 func (b *branchController) Waiting(branchSessionID string) bool {
-	_, ok := b.waiters.Get(branchSessionID)
-	return ok
+	w, ok := b.waiters.Get(branchSessionID)
+	return ok && w.ready.Load()
 }
 
 // branchesOf lists the branch session IDs still suspending the given parent.

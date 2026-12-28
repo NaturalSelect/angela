@@ -308,6 +308,20 @@ func (mr *MockSessionServiceMockRecorder) Rename(ctx, id, title any) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Rename", reflect.TypeOf((*MockSessionService)(nil).Rename), ctx, id, title)
 }
 
+// RenameIfProvisional mocks base method.
+func (m *MockSessionService) RenameIfProvisional(ctx context.Context, id, initial string, title message.BilingualText) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RenameIfProvisional", ctx, id, initial, title)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RenameIfProvisional indicates an expected call of RenameIfProvisional.
+func (mr *MockSessionServiceMockRecorder) RenameIfProvisional(ctx, id, initial, title any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RenameIfProvisional", reflect.TypeOf((*MockSessionService)(nil).RenameIfProvisional), ctx, id, initial, title)
+}
+
 // RenameWithTranslation mocks base method.
 func (m *MockSessionService) RenameWithTranslation(ctx context.Context, id string, title message.BilingualText) error {
 	m.ctrl.T.Helper()
@@ -350,6 +364,20 @@ func (m *MockSessionService) SaveStep(ctx context.Context, step session.Session)
 func (mr *MockSessionServiceMockRecorder) SaveStep(ctx, step any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SaveStep", reflect.TypeOf((*MockSessionService)(nil).SaveStep), ctx, step)
+}
+
+// SetForkBoundary mocks base method.
+func (m *MockSessionService) SetForkBoundary(ctx context.Context, id, baseID, summaryID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetForkBoundary", ctx, id, baseID, summaryID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetForkBoundary indicates an expected call of SetForkBoundary.
+func (mr *MockSessionServiceMockRecorder) SetForkBoundary(ctx, id, baseID, summaryID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetForkBoundary", reflect.TypeOf((*MockSessionService)(nil).SetForkBoundary), ctx, id, baseID, summaryID)
 }
 
 // SetThinkingStartedAt mocks base method.

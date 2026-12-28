@@ -36,11 +36,10 @@ type forkedBranch struct {
 // whatever the user eventually approves through the merge tool —
 // possibly many turns later.
 func (c *coordinator) runBranchAgent(ctx context.Context, params subAgentParams) tools.Result {
-	release, err := c.reserveSubagent(params.SessionID)
-	if err != nil {
+	if err := c.ensureSubagentReservation(ctx, &params); err != nil {
 		return tools.Fail(err.Error())
 	}
-	defer release()
+	defer params.releaseSlot()
 
 	branch, err := c.forkBranch(ctx, params, false)
 	if err != nil {
@@ -62,14 +61,18 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 	if err != nil {
 		return forkedBranch{}, fmt.Errorf("create branch session: %w", err)
 	}
+	setupCtx, cancelSetup := context.WithCancel(ctx)
+	defer cancelSetup()
+	waiter := c.branches.register(sess.ID, params.waitingParent(background), cancelSetup)
 	c.trackSubSession(ctx, sess.ID, params, tools.SubSessionKindBranch, nil)
 	forked := false
 	defer func() {
 		if forked {
 			return
 		}
-		removeWebFetchScratch(c.cfg.Config().Options.DataDirectory, sess.ID)
-		c.subSessions.end(sess.ID, tools.SubSessionFailed)
+		c.branches.Forget(branchSessionID)
+		removeWebFetchScratch(c.cfg.Config().Options.DataDirectory, branchSessionID)
+		c.subSessions.end(branchSessionID, tools.SubSessionFailed)
 	}()
 
 	c.registerSubagentRoute(sess.ID, params.Resolved.ID, params.Agent)
@@ -108,20 +111,26 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 	if err != nil {
 		return forkedBranch{}, fmt.Errorf("read forked conversation: %w", err)
 	}
-	tr, enabled := c.newTranslator()
-	if enabled && sess.Title != "" && sess.Title != defaultAgentSessionTitle {
-		sess.TitleTranslation = tr.translateTitle(ctx, sess.ID, sess.Title, toCommunicationLanguage)
-	}
-	if baseID != "" || sess.TitleTranslation != "" {
-		sess.BaseMessageID = baseID
-		sess.SummaryMessageID = copies[parentSession.SummaryMessageID]
-		if sess, err = c.sessions.Save(ctx, sess); err != nil {
+	if baseID != "" {
+		if err := c.sessions.SetForkBoundary(ctx, sess.ID, baseID, copies[parentSession.SummaryMessageID]); err != nil {
 			return forkedBranch{}, fmt.Errorf("record branch starting point: %w", err)
 		}
 	}
 
+	c.inheritTranslations(sess.ID, copies, pending)
+	tr, _ := c.newTranslator()
+	parentTitle, childTitle := tr.branchTitles(setupCtx, parentSession, sess)
+	if childTitle.Communication != "" && setupCtx.Err() == nil {
+		if err := c.sessions.RenameIfProvisional(ctx, sess.ID, sess.Title, childTitle); err != nil {
+			return forkedBranch{}, fmt.Errorf("save branch title: %w", err)
+		}
+	}
+	sess, err = c.sessions.Get(ctx, branchSessionID)
+	if err != nil {
+		return forkedBranch{}, fmt.Errorf("read branch session: %w", err)
+	}
 	forkPrompt, err := renderBranchForkPrompt(branchForkPrompt{
-		ParentTitle: tr.parentTitleForContext(ctx, parentSession),
+		ParentTitle: parentTitle,
 		Prompt:      params.Prompt,
 		Background:  background,
 	})
@@ -129,17 +138,8 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 		return forkedBranch{}, fmt.Errorf("render branch prompt: %w", err)
 	}
 
-	// Registered before the first turn, not after: that turn may call
-	// merge, and a merge arriving before anyone is listening must still
-	// land.
-	suspendedParent := params.SessionID
-	if background {
-		suspendedParent = ""
-	}
-	c.inheritTranslations(sess.ID, copies, pending)
-	done := c.branches.Register(sess.ID, suspendedParent)
-
-	if c.notify != nil {
+	waiter.ready.Store(true)
+	if c.notify != nil && c.branches.Waiting(sess.ID) {
 		c.notify.Publish(pubsub.CreatedEvent, notify.Notification{
 			Type:                    notify.TypeBranchForked,
 			SessionID:               sess.ID,
@@ -152,7 +152,7 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 	return forkedBranch{
 		Session:    sess,
 		ForkPrompt: forkPrompt,
-		Outcome:    done,
+		Outcome:    waiter.out,
 		Background: background,
 	}, nil
 }
@@ -298,6 +298,9 @@ func (c *coordinator) seedForkingStep(ctx context.Context, branchSessionID strin
 // session path.
 func (c *coordinator) startBranchTurn(ctx context.Context, branch forkedBranch, params subAgentParams) error {
 	sessionID := branch.Session.ID
+	if !c.branches.Waiting(sessionID) {
+		return context.Canceled
+	}
 	model := params.Resolved.Model
 	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	if !ok {

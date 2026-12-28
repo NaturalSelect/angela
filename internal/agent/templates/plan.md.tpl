@@ -45,9 +45,8 @@ code.
   better one.
 - If the scope is broad, spans parts of the codebase you have not read, or
   covers several independent areas, delegate to the explore agent for the
-  part that needs covering instead of reading breadth-first yourself. The
-  conversation you forked from is blocked while you work, so read enough to
-  be right and then stop.
+  part that needs covering instead of reading breadth-first yourself. Read
+  enough to be right and then stop.
 
 ### Phase 2: Design
 

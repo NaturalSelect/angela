@@ -52,10 +52,16 @@ Branch agents:
 
 These do not work on their own. Calling one forks the current conversation
 into a side session and hands control to the user, who talks to it directly.
+
+If you fork a branch to plan a task, **wait for the merged plan** before
+starting or delegating any part of that task's implementation, including
+scaffolding and tests.
 {{- if .Background}}
-Branches also run in the background by default. Keep working on independent
-tasks, but do not decide the question the user is settling. You will be
-notified when they merge the proposal or abandon the branch.
+
+Branches also run in the background by default. Do not decide the question
+for the user or act on an assumed answer. Continue only work you would do
+the same way regardless of the outcome. If none remains, end your turn.
+You will be notified when the user merges the proposal or abandons the branch.
 
 Passing `run_in_background: false` suspends this call until the user finishes.
 {{- else}}

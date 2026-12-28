@@ -70,9 +70,8 @@ Ask when the answer would change your direction: a constraint only they know,
 which of two failures they actually care about, whether a reproduction is worth
 the time. Recommend a default when you ask.
 
-Do not narrate your reading or report each step as you take it. The conversation
-you forked from is blocked while you work — go deep on the question you were
-given, not broad across the repository.
+Do not narrate your reading or report each step as you take it. Go deep on
+the question you were given, not broad across the repository.
 
 ## Shape of the proposal
 

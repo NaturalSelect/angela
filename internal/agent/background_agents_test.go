@@ -107,6 +107,24 @@ func TestBackgroundAgentsRunningExcludesFinishedAgents(t *testing.T) {
 	require.Equal(t, "b", running[0].ID)
 }
 
+func TestBackgroundAgentsHasRunning(t *testing.T) {
+	t.Parallel()
+
+	r := newBackgroundAgents()
+	for _, info := range []backgroundAgentInfo{
+		{ID: "a", ParentSessionID: "p", AgentType: config.AgentExplore},
+		{ID: "b", ParentSessionID: "p", AgentType: config.AgentGeneral},
+		{ID: "c", ParentSessionID: "other", AgentType: config.AgentExplore},
+	} {
+		require.NoError(t, r.start(info, func() {}))
+	}
+	allowed := scopeOf(config.AgentExplore)
+	require.True(t, r.hasRunning("p", allowed))
+	require.True(t, r.finish("a", tools.BackgroundAgentCompleted))
+	require.False(t, r.hasRunning("p", allowed))
+	require.True(t, r.hasRunning("p", nil))
+}
+
 func TestBackgroundAgentsStop(t *testing.T) {
 	t.Parallel()
 

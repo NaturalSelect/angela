@@ -10,6 +10,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/hooks"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/reminder"
 	"github.com/NaturalSelect/angela/internal/toolnames"
@@ -347,8 +348,14 @@ func TestBackgroundToolsSurviveLowerDepthForRunningChildren(t *testing.T) {
 			if tc.depth > 0 {
 				id = persistedChildSession(t, coord, tc.agentID)
 			}
-			launch := launchTestAgentFrom(t, coord, id, "running", blockedAgent(make(chan struct{})))
+			started := make(chan context.Context, 1)
+			launch := launchTestAgentFrom(t, coord, id, "running", func(ctx context.Context, _ SessionAgentCall) (*fantasy.AgentResult, error) {
+				started <- ctx
+				<-ctx.Done()
+				return nil, ctx.Err()
+			})
 			require.False(t, launch.response.IsError, launch.response.Content)
+			childCtx := awaitScheduling(t, started)
 			require.NoError(t, coord.cfg.SetSubagentLimits(config.SubagentLimits{Depth: tc.depth, MaxConcurrent: 2}))
 
 			turn, err := coord.turnExecutorFor(ctx, id)
@@ -371,12 +378,32 @@ func TestBackgroundToolsSurviveLowerDepthForRunningChildren(t *testing.T) {
 			denied.Host.Agent.AllowedTools = &config.AllowedToolSet{Kind: config.ToolSetScope}
 			require.NotContains(t, configure(id, denied), toolnames.AgentStop)
 
+			restricted := turn.resolved
+			restricted.Host.Agent.AllowedAgents = scopeOf(config.AgentGeneral)
+			excluded := configure(id, restricted)
+			require.NotContains(t, excluded, toolnames.AgentStatus)
+			require.NotContains(t, excluded, toolnames.AgentStop)
+
+			cfg := coord.cfg.Config()
+			cfg.Hooks = map[string][]config.HookConfig{
+				hooks.EventPreToolUse: {{Matcher: toolnames.AgentStop, Command: `exit 2`}},
+			}
+			require.NoError(t, cfg.ValidateHooks())
 			built := configure(id, turn.resolved)
 			require.Contains(t, built, toolnames.AgentStatus)
 			require.Contains(t, built, toolnames.AgentStop)
 			input := `{"agent_id":"` + launch.agentID + `"}`
 			status := runBackgroundTool(t, built[toolnames.AgentStatus], id, input)
 			require.Contains(t, status.Content, "status: running")
+			blocked := runBackgroundTool(t, built[toolnames.AgentStop], id, input)
+			require.True(t, blocked.IsError)
+			require.Contains(t, blocked.Content, "blocked by hook")
+			require.NoError(t, childCtx.Err(), "a denied stop must not cancel the child")
+			require.Equal(t, tools.BackgroundAgentRunning, launch.status(t, coord))
+
+			cfg.Hooks = nil
+			built = configure(id, turn.resolved)
+			require.Contains(t, built, toolnames.AgentStop)
 			stop := runBackgroundTool(t, built[toolnames.AgentStop], id, input)
 			require.False(t, stop.IsError, stop.Content)
 			require.Equal(t, tools.BackgroundAgentStopped, launch.awaitNotice(t, coord).Status)

@@ -162,6 +162,19 @@ func (r *backgroundAgents) list(parentSessionID string) []backgroundAgentInfo {
 	return infos
 }
 
+// NOTE: Only callers displaying the history need a sorted snapshot.
+func (r *backgroundAgents) hasRunning(parentSessionID string, allowed *config.AllowedAgentSet) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.byID {
+		if e.info.ParentSessionID == parentSessionID && e.info.Status == tools.BackgroundAgentRunning &&
+			allowed.Allows(e.info.AgentType) {
+			return true
+		}
+	}
+	return false
+}
+
 // running returns the agents of parentSessionID that have not finished.
 func (r *backgroundAgents) running(parentSessionID string) []backgroundAgentInfo {
 	if r == nil {

@@ -813,9 +813,7 @@ func (c *coordinator) restoreBackgroundTools(ctx context.Context, sessionID stri
 	if !agent.AllowedTools.Allows(toolnames.Agent) || hasAgentTool(resolved.ActualTools) {
 		return
 	}
-	if !slices.ContainsFunc(c.background.running(sessionID), func(info backgroundAgentInfo) bool {
-		return agent.AllowedAgents.Allows(info.AgentType)
-	}) {
+	if c.background == nil || !c.background.hasRunning(sessionID, agent.AllowedAgents) {
 		return
 	}
 	depth := c.dispatchDepth(ctx, sessionID)

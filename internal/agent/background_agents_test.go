@@ -502,6 +502,7 @@ func TestLaunchBackgroundAgentRefusesPastTheLimitWithoutLeavingASession(t *testi
 }
 
 func TestFailedSubagentSetupReleasesSlot(t *testing.T) {
+	t.Parallel()
 	coord := newBackgroundTestCoordinator(t)
 	require.NoError(t, coord.cfg.SetSubagentLimits(config.SubagentLimits{Depth: 2, MaxConcurrent: 1}))
 	parent, err := coord.sessions.Create(t.Context(), "Parent")
@@ -525,6 +526,7 @@ func TestFailedSubagentSetupReleasesSlot(t *testing.T) {
 }
 
 func TestCanceledBackgroundSetupReleasesReservation(t *testing.T) {
+	t.Parallel()
 	coord := newBackgroundTestCoordinator(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -593,6 +595,7 @@ func TestSubagentReservationNeverMixesLimits(t *testing.T) {
 }
 
 func TestSubagentLimitsSharedAcrossLaunchModes(t *testing.T) {
+	t.Parallel()
 	coord := newBackgroundTestCoordinator(t)
 	parent, err := coord.sessions.Create(t.Context(), "Parent")
 	require.NoError(t, err)

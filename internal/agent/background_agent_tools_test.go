@@ -329,6 +329,7 @@ func TestDisablingTheAgentToolRemovesTheBackgroundAgentTools(t *testing.T) {
 }
 
 func TestBackgroundToolsSurviveLowerDepthForRunningChildren(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		agentID string
 		depth   int
@@ -337,6 +338,7 @@ func TestBackgroundToolsSurviveLowerDepthForRunningChildren(t *testing.T) {
 		{config.AgentPlan, 1},
 	} {
 		t.Run(tc.agentID, func(t *testing.T) {
+			t.Parallel()
 			coord := newBackgroundTestCoordinator(t)
 			ctx := t.Context()
 			parent, err := coord.sessions.Create(ctx, "Parent")

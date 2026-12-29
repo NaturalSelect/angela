@@ -81,6 +81,7 @@ func TestAgentToolReportsWhenDispatchFailsAfterTheTypeResolves(t *testing.T) {
 }
 
 func TestAgentToolRejectsBeforeResolvingChild(t *testing.T) {
+	t.Parallel()
 	coord := newGateTestCoordinator(t, true)
 	caller := callerLike(coord, config.AgentModeBranch, nil)
 	tool := buildAgentTool(t, coord, caller, 1)
@@ -114,6 +115,7 @@ func TestAgentToolRejectsBeforeResolvingChild(t *testing.T) {
 }
 
 func TestAgentToolRechecksDepthAtDispatch(t *testing.T) {
+	t.Parallel()
 	coord := newGateTestCoordinator(t, true)
 	caller := callerLike(coord, config.AgentModeBranch, nil)
 	tool := buildAgentTool(t, coord, caller, 1)

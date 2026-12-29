@@ -85,6 +85,26 @@ func TestTitleTranslationUsesWorkingPromptAndGuidance(t *testing.T) {
 	require.Empty(t, s.TitleWorkingLanguage)
 }
 
+func TestManualTitleFallbackWarnsOutsideTheEditedSession(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	broker := pubsub.NewBroker[notify.Notification]()
+	t.Cleanup(broker.Shutdown)
+	c.notify = broker
+	events := broker.Subscribe(t.Context())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeTranslationCompletion(w, " ")
+	}))
+	defer server.Close()
+	setMockProviderBaseURL(t, c, server.URL)
+	title := c.TranslateTitleInput(t.Context(), id, "登录问题")
+	require.Equal(t, message.BilingualText{Working: "登录问题"}, title)
+	event := recvNotification(t, events)
+	require.Equal(t, notify.TypeTranslationFailed, event.Type)
+	require.Empty(t, event.SessionID)
+	require.Contains(t, event.Message, "Title translation failed")
+}
+
 func TestManualTranslationPreservedWhenWorkingTitleMatchesPlaceholder(t *testing.T) {
 	t.Parallel()
 	c, id := translationCoordinator(t)

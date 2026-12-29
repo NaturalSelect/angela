@@ -10,21 +10,36 @@ import (
 )
 
 func (tr translator) translateTitle(ctx context.Context, sessionID, text string, direction translationDirection) string {
-	translated, err := tr.translateText(ctx, translationRequest{sessionID: sessionID, direction: direction}, text)
+	translated, err := tr.requestTitleTranslation(ctx, sessionID, text, direction)
 	if err != nil {
 		tr.reportFailure(ctx, sessionID, "Title", err)
-		return ""
 	}
-	return strings.Join(strings.Fields(translated), " ")
+	return translated
+}
+
+func (tr translator) requestTitleTranslation(ctx context.Context, sessionID, text string, direction translationDirection) (string, error) {
+	translated, err := tr.translateText(ctx, translationRequest{sessionID: sessionID, direction: direction}, text)
+	return strings.Join(strings.Fields(translated), " "), err
 }
 
 func (c *coordinator) TranslateTitleInput(ctx context.Context, sessionID, title string) message.BilingualText {
-	if tr, enabled := c.newTranslator(); enabled {
-		if working := tr.translateTitle(ctx, sessionID, title, toWorkingLanguage); working != "" {
-			return message.BilingualText{Working: working, WorkingLanguage: tr.policy.WorkingLanguage, Communication: title}
-		}
+	original := message.BilingualText{Working: title}
+	tr, enabled := c.newTranslator()
+	if !enabled {
+		return original
 	}
-	return message.BilingualText{Working: title}
+	ctx, finish := c.translations.trackTitle(ctx, sessionID)
+	if finish == nil {
+		return original
+	}
+	defer finish()
+	working, err := tr.requestTitleTranslation(ctx, sessionID, title, toWorkingLanguage)
+	if err != nil {
+		// NOTE: The picker can edit a different session or no active session.
+		tr.reportFailure(ctx, "", "Title", err)
+		return original
+	}
+	return message.BilingualText{Working: working, WorkingLanguage: tr.policy.WorkingLanguage, Communication: title}
 }
 
 func (tr translator) branchTitles(ctx context.Context, parent, child session.Session) (string, message.BilingualText) {

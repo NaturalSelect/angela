@@ -632,11 +632,19 @@ func (app *App) RenameSession(ctx context.Context, sessionID, title string) erro
 	if coord == nil {
 		return app.Sessions.Rename(ctx, sessionID, title)
 	}
-	translated := coord.TranslateTitleInput(ctx, sessionID, title)
-	if unlock, ok := coord.LockSession(ctx, sessionID); ok {
-		defer unlock()
+	unlock, locked := coord.LockSession(ctx, sessionID)
+	err := app.Sessions.Rename(ctx, sessionID, title)
+	if locked {
+		unlock()
 	}
-	return app.Sessions.RenameWithTranslation(ctx, sessionID, translated)
+	if err != nil {
+		return err
+	}
+	translated := coord.TranslateTitleInput(ctx, sessionID, title)
+	if translated.Communication == "" {
+		return nil
+	}
+	return app.Sessions.RenameIfProvisional(ctx, sessionID, title, translated)
 }
 
 // NOTE: A title belongs to the app, not the completed command's context.

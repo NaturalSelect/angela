@@ -6,5 +6,8 @@ Reads a file from the local filesystem by absolute path, prefixing each line wit
 {{ if .SupportsPDF -}}
 - Reads whole PDFs up to {{ .MaxPDFSizeMiB }} MiB. Omit offset and limit for PDFs.
 {{ end -}}
+{{ if .RecordingFormats -}}
+- Reads whole recordings ({{ .RecordingFormats }}) up to {{ .MaxRecordingBytes }} bytes per file. Omit offset and limit for recordings.
+{{ end -}}
 - Reads files only, not directories — use ls for those.
 - If you read a file that exists but has empty contents you will receive a warning in place of file contents.

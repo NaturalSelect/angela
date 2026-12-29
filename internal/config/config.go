@@ -673,7 +673,7 @@ type Options struct {
 	// verbatim. After defaulting the stored value is always absolute.
 	DataDirectory             string       `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.angela,example=.angela"`
 	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
-	MaxRecordingBytes         *int64       `json:"max_recording_bytes,omitempty" jsonschema:"description=Maximum total bytes of audio and video recordings per prompt,minimum=1,default=12582912"`
+	MaxRecordingBytes         *int64       `json:"max_recording_bytes,omitempty" jsonschema:"description=Maximum total bytes of audio and video recordings per prompt or per Read tool call,minimum=1,default=12582912"`
 	MaxParallelToolCalls      int          `json:"max_parallel_tool_calls,omitempty" jsonschema:"description=Maximum number of tool calls an agent can execute concurrently within one model response. Set to 1 to run them serially. Zero or unset uses the Fantasy default (currently 5).,minimum=0,default=0"`
 	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
 	DisableDefaultProviders   bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`

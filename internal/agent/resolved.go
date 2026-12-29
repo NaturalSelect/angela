@@ -128,8 +128,8 @@ func (r resolvedAgent) bindTools() []fantasy.AgentTool {
 		} else {
 			bound[i] = &unboundTool{formal: formal, actualNames: actualNames}
 		}
-		if name == toolnames.Read && r.Model.AttachmentFormats.SupportsPDF {
-			bound[i] = tools.ReadWithPDF{AgentTool: bound[i]}
+		if name == toolnames.Read {
+			bound[i] = tools.WithReadAttachments(bound[i], r.Model.AttachmentFormats.Extensions(), r.MaxRecordingBytes)
 		}
 	}
 	return bound

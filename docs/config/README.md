@@ -544,6 +544,10 @@ Remove it from the draft or switch models. With `angela run`, change
 `--model` or remove the offending `--attach`. Angela does not transcode
 files or retry without them if the endpoint rejects a codec or payload.
 
+The Read tool can open local recordings in the same formats as prompt
+attachments. It checks the file header and sends the entire recording.
+Omit `offset` and `limit` when reading recordings or PDFs.
+
 Angela stores the original files in session history. When you switch to an
 incompatible model, it sees a placeholder such as `[PDF omitted: report.pdf]`.
 Switching to a compatible model sends the bytes again while the message is in
@@ -1114,8 +1118,9 @@ A rule's `mode` chooses how `pattern` is compared:
 ```
 
 `options.max_recording_bytes` is a positive integer. It limits the combined
-raw audio and video bytes in each new prompt, not historical replay. The
-default is 12 MiB, about 16 MiB after base64 encoding. The separate 5 MiB
+raw audio and video bytes in each new prompt. The same limit applies
+separately to each Read tool call. It does not limit historical replay.
+The default is 12 MiB, about 16 MiB after base64 encoding. The separate 5 MiB
 image limit is unchanged. Larger values increase memory, session storage and
 request sizes. See [Attachment inputs](#attachment-inputs) for model support.
 

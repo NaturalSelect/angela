@@ -169,7 +169,7 @@ func TestReadPDF(t *testing.T) {
 	require.Contains(t, resp.Content, "does not support PDF")
 
 	require.NotContains(t, tool.Info().Description, "PDF")
-	tool = ReadWithPDF{AgentTool: tool}
+	tool = WithReadAttachments(tool, []string{".pdf"}, 0)
 	require.Contains(t, tool.Info().Description, "PDF")
 	resp = runViewTool(t, tool, ctx, params)
 	require.False(t, resp.IsError, resp.Content)
@@ -183,6 +183,75 @@ func TestReadPDF(t *testing.T) {
 	resp = runViewTool(t, tool, ctx, params)
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, "invalid PDF header")
+}
+
+func TestReadRecording(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ ext, data, mime string }{
+		{".wav", "RIFF....WAVE", "audio/wav"},
+		{".mp3", "ID3\x04", "audio/mpeg"},
+		{".m4a", "....ftypM4A ", "audio/mp4"},
+		{".mp4", "....ftypisom", "video/mp4"},
+		{".webm", "\x1a\x45\xdf\xa3", "video/webm"},
+	} {
+		t.Run(tc.ext, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "clip"+strings.ToUpper(tc.ext))
+			data := []byte(tc.data + "\x00\xff")
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+			ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
+			base := newViewToolForTest(t, dir)
+			params := ReadParams{FilePath: path}
+			require.NotContains(t, base.Info().Description, tc.ext)
+			resp := runViewTool(t, base, context.WithValue(ctx, SupportsImagesContextKey, true), params)
+			require.True(t, resp.IsError)
+			require.Contains(t, resp.Content, "does not support")
+
+			tool := WithReadAttachments(base, []string{tc.ext}, int64(len(data)))
+			require.Contains(t, tool.Info().Description, tc.ext)
+			require.NotContains(t, tool.Info().Description, "PDF")
+			resp = runViewTool(t, tool, ctx, params)
+			require.False(t, resp.IsError, resp.Content)
+			require.Equal(t, "media", resp.Type)
+			require.Equal(t, tc.mime, resp.MediaType)
+			require.Equal(t, data, resp.Data)
+		})
+	}
+}
+
+func TestReadRecordingRestrictions(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "memo.mp3")
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
+	base := newViewToolForTest(t, dir)
+	tool := WithReadAttachments(base, []string{".pdf", ".wav", ".mp3"}, 4)
+	description := tool.Info().Description
+	require.Contains(t, description, "PDF")
+	require.Contains(t, description, ".wav, .mp3")
+	require.Contains(t, description, "4 bytes")
+	require.NotContains(t, description, ".m4a")
+	require.NotContains(t, description, ".mp4")
+	for _, tc := range []struct {
+		path, data    string
+		offset, limit int
+		want          string
+	}{
+		{path, "ID3a", 1, 0, "Omit offset and limit"},
+		{path, "ID3a", 0, 1, "Omit offset and limit"},
+		{path, "ID3ab", 0, 0, "recording limit"},
+		{path, "text", 0, 0, "invalid audio/mpeg header"},
+		{path, "", 0, 0, "empty"},
+		{path + ".m4a", "....ftypM4A ", 0, 0, "does not support M4A"},
+		{path + ".mp4", "....ftypisom", 0, 0, "does not support MP4"},
+	} {
+		require.NoError(t, os.WriteFile(tc.path, []byte(tc.data), 0o600))
+		resp := runViewTool(t, tool, ctx, ReadParams{FilePath: tc.path, Offset: tc.offset, Limit: tc.limit})
+		require.True(t, resp.IsError)
+		require.Contains(t, resp.Content, tc.want)
+		require.Empty(t, resp.Data)
+	}
 }
 
 func TestViewToolBlocksOversizedImages(t *testing.T) {

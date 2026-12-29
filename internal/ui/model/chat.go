@@ -31,6 +31,7 @@ const (
 type DelayedClickMsg struct {
 	ClickID int
 	ItemIdx int
+	ItemID  string
 	X, Y    int
 }
 
@@ -1369,10 +1370,12 @@ func (m *Chat) HandleMouseDown(x, y int) (bool, tea.Cmd) {
 
 		// Schedule delayed click action (e.g., expansion) after a short delay.
 		// If a double-click occurs, the clickID will be invalidated.
+		itemID := m.SelectedItem().ID()
 		cmd = tea.Tick(doubleClickThreshold, func(t time.Time) tea.Msg {
 			return DelayedClickMsg{
 				ClickID: clickID,
 				ItemIdx: itemIdx,
+				ItemID:  itemID,
 				X:       x,
 				Y:       itemY,
 			}
@@ -1403,10 +1406,13 @@ func (m *Chat) HandleDelayedClick(msg DelayedClickMsg) bool {
 		return false
 	}
 
-	// Execute the click action (e.g., expansion).
-	selectedItem := m.list.SelectedItem()
+	// NOTE: Navigation moves the selection and a reload can reuse its index.
+	selectedItem := m.SelectedItem()
+	if m.list.Selected() != msg.ItemIdx || selectedItem == nil || selectedItem.ID() != msg.ItemID {
+		return false
+	}
 	if clickable, ok := selectedItem.(list.MouseClickable); ok {
-		handled := clickable.HandleMouseClick(ansi.MouseButton1, msg.X, msg.Y)
+		handled := clickable.HandleMouseClick(ansi.MouseLeft, msg.X, msg.Y)
 		// Toggle expansion only when the item signalled it handled the
 		// click. Items like AssistantMessageItem only report handled when
 		// the click is on their expandable region, so this avoids

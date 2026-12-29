@@ -229,17 +229,12 @@ func (m *UI) handleMouseClick(msg tea.MouseClickMsg) (cmds []tea.Cmd, skipTail b
 		}
 	}
 
-	if m.chatVisible() {
-		x, y := msg.X, msg.Y
-		// Adjust for chat area position
-		x -= m.layout.main.Min.X
-		y -= m.layout.main.Min.Y
-		{
-			if handled, cmd := m.chat.HandleMouseDown(x, y); handled {
-				m.lastClickTime = time.Now()
-				if cmd != nil {
-					cmds = append(cmds, cmd)
-				}
+	if msg.Button == uv.MouseLeft && m.chatVisible() {
+		x, y := msg.X-m.layout.main.Min.X, msg.Y-m.layout.main.Min.Y
+		if handled, cmd := m.chat.HandleMouseDown(x, y); handled {
+			m.lastClickTime = time.Now()
+			if cmd != nil {
+				cmds = append(cmds, cmd)
 			}
 		}
 	}

@@ -147,7 +147,7 @@ func TestChatHandleDelayedClick(t *testing.T) {
 		_, _ = u.chat.HandleMouseDown(0, 0)
 		clickID := u.chat.pendingClickID
 
-		handled := u.chat.HandleDelayedClick(DelayedClickMsg{ClickID: clickID, ItemIdx: 0, X: 0, Y: 0})
+		handled := u.chat.HandleDelayedClick(DelayedClickMsg{ClickID: clickID, ItemIdx: 0, ItemID: item.ID()})
 
 		require.True(t, handled)
 		require.True(t, item.expanded)
@@ -167,7 +167,7 @@ func TestChatHandleDelayedClick(t *testing.T) {
 		staleID := u.chat.pendingClickID
 		u.chat.ClearMouse() // bumps pendingClickID, invalidating staleID
 
-		handled := u.chat.HandleDelayedClick(DelayedClickMsg{ClickID: staleID, ItemIdx: 0, X: 0, Y: 0})
+		handled := u.chat.HandleDelayedClick(DelayedClickMsg{ClickID: staleID, ItemIdx: 0, ItemID: item.ID()})
 
 		require.False(t, handled)
 		require.False(t, item.expanded)
@@ -189,7 +189,7 @@ func TestChatHandleDelayedClick(t *testing.T) {
 		u.chat.mouseDownItem, u.chat.mouseDownX, u.chat.mouseDownY = 0, 0, 0
 		u.chat.mouseDragItem, u.chat.mouseDragX, u.chat.mouseDragY = 0, 3, 0
 
-		handled := u.chat.HandleDelayedClick(DelayedClickMsg{ClickID: clickID, ItemIdx: 0, X: 0, Y: 0})
+		handled := u.chat.HandleDelayedClick(DelayedClickMsg{ClickID: clickID, ItemIdx: 0, ItemID: item.ID()})
 
 		require.False(t, handled)
 		require.False(t, item.expanded)
@@ -208,7 +208,7 @@ func TestChatHandleDelayedClick(t *testing.T) {
 		_, _ = u.chat.HandleMouseDown(0, 0)
 		clickID := u.chat.pendingClickID
 
-		handled := u.chat.HandleDelayedClick(DelayedClickMsg{ClickID: clickID, ItemIdx: 0, X: 0, Y: 0})
+		handled := u.chat.HandleDelayedClick(DelayedClickMsg{ClickID: clickID, ItemIdx: 0, ItemID: item.ID()})
 
 		require.False(t, handled)
 		require.False(t, item.expanded)

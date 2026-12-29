@@ -186,7 +186,7 @@ func TestDelayedClickOnAgentToolEntersSubSession(t *testing.T) {
 	_, _ = m.chat.HandleMouseDown(0, 0)
 	clickID := m.chat.pendingClickID
 
-	_, cmd := m.Update(DelayedClickMsg{ClickID: clickID, ItemIdx: 0, X: 0, Y: 0})
+	_, cmd := m.Update(DelayedClickMsg{ClickID: clickID, ItemIdx: 0, ItemID: item.ID()})
 	require.NotNil(t, cmd, "a click on an agent tool call must drill into its sub-session")
 	require.False(t, m.inSubSession(), "the stack push is deferred until the load succeeds")
 
@@ -217,7 +217,7 @@ func TestDelayedClickOnPlainItemDoesNotEnterSubSession(t *testing.T) {
 	// tea.Batch always wraps its input in a non-nil cmd, even when
 	// nothing was appended, so the meaningful check is that expansion
 	// (not drill-down) is what ran and that no navigation took effect.
-	m.Update(DelayedClickMsg{ClickID: clickID, ItemIdx: 0, X: 0, Y: 0})
+	m.Update(DelayedClickMsg{ClickID: clickID, ItemIdx: 0, ItemID: item.ID()})
 	require.True(t, item.expanded, "non-agent items still expand on click")
 	require.False(t, m.inSubSession())
 }

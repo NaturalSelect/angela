@@ -181,12 +181,13 @@ func (s *SideQuestionItem) HandleMouseClick(btn ansi.MouseButton, _, y int) bool
 	return btn == ansi.MouseLeft && y == 0 && s.canFold()
 }
 
-// HandleKeyEvent implements KeyEventHandler for copying the question and
-// answer to the clipboard.
 func (s *SideQuestionItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
 	switch key.String() {
 	case "c", "y":
-		text := "? " + s.FilterValue() + "\n" + ansi.Strip(s.answer())
+		text := "? " + s.FilterValue()
+		if !s.folded {
+			text += "\n" + ansi.Strip(s.answer())
+		}
 		return true, common.CopyToClipboard(text, "Side question copied to clipboard")
 	}
 	return false, nil

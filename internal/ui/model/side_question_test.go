@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"testing"
+	"testing/synctest"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -14,6 +15,97 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 )
+
+func completedSideQuestion(m *UI) *chat.SideQuestionItem {
+	item := chat.NewPendingSideQuestionItem(m.com.Styles, "why?")
+	item.Complete(message.SideExchange{
+		Question: message.BilingualText{Working: "why?", Communication: "为什么？"},
+		Answer:   message.BilingualText{Working: "because", Communication: "因为"},
+	})
+	return item
+}
+
+func TestSideQuestionHeaderClick(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		button     tea.MouseButton
+		beforeTick func(*UI, *chat.SideQuestionItem)
+		folds      bool
+	}{
+		{name: "left", button: tea.MouseLeft, folds: true},
+		{name: "right", button: tea.MouseRight},
+		{name: "middle", button: tea.MouseMiddle},
+		{name: "keyboard navigation", button: tea.MouseLeft, beforeTick: func(m *UI, _ *chat.SideQuestionItem) {
+			m.Update(tea.KeyPressMsg{Code: tea.KeyDown, Mod: tea.ModShift})
+		}},
+		{name: "replacement at same index", button: tea.MouseLeft, beforeTick: func(m *UI, second *chat.SideQuestionItem) {
+			m.chat.SetMessages(second)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				m, _ := newMockBusyUI(t)
+				warmCaches(m, false)
+				first, second := completedSideQuestion(m), completedSideQuestion(m)
+				m.chat.SetMessages(first, second)
+				m.updateLayoutAndSize()
+				row, col := visiblePosition(t, m, "why?")
+				click := tea.MouseClickMsg{X: m.layout.main.Min.X + col, Y: m.layout.main.Min.Y + row, Button: tc.button}
+				_, cmd := m.Update(click)
+				m.Update(tea.MouseReleaseMsg(click))
+				if tc.button == tea.MouseLeft {
+					require.NotNil(t, cmd)
+					require.Same(t, first, m.chat.SelectedItem())
+				}
+				if tc.beforeTick != nil {
+					tc.beforeTick(m, second)
+					require.Same(t, second, m.chat.SelectedItem())
+				}
+				if cmd != nil {
+					msg := cmd()
+					require.IsType(t, DelayedClickMsg{}, msg)
+					m.Update(msg)
+				}
+				if tc.folds {
+					require.NotContains(t, renderedItem(first), "because")
+				} else {
+					require.Contains(t, renderedItem(first), "because")
+				}
+				require.Contains(t, renderedItem(second), "because")
+			})
+		})
+	}
+}
+
+func TestSideQuestionCopyVisibleText(t *testing.T) {
+	t.Parallel()
+
+	m := newTestUI()
+	item := completedSideQuestion(m)
+	m.chat.SetMessages(item)
+	m.chat.SelectFirst()
+	m.chat.Focus()
+	checkCopy := func(key rune, want string) {
+		t.Helper()
+		handled, cmd := m.chat.HandleKeyMsg(tea.KeyPressMsg{Code: key, Text: string(key)})
+		require.True(t, handled)
+		require.NotNil(t, cmd)
+		// NOTE: Inspect OSC 52 without writing to the system clipboard.
+		seq := sequencedCmds(cmd())
+		require.NotEmpty(t, seq)
+		require.Equal(t, tea.SetClipboard(want)(), seq[0]())
+	}
+	checkCopy('c', "? why?\nbecause")
+	m.chat.ToggleExpandedSelectedItem()
+	checkCopy('y', "? why?")
+	m.chat.SetShowTranslation(true)
+	checkCopy('c', "? 为什么？")
+	m.chat.ToggleExpandedSelectedItem()
+	checkCopy('y', "? 为什么？\n因为")
+}
 
 // drainForSideQuestionAnswered runs cmd and everything it batches (the
 // scroll/animation start cmds askSideQuestion also returns), returning the

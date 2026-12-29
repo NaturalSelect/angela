@@ -34,13 +34,7 @@ func geminiRecordings(id string) bool {
 // NOTE: Fantasy skips unsupported parts, even when a gateway model accepts them.
 func RecordingFormatsFor(adapter string, provider config.ProviderConfig, model config.ProviderModel) RecordingFormats {
 	defaults := adapter == google.Name && geminiRecordings(model.ID)
-	audio, video := defaults, defaults
-	if model.SupportsAudio != nil {
-		audio = *model.SupportsAudio
-	}
-	if model.SupportsVideo != nil {
-		video = *model.SupportsVideo
-	}
+	audio, video := model.Attachments.RecordingSupport(defaults)
 	formats := RecordingFormats{modelID: model.ID}
 	switch adapter {
 	case google.Name:

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/invopop/jsonschema"
 )
@@ -18,8 +19,10 @@ type providerModelWire struct {
 	MaxTokens       int64  `json:"max_tokens"`
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 
-	OldMaxTokens       *int64  `json:"default_max_tokens,omitempty"`
-	OldReasoningEffort *string `json:"default_reasoning_effort,omitempty"`
+	OldMaxTokens       *int64          `json:"default_max_tokens,omitempty"`
+	OldReasoningEffort *string         `json:"default_reasoning_effort,omitempty"`
+	OldAudio           json.RawMessage `json:"supports_audio,omitempty"`
+	OldVideo           json.RawMessage `json:"supports_video,omitempty"`
 }
 
 func (m ProviderModel) MarshalJSON() ([]byte, error) {
@@ -45,11 +48,63 @@ func (m *ProviderModel) UnmarshalJSON(data []byte) error {
 	if wire.OldReasoningEffort != nil {
 		return fmt.Errorf("model %q: default_reasoning_effort was renamed to reasoning_effort", wire.ID)
 	}
+	if wire.OldAudio != nil || wire.OldVideo != nil {
+		return fmt.Errorf("model %q: replace supports_audio and supports_video with supports_attachments listing all enabled types", wire.ID)
+	}
 
 	*m = ProviderModel(wire.providerModelBody)
+	m.resolveImageSupport(m.SupportsImages)
 	m.DefaultMaxTokens = wire.MaxTokens
 	m.DefaultReasoningEffort = wire.ReasoningEffort
 	return nil
+}
+
+func (types AttachmentTypes) MarshalJSON() ([]byte, error) {
+	if len(types) == 0 {
+		return json.Marshal(false)
+	}
+	if len(types) == 1 && types[0] == attachmentImage {
+		return json.Marshal(true)
+	}
+	return json.Marshal([]string(types))
+}
+
+func (types *AttachmentTypes) UnmarshalJSON(data []byte) error {
+	switch string(data) {
+	case "true":
+		*types = AttachmentTypes{attachmentImage}
+	case "false":
+		*types = AttachmentTypes{}
+	default:
+		var names []string
+		if err := json.Unmarshal(data, &names); err != nil || names == nil {
+			return fmt.Errorf("supports_attachments must be a boolean or an array of image, video or audio")
+		}
+		for i, name := range names {
+			if name != attachmentImage && name != attachmentVideo && name != attachmentAudio {
+				return fmt.Errorf("supports_attachments: unknown type %q, expected image, video or audio", name)
+			}
+			if slices.Contains(names[:i], name) {
+				return fmt.Errorf("supports_attachments: duplicate type %q", name)
+			}
+		}
+		*types = names
+	}
+	return nil
+}
+
+func (AttachmentTypes) JSONSchema() *jsonschema.Schema {
+	return &jsonschema.Schema{
+		Description: "Omit for model defaults. Use true for images only, false for none, or list the exact input types. Recording formats depend on the provider adapter.",
+		OneOf: []*jsonschema.Schema{
+			{Type: "boolean"},
+			{
+				Type:        "array",
+				UniqueItems: true,
+				Items:       &jsonschema.Schema{Type: "string", Enum: []any{attachmentImage, attachmentVideo, attachmentAudio}},
+			},
+		},
+	}
 }
 
 var providerModelSchemaRenames = map[string]string{
@@ -65,6 +120,8 @@ func (ProviderModel) JSONSchemaExtend(schema *jsonschema.Schema) {
 		}
 		schema.Properties = renamed
 	}
+	// NOTE: The embedded catalog model requires its image-only boolean.
+	schema.Required = slices.DeleteFunc(schema.Required, func(name string) bool { return name == "supports_attachments" })
 	for i, name := range schema.Required {
 		if wireName, ok := providerModelSchemaRenames[name]; ok {
 			schema.Required[i] = wireName

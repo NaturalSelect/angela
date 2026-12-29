@@ -34,27 +34,64 @@ func TestProviderModelJSON_OmitsEmptyReasoningEffort(t *testing.T) {
 	require.NotContains(t, string(out), "reasoning_effort")
 }
 
-func TestProviderModelJSON_RecordingSupport(t *testing.T) {
+func TestProviderModelJSON_Attachments(t *testing.T) {
 	t.Parallel()
 
-	var model ProviderModel
-	require.NoError(t, json.Unmarshal([]byte(`{"supports_attachments":true}`), &model))
+	for _, tc := range []struct {
+		input, output        string
+		images, audio, video bool
+	}{
+		{`false`, `false`, false, false, false},
+		{`true`, `true`, true, false, false},
+		{`[]`, `false`, false, false, false},
+		{`["image"]`, `true`, true, false, false},
+		{`["audio"]`, `["audio"]`, false, true, false},
+		{`["video"]`, `["video"]`, false, false, true},
+		{`["image","video"]`, `["image","video"]`, true, false, true},
+		{`["audio","video"]`, `["audio","video"]`, false, true, true},
+		{`["image","video","audio"]`, `["image","video","audio"]`, true, true, true},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			t.Parallel()
+			model := ProviderModel{Model: catwalk.Model{SupportsImages: !tc.images}}
+			require.NoError(t, json.Unmarshal([]byte(`{"supports_attachments":`+tc.input+`}`), &model))
+			require.Equal(t, tc.images, model.SupportsImages)
+			for _, defaults := range []bool{false, true} {
+				audio, video := model.Attachments.RecordingSupport(defaults)
+				require.Equal(t, tc.audio, audio)
+				require.Equal(t, tc.video, video)
+			}
+
+			out, err := json.Marshal(model.clone())
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(out, &fields))
+			require.JSONEq(t, tc.output, string(fields["supports_attachments"]))
+			require.NotContains(t, fields, "supports_audio")
+			require.NotContains(t, fields, "supports_video")
+		})
+	}
+}
+
+func TestProviderModelJSON_OmittedAttachmentsKeepDefaults(t *testing.T) {
+	t.Parallel()
+
+	model := ProviderModel{Model: catwalk.Model{SupportsImages: true}}
+	require.NoError(t, json.Unmarshal([]byte(`{"id":"model"}`), &model))
 	require.True(t, model.SupportsImages)
-	require.Nil(t, model.SupportsAudio)
-	require.Nil(t, model.SupportsVideo)
+	require.Nil(t, model.Attachments)
 	out, err := json.Marshal(model)
 	require.NoError(t, err)
-	require.NotContains(t, string(out), "supports_audio")
-	require.NotContains(t, string(out), "supports_video")
+	require.NotContains(t, string(out), "supports_attachments")
+}
 
-	require.NoError(t, json.Unmarshal([]byte(`{"supports_audio":false,"supports_video":false}`), &model))
-	out, err = json.Marshal(model)
-	require.NoError(t, err)
-	var fields map[string]any
-	require.NoError(t, json.Unmarshal(out, &fields))
-	require.Equal(t, true, fields["supports_attachments"])
-	require.Equal(t, false, fields["supports_audio"])
-	require.Equal(t, false, fields["supports_video"])
+func TestProviderModelJSON_RejectsInvalidAttachments(t *testing.T) {
+	t.Parallel()
+
+	for _, value := range []string{`null`, `1`, `"audio"`, `{}`, `[null]`, `[false]`, `["image","pdf"]`, `["audio","audio"]`} {
+		_, err := loadFromBytes([][]byte{[]byte(`{"providers":{"acme":{"models":[{"id":"m","supports_attachments":` + value + `}]}}}`)})
+		require.ErrorContains(t, err, "supports_attachments", value)
+	}
 }
 
 func TestProviderModelJSON_RoundTripKeepsEveryField(t *testing.T) {
@@ -73,13 +110,12 @@ func TestProviderModelJSON_RoundTripKeepsEveryField(t *testing.T) {
 			DefaultReasoningEffort: "high",
 			SupportsImages:         true,
 		},
-		SupportsAudio: new(true),
-		SupportsVideo: new(false),
-		Think:         true,
-		UseResponses:  &useResponses,
-		Continuation:  ContinuationWebSocket,
-		Speed:         SpeedStandard,
-		Variants:      map[string]SelectedModelOverride{"quick": {ReasoningEffort: &effort, Speed: new(SpeedFast)}},
+		Attachments:  AttachmentTypes{"image", "audio"},
+		Think:        true,
+		UseResponses: &useResponses,
+		Continuation: ContinuationWebSocket,
+		Speed:        SpeedStandard,
+		Variants:     map[string]SelectedModelOverride{"quick": {ReasoningEffort: &effort, Speed: new(SpeedFast)}},
 	}
 
 	out, err := json.Marshal(want)
@@ -236,6 +272,8 @@ func TestProviderModelJSON_RejectsRenamedKeys(t *testing.T) {
 		payload string
 		message string
 	}{
+		{"audio", `{"id":"m","supports_audio":false}`, "supports_attachments"},
+		{"video", `{"id":"m","supports_video":true}`, "supports_attachments"},
 		{"max tokens", `{"id":"m","default_max_tokens":8192}`, "default_max_tokens was renamed to max_tokens"},
 		{"reasoning effort", `{"id":"m","default_reasoning_effort":"high"}`, "default_reasoning_effort was renamed to reasoning_effort"},
 	}

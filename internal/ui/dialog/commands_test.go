@@ -315,7 +315,8 @@ func TestDefaultCommands_FilePickerGating(t *testing.T) {
 
 	t.Run("session on a recording-only model offers the file picker", func(t *testing.T) {
 		t.Parallel()
-		active := &workspace.ActiveAgent{RecordingFormats: agent.RecordingFormatsFor(google.Name, config.ProviderConfig{}, config.ProviderModel{SupportsAudio: new(true)})}
+		model := config.ProviderModel{Attachments: config.AttachmentTypes{"audio"}}
+		active := &workspace.ActiveAgent{RecordingFormats: agent.RecordingFormatsFor(google.Name, config.ProviderConfig{}, model)}
 		ids := commandIDs(newCommandsForDefaults(t, nil, true, active, nil).defaultCommands())
 		require.Contains(t, ids, "file_picker")
 	})

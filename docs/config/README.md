@@ -301,10 +301,10 @@ Angela keeps application data in two kinds of data directory:
 below), so it needs no `models` list and no `base_url`, model discovery skips
 it, and it cannot be used as a chat model. To satisfy
 [`schema.json`](../../schema.json), each model needs `id`, `name`, the four
-`cost_per_1m_*` fields, `context_window`, `max_tokens`, `can_reason` and
-`supports_attachments`. The schema rejects unknown keys on providers and
-models, and Angela silently ignores them at load time, so a misspelled key
-such as `disabled` for `disable` has no effect.
+`cost_per_1m_*` fields, `context_window`, `max_tokens` and `can_reason`.
+[`supports_attachments`](#recording-inputs) is optional. The schema rejects
+unknown keys on providers and models. Angela ignores unrecognized keys at
+load time, so a misspelled key such as `disabled` for `disable` has no effect.
 
 A few less common fields are not in the example:
 
@@ -458,12 +458,25 @@ to inherit the window. Zero marks it as unknown and skips automatic compaction.
 
 ### Recording inputs
 
-`supports_attachments` controls images only. Set `supports_audio` and
-`supports_video` independently on a model. Explicit `false` disables that
-input. A model entry replaces the catalog entry with the same ID, so keep
-all of its metadata. For example, this complete `models` entry enables audio
-for an OpenAI-compatible alias. Substitute the actual model and its limits
-and pricing:
+Set `supports_attachments` on a model to choose exactly which files it accepts.
+Omit the field to keep the catalog or discovered image capability and the
+recording defaults below. An explicit value replaces those defaults.
+
+| `supports_attachments` | Enabled inputs |
+| --- | --- |
+| `false` or `[]` | No attachments |
+| `true` or `["image"]` | Images only, even on Gemini |
+| `["audio"]` | Audio only |
+| `["image", "video"]` | Images and video |
+| `["image", "video", "audio"]` | Images, video and audio |
+
+List each type at most once, in any order. If your config uses `supports_audio`
+or `supports_video`, remove both keys and list all the types you want to keep
+in `supports_attachments`.
+
+A model entry still replaces the other catalog metadata for the same ID.
+Here is a complete audio-only entry for an OpenAI-compatible alias. Substitute
+the actual model, limits and pricing:
 
 ```json
 {
@@ -472,9 +485,7 @@ and pricing:
   "context_window": 128000,
   "max_tokens": 8192,
   "can_reason": false,
-  "supports_attachments": false,
-  "supports_audio": true,
-  "supports_video": false,
+  "supports_attachments": ["audio"],
   "cost_per_1m_in": 0,
   "cost_per_1m_out": 0,
   "cost_per_1m_in_cached": 0,
@@ -482,7 +493,7 @@ and pricing:
 }
 ```
 
-Both inputs default on for `gemini-2.5-flash`, `gemini-2.5-pro`,
+Audio and video default on for `gemini-2.5-flash`, `gemini-2.5-pro`,
 `gemini-3-flash-preview`, `gemini-3-pro-preview`, `gemini-3.1-pro-preview`,
 `gemini-3.1-pro-preview-customtools`, `gemini-3.5-flash` and `gemini-3.6-flash`
 on the Google adapter, including Gemini on Vertex. Elsewhere they default off.

@@ -255,9 +255,8 @@ type ProviderModel struct {
 	catwalk.Model
 	DataMasking *bool `json:"data_masking,omitempty" jsonschema:"description=Override the provider text masking policy for this model"`
 
-	// NOTE: The catalog's supports_attachments flag covers images only.
-	SupportsAudio *bool `json:"supports_audio,omitempty" jsonschema:"description=Whether this model accepts audio recordings"`
-	SupportsVideo *bool `json:"supports_video,omitempty" jsonschema:"description=Whether this model accepts video recordings"`
+	// NOTE: Nil inherits model defaults. An empty list disables attachments.
+	Attachments AttachmentTypes `json:"supports_attachments,omitzero"`
 
 	// Think sets the default thinking mode for Anthropic-family
 	// models that support it. A session can still flip this with
@@ -288,6 +287,30 @@ type ProviderModel struct {
 	Variants map[string]SelectedModelOverride `json:"variants,omitempty" jsonschema:"description=Named parameter presets layered over this model's defaults"`
 }
 
+type AttachmentTypes []string
+
+const (
+	attachmentImage = "image"
+	attachmentVideo = "video"
+	attachmentAudio = "audio"
+)
+
+func (types AttachmentTypes) supports(kind string, defaultEnabled bool) bool {
+	if types == nil {
+		return defaultEnabled
+	}
+	return slices.Contains(types, kind)
+}
+
+func (types AttachmentTypes) RecordingSupport(defaultEnabled bool) (audio, video bool) {
+	return types.supports(attachmentAudio, defaultEnabled), types.supports(attachmentVideo, defaultEnabled)
+}
+
+// NOTE: Image consumers use the embedded catalog flag, including after discovery.
+func (m *ProviderModel) resolveImageSupport(catalogDefault bool) {
+	m.SupportsImages = m.Attachments.supports(attachmentImage, catalogDefault)
+}
+
 // providerModelsToCatwalk strips Angela's own presets and returns the
 // plain catalog entries, which is the shape the known-provider
 // registry and model discovery both speak.
@@ -309,6 +332,7 @@ func wrapCatwalkModels(models []catwalk.Model, existing []ProviderModel) []Provi
 	for i, m := range models {
 		out[i] = byID[m.ID]
 		out[i].Model = m
+		out[i].resolveImageSupport(m.SupportsImages)
 	}
 	return out
 }

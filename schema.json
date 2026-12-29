@@ -186,6 +186,26 @@
       "additionalProperties": false,
       "type": "object"
     },
+    "AttachmentTypes": {
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "items": {
+            "type": "string",
+            "enum": [
+              "image",
+              "video",
+              "audio"
+            ]
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      ],
+      "description": "Omit for model defaults. Use true for images only, false for none, or list the exact input types. Recording formats depend on the provider adapter."
+    },
     "Attribution": {
       "properties": {
         "trailer_style": {
@@ -1098,7 +1118,7 @@
           "type": "string"
         },
         "supports_attachments": {
-          "type": "boolean"
+          "$ref": "#/$defs/AttachmentTypes"
         },
         "options": {
           "$ref": "#/$defs/ModelOptions"
@@ -1106,14 +1126,6 @@
         "data_masking": {
           "type": "boolean",
           "description": "Override the provider text masking policy for this model"
-        },
-        "supports_audio": {
-          "type": "boolean",
-          "description": "Whether this model accepts audio recordings"
-        },
-        "supports_video": {
-          "type": "boolean",
-          "description": "Whether this model accepts video recordings"
         },
         "think": {
           "type": "boolean",
@@ -1174,8 +1186,7 @@
         "cost_per_1m_out_cached",
         "context_window",
         "max_tokens",
-        "can_reason",
-        "supports_attachments"
+        "can_reason"
       ]
     },
     "RemoteOptions": {

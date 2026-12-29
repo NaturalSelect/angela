@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"charm.land/catwalk/pkg/catwalk"
@@ -205,27 +206,31 @@ func TestRecordingAdapters(t *testing.T) {
 	all := []string{".wav", ".mp3", ".m4a", ".mp4", ".webm"}
 	const gemini = "gemini-2.5-pro"
 	for _, tc := range []struct {
-		name                    string
-		typ                     catwalk.Type
-		id                      string
-		audio, video, responses *bool
-		want                    []string
+		name        string
+		typ         catwalk.Type
+		id          string
+		attachments string
+		responses   *bool
+		want        []string
 	}{
-		{"vertex gemini", catwalk.TypeVertexAI, gemini, nil, nil, nil, all},
-		{"vertex claude", catwalk.TypeVertexAI, "claude-test", new(true), new(true), nil, nil},
-		{"google alias", google.Name, "gemini-other", nil, nil, nil, nil},
-		{"google opt in", google.Name, "other", new(true), new(true), nil, all},
-		{"google audio disabled", google.Name, gemini, new(false), nil, nil, video},
-		{"google video disabled", google.Name, gemini, nil, new(false), nil, audio},
-		{"openai image only", openai.Name, "gpt-5.2", nil, nil, nil, nil},
-		{"openai responses", openai.Name, "gpt-5.2", new(true), new(true), nil, audio},
-		{"compatible defaults", openaicompat.Name, gemini, nil, nil, nil, nil},
-		{"compatible forced", openaicompat.Name, gemini, new(true), new(true), new(true), audio},
-		{"compatible chat", openaicompat.Name, "gpt-5.2", new(true), new(true), nil, basic},
-		{"azure ignores forced on", azure.Name, "alias", new(true), new(true), new(true), basic},
-		{"azure ignores forced off", azure.Name, "gpt-5.2", new(true), nil, new(false), audio},
-		{"openrouter", openrouter.Name, gemini, new(true), new(true), nil, basic},
-		{"vercel", vercel.Name, gemini, new(true), new(true), nil, basic},
+		{"vertex gemini", catwalk.TypeVertexAI, gemini, "", nil, all},
+		{"vertex claude", catwalk.TypeVertexAI, "claude-test", `["video","audio"]`, nil, nil},
+		{"google alias", google.Name, "gemini-other", "", nil, nil},
+		{"google opt in", google.Name, "other", `["image","video","audio"]`, nil, all},
+		{"google images only", google.Name, gemini, `true`, nil, nil},
+		{"google disabled", google.Name, gemini, `false`, nil, nil},
+		{"google empty list", google.Name, gemini, `[]`, nil, nil},
+		{"google image and video", google.Name, gemini, `["image","video"]`, nil, video},
+		{"google audio only", google.Name, gemini, `["audio"]`, nil, audio},
+		{"openai image only", openai.Name, "gpt-5.2", `true`, nil, nil},
+		{"openai responses", openai.Name, "gpt-5.2", `["video","audio"]`, nil, audio},
+		{"compatible defaults", openaicompat.Name, gemini, "", nil, nil},
+		{"compatible forced", openaicompat.Name, gemini, `["video","audio"]`, new(true), audio},
+		{"compatible chat", openaicompat.Name, "gpt-5.2", `["video","audio"]`, nil, basic},
+		{"azure ignores forced on", azure.Name, "alias", `["video","audio"]`, new(true), basic},
+		{"azure ignores forced off", azure.Name, "gpt-5.2", `["audio"]`, new(false), audio},
+		{"openrouter", openrouter.Name, gemini, `["video","audio"]`, nil, basic},
+		{"vercel", vercel.Name, gemini, `["video","audio"]`, nil, basic},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -235,7 +240,10 @@ func TestRecordingAdapters(t *testing.T) {
 			} else if tc.typ != openrouter.Name {
 				cfg.BaseURL = "https://relay.invalid"
 			}
-			model := config.ProviderModel{Model: catwalk.Model{ID: tc.id, SupportsImages: true}, SupportsAudio: tc.audio, SupportsVideo: tc.video}
+			model := config.ProviderModel{Model: catwalk.Model{ID: tc.id, SupportsImages: true}}
+			if tc.attachments != "" {
+				require.NoError(t, json.Unmarshal([]byte(`{"supports_attachments":`+tc.attachments+`}`), &model))
+			}
 			provider, err := factory.buildProvider(cfg, model, false, false)
 			require.NoError(t, err)
 			formats := RecordingFormatsFor(provider.Name(), cfg, model)

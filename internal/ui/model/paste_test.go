@@ -107,7 +107,7 @@ func newRecordingUI(t *testing.T, limit int64) (*UI, *MockWorkspace) {
 	warmCaches(m, false)
 	m.textarea.Focus()
 	m.com.Config().Options.MaxRecordingBytes = &limit
-	model := config.ProviderModel{Model: catwalk.Model{ID: "recorder"}, SupportsAudio: new(true), SupportsVideo: new(true)}
+	model := config.ProviderModel{Model: catwalk.Model{ID: "recorder"}, Attachments: config.AttachmentTypes{"audio", "video"}}
 	m.agentActive.CatwalkCfg = model
 	m.agentActive.RecordingFormats = agent.RecordingFormatsFor(google.Name, config.ProviderConfig{}, model)
 	return m, ws
@@ -226,7 +226,7 @@ func TestRecordingSelectionSharesBudgetWithCompletion(t *testing.T) {
 func TestRecordingPasteRejectsUnsupportedFormat(t *testing.T) {
 	t.Parallel()
 	m, _ := newRecordingUI(t, 100)
-	model := config.ProviderModel{Model: catwalk.Model{ID: "audio-only"}, SupportsAudio: new(true)}
+	model := config.ProviderModel{Model: catwalk.Model{ID: "audio-only"}, Attachments: config.AttachmentTypes{"audio"}}
 	m.agentActive.CatwalkCfg = model
 	m.agentActive.RecordingFormats = agent.RecordingFormatsFor(google.Name, config.ProviderConfig{}, model)
 	path := filepath.Join(t.TempDir(), "clip.WeBm")

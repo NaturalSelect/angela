@@ -526,6 +526,45 @@ func TestConfig_configureProvidersWithOverride(t *testing.T) {
 	require.Equal(t, "Updated", pc.Models[0].Name)
 }
 
+func TestModelAttachmentDefaults(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := loadFromBytes([][]byte{[]byte(`{"providers":{"acme":{"models":[
+		{"id":"inherit"},
+		{"id":"disabled","supports_attachments":false},
+		{"id":"audio","supports_attachments":["audio"]},
+		{"id":"video","supports_attachments":["image","video"]}
+	]}}}`)})
+	require.NoError(t, err)
+	provider, ok := cfg.Providers.Get("acme")
+	require.True(t, ok)
+	catalog := []catwalk.Model{
+		{ID: "inherit", SupportsImages: true},
+		{ID: "disabled", SupportsImages: true},
+		{ID: "audio", SupportsImages: true},
+		{ID: "video"},
+		{ID: "catalog", SupportsImages: true},
+	}
+	discovered := wrapCatwalkModels(catalog, provider.Models)
+	cfg.setDefaults(t.TempDir(), "")
+	environment := env.NewFromMap(map[string]string{})
+	known := []catwalk.Provider{{ID: "acme", APIEndpoint: "https://example.invalid", APIKey: "test", Models: catalog}}
+	require.NoError(t, cfg.configureProviders(t.Context(), testStore(cfg), environment, NewShellVariableResolver(environment), known))
+	configured, ok := cfg.Providers.Get("acme")
+	require.True(t, ok)
+	for _, models := range [][]ProviderModel{configured.Models, discovered} {
+		require.Len(t, models, len(catalog))
+		for i, images := range []bool{true, false, false, true, true} {
+			require.Equal(t, images, models[i].SupportsImages, models[i].ID)
+		}
+		require.Nil(t, models[0].Attachments)
+		require.Equal(t, AttachmentTypes{}, models[1].Attachments)
+		require.Equal(t, AttachmentTypes{"audio"}, models[2].Attachments)
+		require.Equal(t, AttachmentTypes{"image", "video"}, models[3].Attachments)
+		require.Nil(t, models[4].Attachments)
+	}
+}
+
 func TestConfig_configureProvidersWithNewProvider(t *testing.T) {
 	knownProviders := []catwalk.Provider{
 		{
@@ -1161,7 +1200,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 					Type:    "litellm",
 					Models: []ProviderModel{
 						{Model: catwalk.Model{ID: "existing-model", Name: "My Custom Name", ContextWindow: 200000}, UseResponses: new(true), Continuation: ContinuationHTTP, DataMasking: new(false)},
-						{Model: catwalk.Model{ID: "chat"}, UseResponses: new(false), SupportsAudio: new(false), SupportsVideo: new(true)},
+						{Model: catwalk.Model{ID: "chat"}, UseResponses: new(false), Attachments: AttachmentTypes{"video"}},
 					},
 					AutoDiscoverModels: &discoverTrue,
 				},
@@ -1187,8 +1226,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		assert.Equal(t, new(false), p.Models[0].DataMasking)
 		assert.Equal(t, ContinuationHTTP, p.Models[0].Continuation)
 		assert.Equal(t, new(false), p.Models[1].UseResponses)
-		assert.Equal(t, new(false), p.Models[1].SupportsAudio)
-		assert.Equal(t, new(true), p.Models[1].SupportsVideo)
+		assert.Equal(t, AttachmentTypes{"video"}, p.Models[1].Attachments)
 		require.Equal(t, int64(8192), p.Models[1].ContextWindow)
 		require.Equal(t, 2.0, p.Models[1].CostPer1MIn)
 
@@ -1196,8 +1234,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		require.Equal(t, "discovered-model", p.Models[2].ID)
 		require.Nil(t, p.Models[2].UseResponses)
 		require.Nil(t, p.Models[2].DataMasking)
-		require.Nil(t, p.Models[2].SupportsAudio)
-		require.Nil(t, p.Models[2].SupportsVideo)
+		require.Nil(t, p.Models[2].Attachments)
 		require.Empty(t, p.Models[2].Continuation)
 	})
 

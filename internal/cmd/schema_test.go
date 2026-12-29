@@ -162,13 +162,21 @@ func TestSchemaRecordingOptions(t *testing.T) {
 
 	defs := new(jsonschema.Reflector).Reflect(&config.Config{}).Definitions
 	model := defs["ProviderModel"]
+	field, ok := model.Properties.Get("supports_attachments")
+	require.True(t, ok)
+	require.Equal(t, "#/$defs/AttachmentTypes", field.Ref)
+	require.NotContains(t, model.Required, "supports_attachments")
+	_, ok = defs["ProviderConfig"].Properties.Get("supports_attachments")
+	require.False(t, ok)
+	choices := defs["AttachmentTypes"].OneOf
+	require.Len(t, choices, 2)
+	require.Equal(t, "boolean", choices[0].Type)
+	require.Equal(t, "array", choices[1].Type)
+	require.True(t, choices[1].UniqueItems)
+	require.ElementsMatch(t, []any{"image", "video", "audio"}, choices[1].Items.Enum)
 	for _, key := range []string{"supports_audio", "supports_video"} {
-		field, ok := model.Properties.Get(key)
-		require.True(t, ok, key)
-		require.Equal(t, "boolean", field.Type)
-		require.NotContains(t, model.Required, key)
-		_, ok = defs["ProviderConfig"].Properties.Get(key)
-		require.False(t, ok, "%s belongs on individual models", key)
+		_, ok := model.Properties.Get(key)
+		require.False(t, ok, key)
 	}
 	limit, ok := defs["Options"].Properties.Get("max_recording_bytes")
 	require.True(t, ok)

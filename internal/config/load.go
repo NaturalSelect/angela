@@ -308,23 +308,24 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			}
 			if len(config.Models) > 0 {
 				models := make([]ProviderModel, 0, len(config.Models)+len(p.Models))
-				seen := make(map[string]bool)
+				seen := make(map[string]int)
 
 				for _, model := range config.Models {
-					if seen[model.ID] {
+					if _, ok := seen[model.ID]; ok {
 						continue
 					}
-					seen[model.ID] = true
+					seen[model.ID] = len(models)
 					if model.Name == "" {
 						model.Name = model.ID
 					}
 					models = append(models, model)
 				}
 				for _, model := range p.Models {
-					if seen[model.ID] {
+					if i, ok := seen[model.ID]; ok {
+						models[i].resolveImageSupport(model.SupportsImages)
 						continue
 					}
-					seen[model.ID] = true
+					seen[model.ID] = len(models)
 					if model.Name == "" {
 						model.Name = model.ID
 					}

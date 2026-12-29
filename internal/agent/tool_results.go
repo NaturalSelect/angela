@@ -113,23 +113,17 @@ func captionImageToolResults(parts []fantasy.MessagePart, imageToolCalls map[str
 //     contiguous)
 //  3. This maintains the tool execution flow while working around API limitations
 //
-// Anthropic and Bedrock support images natively in tool results, so we skip
-// this workaround for them.
+// Anthropic and Bedrock support images in tool results, but Fantasy
+// only encodes PDFs as documents in user messages.
 //
 // Example transformation:
 //
 //	BEFORE: [tool result: image data]
 //	AFTER:  [tool result: "Image loaded - see attached"], [user: image attachment]
 func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Message, model Model) []fantasy.Message {
-	providerSupportsMedia := model.ModelCfg.Provider == string(catwalk.InferenceProviderAnthropic) ||
+	nativeToolImages := model.ModelCfg.Provider == string(catwalk.InferenceProviderAnthropic) ||
 		model.ModelCfg.Provider == string(catwalk.InferenceProviderBedrock) ||
 		model.ModelCfg.Provider == string(catwalk.InferenceProviderBedrockEurope)
-
-	if providerSupportsMedia {
-		return messages
-	}
-
-	supportsImages := model.CatwalkCfg.SupportsImages
 
 	convertedMessages := make([]fantasy.Message, 0, len(messages))
 
@@ -152,71 +146,48 @@ func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Mes
 			continue
 		}
 
-		textParts := make([]fantasy.MessagePart, 0, len(msg.Content))
-
-		for _, part := range msg.Content {
+		msg.Content = slices.Clone(msg.Content)
+		for i, part := range msg.Content {
 			toolResult, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part)
 			if !ok {
-				textParts = append(textParts, part)
+				continue
+			}
+			media, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentMedia](toolResult.Output)
+			if !ok || (nativeToolImages && media.MediaType != message.MIMEPDF) {
 				continue
 			}
 
-			if media, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentMedia](toolResult.Output); ok {
-				if !supportsImages {
-					// Model cannot process images. Replace with a text
-					// placeholder and skip creating a synthetic user
-					// message with FilePart, which would brick the
-					// session on text-only models. Preserve any caption
-					// the media carried instead of discarding it.
-					text := "[Image/media content not supported by this model]"
-					if media.Text != "" {
-						text += "\n" + media.Text
-					}
-					textParts = append(textParts, fantasy.ToolResultPart{
-						ToolCallID: toolResult.ToolCallID,
-						Output: fantasy.ToolResultOutputContentText{
-							Text: text,
-						},
-						ProviderOptions: toolResult.ProviderOptions,
-					})
-					continue
-				}
-
+			kind := "Image/media content"
+			supported := model.CatwalkCfg.SupportsImages
+			filename := fmt.Sprintf("tool-result-%s", toolResult.ToolCallID)
+			if media.MediaType == message.MIMEPDF {
+				kind = "PDF"
+				supported = model.AttachmentFormats.SupportsPDF
+				filename += message.PDFExtension
+			}
+			text := "[" + kind + " not supported by this model]"
+			if supported {
 				decoded, err := base64.StdEncoding.DecodeString(media.Data)
 				if err != nil {
 					slog.Warn("Failed to decode media data", "error", err)
-					textParts = append(textParts, part)
 					continue
 				}
 
 				pendingMedia = append(pendingMedia, fantasy.FilePart{
 					Data:      decoded,
 					MediaType: media.MediaType,
-					Filename:  fmt.Sprintf("tool-result-%s", toolResult.ToolCallID),
+					Filename:  filename,
 				})
-
-				// Preserve any caption the media carried instead of
-				// discarding it.
-				text := "[Image/media content loaded - see attached file]"
-				if media.Text != "" {
-					text += "\n" + media.Text
-				}
-				textParts = append(textParts, fantasy.ToolResultPart{
-					ToolCallID: toolResult.ToolCallID,
-					Output: fantasy.ToolResultOutputContentText{
-						Text: text,
-					},
-					ProviderOptions: toolResult.ProviderOptions,
-				})
-			} else {
-				textParts = append(textParts, part)
+				text = "[" + kind + " loaded - see attached file]"
 			}
+			if media.Text != "" {
+				text += "\n" + media.Text
+			}
+			toolResult.Output = fantasy.ToolResultOutputContentText{Text: text}
+			msg.Content[i] = toolResult
 		}
 
-		convertedMessages = append(convertedMessages, fantasy.Message{
-			Role:    fantasy.MessageRoleTool,
-			Content: textParts,
-		})
+		convertedMessages = append(convertedMessages, msg)
 	}
 	flushPendingMedia()
 

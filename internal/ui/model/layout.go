@@ -35,7 +35,7 @@ func (m *UI) attachmentExtensions() []string {
 	}
 	var extensions []string
 	if !m.bangMode && m.control.applying == nil {
-		extensions = active.RecordingFormats.Extensions()
+		extensions = active.AttachmentFormats.Extensions()
 	}
 	if active.CatwalkCfg.SupportsImages {
 		extensions = append(extensions, common.AllowedImageTypes...)

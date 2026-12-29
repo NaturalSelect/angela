@@ -3,9 +3,12 @@ package agent
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/azure"
+	"charm.land/fantasy/providers/bedrock"
 	"charm.land/fantasy/providers/google"
 	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openaicompat"
@@ -16,13 +19,14 @@ import (
 	"github.com/NaturalSelect/angela/internal/message"
 )
 
-type RecordingFormats struct {
+type AttachmentFormats struct {
+	SupportsPDF  bool
 	modelID      string
 	audio, video bool
 	m4a          string
 }
 
-func geminiRecordings(id string) bool {
+func multimodalGemini(id string) bool {
 	switch id {
 	case "gemini-2.5-flash", "gemini-2.5-pro", "gemini-3-flash-preview", "gemini-3-pro-preview",
 		"gemini-3.1-pro-preview", "gemini-3.1-pro-preview-customtools", "gemini-3.5-flash", "gemini-3.6-flash":
@@ -31,11 +35,29 @@ func geminiRecordings(id string) bool {
 	return false
 }
 
+func supportsPDF(adapter string, model config.ProviderModel) bool {
+	var enabled bool
+	switch adapter {
+	case google.Name:
+		enabled = multimodalGemini(model.ID)
+	case anthropic.Name:
+		enabled = model.SupportsImages && strings.HasPrefix(model.ID, "claude-")
+	case openai.Name:
+		enabled = model.SupportsImages && (strings.HasPrefix(model.ID, "gpt-4o") ||
+			strings.HasPrefix(model.ID, "gpt-4.1") || strings.HasPrefix(model.ID, "gpt-5"))
+	case openaicompat.Name, azure.Name, openrouter.Name, vercel.Name, bedrock.Name:
+		// NOTE: Gateway and deployment names do not identify a model reliably.
+	default:
+		return false
+	}
+	return model.Attachments.PDFSupport(enabled)
+}
+
 // NOTE: Fantasy skips unsupported parts, even when a gateway model accepts them.
-func RecordingFormatsFor(adapter string, provider config.ProviderConfig, model config.ProviderModel) RecordingFormats {
-	defaults := adapter == google.Name && geminiRecordings(model.ID)
+func AttachmentFormatsFor(adapter string, provider config.ProviderConfig, model config.ProviderModel) AttachmentFormats {
+	defaults := adapter == google.Name && multimodalGemini(model.ID)
 	audio, video := model.Attachments.RecordingSupport(defaults)
-	formats := RecordingFormats{modelID: model.ID}
+	formats := AttachmentFormats{modelID: model.ID, SupportsPDF: supportsPDF(adapter, model)}
 	switch adapter {
 	case google.Name:
 		formats.video = video
@@ -60,8 +82,12 @@ func RecordingFormatsFor(adapter string, provider config.ProviderConfig, model c
 	return formats
 }
 
-func (f RecordingFormats) wireMIME(mime string) string {
+func (f AttachmentFormats) wireMIME(mime string) string {
 	switch mime {
+	case message.MIMEPDF:
+		if f.SupportsPDF {
+			return mime
+		}
 	case message.MIMEWAV, message.MIMEMP3:
 		if f.audio {
 			return mime
@@ -76,8 +102,11 @@ func (f RecordingFormats) wireMIME(mime string) string {
 	return ""
 }
 
-func (f RecordingFormats) Extensions() []string {
+func (f AttachmentFormats) Extensions() []string {
 	var extensions []string
+	if f.SupportsPDF {
+		extensions = append(extensions, message.PDFExtension)
+	}
 	for _, mime := range []string{message.MIMEWAV, message.MIMEMP3, message.MIMEM4A, message.MIMEMP4, message.MIMEWebM} {
 		if f.wireMIME(mime) != "" {
 			extensions = append(extensions, message.RecordingExtension(mime))
@@ -86,14 +115,14 @@ func (f RecordingFormats) Extensions() []string {
 	return extensions
 }
 
-func (r *resolvedAgent) validateRecordings(attachments []message.Attachment) error {
-	return r.Model.RecordingFormats.Validate(attachments, r.MaxRecordingBytes)
+func (r *resolvedAgent) validateAttachments(attachments []message.Attachment) error {
+	return r.Model.AttachmentFormats.Validate(attachments, r.MaxRecordingBytes)
 }
 
-func (f RecordingFormats) Validate(attachments []message.Attachment, limit int64) error {
+func (f AttachmentFormats) Validate(attachments []message.Attachment, limit int64) error {
 	for _, file := range attachments {
-		if file.IsRecording() && f.wireMIME(file.MimeType) == "" {
-			return fmt.Errorf("model %q does not support %q (%s); remove the recording or switch models", f.modelID, file.FileName, file.MimeType)
+		if file.IsPDFOrRecording() && f.wireMIME(file.MimeType) == "" {
+			return fmt.Errorf("model %q does not support %q (%s); remove the attachment or switch models", f.modelID, file.FileName, file.MimeType)
 		}
 	}
 	_, err := message.RemainingRecordingBytes(limit, attachments)
@@ -101,7 +130,7 @@ func (f RecordingFormats) Validate(attachments []message.Attachment, limit int64
 }
 
 // NOTE: Keep canonical parts for the next step and for replay on another model.
-func (f RecordingFormats) projectUserRecordings(messages []fantasy.Message) []fantasy.Message {
+func (f AttachmentFormats) projectUserFiles(messages []fantasy.Message) []fantasy.Message {
 	var projected []fantasy.Message
 	for i, msg := range messages {
 		if msg.Role != fantasy.MessageRoleUser {
@@ -109,7 +138,7 @@ func (f RecordingFormats) projectUserRecordings(messages []fantasy.Message) []fa
 		}
 		for j, part := range msg.Content {
 			file, ok := fantasy.AsMessagePart[fantasy.FilePart](part)
-			if !ok || !message.IsRecordingMIME(file.MediaType) {
+			if !ok || !message.IsPDFOrRecordingMIME(file.MediaType) {
 				continue
 			}
 			if projected == nil {
@@ -117,12 +146,16 @@ func (f RecordingFormats) projectUserRecordings(messages []fantasy.Message) []fa
 			}
 			parts := projected[i].Content
 			file.Filename = filepath.Base(file.Filename)
-			file.MediaType = f.wireMIME(file.MediaType)
-			if file.MediaType == "" {
-				parts[j] = fantasy.TextPart{Text: "[recording omitted: " + file.Filename + "]"}
-			} else {
+			if mime := f.wireMIME(file.MediaType); mime != "" {
+				file.MediaType = mime
 				parts[j] = file
+				continue
 			}
+			kind := "recording"
+			if file.MediaType == message.MIMEPDF {
+				kind = "PDF"
+			}
+			parts[j] = fantasy.TextPart{Text: "[" + kind + " omitted: " + file.Filename + "]"}
 		}
 	}
 	if projected == nil {

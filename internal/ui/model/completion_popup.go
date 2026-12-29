@@ -164,7 +164,7 @@ func (m *UI) insertFileCompletion(path string) tea.Cmd {
 		return nil
 	}
 	heightCmd := m.handleTextareaHeightChange(prevHeight)
-	if message.IsRecordingPath(path) {
+	if message.IsPDFOrRecordingPath(path) {
 		return tea.Batch(heightCmd, m.queueAttachment(attachmentLoad{path: path}))
 	}
 
@@ -192,7 +192,7 @@ func (m *UI) insertFileCompletion(path string) tea.Cmd {
 			return nil
 		}
 
-		file, info := nonRecordingAttachment(path, content)
+		file, info := textOrImageAttachment(path, content)
 		if !info.IsEmpty() {
 			return info
 		}

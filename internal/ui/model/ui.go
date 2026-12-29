@@ -1901,7 +1901,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					if len(m.attachmentLoads) > 0 {
 						return util.ReportWarn("Wait for attachments to finish loading, then press Enter again.")
 					}
-					if err := m.validateRecordings(m.attachments.List()); err != nil {
+					if err := m.validateAttachments(m.attachments.List()); err != nil {
 						return util.ReportError(err)
 					}
 				}

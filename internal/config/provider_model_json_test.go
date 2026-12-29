@@ -47,6 +47,8 @@ func TestProviderModelJSON_Attachments(t *testing.T) {
 		{`["image"]`, `true`, true, false, false},
 		{`["audio"]`, `["audio"]`, false, true, false},
 		{`["video"]`, `["video"]`, false, false, true},
+		{`["pdf"]`, `["pdf"]`, false, false, false},
+		{`["image","pdf"]`, `["image","pdf"]`, true, false, false},
 		{`["image","video"]`, `["image","video"]`, true, false, true},
 		{`["audio","video"]`, `["audio","video"]`, false, true, true},
 		{`["image","video","audio"]`, `["image","video","audio"]`, true, true, true},
@@ -88,7 +90,7 @@ func TestProviderModelJSON_OmittedAttachmentsKeepDefaults(t *testing.T) {
 func TestProviderModelJSON_RejectsInvalidAttachments(t *testing.T) {
 	t.Parallel()
 
-	for _, value := range []string{`null`, `1`, `"audio"`, `{}`, `[null]`, `[false]`, `["image","pdf"]`, `["audio","audio"]`} {
+	for _, value := range []string{`null`, `1`, `"audio"`, `{}`, `[null]`, `[false]`, `["image","docx"]`, `["audio","audio"]`, `["pdf","pdf"]`} {
 		_, err := loadFromBytes([][]byte{[]byte(`{"providers":{"acme":{"models":[{"id":"m","supports_attachments":` + value + `}]}}}`)})
 		require.ErrorContains(t, err, "supports_attachments", value)
 	}

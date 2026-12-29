@@ -27,14 +27,17 @@ var runCmd = &cobra.Command{
 	Use:     "run [prompt...]",
 	Short:   "Run a single non-interactive prompt",
 	Long: `Run a single prompt in non-interactive mode and exit.
-Provide text as arguments or on stdin, or attach local recordings with --attach.
-Text is optional when attaching a recording.`,
+Provide text as arguments or on stdin, or attach local PDFs or recordings with --attach.
+Text is optional when attaching files.`,
 	Example: `
 # Run a simple prompt
 angela run "Guess my 5 favorite Pokémon"
 
 # Pipe input from stdin
 curl https://charm.land | angela run "Summarize this website"
+
+# Ask about a PDF document
+angela run --attach report.pdf "Summarize the main findings"
 
 # Send recordings to a model that accepts both audio and video
 angela run --attach voice.wav --attach demo.mp4 "Compare the narration to the demo"
@@ -169,32 +172,32 @@ angela run --continue "Follow up on your last response"
 		if policy.Warning != "" && !slices.Contains(ws.StartupWarnings(), policy.Warning) {
 			fmt.Fprintln(cmd.ErrOrStderr(), "warning:", policy.Warning)
 		}
-		recordings, err := message.ReadRecordings(ctx, paths, cfg.RecordingByteLimit())
+		files, err := message.ReadAttachments(ctx, paths, cfg.RecordingByteLimit())
 		if err != nil {
 			return fmt.Errorf("--attach: %w", err)
 		}
-		prompt, attachments := runPrompt(prompt, input, policy.Enabled, recordings...)
+		prompt, attachments := runPrompt(prompt, input, policy.Enabled, files...)
 		final, err := ws.App().RunNonInteractive(ctx, os.Stdout, prompt, largeModel, smallModel, newSpinner, sessionID, useLast, attachments...)
 		return saveRunResult(resultFile, final, err, cmd.ErrOrStderr())
 	},
 }
 
-func runPrompt(prompt string, input []byte, translate bool, recordings ...message.Attachment) (string, []message.Attachment) {
+func runPrompt(prompt string, input []byte, translate bool, files ...message.Attachment) (string, []message.Attachment) {
 	if len(input) == 0 {
-		return prompt, recordings
+		return prompt, files
 	}
 	if !translate {
-		return string(input) + "\n\n" + prompt, recordings
+		return string(input) + "\n\n" + prompt, files
 	}
 	if prompt == "" {
-		return string(input), recordings
+		return string(input), files
 	}
 	stdin := message.Attachment{FileName: "stdin", MimeType: "text/plain", Content: input}
-	return prompt, append([]message.Attachment{stdin}, recordings...)
+	return prompt, append([]message.Attachment{stdin}, files...)
 }
 
 func init() {
-	runCmd.Flags().StringArray("attach", nil, "Attach a local recording (.wav, .mp3, .m4a, .mp4, .webm); repeat for multiple files")
+	runCmd.Flags().StringArray("attach", nil, "Attach a local PDF or recording (.pdf, .wav, .mp3, .m4a, .mp4, .webm); repeat for multiple files")
 	runCmd.Flags().BoolP("quiet", "q", false, "Hide spinner")
 	runCmd.Flags().BoolP("verbose", "v", false, "Show logs on stderr; combine with --debug for debug level")
 	runCmd.Flags().StringP("output", "o", "", "Replace this file with the final response when the run succeeds; stdout still streams the whole conversation")

@@ -84,8 +84,8 @@ func (m *UI) pasteText(msg tea.PasteMsg) tea.Cmd {
 				return util.ReportWarn("Paste is too big (>5mb)")()
 			}
 			mime := mimeOf(content)
-			// NOTE: Text starting with ID3 would otherwise be sent as MP3.
-			if message.IsRecordingMIME(mime) {
+			// NOTE: A pasted example can start with a file signature.
+			if message.IsPDFOrRecordingMIME(mime) {
 				mime = "text/plain"
 			}
 			return message.Attachment{
@@ -124,7 +124,7 @@ func hasPasteExceededThreshold(msg tea.PasteMsg) bool {
 }
 
 func isAttachmentPath(path string) bool {
-	return message.IsRecordingPath(path) || slices.Contains(common.AllowedImageTypes, strings.ToLower(filepath.Ext(path)))
+	return message.IsPDFOrRecordingPath(path) || slices.Contains(common.AllowedImageTypes, strings.ToLower(filepath.Ext(path)))
 }
 
 // NOTE: Mixed prose and paths must stay together as text.
@@ -161,19 +161,19 @@ func unsupportedAttachment(active *workspace.ActiveAgent, path string) string {
 	return fmt.Sprintf("%s does not support %s attachments. Switch models to attach %q.", model, strings.ToLower(filepath.Ext(path)), filepath.Base(path))
 }
 
-func (m *UI) validateRecordings(files []message.Attachment) error {
-	if !slices.ContainsFunc(files, message.Attachment.IsRecording) {
+func (m *UI) validateAttachments(files []message.Attachment) error {
+	if !slices.ContainsFunc(files, message.Attachment.IsPDFOrRecording) {
 		return nil
 	}
 	active := m.activeAgent()
 	if active == nil {
-		return errors.New("wait for the current model to load before using recordings")
+		return errors.New("wait for the current model to load before attaching PDFs or recordings")
 	}
-	return active.RecordingFormats.Validate(files, m.com.Config().RecordingByteLimit())
+	return active.AttachmentFormats.Validate(files, m.com.Config().RecordingByteLimit())
 }
 
 func (m *UI) queueAttachment(load attachmentLoad) tea.Cmd {
-	if message.IsRecordingPath(load.path) && (m.bangMode || m.control.applying != nil) {
+	if message.IsPDFOrRecordingPath(load.path) && (m.bangMode || m.control.applying != nil) {
 		return nil
 	}
 	load.sessionID = m.currentSessionID()
@@ -206,15 +206,17 @@ func (m *UI) loadNextAttachment() tea.Cmd {
 				warning := unsupportedAttachment(active, path)
 				return attachmentsLoadedMsg{load: load, info: util.NewWarnMsg(warning)}
 			}
-			if message.IsRecordingPath(path) {
+			if message.IsPDFOrRecordingPath(path) {
 				if budgetErr != nil {
 					return attachmentsLoadedMsg{load: load, info: util.NewErrorMsg(budgetErr)}
 				}
-				file, err := message.ReadRecording(context.Background(), path, left)
+				file, err := message.ReadAttachment(context.Background(), path, left)
 				if err != nil {
 					return attachmentsLoadedMsg{load: load, info: util.NewErrorMsg(err)}
 				}
-				left -= int64(len(file.Content))
+				if file.IsRecording() {
+					left -= int64(len(file.Content))
+				}
 				files = append(files, file)
 			} else {
 				file, info := readImageAttachment(path)
@@ -248,7 +250,7 @@ func (m *UI) applyAttachmentLoad(msg attachmentsLoadedMsg) tea.Cmd {
 	default:
 		// NOTE: The model or draft may have changed during the read.
 		files := slices.Concat(m.attachments.List(), msg.files)
-		if err := m.validateRecordings(files); err != nil {
+		if err := m.validateAttachments(files); err != nil {
 			cmd = util.ReportError(err)
 		} else {
 			m.attachments.SetList(files)
@@ -272,14 +274,14 @@ func readImageAttachment(path string) (message.Attachment, util.InfoMsg) {
 	if err != nil {
 		return message.Attachment{}, util.NewErrorMsg(err)
 	}
-	return nonRecordingAttachment(path, content)
+	return textOrImageAttachment(path, content)
 }
 
-func nonRecordingAttachment(path string, content []byte) (message.Attachment, util.InfoMsg) {
+func textOrImageAttachment(path string, content []byte) (message.Attachment, util.InfoMsg) {
 	mime := mimeOf(content)
-	// NOTE: Only the bounded recording loader may admit audio or video files.
-	if message.IsRecordingMIME(mime) {
-		return message.Attachment{}, util.NewWarnMsg(fmt.Sprintf("%q looks like a recording. Choose a file with a matching recording extension.", filepath.Base(path)))
+	// NOTE: Files with a mismatched extension must not bypass size limits.
+	if message.IsPDFOrRecordingMIME(mime) {
+		return message.Attachment{}, util.NewWarnMsg(fmt.Sprintf("%q contains %s data. Choose a file with a matching extension.", filepath.Base(path), mime))
 	}
 	return message.Attachment{
 		FilePath: path,

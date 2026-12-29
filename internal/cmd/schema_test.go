@@ -205,7 +205,7 @@ func TestSchemaRecordingOptions(t *testing.T) {
 	require.Equal(t, "boolean", choices[0].Type)
 	require.Equal(t, "array", choices[1].Type)
 	require.True(t, choices[1].UniqueItems)
-	require.ElementsMatch(t, []any{"image", "video", "audio"}, choices[1].Items.Enum)
+	require.ElementsMatch(t, []any{"image", "video", "audio", "pdf"}, choices[1].Items.Enum)
 	for _, key := range []string{"supports_audio", "supports_video"} {
 		_, ok := model.Properties.Get(key)
 		require.False(t, ok, key)

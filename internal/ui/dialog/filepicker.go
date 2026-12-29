@@ -213,7 +213,7 @@ func (f *FilePicker) HandleMsg(msg tea.Msg) Action {
 		if slices.Contains(f.fp.AllowedTypes, ext) {
 			return ActionFilePickerSelected{Path: path}
 		}
-		if message.IsRecordingPath(path) {
+		if message.IsPDFOrRecordingPath(path) {
 			return ActionFilePickerDisabled{Path: path}
 		}
 	}

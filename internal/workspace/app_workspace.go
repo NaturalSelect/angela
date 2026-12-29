@@ -381,15 +381,15 @@ func (w *AppWorkspace) AgentActive(ctx context.Context, sessionID string) (Activ
 		return ActiveAgent{}, err
 	}
 	return ActiveAgent{
-		AgentID:          active.Agent.ID,
-		AgentName:        active.Agent.Name,
-		ModelCfg:         model.ModelCfg,
-		CatwalkCfg:       model.CatwalkCfg,
-		RecordingFormats: model.RecordingFormats,
-		Think:            model.Think,
-		Variants:         model.Variants,
-		SessionModel:     active.SessionModel,
-		AgentPicks:       active.AgentPicks,
+		AgentID:           active.Agent.ID,
+		AgentName:         active.Agent.Name,
+		ModelCfg:          model.ModelCfg,
+		CatwalkCfg:        model.CatwalkCfg,
+		AttachmentFormats: model.AttachmentFormats,
+		Think:             model.Think,
+		Variants:          model.Variants,
+		SessionModel:      active.SessionModel,
+		AgentPicks:        active.AgentPicks,
 	}, nil
 }
 

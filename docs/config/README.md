@@ -304,7 +304,7 @@ below), so it needs no `models` list and no `base_url`, model discovery skips
 it, and it cannot be used as a chat model. To satisfy
 [`schema.json`](../../schema.json), each model needs `id`, `name`,
 `context_window`, `max_tokens` and `can_reason`.
-[`supports_attachments`](#recording-inputs) is optional. The schema rejects
+[`supports_attachments`](#attachment-inputs) is optional. The schema rejects
 unknown keys on providers and models. Angela ignores unrecognized keys at
 load time, so a misspelled key such as `disabled` for `disable` has no effect.
 
@@ -476,16 +476,18 @@ Angela's window for usage reporting and automatic compaction. It does not
 change the provider's limit or the output cap `max_tokens`. Omit the field
 to inherit the window. Zero marks it as unknown and skips automatic compaction.
 
-### Recording inputs
+### Attachment inputs
 
 Set `supports_attachments` on a model to choose exactly which files it accepts.
 Omit the field to keep the catalog or discovered image capability and the
-recording defaults below. An explicit value replaces those defaults.
+PDF and recording defaults below. An explicit value replaces those defaults.
 
 | `supports_attachments` | Enabled inputs |
 | --- | --- |
 | `false` or `[]` | No attachments |
 | `true` or `["image"]` | Images only, even on Gemini |
+| `["pdf"]` | PDF documents only |
+| `["image", "pdf"]` | Images and PDFs |
 | `["audio"]` | Audio only |
 | `["image", "video"]` | Images and video |
 | `["image", "video", "audio"]` | Images, video and audio |
@@ -510,6 +512,18 @@ the actual model, limits and pricing:
 }
 ```
 
+PDF input defaults on for the Gemini models listed below on Google, for
+image-capable `claude-` models on Anthropic, and for image-capable `gpt-4o`,
+`gpt-4.1` and `gpt-5` families on OpenAI. For other models, include `"pdf"`
+in the list if the endpoint supports it. The OpenAI-compatible, Azure,
+OpenRouter, Vercel and Bedrock adapters can also send PDFs.
+
+Attach a local PDF with **Ctrl+F**, paste its path, select it with `#`, or
+run `angela run --attach report.pdf "Summarize the tables"`. The Read tool
+can also open PDFs. Angela checks the file header and sends the original
+file, not extracted text or selected pages. The limit is **5 MiB per PDF**,
+separate from `options.max_recording_bytes` and `tools.read.max_image_size`.
+
 Audio and video default on for `gemini-2.5-flash`, `gemini-2.5-pro`,
 `gemini-3-flash-preview`, `gemini-3-pro-preview`, `gemini-3.1-pro-preview`,
 `gemini-3.1-pro-preview-customtools`, `gemini-3.5-flash` and `gemini-3.6-flash`
@@ -525,16 +539,16 @@ format the adapter cannot send.
 | Others, including Claude on Vertex | None | None |
 
 For example, a Gemini alias behind OpenRouter cannot receive MP4 video.
-Angela rejects an incompatible new recording before saving the prompt.
+Angela rejects an incompatible PDF or recording before saving the prompt.
 Remove it from the draft or switch models. With `angela run`, change
 `--model` or remove the offending `--attach`. Angela does not transcode
 files or retry without them if the endpoint rejects a codec or payload.
 
 Angela stores the original files in session history. When you switch to an
-incompatible model, it sees a placeholder such as `[recording omitted: demo.mp4]`.
+incompatible model, it sees a placeholder such as `[PDF omitted: report.pdf]`.
 Switching to a compatible model sends the bytes again while the message is in
 active context, even if the new model uses another provider. Session exports
-and debug HTTP logs can contain the recordings. Text masking does not redact
+and debug HTTP logs can contain the files. Text masking does not redact
 binary media.
 
 ### Timeouts and retries
@@ -1103,7 +1117,7 @@ A rule's `mode` chooses how `pattern` is compared:
 raw audio and video bytes in each new prompt, not historical replay. The
 default is 12 MiB, about 16 MiB after base64 encoding. The separate 5 MiB
 image limit is unchanged. Larger values increase memory, session storage and
-request sizes. See [Recording inputs](#recording-inputs) for model support.
+request sizes. See [Attachment inputs](#attachment-inputs) for model support.
 
 `options.max_parallel_tool_calls` limits how many tool calls an agent can run
 at once from one model response. Set it to `1` to run calls one at a time.

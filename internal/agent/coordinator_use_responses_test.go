@@ -141,7 +141,7 @@ func TestModelUseResponsesOverridesProvider(t *testing.T) {
 			_, isResponses := raw.(*openai.ResponsesProviderOptions)
 			require.Equal(t, tc.wantResponses, isResponses)
 			model.CatwalkCfg.Attachments = config.AttachmentTypes{"audio"}
-			formats := RecordingFormatsFor(openai.Name, providerCfg, model.CatwalkCfg)
+			formats := AttachmentFormatsFor(openai.Name, providerCfg, model.CatwalkCfg)
 			require.Equal(t, tc.wantResponses, formats.wireMIME("audio/mp4") != "")
 		})
 	}

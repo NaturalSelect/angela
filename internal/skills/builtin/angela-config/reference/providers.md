@@ -81,7 +81,7 @@ migrated; see `reference/discovery.md` for cleanup and sign-in.
 | `context_window`, `max_tokens`            | int    | Required                                    |
 | `cost`                                            | string or object | Optional. `"auto"` (default), `"free"` or a price table in USD per million tokens. |
 | `can_reason`                                      | bool   | Required                                    |
-| `supports_attachments`                            | bool or array | Optional. `true` enables images only, `false` disables attachments. A list enables exactly the named types: `image`, `video`, `audio`. |
+| `supports_attachments`                            | bool or array | Optional. `true` enables images only, `false` disables attachments. A list enables exactly the named types: `image`, `video`, `audio`, `pdf`. |
 | `reasoning_levels`                                | array  | Effort levels the model accepts |
 | `reasoning_effort`                        | string | Default effort for this model. Only sent when `can_reason` is true and the value is in `reasoning_levels`; otherwise the first level is sent, and nothing is sent if `reasoning_levels` is empty |
 | `options`                                         | object | `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `provider_options` |
@@ -109,7 +109,12 @@ all defaults. Use `["image", "video"]` for images and video, `["audio"]` for
 audio only, or `["image", "video", "audio"]` for all three. Do not repeat a
 type. Keep the full model entry because matching IDs replace other metadata.
 
-Google supports WAV, MP3, M4A, MP4 and WebM. OpenAI, OpenAI-compatible and
+PDFs default on for known Gemini chat IDs on Google, image-capable Claude
+models on Anthropic and image-capable GPT-4o, GPT-4.1 and GPT-5 models on
+OpenAI. For other compatible models, include `"pdf"` explicitly, for example
+`["image", "pdf"]`. PDFs go to the model whole, up to 5 MiB each.
+
+For recordings, Google supports WAV, MP3, M4A, MP4 and WebM. OpenAI, OpenAI-compatible and
 Azure support WAV and MP3, plus M4A on Responses. OpenRouter and Vercel
 support WAV and MP3 only. No other adapter accepts recordings. The list
 cannot enable an unsupported format, even for a Gemini alias. Check the

@@ -201,6 +201,49 @@ func TestTodosTool_JustCompletedTransition(t *testing.T) {
 	require.Equal(t, 1, meta.Total)
 }
 
+func TestTodosTool_DuplicateDescriptions(t *testing.T) {
+	t.Parallel()
+
+	env := newReportEnv(t)
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, env.newSession(t, "test"))
+	tool := NewTodosTool(env.sessions, nil)
+	update := func(items ...TodoItem) TodosResponseMetadata {
+		t.Helper()
+		input, err := json.Marshal(TodosParams{Todos: items})
+		require.NoError(t, err)
+		resp, err := tool.Run(ctx, fantasy.ToolCall{Input: string(input)})
+		require.NoError(t, err)
+		require.False(t, resp.IsError, resp.Content)
+		var meta TodosResponseMetadata
+		require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+		return meta
+	}
+
+	api := TodoItem{Content: "Test", ActiveForm: "Testing API", Status: "in_progress"}
+	ui := TodoItem{Content: "Test", ActiveForm: "Testing UI", Status: "pending"}
+	first := update(api, ui)
+	require.Equal(t, api.ActiveForm, first.JustStarted)
+	require.Empty(t, first.JustCompleted)
+
+	unchanged := update(api, ui)
+	require.Empty(t, unchanged.JustStarted)
+	require.Empty(t, unchanged.JustCompleted)
+	reordered := update(ui, api)
+	require.Empty(t, reordered.JustStarted)
+	require.Empty(t, reordered.JustCompleted)
+
+	api.Status = "completed"
+	ui.Status = "in_progress"
+	next := update(ui, api)
+	require.Equal(t, ui.ActiveForm, next.JustStarted)
+	require.Equal(t, []string{"Test"}, next.JustCompleted)
+
+	ui.Status = "completed"
+	done := update(ui, api)
+	require.Equal(t, []string{"Test"}, done.JustCompleted)
+	require.Equal(t, 2, done.Completed)
+}
+
 // TestTodosTool_JustStartedOnlyOnTransition pins that a todo already
 // in_progress before the call is not reported as JustStarted again on
 // a call that merely restates it, so the UI does not replay the

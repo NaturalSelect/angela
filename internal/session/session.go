@@ -52,6 +52,12 @@ type Todo struct {
 	Translation TodoTranslation `json:"translation,omitzero"`
 }
 
+type TodoKey struct{ content, activeForm string }
+
+func (t Todo) Key() TodoKey {
+	return TodoKey{t.Content, t.ActiveForm}
+}
+
 type TodoTranslation struct {
 	Content               string `json:"content"`
 	ActiveForm            string `json:"active_form,omitempty"`

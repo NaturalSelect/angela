@@ -52,9 +52,9 @@ func NewTodosTool(
 			}
 
 			isNew := len(currentSession.Todos) == 0
-			previousStatus := make(map[string]session.TodoStatus, len(currentSession.Todos))
+			previousStatus := make(map[session.TodoKey]session.TodoStatus, len(currentSession.Todos))
 			for _, todo := range currentSession.Todos {
-				previousStatus[todo.Content] = todo.Status
+				previousStatus[todo.Key()] = todo.Status
 			}
 
 			for _, item := range params.Todos {
@@ -77,8 +77,8 @@ func NewTodosTool(
 					ActiveForm: item.ActiveForm,
 				}
 
-				newStatus := session.TodoStatus(item.Status)
-				oldStatus, existed := previousStatus[item.Content]
+				newStatus := todos[i].Status
+				oldStatus, existed := previousStatus[todos[i].Key()]
 
 				if newStatus == session.TodoStatusCompleted {
 					completedCount++

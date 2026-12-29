@@ -133,6 +133,32 @@ func TestTranslationTodosDuplicateDescriptions(t *testing.T) {
 	require.Equal(t, "测试接口", completed.Todos[1].DisplayText(true))
 }
 
+func TestTranslationTodosActiveFormOnly(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	var calls atomic.Int32
+	run := todoTranslationRunner(t, c, id, func(last string) []string {
+		assert.Contains(t, last, `["Testing"]`)
+		if calls.Add(1) == 1 {
+			return []string{}
+		}
+		return []string{"正在测试"}
+	})
+	input := `{"todos":[{"content":"","active_form":"Testing","status":"pending"}]}`
+	failed := run(input)
+	require.Empty(t, failed.Todos[0].Translation)
+
+	retried := run(input)
+	require.Equal(t, session.TodoTranslation{
+		ActiveForm:            "正在测试",
+		WorkingLanguage:       "English",
+		CommunicationLanguage: "Chinese",
+	}, retried.Todos[0].Translation)
+	started := run(strings.Replace(input, "pending", "in_progress", 1))
+	require.Equal(t, "正在测试", started.Todos[0].DisplayText(true))
+	require.EqualValues(t, 2, calls.Load())
+}
+
 func TestTranslationTodosDisabledUpdate(t *testing.T) {
 	t.Parallel()
 	c, id := translationCoordinator(t)

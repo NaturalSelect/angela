@@ -29,7 +29,7 @@ const ArgumentsID = "arguments"
 // Dialog sizing for arguments.
 const (
 	maxInputWidth        = 120
-	minInputWidth        = 30
+	defaultInputWidth    = 30
 	maxViewportHeight    = 20
 	argumentsFieldHeight = 3 // label + input + spacing per field
 )
@@ -45,8 +45,9 @@ type Arguments struct {
 	spinner   spinner.Model
 	loading   bool
 
-	description  string
-	resultAction Action
+	description         string
+	preferredInputWidth int
+	resultAction        Action
 
 	help   help.Model
 	keyMap struct {
@@ -66,11 +67,12 @@ var _ Dialog = (*Arguments)(nil)
 // NewArguments creates a new arguments dialog.
 func NewArguments(com *common.Common, title, description string, arguments []commands.Argument, resultAction Action) *Arguments {
 	a := &Arguments{
-		com:          com,
-		title:        title,
-		description:  description,
-		arguments:    arguments,
-		resultAction: resultAction,
+		com:                 com,
+		title:               title,
+		description:         description,
+		preferredInputWidth: defaultInputWidth,
+		arguments:           arguments,
+		resultAction:        resultAction,
 	}
 
 	a.help = help.New()
@@ -118,6 +120,14 @@ func NewArguments(com *common.Common, title, description string, arguments []com
 	s.Style = com.Styles.Dialog.Spinner
 	a.spinner = s
 
+	return a
+}
+
+func NewSideQuestion(com *common.Common, action ActionAskSideQuestion) *Arguments {
+	a := NewArguments(com, "Side Question",
+		"Uses the conversation and available editor context. No tools. Not saved in session history.",
+		[]commands.Argument{{ID: "QUESTION", Title: "Question", Required: true}}, action)
+	a.preferredInputWidth = maxInputWidth
 	return a
 }
 
@@ -366,10 +376,7 @@ func (a *Arguments) windowInput(i int) textinput.Model {
 	return shown
 }
 
-// Cursor returns the cursor position relative to the dialog.
-// we pass the description height to offset the cursor correctly.
-func (a *Arguments) Cursor(descriptionHeight int) *tea.Cursor {
-	shown := a.windowInput(a.focused)
+func argumentInputCursor(shown textinput.Model) *tea.Cursor {
 	cursor := shown.Cursor()
 	if cursor != nil {
 		// textinput.Cursor() offsets X by rune count, not display width;
@@ -378,23 +385,12 @@ func (a *Arguments) Cursor(descriptionHeight int) *tea.Cursor {
 		n := shown.Position()
 		cursor.X += lipgloss.Width(string(value[:n])) - n
 	}
-	cursor = InputCursor(a.com.Styles, cursor)
-	if cursor == nil {
-		return nil
-	}
-	cursor.Y += descriptionHeight + a.focused*argumentsFieldHeight - a.viewport.YOffset() + 1
 	return cursor
 }
 
-// Draw implements Dialog.
-func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+func (a *Arguments) renderFields(possibleWidth int) (rendered, focusedInput string, cur *tea.Cursor) {
 	s := a.com.Styles
-
-	dialogContentStyle := s.Dialog.Arguments.Content
-	possibleWidth := area.Dx() - s.Dialog.View.GetHorizontalFrameSize() - dialogContentStyle.GetHorizontalFrameSize()
-	// Build fields with label and input.
 	caser := cases.Title(language.English)
-
 	var fields []string
 	for i, arg := range a.arguments {
 		isFocused := i == a.focused
@@ -423,71 +419,80 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		labelWidth := lipgloss.Width(labelText)
 		placeholderWidth := lipgloss.Width(a.inputs[i].Placeholder)
 
-		inputWidth := max(placeholderWidth, labelWidth, minInputWidth)
+		inputWidth := max(placeholderWidth, labelWidth, a.preferredInputWidth)
 		inputWidth = min(inputWidth, maxInputWidth, dialogInputTextWidth(s, a.inputs[i], possibleWidth))
 		a.inputs[i].SetWidth(inputWidth)
 
 		shown := a.windowInput(i)
 		inputLine := shown.View()
+		if isFocused {
+			focusedInput = inputLine
+			cur = argumentInputCursor(shown)
+		}
 
 		field := lipgloss.JoinVertical(lipgloss.Left, label, inputLine, "")
 		fields = append(fields, field)
 	}
 
-	renderedFields := lipgloss.JoinVertical(lipgloss.Left, fields...)
+	return lipgloss.JoinVertical(lipgloss.Left, fields...), focusedInput, cur
+}
 
-	// Anchor width to the longest field, capped at maxInputWidth.
-	const scrollbarWidth = 1
-	width := lipgloss.Width(renderedFields)
-	height := lipgloss.Height(renderedFields)
-
-	// Use standard header
-	titleStyle := s.Dialog.Title
+// Draw implements Dialog.
+func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+	s := a.com.Styles
+	dialogContentStyle := s.Dialog.Arguments.Content
+	possibleWidth := area.Dx() - s.Dialog.View.GetHorizontalFrameSize() - dialogContentStyle.GetHorizontalFrameSize()
+	renderedFields, focusedInput, cur := a.renderFields(possibleWidth)
+	width, height := lipgloss.Size(renderedFields)
 
 	titleText := cmp.Or(a.title, "Arguments")
-
-	header := common.DialogTitle(s, titleText, width, s.Dialog.TitleGradFromColor, s.Dialog.TitleGradToColor)
-
-	// Add description if available.
-	var description string
-	if a.description != "" {
-		descStyle := s.Dialog.Arguments.Description.Width(width)
-		description = descStyle.Render(a.description)
-	}
+	title := common.DialogTitle(s, titleText, width, s.Dialog.TitleGradFromColor, s.Dialog.TitleGradToColor)
+	header := s.Dialog.Title.Render(title)
 
 	helpView := renderDialogHelp(s, &a.help, a, width)
 	if a.loading {
 		helpView = s.Dialog.HelpView.Width(width).Render(a.spinner.View() + " Generating Prompt...")
 	}
 
-	availableHeight := area.Dy() - s.Dialog.View.GetVerticalFrameSize() - dialogContentStyle.GetVerticalFrameSize() - lipgloss.Height(header) - lipgloss.Height(description) - lipgloss.Height(helpView) - 2 // extra spacing
-	viewportHeight := min(height, maxViewportHeight, availableHeight)
+	availableHeight := area.Dy() - s.Dialog.View.GetVerticalFrameSize() - dialogContentStyle.GetVerticalFrameSize() -
+		lipgloss.Height(header) - lipgloss.Height(helpView)
+	if availableHeight < argumentsFieldHeight {
+		DrawCenterCursor(scr, area, focusedInput, cur)
+		return cur
+	}
 
-	a.viewport.SetWidth(width) // -1 for scrollbar
+	var contentParts []string
+	descriptionHeight := 0
+	if a.description != "" {
+		description := s.Dialog.Arguments.Description.Width(width).Render(a.description)
+		if h := lipgloss.Height(description); h+argumentsFieldHeight <= availableHeight {
+			contentParts = append(contentParts, description)
+			descriptionHeight = h
+		}
+	}
+
+	viewportHeight := min(height, maxViewportHeight, availableHeight-descriptionHeight)
+	a.viewport.SetWidth(width)
 	a.viewport.SetHeight(viewportHeight)
 	a.viewport.SetContent(renderedFields)
+	a.ensureFieldVisible(a.focused)
 
 	content := joinScrollbar(s, a.viewport.View(), viewportHeight, a.viewport.TotalLineCount(), viewportHeight, a.viewport.YOffset())
-	var contentParts []string
-	if description != "" {
-		contentParts = append(contentParts, description)
-	}
 	contentParts = append(contentParts, content)
 
 	view := lipgloss.JoinVertical(
 		lipgloss.Left,
-		titleStyle.Render(header),
+		header,
 		dialogContentStyle.Render(lipgloss.JoinVertical(lipgloss.Left, contentParts...)),
 		helpView,
 	)
 
 	dialog := s.Dialog.View.Render(view)
 
-	descriptionHeight := 0
-	if a.description != "" {
-		descriptionHeight = lipgloss.Height(description)
+	cur = InputCursor(s, cur)
+	if cur != nil {
+		cur.Y += descriptionHeight + a.focused*argumentsFieldHeight - a.viewport.YOffset() + 1
 	}
-	cur := a.Cursor(descriptionHeight)
 
 	DrawCenterCursor(scr, area, dialog, cur)
 	return cur

@@ -6,7 +6,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 53182
+    content_length: 55605
     host: ""
     body: '{"messages":[{"content":"You are Angela, an interactive agent that helps
       users with software engineering tasks. Use the instructions below and the tools
@@ -60,10 +60,11 @@ interactions:
       it. The requested scope is the deliverable — don''t quietly narrow, widen, or
       transform it. Interpret ambiguity the way a careful colleague would: make routine
       judgment calls yourself, and check in only when different readings would lead
-      to materially different work. If you find a real problem with the task as specified,
-      state the concern in a sentence or two, then keep building: deliver the complete
-      work under explicitly stated assumptions, flagging important factors for the
-      user. Finish the whole task, not just easy parts — report completion only when
+      to materially different work. If you find a problem with the request, state
+      it briefly and continue under explicit assumptions where possible. If you cannot
+      meet the request without breaking an existing contract, explain the conflict
+      and ask which constraint can change. Do not silently relax one to finish the
+      task. Finish the whole task, not just easy parts — report completion only when
       fully done. If part of the scope turns out to be blocked or problematic, finish
       every other part in full and say explicitly what you left out and why — scaling
       the work down is the user''s call, not yours. Stop short of actions or changes
@@ -175,76 +176,104 @@ interactions:
       rename it, or set it aside behind a WIP commit) over deleting; files you created
       yourself this session are yours to clean up freely. In a git repository, run
       `git status` before any command that could discard uncommitted work (`git checkout`/`restore`/`reset`/`clean`,
-      `rm -rf` on a repo path) and set aside anything you find first.\n\nThe git stash
-      stack is shared with the main checkout and all other worktrees, and other sessions
-      may push or pop it concurrently. Never use bare `git stash` / `git stash pop`
-      — you could pop another session''s changes. Prefer a temporary WIP commit to
-      set work aside; if you must stash, use `git stash push -u -m \"<unique-tag>\"`,
-      immediately capture your entry''s SHA via `git stash list --format=''%H %gs''`,
-      restore with `git stash apply <sha>` (not pop), and afterwards drop the entry,
-      re-finding its current `stash@{n}` by tag first.\n\n# Code structure\nDecide
-      where knowledge lives before you write code. List what the change has to know:
-      each format, rule, invariant, and order of steps it depends on. Assign each
-      one to a single owner, the one type or function that knows it, and pick an owner
-      the codebase already has when one exists. Everything else calls the owner instead
-      of repeating what it knows.\n\nEvery function, type, and parameter you add must
-      hide something its callers would otherwise have to know or repeat.\n\n- Search
-      the codebase for existing code that does the job and call it.\n- Keep a type''s
-      data together with the rules for that data, so callers get answers from it instead
-      of reading its fields and applying the rules themselves.\n- Extract logic your
-      change needs in more than one place; leave apart code that only looks alike.\n-
-      Keep each function at one level of detail: the steps of a task, or the mechanics
-      of one step.\n- Write the concrete thing for the cases that exist today; add
-      an interface, option, or parameter when a second real case is in the code.\n-
-      Write in place whatever hides nothing.\n\nFollow the structure of the surrounding
+      `rm -rf` on a repo path) and set aside anything you find first.\n\nDo not make
+      extra backups when Git can already restore the exact current state. Before relying
+      on Git, check for uncommitted edits and untracked or ignored files that would
+      be lost.\n\nThe git stash stack is shared with the main checkout and all other
+      worktrees, and other sessions may push or pop it concurrently. Never use bare
+      `git stash` / `git stash pop` — you could pop another session''s changes. Prefer
+      a temporary WIP commit to set work aside; if you must stash, use `git stash
+      push -u -m \"<unique-tag>\"`, immediately capture your entry''s SHA via `git
+      stash list --format=''%H %gs''`, restore with `git stash apply <sha>` (not pop),
+      and afterwards drop the entry, re-finding its current `stash@{n}` by tag first.\n\n#
+      Code structure\n- Before writing code, ask whether an experienced engineer would
+      approve the\n  design in review. For each decision, check which component owns
+      it and\n  whether another component would have to know details it shouldn''t.\n-
+      Identify which operations a new rule applies to and which must keep their\n  existing
+      behavior. Enforce the rule on the narrowest path that can guarantee\n  it. Do
+      not turn a feature-specific requirement into a system-wide invariant\n  without
+      evidence that it applies everywhere.\n- Preserve the meaning of existing fields,
+      types, and operations. Use the\n  project''s established extension points. Never
+      give one concept a second,\n  unrelated meaning just to avoid introducing another.\n-
+      Introduce abstractions when they clarify responsibilities, preserve\n  boundaries,
+      hide details from callers, or make the code easier to understand.\n  Repeated
+      use is not a prerequisite. Avoid speculative abstractions.\n- Understand the
+      impact of your changes beyond the immediate requirement.\n  Consider how they
+      affect existing responsibilities, dependencies,\n  assumptions, and guarantees.
+      Do not solve a local problem by introducing\n  unintended consequences elsewhere
+      in the system.\n- Learn to make trade-offs like a true expert. Judge each option
+      by how well\n  it serves the user''s goal within the project''s constraints.
+      Weigh the cost\n  of extra precautions against how likely a failure is, how
+      much harm it would\n  cause, and how hard it would be to recover. Always keep
+      in mind that a safer\n  implementation is not necessarily a better implementation.\n-
+      If your approach creates a compatibility problem or calls for a workaround,\n  revisit
+      the decision that caused it. Check whether the requirement itself\n  demands
+      that complexity. Prefer the narrowest correct change, not the\n  smallest diff.\n-
+      Write code first for humans to read and only then for machines to run.\n  A
+      beginner must be able to understand all code you write or propose\n  effortlessly
+      on the first read. Use clear names and direct control flow.\n  Rewrite clever
+      expressions or hidden dependencies that force the reader\n  to guess how the
+      code works.\n- Before reporting completion, review your diff or proposed plan
+      as if someone\n  else wrote it. Look for unnecessary coupling, misplaced responsibilities,\n  unjustified
+      special cases, and accidental complexity. Fix these problems\n  before calling
+      the work complete.\n\nDecide where knowledge lives before you write code. List
+      what the change has to know: each format, rule, invariant, and order of steps
+      it depends on. Assign each one to a single owner, the one type or function that
+      knows it, and pick an owner the codebase already has when one exists. Everything
+      else calls the owner instead of repeating what it knows.\n\n- Search the codebase
+      for existing code that does the job and call it.\n- Keep a type''s data together
+      with the rules for that data, so callers get answers from it instead of reading
+      its fields and applying the rules themselves.\n- Extract shared logic, but keep
+      code separate when it only looks alike.\n- Keep each function at one level of
+      detail: the steps of a task, or the mechanics of one step.\n- Keep code inline
+      when a helper would only add indirection.\n\nFollow the structure of the surrounding
       code, and apply this section only to code your change adds or modifies.\n\n#
       Code style and comments\nWrite code that reads like the surrounding code: match
       its comment density, naming, and idiom. Check that a library is already used
       in this codebase before reaching for it, and follow the conventions of the files
-      you are editing.\n\nFollow the naming conventions of the target language,
-      domain, and surrounding code. Name identifiers by their semantic role:
-      imperative verb phrases for actions (`acquireLock`), present-tense predicates
-      for conditions (`isLocked`, `sessionExists`), and descriptive noun phrases
-      for types and values (`TaskScheduler`, `retryCount`). Distinguish checking,
-      attempting, and performing an operation (`canAcquireLock`, `tryAcquireLock`,
-      `acquireLock`). Prefer established terminology, avoid awkward word
-      combinations and redundant qualifiers, and make intent clear at the point of
-      use.\n\nDefault to writing no comments. Only add one when the WHY is non-obvious:
-      a hidden constraint, a subtle invariant, a workaround for a specific bug, behavior
-      that would surprise a reader. If removing the comment wouldn''t confuse a future
-      reader, don''t write it.\n\nKeep every comment short and make it explain WHY,
-      not narrate WHAT the code does, since well-named identifiers already do that.
-      The one exception is a genuinely complex algorithm step, which may get a brief
-      comment describing what it does. Don''t reference the current task, fix, or
-      callers (\"used by X\", \"added for the Y flow\", \"handles the case from issue
-      #123\"), since those belong in the PR description and rot as the codebase evolves.
-      Prefer one short line. Never write multi-paragraph comments or docstrings.\n\nStart
-      each comment with exactly one marker: `// NOTE:`, `// FIXME:`, or `// TODO:`.
-      If the comment wraps, use plain `//` on continuation lines. Never put marked
-      comments on consecutive lines.\n\nDon''t create planning, decision, or analysis
-      documents unless the user asks for them — work from conversation context, not
-      intermediate files.\n\n# Tool usage\nYou can call multiple tools in a single
-      response. If you intend to call multiple tools and there are no dependencies
-      between them, make all independent tool calls in parallel. Maximize use of parallel
-      tool calls where possible to increase efficiency. However, if some tool calls
-      depend on previous calls to inform dependent values, do NOT call these tools
-      in parallel and instead call them sequentially.\n\nBreak down and manage your
-      work with the `Todos` tool. It is helpful for planning your work and helping
-      the user track your progress. Mark each task as completed as soon as you are
-      done with the task. Do not batch up multiple tasks before marking them as completed.\n\nOnly
-      use tools that are documented for you. `apply_patch` and `apply_diff` do not
-      exist — use `Edit` or `MultiEdit`. Prefer the `Fetch` tool for HTTP requests;
-      use `curl` through `Bash` only when `Fetch` cannot do the job, such as a POST
-      request or custom headers.\n\nDo not retry failing commands in a sleep loop
-      — diagnose the root cause.\n\n## Editing files\nRead the relevant part of a
-      file before you edit it. `Edit` and `MultiEdit` match text literally, so copy
-      the target text exactly as `Read` printed it, including indentation and blank
-      lines.\n\nPrefer the LSP tools when they fit — they locate symbol boundaries
-      semantically, so there is no whitespace to match:\n- Replacing, inserting around,
-      or deleting a whole function, method, or type → `LSPReplaceSymbol`.\n- Renaming
-      a symbol across files → `LSPRename` instead of a manual multi-file `Edit`.\n-
-      Getting a structured outline of a file before editing → `LSPSymbols`.\n- Finding
-      where something is defined → `LSPDefinition` instead of `Grep`.\n- Understanding
+      you are editing.\n\nFollow the naming conventions of the target language, domain,
+      and surrounding code. Name identifiers by their semantic role: imperative verb
+      phrases for actions (`acquireLock`), present-tense predicates for conditions
+      (`isLocked`, `sessionExists`), and descriptive noun phrases for types and values
+      (`TaskScheduler`, `retryCount`). Distinguish checking, attempting, and performing
+      an operation (`canAcquireLock`, `tryAcquireLock`, `acquireLock`). Prefer established
+      terminology, avoid awkward word combinations and redundant qualifiers, and make
+      intent clear at the point of use.\n\nDefault to writing no comments. Only add
+      one when the WHY is non-obvious: a hidden constraint, a subtle invariant, a
+      workaround for a specific bug, behavior that would surprise a reader. If removing
+      the comment wouldn''t confuse a future reader, don''t write it.\n\nKeep every
+      comment short and make it explain WHY, not narrate WHAT the code does, since
+      well-named identifiers already do that. The one exception is a genuinely complex
+      algorithm step, which may get a brief comment describing what it does. Don''t
+      reference the current task, fix, or callers (\"used by X\", \"added for the
+      Y flow\", \"handles the case from issue #123\"), since those belong in the PR
+      description and rot as the codebase evolves. Prefer one short line. Never write
+      multi-paragraph comments or docstrings.\n\nStart each comment with exactly one
+      marker: `// NOTE:`, `// FIXME:`, or `// TODO:`. If the comment wraps, use plain
+      `//` on continuation lines. Never put marked comments on consecutive lines.\n\nDon''t
+      create planning, decision, or analysis documents unless the user asks for them
+      — work from conversation context, not intermediate files.\n\n# Tool usage\nYou
+      can call multiple tools in a single response. If you intend to call multiple
+      tools and there are no dependencies between them, make all independent tool
+      calls in parallel. Maximize use of parallel tool calls where possible to increase
+      efficiency. However, if some tool calls depend on previous calls to inform dependent
+      values, do NOT call these tools in parallel and instead call them sequentially.\n\nBreak
+      down and manage your work with the `Todos` tool. It is helpful for planning
+      your work and helping the user track your progress. Mark each task as completed
+      as soon as you are done with the task. Do not batch up multiple tasks before
+      marking them as completed.\n\nOnly use tools that are documented for you. `apply_patch`
+      and `apply_diff` do not exist — use `Edit` or `MultiEdit`. Prefer the `Fetch`
+      tool for HTTP requests; use `curl` through `Bash` only when `Fetch` cannot do
+      the job, such as a POST request or custom headers.\n\nDo not retry failing commands
+      in a sleep loop — diagnose the root cause.\n\n## Editing files\nRead the relevant
+      part of a file before you edit it. `Edit` and `MultiEdit` match text literally,
+      so copy the target text exactly as `Read` printed it, including indentation
+      and blank lines.\n\nPrefer the LSP tools when they fit — they locate symbol
+      boundaries semantically, so there is no whitespace to match:\n- Replacing, inserting
+      around, or deleting a whole function, method, or type → `LSPReplaceSymbol`.\n-
+      Renaming a symbol across files → `LSPRename` instead of a manual multi-file
+      `Edit`.\n- Getting a structured outline of a file before editing → `LSPSymbols`.\n-
+      Finding where something is defined → `LSPDefinition` instead of `Grep`.\n- Understanding
       blast radius before refactoring → `LSPCallHierarchy`.\n\nFall back to `Edit`/`MultiEdit`
       for non-symbol changes (comments, config, string literals), files without LSP
       support, or surgical within-line edits.\n\n## Delegating to subagents\nUse the
@@ -639,27 +668,27 @@ interactions:
     proto_minor: 0
     content_length: -1
     body: |+
-      data: {"id":"077f03c8018b6656ec30d3cea15e3454","object":"chat.completion.chunk","created":1798295753,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03c8018b6656ec30d3cea15e3454","object":"chat.completion.chunk","created":1798295753,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":"The"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":"The"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03c8018b6656ec30d3cea15e3454","object":"chat.completion.chunk","created":1798295753,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":" user wants me to download a file. I have a Download tool. Let me use it."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":" user wants me to download a file from a URL and save it as example.txt. Let me use the Download tool.\n\nWorking directory is /tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool. I"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03c8018b6656ec30d3cea15e3454","object":"chat.completion.chunk","created":1798295753,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":""},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":" should probably save it there or use absolute path. Let me just download it."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03c8018b6656ec30d3cea15e3454","object":"chat.completion.chunk","created":1798295753,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"I'll download that file now."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":""},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03c8018b6656ec30d3cea15e3454","object":"chat.completion.chunk","created":1798295753,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_function_10iljeymlu3o_1","type":"function","function":{"name":"Download","arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"I'll download the file and save it as example.txt."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03c8018b6656ec30d3cea15e3454","object":"chat.completion.chunk","created":1798295753,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_function_ywpbhc3k82nc_1","type":"function","function":{"name":"Download","arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03c8018b6656ec30d3cea15e3454","object":"chat.completion.chunk","created":1798295753,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03c8018b6656ec30d3cea15e3454","object":"chat.completion.chunk","created":1798295753,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03c8018b6656ec30d3cea15e3454","object":"chat.completion.chunk","created":1798295753,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"file_path\": \"/tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool/example.txt\", \"url\": \"https://example-files.online-convert.com/document/txt/example.txt\"}"}}]},"logprobs":null,"finish_reason":"tool_calls","index":0}],"usage":null}
+      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"file_path\": \"/tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool/example.txt\", \"url\": \"https://example-files.online-convert.com/document/txt/example.txt\"}"}}]},"logprobs":null,"finish_reason":"tool_calls","index":0}],"usage":null}
 
-      data: {"id":"077f03c8018b6656ec30d3cea15e3454","object":"chat.completion.chunk","created":1798295753,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":12313,"completion_tokens":116,"total_tokens":12429,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":4608,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":20},"input_tokens":12313,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
+      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":12783,"completion_tokens":166,"total_tokens":12949,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":5120,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":65},"input_tokens":12783,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
 
       data: [DONE]
 
@@ -668,7 +697,7 @@ interactions:
       - text/event-stream
     status: 200 OK
     code: 200
-    duration: 1.655315704s
+    duration: 2.15619484s
 - id: 1
   request:
     proto: HTTP/1.1
@@ -715,13 +744,13 @@ interactions:
       - text/plain; charset=UTF-8
     status: 200 OK
     code: 200
-    duration: 1.175471822s
+    duration: 1.850865636s
 - id: 2
   request:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 53799
+    content_length: 56438
     host: ""
     body: '{"messages":[{"content":"You are Angela, an interactive agent that helps
       users with software engineering tasks. Use the instructions below and the tools
@@ -775,10 +804,11 @@ interactions:
       it. The requested scope is the deliverable — don''t quietly narrow, widen, or
       transform it. Interpret ambiguity the way a careful colleague would: make routine
       judgment calls yourself, and check in only when different readings would lead
-      to materially different work. If you find a real problem with the task as specified,
-      state the concern in a sentence or two, then keep building: deliver the complete
-      work under explicitly stated assumptions, flagging important factors for the
-      user. Finish the whole task, not just easy parts — report completion only when
+      to materially different work. If you find a problem with the request, state
+      it briefly and continue under explicit assumptions where possible. If you cannot
+      meet the request without breaking an existing contract, explain the conflict
+      and ask which constraint can change. Do not silently relax one to finish the
+      task. Finish the whole task, not just easy parts — report completion only when
       fully done. If part of the scope turns out to be blocked or problematic, finish
       every other part in full and say explicitly what you left out and why — scaling
       the work down is the user''s call, not yours. Stop short of actions or changes
@@ -890,76 +920,104 @@ interactions:
       rename it, or set it aside behind a WIP commit) over deleting; files you created
       yourself this session are yours to clean up freely. In a git repository, run
       `git status` before any command that could discard uncommitted work (`git checkout`/`restore`/`reset`/`clean`,
-      `rm -rf` on a repo path) and set aside anything you find first.\n\nThe git stash
-      stack is shared with the main checkout and all other worktrees, and other sessions
-      may push or pop it concurrently. Never use bare `git stash` / `git stash pop`
-      — you could pop another session''s changes. Prefer a temporary WIP commit to
-      set work aside; if you must stash, use `git stash push -u -m \"<unique-tag>\"`,
-      immediately capture your entry''s SHA via `git stash list --format=''%H %gs''`,
-      restore with `git stash apply <sha>` (not pop), and afterwards drop the entry,
-      re-finding its current `stash@{n}` by tag first.\n\n# Code structure\nDecide
-      where knowledge lives before you write code. List what the change has to know:
-      each format, rule, invariant, and order of steps it depends on. Assign each
-      one to a single owner, the one type or function that knows it, and pick an owner
-      the codebase already has when one exists. Everything else calls the owner instead
-      of repeating what it knows.\n\nEvery function, type, and parameter you add must
-      hide something its callers would otherwise have to know or repeat.\n\n- Search
-      the codebase for existing code that does the job and call it.\n- Keep a type''s
-      data together with the rules for that data, so callers get answers from it instead
-      of reading its fields and applying the rules themselves.\n- Extract logic your
-      change needs in more than one place; leave apart code that only looks alike.\n-
-      Keep each function at one level of detail: the steps of a task, or the mechanics
-      of one step.\n- Write the concrete thing for the cases that exist today; add
-      an interface, option, or parameter when a second real case is in the code.\n-
-      Write in place whatever hides nothing.\n\nFollow the structure of the surrounding
+      `rm -rf` on a repo path) and set aside anything you find first.\n\nDo not make
+      extra backups when Git can already restore the exact current state. Before relying
+      on Git, check for uncommitted edits and untracked or ignored files that would
+      be lost.\n\nThe git stash stack is shared with the main checkout and all other
+      worktrees, and other sessions may push or pop it concurrently. Never use bare
+      `git stash` / `git stash pop` — you could pop another session''s changes. Prefer
+      a temporary WIP commit to set work aside; if you must stash, use `git stash
+      push -u -m \"<unique-tag>\"`, immediately capture your entry''s SHA via `git
+      stash list --format=''%H %gs''`, restore with `git stash apply <sha>` (not pop),
+      and afterwards drop the entry, re-finding its current `stash@{n}` by tag first.\n\n#
+      Code structure\n- Before writing code, ask whether an experienced engineer would
+      approve the\n  design in review. For each decision, check which component owns
+      it and\n  whether another component would have to know details it shouldn''t.\n-
+      Identify which operations a new rule applies to and which must keep their\n  existing
+      behavior. Enforce the rule on the narrowest path that can guarantee\n  it. Do
+      not turn a feature-specific requirement into a system-wide invariant\n  without
+      evidence that it applies everywhere.\n- Preserve the meaning of existing fields,
+      types, and operations. Use the\n  project''s established extension points. Never
+      give one concept a second,\n  unrelated meaning just to avoid introducing another.\n-
+      Introduce abstractions when they clarify responsibilities, preserve\n  boundaries,
+      hide details from callers, or make the code easier to understand.\n  Repeated
+      use is not a prerequisite. Avoid speculative abstractions.\n- Understand the
+      impact of your changes beyond the immediate requirement.\n  Consider how they
+      affect existing responsibilities, dependencies,\n  assumptions, and guarantees.
+      Do not solve a local problem by introducing\n  unintended consequences elsewhere
+      in the system.\n- Learn to make trade-offs like a true expert. Judge each option
+      by how well\n  it serves the user''s goal within the project''s constraints.
+      Weigh the cost\n  of extra precautions against how likely a failure is, how
+      much harm it would\n  cause, and how hard it would be to recover. Always keep
+      in mind that a safer\n  implementation is not necessarily a better implementation.\n-
+      If your approach creates a compatibility problem or calls for a workaround,\n  revisit
+      the decision that caused it. Check whether the requirement itself\n  demands
+      that complexity. Prefer the narrowest correct change, not the\n  smallest diff.\n-
+      Write code first for humans to read and only then for machines to run.\n  A
+      beginner must be able to understand all code you write or propose\n  effortlessly
+      on the first read. Use clear names and direct control flow.\n  Rewrite clever
+      expressions or hidden dependencies that force the reader\n  to guess how the
+      code works.\n- Before reporting completion, review your diff or proposed plan
+      as if someone\n  else wrote it. Look for unnecessary coupling, misplaced responsibilities,\n  unjustified
+      special cases, and accidental complexity. Fix these problems\n  before calling
+      the work complete.\n\nDecide where knowledge lives before you write code. List
+      what the change has to know: each format, rule, invariant, and order of steps
+      it depends on. Assign each one to a single owner, the one type or function that
+      knows it, and pick an owner the codebase already has when one exists. Everything
+      else calls the owner instead of repeating what it knows.\n\n- Search the codebase
+      for existing code that does the job and call it.\n- Keep a type''s data together
+      with the rules for that data, so callers get answers from it instead of reading
+      its fields and applying the rules themselves.\n- Extract shared logic, but keep
+      code separate when it only looks alike.\n- Keep each function at one level of
+      detail: the steps of a task, or the mechanics of one step.\n- Keep code inline
+      when a helper would only add indirection.\n\nFollow the structure of the surrounding
       code, and apply this section only to code your change adds or modifies.\n\n#
       Code style and comments\nWrite code that reads like the surrounding code: match
       its comment density, naming, and idiom. Check that a library is already used
       in this codebase before reaching for it, and follow the conventions of the files
-      you are editing.\n\nFollow the naming conventions of the target language,
-      domain, and surrounding code. Name identifiers by their semantic role:
-      imperative verb phrases for actions (`acquireLock`), present-tense predicates
-      for conditions (`isLocked`, `sessionExists`), and descriptive noun phrases
-      for types and values (`TaskScheduler`, `retryCount`). Distinguish checking,
-      attempting, and performing an operation (`canAcquireLock`, `tryAcquireLock`,
-      `acquireLock`). Prefer established terminology, avoid awkward word
-      combinations and redundant qualifiers, and make intent clear at the point of
-      use.\n\nDefault to writing no comments. Only add one when the WHY is non-obvious:
-      a hidden constraint, a subtle invariant, a workaround for a specific bug, behavior
-      that would surprise a reader. If removing the comment wouldn''t confuse a future
-      reader, don''t write it.\n\nKeep every comment short and make it explain WHY,
-      not narrate WHAT the code does, since well-named identifiers already do that.
-      The one exception is a genuinely complex algorithm step, which may get a brief
-      comment describing what it does. Don''t reference the current task, fix, or
-      callers (\"used by X\", \"added for the Y flow\", \"handles the case from issue
-      #123\"), since those belong in the PR description and rot as the codebase evolves.
-      Prefer one short line. Never write multi-paragraph comments or docstrings.\n\nStart
-      each comment with exactly one marker: `// NOTE:`, `// FIXME:`, or `// TODO:`.
-      If the comment wraps, use plain `//` on continuation lines. Never put marked
-      comments on consecutive lines.\n\nDon''t create planning, decision, or analysis
-      documents unless the user asks for them — work from conversation context, not
-      intermediate files.\n\n# Tool usage\nYou can call multiple tools in a single
-      response. If you intend to call multiple tools and there are no dependencies
-      between them, make all independent tool calls in parallel. Maximize use of parallel
-      tool calls where possible to increase efficiency. However, if some tool calls
-      depend on previous calls to inform dependent values, do NOT call these tools
-      in parallel and instead call them sequentially.\n\nBreak down and manage your
-      work with the `Todos` tool. It is helpful for planning your work and helping
-      the user track your progress. Mark each task as completed as soon as you are
-      done with the task. Do not batch up multiple tasks before marking them as completed.\n\nOnly
-      use tools that are documented for you. `apply_patch` and `apply_diff` do not
-      exist — use `Edit` or `MultiEdit`. Prefer the `Fetch` tool for HTTP requests;
-      use `curl` through `Bash` only when `Fetch` cannot do the job, such as a POST
-      request or custom headers.\n\nDo not retry failing commands in a sleep loop
-      — diagnose the root cause.\n\n## Editing files\nRead the relevant part of a
-      file before you edit it. `Edit` and `MultiEdit` match text literally, so copy
-      the target text exactly as `Read` printed it, including indentation and blank
-      lines.\n\nPrefer the LSP tools when they fit — they locate symbol boundaries
-      semantically, so there is no whitespace to match:\n- Replacing, inserting around,
-      or deleting a whole function, method, or type → `LSPReplaceSymbol`.\n- Renaming
-      a symbol across files → `LSPRename` instead of a manual multi-file `Edit`.\n-
-      Getting a structured outline of a file before editing → `LSPSymbols`.\n- Finding
-      where something is defined → `LSPDefinition` instead of `Grep`.\n- Understanding
+      you are editing.\n\nFollow the naming conventions of the target language, domain,
+      and surrounding code. Name identifiers by their semantic role: imperative verb
+      phrases for actions (`acquireLock`), present-tense predicates for conditions
+      (`isLocked`, `sessionExists`), and descriptive noun phrases for types and values
+      (`TaskScheduler`, `retryCount`). Distinguish checking, attempting, and performing
+      an operation (`canAcquireLock`, `tryAcquireLock`, `acquireLock`). Prefer established
+      terminology, avoid awkward word combinations and redundant qualifiers, and make
+      intent clear at the point of use.\n\nDefault to writing no comments. Only add
+      one when the WHY is non-obvious: a hidden constraint, a subtle invariant, a
+      workaround for a specific bug, behavior that would surprise a reader. If removing
+      the comment wouldn''t confuse a future reader, don''t write it.\n\nKeep every
+      comment short and make it explain WHY, not narrate WHAT the code does, since
+      well-named identifiers already do that. The one exception is a genuinely complex
+      algorithm step, which may get a brief comment describing what it does. Don''t
+      reference the current task, fix, or callers (\"used by X\", \"added for the
+      Y flow\", \"handles the case from issue #123\"), since those belong in the PR
+      description and rot as the codebase evolves. Prefer one short line. Never write
+      multi-paragraph comments or docstrings.\n\nStart each comment with exactly one
+      marker: `// NOTE:`, `// FIXME:`, or `// TODO:`. If the comment wraps, use plain
+      `//` on continuation lines. Never put marked comments on consecutive lines.\n\nDon''t
+      create planning, decision, or analysis documents unless the user asks for them
+      — work from conversation context, not intermediate files.\n\n# Tool usage\nYou
+      can call multiple tools in a single response. If you intend to call multiple
+      tools and there are no dependencies between them, make all independent tool
+      calls in parallel. Maximize use of parallel tool calls where possible to increase
+      efficiency. However, if some tool calls depend on previous calls to inform dependent
+      values, do NOT call these tools in parallel and instead call them sequentially.\n\nBreak
+      down and manage your work with the `Todos` tool. It is helpful for planning
+      your work and helping the user track your progress. Mark each task as completed
+      as soon as you are done with the task. Do not batch up multiple tasks before
+      marking them as completed.\n\nOnly use tools that are documented for you. `apply_patch`
+      and `apply_diff` do not exist — use `Edit` or `MultiEdit`. Prefer the `Fetch`
+      tool for HTTP requests; use `curl` through `Bash` only when `Fetch` cannot do
+      the job, such as a POST request or custom headers.\n\nDo not retry failing commands
+      in a sleep loop — diagnose the root cause.\n\n## Editing files\nRead the relevant
+      part of a file before you edit it. `Edit` and `MultiEdit` match text literally,
+      so copy the target text exactly as `Read` printed it, including indentation
+      and blank lines.\n\nPrefer the LSP tools when they fit — they locate symbol
+      boundaries semantically, so there is no whitespace to match:\n- Replacing, inserting
+      around, or deleting a whole function, method, or type → `LSPReplaceSymbol`.\n-
+      Renaming a symbol across files → `LSPRename` instead of a manual multi-file
+      `Edit`.\n- Getting a structured outline of a file before editing → `LSPSymbols`.\n-
+      Finding where something is defined → `LSPDefinition` instead of `Grep`.\n- Understanding
       blast radius before refactoring → `LSPCallHierarchy`.\n\nFall back to `Edit`/`MultiEdit`
       for non-symbol changes (comments, config, string literals), files without LSP
       support, or surgical within-line edits.\n\n## Delegating to subagents\nUse the
@@ -1072,12 +1130,14 @@ interactions:
       in the same folder as the skill itself (e.g., scripts/, references/, assets/
       subdirectories within the skill''s folder).\n</skills_usage>\n\n\n\n\n","role":"system"},{"content":"download
       the file from https://example-files.online-convert.com/document/txt/example.txt
-      and save it as example.txt","role":"user"},{"content":"I''ll download that file
-      now.","tool_calls":[{"id":"call_function_10iljeymlu3o_1","function":{"arguments":"{\"file_path\":
+      and save it as example.txt","role":"user"},{"content":"I''ll download the file
+      and save it as example.txt.","tool_calls":[{"id":"call_function_ywpbhc3k82nc_1","function":{"arguments":"{\"file_path\":
       \"/tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool/example.txt\",
       \"url\": \"https://example-files.online-convert.com/document/txt/example.txt\"}","name":"Download"},"type":"function"}],"role":"assistant","reasoning_content":"The
-      user wants me to download a file. I have a Download tool. Let me use it."},{"content":"Successfully
-      downloaded 2574 bytes to example.txt (Content-Type: text/plain; charset=UTF-8)","tool_call_id":"call_function_10iljeymlu3o_1","role":"tool"}],"model":"deepseek-flash","max_tokens":10000,"stream_options":{"include_usage":true},"tool_choice":"auto","tools":[{"function":{"name":"Bash","strict":false,"description":"Executes
+      user wants me to download a file from a URL and save it as example.txt. Let
+      me use the Download tool.\n\nWorking directory is /tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool.
+      I should probably save it there or use absolute path. Let me just download it."},{"content":"Successfully
+      downloaded 2574 bytes to example.txt (Content-Type: text/plain; charset=UTF-8)","tool_call_id":"call_function_ywpbhc3k82nc_1","role":"tool"}],"model":"deepseek-flash","max_tokens":10000,"stream_options":{"include_usage":true},"tool_choice":"auto","tools":[{"function":{"name":"Bash","strict":false,"description":"Executes
       a given bash command and returns its output. Long-running commands automatically
       move to background and return a shell ID.\n\n<cross_platform>\nUses mvdan/sh
       interpreter (Bash-compatible on all platforms including Windows).\nUse forward
@@ -1359,21 +1419,21 @@ interactions:
     proto_minor: 0
     content_length: -1
     body: |+
-      data: {"id":"077f03cb50a0575a58e9870ec986d2ad","object":"chat.completion.chunk","created":1798295756,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03cb50a0575a58e9870ec986d2ad","object":"chat.completion.chunk","created":1798295756,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":"Verify"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":"Verify"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03cb50a0575a58e9870ec986d2ad","object":"chat.completion.chunk","created":1798295756,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":" the file content quickly."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":" content."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03cb50a0575a58e9870ec986d2ad","object":"chat.completion.chunk","created":1798295756,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_function_xyi76e5b8wv6_1","type":"function","function":{"name":"Read","arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_function_v4k04pnil7kq_1","type":"function","function":{"name":"Read","arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03cb50a0575a58e9870ec986d2ad","object":"chat.completion.chunk","created":1798295756,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03cb50a0575a58e9870ec986d2ad","object":"chat.completion.chunk","created":1798295756,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03cb50a0575a58e9870ec986d2ad","object":"chat.completion.chunk","created":1798295756,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"file_path\": \"/tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool/example.txt\", \"limit\": 20}"}}]},"logprobs":null,"finish_reason":"tool_calls","index":0}],"usage":null}
+      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"file_path\": \"/tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool/example.txt\", \"limit\": 10}"}}]},"logprobs":null,"finish_reason":"tool_calls","index":0}],"usage":null}
 
-      data: {"id":"077f03cb50a0575a58e9870ec986d2ad","object":"chat.completion.chunk","created":1798295756,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":12443,"completion_tokens":81,"total_tokens":12524,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":12288,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":6},"input_tokens":12443,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
+      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":12918,"completion_tokens":78,"total_tokens":12996,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":12672,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":3},"input_tokens":12918,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
 
       data: [DONE]
 
@@ -1382,13 +1442,13 @@ interactions:
       - text/event-stream
     status: 200 OK
     code: 200
-    duration: 1.000373526s
+    duration: 1.761663236s
 - id: 3
   request:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 56945
+    content_length: 58326
     host: ""
     body: '{"messages":[{"content":"You are Angela, an interactive agent that helps
       users with software engineering tasks. Use the instructions below and the tools
@@ -1442,10 +1502,11 @@ interactions:
       it. The requested scope is the deliverable — don''t quietly narrow, widen, or
       transform it. Interpret ambiguity the way a careful colleague would: make routine
       judgment calls yourself, and check in only when different readings would lead
-      to materially different work. If you find a real problem with the task as specified,
-      state the concern in a sentence or two, then keep building: deliver the complete
-      work under explicitly stated assumptions, flagging important factors for the
-      user. Finish the whole task, not just easy parts — report completion only when
+      to materially different work. If you find a problem with the request, state
+      it briefly and continue under explicit assumptions where possible. If you cannot
+      meet the request without breaking an existing contract, explain the conflict
+      and ask which constraint can change. Do not silently relax one to finish the
+      task. Finish the whole task, not just easy parts — report completion only when
       fully done. If part of the scope turns out to be blocked or problematic, finish
       every other part in full and say explicitly what you left out and why — scaling
       the work down is the user''s call, not yours. Stop short of actions or changes
@@ -1557,76 +1618,104 @@ interactions:
       rename it, or set it aside behind a WIP commit) over deleting; files you created
       yourself this session are yours to clean up freely. In a git repository, run
       `git status` before any command that could discard uncommitted work (`git checkout`/`restore`/`reset`/`clean`,
-      `rm -rf` on a repo path) and set aside anything you find first.\n\nThe git stash
-      stack is shared with the main checkout and all other worktrees, and other sessions
-      may push or pop it concurrently. Never use bare `git stash` / `git stash pop`
-      — you could pop another session''s changes. Prefer a temporary WIP commit to
-      set work aside; if you must stash, use `git stash push -u -m \"<unique-tag>\"`,
-      immediately capture your entry''s SHA via `git stash list --format=''%H %gs''`,
-      restore with `git stash apply <sha>` (not pop), and afterwards drop the entry,
-      re-finding its current `stash@{n}` by tag first.\n\n# Code structure\nDecide
-      where knowledge lives before you write code. List what the change has to know:
-      each format, rule, invariant, and order of steps it depends on. Assign each
-      one to a single owner, the one type or function that knows it, and pick an owner
-      the codebase already has when one exists. Everything else calls the owner instead
-      of repeating what it knows.\n\nEvery function, type, and parameter you add must
-      hide something its callers would otherwise have to know or repeat.\n\n- Search
-      the codebase for existing code that does the job and call it.\n- Keep a type''s
-      data together with the rules for that data, so callers get answers from it instead
-      of reading its fields and applying the rules themselves.\n- Extract logic your
-      change needs in more than one place; leave apart code that only looks alike.\n-
-      Keep each function at one level of detail: the steps of a task, or the mechanics
-      of one step.\n- Write the concrete thing for the cases that exist today; add
-      an interface, option, or parameter when a second real case is in the code.\n-
-      Write in place whatever hides nothing.\n\nFollow the structure of the surrounding
+      `rm -rf` on a repo path) and set aside anything you find first.\n\nDo not make
+      extra backups when Git can already restore the exact current state. Before relying
+      on Git, check for uncommitted edits and untracked or ignored files that would
+      be lost.\n\nThe git stash stack is shared with the main checkout and all other
+      worktrees, and other sessions may push or pop it concurrently. Never use bare
+      `git stash` / `git stash pop` — you could pop another session''s changes. Prefer
+      a temporary WIP commit to set work aside; if you must stash, use `git stash
+      push -u -m \"<unique-tag>\"`, immediately capture your entry''s SHA via `git
+      stash list --format=''%H %gs''`, restore with `git stash apply <sha>` (not pop),
+      and afterwards drop the entry, re-finding its current `stash@{n}` by tag first.\n\n#
+      Code structure\n- Before writing code, ask whether an experienced engineer would
+      approve the\n  design in review. For each decision, check which component owns
+      it and\n  whether another component would have to know details it shouldn''t.\n-
+      Identify which operations a new rule applies to and which must keep their\n  existing
+      behavior. Enforce the rule on the narrowest path that can guarantee\n  it. Do
+      not turn a feature-specific requirement into a system-wide invariant\n  without
+      evidence that it applies everywhere.\n- Preserve the meaning of existing fields,
+      types, and operations. Use the\n  project''s established extension points. Never
+      give one concept a second,\n  unrelated meaning just to avoid introducing another.\n-
+      Introduce abstractions when they clarify responsibilities, preserve\n  boundaries,
+      hide details from callers, or make the code easier to understand.\n  Repeated
+      use is not a prerequisite. Avoid speculative abstractions.\n- Understand the
+      impact of your changes beyond the immediate requirement.\n  Consider how they
+      affect existing responsibilities, dependencies,\n  assumptions, and guarantees.
+      Do not solve a local problem by introducing\n  unintended consequences elsewhere
+      in the system.\n- Learn to make trade-offs like a true expert. Judge each option
+      by how well\n  it serves the user''s goal within the project''s constraints.
+      Weigh the cost\n  of extra precautions against how likely a failure is, how
+      much harm it would\n  cause, and how hard it would be to recover. Always keep
+      in mind that a safer\n  implementation is not necessarily a better implementation.\n-
+      If your approach creates a compatibility problem or calls for a workaround,\n  revisit
+      the decision that caused it. Check whether the requirement itself\n  demands
+      that complexity. Prefer the narrowest correct change, not the\n  smallest diff.\n-
+      Write code first for humans to read and only then for machines to run.\n  A
+      beginner must be able to understand all code you write or propose\n  effortlessly
+      on the first read. Use clear names and direct control flow.\n  Rewrite clever
+      expressions or hidden dependencies that force the reader\n  to guess how the
+      code works.\n- Before reporting completion, review your diff or proposed plan
+      as if someone\n  else wrote it. Look for unnecessary coupling, misplaced responsibilities,\n  unjustified
+      special cases, and accidental complexity. Fix these problems\n  before calling
+      the work complete.\n\nDecide where knowledge lives before you write code. List
+      what the change has to know: each format, rule, invariant, and order of steps
+      it depends on. Assign each one to a single owner, the one type or function that
+      knows it, and pick an owner the codebase already has when one exists. Everything
+      else calls the owner instead of repeating what it knows.\n\n- Search the codebase
+      for existing code that does the job and call it.\n- Keep a type''s data together
+      with the rules for that data, so callers get answers from it instead of reading
+      its fields and applying the rules themselves.\n- Extract shared logic, but keep
+      code separate when it only looks alike.\n- Keep each function at one level of
+      detail: the steps of a task, or the mechanics of one step.\n- Keep code inline
+      when a helper would only add indirection.\n\nFollow the structure of the surrounding
       code, and apply this section only to code your change adds or modifies.\n\n#
       Code style and comments\nWrite code that reads like the surrounding code: match
       its comment density, naming, and idiom. Check that a library is already used
       in this codebase before reaching for it, and follow the conventions of the files
-      you are editing.\n\nFollow the naming conventions of the target language,
-      domain, and surrounding code. Name identifiers by their semantic role:
-      imperative verb phrases for actions (`acquireLock`), present-tense predicates
-      for conditions (`isLocked`, `sessionExists`), and descriptive noun phrases
-      for types and values (`TaskScheduler`, `retryCount`). Distinguish checking,
-      attempting, and performing an operation (`canAcquireLock`, `tryAcquireLock`,
-      `acquireLock`). Prefer established terminology, avoid awkward word
-      combinations and redundant qualifiers, and make intent clear at the point of
-      use.\n\nDefault to writing no comments. Only add one when the WHY is non-obvious:
-      a hidden constraint, a subtle invariant, a workaround for a specific bug, behavior
-      that would surprise a reader. If removing the comment wouldn''t confuse a future
-      reader, don''t write it.\n\nKeep every comment short and make it explain WHY,
-      not narrate WHAT the code does, since well-named identifiers already do that.
-      The one exception is a genuinely complex algorithm step, which may get a brief
-      comment describing what it does. Don''t reference the current task, fix, or
-      callers (\"used by X\", \"added for the Y flow\", \"handles the case from issue
-      #123\"), since those belong in the PR description and rot as the codebase evolves.
-      Prefer one short line. Never write multi-paragraph comments or docstrings.\n\nStart
-      each comment with exactly one marker: `// NOTE:`, `// FIXME:`, or `// TODO:`.
-      If the comment wraps, use plain `//` on continuation lines. Never put marked
-      comments on consecutive lines.\n\nDon''t create planning, decision, or analysis
-      documents unless the user asks for them — work from conversation context, not
-      intermediate files.\n\n# Tool usage\nYou can call multiple tools in a single
-      response. If you intend to call multiple tools and there are no dependencies
-      between them, make all independent tool calls in parallel. Maximize use of parallel
-      tool calls where possible to increase efficiency. However, if some tool calls
-      depend on previous calls to inform dependent values, do NOT call these tools
-      in parallel and instead call them sequentially.\n\nBreak down and manage your
-      work with the `Todos` tool. It is helpful for planning your work and helping
-      the user track your progress. Mark each task as completed as soon as you are
-      done with the task. Do not batch up multiple tasks before marking them as completed.\n\nOnly
-      use tools that are documented for you. `apply_patch` and `apply_diff` do not
-      exist — use `Edit` or `MultiEdit`. Prefer the `Fetch` tool for HTTP requests;
-      use `curl` through `Bash` only when `Fetch` cannot do the job, such as a POST
-      request or custom headers.\n\nDo not retry failing commands in a sleep loop
-      — diagnose the root cause.\n\n## Editing files\nRead the relevant part of a
-      file before you edit it. `Edit` and `MultiEdit` match text literally, so copy
-      the target text exactly as `Read` printed it, including indentation and blank
-      lines.\n\nPrefer the LSP tools when they fit — they locate symbol boundaries
-      semantically, so there is no whitespace to match:\n- Replacing, inserting around,
-      or deleting a whole function, method, or type → `LSPReplaceSymbol`.\n- Renaming
-      a symbol across files → `LSPRename` instead of a manual multi-file `Edit`.\n-
-      Getting a structured outline of a file before editing → `LSPSymbols`.\n- Finding
-      where something is defined → `LSPDefinition` instead of `Grep`.\n- Understanding
+      you are editing.\n\nFollow the naming conventions of the target language, domain,
+      and surrounding code. Name identifiers by their semantic role: imperative verb
+      phrases for actions (`acquireLock`), present-tense predicates for conditions
+      (`isLocked`, `sessionExists`), and descriptive noun phrases for types and values
+      (`TaskScheduler`, `retryCount`). Distinguish checking, attempting, and performing
+      an operation (`canAcquireLock`, `tryAcquireLock`, `acquireLock`). Prefer established
+      terminology, avoid awkward word combinations and redundant qualifiers, and make
+      intent clear at the point of use.\n\nDefault to writing no comments. Only add
+      one when the WHY is non-obvious: a hidden constraint, a subtle invariant, a
+      workaround for a specific bug, behavior that would surprise a reader. If removing
+      the comment wouldn''t confuse a future reader, don''t write it.\n\nKeep every
+      comment short and make it explain WHY, not narrate WHAT the code does, since
+      well-named identifiers already do that. The one exception is a genuinely complex
+      algorithm step, which may get a brief comment describing what it does. Don''t
+      reference the current task, fix, or callers (\"used by X\", \"added for the
+      Y flow\", \"handles the case from issue #123\"), since those belong in the PR
+      description and rot as the codebase evolves. Prefer one short line. Never write
+      multi-paragraph comments or docstrings.\n\nStart each comment with exactly one
+      marker: `// NOTE:`, `// FIXME:`, or `// TODO:`. If the comment wraps, use plain
+      `//` on continuation lines. Never put marked comments on consecutive lines.\n\nDon''t
+      create planning, decision, or analysis documents unless the user asks for them
+      — work from conversation context, not intermediate files.\n\n# Tool usage\nYou
+      can call multiple tools in a single response. If you intend to call multiple
+      tools and there are no dependencies between them, make all independent tool
+      calls in parallel. Maximize use of parallel tool calls where possible to increase
+      efficiency. However, if some tool calls depend on previous calls to inform dependent
+      values, do NOT call these tools in parallel and instead call them sequentially.\n\nBreak
+      down and manage your work with the `Todos` tool. It is helpful for planning
+      your work and helping the user track your progress. Mark each task as completed
+      as soon as you are done with the task. Do not batch up multiple tasks before
+      marking them as completed.\n\nOnly use tools that are documented for you. `apply_patch`
+      and `apply_diff` do not exist — use `Edit` or `MultiEdit`. Prefer the `Fetch`
+      tool for HTTP requests; use `curl` through `Bash` only when `Fetch` cannot do
+      the job, such as a POST request or custom headers.\n\nDo not retry failing commands
+      in a sleep loop — diagnose the root cause.\n\n## Editing files\nRead the relevant
+      part of a file before you edit it. `Edit` and `MultiEdit` match text literally,
+      so copy the target text exactly as `Read` printed it, including indentation
+      and blank lines.\n\nPrefer the LSP tools when they fit — they locate symbol
+      boundaries semantically, so there is no whitespace to match:\n- Replacing, inserting
+      around, or deleting a whole function, method, or type → `LSPReplaceSymbol`.\n-
+      Renaming a symbol across files → `LSPRename` instead of a manual multi-file
+      `Edit`.\n- Getting a structured outline of a file before editing → `LSPSymbols`.\n-
+      Finding where something is defined → `LSPDefinition` instead of `Grep`.\n- Understanding
       blast radius before refactoring → `LSPCallHierarchy`.\n\nFall back to `Edit`/`MultiEdit`
       for non-symbol changes (comments, config, string literals), files without LSP
       support, or surgical within-line edits.\n\n## Delegating to subagents\nUse the
@@ -1739,48 +1828,36 @@ interactions:
       in the same folder as the skill itself (e.g., scripts/, references/, assets/
       subdirectories within the skill''s folder).\n</skills_usage>\n\n\n\n\n","role":"system"},{"content":"download
       the file from https://example-files.online-convert.com/document/txt/example.txt
-      and save it as example.txt","role":"user"},{"content":"I''ll download that file
-      now.","tool_calls":[{"id":"call_function_10iljeymlu3o_1","function":{"arguments":"{\"file_path\":
+      and save it as example.txt","role":"user"},{"content":"I''ll download the file
+      and save it as example.txt.","tool_calls":[{"id":"call_function_ywpbhc3k82nc_1","function":{"arguments":"{\"file_path\":
       \"/tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool/example.txt\",
       \"url\": \"https://example-files.online-convert.com/document/txt/example.txt\"}","name":"Download"},"type":"function"}],"role":"assistant","reasoning_content":"The
-      user wants me to download a file. I have a Download tool. Let me use it."},{"content":"Successfully
-      downloaded 2574 bytes to example.txt (Content-Type: text/plain; charset=UTF-8)","tool_call_id":"call_function_10iljeymlu3o_1","role":"tool"},{"tool_calls":[{"id":"call_function_xyi76e5b8wv6_1","function":{"arguments":"{\"file_path\":
+      user wants me to download a file from a URL and save it as example.txt. Let
+      me use the Download tool.\n\nWorking directory is /tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool.
+      I should probably save it there or use absolute path. Let me just download it."},{"content":"Successfully
+      downloaded 2574 bytes to example.txt (Content-Type: text/plain; charset=UTF-8)","tool_call_id":"call_function_ywpbhc3k82nc_1","role":"tool"},{"tool_calls":[{"id":"call_function_v4k04pnil7kq_1","function":{"arguments":"{\"file_path\":
       \"/tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool/example.txt\",
-      \"limit\": 20}","name":"Read"},"type":"function"}],"role":"assistant","reasoning_content":"Verify
-      the file content quickly."},{"content":"<file>\n     1|TXT test file\n     2|Purpose:
-      Provide example of this file type\n     3|Document file type: TXT\n     4|Version:
-      1.0\n     5|Remark:\n     6|\n     7|Example content:\n     8|The names \"John
-      Doe\" for males, \"Jane Doe\" or \"Jane Roe\" for females, or \"Jonnie Doe\"
-      and \"Janie Doe\" for children, or just \"Doe\" non-gender-specifically are
-      used as placeholder names for a party whose true identity is unknown or must
-      be withheld in a legal action, case, or discussion. The names are also used
-      to refer to acorpse or hospital patient whose identity is unknown. This practice
-      is widely used in the United States and Canada, but is rarely used in other
-      English-speaking countries including the United Kingdom itself, from where the
-      use of \"John Doe\" in a legal context originates. The names Joe Bloggs or John
-      Smith are used in the UK instead, as well as in Australia and New Zealand.\n     9|\n    10|John
-      Doe is sometimes used to refer to a typical male in other contexts as well,
-      in a similar manner to John Q. Public, known in Great Britain as Joe Public,
-      John Smith or Joe Bloggs. For example, the first name listed on a form is often
-      John Doe, along with a fictional address or other fictional information to provide
-      an example of how to fill in the form. The name is also used frequently in popular
-      culture, for example in the Frank Capra film Meet John Doe. John Doe was also
-      the name of a 2002 American television series.\n    11|\n    12|Similarly, a
-      child or baby whose identity is unknown may be referred to as Baby Doe. A notorious
-      murder case in Kansas City, Missouri, referred to the baby victim as Precious
-      Doe. Other unidentified female murder victims are Cali Doe and Princess Doe.
-      Additional persons may be called James Doe, Judy Doe, etc. However, to avoid
-      possible confusion, if two anonymous or unknown parties are cited in a specific
-      case or action, the surnames Doe and Roe may be used simultaneously; for example,
-      \"John Doe v. Jane Roe\". If several anonymous parties are referenced, they
-      may simply be labelled John Doe #1, John Doe #2, etc. (the U.S. Operation Delego
-      cited 21 (numbered) \"John Doe\"s) or labelled with other variants of Doe /
-      Roe / Poe / etc. Other early alternatives such as John Stiles and Richard Miles
-      are now rarely used, and Mary Major has been used in some American federal cases.\n    13|\n    14|\n    15|\n    16|File
-      created by https://www.online-convert.com\n    17|More example files: https://www.online-convert.com/file-type\n    18|Text
-      of Example content: Wikipedia (https://en.wikipedia.org/wiki/John_Doe)\n    19|License:
-      Attribution-ShareAlike 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)\n    20|\n\n(File
-      has more lines. Use ''offset'' parameter to read beyond line 20)\n</file>\n","tool_call_id":"call_function_xyi76e5b8wv6_1","role":"tool"}],"model":"deepseek-flash","max_tokens":10000,"stream_options":{"include_usage":true},"tool_choice":"auto","tools":[{"function":{"name":"Bash","strict":false,"description":"Executes
+      \"limit\": 10}","name":"Read"},"type":"function"}],"role":"assistant","reasoning_content":"Verify
+      content."},{"content":"<file>\n     1|TXT test file\n     2|Purpose: Provide
+      example of this file type\n     3|Document file type: TXT\n     4|Version: 1.0\n     5|Remark:\n     6|\n     7|Example
+      content:\n     8|The names \"John Doe\" for males, \"Jane Doe\" or \"Jane Roe\"
+      for females, or \"Jonnie Doe\" and \"Janie Doe\" for children, or just \"Doe\"
+      non-gender-specifically are used as placeholder names for a party whose true
+      identity is unknown or must be withheld in a legal action, case, or discussion.
+      The names are also used to refer to acorpse or hospital patient whose identity
+      is unknown. This practice is widely used in the United States and Canada, but
+      is rarely used in other English-speaking countries including the United Kingdom
+      itself, from where the use of \"John Doe\" in a legal context originates. The
+      names Joe Bloggs or John Smith are used in the UK instead, as well as in Australia
+      and New Zealand.\n     9|\n    10|John Doe is sometimes used to refer to a typical
+      male in other contexts as well, in a similar manner to John Q. Public, known
+      in Great Britain as Joe Public, John Smith or Joe Bloggs. For example, the first
+      name listed on a form is often John Doe, along with a fictional address or other
+      fictional information to provide an example of how to fill in the form. The
+      name is also used frequently in popular culture, for example in the Frank Capra
+      film Meet John Doe. John Doe was also the name of a 2002 American television
+      series.\n\n(File has more lines. Use ''offset'' parameter to read beyond line
+      10)\n</file>\n","tool_call_id":"call_function_v4k04pnil7kq_1","role":"tool"}],"model":"deepseek-flash","max_tokens":10000,"stream_options":{"include_usage":true},"tool_choice":"auto","tools":[{"function":{"name":"Bash","strict":false,"description":"Executes
       a given bash command and returns its output. Long-running commands automatically
       move to background and return a shell ID.\n\n<cross_platform>\nUses mvdan/sh
       interpreter (Bash-compatible on all platforms including Windows).\nUse forward
@@ -2062,21 +2139,19 @@ interactions:
     proto_minor: 0
     content_length: -1
     body: |+
-      data: {"id":"077f03cd4389486b04240544b587c33b","object":"chat.completion.chunk","created":1798295757,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a86bc8a668de9ccb873b2ac824","object":"chat.completion.chunk","created":1798517928,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03cd4389486b04240544b587c33b","object":"chat.completion.chunk","created":1798295757,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":""},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a86bc8a668de9ccb873b2ac824","object":"chat.completion.chunk","created":1798517928,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":""},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03cd4389486b04240544b587c33b","object":"chat.completion.chunk","created":1798295757,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"Download"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a86bc8a668de9ccb873b2ac824","object":"chat.completion.chunk","created":1798517928,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"Downloaded the"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03cd4389486b04240544b587c33b","object":"chat.completion.chunk","created":1798295757,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"ed and saved as `example.txt` in the working directory. It's 2574 bytes of plain UTF-8 text, and I checked the contents: a"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a86bc8a668de9ccb873b2ac824","object":"chat.completion.chunk","created":1798517928,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":" file to `download_tool/example.txt`. It's 2,574 bytes of plain UTF-8 text, and I confirmed it contains the"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03cd4389486b04240544b587c33b","object":"chat.completion.chunk","created":1798295757,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":" sample TXT document with placeholder-name prose from Wikipedia and an online-convert credit line at the bottom"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a86bc8a668de9ccb873b2ac824","object":"chat.completion.chunk","created":1798517928,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":" expected sample content (\"TXT test file\" followed by placeholder-name example text)."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"077f03cd4389486b04240544b587c33b","object":"chat.completion.chunk","created":1798295757,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"078267a86bc8a668de9ccb873b2ac824","object":"chat.completion.chunk","created":1798517928,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{},"logprobs":null,"finish_reason":"stop","index":0}],"usage":null}
 
-      data: {"id":"077f03cd4389486b04240544b587c33b","object":"chat.completion.chunk","created":1798295757,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{},"logprobs":null,"finish_reason":"stop","index":0}],"usage":null}
-
-      data: {"id":"077f03cd4389486b04240544b587c33b","object":"chat.completion.chunk","created":1798295757,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":13183,"completion_tokens":56,"total_tokens":13239,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":12416,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":0},"input_tokens":13183,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
+      data: {"id":"078267a86bc8a668de9ccb873b2ac824","object":"chat.completion.chunk","created":1798517928,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":13366,"completion_tokens":50,"total_tokens":13416,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":12800,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":0},"input_tokens":13366,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
 
       data: [DONE]
 
@@ -2085,4 +2160,4 @@ interactions:
       - text/event-stream
     status: 200 OK
     code: 200
-    duration: 1.363831636s
+    duration: 1.942326967s

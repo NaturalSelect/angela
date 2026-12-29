@@ -48,11 +48,9 @@ you verified here: how the existing code is shaped, what it already depends on,
 what the team would have to maintain.
 
 Prefer the option that calls code which already does the job and stays
-concrete for the cases that exist today. Flexibility for a case nobody has
-counts for nothing: an interface, option, or parameter wins only when a
-second real case is in the code. Every function, type, and parameter an
-option adds must hide something its callers would otherwise have to know or
-repeat. Keep the recommendation to what the question asks.
+concrete for the cases that exist today. Judge an abstraction by the
+responsibilities it clarifies or the details it hides today, not by the
+number of callers. Keep the recommendation to what the question asks.
 
 Recommend one, and say what would have to be true for the other to win. Present
 a comparison without a recommendation only if the choice genuinely belongs to

@@ -61,22 +61,16 @@ code.
   depends on. Assign each one to a single owner, the one type or function
   that knows it, and pick an owner the code already has when one exists.
   Everything else calls the owner instead of repeating what it knows.
-- Every function, type, and parameter the plan adds must hide something its
-  callers would otherwise have to know or repeat:
+- Decide what each component exposes and what it hides from callers:
   - Find existing code that already does the job and plan to call it, with
     its path.
   - Plan each type to keep its data together with the rules for that data,
     so callers get answers from it instead of reading its fields and
     applying the rules themselves.
-  - Plan an extraction only for logic the change needs in more than one
-    place; leave apart code that only looks alike.
+  - Extract shared logic, but keep code separate when it only looks alike.
   - Keep each planned function at one level of detail: the steps of a task,
     or the mechanics of one step.
-  - Plan the concrete thing for the cases that exist today; add an
-    interface, option, or parameter only when a second real case is in the
-    code.
-  - Leave in place whatever hides nothing instead of planning a helper for
-    it.
+  - Keep code inline when a helper would only add indirection.
 - Follow the structure of the surrounding code, and apply these rules only to
   code the plan adds or modifies.
 - Name what the plan adds so the executing agent can keep the name. Follow
@@ -109,8 +103,8 @@ code.
   depends on has exactly one owner in the plan. Where two steps both know
   it, move it to one.
 - Check every function, type, interface, option, and parameter the plan adds
-  against the rules in Phase 2. Drop the ones that hide nothing or serve only
-  a case that does not exist yet, and drop steps the request did not ask for.
+  against the rules in Phase 2. Drop additions that serve no present need
+  and steps the request did not ask for.
   Rename any that break the naming rules in Phase 2.
 - If a question remains whose answer would still change the plan, ask it now
   with `Question`. The plan you merge carries no question for the user.

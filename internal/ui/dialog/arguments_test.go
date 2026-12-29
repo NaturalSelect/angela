@@ -342,6 +342,44 @@ func TestArguments_PasteForwardsToFocusedInput(t *testing.T) {
 	require.Equal(t, "pasted", a.inputs[0].Value())
 }
 
+func TestArguments_WidthIsIndependentOfResultAction(t *testing.T) {
+	t.Parallel()
+
+	com := &common.Common{Styles: testStyles()}
+	action := ActionAskSideQuestion{}
+	question := NewSideQuestion(com, action)
+	standard := NewArguments(com, question.title, question.description, question.arguments, action)
+	scr := uv.NewScreenBuffer(160, 24)
+	standard.Draw(scr, scr.Bounds())
+	question.Draw(scr, scr.Bounds())
+	require.Equal(t, defaultInputWidth, standard.inputs[0].Width())
+	require.Equal(t, maxInputWidth, question.inputs[0].Width())
+}
+
+func TestArguments_ResizeKeepsFocusedInputVisible(t *testing.T) {
+	t.Parallel()
+
+	a := newTestArguments(t, testArgumentList(
+		commands.Argument{ID: "first", Title: "First"},
+		commands.Argument{ID: "second", Title: "Second"},
+	), nil)
+	a.HandleMsg(tea.KeyPressMsg{Code: tea.KeyTab})
+	a.HandleMsg(tea.PasteMsg{Content: "第二项"})
+	a.HandleMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
+
+	for _, height := range []int{24, 9, 5, 24} {
+		scr := uv.NewScreenBuffer(60, height)
+		cur := a.Draw(scr, scr.Bounds())
+		require.NotNil(t, cur)
+		require.Equal(t, "项", scr.CellAt(cur.X, cur.Y).Content)
+		if height == 24 {
+			view := ansi.Strip(scr.Render())
+			require.Contains(t, view, "does a thing")
+			require.Contains(t, view, "First")
+		}
+	}
+}
+
 // TestArguments_LongInputKeepsTheCursorInsideTheDialog verifies that text
 // wider than the field, double-width runes included, scrolls under a cursor
 // that stays on the rune being edited.

@@ -6,7 +6,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
@@ -58,14 +57,7 @@ func (m *UI) handleAskSideQuestion(msg dialog.ActionAskSideQuestion) tea.Cmd {
 	var cmds []tea.Cmd
 	if strings.TrimSpace(msg.Question) == "" {
 		m.dialog.CloseFrontDialog()
-		argsDialog := dialog.NewArguments(
-			m.com,
-			"Side Question",
-			"Uses the conversation and available editor context. No tools. Not saved in session history.",
-			[]commands.Argument{{ID: "QUESTION", Title: "Question", Required: true}},
-			msg, // Pass the action as the result
-		)
-		m.dialog.OpenDialog(argsDialog)
+		m.dialog.OpenDialog(dialog.NewSideQuestion(m.com, msg))
 		return tea.Batch(cmds...)
 	}
 	cmds = append(cmds, m.askSideQuestion(msg.SessionID, msg.Question))

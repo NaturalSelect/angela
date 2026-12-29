@@ -2,10 +2,13 @@ package model
 
 import (
 	"errors"
+	"image"
+	"strings"
 	"testing"
 	"testing/synctest"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -15,6 +18,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
+	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 )
 
@@ -25,6 +29,40 @@ func completedSideQuestion(m *UI) *chat.SideQuestionItem {
 		Answer:   message.BilingualText{Working: "because", Communication: "因为"},
 	})
 	return item
+}
+
+func TestSideQuestionDialogResize(t *testing.T) {
+	t.Parallel()
+
+	m := newHandleDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
+	m.handleDialogMsg(dialog.ActionAskSideQuestion{SessionID: "current"})
+	form := m.dialog.DialogLast()
+	const question = "Why does the editor keep the old selection after switching files"
+	form.HandleMsg(tea.PasteMsg{Content: question + "?"})
+	form.HandleMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
+
+	for _, tc := range []struct {
+		width, height int
+		visible       string
+	}{
+		{80, 12, question},
+		{40, 12, "switching files"},
+		{100, 10, question},
+		{160, 24, question},
+	} {
+		scr := uv.NewScreenBuffer(tc.width, tc.height)
+		cur := m.dialog.Draw(scr, scr.Bounds())
+		view := ansi.Strip(scr.Render())
+		require.NotNil(t, cur)
+		require.Contains(t, view, "Side Question")
+		require.Contains(t, view, "╯")
+		require.True(t, image.Pt(cur.X, cur.Y).In(scr.Bounds()))
+		require.Contains(t, strings.Split(view, "\n")[cur.Y], tc.visible+"?", "%dx%d\n%s", tc.width, tc.height, view)
+		require.Equal(t, "?", scr.CellAt(cur.X, cur.Y).Content)
+	}
+	form.HandleMsg(tea.PasteMsg{Content: " in VS Code"})
+	want := question + " in VS Code?"
+	require.Equal(t, dialog.ActionAskSideQuestion{SessionID: "current", Question: want}, form.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
 }
 
 func TestSideQuestionHeaderClick(t *testing.T) {

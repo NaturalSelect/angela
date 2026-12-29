@@ -134,7 +134,7 @@ func (a *sessionAgent) finalizeStepMessages(msgs []fantasy.Message, model Model,
 	if a.imageToolContext != nil && !a.imageToolContext() {
 		msgs = dropImageToolMedia(msgs)
 	}
-	msgs = model.RecordingFormats.projectUserRecordings(msgs)
+	msgs = model.AttachmentFormats.projectUserFiles(msgs)
 	msgs = a.workaroundProviderMediaLimitations(msgs, model)
 
 	applyCacheBreakpoints(msgs, model)
@@ -321,12 +321,12 @@ type SessionAgent interface {
 }
 
 type Model struct {
-	dataMasking      bool
-	Model            fantasy.LanguageModel
-	CatwalkCfg       config.ProviderModel
-	RecordingFormats RecordingFormats
-	ModelCfg         config.SelectedModel
-	FlatRate         bool
+	dataMasking       bool
+	Model             fantasy.LanguageModel
+	CatwalkCfg        config.ProviderModel
+	AttachmentFormats AttachmentFormats
+	ModelCfg          config.SelectedModel
+	FlatRate          bool
 
 	// Think is the resolved thinking state for this run: the catalog/
 	// variant default, overridden by any explicit session pick.
@@ -718,7 +718,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 	if err := ValidateCall(call); err != nil {
 		return nil, err
 	}
-	if err := call.Agent.validateRecordings(call.Attachments); err != nil {
+	if err := call.Agent.validateAttachments(call.Attachments); err != nil {
 		return nil, err
 	}
 
@@ -908,7 +908,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 
 	// NOTE: A queued prompt can start on a different model after re-resolution.
 	if startsFromUser {
-		if err := call.Agent.validateRecordings(call.Attachments); err != nil {
+		if err := call.Agent.validateAttachments(call.Attachments); err != nil {
 			return nil, err
 		}
 	}

@@ -71,15 +71,15 @@ type LSPEvent struct {
 // session's own pick, the nearest layer of the model stack. AgentPicks is
 // the per-agent pick table its session tree shares, keyed by agent.
 type ActiveAgent struct {
-	AgentID          string
-	AgentName        string
-	CatwalkCfg       config.ProviderModel
-	RecordingFormats agent.RecordingFormats
-	ModelCfg         config.SelectedModel
-	Think            bool
-	Variants         config.VariantStack
-	SessionModel     config.ModelSelection
-	AgentPicks       map[string]config.ModelSelection
+	AgentID           string
+	AgentName         string
+	CatwalkCfg        config.ProviderModel
+	AttachmentFormats agent.AttachmentFormats
+	ModelCfg          config.SelectedModel
+	Think             bool
+	Variants          config.VariantStack
+	SessionModel      config.ModelSelection
+	AgentPicks        map[string]config.ModelSelection
 }
 
 // Workspace defines the operations the TUI consumes.

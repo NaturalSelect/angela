@@ -34,6 +34,8 @@ func TestRunAttach(t *testing.T) {
 		"large.wav":       "RIFF....WAVE!",
 		"bad.wav":         "not a WAV",
 		"other.txt":       "text",
+		"report.PDF":      "%PDF-1.7\n%%EOF",
+		"bad.pdf":         "not a PDF",
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(workspace, name), []byte(data), 0o600))
 	}
@@ -43,7 +45,9 @@ func TestRunAttach(t *testing.T) {
 		name, second, wantErr string
 	}{
 		{"recordings only", "next clip.mp4", "no sessions found to continue"},
-		{"unsupported extension", "other.txt", "unsupported recording"},
+		{"recording and PDF", "report.PDF", "no sessions found to continue"},
+		{"invalid PDF", "bad.pdf", "invalid PDF header"},
+		{"unsupported extension", "other.txt", "unsupported attachment"},
 		{"invalid header", "bad.wav", "invalid audio/wav header"},
 		{"combined limit in flag order", "large.wav", `"large.wav" exceeds the recording limit`},
 	} {

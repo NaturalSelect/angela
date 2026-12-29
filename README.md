@@ -137,7 +137,8 @@ cat README.md | angela run "make this more glamorous" > GLAMOROUS_README.md
 # Save only the final response to a file (stdout still shows the conversation)
 angela run --output answer.md "Summarize the open TODOs"
 
-# Attach local recordings, with or without a text prompt
+# Attach local PDFs or recordings, with or without a text prompt
+angela run --attach report.pdf "Summarize the main findings"
 angela run --attach "voice note.wav"
 angela run --attach narration.m4a --attach demo.mp4 "Where does the demo diverge from the script?"
 
@@ -150,20 +151,22 @@ anything it cannot already settle from your rules. Pass `--yolo` or
 `--auto-accept-edits` (see [Permissions](#permissions)) to let it proceed. A
 cancelled run exits with an error.
 
-### Audio and video attachments
+### PDF, audio and video attachments
 
 Press **Ctrl+F** in the terminal UI to pick a file, paste its local path,
 or select it with `#` file completion.
-In `angela run`, repeat `--attach` for each recording. Relative recording paths
-follow `--cwd`. Use WAV, MP3 or M4A for audio and MP4 or WebM for video.
-The default limit is **12 MiB combined per prompt**, separate from images.
-Angela sends whole files, not a live microphone or camera stream.
+In `angela run`, repeat `--attach` for each file. Relative paths follow `--cwd`.
+
+Angela sends PDFs as whole documents, up to **5 MiB per file**. The Read
+tool can also open PDFs on supported models. For audio, use WAV, MP3 or M4A.
+For video, use MP4 or WebM. The default recording limit is **12 MiB combined
+per prompt**, separate from PDFs and images.
 
 Supported Gemini models accept audio and video by default. To select inputs
-explicitly, set [`supports_attachments`](docs/config/README.md#recording-inputs)
-to a list such as `["image", "video", "audio"]`. `true` means images only.
-The adapter must support the format. Angela rejects unsupported new recordings
-rather than sending just the text. Recordings stay in session history and may
+explicitly, set [`supports_attachments`](docs/config/README.md#attachment-inputs)
+to a list such as `["image", "pdf"]`. `true` means images only.
+The adapter must support the format. Angela rejects unsupported PDFs and
+recordings rather than sending just the text. Files stay in session history and may
 be sent to another compatible provider if you switch models.
 
 ### Committing from the command line

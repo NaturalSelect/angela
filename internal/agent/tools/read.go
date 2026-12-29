@@ -21,6 +21,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/filepathext"
 	"github.com/NaturalSelect/angela/internal/filetracker"
 	"github.com/NaturalSelect/angela/internal/lsp"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
@@ -36,12 +37,16 @@ var readDescriptionTpl = template.Must(
 type readDescriptionData struct {
 	DefaultReadLimit int
 	MaxReadSizeKB    int
+	SupportsPDF      bool
+	MaxPDFSizeMiB    int
 }
 
-func readDescription() string {
+func readDescription(supportsPDF bool) string {
 	return renderTemplate(readDescriptionTpl, readDescriptionData{
 		DefaultReadLimit: DefaultReadLimit,
 		MaxReadSizeKB:    MaxReadSize / 1024,
+		SupportsPDF:      supportsPDF,
+		MaxPDFSizeMiB:    message.MaxPDFSize >> 20,
 	})
 }
 
@@ -89,6 +94,20 @@ func (e contentTooLargeError) Error() string {
 	return fmt.Sprintf("content section is too large (%d bytes). Maximum size is %d bytes", e.Size, e.Max)
 }
 
+type ReadWithPDF struct{ fantasy.AgentTool }
+
+type pdfInputKey struct{}
+
+func (r ReadWithPDF) Info() fantasy.ToolInfo {
+	info := r.AgentTool.Info()
+	info.Description = readDescription(true)
+	return info
+}
+
+func (r ReadWithPDF) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	return r.AgentTool.Run(context.WithValue(ctx, pdfInputKey{}, true), call)
+}
+
 func NewReadTool(
 	lspManager *lsp.Manager,
 	filetracker filetracker.Service,
@@ -105,7 +124,7 @@ func NewReadTool(
 	}
 	return newRead(
 		toolnames.Read,
-		readDescription(),
+		readDescription(false),
 		func(ctx context.Context, params ReadParams, call fantasy.ToolCall) Result {
 			if params.FilePath == "" {
 				return Fail("file_path is required")
@@ -164,6 +183,20 @@ func NewReadTool(
 			// Check if it's a directory
 			if fileInfo.IsDir() {
 				return Failf("Path is a directory, not a file: %s", filePath)
+			}
+
+			if message.IsPDFPath(filePath) {
+				if !getContextValue(ctx, pdfInputKey{}, false) {
+					return Failf("This model (%s) does not support PDF input.", GetModelNameFromContext(ctx))
+				}
+				if params.Offset != 0 || params.Limit != 0 {
+					return Fail("PDFs are read as whole documents. Omit offset and limit.")
+				}
+				file, err := message.ReadPDF(ctx, filePath)
+				if err != nil {
+					return FailErr("error reading PDF", err)
+				}
+				return Media(file.Content, file.MimeType)
 			}
 
 			isSupportedImage, mimeType := getImageMimeType(filePath)

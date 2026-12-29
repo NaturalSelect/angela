@@ -109,8 +109,33 @@ func newRecordingUI(t *testing.T, limit int64) (*UI, *MockWorkspace) {
 	m.com.Config().Options.MaxRecordingBytes = &limit
 	model := config.ProviderModel{Model: catwalk.Model{ID: "recorder"}, Attachments: config.AttachmentTypes{"audio", "video"}}
 	m.agentActive.CatwalkCfg = model
-	m.agentActive.RecordingFormats = agent.RecordingFormatsFor(google.Name, config.ProviderConfig{}, model)
+	m.agentActive.AttachmentFormats = agent.AttachmentFormatsFor(google.Name, config.ProviderConfig{}, model)
 	return m, ws
+}
+
+func TestPDFAttachments(t *testing.T) {
+	t.Parallel()
+	m, _ := newRecordingUI(t, 1)
+	model := config.ProviderModel{Model: catwalk.Model{ID: "pdf-only"}, Attachments: config.AttachmentTypes{"pdf"}}
+	m.agentActive.CatwalkCfg = model
+	m.agentActive.AttachmentFormats = agent.AttachmentFormatsFor(google.Name, config.ProviderConfig{}, model)
+	require.Equal(t, []string{".pdf"}, m.attachmentExtensions())
+	path := filepath.Join(t.TempDir(), "report.PDF")
+	data := []byte("%PDF-1.7\n%%EOF")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	paste := tea.PasteMsg{Content: path}
+	m.Update(m.handlePasteMsg(paste)())
+	require.Equal(t, []message.Attachment{{FileName: "report.PDF", FilePath: path, MimeType: message.MIMEPDF, Content: data}}, m.attachments.List())
+
+	m.agentActive.AttachmentFormats = agent.AttachmentFormats{}
+	m.agentActive.CatwalkCfg.SupportsImages = true
+	report := m.handleKeyPressMsg(keyMsg("enter"))
+	require.Contains(t, requireInfoMsg(t, report(), util.InfoTypeError).Msg, "report.PDF")
+	require.Len(t, m.attachments.List(), 1)
+	m.attachments.Reset()
+	_, report = m.Update(m.handlePasteMsg(paste)())
+	require.Contains(t, requireInfoMsg(t, report(), util.InfoTypeWarn).Msg, ".pdf")
+	require.Empty(t, m.attachments.List())
 }
 
 func TestRecordingPickerAndHelp(t *testing.T) {
@@ -228,7 +253,7 @@ func TestRecordingPasteRejectsUnsupportedFormat(t *testing.T) {
 	m, _ := newRecordingUI(t, 100)
 	model := config.ProviderModel{Model: catwalk.Model{ID: "audio-only"}, Attachments: config.AttachmentTypes{"audio"}}
 	m.agentActive.CatwalkCfg = model
-	m.agentActive.RecordingFormats = agent.RecordingFormatsFor(google.Name, config.ProviderConfig{}, model)
+	m.agentActive.AttachmentFormats = agent.AttachmentFormatsFor(google.Name, config.ProviderConfig{}, model)
 	path := filepath.Join(t.TempDir(), "clip.WeBm")
 	require.NoError(t, os.WriteFile(path, []byte("\x1a\x45\xdf\xa3"), 0o644))
 	_, report := m.Update(m.handlePasteMsg(tea.PasteMsg{Content: path})())
@@ -308,8 +333,8 @@ func TestRecordingRevalidatesOnLoadAndSend(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("ID3"), 0o644))
 	m, _ := newRecordingUI(t, 3)
 	load := m.handlePasteMsg(tea.PasteMsg{Content: path})
-	allowed := m.agentActive.RecordingFormats
-	m.agentActive.RecordingFormats = agent.RecordingFormatsFor(google.Name, config.ProviderConfig{}, config.ProviderModel{Model: catwalk.Model{ID: "text-only"}})
+	allowed := m.agentActive.AttachmentFormats
+	m.agentActive.AttachmentFormats = agent.AttachmentFormatsFor(google.Name, config.ProviderConfig{}, config.ProviderModel{Model: catwalk.Model{ID: "text-only"}})
 	_, report := m.Update(load())
 	require.Contains(t, requireInfoMsg(t, report(), util.InfoTypeError).Msg, "text-only")
 	require.Empty(t, m.attachments.List())
@@ -318,7 +343,7 @@ func TestRecordingRevalidatesOnLoadAndSend(t *testing.T) {
 	m.applyDraft(editorDraft{editorText: editorText{text: "prompt"}, attachments: []message.Attachment{file}})
 	report = m.handleKeyPressMsg(keyMsg("enter"))
 	require.Contains(t, requireInfoMsg(t, report(), util.InfoTypeError).Msg, "text-only")
-	m.agentActive.RecordingFormats = allowed
+	m.agentActive.AttachmentFormats = allowed
 	m.prependPrompts([]message.QueuedPrompt{{Attachments: []message.Attachment{file}}})
 	report = m.handleKeyPressMsg(keyMsg("enter"))
 	require.Contains(t, requireInfoMsg(t, report(), util.InfoTypeError).Msg, "limit")

@@ -19,6 +19,8 @@ func TestActionFilePickerSelected(t *testing.T) {
 		preview    bool
 		selectable bool
 	}{
+		{"report.PDF", []string{".pdf"}, false, true},
+		{"report.pdf", common.AllowedImageTypes, false, false},
 		{"audio.WaV", []string{".wav"}, false, true},
 		{"video.webm", []string{".webm", ".png"}, false, true},
 		{"audio.M4A", []string{".wav"}, false, false},
@@ -43,7 +45,7 @@ func TestActionFilePickerSelected(t *testing.T) {
 				require.Equal(t, ActionFilePickerSelected{Path: path}, action)
 				return
 			}
-			if message.IsRecordingPath(path) {
+			if message.IsPDFOrRecordingPath(path) {
 				require.Equal(t, ActionFilePickerDisabled{Path: path}, action)
 			} else {
 				require.IsType(t, ActionCmd{}, action)

@@ -155,6 +155,36 @@ func TestViewToolBlocksOversizedReturnedSections(t *testing.T) {
 	require.Contains(t, resp.Content, "Content section is too large")
 }
 
+func TestReadPDF(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "report.PDF")
+	data := []byte("%PDF-1.7\n\xff\x00\n%%EOF")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	tool := newViewToolForTest(t, dir)
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
+	params := ReadParams{FilePath: path}
+	resp := runViewTool(t, tool, context.WithValue(ctx, SupportsImagesContextKey, true), params)
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "does not support PDF")
+
+	require.NotContains(t, tool.Info().Description, "PDF")
+	tool = ReadWithPDF{AgentTool: tool}
+	require.Contains(t, tool.Info().Description, "PDF")
+	resp = runViewTool(t, tool, ctx, params)
+	require.False(t, resp.IsError, resp.Content)
+	require.Equal(t, "media", resp.Type)
+	require.Equal(t, "application/pdf", resp.MediaType)
+	require.Equal(t, data, resp.Data)
+	resp = runViewTool(t, tool, ctx, ReadParams{FilePath: path, Limit: 1})
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "whole documents")
+	require.NoError(t, os.WriteFile(path, []byte("not a document"), 0o600))
+	resp = runViewTool(t, tool, ctx, params)
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "invalid PDF header")
+}
+
 func TestViewToolBlocksOversizedImages(t *testing.T) {
 	t.Parallel()
 

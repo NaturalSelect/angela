@@ -25,10 +25,17 @@ func (a Attachment) IsMarkdown() bool  { return a.MimeType == "text/markdown" }
 func (a Attachment) IsAudio() bool     { return strings.HasPrefix(a.MimeType, "audio/") }
 func (a Attachment) IsVideo() bool     { return strings.HasPrefix(a.MimeType, "video/") }
 func (a Attachment) IsRecording() bool { return a.IsAudio() || a.IsVideo() }
+func (a Attachment) IsPDF() bool       { return a.MimeType == MIMEPDF }
 
-func IsRecordingMIME(mime string) bool { return Attachment{MimeType: mime}.IsRecording() }
+func (a Attachment) IsPDFOrRecording() bool { return a.IsPDF() || a.IsRecording() }
+
+func IsPDFOrRecordingMIME(mime string) bool { return Attachment{MimeType: mime}.IsPDFOrRecording() }
 
 const (
+	MIMEPDF      = "application/pdf"
+	PDFExtension = ".pdf"
+	MaxPDFSize   = 5 * 1024 * 1024
+
 	MIMEWAV  = "audio/wav"
 	MIMEMP3  = "audio/mpeg"
 	MIMEM4A  = "audio/mp4"
@@ -53,7 +60,9 @@ func recordingMIME(path string) string {
 	return ""
 }
 
-func IsRecordingPath(path string) bool { return recordingMIME(path) != "" }
+func IsPDFPath(path string) bool { return strings.EqualFold(filepath.Ext(path), PDFExtension) }
+
+func IsPDFOrRecordingPath(path string) bool { return IsPDFPath(path) || recordingMIME(path) != "" }
 
 func matchesRecordingHeader(data []byte, mime string) bool {
 	switch mime {
@@ -93,27 +102,57 @@ func RemainingRecordingBytes(limit int64, attachments []Attachment) (int64, erro
 	return remaining, nil
 }
 
-func ReadRecordings(ctx context.Context, paths []string, limit int64) ([]Attachment, error) {
+func ReadAttachments(ctx context.Context, paths []string, recordingLimit int64) ([]Attachment, error) {
 	var files []Attachment
-	remaining := limit
+	remaining := recordingLimit
 	for _, path := range paths {
-		file, err := ReadRecording(ctx, path, remaining)
+		file, err := ReadAttachment(ctx, path, remaining)
 		if err != nil {
 			return nil, err
 		}
-		remaining -= int64(len(file.Content))
+		if file.IsRecording() {
+			remaining -= int64(len(file.Content))
+		}
 		files = append(files, file)
 	}
 	return files, nil
 }
 
-func ReadRecording(ctx context.Context, path string, remaining int64) (Attachment, error) {
-	if err := ctx.Err(); err != nil {
-		return Attachment{}, err
+func ReadAttachment(ctx context.Context, path string, remainingRecordingBytes int64) (Attachment, error) {
+	if IsPDFPath(path) {
+		return ReadPDF(ctx, path)
 	}
 	mime := recordingMIME(path)
 	if mime == "" {
-		return Attachment{}, fmt.Errorf("unsupported recording %q: choose a WAV, MP3, M4A, MP4 or WebM file", path)
+		return Attachment{}, fmt.Errorf("unsupported attachment %q: choose a PDF, WAV, MP3, M4A, MP4 or WebM file", path)
+	}
+	file, err := readAttachmentFile(ctx, path, mime, remainingRecordingBytes)
+	if err != nil {
+		return Attachment{}, err
+	}
+	if len(file.Content) == 0 {
+		return Attachment{}, fmt.Errorf("recording %q is empty", path)
+	}
+	if !matchesRecordingHeader(file.Content, mime) {
+		return Attachment{}, fmt.Errorf("recording %q has an invalid %s header", path, mime)
+	}
+	return file, nil
+}
+
+func ReadPDF(ctx context.Context, path string) (Attachment, error) {
+	file, err := readAttachmentFile(ctx, path, MIMEPDF, MaxPDFSize)
+	if err != nil {
+		return Attachment{}, err
+	}
+	if http.DetectContentType(file.Content) != MIMEPDF {
+		return Attachment{}, fmt.Errorf("file %q has an invalid PDF header", path)
+	}
+	return file, nil
+}
+
+func readAttachmentFile(ctx context.Context, path, mime string, limit int64) (Attachment, error) {
+	if err := ctx.Err(); err != nil {
+		return Attachment{}, err
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -123,9 +162,12 @@ func ReadRecording(ctx context.Context, path string, remaining int64) (Attachmen
 		return Attachment{}, fmt.Errorf("%q is not a regular file", path)
 	}
 	tooLarge := func() error {
-		return fmt.Errorf("%q exceeds the recording limit: %d bytes remaining for this prompt", path, remaining)
+		if mime == MIMEPDF {
+			return fmt.Errorf("%q exceeds the PDF limit of %d bytes per file", path, limit)
+		}
+		return fmt.Errorf("%q exceeds the recording limit: %d bytes remaining for this prompt", path, limit)
 	}
-	if info.Size() > remaining {
+	if info.Size() > limit {
 		return Attachment{}, tooLarge()
 	}
 	file, err := os.Open(path)
@@ -135,21 +177,15 @@ func ReadRecording(ctx context.Context, path string, remaining int64) (Attachmen
 	defer file.Close()
 
 	// NOTE: Read one extra byte to catch growth after Stat without overflowing.
-	data, err := io.ReadAll(io.LimitReader(file, min(remaining, math.MaxInt64-1)+1))
+	data, err := io.ReadAll(io.LimitReader(file, min(limit, math.MaxInt64-1)+1))
 	if err != nil {
 		return Attachment{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return Attachment{}, err
 	}
-	if int64(len(data)) > remaining {
+	if int64(len(data)) > limit {
 		return Attachment{}, tooLarge()
-	}
-	if len(data) == 0 {
-		return Attachment{}, fmt.Errorf("recording %q is empty", path)
-	}
-	if !matchesRecordingHeader(data, mime) {
-		return Attachment{}, fmt.Errorf("recording %q has an invalid %s header", path, mime)
 	}
 	return Attachment{FilePath: path, FileName: filepath.Base(path), MimeType: mime, Content: data}, nil
 }

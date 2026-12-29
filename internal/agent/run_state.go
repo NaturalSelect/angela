@@ -358,8 +358,8 @@ func (s *runState) drainQueueForStep(sessionID string, running *resolvedAgent) (
 			}
 			continue
 		}
-		// NOTE: Defer incompatible recordings and everything behind them in order.
-		if canFold && running.validateRecordings(queued.Attachments) != nil {
+		// NOTE: Defer incompatible attachments and everything behind them in order.
+		if canFold && running.validateAttachments(queued.Attachments) != nil {
 			canFold = false
 		}
 		if canFold && queued.RunID == "" {

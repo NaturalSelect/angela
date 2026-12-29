@@ -6,7 +6,9 @@ import (
 	"charm.land/fantasy"
 
 	"github.com/NaturalSelect/angela/internal/agent/prompt"
+	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/toolnames"
 )
 
 // resolvedAgent is everything a turn needs to know about the agent it
@@ -120,13 +122,14 @@ func (r resolvedAgent) bindTools() []fantasy.AgentTool {
 	}
 	bound := make([]fantasy.AgentTool, len(r.FormalTools))
 	for i, formal := range r.FormalTools {
-		if actual, ok := actualByName[formal.Info().Name]; ok {
+		name := formal.Info().Name
+		if actual, ok := actualByName[name]; ok {
 			bound[i] = actual
-			continue
+		} else {
+			bound[i] = &unboundTool{formal: formal, actualNames: actualNames}
 		}
-		bound[i] = &unboundTool{
-			formal:      formal,
-			actualNames: actualNames,
+		if name == toolnames.Read && r.Model.AttachmentFormats.SupportsPDF {
+			bound[i] = tools.ReadWithPDF{AgentTool: bound[i]}
 		}
 	}
 	return bound

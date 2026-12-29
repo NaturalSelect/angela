@@ -87,11 +87,11 @@ func (types *AttachmentTypes) UnmarshalJSON(data []byte) error {
 	default:
 		var names []string
 		if err := json.Unmarshal(data, &names); err != nil || names == nil {
-			return fmt.Errorf("supports_attachments must be a boolean or an array of image, video or audio")
+			return fmt.Errorf("supports_attachments must be a boolean or an array of image, video, audio or pdf")
 		}
 		for i, name := range names {
-			if name != attachmentImage && name != attachmentVideo && name != attachmentAudio {
-				return fmt.Errorf("supports_attachments: unknown type %q, expected image, video or audio", name)
+			if name != attachmentImage && name != attachmentVideo && name != attachmentAudio && name != attachmentPDF {
+				return fmt.Errorf("supports_attachments: unknown type %q, expected image, video, audio or pdf", name)
 			}
 			if slices.Contains(names[:i], name) {
 				return fmt.Errorf("supports_attachments: duplicate type %q", name)
@@ -104,13 +104,13 @@ func (types *AttachmentTypes) UnmarshalJSON(data []byte) error {
 
 func (AttachmentTypes) JSONSchema() *jsonschema.Schema {
 	return &jsonschema.Schema{
-		Description: "Omit for model defaults. Use true for images only, false for none, or list the exact input types. Recording formats depend on the provider adapter.",
+		Description: "Omit for model defaults. Use true for images only, false for none, or list the exact input types. PDF and recording support depends on the provider adapter.",
 		OneOf: []*jsonschema.Schema{
 			{Type: "boolean"},
 			{
 				Type:        "array",
 				UniqueItems: true,
-				Items:       &jsonschema.Schema{Type: "string", Enum: []any{attachmentImage, attachmentVideo, attachmentAudio}},
+				Items:       &jsonschema.Schema{Type: "string", Enum: []any{attachmentImage, attachmentVideo, attachmentAudio, attachmentPDF}},
 			},
 		},
 	}

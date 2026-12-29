@@ -294,6 +294,7 @@ const (
 	attachmentImage = "image"
 	attachmentVideo = "video"
 	attachmentAudio = "audio"
+	attachmentPDF   = "pdf"
 )
 
 func (types AttachmentTypes) supports(kind string, defaultEnabled bool) bool {
@@ -301,6 +302,10 @@ func (types AttachmentTypes) supports(kind string, defaultEnabled bool) bool {
 		return defaultEnabled
 	}
 	return slices.Contains(types, kind)
+}
+
+func (types AttachmentTypes) PDFSupport(defaultEnabled bool) bool {
+	return types.supports(attachmentPDF, defaultEnabled)
 }
 
 func (types AttachmentTypes) RecordingSupport(defaultEnabled bool) (audio, video bool) {

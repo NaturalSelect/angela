@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"charm.land/catwalk/pkg/catwalk"
@@ -16,13 +18,15 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/toolnames"
 )
 
 func recordingAgent(model fantasy.LanguageModel) resolvedAgent {
 	r := largeWindowAgent(model)
-	r.Model.RecordingFormats = RecordingFormatsFor(google.Name, config.ProviderConfig{}, config.ProviderModel{Model: catwalk.Model{ID: "gemini-2.5-flash"}})
+	r.Model.AttachmentFormats = AttachmentFormatsFor(google.Name, config.ProviderConfig{}, config.ProviderModel{Model: catwalk.Model{ID: "gemini-2.5-flash"}})
 	r.MaxRecordingBytes = 100
 	return r
 }
@@ -56,7 +60,7 @@ func TestRecordingRejectedBeforeStorage(t *testing.T) {
 	call.Agent.MaxRecordingBytes = 1
 	_, err = sa.Run(t.Context(), call)
 	require.ErrorContains(t, err, "recording limit")
-	call.Agent.Model.RecordingFormats = RecordingFormats{modelID: "text-only"}
+	call.Agent.Model.AttachmentFormats = AttachmentFormats{modelID: "text-only"}
 	_, err = sa.Run(t.Context(), call)
 	require.ErrorContains(t, err, "text-only")
 	require.ErrorContains(t, err, "memo.m4a")
@@ -155,7 +159,7 @@ func TestQueuedRecordingModelSwitch(t *testing.T) {
 			call := SessionAgentCall{SessionID: sess.ID, Agent: recordingAgent(model), Prompt: "listen", Attachments: []message.Attachment{recordingFixture()}}
 			call.Resolve = func(_ context.Context, pending SessionAgentCall) (SessionAgentCall, error) {
 				pending.Agent = largeWindowAgent(model)
-				pending.Agent.Model.RecordingFormats = RecordingFormats{modelID: "text-only"}
+				pending.Agent.Model.AttachmentFormats = AttachmentFormats{modelID: "text-only"}
 				return pending, nil
 			}
 			var completed []RunResult
@@ -197,7 +201,93 @@ func TestQueuedRecordingModelSwitch(t *testing.T) {
 	}
 }
 
-func TestRecordingAdapters(t *testing.T) {
+func TestPDFOnlyAndReplay(t *testing.T) {
+	t.Parallel()
+	sa, env := summarizeGomockEnv(t)
+	sess, err := env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	model := newMockLanguageModel(t)
+	var sent []fantasy.Prompt
+	model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, c fantasy.Call) (fantasy.StreamResponse, error) {
+		sent = append(sent, c.Prompt)
+		return streamOf([]string{"done"}, fantasy.FinishReasonStop), nil
+	}).Times(3)
+	pdf := message.Attachment{FileName: "report.pdf", FilePath: "private/report.pdf", MimeType: message.MIMEPDF, Content: []byte("%PDF-1.7")}
+	images := largeWindowAgent(model)
+	images.Model.CatwalkCfg.SupportsImages = true
+	images.Model.AttachmentFormats = AttachmentFormats{modelID: "image-only"}
+	call := SessionAgentCall{SessionID: sess.ID, Agent: images, Attachments: []message.Attachment{pdf}}
+	_, err = sa.Run(t.Context(), call)
+	require.ErrorContains(t, err, "report.pdf")
+	stored, err := env.messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
+	require.Empty(t, stored)
+
+	pdfOnly := largeWindowAgent(model)
+	pdfOnly.Model.AttachmentFormats = AttachmentFormats{SupportsPDF: true}
+	call.Agent = pdfOnly
+	_, err = sa.Run(t.Context(), call)
+	require.NoError(t, err)
+	want := []fantasy.FilePart{{Filename: pdf.FileName, MediaType: message.MIMEPDF, Data: pdf.Content}}
+	require.Equal(t, want, userFiles(sent[0]))
+	require.Contains(t, userTexts(sent[0]), attachmentOnlyPrompt)
+
+	call.Agent, call.Prompt, call.Attachments = images, "next", nil
+	_, err = sa.Run(t.Context(), call)
+	require.NoError(t, err)
+	require.Empty(t, userFiles(sent[1]))
+	require.Contains(t, userTexts(sent[1]), "[PDF omitted: report.pdf]")
+	call.Agent = pdfOnly
+	_, err = sa.Run(t.Context(), call)
+	require.NoError(t, err)
+	require.Equal(t, want, userFiles(sent[2]))
+}
+
+func TestReadPDFOnWireAndReplay(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	data := []byte("%PDF-1.7\n\xff\x00\n%%EOF")
+	require.NoError(t, os.WriteFile(filepath.Join(env.workingDir, "report.pdf"), data, 0o600))
+	sess, err := env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	model := newMockLanguageModel(t)
+	read := tools.NewReadTool(nil, *env.filetracker, nil, env.workingDir, config.ToolRead{})
+	sa, agent := testSessionAgent(env, model, nil, "", read)
+	agent.Model.ModelCfg.Provider = "anthropic"
+	agent.Model.AttachmentFormats.SupportsPDF = true
+	var prompts []fantasy.Prompt
+	call := &singleToolCallModel{toolName: toolnames.Read, toolInput: `{"file_path":"report.pdf"}`}
+	model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, c fantasy.Call) (fantasy.StreamResponse, error) {
+		prompts = append(prompts, c.Prompt)
+		return call.Stream(ctx, c)
+	}).Times(4)
+	_, err = sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: "read the report"})
+	require.NoError(t, err)
+	want := []fantasy.FilePart{{Filename: "tool-result-1.pdf", MediaType: message.MIMEPDF, Data: data}}
+	require.Equal(t, want, userFiles(prompts[1]))
+
+	agent.Model.AttachmentFormats.SupportsPDF = false
+	agent.Model.CatwalkCfg.SupportsImages = true
+	_, err = sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: "next"})
+	require.NoError(t, err)
+	require.Empty(t, userFiles(prompts[2]))
+	var results []string
+	for _, msg := range prompts[2] {
+		if msg.Role == fantasy.MessageRoleTool {
+			result := msg.Content[0].(fantasy.ToolResultPart)
+			results = append(results, result.Output.(fantasy.ToolResultOutputContentText).Text)
+		}
+	}
+	require.Equal(t, []string{"[PDF not supported by this model]"}, results)
+
+	agent.Model.ModelCfg.Provider = "openai"
+	agent.Model.AttachmentFormats.SupportsPDF = true
+	_, err = sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: "again"})
+	require.NoError(t, err)
+	require.Equal(t, want, userFiles(prompts[3]))
+}
+
+func TestAttachmentAdapters(t *testing.T) {
 	t.Parallel()
 	factory := newModelPrefTestCoordinator(t, nil).models()
 	basic := []string{".wav", ".mp3"}
@@ -213,7 +303,7 @@ func TestRecordingAdapters(t *testing.T) {
 		responses   *bool
 		want        []string
 	}{
-		{"vertex gemini", catwalk.TypeVertexAI, gemini, "", nil, all},
+		{"vertex gemini", catwalk.TypeVertexAI, gemini, "", nil, append(all, ".pdf")},
 		{"vertex claude", catwalk.TypeVertexAI, "claude-test", `["video","audio"]`, nil, nil},
 		{"google alias", google.Name, "gemini-other", "", nil, nil},
 		{"google opt in", google.Name, "other", `["image","video","audio"]`, nil, all},
@@ -222,6 +312,12 @@ func TestRecordingAdapters(t *testing.T) {
 		{"google empty list", google.Name, gemini, `[]`, nil, nil},
 		{"google image and video", google.Name, gemini, `["image","video"]`, nil, video},
 		{"google audio only", google.Name, gemini, `["audio"]`, nil, audio},
+		{"openai default", openai.Name, "gpt-5.2", "", nil, []string{".pdf"}},
+		{"anthropic default", "anthropic", "claude-sonnet-4-5", "", nil, []string{".pdf"}},
+		{"anthropic PDF only", "anthropic", "alias", `["pdf"]`, nil, []string{".pdf"}},
+		{"google PDF only", google.Name, gemini, `["pdf"]`, nil, []string{".pdf"}},
+		{"compatible PDF", openaicompat.Name, "alias", `["pdf"]`, nil, []string{".pdf"}},
+		{"openrouter PDF", openrouter.Name, "alias", `["image","pdf"]`, nil, []string{".pdf"}},
 		{"openai image only", openai.Name, "gpt-5.2", `true`, nil, nil},
 		{"openai responses", openai.Name, "gpt-5.2", `["video","audio"]`, nil, audio},
 		{"compatible defaults", openaicompat.Name, gemini, "", nil, nil},
@@ -246,7 +342,7 @@ func TestRecordingAdapters(t *testing.T) {
 			}
 			provider, err := factory.buildProvider(cfg, model, false, false)
 			require.NoError(t, err)
-			formats := RecordingFormatsFor(provider.Name(), cfg, model)
+			formats := AttachmentFormatsFor(provider.Name(), cfg, model)
 			require.ElementsMatch(t, tc.want, formats.Extensions())
 		})
 	}

@@ -2,10 +2,14 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 
 	"github.com/NaturalSelect/angela/internal/csync"
 )
+
+// NOTE: A preparing or ended branch leaves the prompt unsent and unqueued.
+var ErrBranchNotReady = errors.New("branch is not accepting prompts")
 
 // branchOutcome is the one thing a branch hands back: either a summary the
 // parent's tool call resolves to, or the reason it was abandoned.
@@ -20,8 +24,12 @@ type branchOutcome struct {
 type branchWaiter struct {
 	suspendedSessionID string
 	out                chan branchOutcome
-	ready              atomic.Bool
+	ended              chan struct{}
 	cancelSetup        context.CancelFunc
+
+	// NOTE: The ready flag publishes the opening reservation to readers.
+	opening *AcceptedRun
+	ready   atomic.Bool
 }
 
 // branchController is the rendezvous between a parent dispatch and the branch
@@ -45,7 +53,8 @@ func (b *branchController) register(branchSessionID, suspendedSessionID string, 
 		suspendedSessionID: suspendedSessionID,
 		cancelSetup:        cancelSetup,
 		// NOTE: Abort and first-turn merges can precede the receiver.
-		out: make(chan branchOutcome, 1),
+		out:   make(chan branchOutcome, 1),
+		ended: make(chan struct{}),
 	}
 	b.waiters.Set(branchSessionID, w)
 	return w
@@ -53,7 +62,13 @@ func (b *branchController) register(branchSessionID, suspendedSessionID string, 
 
 // Forget drops the rendezvous. Safe to defer even after Signal already fired.
 func (b *branchController) Forget(branchSessionID string) {
-	b.waiters.Del(branchSessionID)
+	if w, ok := b.waiters.Take(branchSessionID); ok {
+		close(w.ended)
+		// NOTE: A fork can be discarded before its opening turn starts.
+		if w.ready.Load() {
+			w.opening.Close()
+		}
+	}
 }
 
 // Signal resolves a branch, reporting whether this call was the one that did
@@ -69,6 +84,7 @@ func (b *branchController) Signal(branchSessionID string, out branchOutcome) boo
 	if !ok {
 		return false
 	}
+	close(w.ended)
 	w.out <- out
 	w.cancelSetup()
 	return true
@@ -79,6 +95,23 @@ func (b *branchController) Signal(branchSessionID string, out branchOutcome) boo
 func (b *branchController) Waiting(branchSessionID string) bool {
 	w, ok := b.waiters.Get(branchSessionID)
 	return ok && w.ready.Load()
+}
+
+// NOTE: Once registered, the opening can queue follow-ups while streaming.
+func (w *branchWaiter) waitForOpening(ctx context.Context) error {
+	if !w.ready.Load() {
+		return ErrBranchNotReady
+	}
+	if w.opening != nil {
+		select {
+		case <-w.opening.registered:
+		case <-w.ended:
+			return ErrBranchNotReady
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // branchesOf lists the branch session IDs still suspending the given parent.

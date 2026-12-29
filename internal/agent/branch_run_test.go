@@ -17,6 +17,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/pubsub"
+	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
 
@@ -51,6 +52,193 @@ func branchParams(agent SessionAgent, resolved resolvedAgent, parentID, agentMes
 		ToolCallID:     "call-1",
 		Prompt:         "decide with me which sessions to invalidate",
 		SessionTitle:   "Pairing",
+	}
+}
+
+func forkDispatchBranch(t *testing.T, model fantasy.LanguageModel, background bool) (*coordinator, forkedBranch, subAgentParams) {
+	t.Helper()
+	ctx := t.Context()
+	c := newGateTestCoordinator(t, true)
+	c.subSessions = newSubSessionTree()
+	parent, err := c.sessions.Create(ctx, "Parent")
+	require.NoError(t, err)
+	step, err := c.messages.Create(ctx, parent.ID, message.CreateMessageParams{Role: message.Assistant})
+	require.NoError(t, err)
+	resolved, err := c.resolveAgent(ctx, instantiate(t, c, config.AgentPlan), 1)
+	require.NoError(t, err)
+	resolved.Model.Model = model
+	params := branchParams(c.buildAgent(config.AgentPlan, true), resolved, parent.ID, step.ID)
+	branch, err := c.forkBranch(ctx, params, background)
+	require.NoError(t, err)
+	t.Cleanup(func() { c.branches.Forget(branch.Session.ID) })
+	return c, branch, params
+}
+
+type branchCostRead struct {
+	session.Service
+	onRead func()
+}
+
+func (s branchCostRead) Get(ctx context.Context, id string) (session.Session, error) {
+	s.onRead()
+	return s.Service.Get(ctx, id)
+}
+
+func TestAbandonBranchDuringOpeningCostRead(t *testing.T) {
+	t.Parallel()
+	c, branch, params := forkDispatchBranch(t, newMockLanguageModel(t), false)
+	id := branch.Session.ID
+	sa := params.Agent.(*sessionAgent)
+	c.sessions = branchCostRead{c.sessions, sync.OnceFunc(func() {
+		require.False(t, sa.IsSessionBusy(id))
+		require.True(t, c.AbandonBranch(id))
+		require.True(t, sa.hasPendingCancel(id), "the executor must already know about the opening")
+	})}
+	out, ok := c.awaitBranch(t.Context(), branch, params)
+	require.True(t, ok)
+	require.Equal(t, branchAbandonedMessage, out.Payload)
+	require.Zero(t, sa.acceptedCount(id))
+	require.False(t, sa.hasPendingCancel(id))
+	msgs, err := c.messages.List(t.Context(), id)
+	require.NoError(t, err)
+	require.Empty(t, msgs)
+}
+
+// NOTE: Observing Done puts the follow-up at the registration barrier.
+type branchWaitContext struct {
+	context.Context
+	waiting func()
+}
+
+func (ctx branchWaitContext) Done() <-chan struct{} {
+	ctx.waiting()
+	return ctx.Context.Done()
+}
+
+func TestBranchFollowUpWaitsForOpeningRegistrationNotCompletion(t *testing.T) {
+	t.Parallel()
+	model := newStagedStreamModel(1)
+	c, branch, params := forkDispatchBranch(t, model, true)
+	id := branch.Session.ID
+	require.True(t, c.IsSessionBranch(id))
+	require.Equal(t, 1, params.Agent.(*sessionAgent).acceptedCount(id))
+
+	// NOTE: A run ID keeps the follow-up out of the opening step.
+	waiting := make(chan struct{})
+	ctx := branchWaitContext{WithRunID(t.Context(), "second"), sync.OnceFunc(func() { close(waiting) })}
+	followUp := make(chan error, 1)
+	go func() {
+		_, err := c.Run(ctx, id, message.QueuedPrompt{Prompt: "follow-up"})
+		followUp <- err
+	}()
+	awaitScheduling(t, waiting)
+	require.False(t, c.IsSessionBusy(id))
+
+	release := sync.OnceFunc(func() { close(model.gates[0]) })
+	defer release()
+	opening := make(chan error, 1)
+	go func() { opening <- c.startBranchTurn(t.Context(), branch, params) }()
+	awaitScheduling(t, model.entered[0])
+	require.NoError(t, awaitScheduling(t, followUp))
+	require.True(t, c.IsSessionBusy(id))
+	require.Equal(t, []message.QueuedPrompt{{Prompt: "follow-up"}}, c.TakeQueuedPrompts(id))
+	msgs, err := c.messages.List(t.Context(), id)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(msgs), 2)
+	require.Contains(t, msgs[len(msgs)-2].Content().Text, params.Prompt)
+	release()
+	require.NoError(t, awaitScheduling(t, opening))
+}
+
+// NOTE: Terminate after setup but before the executor takes its lock.
+type delayedBranchExecutor struct {
+	SessionAgent
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (a *delayedBranchExecutor) Run(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+	close(a.entered)
+	<-a.resume
+	call.Agent.Model.Model = fastModel{}
+	return a.SessionAgent.Run(ctx, call)
+}
+
+func TestBranchPromptRejectedAtDispatchAfterTermination(t *testing.T) {
+	t.Parallel()
+	for _, end := range []string{"merge", "abandon", "forget"} {
+		t.Run(end, func(t *testing.T) {
+			t.Parallel()
+			c := newGateTestCoordinator(t, true)
+			id := persistedChildSession(t, c, config.AgentPlan)
+			c.branches.Register(id, "parent")
+			sa := c.buildAgent(config.AgentPlan, true).(*sessionAgent)
+			exec := &delayedBranchExecutor{sa, make(chan struct{}), make(chan struct{})}
+			c.registerSubagentRoute(id, config.AgentPlan, exec)
+			slot := new(DispatchOrder).Reserve(id)
+			defer slot.Release()
+			ctx := slot.Wait(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				if end == "abandon" {
+					result := <-c.Submit(ctx, c.BeginAccepted(ctx, id), id, "unsent")
+					done <- result.Err
+					return
+				}
+				_, err := c.Run(ctx, id, message.QueuedPrompt{Prompt: "unsent"})
+				done <- err
+			}()
+			awaitScheduling(t, exec.entered)
+			switch end {
+			case "merge":
+				require.True(t, (&mergeTool{c: c}).apply(id, "proposal").Response().StopTurn)
+			case "abandon":
+				require.True(t, c.AbandonBranch(id))
+			case "forget":
+				c.branches.Forget(id)
+			}
+			close(exec.resume)
+			require.ErrorIs(t, awaitScheduling(t, done), ErrBranchNotReady)
+			require.False(t, slot.Registered())
+			require.Zero(t, sa.acceptedCount(id))
+			require.Zero(t, sa.QueuedPrompts(id))
+			msgs, err := c.messages.List(ctx, id)
+			require.NoError(t, err)
+			require.Empty(t, msgs)
+		})
+	}
+}
+
+func TestBranchPromptRequiresALiveReadyWaiter(t *testing.T) {
+	t.Parallel()
+	c := newGateTestCoordinator(t, true)
+	id := persistedChildSession(t, c, config.AgentPlan)
+	prompt := message.QueuedPrompt{Prompt: "unsent"}
+	_, err := c.Run(t.Context(), id, prompt)
+	require.ErrorIs(t, err, ErrBranchNotReady, "a persisted branch has no waiter after restart")
+	c.branches.register(id, "parent", func() {})
+	_, err = c.Run(t.Context(), id, prompt)
+	require.ErrorIs(t, err, ErrBranchNotReady, "a preparing branch cannot accept prompts")
+	require.True(t, c.AbandonBranch(id))
+	_, err = c.Run(t.Context(), id, prompt)
+	require.ErrorIs(t, err, ErrBranchNotReady)
+}
+
+func TestBranchAdmissionLeavesNormalSessionsAndSubagentsAlone(t *testing.T) {
+	t.Parallel()
+	c := newGateTestCoordinator(t, true)
+	id := persistedChildSession(t, c, config.AgentExplore)
+	child, err := c.sessions.Get(t.Context(), id)
+	require.NoError(t, err)
+	run := func(_ context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		return agentResultWithText(call.Agent.ID), nil
+	}
+	c.rootExecutor = newMockSessionAgent(t, config.AgentCoder, run)
+	c.registerSubagentRoute(id, config.AgentExplore, newMockSessionAgent(t, config.AgentExplore, run))
+	for sessionID, agentID := range map[string]string{child.ParentSessionID: config.AgentCoder, id: config.AgentExplore} {
+		result, err := c.Run(t.Context(), sessionID, message.QueuedPrompt{Prompt: "continue"})
+		require.NoError(t, err)
+		require.Equal(t, agentID, ResponseText(result))
 	}
 }
 

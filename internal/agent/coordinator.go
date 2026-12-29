@@ -471,6 +471,12 @@ func (c *coordinator) Submit(ctx context.Context, accept *AcceptedRun, sessionID
 
 func (c *coordinator) run(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
 	sessionID := call.SessionID
+	ended, err := c.branchAdmission(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	call.branchEnded = ended
+
 	// MCP servers connect asynchronously.
 	//
 	// Interactive runs never wait for that to finish: the tool list below
@@ -501,6 +507,9 @@ func (c *coordinator) run(ctx context.Context, call SessionAgentCall) (*fantasy.
 	if err != nil {
 		return nil, err
 	}
+	if target.child && target.resolved.Host.Agent.Mode == config.AgentModeBranch && call.branchEnded == nil {
+		return nil, ErrBranchNotReady
+	}
 	call.Resolve = func(ctx context.Context, queued SessionAgentCall) (SessionAgentCall, error) {
 		resolved, err := target.resolve(ctx)
 		if err != nil {
@@ -513,7 +522,12 @@ func (c *coordinator) run(ctx context.Context, call SessionAgentCall) (*fantasy.
 		return nil, err
 	}
 
-	run := func() (*fantasy.AgentResult, error) { return target.executor.Run(ctx, call) }
+	run := func() (*fantasy.AgentResult, error) {
+		if call.branchClosed() {
+			return nil, ErrBranchNotReady
+		}
+		return target.executor.Run(ctx, call)
+	}
 	if target.child {
 		run = c.rollingUpCost(ctx, sessionID, run)
 	}

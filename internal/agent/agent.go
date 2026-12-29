@@ -241,6 +241,8 @@ type SessionAgentCall struct {
 	// unchanged and no accept tracking applies.
 	Accepted *AcceptedRun
 
+	branchEnded <-chan struct{}
+
 	// Resolve, when non-nil, re-resolves the agent for a call that
 	// starts a new turn after sitting in the queue, so a model or
 	// agent the user changed while the prompt waited takes effect on
@@ -514,6 +516,8 @@ type AcceptedRun struct {
 	// never poisoned by it.
 	seq  uint64
 	done atomic.Bool
+	// NOTE: Branch follow-ups must wait for the opening dispatch decision.
+	registered chan struct{}
 }
 
 // Close decrements the accept counter for this reservation. It is safe
@@ -526,6 +530,9 @@ func (r *AcceptedRun) Close() {
 		return
 	}
 	r.state.endAccepted(r.sessionID)
+	if r.registered != nil {
+		close(r.registered)
+	}
 }
 
 // SessionID exposes the session this reservation is for so the run path
@@ -720,6 +727,14 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 	// and start two runs on the same session.
 	sessMu := a.sessionMu(call.SessionID)
 	sessMu.Lock()
+
+	// NOTE: Merge and abandonment close admission before taking this lock.
+	// Reject unsent prompts before cancellation can persist them.
+	if call.branchClosed() {
+		call.Accepted.Close()
+		sessMu.Unlock()
+		return nil, ErrBranchNotReady
+	}
 
 	if call.Accepted != nil && a.canceledBySeq(call.SessionID, call.Accepted.seq) {
 		// Cancel-on-entry: a cancel arrived while this accepted run was

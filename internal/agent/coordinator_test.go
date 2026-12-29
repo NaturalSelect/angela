@@ -49,11 +49,10 @@ func newMockSessionAgent(t *testing.T, agentID string, runFunc func(context.Cont
 	t.Helper()
 	a := &mockSessionAgent{MockSessionAgent: NewMockSessionAgent(gomock.NewController(t)), agentID: agentID}
 	a.EXPECT().Run(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		call.Accepted.Close()
 		return runFunc(ctx, call)
 	}).AnyTimes()
-	a.EXPECT().BeginAccepted(gomock.Any()).DoAndReturn(func(sessionID string) *AcceptedRun {
-		return &AcceptedRun{sessionID: sessionID}
-	}).AnyTimes()
+	a.EXPECT().BeginAccepted(gomock.Any()).DoAndReturn(newRunState().BeginAccepted).AnyTimes()
 	a.EXPECT().AgentID().DoAndReturn(func() string { return a.agentID }).AnyTimes()
 	a.EXPECT().Cancel(gomock.Any()).Do(func(sessionID string) { a.cancelled = append(a.cancelled, sessionID) }).AnyTimes()
 	a.EXPECT().CancelAll().Do(func() { a.cancelAll++ }).AnyTimes()

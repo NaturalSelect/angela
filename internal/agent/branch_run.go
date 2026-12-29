@@ -21,7 +21,7 @@ import (
 type forkedBranch struct {
 	Session    session.Session
 	ForkPrompt string
-	Outcome    <-chan branchOutcome
+	Waiter     *branchWaiter
 	Background bool
 }
 
@@ -138,6 +138,9 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 		return forkedBranch{}, fmt.Errorf("render branch prompt: %w", err)
 	}
 
+	// NOTE: A follow-up can arrive before awaitBranch starts.
+	waiter.opening = params.Agent.BeginAccepted(sess.ID)
+	waiter.opening.registered = make(chan struct{})
 	waiter.ready.Store(true)
 	if c.notify != nil && c.branches.Waiting(sess.ID) {
 		c.notify.Publish(pubsub.CreatedEvent, notify.Notification{
@@ -152,7 +155,7 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 	return forkedBranch{
 		Session:    sess,
 		ForkPrompt: forkPrompt,
-		Outcome:    waiter.out,
+		Waiter:     waiter,
 		Background: background,
 	}, nil
 }
@@ -175,7 +178,7 @@ func (c *coordinator) awaitBranch(ctx context.Context, branch forkedBranch, para
 	defer c.proposals.Discard(branch.Session.ID)
 	defer c.endBranchBackgroundAgents(branch.Session.ID)
 
-	if err := c.startBranchTurn(ctx, branch, params); err != nil && !errors.Is(err, context.Canceled) {
+	if err := c.startBranchTurn(ctx, branch, params); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrBranchNotReady) {
 		// A branch only ever ends three ways: a successful merge, an
 		// explicit AbandonBranch, or its parent's own cancel, and the
 		// opening turn is no exception. Whatever it failed with here — a
@@ -199,7 +202,7 @@ func (c *coordinator) awaitBranch(ctx context.Context, branch forkedBranch, para
 		// whose adapter reads ctx.Err() itself once Run returns and
 		// reports cancellation as a Go error instead of a tool result.
 		return branchOutcome{}, false
-	case out := <-branch.Outcome:
+	case out := <-branch.Waiter.out:
 		if out.Merged {
 			branchStatus = tools.SubSessionCompleted
 		}
@@ -298,6 +301,7 @@ func (c *coordinator) seedForkingStep(ctx context.Context, branchSessionID strin
 // session path.
 func (c *coordinator) startBranchTurn(ctx context.Context, branch forkedBranch, params subAgentParams) error {
 	sessionID := branch.Session.ID
+	defer branch.Waiter.opening.Close()
 	if !c.branches.Waiting(sessionID) {
 		return context.Canceled
 	}
@@ -309,7 +313,12 @@ func (c *coordinator) startBranchTurn(ctx context.Context, branch forkedBranch, 
 
 	compact := c.compactFor(ctx, sessionID, params.Resolved)
 	defer c.trackCost(ctx, sessionID, params.waitingParent(branch.Background))()
+	if !c.branches.Waiting(sessionID) {
+		return context.Canceled
+	}
 	_, err := params.Agent.Run(ctx, SessionAgentCall{
+		Accepted:                 branch.Waiter.opening,
+		branchEnded:              branch.Waiter.ended,
 		SessionID:                sessionID,
 		Agent:                    params.Resolved,
 		Prompt:                   branch.ForkPrompt,
@@ -326,6 +335,33 @@ func (c *coordinator) startBranchTurn(ctx context.Context, branch forkedBranch, 
 		OnAuthRefresh:            c.makeAuthRefreshCallback(providerCfg),
 	})
 	return err
+}
+
+// NOTE: The tree retains the branch kind after the waiter is gone.
+// After a restart only the resolved agent mode is available.
+func (c *coordinator) branchAdmission(ctx context.Context, sessionID string) (<-chan struct{}, error) {
+	if !c.sessions.IsAgentToolSession(sessionID) {
+		return nil, nil
+	}
+	if w, ok := c.branches.waiters.Get(sessionID); ok {
+		if err := w.waitForOpening(ctx); err != nil {
+			return nil, err
+		}
+		return w.ended, nil
+	}
+	if node, ok := c.subSessions.find(sessionID); ok && node.info.Kind == tools.SubSessionKindBranch {
+		return nil, ErrBranchNotReady
+	}
+	return nil, nil
+}
+
+func (call SessionAgentCall) branchClosed() bool {
+	select {
+	case <-call.branchEnded:
+		return true
+	default:
+		return false
+	}
 }
 
 // NOTE: branchForkRefusal is the one branch gate: it reports why caller, at

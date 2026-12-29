@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -35,19 +36,36 @@ var readDescriptionTpl = template.Must(
 )
 
 type readDescriptionData struct {
-	DefaultReadLimit int
-	MaxReadSizeKB    int
-	SupportsPDF      bool
-	MaxPDFSizeMiB    int
+	DefaultReadLimit  int
+	MaxReadSizeKB     int
+	SupportsPDF       bool
+	MaxPDFSizeMiB     int
+	RecordingFormats  string
+	MaxRecordingBytes int64
 }
 
-func readDescription(supportsPDF bool) string {
-	return renderTemplate(readDescriptionTpl, readDescriptionData{
-		DefaultReadLimit: DefaultReadLimit,
-		MaxReadSizeKB:    MaxReadSize / 1024,
-		SupportsPDF:      supportsPDF,
-		MaxPDFSizeMiB:    message.MaxPDFSize >> 20,
-	})
+type readAttachments struct {
+	extensions        []string
+	maxRecordingBytes int64
+}
+
+func readDescription(attachments readAttachments) string {
+	data := readDescriptionData{
+		DefaultReadLimit:  DefaultReadLimit,
+		MaxReadSizeKB:     MaxReadSize / 1024,
+		MaxPDFSizeMiB:     message.MaxPDFSize >> 20,
+		MaxRecordingBytes: attachments.maxRecordingBytes,
+	}
+	var recordings []string
+	for _, ext := range attachments.extensions {
+		if ext == message.PDFExtension {
+			data.SupportsPDF = true
+		} else {
+			recordings = append(recordings, ext)
+		}
+	}
+	data.RecordingFormats = strings.Join(recordings, ", ")
+	return renderTemplate(readDescriptionTpl, data)
 }
 
 type ReadParams struct {
@@ -94,18 +112,31 @@ func (e contentTooLargeError) Error() string {
 	return fmt.Sprintf("content section is too large (%d bytes). Maximum size is %d bytes", e.Size, e.Max)
 }
 
-type ReadWithPDF struct{ fantasy.AgentTool }
+type readWithAttachments struct {
+	fantasy.AgentTool
+	attachments readAttachments
+}
 
-type pdfInputKey struct{}
+type readAttachmentsKey struct{}
 
-func (r ReadWithPDF) Info() fantasy.ToolInfo {
+func WithReadAttachments(tool fantasy.AgentTool, extensions []string, maxRecordingBytes int64) fantasy.AgentTool {
+	if len(extensions) == 0 {
+		return tool
+	}
+	return readWithAttachments{
+		AgentTool:   tool,
+		attachments: readAttachments{extensions: extensions, maxRecordingBytes: maxRecordingBytes},
+	}
+}
+
+func (r readWithAttachments) Info() fantasy.ToolInfo {
 	info := r.AgentTool.Info()
-	info.Description = readDescription(true)
+	info.Description = readDescription(r.attachments)
 	return info
 }
 
-func (r ReadWithPDF) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	return r.AgentTool.Run(context.WithValue(ctx, pdfInputKey{}, true), call)
+func (r readWithAttachments) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	return r.AgentTool.Run(context.WithValue(ctx, readAttachmentsKey{}, r.attachments), call)
 }
 
 func NewReadTool(
@@ -124,7 +155,7 @@ func NewReadTool(
 	}
 	return newRead(
 		toolnames.Read,
-		readDescription(false),
+		readDescription(readAttachments{}),
 		func(ctx context.Context, params ReadParams, call fantasy.ToolCall) Result {
 			if params.FilePath == "" {
 				return Fail("file_path is required")
@@ -185,18 +216,8 @@ func NewReadTool(
 				return Failf("Path is a directory, not a file: %s", filePath)
 			}
 
-			if message.IsPDFPath(filePath) {
-				if !getContextValue(ctx, pdfInputKey{}, false) {
-					return Failf("This model (%s) does not support PDF input.", GetModelNameFromContext(ctx))
-				}
-				if params.Offset != 0 || params.Limit != 0 {
-					return Fail("PDFs are read as whole documents. Omit offset and limit.")
-				}
-				file, err := message.ReadPDF(ctx, filePath)
-				if err != nil {
-					return FailErr("error reading PDF", err)
-				}
-				return Media(file.Content, file.MimeType)
+			if message.IsPDFOrRecordingPath(filePath) {
+				return readAttachment(ctx, filePath, params)
 			}
 
 			isSupportedImage, mimeType := getImageMimeType(filePath)
@@ -265,6 +286,26 @@ func NewReadTool(
 			return Ok(output).WithMetadata(meta)
 		},
 	)
+}
+
+func readAttachment(ctx context.Context, path string, params ReadParams) Result {
+	attachments := getContextValue(ctx, readAttachmentsKey{}, readAttachments{})
+	ext := strings.ToLower(filepath.Ext(path))
+	format := strings.ToUpper(strings.TrimPrefix(ext, "."))
+	if !slices.Contains(attachments.extensions, ext) {
+		return Failf("This model (%s) does not support %s input.", GetModelNameFromContext(ctx), format)
+	}
+	if params.Offset != 0 || params.Limit != 0 {
+		if ext == message.PDFExtension {
+			return Fail("PDFs are read as whole documents. Omit offset and limit.")
+		}
+		return Fail("Recordings are read as whole files. Omit offset and limit.")
+	}
+	file, err := message.ReadAttachment(ctx, path, attachments.maxRecordingBytes)
+	if err != nil {
+		return FailErr("error reading "+format, err)
+	}
+	return Media(file.Content, file.MimeType)
 }
 
 // readNotices describes what the content alone cannot show: an empty file,

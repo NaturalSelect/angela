@@ -157,10 +157,14 @@ Press **Ctrl+F** in the terminal UI to pick a file, paste its local path,
 or select it with `#` file completion.
 In `angela run`, repeat `--attach` for each file. Relative paths follow `--cwd`.
 
-Angela sends PDFs as whole documents, up to **5 MiB per file**. The Read
-tool can also open PDFs on supported models. For audio, use WAV, MP3 or M4A.
-For video, use MP4 or WebM. The default recording limit is **12 MiB combined
-per prompt**, separate from PDFs and images.
+On a compatible model, you can also ask Angela to read a local file directly,
+for example, “Read demo.mp4 and describe where the login fails.” The Read
+tool sends the whole file, just like an attachment.
+
+PDFs can be up to **5 MiB per file**. For audio, use WAV, MP3 or M4A. For
+video, use MP4 or WebM. The default recording limit is **12 MiB** across all
+recordings attached to a prompt, or per Read call. PDFs and images do not
+count toward that limit.
 
 Supported Gemini models accept audio and video by default. To select inputs
 explicitly, set [`supports_attachments`](docs/config/README.md#attachment-inputs)

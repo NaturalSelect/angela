@@ -165,7 +165,7 @@ func readAttachmentFile(ctx context.Context, path, mime string, limit int64) (At
 		if mime == MIMEPDF {
 			return fmt.Errorf("%q exceeds the PDF limit of %d bytes per file", path, limit)
 		}
-		return fmt.Errorf("%q exceeds the recording limit: %d bytes remaining for this prompt", path, limit)
+		return fmt.Errorf("%q exceeds the recording limit: %d bytes remaining", path, limit)
 	}
 	if info.Size() > limit {
 		return Attachment{}, tooLarge()

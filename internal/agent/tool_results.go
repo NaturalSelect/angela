@@ -95,31 +95,9 @@ func captionImageToolResults(parts []fantasy.MessagePart, imageToolCalls map[str
 	return captioned
 }
 
-// workaroundProviderMediaLimitations converts media content in tool results to
-// user messages for providers that don't natively support images in tool results.
-//
-// Problem: OpenAI, Google, OpenRouter, and other OpenAI-compatible providers
-// don't support sending images/media in tool result messages - they only accept
-// text in tool results. However, they DO support images in user messages.
-//
-// If we send media in tool results to these providers, the API returns an error.
-//
-// Solution: For these providers, we:
-//  1. Replace the media in the tool result with a text placeholder
-//  2. Inject a user message with the images as file attachments after the
-//     last tool message of the consecutive run, so every tool result of one
-//     assistant turn stays adjacent (Anthropic-style APIs reject a user
-//     block between tool results, and OpenAI-style APIs require them to be
-//     contiguous)
-//  3. This maintains the tool execution flow while working around API limitations
-//
-// Anthropic and Bedrock support images in tool results, but Fantasy
-// only encodes PDFs as documents in user messages.
-//
-// Example transformation:
-//
-//	BEFORE: [tool result: image data]
-//	AFTER:  [tool result: "Image loaded - see attached"], [user: image attachment]
+// NOTE: Only some providers accept images in tool results. PDFs and
+// recordings need user file parts. Keep each turn's tool results adjacent
+// by appending the files after the last result.
 func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Message, model Model) []fantasy.Message {
 	nativeToolImages := model.ModelCfg.Provider == string(catwalk.InferenceProviderAnthropic) ||
 		model.ModelCfg.Provider == string(catwalk.InferenceProviderBedrock) ||
@@ -153,20 +131,30 @@ func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Mes
 				continue
 			}
 			media, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentMedia](toolResult.Output)
-			if !ok || (nativeToolImages && media.MediaType != message.MIMEPDF) {
+			if !ok {
 				continue
 			}
 
 			kind := "Image/media content"
-			supported := model.CatwalkCfg.SupportsImages
+			mime := media.MediaType
 			filename := fmt.Sprintf("tool-result-%s", toolResult.ToolCallID)
-			if media.MediaType == message.MIMEPDF {
-				kind = "PDF"
-				supported = model.AttachmentFormats.SupportsPDF
-				filename += message.PDFExtension
+			switch {
+			case message.IsPDFOrRecordingMIME(mime):
+				if mime == message.MIMEPDF {
+					kind = "PDF"
+					filename += message.PDFExtension
+				} else {
+					kind = "Recording"
+					filename += message.RecordingExtension(mime)
+				}
+				mime = model.AttachmentFormats.wireMIME(mime)
+			case nativeToolImages:
+				continue
+			case !model.CatwalkCfg.SupportsImages:
+				mime = ""
 			}
 			text := "[" + kind + " not supported by this model]"
-			if supported {
+			if mime != "" {
 				decoded, err := base64.StdEncoding.DecodeString(media.Data)
 				if err != nil {
 					slog.Warn("Failed to decode media data", "error", err)
@@ -175,7 +163,7 @@ func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Mes
 
 				pendingMedia = append(pendingMedia, fantasy.FilePart{
 					Data:      decoded,
-					MediaType: media.MediaType,
+					MediaType: mime,
 					Filename:  filename,
 				})
 				text = "[" + kind + " loaded - see attached file]"

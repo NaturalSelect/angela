@@ -243,6 +243,23 @@ func TestPDFOnlyAndReplay(t *testing.T) {
 	require.Equal(t, want, userFiles(sent[2]))
 }
 
+func readResultTexts(t *testing.T, prompt fantasy.Prompt) []string {
+	t.Helper()
+	var texts []string
+	for _, msg := range prompt {
+		if msg.Role != fantasy.MessageRoleTool {
+			continue
+		}
+		for _, part := range msg.Content {
+			result := part.(fantasy.ToolResultPart)
+			text, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentText](result.Output)
+			require.True(t, ok, "expected a text result for %s", result.ToolCallID)
+			texts = append(texts, text.Text)
+		}
+	}
+	return texts
+}
+
 func TestReadPDFOnWireAndReplay(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)
@@ -271,20 +288,69 @@ func TestReadPDFOnWireAndReplay(t *testing.T) {
 	_, err = sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: "next"})
 	require.NoError(t, err)
 	require.Empty(t, userFiles(prompts[2]))
-	var results []string
-	for _, msg := range prompts[2] {
-		if msg.Role == fantasy.MessageRoleTool {
-			result := msg.Content[0].(fantasy.ToolResultPart)
-			results = append(results, result.Output.(fantasy.ToolResultOutputContentText).Text)
-		}
-	}
-	require.Equal(t, []string{"[PDF not supported by this model]"}, results)
+	require.Equal(t, []string{"[PDF not supported by this model]"}, readResultTexts(t, prompts[2]))
 
 	agent.Model.ModelCfg.Provider = "openai"
 	agent.Model.AttachmentFormats.SupportsPDF = true
 	_, err = sa.Run(t.Context(), SessionAgentCall{Agent: agent, SessionID: sess.ID, Prompt: "again"})
 	require.NoError(t, err)
 	require.Equal(t, want, userFiles(prompts[3]))
+}
+
+func TestReadRecordingsOnWireAndReplay(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	audio := recordingFixture()
+	video := []byte("....ftypisom")
+	require.NoError(t, os.WriteFile(filepath.Join(env.workingDir, audio.FileName), audio.Content, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(env.workingDir, "clip.mp4"), video, 0o600))
+	sess, err := env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	model := newMockLanguageModel(t)
+	read := tools.NewReadTool(nil, *env.filetracker, nil, env.workingDir, config.ToolRead{})
+	sa, agent := testSessionAgent(env, model, nil, "", read)
+	agent.Model.ModelCfg.Provider = google.Name
+	agent.Model.AttachmentFormats = recordingAgent(model).Model.AttachmentFormats
+	agent.MaxRecordingBytes = int64(len(audio.Content))
+	batch := skillToolBatch(
+		fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: "a", ToolCallName: toolnames.Read, ToolCallInput: `{"file_path":"memo.m4a"}`},
+		fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: "v", ToolCallName: toolnames.Read, ToolCallInput: `{"file_path":"clip.mp4"}`},
+	)
+	var sent fantasy.Prompt
+	model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(batch, nil)
+	model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, c fantasy.Call) (fantasy.StreamResponse, error) {
+		sent = c.Prompt
+		return streamOf([]string{"done"}, fantasy.FinishReasonStop), nil
+	}).Times(3)
+	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Agent: agent, Prompt: "compare the recordings"})
+	require.NoError(t, err)
+	require.Equal(t, []fantasy.FilePart{
+		{Filename: "tool-result-a.m4a", MediaType: "audio/m4a", Data: audio.Content},
+		{Filename: "tool-result-v.mp4", MediaType: message.MIMEMP4, Data: video},
+	}, userFiles(sent))
+	const loaded = "[Recording loaded - see attached file]"
+	require.Equal(t, []string{loaded, loaded}, readResultTexts(t, sent))
+	require.Equal(t, fantasy.MessageRoleUser, sent[len(sent)-1].Role)
+	require.Len(t, sent[len(sent)-1].Content, 3)
+
+	agent.Model.ModelCfg.Provider = "anthropic"
+	agent.Model.CatwalkCfg.SupportsImages = true
+	agent.Model.AttachmentFormats = AttachmentFormats{SupportsPDF: true}
+	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Agent: agent, Prompt: "next"})
+	require.NoError(t, err)
+	require.Empty(t, userFiles(sent))
+	const omitted = "[Recording not supported by this model]"
+	require.Equal(t, []string{omitted, omitted}, readResultTexts(t, sent))
+
+	agent.Model.ModelCfg.Provider = openai.Name
+	agent.Model.AttachmentFormats = AttachmentFormats{audio: true, m4a: message.MIMEM4A}
+	agent.MaxRecordingBytes = 1
+	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Agent: agent, Prompt: "listen again"})
+	require.NoError(t, err)
+	require.Equal(t, []string{loaded, omitted}, readResultTexts(t, sent))
+	require.Equal(t, []fantasy.FilePart{
+		{Filename: "tool-result-a.m4a", MediaType: message.MIMEM4A, Data: audio.Content},
+	}, userFiles(sent))
 }
 
 func TestAttachmentAdapters(t *testing.T) {

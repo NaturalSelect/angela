@@ -348,12 +348,15 @@ func TestSessionsDialog_UpdatesDuringAndAfterReopen(t *testing.T) {
 	m.translation.Enabled = true
 	old := session.Session{ID: "inactive", Title: "Old", TitleTranslation: "旧标题"}
 	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{old}}, nil)
-	page := m.openSessionsDialog()()
 	update := func(title, translation string) {
 		m.Update(pubsub.Event[session.Session]{Type: pubsub.UpdatedEvent, Payload: session.Session{ID: old.ID, Title: title, TitleTranslation: translation}})
 	}
-	update("New", "新标题")
-	m.Update(page)
+	// NOTE: The load and update can share a clock tick on Windows.
+	synctest.Test(t, func(*testing.T) {
+		page := m.openSessionsDialog()()
+		update("New", "新标题")
+		m.Update(page)
+	})
 	d := m.dialog.Dialog(dialog.SessionsID)
 	panel, ok := dialog.RemotePanel(d)
 	require.True(t, ok)
@@ -369,6 +372,34 @@ func TestSessionsDialog_UpdatesDuringAndAfterReopen(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, panel.Options, 1)
 	require.Equal(t, "登录", panel.Options[0].Label)
+}
+
+func TestSessionsDialog_TitleChangesDuringPagination(t *testing.T) {
+	t.Parallel()
+	ws := NewMockWorkspace(gomock.NewController(t))
+	m := newDialogUI(t, ws)
+	synctest.Test(t, func(t *testing.T) {
+		first := session.Page{
+			Sessions: []session.Session{{ID: "first", Title: "First"}},
+			Next:     session.PageCursor{ID: "first"},
+			HasMore:  true,
+		}
+		next := session.Page{Sessions: []session.Session{{ID: "second", Title: "Second"}, {ID: "third", Title: "Third"}}}
+		ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(first, nil)
+		ws.EXPECT().ListSessionPage(gomock.Any(), first.Next, dialog.SessionsPageSize).Return(next, nil)
+		openSessions(t, m)
+
+		m.Update(pubsub.Event[session.Session]{Type: pubsub.UpdatedEvent, Payload: session.Session{ID: "second", Title: "Before"}})
+		load := m.dialog.Update(keyMsg("down")).(dialog.ActionCmd)
+		m.Update(pubsub.Event[session.Session]{Type: pubsub.UpdatedEvent, Payload: session.Session{ID: "third", Title: "After"}})
+		m.Update(load.Cmd())
+
+		panel, ok := dialog.RemotePanel(m.dialog.Dialog(dialog.SessionsID))
+		require.True(t, ok)
+		require.Len(t, panel.Options, 3)
+		require.Equal(t, "Second", panel.Options[1].Label)
+		require.Equal(t, "After", panel.Options[2].Label)
+	})
 }
 
 func TestSessionsDialog_RenameConfirmWorkspaceErrorSurfaces(t *testing.T) {

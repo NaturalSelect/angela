@@ -4,7 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -288,24 +288,33 @@ func TestLspFilePaths_EmptyIsEmpty(t *testing.T) {
 
 func TestActivationRetainsTitleChangesDuringLoad(t *testing.T) {
 	t.Parallel()
-	for _, ancestor := range []bool{true, false} {
-		m, _ := newMockBusyUI(t)
-		old := session.Session{ID: "other", Title: "Old", TitleTranslation: "旧标题", MessageCount: 42}
-		if ancestor {
-			m.sessionStack = []sessionStackFrame{{id: old.ID, title: old.Title, titleTranslation: old.TitleTranslation}}
+	synctest.Test(t, func(t *testing.T) {
+		for _, ancestor := range []bool{true, false} {
+			m, ws := newMockBusyUI(t)
+			old := session.Session{ID: "other", Title: "Old", TitleTranslation: "旧标题", MessageCount: 42}
+			later := session.Session{ID: old.ID, Title: "Later"}
+			ws.EXPECT().GetSession(gomock.Any(), old.ID).Return(old, nil)
+			ws.EXPECT().GetSession(gomock.Any(), old.ID).Return(later, nil)
+			ws.EXPECT().ListSessionHistory(gomock.Any(), old.ID).Return(nil, nil).Times(2)
+			ws.EXPECT().FileTrackerListReadFiles(gomock.Any(), old.ID).Return(nil, nil).Times(2)
+			ws.EXPECT().AgentIsSessionBranch(old.ID).Return(false).Times(2)
+			ws.EXPECT().SetCurrentSession(gomock.Any(), old.ID).Return(nil).Times(2)
+
+			if ancestor {
+				m.sessionStack = []sessionStackFrame{{id: old.ID, title: old.Title, titleTranslation: old.TitleTranslation}}
+			}
+			load := m.loadSession(old.ID, loadSessionOpt{leaveLevel: ancestor})
+			updated := session.Session{ID: old.ID, Title: "New", TitleTranslation: "新标题", TitleWorkingLanguage: "English"}
+			m.Update(pubsub.Event[session.Session]{Type: pubsub.UpdatedEvent, Payload: updated})
+			m.Update(workMsg(t, load))
+			require.Equal(t, updated.TitleText(), m.session.TitleText())
+			require.EqualValues(t, 42, m.session.MessageCount)
+			require.Empty(t, m.sessionStack)
+
+			m.Update(workMsg(t, m.loadSession(old.ID)))
+			require.Equal(t, later.TitleText(), m.session.TitleText())
 		}
-		load := loadSessionMsg{session: &old, leaveLevel: ancestor, requestedAt: time.Now()}
-		updated := session.Session{ID: old.ID, Title: "New", TitleTranslation: "新标题", TitleWorkingLanguage: "English"}
-		m.Update(pubsub.Event[session.Session]{Type: pubsub.UpdatedEvent, Payload: updated})
-		m.Update(load)
-		require.Equal(t, updated.Title, m.session.Title)
-		require.Equal(t, updated.TitleTranslation, m.session.TitleTranslation)
-		require.Equal(t, updated.TitleWorkingLanguage, m.session.TitleWorkingLanguage)
-		require.EqualValues(t, 42, m.session.MessageCount)
-		require.Empty(t, m.sessionStack)
-		m.Update(loadSessionMsg{session: &session.Session{ID: old.ID, Title: "Later"}, requestedAt: time.Now()})
-		require.Equal(t, "Later", m.session.Title)
-	}
+	})
 }
 
 func TestLoadSession_BatchesGetSessionThenReportsCurrentSession(t *testing.T) {

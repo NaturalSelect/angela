@@ -4,7 +4,6 @@ import (
 	"context"
 	"image"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -51,10 +50,10 @@ const sessionsPreloadMargin = 10
 // SessionsPageMsg carries the page of sessions that was read after the cursor
 // After, off the Update goroutine.
 type SessionsPageMsg struct {
-	RequestedAt time.Time
-	After       session.PageCursor
-	Page        session.Page
-	Err         error
+	titleRevision uint64
+	After         session.PageCursor
+	Page          session.Page
+	Err           error
 }
 
 // Session is a session selector dialog.
@@ -533,10 +532,10 @@ func (s *Session) loadNextPageCmd() tea.Cmd {
 	}
 	s.loadingPage = true
 	after := s.next
-	requestedAt := time.Now()
+	titleRevision := s.com.SessionTitles.Revision()
 	return func() tea.Msg {
 		page, err := s.editor.ListSessionPage(context.TODO(), after, SessionsPageSize)
-		return SessionsPageMsg{RequestedAt: requestedAt, After: after, Page: page, Err: err}
+		return SessionsPageMsg{titleRevision: titleRevision, After: after, Page: page, Err: err}
 	}
 }
 
@@ -550,6 +549,7 @@ func (s *Session) AppendPage(msg SessionsPageMsg) tea.Cmd {
 	if msg.Err != nil {
 		return util.ReportWarn("Could not load more sessions: " + msg.Err.Error())
 	}
+	s.com.SessionTitles.ApplyPageSince(msg.titleRevision, msg.Page)
 	s.sessions = append(s.sessions, msg.Page.Sessions...)
 	s.next = msg.Page.Next
 	s.hasMore = msg.Page.HasMore

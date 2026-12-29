@@ -18,6 +18,8 @@ func TestAgentPrompt_EngineeringRules(t *testing.T) {
 
 	for _, id := range []string{config.AgentCoder, config.AgentGeneral, config.AgentPlan} {
 		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+
 			p, err := agentPrompt(config.Agent{ID: id}, prompt.WithExtraOnly())
 			require.NoError(t, err)
 			out, err := p.Build(t.Context(), "", "", nil)

@@ -381,6 +381,29 @@ func TestSessionNavigation_NothingToNavigateShowsNoNotice(t *testing.T) {
 	require.True(t, m.status.msg.IsEmpty())
 }
 
+func TestLoadInitialSession_ContinueLoadsLastSession(t *testing.T) {
+	t.Parallel()
+
+	m, ws := newMockBusyUI(t)
+	m.state = uiLanding
+	m.session = nil
+	m.continueLastSession = true
+	last := session.Session{ID: "last", Title: "Last session"}
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, 1).Return(session.Page{Sessions: []session.Session{last}}, nil)
+	found := workMsg(t, m.loadInitialSession())
+	require.Equal(t, lastSessionFoundMsg{id: last.ID}, found)
+
+	ws.EXPECT().GetSession(gomock.Any(), last.ID).Return(last, nil)
+	ws.EXPECT().ListSessionHistory(gomock.Any(), last.ID).Return(nil, nil)
+	ws.EXPECT().FileTrackerListReadFiles(gomock.Any(), last.ID).Return(nil, nil)
+	ws.EXPECT().AgentIsSessionBranch(last.ID).Return(false)
+	ws.EXPECT().SetCurrentSession(gomock.Any(), last.ID).Return(nil)
+	warmCaches(m, false)
+	_, load := m.Update(found)
+	m.Update(workMsg(t, load))
+	require.Equal(t, last.ID, m.currentSessionID())
+}
+
 func TestLoadInitialSession_ContinueWithNoSessionsEndsNotice(t *testing.T) {
 	t.Parallel()
 

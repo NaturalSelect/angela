@@ -184,7 +184,6 @@ type UI struct {
 	// filter, the busy cache, the sidebar state — follows the stack top
 	// without knowing the stack exists.
 	sessionStack []sessionStackFrame
-	titleUpdates map[string]sessionTitleUpdate
 	sessionFiles []SessionFile
 
 	// keeps track of read files while we don't have a session id
@@ -562,6 +561,9 @@ func (m *UI) Init() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+// NOTE: Only the UI loop can snapshot title and branch revisions for a load.
+type lastSessionFoundMsg struct{ id string }
+
 // loadInitialSession loads the initial session if one was specified on startup.
 func (m *UI) loadInitialSession() tea.Cmd {
 	switch {
@@ -571,12 +573,13 @@ func (m *UI) loadInitialSession() tea.Cmd {
 	case m.initialSessionID != "":
 		return tea.Batch(m.showSessionLoading(), m.loadSession(m.initialSessionID))
 	case m.continueLastSession:
+		ws := m.com.Workspace
 		return tea.Batch(m.showSessionLoading(), func() tea.Msg {
-			page, err := m.com.Workspace.ListSessionPage(context.Background(), session.PageCursor{}, 1)
+			page, err := ws.ListSessionPage(context.Background(), session.PageCursor{}, 1)
 			if err != nil || len(page.Sessions) == 0 {
 				return pendingDoneMsg{info: sessionLoadingInfo}
 			}
-			return m.loadSession(page.Sessions[0].ID)()
+			return lastSessionFoundMsg{id: page.Sessions[0].ID}
 		})
 	default:
 		return nil
@@ -840,7 +843,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.dialog.ContainsDialog(dialog.SessionsID) {
 			break
 		}
-		m.applyTitleUpdates(msg.requestedAt, msg.page.Sessions)
+		m.com.SessionTitles.ApplyPageSince(msg.titleRevision, msg.page)
 		m.dialog.OpenDialog(dialog.NewSessions(m.com, m.com.Workspace, m.currentSessionID(), msg.page, m.translation.Enabled))
 	case subSessionsLoadedMsg:
 		m.clearPending(subSessionsListingInfo)
@@ -954,6 +957,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case sessionCreatedMsg:
 		cmds = append(cmds, m.handleSessionCreated(msg)...)
+	case lastSessionFoundMsg:
+		cmds = append(cmds, m.loadSession(msg.id))
 	case loadSessionMsg:
 		cmds = append(cmds, m.activateSession(msg)...)
 		cmds = append(cmds, m.loadSessionMessagesCmd(msg.session.ID))
@@ -1013,7 +1018,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case pubsub.Event[session.Session]:
 		if msg.Type == pubsub.DeletedEvent {
-			delete(m.titleUpdates, msg.Payload.ID)
+			m.com.SessionTitles.Forget(msg.Payload.ID)
 			if q := m.bangQueues[msg.Payload.ID]; q != nil {
 				q.cancel()
 				delete(m.bangQueues, msg.Payload.ID)
@@ -1025,7 +1030,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
-		m.recordTitleUpdate(msg.Payload)
+		m.com.SessionTitles.Record(msg.Payload)
 		if d, ok := m.dialog.Dialog(dialog.SessionsID).(*dialog.Session); ok {
 			d.UpdateTitle(msg.Payload)
 		}
@@ -1240,7 +1245,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Routed here for the same reason as ModelsCatalogMsg: a page can
 		// land after another dialog has been stacked on top.
 		if d, ok := m.dialog.Dialog(dialog.SessionsID).(*dialog.Session); ok {
-			m.applyTitleUpdates(msg.RequestedAt, msg.Page.Sessions)
 			if cmd := d.AppendPage(msg); cmd != nil {
 				cmds = append(cmds, cmd)
 			}

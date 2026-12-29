@@ -30,6 +30,7 @@ type Common struct {
 	Styles    *styles.Styles
 	// NOTE: Renames outlive their dialog and must not block prompt dispatch.
 	SessionRenames agent.DispatchOrder
+	SessionTitles  SessionTitles
 	// KittyPlaceholders is a per-launch override from --kitty-placeholders
 	// for Kitty graphics Unicode placeholder support; nil defers to
 	// options.tui.kitty_placeholders or auto-detection.

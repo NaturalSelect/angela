@@ -15,7 +15,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/diff"
 	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/history"
-	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
@@ -35,33 +34,6 @@ func (m *UI) clearSessionLoading() {
 	m.clearPending(sessionLoadingInfo)
 }
 
-type sessionTitleUpdate struct {
-	at   time.Time
-	text message.BilingualText
-}
-
-func (m *UI) recordTitleUpdate(s session.Session) {
-	if m.titleUpdates == nil {
-		m.titleUpdates = make(map[string]sessionTitleUpdate)
-	}
-	m.titleUpdates[s.ID] = sessionTitleUpdate{at: time.Now(), text: s.TitleText()}
-}
-
-func (m *UI) applyTitleUpdates(requestedAt time.Time, rows []session.Session) {
-	for i := range rows {
-		m.applyTitleUpdate(requestedAt, &rows[i])
-	}
-}
-
-func (m *UI) applyTitleUpdate(requestedAt time.Time, s *session.Session) {
-	// NOTE: Database timestamps cannot distinguish edits in the same second.
-	if change, ok := m.titleUpdates[s.ID]; ok && change.at.After(requestedAt) {
-		s.Title = change.text.Working
-		s.TitleWorkingLanguage = change.text.WorkingLanguage
-		s.TitleTranslation = change.text.Communication
-	}
-}
-
 // loadSessionMsg is a message indicating that a session and its files have
 // been loaded.
 type loadSessionMsg struct {
@@ -71,7 +43,8 @@ type loadSessionMsg struct {
 
 	// requestedAt is when the load was asked for, so the time until the
 	// transcript shows can be logged end to end.
-	requestedAt time.Time
+	requestedAt   time.Time
+	titleRevision uint64
 
 	// isBranch reports whether the agent process still has a parent
 	// tool call suspended on this session. It is probed in the load
@@ -153,6 +126,7 @@ func (m *UI) loadSession(sessionID string, opts ...loadSessionOpt) tea.Cmd {
 		o = opts[0]
 	}
 	requestedAt := time.Now()
+	titleRevision := m.com.SessionTitles.Revision()
 	branchEventGen := m.branchEventGen
 	load := func() tea.Msg {
 		start := time.Now()
@@ -193,6 +167,7 @@ func (m *UI) loadSession(sessionID string, opts ...loadSessionOpt) tea.Cmd {
 			files:           sessionFiles,
 			readFiles:       readFiles,
 			requestedAt:     requestedAt,
+			titleRevision:   titleRevision,
 			isBranch:        isBranch,
 			branchEventGen:  branchEventGen,
 			enterFrame:      o.enterFrame,

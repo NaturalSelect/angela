@@ -1,5 +1,7 @@
 package config
 
+import "maps"
+
 // clonePtr copies the value behind p, so a caller mutating one side
 // cannot be seen through the other.
 func clonePtr[T any](p *T) *T {
@@ -93,6 +95,7 @@ func (m ProviderModel) clone() ProviderModel {
 	m.UseResponses = clonePtr(m.UseResponses)
 	m.DataMasking = clonePtr(m.DataMasking)
 	m.Attachments = cloneSlice(m.Attachments)
+	m.Cost.rates = maps.Clone(m.Cost.rates)
 	m.AnthropicBeta = m.AnthropicBeta.clone()
 	if m.Variants != nil {
 		variants := make(map[string]SelectedModelOverride, len(m.Variants))

@@ -253,7 +253,8 @@ type ProviderConfig struct {
 // happens to point at it.
 type ProviderModel struct {
 	catwalk.Model
-	DataMasking *bool `json:"data_masking,omitempty" jsonschema:"description=Override the provider text masking policy for this model"`
+	Cost        ModelCost `json:"cost,omitzero"`
+	DataMasking *bool     `json:"data_masking,omitempty" jsonschema:"description=Override the provider text masking policy for this model"`
 
 	// NOTE: Nil inherits model defaults. An empty list disables attachments.
 	Attachments AttachmentTypes `json:"supports_attachments,omitzero"`
@@ -332,6 +333,7 @@ func wrapCatwalkModels(models []catwalk.Model, existing []ProviderModel) []Provi
 	for i, m := range models {
 		out[i] = byID[m.ID]
 		out[i].Model = m
+		out[i].resolveCost(m)
 		out[i].resolveImageSupport(m.SupportsImages)
 	}
 	return out

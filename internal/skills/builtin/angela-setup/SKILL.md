@@ -124,10 +124,9 @@ with an optional `variant` naming one or more of those variants as its default
 (`"variant": "deep"`, or `"variant": ["deep", "mcp"]` to stack them in order,
 the later one winning). An agent's `model.variant` replaces the slot's
 presets. Set it to `""` or `[]` to clear them.
-Overriding a known provider's model by `id` replaces its whole
-catalog entry, so copy the model's other fields (context window, costs,
-capabilities — see `angela://skills/angela-config/reference/providers.md`)
-along with the variants, or the resolved model loses that data:
+When overriding a known model by `id`, copy its token limits and reasoning
+capabilities along with the variants. Omit `cost` to keep catalog pricing.
+See `angela://skills/angela-config/reference/providers.md` for custom rates.
 
 ```json
 {
@@ -139,10 +138,6 @@ along with the variants, or the resolved model loses that data:
           "name": "Claude Sonnet 4",
           "context_window": 200000,
           "max_tokens": 16384,
-          "cost_per_1m_in": 3,
-          "cost_per_1m_out": 15,
-          "cost_per_1m_in_cached": 0.3,
-          "cost_per_1m_out_cached": 0.3,
           "can_reason": true,
           "supports_attachments": true,
           "variants": {

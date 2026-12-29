@@ -102,17 +102,14 @@ OpenCode `models` is a dictionary; Angela `models` is an array:
     "context_window": 128000,
     "max_tokens": 8192,
     "can_reason": false,
-    "supports_attachments": false,
-    "cost_per_1m_in": 0,
-    "cost_per_1m_out": 0,
-    "cost_per_1m_in_cached": 0,
-    "cost_per_1m_out_cached": 0
+    "supports_attachments": false
   }
 ]
 ```
 
-When cost data is unknown, use `0` and note to the user that cost tracking
-will be inaccurate until filled in.
+Omit `cost` for automatic catalog pricing. Use `"cost": "free"` for a free
+model. For custom prices, put `input`, `output`, `cache_write` and `cache_read`
+in a single `cost` object in USD per million tokens. Missing rates are zero.
 
 #### From Cursor
 

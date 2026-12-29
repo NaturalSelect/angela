@@ -278,10 +278,12 @@ Angela keeps application data in two kinds of data directory:
           "max_tokens": 8192,
           "can_reason": false,
           "supports_attachments": false,
-          "cost_per_1m_in": 0.27,         // per 1M input tokens
-          "cost_per_1m_out": 1.10,        // per 1M output tokens
-          "cost_per_1m_in_cached": 0.0,   // per 1M cache-write tokens
-          "cost_per_1m_out_cached": 0.0,  // per 1M cache-read tokens
+          "cost": {
+            "input": 0.27,
+            "output": 1.10,
+            "cache_write": 0,
+            "cache_read": 0.07
+          },
           "reasoning_effort": "",     // low, medium, or high
           "reasoning_levels": [],     // supported effort levels
           "think": false,             // default thinking mode for this model
@@ -300,11 +302,30 @@ Angela keeps application data in two kinds of data directory:
 `typesafe` provider only offers decision models (see the `decision` slot
 below), so it needs no `models` list and no `base_url`, model discovery skips
 it, and it cannot be used as a chat model. To satisfy
-[`schema.json`](../../schema.json), each model needs `id`, `name`, the four
-`cost_per_1m_*` fields, `context_window`, `max_tokens` and `can_reason`.
+[`schema.json`](../../schema.json), each model needs `id`, `name`,
+`context_window`, `max_tokens` and `can_reason`.
 [`supports_attachments`](#recording-inputs) is optional. The schema rejects
 unknown keys on providers and models. Angela ignores unrecognized keys at
 load time, so a misspelled key such as `disabled` for `disable` has no effect.
+
+Set `cost` on each model to control how Angela tracks spending. This does not
+change what the provider charges.
+
+- Omit `cost` or use `"cost": "auto"` to follow the provider's catalog prices.
+  For a custom provider, Angela keeps prices returned by discovery. Otherwise
+  it uses the first priced catalog entry with the exact same model ID. If no
+  entry matches, the estimated cost is zero.
+- Use `"cost": "free"` to count tokens without recording any cost, even when
+  the provider reports a charge. `flat_rate: true` does this for the whole provider.
+- Use an object to set non-negative USD rates per million tokens. The object
+  replaces the entire price table. Omitted rates are zero. For example,
+  `"cost": {"input": 1, "output": 5}` counts only input and output tokens.
+  OpenRouter's reported charges still take precedence over estimates.
+
+To migrate the old model fields, move `cost_per_1m_in` and `cost_per_1m_out`
+into `cost` as `input` and `output`. Move `cost_per_1m_in_cached` to
+`cache_write` and `cost_per_1m_out_cached` to `cache_read`. Remove the old
+fields before loading the config.
 
 A few less common fields are not in the example:
 
@@ -373,9 +394,8 @@ A few less common fields are not in the example:
   fails when the config loads.
   - `1h` puts a one hour lifetime on every cache breakpoint, so coming back
     after more than five minutes still reads from the cache. Each token written
-    costs twice the base input price instead of 1.25 times, and Angela prices
-    it as twice `cost_per_1m_in`. A cost that OpenRouter reports itself still
-    wins.
+    costs twice the base input price instead of 1.25 times. Angela uses twice
+    the input rate for `1h` writes and the `cache_write` rate for `5m` writes.
   - It applies to `anthropic`, `bedrock`, `google-vertex`, `openrouter` and
     `vercel` providers, and needs no beta. Every other type, and the opencode
     route to Anthropic models, ignores it with a warning.
@@ -474,7 +494,7 @@ List each type at most once, in any order. If your config uses `supports_audio`
 or `supports_video`, remove both keys and list all the types you want to keep
 in `supports_attachments`.
 
-A model entry still replaces the other catalog metadata for the same ID.
+A model entry still replaces catalog metadata such as token limits for the same ID.
 Here is a complete audio-only entry for an OpenAI-compatible alias. Substitute
 the actual model, limits and pricing:
 
@@ -486,10 +506,7 @@ the actual model, limits and pricing:
   "max_tokens": 8192,
   "can_reason": false,
   "supports_attachments": ["audio"],
-  "cost_per_1m_in": 0,
-  "cost_per_1m_out": 0,
-  "cost_per_1m_in_cached": 0,
-  "cost_per_1m_out_cached": 0
+  "cost": "free"
 }
 ```
 

@@ -4,10 +4,12 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/NaturalSelect/angela/internal/history"
+	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
@@ -282,6 +284,28 @@ func TestLspFilePaths_EmptyIsEmpty(t *testing.T) {
 	paths := loadSessionMsg{}.lspFilePaths()
 
 	require.Empty(t, paths)
+}
+
+func TestActivationRetainsTitleChangesDuringLoad(t *testing.T) {
+	t.Parallel()
+	for _, ancestor := range []bool{true, false} {
+		m, _ := newMockBusyUI(t)
+		old := session.Session{ID: "other", Title: "Old", TitleTranslation: "旧标题", MessageCount: 42}
+		if ancestor {
+			m.sessionStack = []sessionStackFrame{{id: old.ID, title: old.Title, titleTranslation: old.TitleTranslation}}
+		}
+		load := loadSessionMsg{session: &old, leaveLevel: ancestor, requestedAt: time.Now()}
+		updated := session.Session{ID: old.ID, Title: "New", TitleTranslation: "新标题", TitleWorkingLanguage: "English"}
+		m.Update(pubsub.Event[session.Session]{Type: pubsub.UpdatedEvent, Payload: updated})
+		m.Update(load)
+		require.Equal(t, updated.Title, m.session.Title)
+		require.Equal(t, updated.TitleTranslation, m.session.TitleTranslation)
+		require.Equal(t, updated.TitleWorkingLanguage, m.session.TitleWorkingLanguage)
+		require.EqualValues(t, 42, m.session.MessageCount)
+		require.Empty(t, m.sessionStack)
+		m.Update(loadSessionMsg{session: &session.Session{ID: old.ID, Title: "Later"}, requestedAt: time.Now()})
+		require.Equal(t, "Later", m.session.Title)
+	}
 }
 
 func TestLoadSession_BatchesGetSessionThenReportsCurrentSession(t *testing.T) {

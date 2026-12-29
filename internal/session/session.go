@@ -158,8 +158,12 @@ type Session struct {
 	UpdatedAt int64
 }
 
+func (s Session) TitleText() message.BilingualText {
+	return message.BilingualText{Working: s.Title, Communication: s.TitleTranslation, WorkingLanguage: s.TitleWorkingLanguage}
+}
+
 func (s Session) DisplayTitle(showTranslation bool) string {
-	return message.BilingualText{Working: s.Title, Communication: s.TitleTranslation}.Shown(showTranslation)
+	return s.TitleText().Shown(showTranslation)
 }
 
 // NOTE: Translation charges already include every ancestor.

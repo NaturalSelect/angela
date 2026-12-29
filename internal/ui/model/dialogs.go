@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"slices"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
@@ -283,7 +284,8 @@ var sessionsListingInfo = pendingInfo("Loading sessions")
 // sessionsListedMsg carries the first page of sessions read off the Update
 // goroutine, so the sessions dialog can be opened once it arrives.
 type sessionsListedMsg struct {
-	page session.Page
+	requestedAt time.Time
+	page        session.Page
 }
 
 // openSessionsDialog opens the sessions dialog. If the dialog is already open,
@@ -297,12 +299,13 @@ func (m *UI) openSessionsDialog() tea.Cmd {
 	}
 
 	ws := m.com.Workspace
+	requestedAt := time.Now()
 	return tea.Batch(m.showPending(sessionsListingInfo), func() tea.Msg {
 		page, err := ws.ListSessionPage(context.Background(), session.PageCursor{}, dialog.SessionsPageSize)
 		if err != nil {
 			return util.ReportError(err)()
 		}
-		return sessionsListedMsg{page: page}
+		return sessionsListedMsg{requestedAt: requestedAt, page: page}
 	})
 }
 

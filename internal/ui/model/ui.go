@@ -184,6 +184,7 @@ type UI struct {
 	// filter, the busy cache, the sidebar state — follows the stack top
 	// without knowing the stack exists.
 	sessionStack []sessionStackFrame
+	titleUpdates map[string]sessionTitleUpdate
 	sessionFiles []SessionFile
 
 	// keeps track of read files while we don't have a session id
@@ -838,6 +839,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.dialog.ContainsDialog(dialog.SessionsID) {
 			break
 		}
+		m.applyTitleUpdates(msg.requestedAt, msg.page.Sessions)
 		m.dialog.OpenDialog(dialog.NewSessions(m.com, m.com.Workspace, m.currentSessionID(), msg.page, m.translation.Enabled))
 	case subSessionsLoadedMsg:
 		m.clearPending(subSessionsListingInfo)
@@ -1010,6 +1012,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case pubsub.Event[session.Session]:
 		if msg.Type == pubsub.DeletedEvent {
+			delete(m.titleUpdates, msg.Payload.ID)
 			if q := m.bangQueues[msg.Payload.ID]; q != nil {
 				q.cancel()
 				delete(m.bangQueues, msg.Payload.ID)
@@ -1020,6 +1023,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			break
+		}
+		m.recordTitleUpdate(msg.Payload)
+		if d, ok := m.dialog.Dialog(dialog.SessionsID).(*dialog.Session); ok {
+			d.UpdateTitle(msg.Payload)
 		}
 		if m.session != nil && msg.Payload.ID == m.session.ID {
 			m.session = &msg.Payload
@@ -1230,6 +1237,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Routed here for the same reason as ModelsCatalogMsg: a page can
 		// land after another dialog has been stacked on top.
 		if d, ok := m.dialog.Dialog(dialog.SessionsID).(*dialog.Session); ok {
+			m.applyTitleUpdates(msg.RequestedAt, msg.Page.Sessions)
 			if cmd := d.AppendPage(msg); cmd != nil {
 				cmds = append(cmds, cmd)
 			}

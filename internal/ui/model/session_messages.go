@@ -785,6 +785,7 @@ func (m *UI) activateSession(msg loadSessionMsg) []tea.Cmd {
 	}
 	m.setState(uiChat, focus)
 	switched := !m.hasSession() || m.session.ID != msg.session.ID
+	m.applyTitleUpdate(msg.requestedAt, msg.session)
 	m.session = msg.session
 	m.sessionLoadRequestedAt = msg.requestedAt
 	m.sessionIsBranch = isBranch

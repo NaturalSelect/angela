@@ -15,6 +15,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/diff"
 	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/history"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
@@ -32,6 +33,33 @@ func (m *UI) showSessionLoading() tea.Cmd {
 
 func (m *UI) clearSessionLoading() {
 	m.clearPending(sessionLoadingInfo)
+}
+
+type sessionTitleUpdate struct {
+	at   time.Time
+	text message.BilingualText
+}
+
+func (m *UI) recordTitleUpdate(s session.Session) {
+	if m.titleUpdates == nil {
+		m.titleUpdates = make(map[string]sessionTitleUpdate)
+	}
+	m.titleUpdates[s.ID] = sessionTitleUpdate{at: time.Now(), text: s.TitleText()}
+}
+
+func (m *UI) applyTitleUpdates(requestedAt time.Time, rows []session.Session) {
+	for i := range rows {
+		m.applyTitleUpdate(requestedAt, &rows[i])
+	}
+}
+
+func (m *UI) applyTitleUpdate(requestedAt time.Time, s *session.Session) {
+	// NOTE: Database timestamps cannot distinguish edits in the same second.
+	if change, ok := m.titleUpdates[s.ID]; ok && change.at.After(requestedAt) {
+		s.Title = change.text.Working
+		s.TitleWorkingLanguage = change.text.WorkingLanguage
+		s.TitleTranslation = change.text.Communication
+	}
 }
 
 // loadSessionMsg is a message indicating that a session and its files have

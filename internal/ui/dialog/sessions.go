@@ -4,6 +4,7 @@ import (
 	"context"
 	"image"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -50,9 +51,10 @@ const sessionsPreloadMargin = 10
 // SessionsPageMsg carries the page of sessions that was read after the cursor
 // After, off the Update goroutine.
 type SessionsPageMsg struct {
-	After session.PageCursor
-	Page  session.Page
-	Err   error
+	RequestedAt time.Time
+	After       session.PageCursor
+	Page        session.Page
+	Err         error
 }
 
 // Session is a session selector dialog.
@@ -436,6 +438,28 @@ func (s *Session) syncTarget() bool {
 	return true
 }
 
+func (s *Session) UpdateTitle(updated session.Session) {
+	for i := range s.sessions {
+		row := &s.sessions[i]
+		if row.ID != updated.ID || row.TitleText() == updated.TitleText() {
+			continue
+		}
+		*row = updated
+		// NOTE: Refiltering could hide the current draft. endEdit rebuilds it.
+		if s.sessionsMode == sessionsModeUpdating {
+			return
+		}
+		var selected string
+		if item := s.selectedSessionItem(); item != nil {
+			selected = item.ID()
+		}
+		s.rebuildRows()
+		s.selectSession(selected)
+		s.syncTarget()
+		return
+	}
+}
+
 func (s *Session) removeSession(id string) {
 	var newSessions []session.Session
 	for _, sess := range s.sessions {
@@ -464,15 +488,8 @@ func (s *Session) confirmRenameSession() Action {
 	if newTitle == "" {
 		return nil
 	}
-	for i, sess := range s.sessions {
-		if sess.ID == id {
-			s.sessions[i].Title = newTitle
-			s.sessions[i].TitleTranslation = ""
-			s.sessions[i].TitleWorkingLanguage = ""
-			return ActionCmd{s.renameSessionCmd(id, newTitle)}
-		}
-	}
-	return nil
+	// NOTE: Only the session update confirms the write succeeded.
+	return ActionCmd{s.renameSessionCmd(id, newTitle)}
 }
 
 func (s *Session) renameSessionCmd(id, title string) tea.Cmd {
@@ -516,9 +533,10 @@ func (s *Session) loadNextPageCmd() tea.Cmd {
 	}
 	s.loadingPage = true
 	after := s.next
+	requestedAt := time.Now()
 	return func() tea.Msg {
 		page, err := s.editor.ListSessionPage(context.TODO(), after, SessionsPageSize)
-		return SessionsPageMsg{After: after, Page: page, Err: err}
+		return SessionsPageMsg{RequestedAt: requestedAt, After: after, Page: page, Err: err}
 	}
 }
 

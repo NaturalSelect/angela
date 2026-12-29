@@ -220,7 +220,7 @@ func remotePickerAt(id, title string, rows *list.List, input *textinput.Model, s
 				o.ID = fmt.Sprintf("command:%x", sha256.Sum256([]byte(item.id)))
 			}
 		case *SessionItem:
-			o.ID, o.Label = item.ID(), item.Title
+			o.ID, o.Label = item.ID(), item.Filter()
 		case *SubSessionItem:
 			o.ID, o.Label = item.ID(), remoteLabel(item.entry.Agent)+" — "+remoteLabel(item.entry.Task)
 			o.Description = item.entry.State.label()

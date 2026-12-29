@@ -399,6 +399,8 @@ func TestSessions_FilteredConfirmationPinsID(t *testing.T) {
 					}
 					require.Equal(t, want, p.Input)
 					require.Equal(t, map[string]string{"target": want}, ws.renamed)
+					require.Contains(t, visibleSessionIDs(d), "target")
+					d.UpdateTitle(session.Session{ID: "target", Title: want})
 				}
 				require.Equal(t, "Other", d.sessions[0].Title)
 				require.Equal(t, "beta", d.input.Value())
@@ -682,6 +684,39 @@ func TestSessions_HandleMsg_RenameFlow(t *testing.T) {
 		require.Equal(t, sessionsModeNormal, d.sessionsMode)
 		require.Empty(t, ws.renamed)
 	})
+}
+
+func TestSessionTitleUpdatePreservesDraftAndSelection(t *testing.T) {
+	t.Parallel()
+	d, ws := newTestSessions(t, twoTestSessions(), "s2")
+	d.UpdateTitle(session.Session{ID: "s1", Title: "Replaced"})
+	require.Equal(t, "s2", d.selectedSessionItem().ID())
+	d.HandleMsg(tea.PasteMsg{Content: "Second"})
+	d.HandleMsg(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	d.HandleMsg(tea.PasteMsg{Content: "My draft"})
+	d.UpdateTitle(session.Session{ID: "s2", Title: "No longer matches"})
+	require.Equal(t, "My draft", d.renameItem.InputValue())
+	action := d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}).(ActionCmd)
+	require.Nil(t, action.Cmd())
+	require.Equal(t, "My draft", ws.renamed["s2"])
+	require.Zero(t, d.list.Len())
+}
+
+func TestRemoteSessionsShowFilteredLanguage(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []sessionsMode{sessionsModeNormal, sessionsModeUpdating, sessionsModeDeleting} {
+		d, _ := newTestSessions(t, []session.Session{{ID: "s1", Title: "Login", TitleTranslation: "登录"}}, "s1")
+		d.showTranslation = true
+		d.rebuildRows()
+		d.HandleMsg(tea.PasteMsg{Content: "登录"})
+		if mode != sessionsModeNormal {
+			d.beginEdit(mode)
+		}
+		panel, ok := RemotePanel(d)
+		require.True(t, ok)
+		require.Len(t, panel.Options, 1)
+		require.Equal(t, "登录", panel.Options[0].Label)
+	}
 }
 
 func TestSessionsRenamePreservesBackgroundUpdates(t *testing.T) {

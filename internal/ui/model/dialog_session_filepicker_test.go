@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
@@ -340,13 +341,44 @@ func TestSessionsDialog_RenameAndRegenerationInSubmissionOrder(t *testing.T) {
 	})
 }
 
+func TestSessionsDialog_UpdatesDuringAndAfterReopen(t *testing.T) {
+	t.Parallel()
+	ws := NewMockWorkspace(gomock.NewController(t))
+	m := newDialogUI(t, ws)
+	m.translation.Enabled = true
+	old := session.Session{ID: "inactive", Title: "Old", TitleTranslation: "旧标题"}
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{old}}, nil)
+	page := m.openSessionsDialog()()
+	update := func(title, translation string) {
+		m.Update(pubsub.Event[session.Session]{Type: pubsub.UpdatedEvent, Payload: session.Session{ID: old.ID, Title: title, TitleTranslation: translation}})
+	}
+	update("New", "新标题")
+	m.Update(page)
+	d := m.dialog.Dialog(dialog.SessionsID)
+	panel, ok := dialog.RemotePanel(d)
+	require.True(t, ok)
+	require.Equal(t, "新标题", panel.Options[0].Label)
+	m.dialog.Update(tea.PasteMsg{Content: "新"})
+	update("Login", "登录")
+	panel, ok = dialog.RemotePanel(d)
+	require.True(t, ok)
+	require.Empty(t, panel.Options)
+	m.dialog.Update(keyMsg("backspace"))
+	m.dialog.Update(tea.PasteMsg{Content: "登录"})
+	panel, ok = dialog.RemotePanel(d)
+	require.True(t, ok)
+	require.Len(t, panel.Options, 1)
+	require.Equal(t, "登录", panel.Options[0].Label)
+}
+
 func TestSessionsDialog_RenameConfirmWorkspaceErrorSurfaces(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
 	m := newDialogUI(t, ws)
-	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1", Title: "Old"}}}, nil)
+	old := session.Session{ID: "s1", Title: "Old", TitleTranslation: "旧标题", TitleWorkingLanguage: "English"}
+	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{old}}, nil)
 	boom := errors.New("rename failed: conflict")
 	ws.EXPECT().RenameSession(gomock.Any(), "s1", "Renamed").Return(boom)
 
@@ -360,6 +392,7 @@ func TestSessionsDialog_RenameConfirmWorkspaceErrorSurfaces(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, util.InfoTypeError, msg.Type)
 	require.Contains(t, msg.Msg, "rename failed: conflict")
+	require.Equal(t, old, m.dialog.Update(keyMsg("enter")).(dialog.ActionSelectSession).Session)
 }
 
 func TestSessionsDialog_RenameCancelDiscardsInput(t *testing.T) {

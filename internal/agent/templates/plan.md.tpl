@@ -50,6 +50,7 @@ code.
 
 ### Phase 2: Design
 
+{{template "engineering_rules" .}}
 - Settle module boundaries, dependencies, and data flow before choosing
   files and functions. Then order the steps by their dependencies.
 - Plan the change the request asks for, and all of it. A bug-fix plan leaves

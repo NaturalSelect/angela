@@ -3,7 +3,7 @@ package prompt
 import (
 	"cmp"
 	"context"
-	_ "embed"
+	"embed"
 	"fmt"
 	"log/slog"
 	"os"
@@ -114,8 +114,8 @@ func WithExtraOnly() Option {
 // into each agent template is what makes it impossible for a subagent
 // to silently miss the project's AGENTS.md.
 //
-//go:embed templates/context_files.md.tpl
-var sharedTemplates string
+//go:embed templates/*.md.tpl
+var sharedTemplates embed.FS
 
 func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
 	p := &Prompt{
@@ -125,7 +125,7 @@ func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
 	for _, opt := range opts {
 		opt(p)
 	}
-	t, err := template.New(name).Parse(sharedTemplates)
+	t, err := template.New(name).ParseFS(sharedTemplates, "templates/*.md.tpl")
 	if err != nil {
 		return nil, fmt.Errorf("parsing shared templates: %w", err)
 	}

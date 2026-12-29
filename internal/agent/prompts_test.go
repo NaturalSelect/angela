@@ -28,7 +28,8 @@ func TestAgentPrompt_EngineeringRules(t *testing.T) {
 			require.Contains(t, text, "Preserve the meaning of existing fields, types, and operations")
 			require.Contains(t, text, "revisit the decision that caused it")
 			require.Contains(t, text, "Prefer the narrowest correct change, not the smallest diff")
-			require.Contains(t, text, "A junior engineer must be able to understand it effortlessly on the first read")
+			require.Contains(t, text, "Write code first for humans to read and only then for machines to run")
+			require.Contains(t, text, "A beginner must be able to understand all code you write or propose effortlessly on the first read")
 		})
 	}
 }

@@ -4,17 +4,17 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  ChevronRight,
   CornerDownLeft,
   ImagePlus,
   Keyboard,
   Plus,
-  Shield,
   SquareTerminal,
   Terminal,
 } from 'lucide-react'
 import { committedText, editingDraft, keyboardInput } from './keyboard'
 import { Menu } from './Menu'
-import type { Press, Send, View } from './protocol'
+import { sessionTitles, type Press, type Send, type View } from './protocol'
 
 const maxPaste = 5 * 1024 * 1024
 const sentinel = '\u200b'
@@ -31,6 +31,10 @@ function activeText({ screen, editor, panel }: View) {
   if (screen.focus === 'chat')
     return { text: '', cursor: 0, hint: 'Browsing chat · Tab to return to the editor' }
   if (panel.id && panel.id !== 'completions') {
+    if (panel.id === 'session' && panel.title === sessionTitles.delete)
+      return { text: '', cursor: 0, choice: true, hint: 'Confirm deletion or press Esc to cancel' }
+    if (panel.id === 'commands')
+      return { text: panel.input ?? '', cursor: panel.cursor, hint: 'Filter commands' }
     const field = panel.fields?.find((f) => f.focused)
     const choice =
       !field &&
@@ -62,12 +66,14 @@ export function Composer({
   press,
   selectionPending,
   browseTerminal,
+  preview,
 }: {
   view: View
   send: Send
   press: Press
   selectionPending: boolean
   browseTerminal: () => void
+  preview?: { agent: string; model: string }
 }) {
   const { panel, screen } = view
   const field = useRef<HTMLTextAreaElement>(null)
@@ -209,18 +215,32 @@ export function Composer({
     setReading(false)
   }
   const selected = panel.options?.[panel.selected]
-  const enter = selected?.label
+  const agentFilter = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    const session = agentFilter.current
+    agentFilter.current = null
+    // NOTE: Filter only the host's acknowledged command panel, never a draft.
+    if (session !== screen.session_id || panel.id !== 'commands' || panel.input || !panel.request_id) return
+    send({
+      kind: 'key',
+      payload: { key: 'extended', text: 'agent', request_id: panel.request_id, option_id: selected?.id },
+    })
+  }, [screen.session_id, panel, view.inputSeq])
   const modal = !!panel.id && !browsing
   const sending = editor && !shell && !modal
+  const sessions = modal && panel.id === 'session'
+  const deleting = sessions && panel.title === sessionTitles.delete
+  const pickingSession = sessions && panel.title === sessionTitles.session
   const disabled =
     selectionPending ||
     (modal &&
       (!panel.request_id ||
         selected?.disabled ||
         (completing && !selected?.id) ||
-        (panel.id === 'commands' && !selected)))
+        ((panel.id === 'commands' || sessions) && !selected)))
+  const submit = completing ? 'Insert' : shell ? 'Run' : sending ? 'Send' : 'Enter'
   return (
-    <div className="composer" data-browsing={browsing}>
+    <div className="composer">
       {shell && (
         <small className="shell-mode">
           <Terminal /> Shell command
@@ -235,94 +255,118 @@ export function Composer({
       {reading && <p role="status">Reading PNG…</p>}
       {error && <p role="alert">{error}</p>}
       {selectionPending && !completing && <p role="status">Waiting for selection. Choose again to retry.</p>}
-      <div className="capture" data-choice={choice}>
-        <div className="draft">
-          {chars.slice(0, cursor).join('')}
-          <span className="composing">{composition}</span>
-          <span className="caret" ref={caret} />
-          {chars.slice(cursor).join('')}
-          {!text && !composition && <span className="hint">{hint}</span>}
-        </div>
-        <textarea
-          ref={field}
-          aria-label="Terminal input"
-          aria-description={shell ? `Shell command: ${text || hint}` : text || hint}
-          defaultValue={sentinel}
-          autoCapitalize="off"
-          autoCorrect="off"
-          autoComplete="off"
-          spellCheck={false}
-          enterKeyHint={editor ? (shell ? 'go' : 'send') : 'enter'}
-          onClick={(e) => e.currentTarget.setSelectionRange(1, 1)}
-          onKeyDown={onKey}
-          onKeyUp={onKey}
-          onCompositionStart={() => {
-            composing.current = true
-          }}
-          onCompositionUpdate={(e) => {
-            if (composing.current) setComposition(e.data)
-          }}
-          onCompositionEnd={(e) => {
-            e.currentTarget.value = sentinel
-            if (!composing.current) return
-            composing.current = false
-            setComposition('')
-            inputText(e.data, 'composition')
-          }}
-          onInput={(e) => {
-            const event = e.nativeEvent as InputEvent
-            if (event.isComposing || composing.current) return
-            if (event.inputType === 'deleteContentBackward') press('backspace')
-            else if (
-              event.inputType !== 'insertFromComposition' &&
-              event.inputType !== 'insertCompositionText'
-            )
-              inputText(
-                e.currentTarget.value.replace(sentinel, ''),
-                event.inputType === 'insertFromPaste' ? 'paste' : 'input',
+      <div className="prompt-line">
+        <button className="prompt-mark" aria-label="Focus input" onClick={() => field.current?.focus()}>
+          <ChevronRight />
+        </button>
+        {modal && panel.id === 'commands' && <span className="prefix">/</span>}
+        <div className="capture" data-choice={choice}>
+          <div className="draft">
+            {chars.slice(0, cursor).join('')}
+            <span className="composing">{composition}</span>
+            <span className="caret" ref={caret} />
+            {chars.slice(cursor).join('')}
+            {!text && !composition && <span className="hint">{hint}</span>}
+          </div>
+          <textarea
+            ref={field}
+            aria-label="Terminal input"
+            aria-description={shell ? `Shell command: ${text || hint}` : text || hint}
+            defaultValue={sentinel}
+            autoCapitalize="off"
+            autoCorrect="off"
+            autoComplete="off"
+            spellCheck={false}
+            enterKeyHint={editor ? (shell ? 'go' : 'send') : 'enter'}
+            onClick={(e) => e.currentTarget.setSelectionRange(1, 1)}
+            onKeyDown={onKey}
+            onKeyUp={onKey}
+            onCompositionStart={() => {
+              composing.current = true
+            }}
+            onCompositionUpdate={(e) => {
+              if (composing.current) setComposition(e.data)
+            }}
+            onCompositionEnd={(e) => {
+              e.currentTarget.value = sentinel
+              if (!composing.current) return
+              composing.current = false
+              setComposition('')
+              inputText(e.data, 'composition')
+            }}
+            onInput={(e) => {
+              const event = e.nativeEvent as InputEvent
+              if (event.isComposing || composing.current) return
+              if (event.inputType === 'deleteContentBackward') press('backspace')
+              else if (
+                event.inputType !== 'insertFromComposition' &&
+                event.inputType !== 'insertCompositionText'
               )
-            e.currentTarget.value = sentinel
-          }}
-          onPaste={(e) => {
-            e.preventDefault()
-            if (draft && e.clipboardData.files.length) void attach(e.clipboardData.files)
-            else inputText(e.clipboardData.getData('text/plain'), 'paste')
-          }}
-        />
+                inputText(
+                  e.currentTarget.value.replace(sentinel, ''),
+                  event.inputType === 'insertFromPaste' ? 'paste' : 'input',
+                )
+              e.currentTarget.value = sentinel
+            }}
+            onPaste={(e) => {
+              e.preventDefault()
+              if (draft && e.clipboardData.files.length) void attach(e.clipboardData.files)
+              else inputText(e.clipboardData.getData('text/plain'), 'paste')
+            }}
+          />
+        </div>
+        <button
+          className="primary"
+          aria-label={submit}
+          title={submit}
+          disabled={disabled || reading || deleting}
+          onClick={() => pressEnter()}
+        >
+          {sending ? (
+            <ArrowUp />
+          ) : shell && !modal ? (
+            <>
+              <Terminal /> Run
+            </>
+          ) : (
+            <CornerDownLeft />
+          )}
+        </button>
       </div>
       <div className="controls">
         <div className="actions">
-          {modal || browsing ? (
-            <button
-              title="Terminal keys"
-              aria-label="Terminal keys"
-              aria-pressed={keys}
-              onClick={() => setKeys(!keys)}
-            >
-              <Keyboard />
-            </button>
-          ) : (
-            <Menu label="More options" trigger={<Plus />}>
-              {sending && (
-                <button
-                  title={imageUnavailable}
-                  disabled={!!imageUnavailable}
-                  onClick={() => picker.current?.click()}
-                >
-                  <ImagePlus /> Attach PNG
-                </button>
-              )}
-              <button aria-pressed={keys} onClick={() => setKeys(!keys)}>
-                <Keyboard /> Terminal keys
+          {!preview &&
+            (modal || browsing ? (
+              <button
+                title="Terminal keys"
+                aria-label="Terminal keys"
+                aria-pressed={keys}
+                onClick={() => setKeys(!keys)}
+              >
+                <Keyboard />
               </button>
-              {screen.page === 'chat' && (
-                <button onClick={browseTerminal}>
-                  <SquareTerminal /> Browse terminal
+            ) : (
+              <Menu label="More options" trigger={<Plus />}>
+                {sending && (
+                  <button
+                    title={imageUnavailable}
+                    disabled={!!imageUnavailable}
+                    onClick={() => picker.current?.click()}
+                  >
+                    <ImagePlus /> Attach PNG
+                  </button>
+                )}
+                <button aria-pressed={keys} onClick={() => setKeys(!keys)}>
+                  <Keyboard /> Terminal keys
                 </button>
-              )}
-            </Menu>
-          )}
-          {sending && (
+                {screen.page === 'chat' && (
+                  <button onClick={browseTerminal}>
+                    <SquareTerminal /> Browse terminal
+                  </button>
+                )}
+              </Menu>
+            ))}
+          {sending && !preview && (
             <input
               hidden
               ref={picker}
@@ -337,54 +381,84 @@ export function Composer({
               }}
             />
           )}
-          {!modal && (
-            <button
-              className="permission"
-              title="Cycle permission mode · Shift Tab"
-              disabled={screen.sandbox}
-              onClick={() => press('tab', { shift: true })}
-            >
-              <Shield /> <span>{screen.permission_mode}</span>
-            </button>
-          )}
-          {(modal || browsing) && (
+          {!modal && !browsing && (
             <>
-              <button onClick={() => press('esc')}>Esc</button>
-              <button disabled={completing && disabled} onClick={() => press('tab')}>
-                Tab
+              <button
+                className="slash"
+                aria-label="Commands"
+                title="Commands · Ctrl P"
+                onClick={() => press('p', { ctrl: true })}
+              >
+                /
+              </button>
+              <button
+                aria-label="Agent"
+                aria-description={preview?.agent}
+                title="Find agent commands"
+                onClick={() => {
+                  agentFilter.current = screen.session_id
+                  press('p', { ctrl: true })
+                }}
+              >
+                <span>{preview?.agent || 'Agent'}</span>
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                aria-label="Model"
+                aria-description={preview?.model}
+                title="Switch model · Ctrl L"
+                onClick={() => press('l', { ctrl: true })}
+              >
+                <span>{preview?.model || 'Model'}</span>
               </button>
             </>
           )}
-          <span className="spacer" />
-          {panel.id && !browsing && enter && (
-            <span className="chosen" title={enter}>
-              {enter}
+          {!modal && (
+            <button
+              className="permission"
+              aria-label="Permission mode"
+              aria-description={screen.permission_mode}
+              title={`Cycle permission mode · ${screen.permission_mode} · Shift Tab`}
+              disabled={screen.sandbox}
+              onClick={() => press('tab', { shift: true })}
+            >
+              <span>{screen.permission_mode}</span>
+            </button>
+          )}
+          {pickingSession && (
+            <div className="session-actions">
+              <button disabled={disabled} onClick={() => pressEnter()}>
+                Open
+              </button>
+              <button disabled={disabled} onClick={() => press('r', { ctrl: true })}>
+                Rename
+              </button>
+              <button disabled={disabled} onClick={() => press('x', { ctrl: true })}>
+                Delete
+              </button>
+            </div>
+          )}
+          {deleting && (
+            <>
+              <button onClick={() => press('n')}>No</button>
+              <button className="danger" disabled={disabled} onClick={() => press('y')}>
+                Yes, delete
+              </button>
+            </>
+          )}
+          {browsing && <button onClick={() => press('esc')}>Esc</button>}
+          {!preview && !sessions && (modal || browsing) && (
+            <button disabled={completing && disabled} onClick={() => press('tab')}>
+              {panel.id === 'commands' ? 'Tab to switch' : 'Tab'}
+            </button>
+          )}
+          {modal && !preview && selected && (
+            <span className="chosen" title={selected.label}>
+              {selected.label}
             </span>
           )}
-          <button
-            className={sending ? 'primary send' : 'primary'}
-            aria-label={sending ? 'Send' : undefined}
-            disabled={disabled || reading}
-            onClick={() => pressEnter()}
-          >
-            {completing ? (
-              <>
-                <CornerDownLeft /> Insert
-              </>
-            ) : shell ? (
-              <>
-                <Terminal /> Run
-              </>
-            ) : sending ? (
-              <ArrowUp />
-            ) : (
-              <>
-                <CornerDownLeft /> Enter
-              </>
-            )}
-          </button>
         </div>
-        {(keys || modal) && (
+        {!preview && (keys || modal) && (
           <div className="keypad" data-expanded={keys || panel.id === 'question'}>
             {!modal && !browsing && (
               <>

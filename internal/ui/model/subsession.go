@@ -17,6 +17,7 @@ import (
 // NOTE: The breadcrumb needs the title before the parent reloads.
 type sessionStackFrame struct {
 	id               string
+	parentID         string
 	title            string
 	titleTranslation string
 
@@ -25,9 +26,14 @@ type sessionStackFrame struct {
 
 func (f *sessionStackFrame) updateTitle(s *session.Session) {
 	if s != nil && f.id == s.ID {
+		f.parentID = s.ParentSessionID
 		f.title = s.Title
 		f.titleTranslation = s.TitleTranslation
 	}
+}
+
+func (f sessionStackFrame) displayTitle(showTranslation bool) string {
+	return message.BilingualText{Working: f.title, Communication: f.titleTranslation}.Shown(showTranslation)
 }
 
 type editorDraft struct {
@@ -124,8 +130,7 @@ func (m *UI) sessionTrail() []string {
 	}
 	trail := make([]string, 0, len(m.sessionStack)+1)
 	for _, frame := range m.sessionStack {
-		title := message.BilingualText{Working: frame.title, Communication: frame.titleTranslation}
-		trail = append(trail, title.Shown(m.translation.Enabled))
+		trail = append(trail, frame.displayTitle(m.translation.Enabled))
 	}
 	return append(trail, m.session.DisplayTitle(m.translation.Enabled))
 }
@@ -157,10 +162,8 @@ func (m *UI) enterSubSessionByID(childID string) tea.Cmd {
 	if m.session == nil {
 		return nil
 	}
-	frame := sessionStackFrame{
-		id: m.session.ID, title: m.session.Title, titleTranslation: m.session.TitleTranslation,
-		draft: m.captureDraft(),
-	}
+	frame := sessionStackFrame{id: m.session.ID, draft: m.captureDraft()}
+	frame.updateTitle(m.session)
 	// The child starts with an empty box: whatever the parent's held
 	// belongs to the parent, and comes back on the way out rather than
 	// sitting in a transcript it was never composed for.

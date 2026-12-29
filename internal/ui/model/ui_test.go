@@ -159,6 +159,27 @@ func TestNew_SeedsTranslationFromWorkspace(t *testing.T) {
 	require.True(t, newRealUI(t, false).chat.ShowTranslation())
 }
 
+func TestResumeFromDescendantUsesOnlyResumableRoot(t *testing.T) {
+	t.Parallel()
+	m, _ := newMockBusyUI(t)
+	m.session = &session.Session{ID: "leaf", ParentSessionID: "parent"}
+	id, title := m.CurrentSession()
+	require.Empty(t, id)
+	require.Empty(t, title)
+	m.sessionStack = []sessionStackFrame{{id: "parent", parentID: "root", title: "Parent"}}
+	id, title = m.CurrentSession()
+	require.Empty(t, id)
+	require.Empty(t, title)
+	root := sessionStackFrame{id: "root", title: "Root", titleTranslation: "根会话"}
+	m.sessionStack = append([]sessionStackFrame{root}, m.sessionStack...)
+	for _, show := range []bool{true, false} {
+		m.translation.Enabled = show
+		id, title = m.CurrentSession()
+		require.Equal(t, root.id, id)
+		require.Equal(t, m.sessionTrail()[0], title)
+	}
+}
+
 func TestCurrentSessionResumeUsesFinalTranslationPreference(t *testing.T) {
 	t.Parallel()
 	m, ws := newMockBusyUI(t)

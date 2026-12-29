@@ -2140,6 +2140,13 @@ func (m *UI) CurrentSession() (id, title string) {
 	if !m.hasSession() {
 		return "", ""
 	}
+	if m.hasParentSession() {
+		if !m.inSubSession() || m.sessionStack[0].parentID != "" {
+			return "", ""
+		}
+		root := m.sessionStack[0]
+		return root.id, root.displayTitle(m.translation.Enabled)
+	}
 	return m.session.ID, m.session.DisplayTitle(m.translation.Enabled)
 }
 

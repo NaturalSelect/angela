@@ -314,6 +314,32 @@ func TestSessionsDialog_RenameInSubmissionOrder(t *testing.T) {
 	})
 }
 
+func TestSessionsDialog_RenameAndRegenerationInSubmissionOrder(t *testing.T) {
+	t.Parallel()
+	ws := NewMockWorkspace(gomock.NewController(t))
+	m := newDialogUI(t, ws)
+	synctest.Test(t, func(t *testing.T) {
+		m.Update(sessionsListedMsg{page: session.Page{Sessions: []session.Session{{ID: "s1", Title: "Old"}}}})
+		m.dialog.Update(ctrlKey('r'))
+		m.dialog.Update(tea.PasteMsg{Content: "First"})
+		rename := m.dialog.Update(keyMsg("enter")).(dialog.ActionCmd)
+		m.dialog.CloseDialog(dialog.SessionsID)
+		regenerate := m.generateSessionTitle("s1", "Second")
+		gomock.InOrder(
+			ws.EXPECT().RenameSession(gomock.Any(), "s1", "First").Return(nil),
+			ws.EXPECT().AgentRegenerateTitle(gomock.Any(), "s1", "Second").Return(nil),
+		)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			drain(regenerate)
+		}()
+		synctest.Wait()
+		require.Nil(t, rename.Cmd())
+		<-done
+	})
+}
+
 func TestSessionsDialog_RenameConfirmWorkspaceErrorSurfaces(t *testing.T) {
 	t.Parallel()
 

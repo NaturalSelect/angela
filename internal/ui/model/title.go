@@ -37,6 +37,7 @@ func (m *UI) handleGenerateTitle(msg dialog.ActionGenerateTitle) tea.Cmd {
 // The session list and header pick the new title up from the session
 // update the workspace publishes, so success needs no state change here.
 func (m *UI) generateSessionTitle(sessionID, guidance string) tea.Cmd {
+	slot := m.com.SessionRenames.Reserve(sessionID)
 	return tea.Batch(
 		util.CmdHandler(util.InfoMsg{
 			Type:     util.InfoTypeInfo,
@@ -44,7 +45,9 @@ func (m *UI) generateSessionTitle(sessionID, guidance string) tea.Cmd {
 			Animated: true,
 		}),
 		func() tea.Msg {
-			err := m.com.Workspace.AgentRegenerateTitle(context.Background(), sessionID, guidance)
+			ctx := slot.Wait(context.Background())
+			defer slot.Release()
+			err := m.com.Workspace.AgentRegenerateTitle(ctx, sessionID, guidance)
 			switch {
 			case errors.Is(err, context.Canceled):
 				// NOTE: A cancelled request is neither a failure nor an update;

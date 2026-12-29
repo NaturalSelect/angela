@@ -984,7 +984,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	}
 	if a.shouldGenerateTitle(currentSession, msgs) {
 		titleCtx := WithInitialTitle(context.WithoutCancel(ctx), currentSession.Title)
-		go a.generateTitle(titleCtx, call.SessionID, callTitlePrompt(call))
+		a.generateTitle(titleCtx, call.SessionID, callTitlePrompt(call))
 	}
 
 	startTime := time.Now()

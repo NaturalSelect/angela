@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -489,6 +490,94 @@ func TestRejectedTitleStillBilled(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAutomaticTitleSavedBeforeTranslation(t *testing.T) {
+	t.Parallel()
+	for _, shutdown := range []bool{true, false} {
+		t.Run(fmt.Sprintf("shutdown=%t", shutdown), func(t *testing.T) {
+			t.Parallel()
+			c, id := translationCoordinator(t)
+			priceMockModels(t, c)
+			ctx := t.Context()
+			started, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(body), "Generate a concise title") {
+					writeTitleCompletion(w, "Login form", 10, 5)
+					return
+				}
+				close(started)
+				select {
+				case <-release:
+					writeTranslationCompletion(w, "登录表单")
+				case <-r.Context().Done():
+				}
+			}))
+			defer server.Close()
+			defer resume()
+			setMockProviderBaseURL(t, c, server.URL)
+			c.startSessionTitle(WithInitialTitle(ctx, "session"), id, "Fix login")
+			awaitScheduling(t, started)
+			s, err := c.sessions.Get(ctx, id)
+			require.NoError(t, err)
+			require.Equal(t, "Login form", s.Title)
+			require.Equal(t, "English", s.TitleWorkingLanguage)
+			require.InDelta(t, 0.015, s.Cost, 1e-9)
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+			require.ErrorIs(t, c.WaitForTranslations(cancelled, id), context.Canceled)
+			want := s.Title
+			if shutdown {
+				c.CancelAll()
+			} else {
+				want = "My title"
+				require.NoError(t, c.sessions.Rename(ctx, id, want))
+				resume()
+			}
+			require.NoError(t, c.WaitForTranslations(ctx, id))
+			s, err = c.sessions.Get(ctx, id)
+			require.NoError(t, err)
+			require.Equal(t, want, s.Title)
+			require.Empty(t, s.TitleTranslation)
+		})
+	}
+}
+
+func TestRegenerationRejectsFailedGuidanceTranslation(t *testing.T) {
+	t.Parallel()
+	c, id := translationCoordinator(t)
+	ctx := t.Context()
+	createUserPrompt(t, c, id, "Fix login")
+	original := message.BilingualText{Working: "Original", WorkingLanguage: "English", Communication: "原始标题"}
+	require.NoError(t, c.sessions.RenameWithTranslation(ctx, id, original))
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		switch requests.Add(1) {
+		case 1:
+			writeTranslationCompletion(w, " ")
+		case 2:
+			writeTranslationCompletion(w, "Focus on login")
+		case 3:
+			writeTitleCompletion(w, "Login", 1, 1)
+		default:
+			writeTranslationCompletion(w, "登录")
+		}
+	}))
+	defer server.Close()
+	setMockProviderBaseURL(t, c, server.URL)
+	require.ErrorContains(t, c.RegenerateTitle(ctx, id, "突出登录"), "translate title guidance")
+	require.EqualValues(t, 1, requests.Load())
+	s, err := c.sessions.Get(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, original.Working, s.Title)
+	require.Equal(t, original.WorkingLanguage, s.TitleWorkingLanguage)
+	require.Equal(t, original.Communication, s.TitleTranslation)
+	require.NoError(t, c.RegenerateTitle(ctx, id, "突出登录"))
+	s, err = c.sessions.Get(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, "登录", s.TitleTranslation)
 }
 
 func TestDetachedTitleBilledOnceAcrossTurnBoundary(t *testing.T) {

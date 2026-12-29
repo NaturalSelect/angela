@@ -140,8 +140,7 @@ type Coordinator interface {
 	// internal agent. It never reads or writes sessionID's message
 	// history.
 	GenerateChangeDescription(ctx context.Context, sessionID, base, head, changes string) (string, error)
-	// WaitForTranslations waits for reply translations already queued for
-	// this session. A failed translation leaves the original text in place.
+	// NOTE: Titles and reply translations can outlive the last turn.
 	WaitForTranslations(ctx context.Context, sessionID string) error
 	// NOTE: Decision calls never fall back to chat models.
 	Decide(ctx context.Context, call fantasy.DecisionCall) (*fantasy.DecisionResponse, error)
@@ -621,7 +620,7 @@ func (c *coordinator) buildAgent(agentID string, isSubAgent bool) SessionAgent {
 		Messages:            c.messages,
 		Notify:              c.notify,
 		RunComplete:         c.runComplete,
-		GenerateTitle:       c.generateSessionTitle,
+		GenerateTitle:       c.startSessionTitle,
 		TranslateInput:      c.translateInput,
 		TranslateReply:      c.translateReply,
 		CompactTranslations: c.compactTranslations,

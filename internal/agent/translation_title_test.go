@@ -28,13 +28,6 @@ func TestTitleTranslationUsesWorkingPromptAndGuidance(t *testing.T) {
 	defer cancel()
 	c, id := translationCoordinator(t)
 	require.NoError(t, c.sessions.Rename(ctx, id, NewSessionTitle))
-	finished := make(chan struct{})
-	sa := c.rootExecutor.(*sessionAgent)
-	generate := sa.generateTitle
-	sa.generateTitle = func(ctx context.Context, sessionID, prompt string) {
-		defer close(finished)
-		generate(ctx, sessionID, prompt)
-	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
@@ -76,11 +69,6 @@ func TestTitleTranslationUsesWorkingPromptAndGuidance(t *testing.T) {
 	_, err := c.Run(ctx, id, message.QueuedPrompt{Prompt: "修复表单"})
 	require.NoError(t, err)
 	require.NoError(t, c.WaitForTranslations(ctx, id))
-	select {
-	case <-finished:
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
 	s, err := c.sessions.Get(ctx, id)
 	require.NoError(t, err)
 	require.Equal(t, "Form bug", s.DisplayTitle(false))

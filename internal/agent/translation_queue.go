@@ -25,6 +25,35 @@ type translationJobs struct {
 	closed      bool
 	pending     map[string][]*replyTranslation
 	compactions map[string]*translationCompaction
+	titles      map[*titleJob]struct{}
+}
+
+type titleJob struct {
+	sessionID string
+	cancel    context.CancelFunc
+	done      chan struct{}
+}
+
+// NOTE: Title work must not queue behind replies or delay their translation.
+func (r *translationJobs) trackTitle(ctx context.Context, sessionID string) (context.Context, func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return ctx, nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	job := &titleJob{sessionID: sessionID, cancel: cancel, done: make(chan struct{})}
+	if r.titles == nil {
+		r.titles = make(map[*titleJob]struct{})
+	}
+	r.titles[job] = struct{}{}
+	return ctx, func() {
+		cancel()
+		r.mu.Lock()
+		delete(r.titles, job)
+		close(job.done)
+		r.mu.Unlock()
+	}
 }
 
 func (r *translationJobs) enqueue(ctx context.Context, sessionID, messageID string, job func(context.Context) string) {
@@ -76,6 +105,10 @@ func (r *translationJobs) shutdown(ctx context.Context) error {
 	r.mu.Lock()
 	r.closed = true
 	var tails []chan struct{}
+	for task := range r.titles {
+		task.cancel()
+		tails = append(tails, task.done)
+	}
 	for _, task := range r.compactions {
 		task.cancel()
 		tails = append(tails, task.done)
@@ -87,7 +120,10 @@ func (r *translationJobs) shutdown(ctx context.Context) error {
 		tails = append(tails, queue[len(queue)-1].done)
 	}
 	r.mu.Unlock()
-	// NOTE: Each tail waits for all earlier writes in its session.
+	return waitForJobs(ctx, tails)
+}
+
+func waitForJobs(ctx context.Context, tails []chan struct{}) error {
 	for _, done := range tails {
 		select {
 		case <-done:
@@ -114,14 +150,16 @@ func (r *translationJobs) snapshot(sessionID string) []*replyTranslation {
 }
 
 func (r *translationJobs) wait(ctx context.Context, sessionID string) error {
-	queue := r.snapshot(sessionID)
-	if len(queue) == 0 {
-		return nil
+	r.mu.Lock()
+	var tails []chan struct{}
+	if queue := r.pending[sessionID]; len(queue) != 0 {
+		tails = append(tails, queue[len(queue)-1].done)
 	}
-	select {
-	case <-queue[len(queue)-1].done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	for job := range r.titles {
+		if job.sessionID == sessionID {
+			tails = append(tails, job.done)
+		}
 	}
+	r.mu.Unlock()
+	return waitForJobs(ctx, tails)
 }

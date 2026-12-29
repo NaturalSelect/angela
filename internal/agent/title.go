@@ -41,8 +41,15 @@ var ErrNoTitlePrompt = errors.New("session has no prompt to title")
 // sessionTitle is a title the title agent produced, together with what
 // producing it cost.
 type sessionTitle struct {
-	text message.BilingualText
-	cost float64
+	text       message.BilingualText
+	cost       float64
+	translator *translator
+}
+
+func (t *sessionTitle) translate(ctx context.Context, sessionID string) {
+	if t.translator != nil && ctx.Err() == nil {
+		t.text.Communication = t.translator.translateTitle(ctx, sessionID, t.text.Working, toCommunicationLanguage)
+	}
 }
 
 // titleClaims records the sessions whose title is being written, so the
@@ -106,6 +113,17 @@ func (t *titleClaims) release(sessionID string) {
 	}
 }
 
+func (c *coordinator) startSessionTitle(ctx context.Context, sessionID, prompt string) {
+	ctx, finish := c.translations.trackTitle(ctx, sessionID)
+	if finish == nil {
+		return
+	}
+	go func() {
+		defer finish()
+		c.generateSessionTitle(ctx, sessionID, prompt)
+	}()
+}
+
 // generateSessionTitle is the callback a session agent fires on the
 // first user prompt of a session. The session agent decides when a
 // title is needed; which model and prompt produce it stays here.
@@ -150,11 +168,23 @@ func (c *coordinator) generateSessionTitle(ctx context.Context, sessionID, userP
 		return
 	}
 
-	if err := c.saveAutomaticTitle(ctx, sessionID, &title); err != nil {
+	// NOTE: A completed generation must reach storage even during shutdown.
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), translationWriteTimeout)
+	err = c.saveAutomaticTitle(writeCtx, sessionID, &title)
+	cancel()
+	if err != nil {
 		slog.Error("Failed to save session title", "error", err)
 		return
 	}
 	titleSaved = true
+	title.translate(ctx, sessionID)
+	if title.text.Communication != "" {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), translationWriteTimeout)
+		defer cancel()
+		if err := c.sessions.RenameIfProvisional(writeCtx, sessionID, title.text.Working, title.text); err != nil {
+			slog.Error("Failed to save session title translation", "error", err)
+		}
+	}
 }
 
 // NOTE: Only the final check and write need to exclude manual renames.
@@ -208,6 +238,7 @@ func (c *coordinator) RegenerateTitle(ctx context.Context, sessionID, guidance s
 	if err != nil {
 		return err
 	}
+	title.translate(ctx, sessionID)
 	// NOTE: A rejected rename still consumed a provider response.
 	return errors.Join(
 		c.saveRegeneratedTitle(ctx, sessionID, title.text),
@@ -400,12 +431,12 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPr
 		title = cmp.Or(fallback, DefaultSessionName)
 	}
 
-	text := message.BilingualText{Working: title}
+	result := sessionTitle{text: message.BilingualText{Working: title}, cost: cost}
 	if enabled {
-		text.WorkingLanguage = tr.policy.WorkingLanguage
-		text.Communication = tr.translateTitle(ctx, sessionID, title, toCommunicationLanguage)
+		result.text.WorkingLanguage = tr.policy.WorkingLanguage
+		result.translator = &tr
 	}
-	return sessionTitle{text: text, cost: cost}, nil
+	return result, nil
 }
 
 // titleMaxTokens honours the agent's configured cap, falling back to the

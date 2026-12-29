@@ -19,7 +19,7 @@ migrated; see `reference/discovery.md` for cleanup and sign-in.
 | `data_masking`         | bool              | Override `options.data_masking` for this provider. Explicit CLI and TUI overrides take precedence. |
 | `use_responses`        | bool              | Force the OpenAI Responses API on or off for this provider; unset picks per model from its ID |
 | `continuation`         | string            | `http`, `websocket` or `off` (default). Sends follow-ups as new input only. On the Responses API, `http` keeps responses on the server (`store=true`) and `websocket` continues over a WebSocket without HTTP fallback. On `anthropic`, `http` uses message threads (`message-threads-2026-08-12` beta, kept about 5 minutes) and `websocket` is ignored; turn it on only for the Anthropic API or a gateway that supports the beta, because a gateway that ignores threads drops the system prompt and history without an error. Neither is for zero data retention. Applies to `openai` and `openai-compat` models that use the Responses API and to `anthropic`; ignored for `azure` and Copilot. The model-level value overrides this one |
-| `prompt_cache_ttl`     | string            | `5m` (API default, same as unset) or `1h`. How long the prompt cache entries Angela writes live. `1h` writes cost twice the base input price instead of 1.25 times, and Angela prices them as twice `cost_per_1m_in`; a gateway that drops `ttl` writes five minute entries, but Angela's cost totals still use the one hour rate. Needs no beta. Applies to `anthropic`, `bedrock`, `google-vertex`, `openrouter` and `vercel`; other types ignore it with a warning. The model-level value overrides this one |
+| `prompt_cache_ttl`     | string            | `5m` (API default, same as unset) or `1h`. How long the prompt cache entries Angela writes live. `1h` writes cost twice the base input price instead of 1.25 times, and Angela uses twice the input rate instead of `cache_write`; a gateway that drops `ttl` writes five minute entries, but Angela's cost totals still use the one hour rate. Needs no beta. Applies to `anthropic`, `bedrock`, `google-vertex`, `openrouter` and `vercel`; other types ignore it with a warning. The model-level value overrides this one |
 | `base_url`             | string            | API base URL; shell-expanded, `$(cmd)` only from system/global config. Required for a custom provider (one without it is skipped), except `typesafe` |
 | `api_key`              | string            | Shell-expanded, `$(cmd)` only from system/global config         |
 | `disable`              | bool              | Default `false`                                                 |
@@ -48,10 +48,12 @@ migrated; see `reference/discovery.md` for cleanup and sign-in.
           "name": "DeepSeek Chat",
           "context_window": 128000,
           "max_tokens": 8192,
-          "cost_per_1m_in": 0.27,
-          "cost_per_1m_out": 1.1,
-          "cost_per_1m_in_cached": 0.27,
-          "cost_per_1m_out_cached": 0.07,
+          "cost": {
+            "input": 0.27,
+            "output": 1.1,
+            "cache_write": 0.27,
+            "cache_read": 0.07
+          },
           "can_reason": false,
           "supports_attachments": false
         }
@@ -77,8 +79,7 @@ migrated; see `reference/discovery.md` for cleanup and sign-in.
 | ------------------------------------------------- | ------ | ------------------------------------------- |
 | `id`, `name`                                      | string | Required; `id` is the provider's model ID   |
 | `context_window`, `max_tokens`            | int    | Required                                    |
-| `cost_per_1m_in`, `cost_per_1m_out`               | number | Required; USD per 1M tokens                 |
-| `cost_per_1m_in_cached`, `cost_per_1m_out_cached` | number | Required                                    |
+| `cost`                                            | string or object | Optional. `"auto"` (default), `"free"` or a price table in USD per million tokens. |
 | `can_reason`                                      | bool   | Required                                    |
 | `supports_attachments`                            | bool or array | Optional. `true` enables images only, `false` disables attachments. A list enables exactly the named types: `image`, `video`, `audio`. |
 | `reasoning_levels`                                | array  | Effort levels the model accepts |
@@ -92,6 +93,14 @@ migrated; see `reference/discovery.md` for cleanup and sign-in.
 | `anthropic_beta`                                  | object | Layered over the provider's `anthropic_beta` for this model only |
 | `speed`                                           | string | Overrides the provider's processing tier for this model |
 | `variants`                                        | object | Named parameter presets, see below           |
+
+Omit `cost` or set it to `"auto"` to use catalog pricing. Custom providers use
+prices from discovery or the first priced catalog entry with the exact same
+model ID. Unknown models without prices have a zero estimate. Use `"free"` to
+record no cost even if the provider reports one. A price object replaces all
+rates: `input`, `output`, `cache_write` and `cache_read` must be non-negative
+numbers and omitted rates are zero. OpenRouter's reported cost takes precedence
+over estimates. Do not write the old flat price fields.
 
 Omit `supports_attachments` to inherit image support from the catalog or
 model discovery. Audio and video then default on for known Gemini chat IDs
@@ -167,10 +176,7 @@ failing the whole config load.
           "name": "Claude Sonnet 4",
           "context_window": 200000,
           "max_tokens": 16384,
-          "cost_per_1m_in": 3,
-          "cost_per_1m_out": 15,
-          "cost_per_1m_in_cached": 0.3,
-          "cost_per_1m_out_cached": 0.3,
+          "cost": "auto",
           "can_reason": true,
           "supports_attachments": true,
           "variants": {

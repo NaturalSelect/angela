@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"testing"
 
 	"charm.land/fantasy"
@@ -41,6 +42,39 @@ func TestOpenrouterCost(t *testing.T) {
 		require.NotNil(t, cost)
 		require.InDelta(t, 0.0042, *cost, 1e-9)
 	})
+}
+
+func TestConfiguredModelCost(t *testing.T) {
+	t.Parallel()
+
+	usage := fantasy.Usage{
+		InputTokens: 1_000_000, OutputTokens: 500_000,
+		CacheCreationTokens: 250_000, CacheReadTokens: 100_000,
+	}
+	var model Model
+	require.NoError(t, json.Unmarshal([]byte(`{"cost":{"input":1,"output":2,"cache_write":4,"cache_read":0.5}}`), &model.CatwalkCfg))
+	require.InDelta(t, 3.05, model.usageCost(usage), 1e-9)
+
+	metadata := fantasy.ProviderMetadata{
+		openrouter.Name: &openrouter.ProviderMetadata{Usage: openrouter.UsageAccounting{Cost: 7}},
+	}
+	for _, tc := range []struct {
+		cost string
+		want float64
+	}{
+		{`"auto"`, 7},
+		{`"free"`, 0},
+	} {
+		var priced Model
+		require.NoError(t, json.Unmarshal([]byte(`{"cost":`+tc.cost+`}`), &priced.CatwalkCfg))
+		stream := streamUsage{model: &priced}
+		require.NoError(t, stream.start(0))
+		stream.record(usage, metadata)
+		charge := stream.delta("session")
+		require.Equal(t, tc.want, charge.Cost, tc.cost)
+		require.Equal(t, usage.InputTokens, charge.UncachedInputTokens)
+		require.Equal(t, usage.CacheReadTokens, charge.CacheReadTokens)
+	}
 }
 
 // TestSanitizeToolInput pins that only genuinely malformed JSON gets

@@ -362,6 +362,7 @@ func (s *ConfigStore) discoverCopilotLocked(ctx context.Context, cfg *Config, p 
 	}
 	ready := p
 	ready.Models = wrapCatwalkModels(models, nil)
+	modelPricesFor(s.knownProviders).apply(ready.Models)
 	ready.loginOnly = false
 	cfg.Providers.Set(p.ID, ready)
 	resolved, err := resolveSelectedModels(cfg, s.knownProviders)

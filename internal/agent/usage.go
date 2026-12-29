@@ -115,9 +115,7 @@ func addLifetimeUsage(sess *session.Session, usage fantasy.Usage, genDuration ti
 	sess.UncachedInputTokens += usage.InputTokens
 }
 
-// usageCost prices usage at the model's catalog rates. One hour cache writes
-// cost twice the base input price, while cost_per_1m_in_cached prices the
-// five minute default.
+// NOTE: The cache write rate covers five minutes, not one hour.
 func (m Model) usageCost(usage fantasy.Usage) float64 {
 	rates := m.CatwalkCfg
 	cacheWriteRate := rates.CostPer1MInCached
@@ -131,7 +129,7 @@ func (m Model) usageCost(usage fantasy.Usage) float64 {
 }
 
 func (m Model) billedCost(catalog float64, override *float64) float64 {
-	if m.FlatRate {
+	if m.FlatRate || m.CatwalkCfg.Cost.IsFree() {
 		return 0
 	}
 	if override != nil {

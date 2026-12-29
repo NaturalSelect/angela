@@ -157,6 +157,38 @@ func TestSchemaIncludesAgents(t *testing.T) {
 	require.Contains(t, options.Properties, "agent_paths")
 }
 
+func TestSchemaModelCost(t *testing.T) {
+	t.Parallel()
+
+	defs := new(jsonschema.Reflector).Reflect(&config.Config{}).Definitions
+	model := defs["ProviderModel"]
+	field, ok := model.Properties.Get("cost")
+	require.True(t, ok)
+	require.Equal(t, "#/$defs/ModelCost", field.Ref)
+	require.NotContains(t, model.Required, "cost")
+	for _, old := range []string{"cost_per_1m_in", "cost_per_1m_out", "cost_per_1m_in_cached", "cost_per_1m_out_cached"} {
+		_, ok := model.Properties.Get(old)
+		require.False(t, ok, old)
+		require.NotContains(t, model.Required, old)
+	}
+
+	cost := defs["ModelCost"]
+	require.Equal(t, "auto", cost.Default)
+	require.Len(t, cost.OneOf, 3)
+	require.Equal(t, "auto", cost.OneOf[1].Const)
+	require.Equal(t, "free", cost.OneOf[2].Const)
+	rates := cost.OneOf[0]
+	require.Equal(t, "object", rates.Type)
+	require.Equal(t, jsonschema.FalseSchema, rates.AdditionalProperties)
+	require.Empty(t, rates.Required)
+	for _, name := range []string{"input", "output", "cache_write", "cache_read"} {
+		rate, ok := rates.Properties.Get(name)
+		require.True(t, ok, name)
+		require.Equal(t, "number", rate.Type)
+		require.Equal(t, json.Number("0"), rate.Minimum)
+	}
+}
+
 func TestSchemaRecordingOptions(t *testing.T) {
 	t.Parallel()
 

@@ -268,6 +268,8 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 	envOnly := NewEnvOnlyVariableResolver(env)
 	options.key.bindKeyResolver(dataTrust, resolver, envOnly)
 
+	prices := modelPricesFor(knownProviders)
+
 	// When disable_default_providers is enabled, skip all default/embedded
 	// providers entirely. Users must fully specify any providers they want.
 	// We skip to the custom provider validation loop which handles all
@@ -320,8 +322,10 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 					}
 					models = append(models, model)
 				}
+				prices.apply(models)
 				for _, model := range p.Models {
 					if i, ok := seen[model.ID]; ok {
+						models[i].resolveCost(model)
 						models[i].resolveImageSupport(model.SupportsImages)
 						continue
 					}
@@ -634,6 +638,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			providerConfig.ExtraHeaders[k] = resolved
 		}
 
+		prices.apply(providerConfig.Models)
 		c.Providers.Set(id, providerConfig)
 	}
 

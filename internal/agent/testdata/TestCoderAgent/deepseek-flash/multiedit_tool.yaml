@@ -1085,10 +1085,7 @@ interactions:
       \"ls -la /tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool\", \"description\":
       \"List working directory contents\"}","name":"Bash"},"type":"function"},{"id":"call_function_uv1cwboso48z_2","function":{"arguments":"{\"pattern\":
       \"**/main.go\"}","name":"Glob"},"type":"function"}],"role":"assistant","reasoning_content":"Let
-      me look at the directory first."},{"content":"total 16\ndrwxr-xr-x 2 nature
-      nature 4096 Dec 29 12:19 .\ndrwxr-xr-x 3 nature nature 4096 Dec 29 12:19 ..\n-rw-r--r--
-      1 nature nature   40 Dec 29 12:19 go.mod\n-rw-r--r-- 1 nature nature   74 Dec
-      29 12:19 main.go\n\n\n<cwd>/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool</cwd>","tool_call_id":"call_function_uv1cwboso48z_1","role":"tool"},{"content":"/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool/main.go","tool_call_id":"call_function_uv1cwboso48z_2","role":"tool"}],"model":"deepseek-flash","max_tokens":10000,"stream_options":{"include_usage":true},"tool_choice":"auto","tools":[{"function":{"name":"Bash","strict":false,"description":"Executes
+      me look at the directory first."},{"content":".\n..\ngo.mod\nmain.go\n\n\n<cwd>/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool</cwd>","tool_call_id":"call_function_uv1cwboso48z_1","role":"tool"},{"content":"/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool/main.go","tool_call_id":"call_function_uv1cwboso48z_2","role":"tool"}],"model":"deepseek-flash","max_tokens":10000,"stream_options":{"include_usage":true},"tool_choice":"auto","tools":[{"function":{"name":"Bash","strict":false,"description":"Executes
       a given bash command and returns its output. Long-running commands automatically
       move to background and return a shell ID.\n\n<cross_platform>\nUses mvdan/sh
       interpreter (Bash-compatible on all platforms including Windows).\nUse forward
@@ -1777,10 +1774,7 @@ interactions:
       \"ls -la /tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool\", \"description\":
       \"List working directory contents\"}","name":"Bash"},"type":"function"},{"id":"call_function_uv1cwboso48z_2","function":{"arguments":"{\"pattern\":
       \"**/main.go\"}","name":"Glob"},"type":"function"}],"role":"assistant","reasoning_content":"Let
-      me look at the directory first."},{"content":"total 16\ndrwxr-xr-x 2 nature
-      nature 4096 Dec 29 12:19 .\ndrwxr-xr-x 3 nature nature 4096 Dec 29 12:19 ..\n-rw-r--r--
-      1 nature nature   40 Dec 29 12:19 go.mod\n-rw-r--r-- 1 nature nature   74 Dec
-      29 12:19 main.go\n\n\n<cwd>/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool</cwd>","tool_call_id":"call_function_uv1cwboso48z_1","role":"tool"},{"content":"/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool/main.go","tool_call_id":"call_function_uv1cwboso48z_2","role":"tool"},{"tool_calls":[{"id":"call_function_zs5xs34vq9ys_1","function":{"arguments":"{\"file_path\":
+      me look at the directory first."},{"content":".\n..\ngo.mod\nmain.go\n\n\n<cwd>/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool</cwd>","tool_call_id":"call_function_uv1cwboso48z_1","role":"tool"},{"content":"/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool/main.go","tool_call_id":"call_function_uv1cwboso48z_2","role":"tool"},{"tool_calls":[{"id":"call_function_zs5xs34vq9ys_1","function":{"arguments":"{\"file_path\":
       \"/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool/main.go\"}","name":"Read"},"type":"function"}],"role":"assistant"},{"content":"<file>\n     1|package
       main\n     2|\n     3|import \"fmt\"\n     4|\n     5|func main() {\n     6|\tfmt.Println(\"Hello,
       World!\")\n     7|}\n     8|\n</file>\n","tool_call_id":"call_function_zs5xs34vq9ys_1","role":"tool"}],"model":"deepseek-flash","max_tokens":10000,"stream_options":{"include_usage":true},"tool_choice":"auto","tools":[{"function":{"name":"Bash","strict":false,"description":"Executes
@@ -2480,10 +2474,7 @@ interactions:
       \"ls -la /tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool\", \"description\":
       \"List working directory contents\"}","name":"Bash"},"type":"function"},{"id":"call_function_uv1cwboso48z_2","function":{"arguments":"{\"pattern\":
       \"**/main.go\"}","name":"Glob"},"type":"function"}],"role":"assistant","reasoning_content":"Let
-      me look at the directory first."},{"content":"total 16\ndrwxr-xr-x 2 nature
-      nature 4096 Dec 29 12:19 .\ndrwxr-xr-x 3 nature nature 4096 Dec 29 12:19 ..\n-rw-r--r--
-      1 nature nature   40 Dec 29 12:19 go.mod\n-rw-r--r-- 1 nature nature   74 Dec
-      29 12:19 main.go\n\n\n<cwd>/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool</cwd>","tool_call_id":"call_function_uv1cwboso48z_1","role":"tool"},{"content":"/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool/main.go","tool_call_id":"call_function_uv1cwboso48z_2","role":"tool"},{"tool_calls":[{"id":"call_function_zs5xs34vq9ys_1","function":{"arguments":"{\"file_path\":
+      me look at the directory first."},{"content":".\n..\ngo.mod\nmain.go\n\n\n<cwd>/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool</cwd>","tool_call_id":"call_function_uv1cwboso48z_1","role":"tool"},{"content":"/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool/main.go","tool_call_id":"call_function_uv1cwboso48z_2","role":"tool"},{"tool_calls":[{"id":"call_function_zs5xs34vq9ys_1","function":{"arguments":"{\"file_path\":
       \"/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool/main.go\"}","name":"Read"},"type":"function"}],"role":"assistant"},{"content":"<file>\n     1|package
       main\n     2|\n     3|import \"fmt\"\n     4|\n     5|func main() {\n     6|\tfmt.Println(\"Hello,
       World!\")\n     7|}\n     8|\n</file>\n","tool_call_id":"call_function_zs5xs34vq9ys_1","role":"tool"},{"tool_calls":[{"id":"call_function_h37ijxjqj3ja_1","function":{"arguments":"{\"edits\":
@@ -3195,10 +3186,7 @@ interactions:
       \"ls -la /tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool\", \"description\":
       \"List working directory contents\"}","name":"Bash"},"type":"function"},{"id":"call_function_uv1cwboso48z_2","function":{"arguments":"{\"pattern\":
       \"**/main.go\"}","name":"Glob"},"type":"function"}],"role":"assistant","reasoning_content":"Let
-      me look at the directory first."},{"content":"total 16\ndrwxr-xr-x 2 nature
-      nature 4096 Dec 29 12:19 .\ndrwxr-xr-x 3 nature nature 4096 Dec 29 12:19 ..\n-rw-r--r--
-      1 nature nature   40 Dec 29 12:19 go.mod\n-rw-r--r-- 1 nature nature   74 Dec
-      29 12:19 main.go\n\n\n<cwd>/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool</cwd>","tool_call_id":"call_function_uv1cwboso48z_1","role":"tool"},{"content":"/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool/main.go","tool_call_id":"call_function_uv1cwboso48z_2","role":"tool"},{"tool_calls":[{"id":"call_function_zs5xs34vq9ys_1","function":{"arguments":"{\"file_path\":
+      me look at the directory first."},{"content":".\n..\ngo.mod\nmain.go\n\n\n<cwd>/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool</cwd>","tool_call_id":"call_function_uv1cwboso48z_1","role":"tool"},{"content":"/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool/main.go","tool_call_id":"call_function_uv1cwboso48z_2","role":"tool"},{"tool_calls":[{"id":"call_function_zs5xs34vq9ys_1","function":{"arguments":"{\"file_path\":
       \"/tmp/angela-test/TestCoderAgent/deepseek-flash/multiedit_tool/main.go\"}","name":"Read"},"type":"function"}],"role":"assistant"},{"content":"<file>\n     1|package
       main\n     2|\n     3|import \"fmt\"\n     4|\n     5|func main() {\n     6|\tfmt.Println(\"Hello,
       World!\")\n     7|}\n     8|\n</file>\n","tool_call_id":"call_function_zs5xs34vq9ys_1","role":"tool"},{"tool_calls":[{"id":"call_function_h37ijxjqj3ja_1","function":{"arguments":"{\"edits\":

@@ -1083,10 +1083,7 @@ interactions:
       user wants me to create config.json with specific content using the Write tool.
       Let me check the working directory first, then write the file. Actually, I can
       just write it directly with an absolute path. The working directory is /tmp/angela-test/TestCoderAgent/deepseek-flash/write_tool.
-      Let me verify parent directory exists."},{"content":"total 16\ndrwxr-xr-x 2
-      nature nature 4096 Dec 29 12:22 .\ndrwxr-xr-x 3 nature nature 4096 Dec 29 12:22
-      ..\n-rw-r--r-- 1 nature nature   40 Dec 29 12:22 go.mod\n-rw-r--r-- 1 nature
-      nature   74 Dec 29 12:22 main.go\n\n\n<cwd>/tmp/angela-test/TestCoderAgent/deepseek-flash/write_tool</cwd>","tool_call_id":"call_function_52nplwnsfbk8_1","role":"tool"}],"model":"deepseek-flash","max_tokens":10000,"stream_options":{"include_usage":true},"tool_choice":"auto","tools":[{"function":{"name":"Bash","strict":false,"description":"Executes
+      Let me verify parent directory exists."},{"content":".\n..\ngo.mod\nmain.go\n\n\n<cwd>/tmp/angela-test/TestCoderAgent/deepseek-flash/write_tool</cwd>","tool_call_id":"call_function_52nplwnsfbk8_1","role":"tool"}],"model":"deepseek-flash","max_tokens":10000,"stream_options":{"include_usage":true},"tool_choice":"auto","tools":[{"function":{"name":"Bash","strict":false,"description":"Executes
       a given bash command and returns its output. Long-running commands automatically
       move to background and return a shell ID.\n\n<cross_platform>\nUses mvdan/sh
       interpreter (Bash-compatible on all platforms including Windows).\nUse forward
@@ -1783,10 +1780,7 @@ interactions:
       user wants me to create config.json with specific content using the Write tool.
       Let me check the working directory first, then write the file. Actually, I can
       just write it directly with an absolute path. The working directory is /tmp/angela-test/TestCoderAgent/deepseek-flash/write_tool.
-      Let me verify parent directory exists."},{"content":"total 16\ndrwxr-xr-x 2
-      nature nature 4096 Dec 29 12:22 .\ndrwxr-xr-x 3 nature nature 4096 Dec 29 12:22
-      ..\n-rw-r--r-- 1 nature nature   40 Dec 29 12:22 go.mod\n-rw-r--r-- 1 nature
-      nature   74 Dec 29 12:22 main.go\n\n\n<cwd>/tmp/angela-test/TestCoderAgent/deepseek-flash/write_tool</cwd>","tool_call_id":"call_function_52nplwnsfbk8_1","role":"tool"},{"tool_calls":[{"id":"call_function_cxj5un157pwe_1","function":{"arguments":"{\"content\":
+      Let me verify parent directory exists."},{"content":".\n..\ngo.mod\nmain.go\n\n\n<cwd>/tmp/angela-test/TestCoderAgent/deepseek-flash/write_tool</cwd>","tool_call_id":"call_function_52nplwnsfbk8_1","role":"tool"},{"tool_calls":[{"id":"call_function_cxj5un157pwe_1","function":{"arguments":"{\"content\":
       \"{\\\"name\\\": \\\"test\\\", \\\"version\\\": \\\"1.0.0\\\"}\", \"file_path\":
       \"/tmp/angela-test/TestCoderAgent/deepseek-flash/write_tool/config.json\"}","name":"Write"},"type":"function"}],"role":"assistant","reasoning_content":"Now
       create config.json with Write."},{"content":"<result>\nFile successfully written:
@@ -2481,10 +2475,7 @@ interactions:
       user wants me to create config.json with specific content using the Write tool.
       Let me check the working directory first, then write the file. Actually, I can
       just write it directly with an absolute path. The working directory is /tmp/angela-test/TestCoderAgent/deepseek-flash/write_tool.
-      Let me verify parent directory exists."},{"content":"total 16\ndrwxr-xr-x 2
-      nature nature 4096 Dec 29 12:22 .\ndrwxr-xr-x 3 nature nature 4096 Dec 29 12:22
-      ..\n-rw-r--r-- 1 nature nature   40 Dec 29 12:22 go.mod\n-rw-r--r-- 1 nature
-      nature   74 Dec 29 12:22 main.go\n\n\n<cwd>/tmp/angela-test/TestCoderAgent/deepseek-flash/write_tool</cwd>","tool_call_id":"call_function_52nplwnsfbk8_1","role":"tool"},{"tool_calls":[{"id":"call_function_cxj5un157pwe_1","function":{"arguments":"{\"content\":
+      Let me verify parent directory exists."},{"content":".\n..\ngo.mod\nmain.go\n\n\n<cwd>/tmp/angela-test/TestCoderAgent/deepseek-flash/write_tool</cwd>","tool_call_id":"call_function_52nplwnsfbk8_1","role":"tool"},{"tool_calls":[{"id":"call_function_cxj5un157pwe_1","function":{"arguments":"{\"content\":
       \"{\\\"name\\\": \\\"test\\\", \\\"version\\\": \\\"1.0.0\\\"}\", \"file_path\":
       \"/tmp/angela-test/TestCoderAgent/deepseek-flash/write_tool/config.json\"}","name":"Write"},"type":"function"}],"role":"assistant","reasoning_content":"Now
       create config.json with Write."},{"content":"<result>\nFile successfully written:

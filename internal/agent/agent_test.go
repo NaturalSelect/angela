@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -110,11 +111,49 @@ func TestRunStoresMCPIdentity(t *testing.T) {
 	require.Equal(t, "search", calls[0].MCPTool)
 }
 
+func useStableDirectoryListings(t *testing.T) {
+	t.Helper()
+
+	// NOTE: The next model request includes ls output. Keep the names, not
+	// timestamps, owners, or link counts from the host running the test.
+	const script = `#!/bin/sh
+case "$1" in
+    -la|-al) shift; set -- -1a "$@" ;;
+    -l)      shift; set -- -1 "$@" ;;
+esac
+LC_ALL=C command -p ls "$@"
+`
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "ls"), []byte(script), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestCoderDirectoryListings(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("coder recordings use a POSIX shell")
+	}
+	useStableDirectoryListings(t)
+	dir := t.TempDir()
+	for _, name := range []string{".hidden", "two words"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o644))
+	}
+
+	for _, flag := range []string{"-la", "-al"} {
+		out, err := exec.CommandContext(t.Context(), "ls", flag, dir).Output()
+		require.NoError(t, err)
+		require.Equal(t, ".\n..\n.hidden\ntwo words\n", string(out))
+	}
+	out, err := exec.CommandContext(t.Context(), "ls", "-l", dir).Output()
+	require.NoError(t, err)
+	require.Equal(t, "two words\n", string(out))
+}
+
 func TestCoderAgent(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping on windows for now")
 	}
 
+	useStableDirectoryListings(t)
 	for _, pair := range modelPairs {
 		t.Run(pair.name, func(t *testing.T) {
 			t.Run("simple test", func(t *testing.T) {

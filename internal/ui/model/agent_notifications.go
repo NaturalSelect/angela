@@ -96,13 +96,19 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 	case notify.TypeBranchForked:
 		m.branchEventGen++
 		if n.SessionID == m.currentSessionID() {
-			return m.dispatchBranchStatusRefresh()
+			refresh := m.dispatchBranchStatusRefresh()
+			if m.viewingSubAgent() {
+				// NOTE: Forked history is copied without individual message events.
+				return tea.Batch(refresh, m.loadSessionMessagesCmd(n.SessionID))
+			}
+			return refresh
 		}
 		return m.handleBranchForked(n)
 	case notify.TypeBranchEnded:
 		m.branchEventGen++
 		if n.SessionID == m.currentSessionID() {
-			return m.dispatchBranchStatusRefresh()
+			m.branchProbeGen++
+			return m.applyBranchStatus(branchStatusMsg{forSession: n.SessionID, generation: m.branchProbeGen})
 		}
 		return nil
 	default:

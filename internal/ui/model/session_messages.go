@@ -24,6 +24,19 @@ type transcriptRead struct {
 	sessionID    string
 	completed    []*shellExecution
 	translations pendingTranslations
+	live         []pubsub.Event[message.Message]
+}
+
+// NOTE: Keep only the last snapshot of a streaming burst.
+func (r *transcriptRead) recordLive(event pubsub.Event[message.Message]) {
+	if n := len(r.live); n > 0 && event.Type == pubsub.UpdatedEvent {
+		last := &r.live[n-1]
+		if last.Type == event.Type && last.Payload.ID == event.Payload.ID {
+			*last = event
+			return
+		}
+	}
+	r.live = append(r.live, event)
 }
 
 // NOTE: Only replay text. The event can predate later tool updates.
@@ -887,6 +900,9 @@ func (m *UI) handleSessionMessages(msg sessionMessagesMsg) []tea.Cmd {
 	if cmd := m.applySessionItems(msg.items); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
+	for _, event := range msg.live {
+		cmds = append(cmds, m.handleMessageEvent(event)...)
+	}
 	// NOTE: Without warming, the first scroll computes the total height
 	// of the whole transcript in one blocking pass to size the
 	// scrollbar. The layout runs first so the list takes the
@@ -931,6 +947,10 @@ func (m *UI) handleMessageEvent(msg pubsub.Event[message.Message]) []tea.Cmd {
 	// Check if this is a child session message for an agent tool.
 	if m.session == nil {
 		return cmds
+	}
+	// NOTE: The opening turn can stream while inherited history loads.
+	if read := m.loadingTranscript; read != nil && read.sessionID == msg.Payload.SessionID && m.hasParentSession() {
+		read.recordLive(msg)
 	}
 	if msg.Type == message.TranslationEvent {
 		if cmd := m.handleTranslation(msg.Payload); cmd != nil {

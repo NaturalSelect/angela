@@ -18,7 +18,7 @@ import (
 // Summarize, it never registers itself in activeRequests, so it runs
 // concurrently with a turn already in flight on the same session and
 // Cancel cannot stop it.
-func (a *sessionAgent) SideQuestion(ctx context.Context, sessionID, question string, resolved resolvedAgent, opts fantasy.ProviderOptions) (string, error) {
+func (a *sessionAgent) SideQuestion(ctx context.Context, sessionID, question string, promptContext message.PromptContext, resolved resolvedAgent, opts fantasy.ProviderOptions) (string, error) {
 	if !resolved.Available() {
 		if resolved.Err != nil {
 			return "", fmt.Errorf("agent unavailable: %w", resolved.Err)
@@ -39,6 +39,10 @@ func (a *sessionAgent) SideQuestion(ctx context.Context, sessionID, question str
 	}
 	aiMsgs, _ := a.preparePrompt(msgs, resolved.Model.CatwalkCfg.SupportsImages)
 	a.skillIndex(resolved, opts).prepare(aiMsgs)
+	notices, _ := promptContext.AppendTo(nil, message.LastPromptContext(msgs))
+	for _, notice := range notices {
+		aiMsgs = append(aiMsgs, fantasy.NewUserMessage(notice))
+	}
 
 	// NOTE: Formal tools are sent so the tools block matches the turn's and
 	// stays cached; with no actual tools bound, unboundTool refuses every call.
@@ -104,7 +108,7 @@ Rules for this answer:
 // to the child but the identity resolved as if sessionID were
 // top-level — was a bug: it answered a /btw asked inside an explore (or
 // other subagent) session with the coder's model and prompt.
-func (c *coordinator) AskSideQuestion(ctx context.Context, sessionID, question string) (message.SideExchange, error) {
+func (c *coordinator) AskSideQuestion(ctx context.Context, sessionID, question string, promptContext message.PromptContext) (message.SideExchange, error) {
 	var exchange message.SideExchange
 	target, err := c.turnExecutorFor(ctx, sessionID)
 	if err != nil {
@@ -137,7 +141,7 @@ func (c *coordinator) AskSideQuestion(ctx context.Context, sessionID, question s
 	if target.child {
 		defer c.trackCost(ctx, sessionID, "")()
 	}
-	exchange.Answer.Working, err = executor.SideQuestion(ctx, sessionID, exchange.Question.Working, resolved, opts)
+	exchange.Answer.Working, err = executor.SideQuestion(ctx, sessionID, exchange.Question.Working, promptContext, resolved, opts)
 	if err != nil {
 		return exchange, err
 	}

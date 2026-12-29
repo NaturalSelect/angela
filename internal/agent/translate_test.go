@@ -923,6 +923,7 @@ func TestTranslationAvailableInsideTool(t *testing.T) {
 
 func TestTranslationSideQuestionNotStored(t *testing.T) {
 	t.Parallel()
+	const editor = "selected editor text"
 	for _, fail := range []bool{false, true} {
 		c, id := translationCoordinator(t)
 		_, err := c.messages.Create(t.Context(), id, message.CreateMessageParams{Role: message.User, Translation: "背景", Parts: []message.ContentPart{message.TextContent{Text: "background"}}})
@@ -933,6 +934,7 @@ func TestTranslationSideQuestionNotStored(t *testing.T) {
 			last := gjson.GetBytes(body, "messages|@reverse|0.content").String()
 			if gjson.GetBytes(body, "model").String() == "small-model" {
 				assert.Len(t, gjson.GetBytes(body, "messages").Array(), 4)
+				assert.NotContains(t, string(body), editor)
 				assert.Contains(t, gjson.GetBytes(body, "messages.1.content").String(), "背景")
 				assert.Equal(t, "<translation>background</translation>", gjson.GetBytes(body, "messages.2.content").String())
 			}
@@ -945,6 +947,7 @@ func TestTranslationSideQuestionNotStored(t *testing.T) {
 				assert.Contains(t, last, "Answer")
 				reply = "回答"
 			default:
+				assert.Contains(t, string(body), editor)
 				if fail {
 					assert.Contains(t, last, "问题")
 				} else {
@@ -959,7 +962,7 @@ func TestTranslationSideQuestionNotStored(t *testing.T) {
 			writeTranslationCompletion(w, reply)
 		}))
 		setMockProviderBaseURL(t, c, server.URL)
-		exchange, err := c.AskSideQuestion(t.Context(), id, "问题")
+		exchange, err := c.AskSideQuestion(t.Context(), id, "问题", editor)
 		server.Close()
 		require.NoError(t, err)
 		require.Equal(t, "问题", exchange.Question.Shown(true))

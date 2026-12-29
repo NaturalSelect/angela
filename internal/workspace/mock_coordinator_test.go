@@ -90,18 +90,18 @@ func (mr *MockCoordinatorMockRecorder) AdoptDraft(ctx, sessionID any) *gomock.Ca
 }
 
 // AskSideQuestion mocks base method.
-func (m *MockCoordinator) AskSideQuestion(ctx context.Context, sessionID, question string) (message.SideExchange, error) {
+func (m *MockCoordinator) AskSideQuestion(ctx context.Context, sessionID, question string, promptContext message.PromptContext) (message.SideExchange, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "AskSideQuestion", ctx, sessionID, question)
+	ret := m.ctrl.Call(m, "AskSideQuestion", ctx, sessionID, question, promptContext)
 	ret0, _ := ret[0].(message.SideExchange)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // AskSideQuestion indicates an expected call of AskSideQuestion.
-func (mr *MockCoordinatorMockRecorder) AskSideQuestion(ctx, sessionID, question any) *gomock.Call {
+func (mr *MockCoordinatorMockRecorder) AskSideQuestion(ctx, sessionID, question, promptContext any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AskSideQuestion", reflect.TypeOf((*MockCoordinator)(nil).AskSideQuestion), ctx, sessionID, question)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AskSideQuestion", reflect.TypeOf((*MockCoordinator)(nil).AskSideQuestion), ctx, sessionID, question, promptContext)
 }
 
 // BackgroundAgentsRunning mocks base method.

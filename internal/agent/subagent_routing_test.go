@@ -378,8 +378,8 @@ func TestAskSideQuestionOnAChildSessionUsesTheSubAgentIdentity(t *testing.T) {
 	mockChild := newMockSessionAgent(t, config.AgentGeneral, nil)
 	var got resolvedAgent
 	mockChild.EXPECT().
-		SideQuestion(gomock.Any(), childID, "what now?", gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, _, _ string, resolved resolvedAgent, _ fantasy.ProviderOptions) (string, error) {
+		SideQuestion(gomock.Any(), childID, "what now?", message.PromptContext("child context"), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _, _ string, _ message.PromptContext, resolved resolvedAgent, _ fantasy.ProviderOptions) (string, error) {
 			got = resolved
 			return "the answer", nil
 		})
@@ -392,7 +392,7 @@ func TestAskSideQuestionOnAChildSessionUsesTheSubAgentIdentity(t *testing.T) {
 	require.NotContains(t, toolNames(want), toolnames.Agent,
 		"test premise: depth 1 already meets the default subagent_max_depth of 1, so the correct resolution must not carry the agent tool")
 
-	answer, err := coord.AskSideQuestion(t.Context(), childID, "what now?")
+	answer, err := coord.AskSideQuestion(t.Context(), childID, "what now?", "child context")
 	require.NoError(t, err)
 	require.Equal(t, "the answer", answer.Answer.Working)
 

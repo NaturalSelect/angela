@@ -52,6 +52,42 @@ func TestRun_PromptContextFollowsVisibleHistory(t *testing.T) {
 	require.NotContains(t, sent, "one")
 }
 
+func TestSideQuestion_PromptContextIsRequestOnly(t *testing.T) {
+	t.Parallel()
+
+	e := newNoticeAgentEnv(t)
+	ctx := t.Context()
+	sess, err := e.env.sessions.Create(ctx, "session")
+	require.NoError(t, err)
+	model := newMockLanguageModel(t)
+	var sent []string
+	model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+		sent = userTexts(call.Prompt)
+		return streamOf([]string{"ok"}, fantasy.FinishReasonStop), nil
+	}).Times(4)
+
+	previous := reminder.EditorNotice(reminder.EditorContext{ActiveFile: "previous.go"})
+	current := reminder.EditorNotice(reminder.EditorContext{
+		ActiveFile: "current.go",
+		Selection:  &reminder.EditorSelection{StartLine: 3, EndLine: 3, Text: "selected code"},
+	})
+	_, err = e.sa.Run(ctx, SessionAgentCall{Agent: largeWindowAgent(model), SessionID: sess.ID, Prompt: "start", PromptContext: message.PromptContext(previous)})
+	require.NoError(t, err)
+	history := e.userTexts(t, sess.ID)
+	require.Equal(t, []string{reminder.Wrap(previous), "start"}, history)
+
+	for _, snapshot := range []string{current, previous, ""} {
+		_, err = e.sa.SideQuestion(ctx, sess.ID, "explain this", message.PromptContext(snapshot), sideQuestionAgent(model), nil)
+		require.NoError(t, err)
+		want := history
+		if snapshot == current {
+			want = append(want, reminder.Wrap(current))
+		}
+		require.Equal(t, append(want, sideQuestionInstructions+"\n\nexplain this"), sent)
+		require.Equal(t, history, e.userTexts(t, sess.ID))
+	}
+}
+
 func TestRun_InternalTurnsDoNotRepeatPromptContext(t *testing.T) {
 	t.Parallel()
 

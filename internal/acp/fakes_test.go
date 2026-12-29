@@ -421,7 +421,7 @@ func (f *fakeWorkspace) AgentRegenerateTitle(ctx context.Context, sessionID, gui
 	return do(ctx, sessionID, guidance)
 }
 
-func (f *fakeWorkspace) AgentAskSideQuestion(ctx context.Context, sessionID, question string) (message.SideExchange, error) {
+func (f *fakeWorkspace) AgentAskSideQuestion(ctx context.Context, sessionID, question string, _ message.PromptContext) (message.SideExchange, error) {
 	f.mu.Lock()
 	f.trace = append(f.trace, "btw")
 	do := f.sideQuestion

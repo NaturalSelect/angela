@@ -179,7 +179,7 @@ type Workspace interface {
 	// session's existing context, concurrently with any turn
 	// already running on it, without adding the question or its
 	// answer to the session's message history.
-	AgentAskSideQuestion(ctx context.Context, sessionID, question string) (message.SideExchange, error)
+	AgentAskSideQuestion(ctx context.Context, sessionID, question string, promptContext message.PromptContext) (message.SideExchange, error)
 	// AgentGenerateCommitMessage writes a commit message describing
 	// diff (expected to be the output of `git diff --cached`) using a
 	// tool-free internal agent, without reading or writing the

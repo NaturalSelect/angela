@@ -344,7 +344,7 @@ func TestHandleDialogMsg_ActionAskSideQuestion_DispatchesAndAnswers(t *testing.T
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().AgentAskSideQuestion(gomock.Any(), "current", "what now?").Return(message.SideExchange{Answer: message.BilingualText{Working: "the answer"}}, nil)
+	ws.EXPECT().AgentAskSideQuestion(gomock.Any(), "current", "what now?", message.PromptContext("")).Return(message.SideExchange{Answer: message.BilingualText{Working: "the answer"}}, nil)
 
 	m := newHandleDialogUI(t, ws)
 

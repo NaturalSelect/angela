@@ -11,7 +11,9 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/editorcontext"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 )
@@ -133,6 +135,29 @@ func drainForSideQuestionAnswered(t *testing.T, cmd tea.Cmd) sideQuestionAnswere
 	return *found
 }
 
+func TestAskSideQuestion_CapturesEditorContextAtSubmission(t *testing.T) {
+	t.Parallel()
+
+	m, ws := newMockBusyUI(t)
+	m.vscode = editorcontext.Snapshot{
+		Connected: true, ActiveFile: "current.go", RecentFiles: []string{"previous.go"},
+		Selection: &editorcontext.Selection{StartLine: 3, EndLine: 4, Text: "selected code"},
+	}
+	snapshot := message.PromptContext(m.vscode.Notice())
+	require.NotEmpty(t, snapshot)
+	ws.EXPECT().AgentAskSideQuestion(gomock.Any(), "s1", "explain this", snapshot)
+	local := m.askSideQuestion("s1", "explain this")
+	m.vscode.Selection.Text = "different code"
+	m.vscode.RecentFiles[0] = "different.go"
+	drainForSideQuestionAnswered(t, local)
+
+	m.control.applying = &remote.Controls{}
+	ws.EXPECT().AgentAskSideQuestion(gomock.Any(), "s1", "remote question", message.PromptContext(""))
+	cmd := m.askSideQuestion("s1", "remote question")
+	m.control.applying = nil
+	drainForSideQuestionAnswered(t, cmd)
+}
+
 // TestAskSideQuestion_CompletesChatItemOnSuccess verifies that
 // askSideQuestion appends a pending chat item without touching the
 // main-turn busy state, and that feeding its answer back through Update
@@ -142,7 +167,7 @@ func TestAskSideQuestion_CompletesChatItemOnSuccess(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().AgentAskSideQuestion(gomock.Any(), "s1", "what now?").Return(message.SideExchange{Question: message.BilingualText{Working: "what now?"}, Answer: message.BilingualText{Working: "the answer"}}, nil)
+	ws.EXPECT().AgentAskSideQuestion(gomock.Any(), "s1", "what now?", message.PromptContext("")).Return(message.SideExchange{Question: message.BilingualText{Working: "what now?"}, Answer: message.BilingualText{Working: "the answer"}}, nil)
 
 	m := newBusyUIWithWorkspace(ws)
 	busyBefore := m.isAgentBusy()
@@ -171,7 +196,7 @@ func TestAskSideQuestion_FailsChatItemOnError(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	ws.EXPECT().AgentAskSideQuestion(gomock.Any(), "s1", "what now?").Return(message.SideExchange{}, errors.New("boom"))
+	ws.EXPECT().AgentAskSideQuestion(gomock.Any(), "s1", "what now?", message.PromptContext("")).Return(message.SideExchange{}, errors.New("boom"))
 
 	m := newBusyUIWithWorkspace(ws)
 

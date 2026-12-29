@@ -87,18 +87,18 @@ func (mr *MockWorkspaceMockRecorder) AgentActive(ctx, sessionID any) *gomock.Cal
 }
 
 // AgentAskSideQuestion mocks base method.
-func (m *MockWorkspace) AgentAskSideQuestion(ctx context.Context, sessionID, arg2 string) (message.SideExchange, error) {
+func (m *MockWorkspace) AgentAskSideQuestion(ctx context.Context, sessionID, arg2 string, promptContext message.PromptContext) (message.SideExchange, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "AgentAskSideQuestion", ctx, sessionID, arg2)
+	ret := m.ctrl.Call(m, "AgentAskSideQuestion", ctx, sessionID, arg2, promptContext)
 	ret0, _ := ret[0].(message.SideExchange)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // AgentAskSideQuestion indicates an expected call of AgentAskSideQuestion.
-func (mr *MockWorkspaceMockRecorder) AgentAskSideQuestion(ctx, sessionID, arg2 any) *gomock.Call {
+func (mr *MockWorkspaceMockRecorder) AgentAskSideQuestion(ctx, sessionID, arg2, promptContext any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentAskSideQuestion", reflect.TypeOf((*MockWorkspace)(nil).AgentAskSideQuestion), ctx, sessionID, arg2)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentAskSideQuestion", reflect.TypeOf((*MockWorkspace)(nil).AgentAskSideQuestion), ctx, sessionID, arg2, promptContext)
 }
 
 // AgentCancel mocks base method.

@@ -13,6 +13,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestAgentPrompt_EngineeringRules(t *testing.T) {
+	t.Parallel()
+
+	for _, id := range []string{config.AgentCoder, config.AgentGeneral, config.AgentPlan} {
+		t.Run(id, func(t *testing.T) {
+			p, err := agentPrompt(config.Agent{ID: id}, prompt.WithExtraOnly())
+			require.NoError(t, err)
+			out, err := p.Build(t.Context(), "", "", nil)
+			require.NoError(t, err)
+
+			text := strings.Join(strings.Fields(out), " ")
+			require.Contains(t, text, "Do not turn a feature-specific requirement into a system-wide invariant")
+			require.Contains(t, text, "Preserve the meaning of existing fields, types, and operations")
+			require.Contains(t, text, "revisit the decision that caused it")
+			require.Contains(t, text, "Prefer the narrowest correct change, not the smallest diff")
+			require.Contains(t, text, "A junior engineer must be able to understand it effortlessly on the first read")
+		})
+	}
+}
+
 // TestAgentPrompt_SubagentTemplatesRenderContextFiles pins the fix for
 // subagents ignoring the project's AGENTS.md. Only the coder template
 // used to render the loaded context files, so a delegated agent worked

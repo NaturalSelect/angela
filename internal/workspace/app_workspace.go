@@ -425,11 +425,11 @@ func (w *AppWorkspace) AgentRegenerateTitle(ctx context.Context, sessionID, guid
 	return w.app.AgentCoordinator.RegenerateTitle(ctx, sessionID, guidance)
 }
 
-func (w *AppWorkspace) AgentAskSideQuestion(ctx context.Context, sessionID, question string) (message.SideExchange, error) {
+func (w *AppWorkspace) AgentAskSideQuestion(ctx context.Context, sessionID, question string, promptContext message.PromptContext) (message.SideExchange, error) {
 	if w.app.AgentCoordinator == nil {
 		return message.SideExchange{}, errors.New("agent coordinator not initialized")
 	}
-	return w.app.AgentCoordinator.AskSideQuestion(ctx, sessionID, question)
+	return w.app.AgentCoordinator.AskSideQuestion(ctx, sessionID, question, promptContext)
 }
 
 // GenerateAgent creates an agent definition from a description.

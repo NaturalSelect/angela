@@ -45,7 +45,7 @@ func TestAppWorkspace_Agent_NilCoordinator(t *testing.T) {
 	require.Error(t, fx.ws.AgentSummarize(t.Context(), "sess-1"))
 	require.Error(t, fx.ws.AgentRegenerateTitle(t.Context(), "sess-1", ""))
 
-	_, err = fx.ws.AgentAskSideQuestion(t.Context(), "sess-1", "hi")
+	_, err = fx.ws.AgentAskSideQuestion(t.Context(), "sess-1", "hi", "")
 	require.Error(t, err)
 
 	_, _, err = fx.ws.GenerateAgent(t.Context(), "generate an agent")
@@ -265,9 +265,10 @@ func TestAppWorkspace_AgentAskSideQuestion(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		t.Parallel()
 		fx := newAWFixture(t)
-		fx.coord.EXPECT().AskSideQuestion(gomock.Any(), "sess-1", "what now?").Return(message.SideExchange{Answer: message.BilingualText{Working: "here's the answer"}}, nil)
+		const snapshot message.PromptContext = "editor context"
+		fx.coord.EXPECT().AskSideQuestion(gomock.Any(), "sess-1", "what now?", snapshot).Return(message.SideExchange{Answer: message.BilingualText{Working: "here's the answer"}}, nil)
 
-		got, err := fx.ws.AgentAskSideQuestion(t.Context(), "sess-1", "what now?")
+		got, err := fx.ws.AgentAskSideQuestion(t.Context(), "sess-1", "what now?", snapshot)
 		require.NoError(t, err)
 		require.Equal(t, "here's the answer", got.Answer.Working)
 	})
@@ -276,9 +277,9 @@ func TestAppWorkspace_AgentAskSideQuestion(t *testing.T) {
 		t.Parallel()
 		fx := newAWFixture(t)
 		boom := errors.New("side question failed")
-		fx.coord.EXPECT().AskSideQuestion(gomock.Any(), "sess-1", "what now?").Return(message.SideExchange{}, boom)
+		fx.coord.EXPECT().AskSideQuestion(gomock.Any(), "sess-1", "what now?", message.PromptContext("")).Return(message.SideExchange{}, boom)
 
-		_, err := fx.ws.AgentAskSideQuestion(t.Context(), "sess-1", "what now?")
+		_, err := fx.ws.AgentAskSideQuestion(t.Context(), "sess-1", "what now?", "")
 		require.ErrorIs(t, err, boom)
 	})
 }

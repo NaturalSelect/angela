@@ -129,7 +129,7 @@ type Coordinator interface {
 	// existing context, concurrently with any turn already running on
 	// it, without adding the question or its answer to the session's
 	// message history.
-	AskSideQuestion(ctx context.Context, sessionID, question string) (message.SideExchange, error)
+	AskSideQuestion(ctx context.Context, sessionID, question string, promptContext message.PromptContext) (message.SideExchange, error)
 	// GenerateCommitMessage writes a commit message describing diff
 	// (the output of `git diff --cached`), using a tool-free internal
 	// agent. It never reads or writes sessionID's message history.

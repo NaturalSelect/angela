@@ -192,18 +192,18 @@ func (mr *MockSessionAgentMockRecorder) Run(arg0, arg1 any) *gomock.Call {
 }
 
 // SideQuestion mocks base method.
-func (m *MockSessionAgent) SideQuestion(ctx context.Context, sessionID, question string, resolved resolvedAgent, opts fantasy.ProviderOptions) (string, error) {
+func (m *MockSessionAgent) SideQuestion(ctx context.Context, sessionID, question string, promptContext message.PromptContext, resolved resolvedAgent, opts fantasy.ProviderOptions) (string, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "SideQuestion", ctx, sessionID, question, resolved, opts)
+	ret := m.ctrl.Call(m, "SideQuestion", ctx, sessionID, question, promptContext, resolved, opts)
 	ret0, _ := ret[0].(string)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // SideQuestion indicates an expected call of SideQuestion.
-func (mr *MockSessionAgentMockRecorder) SideQuestion(ctx, sessionID, question, resolved, opts any) *gomock.Call {
+func (mr *MockSessionAgentMockRecorder) SideQuestion(ctx, sessionID, question, promptContext, resolved, opts any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SideQuestion", reflect.TypeOf((*MockSessionAgent)(nil).SideQuestion), ctx, sessionID, question, resolved, opts)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SideQuestion", reflect.TypeOf((*MockSessionAgent)(nil).SideQuestion), ctx, sessionID, question, promptContext, resolved, opts)
 }
 
 // Summarize mocks base method.

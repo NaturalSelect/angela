@@ -44,8 +44,9 @@ func (m *UI) askSideQuestion(sessionID, question string) tea.Cmd {
 	}
 
 	pendingID := pendingItem.ID()
+	promptContext := m.promptContext()
 	cmds = append(cmds, func() tea.Msg {
-		exchange, err := m.com.Workspace.AgentAskSideQuestion(context.Background(), sessionID, question)
+		exchange, err := m.com.Workspace.AgentAskSideQuestion(context.Background(), sessionID, question, promptContext)
 		return sideQuestionAnsweredMsg{pendingID: pendingID, sessionID: sessionID, exchange: exchange, err: err}
 	})
 
@@ -60,7 +61,7 @@ func (m *UI) handleAskSideQuestion(msg dialog.ActionAskSideQuestion) tea.Cmd {
 		argsDialog := dialog.NewArguments(
 			m.com,
 			"Side Question",
-			"Answered from the current conversation only — no tools, and it never enters the session history.",
+			"Uses the conversation and available editor context. No tools. Not saved in session history.",
 			[]commands.Argument{{ID: "QUESTION", Title: "Question", Required: true}},
 			msg, // Pass the action as the result
 		)

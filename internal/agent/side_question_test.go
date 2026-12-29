@@ -17,6 +17,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/message"
 )
 
 // sideQuestionAgent builds the agent a side question runs on. Like a real
@@ -57,7 +58,7 @@ func TestSideQuestionBillsProviderCostBeforeLaterFailure(t *testing.T) {
 		model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(nil, failure),
 	)
 	var runs atomic.Int32
-	_, err = sa.SideQuestion(ctx, id, "what now?", sideQuestionAgent(model, newCountingTool("counter", &runs)), nil)
+	_, err = sa.SideQuestion(ctx, id, "what now?", "", sideQuestionAgent(model, newCountingTool("counter", &runs)), nil)
 	require.ErrorIs(t, err, failure)
 	after, err := env.sessions.Get(ctx, id)
 	require.NoError(t, err)
@@ -84,7 +85,7 @@ func TestSideQuestionBillsUsageWithoutChangingContext(t *testing.T) {
 			}))
 			defer server.Close()
 			setMockProviderBaseURL(t, c, server.URL)
-			exchange, err := c.AskSideQuestion(ctx, child, "what now?")
+			exchange, err := c.AskSideQuestion(ctx, child, "what now?", "")
 			if finish == "length" {
 				require.ErrorIs(t, err, ErrOutputTruncated)
 				require.Empty(t, exchange.Answer.Working)
@@ -134,7 +135,7 @@ func TestSideQuestion_DoesNotPersist(t *testing.T) {
 	})
 	sideModel.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(stream, nil)
 
-	answer, err := sa.SideQuestion(t.Context(), sessID, "what did we just talk about?", sideQuestionAgent(sideModel), nil)
+	answer, err := sa.SideQuestion(t.Context(), sessID, "what did we just talk about?", "", sideQuestionAgent(sideModel), nil)
 	require.NoError(t, err)
 	require.Equal(t, "the answer", answer)
 
@@ -166,7 +167,7 @@ func TestSideQuestion_SendsTheTurnsRequestShape(t *testing.T) {
 	agent := sideQuestionAgent(sideModel, newCountingTool("counter", &runs))
 	agent.SystemPromptPrefix = "PROVIDER PREFIX"
 
-	answer, err := sa.SideQuestion(t.Context(), sessID, "what did we just talk about?", agent, nil)
+	answer, err := sa.SideQuestion(t.Context(), sessID, "what did we just talk about?", "", agent, nil)
 	require.NoError(t, err)
 	require.Equal(t, "the answer", answer)
 	require.Zero(t, runs.Load())
@@ -221,7 +222,7 @@ func TestSideQuestion_ToolCallIsRefusedAndAnswerContinues(t *testing.T) {
 		}).Times(1)
 
 	var runs atomic.Int32
-	answer, err := sa.SideQuestion(t.Context(), sessID, "what now?", sideQuestionAgent(sideModel, newCountingTool("counter", &runs)), nil)
+	answer, err := sa.SideQuestion(t.Context(), sessID, "what now?", "", sideQuestionAgent(sideModel, newCountingTool("counter", &runs)), nil)
 	require.NoError(t, err)
 	require.Equal(t, "the answer", answer)
 	require.Zero(t, runs.Load(), "the turn's tools must not run for a side question")
@@ -256,7 +257,7 @@ func TestSideQuestion_StopsAfterTheStepLimit(t *testing.T) {
 		Return(streamOfToolCall("counter"), nil).Times(inheritedPrefixMaxSteps)
 
 	var runs atomic.Int32
-	_, err := sa.SideQuestion(t.Context(), sessID, "what now?", sideQuestionAgent(sideModel, newCountingTool("counter", &runs)), nil)
+	_, err := sa.SideQuestion(t.Context(), sessID, "what now?", "", sideQuestionAgent(sideModel, newCountingTool("counter", &runs)), nil)
 	require.ErrorContains(t, err, "empty answer")
 	require.Zero(t, runs.Load())
 }
@@ -291,7 +292,7 @@ func TestSideQuestion_KeepsTextWrittenBeforeTheLastToolOnlyStep(t *testing.T) {
 		Return(streamOfToolCall("counter"), nil).Times(inheritedPrefixMaxSteps - 1)
 
 	var runs atomic.Int32
-	answer, err := sa.SideQuestion(t.Context(), sessID, "what now?", sideQuestionAgent(sideModel, newCountingTool("counter", &runs)), nil)
+	answer, err := sa.SideQuestion(t.Context(), sessID, "what now?", "", sideQuestionAgent(sideModel, newCountingTool("counter", &runs)), nil)
 	require.NoError(t, err)
 	require.Equal(t, "the partial answer", answer)
 	require.Zero(t, runs.Load())
@@ -335,7 +336,7 @@ func TestSideQuestion_RunsConcurrentlyWithActiveTurn(t *testing.T) {
 	sideModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
 		Return(streamOf([]string{"side answer"}, fantasy.FinishReasonStop), nil)
 
-	answer, err := sa.SideQuestion(t.Context(), sess.ID, "what are we doing?", sideQuestionAgent(sideModel), nil)
+	answer, err := sa.SideQuestion(t.Context(), sess.ID, "what are we doing?", "", sideQuestionAgent(sideModel), nil)
 	require.NoError(t, err, "a side question must not be refused or blocked while a turn is active")
 	require.Equal(t, "side answer", answer)
 
@@ -353,7 +354,7 @@ func TestSideQuestion_EmptySessionReturnsError(t *testing.T) {
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 
-	_, err = sa.SideQuestion(t.Context(), sess.ID, "anything?", sideQuestionAgent(newMockLanguageModel(t)), nil)
+	_, err = sa.SideQuestion(t.Context(), sess.ID, "anything?", "", sideQuestionAgent(newMockLanguageModel(t)), nil)
 	require.ErrorContains(t, err, "no conversation context yet")
 }
 
@@ -364,7 +365,7 @@ func TestSideQuestion_UnavailableAgentReturnsError(t *testing.T) {
 	t.Parallel()
 
 	sa, _ := summarizeGomockEnv(t)
-	_, err := sa.SideQuestion(t.Context(), "does-not-exist", "hi", resolvedAgent{}, nil)
+	_, err := sa.SideQuestion(t.Context(), "does-not-exist", "hi", "", resolvedAgent{}, nil)
 	require.ErrorContains(t, err, "agent unavailable")
 }
 
@@ -381,7 +382,7 @@ func TestSideQuestion_EmptyAnswerReturnsError(t *testing.T) {
 	sideModel.EXPECT().Stream(gomock.Any(), gomock.Any()).
 		Return(streamOf([]string{""}, fantasy.FinishReasonStop), nil)
 
-	_, err := sa.SideQuestion(t.Context(), sessID, "?", sideQuestionAgent(sideModel), nil)
+	_, err := sa.SideQuestion(t.Context(), sessID, "?", "", sideQuestionAgent(sideModel), nil)
 	require.ErrorContains(t, err, "empty answer")
 }
 
@@ -399,14 +400,14 @@ func TestAskSideQuestionKeysTheCacheLikeTheTurn(t *testing.T) {
 	)
 	root := newMockSessionAgent(t, config.AgentCoder, nil)
 	root.EXPECT().
-		SideQuestion(gomock.Any(), sess.ID, "what now?", gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, _, _ string, resolved resolvedAgent, opts fantasy.ProviderOptions) (string, error) {
+		SideQuestion(gomock.Any(), sess.ID, "what now?", message.PromptContext(""), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _, _ string, _ message.PromptContext, resolved resolvedAgent, opts fantasy.ProviderOptions) (string, error) {
 			gotResolved, gotOpts = resolved, opts
 			return "the answer", nil
 		})
 	coord.rootExecutor = root
 
-	_, err = coord.AskSideQuestion(t.Context(), sess.ID, "what now?")
+	_, err = coord.AskSideQuestion(t.Context(), sess.ID, "what now?", "")
 	require.NoError(t, err)
 
 	providerCfg, ok := coord.cfg.Config().Providers.Get("mock")

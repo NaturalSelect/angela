@@ -315,7 +315,7 @@ type SessionAgent interface {
 	// SideQuestion answers a one-off question from a session's existing
 	// context without joining the turn queue, taking the per-session
 	// lock, or writing anything to the session's message history.
-	SideQuestion(ctx context.Context, sessionID, question string, resolved resolvedAgent, opts fantasy.ProviderOptions) (string, error)
+	SideQuestion(ctx context.Context, sessionID, question string, promptContext message.PromptContext, resolved resolvedAgent, opts fantasy.ProviderOptions) (string, error)
 	AgentID() string
 }
 

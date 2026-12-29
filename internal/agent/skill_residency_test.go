@@ -86,7 +86,7 @@ func TestSkillResidencyParallelBatchOnWire(t *testing.T) {
 	managed := fantasy.ProviderOptions{anthropic.Name: &anthropic.ProviderOptions{ExtraBody: map[string]any{"context_management": map[string]any{}}}}
 	for _, opts := range []fantasy.ProviderOptions{nil, managed} {
 		model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(record(streamOf([]string{"answer"}, fantasy.FinishReasonStop)))
-		_, err = e.sa.SideQuestion(t.Context(), sess.ID, "why?", agent, opts)
+		_, err = e.sa.SideQuestion(t.Context(), sess.ID, "why?", "", agent, opts)
 		require.NoError(t, err)
 	}
 	require.Equal(t, prompts[1], prompts[2], "side question must reuse the turn prefix")

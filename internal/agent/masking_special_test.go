@@ -42,7 +42,7 @@ func TestMaskingInternalAgents(t *testing.T) {
 	defer server.Close()
 	setMockProviderBaseURL(t, coord, server.URL)
 	require.NoError(t, coord.RegenerateTitle(ctx, sess.ID, ""))
-	_, err = coord.AskSideQuestion(ctx, sess.ID, input)
+	_, err = coord.AskSideQuestion(ctx, sess.ID, input, "")
 	require.NoError(t, err)
 	_, err = coord.GenerateChangeDescription(ctx, sess.ID, "main", "feature", input)
 	require.NoError(t, err)

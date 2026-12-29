@@ -18,6 +18,11 @@ const Message = memo(function Message({ row, item, selected }: { row: string; it
       aria-label={author}
       aria-current={selected}
     >
+      {(role === 'user' || role === 'assistant') && (
+        <div className="author" aria-hidden="true">
+          {role === 'user' ? '> You' : 'λ Angela'}
+        </div>
+      )}
       {role === 'side_question' && <small>Side question</small>}
       {role === 'assistant' ? <SafeMarkdown text={text ?? ''} /> : <div className="plain">{text}</div>}
       {attachments?.map((name, i) => (
@@ -187,14 +192,14 @@ export function Chat({
     if (!modal && !following) log.current!.scrollTop = lastTop.current
   }, [modal])
   useLayoutEffect(() => {
-    if (modal || !follow || !following) return
+    if (!follow || !following) return
     const el = log.current!
     const observer = new ResizeObserver(() => {
       el.scrollTop = el.scrollHeight
     })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [follow, following, modal])
+  }, [follow, following])
   useLayoutEffect(() => {
     if (modal) return
     const el = log.current!
@@ -238,7 +243,9 @@ export function Chat({
           <div className="welcome">
             <SquareTerminal className="mark" />
             <h1>What are we working on?</h1>
-            <p>Start a conversation or open a session from Actions.</p>
+            <p>
+              Send a message, open a session, or type <code>/</code> for commands.
+            </p>
           </div>
         ) : (
           <div className="messages">

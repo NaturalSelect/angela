@@ -10,7 +10,6 @@ import {
   Globe,
   History,
   Plus,
-  SquareTerminal,
   Trash2,
   Unplug,
   X,
@@ -18,7 +17,15 @@ import {
 import { Chat, useChatNavigation } from './Chat'
 import { Composer } from './Composer'
 import { Menu } from './Menu'
-import type { Input, Panel, Press, Screen, Send, View } from './protocol'
+import {
+  editingSession,
+  type Input,
+  type Panel,
+  type Press,
+  type Screen,
+  type Send,
+  type View,
+} from './protocol'
 
 const moveRetryMs = 1000
 
@@ -195,7 +202,7 @@ function usePanelKeys(view: View, send: Send) {
         payload: { ...input.payload, request_id: panel.request_id, option_id: option?.id },
       })
     }
-    if (!option || alt || meta) return send(input)
+    if (!option || alt || meta || editingSession(panel)) return send(input)
     const plain = !ctrl && !shift
     if (movement.horizontal) {
       const toggle =
@@ -245,6 +252,7 @@ function TerminalPanel({
 
   const form = panel.id === 'sandbox' && options.some((o) => o.control)
   const warning = panel.id === 'permissions' || panel.id === 'undo'
+  const locked = editingSession(panel)
   function row(option: (typeof options)[number], i: number) {
     const { control, label, description, field_index } = option
     const field = field_index === undefined ? undefined : panel.fields?.[field_index]
@@ -253,13 +261,18 @@ function TerminalPanel({
         className="option"
         key={i}
         data-control={control}
-        disabled={option.disabled}
+        disabled={option.disabled || locked}
         ref={i === selected ? current : null}
         aria-current={i === selected}
         aria-label={control ? label : undefined}
         title={control ? label : undefined}
         onClick={() => choose(i)}
       >
+        {panel.id === 'session' && (
+          <span className="index" aria-hidden="true">
+            #{String(i + 1).padStart(2, '0')}
+          </span>
+        )}
         {control === 'path' && (
           <>
             <Folder />
@@ -287,6 +300,7 @@ function TerminalPanel({
   const paths = new Map<number, ReactNode[]>()
   const actions: ReactNode[] = []
   options.forEach((option, i) => {
+    if (locked && i !== selected) return
     const index = option.field_index
     if (!form || index === undefined) actions.push(row(option, i))
     else {
@@ -298,7 +312,7 @@ function TerminalPanel({
     <>
       <div className="panel-title row">
         <h2>{panel.title}</h2>
-        {panel.id === 'commands' && <small>Tab to switch</small>}
+        {!locked && options.length > 0 && !panel.text && <small>· {options.length}</small>}
         <button aria-label="Close panel" onClick={() => press('esc')}>
           <X />
         </button>
@@ -356,7 +370,11 @@ function Actions({
     <Menu
       label="Actions"
       disabled={modal}
-      trigger={<>Actions <ChevronDown /></>}
+      trigger={
+        <>
+          <strong>Angela</strong> <ChevronDown />
+        </>
+      }
       footer={
         <div className="details">
           <strong>{host}</strong>
@@ -375,19 +393,50 @@ function Actions({
   )
 }
 
+function useKeyboardViewport() {
+  const workspace = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport
+    if (!viewport) return
+    // NOTE: Some mobile browsers resize only the visual viewport for the keyboard.
+    const resize = () => {
+      const style = workspace.current!.style
+      style.height = viewport.scale === 1 ? `${viewport.height}px` : ''
+      style.top = viewport.scale === 1 ? `${viewport.offsetTop}px` : ''
+    }
+    resize()
+    viewport.addEventListener('resize', resize)
+    viewport.addEventListener('scroll', resize)
+    return () => {
+      viewport.removeEventListener('resize', resize)
+      viewport.removeEventListener('scroll', resize)
+    }
+  }, [])
+  return workspace
+}
+
+const pickers = ['commands', 'completions', 'session', 'models', 'agents']
+
 export function Workspace({
   host,
   view,
   send,
   disconnect,
+  preview,
 }: {
   host: string
   view: View
   send: Send
   disconnect: ReactNode
+  preview?: { title: string; agent: string; model: string; neutral: boolean; choose: (index: number) => void }
 }) {
+  const workspace = useKeyboardViewport()
   const { screen, panel } = view
   const modal = !!panel.id && screen.focus !== 'chat'
+  const picker = modal && pickers.includes(panel.id)
+  const history = view.history
+  const first = history?.pages[0]?.values().next().value ?? history?.tail?.[0]
+  const subject = !history?.next && first?.role === 'user' ? first.text?.slice(0, 120) : undefined
   const navigation = useChatNavigation(view, send)
   const keys = usePanelKeys(view, navigation.send)
   const press = useCallback<Press>(
@@ -397,54 +446,67 @@ export function Workspace({
   return (
     <main
       className="workspace"
+      ref={workspace}
+      data-neutral={preview?.neutral}
       onMouseDown={(e) => {
         if ((e.target as HTMLElement).closest('button')) e.preventDefault()
       }}
     >
       <header>
-        <SquareTerminal className="brand" />
-        <strong>Angela</strong>
+        {preview ? (
+          <strong>Angela</strong>
+        ) : (
+          <Actions host={host} screen={screen} modal={modal} press={press} />
+        )}
         <span className="machine" title={host}>
           {host}
         </span>
-        <span className="activity" role="status" data-busy={screen.busy}>
-          {screen.busy ? 'Working' : 'Connected'}
-        </span>
-        {screen.sandbox && <Box aria-label="Sandbox active" />}
         <span className="spacer" />
-        <Actions host={host} screen={screen} modal={modal} press={press} />
+        {screen.sandbox && <Box aria-label="Sandbox active" />}
+        <span className="activity" role="status" data-busy={screen.busy}>
+          {preview ? 'Local preview' : screen.busy ? 'Working' : 'Connected'}
+        </span>
         {disconnect}
       </header>
-      <div className="stage">
+      <div className="stage" data-sessions={modal && panel.id === 'session'}>
+        {!modal && (
+          <button
+            className="session-link"
+            aria-label="/sessions"
+            title="Sessions · Ctrl S"
+            onClick={() => press('s', { ctrl: true })}
+          >
+            <span aria-hidden="true">›</span> <span>{preview?.title || subject || 'Sessions'}</span>
+          </button>
+        )}
         <Chat
           key={`${screen.session_id}:${screen.history_cursor ?? ''}`}
           view={view}
           navigation={navigation}
           modal={modal}
         />
-        <div className={modal ? 'overlay' : 'dock'}>
-          <section
-            className={modal ? 'panel' : undefined}
-            role={modal ? 'dialog' : undefined}
-            aria-label={modal ? panel.title : undefined}
-          >
-            {modal && (
-              <TerminalPanel
-                key={`${screen.session_id}:${panel.id}:${panel.request_id ?? ''}`}
-                panel={panel}
-                press={press}
-                choose={keys.choose}
-              />
-            )}
-            <Composer
-              view={view}
-              send={keys.send}
+        <section
+          className={!modal ? 'dock' : picker ? 'panel picker' : 'panel full'}
+          role={modal ? 'dialog' : undefined}
+          aria-label={modal ? panel.title : undefined}
+        >
+          {modal && (
+            <TerminalPanel
+              key={`${screen.session_id}:${panel.id}:${panel.request_id ?? ''}`}
+              panel={panel}
               press={press}
-              selectionPending={keys.pending}
-              browseTerminal={() => navigation.wheel('up')}
+              choose={preview?.choose ?? keys.choose}
             />
-          </section>
-        </div>
+          )}
+          <Composer
+            view={view}
+            send={keys.send}
+            press={press}
+            preview={preview}
+            selectionPending={keys.pending}
+            browseTerminal={() => navigation.wheel('up')}
+          />
+        </section>
       </div>
     </main>
   )

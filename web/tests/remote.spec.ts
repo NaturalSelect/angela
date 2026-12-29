@@ -320,6 +320,58 @@ test('mobile pairing screen keeps invalid links offline', async ({ page }) => {
   await expect(page.getByRole('dialog')).toBeVisible()
 })
 
+test('local preview exercises commands and sessions without pairing or retaining drafts', async ({ page }) => {
+  const sockets: string[] = []
+  page.on('websocket', (socket) => sockets.push(socket.url()))
+  await page.setViewportSize({ width: 360, height: 720 })
+  await openClient(page)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const preview = button('Skip pairing · Preview')
+  const field = page.getByLabel('Terminal input')
+  await preview.click()
+  await expect(page.getByText('Local preview', { exact: true })).toBeVisible()
+  await button('2 tools').click()
+  await expect(page.locator('.tool')).toHaveCount(2)
+  await field.pressSequentially('/new')
+  await field.press('Enter')
+  await expect(page.getByText('What are we working on?')).toBeVisible()
+  await field.pressSequentially('Only in this tab')
+  await button('Send').click()
+  await expect(page.getByRole('article', { name: 'You' })).toContainText('Only in this tab')
+  await button('Model').click()
+  await button('Sol').click()
+  await expect(button('Model')).toHaveText('Sol')
+  await button('Agent').click()
+  await expect(page.locator('.draft')).toHaveText('agent')
+  await field.press('Enter')
+  await button('Plan').click()
+  await expect(button('Agent')).toHaveText('Plan')
+  await button('Commands').click()
+  await page.getByRole('button', { name: /^\/sessions/ }).click()
+  const list = page.locator('.panel-body')
+  const log = page.locator('.log')
+  const mobile = (await list.boundingBox())!
+  const transcript = (await log.boundingBox())!
+  expect(mobile.y).toBeGreaterThanOrEqual(transcript.y + transcript.height)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const desktop = (await list.boundingBox())!
+  expect(desktop.x + desktop.width).toBeLessThan((await log.boundingBox())!.x)
+  await button('Keyboard shortcuts').click()
+  await button('Open').click()
+  await expect(page.getByText(/for a new line/)).toBeVisible()
+  await field.pressSequentially('private draft')
+  await page.evaluate(() => { location.hash = 'connect=wss://host.invalid/ws%23' + 'A'.repeat(43) })
+  await expect(page).toHaveURL(site)
+  await expect(page.locator('.draft')).toHaveText('private draft')
+  await button('Exit preview').click()
+  await preview.click()
+  await expect(page.locator('.draft')).not.toContainText('private draft')
+  await button('/sessions').click()
+  await expect(list).not.toContainText('Only in this tab')
+  expect(sockets).toEqual([])
+  expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0])
+})
+
 function startHost() {
   const host = spawn('go', ['run', './tests/testdata/host.go'], { stdio: ['pipe', 'pipe', 'inherit'] })
   const lines = createInterface({ input: host.stdout })[Symbol.asyncIterator]()
@@ -966,6 +1018,62 @@ async function pair(page: Page, qr: Buffer, next: () => Promise<unknown>) {
   expect(await next()).toBe('attached')
 }
 
+test('composer shortcuts target the active host panel and session actions require confirmation', async ({ page, context }) => {
+  await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+  await page.setViewportSize({ width: 360, height: 640 })
+  await openClient(page)
+  const { next, publish, stop } = startHost()
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  try {
+    await pair(page, Buffer.from(await next(), 'base64'), next)
+    publish('snapshot', snapshot)
+    await button('Model').click()
+    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'l', ctrl: true } })
+    await button('Agent').click()
+    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'p', ctrl: true } })
+    const dialog = { ...screen, focus: 'dialog' }
+    publish('key', {
+      screen: dialog,
+      panel: {
+        id: 'commands', title: 'Commands: System', request_id: 'commands', selected: 0,
+        options: [{ id: 'first', label: 'New session' }],
+      },
+    })
+    expect(await next()).toEqual({
+      kind: 'key', payload: { key: 'extended', text: 'agent', request_id: 'commands', option_id: 'first' },
+    })
+    publish('key', { screen, panel: snapshot.panel })
+    await button('/sessions').click()
+    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 's', ctrl: true } })
+    const sessions = {
+      id: 'session', title: 'Sessions', request_id: 'list', selected: 0,
+      options: [{ id: 'a', label: 'First' }, { id: 'b', label: 'Second' }],
+    }
+    publish('key', { screen: dialog, panel: sessions })
+    await button('Second').click()
+    expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'down' } })
+    for (const name of ['Open', 'Rename', 'Delete']) await expect(button(name)).toBeDisabled()
+    publish('key', { panel: { ...sessions, selected: 1 } })
+    await button('Rename').click()
+    expect(await next()).toEqual({
+      kind: 'key', payload: { key: 'r', ctrl: true, request_id: 'list', option_id: 'b' },
+    })
+    await button('Delete').click()
+    expect(await next()).toEqual({
+      kind: 'key', payload: { key: 'x', ctrl: true, request_id: 'list', option_id: 'b' },
+    })
+    publish('key', {
+      panel: { ...sessions, title: 'Delete selected session? (y/n)', selected: 1, request_id: 'confirm' },
+    })
+    await expect(button('First')).toHaveCount(0)
+    await expect(button('Enter')).toBeDisabled()
+    await button('No').click()
+    expect(await next()).toEqual({ kind: 'key', payload: { key: 'n', request_id: 'confirm', option_id: 'b' } })
+  } finally {
+    stop()
+  }
+})
+
 test('live reasoning and tools fold into the reply and remain available after reconnect', async ({ page, context }) => {
   await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
   await openClient(page)
@@ -1053,8 +1161,10 @@ test('live reasoning and tools fold into the reply and remain available after re
         expect(await page.locator('.composer').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
         const input = (await field.boundingBox())!
         expect(input.height).toBeLessThan(48)
-        if (width > 680) expect(Math.abs(input.y - box.y)).toBeLessThan(6)
-        else expect(input.y + input.height).toBeLessThanOrEqual(box.y)
+        expect(Math.abs(input.y - box.y)).toBeLessThan(6)
+        expect(input.x + input.width).toBeLessThanOrEqual(box.x)
+        const toolbar = (await more.boundingBox())!
+        expect(toolbar.y).toBeGreaterThanOrEqual(box.y + box.height)
       }
     }
   } finally {

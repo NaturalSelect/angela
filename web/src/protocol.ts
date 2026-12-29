@@ -32,6 +32,19 @@ export type Item = {
   attachments?: string[]
 }
 
+// NOTE: The host identifies session actions by title under the same panel ID.
+export const sessionTitles = {
+  session: 'Sessions',
+  rename: 'Rename session',
+  delete: 'Delete selected session? (y/n)',
+}
+
+export function editingSession(panel: Panel) {
+  return (
+    panel.id === 'session' && (panel.title === sessionTitles.rename || panel.title === sessionTitles.delete)
+  )
+}
+
 export type Panel = {
   id: string
   title?: string

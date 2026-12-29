@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { connect, type Connection } from './connection'
 import { parseLink, type View } from './protocol'
+import { Preview } from './Preview'
 import { Workspace } from './Workspace'
 import './style.css'
 
@@ -67,10 +68,12 @@ function Pairing({
   notice,
   setNotice,
   start,
+  preview,
 }: {
   notice: string
   setNotice: (value: string) => void
   start: (pair: PairingLink) => void
+  preview: () => void
 }) {
   const [scan, setScan] = useState(false)
   const [host, setHost] = useState('')
@@ -173,6 +176,9 @@ function Pairing({
             <LockKeyhole /> End-to-end encrypted · Link not saved
           </small>
         </form>
+        <button className="preview" onClick={preview}>
+          Skip pairing · Preview <ArrowRight />
+        </button>
         <Guide />
       </section>
     </main>
@@ -184,6 +190,7 @@ function App() {
   const [host, setHost] = useState('')
   const [view, setView] = useState<View | null>()
   const [notice, setNotice] = useState('')
+  const [preview, setPreview] = useState(false)
 
   const start = useCallback((pair: PairingLink) => {
     setHost(pair.host)
@@ -205,23 +212,39 @@ function App() {
       if (!location.hash) return
       const link = location.href
       history.replaceState(null, '', location.pathname + location.search)
-      if (connection.current) return
+      if (connection.current || preview) return
       const pair = parseLink(link, site)
       if (pair) start(pair)
       else setNotice(invalidLink)
     }
     openLink()
-    const leave = () => connection.current?.close()
+    const leave = () => {
+      connection.current?.close()
+      setPreview(false)
+    }
     window.addEventListener('hashchange', openLink)
     window.addEventListener('pagehide', leave)
     return () => {
       window.removeEventListener('hashchange', openLink)
       window.removeEventListener('pagehide', leave)
-      leave()
+      connection.current?.close()
     }
-  }, [start])
+  }, [start, preview])
 
-  if (!host) return <Pairing notice={notice} setNotice={setNotice} start={start} />
+  if (preview) return <Preview exit={() => setPreview(false)} />
+  if (!host) {
+    return (
+      <Pairing
+        notice={notice}
+        setNotice={setNotice}
+        start={start}
+        preview={() => {
+          setNotice('')
+          setPreview(true)
+        }}
+      />
+    )
+  }
   const disconnect = (
     <button
       className="disconnect"

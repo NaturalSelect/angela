@@ -39,6 +39,7 @@ type resolvedAgent struct {
 	SystemPromptPrefix   string
 	MaxTokens            int64
 	MaxParallelToolCalls int
+	MaxRecordingBytes    int64
 
 	// Host is the instance this turn was resolved from. Internal
 	// agents dispatched on the turn's behalf resolve through it, so
@@ -179,7 +180,8 @@ func (c *coordinator) resolveAgent(ctx context.Context, active config.ActiveAgen
 	}
 	systemPrompt = withMCPInstructions(systemPrompt, c.mcpClients)
 
-	providerCfg, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
+	cfg := c.cfg.Config()
+	providerCfg, _ := cfg.Providers.Get(model.ModelCfg.Provider)
 
 	return resolvedAgent{
 		ID:                   agentCfg.ID,
@@ -191,7 +193,8 @@ func (c *coordinator) resolveAgent(ctx context.Context, active config.ActiveAgen
 		SystemPromptPrefix:   providerCfg.SystemPromptPrefix,
 		serverManagedContext: hasContextManagement(providerCfg.ExtraBody),
 		MaxTokens:            maxTokensFor(agentCfg, model),
-		MaxParallelToolCalls: c.cfg.Config().Options.MaxParallelToolCalls,
+		MaxParallelToolCalls: cfg.Options.MaxParallelToolCalls,
+		MaxRecordingBytes:    cfg.RecordingByteLimit(),
 		Host:                 active,
 		RebuildModel:         factory.rebuilder(active, isSubAgent),
 	}, nil

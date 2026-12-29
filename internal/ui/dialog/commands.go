@@ -665,8 +665,8 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	if c.hasSession {
 		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_compact", "Toggle Dense Mode", "", ActionToggleCompactMode{}))
 	}
-	if c.hasSession && c.active != nil && c.active.CatwalkCfg.SupportsImages {
-		commands = append(commands, NewCommandItem(c.com.Styles, "file_picker", "Open File Picker", "ctrl+f", ActionOpenDialog{
+	if c.hasSession && c.active != nil && (c.active.CatwalkCfg.SupportsImages || len(c.active.RecordingFormats.Extensions()) > 0) {
+		commands = append(commands, NewCommandItem(c.com.Styles, "file_picker", "Add Attachment", "ctrl+f", ActionOpenDialog{
 			DialogID: FilePickerID,
 		}))
 	}

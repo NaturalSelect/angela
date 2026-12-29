@@ -2,10 +2,6 @@ package dialog
 
 import (
 	"context"
-	"fmt"
-	"net/http"
-	"os"
-	"path/filepath"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
@@ -15,15 +11,12 @@ import (
 	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/images"
-	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/profiling"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/skills"
-	"github.com/NaturalSelect/angela/internal/ui/common"
-	"github.com/NaturalSelect/angela/internal/ui/util"
 )
 
 // ActionClose is a message to close the current dialog.
@@ -465,45 +458,6 @@ type ActionFilePickerSelected struct {
 	Path string
 }
 
-// Cmd returns a command that reads the file at path and sends a
-// [message.Attachement] to the program.
-func (a ActionFilePickerSelected) Cmd() tea.Cmd {
-	path := a.Path
-	if path == "" {
-		return nil
-	}
-	return func() tea.Msg {
-		isFileLarge, err := common.IsFileTooBig(path, common.MaxAttachmentSize)
-		if err != nil {
-			return util.InfoMsg{
-				Type: util.InfoTypeError,
-				Msg:  fmt.Sprintf("unable to read the image: %v", err),
-			}
-		}
-		if isFileLarge {
-			return util.InfoMsg{
-				Type: util.InfoTypeError,
-				Msg:  "file too large, max 5MB",
-			}
-		}
-
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return util.InfoMsg{
-				Type: util.InfoTypeError,
-				Msg:  fmt.Sprintf("unable to read the image: %v", err),
-			}
-		}
-
-		mimeBufferSize := min(512, len(content))
-		mimeType := http.DetectContentType(content[:mimeBufferSize])
-		fileName := filepath.Base(path)
-
-		return message.Attachment{
-			FilePath: path,
-			FileName: fileName,
-			MimeType: mimeType,
-			Content:  content,
-		}
-	}
+type ActionFilePickerDisabled struct {
+	Path string
 }

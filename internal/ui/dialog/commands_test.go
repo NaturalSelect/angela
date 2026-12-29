@@ -6,6 +6,8 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/fantasy/providers/google"
+	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/ui/common"
@@ -299,8 +301,6 @@ func commandByID(items []*CommandItem, id string) *CommandItem {
 	return nil
 }
 
-// TestDefaultCommands_FilePickerGating verifies the file picker is only
-// offered inside a session running a model that accepts images.
 func TestDefaultCommands_FilePickerGating(t *testing.T) {
 	t.Parallel()
 
@@ -310,6 +310,13 @@ func TestDefaultCommands_FilePickerGating(t *testing.T) {
 	t.Run("session on an image model offers the file picker", func(t *testing.T) {
 		t.Parallel()
 		ids := commandIDs(newCommandsForDefaults(t, nil, true, imageActive, nil).defaultCommands())
+		require.Contains(t, ids, "file_picker")
+	})
+
+	t.Run("session on a recording-only model offers the file picker", func(t *testing.T) {
+		t.Parallel()
+		active := &workspace.ActiveAgent{RecordingFormats: agent.RecordingFormatsFor(google.Name, config.ProviderConfig{}, config.ProviderModel{SupportsAudio: new(true)})}
+		ids := commandIDs(newCommandsForDefaults(t, nil, true, active, nil).defaultCommands())
 		require.Contains(t, ids, "file_picker")
 	})
 

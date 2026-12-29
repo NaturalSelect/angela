@@ -6,6 +6,8 @@ import (
 	_ "image/jpeg" // register JPEG format
 	_ "image/png"  // register PNG format
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -15,6 +17,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/NaturalSelect/angela/internal/home"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	fimage "github.com/NaturalSelect/angela/internal/ui/image"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -37,11 +40,11 @@ type FilePicker struct {
 	imgPrevWidth, imgPrevHeight int
 	cellSizeW, cellSizeH        int
 
-	frame           *Frame
-	fp              filepicker.Model
-	help            help.Model
-	previewingImage bool // indicates if an image is being previewed
-	isTmux          bool
+	frame   *Frame
+	fp      filepicker.Model
+	help    help.Model
+	preview imagePreviewKey
+	isTmux  bool
 
 	km struct {
 		Select,
@@ -54,6 +57,11 @@ type FilePicker struct {
 	}
 }
 
+type imagePreviewKey struct {
+	path          string
+	width, height int
+}
+
 // CellSize returns the cell size used for image rendering.
 func (f *FilePicker) CellSize() fimage.CellSize {
 	return fimage.CellSize{
@@ -64,14 +72,17 @@ func (f *FilePicker) CellSize() fimage.CellSize {
 
 var _ Dialog = (*FilePicker)(nil)
 
-// NewFilePicker creates a new [FilePicker] dialog.
-func NewFilePicker(com *common.Common, workingDir WorkingDirSource) (*FilePicker, tea.Cmd) {
+// NOTE: Bubbles treats an empty extension list as allowing every file.
+func NewFilePicker(com *common.Common, workingDir WorkingDirSource, extensions []string) (*FilePicker, tea.Cmd) {
+	if len(extensions) == 0 {
+		return nil, nil
+	}
 	f := new(FilePicker)
 	f.com = com
 	f.workingDir = workingDir
 
 	f.frame = NewFrame(com.Styles, FrameSpec{
-		Title:     "Add Image",
+		Title:     "Add Attachment",
 		MaxWidth:  filePickerMinWidth,
 		MaxHeight: filePickerMaxHeight,
 		Gap:       1,
@@ -112,7 +123,7 @@ func NewFilePicker(com *common.Common, workingDir WorkingDirSource) (*FilePicker
 	)
 
 	fp := filepicker.New()
-	fp.AllowedTypes = common.AllowedImageTypes
+	fp.AllowedTypes = extensions
 	fp.ShowPermissions = false
 	fp.ShowSize = false
 	fp.AutoHeight = false
@@ -183,7 +194,6 @@ func (f *FilePicker) ID() string {
 
 // HandleMsg updates the [FilePicker] dialog based on the given message.
 func (f *FilePicker) HandleMsg(msg tea.Msg) Action {
-	var cmds []tea.Cmd
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		switch {
@@ -194,39 +204,51 @@ func (f *FilePicker) HandleMsg(msg tea.Msg) Action {
 
 	var cmd tea.Cmd
 	f.fp, cmd = f.fp.Update(msg)
-	if selFile := f.fp.HighlightedPath(); selFile != "" {
-		var allowed bool
-		for _, allowedExt := range f.fp.AllowedTypes {
-			if strings.HasSuffix(strings.ToLower(selFile), allowedExt) {
-				allowed = true
-				break
-			}
-		}
-
-		f.previewingImage = allowed
-		if allowed && !fimage.HasTransmitted(selFile, f.imgPrevWidth, f.imgPrevHeight) {
-			f.previewingImage = false
-			img, err := loadImage(selFile)
-			if err == nil {
-				cmds = append(cmds, tea.Sequence(
-					f.imgEnc.Transmit(selFile, img, f.CellSize(), f.imgPrevWidth, f.imgPrevHeight, f.isTmux),
-					func() tea.Msg {
-						f.previewingImage = true
-						return nil
-					},
-				))
-			}
-		}
-	}
-	if cmd != nil {
-		cmds = append(cmds, cmd)
-	}
-
 	if didSelect, path := f.fp.DidSelectFile(msg); didSelect {
 		return ActionFilePickerSelected{Path: path}
 	}
+	if disabled, path := f.fp.DidSelectDisabledFile(msg); disabled {
+		// NOTE: Bubbles checks suffixes case-sensitively.
+		ext := strings.ToLower(filepath.Ext(path))
+		if slices.Contains(f.fp.AllowedTypes, ext) {
+			return ActionFilePickerSelected{Path: path}
+		}
+		if message.IsRecordingPath(path) {
+			return ActionFilePickerDisabled{Path: path}
+		}
+	}
 
-	return ActionCmd{tea.Batch(cmds...)}
+	path := f.fp.HighlightedPath()
+	ext := strings.ToLower(filepath.Ext(path))
+	if !slices.Contains(common.AllowedImageTypes, ext) || !slices.Contains(f.fp.AllowedTypes, ext) {
+		f.preview = imagePreviewKey{}
+		return ActionCmd{cmd}
+	}
+	// NOTE: Spinner ticks must not restart a pending or failed decode.
+	preview := imagePreviewKey{path, f.imgPrevWidth, f.imgPrevHeight}
+	if preview == f.preview {
+		return ActionCmd{cmd}
+	}
+	f.preview = preview
+	if fimage.HasTransmitted(path, f.imgPrevWidth, f.imgPrevHeight) {
+		return ActionCmd{cmd}
+	}
+	return ActionCmd{tea.Batch(cmd, f.previewImage(path))}
+}
+
+func (f *FilePicker) previewImage(path string) tea.Cmd {
+	enc, cell, tmux := f.imgEnc, f.CellSize(), f.isTmux
+	width, height := f.imgPrevWidth, f.imgPrevHeight
+	return func() tea.Msg {
+		img, err := loadImage(path)
+		if err != nil {
+			return nil
+		}
+		if transmit := enc.Transmit(path, img, cell, width, height, tmux); transmit != nil {
+			return transmit()
+		}
+		return nil
+	}
 }
 
 const (
@@ -297,7 +319,7 @@ var (
 
 // imagePreview returns the image preview section of the [FilePicker] dialog.
 func (f *FilePicker) imagePreview(imgPrevWidth, imgPrevHeight int) string {
-	if !f.previewingImage {
+	if f.preview.path == "" || !fimage.HasTransmitted(f.preview.path, imgPrevWidth, imgPrevHeight) {
 		key := fmt.Sprintf("%dx%d", imgPrevWidth, imgPrevHeight)
 		imagePreviewMutex.RLock()
 		cached, ok := imagePreviewCache[key]
@@ -323,12 +345,7 @@ func (f *FilePicker) imagePreview(imgPrevWidth, imgPrevHeight int) string {
 		return sb.String()
 	}
 
-	if id := f.fp.HighlightedPath(); id != "" {
-		r := f.imgEnc.Render(id, imgPrevWidth, imgPrevHeight)
-		return r
-	}
-
-	return ""
+	return f.imgEnc.Render(f.preview.path, imgPrevWidth, imgPrevHeight)
 }
 
 func loadImage(path string) (img image.Image, err error) {

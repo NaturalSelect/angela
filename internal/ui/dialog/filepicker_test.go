@@ -30,7 +30,7 @@ func newTestFilePicker(t *testing.T, dir string) *FilePicker {
 	t.Helper()
 	s := styles.CharmtonePantera()
 	com := &common.Common{Styles: &s}
-	f, cmd := NewFilePicker(com, testWorkingDir(dir))
+	f, cmd := NewFilePicker(com, testWorkingDir(dir), common.AllowedImageTypes)
 	require.NotNil(t, cmd)
 	f.HandleMsg(cmd())
 	return f
@@ -47,6 +47,16 @@ func writeTempPNG(t *testing.T, dir, name string) string {
 	path := filepath.Join(dir, name)
 	require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o644))
 	return path
+}
+
+func TestFilePickerRejectsEmptyExtensionList(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	com := &common.Common{Styles: &sty}
+	picker, cmd := NewFilePicker(com, testWorkingDir(t.TempDir()), nil)
+	require.Nil(t, picker)
+	require.Nil(t, cmd)
 }
 
 func TestFilePicker_ID(t *testing.T) {
@@ -208,10 +218,6 @@ func TestFilePicker_HandleMsg_Navigation(t *testing.T) {
 	require.True(t, ok)
 }
 
-// TestFilePicker_HandleMsg_SelectFile verifies choosing an allowed
-// image file reports it back as the selection. Only files matching
-// common.AllowedImageTypes can be selected; anything else just
-// navigates.
 func TestFilePicker_HandleMsg_SelectFile(t *testing.T) {
 	t.Parallel()
 
@@ -247,7 +253,25 @@ func TestFilePicker_HandleMsg_HighlightingAnImageLoadsIt(t *testing.T) {
 	require.True(t, fimage.HasTransmitted(path, 0, 0))
 
 	f := newTestFilePicker(t, dir)
-	require.True(t, f.previewingImage)
+	require.Equal(t, path, f.preview.path)
+}
+
+func TestFilePickerPreviewLoadsOncePerHighlight(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := writeTempPNG(t, dir, "photo.PNG")
+	sty := styles.CharmtonePantera()
+	f, init := NewFilePicker(&common.Common{Styles: &sty}, testWorkingDir(dir), common.AllowedImageTypes)
+	f.imgPrevWidth, f.imgPrevHeight = 5, 2
+	preview := f.HandleMsg(init()).(ActionCmd)
+	require.NotNil(t, preview.Cmd)
+	require.False(t, fimage.HasTransmitted(path, 5, 2))
+	require.Nil(t, f.HandleMsg(struct{}{}).(ActionCmd).Cmd)
+	ready := preview.Cmd()
+	require.IsType(t, fimage.TransmittedMsg{}, ready)
+	require.Nil(t, f.HandleMsg(ready).(ActionCmd).Cmd)
+	require.True(t, fimage.HasTransmitted(path, 5, 2))
+	require.NotEmpty(t, f.imagePreview(5, 2))
 }
 
 // TestFilePicker_Draw covers both the narrow layout (no room for a
@@ -264,7 +288,7 @@ func TestFilePicker_Draw(t *testing.T) {
 		scr := uv.NewScreenBuffer(80, 12)
 		f.Draw(scr, uv.Rect(0, 0, 80, 12))
 		content := ansi.Strip(scr.Render())
-		require.Contains(t, content, "Add Image")
+		require.Contains(t, content, "Add Attachment")
 		require.Contains(t, content, "afile.txt")
 	})
 
@@ -274,7 +298,7 @@ func TestFilePicker_Draw(t *testing.T) {
 		scr := uv.NewScreenBuffer(80, 30)
 		f.Draw(scr, uv.Rect(0, 0, 80, 30))
 		content := ansi.Strip(scr.Render())
-		require.Contains(t, content, "Add Image")
+		require.Contains(t, content, "Add Attachment")
 		require.Contains(t, content, "afile.txt")
 	})
 }

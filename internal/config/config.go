@@ -255,6 +255,10 @@ type ProviderModel struct {
 	catwalk.Model
 	DataMasking *bool `json:"data_masking,omitempty" jsonschema:"description=Override the provider text masking policy for this model"`
 
+	// NOTE: The catalog's supports_attachments flag covers images only.
+	SupportsAudio *bool `json:"supports_audio,omitempty" jsonschema:"description=Whether this model accepts audio recordings"`
+	SupportsVideo *bool `json:"supports_video,omitempty" jsonschema:"description=Whether this model accepts video recordings"`
+
 	// Think sets the default thinking mode for Anthropic-family
 	// models that support it. A session can still flip this with
 	// /think; Think only decides where a fresh session starts.
@@ -638,6 +642,7 @@ type Options struct {
 	// verbatim. After defaulting the stored value is always absolute.
 	DataDirectory             string       `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.angela,example=.angela"`
 	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
+	MaxRecordingBytes         *int64       `json:"max_recording_bytes,omitempty" jsonschema:"description=Maximum total bytes of audio and video recordings per prompt,minimum=1,default=12582912"`
 	MaxParallelToolCalls      int          `json:"max_parallel_tool_calls,omitempty" jsonschema:"description=Maximum number of tool calls an agent can execute concurrently within one model response. Set to 1 to run them serially. Zero or unset uses the Fantasy default (currently 5).,minimum=0,default=0"`
 	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
 	DisableDefaultProviders   bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
@@ -685,6 +690,14 @@ func (o *Options) VSCodeContextEnabled() bool {
 	return ptrValOr(o.VSCodeContext, true)
 }
 
+func (c *Config) RecordingByteLimit() int64 {
+	const defaultLimit int64 = 12 << 20
+	if c.Options == nil {
+		return defaultLimit
+	}
+	return ptrValOr(c.Options.MaxRecordingBytes, defaultLimit)
+}
+
 // DefaultCommitDiffRunes is the staged diff budget, in runes, when neither
 // the --max-diff-runes flag nor options.commit_diff_runes is set.
 const DefaultCommitDiffRunes = 48000
@@ -714,6 +727,9 @@ func (o *Options) SubagentMaxDepth() int {
 // runs after config merging so angela.json and workspace overrides get
 // the same guarantee.
 func (c *Config) ValidateOptions() error {
+	if limit := c.RecordingByteLimit(); limit < 1 {
+		return fmt.Errorf("options.max_recording_bytes must be positive, got %d", limit)
+	}
 	if c.Options != nil && c.Options.MaxParallelToolCalls < 0 {
 		return fmt.Errorf("options.max_parallel_tool_calls must be non-negative, got %d", c.Options.MaxParallelToolCalls)
 	}

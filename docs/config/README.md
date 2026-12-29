@@ -456,6 +456,59 @@ Angela's window for usage reporting and automatic compaction. It does not
 change the provider's limit or the output cap `max_tokens`. Omit the field
 to inherit the window. Zero marks it as unknown and skips automatic compaction.
 
+### Recording inputs
+
+`supports_attachments` controls images only. Set `supports_audio` and
+`supports_video` independently on a model. Explicit `false` disables that
+input. A model entry replaces the catalog entry with the same ID, so keep
+all of its metadata. For example, this complete `models` entry enables audio
+for an OpenAI-compatible alias. Substitute the actual model and its limits
+and pricing:
+
+```json
+{
+  "id": "voice-chat",
+  "name": "Voice Chat",
+  "context_window": 128000,
+  "max_tokens": 8192,
+  "can_reason": false,
+  "supports_attachments": false,
+  "supports_audio": true,
+  "supports_video": false,
+  "cost_per_1m_in": 0,
+  "cost_per_1m_out": 0,
+  "cost_per_1m_in_cached": 0,
+  "cost_per_1m_out_cached": 0
+}
+```
+
+Both inputs default on for `gemini-2.5-flash`, `gemini-2.5-pro`,
+`gemini-3-flash-preview`, `gemini-3-pro-preview`, `gemini-3.1-pro-preview`,
+`gemini-3.1-pro-preview-customtools`, `gemini-3.5-flash` and `gemini-3.6-flash`
+on the Google adapter, including Gemini on Vertex. Elsewhere they default off.
+The model and endpoint must accept the recording. A setting cannot add a
+format the adapter cannot send.
+
+| Adapter | Audio | Video |
+| --- | --- | --- |
+| Google Gemini | WAV, MP3, M4A | MP4, WebM |
+| OpenAI, OpenAI-compatible, Azure | WAV, MP3, plus M4A on Responses | None |
+| OpenRouter, Vercel | WAV, MP3 | None |
+| Others, including Claude on Vertex | None | None |
+
+For example, a Gemini alias behind OpenRouter cannot receive MP4 video.
+Angela rejects an incompatible new recording before saving the prompt.
+Remove it from the draft or switch models. With `angela run`, change
+`--model` or remove the offending `--attach`. Angela does not transcode
+files or retry without them if the endpoint rejects a codec or payload.
+
+Angela stores the original files in session history. When you switch to an
+incompatible model, it sees a placeholder such as `[recording omitted: demo.mp4]`.
+Switching to a compatible model sends the bytes again while the message is in
+active context, even if the new model uses another provider. Session exports
+and debug HTTP logs can contain the recordings. Text masking does not redact
+binary media.
+
 ### Timeouts and retries
 
 Angela watches every streamed model response for silence. A response that
@@ -962,6 +1015,7 @@ A rule's `mode` chooses how `pattern` is compared:
 
     // Behavior
     "max_parallel_tool_calls": 0,
+    "max_recording_bytes": 12582912,
     "debug": false,
     "debug_lsp": false,
     "auto_lsp": false,
@@ -1016,6 +1070,12 @@ A rule's `mode` chooses how `pattern` is compared:
   }
 }
 ```
+
+`options.max_recording_bytes` is a positive integer. It limits the combined
+raw audio and video bytes in each new prompt, not historical replay. The
+default is 12 MiB, about 16 MiB after base64 encoding. The separate 5 MiB
+image limit is unchanged. Larger values increase memory, session storage and
+request sizes. See [Recording inputs](#recording-inputs) for model support.
 
 `options.max_parallel_tool_calls` limits how many tool calls an agent can run
 at once from one model response. Set it to `1` to run calls one at a time.

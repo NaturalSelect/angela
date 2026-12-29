@@ -151,7 +151,9 @@ func TestProviderModelCloneSharesNothing(t *testing.T) {
 			},
 			ReasoningLevels: []string{"low", "high"},
 		},
-		UseResponses: &useResponses,
+		UseResponses:  &useResponses,
+		SupportsAudio: new(true),
+		SupportsVideo: new(false),
 		Variants: map[string]SelectedModelOverride{
 			"deep": {
 				ReasoningEffort: &variantEffort,
@@ -172,6 +174,8 @@ func TestProviderModelCloneSharesNothing(t *testing.T) {
 	clone.Options.ProviderOptions["added"] = true
 	clone.ReasoningLevels[0] = "medium"
 	*clone.UseResponses = false
+	*clone.SupportsAudio = false
+	*clone.SupportsVideo = true
 
 	deepVariant := clone.Variants["deep"]
 	*deepVariant.ReasoningEffort = "high"
@@ -190,6 +194,8 @@ func TestProviderModelCloneSharesNothing(t *testing.T) {
 	require.NotContains(t, orig.Options.ProviderOptions, "added", "ProviderOptions leaked")
 	require.Equal(t, "low", orig.ReasoningLevels[0], "ReasoningLevels leaked")
 	require.True(t, *orig.UseResponses, "UseResponses leaked")
+	require.True(t, *orig.SupportsAudio, "SupportsAudio leaked")
+	require.False(t, *orig.SupportsVideo, "SupportsVideo leaked")
 
 	origVariant := orig.Variants["deep"]
 	require.Equal(t, "low", *origVariant.ReasoningEffort, "variant ReasoningEffort leaked")

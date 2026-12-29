@@ -327,12 +327,13 @@ func (s *runState) finishQueuedWrite(call SessionAgentCall, stored bool) (withdr
 // RunID-bearing prompt an explicit lifecycle instead of being silently
 // absorbed into another turn. fold is processed by the caller without the
 // lock held.
-func (s *runState) drainQueueForStep(sessionID string) (fold, canceledWithRunID []SessionAgentCall) {
+func (s *runState) drainQueueForStep(sessionID string, running *resolvedAgent) (fold, canceledWithRunID []SessionAgentCall) {
 	dispatchLock := s.sessionMu(sessionID)
 	dispatchLock.Lock()
 	defer dispatchLock.Unlock()
 	queuedCalls, _ := s.messageQueue.Get(sessionID)
 	var keep []SessionAgentCall
+	canFold := true
 	for _, queued := range queuedCalls {
 		if queued.internal {
 			// The resume-after-summarize continuation belongs to
@@ -357,7 +358,11 @@ func (s *runState) drainQueueForStep(sessionID string) (fold, canceledWithRunID 
 			}
 			continue
 		}
-		if queued.RunID == "" {
+		// NOTE: Defer incompatible recordings and everything behind them in order.
+		if canFold && running.validateRecordings(queued.Attachments) != nil {
+			canFold = false
+		}
+		if canFold && queued.RunID == "" {
 			// NOTE: Keep folded prompts queued until their user messages commit.
 			queued.pending = &queuedWrite{}
 			fold = append(fold, queued)

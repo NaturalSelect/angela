@@ -34,6 +34,29 @@ func TestProviderModelJSON_OmitsEmptyReasoningEffort(t *testing.T) {
 	require.NotContains(t, string(out), "reasoning_effort")
 }
 
+func TestProviderModelJSON_RecordingSupport(t *testing.T) {
+	t.Parallel()
+
+	var model ProviderModel
+	require.NoError(t, json.Unmarshal([]byte(`{"supports_attachments":true}`), &model))
+	require.True(t, model.SupportsImages)
+	require.Nil(t, model.SupportsAudio)
+	require.Nil(t, model.SupportsVideo)
+	out, err := json.Marshal(model)
+	require.NoError(t, err)
+	require.NotContains(t, string(out), "supports_audio")
+	require.NotContains(t, string(out), "supports_video")
+
+	require.NoError(t, json.Unmarshal([]byte(`{"supports_audio":false,"supports_video":false}`), &model))
+	out, err = json.Marshal(model)
+	require.NoError(t, err)
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(out, &fields))
+	require.Equal(t, true, fields["supports_attachments"])
+	require.Equal(t, false, fields["supports_audio"])
+	require.Equal(t, false, fields["supports_video"])
+}
+
 func TestProviderModelJSON_RoundTripKeepsEveryField(t *testing.T) {
 	t.Parallel()
 
@@ -50,11 +73,13 @@ func TestProviderModelJSON_RoundTripKeepsEveryField(t *testing.T) {
 			DefaultReasoningEffort: "high",
 			SupportsImages:         true,
 		},
-		Think:        true,
-		UseResponses: &useResponses,
-		Continuation: ContinuationWebSocket,
-		Speed:        SpeedStandard,
-		Variants:     map[string]SelectedModelOverride{"quick": {ReasoningEffort: &effort, Speed: new(SpeedFast)}},
+		SupportsAudio: new(true),
+		SupportsVideo: new(false),
+		Think:         true,
+		UseResponses:  &useResponses,
+		Continuation:  ContinuationWebSocket,
+		Speed:         SpeedStandard,
+		Variants:      map[string]SelectedModelOverride{"quick": {ReasoningEffort: &effort, Speed: new(SpeedFast)}},
 	}
 
 	out, err := json.Marshal(want)

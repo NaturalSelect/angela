@@ -331,7 +331,10 @@ func (m *UI) openFilesDialog() tea.Cmd {
 		return nil
 	}
 
-	filePicker, cmd := dialog.NewFilePicker(m.com, m.com.Workspace)
+	filePicker, cmd := dialog.NewFilePicker(m.com, m.com.Workspace, m.attachmentExtensions())
+	if filePicker == nil {
+		return nil
+	}
 	filePicker.SetImageCapabilities(&m.caps)
 	m.dialog.OpenDialog(filePicker)
 	event.FilePickerOpened()

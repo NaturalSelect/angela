@@ -60,7 +60,7 @@ func newDialogUI(t *testing.T, ws *MockWorkspace) *UI {
 	m.agentActive = workspace.ActiveAgent{
 		AgentID:    "coder",
 		ModelCfg:   config.SelectedModel{Model: "test-model"},
-		CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ReasoningLevels: []string{"low", "high"}}},
+		CatwalkCfg: config.ProviderModel{Model: catwalk.Model{SupportsImages: true, ReasoningLevels: []string{"low", "high"}}},
 	}
 	// Several dialog constructors (Notifications, Agents, Commands,
 	// Models) read global config while building their item list;

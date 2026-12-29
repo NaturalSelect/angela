@@ -801,6 +801,7 @@ func (m *UI) activateSession(msg loadSessionMsg) []tea.Cmd {
 	// session instead of a stale one.
 	m.invalidateBusyCaches()
 	if switched {
+		m.attachmentLoads = nil
 		m.isCanceling = false
 		// NOTE: Invalidating keeps the value, and the probe for the new
 		// session may be a cycle away. Until it lands the old session's

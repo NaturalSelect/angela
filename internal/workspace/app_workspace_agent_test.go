@@ -332,18 +332,20 @@ func TestAppWorkspace_AgentActive(t *testing.T) {
 			CatwalkCfg: config.ProviderModel{Model: catwalk.Model{ID: "claude"}},
 			Variants:   config.VariantStack{"default", "fast"},
 		}
+		model.RecordingFormats = agent.RecordingFormatsFor("anthropic", config.ProviderConfig{}, model.CatwalkCfg)
 		fx.coord.EXPECT().ActiveAgent(gomock.Any(), "sess-1").Return(active, model, nil)
 
 		got, err := fx.ws.AgentActive(t.Context(), "sess-1")
 		require.NoError(t, err)
 		require.Equal(t, ActiveAgent{
-			AgentID:      "coder",
-			AgentName:    "Coder",
-			ModelCfg:     model.ModelCfg,
-			CatwalkCfg:   model.CatwalkCfg,
-			Variants:     config.VariantStack{"default", "fast"},
-			SessionModel: sessionPick,
-			AgentPicks:   treePicks,
+			AgentID:          "coder",
+			AgentName:        "Coder",
+			ModelCfg:         model.ModelCfg,
+			CatwalkCfg:       model.CatwalkCfg,
+			RecordingFormats: model.RecordingFormats,
+			Variants:         config.VariantStack{"default", "fast"},
+			SessionModel:     sessionPick,
+			AgentPicks:       treePicks,
 		}, got)
 	})
 

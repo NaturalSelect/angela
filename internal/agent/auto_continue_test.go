@@ -954,6 +954,45 @@ func TestRun_ResumeAfterCompactionQuotesPlaceholderForAttachmentOnlyFold(t *test
 	require.Len(t, resumed.BinaryContent(), 1)
 }
 
+func TestRecordingCompactionAndResume(t *testing.T) {
+	t.Parallel()
+	sa, env := summarizeGomockEnv(t)
+	sess, err := env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	model, compact := newMockLanguageModel(t), newMockLanguageModel(t)
+	running := recordingAgent(model)
+	running.Model.CatwalkCfg.ContextWindow = 1000
+	running.Model.CatwalkCfg.DefaultMaxTokens = 500
+	running.MaxTokens = 500
+	var summary, resumed fantasy.Prompt
+	gomock.InOrder(
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(toolCallThenFinish(fantasy.Usage{InputTokens: 900}), nil),
+		compact.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, c fantasy.Call) (fantasy.StreamResponse, error) {
+			summary = c.Prompt
+			return streamOf([]string{"<summary>summary</summary>"}, fantasy.FinishReasonStop), nil
+		}),
+		model.EXPECT().Stream(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, c fantasy.Call) (fantasy.StreamResponse, error) {
+			resumed = c.Prompt
+			return streamOf([]string{"done"}, fantasy.FinishReasonStop), nil
+		}),
+	)
+	_, err = sa.Run(t.Context(), SessionAgentCall{
+		Agent: running, Compact: largeWindowAgent(compact), SessionID: sess.ID,
+		Attachments: []message.Attachment{recordingFixture()},
+		Resolve: func(_ context.Context, call SessionAgentCall) (SessionAgentCall, error) {
+			call.Agent.MaxRecordingBytes = 1
+			return call, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Empty(t, userFiles(summary))
+	require.Contains(t, userTexts(summary), "[recording omitted: memo.m4a]")
+	files := userFiles(resumed)
+	require.Len(t, files, 1)
+	require.Equal(t, recordingFixture().Content, files[0].Data)
+	require.Equal(t, "audio/m4a", files[0].MediaType)
+}
+
 // TestRun_EscPopDuringSummarizeKeepsResume pins the fix for the queue
 // visibility bug: while auto-summarize is in flight, the internal
 // resume-after-summarize entry it queued ahead of itself must be

@@ -1,11 +1,13 @@
 package model
 
 import (
+	"context"
+	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -17,6 +19,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
+	"github.com/NaturalSelect/angela/internal/workspace"
 )
 
 // checkBangModeAfterPaste engages bang mode when pasted text starts with
@@ -62,67 +65,46 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 		return m.pasteImageFromClipboard
 	}
 
+	// NOTE: ParsePastedFiles stats paths, so defer it only for local files.
+	if m.control.applying == nil && !m.bangMode {
+		text := strings.Trim(strings.TrimSpace(msg.Content), "\x00\"")
+		if !strings.HasPrefix(text, "!") && isAttachmentPath(text) {
+			return m.queueAttachment(attachmentLoad{paste: msg})
+		}
+	}
+	return m.pasteText(msg)
+}
+
+func (m *UI) pasteText(msg tea.PasteMsg) tea.Cmd {
 	if hasPasteExceededThreshold(msg) {
+		name := fmt.Sprintf("paste_%d.txt", m.pasteIdx())
 		return func() tea.Msg {
 			content := []byte(msg.Content)
 			if int64(len(content)) > common.MaxAttachmentSize {
 				return util.ReportWarn("Paste is too big (>5mb)")()
 			}
-			name := fmt.Sprintf("paste_%d.txt", m.pasteIdx())
-			mimeBufferSize := min(512, len(content))
-			mimeType := http.DetectContentType(content[:mimeBufferSize])
+			mime := mimeOf(content)
+			// NOTE: Text starting with ID3 would otherwise be sent as MP3.
+			if message.IsRecordingMIME(mime) {
+				mime = "text/plain"
+			}
 			return message.Attachment{
 				FileName: name,
 				FilePath: name,
-				MimeType: mimeType,
+				MimeType: mime,
 				Content:  content,
 			}
 		}
 	}
 
-	// Attempt to parse pasted content as file paths. If possible to parse,
-	// all files exist and are valid, add as attachments.
-	// Otherwise, paste as text.
-	paths := fsext.ParsePastedFiles(msg.Content)
-	allExistsAndValid := func() bool {
-		if len(paths) == 0 {
-			return false
-		}
-		for _, path := range paths {
-			if _, err := os.Stat(path); os.IsNotExist(err) {
-				return false
-			}
-
-			lowerPath := strings.ToLower(path)
-			isValid := false
-			for _, ext := range common.AllowedImageTypes {
-				if strings.HasSuffix(lowerPath, ext) {
-					isValid = true
-					break
-				}
-			}
-			if !isValid {
-				return false
-			}
-		}
-		return true
+	prevHeight := m.textarea.Height()
+	before := m.currentEditorText()
+	cmd := m.updateTextareaWithPrevHeight(msg, prevHeight)
+	if !before.hasLiteralBang() {
+		m.checkBangModeAfterPaste()
 	}
-	if !allExistsAndValid() {
-		prevHeight := m.textarea.Height()
-		before := m.currentEditorText()
-		cmd := m.updateTextareaWithPrevHeight(msg, prevHeight)
-		if !before.hasLiteralBang() {
-			m.checkBangModeAfterPaste()
-		}
-		m.updateHistoryDraft(before.text)
-		return cmd
-	}
-
-	var cmds []tea.Cmd
-	for _, path := range paths {
-		cmds = append(cmds, m.handleFilePathPaste(path))
-	}
-	return tea.Batch(cmds...)
+	m.updateHistoryDraft(before.text)
+	return cmd
 }
 
 func hasPasteExceededThreshold(msg tea.PasteMsg) bool {
@@ -141,35 +123,170 @@ func hasPasteExceededThreshold(msg tea.PasteMsg) bool {
 	return false
 }
 
-// handleFilePathPaste handles a pasted file path.
-func (m *UI) handleFilePathPaste(path string) tea.Cmd {
-	return func() tea.Msg {
-		fileInfo, err := os.Stat(path)
-		if err != nil {
-			return util.ReportError(err)()
-		}
-		if fileInfo.IsDir() {
-			return util.ReportWarn("Cannot attach a directory")()
-		}
-		if fileInfo.Size() > common.MaxAttachmentSize {
-			return util.ReportWarn("File is too big (>5mb)")()
-		}
+func isAttachmentPath(path string) bool {
+	return message.IsRecordingPath(path) || slices.Contains(common.AllowedImageTypes, strings.ToLower(filepath.Ext(path)))
+}
 
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return util.ReportError(err)()
+// NOTE: Mixed prose and paths must stay together as text.
+func pastedAttachmentPaths(text string) []string {
+	paths := fsext.ParsePastedFiles(text)
+	for _, path := range paths {
+		if !isAttachmentPath(path) {
+			return nil
 		}
-
-		mimeBufferSize := min(512, len(content))
-		mimeType := http.DetectContentType(content[:mimeBufferSize])
-		fileName := filepath.Base(path)
-		return message.Attachment{
-			FilePath: path,
-			FileName: fileName,
-			MimeType: mimeType,
-			Content:  content,
+		if _, err := os.Stat(path); err != nil {
+			return nil
 		}
 	}
+	return paths
+}
+
+type attachmentLoad struct {
+	sessionID string
+	path      string
+	paste     tea.PasteMsg
+}
+
+type attachmentsLoadedMsg struct {
+	load  *attachmentLoad
+	files []message.Attachment
+	info  util.InfoMsg
+}
+
+func unsupportedAttachment(active *workspace.ActiveAgent, path string) string {
+	model := "The current model"
+	if active != nil && active.CatwalkCfg.ID != "" {
+		model = fmt.Sprintf("Model %q", active.CatwalkCfg.ID)
+	}
+	return fmt.Sprintf("%s does not support %s attachments. Switch models to attach %q.", model, strings.ToLower(filepath.Ext(path)), filepath.Base(path))
+}
+
+func (m *UI) validateRecordings(files []message.Attachment) error {
+	if !slices.ContainsFunc(files, message.Attachment.IsRecording) {
+		return nil
+	}
+	active := m.activeAgent()
+	if active == nil {
+		return errors.New("wait for the current model to load before using recordings")
+	}
+	return active.RecordingFormats.Validate(files, m.com.Config().RecordingByteLimit())
+}
+
+func (m *UI) queueAttachment(load attachmentLoad) tea.Cmd {
+	if message.IsRecordingPath(load.path) && (m.bangMode || m.control.applying != nil) {
+		return nil
+	}
+	load.sessionID = m.currentSessionID()
+	// NOTE: Read in order so each selection uses the remaining draft budget.
+	m.attachmentLoads = append(m.attachmentLoads, &load)
+	if len(m.attachmentLoads) > 1 {
+		return nil
+	}
+	return m.loadNextAttachment()
+}
+
+func (m *UI) loadNextAttachment() tea.Cmd {
+	if len(m.attachmentLoads) == 0 {
+		return nil
+	}
+	load := m.attachmentLoads[0]
+	remaining, budgetErr := message.RemainingRecordingBytes(m.com.Config().RecordingByteLimit(), m.attachments.List())
+	allowed := m.attachmentExtensions()
+	active := m.activeAgent()
+	return func() tea.Msg {
+		paths := []string{load.path}
+		if load.path == "" {
+			paths = pastedAttachmentPaths(load.paste.Content)
+		}
+		var files []message.Attachment
+		left := remaining
+		for _, path := range paths {
+			ext := strings.ToLower(filepath.Ext(path))
+			if !slices.Contains(allowed, ext) {
+				warning := unsupportedAttachment(active, path)
+				return attachmentsLoadedMsg{load: load, info: util.NewWarnMsg(warning)}
+			}
+			if message.IsRecordingPath(path) {
+				if budgetErr != nil {
+					return attachmentsLoadedMsg{load: load, info: util.NewErrorMsg(budgetErr)}
+				}
+				file, err := message.ReadRecording(context.Background(), path, left)
+				if err != nil {
+					return attachmentsLoadedMsg{load: load, info: util.NewErrorMsg(err)}
+				}
+				left -= int64(len(file.Content))
+				files = append(files, file)
+			} else {
+				file, info := readImageAttachment(path)
+				if !info.IsEmpty() {
+					return attachmentsLoadedMsg{load: load, info: info}
+				}
+				files = append(files, file)
+			}
+		}
+		return attachmentsLoadedMsg{load: load, files: files}
+	}
+}
+
+func (m *UI) applyAttachmentLoad(msg attachmentsLoadedMsg) tea.Cmd {
+	// NOTE: A new draft can belong to the same session as an old reply.
+	if len(m.attachmentLoads) == 0 || m.attachmentLoads[0] != msg.load {
+		return nil
+	}
+	if msg.load.sessionID != m.currentSessionID() {
+		m.attachmentLoads = nil
+		return nil
+	}
+	m.attachmentLoads[0] = nil
+	m.attachmentLoads = m.attachmentLoads[1:]
+	var cmd tea.Cmd
+	switch {
+	case !msg.info.IsEmpty():
+		cmd = util.CmdHandler(msg.info)
+	case len(msg.files) == 0:
+		cmd = m.pasteText(msg.load.paste)
+	default:
+		// NOTE: The model or draft may have changed during the read.
+		files := slices.Concat(m.attachments.List(), msg.files)
+		if err := m.validateRecordings(files); err != nil {
+			cmd = util.ReportError(err)
+		} else {
+			m.attachments.SetList(files)
+		}
+	}
+	return tea.Batch(cmd, m.loadNextAttachment())
+}
+
+func readImageAttachment(path string) (message.Attachment, util.InfoMsg) {
+	fileInfo, err := os.Stat(path)
+	if err != nil {
+		return message.Attachment{}, util.NewErrorMsg(err)
+	}
+	if fileInfo.IsDir() {
+		return message.Attachment{}, util.NewWarnMsg("Cannot attach a directory")
+	}
+	if fileInfo.Size() > common.MaxAttachmentSize {
+		return message.Attachment{}, util.NewWarnMsg("File is too big (>5mb)")
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return message.Attachment{}, util.NewErrorMsg(err)
+	}
+	return nonRecordingAttachment(path, content)
+}
+
+func nonRecordingAttachment(path string, content []byte) (message.Attachment, util.InfoMsg) {
+	mime := mimeOf(content)
+	// NOTE: Only the bounded recording loader may admit audio or video files.
+	if message.IsRecordingMIME(mime) {
+		return message.Attachment{}, util.NewWarnMsg(fmt.Sprintf("%q looks like a recording. Choose a file with a matching recording extension.", filepath.Base(path)))
+	}
+	return message.Attachment{
+		FilePath: path,
+		FileName: filepath.Base(path),
+		MimeType: mime,
+		Content:  content,
+	}, util.InfoMsg{}
 }
 
 // pasteImageFromClipboard reads image data from the system clipboard and
@@ -198,46 +315,15 @@ func (m *UI) pasteImageFromClipboard() tea.Msg {
 		return nil // Clipboard does not contain an image or valid file path
 	}
 
-	lowerPath := strings.ToLower(path)
-	isAllowed := false
-	for _, ext := range common.AllowedImageTypes {
-		if strings.HasSuffix(lowerPath, ext) {
-			isAllowed = true
-			break
-		}
-	}
-	if !isAllowed {
+	if !slices.Contains(common.AllowedImageTypes, strings.ToLower(filepath.Ext(path))) {
 		return util.NewInfoMsg("File type is not a supported image format")
 	}
 
-	fileInfo, statErr := os.Stat(path)
-	if statErr != nil {
-		return util.InfoMsg{
-			Type: util.InfoTypeError,
-			Msg:  fmt.Sprintf("Unable to read file: %v", statErr),
-		}
+	file, info := readImageAttachment(path)
+	if !info.IsEmpty() {
+		return info
 	}
-	if fileInfo.Size() > common.MaxAttachmentSize {
-		return util.InfoMsg{
-			Type: util.InfoTypeError,
-			Msg:  "File too large, max 5MB",
-		}
-	}
-
-	content, readErr := os.ReadFile(path)
-	if readErr != nil {
-		return util.InfoMsg{
-			Type: util.InfoTypeError,
-			Msg:  fmt.Sprintf("Unable to read file: %v", readErr),
-		}
-	}
-
-	return message.Attachment{
-		FilePath: path,
-		FileName: filepath.Base(path),
-		MimeType: mimeOf(content),
-		Content:  content,
-	}
+	return file
 }
 
 func (m *UI) pastedImage(content []byte) message.Attachment {

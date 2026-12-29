@@ -8,6 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/message"
 )
 
 func TestRunEmptyStdin(t *testing.T) {
@@ -46,6 +48,33 @@ func TestRunEmptyStdin(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestRunPromptRecordings(t *testing.T) {
+	t.Parallel()
+
+	recordings := []message.Attachment{
+		{FileName: "first, clip.wav", MimeType: "audio/wav", Content: []byte("RIFF....WAVE")},
+		{FileName: "next clip.mp4", MimeType: "video/mp4", Content: []byte("....ftypisom")},
+	}
+	prompt, attachments := runPrompt("", nil, false, recordings...)
+	require.Empty(t, prompt)
+	require.Equal(t, recordings, attachments)
+
+	input := []byte("file contents\n")
+	prompt, attachments = runPrompt("解释", input, false, recordings...)
+	require.Equal(t, string(input)+"\n\n解释", prompt)
+	require.Equal(t, recordings, attachments)
+
+	prompt, attachments = runPrompt("解释", input, true, recordings...)
+	require.Equal(t, "解释", prompt)
+	require.Len(t, attachments, 3)
+	require.Equal(t, message.Attachment{FileName: "stdin", MimeType: "text/plain", Content: input}, attachments[0])
+	require.Equal(t, recordings, attachments[1:])
+
+	prompt, attachments = runPrompt("", input, true, recordings...)
+	require.Equal(t, string(input), prompt)
+	require.Equal(t, recordings, attachments)
 }
 
 func TestRunPromptTranslation(t *testing.T) {

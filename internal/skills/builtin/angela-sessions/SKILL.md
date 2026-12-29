@@ -61,7 +61,18 @@ angela run --session abc123 "next step"  # resume a specific session headlessly
 angela run "implement the feature described in TICKET-123"
 angela run --yolo "run the full test suite and fix failures"
 angela run --output result.md "summarize the open TODOs"   # save the final response to a file
+angela run --attach "voice note.wav"
+angela run --attach narration.mp3 --attach demo.webm "Compare the audio and video"
 ```
+
+Repeat `--attach` for local WAV, MP3, M4A, MP4 or WebM recordings. Paths
+follow `--cwd`. Text is optional. The default combined raw limit is 12 MiB
+per prompt (`options.max_recording_bytes`). Use a compatible Gemini model
+for video. An unsupported attachment fails the run rather than sending only
+the text. Recordings stay in session history. Incompatible models see an
+omission notice, but another compatible provider may receive the bytes on
+replay. Exports and debug logs may contain the files. Text masking does not
+redact recordings.
 
 The prompt can be given as arguments or piped on stdin. Other flags: `-q,
 --quiet` (hide the spinner), `-v, --verbose` (logs on stderr; add `--debug`

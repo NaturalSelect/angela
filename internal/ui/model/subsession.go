@@ -53,6 +53,7 @@ func (m *UI) captureDraft() editorDraft {
 // value clears it, which is what a session with nothing saved to return
 // to — a fresh drill-down, or a load with no matching frame — wants.
 func (m *UI) applyDraft(d editorDraft) {
+	m.attachmentLoads = nil
 	m.setEditorText(d.editorText)
 	m.attachments.SetList(d.attachments)
 }

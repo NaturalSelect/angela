@@ -134,6 +134,7 @@ func (a *sessionAgent) finalizeStepMessages(msgs []fantasy.Message, model Model,
 	if a.imageToolContext != nil && !a.imageToolContext() {
 		msgs = dropImageToolMedia(msgs)
 	}
+	msgs = model.RecordingFormats.projectUserRecordings(msgs)
 	msgs = a.workaroundProviderMediaLimitations(msgs, model)
 
 	applyCacheBreakpoints(msgs, model)
@@ -320,11 +321,12 @@ type SessionAgent interface {
 }
 
 type Model struct {
-	dataMasking bool
-	Model       fantasy.LanguageModel
-	CatwalkCfg  config.ProviderModel
-	ModelCfg    config.SelectedModel
-	FlatRate    bool
+	dataMasking      bool
+	Model            fantasy.LanguageModel
+	CatwalkCfg       config.ProviderModel
+	RecordingFormats RecordingFormats
+	ModelCfg         config.SelectedModel
+	FlatRate         bool
 
 	// Think is the resolved thinking state for this run: the catalog/
 	// variant default, overridden by any explicit session pick.
@@ -716,6 +718,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 	if err := ValidateCall(call); err != nil {
 		return nil, err
 	}
+	if err := call.Agent.validateRecordings(call.Attachments); err != nil {
+		return nil, err
+	}
 
 	// Serialize the dispatch decision (cancel-on-entry | queued | active)
 	// against a concurrent Cancel. Cancel takes the same per-session lock, so
@@ -901,6 +906,13 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 		a.completeTurn(ctx, call, currentAssistant, result, retErr)
 	}()
 
+	// NOTE: A queued prompt can start on a different model after re-resolution.
+	if startsFromUser {
+		if err := call.Agent.validateRecordings(call.Attachments); err != nil {
+			return nil, err
+		}
+	}
+
 	sessionLock := sync.Mutex{}
 	currentSession, err := a.sessions.Get(ctx, call.SessionID)
 	if err != nil {
@@ -1056,7 +1068,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 			// into this turn; uncanceled prompts with a RunID are left
 			// queued so each runs as its own turn (with its own
 			// RunComplete) via the recursive run path below.
-			fold, canceledRunIDs := a.drainQueueForStep(call.SessionID)
+			fold, canceledRunIDs := a.drainQueueForStep(call.SessionID, &call.Agent)
 			a.publishCanceledQueueDrops(canceledRunIDs)
 			announce := true
 			for _, queued := range fold {

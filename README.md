@@ -137,6 +137,10 @@ cat README.md | angela run "make this more glamorous" > GLAMOROUS_README.md
 # Save only the final response to a file (stdout still shows the conversation)
 angela run --output answer.md "Summarize the open TODOs"
 
+# Attach local recordings, with or without a text prompt
+angela run --attach "voice note.wav"
+angela run --attach narration.m4a --attach demo.mp4 "Where does the demo diverge from the script?"
+
 # Pick a model, continue a session, hide the spinner
 angela run -m provider/model --continue -q "Follow up"
 ```
@@ -145,6 +149,21 @@ A headless run has nobody to answer a permission prompt, so it refuses
 anything it cannot already settle from your rules. Pass `--yolo` or
 `--auto-accept-edits` (see [Permissions](#permissions)) to let it proceed. A
 cancelled run exits with an error.
+
+### Audio and video attachments
+
+Press **Ctrl+F** in the terminal UI to pick a file, paste its local path,
+or select it with `#` file completion.
+In `angela run`, repeat `--attach` for each recording. Relative recording paths
+follow `--cwd`. Use WAV, MP3 or M4A for audio and MP4 or WebM for video.
+The default limit is **12 MiB combined per prompt**, separate from images.
+Angela sends whole files, not a live microphone or camera stream.
+
+Use a supported Gemini model for both audio and video. Other models need
+[recording settings](docs/config/README.md#recording-inputs) and an adapter
+that accepts the format. Angela rejects unsupported new recordings rather
+than sending just the text. Recordings stay in session history and may be
+sent to another compatible provider if you switch models.
 
 ### Committing from the command line
 

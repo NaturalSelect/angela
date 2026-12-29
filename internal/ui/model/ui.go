@@ -274,7 +274,8 @@ type UI struct {
 	inlineCursor *tea.Cursor
 
 	// Attachment list
-	attachments *attachments.Attachments
+	attachments     *attachments.Attachments
+	attachmentLoads []*attachmentLoad
 
 	// completionPopup holds the "@" and "&" mention popup; see
 	// completion_popup.go.
@@ -1195,6 +1196,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.handleKeyPressMsg(msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case attachmentsLoadedMsg:
+		cmds = append(cmds, m.applyAttachmentLoad(msg))
 	case tea.PasteMsg:
 		c, skipTail := m.routePasteMsg(msg)
 		cmds = append(cmds, c...)
@@ -1693,18 +1696,16 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 	case dialog.ActionPermissionResponse:
 		return m.handlePermissionResponse(msg)
 
+	case dialog.ActionFilePickerDisabled:
+		return util.ReportWarn(unsupportedAttachment(m.activeAgent(), msg.Path))
+
 	case dialog.ActionFilePickerSelected:
-		cmds = append(cmds, tea.Sequence(
-			msg.Cmd(),
-			func() tea.Msg {
-				m.dialog.CloseDialog(dialog.FilePickerID)
-				return nil
-			},
-			func() tea.Msg {
-				fimage.ResetCache()
-				return nil
-			},
-		))
+		if msg.Path == "" {
+			return nil
+		}
+		m.dialog.CloseDialog(dialog.FilePickerID)
+		fimage.ResetCache()
+		return m.queueAttachment(attachmentLoad{path: msg.Path})
 
 	case dialog.ActionRunCustomCommand:
 		return m.handleRunCustomCommand(msg)
@@ -1866,10 +1867,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			}
 
 			switch {
-			case key.Matches(msg, m.keyMap.Editor.AddImage):
-				if !m.currentModelSupportsImages() {
-					break
-				}
+			case key.Matches(msg, m.keyMap.Editor.AddAttachment):
 				if cmd := m.openFilesDialog(); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
@@ -1892,17 +1890,27 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					break
 				}
 
-				// Otherwise, send the message
+				value = strings.TrimSpace(value)
+				quit := value == "exit" || value == "quit"
+				shell := m.bangMode && value != ""
+				if !quit && !shell {
+					if len(m.attachmentLoads) > 0 {
+						return util.ReportWarn("Wait for attachments to finish loading, then press Enter again.")
+					}
+					if err := m.validateRecordings(m.attachments.List()); err != nil {
+						return util.ReportError(err)
+					}
+				}
+
 				m.textarea.Reset()
 				// NOTE: The returned cmd was always dropped; only the layout update counts.
 				_ = m.handleTextareaHeightChange(prevHeight)
 
-				value = strings.TrimSpace(value)
-				if value == "exit" || value == "quit" {
+				if quit {
 					return m.openQuitDialog()
 				}
 
-				if m.bangMode && value != "" {
+				if shell {
 					m.bangMode = false
 					m.setEditorPrompt(m.permissionModeCached())
 					m.textarea.Placeholder = m.editorPlaceholder()
@@ -2212,6 +2220,7 @@ func (m *UI) newSession() tea.Cmd {
 	}
 
 	m.session = nil
+	m.attachmentLoads = nil
 	m.isCanceling = false
 	m.transcript = transcriptWindow{}
 	m.loadingTranscript = nil

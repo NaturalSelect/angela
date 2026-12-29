@@ -164,6 +164,9 @@ func (m *UI) insertFileCompletion(path string) tea.Cmd {
 		return nil
 	}
 	heightCmd := m.handleTextareaHeightChange(prevHeight)
+	if message.IsRecordingPath(path) {
+		return tea.Batch(heightCmd, m.queueAttachment(attachmentLoad{path: path}))
+	}
 
 	fileCmd := func() tea.Msg {
 		absPath, _ := filepath.Abs(path)
@@ -189,12 +192,11 @@ func (m *UI) insertFileCompletion(path string) tea.Cmd {
 			return nil
 		}
 
-		return message.Attachment{
-			FilePath: path,
-			FileName: filepath.Base(path),
-			MimeType: mimeOf(content),
-			Content:  content,
+		file, info := nonRecordingAttachment(path, content)
+		if !info.IsEmpty() {
+			return info
 		}
+		return file
 	}
 	return tea.Batch(heightCmd, fileCmd)
 }

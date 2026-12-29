@@ -1161,7 +1161,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 					Type:    "litellm",
 					Models: []ProviderModel{
 						{Model: catwalk.Model{ID: "existing-model", Name: "My Custom Name", ContextWindow: 200000}, UseResponses: new(true), Continuation: ContinuationHTTP, DataMasking: new(false)},
-						{Model: catwalk.Model{ID: "chat"}, UseResponses: new(false)},
+						{Model: catwalk.Model{ID: "chat"}, UseResponses: new(false), SupportsAudio: new(false), SupportsVideo: new(true)},
 					},
 					AutoDiscoverModels: &discoverTrue,
 				},
@@ -1187,6 +1187,8 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		assert.Equal(t, new(false), p.Models[0].DataMasking)
 		assert.Equal(t, ContinuationHTTP, p.Models[0].Continuation)
 		assert.Equal(t, new(false), p.Models[1].UseResponses)
+		assert.Equal(t, new(false), p.Models[1].SupportsAudio)
+		assert.Equal(t, new(true), p.Models[1].SupportsVideo)
 		require.Equal(t, int64(8192), p.Models[1].ContextWindow)
 		require.Equal(t, 2.0, p.Models[1].CostPer1MIn)
 
@@ -1194,6 +1196,8 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		require.Equal(t, "discovered-model", p.Models[2].ID)
 		require.Nil(t, p.Models[2].UseResponses)
 		require.Nil(t, p.Models[2].DataMasking)
+		require.Nil(t, p.Models[2].SupportsAudio)
+		require.Nil(t, p.Models[2].SupportsVideo)
 		require.Empty(t, p.Models[2].Continuation)
 	})
 

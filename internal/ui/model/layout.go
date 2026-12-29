@@ -28,6 +28,21 @@ func (m *UI) currentModelSupportsImages() bool {
 	return active != nil && active.CatwalkCfg.SupportsImages
 }
 
+func (m *UI) attachmentExtensions() []string {
+	active := m.activeAgent()
+	if active == nil {
+		return nil
+	}
+	var extensions []string
+	if !m.bangMode && m.control.applying == nil {
+		extensions = active.RecordingFormats.Extensions()
+	}
+	if active.CatwalkCfg.SupportsImages {
+		extensions = append(extensions, common.AllowedImageTypes...)
+	}
+	return extensions
+}
+
 // toggleCompactMode toggles compact mode between uiChat and uiChatCompact states.
 func (m *UI) toggleCompactMode() tea.Cmd {
 	m.forceCompactMode = !m.forceCompactMode

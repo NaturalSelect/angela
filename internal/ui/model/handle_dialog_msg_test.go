@@ -2139,12 +2139,8 @@ func TestHandleDialogMsg_ActionFilePickerSelected_EmptyPathIsHarmless(t *testing
 	m := newHandleDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
 	m.dialog = dialog.NewOverlay(idOnlyDialog{id: dialog.FilePickerID})
 
-	// tea.Sequence's returned cmd yields an unexported msg type that only
-	// tea.Program's runtime knows how to execute step by step; a unit
-	// test can only confirm handleDialogMsg builds the sequence (picker
-	// still open here) rather than that the deferred close step ran.
 	cmd := m.handleDialogMsg(dialog.ActionFilePickerSelected{Path: ""})
-	require.NotNil(t, cmd)
+	require.Nil(t, cmd)
 	require.True(t, m.dialog.ContainsDialog(dialog.FilePickerID))
 }
 

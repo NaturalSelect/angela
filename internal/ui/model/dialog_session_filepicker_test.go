@@ -537,7 +537,7 @@ func TestFilePickerDialog_SetImageCapabilitiesNilIsSafe(t *testing.T) {
 	m := newDialogUI(t, ws)
 	ws.EXPECT().WorkingDir().Return(t.TempDir())
 
-	fp, _ := dialog.NewFilePicker(m.com, m.com.Workspace)
+	fp, _ := dialog.NewFilePicker(m.com, m.com.Workspace, m.attachmentExtensions())
 	require.NotPanics(t, func() { fp.SetImageCapabilities(nil) })
 }
 
@@ -551,7 +551,7 @@ func TestFilePickerDialog_WorkingDirFallsBackToOSGetwdWhenWorkspaceEmpty(t *test
 	// the direct call below exercising the same wrapper method.
 	ws.EXPECT().WorkingDir().Return("").Times(2)
 
-	fp, _ := dialog.NewFilePicker(m.com, m.com.Workspace)
+	fp, _ := dialog.NewFilePicker(m.com, m.com.Workspace, m.attachmentExtensions())
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
 	require.Equal(t, cwd, fp.WorkingDir())
@@ -566,6 +566,6 @@ func TestFilePickerDialog_WorkingDirUsesWorkspaceDirWhenSet(t *testing.T) {
 	dir := t.TempDir()
 	ws.EXPECT().WorkingDir().Return(dir).Times(2)
 
-	fp, _ := dialog.NewFilePicker(m.com, m.com.Workspace)
+	fp, _ := dialog.NewFilePicker(m.com, m.com.Workspace, m.attachmentExtensions())
 	require.Equal(t, dir, fp.WorkingDir())
 }

@@ -62,6 +62,8 @@ const (
 	TodoInProgressIcon string = "→"
 
 	ImageIcon  string = "■"
+	AudioIcon  string = "♪"
+	VideoIcon  string = "▷"
 	TextIcon   string = "≡"
 	SkillIcon  string = "▲"
 	RemoveIcon string = "✕"

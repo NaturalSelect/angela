@@ -27,13 +27,17 @@ var runCmd = &cobra.Command{
 	Use:     "run [prompt...]",
 	Short:   "Run a single non-interactive prompt",
 	Long: `Run a single prompt in non-interactive mode and exit.
-The prompt can be provided as arguments or piped from stdin.`,
+Provide text as arguments or on stdin, or attach local recordings with --attach.
+Text is optional when attaching a recording.`,
 	Example: `
 # Run a simple prompt
 angela run "Guess my 5 favorite Pokémon"
 
 # Pipe input from stdin
 curl https://charm.land | angela run "Summarize this website"
+
+# Send recordings to a model that accepts both audio and video
+angela run --attach voice.wav --attach demo.mp4 "Compare the narration to the demo"
 
 # Read from a file
 angela run "What is this code doing?" <<< prrr.go
@@ -81,6 +85,7 @@ angela run --continue "Follow up on your last response"
 			sessionID, _  = cmd.Flags().GetString("session")
 			useLast, _    = cmd.Flags().GetBool("continue")
 			outputPath, _ = cmd.Flags().GetString("output")
+			paths, _      = cmd.Flags().GetStringArray("attach")
 		)
 
 		// Cancel on SIGINT or SIGTERM.
@@ -95,7 +100,7 @@ angela run --continue "Follow up on your last response"
 			return err
 		}
 
-		if prompt == "" && len(input) == 0 {
+		if prompt == "" && len(input) == 0 && len(paths) == 0 {
 			return fmt.Errorf("no prompt provided")
 		}
 
@@ -129,7 +134,8 @@ angela run --continue "Follow up on your last response"
 
 		event.AppInitialized()
 
-		if !ws.Config().IsConfigured() {
+		cfg := ws.Config()
+		if !cfg.IsConfigured() {
 			return fmt.Errorf("no providers configured - please run 'angela' to set up a provider interactively")
 		}
 
@@ -163,26 +169,32 @@ angela run --continue "Follow up on your last response"
 		if policy.Warning != "" && !slices.Contains(ws.StartupWarnings(), policy.Warning) {
 			fmt.Fprintln(cmd.ErrOrStderr(), "warning:", policy.Warning)
 		}
-		prompt, attachments := runPrompt(prompt, input, policy.Enabled)
+		recordings, err := message.ReadRecordings(ctx, paths, cfg.RecordingByteLimit())
+		if err != nil {
+			return fmt.Errorf("--attach: %w", err)
+		}
+		prompt, attachments := runPrompt(prompt, input, policy.Enabled, recordings...)
 		final, err := ws.App().RunNonInteractive(ctx, os.Stdout, prompt, largeModel, smallModel, newSpinner, sessionID, useLast, attachments...)
 		return saveRunResult(resultFile, final, err, cmd.ErrOrStderr())
 	},
 }
 
-func runPrompt(prompt string, input []byte, translate bool) (string, []message.Attachment) {
+func runPrompt(prompt string, input []byte, translate bool, recordings ...message.Attachment) (string, []message.Attachment) {
 	if len(input) == 0 {
-		return prompt, nil
+		return prompt, recordings
 	}
 	if !translate {
-		return string(input) + "\n\n" + prompt, nil
+		return string(input) + "\n\n" + prompt, recordings
 	}
 	if prompt == "" {
-		return string(input), nil
+		return string(input), recordings
 	}
-	return prompt, []message.Attachment{{FileName: "stdin", MimeType: "text/plain", Content: input}}
+	stdin := message.Attachment{FileName: "stdin", MimeType: "text/plain", Content: input}
+	return prompt, append([]message.Attachment{stdin}, recordings...)
 }
 
 func init() {
+	runCmd.Flags().StringArray("attach", nil, "Attach a local recording (.wav, .mp3, .m4a, .mp4, .webm); repeat for multiple files")
 	runCmd.Flags().BoolP("quiet", "q", false, "Hide spinner")
 	runCmd.Flags().BoolP("verbose", "v", false, "Show logs on stderr; combine with --debug for debug level")
 	runCmd.Flags().StringP("output", "o", "", "Replace this file with the final response when the run succeeds; stdout still streams the whole conversation")

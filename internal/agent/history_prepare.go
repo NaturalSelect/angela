@@ -173,7 +173,7 @@ func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages bool
 		if attachment.IsText() {
 			continue
 		}
-		if !supportsImages {
+		if !supportsImages && !attachment.IsRecording() {
 			continue
 		}
 		files = append(files, fantasy.FilePart{
@@ -186,13 +186,11 @@ func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages bool
 	return history, files
 }
 
-// filterFileParts removes fantasy.FilePart entries from a slice of message
-// parts. Used to strip image attachments from historical user messages when
-// the current model does not support them.
+// NOTE: Recording support is independent of image support and checked per request.
 func filterFileParts(parts []fantasy.MessagePart) []fantasy.MessagePart {
 	filtered := make([]fantasy.MessagePart, 0, len(parts))
 	for _, part := range parts {
-		if _, ok := fantasy.AsMessagePart[fantasy.FilePart](part); ok {
+		if file, ok := fantasy.AsMessagePart[fantasy.FilePart](part); ok && !message.IsRecordingMIME(file.MediaType) {
 			continue
 		}
 		filtered = append(filtered, part)

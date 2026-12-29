@@ -157,6 +157,27 @@ func TestSchemaIncludesAgents(t *testing.T) {
 	require.Contains(t, options.Properties, "agent_paths")
 }
 
+func TestSchemaRecordingOptions(t *testing.T) {
+	t.Parallel()
+
+	defs := new(jsonschema.Reflector).Reflect(&config.Config{}).Definitions
+	model := defs["ProviderModel"]
+	for _, key := range []string{"supports_audio", "supports_video"} {
+		field, ok := model.Properties.Get(key)
+		require.True(t, ok, key)
+		require.Equal(t, "boolean", field.Type)
+		require.NotContains(t, model.Required, key)
+		_, ok = defs["ProviderConfig"].Properties.Get(key)
+		require.False(t, ok, "%s belongs on individual models", key)
+	}
+	limit, ok := defs["Options"].Properties.Get("max_recording_bytes")
+	require.True(t, ok)
+	require.Equal(t, "integer", limit.Type)
+	require.Equal(t, json.Number("1"), limit.Minimum)
+	require.Equal(t, json.Number("12582912"), limit.Default)
+	require.NotContains(t, defs["Options"].Required, "max_recording_bytes")
+}
+
 func TestSchemaAgentModelSelection(t *testing.T) {
 	t.Parallel()
 

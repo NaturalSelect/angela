@@ -1159,6 +1159,26 @@ func TestValidateOptions_RejectsNegativeSubagentDepth(t *testing.T) {
 	require.NoError(t, cfg.ValidateOptions())
 }
 
+func TestRecordingByteLimit(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{}
+	require.Equal(t, int64(12<<20), cfg.RecordingByteLimit())
+	cfg.Options = &Options{}
+	require.Equal(t, int64(12<<20), cfg.RecordingByteLimit())
+	require.NoError(t, cfg.ValidateOptions())
+
+	cfg, err := loadFromBytes([][]byte{[]byte(`{"options":{"max_recording_bytes":1}}`)})
+	require.NoError(t, err)
+	require.NoError(t, cfg.ValidateOptions())
+	require.Equal(t, int64(1), cfg.RecordingByteLimit())
+
+	for _, n := range []int64{0, -1} {
+		cfg.Options.MaxRecordingBytes = &n
+		require.ErrorContains(t, cfg.ValidateOptions(), "options.max_recording_bytes must be positive")
+	}
+}
+
 func TestValidateOptions_RejectsNonPositiveCommitDiffRunes(t *testing.T) {
 	t.Parallel()
 

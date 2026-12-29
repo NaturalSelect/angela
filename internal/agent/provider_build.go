@@ -305,13 +305,14 @@ func (f modelFactory) buildModelFromSnapshot(ctx context.Context, active config.
 		languageModel = maskingLanguageModel{LanguageModel: languageModel, store: f.maskings}
 	}
 	resolved := Model{
-		dataMasking: in.DataMasking,
-		Model:       languageModel,
-		CatwalkCfg:  resolvedCatwalk,
-		ModelCfg:    modelCfg,
-		FlatRate:    providerCfg.FlatRate,
-		Think:       think,
-		Variants:    variantsApplied,
+		dataMasking:      in.DataMasking,
+		Model:            languageModel,
+		CatwalkCfg:       resolvedCatwalk,
+		RecordingFormats: RecordingFormatsFor(provider.Name(), providerCfg, resolvedCatwalk),
+		ModelCfg:         modelCfg,
+		FlatRate:         providerCfg.FlatRate,
+		Think:            think,
+		Variants:         variantsApplied,
 
 		PromptCacheTTL: promptCacheTTL,
 	}

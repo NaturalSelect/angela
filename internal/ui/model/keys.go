@@ -8,15 +8,15 @@ import (
 
 type KeyMap struct {
 	Editor struct {
-		SendMessage  key.Binding
-		OpenEditor   key.Binding
-		Newline      key.Binding
-		AddImage     key.Binding
-		PasteImage   key.Binding
-		MentionAgent key.Binding
-		MentionFile  key.Binding
-		MentionSkill key.Binding
-		Commands     key.Binding
+		SendMessage   key.Binding
+		OpenEditor    key.Binding
+		Newline       key.Binding
+		AddAttachment key.Binding
+		PasteImage    key.Binding
+		MentionAgent  key.Binding
+		MentionFile   key.Binding
+		MentionSkill  key.Binding
+		Commands      key.Binding
 
 		// Attachments key maps
 		AttachmentDeleteMode key.Binding
@@ -134,9 +134,9 @@ func DefaultKeyMap() KeyMap {
 		// to reflect that.
 		key.WithHelp("ctrl+j", "newline"),
 	)
-	km.Editor.AddImage = key.NewBinding(
+	km.Editor.AddAttachment = key.NewBinding(
 		key.WithKeys("ctrl+f"),
-		key.WithHelp("ctrl+f", "add image"),
+		key.WithHelp("ctrl+f", "add attachment"),
 	)
 	km.Editor.PasteImage = key.NewBinding(
 		key.WithKeys("ctrl+v", "super+v"),
@@ -181,10 +181,7 @@ func DefaultKeyMap() KeyMap {
 		key.WithKeys("ctrl+n"),
 		key.WithHelp("ctrl+n", "new session"),
 	)
-	km.Chat.AddAttachment = key.NewBinding(
-		key.WithKeys("ctrl+f"),
-		key.WithHelp("ctrl+f", "add attachment"),
-	)
+	km.Chat.AddAttachment = km.Editor.AddAttachment
 	km.Chat.Cancel = key.NewBinding(
 		key.WithKeys("esc", "alt+esc"),
 		key.WithHelp("esc", "cancel"),

@@ -53,7 +53,9 @@ migrated; see `reference/discovery.md` for cleanup and sign-in.
           "cost_per_1m_in_cached": 0.27,
           "cost_per_1m_out_cached": 0.07,
           "can_reason": false,
-          "supports_attachments": false
+          "supports_attachments": false,
+          "supports_audio": false,
+          "supports_video": false
         }
       ]
     }
@@ -80,7 +82,9 @@ migrated; see `reference/discovery.md` for cleanup and sign-in.
 | `cost_per_1m_in`, `cost_per_1m_out`               | number | Required; USD per 1M tokens                 |
 | `cost_per_1m_in_cached`, `cost_per_1m_out_cached` | number | Required                                    |
 | `can_reason`                                      | bool   | Required                                    |
-| `supports_attachments`                            | bool   | Required                                    |
+| `supports_attachments`                            | bool   | Required. Controls images only. |
+| `supports_audio`                                  | bool   | Optional. Enable or disable local recording input for this model. |
+| `supports_video`                                  | bool   | Optional. Enable or disable MP4 and WebM video for this model. |
 | `reasoning_levels`                                | array  | Effort levels the model accepts |
 | `reasoning_effort`                        | string | Default effort for this model. Only sent when `can_reason` is true and the value is in `reasoning_levels`; otherwise the first level is sent, and nothing is sent if `reasoning_levels` is empty |
 | `options`                                         | object | `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `provider_options` |
@@ -92,6 +96,16 @@ migrated; see `reference/discovery.md` for cleanup and sign-in.
 | `anthropic_beta`                                  | object | Layered over the provider's `anthropic_beta` for this model only |
 | `speed`                                           | string | Overrides the provider's processing tier for this model |
 | `variants`                                        | object | Named parameter presets, see below           |
+
+Both recording flags default on for known Gemini chat IDs on Google or
+Gemini on Vertex. Other models need explicit opt-in. Keep the full model
+entry when changing a flag: matching IDs replace catalog metadata.
+
+Google supports WAV, MP3, M4A, MP4 and WebM. OpenAI, OpenAI-compatible and
+Azure support WAV and MP3, plus M4A on Responses. OpenRouter and Vercel
+support WAV and MP3 only. No other adapter accepts recordings. A flag
+cannot enable an unsupported format, even for a Gemini alias. Check the
+backend and model before enabling a format. See `options.max_recording_bytes`.
 
 ## `speed`
 

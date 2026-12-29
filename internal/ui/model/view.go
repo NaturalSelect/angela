@@ -363,8 +363,11 @@ func (m *UI) FullHelp() [][]key.Binding {
 		k.Editor.MentionSkill,
 		k.Editor.OpenEditor,
 	}
+	if len(m.attachmentExtensions()) > 0 {
+		editor = append(editor, k.Editor.AddAttachment)
+	}
 	if m.currentModelSupportsImages() {
-		editor = append(editor, k.Editor.AddImage, k.Editor.PasteImage)
+		editor = append(editor, k.Editor.PasteImage)
 	}
 	if len(m.attachments.List()) > 0 {
 		editor = append(editor, k.Editor.AttachmentDeleteMode)

@@ -1,10 +1,84 @@
 package message
 
 import (
+	"context"
+	"math"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestReadRecording(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, header, mime string }{
+		{"Voice.WaV", "RIFF....WAVE", "audio/wav"},
+		{"intro.mp3", "ID3\x04", "audio/mpeg"},
+		{"frame.MP3", "\xff\xfb\x90\x64", "audio/mpeg"},
+		{"memo.m4a", "\x00\x00\x00\x14ftypM4A ", "audio/mp4"},
+		{"clip.mp4", "\x00\x00\x00\x14ftypisom", "video/mp4"},
+		{"clip.WebM", "\x1a\x45\xdf\xa3", "video/webm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), tc.name)
+			data := []byte(tc.header + "payload")
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+			require.True(t, IsRecordingPath(path))
+			file, err := ReadRecording(t.Context(), path, int64(len(data)))
+			require.NoError(t, err)
+			require.Equal(t, Attachment{FileName: tc.name, FilePath: path, Content: data, MimeType: tc.mime}, file)
+			require.True(t, file.IsRecording())
+			_, err = ReadRecording(t.Context(), path, int64(len(data)-1))
+			require.ErrorContains(t, err, "limit")
+			require.NoError(t, os.WriteFile(path, []byte("not media"), 0o600))
+			_, err = ReadRecording(t.Context(), path, 100)
+			require.ErrorContains(t, err, "header")
+		})
+	}
+}
+
+func TestRecordingBatch(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first.wav"), filepath.Join(dir, "second.mp3")
+	paths := []string{first, second}
+	require.NoError(t, os.WriteFile(first, []byte("RIFF....WAVE"), 0o600))
+	require.NoError(t, os.WriteFile(second, []byte("ID3a"), 0o600))
+	files, err := ReadRecordings(t.Context(), paths, math.MaxInt64)
+	require.NoError(t, err)
+	require.Equal(t, first, files[0].FilePath)
+	require.Equal(t, second, files[1].FilePath)
+	files = append(files, Attachment{MimeType: "image/jpeg", Content: []byte("img")}, Attachment{MimeType: "text/plain", Content: []byte("txt")})
+	left, err := RemainingRecordingBytes(16, files)
+	require.NoError(t, err)
+	require.Zero(t, left)
+	_, err = RemainingRecordingBytes(15, files)
+	require.ErrorContains(t, err, "second.mp3")
+	files, err = ReadRecordings(t.Context(), paths, 15)
+	require.ErrorContains(t, err, "second.mp3")
+	require.Nil(t, files)
+}
+
+func TestReadRecordingErrors(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "empty.wav")
+	_, err := ReadRecording(t.Context(), path, 12)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	_, err = ReadRecording(t.Context(), path, 12)
+	require.ErrorContains(t, err, "empty")
+	_, err = ReadRecording(t.Context(), path+".txt", 12)
+	require.ErrorContains(t, err, "unsupported")
+	require.NoError(t, os.Mkdir(path+".mp4", 0o700))
+	_, err = ReadRecording(t.Context(), path+".mp4", 12)
+	require.ErrorContains(t, err, "regular file")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = ReadRecording(ctx, path, 12)
+	require.ErrorIs(t, err, context.Canceled)
+}
 
 func TestAttachment_IsText(t *testing.T) {
 	t.Parallel()

@@ -3,13 +3,66 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"flag"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
-	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/agent"
 )
+
+func TestRunAttach(t *testing.T) {
+	// NOTE: Execute can exit the process on invalid attachments.
+	if os.Getenv("ANGELA_TEST_RUN_ATTACH") == "1" {
+		rootCmd.SetArgs(flag.Args())
+		Execute()
+		return
+	}
+	isolateSessionEnv(t)
+	t.Setenv("ANGELA_TEST_RUN_ATTACH", "1")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	workspace := t.TempDir()
+	writeModelsFixtureConfig(t, workspace)
+	options := `{"options":{"max_recording_bytes":24,"disable_default_providers":true}}`
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, ".angela.json"), []byte(options), 0o600))
+	for name, data := range map[string]string{
+		"first, clip.wav": "RIFF....WAVE",
+		"next clip.mp4":   "....ftypisom",
+		"large.wav":       "RIFF....WAVE!",
+		"bad.wav":         "not a WAV",
+		"other.txt":       "text",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(workspace, name), []byte(data), 0o600))
+	}
+
+	// NOTE: With no sessions, --continue stops before any model request.
+	for _, tc := range []struct {
+		name, second, wantErr string
+	}{
+		{"recordings only", "next clip.mp4", "no sessions found to continue"},
+		{"unsupported extension", "other.txt", "unsupported recording"},
+		{"invalid header", "bad.wav", "invalid audio/wav header"},
+		{"combined limit in flag order", "large.wav", `"large.wav" exceeds the recording limit`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile("answer", []byte("previous\n"), 0o600))
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunAttach$", "--",
+				"run", "--cwd", workspace, "--continue", "--output", "answer",
+				"--attach", "first, clip.wav", "--attach", tc.second)
+			out, err := cmd.CombinedOutput()
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, err, &exitErr, "%s", out)
+			require.Equal(t, 1, exitErr.ExitCode(), "%s", out)
+			require.Contains(t, string(out), tc.wantErr)
+			got, err := os.ReadFile("answer")
+			require.NoError(t, err)
+			require.Equal(t, "previous\n", string(got))
+		})
+	}
+}
 
 func openOutputFile(t *testing.T, path string) *os.File {
 	t.Helper()

@@ -23,6 +23,28 @@ func newTestRenderer() *Renderer {
 	)
 }
 
+func TestRecordingChips(t *testing.T) {
+	t.Parallel()
+
+	atts := []message.Attachment{
+		{FileName: "memo.m4a", MimeType: "audio/mp4"},
+		{FileName: "demo.mp4", MimeType: "video/mp4"},
+	}
+	r := newTestRenderer()
+	require.NotEqual(t, styles.AudioIcon, styles.VideoIcon)
+	for _, icon := range []string{styles.AudioIcon, styles.VideoIcon} {
+		require.Equal(t, 1, lipgloss.Width(icon))
+		require.Contains(t, r.Render(atts, false, false, 100), icon)
+		require.Contains(t, r.Render(atts, true, true, 100), icon)
+	}
+	chips := New(r, Keymap{})
+	chips.SetList(atts)
+	chips.Render(100)
+	require.True(t, chips.HandleClick(r.bounds[0].startX))
+	require.Len(t, chips.List(), 1)
+	require.Equal(t, "demo.mp4", chips.List()[0].FileName)
+}
+
 func TestRender_IncludesRemoveButton(t *testing.T) {
 	t.Parallel()
 

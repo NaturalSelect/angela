@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -233,10 +234,14 @@ func (r *Renderer) HitTestRemove(_ []message.Attachment, x int) int {
 }
 
 func (r *Renderer) icon(a message.Attachment) lipgloss.Style {
-	if a.IsImage() {
+	switch {
+	case a.IsImage():
 		return r.imageStyle
-	}
-	if a.IsMarkdown() {
+	case a.IsAudio():
+		return r.imageStyle.SetString(styles.AudioIcon)
+	case a.IsVideo():
+		return r.imageStyle.SetString(styles.VideoIcon)
+	case a.IsMarkdown():
 		return r.skillStyle
 	}
 	return r.textStyle

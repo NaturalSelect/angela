@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -318,6 +319,53 @@ func TestBedrockExplicitLocalKeyWinsOverAmbientToken(t *testing.T) {
 	t.Setenv("TEST_BEDROCK_KEY", "")
 	_, err = factory.buildModel(t.Context(), active, false)
 	require.ErrorContains(t, err, "Bedrock API key")
+}
+
+func TestGeminiRecordingRequest(t *testing.T) {
+	coord := newModelPrefTestCoordinator(t, nil)
+	const id = "gemini-2.5-flash"
+	coord.cfg.Config().Providers.Set("relay", config.ProviderConfig{
+		ID: "relay", Type: catwalk.TypeGoogle, BaseURL: "https://relay.invalid", APIKey: "test",
+		Models: []config.ProviderModel{{Model: catwalk.Model{ID: id}}},
+	})
+	var body []byte
+	stubProviderTransport(t, func(req *http.Request) *http.Response {
+		var err error
+		body, err = io.ReadAll(req.Body)
+		require.NoError(t, err)
+		return providerJSON(`{"usageMetadata":{},"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`)
+	})
+	active := config.ActiveAgent{Model: config.SelectedModel{Provider: "relay", Model: id}}
+	model, err := coord.models().buildModel(t.Context(), active, false)
+	require.NoError(t, err)
+	require.False(t, model.CatwalkCfg.SupportsImages)
+	require.ElementsMatch(t, []string{".mp3", ".wav", ".m4a", ".webm", ".mp4"}, model.RecordingFormats.Extensions())
+	prompt := fantasy.Prompt{fantasy.NewUserMessage("describe",
+		fantasy.FilePart{Filename: "a.m4a", MediaType: "audio/mp4", Data: []byte{0, 1, 2}},
+		fantasy.FilePart{Filename: "v.mp4", MediaType: "video/mp4", Data: []byte{3, 4, 255}},
+	)}
+	outgoing := coord.rootExecutor.(*sessionAgent).finalizeStepMessages(prompt, model, "")
+	_, err = model.Model.Generate(t.Context(), fantasy.Call{Prompt: outgoing})
+	require.NoError(t, err)
+	var req struct {
+		Contents []struct {
+			Parts []struct {
+				InlineData struct {
+					MIMEType string
+					Data     []byte
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(body, &req))
+	require.Len(t, req.Contents, 1)
+	parts := req.Contents[0].Parts
+	require.Len(t, parts, 3)
+	require.Equal(t, "audio/m4a", parts[1].InlineData.MIMEType)
+	require.Equal(t, []byte{0, 1, 2}, parts[1].InlineData.Data)
+	require.Equal(t, "video/mp4", parts[2].InlineData.MIMEType)
+	require.Equal(t, []byte{3, 4, 255}, parts[2].InlineData.Data)
+	require.Equal(t, "audio/mp4", prompt[0].Content[1].(fantasy.FilePart).MediaType)
 }
 
 func TestGeminiRejectsAnthropicDelegation(t *testing.T) {

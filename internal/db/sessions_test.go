@@ -4,8 +4,46 @@ import (
 	"database/sql"
 	"testing"
 
+	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 )
+
+func TestUpgradeExistingSessionTitles(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	require.NoError(t, initGoose())
+	conn, err := openDB(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+	conn.SetMaxOpenConns(1)
+	require.NoError(t, goose.UpToContext(ctx, conn, "migrations", 20261228000000))
+	_, err = conn.ExecContext(ctx, `INSERT INTO sessions (id, parent_session_id, title, created_at, updated_at)
+		VALUES ('root', NULL, 'Root title', 1, 1), ('child', 'root', 'Child title', 2, 2)`)
+	require.NoError(t, err)
+	require.NoError(t, goose.UpContext(ctx, conn, "migrations"))
+	q := New(conn)
+	for id, title := range map[string]string{"root": "Root title", "child": "Child title"} {
+		s, err := q.GetSessionByID(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, title, s.Title)
+		require.Empty(t, s.TitleTranslation)
+		require.Empty(t, s.TitleWorkingLanguage)
+		rows, err := q.RenameProvisionalSession(ctx, RenameProvisionalSessionParams{ID: id, InitialTitle: title, Title: "Generated"})
+		require.NoError(t, err)
+		require.EqualValues(t, 1, rows)
+		rows, err = q.RenameSession(ctx, RenameSessionParams{ID: id, Title: "Login", TitleTranslation: "登录", TitleWorkingLanguage: "English"})
+		require.NoError(t, err)
+		require.EqualValues(t, 1, rows)
+		rows, err = q.RenameProvisionalSession(ctx, RenameProvisionalSessionParams{ID: id, InitialTitle: "Login", Title: "Stale"})
+		require.NoError(t, err)
+		require.Zero(t, rows)
+		s, err = q.GetSessionByID(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, "Login", s.Title)
+		require.Equal(t, "登录", s.TitleTranslation)
+		require.Equal(t, "English", s.TitleWorkingLanguage)
+	}
+}
 
 func TestCreateSession(t *testing.T) {
 	t.Parallel()

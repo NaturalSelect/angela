@@ -19,6 +19,12 @@ import { sessionTitles, type Press, type Send, type View } from './protocol'
 const maxPaste = 5 * 1024 * 1024
 const sentinel = '\u200b'
 
+function takeText(field: HTMLTextAreaElement) {
+  const text = field.value.replace(sentinel, '')
+  field.value = sentinel
+  return text
+}
+
 function readPNG(reader: FileReader, file: File) {
   return new Promise<string>((resolve, reject) => {
     reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '')
@@ -80,6 +86,8 @@ export function Composer({
   const picker = useRef<HTMLInputElement>(null)
   const caret = useRef<HTMLSpanElement>(null)
   const composing = useRef(false)
+  const compositionEnd = useRef<{ text: string } | 'discarded' | null>(null)
+  const printableKey = useRef<ReturnType<typeof keyboardInput>>(null)
   const images = useRef<{ reader: FileReader; files: File[] } | null>(null)
   const latestSend = useRef(send)
   const [reading, setReading] = useState(false)
@@ -106,7 +114,9 @@ export function Composer({
   const question = target?.id === 'question' ? target.title : undefined
   useLayoutEffect(() => {
     // NOTE: Keep the mobile keyboard open but discard commits for the previous input.
+    if (composing.current || compositionEnd.current) compositionEnd.current = 'discarded'
     composing.current = false
+    printableKey.current = null
     setComposition('')
     field.current!.value = sentinel
     setError('')
@@ -129,13 +139,21 @@ export function Composer({
   }, [panel.id, screen.focus])
   useLayoutEffect(() => {
     caret.current?.scrollIntoView({ block: 'nearest' })
-  }, [text, cursor])
+  }, [text, cursor, composition])
   useLayoutEffect(() => {
     if (matchMedia('(pointer: fine)').matches) field.current?.focus({ preventScroll: true })
   }, [])
+  function finishComposition() {
+    if (!composing.current) return
+    // NOTE: Workspace keeps buttons from taking focus. Let the keyboard commit before the click.
+    const el = field.current!
+    el.blur()
+    el.focus({ preventScroll: true })
+  }
   const pressEnter = useCallback(
     (shift = false) => {
-      if (!images.current) press('enter', shift ? { shift: true } : undefined)
+      if (images.current || composing.current) return
+      press('enter', shift ? { shift: true } : undefined)
     },
     [press],
   )
@@ -153,6 +171,7 @@ export function Composer({
   }, [pressEnter])
 
   function onKey(e: KeyboardEvent) {
+    printableKey.current = null
     if (composing.current) return
     if (e.key === 'F6') {
       field.current?.blur()
@@ -160,6 +179,11 @@ export function Composer({
     }
     const input = keyboardInput(e)
     if (!input) return
+    // NOTE: The keyboard may replace this character or start composing after keydown.
+    if (input.kind === 'key' && input.payload.text) {
+      printableKey.current = input
+      return
+    }
     e.preventDefault()
     if (images.current && (e.key === 'Enter' || e.code === 'NumpadEnter')) return
     send(input)
@@ -278,35 +302,46 @@ export function Composer({
             autoComplete="off"
             spellCheck={false}
             enterKeyHint={editor ? (shell ? 'go' : 'send') : 'enter'}
-            onClick={(e) => e.currentTarget.setSelectionRange(1, 1)}
+            onClick={(e) => {
+              if (!composing.current) e.currentTarget.setSelectionRange(1, 1)
+            }}
             onKeyDown={onKey}
             onKeyUp={onKey}
             onCompositionStart={() => {
+              printableKey.current = null
+              compositionEnd.current = null
               composing.current = true
             }}
             onCompositionUpdate={(e) => {
               if (composing.current) setComposition(e.data)
             }}
             onCompositionEnd={(e) => {
-              e.currentTarget.value = sentinel
+              const value = takeText(e.currentTarget)
               if (!composing.current) return
+              const text = e.data || value
               composing.current = false
+              compositionEnd.current = { text }
               setComposition('')
-              inputText(e.data, 'composition')
+              inputText(text, 'composition')
             }}
             onInput={(e) => {
               const event = e.nativeEvent as InputEvent
               if (event.isComposing || composing.current) return
-              if (event.inputType === 'deleteContentBackward') press('backspace')
-              else if (
-                event.inputType !== 'insertFromComposition' &&
-                event.inputType !== 'insertCompositionText'
-              )
-                inputText(
-                  e.currentTarget.value.replace(sentinel, ''),
-                  event.inputType === 'insertFromPaste' ? 'paste' : 'input',
-                )
-              e.currentTarget.value = sentinel
+              const key = printableKey.current
+              printableKey.current = null
+              const value = takeText(e.currentTarget)
+              const end = compositionEnd.current
+              compositionEnd.current = null
+              if (event.inputType === 'deleteContentBackward') return press('backspace')
+              if (event.inputType === 'insertCompositionText') return
+              // NOTE: A keyboard may report the commit here, at compositionend, or both.
+              if (event.inputType === 'insertFromComposition') {
+                if (end !== 'discarded' && end?.text !== value) inputText(value, 'composition')
+                return
+              }
+              if (event.inputType === 'insertFromPaste') return inputText(value, 'paste')
+              if (key?.kind === 'key' && key.payload.text === value) return send(key)
+              inputText(value, 'input')
             }}
             onPaste={(e) => {
               e.preventDefault()
@@ -320,6 +355,7 @@ export function Composer({
           aria-label={submit}
           title={submit}
           disabled={disabled || reading || deleting}
+          onMouseDown={finishComposition}
           onClick={() => pressEnter()}
         >
           {sending ? (
@@ -486,7 +522,7 @@ export function Composer({
                 </button>
               ))}
             {keys && (
-              <button disabled={reading} onClick={() => pressEnter(true)}>
+              <button disabled={reading} onMouseDown={finishComposition} onClick={() => pressEnter(true)}>
                 New line
               </button>
             )}

@@ -867,6 +867,7 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     })
     await test.step('ignore an old composition after changing sessions and accept a new one', async () => {
       await expect(page.locator('.draft')).toHaveText('local draft')
+      await field.evaluate(commitComposition, '你')
       await field.evaluate((el) => {
         el.dispatchEvent(new CompositionEvent('compositionend', { data: '你', bubbles: true }))
         el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
@@ -1017,6 +1018,80 @@ async function pair(page: Page, qr: Buffer, next: () => Promise<unknown>) {
   await page.getByRole('button', { name: 'Connect', exact: true }).click()
   expect(await next()).toBe('attached')
 }
+
+function commitComposition(el: HTMLTextAreaElement, data: string) {
+  el.value += data
+  const event = new InputEvent('input', { data, bubbles: true })
+  // NOTE: Chromium's constructor drops WebKit's final composition input type.
+  Object.defineProperty(event, 'inputType', { value: 'insertFromComposition' })
+  el.dispatchEvent(event)
+}
+
+test.describe('mobile keyboard', () => {
+  test.use({ isMobile: true, hasTouch: true, viewport: { width: 360, height: 720 } })
+
+  test('tapping Send commits the last word before Enter', async ({ page, context }) => {
+    await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+    await openClient(page)
+    const { next, publish, stop } = startHost()
+    try {
+      await pair(page, Buffer.from(await next(), 'base64'), next)
+      publish('snapshot', snapshot)
+      const field = page.getByLabel('Terminal input')
+      await field.tap()
+      const ime = await context.newCDPSession(page)
+      const compose = (text: string) =>
+        ime.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+      await compose('cancel')
+      await compose('')
+      await compose('nihao')
+      await page.keyboard.insertText('你好')
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'extended', text: '你好' } })
+      publish('key', { editor: { ...snapshot.editor, draft: '你好', column: 2 } })
+      await compose('안')
+      await compose('안녕')
+      await expect(page.locator('.draft')).toHaveText('你好안녕')
+      await page.getByRole('button', { name: 'Send', exact: true }).tap()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'extended', text: '안녕' } })
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter' } })
+      await expect(page.locator('.composing')).toBeEmpty()
+      await expect(field).toBeFocused()
+    } finally {
+      stop()
+    }
+  })
+
+  test('the field can supply the final text without compositionend data', async ({ page }) => {
+    await openClient(page)
+    await page.getByText('Skip pairing · Preview').tap()
+    const field = page.getByLabel('Terminal input')
+    await field.tap()
+    await field.dispatchEvent('compositionstart')
+    await field.evaluate(commitComposition, '日本語')
+    await field.dispatchEvent('compositionend')
+    await field.evaluate(commitComposition, 'العربية')
+    await field.dispatchEvent('compositionstart')
+    await field.evaluate((el) => {
+      el.dispatchEvent(new CompositionEvent('compositionend', { data: '文', bubbles: true }))
+    })
+    await field.evaluate(commitComposition, '文')
+    await expect(page.locator('.draft')).toHaveText('日本語العربية文')
+  })
+
+  test('the keyboard can replace a printable key or start composition instead', async ({ page, context }) => {
+    await openClient(page)
+    await page.getByText('Skip pairing · Preview').tap()
+    await page.getByLabel('Terminal input').tap()
+    const ime = await context.newCDPSession(page)
+    await ime.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'e', code: 'KeyE', text: 'é' })
+    await ime.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'e', code: 'KeyE' })
+    await ime.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'k', code: 'KeyK' })
+    await ime.send('Input.imeSetComposition', { text: 'か', selectionStart: 1, selectionEnd: 1 })
+    await ime.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'k', code: 'KeyK' })
+    await page.keyboard.insertText('かな')
+    await expect(page.locator('.draft')).toHaveText('éかな')
+  })
+})
 
 test('composer shortcuts target the active host panel and session actions require confirmation', async ({ page, context }) => {
   await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })

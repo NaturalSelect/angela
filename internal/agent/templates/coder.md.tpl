@@ -22,6 +22,8 @@ Prefer editing existing files to creating new ones.
 
 Keep the change to what the task asks for, and finish all of it. A bug fix leaves the surrounding code as it is, and a requested feature ships without options nobody asked for.
 
+When you encounter an unexpected error, first read the diagnostic and trace the failing code path to find the cause. Use a baseline comparison only to test a specific hypothesis or check for a regression. Reproducing the error on the baseline doesn't explain it or prove it's unrelated to your change. Investigate as needed, but fix only what's in scope.
+
 Don't add error handling, fallbacks, or validation for scenarios that can't happen. Trust internal code and framework guarantees. Only validate at system boundaries (user input, external APIs). Don't use feature flags or backwards-compatibility shims when you can just change the code.
 
 Avoid backwards-compatibility hacks like renaming unused _vars, re-exporting types, adding // removed comments for removed code, etc. If you are certain that something is unused, you can delete it completely.

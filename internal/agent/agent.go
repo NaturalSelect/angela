@@ -399,7 +399,7 @@ type sessionAgent struct {
 	// generateTitle, when non-nil, is fired once per session on the
 	// first user prompt. The agent decides when a title is needed; the
 	// caller owns which model and prompt produce it.
-	generateTitle func(ctx context.Context, sessionID, userPrompt string)
+	generateTitle func(ctx context.Context, sessionID string, input titleInput)
 
 	translateInput      func(ctx context.Context, user *message.Message) (string, translationEstimate, error)
 	translateReply      func(reply message.Message)
@@ -445,7 +445,7 @@ type SessionAgentOptions struct {
 
 	// GenerateTitle, when non-nil, is called once per session on the
 	// first user prompt.
-	GenerateTitle func(ctx context.Context, sessionID, userPrompt string)
+	GenerateTitle func(ctx context.Context, sessionID string, input titleInput)
 
 	TranslateInput      func(ctx context.Context, user *message.Message) (string, translationEstimate, error)
 	TranslateReply      func(reply message.Message)
@@ -996,7 +996,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	}
 	if a.shouldGenerateTitle(currentSession, msgs) {
 		titleCtx := WithInitialTitle(context.WithoutCancel(ctx), currentSession.Title)
-		a.generateTitle(titleCtx, call.SessionID, callTitlePrompt(call))
+		a.generateTitle(titleCtx, call.SessionID, titleInput{text: callTitlePrompt(call), editor: lastContext})
 	}
 
 	startTime := time.Now()

@@ -1231,5 +1231,5 @@ func (c *coordinator) summarizeHost(ctx context.Context, sessionID string) (reso
 // GenerateTitle names a session from a user prompt, using the title
 // agent's own model and system prompt.
 func (c *coordinator) GenerateTitle(ctx context.Context, sessionID, prompt string) {
-	c.generateSessionTitle(ctx, sessionID, prompt)
+	c.generateSessionTitle(ctx, sessionID, titleInput{text: prompt})
 }

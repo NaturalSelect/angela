@@ -38,7 +38,7 @@ var describePromptTmpl []byte
 //go:embed templates/translate.md.tpl
 var translatePromptTmpl []byte
 
-//go:embed templates/title.md
+//go:embed templates/title.md.tpl
 var titlePromptTmpl []byte
 
 //go:embed templates/summary.md
@@ -84,7 +84,7 @@ var builtinPromptTemplateFile = map[string]string{
 	config.AgentExplore:       "explore.md.tpl",
 	config.AgentGeneral:       "general.md.tpl",
 	config.AgentPlan:          "plan.md.tpl",
-	config.AgentTitle:         "title.md",
+	config.AgentTitle:         "title.md.tpl",
 	config.AgentCompact:       "summary.md",
 	config.AgentWebFetch:      "web_fetch_prompt.md.tpl",
 	config.AgentGenerateAgent: "generate_agent.md.tpl",

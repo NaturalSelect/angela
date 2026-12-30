@@ -7,6 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -389,6 +392,50 @@ func TestTitleRequestPrompt(t *testing.T) {
 		titleRequestPrompt("fix the login form", "  name the CSS bug \n"))
 }
 
+func TestTitleRequestIncludesGitConflict(t *testing.T) {
+	t.Parallel()
+
+	coord := newModelPrefTestCoordinator(t, nil)
+	dir := coord.cfg.WorkingDir()
+	git := func(args ...string) error {
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull,
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com")
+		return cmd.Run()
+	}
+	commit := func(text, subject string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "checkout.go"), []byte(text), 0o644))
+		require.NoError(t, git("add", "checkout.go"))
+		require.NoError(t, git("commit", "-m", subject))
+	}
+	require.NoError(t, git("init", "-b", "main"))
+	commit("original", "Initial checkout")
+	require.NoError(t, git("branch", "discounts"))
+	commit("main change", "Update checkout")
+	require.NoError(t, git("switch", "discounts"))
+	commit("branch change", "Apply coupons")
+	require.Error(t, git("merge", "main"))
+
+	var body []byte
+	server := commitCompletionServer(t, "Checkout conflicts", &body)
+	defer server.Close()
+	setMockProviderBaseURL(t, coord, server.URL)
+	sess, err := coord.sessions.Create(t.Context(), NewSessionTitle)
+	require.NoError(t, err)
+	coord.generateSessionTitle(t.Context(), sess.ID, "Please resolve these conflicts")
+
+	request := string(body)
+	require.Contains(t, request, "Please resolve these conflicts")
+	require.Contains(t, request, "<git_status>")
+	require.Contains(t, request, "Current branch: discounts")
+	require.Contains(t, request, "UU checkout.go")
+	require.Contains(t, request, "Apply coupons")
+	require.NotContains(t, request, "branch change")
+}
+
 // TestRegenerateTitleSendsTheGuidance covers the point of the optional
 // prompt: what the user typed reaches the title agent next to the opening
 // prompt, so the title can be steered.
@@ -413,6 +460,7 @@ func TestRegenerateTitleSendsTheGuidance(t *testing.T) {
 	require.Equal(t, "Login CSS bug", after.Title)
 	require.Contains(t, string(body), "the login form rejects valid passwords")
 	require.Contains(t, string(body), "Title guidance from the user: name the CSS bug")
+	require.NotContains(t, string(body), "<git_status>")
 }
 
 // writeTitleCompletion answers a chat-completions request with a streamed

@@ -14,7 +14,7 @@ Follow the structure of the surrounding code, and apply this section only to cod
 # Code style and comments
 Write code that reads like the surrounding code: match its comment density, naming, and idiom. Check that a library is already used in this codebase before reaching for it, and follow the conventions of the files you are editing.
 
-Follow the naming conventions of the target language, domain, and surrounding code. Name identifiers by their semantic role: imperative verb phrases for actions (`acquireLock`), present-tense predicates for conditions (`isLocked`, `sessionExists`), and descriptive noun phrases for types and values (`TaskScheduler`, `retryCount`). Distinguish checking, attempting, and performing an operation (`canAcquireLock`, `tryAcquireLock`, `acquireLock`). Prefer established terminology, avoid awkward word combinations and redundant qualifiers, and make intent clear at the point of use.
+{{template "code_style" .}}
 
 Default to writing no comments. Only add one when the WHY is non-obvious: a hidden constraint, a subtle invariant, a workaround for a specific bug, behavior that would surprise a reader. If removing the comment wouldn't confuse a future reader, don't write it.
 

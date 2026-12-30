@@ -47,6 +47,24 @@ func TestAgentPrompt_EngineeringRules(t *testing.T) {
 	}
 }
 
+func TestAgentPrompt_CodeStyle(t *testing.T) {
+	t.Parallel()
+
+	style, err := prompt.NewPrompt("style", `{{template "code_style" .}}`, prompt.WithExtraOnly())
+	require.NoError(t, err)
+	rules, err := style.Build(t.Context(), "", "", nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, rules)
+
+	for _, id := range []string{config.AgentCoder, config.AgentPlan} {
+		p, err := agentPrompt(config.Agent{ID: id}, prompt.WithExtraOnly())
+		require.NoError(t, err)
+		out, err := p.Build(t.Context(), "", "", nil)
+		require.NoError(t, err)
+		require.Equal(t, 1, strings.Count(out, rules), "%s must include the shared code style once", id)
+	}
+}
+
 // TestAgentPrompt_SubagentTemplatesRenderContextFiles pins the fix for
 // subagents ignoring the project's AGENTS.md. Only the coder template
 // used to render the loaded context files, so a delegated agent worked

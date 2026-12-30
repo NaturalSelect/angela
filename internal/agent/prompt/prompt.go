@@ -117,6 +117,9 @@ func WithExtraOnly() Option {
 //go:embed templates/*.md.tpl
 var sharedTemplates embed.FS
 
+//go:embed templates/coder/*.md.tpl
+var coderTemplates embed.FS
+
 func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
 	p := &Prompt{
 		name: name,
@@ -128,6 +131,11 @@ func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
 	t, err := template.New(name).ParseFS(sharedTemplates, "templates/*.md.tpl")
 	if err != nil {
 		return nil, fmt.Errorf("parsing shared templates: %w", err)
+	}
+	if name == config.AgentCoder {
+		if _, err := t.ParseFS(coderTemplates, "templates/coder/*.md.tpl"); err != nil {
+			return nil, fmt.Errorf("parsing coder templates: %w", err)
+		}
 	}
 	t, err = t.Parse(promptTemplate)
 	if err != nil {

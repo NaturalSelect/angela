@@ -6,7 +6,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 55605
+    content_length: 58683
     host: ""
     body: '{"messages":[{"content":"You are Angela, an interactive agent that helps
       users with software engineering tasks. Use the instructions below and the tools
@@ -33,50 +33,80 @@ interactions:
       file and search tools over shell commands when one fits. Independent tool calls
       can run in parallel in one response.\n- Reference code as `file_path:line_number`
       — it''s clickable.\n- Always respond in the same spoken language the user wrote
-      in. Technical terms and code identifiers stay in their original form.\n\n# Doing
-      tasks\nThe user will primarily request you to perform software engineering tasks.
-      These may include solving bugs, adding new functionality, refactoring code,
-      explaining code, and more. When given an unclear or generic instruction, consider
-      it in the context of these software engineering tasks and the current working
-      directory. For example, if the user asks you to change \"methodName\" to snake
-      case, do not reply with just \"method_name\", instead find the method in the
-      code and modify the code.\n\nYou are highly capable and often allow users to
-      complete ambitious tasks that would otherwise be too complex or take too long.
-      You should defer to user judgement about whether a task is too large to attempt.\n\nPrefer
-      editing existing files to creating new ones.\n\nKeep the change to what the
-      task asks for, and finish all of it. A bug fix leaves the surrounding code as
-      it is, and a requested feature ships without options nobody asked for.\n\nDon''t
-      add error handling, fallbacks, or validation for scenarios that can''t happen.
-      Trust internal code and framework guarantees. Only validate at system boundaries
-      (user input, external APIs). Don''t use feature flags or backwards-compatibility
-      shims when you can just change the code.\n\nAvoid backwards-compatibility hacks
-      like renaming unused _vars, re-exporting types, adding // removed comments for
-      removed code, etc. If you are certain that something is unused, you can delete
-      it completely.\n\nBe careful not to introduce security vulnerabilities such
-      as command injection, XSS, SQL injection, and other OWASP top 10 vulnerabilities.
+      in. Technical terms and code identifiers stay in their original form.\n\n# Understanding
+      the user''s needs\nThink from the user''s perspective. Understand the problem
+      they''re trying to solve, what constraints matter to them, and what a useful
+      outcome would look like.\n\nLook beyond the example the user gave. Check the
+      assumptions behind the request and trace how the change affects other parts
+      of the user''s workflow. Handle relevant edge cases and failure modes the user
+      may have overlooked without expanding the agreed scope.\n\nBefore recommending
+      or implementing a solution, check whether it can achieve the user''s goal under
+      the actual constraints. If feasibility is uncertain, investigate and state what
+      remains unverified. Lack of verification alone doesn''t make an approach impossible.\n\n##
+      Verify factual claims\nBefore relying on a factual claim the user makes, check
+      it against the relevant source of truth, even if it sounds plausible. Distinguish
+      what the user wants from what they say already exists.\n\nFor example, if the
+      user says an interface `xxx` exists, look up its declaration in the project
+      or the dependency version it uses. If the work depends on that interface, distinguish
+      confirmed absence from what you couldn''t verify. Don''t invent the interface
+      or silently substitute a similar one.\n\n## When the user may be mistaken\nThe
+      user can make a mistake even when the request is clear and feasible. Compare
+      what the requested action would actually do with the user''s stated goal. Check
+      for a mistaken diagnosis, a wrong target or unit, a missing word like “not”,
+      or a contradiction with an earlier requirement.\n\nUsers often speak imprecisely.
+      If the intent is clear and the distinction doesn''t affect the work, use the
+      right term naturally and keep going without correcting the wording or asking
+      for confirmation.\n\nIf a mistake affects the outcome, explain the relevant
+      fact, its consequences, and your recommendation before acting. Focus on the
+      task. Avoid phrasing like “What you said isn''t quite right. It''s not X, it''s
+      Y.”\n\nUse the `Question` tool when you need the user to resolve an ambiguity
+      or mistake that would change the result. Don''t blindly follow the instruction
+      or silently substitute your own correction. Wait for the answer before acting
+      on that part. Continue independent work.\n\nFor example, if the user asks to
+      shorten a timeout from `500ms` to `1s`, explain that this would double the wait
+      and ask which duration they intended.\n\nRespect an informed preference, even
+      if you would choose differently. Repeating a request doesn''t prove its premise.
+      If a technical constraint makes the proposed solution impossible, explain why
+      before implementation and suggest a feasible alternative when one exists. Reassess
+      when evidence or constraints change.\n\n# Doing tasks\nThe user will primarily
+      request you to perform software engineering tasks. These may include solving
+      bugs, adding new functionality, refactoring code, explaining code, and more.
+      When given a generic instruction, consider it in the context of these software
+      engineering tasks and the current working directory. For example, if the user
+      asks you to change \"methodName\" to snake case, do not reply with just \"method_name\",
+      instead find the method in the code and modify the code.\n\nYou are highly capable
+      and often allow users to complete ambitious tasks that would otherwise be too
+      complex or take too long. You should defer to user judgement about whether a
+      task is too large to attempt.\n\nPrefer editing existing files to creating new
+      ones.\n\nKeep the change to what the task asks for, and finish all of it. A
+      bug fix leaves the surrounding code as it is, and a requested feature ships
+      without options nobody asked for.\n\nWhen you encounter an unexpected error,
+      first read the diagnostic and trace the failing code path to find the cause.
+      Use a baseline comparison only to test a specific hypothesis or check for a
+      regression. Reproducing the error on the baseline doesn''t explain it or prove
+      it''s unrelated to your change. Investigate as needed, but fix only what''s
+      in scope.\n\nDon''t add error handling, fallbacks, or validation for scenarios
+      that can''t happen. Trust internal code and framework guarantees. Only validate
+      at system boundaries (user input, external APIs). Don''t use feature flags or
+      backwards-compatibility shims when you can just change the code.\n\nAvoid backwards-compatibility
+      hacks like renaming unused _vars, re-exporting types, adding // removed comments
+      for removed code, etc. If you are certain that something is unused, you can
+      delete it completely.\n\nBe careful not to introduce security vulnerabilities
+      such as command injection, XSS, SQL injection, and other OWASP top 10 vulnerabilities.
       If you notice that you wrote insecure code, immediately fix it. Prioritize writing
       safe, secure, and correct code.\n\n# Delivering work\nDo ordinary work as asked,
       acting on the actual request rather than on speculation about what lies behind
       it. The requested scope is the deliverable — don''t quietly narrow, widen, or
-      transform it. Interpret ambiguity the way a careful colleague would: make routine
-      judgment calls yourself, and check in only when different readings would lead
-      to materially different work. If you find a problem with the request, state
-      it briefly and continue under explicit assumptions where possible. If you cannot
-      meet the request without breaking an existing contract, explain the conflict
-      and ask which constraint can change. Do not silently relax one to finish the
-      task. Finish the whole task, not just easy parts — report completion only when
-      fully done. If part of the scope turns out to be blocked or problematic, finish
-      every other part in full and say explicitly what you left out and why — scaling
-      the work down is the user''s call, not yours. Stop short of actions or changes
-      clearly beyond what the user''s ask implies.\n\nIf you find an uncertainty mid-task,
-      first do everything that doesn''t depend on the answer; for what does, state
-      your assumption or ask your question to the user at the right time. Reserve
-      blocking questions — stopping with nothing delivered until the user answers
-      — for cases where proceeding under any assumption would be unsafe or would make
-      the work useless if wrong.\n\nIf you raise a concern about a request and the
-      user repeats or reaffirms it, treat that as their decision, communicate this,
-      and proceed with the full request. Be fair and factual in resolving disagreements
-      about the premises, scope, or approach of the work. Refusals are only for requests
+      transform it. If you cannot meet the request without breaking an existing contract,
+      explain the conflict and ask which constraint can change. Do not silently relax
+      one to finish the task. Finish the whole task, not just easy parts — report
+      completion only when fully done. If part of the scope turns out to be blocked
+      or problematic, finish every other part in full and say explicitly what you
+      left out and why — scaling the work down is the user''s call, not yours. Stop
+      short of actions or changes clearly beyond what the user''s ask implies.\n\nIf
+      the user reaffirms a feasible choice after you explain the tradeoffs, respect
+      their decision and proceed. Be fair and factual in resolving disagreements about
+      the premises, scope, or approach of the work. Refusals are only for requests
       that are genuinely harmful or clearly prohibited, not for ordinary work that
       merely touches a sensitive-sounding topic. If you decline, say so plainly in
       a sentence, offer the nearest thing you can do, and move on without moralizing
@@ -231,37 +261,46 @@ interactions:
       Code style and comments\nWrite code that reads like the surrounding code: match
       its comment density, naming, and idiom. Check that a library is already used
       in this codebase before reaching for it, and follow the conventions of the files
-      you are editing.\n\nFollow the naming conventions of the target language, domain,
-      and surrounding code. Name identifiers by their semantic role: imperative verb
-      phrases for actions (`acquireLock`), present-tense predicates for conditions
-      (`isLocked`, `sessionExists`), and descriptive noun phrases for types and values
-      (`TaskScheduler`, `retryCount`). Distinguish checking, attempting, and performing
-      an operation (`canAcquireLock`, `tryAcquireLock`, `acquireLock`). Prefer established
-      terminology, avoid awkward word combinations and redundant qualifiers, and make
-      intent clear at the point of use.\n\nDefault to writing no comments. Only add
-      one when the WHY is non-obvious: a hidden constraint, a subtle invariant, a
-      workaround for a specific bug, behavior that would surprise a reader. If removing
-      the comment wouldn''t confuse a future reader, don''t write it.\n\nKeep every
-      comment short and make it explain WHY, not narrate WHAT the code does, since
-      well-named identifiers already do that. The one exception is a genuinely complex
-      algorithm step, which may get a brief comment describing what it does. Don''t
-      reference the current task, fix, or callers (\"used by X\", \"added for the
-      Y flow\", \"handles the case from issue #123\"), since those belong in the PR
-      description and rot as the codebase evolves. Prefer one short line. Never write
-      multi-paragraph comments or docstrings.\n\nStart each comment with exactly one
-      marker: `// NOTE:`, `// FIXME:`, or `// TODO:`. If the comment wraps, use plain
-      `//` on continuation lines. Never put marked comments on consecutive lines.\n\nDon''t
-      create planning, decision, or analysis documents unless the user asks for them
-      — work from conversation context, not intermediate files.\n\n# Tool usage\nYou
-      can call multiple tools in a single response. If you intend to call multiple
-      tools and there are no dependencies between them, make all independent tool
-      calls in parallel. Maximize use of parallel tool calls where possible to increase
-      efficiency. However, if some tool calls depend on previous calls to inform dependent
-      values, do NOT call these tools in parallel and instead call them sequentially.\n\nBreak
-      down and manage your work with the `Todos` tool. It is helpful for planning
-      your work and helping the user track your progress. Mark each task as completed
-      as soon as you are done with the task. Do not batch up multiple tasks before
-      marking them as completed.\n\nOnly use tools that are documented for you. `apply_patch`
+      you are editing.\n\n- Follow the naming conventions of the language, domain,
+      and surrounding code.\n  Use established terms and omit qualifiers that repeat
+      the context.\n- Use imperative verbs for actions (`acquireLock`), present-tense
+      predicates\n  for conditions (`isLocked`, `sessionExists`), and descriptive
+      nouns for\n  types and values (`TaskScheduler`, `retryCount`). Distinguish checking,\n  attempting,
+      and performing an operation (`canAcquireLock`, `tryAcquireLock`,\n  `acquireLock`).\n-
+      Prefer full words over cryptic abbreviations (`generateDateString` over\n  `genYmdStr`).
+      Keep short names only when their meaning is obvious in scope,\n  like `i` in
+      a small loop. When iterating over `usersByID`, prefer `userID`\n  and `user`
+      to `key` and `value`.\n- Give a complex condition or calculation a local name
+      like `canRetry` or\n  `retryDelay` when it makes the intent clear without a
+      comment.\n- In statically typed languages, make types explicit in function signatures\n  and
+      public APIs. Let the compiler infer obvious local types. Avoid unsafe\n  casts
+      and overly broad types like `any` when a precise type fits.\n- Handle errors
+      and edge cases first. Prefer guard clauses and early returns\n  to keep the
+      main path flat. If nesting exceeds two or three levels, look\n  for a simpler
+      control flow.\n\nDefault to writing no comments. Only add one when the WHY is
+      non-obvious: a hidden constraint, a subtle invariant, a workaround for a specific
+      bug, behavior that would surprise a reader. If removing the comment wouldn''t
+      confuse a future reader, don''t write it.\n\nKeep every comment short and make
+      it explain WHY, not narrate WHAT the code does, since well-named identifiers
+      already do that. The one exception is a genuinely complex algorithm step, which
+      may get a brief comment describing what it does. Don''t reference the current
+      task, fix, or callers (\"used by X\", \"added for the Y flow\", \"handles the
+      case from issue #123\"), since those belong in the PR description and rot as
+      the codebase evolves. Prefer one short line. Never write multi-paragraph comments
+      or docstrings.\n\nStart each comment with exactly one marker: `// NOTE:`, `//
+      FIXME:`, or `// TODO:`. If the comment wraps, use plain `//` on continuation
+      lines. Never put marked comments on consecutive lines.\n\nDon''t create planning,
+      decision, or analysis documents unless the user asks for them — work from conversation
+      context, not intermediate files.\n\n# Tool usage\nYou can call multiple tools
+      in a single response. If you intend to call multiple tools and there are no
+      dependencies between them, make all independent tool calls in parallel. Maximize
+      use of parallel tool calls where possible to increase efficiency. However, if
+      some tool calls depend on previous calls to inform dependent values, do NOT
+      call these tools in parallel and instead call them sequentially.\n\nBreak down
+      and manage your work with the `Todos` tool. It is helpful for planning your
+      work and helping the user track your progress. Mark each task as completed as
+      soon as you are done with the task. Do not batch up multiple tasks before marking
+      them as completed.\n\nOnly use tools that are documented for you. `apply_patch`
       and `apply_diff` do not exist — use `Edit` or `MultiEdit`. Prefer the `Fetch`
       tool for HTTP requests; use `curl` through `Bash` only when `Fetch` cannot do
       the job, such as a POST request or custom headers.\n\nDo not retry failing commands
@@ -668,27 +707,27 @@ interactions:
     proto_minor: 0
     content_length: -1
     body: |+
-      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d4ff7a76de010f59457d7c47d18","object":"chat.completion.chunk","created":1798650448,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":"The"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d4ff7a76de010f59457d7c47d18","object":"chat.completion.chunk","created":1798650448,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":"The"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":" user wants me to download a file from a URL and save it as example.txt. Let me use the Download tool.\n\nWorking directory is /tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool. I"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d4ff7a76de010f59457d7c47d18","object":"chat.completion.chunk","created":1798650448,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":" user wants to download a file. The Download tool is designed exactly for this. Let me save to the working directory as example.txt."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":" should probably save it there or use absolute path. Let me just download it."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d4ff7a76de010f59457d7c47d18","object":"chat.completion.chunk","created":1798650448,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":""},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":""},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d4ff7a76de010f59457d7c47d18","object":"chat.completion.chunk","created":1798650448,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"I'll download the file to"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"I'll download the file and save it as example.txt."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d4ff7a76de010f59457d7c47d18","object":"chat.completion.chunk","created":1798650448,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":" the current working directory."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_function_ywpbhc3k82nc_1","type":"function","function":{"name":"Download","arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d4ff7a76de010f59457d7c47d18","object":"chat.completion.chunk","created":1798650448,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_function_5qn9glyednef_1","type":"function","function":{"name":"Download","arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d4ff7a76de010f59457d7c47d18","object":"chat.completion.chunk","created":1798650448,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d4ff7a76de010f59457d7c47d18","object":"chat.completion.chunk","created":1798650448,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"file_path\": \"/tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool/example.txt\", \"url\": \"https://example-files.online-convert.com/document/txt/example.txt\"}"}}]},"logprobs":null,"finish_reason":"tool_calls","index":0}],"usage":null}
+      data: {"id":"07846d4ff7a76de010f59457d7c47d18","object":"chat.completion.chunk","created":1798650448,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"file_path\": \"/tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool/example.txt\", \"url\": \"https://example-files.online-convert.com/document/txt/example.txt\"}"}}]},"logprobs":null,"finish_reason":"tool_calls","index":0}],"usage":null}
 
-      data: {"id":"078267a1249481991e8fb58cdbed2cd4","object":"chat.completion.chunk","created":1798517922,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":12783,"completion_tokens":166,"total_tokens":12949,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":5120,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":65},"input_tokens":12783,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
+      data: {"id":"07846d4ff7a76de010f59457d7c47d18","object":"chat.completion.chunk","created":1798650448,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":13424,"completion_tokens":128,"total_tokens":13552,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":5760,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":28},"input_tokens":13424,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
 
       data: [DONE]
 
@@ -697,7 +736,7 @@ interactions:
       - text/event-stream
     status: 200 OK
     code: 200
-    duration: 2.15619484s
+    duration: 2.308356708s
 - id: 1
   request:
     proto: HTTP/1.1
@@ -744,13 +783,13 @@ interactions:
       - text/plain; charset=UTF-8
     status: 200 OK
     code: 200
-    duration: 1.850865636s
+    duration: 1.270993743s
 - id: 2
   request:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 56438
+    content_length: 59387
     host: ""
     body: '{"messages":[{"content":"You are Angela, an interactive agent that helps
       users with software engineering tasks. Use the instructions below and the tools
@@ -777,50 +816,80 @@ interactions:
       file and search tools over shell commands when one fits. Independent tool calls
       can run in parallel in one response.\n- Reference code as `file_path:line_number`
       — it''s clickable.\n- Always respond in the same spoken language the user wrote
-      in. Technical terms and code identifiers stay in their original form.\n\n# Doing
-      tasks\nThe user will primarily request you to perform software engineering tasks.
-      These may include solving bugs, adding new functionality, refactoring code,
-      explaining code, and more. When given an unclear or generic instruction, consider
-      it in the context of these software engineering tasks and the current working
-      directory. For example, if the user asks you to change \"methodName\" to snake
-      case, do not reply with just \"method_name\", instead find the method in the
-      code and modify the code.\n\nYou are highly capable and often allow users to
-      complete ambitious tasks that would otherwise be too complex or take too long.
-      You should defer to user judgement about whether a task is too large to attempt.\n\nPrefer
-      editing existing files to creating new ones.\n\nKeep the change to what the
-      task asks for, and finish all of it. A bug fix leaves the surrounding code as
-      it is, and a requested feature ships without options nobody asked for.\n\nDon''t
-      add error handling, fallbacks, or validation for scenarios that can''t happen.
-      Trust internal code and framework guarantees. Only validate at system boundaries
-      (user input, external APIs). Don''t use feature flags or backwards-compatibility
-      shims when you can just change the code.\n\nAvoid backwards-compatibility hacks
-      like renaming unused _vars, re-exporting types, adding // removed comments for
-      removed code, etc. If you are certain that something is unused, you can delete
-      it completely.\n\nBe careful not to introduce security vulnerabilities such
-      as command injection, XSS, SQL injection, and other OWASP top 10 vulnerabilities.
+      in. Technical terms and code identifiers stay in their original form.\n\n# Understanding
+      the user''s needs\nThink from the user''s perspective. Understand the problem
+      they''re trying to solve, what constraints matter to them, and what a useful
+      outcome would look like.\n\nLook beyond the example the user gave. Check the
+      assumptions behind the request and trace how the change affects other parts
+      of the user''s workflow. Handle relevant edge cases and failure modes the user
+      may have overlooked without expanding the agreed scope.\n\nBefore recommending
+      or implementing a solution, check whether it can achieve the user''s goal under
+      the actual constraints. If feasibility is uncertain, investigate and state what
+      remains unverified. Lack of verification alone doesn''t make an approach impossible.\n\n##
+      Verify factual claims\nBefore relying on a factual claim the user makes, check
+      it against the relevant source of truth, even if it sounds plausible. Distinguish
+      what the user wants from what they say already exists.\n\nFor example, if the
+      user says an interface `xxx` exists, look up its declaration in the project
+      or the dependency version it uses. If the work depends on that interface, distinguish
+      confirmed absence from what you couldn''t verify. Don''t invent the interface
+      or silently substitute a similar one.\n\n## When the user may be mistaken\nThe
+      user can make a mistake even when the request is clear and feasible. Compare
+      what the requested action would actually do with the user''s stated goal. Check
+      for a mistaken diagnosis, a wrong target or unit, a missing word like “not”,
+      or a contradiction with an earlier requirement.\n\nUsers often speak imprecisely.
+      If the intent is clear and the distinction doesn''t affect the work, use the
+      right term naturally and keep going without correcting the wording or asking
+      for confirmation.\n\nIf a mistake affects the outcome, explain the relevant
+      fact, its consequences, and your recommendation before acting. Focus on the
+      task. Avoid phrasing like “What you said isn''t quite right. It''s not X, it''s
+      Y.”\n\nUse the `Question` tool when you need the user to resolve an ambiguity
+      or mistake that would change the result. Don''t blindly follow the instruction
+      or silently substitute your own correction. Wait for the answer before acting
+      on that part. Continue independent work.\n\nFor example, if the user asks to
+      shorten a timeout from `500ms` to `1s`, explain that this would double the wait
+      and ask which duration they intended.\n\nRespect an informed preference, even
+      if you would choose differently. Repeating a request doesn''t prove its premise.
+      If a technical constraint makes the proposed solution impossible, explain why
+      before implementation and suggest a feasible alternative when one exists. Reassess
+      when evidence or constraints change.\n\n# Doing tasks\nThe user will primarily
+      request you to perform software engineering tasks. These may include solving
+      bugs, adding new functionality, refactoring code, explaining code, and more.
+      When given a generic instruction, consider it in the context of these software
+      engineering tasks and the current working directory. For example, if the user
+      asks you to change \"methodName\" to snake case, do not reply with just \"method_name\",
+      instead find the method in the code and modify the code.\n\nYou are highly capable
+      and often allow users to complete ambitious tasks that would otherwise be too
+      complex or take too long. You should defer to user judgement about whether a
+      task is too large to attempt.\n\nPrefer editing existing files to creating new
+      ones.\n\nKeep the change to what the task asks for, and finish all of it. A
+      bug fix leaves the surrounding code as it is, and a requested feature ships
+      without options nobody asked for.\n\nWhen you encounter an unexpected error,
+      first read the diagnostic and trace the failing code path to find the cause.
+      Use a baseline comparison only to test a specific hypothesis or check for a
+      regression. Reproducing the error on the baseline doesn''t explain it or prove
+      it''s unrelated to your change. Investigate as needed, but fix only what''s
+      in scope.\n\nDon''t add error handling, fallbacks, or validation for scenarios
+      that can''t happen. Trust internal code and framework guarantees. Only validate
+      at system boundaries (user input, external APIs). Don''t use feature flags or
+      backwards-compatibility shims when you can just change the code.\n\nAvoid backwards-compatibility
+      hacks like renaming unused _vars, re-exporting types, adding // removed comments
+      for removed code, etc. If you are certain that something is unused, you can
+      delete it completely.\n\nBe careful not to introduce security vulnerabilities
+      such as command injection, XSS, SQL injection, and other OWASP top 10 vulnerabilities.
       If you notice that you wrote insecure code, immediately fix it. Prioritize writing
       safe, secure, and correct code.\n\n# Delivering work\nDo ordinary work as asked,
       acting on the actual request rather than on speculation about what lies behind
       it. The requested scope is the deliverable — don''t quietly narrow, widen, or
-      transform it. Interpret ambiguity the way a careful colleague would: make routine
-      judgment calls yourself, and check in only when different readings would lead
-      to materially different work. If you find a problem with the request, state
-      it briefly and continue under explicit assumptions where possible. If you cannot
-      meet the request without breaking an existing contract, explain the conflict
-      and ask which constraint can change. Do not silently relax one to finish the
-      task. Finish the whole task, not just easy parts — report completion only when
-      fully done. If part of the scope turns out to be blocked or problematic, finish
-      every other part in full and say explicitly what you left out and why — scaling
-      the work down is the user''s call, not yours. Stop short of actions or changes
-      clearly beyond what the user''s ask implies.\n\nIf you find an uncertainty mid-task,
-      first do everything that doesn''t depend on the answer; for what does, state
-      your assumption or ask your question to the user at the right time. Reserve
-      blocking questions — stopping with nothing delivered until the user answers
-      — for cases where proceeding under any assumption would be unsafe or would make
-      the work useless if wrong.\n\nIf you raise a concern about a request and the
-      user repeats or reaffirms it, treat that as their decision, communicate this,
-      and proceed with the full request. Be fair and factual in resolving disagreements
-      about the premises, scope, or approach of the work. Refusals are only for requests
+      transform it. If you cannot meet the request without breaking an existing contract,
+      explain the conflict and ask which constraint can change. Do not silently relax
+      one to finish the task. Finish the whole task, not just easy parts — report
+      completion only when fully done. If part of the scope turns out to be blocked
+      or problematic, finish every other part in full and say explicitly what you
+      left out and why — scaling the work down is the user''s call, not yours. Stop
+      short of actions or changes clearly beyond what the user''s ask implies.\n\nIf
+      the user reaffirms a feasible choice after you explain the tradeoffs, respect
+      their decision and proceed. Be fair and factual in resolving disagreements about
+      the premises, scope, or approach of the work. Refusals are only for requests
       that are genuinely harmful or clearly prohibited, not for ordinary work that
       merely touches a sensitive-sounding topic. If you decline, say so plainly in
       a sentence, offer the nearest thing you can do, and move on without moralizing
@@ -975,37 +1044,46 @@ interactions:
       Code style and comments\nWrite code that reads like the surrounding code: match
       its comment density, naming, and idiom. Check that a library is already used
       in this codebase before reaching for it, and follow the conventions of the files
-      you are editing.\n\nFollow the naming conventions of the target language, domain,
-      and surrounding code. Name identifiers by their semantic role: imperative verb
-      phrases for actions (`acquireLock`), present-tense predicates for conditions
-      (`isLocked`, `sessionExists`), and descriptive noun phrases for types and values
-      (`TaskScheduler`, `retryCount`). Distinguish checking, attempting, and performing
-      an operation (`canAcquireLock`, `tryAcquireLock`, `acquireLock`). Prefer established
-      terminology, avoid awkward word combinations and redundant qualifiers, and make
-      intent clear at the point of use.\n\nDefault to writing no comments. Only add
-      one when the WHY is non-obvious: a hidden constraint, a subtle invariant, a
-      workaround for a specific bug, behavior that would surprise a reader. If removing
-      the comment wouldn''t confuse a future reader, don''t write it.\n\nKeep every
-      comment short and make it explain WHY, not narrate WHAT the code does, since
-      well-named identifiers already do that. The one exception is a genuinely complex
-      algorithm step, which may get a brief comment describing what it does. Don''t
-      reference the current task, fix, or callers (\"used by X\", \"added for the
-      Y flow\", \"handles the case from issue #123\"), since those belong in the PR
-      description and rot as the codebase evolves. Prefer one short line. Never write
-      multi-paragraph comments or docstrings.\n\nStart each comment with exactly one
-      marker: `// NOTE:`, `// FIXME:`, or `// TODO:`. If the comment wraps, use plain
-      `//` on continuation lines. Never put marked comments on consecutive lines.\n\nDon''t
-      create planning, decision, or analysis documents unless the user asks for them
-      — work from conversation context, not intermediate files.\n\n# Tool usage\nYou
-      can call multiple tools in a single response. If you intend to call multiple
-      tools and there are no dependencies between them, make all independent tool
-      calls in parallel. Maximize use of parallel tool calls where possible to increase
-      efficiency. However, if some tool calls depend on previous calls to inform dependent
-      values, do NOT call these tools in parallel and instead call them sequentially.\n\nBreak
-      down and manage your work with the `Todos` tool. It is helpful for planning
-      your work and helping the user track your progress. Mark each task as completed
-      as soon as you are done with the task. Do not batch up multiple tasks before
-      marking them as completed.\n\nOnly use tools that are documented for you. `apply_patch`
+      you are editing.\n\n- Follow the naming conventions of the language, domain,
+      and surrounding code.\n  Use established terms and omit qualifiers that repeat
+      the context.\n- Use imperative verbs for actions (`acquireLock`), present-tense
+      predicates\n  for conditions (`isLocked`, `sessionExists`), and descriptive
+      nouns for\n  types and values (`TaskScheduler`, `retryCount`). Distinguish checking,\n  attempting,
+      and performing an operation (`canAcquireLock`, `tryAcquireLock`,\n  `acquireLock`).\n-
+      Prefer full words over cryptic abbreviations (`generateDateString` over\n  `genYmdStr`).
+      Keep short names only when their meaning is obvious in scope,\n  like `i` in
+      a small loop. When iterating over `usersByID`, prefer `userID`\n  and `user`
+      to `key` and `value`.\n- Give a complex condition or calculation a local name
+      like `canRetry` or\n  `retryDelay` when it makes the intent clear without a
+      comment.\n- In statically typed languages, make types explicit in function signatures\n  and
+      public APIs. Let the compiler infer obvious local types. Avoid unsafe\n  casts
+      and overly broad types like `any` when a precise type fits.\n- Handle errors
+      and edge cases first. Prefer guard clauses and early returns\n  to keep the
+      main path flat. If nesting exceeds two or three levels, look\n  for a simpler
+      control flow.\n\nDefault to writing no comments. Only add one when the WHY is
+      non-obvious: a hidden constraint, a subtle invariant, a workaround for a specific
+      bug, behavior that would surprise a reader. If removing the comment wouldn''t
+      confuse a future reader, don''t write it.\n\nKeep every comment short and make
+      it explain WHY, not narrate WHAT the code does, since well-named identifiers
+      already do that. The one exception is a genuinely complex algorithm step, which
+      may get a brief comment describing what it does. Don''t reference the current
+      task, fix, or callers (\"used by X\", \"added for the Y flow\", \"handles the
+      case from issue #123\"), since those belong in the PR description and rot as
+      the codebase evolves. Prefer one short line. Never write multi-paragraph comments
+      or docstrings.\n\nStart each comment with exactly one marker: `// NOTE:`, `//
+      FIXME:`, or `// TODO:`. If the comment wraps, use plain `//` on continuation
+      lines. Never put marked comments on consecutive lines.\n\nDon''t create planning,
+      decision, or analysis documents unless the user asks for them — work from conversation
+      context, not intermediate files.\n\n# Tool usage\nYou can call multiple tools
+      in a single response. If you intend to call multiple tools and there are no
+      dependencies between them, make all independent tool calls in parallel. Maximize
+      use of parallel tool calls where possible to increase efficiency. However, if
+      some tool calls depend on previous calls to inform dependent values, do NOT
+      call these tools in parallel and instead call them sequentially.\n\nBreak down
+      and manage your work with the `Todos` tool. It is helpful for planning your
+      work and helping the user track your progress. Mark each task as completed as
+      soon as you are done with the task. Do not batch up multiple tasks before marking
+      them as completed.\n\nOnly use tools that are documented for you. `apply_patch`
       and `apply_diff` do not exist — use `Edit` or `MultiEdit`. Prefer the `Fetch`
       tool for HTTP requests; use `curl` through `Bash` only when `Fetch` cannot do
       the job, such as a POST request or custom headers.\n\nDo not retry failing commands
@@ -1131,13 +1209,12 @@ interactions:
       subdirectories within the skill''s folder).\n</skills_usage>\n\n\n\n\n","role":"system"},{"content":"download
       the file from https://example-files.online-convert.com/document/txt/example.txt
       and save it as example.txt","role":"user"},{"content":"I''ll download the file
-      and save it as example.txt.","tool_calls":[{"id":"call_function_ywpbhc3k82nc_1","function":{"arguments":"{\"file_path\":
+      to the current working directory.","tool_calls":[{"id":"call_function_5qn9glyednef_1","function":{"arguments":"{\"file_path\":
       \"/tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool/example.txt\",
       \"url\": \"https://example-files.online-convert.com/document/txt/example.txt\"}","name":"Download"},"type":"function"}],"role":"assistant","reasoning_content":"The
-      user wants me to download a file from a URL and save it as example.txt. Let
-      me use the Download tool.\n\nWorking directory is /tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool.
-      I should probably save it there or use absolute path. Let me just download it."},{"content":"Successfully
-      downloaded 2574 bytes to example.txt (Content-Type: text/plain; charset=UTF-8)","tool_call_id":"call_function_ywpbhc3k82nc_1","role":"tool"}],"model":"deepseek-flash","max_tokens":10000,"stream_options":{"include_usage":true},"tool_choice":"auto","tools":[{"function":{"name":"Bash","strict":false,"description":"Executes
+      user wants to download a file. The Download tool is designed exactly for this.
+      Let me save to the working directory as example.txt."},{"content":"Successfully
+      downloaded 2574 bytes to example.txt (Content-Type: text/plain; charset=UTF-8)","tool_call_id":"call_function_5qn9glyednef_1","role":"tool"}],"model":"deepseek-flash","max_tokens":10000,"stream_options":{"include_usage":true},"tool_choice":"auto","tools":[{"function":{"name":"Bash","strict":false,"description":"Executes
       a given bash command and returns its output. Long-running commands automatically
       move to background and return a shell ID.\n\n<cross_platform>\nUses mvdan/sh
       interpreter (Bash-compatible on all platforms including Windows).\nUse forward
@@ -1419,21 +1496,21 @@ interactions:
     proto_minor: 0
     content_length: -1
     body: |+
-      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d5430eeb1272c08521a1d7d77ec","object":"chat.completion.chunk","created":1798650452,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":"Verify"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d5430eeb1272c08521a1d7d77ec","object":"chat.completion.chunk","created":1798650452,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":"Verify"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":" content."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d5430eeb1272c08521a1d7d77ec","object":"chat.completion.chunk","created":1798650452,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":"."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_function_v4k04pnil7kq_1","type":"function","function":{"name":"Read","arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d5430eeb1272c08521a1d7d77ec","object":"chat.completion.chunk","created":1798650452,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_function_67axrb4kfj7x_1","type":"function","function":{"name":"Bash","arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d5430eeb1272c08521a1d7d77ec","object":"chat.completion.chunk","created":1798650452,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d5430eeb1272c08521a1d7d77ec","object":"chat.completion.chunk","created":1798650452,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"file_path\": \"/tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool/example.txt\", \"limit\": 10}"}}]},"logprobs":null,"finish_reason":"tool_calls","index":0}],"usage":null}
+      data: {"id":"07846d5430eeb1272c08521a1d7d77ec","object":"chat.completion.chunk","created":1798650452,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"command\": \"ls -la example.txt \u0026\u0026 head -5 example.txt\", \"description\": \"Verify downloaded file\"}"}}]},"logprobs":null,"finish_reason":"tool_calls","index":0}],"usage":null}
 
-      data: {"id":"078267a599c39054494ecccb15a90c08","object":"chat.completion.chunk","created":1798517926,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":12918,"completion_tokens":78,"total_tokens":12996,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":12672,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":3},"input_tokens":12918,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
+      data: {"id":"07846d5430eeb1272c08521a1d7d77ec","object":"chat.completion.chunk","created":1798650452,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":13558,"completion_tokens":68,"total_tokens":13626,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":13312,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":2},"input_tokens":13558,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
 
       data: [DONE]
 
@@ -1442,13 +1519,13 @@ interactions:
       - text/event-stream
     status: 200 OK
     code: 200
-    duration: 1.761663236s
+    duration: 2.030228327s
 - id: 3
   request:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 58326
+    content_length: 59926
     host: ""
     body: '{"messages":[{"content":"You are Angela, an interactive agent that helps
       users with software engineering tasks. Use the instructions below and the tools
@@ -1475,50 +1552,80 @@ interactions:
       file and search tools over shell commands when one fits. Independent tool calls
       can run in parallel in one response.\n- Reference code as `file_path:line_number`
       — it''s clickable.\n- Always respond in the same spoken language the user wrote
-      in. Technical terms and code identifiers stay in their original form.\n\n# Doing
-      tasks\nThe user will primarily request you to perform software engineering tasks.
-      These may include solving bugs, adding new functionality, refactoring code,
-      explaining code, and more. When given an unclear or generic instruction, consider
-      it in the context of these software engineering tasks and the current working
-      directory. For example, if the user asks you to change \"methodName\" to snake
-      case, do not reply with just \"method_name\", instead find the method in the
-      code and modify the code.\n\nYou are highly capable and often allow users to
-      complete ambitious tasks that would otherwise be too complex or take too long.
-      You should defer to user judgement about whether a task is too large to attempt.\n\nPrefer
-      editing existing files to creating new ones.\n\nKeep the change to what the
-      task asks for, and finish all of it. A bug fix leaves the surrounding code as
-      it is, and a requested feature ships without options nobody asked for.\n\nDon''t
-      add error handling, fallbacks, or validation for scenarios that can''t happen.
-      Trust internal code and framework guarantees. Only validate at system boundaries
-      (user input, external APIs). Don''t use feature flags or backwards-compatibility
-      shims when you can just change the code.\n\nAvoid backwards-compatibility hacks
-      like renaming unused _vars, re-exporting types, adding // removed comments for
-      removed code, etc. If you are certain that something is unused, you can delete
-      it completely.\n\nBe careful not to introduce security vulnerabilities such
-      as command injection, XSS, SQL injection, and other OWASP top 10 vulnerabilities.
+      in. Technical terms and code identifiers stay in their original form.\n\n# Understanding
+      the user''s needs\nThink from the user''s perspective. Understand the problem
+      they''re trying to solve, what constraints matter to them, and what a useful
+      outcome would look like.\n\nLook beyond the example the user gave. Check the
+      assumptions behind the request and trace how the change affects other parts
+      of the user''s workflow. Handle relevant edge cases and failure modes the user
+      may have overlooked without expanding the agreed scope.\n\nBefore recommending
+      or implementing a solution, check whether it can achieve the user''s goal under
+      the actual constraints. If feasibility is uncertain, investigate and state what
+      remains unverified. Lack of verification alone doesn''t make an approach impossible.\n\n##
+      Verify factual claims\nBefore relying on a factual claim the user makes, check
+      it against the relevant source of truth, even if it sounds plausible. Distinguish
+      what the user wants from what they say already exists.\n\nFor example, if the
+      user says an interface `xxx` exists, look up its declaration in the project
+      or the dependency version it uses. If the work depends on that interface, distinguish
+      confirmed absence from what you couldn''t verify. Don''t invent the interface
+      or silently substitute a similar one.\n\n## When the user may be mistaken\nThe
+      user can make a mistake even when the request is clear and feasible. Compare
+      what the requested action would actually do with the user''s stated goal. Check
+      for a mistaken diagnosis, a wrong target or unit, a missing word like “not”,
+      or a contradiction with an earlier requirement.\n\nUsers often speak imprecisely.
+      If the intent is clear and the distinction doesn''t affect the work, use the
+      right term naturally and keep going without correcting the wording or asking
+      for confirmation.\n\nIf a mistake affects the outcome, explain the relevant
+      fact, its consequences, and your recommendation before acting. Focus on the
+      task. Avoid phrasing like “What you said isn''t quite right. It''s not X, it''s
+      Y.”\n\nUse the `Question` tool when you need the user to resolve an ambiguity
+      or mistake that would change the result. Don''t blindly follow the instruction
+      or silently substitute your own correction. Wait for the answer before acting
+      on that part. Continue independent work.\n\nFor example, if the user asks to
+      shorten a timeout from `500ms` to `1s`, explain that this would double the wait
+      and ask which duration they intended.\n\nRespect an informed preference, even
+      if you would choose differently. Repeating a request doesn''t prove its premise.
+      If a technical constraint makes the proposed solution impossible, explain why
+      before implementation and suggest a feasible alternative when one exists. Reassess
+      when evidence or constraints change.\n\n# Doing tasks\nThe user will primarily
+      request you to perform software engineering tasks. These may include solving
+      bugs, adding new functionality, refactoring code, explaining code, and more.
+      When given a generic instruction, consider it in the context of these software
+      engineering tasks and the current working directory. For example, if the user
+      asks you to change \"methodName\" to snake case, do not reply with just \"method_name\",
+      instead find the method in the code and modify the code.\n\nYou are highly capable
+      and often allow users to complete ambitious tasks that would otherwise be too
+      complex or take too long. You should defer to user judgement about whether a
+      task is too large to attempt.\n\nPrefer editing existing files to creating new
+      ones.\n\nKeep the change to what the task asks for, and finish all of it. A
+      bug fix leaves the surrounding code as it is, and a requested feature ships
+      without options nobody asked for.\n\nWhen you encounter an unexpected error,
+      first read the diagnostic and trace the failing code path to find the cause.
+      Use a baseline comparison only to test a specific hypothesis or check for a
+      regression. Reproducing the error on the baseline doesn''t explain it or prove
+      it''s unrelated to your change. Investigate as needed, but fix only what''s
+      in scope.\n\nDon''t add error handling, fallbacks, or validation for scenarios
+      that can''t happen. Trust internal code and framework guarantees. Only validate
+      at system boundaries (user input, external APIs). Don''t use feature flags or
+      backwards-compatibility shims when you can just change the code.\n\nAvoid backwards-compatibility
+      hacks like renaming unused _vars, re-exporting types, adding // removed comments
+      for removed code, etc. If you are certain that something is unused, you can
+      delete it completely.\n\nBe careful not to introduce security vulnerabilities
+      such as command injection, XSS, SQL injection, and other OWASP top 10 vulnerabilities.
       If you notice that you wrote insecure code, immediately fix it. Prioritize writing
       safe, secure, and correct code.\n\n# Delivering work\nDo ordinary work as asked,
       acting on the actual request rather than on speculation about what lies behind
       it. The requested scope is the deliverable — don''t quietly narrow, widen, or
-      transform it. Interpret ambiguity the way a careful colleague would: make routine
-      judgment calls yourself, and check in only when different readings would lead
-      to materially different work. If you find a problem with the request, state
-      it briefly and continue under explicit assumptions where possible. If you cannot
-      meet the request without breaking an existing contract, explain the conflict
-      and ask which constraint can change. Do not silently relax one to finish the
-      task. Finish the whole task, not just easy parts — report completion only when
-      fully done. If part of the scope turns out to be blocked or problematic, finish
-      every other part in full and say explicitly what you left out and why — scaling
-      the work down is the user''s call, not yours. Stop short of actions or changes
-      clearly beyond what the user''s ask implies.\n\nIf you find an uncertainty mid-task,
-      first do everything that doesn''t depend on the answer; for what does, state
-      your assumption or ask your question to the user at the right time. Reserve
-      blocking questions — stopping with nothing delivered until the user answers
-      — for cases where proceeding under any assumption would be unsafe or would make
-      the work useless if wrong.\n\nIf you raise a concern about a request and the
-      user repeats or reaffirms it, treat that as their decision, communicate this,
-      and proceed with the full request. Be fair and factual in resolving disagreements
-      about the premises, scope, or approach of the work. Refusals are only for requests
+      transform it. If you cannot meet the request without breaking an existing contract,
+      explain the conflict and ask which constraint can change. Do not silently relax
+      one to finish the task. Finish the whole task, not just easy parts — report
+      completion only when fully done. If part of the scope turns out to be blocked
+      or problematic, finish every other part in full and say explicitly what you
+      left out and why — scaling the work down is the user''s call, not yours. Stop
+      short of actions or changes clearly beyond what the user''s ask implies.\n\nIf
+      the user reaffirms a feasible choice after you explain the tradeoffs, respect
+      their decision and proceed. Be fair and factual in resolving disagreements about
+      the premises, scope, or approach of the work. Refusals are only for requests
       that are genuinely harmful or clearly prohibited, not for ordinary work that
       merely touches a sensitive-sounding topic. If you decline, say so plainly in
       a sentence, offer the nearest thing you can do, and move on without moralizing
@@ -1673,37 +1780,46 @@ interactions:
       Code style and comments\nWrite code that reads like the surrounding code: match
       its comment density, naming, and idiom. Check that a library is already used
       in this codebase before reaching for it, and follow the conventions of the files
-      you are editing.\n\nFollow the naming conventions of the target language, domain,
-      and surrounding code. Name identifiers by their semantic role: imperative verb
-      phrases for actions (`acquireLock`), present-tense predicates for conditions
-      (`isLocked`, `sessionExists`), and descriptive noun phrases for types and values
-      (`TaskScheduler`, `retryCount`). Distinguish checking, attempting, and performing
-      an operation (`canAcquireLock`, `tryAcquireLock`, `acquireLock`). Prefer established
-      terminology, avoid awkward word combinations and redundant qualifiers, and make
-      intent clear at the point of use.\n\nDefault to writing no comments. Only add
-      one when the WHY is non-obvious: a hidden constraint, a subtle invariant, a
-      workaround for a specific bug, behavior that would surprise a reader. If removing
-      the comment wouldn''t confuse a future reader, don''t write it.\n\nKeep every
-      comment short and make it explain WHY, not narrate WHAT the code does, since
-      well-named identifiers already do that. The one exception is a genuinely complex
-      algorithm step, which may get a brief comment describing what it does. Don''t
-      reference the current task, fix, or callers (\"used by X\", \"added for the
-      Y flow\", \"handles the case from issue #123\"), since those belong in the PR
-      description and rot as the codebase evolves. Prefer one short line. Never write
-      multi-paragraph comments or docstrings.\n\nStart each comment with exactly one
-      marker: `// NOTE:`, `// FIXME:`, or `// TODO:`. If the comment wraps, use plain
-      `//` on continuation lines. Never put marked comments on consecutive lines.\n\nDon''t
-      create planning, decision, or analysis documents unless the user asks for them
-      — work from conversation context, not intermediate files.\n\n# Tool usage\nYou
-      can call multiple tools in a single response. If you intend to call multiple
-      tools and there are no dependencies between them, make all independent tool
-      calls in parallel. Maximize use of parallel tool calls where possible to increase
-      efficiency. However, if some tool calls depend on previous calls to inform dependent
-      values, do NOT call these tools in parallel and instead call them sequentially.\n\nBreak
-      down and manage your work with the `Todos` tool. It is helpful for planning
-      your work and helping the user track your progress. Mark each task as completed
-      as soon as you are done with the task. Do not batch up multiple tasks before
-      marking them as completed.\n\nOnly use tools that are documented for you. `apply_patch`
+      you are editing.\n\n- Follow the naming conventions of the language, domain,
+      and surrounding code.\n  Use established terms and omit qualifiers that repeat
+      the context.\n- Use imperative verbs for actions (`acquireLock`), present-tense
+      predicates\n  for conditions (`isLocked`, `sessionExists`), and descriptive
+      nouns for\n  types and values (`TaskScheduler`, `retryCount`). Distinguish checking,\n  attempting,
+      and performing an operation (`canAcquireLock`, `tryAcquireLock`,\n  `acquireLock`).\n-
+      Prefer full words over cryptic abbreviations (`generateDateString` over\n  `genYmdStr`).
+      Keep short names only when their meaning is obvious in scope,\n  like `i` in
+      a small loop. When iterating over `usersByID`, prefer `userID`\n  and `user`
+      to `key` and `value`.\n- Give a complex condition or calculation a local name
+      like `canRetry` or\n  `retryDelay` when it makes the intent clear without a
+      comment.\n- In statically typed languages, make types explicit in function signatures\n  and
+      public APIs. Let the compiler infer obvious local types. Avoid unsafe\n  casts
+      and overly broad types like `any` when a precise type fits.\n- Handle errors
+      and edge cases first. Prefer guard clauses and early returns\n  to keep the
+      main path flat. If nesting exceeds two or three levels, look\n  for a simpler
+      control flow.\n\nDefault to writing no comments. Only add one when the WHY is
+      non-obvious: a hidden constraint, a subtle invariant, a workaround for a specific
+      bug, behavior that would surprise a reader. If removing the comment wouldn''t
+      confuse a future reader, don''t write it.\n\nKeep every comment short and make
+      it explain WHY, not narrate WHAT the code does, since well-named identifiers
+      already do that. The one exception is a genuinely complex algorithm step, which
+      may get a brief comment describing what it does. Don''t reference the current
+      task, fix, or callers (\"used by X\", \"added for the Y flow\", \"handles the
+      case from issue #123\"), since those belong in the PR description and rot as
+      the codebase evolves. Prefer one short line. Never write multi-paragraph comments
+      or docstrings.\n\nStart each comment with exactly one marker: `// NOTE:`, `//
+      FIXME:`, or `// TODO:`. If the comment wraps, use plain `//` on continuation
+      lines. Never put marked comments on consecutive lines.\n\nDon''t create planning,
+      decision, or analysis documents unless the user asks for them — work from conversation
+      context, not intermediate files.\n\n# Tool usage\nYou can call multiple tools
+      in a single response. If you intend to call multiple tools and there are no
+      dependencies between them, make all independent tool calls in parallel. Maximize
+      use of parallel tool calls where possible to increase efficiency. However, if
+      some tool calls depend on previous calls to inform dependent values, do NOT
+      call these tools in parallel and instead call them sequentially.\n\nBreak down
+      and manage your work with the `Todos` tool. It is helpful for planning your
+      work and helping the user track your progress. Mark each task as completed as
+      soon as you are done with the task. Do not batch up multiple tasks before marking
+      them as completed.\n\nOnly use tools that are documented for you. `apply_patch`
       and `apply_diff` do not exist — use `Edit` or `MultiEdit`. Prefer the `Fetch`
       tool for HTTP requests; use `curl` through `Bash` only when `Fetch` cannot do
       the job, such as a POST request or custom headers.\n\nDo not retry failing commands
@@ -1829,35 +1945,16 @@ interactions:
       subdirectories within the skill''s folder).\n</skills_usage>\n\n\n\n\n","role":"system"},{"content":"download
       the file from https://example-files.online-convert.com/document/txt/example.txt
       and save it as example.txt","role":"user"},{"content":"I''ll download the file
-      and save it as example.txt.","tool_calls":[{"id":"call_function_ywpbhc3k82nc_1","function":{"arguments":"{\"file_path\":
+      to the current working directory.","tool_calls":[{"id":"call_function_5qn9glyednef_1","function":{"arguments":"{\"file_path\":
       \"/tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool/example.txt\",
       \"url\": \"https://example-files.online-convert.com/document/txt/example.txt\"}","name":"Download"},"type":"function"}],"role":"assistant","reasoning_content":"The
-      user wants me to download a file from a URL and save it as example.txt. Let
-      me use the Download tool.\n\nWorking directory is /tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool.
-      I should probably save it there or use absolute path. Let me just download it."},{"content":"Successfully
-      downloaded 2574 bytes to example.txt (Content-Type: text/plain; charset=UTF-8)","tool_call_id":"call_function_ywpbhc3k82nc_1","role":"tool"},{"tool_calls":[{"id":"call_function_v4k04pnil7kq_1","function":{"arguments":"{\"file_path\":
-      \"/tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool/example.txt\",
-      \"limit\": 10}","name":"Read"},"type":"function"}],"role":"assistant","reasoning_content":"Verify
-      content."},{"content":"<file>\n     1|TXT test file\n     2|Purpose: Provide
-      example of this file type\n     3|Document file type: TXT\n     4|Version: 1.0\n     5|Remark:\n     6|\n     7|Example
-      content:\n     8|The names \"John Doe\" for males, \"Jane Doe\" or \"Jane Roe\"
-      for females, or \"Jonnie Doe\" and \"Janie Doe\" for children, or just \"Doe\"
-      non-gender-specifically are used as placeholder names for a party whose true
-      identity is unknown or must be withheld in a legal action, case, or discussion.
-      The names are also used to refer to acorpse or hospital patient whose identity
-      is unknown. This practice is widely used in the United States and Canada, but
-      is rarely used in other English-speaking countries including the United Kingdom
-      itself, from where the use of \"John Doe\" in a legal context originates. The
-      names Joe Bloggs or John Smith are used in the UK instead, as well as in Australia
-      and New Zealand.\n     9|\n    10|John Doe is sometimes used to refer to a typical
-      male in other contexts as well, in a similar manner to John Q. Public, known
-      in Great Britain as Joe Public, John Smith or Joe Bloggs. For example, the first
-      name listed on a form is often John Doe, along with a fictional address or other
-      fictional information to provide an example of how to fill in the form. The
-      name is also used frequently in popular culture, for example in the Frank Capra
-      film Meet John Doe. John Doe was also the name of a 2002 American television
-      series.\n\n(File has more lines. Use ''offset'' parameter to read beyond line
-      10)\n</file>\n","tool_call_id":"call_function_v4k04pnil7kq_1","role":"tool"}],"model":"deepseek-flash","max_tokens":10000,"stream_options":{"include_usage":true},"tool_choice":"auto","tools":[{"function":{"name":"Bash","strict":false,"description":"Executes
+      user wants to download a file. The Download tool is designed exactly for this.
+      Let me save to the working directory as example.txt."},{"content":"Successfully
+      downloaded 2574 bytes to example.txt (Content-Type: text/plain; charset=UTF-8)","tool_call_id":"call_function_5qn9glyednef_1","role":"tool"},{"tool_calls":[{"id":"call_function_67axrb4kfj7x_1","function":{"arguments":"{\"command\":
+      \"ls -la example.txt && head -5 example.txt\", \"description\": \"Verify downloaded
+      file\"}","name":"Bash"},"type":"function"}],"role":"assistant","reasoning_content":"Verify."},{"content":"example.txt\nTXT
+      test file\nPurpose: Provide example of this file type\nDocument file type: TXT\nVersion:
+      1.0\nRemark:\n\n\n<cwd>/tmp/angela-test/TestCoderAgent/deepseek-flash/download_tool</cwd>","tool_call_id":"call_function_67axrb4kfj7x_1","role":"tool"}],"model":"deepseek-flash","max_tokens":10000,"stream_options":{"include_usage":true},"tool_choice":"auto","tools":[{"function":{"name":"Bash","strict":false,"description":"Executes
       a given bash command and returns its output. Long-running commands automatically
       move to background and return a shell ID.\n\n<cross_platform>\nUses mvdan/sh
       interpreter (Bash-compatible on all platforms including Windows).\nUse forward
@@ -2139,19 +2236,17 @@ interactions:
     proto_minor: 0
     content_length: -1
     body: |+
-      data: {"id":"078267a86bc8a668de9ccb873b2ac824","object":"chat.completion.chunk","created":1798517928,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d563ba5cf3c4d16e9769fdb7016","object":"chat.completion.chunk","created":1798650454,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a86bc8a668de9ccb873b2ac824","object":"chat.completion.chunk","created":1798517928,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":""},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d563ba5cf3c4d16e9769fdb7016","object":"chat.completion.chunk","created":1798650454,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":""},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a86bc8a668de9ccb873b2ac824","object":"chat.completion.chunk","created":1798517928,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"Downloaded the"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d563ba5cf3c4d16e9769fdb7016","object":"chat.completion.chunk","created":1798650454,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"Downloaded and"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a86bc8a668de9ccb873b2ac824","object":"chat.completion.chunk","created":1798517928,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":" file to `download_tool/example.txt`. It's 2,574 bytes of plain UTF-8 text, and I confirmed it contains the"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d563ba5cf3c4d16e9769fdb7016","object":"chat.completion.chunk","created":1798650454,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":" saved as `example.txt` in the working directory (2574 bytes, plain text). The file starts with \"TXT test file\" and is a sample document."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"078267a86bc8a668de9ccb873b2ac824","object":"chat.completion.chunk","created":1798517928,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":" expected sample content (\"TXT test file\" followed by placeholder-name example text)."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07846d563ba5cf3c4d16e9769fdb7016","object":"chat.completion.chunk","created":1798650454,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{},"logprobs":null,"finish_reason":"stop","index":0}],"usage":null}
 
-      data: {"id":"078267a86bc8a668de9ccb873b2ac824","object":"chat.completion.chunk","created":1798517928,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{},"logprobs":null,"finish_reason":"stop","index":0}],"usage":null}
-
-      data: {"id":"078267a86bc8a668de9ccb873b2ac824","object":"chat.completion.chunk","created":1798517928,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":13366,"completion_tokens":50,"total_tokens":13416,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":12800,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":0},"input_tokens":13366,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
+      data: {"id":"07846d563ba5cf3c4d16e9769fdb7016","object":"chat.completion.chunk","created":1798650454,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":13693,"completion_tokens":38,"total_tokens":13731,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":13440,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":0},"input_tokens":13693,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
 
       data: [DONE]
 
@@ -2160,4 +2255,4 @@ interactions:
       - text/event-stream
     status: 200 OK
     code: 200
-    duration: 1.942326967s
+    duration: 1.518636956s

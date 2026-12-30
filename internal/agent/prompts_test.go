@@ -50,18 +50,30 @@ func TestAgentPrompt_EngineeringRules(t *testing.T) {
 func TestAgentPrompt_CodeStyle(t *testing.T) {
 	t.Parallel()
 
-	style, err := prompt.NewPrompt("style", `{{template "code_style" .}}`, prompt.WithExtraOnly())
+	requireSharedPromptSection(t, `{{template "code_style" .}}`)
+}
+
+func TestAgentPrompt_UserNeeds(t *testing.T) {
+	t.Parallel()
+
+	requireSharedPromptSection(t, `{{template "user_needs" .}}`)
+}
+
+func requireSharedPromptSection(t *testing.T, section string) {
+	t.Helper()
+
+	shared, err := prompt.NewPrompt("shared", section, prompt.WithExtraOnly())
 	require.NoError(t, err)
-	rules, err := style.Build(t.Context(), "", "", nil)
+	rules, err := shared.Build(t.Context(), "", "", nil)
 	require.NoError(t, err)
 	require.NotEmpty(t, rules)
 
-	for _, id := range []string{config.AgentCoder, config.AgentPlan} {
+	for _, id := range []string{config.AgentCoder, config.AgentPlan, config.AgentCoDesign} {
 		p, err := agentPrompt(config.Agent{ID: id}, prompt.WithExtraOnly())
 		require.NoError(t, err)
 		out, err := p.Build(t.Context(), "", "", nil)
 		require.NoError(t, err)
-		require.Equal(t, 1, strings.Count(out, rules), "%s must include the shared code style once", id)
+		require.Equal(t, 1, strings.Count(out, rules), "%s must include %s once", id, section)
 	}
 }
 

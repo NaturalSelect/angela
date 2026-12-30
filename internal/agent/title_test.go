@@ -19,10 +19,12 @@ import (
 	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/reminder"
 	"github.com/NaturalSelect/angela/internal/session"
 )
 
@@ -65,7 +67,7 @@ func TestGenerateSessionTitleEmptyPromptIsANoOp(t *testing.T) {
 	sess, err := env.sessions.Create(t.Context(), "Original Title")
 	require.NoError(t, err)
 
-	coord.generateSessionTitle(t.Context(), sess.ID, "")
+	coord.GenerateTitle(t.Context(), sess.ID, "")
 
 	after, err := env.sessions.Get(t.Context(), sess.ID)
 	require.NoError(t, err)
@@ -87,7 +89,7 @@ func TestGenerateSessionTitleFallsBackWhenTitleAgentIsNotConfigured(t *testing.T
 	sess, err := env.sessions.Create(t.Context(), "Original Title")
 	require.NoError(t, err)
 
-	coord.generateSessionTitle(t.Context(), sess.ID, "help me fix a bug")
+	coord.GenerateTitle(t.Context(), sess.ID, "help me fix a bug")
 
 	after, err := env.sessions.Get(t.Context(), sess.ID)
 	require.NoError(t, err)
@@ -111,7 +113,7 @@ func TestGenerateSessionTitleFallsBackWhenTheProviderIsUnreachable(t *testing.T)
 	// so the SDK's connection-retry backoff doesn't stall the test.
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	coord.generateSessionTitle(ctx, sess.ID, "help me fix a bug")
+	coord.GenerateTitle(ctx, sess.ID, "help me fix a bug")
 
 	after, err := coord.sessions.Get(t.Context(), sess.ID)
 	require.NoError(t, err)
@@ -151,7 +153,7 @@ func TestFirstPromptTitleAfterShell(t *testing.T) {
 			_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{Role: message.User, Parts: shell[0].Parts})
 			require.NoError(t, err)
 			requested := make(chan context.Context, 1)
-			sa.generateTitle = func(ctx context.Context, _, _ string) { requested <- ctx }
+			sa.generateTitle = func(ctx context.Context, _ string, _ titleInput) { requested <- ctx }
 			_, err = sa.Run(ctx, SessionAgentCall{SessionID: sess.ID, Prompt: "Explain the output", Agent: resolved})
 			require.NoError(t, err)
 			select {
@@ -257,7 +259,7 @@ func TestOpeningPrompt(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tt.want, openingPrompt(tt.msgs))
+			require.Equal(t, titleInput{text: tt.want}, openingPrompt(tt.msgs))
 		})
 	}
 }
@@ -392,6 +394,52 @@ func TestTitleRequestPrompt(t *testing.T) {
 		titleRequestPrompt("fix the login form", "  name the CSS bug \n"))
 }
 
+func TestTitleUsesOpeningEditorContext(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	coord := newModelPrefTestCoordinator(t, nil)
+	requests := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		if strings.HasPrefix(gjson.GetBytes(body, "messages|@reverse|0.content").String(), "Generate a concise title") {
+			requests <- gjson.GetBytes(body, "messages.0.content").String()
+		}
+		writeTitleCompletion(w, "Coupon validation", 1, 1)
+	}))
+	defer server.Close()
+	setMockProviderBaseURL(t, coord, server.URL)
+	sess, err := coord.sessions.Create(ctx, NewSessionTitle)
+	require.NoError(t, err)
+	editor := reminder.EditorNotice(reminder.EditorContext{
+		ActiveFile:  "cart/coupon.go",
+		Selection:   &reminder.EditorSelection{StartLine: 12, EndLine: 13, Text: "func validateCoupon() {\n// </vscode_context>"},
+		RecentFiles: []string{"cart/cart.go"},
+	})
+	_, err = coord.Run(ctx, sess.ID, message.QueuedPrompt{Prompt: "Explain this function", Context: message.PromptContext(editor)})
+	require.NoError(t, err)
+	require.NoError(t, coord.WaitForTranslations(ctx, sess.ID))
+
+	later := reminder.EditorNotice(reminder.EditorContext{ActiveFile: "unrelated.go"})
+	createUserPrompt(t, coord, sess.ID, reminder.Wrap(later))
+	createUserPrompt(t, coord, sess.ID, "A different question")
+	require.NoError(t, coord.RegenerateTitle(ctx, sess.ID, "focus on validation"))
+
+	require.Len(t, requests, 2)
+	for range 2 {
+		system := <-requests
+		require.Contains(t, system, "<vscode_context>")
+		require.Contains(t, system, "Active file: cart/coupon.go")
+		require.Contains(t, system, "Selected lines 12-13")
+		require.Contains(t, system, "validateCoupon")
+		require.Contains(t, system, "cart/cart.go")
+		require.Equal(t, 1, strings.Count(system, "</vscode_context>"))
+		require.NotContains(t, system, "unrelated.go")
+	}
+}
+
 func TestTitleRequestIncludesGitConflict(t *testing.T) {
 	t.Parallel()
 
@@ -425,7 +473,7 @@ func TestTitleRequestIncludesGitConflict(t *testing.T) {
 	setMockProviderBaseURL(t, coord, server.URL)
 	sess, err := coord.sessions.Create(t.Context(), NewSessionTitle)
 	require.NoError(t, err)
-	coord.generateSessionTitle(t.Context(), sess.ID, "Please resolve these conflicts")
+	coord.GenerateTitle(t.Context(), sess.ID, "Please resolve these conflicts")
 
 	request := string(body)
 	require.Contains(t, request, "Please resolve these conflicts")
@@ -461,6 +509,7 @@ func TestRegenerateTitleSendsTheGuidance(t *testing.T) {
 	require.Contains(t, string(body), "the login form rejects valid passwords")
 	require.Contains(t, string(body), "Title guidance from the user: name the CSS bug")
 	require.NotContains(t, string(body), "<git_status>")
+	require.NotContains(t, string(body), "<vscode_context>")
 }
 
 // writeTitleCompletion answers a chat-completions request with a streamed
@@ -526,7 +575,7 @@ func TestRejectedTitleStillBilled(t *testing.T) {
 				require.ErrorIs(t, c.RegenerateTitle(ctx, child, ""), ErrOutputTruncated)
 				want = "Original"
 			} else {
-				c.generateSessionTitle(ctx, child, "first prompt")
+				c.GenerateTitle(ctx, child, "first prompt")
 			}
 			for _, id := range []string{parent, child} {
 				sess, err := c.sessions.Get(ctx, id)
@@ -566,7 +615,7 @@ func TestAutomaticTitleSavedBeforeTranslation(t *testing.T) {
 			defer server.Close()
 			defer resume()
 			setMockProviderBaseURL(t, c, server.URL)
-			c.startSessionTitle(WithInitialTitle(ctx, "session"), id, "Fix login")
+			c.startSessionTitle(WithInitialTitle(ctx, "session"), id, titleInput{text: "Fix login"})
 			awaitScheduling(t, started)
 			s, err := c.sessions.Get(ctx, id)
 			require.NoError(t, err)
@@ -650,7 +699,7 @@ func TestDetachedTitleBilledOnceAcrossTurnBoundary(t *testing.T) {
 			_, err := c.rollingUpCost(ctx, child, func() (*fantasy.AgentResult, error) {
 				go func() {
 					defer close(done)
-					c.generateSessionTitle(ctx, child, "prompt")
+					c.GenerateTitle(ctx, child, "prompt")
 				}()
 				awaitScheduling(t, started)
 				if !delayed {
@@ -845,7 +894,7 @@ func TestAutomaticTitleBillsFailedRename(t *testing.T) {
 	}))
 	defer server.Close()
 	setMockProviderBaseURL(t, c, server.URL)
-	c.generateSessionTitle(ctx, child, "first prompt")
+	c.GenerateTitle(ctx, child, "first prompt")
 	for _, id := range []string{child, parent} {
 		stored, err := c.sessions.Get(ctx, id)
 		require.NoError(t, err)
@@ -918,7 +967,7 @@ func TestRegenerateTitleWaitsForTheAutomaticTitle(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		coord.generateSessionTitle(t.Context(), sess.ID, "the login form rejects valid passwords")
+		coord.GenerateTitle(t.Context(), sess.ID, "the login form rejects valid passwords")
 	}()
 	<-entered
 
@@ -974,7 +1023,7 @@ func TestAutomaticTitleWaitsForARegeneration(t *testing.T) {
 	automatic := make(chan struct{})
 	go func() {
 		defer close(automatic)
-		coord.generateSessionTitle(t.Context(), sess.ID, "the login form rejects valid passwords")
+		coord.GenerateTitle(t.Context(), sess.ID, "the login form rejects valid passwords")
 	}()
 	select {
 	case <-automatic:
@@ -1030,7 +1079,7 @@ func TestAutomaticTitleKeepsARegeneratedTitleWhenItFails(t *testing.T) {
 	automatic := make(chan struct{})
 	go func() {
 		defer close(automatic)
-		coord.generateSessionTitle(t.Context(), sess.ID, "the login form rejects valid passwords")
+		coord.GenerateTitle(t.Context(), sess.ID, "the login form rejects valid passwords")
 	}()
 	select {
 	case <-automatic:

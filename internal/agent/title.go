@@ -13,6 +13,7 @@ import (
 	"charm.land/fantasy"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/NaturalSelect/angela/internal/agent/prompt"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
@@ -113,14 +114,19 @@ func (t *titleClaims) release(sessionID string) {
 	}
 }
 
-func (c *coordinator) startSessionTitle(ctx context.Context, sessionID, prompt string) {
+type titleInput struct {
+	text   string
+	editor message.PromptContext
+}
+
+func (c *coordinator) startSessionTitle(ctx context.Context, sessionID string, input titleInput) {
 	ctx, finish := c.translations.trackTitle(ctx, sessionID)
 	if finish == nil {
 		return
 	}
 	go func() {
 		defer finish()
-		c.generateSessionTitle(ctx, sessionID, prompt)
+		c.generateSessionTitle(ctx, sessionID, input)
 	}()
 }
 
@@ -132,8 +138,8 @@ func (c *coordinator) startSessionTitle(ctx context.Context, sessionID, prompt s
 // paid for a second LLM call to rescue a title, which is not worth it:
 // the deferred fallback below already guarantees every session gets a
 // name. RegenerateTitle is the manual retry for when that attempt fails.
-func (c *coordinator) generateSessionTitle(ctx context.Context, sessionID, userPrompt string) {
-	if userPrompt == "" {
+func (c *coordinator) generateSessionTitle(ctx context.Context, sessionID string, input titleInput) {
+	if input.text == "" {
 		return
 	}
 	// NOTE: A regeneration in flight owns the title and may still fail, so
@@ -162,7 +168,7 @@ func (c *coordinator) generateSessionTitle(ctx context.Context, sessionID, userP
 		}
 	}()
 
-	title, err := c.requestSessionTitle(ctx, sessionID, userPrompt, "")
+	title, err := c.requestSessionTitle(ctx, sessionID, input, "")
 	if err != nil {
 		slog.Error("Failed to generate session title", "error", err)
 		return
@@ -229,12 +235,12 @@ func (c *coordinator) RegenerateTitle(ctx context.Context, sessionID, guidance s
 	if err != nil {
 		return fmt.Errorf("list session messages: %w", err)
 	}
-	prompt := openingPrompt(msgs)
-	if prompt == "" {
+	input := openingPrompt(msgs)
+	if input.text == "" {
 		return ErrNoTitlePrompt
 	}
 
-	title, err := c.requestSessionTitle(ctx, sessionID, prompt, guidance)
+	title, err := c.requestSessionTitle(ctx, sessionID, input, guidance)
 	if err != nil {
 		return err
 	}
@@ -272,18 +278,15 @@ func (c *coordinator) recordTitleCost(ctx context.Context, sessionID string, cos
 	return nil
 }
 
-// openingPrompt returns the text a session's title is derived from: its
-// first real user prompt, or failing that its first shell command in the
-// form generateSessionTitle is given. It returns "" when the session has
-// neither.
-func openingPrompt(msgs []message.Message) string {
+func openingPrompt(msgs []message.Message) titleInput {
 	var firstShellCommand string
-	for _, msg := range msgs {
+	for i, msg := range msgs {
 		if msg.Role != message.User || msg.IsReminder() {
 			continue
 		}
 		if text := messageTitleText(msg); text != "" {
-			return text
+			// NOTE: Later turns may refer to a different file or selection.
+			return titleInput{text: text, editor: message.LastPromptContext(msgs[:i])}
 		}
 		if firstShellCommand == "" {
 			if cmds := msg.ShellCommands(); len(cmds) > 0 {
@@ -291,7 +294,7 @@ func openingPrompt(msgs []message.Message) string {
 			}
 		}
 	}
-	return firstShellCommand
+	return titleInput{text: firstShellCommand}
 }
 
 // maxTitleAttachmentBytes caps how much of a text attachment a title is
@@ -356,16 +359,15 @@ func titleRequestPrompt(content, guidance string) string {
 	return b.String()
 }
 
-// requestSessionTitle asks the title agent to name a conversation that
-// opened with userPrompt, steered by guidance when it is not blank.
-func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPrompt, guidance string) (sessionTitle, error) {
+func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID string, input titleInput, guidance string) (sessionTitle, error) {
 	// NOTE: An unreadable session should not prevent titling.
 	host := c.instanceFor(ctx, sessionID)
 	if host.Agent.ID == "" {
 		slog.Warn("Failed to resolve the session's agent for titling; using the configured title model",
 			"sessionID", sessionID)
 	}
-	active, model, systemPrompt, err := c.models().resolveInternalAgent(ctx, config.AgentTitle, host)
+	active, model, systemPrompt, err := c.models().resolveInternalAgent(ctx, config.AgentTitle, host,
+		prompt.WithExtra(map[string]any{"EditorContext": input.editor}))
 	if err != nil {
 		return sessionTitle{}, fmt.Errorf("resolve the title agent: %w", err)
 	}
@@ -383,7 +385,7 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPr
 		}
 	}
 	streamCall := fantasy.AgentStreamCall{
-		Prompt:          titleRequestPrompt(userPrompt, guidance),
+		Prompt:          titleRequestPrompt(input.text, guidance),
 		Headers:         sessionHeaders(sessionID),
 		ProviderOptions: speedOnlyOptions(providerCfg, model.CatwalkCfg),
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
@@ -423,7 +425,7 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID, userPr
 		// LLM returned empty content. Use the prompt itself as a
 		// fallback title, truncated to 50 chars, before resorting to
 		// the generic default.
-		fallback := strings.ReplaceAll(userPrompt, "\n", " ")
+		fallback := strings.ReplaceAll(input.text, "\n", " ")
 		fallback = strings.TrimSpace(fallback)
 		if len(fallback) > 50 {
 			fallback = ansi.Truncate(fallback, 50, "…")

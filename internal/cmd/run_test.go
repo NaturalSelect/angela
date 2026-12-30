@@ -31,6 +31,8 @@ func TestRunAttach(t *testing.T) {
 	for name, data := range map[string]string{
 		"first, clip.wav": "RIFF....WAVE",
 		"next clip.mp4":   "....ftypisom",
+		"voice.ogg":       "OggS\x00",
+		"voice.weba":      "\x1a\x45\xdf\xa3",
 		"large.wav":       "RIFF....WAVE!",
 		"bad.wav":         "not a WAV",
 		"other.txt":       "text",
@@ -45,6 +47,8 @@ func TestRunAttach(t *testing.T) {
 		name, second, wantErr string
 	}{
 		{"recordings only", "next clip.mp4", "no sessions found to continue"},
+		{"Ogg audio", "voice.ogg", "no sessions found to continue"},
+		{"WebM audio", "voice.weba", "no sessions found to continue"},
 		{"recording and PDF", "report.PDF", "no sessions found to continue"},
 		{"invalid PDF", "bad.pdf", "invalid PDF header"},
 		{"unsupported extension", "other.txt", "unsupported attachment"},

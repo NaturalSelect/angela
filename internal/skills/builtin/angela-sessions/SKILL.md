@@ -66,7 +66,9 @@ angela run --attach "voice note.wav"
 angela run --attach narration.mp3 --attach demo.webm "Compare the audio and video"
 ```
 
-Repeat `--attach` for local PDFs and WAV, MP3, M4A, MP4 or WebM recordings.
+Repeat `--attach` for local PDFs, audio or video. Use `.wav`, `.mp3`,
+`.m4a`, `.ogg` or `.weba` for audio and `.mp4` or `.webm` for video.
+Ogg and WebM audio require audio support on Google or a Responses endpoint.
 Paths follow `--cwd`. Text is optional. PDFs are sent whole, up to 5 MiB
 each. Recordings have a separate default limit of 12 MiB combined per
 prompt (`options.max_recording_bytes`). Use a compatible Gemini model

@@ -141,7 +141,7 @@ func TestPDFAttachments(t *testing.T) {
 func TestRecordingPickerAndHelp(t *testing.T) {
 	t.Parallel()
 	m, _ := newRecordingUI(t, 100)
-	recordings := []string{".wav", ".mp3", ".m4a", ".mp4", ".webm"}
+	recordings := []string{".wav", ".mp3", ".m4a", ".ogg", ".weba", ".mp4", ".webm"}
 	require.ElementsMatch(t, recordings, m.attachmentExtensions())
 	var shortcuts []string
 	for _, binding := range m.FullHelp()[1] {
@@ -254,8 +254,17 @@ func TestRecordingPasteRejectsUnsupportedFormat(t *testing.T) {
 	model := config.ProviderModel{Model: catwalk.Model{ID: "audio-only"}, Attachments: config.AttachmentTypes{"audio"}}
 	m.agentActive.CatwalkCfg = model
 	m.agentActive.AttachmentFormats = agent.AttachmentFormatsFor(google.Name, config.ProviderConfig{}, model)
-	path := filepath.Join(t.TempDir(), "clip.WeBm")
-	require.NoError(t, os.WriteFile(path, []byte("\x1a\x45\xdf\xa3"), 0o644))
+	dir := t.TempDir()
+	data := []byte("\x1a\x45\xdf\xa3")
+	audio := filepath.Join(dir, "clip.WeBa")
+	require.NoError(t, os.WriteFile(audio, data, 0o600))
+	m.Update(m.handlePasteMsg(tea.PasteMsg{Content: audio})())
+	require.Len(t, m.attachments.List(), 1)
+	require.Equal(t, "audio/webm", m.attachments.List()[0].MimeType)
+	m.attachments.Reset()
+
+	path := filepath.Join(dir, "clip.WeBm")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
 	_, report := m.Update(m.handlePasteMsg(tea.PasteMsg{Content: path})())
 	info := requireInfoMsg(t, report(), util.InfoTypeWarn)
 	require.Contains(t, info.Msg, "audio-only")
@@ -289,19 +298,23 @@ func TestRecordingCannotBeAttachedAsImage(t *testing.T) {
 	m, _ := newRecordingUI(t, 10)
 	m.agentActive.CatwalkCfg.SupportsImages = true
 	path := filepath.Join(t.TempDir(), "note.png")
-	require.NoError(t, os.WriteFile(path, []byte("ID3audio"), 0o644))
-	_, report := m.Update(m.handlePasteMsg(tea.PasteMsg{Content: path})())
-	require.Contains(t, requireInfoMsg(t, report(), util.InfoTypeWarn).Msg, "note.png")
-	require.Empty(t, m.attachments.List())
+	for _, data := range []string{"ID3audio", "OggS\x00audio"} {
+		require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+		_, report := m.Update(m.handlePasteMsg(tea.PasteMsg{Content: path})())
+		require.Contains(t, requireInfoMsg(t, report(), util.InfoTypeWarn).Msg, "note.png")
+		require.Empty(t, m.attachments.List())
+	}
 }
 
 func TestRecordingHeaderInPastedText(t *testing.T) {
 	t.Parallel()
 	m, _ := newRecordingUI(t, 3)
-	text := "ID3" + strings.Repeat("x", pasteColsThreshold)
-	file := m.handlePasteMsg(tea.PasteMsg{Content: text})().(message.Attachment)
-	require.True(t, file.IsText())
-	require.Equal(t, text, string(file.Content))
+	for _, header := range []string{"ID3", "OggS\x00"} {
+		text := header + strings.Repeat("x", pasteColsThreshold)
+		file := m.handlePasteMsg(tea.PasteMsg{Content: text})().(message.Attachment)
+		require.True(t, file.IsText())
+		require.Equal(t, text, string(file.Content))
+	}
 }
 
 func TestRecordingLoadIsDraftScoped(t *testing.T) {

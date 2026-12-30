@@ -20,10 +20,11 @@ import (
 )
 
 type AttachmentFormats struct {
-	SupportsPDF  bool
-	modelID      string
-	audio, video bool
-	m4a          string
+	SupportsPDF     bool
+	modelID         string
+	audio, video    bool
+	m4a             string
+	oggAndWebMAudio bool
 }
 
 func multimodalGemini(id string) bool {
@@ -64,17 +65,20 @@ func AttachmentFormatsFor(adapter string, provider config.ProviderConfig, model 
 		formats.audio = audio
 		if audio {
 			formats.m4a = "audio/m4a"
+			formats.oggAndWebMAudio = true
 		}
 	case openai.Name, openaicompat.Name:
 		formats.audio = audio
 		if audio && responsesAPIEnabled(provider, model) {
 			formats.m4a = message.MIMEM4A
+			formats.oggAndWebMAudio = true
 		}
 	case azure.Name:
 		formats.audio = audio
 		// NOTE: Azure uses Fantasy's default selector, not use_responses.
 		if audio && openai.IsResponsesModel(model.ID) {
 			formats.m4a = message.MIMEM4A
+			formats.oggAndWebMAudio = true
 		}
 	case openrouter.Name, vercel.Name:
 		formats.audio = audio
@@ -94,6 +98,10 @@ func (f AttachmentFormats) wireMIME(mime string) string {
 		}
 	case message.MIMEM4A:
 		return f.m4a
+	case message.MIMEOgg, message.MIMEWebMAudio:
+		if f.oggAndWebMAudio {
+			return mime
+		}
 	case message.MIMEMP4, message.MIMEWebM:
 		if f.video {
 			return mime
@@ -107,7 +115,10 @@ func (f AttachmentFormats) Extensions() []string {
 	if f.SupportsPDF {
 		extensions = append(extensions, message.PDFExtension)
 	}
-	for _, mime := range []string{message.MIMEWAV, message.MIMEMP3, message.MIMEM4A, message.MIMEMP4, message.MIMEWebM} {
+	for _, mime := range []string{
+		message.MIMEWAV, message.MIMEMP3, message.MIMEM4A, message.MIMEOgg, message.MIMEWebMAudio,
+		message.MIMEMP4, message.MIMEWebM,
+	} {
 		if f.wireMIME(mime) != "" {
 			extensions = append(extensions, message.RecordingExtension(mime))
 		}

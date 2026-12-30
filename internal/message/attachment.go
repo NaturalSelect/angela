@@ -31,20 +31,29 @@ func (a Attachment) IsPDFOrRecording() bool { return a.IsPDF() || a.IsRecording(
 
 func IsPDFOrRecordingMIME(mime string) bool { return Attachment{MimeType: mime}.IsPDFOrRecording() }
 
+func IsSniffedPDFOrRecording(contentType string) bool {
+	return contentType == oggContainer || IsPDFOrRecordingMIME(contentType)
+}
+
 const (
 	MIMEPDF      = "application/pdf"
 	PDFExtension = ".pdf"
 	MaxPDFSize   = 5 * 1024 * 1024
 
-	MIMEWAV  = "audio/wav"
-	MIMEMP3  = "audio/mpeg"
-	MIMEM4A  = "audio/mp4"
-	MIMEMP4  = "video/mp4"
-	MIMEWebM = "video/webm"
+	MIMEWAV       = "audio/wav"
+	MIMEMP3       = "audio/mpeg"
+	MIMEM4A       = "audio/mp4"
+	MIMEOgg       = "audio/ogg"
+	MIMEWebMAudio = "audio/webm"
+	MIMEMP4       = "video/mp4"
+	MIMEWebM      = "video/webm"
+
+	oggContainer = "application/ogg"
 )
 
 var recordingExtensions = map[string]string{
 	MIMEWAV: ".wav", MIMEMP3: ".mp3", MIMEM4A: ".m4a",
+	MIMEOgg: ".ogg", MIMEWebMAudio: ".weba",
 	MIMEMP4: ".mp4", MIMEWebM: ".webm",
 }
 
@@ -82,8 +91,10 @@ func matchesRecordingHeader(data []byte, mime string) bool {
 	case MIMEM4A, MIMEMP4:
 		// NOTE: Both share a container. The extension selects the track type.
 		return len(data) >= 12 && string(data[4:8]) == "ftyp"
-	case MIMEWebM:
-		return http.DetectContentType(data) == "video/webm"
+	case MIMEOgg:
+		return http.DetectContentType(data) == oggContainer
+	case MIMEWebMAudio, MIMEWebM:
+		return http.DetectContentType(data) == MIMEWebM
 	}
 	return false
 }
@@ -124,7 +135,7 @@ func ReadAttachment(ctx context.Context, path string, remainingRecordingBytes in
 	}
 	mime := recordingMIME(path)
 	if mime == "" {
-		return Attachment{}, fmt.Errorf("unsupported attachment %q: choose a PDF, WAV, MP3, M4A, MP4 or WebM file", path)
+		return Attachment{}, fmt.Errorf("unsupported attachment %q: choose a .pdf, .wav, .mp3, .m4a, .ogg, .weba, .mp4 or .webm file", path)
 	}
 	file, err := readAttachmentFile(ctx, path, mime, remainingRecordingBytes)
 	if err != nil {

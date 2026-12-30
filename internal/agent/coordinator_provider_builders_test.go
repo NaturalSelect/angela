@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -339,12 +340,14 @@ func TestGeminiAttachmentRequest(t *testing.T) {
 	model, err := coord.models().buildModel(t.Context(), active, false)
 	require.NoError(t, err)
 	require.False(t, model.CatwalkCfg.SupportsImages)
-	require.ElementsMatch(t, []string{".mp3", ".wav", ".m4a", ".webm", ".mp4", ".pdf"}, model.AttachmentFormats.Extensions())
+	require.ElementsMatch(t, []string{".mp3", ".wav", ".m4a", ".ogg", ".weba", ".webm", ".mp4", ".pdf"}, model.AttachmentFormats.Extensions())
 	prompt := fantasy.Prompt{fantasy.NewUserMessage(
 		"describe",
 		fantasy.FilePart{Filename: "a.m4a", MediaType: "audio/mp4", Data: []byte{0, 1, 2}},
 		fantasy.FilePart{Filename: "v.mp4", MediaType: "video/mp4", Data: []byte{3, 4, 255}},
 		fantasy.FilePart{Filename: "a.pdf", MediaType: "application/pdf", Data: []byte("%PDF-1.7")},
+		fantasy.FilePart{Filename: "note.ogg", MediaType: "audio/ogg", Data: []byte("OggS\x00")},
+		fantasy.FilePart{Filename: "voice.weba", MediaType: "audio/webm", Data: []byte("\x1a\x45\xdf\xa3")},
 	)}
 	outgoing := coord.rootExecutor.(*sessionAgent).finalizeStepMessages(prompt, model, "")
 	_, err = model.Model.Generate(t.Context(), fantasy.Call{Prompt: outgoing})
@@ -362,7 +365,11 @@ func TestGeminiAttachmentRequest(t *testing.T) {
 	require.NoError(t, json.Unmarshal(body, &req))
 	require.Len(t, req.Contents, 1)
 	parts := req.Contents[0].Parts
-	require.Len(t, parts, 4)
+	require.Len(t, parts, 6)
+	require.Equal(t, "audio/ogg", parts[4].InlineData.MIMEType)
+	require.Equal(t, []byte("OggS\x00"), parts[4].InlineData.Data)
+	require.Equal(t, "audio/webm", parts[5].InlineData.MIMEType)
+	require.Equal(t, []byte("\x1a\x45\xdf\xa3"), parts[5].InlineData.Data)
 	require.Equal(t, "application/pdf", parts[3].InlineData.MIMEType)
 	require.Equal(t, []byte("%PDF-1.7"), parts[3].InlineData.Data)
 	require.Equal(t, "audio/m4a", parts[1].InlineData.MIMEType)
@@ -370,6 +377,48 @@ func TestGeminiAttachmentRequest(t *testing.T) {
 	require.Equal(t, "video/mp4", parts[2].InlineData.MIMEType)
 	require.Equal(t, []byte{3, 4, 255}, parts[2].InlineData.Data)
 	require.Equal(t, "audio/mp4", prompt[0].Content[1].(fantasy.FilePart).MediaType)
+}
+
+func TestResponsesAttachmentRequest(t *testing.T) {
+	coord := newModelPrefTestCoordinator(t, nil)
+	const id = "gpt-5.2"
+	coord.cfg.Config().Providers.Set("relay", config.ProviderConfig{
+		ID: "relay", Type: openai.Name, BaseURL: "https://relay.invalid", APIKey: "test",
+		Models: []config.ProviderModel{{Model: catwalk.Model{ID: id}, Attachments: config.AttachmentTypes{"audio"}}},
+	})
+	var request struct {
+		Input []struct {
+			Content []struct {
+				Type     string
+				AudioURL string `json:"audio_url"`
+			}
+		}
+	}
+	stubProviderTransport(t, func(req *http.Request) *http.Response {
+		require.Equal(t, "/responses", req.URL.Path)
+		require.NoError(t, json.NewDecoder(req.Body).Decode(&request))
+		return providerJSON(`{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`)
+	})
+	active := config.ActiveAgent{Model: config.SelectedModel{Provider: "relay", Model: id}}
+	model, err := coord.models().buildModel(t.Context(), active, false)
+	require.NoError(t, err)
+	ogg := []byte("OggS\x00")
+	weba := []byte("\x1a\x45\xdf\xa3")
+	prompt := fantasy.Prompt{fantasy.NewUserMessage(
+		"describe",
+		fantasy.FilePart{Filename: "note.ogg", MediaType: "audio/ogg", Data: ogg},
+		fantasy.FilePart{Filename: "voice.weba", MediaType: "audio/webm", Data: weba},
+	)}
+	outgoing := coord.rootExecutor.(*sessionAgent).finalizeStepMessages(prompt, model, "")
+	_, err = model.Model.Generate(t.Context(), fantasy.Call{Prompt: outgoing})
+	require.NoError(t, err)
+	require.Len(t, request.Input, 1)
+	parts := request.Input[0].Content
+	require.Len(t, parts, 3)
+	require.Equal(t, "input_audio", parts[1].Type)
+	require.Equal(t, "data:audio/ogg;base64,"+base64.StdEncoding.EncodeToString(ogg), parts[1].AudioURL)
+	require.Equal(t, "input_audio", parts[2].Type)
+	require.Equal(t, "data:audio/webm;base64,"+base64.StdEncoding.EncodeToString(weba), parts[2].AudioURL)
 }
 
 func TestGeminiRejectsAnthropicDelegation(t *testing.T) {

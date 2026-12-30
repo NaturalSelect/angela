@@ -197,7 +197,7 @@ func runPrompt(prompt string, input []byte, translate bool, files ...message.Att
 }
 
 func init() {
-	runCmd.Flags().StringArray("attach", nil, "Attach a local PDF or recording (.pdf, .wav, .mp3, .m4a, .mp4, .webm); repeat for multiple files")
+	runCmd.Flags().StringArray("attach", nil, "Attach a local PDF (.pdf), audio (.wav, .mp3, .m4a, .ogg, .weba) or video (.mp4, .webm); repeat for multiple files")
 	runCmd.Flags().BoolP("quiet", "q", false, "Hide spinner")
 	runCmd.Flags().BoolP("verbose", "v", false, "Show logs on stderr; combine with --debug for debug level")
 	runCmd.Flags().StringP("output", "o", "", "Replace this file with the final response when the run succeeds; stdout still streams the whole conversation")

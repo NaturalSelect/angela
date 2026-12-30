@@ -161,10 +161,11 @@ On a compatible model, you can also ask Angela to read a local file directly,
 for example, “Read demo.mp4 and describe where the login fails.” The Read
 tool sends the whole file, just like an attachment.
 
-PDFs can be up to **5 MiB per file**. For audio, use WAV, MP3 or M4A. For
-video, use MP4 or WebM. The default recording limit is **12 MiB** across all
-recordings attached to a prompt, or per Read call. PDFs and images do not
-count toward that limit.
+PDFs can be up to **5 MiB per file**. For audio, use WAV, MP3, M4A, Ogg
+(`.ogg`) or WebM audio (`.weba`). For video, use MP4 or WebM (`.webm`).
+Angela uses the extension to distinguish WebM audio from video.
+The default recording limit is **12 MiB** across all recordings attached to a
+prompt, or per Read call. PDFs and images do not count toward that limit.
 
 Supported Gemini models accept audio and video by default. To select inputs
 explicitly, set [`supports_attachments`](docs/config/README.md#attachment-inputs)

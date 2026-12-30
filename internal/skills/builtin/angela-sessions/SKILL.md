@@ -38,10 +38,15 @@ attempt fails the session keeps the placeholder "Untitled Session". In the
 TUI, open the command palette and run **Generate Session Title** (alias
 `title`) to ask the title model again. It first asks for an optional prompt
 that says what the title should focus on or how it should read; leave it empty
-for the default title. It reads the session's first user prompt, replaces the
-title on success, and leaves the current title untouched and reports the error
-on failure. It is not available on read-only sub-agent transcripts. In an ACP
-editor, type `/title` followed by the same optional prompt.
+for the default title. It replaces the title on success and reports errors
+without changing the title. It is not available on read-only sub-agent
+transcripts. In an ACP editor, type `/title` followed by the same optional
+prompt.
+
+Both title paths can use the first user prompt's images, PDFs, audio, and
+video, even without typed text, if the title model supports the format.
+Unsupported media is skipped. The title model may use a different provider
+from the chat model, and text masking does not redact those files.
 
 ## Starting and Resuming Sessions
 

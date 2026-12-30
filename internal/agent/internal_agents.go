@@ -18,13 +18,21 @@ import (
 // they are used — which is also what lets a user retune them without a
 // restart.
 func (f modelFactory) resolveInternalAgent(ctx context.Context, agentID string, host config.ActiveAgent, promptOpts ...prompt.Option) (active config.ActiveAgent, model Model, systemPrompt string, err error) {
+	active, model, err = f.resolveInternalModel(ctx, agentID, host)
+	if err != nil {
+		return active, Model{}, "", err
+	}
+	systemPrompt, err = f.buildInternalPrompt(ctx, active.Agent, model, promptOpts...)
+	return active, model, systemPrompt, err
+}
+
+func (f modelFactory) resolveInternalModel(ctx context.Context, agentID string, host config.ActiveAgent) (config.ActiveAgent, Model, error) {
 	active, ok := f.cfg.Config().InstantiateUnder(agentID, host)
 	if !ok {
-		return config.ActiveAgent{}, Model{}, "", fmt.Errorf("agent %q not configured", agentID)
+		return config.ActiveAgent{}, Model{}, fmt.Errorf("agent %q not configured", agentID)
 	}
-
-	model, systemPrompt, err = f.buildInternalAgent(ctx, active, promptOpts...)
-	return active, model, systemPrompt, err
+	model, err := f.buildModel(ctx, active, true)
+	return active, model, err
 }
 
 func (f modelFactory) buildInternalAgent(ctx context.Context, active config.ActiveAgent, promptOpts ...prompt.Option) (Model, string, error) {
@@ -32,13 +40,16 @@ func (f modelFactory) buildInternalAgent(ctx context.Context, active config.Acti
 	if err != nil {
 		return Model{}, "", err
 	}
-
-	p, err := agentPrompt(active.Agent, promptOpts...)
-	if err != nil {
-		return Model{}, "", err
-	}
-	systemPrompt, err := p.Build(ctx, model.Model.Provider(), model.Model.Model(), f.cfg)
+	systemPrompt, err := f.buildInternalPrompt(ctx, active.Agent, model, promptOpts...)
 	return model, systemPrompt, err
+}
+
+func (f modelFactory) buildInternalPrompt(ctx context.Context, agent config.Agent, model Model, promptOpts ...prompt.Option) (string, error) {
+	p, err := agentPrompt(agent, promptOpts...)
+	if err != nil {
+		return "", err
+	}
+	return p.Build(ctx, model.Model.Provider(), model.Model.Model(), f.cfg)
 }
 
 // buildCompactAgent resolves the compact agent into the value a turn

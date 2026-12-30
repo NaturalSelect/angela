@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -35,8 +36,7 @@ func WithInitialTitle(ctx context.Context, title string) context.Context {
 	return context.WithValue(ctx, initialTitleKey{}, title)
 }
 
-// ErrNoTitlePrompt reports that a session holds no user prompt or shell
-// command to derive a title from.
+// ErrNoTitlePrompt reports that there is no prompt the title model can use.
 var ErrNoTitlePrompt = errors.New("session has no prompt to title")
 
 // sessionTitle is a title the title agent produced, together with what
@@ -115,8 +115,68 @@ func (t *titleClaims) release(sessionID string) {
 }
 
 type titleInput struct {
+	text            string
+	editor          message.PromptContext
+	media           []message.BinaryContent
+	priorMediaTypes []string
+}
+
+type titlePrompt struct {
 	text   string
 	editor message.PromptContext
+	files  []fantasy.FilePart
+}
+
+func (p titlePrompt) isEmpty() bool {
+	return p.text == "" && len(p.files) == 0
+}
+
+func (input titleInput) forModel(model Model) titlePrompt {
+	for _, mime := range input.priorMediaTypes {
+		if titleMediaType(model, mime) != "" {
+			return titlePrompt{}
+		}
+	}
+	return titlePrompt{text: input.text, editor: input.editor, files: titleMediaFiles(model, input.media)}
+}
+
+func titleMediaType(model Model, mime string) string {
+	if model.CatwalkCfg.SupportsImages && strings.HasPrefix(mime, "image/") {
+		return mime
+	}
+	return model.AttachmentFormats.wireMIME(mime)
+}
+
+func titleMediaFiles(model Model, media []message.BinaryContent) []fantasy.FilePart {
+	var files []fantasy.FilePart
+	for _, part := range media {
+		mime := titleMediaType(model, part.MIMEType)
+		if mime == "" || len(part.Data) == 0 {
+			continue
+		}
+		var name string
+		if part.Path != "" {
+			name = filepath.Base(part.Path)
+		}
+		files = append(files, fantasy.FilePart{Filename: name, MediaType: mime, Data: part.Data})
+	}
+	return files
+}
+
+func priorTitleMediaTypes(msgs []message.Message) []string {
+	var types []string
+	for _, msg := range msgs {
+		if msg.Role != message.User || msg.IsReminder() {
+			continue
+		}
+		for _, part := range msg.BinaryContent() {
+			mime := part.MIMEType
+			if len(part.Data) > 0 && (strings.HasPrefix(mime, "image/") || message.IsPDFOrRecordingMIME(mime)) {
+				types = append(types, mime)
+			}
+		}
+	}
+	return types
 }
 
 func (c *coordinator) startSessionTitle(ctx context.Context, sessionID string, input titleInput) {
@@ -139,7 +199,7 @@ func (c *coordinator) startSessionTitle(ctx context.Context, sessionID string, i
 // the deferred fallback below already guarantees every session gets a
 // name. RegenerateTitle is the manual retry for when that attempt fails.
 func (c *coordinator) generateSessionTitle(ctx context.Context, sessionID string, input titleInput) {
-	if input.text == "" {
+	if input.text == "" && len(input.media) == 0 {
 		return
 	}
 	// NOTE: A regeneration in flight owns the title and may still fail, so
@@ -151,14 +211,13 @@ func (c *coordinator) generateSessionTitle(ctx context.Context, sessionID string
 	}
 	defer c.titles.release(sessionID)
 
-	// Ensure the session always gets a title even if every path below
-	// fails or the context is cancelled before we finish.
-	var titleSaved bool
+	// NOTE: A failed title attempt still needs a name, even during shutdown.
+	skipFallback := waited
 	defer func() {
 		// NOTE: Whoever held the title first already left it named or on
 		// the placeholder, so a placeholder written now could only replace
 		// a title they saved.
-		if titleSaved || waited {
+		if skipFallback {
 			return
 		}
 		fallbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -168,7 +227,11 @@ func (c *coordinator) generateSessionTitle(ctx context.Context, sessionID string
 		}
 	}()
 
-	title, err := c.requestSessionTitle(ctx, sessionID, input, "")
+	title, err := c.requestSessionTitle(ctx, sessionID, input.forModel, "")
+	if errors.Is(err, ErrNoTitlePrompt) {
+		skipFallback = true
+		return
+	}
 	if err != nil {
 		slog.Error("Failed to generate session title", "error", err)
 		return
@@ -182,7 +245,7 @@ func (c *coordinator) generateSessionTitle(ctx context.Context, sessionID string
 		slog.Error("Failed to save session title", "error", err)
 		return
 	}
-	titleSaved = true
+	skipFallback = true
 	title.translate(ctx, sessionID)
 	if title.text.Communication != "" {
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), translationWriteTimeout)
@@ -235,12 +298,13 @@ func (c *coordinator) RegenerateTitle(ctx context.Context, sessionID, guidance s
 	if err != nil {
 		return fmt.Errorf("list session messages: %w", err)
 	}
-	input := openingPrompt(msgs)
-	if input.text == "" {
+	if len(msgs) == 0 {
 		return ErrNoTitlePrompt
 	}
 
-	title, err := c.requestSessionTitle(ctx, sessionID, input, guidance)
+	title, err := c.requestSessionTitle(ctx, sessionID, func(model Model) titlePrompt {
+		return openingPrompt(msgs, model)
+	}, guidance)
 	if err != nil {
 		return err
 	}
@@ -278,15 +342,17 @@ func (c *coordinator) recordTitleCost(ctx context.Context, sessionID string, cos
 	return nil
 }
 
-func openingPrompt(msgs []message.Message) titleInput {
+func openingPrompt(msgs []message.Message, model Model) titlePrompt {
 	var firstShellCommand string
 	for i, msg := range msgs {
 		if msg.Role != message.User || msg.IsReminder() {
 			continue
 		}
-		if text := messageTitleText(msg); text != "" {
+		opening := titlePrompt{text: messageTitleText(msg), files: titleMediaFiles(model, msg.BinaryContent())}
+		if !opening.isEmpty() {
 			// NOTE: Later turns may refer to a different file or selection.
-			return titleInput{text: text, editor: message.LastPromptContext(msgs[:i])}
+			opening.editor = message.LastPromptContext(msgs[:i])
+			return opening
 		}
 		if firstShellCommand == "" {
 			if cmds := msg.ShellCommands(); len(cmds) > 0 {
@@ -294,7 +360,7 @@ func openingPrompt(msgs []message.Message) titleInput {
 			}
 		}
 	}
-	return titleInput{text: firstShellCommand}
+	return titlePrompt{text: firstShellCommand}
 }
 
 // maxTitleAttachmentBytes caps how much of a text attachment a title is
@@ -359,17 +425,28 @@ func titleRequestPrompt(content, guidance string) string {
 	return b.String()
 }
 
-func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID string, input titleInput, guidance string) (sessionTitle, error) {
+func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID string, selectPrompt func(Model) titlePrompt, guidance string) (sessionTitle, error) {
 	// NOTE: An unreadable session should not prevent titling.
 	host := c.instanceFor(ctx, sessionID)
 	if host.Agent.ID == "" {
 		slog.Warn("Failed to resolve the session's agent for titling; using the configured title model",
 			"sessionID", sessionID)
 	}
-	active, model, systemPrompt, err := c.models().resolveInternalAgent(ctx, config.AgentTitle, host,
-		prompt.WithExtra(map[string]any{"EditorContext": input.editor}))
+	factory := c.models()
+	active, model, err := factory.resolveInternalModel(ctx, config.AgentTitle, host)
 	if err != nil {
 		return sessionTitle{}, fmt.Errorf("resolve the title agent: %w", err)
+	}
+	input := selectPrompt(model)
+	if input.isEmpty() {
+		return sessionTitle{}, ErrNoTitlePrompt
+	}
+	systemPrompt, err := factory.buildInternalPrompt(ctx, active.Agent, model, prompt.WithExtra(map[string]any{
+		"EditorContext":  input.editor,
+		"HasAttachments": len(input.files) > 0,
+	}))
+	if err != nil {
+		return sessionTitle{}, fmt.Errorf("build the title prompt: %w", err)
 	}
 	providerCfg, _ := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	systemPromptPrefix := providerCfg.SystemPromptPrefix
@@ -386,6 +463,7 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID string,
 	}
 	streamCall := fantasy.AgentStreamCall{
 		Prompt:          titleRequestPrompt(input.text, guidance),
+		Files:           input.files,
 		Headers:         sessionHeaders(sessionID),
 		ProviderOptions: speedOnlyOptions(providerCfg, model.CatwalkCfg),
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
@@ -422,6 +500,9 @@ func (c *coordinator) requestSessionTitle(ctx context.Context, sessionID string,
 
 	title = strings.TrimSpace(title)
 	if title == "" {
+		if input.text == "" {
+			return sessionTitle{}, errors.Join(errors.New("title model returned an empty title"), c.recordTitleCost(ctx, sessionID, cost))
+		}
 		// LLM returned empty content. Use the prompt itself as a
 		// fallback title, truncated to 50 chars, before resorting to
 		// the generic default.

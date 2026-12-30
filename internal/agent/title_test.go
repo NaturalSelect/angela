@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -253,13 +254,14 @@ func TestOpeningPrompt(t *testing.T) {
 		{name: "ignores assistant text", msgs: []message.Message{assistant}, want: ""},
 		{name: "blank prompt is not a prompt", msgs: []message.Message{userMessage(message.TextContent{Text: "   "})}, want: ""},
 		{name: "text attachment stands in for a missing prompt", msgs: []message.Message{pasted}, want: "stack trace: nil pointer"},
-		{name: "image attachment is not a prompt", msgs: []message.Message{image}, want: ""},
+		{name: "unsupported image is not a prompt", msgs: []message.Message{image}, want: ""},
+		{name: "shell command when media is unsupported", msgs: []message.Message{image, shell}, want: "$ ls -la"},
 		{name: "earliest message wins over a later prompt", msgs: []message.Message{pasted, prompt}, want: "stack trace: nil pointer"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, titleInput{text: tt.want}, openingPrompt(tt.msgs))
+			require.Equal(t, titlePrompt{text: tt.want}, openingPrompt(tt.msgs, Model{}))
 		})
 	}
 }
@@ -438,6 +440,213 @@ func TestTitleUsesOpeningEditorContext(t *testing.T) {
 		require.Equal(t, 1, strings.Count(system, "</vscode_context>"))
 		require.NotContains(t, system, "unrelated.go")
 	}
+}
+
+func TestTitleMediaFiles(t *testing.T) {
+	t.Parallel()
+	model := Model{AttachmentFormats: AttachmentFormats{SupportsPDF: true, m4a: "audio/m4a", video: true}}
+	image := message.BinaryContent{Path: "/private/screen.png", MIMEType: "image/png", Data: []byte("screenshot")}
+	pdf := message.BinaryContent{Path: "/private/report.pdf", MIMEType: message.MIMEPDF, Data: []byte("%PDF-1.7")}
+	audio := message.BinaryContent{MIMEType: message.MIMEM4A, Data: []byte("audio bytes")}
+	video := message.BinaryContent{Path: "/private/trace.webm", MIMEType: message.MIMEWebM, Data: []byte("video bytes")}
+	media := []message.BinaryContent{
+		image, pdf, audio,
+		{Path: "/private/paste.txt", MIMEType: "text/plain", Data: []byte("text excerpt")},
+		{MIMEType: "application/octet-stream", Data: []byte("unknown")},
+		{MIMEType: message.MIMEPDF},
+		video,
+	}
+	want := []fantasy.FilePart{
+		{Filename: "report.pdf", MediaType: message.MIMEPDF, Data: pdf.Data},
+		{MediaType: "audio/m4a", Data: audio.Data},
+		{Filename: "trace.webm", MediaType: message.MIMEWebM, Data: video.Data},
+	}
+	require.Equal(t, want, titleMediaFiles(model, media))
+	model.CatwalkCfg.SupportsImages = true
+	want = append([]fantasy.FilePart{{Filename: "screen.png", MediaType: "image/png", Data: image.Data}}, want...)
+	require.Equal(t, want, titleMediaFiles(model, media))
+	require.Equal(t, audio, media[2])
+}
+
+func TestTitleUsesOpeningImage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                 string
+		text                 string
+		chatImages           bool
+		titleImages          bool
+		firstTitle           string
+		wantFirstTitle       string
+		wantAfterLaterPrompt string
+	}{
+		{name: "text and image retained for title even if chat omits image", text: "Explain this", titleImages: true, firstTitle: "Checkout screenshot", wantFirstTitle: "Checkout screenshot", wantAfterLaterPrompt: "Checkout screenshot"},
+		{name: "image alone qualifies and a blank response is not retried automatically", chatImages: true, titleImages: true, wantFirstTitle: DefaultSessionName, wantAfterLaterPrompt: DefaultSessionName},
+		{name: "unsupported image alone leaves room for the next prompt", chatImages: true, firstTitle: "Later topic", wantFirstTitle: NewSessionTitle, wantAfterLaterPrompt: "Later topic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			coord := newModelPrefTestCoordinator(t, nil)
+			cfg := coord.cfg.Config()
+			coder := cfg.Agents[config.AgentCoder]
+			coder.Model = config.ModelSelection{Slot: config.SlotMain}
+			cfg.Agents[config.AgentCoder] = coder
+
+			requests := make(chan []byte, 4)
+			var titleCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				if gjson.GetBytes(body, "model").String() != "small-model" {
+					writeTitleCompletion(w, "Chat reply", 1, 1)
+					return
+				}
+				requests <- body
+				title := "Regenerated title"
+				if titleCalls.Add(1) == 1 {
+					title = tc.firstTitle
+				}
+				writeTitleCompletion(w, title, 1, 1)
+			}))
+			t.Cleanup(server.Close)
+			setMockProviderBaseURL(t, coord, server.URL)
+			provider, ok := cfg.Providers.Get("mock")
+			require.True(t, ok)
+			for i := range provider.Models {
+				m := &provider.Models[i]
+				if m.ID == "small-model" {
+					m.SupportsImages = tc.titleImages
+				} else {
+					m.SupportsImages = tc.chatImages
+				}
+			}
+			cfg.Providers.Set("mock", provider)
+			priceMockModels(t, coord)
+
+			sess, err := coord.sessions.Create(ctx, NewSessionTitle)
+			require.NoError(t, err)
+			opening := message.Attachment{FileName: "checkout.png", MimeType: "image/png", Content: []byte("opening screenshot")}
+			later := message.Attachment{FileName: "later.png", MimeType: "image/png", Content: []byte("later screenshot")}
+			run := func(text, activeFile string, attachment message.Attachment) {
+				t.Helper()
+				editor := reminder.EditorNotice(reminder.EditorContext{ActiveFile: activeFile})
+				_, err := coord.Run(ctx, sess.ID, message.QueuedPrompt{
+					Prompt: text, Attachments: []message.Attachment{attachment}, Context: message.PromptContext(editor),
+				})
+				require.NoError(t, err)
+				require.NoError(t, coord.WaitForTranslations(ctx, sess.ID))
+			}
+			run(tc.text, "checkout.go", opening)
+			after, err := coord.sessions.Get(ctx, sess.ID)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantFirstTitle, after.Title)
+			wantCost := 0.002
+			if tc.titleImages {
+				wantCost += 0.002
+			}
+			require.InDelta(t, wantCost, after.Cost, 1e-9)
+			if !tc.titleImages {
+				require.ErrorIs(t, coord.RegenerateTitle(ctx, sess.ID, "do not call the model"), ErrNoTitlePrompt)
+				require.Empty(t, requests)
+			}
+			run("Later topic", "other.go", later)
+			after, err = coord.sessions.Get(ctx, sess.ID)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantAfterLaterPrompt, after.Title)
+			require.Len(t, requests, 1)
+			require.NoError(t, coord.RegenerateTitle(ctx, sess.ID, "name the component"))
+			after, err = coord.sessions.Get(ctx, sess.ID)
+			require.NoError(t, err)
+			require.Equal(t, "Regenerated title", after.Title)
+			require.Len(t, requests, 2)
+			for i := range 2 {
+				body := <-requests
+				system := gjson.GetBytes(body, "messages.0.content").String()
+				content := gjson.GetBytes(body, "messages|@reverse|0.content")
+				if tc.titleImages {
+					require.Contains(t, system, "Use attached media")
+					require.Contains(t, system, "checkout.go")
+					require.NotContains(t, system, "other.go")
+					images := content.Get(`#(type=="image_url")#`).Array()
+					require.Len(t, images, 1)
+					require.Equal(t, "data:image/png;base64,"+base64.StdEncoding.EncodeToString(opening.Content), images[0].Get("image_url.url").String())
+					content = content.Get(`#(type=="text").text`)
+					require.NotContains(t, content.String(), "Later topic")
+					if tc.text != "" {
+						require.Contains(t, content.String(), tc.text)
+					}
+				} else {
+					require.False(t, content.IsArray())
+					require.NotContains(t, system, "Use attached media")
+					require.Contains(t, system, "other.go")
+					require.Contains(t, content.String(), "Later topic")
+				}
+				if i == 1 {
+					require.Contains(t, content.String(), "Title guidance from the user: name the component")
+				}
+			}
+		})
+	}
+}
+
+func TestRegenerateTitleRestoresAudioOnResponses(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	coord := newModelPrefTestCoordinator(t, nil)
+	cfg := coord.cfg.Config()
+	var chatBody []byte
+	chat := commitCompletionServer(t, "PDF report", &chatBody)
+	t.Cleanup(chat.Close)
+	setMockProviderBaseURL(t, coord, chat.URL)
+	provider, ok := cfg.Providers.Get("mock")
+	require.True(t, ok)
+	provider.UseResponses = new(false)
+	for i := range provider.Models {
+		if provider.Models[i].ID == "small-model" {
+			provider.Models[i].Attachments = config.AttachmentTypes{"audio", "pdf"}
+		}
+	}
+	cfg.Providers.Set("mock", provider)
+
+	sess, err := coord.sessions.Create(ctx, NewSessionTitle)
+	require.NoError(t, err)
+	pdf := []byte("%PDF-1.7\noriginal report")
+	ogg := []byte("OggS\x00original audio")
+	_, err = coord.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+		Role: message.User,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "Compare the recording and report"},
+			message.BinaryContent{Path: "/private/report.pdf", MIMEType: message.MIMEPDF, Data: pdf},
+			message.BinaryContent{Path: "/private/note.ogg", MIMEType: message.MIMEOgg, Data: ogg},
+		},
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, coord.RegenerateTitle(ctx, sess.ID, ""))
+	require.Contains(t, string(chatBody), base64.StdEncoding.EncodeToString(pdf))
+	require.NotContains(t, string(chatBody), base64.StdEncoding.EncodeToString(ogg))
+	require.NotContains(t, string(chatBody), "omitted")
+
+	responses := newFakeResponsesServer(t, responsesTextEvents("resp_title", "Recording and report"))
+	provider.BaseURL = responses.server.URL + "/v1"
+	for i := range provider.Models {
+		if provider.Models[i].ID == "small-model" {
+			provider.Models[i].UseResponses = new(true)
+		}
+	}
+	cfg.Providers.Set("mock", provider)
+	require.NoError(t, coord.RegenerateTitle(ctx, sess.ID, ""))
+	bodies := responses.recordedBodies()
+	require.Len(t, bodies, 1)
+	body, err := json.Marshal(bodies[0])
+	require.NoError(t, err)
+	content := gjson.GetBytes(body, `input.#(role=="user").content`)
+	require.Contains(t, content.Get(`#(type=="input_text").text`).String(), "Compare the recording and report")
+	require.Equal(t, "data:application/pdf;base64,"+base64.StdEncoding.EncodeToString(pdf), content.Get(`#(type=="input_file").file_data`).String())
+	require.Equal(t, "report.pdf", content.Get(`#(type=="input_file").filename`).String())
+	require.Equal(t, "data:audio/ogg;base64,"+base64.StdEncoding.EncodeToString(ogg), content.Get(`#(type=="input_audio").audio_url`).String())
 }
 
 func TestTitleRequestIncludesGitConflict(t *testing.T) {

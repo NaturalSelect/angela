@@ -561,6 +561,11 @@ active context, even if the new model uses another provider. Session exports
 and debug HTTP logs can contain the files. Text masking does not redact
 binary media.
 
+Automatic and regenerated session titles can also send the opening prompt's
+original attachments to the title model. Angela sends only formats supported
+by that model and its provider. The title model can use a different provider
+from the chat model, and its attachment inputs can incur separate charges.
+
 ### Timeouts and retries
 
 Angela watches every streamed model response for silence. A response that

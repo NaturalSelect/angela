@@ -114,11 +114,13 @@ models on Anthropic and image-capable GPT-4o, GPT-4.1 and GPT-5 models on
 OpenAI. For other compatible models, include `"pdf"` explicitly, for example
 `["image", "pdf"]`. PDFs go to the model whole, up to 5 MiB each.
 
-For recordings, Google supports WAV, MP3, M4A, MP4 and WebM. OpenAI, OpenAI-compatible and
-Azure support WAV and MP3, plus M4A on Responses. OpenRouter and Vercel
-support WAV and MP3 only. No other adapter accepts recordings. The list
-cannot enable an unsupported format, even for a Gemini alias. Check the
-backend and model before enabling a format. See `options.max_recording_bytes`.
+With audio enabled, Google and the Responses API on OpenAI, OpenAI-compatible
+and Azure support WAV, MP3, M4A, Ogg (`.ogg`) and WebM audio (`.weba`).
+Chat Completions, OpenRouter and Vercel support WAV and MP3 only.
+Only Google supports MP4 and WebM (`.webm`) video. No other adapter accepts
+recordings. The list cannot enable an unsupported format, even for a Gemini
+alias. Check the backend and model before enabling a format. See
+`options.max_recording_bytes`.
 
 ## `speed`
 

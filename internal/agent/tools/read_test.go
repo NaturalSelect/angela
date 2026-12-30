@@ -191,6 +191,8 @@ func TestReadRecording(t *testing.T) {
 		{".wav", "RIFF....WAVE", "audio/wav"},
 		{".mp3", "ID3\x04", "audio/mpeg"},
 		{".m4a", "....ftypM4A ", "audio/mp4"},
+		{".ogg", "OggS\x00", "audio/ogg"},
+		{".weba", "\x1a\x45\xdf\xa3", "audio/webm"},
 		{".mp4", "....ftypisom", "video/mp4"},
 		{".webm", "\x1a\x45\xdf\xa3", "video/webm"},
 	} {
@@ -232,6 +234,8 @@ func TestReadRecordingRestrictions(t *testing.T) {
 	require.Contains(t, description, ".wav, .mp3")
 	require.Contains(t, description, "4 bytes")
 	require.NotContains(t, description, ".m4a")
+	require.NotContains(t, description, ".ogg")
+	require.NotContains(t, description, ".weba")
 	require.NotContains(t, description, ".mp4")
 	for _, tc := range []struct {
 		path, data    string
@@ -244,6 +248,8 @@ func TestReadRecordingRestrictions(t *testing.T) {
 		{path, "text", 0, 0, "invalid audio/mpeg header"},
 		{path, "", 0, 0, "empty"},
 		{path + ".m4a", "....ftypM4A ", 0, 0, "does not support M4A"},
+		{path + ".ogg", "OggS\x00", 0, 0, "does not support OGG"},
+		{path + ".weba", "\x1a\x45\xdf\xa3", 0, 0, "does not support WEBA"},
 		{path + ".mp4", "....ftypisom", 0, 0, "does not support MP4"},
 	} {
 		require.NoError(t, os.WriteFile(tc.path, []byte(tc.data), 0o600))

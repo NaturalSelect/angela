@@ -85,7 +85,7 @@ func (m *UI) pasteText(msg tea.PasteMsg) tea.Cmd {
 			}
 			mime := mimeOf(content)
 			// NOTE: A pasted example can start with a file signature.
-			if message.IsPDFOrRecordingMIME(mime) {
+			if message.IsSniffedPDFOrRecording(mime) {
 				mime = "text/plain"
 			}
 			return message.Attachment{
@@ -280,7 +280,7 @@ func readImageAttachment(path string) (message.Attachment, util.InfoMsg) {
 func textOrImageAttachment(path string, content []byte) (message.Attachment, util.InfoMsg) {
 	mime := mimeOf(content)
 	// NOTE: Files with a mismatched extension must not bypass size limits.
-	if message.IsPDFOrRecordingMIME(mime) {
+	if message.IsSniffedPDFOrRecording(mime) {
 		return message.Attachment{}, util.NewWarnMsg(fmt.Sprintf("%q contains %s data. Choose a file with a matching extension.", filepath.Base(path), mime))
 	}
 	return message.Attachment{

@@ -533,12 +533,18 @@ format the adapter cannot send.
 
 | Adapter | Audio | Video |
 | --- | --- | --- |
-| Google Gemini | WAV, MP3, M4A | MP4, WebM |
-| OpenAI, OpenAI-compatible, Azure | WAV, MP3, plus M4A on Responses | None |
+| Google Gemini | WAV, MP3, M4A, Ogg, WebM | MP4, WebM |
+| OpenAI, OpenAI-compatible, Azure via Responses | WAV, MP3, M4A, Ogg, WebM | None |
+| OpenAI, OpenAI-compatible, Azure via Chat Completions | WAV, MP3 | None |
 | OpenRouter, Vercel | WAV, MP3 | None |
 | Others, including Claude on Vertex | None | None |
 
-For example, a Gemini alias behind OpenRouter cannot receive MP4 video.
+Use `.ogg` for Ogg audio and `.weba` for WebM audio. Angela treats `.webm`
+as video even on audio-only models. It checks the container header, not the
+tracks. Include `"audio"` in `supports_attachments` when audio is not enabled
+by default.
+
+A Gemini alias behind OpenRouter cannot receive MP4 video.
 Angela rejects an incompatible PDF or recording before saving the prompt.
 Remove it from the draft or switch models. With `angela run`, change
 `--model` or remove the offending `--attach`. Angela does not transcode

@@ -302,8 +302,12 @@ func TestReadRecordingsOnWireAndReplay(t *testing.T) {
 	env := testEnv(t)
 	audio := recordingFixture()
 	video := []byte("....ftypisom")
+	ogg := []byte("OggS\x00voice")
+	weba := []byte("\x1a\x45\xdf\xa3voice")
 	require.NoError(t, os.WriteFile(filepath.Join(env.workingDir, audio.FileName), audio.Content, 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(env.workingDir, "clip.mp4"), video, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(env.workingDir, "note.ogg"), ogg, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(env.workingDir, "voice.weba"), weba, 0o600))
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 	model := newMockLanguageModel(t)
@@ -315,6 +319,8 @@ func TestReadRecordingsOnWireAndReplay(t *testing.T) {
 	batch := skillToolBatch(
 		fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: "a", ToolCallName: toolnames.Read, ToolCallInput: `{"file_path":"memo.m4a"}`},
 		fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: "v", ToolCallName: toolnames.Read, ToolCallInput: `{"file_path":"clip.mp4"}`},
+		fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: "o", ToolCallName: toolnames.Read, ToolCallInput: `{"file_path":"note.ogg"}`},
+		fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: "w", ToolCallName: toolnames.Read, ToolCallInput: `{"file_path":"voice.weba"}`},
 	)
 	var sent fantasy.Prompt
 	model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(batch, nil)
@@ -327,11 +333,13 @@ func TestReadRecordingsOnWireAndReplay(t *testing.T) {
 	require.Equal(t, []fantasy.FilePart{
 		{Filename: "tool-result-a.m4a", MediaType: "audio/m4a", Data: audio.Content},
 		{Filename: "tool-result-v.mp4", MediaType: message.MIMEMP4, Data: video},
+		{Filename: "tool-result-o.ogg", MediaType: "audio/ogg", Data: ogg},
+		{Filename: "tool-result-w.weba", MediaType: "audio/webm", Data: weba},
 	}, userFiles(sent))
 	const loaded = "[Recording loaded - see attached file]"
-	require.Equal(t, []string{loaded, loaded}, readResultTexts(t, sent))
+	require.Equal(t, []string{loaded, loaded, loaded, loaded}, readResultTexts(t, sent))
 	require.Equal(t, fantasy.MessageRoleUser, sent[len(sent)-1].Role)
-	require.Len(t, sent[len(sent)-1].Content, 3)
+	require.Len(t, sent[len(sent)-1].Content, 5)
 
 	agent.Model.ModelCfg.Provider = "anthropic"
 	agent.Model.CatwalkCfg.SupportsImages = true
@@ -340,16 +348,20 @@ func TestReadRecordingsOnWireAndReplay(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, userFiles(sent))
 	const omitted = "[Recording not supported by this model]"
-	require.Equal(t, []string{omitted, omitted}, readResultTexts(t, sent))
+	require.Equal(t, []string{omitted, omitted, omitted, omitted}, readResultTexts(t, sent))
 
 	agent.Model.ModelCfg.Provider = openai.Name
-	agent.Model.AttachmentFormats = AttachmentFormats{audio: true, m4a: message.MIMEM4A}
+	agent.Model.AttachmentFormats = AttachmentFormatsFor(openai.Name, config.ProviderConfig{UseResponses: new(true)}, config.ProviderModel{
+		Attachments: config.AttachmentTypes{"audio"},
+	})
 	agent.MaxRecordingBytes = 1
 	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Agent: agent, Prompt: "listen again"})
 	require.NoError(t, err)
-	require.Equal(t, []string{loaded, omitted}, readResultTexts(t, sent))
+	require.Equal(t, []string{loaded, omitted, loaded, loaded}, readResultTexts(t, sent))
 	require.Equal(t, []fantasy.FilePart{
 		{Filename: "tool-result-a.m4a", MediaType: message.MIMEM4A, Data: audio.Content},
+		{Filename: "tool-result-o.ogg", MediaType: "audio/ogg", Data: ogg},
+		{Filename: "tool-result-w.weba", MediaType: "audio/webm", Data: weba},
 	}, userFiles(sent))
 }
 
@@ -357,9 +369,9 @@ func TestAttachmentAdapters(t *testing.T) {
 	t.Parallel()
 	factory := newModelPrefTestCoordinator(t, nil).models()
 	basic := []string{".wav", ".mp3"}
-	audio := []string{".wav", ".mp3", ".m4a"}
+	audio := []string{".wav", ".mp3", ".m4a", ".ogg", ".weba"}
 	video := []string{".mp4", ".webm"}
-	all := []string{".wav", ".mp3", ".m4a", ".mp4", ".webm"}
+	all := append(audio, video...)
 	const gemini = "gemini-2.5-pro"
 	for _, tc := range []struct {
 		name        string
@@ -386,6 +398,8 @@ func TestAttachmentAdapters(t *testing.T) {
 		{"openrouter PDF", openrouter.Name, "alias", `["image","pdf"]`, nil, []string{".pdf"}},
 		{"openai image only", openai.Name, "gpt-5.2", `true`, nil, nil},
 		{"openai responses", openai.Name, "gpt-5.2", `["video","audio"]`, nil, audio},
+		{"openai chat", openai.Name, "gpt-5.2", `["audio"]`, new(false), basic},
+		{"openai responses without audio", openai.Name, "gpt-5.2", `["video"]`, new(true), nil},
 		{"compatible defaults", openaicompat.Name, gemini, "", nil, nil},
 		{"compatible forced", openaicompat.Name, gemini, `["video","audio"]`, new(true), audio},
 		{"compatible chat", openaicompat.Name, "gpt-5.2", `["video","audio"]`, nil, basic},

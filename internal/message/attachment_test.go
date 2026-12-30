@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -17,6 +18,8 @@ func TestReadRecording(t *testing.T) {
 		{"intro.mp3", "ID3\x04", "audio/mpeg"},
 		{"frame.MP3", "\xff\xfb\x90\x64", "audio/mpeg"},
 		{"memo.m4a", "\x00\x00\x00\x14ftypM4A ", "audio/mp4"},
+		{"voice.OgG", "OggS\x00", "audio/ogg"},
+		{"voice.WeBa", "\x1a\x45\xdf\xa3", "audio/webm"},
 		{"clip.mp4", "\x00\x00\x00\x14ftypisom", "video/mp4"},
 		{"clip.WebM", "\x1a\x45\xdf\xa3", "video/webm"},
 	} {
@@ -30,6 +33,7 @@ func TestReadRecording(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, Attachment{FileName: tc.name, FilePath: path, Content: data, MimeType: tc.mime}, file)
 			require.True(t, file.IsRecording())
+			require.Equal(t, strings.ToLower(filepath.Ext(tc.name)), RecordingExtension(file.MimeType))
 			_, err = ReadAttachment(t.Context(), path, int64(len(data)-1))
 			require.ErrorContains(t, err, "limit")
 			require.NoError(t, os.WriteFile(path, []byte("not media"), 0o600))

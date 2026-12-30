@@ -26,10 +26,7 @@ var sideQuestionSeq atomic.Int64
 // never persisted: the question and answer live only in this in-memory
 // item and are gone on session reload.
 type SideQuestionItem struct {
-	*list.Versioned
-	*highlightableMessageItem
-	*cachedMessageItem
-	*focusableMessageItem
+	replyMessageItem
 
 	id              string
 	exchange        message.SideExchange
@@ -37,7 +34,6 @@ type SideQuestionItem struct {
 	err             error
 	pending         bool
 	folded          bool
-	sty             *styles.Styles
 	anim            *anim.Anim
 }
 
@@ -51,17 +47,12 @@ var (
 // NewPendingSideQuestionItem creates a SideQuestionItem in a pending state
 // that displays a spinner until Complete or Fail is called.
 func NewPendingSideQuestionItem(sty *styles.Styles, question string) *SideQuestionItem {
-	v := list.NewVersioned()
 	id := fmt.Sprintf("btw-%d", sideQuestionSeq.Add(1))
 	s := &SideQuestionItem{
-		Versioned:                v,
-		highlightableMessageItem: defaultHighlighter(sty, v),
-		cachedMessageItem:        &cachedMessageItem{},
-		focusableMessageItem:     newFocusableMessageItem(v),
-		id:                       id,
-		exchange:                 message.SideExchange{Question: message.BilingualText{Working: question}},
-		sty:                      sty,
-		pending:                  true,
+		replyMessageItem: newReplyMessageItem(sty),
+		id:               id,
+		exchange:         message.SideExchange{Question: message.BilingualText{Working: question}},
+		pending:          true,
 	}
 	s.anim = anim.New(anim.Settings{
 		ID:         id,
@@ -106,6 +97,7 @@ func (s *SideQuestionItem) answer() string {
 func (s *SideQuestionItem) SetShowTranslation(show bool) {
 	if s.showTranslation != show {
 		s.showTranslation = show
+		s.reply.copied = 0
 		s.clearCache()
 		s.Bump()
 	}
@@ -146,8 +138,7 @@ func (s *SideQuestionItem) AdvanceFrame() {
 }
 
 func (s *SideQuestionItem) Render(width int) string {
-	innerWidth := max(0, width-MessageLeftPaddingTotal)
-	content := s.RawRender(innerWidth)
+	content := s.RawRender(width)
 
 	var prefix string
 	if s.focused {
@@ -181,16 +172,28 @@ func (s *SideQuestionItem) HandleMouseClick(btn ansi.MouseButton, _, y int) bool
 	return btn == ansi.MouseLeft && y == 0 && s.canFold()
 }
 
+func (s *SideQuestionItem) CopyCodeBlockAt(x, y int) tea.Cmd {
+	return s.copyCodeBlock(s.codeBlockAt(x, y))
+}
+
+func (s *SideQuestionItem) copyCodeBlock(number int) tea.Cmd {
+	if s.folded {
+		return nil
+	}
+	return s.copyBlock(s.ID(), number)
+}
+
 func (s *SideQuestionItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
-	switch key.String() {
-	case "c", "y":
+	k := key.String()
+	if k == "c" || k == "y" {
 		text := "? " + s.FilterValue()
 		if !s.folded {
 			text += "\n" + ansi.Strip(s.answer())
 		}
 		return true, common.CopyToClipboard(text, "Side question copied to clipboard")
 	}
-	return false, nil
+	cmd := s.copyCodeBlock(codeBlockNumberForKey(k))
+	return cmd != nil, cmd
 }
 
 func (s *SideQuestionItem) RawRender(width int) string {
@@ -229,22 +232,11 @@ func (s *SideQuestionItem) RawRender(width int) string {
 		return header + "\n" + s.sty.Messages.ShellExitCode.Render(s.err.Error())
 	}
 
+	s.contentTop = len(lines)
 	content, _, ok := s.getCachedRender(cappedWidth)
 	if !ok {
-		content = s.renderAnswer(cappedWidth)
+		content = s.renderReply(s.answer(), cappedWidth, true)
 		s.setCachedRender(content, cappedWidth, lipgloss.Height(content))
 	}
 	return header + "\n" + content
-}
-
-func (s *SideQuestionItem) renderAnswer(width int) string {
-	renderer := common.MarkdownRenderer(s.sty, width)
-	mu := common.LockMarkdownRenderer(renderer)
-	mu.Lock()
-	rendered, err := renderer.Render(s.answer())
-	mu.Unlock()
-	if err != nil {
-		return s.answer()
-	}
-	return strings.TrimSuffix(rendered, "\n")
 }

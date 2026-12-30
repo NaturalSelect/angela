@@ -120,6 +120,65 @@ func TestSideQuestionHeaderClick(t *testing.T) {
 	}
 }
 
+func TestSideQuestionCopyCodeBlocks(t *testing.T) {
+	t.Parallel()
+
+	m := newTestUI()
+	m.width = 60
+	question := "How do I print the value from this function and then run it from the command line?"
+	code := "func main() {\n\tprintln(42)\n}"
+	item := chat.NewPendingSideQuestionItem(m.com.Styles, question)
+	item.Complete(message.SideExchange{
+		Question: message.BilingualText{Working: question},
+		Answer: message.BilingualText{
+			Working:       "Try this:\n\n```go\n" + code + "\n```\n\n```sh\ngo run .\n```",
+			Communication: "```sh\ngo run main.go\n```",
+		},
+	})
+	m.chat.SetMessages(item)
+	m.updateLayoutAndSize()
+	m.chat.Focus()
+
+	checkCopy := func(cmd tea.Cmd, want string) {
+		t.Helper()
+		require.NotNil(t, cmd)
+		batch, ok := cmd().(tea.BatchMsg)
+		require.True(t, ok)
+		require.NotEmpty(t, batch)
+		seq := sequencedCmds(batch[0]())
+		require.NotEmpty(t, seq)
+		require.Equal(t, tea.SetClipboard(want)(), seq[0]())
+	}
+
+	row, col := visiblePosition(t, m, "Copy 2")
+	// NOTE: Selecting text renders the item without its left bar.
+	item.RawRender(m.chat.list.Width())
+	handled, cmd := m.chat.HandleMouseDown(col, row)
+	require.True(t, handled)
+	require.False(t, m.chat.mouseDown)
+	checkCopy(cmd, "go run .")
+	visiblePosition(t, m, "Copied")
+	visiblePosition(t, m, "Copy 1")
+	m.chat.ExpireCodeBlockCopied(chat.CodeBlockCopiedExpiredMsg{ItemID: item.ID(), Seq: 1})
+	visiblePosition(t, m, "Copy 2")
+
+	first := tea.KeyPressMsg{Code: '1', Text: "1"}
+	handled, cmd = m.chat.HandleKeyMsg(first)
+	require.True(t, handled)
+	checkCopy(cmd, code)
+	m.chat.ToggleExpandedSelectedItem()
+	handled, cmd = m.chat.HandleKeyMsg(first)
+	require.False(t, handled)
+	require.Nil(t, cmd)
+
+	m.chat.SetShowTranslation(true)
+	m.chat.ToggleExpandedSelectedItem()
+	visiblePosition(t, m, "Copy 1")
+	handled, cmd = m.chat.HandleKeyMsg(first)
+	require.True(t, handled)
+	checkCopy(cmd, "go run main.go")
+}
+
 func TestSideQuestionCopyVisibleText(t *testing.T) {
 	t.Parallel()
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -37,19 +36,6 @@ const assistantMessageThinkingTruncateFormat = "+ (%d lines hidden) [click or sp
 // does not add a new keybinding. Leads with "-" to mark the thinking
 // block as expanded (as opposed to "+" for the collapsed state).
 const assistantMessageTailWindowFormat = "- %d earlier lines hidden [click or space for full view]"
-
-const codeBlockCopiedMessage = "Code block copied to clipboard"
-
-// codeBlockCopiedDuration is how long a code box button reads "Copied".
-const codeBlockCopiedDuration = 1500 * time.Millisecond
-
-// CodeBlockCopiedExpiredMsg tells the UI that a code box button has read
-// "Copied" long enough. Seq names the copy that scheduled it, so a copy made
-// since keeps its own full duration.
-type CodeBlockCopiedExpiredMsg struct {
-	ItemID string
-	Seq    int
-}
 
 // maxCollapsedThinkingHeight defines the maximum height of the thinking
 // box in the collapsed state, in lines. When the rendered thinking
@@ -203,13 +189,9 @@ func fnvFields(fields ...[]byte) uint64 {
 //
 // This item includes thinking, and the content but does not include the tool calls.
 type AssistantMessageItem struct {
-	*list.Versioned
-	*highlightableMessageItem
-	*cachedMessageItem
-	*focusableMessageItem
+	replyMessageItem
 
 	message           *message.Message
-	sty               *styles.Styles
 	anim              *anim.Anim
 	thinkingViewMode  thinkingViewMode
 	thinkingBoxHeight int // Tracks the rendered thinking box height for click detection.
@@ -238,21 +220,6 @@ type AssistantMessageItem struct {
 	contentSec  assistantSection
 	errorSec    assistantSection
 
-	// reply renders the assistant content body, drawing fenced code
-	// blocks as code boxes. Its prose goes through the "stable prefix"
-	// glamour cache so each streaming flush only re-renders the
-	// trailing partial. F8 of
-	// docs/notes/2026-05-12-chat-rendering-perf.md. See
-	// streaming_markdown.go for the full algorithm.
-	reply replyMarkdown
-
-	// contentTop is the row of the content body within RawRender's
-	// output, which sits below the thinking section when there is one.
-	contentTop int
-
-	// copiedSeq counts the code block copies of this item.
-	copiedSeq int
-
 	// streamingThinking applies the same stable-prefix caching to
 	// the thinking/reasoning section. Without this, every streaming
 	// delta forces a full glamour re-render of the entire accumulated
@@ -274,15 +241,10 @@ func NewAssistantMessageItem(sty *styles.Styles, message *message.Message) Messa
 // may be gone, as ExtractMessageItems reports it. A summary left unfinished by
 // a run that is gone was interrupted, for example by a crash mid-compaction.
 func newAssistantMessageItem(sty *styles.Styles, message *message.Message, runActive bool) *AssistantMessageItem {
-	v := list.NewVersioned()
 	a := &AssistantMessageItem{
-		Versioned:                v,
-		highlightableMessageItem: defaultHighlighter(sty, v),
-		cachedMessageItem:        &cachedMessageItem{},
-		focusableMessageItem:     newFocusableMessageItem(v),
-		message:                  message,
-		sty:                      sty,
-		summaryInterrupted:       message.IsSummaryMessage && !message.IsFinished() && !runActive,
+		replyMessageItem:   newReplyMessageItem(sty),
+		message:            message,
+		summaryInterrupted: message.IsSummaryMessage && !message.IsFinished() && !runActive,
 	}
 
 	a.anim = anim.New(anim.Settings{
@@ -626,7 +588,7 @@ func (a *AssistantMessageItem) cachedContent(width int) string {
 	if a.contentSec.hit(width, srcHash, extra) {
 		return a.contentSec.out
 	}
-	out := a.renderMarkdown(a.displayText(), width)
+	out := a.renderReply(a.displayText(), width, a.message.IsFinished())
 	a.contentSec.store(width, srcHash, extra, out, 0)
 	return out
 }
@@ -736,19 +698,6 @@ func (a *AssistantMessageItem) renderThinkingRows(lines []string, width, content
 	return strings.Join(lines, "\n")
 }
 
-// renderMarkdown renders content as markdown. F8 routes the prose
-// through reply, which caches the glamour render of a "stable
-// prefix" so each streaming flush only re-renders the trailing
-// partial. The streaming cache invalidates itself on width change
-// and on any content that is not a prefix-extension of the
-// previously rendered content (e.g. user retried the turn), and
-// falls back to a full render whenever boundary detection has the
-// slightest doubt — see findSafeMarkdownBoundary.
-func (a *AssistantMessageItem) renderMarkdown(content string, width int) string {
-	renderer := common.MarkdownRenderer(a.sty, width)
-	return a.reply.Render(a.sty, content, width, renderer, a.message.IsFinished())
-}
-
 func (a *AssistantMessageItem) renderSpinning() string {
 	if a.message.IsThinking() {
 		a.anim.SetLabel("Thinking")
@@ -832,19 +781,13 @@ func (a *AssistantMessageItem) Finished() bool {
 	return (a.message.IsFinished() || a.summaryInterrupted) && !a.isSpinning()
 }
 
-// clearCache drops every cached render for this item, including the
-// per-section caches. Shadows the embedded cachedMessageItem.clearCache
-// so ClearItemCaches (style change) wipes the section caches too.
-// F8: also drop the streaming-markdown stable-prefix cache because
-// the cached glamour render embeds the OLD style's ANSI sequences
-// and is no longer visually consistent with the new style.
+// NOTE: Section and streaming caches also embed the old theme's colors.
 func (a *AssistantMessageItem) clearCache() {
-	a.cachedMessageItem.clearCache()
+	a.replyMessageItem.clearCache()
 	a.thinkingSec.reset()
 	a.thinkingRows = nil
 	a.contentSec.reset()
 	a.errorSec.reset()
-	a.reply.Reset()
 	a.streamingThinking.Reset()
 	a.thinkingHash = 0
 	a.thinkingHashLen = 0
@@ -935,11 +878,7 @@ func (a *AssistantMessageItem) HandleMouseClick(btn ansi.MouseButton, x, y int) 
 // CopyCodeBlockAt returns the command that copies the code block whose Copy
 // label sits at (x, y) in item coordinates, or nil when the point misses.
 func (a *AssistantMessageItem) CopyCodeBlockAt(x, y int) tea.Cmd {
-	number, ok := a.reply.CopyTargetAt(y-a.contentTop, x-MessageLeftPaddingTotal)
-	if !ok {
-		return nil
-	}
-	return a.copyCodeBlock(number)
+	return a.copyCodeBlock(a.codeBlockAt(x, y))
 }
 
 // copyCodeBlock copies the numbered code block and flips its button to
@@ -950,33 +889,7 @@ func (a *AssistantMessageItem) copyCodeBlock(number int) tea.Cmd {
 	if a.summaryFolded {
 		return nil
 	}
-	code, ok := a.reply.codeBlock(number)
-	if !ok {
-		return nil
-	}
-	a.copiedSeq++
-	a.reply.copied = number
-	a.Bump()
-	return tea.Batch(
-		common.CopyToClipboard(code, codeBlockCopiedMessage),
-		expireCodeBlockCopied(a.ID(), a.copiedSeq),
-	)
-}
-
-func expireCodeBlockCopied(itemID string, seq int) tea.Cmd {
-	return tea.Tick(codeBlockCopiedDuration, func(time.Time) tea.Msg {
-		return CodeBlockCopiedExpiredMsg{ItemID: itemID, Seq: seq}
-	})
-}
-
-// ExpireCodeBlockCopied turns the "Copied" button back into "Copy N", unless a
-// later copy has replaced the one that scheduled this.
-func (a *AssistantMessageItem) ExpireCodeBlockCopied(seq int) {
-	if seq != a.copiedSeq || a.reply.copied == 0 {
-		return
-	}
-	a.reply.copied = 0
-	a.Bump()
+	return a.copyBlock(a.ID(), number)
 }
 
 // HandleKeyEvent implements KeyEventHandler.
@@ -986,10 +899,6 @@ func (a *AssistantMessageItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
 		text := a.displayText()
 		return true, common.CopyToClipboard(text, "Message copied to clipboard")
 	}
-	if len(k) == 1 && k[0] >= '1' && k[0] <= '9' {
-		if cmd := a.copyCodeBlock(int(k[0] - '0')); cmd != nil {
-			return true, cmd
-		}
-	}
-	return false, nil
+	cmd := a.copyCodeBlock(codeBlockNumberForKey(k))
+	return cmd != nil, cmd
 }

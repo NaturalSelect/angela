@@ -8,6 +8,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/agent/prompt"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/reminder"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
 
@@ -39,6 +40,7 @@ type resolvedAgent struct {
 	// NOTE: SystemPrompt is the whole system slot, MCP instructions included.
 	SystemPrompt         string
 	SystemPromptPrefix   string
+	readEnvironment      func(context.Context) reminder.TurnEnvironment
 	MaxTokens            int64
 	MaxParallelToolCalls int
 	MaxRecordingBytes    int64
@@ -160,7 +162,8 @@ func (c *coordinator) resolveAgent(ctx context.Context, active config.ActiveAgen
 		return resolvedAgent{}, err
 	}
 
-	opts := []prompt.Option{prompt.WithWorkingDir(c.cfg.WorkingDir())}
+	dir := c.cfg.WorkingDir()
+	opts := []prompt.Option{prompt.WithWorkingDir(dir)}
 	if agentCfg.ID == config.AgentTranslate {
 		policy := c.translationPolicy()
 		if policy.CommunicationLanguage != "" {
@@ -181,7 +184,14 @@ func (c *coordinator) resolveAgent(ctx context.Context, active config.ActiveAgen
 	if err != nil {
 		return resolvedAgent{}, err
 	}
-	systemPrompt = withMCPInstructions(systemPrompt, c.mcpClients)
+	systemPrompt = withMCPInstructions(systemPrompt, clientStates(c.mcpClients))
+
+	var readEnvironment func(context.Context) reminder.TurnEnvironment
+	if usesCoderPrompt(agentCfg) {
+		readEnvironment = func(ctx context.Context) reminder.TurnEnvironment {
+			return readTurnEnvironment(ctx, dir)
+		}
+	}
 
 	cfg := c.cfg.Config()
 	providerCfg, _ := cfg.Providers.Get(model.ModelCfg.Provider)
@@ -193,6 +203,7 @@ func (c *coordinator) resolveAgent(ctx context.Context, active config.ActiveAgen
 		FormalTools:          tools,
 		ActualTools:          tools,
 		SystemPrompt:         systemPrompt,
+		readEnvironment:      readEnvironment,
 		SystemPromptPrefix:   providerCfg.SystemPromptPrefix,
 		serverManagedContext: hasContextManagement(providerCfg.ExtraBody),
 		MaxTokens:            maxTokensFor(agentCfg, model),

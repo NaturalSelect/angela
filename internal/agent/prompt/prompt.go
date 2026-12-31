@@ -22,15 +22,16 @@ import (
 
 // Prompt represents a template-based prompt generator.
 type Prompt struct {
-	name         string
-	tmpl         *template.Template
-	now          func() time.Time
-	platform     string
-	workingDir   string
-	contextPaths []string
-	preamble     string
-	extra        map[string]any
-	extraOnly    bool
+	name          string
+	tmpl          *template.Template
+	now           func() time.Time
+	platform      string
+	workingDir    string
+	contextPaths  []string
+	preamble      string
+	extra         map[string]any
+	extraOnly     bool
+	skipGitStatus bool
 }
 
 type PromptDat struct {
@@ -107,6 +108,11 @@ func WithExtra(extra map[string]any) Option {
 
 func WithExtraOnly() Option {
 	return func(p *Prompt) { p.extraOnly = true }
+}
+
+// NOTE: Templates can use IsGitRepo without running Git commands.
+func WithoutGitStatus() Option {
+	return func(p *Prompt) { p.skipGitStatus = true }
 }
 
 // sharedTemplates holds template definitions every agent prompt can
@@ -227,16 +233,12 @@ func expandPath(path string, store *config.ConfigStore) string {
 	return path
 }
 
-// loadContextFiles loads and deduplicates context files from a list of paths.
-// loadContextFiles loads and deduplicates context files from a list of
-// paths. Deduplication happens twice: first by the configured path
-// string, so re-listing the same entry is a no-op, then by file
-// identity, so a symlink alias of an already-loaded file (e.g.
-// CLAUDE.md pointing at AGENTS.md) is not embedded twice under two
-// names.
-func loadContextFiles(paths []string, store *config.ConfigStore) map[string][]ContextFile {
-	files := map[string][]ContextFile{}
-	var seen []os.FileInfo
+// NOTE: Preserve configured order for prompt caching. Track paths to avoid
+// repeated walks and file identities to skip aliases and overlapping paths.
+func loadContextFiles(paths []string, store *config.ConfigStore) []ContextFile {
+	var files []ContextFile
+	seenPaths := make(map[string]bool, len(paths))
+	var seenFiles []os.FileInfo
 	for _, pth := range paths {
 		expanded := expandPath(pth, store)
 		// NOTE: an empty path joins to the working directory itself,
@@ -245,10 +247,11 @@ func loadContextFiles(paths []string, store *config.ConfigStore) map[string][]Co
 			continue
 		}
 		pathKey := strings.ToLower(expanded)
-		if _, ok := files[pathKey]; ok {
+		if seenPaths[pathKey] {
 			continue
 		}
-		files[pathKey] = processContextPath(expanded, store, &seen)
+		seenPaths[pathKey] = true
+		files = append(files, processContextPath(expanded, store, &seenFiles)...)
 	}
 	return files
 }
@@ -302,31 +305,25 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		availSkillXML = skills.ToPromptXML(allSkills)
 	}
 
-	isGit := isGitRepo(store.WorkingDir())
 	data := PromptDat{
-		Provider:      provider,
-		Model:         model,
-		Config:        *cfg,
-		WorkingDir:    filepath.ToSlash(workingDir),
-		IsGitRepo:     isGit,
-		Platform:      platform,
-		Date:          p.now().Format("1/2/2006"),
-		AvailSkillXML: availSkillXML,
-		Extra:         p.extra,
+		Provider:           provider,
+		Model:              model,
+		Config:             *cfg,
+		WorkingDir:         filepath.ToSlash(workingDir),
+		IsGitRepo:          isGitRepo(store.WorkingDir()),
+		Platform:           platform,
+		Date:               p.now().Format("1/2/2006"),
+		ContextFiles:       contextFiles,
+		GlobalContextFiles: globalContextFiles,
+		AvailSkillXML:      availSkillXML,
+		Extra:              p.extra,
 	}
-	if isGit {
+	if data.IsGitRepo && !p.skipGitStatus {
 		var err error
 		data.GitStatus, err = getGitStatus(ctx, store.WorkingDir())
 		if err != nil {
 			return PromptDat{}, err
 		}
-	}
-
-	for _, files := range contextFiles {
-		data.ContextFiles = append(data.ContextFiles, files...)
-	}
-	for _, files := range globalContextFiles {
-		data.GlobalContextFiles = append(data.GlobalContextFiles, files...)
 	}
 	return data, nil
 }

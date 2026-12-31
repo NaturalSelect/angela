@@ -1,11 +1,16 @@
 package agent
 
 import (
+	"strings"
 	"testing"
 
 	"charm.land/catwalk/pkg/catwalk"
-	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+
+	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/reminder"
 )
 
 func TestAnthropicContinuationContinuesTheThreadAcrossUserTurns(t *testing.T) {
@@ -34,6 +39,79 @@ func TestAnthropicContinuationContinuesTheThreadAcrossUserTurns(t *testing.T) {
 	require.True(t, ok, "messages is %T", requests[2].body["messages"])
 	require.Len(t, messages, 1, "only the new user message may follow the thread")
 	require.Equal(t, "user", messages[0].(map[string]any)["role"])
+}
+
+func TestResponsesSocketContinuesAcrossCommitsAndManualSummary(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	server := newFakeResponsesSocket(t,
+		responsesTextEvents("resp_first", "first answer"),
+		responsesTextEvents("resp_second", "second answer"),
+		responsesTextEvents("resp_summary", "<summary>adopted summary</summary>"),
+		responsesTextEvents("resp_after", "done"),
+	)
+	coord, env := newModelPrefTestCoordinatorEnv(t, nil)
+	cfg := coord.cfg.Config()
+	provider, ok := cfg.Providers.Get("mock")
+	require.True(t, ok)
+	provider.BaseURL = server.server.URL
+	provider.UseResponses = new(true)
+	provider.Continuation = config.ContinuationWebSocket
+	cfg.Providers.Set("mock", provider)
+	sess, err := env.sessions.Create(ctx, "named session")
+	require.NoError(t, err)
+	git := initEnvironmentRepo(t, env.workingDir)
+	run := func(text string) {
+		t.Helper()
+		_, err := coord.Run(ctx, sess.ID, message.QueuedPrompt{Prompt: text})
+		require.NoError(t, err)
+	}
+
+	git("commit", "--allow-empty", "-m", "first snapshot")
+	run("question one")
+	git("commit", "--allow-empty", "-m", "second snapshot")
+	run("question two")
+	git("commit", "--allow-empty", "-m", "third snapshot")
+	require.NoError(t, coord.Summarize(ctx, sess.ID))
+	run("question three")
+
+	frames := server.recordedBodies()
+	require.Len(t, frames, 4)
+	inputs := func(index int) []gjson.Result {
+		return gjson.Parse(responsesEventJSON(frames[index]["input"])).Array()
+	}
+	first := inputs(0)
+	require.GreaterOrEqual(t, len(first), 4)
+	require.NotContains(t, first[0].Raw, "first snapshot")
+	require.Contains(t, first[len(first)-2].Raw, "first snapshot")
+	require.Contains(t, first[len(first)-3].Raw, "Today's date:")
+
+	require.Equal(t, "resp_first", frames[1]["previous_response_id"])
+	second := inputs(1)
+	require.GreaterOrEqual(t, len(second), 2)
+	for _, item := range second[:len(second)-1] {
+		require.True(t, reminder.IsWrapped(item.Get("content.0.text").String()))
+	}
+	require.Contains(t, second[len(second)-2].Raw, "second snapshot")
+	require.Equal(t, "question two", second[len(second)-1].Get("content.0.text").String())
+
+	require.Equal(t, "resp_second", frames[2]["previous_response_id"])
+	summary := inputs(2)
+	require.Len(t, summary, 1)
+	require.Contains(t, summary[0].Raw, "You are summarizing a conversation")
+	require.NotContains(t, summary[0].Raw, "third snapshot")
+
+	require.NotContains(t, frames[3], "previous_response_id")
+	after := inputs(3)
+	require.NotEmpty(t, after)
+	require.Equal(t, first[0].Raw, after[0].Raw)
+	body := responsesEventJSON(frames[3]["input"])
+	require.Contains(t, body, "adopted summary")
+	require.NotContains(t, body, "second snapshot")
+	require.Equal(t, 1, strings.Count(body, "third snapshot"))
+	require.Equal(t, 1, strings.Count(body, "Today's date:"))
+	require.Contains(t, body, "question three")
 }
 
 func TestResponsesContinuationContinuesTheChainAcrossUserTurns(t *testing.T) {

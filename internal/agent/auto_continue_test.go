@@ -16,6 +16,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/pubsub"
+	"github.com/NaturalSelect/angela/internal/reminder"
 )
 
 // largeWindowAgent builds a resolvedAgent around model with a large
@@ -783,11 +784,13 @@ func TestRun_ResumeAfterCompactionUsesLatestFoldedMessage(t *testing.T) {
 		SystemPrompt: "summarize",
 	}
 
+	snapshot := reminder.TurnEnvironment{Date: "12/31/2026", Git: reminder.GitHead{Branch: "main"}}
 	_, err = sa.Run(t.Context(), SessionAgentCall{
 		Agent: resolvedAgent{
-			ID:        config.AgentCoder,
-			Model:     Model{Model: model, CatwalkCfg: catwalkCfg},
-			MaxTokens: catwalkCfg.DefaultMaxTokens,
+			ID:              config.AgentCoder,
+			Model:           Model{Model: model, CatwalkCfg: catwalkCfg},
+			MaxTokens:       catwalkCfg.DefaultMaxTokens,
+			readEnvironment: func(context.Context) reminder.TurnEnvironment { return snapshot },
 		},
 		Compact:   compact,
 		SessionID: sess.ID,
@@ -805,6 +808,10 @@ func TestRun_ResumeAfterCompactionUsesLatestFoldedMessage(t *testing.T) {
 		}
 	}
 
+	initial, _ := snapshot.AppendTo(nil, reminder.TurnEnvironment{})
+	for _, notice := range initial {
+		require.Equal(t, 2, strings.Count(strings.Join(userPrompts, "\n"), notice), "one snapshot before compaction and one on resume")
+	}
 	var resumed string
 	for _, p := range userPrompts {
 		if strings.Contains(p, "The previous session was interrupted") {

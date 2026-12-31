@@ -7,12 +7,43 @@ import (
 	"testing"
 	"time"
 
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
+
 	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/message"
-	"github.com/stretchr/testify/require"
 )
+
+func TestMCPInstructionsFollowServerNameOrder(t *testing.T) {
+	t.Parallel()
+
+	connected := func(instructions string) mcp.ClientInfo {
+		serverTransport, clientTransport := sdk.NewInMemoryTransports()
+		server := sdk.NewServer(&sdk.Implementation{Name: "server", Version: "test"}, &sdk.ServerOptions{Instructions: instructions})
+		serverSession, err := server.Connect(t.Context(), serverTransport, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = serverSession.Close() })
+		client := sdk.NewClient(&sdk.Implementation{Name: "client", Version: "test"}, nil)
+		session, err := client.Connect(t.Context(), clientTransport, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = session.Close() })
+		return mcp.ClientInfo{State: mcp.StateConnected, Client: &mcp.ClientSession{ClientSession: session}}
+	}
+	states := map[string]mcp.ClientInfo{
+		"z": connected("second"),
+		"b": connected(""),
+		"a": connected("first"),
+		"c": {State: mcp.StateDisabled},
+	}
+	const want = "system\n\n<mcp-instructions>\nfirst\n\nsecond\n\n\n</mcp-instructions>"
+	for range 10 {
+		require.Equal(t, want, withMCPInstructions("system", states))
+	}
+	require.Equal(t, "system", withMCPInstructions("system", nil))
+}
 
 // newGateTestCoordinator builds a minimal coordinator against a hermetic
 // config: one openai-typed provider pointed at a closed port, with large and

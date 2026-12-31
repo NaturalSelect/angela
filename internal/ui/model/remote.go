@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"reflect"
 	"slices"
 
@@ -22,17 +23,18 @@ import (
 const remoteDraftLimit = 64 << 10
 
 type remoteState struct {
-	generation uint64
-	seq        uint64
-	paused     bool
-	applying   *remote.Controls
-	screen     remote.Screen
-	activity   string
-	editor     remote.Editor
-	panel      remote.Panel
-	viewport   remote.Viewport
-	chat       remoteChatCache
-	history    remoteHistory
+	generation  uint64
+	seq         uint64
+	paused      bool
+	applying    *remote.Controls
+	screen      remote.Screen
+	activity    string
+	modelNotice string
+	editor      remote.Editor
+	panel       remote.Panel
+	viewport    remote.Viewport
+	chat        remoteChatCache
+	history     remoteHistory
 }
 
 func (m *UI) applyRemoteChange(change dialog.RemoteChanged) tea.Cmd {
@@ -114,7 +116,14 @@ func (m *UI) remoteScreen() remote.Screen {
 	s := remote.Screen{
 		Page: "landing", Width: m.width, Height: m.height, SessionID: m.currentSessionID(),
 		Focus: "none", PermissionMode: m.permissionModeCached().String(), Sandbox: m.sandboxActive, Busy: m.isSessionBusy(),
-		SupportsImages: m.currentModelSupportsImages(),
+		ModelLocked: m.viewingSubAgent(),
+	}
+	if active := m.activeAgent(); active != nil {
+		s.SupportsImages = active.CatwalkCfg.SupportsImages
+		s.AgentName = chat.RemoteActivityText(cmp.Or(active.AgentName, active.AgentID))
+		s.ModelName = chat.RemoteActivityText(cmp.Or(active.CatwalkCfg.Name, active.ModelCfg.Model))
+		s.ModelProvider = chat.RemoteActivityText(active.ModelCfg.Provider)
+		s.ModelVariant = chat.RemoteActivityText(modelVariantCaption(active.CatwalkCfg, active.Variants))
 	}
 	if m.state == uiChat {
 		s.Page = "chat"
@@ -140,6 +149,10 @@ func (m *UI) projectRemote(full bool, panel remote.Panel, draft string) remote.C
 	screen := m.remoteScreen()
 	delta.History = m.projectRemoteHistory(&screen)
 	switchSession := screen.SessionID != r.screen.SessionID
+	if switchSession {
+		r.modelNotice = ""
+	}
+	screen.ModelNotice = r.modelNotice
 	delta.Activity = m.remoteActivity(full || switchSession)
 	if full || r.screen != screen {
 		r.screen = screen

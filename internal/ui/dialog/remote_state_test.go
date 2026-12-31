@@ -8,17 +8,21 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/catwalk/pkg/catwalk"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/question"
 	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/toolnames"
+	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/list"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/NaturalSelect/angela/internal/undo"
+	"github.com/NaturalSelect/angela/internal/workspace"
 )
 
 func TestRemotePanelPrivate(t *testing.T) {
@@ -182,33 +186,166 @@ func TestRemotePanelCommands(t *testing.T) {
 	require.Equal(t, "Command 127", d.list.SelectedItem().(*CommandItem).title)
 }
 
-func TestRemotePanelPickers(t *testing.T) {
+func TestRemotePanelModels(t *testing.T) {
 	t.Parallel()
-	models := newTestModelsList(t)
-	models.SetSelectedItem("acme:b1")
-	p, ok := RemotePanel(&Models{list: models})
+	d := newModelsDialog(t, &configWorkspace{cfg: modelsConfig(t)}, nil)
+	catalog := catalogFor()
+	catalog[0].Models = append(catalog[0].Models, catwalk.Model{ID: "catalog-only"})
+	d.SetProviders(append(catalog, catwalk.Provider{ID: "other", Models: []catwalk.Model{{ID: "unnamed"}}}))
+	d.list.SetSelectedItem("acme:catalog-only")
+	p, ok := RemotePanel(d)
 	require.True(t, ok)
 	require.True(t, p.Options[0].Disabled)
-	require.Equal(t, "Model B1", p.Options[p.Selected].Label)
-	require.Equal(t, "Acme", p.Options[p.Selected].Description)
+	require.Contains(t, p.Options, remote.Option{
+		ID: "acme:global-model", Label: "Global Model", Description: "Acme", Selected: true,
+	})
+	require.Equal(t, remote.Option{
+		ID: "acme:catalog-only", Label: "catalog-only", Description: "Acme", UnavailableReason: "Set up on host",
+	}, p.Options[p.Selected])
+	require.Contains(t, p.Options, remote.Option{
+		ID: "other:unnamed", Label: "unnamed", Description: "other", UnavailableReason: "Set up on host",
+	})
+	require.Contains(t, p.Options, remote.Option{ID: "inherited", Label: "inherited"})
+}
 
-	p, ok = RemotePanel(newTestVariants(t, "high"))
+func TestRemotePanelModelWindow(t *testing.T) {
+	t.Parallel()
+	d := newModelsDialog(t, &configWorkspace{cfg: modelsConfig(t)}, &workspace.ActiveAgent{
+		ModelCfg:     config.SelectedModel{Provider: testProviderID, Model: globalModelID},
+		SessionModel: config.ModelSelection{Inherited: true},
+	})
+	catalog := catalogFor()
+	for i := range 128 {
+		catalog[0].Models = append(catalog[0].Models, catwalk.Model{ID: fmt.Sprintf("extra-%d", i)})
+	}
+	d.SetProviders(catalog)
+	d.HandleMsg(keyUp)
+	p, ok := RemotePanel(d)
 	require.True(t, ok)
-	require.Equal(t, "high", p.Options[p.Selected].Label)
+	require.LessOrEqual(t, len(p.Options), 64)
+	require.Equal(t, "acme:extra-127", p.Options[p.Selected].ID)
+	require.False(t, p.Options[p.Selected].Selected)
+	require.Contains(t, p.Options, remote.Option{ID: "inherited", Label: "inherited", Selected: true})
+}
 
-	stack := newTestStackVariants(t, "high", "fast")
-	stack.list.SetSelected(0)
+func TestRemotePanelRecentModel(t *testing.T) {
+	t.Parallel()
+	model := config.SelectedModel{Provider: testProviderID, Model: sessionModelID}
+	ws := &configWorkspace{cfg: modelsConfig(t, model)}
+	d := newModelsDialog(t, ws, &workspace.ActiveAgent{ModelCfg: model})
+	// NOTE: A literal "recent:" prefix could alias this catalog row.
+	id := modelKey(model.Provider, model.Model)
+	d.SetProviders(append(catalogFor(), catwalk.Provider{ID: "recent", Models: []catwalk.Model{{ID: id}}}))
+	p, ok := RemotePanel(d)
+	require.True(t, ok)
+	recent := p.Options[p.Selected]
+	require.Equal(t, id, d.list.SelectedItem().(*ModelItem).ID())
+	require.NotEqual(t, id, recent.ID)
+	require.True(t, recent.Selected)
+	require.Empty(t, recent.UnavailableReason)
+	require.Contains(t, p.Options, remote.Option{
+		ID: id, Label: "Session Model", Description: "Acme", Selected: true,
+	})
+	seen := make(map[string]bool)
+	for _, option := range p.Options {
+		require.NotEmpty(t, option.ID)
+		require.False(t, seen[option.ID], "duplicate remote ID %q", option.ID)
+		seen[option.ID] = true
+	}
+
+	d.HandleMsg(tea.PasteMsg{Content: "session"})
+	filtered, ok := RemotePanel(d)
+	require.True(t, ok)
+	require.Equal(t, recent, filtered.Options[filtered.Selected])
+}
+
+func TestRemotePanelImageModelInheritance(t *testing.T) {
+	t.Parallel()
+	ws := &configWorkspace{cfg: modelsConfig(t)}
+	provider, _ := ws.cfg.Providers.Get(testProviderID)
+	provider.Type, provider.APIKey = "anthropic", "private-key"
+	ws.cfg.Providers.Set(testProviderID, provider)
+	model, _ := ws.cfg.ModelForSlot(config.SlotMain)
+	d := NewModelsForAgent(common.DefaultCommon(ws), ws, AgentModelTarget{
+		AgentID: config.AgentImage, Model: model, Inherited: true,
+	})
+	d.SetProviders(catalogFor())
+	d.list.SetSelectedItem(modelKey(model.Provider, model.Model))
+	p, ok := RemotePanel(d)
+	require.True(t, ok)
+	require.Equal(t, AgentModelModelsID, p.ID)
+	require.Contains(t, p.Options, remote.Option{
+		ID: "inherited", Label: "OpenAI image default (inherited)", Selected: true,
+	})
+	require.Equal(t, remote.Option{
+		ID: "acme:global-model", Label: "Global Model", Description: "Acme", UnavailableReason: "Set up on host",
+	}, p.Options[p.Selected])
+	require.NotContains(t, fmt.Sprint(p), provider.APIKey)
+	require.Empty(t, RemoteModelUnavailableReason(ws.cfg, "", model))
+	require.Empty(t, RemoteModelUnavailableReason(ws.cfg, "reviewer", model))
+
+	provider.Type = "openai"
+	ws.cfg.Providers.Set(testProviderID, provider)
+	p, ok = RemotePanel(d)
+	require.True(t, ok)
+	require.Empty(t, p.Options[p.Selected].UnavailableReason)
+	require.NotContains(t, fmt.Sprint(p), provider.APIKey)
+	provider.APIKey = ""
+	ws.cfg.Providers.Set(testProviderID, provider)
+	require.Equal(t, "Set up on host", RemoteModelUnavailableReason(ws.cfg, config.AgentImage, model))
+	provider.Disable = true
+	ws.cfg.Providers.Set(testProviderID, provider)
+	require.Equal(t, "Set up on host", RemoteModelUnavailableReason(ws.cfg, "", model))
+}
+
+func TestRemotePanelVariants(t *testing.T) {
+	t.Parallel()
+	v := newTestVariants(t, "high")
+	v.ForAgentModel("reviewer", config.SelectedModel{Provider: testProviderID, Model: sessionModelID})
+	focusPickerRow(t, v, stackVariantsTitle)
+	p, ok := RemotePanel(v)
+	require.True(t, ok)
+	require.Equal(t, AgentModelVariantsID, p.ID)
+	require.Contains(t, p.Title, "reviewer")
+	require.Equal(t, stackVariantsTitle, p.Options[p.Selected].ID)
+	for _, option := range p.Options {
+		require.Equal(t, option.ID == "high", option.Selected)
+	}
+
+	stack := v.HandleMsg(keyEnter).(ActionOpenStackVariants).Dialog
+	focusRow(t, stack, "deep")
+	stack.HandleMsg(keySpace)
+	stack.HandleMsg(keyShiftUp)
+	focusRow(t, stack, "")
 	p, ok = RemotePanel(stack)
 	require.True(t, ok)
+	require.Equal(t, AgentModelStackVariantsID, p.ID)
+	require.Contains(t, p.Title, "reviewer")
 	require.Equal(t, 0, p.Selected)
 	require.False(t, p.Options[0].Selected)
-	require.True(t, p.Options[1].Selected)
-	require.True(t, p.Options[2].Selected)
+	require.Equal(t, remote.Option{
+		ID: "deep", Label: "deep", Selected: true, Description: "Stack position 1",
+	}, p.Options[1])
+	require.Equal(t, remote.Option{
+		ID: "high", Label: "high", Selected: true, Description: "Stack position 2",
+	}, p.Options[2])
+	require.NotContains(t, fmt.Sprint(p), "32000")
+	require.NotContains(t, fmt.Sprint(p), "mcp-client")
 
+	stack.HandleMsg(keySpace)
+	stack.HandleMsg(keyDown)
+	p, ok = RemotePanel(stack)
+	require.True(t, ok)
+	require.True(t, p.Options[0].Selected)
+	require.False(t, p.Options[p.Selected].Selected)
+}
+
+func TestRemotePanelRenameSession(t *testing.T) {
+	t.Parallel()
 	d, _ := newTestSessions(t, []session.Session{{ID: "s", Title: "Old title"}}, "s")
 	d.HandleMsg(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
 	d.HandleMsg(tea.PasteMsg{Content: "New title"})
-	p, ok = RemotePanel(d)
+	p, ok := RemotePanel(d)
 	require.True(t, ok)
 	require.Equal(t, "New title", p.Input)
 	require.Equal(t, "Old title", p.Options[p.Selected].Label)

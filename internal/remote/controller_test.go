@@ -464,6 +464,26 @@ func TestHistoryWireAndQueueWeight(t *testing.T) {
 	require.Greater(t, e.weight(), before)
 }
 
+func TestModelWireAndQueueWeight(t *testing.T) {
+	t.Parallel()
+	e := Event{Payload: Changes{Screen: &Screen{}, Panel: &Panel{Options: []Option{{}}}}}
+	base := e.weight()
+	data, err := json.Marshal(e)
+	require.NoError(t, err)
+	for _, field := range []string{"agent_name", "model_name", "model_provider", "model_variant", "model_locked", "model_notice", "unavailable_reason"} {
+		require.NotContains(t, string(data), field)
+	}
+	field := strings.Repeat("x", 256)
+	e.Payload.Screen = &Screen{AgentName: field, ModelName: field, ModelProvider: field, ModelVariant: field, ModelLocked: true, ModelNotice: field}
+	e.Payload.Panel.Options[0].UnavailableReason = field
+	require.Equal(t, 6*len(field), e.weight()-base)
+	data, err = json.Marshal(e)
+	require.NoError(t, err)
+	var got Event
+	require.NoError(t, json.Unmarshal(data, &got))
+	require.Equal(t, e, got)
+}
+
 func TestActivityAndThinkingWire(t *testing.T) {
 	t.Parallel()
 	data, err := json.Marshal(Changes{Activity: new("")})

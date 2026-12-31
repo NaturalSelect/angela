@@ -1250,8 +1250,20 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case util.InfoMsg:
+		m.control.modelNotice = ""
 		cmds = append(cmds, m.handleInfoMsg(msg)...)
+	case modelEditResultMsg:
+		if msg.sessionID != m.currentSessionID() {
+			break
+		}
+		cmds = append(cmds, m.handleInfoMsg(msg.toast)...)
+		if msg.generation == m.control.generation && !m.control.paused {
+			m.control.modelNotice = chat.RemoteActivityText(msg.notice)
+		}
 	case modelSwitchedMsg:
+		if msg.sessionID != m.currentSessionID() {
+			break
+		}
 		cmds = append(cmds, util.CmdHandler(msg.toast))
 		if len(msg.model.VariantNames()) > 0 {
 			variantsDialog, err := dialog.NewVariants(m.com, msg.model, msg.current)
@@ -1262,6 +1274,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.dialog.OpenDialog(variantsDialog)
 		}
 	case app.UpdateAvailableMsg:
+		m.control.modelNotice = ""
 		text := fmt.Sprintf("Angela update available: v%s → v%s.", msg.CurrentVersion, msg.LatestVersion)
 		if msg.IsDevelopment {
 			text = fmt.Sprintf("This is a development version of Angela. The latest version is v%s.", msg.LatestVersion)
@@ -1274,6 +1287,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		})
 		cmds = append(cmds, clearInfoMsgCmd(ttl))
 	case util.ClearStatusMsg:
+		m.control.modelNotice = ""
 		m.status.ClearInfoMsg()
 	case completions.CompletionItemsLoadedMsg:
 		if m.completionsOpen && m.completionsTrigger == "#" {
@@ -1688,6 +1702,10 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 			cmds = append(cmds, cmd)
 		}
 	case dialog.ActionSelectAgentModelVariant:
+		// NOTE: A reload may have removed the model while staging variants.
+		if m.control.applying != nil && dialog.RemoteModelUnavailableReason(m.com.Config(), msg.AgentID, msg.Model) != "" {
+			return util.CmdHandler(m.modelEditTarget().failed(config.ErrAgentOverrideUnknownModel))
+		}
 		m.dialog.CloseDialog(dialog.AgentModelStackVariantsID)
 		m.dialog.CloseDialog(dialog.AgentModelVariantsID)
 		cmds = append(cmds, m.applyAgentModelCmd(msg.AgentID, msg.Model, msg.Variants))

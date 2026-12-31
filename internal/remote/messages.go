@@ -23,6 +23,12 @@ type Screen struct {
 	Sandbox        bool   `json:"sandbox"`
 	Busy           bool   `json:"busy"`
 	SupportsImages bool   `json:"supports_images"`
+	AgentName      string `json:"agent_name,omitempty"`
+	ModelName      string `json:"model_name,omitempty"`
+	ModelProvider  string `json:"model_provider,omitempty"`
+	ModelVariant   string `json:"model_variant,omitempty"`
+	ModelLocked    bool   `json:"model_locked,omitempty"`
+	ModelNotice    string `json:"model_notice,omitempty"`
 }
 
 type Editor struct {
@@ -217,6 +223,7 @@ func (e Event) weight() int {
 	n := 512 + len(e.Kind)
 	if s := p.Screen; s != nil {
 		n += len(s.SessionID) + len(s.HistoryCursor) + len(s.Page) + len(s.Focus) + len(s.PermissionMode)
+		n += len(s.AgentName) + len(s.ModelName) + len(s.ModelProvider) + len(s.ModelVariant) + len(s.ModelNotice)
 	}
 	if a := p.Activity; a != nil {
 		n += stringEntryWeight(*a)
@@ -242,7 +249,7 @@ func (e Event) weight() int {
 	if d := p.Panel; d != nil {
 		n += len(d.ID) + len(d.Title) + len(d.Text) + len(d.Input) + len(d.RequestID)
 		for _, o := range d.Options {
-			n += 88 + len(o.ID) + len(o.Label) + len(o.Description) + len(o.Control)
+			n += 104 + len(o.ID) + len(o.Label) + len(o.Description) + len(o.Control) + len(o.UnavailableReason)
 			if o.FieldIndex != nil {
 				n += 8
 			}
@@ -267,13 +274,14 @@ func stringsWeight(names []string) int {
 }
 
 type Option struct {
-	ID          string `json:"id,omitempty"`
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
-	Selected    bool   `json:"selected,omitempty"`
-	Disabled    bool   `json:"disabled,omitempty"`
-	Control     string `json:"control,omitempty"`
-	FieldIndex  *int   `json:"field_index,omitempty"`
+	ID                string `json:"id,omitempty"`
+	Label             string `json:"label"`
+	Description       string `json:"description,omitempty"`
+	Selected          bool   `json:"selected,omitempty"`
+	Disabled          bool   `json:"disabled,omitempty"`
+	UnavailableReason string `json:"unavailable_reason,omitempty"`
+	Control           string `json:"control,omitempty"`
+	FieldIndex        *int   `json:"field_index,omitempty"`
 }
 
 type Field struct {

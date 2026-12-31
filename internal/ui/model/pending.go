@@ -50,6 +50,7 @@ func (m *UI) showPending(info util.InfoMsg) tea.Cmd {
 	if m.status == nil {
 		return nil
 	}
+	m.control.modelNotice = ""
 	return m.status.SetInfoMsg(info)
 }
 

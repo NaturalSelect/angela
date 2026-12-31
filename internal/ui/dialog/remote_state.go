@@ -14,7 +14,9 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/question"
 	"github.com/NaturalSelect/angela/internal/remote"
@@ -82,10 +84,10 @@ func RemotePanel(d Dialog) (remote.Panel, bool) {
 		if d.loading {
 			title += " (loading)"
 		}
-		return remotePicker(d.ID(), title, d.list.List, &d.input)
+		return remotePicker(d, title, d.list.List, &d.input)
 	case *Session:
 		if d.sessionsMode == sessionsModeNormal {
-			return remotePicker(d.ID(), "Sessions", d.list.List, &d.input)
+			return remotePicker(d, "Sessions", d.list.List, &d.input)
 		}
 		idx := d.targetIndex()
 		if idx < 0 {
@@ -93,34 +95,42 @@ func RemotePanel(d Dialog) (remote.Panel, bool) {
 		}
 		switch d.sessionsMode {
 		case sessionsModeUpdating:
-			return remotePickerAt(d.ID(), "Rename session", d.list.List, &d.renameItem.updateTitleInput, idx)
+			return remotePickerAt(d, "Rename session", d.list.List, &d.renameItem.updateTitleInput, idx)
 		case sessionsModeDeleting:
-			return remotePickerAt(d.ID(), "Delete selected session? (y/n)", d.list.List, nil, idx)
+			return remotePickerAt(d, "Delete selected session? (y/n)", d.list.List, nil, idx)
 		}
 	case *SubSessions:
 		title := "Sub-sessions"
 		if item, ok := d.list.SelectedItem().(*SubSessionItem); ok && d.stopFocused {
 			title += ": " + item.entry.End.actionHelp()
 		}
-		return remotePicker(d.ID(), title, d.list.List, &d.input)
+		return remotePicker(d, title, d.list.List, &d.input)
 	case *Models:
 		if !d.isOnboarding {
 			title := "Switch Model"
 			if d.forAgent != "" {
 				title = "Model for " + remoteLabel(d.forAgent)
 			}
-			return remotePicker(d.ID(), title, d.list.List, &d.input)
+			return remotePicker(d, title, d.list.List, &d.input)
 		}
 	case *Variants:
-		return remotePicker(d.ID(), "Select Variant", d.list.List, &d.input)
+		title := "Select Variant"
+		if d.forAgent != nil {
+			title += " for " + remoteLabel(d.forAgent.agentID)
+		}
+		return remotePicker(d, title, d.list.List, &d.input)
 	case *StackVariants:
-		return remotePicker(d.ID(), stackVariantsTitle, d.list.List, &d.input)
+		title := stackVariantsTitle
+		if d.forAgent != nil {
+			title = "Stack Variants for " + remoteLabel(d.forAgent.agentID)
+		}
+		return remotePicker(d, title, d.list.List, &d.input)
 	case *Agents:
 		title := "Switch Agent"
 		if d.ID() == AgentModelAgentsID {
 			title = "Switch Agent Model"
 		}
-		return remotePicker(d.ID(), title, d.list.List, &d.input)
+		return remotePicker(d, title, d.list.List, &d.input)
 	case *Quit:
 		p := remote.Panel{ID: QuitID, Title: "Quit", Text: "Are you sure you want to quit?"}
 		remoteButtons(&p, "Yep!", "Nope", d.selectedNo)
@@ -190,18 +200,39 @@ func remoteButtons(p *remote.Panel, yes, no string, selectedNo bool) {
 	p.Options = []remote.Option{{ID: "yes", Label: yes, Selected: !selectedNo}, {ID: "no", Label: no, Selected: selectedNo}}
 }
 
-func remotePicker(id, title string, rows *list.List, input *textinput.Model) (remote.Panel, bool) {
-	return remotePickerAt(id, title, rows, input, rows.Selected())
+// NOTE: Provider errors can contain details private to the host.
+func RemoteModelUnavailableReason(cfg *config.Config, agentID string, model config.SelectedModel) string {
+	const setup = "Set up on host"
+	if cfg == nil || cfg.Providers == nil || !cfg.IsModelAvailable(model.Provider, model.Model) {
+		return setup
+	}
+	if agentID == config.AgentImage {
+		if _, err := agent.ImageModelProvider(cfg, model.Provider); err != nil {
+			return setup
+		}
+	}
+	return ""
 }
 
-func remotePickerAt(id, title string, rows *list.List, input *textinput.Model, selected int) (remote.Panel, bool) {
-	p := remote.Panel{ID: id, Title: title, Selected: -1}
+func remotePicker(d Dialog, title string, rows *list.List, input *textinput.Model) (remote.Panel, bool) {
+	return remotePickerAt(d, title, rows, input, rows.Selected())
+}
+
+func remotePickerAt(d Dialog, title string, rows *list.List, input *textinput.Model, selected int) (remote.Panel, bool) {
+	p := remote.Panel{ID: d.ID(), Title: title, Selected: -1}
 	if input != nil {
 		value, ok := remoteInput(*input)
 		if !ok {
 			return remote.Panel{}, false
 		}
 		p.Input, p.Cursor = value, input.Position()
+	}
+	models, _ := d.(*Models)
+	var cfg *config.Config
+	var current config.SelectedModel
+	if models != nil {
+		cfg = models.com.Config()
+		current = models.modelInEffect(cfg)
 	}
 	// NOTE: FilteredItems would re-run the filter and mutate match state.
 	n := rows.Len()
@@ -225,15 +256,29 @@ func remotePickerAt(id, title string, rows *list.List, input *textinput.Model, s
 			o.ID, o.Label = item.ID(), remoteLabel(item.entry.Agent)+" — "+remoteLabel(item.entry.Task)
 			o.Description = item.entry.State.label()
 		case *ModelGroup:
-			o.Label, o.Disabled = item.Title, true
+			o = remote.Option{ID: fmt.Sprintf(":group:%d", i), Label: item.Title, Disabled: true}
 		case *list.SpacerItem:
 			continue
 		case *ModelItem:
+			model := item.SelectedModel()
 			o.ID = item.ID()
-			o.Label, o.Description = item.model.Name, item.prov.Name
+			// NOTE: The local picker shares IDs across groups and can alias
+			// provider:model pairs when a provider ID contains a colon.
+			if item.recent || strings.Contains(model.Provider, ":") {
+				o.ID = fmt.Sprintf(":model:%t:%q:%q", item.recent, model.Provider, model.Model)
+			}
+			o.Label = cmp.Or(item.model.Name, model.Model)
+			o.Description = cmp.Or(item.prov.Name, model.Provider)
+			if item.inherited {
+				o.Selected = models.inherited
+			} else {
+				o.Selected = !models.inherited && model.Provider == current.Provider && model.Model == current.Model
+				o.UnavailableReason = RemoteModelUnavailableReason(cfg, models.forAgent, model)
+			}
 		case *VariantItem:
 			o.ID, o.Label, o.Description = item.ID(), item.title, item.info
-			if item.isCurrent {
+			o.Selected = item.isCurrent || item.stack && item.info != ""
+			if o.Selected {
 				o.Description = strings.TrimSpace("Current " + remoteLabel(item.info))
 			}
 		case *StackVariantItem:

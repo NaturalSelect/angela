@@ -15,7 +15,7 @@ import {
 import { cursorOffset, draftText } from './draft'
 import { committedText, editingDraft, keyboardInput } from './keyboard'
 import { Menu } from './Menu'
-import { sessionTitles, type Press, type Send, type View } from './protocol'
+import { modelDetails, modelPicker, sessionTitles, type Press, type Send, type View } from './protocol'
 
 const maxPaste = 5 * 1024 * 1024
 const sentinel = '\u200b'
@@ -255,6 +255,12 @@ export function Composer({
   }, [screen.session_id, panel, view.inputSeq])
   const modal = !!panel.id && !browsing
   const sending = editor && !shell && !modal
+  const model = modal ? modelPicker(view) : undefined
+  const stack = model?.kind === 'stack'
+  const agentName = preview?.agent || screen.agent_name
+  const modelName = preview?.model || screen.model_name
+  const details = preview?.model || modelDetails(screen)
+  const lockHint = screen.model_locked ? 'Use Switch Agent Model in Commands.' : ''
   const sessions = modal && panel.id === 'session'
   const deleting = sessions && panel.title === sessionTitles.delete
   const pickingSession = sessions && panel.title === sessionTitles.session
@@ -263,8 +269,10 @@ export function Composer({
     (modal &&
       (!panel.request_id ||
         selected?.disabled ||
+        (model && !model.canConfirm) ||
         (completing && !selected?.id) ||
         ((panel.id === 'commands' || sessions) && !selected)))
+  const stackDisabled = disabled || !model?.canUseRow
   const submit = completing ? 'Insert' : shell ? 'Run' : sending ? 'Send' : 'Enter'
   return (
     <div className="composer">
@@ -279,6 +287,10 @@ export function Composer({
           {count > attachments.length && '…'}
         </small>
       )}
+      {(!panel.id || model) && screen.model_notice && <p role="status">{screen.model_notice}</p>}
+      {!modal && !browsing && lockHint && <small>{lockHint}</small>}
+      {!preview && model?.kind === 'catalog' && <small>Manage credentials locally on the host.</small>}
+      {stack && <small>Enter applies · Esc cancels</small>}
       {reading && <p role="status">Reading PNG…</p>}
       {error && <p role="alert">{error}</p>}
       {selectionPending && !completing && <p role="status">Waiting for selection. Choose again to retry.</p>}
@@ -432,23 +444,24 @@ export function Composer({
               </button>
               <button
                 aria-label="Agent"
-                aria-description={preview?.agent}
-                title="Find agent commands"
+                aria-description={agentName}
+                title={agentName ? `${agentName} · Find agent commands` : 'Find agent commands'}
                 onClick={() => {
                   agentFilter.current = screen.session_id
                   press('p', { ctrl: true })
                 }}
               >
-                <span>{preview?.agent || 'Agent'}</span>
+                <span>{agentName || 'Agent'}</span>
               </button>
               <span aria-hidden="true">·</span>
               <button
                 aria-label="Model"
-                aria-description={preview?.model}
-                title="Switch model · Ctrl L"
+                aria-description={[details, lockHint].filter(Boolean).join(' · ') || undefined}
+                title={[details, lockHint || 'Switch model · Ctrl L'].filter(Boolean).join(' · ')}
+                disabled={screen.model_locked}
                 onClick={() => press('l', { ctrl: true })}
               >
-                <span>{preview?.model || 'Model'}</span>
+                <span>{modelName || 'Model'}</span>
               </button>
             </>
           )}
@@ -463,6 +476,24 @@ export function Composer({
             >
               <span>{screen.permission_mode}</span>
             </button>
+          )}
+          {stack && (
+            <div className="stack-actions">
+              <button
+                title="Space"
+                aria-pressed={!!selected?.selected}
+                disabled={stackDisabled}
+                onClick={() => press('space')}
+              >
+                Toggle
+              </button>
+              <button title="Shift + Up" disabled={stackDisabled} onClick={() => press('up', { shift: true })}>
+                Move up
+              </button>
+              <button title="Shift + Down" disabled={stackDisabled} onClick={() => press('down', { shift: true })}>
+                Move down
+              </button>
+            </div>
           )}
           {pickingSession && (
             <div className="session-actions">
@@ -486,7 +517,7 @@ export function Composer({
             </>
           )}
           {browsing && <button onClick={() => press('esc')}>Esc</button>}
-          {!preview && !sessions && (modal || browsing) && (
+          {!preview && !sessions && !stack && (modal || browsing) && (
             <button disabled={completing && disabled} onClick={() => press('tab')}>
               {panel.id === 'commands' ? 'Tab to switch' : 'Tab'}
             </button>
@@ -517,7 +548,7 @@ export function Composer({
             <button aria-label="Right" onClick={() => press('right')}>
               <ArrowRight />
             </button>
-            <button onClick={() => press('space')}>Space</button>
+            <button disabled={stack && stackDisabled} onClick={() => press('space')}>Space</button>
             {keys &&
               ['backspace', 'pgup', 'pgdown', 'home', 'end'].map((key) => (
                 <button key={key} onClick={() => press(key)}>

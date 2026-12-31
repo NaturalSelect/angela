@@ -395,6 +395,23 @@ use Tab to change categories or type to filter. Choose a row, check the
 terminal's highlighted selection, then press Enter. This also applies to each
 path and access control in Sandbox.
 
+Choose **Model** in the composer or **Models** in **Actions** to search the
+host's models. Highlight a model and press Enter to use it for the next turn.
+The composer shows the active model. **Actions** also shows its provider and
+variant. For models marked **Set up on host**, sign in or configure the model
+at the terminal. The browser never opens a sign-in screen.
+
+If a variant picker opens, Esc keeps the new session model. Choose a preset or
+open **Stack Variants** to combine presets. Use **Toggle** or Space to change
+membership and **Move up** or **Move down** to reorder with touch. On a
+keyboard, use Shift+Up or Shift+Down. Enter applies the stack. Esc returns to
+the variant picker without applying it.
+
+Use **Switch Agent Model** in **Commands** to set an agent's model for the
+session tree. This change takes effect only after you confirm the final step.
+A session override still takes precedence. Use **Reset Session Model** to
+remove it or **Reset Agent Models** to clear all agent picks for the tree.
+
 On connection, resume or session change, the browser requests the latest
 shareable messages. Scroll up or choose **Load earlier messages** to read
 older pages without moving the terminal. Choose **Browse terminal** to scroll

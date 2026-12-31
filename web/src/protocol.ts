@@ -9,6 +9,12 @@ export type Screen = {
   sandbox: boolean
   busy: boolean
   supports_images: boolean
+  agent_name?: string
+  model_name?: string
+  model_provider?: string
+  model_variant?: string
+  model_locked?: boolean
+  model_notice?: string
 }
 
 type Editor = {
@@ -45,6 +51,31 @@ export function editingSession(panel: Panel) {
   )
 }
 
+const modelPanels = new Map([
+  ['models', 'catalog'],
+  ['variants', 'variant'],
+  ['stack-variants', 'stack'],
+  ['agent-model-agents', 'agent'],
+  ['agent-model-models', 'catalog'],
+  ['agent-model-variants', 'variant'],
+  ['agent-model-stack-variants', 'stack'],
+])
+
+export function modelPicker({ panel, screen }: View) {
+  const kind = modelPanels.get(panel.id)
+  if (!kind) return
+  const enabled = !!panel.request_id && (!screen.model_locked || panel.id.startsWith('agent-model-'))
+  const row = panel.options?.[panel.selected]
+  const canUseRow = enabled && !!row?.id && !row.disabled && !row.unavailable_reason
+  // NOTE: Enter applies the whole stack, even if the filter hides every row.
+  const canConfirm = canUseRow || (enabled && kind === 'stack' && !panel.options?.length)
+  return { kind, canUseRow, canConfirm }
+}
+
+export function modelDetails(screen: Screen) {
+  return [screen.model_name, screen.model_provider, screen.model_variant].filter(Boolean).join(' · ')
+}
+
 export type Panel = {
   id: string
   title?: string
@@ -59,6 +90,7 @@ export type Panel = {
     description?: string
     selected?: boolean
     disabled?: boolean
+    unavailable_reason?: string
     control?: 'path' | 'access' | 'remove' | 'add' | 'network' | 'socket' | 'continue'
     field_index?: number
   }[]

@@ -19,6 +19,8 @@ import { Composer } from './Composer'
 import { Menu } from './Menu'
 import {
   editingSession,
+  modelDetails,
+  modelPicker,
   type Input,
   type Panel,
   type Press,
@@ -29,8 +31,9 @@ import {
 
 const moveRetryMs = 1000
 
-function usePanelMovement({ panel, screen }: View, send: Send) {
+function usePanelMovement({ panel, screen }: View, send: Send, isModelPicker: boolean) {
   const { options = [], selected } = panel
+  const filter = isModelPicker ? panel.input : undefined
   const rows = options.map((option) => option.id || option.label)
   const horizontal = options.length === 2 && options[0].id === 'yes' && options[1].id === 'no'
   const moving = useRef<{ destination: string; latest: string; started: number; from?: string } | null>(null)
@@ -41,7 +44,7 @@ function usePanelMovement({ panel, screen }: View, send: Send) {
     setPending(false)
   }
 
-  useLayoutEffect(stop, [screen.session_id, screen.focus, panel.id, panel.request_id])
+  useLayoutEffect(stop, [screen.session_id, screen.focus, panel.id, panel.request_id, filter])
 
   // NOTE: A timeout permits a new choice, never an unacknowledged Enter.
   function inFlight() {
@@ -90,13 +93,19 @@ function usePanelMovement({ panel, screen }: View, send: Send) {
   useLayoutEffect(() => {
     const move = moving.current
     if (!move) return
-    if (panel.id === 'completions' && !rows.includes(move.destination)) return stop()
+    const destination = rows.indexOf(move.destination)
+    if (panel.id === 'completions' && destination < 0) return stop()
     // NOTE: One arrow can wrap to a row outside the previous window.
-    const wrapped = move.from && rows[selected] !== move.from && !rows.includes(move.destination)
+    const wrapped = move.from && rows[selected] && rows[selected] !== move.from && destination < 0
+    // NOTE: A catalog refresh can remove the target without changing the request.
+    if (isModelPicker && !wrapped && (destination < 0 || options[destination].disabled)) return stop()
     if (!rows[selected] || (!wrapped && rows[selected] !== move.destination)) return
     if (move.latest === move.destination) return stop()
     const next = rows.indexOf(move.latest)
-    if (next < 0 || options[next].disabled) return
+    if (next < 0 || options[next].disabled) {
+      if (isModelPicker) stop()
+      return
+    }
     moving.current = null
     choose(next)
   }, [panel])
@@ -106,7 +115,8 @@ function usePanelMovement({ panel, screen }: View, send: Send) {
 
 function usePanelKeys(view: View, send: Send) {
   const { panel, screen } = view
-  const movement = usePanelMovement(view, send)
+  const model = modelPicker(view)
+  const movement = usePanelMovement(view, send, !!model)
   const [target, setTarget] = useState<{ request: string; index: number } | null>(null)
   const { selected, options = [] } = panel
   const completing = panel.id === 'completions'
@@ -145,6 +155,10 @@ function usePanelKeys(view: View, send: Send) {
   const sendKey: Send = (input) => {
     if (input.kind !== 'key' && input.kind !== 'key_release') return send(input)
     const { key, ctrl, alt, shift, super: meta } = input.payload
+    if (!panel.id || screen.focus === 'chat') {
+      if (screen.model_locked && ctrl && (key === 'l' || key === 'm') && !alt && !shift && !meta) return
+      return send(input)
+    }
     const enter = key === 'enter' || key === 'kpenter'
     const insert = !alt && !shift && !meta && (ctrl ? key === 'y' : enter || key === 'tab')
     if (completing) {
@@ -179,6 +193,13 @@ function usePanelKeys(view: View, send: Send) {
     const arrow = key.replace(/^kp/, '')
     const sideways = arrow === 'left' || arrow === 'right'
     const space = key === 'space' || key === ' '
+    const reorder = shift && !ctrl && !alt && !meta && (arrow === 'up' || arrow === 'down')
+    const stackAction = model?.kind === 'stack' && (space || reorder)
+    if (model) {
+      if (model.kind === 'catalog' && ctrl && key === 'e') return
+      if ((enter || (ctrl && key === 'y')) && !model.canConfirm) return
+      if (stackAction && !model.canUseRow) return
+    }
     const confirm =
       enter ||
       (question && (shortcut === '[' || shortcut === ']' || (ctrl && sideways))) ||
@@ -187,7 +208,8 @@ function usePanelKeys(view: View, send: Send) {
       ((session || panel.id === 'quit' || (question && movement.horizontal && !editing)) &&
         (shortcut === 'y' || shortcut === 'n')) ||
       (question && !editing && /^[1-9]$/.test(shortcut)) ||
-      (space && (movement.horizontal || panel.id.endsWith('stack-variants') || (question && !editing)))
+      stackAction ||
+      (space && (movement.horizontal || (question && !editing)))
     if (movement.moving.current && (confirm || space)) return
     if (input.kind === 'key_release') return send(input)
     if (confirm || (question && key === 'esc')) {
@@ -226,7 +248,7 @@ function usePanelKeys(view: View, send: Send) {
   return {
     pending: movement.pending || (completing ? inserting : pending),
     choose: request ? choose : movement.choose,
-    send: panel.id && screen.focus !== 'chat' ? sendKey : send,
+    send: sendKey,
   }
 }
 
@@ -254,7 +276,7 @@ function TerminalPanel({
   const warning = panel.id === 'permissions' || panel.id === 'undo'
   const locked = editingSession(panel)
   function row(option: (typeof options)[number], i: number) {
-    const { control, label, description, field_index } = option
+    const { control, label, description, unavailable_reason, field_index } = option
     const field = field_index === undefined ? undefined : panel.fields?.[field_index]
     return (
       <button
@@ -288,7 +310,13 @@ function TerminalPanel({
           <>
             <span className="option-text">
               <span>{label}</span>
-              {description && <small>{description}</small>}
+              {(description || unavailable_reason) && (
+                <small>
+                  {description}
+                  {description && unavailable_reason && ' · '}
+                  {unavailable_reason && <strong>{unavailable_reason}</strong>}
+                </small>
+              )}
             </span>
             {control === 'continue' && <ChevronRight />}
             {!control && option.selected && <Check aria-label="Selected" />}
@@ -366,6 +394,7 @@ function Actions({
   modal: boolean
   press: Press
 }) {
+  const model = modelDetails(screen)
   return (
     <Menu
       label="Actions"
@@ -378,6 +407,8 @@ function Actions({
       footer={
         <div className="details">
           <strong>{host}</strong>
+          {screen.agent_name && <small>Agent: {screen.agent_name}</small>}
+          {model && <small>Model: {model}</small>}
           <small>
             {screen.width} × {screen.height} · Focus: {screen.focus} · Sandbox {screen.sandbox ? 'on' : 'off'}
           </small>
@@ -385,7 +416,11 @@ function Actions({
       }
     >
       {actions.map(({ label, key, icon: Icon }) => (
-        <button key={key} onClick={() => press(key, { ctrl: true })}>
+        <button
+          key={key}
+          disabled={key === 'l' && screen.model_locked}
+          onClick={() => press(key, { ctrl: true })}
+        >
           <Icon /> {label} <kbd>Ctrl {key.toUpperCase()}</kbd>
         </button>
       ))}
@@ -415,7 +450,7 @@ function useKeyboardViewport() {
   return workspace
 }
 
-const pickers = ['commands', 'completions', 'session', 'models', 'agents']
+const pickers = ['commands', 'completions', 'session', 'agents']
 
 export function Workspace({
   host,
@@ -433,7 +468,7 @@ export function Workspace({
   const workspace = useKeyboardViewport()
   const { screen, panel } = view
   const modal = !!panel.id && screen.focus !== 'chat'
-  const picker = modal && pickers.includes(panel.id)
+  const picker = modal && (pickers.includes(panel.id) || !!modelPicker(view))
   const history = view.history
   const first = history?.pages[0]?.values().next().value ?? history?.tail?.[0]
   const subject = !history?.next && first?.role === 'user' ? first.text?.slice(0, 120) : undefined

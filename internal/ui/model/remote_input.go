@@ -73,7 +73,7 @@ func matchesPanel(panel remote.Panel, p remote.Controls) bool {
 		return false
 	}
 	option := panel.Options[panel.Selected]
-	return !option.Disabled && option.ID == p.OptionID
+	return !option.Disabled && option.UnavailableReason == "" && option.ID == p.OptionID
 }
 
 func panelConfirmation(panel remote.Panel, k tea.KeyPressMsg) bool {
@@ -84,8 +84,10 @@ func panelConfirmation(panel remote.Panel, k tea.KeyPressMsg) bool {
 	space := stroke == "space" || stroke == " "
 	yesNo := stroke == "y" || stroke == "Y" || stroke == "n" || stroke == "N"
 	switch panel.ID {
-	case dialog.UndoID, dialog.StackVariantsID, dialog.AgentModelStackVariantsID:
+	case dialog.UndoID:
 		return space
+	case dialog.StackVariantsID, dialog.AgentModelStackVariantsID:
+		return space || stroke == "shift+up" || stroke == "shift+down"
 	case dialog.SandboxID:
 		return space && len(panel.Options) == 2
 	case dialog.QuitID:

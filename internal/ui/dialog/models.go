@@ -472,21 +472,22 @@ func (m *Models) RestrictToProvider(id catwalk.InferenceProvider) {
 	m.setProviderItems()
 }
 
+// NOTE: Highlighting the global default could silently replace a session pick.
+func (m *Models) modelInEffect(cfg *config.Config) config.SelectedModel {
+	if m.currentModel != nil {
+		return *m.currentModel
+	}
+	model, _ := cfg.ModelForSlot(m.modelName)
+	return model
+}
+
 // setProviderItems sets the provider items in the list.
 func (m *Models) setProviderItems() {
 	t := m.com.Styles
 	cfg := m.com.Config()
 
 	var selectedItemID string
-	// The list opens on what the session runs, not on the global
-	// default: highlighting the global model makes confirming it look
-	// like a no-op while it silently moves the session off its own.
-	var currentModel config.SelectedModel
-	if m.currentModel != nil {
-		currentModel = *m.currentModel
-	} else {
-		currentModel, _ = cfg.ModelForSlot(m.modelName)
-	}
+	currentModel := m.modelInEffect(cfg)
 	recentItems := cfg.RecentModels[m.modelName]
 
 	// Track providers already added to avoid duplicates
@@ -613,7 +614,7 @@ func (m *Models) setProviderItems() {
 
 			// Show provider for recent items
 			item = NewModelItem(t, item.prov, item.model, m.modelName, true)
-			item.showProvider = true
+			item.recent = true
 
 			recentGroup.AppendItems(item)
 			if recent.Model == currentModel.Model && recent.Provider == currentModel.Provider {

@@ -1217,6 +1217,271 @@ test('composer shortcuts target the active host panel and session actions requir
   }
 })
 
+test('remote model switching waits for the host and binds the highlighted catalog or variant row', async ({ page, context }) => {
+  await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+  await openClient(page)
+  const { next, publish, stop } = startHost()
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const field = page.getByLabel('Terminal input')
+  const enter = button('Enter')
+  const active = { ...screen, agent_name: 'Coder', model_name: 'Sol', model_provider: 'Local', model_variant: 'fast' }
+  const dialog = { ...active, focus: 'dialog' }
+  const echo = { label: 'Echo', description: 'North' }
+  const catalog = {
+    id: 'models', request_id: 'catalog', title: 'Switch model', selected: 1,
+    options: [
+      { label: 'Recent', disabled: true },
+      { ...echo, id: 'recent:echo' },
+      { label: 'Catalog', disabled: true },
+      { id: 'nova', label: 'Nova', description: 'South', unavailable_reason: 'Set up on host' },
+      { ...echo, id: 'catalog:echo' },
+    ],
+  }
+  try {
+    await pair(page, Buffer.from(await next(), 'base64'), next)
+    publish('snapshot', { ...snapshot, screen: active })
+    await expect(button('Agent')).toHaveText('Coder')
+    await expect(button('Agent')).toHaveAccessibleDescription('Coder')
+    await expect(button('Model')).toHaveText('Sol')
+    await expect(button('Model')).toHaveAccessibleDescription('Sol · Local · fast')
+    await button('Actions').click()
+    await expect(page.getByRole('dialog')).toContainText('Model: Sol · Local · fast')
+    await page.getByRole('button', { name: /^Models/ }).click()
+    expect(await next()).toEqual({ kind: 'key', payload: { key: 'l', ctrl: true } })
+    publish('key', { screen: dialog, panel: catalog })
+    const unavailable = page.getByRole('button', { name: /Nova South · Set up on host/ })
+    const copies = page.getByRole('button', { name: /Echo North/ })
+    await expect(page.locator('.picker')).toContainText('Manage credentials locally on the host')
+    await expect(button('Catalog')).toBeDisabled()
+    await expect(copies).toHaveCount(2)
+    await unavailable.click()
+    expect(await next()).toEqual({ kind: 'key', payload: { key: 'down' } })
+    await expect(enter).toBeDisabled()
+    await expect(copies.first()).toHaveAttribute('aria-current', 'true')
+    await field.press('Enter')
+    await field.press('Control+y')
+    publish('key', { panel: { ...catalog, selected: 3 } })
+    await expect(unavailable).toHaveAttribute('aria-current', 'true')
+    await expect(enter).toBeDisabled()
+    for (const key of ['Enter', 'NumpadEnter', 'Control+y', 'Control+e']) await field.press(key)
+    await field.press('ArrowUp')
+    expect(await next()).toEqual({ kind: 'key', payload: { key: 'up' } })
+    expect(await next()).toEqual({ kind: 'key_release', payload: { key: 'up' } })
+    publish('key', { panel: catalog })
+    await expect(enter).toBeEnabled()
+    await field.press('Control+e')
+    await copies.last().click()
+    for (let i = 0; i < 2; i++) expect(await next()).toEqual({ kind: 'key', payload: { key: 'down' } })
+    // NOTE: The window slides before the cursor reaches the destination.
+    publish('key', { panel: { ...catalog, options: catalog.options.slice(2), selected: 1 } })
+    await expect(copies).toHaveCount(1)
+    await expect(page.getByText(/Waiting for selection/)).toBeVisible()
+    publish('key', { panel: { ...catalog, options: catalog.options.slice(2), selected: 2 } })
+    await enter.click()
+    expect(await next()).toEqual({
+      kind: 'key', payload: { key: 'enter', request_id: 'catalog', option_id: 'catalog:echo' },
+    })
+
+    const variants = {
+      id: 'variants', request_id: 'variants:1', title: 'Choose variant', selected: 0,
+      options: [{ id: 'fast', label: 'Fast' }, { id: 'full', label: 'Full' }],
+    }
+    publish('key', { panel: variants })
+    await button('Full').click()
+    expect(await next()).toEqual({ kind: 'key', payload: { key: 'down' } })
+    await field.press('f')
+    expect(await next()).toEqual({ kind: 'key', payload: { key: 'f', text: 'f' } })
+    expect(await next()).toEqual({ kind: 'key_release', payload: { key: 'f' } })
+    const filtered = { ...variants, input: 'f', cursor: 1 }
+    publish('key', { panel: filtered })
+    await expect(page.locator('.draft')).toHaveText('f')
+    await expect(enter).toBeEnabled()
+    await button('Full').click()
+    expect(await next()).toEqual({ kind: 'key', payload: { key: 'down' } })
+    publish('result', { panel: { ...filtered, options: variants.options.slice(0, 1) } })
+    await expect(enter).toBeEnabled()
+    publish('key', { panel: { ...filtered, options: [], selected: -1 } })
+    await expect(page.locator('.picker')).toContainText('No matches')
+    await expect(enter).toBeDisabled()
+    await field.press('Enter')
+    await field.press('Control+y')
+    publish('key', { panel: { ...filtered, options: [{ label: 'Missing ID' }] } })
+    await expect(button('Missing ID')).toBeVisible()
+    await expect(enter).toBeDisabled()
+    await field.press('Enter')
+    publish('key', { panel: { ...filtered, selected: 1 } })
+    await expect(enter).toBeEnabled()
+    await field.press('Control+y')
+    expect(await next()).toEqual({
+      kind: 'key', payload: { key: 'y', ctrl: true, request_id: 'variants:1', option_id: 'full' },
+    })
+    expect(await next()).toMatchObject({ kind: 'key_release', payload: { key: 'y' } })
+    publish('key', { screen: active, panel: snapshot.panel })
+    await expect(button('Model')).toHaveText('Sol')
+    publish('result', { screen: { ...active, model_name: 'Echo', model_provider: 'North', model_variant: 'Full' } })
+    await expect(button('Model')).toHaveText('Echo')
+    await expect(button('Model')).toHaveAccessibleDescription('Echo · North · Full')
+    await field.press('Control+e')
+    expect(await next()).toEqual({ kind: 'key', payload: { key: 'e', ctrl: true } })
+    expect(await next()).toMatchObject({ kind: 'key_release', payload: { key: 'e' } })
+  } finally {
+    stop()
+  }
+})
+
+test('remote model locks leave agent switching available and notices stay with the host session', async ({ page, context }) => {
+  await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+  await openClient(page)
+  const { next, publish, stop } = startHost()
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const field = page.getByLabel('Terminal input')
+  const locked = {
+    ...screen, page: 'chat', session_id: 'locked', model_locked: true, model_notice: 'Model change failed',
+    agent_name: 'Planner', model_name: 'Luna', model_provider: 'Local', model_variant: 'High',
+  }
+  try {
+    await pair(page, Buffer.from(await next(), 'base64'), next)
+    publish('snapshot', { ...snapshot, screen: locked })
+    const notice = page.getByRole('status').filter({ hasText: locked.model_notice })
+    await expect(notice).toBeVisible()
+    await expect(button('Model')).toBeDisabled()
+    await expect(page.getByText(/Use Switch Agent Model/)).toBeVisible()
+    await field.press('Control+l')
+    await field.press('Control+m')
+    await button('Actions').click()
+    await expect(page.getByRole('button', { name: /^Models/ })).toBeDisabled()
+    await expect(button('Commands Ctrl P')).toBeEnabled()
+    await button('Close actions').click()
+    await button('Agent').click()
+    expect(await next()).toEqual({ kind: 'key', payload: { key: 'p', ctrl: true } })
+    const command = { id: 'commands', request_id: 'commands', title: 'Commands', selected: 0 }
+    publish('key', {
+      screen: { ...locked, focus: 'dialog' },
+      panel: { ...command, options: [{ id: 'new', label: 'New session' }] },
+    })
+    expect(await next()).toEqual({
+      kind: 'key', payload: { key: 'extended', text: 'agent', request_id: 'commands', option_id: 'new' },
+    })
+    await expect(notice).toHaveCount(0)
+    for (const [id, label] of [
+      ['commands', 'Switch Agent Model'],
+      ['agent-model-agents', 'Planner'],
+      ['agent-model-models', 'Sol'],
+      ['agent-model-variants', 'Fast'],
+    ]) {
+      const panel = { id, title: label, request_id: id, selected: 0, options: [{ id: label, label }] }
+      publish('key', { panel })
+      await expect(page.locator('.picker h2')).toHaveText(label)
+      if (id === 'agent-model-models') await field.press('Control+e')
+      await button('Enter').click()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter', request_id: id, option_id: label } })
+    }
+    publish('session', {
+      screen: { ...screen, session_id: 'replacement' }, panel: snapshot.panel, viewport: snapshot.viewport,
+    })
+    await expect(button('Agent')).toHaveText('Agent')
+    await expect(button('Model')).toHaveText('Model')
+    await expect(notice).toHaveCount(0)
+    await expect(page.getByText(/Use Switch Agent Model/)).toHaveCount(0)
+    await button('Model').click()
+    expect(await next()).toEqual({ kind: 'key', payload: { key: 'l', ctrl: true } })
+  } finally {
+    stop()
+  }
+})
+
+test('remote model stacks bind toggle and reorder in both scopes and fit narrow screens', async ({ page, context }) => {
+  await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+  await openClient(page)
+  const { next, publish, stop } = startHost()
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const field = page.getByLabel('Terminal input')
+  const sizes = [{ width: 360, height: 700 }, { width: 720, height: 360 }]
+  const active = {
+    ...screen, agent_name: 'agent'.repeat(24), model_name: 'model'.repeat(24),
+    model_provider: 'provider'.repeat(16), model_variant: 'variant'.repeat(16),
+  }
+  try {
+    await pair(page, Buffer.from(await next(), 'base64'), next)
+    publish('snapshot', { ...snapshot, screen: active })
+    for (const size of sizes) {
+      await page.setViewportSize(size)
+      for (const label of ['Agent', 'Model', 'Permission mode', 'Send']) {
+        await expect(button(label)).toBeInViewport({ ratio: 1 })
+      }
+      await expect(button('Model')).toHaveText(active.model_name)
+      expect(await page.locator('.composer').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await button('Actions').click()
+      await expect(page.getByRole('dialog')).toContainText(active.model_variant)
+      expect(await page.getByRole('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await button('Close actions').click()
+    }
+    for (const id of ['stack-variants', 'agent-model-stack-variants']) {
+      const options = [
+        { id: 'first', label: 'First' },
+        { id: 'second', label: active.model_variant, description: active.model_provider },
+      ]
+      const panel = { id, title: 'Stack variants', request_id: id, options, selected: 0 }
+      publish('key', { screen: { ...active, focus: 'dialog', model_locked: id.startsWith('agent-') }, panel })
+      const controls = ['Toggle', 'Move up', 'Move down']
+      const row = page.locator('.picker .option').last()
+      await row.click()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'down' } })
+      for (const label of [...controls, 'Enter']) await expect(button(label)).toBeDisabled()
+      for (const key of ['Space', 'Shift+ArrowUp', 'Shift+ArrowDown', 'Enter']) await field.press(key)
+      publish('key', { panel: { ...panel, selected: 1 } })
+      await expect(row).toHaveAttribute('aria-current', 'true')
+      for (const size of sizes) {
+        await page.setViewportSize(size)
+        for (const label of [...controls, 'Enter', 'Close panel']) {
+          await expect(button(label)).toBeInViewport({ ratio: 1 })
+        }
+        await expect(row).toBeInViewport()
+        for (const selector of ['.panel-body', '.composer']) {
+          expect(await page.locator(selector).evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+        }
+      }
+      const binding = { request_id: id, option_id: 'second' }
+      for (const [label, shortcut, key] of [
+        ['Toggle', 'Space', 'space'],
+        ['Move up', 'Shift+ArrowUp', 'up'],
+        ['Move down', 'Shift+ArrowDown', 'down'],
+      ]) {
+        const payload = { ...binding, key, ...(key !== 'space' && { shift: true }) }
+        await button(label).click()
+        expect(await next()).toEqual({ kind: 'key', payload })
+        await expect(button('Toggle')).toHaveAttribute('aria-pressed', 'false')
+        await field.press(shortcut)
+        expect(await next()).toMatchObject({ kind: 'key', payload })
+        expect(await next()).toMatchObject({ kind: 'key_release', payload: { key } })
+      }
+      publish('key', { panel: { ...panel, selected: 1, options: [options[0], { ...options[1], selected: true }] } })
+      await expect(button('Toggle')).toHaveAttribute('aria-pressed', 'true')
+      await button('Enter').click()
+      expect(await next()).toEqual({ kind: 'key', payload: { ...binding, key: 'enter' } })
+      publish('key', { panel: { ...panel, input: 'zzz', cursor: 3, selected: -1, options: [] } })
+      await expect(page.getByText('No matches')).toBeVisible()
+      for (const label of controls) await expect(button(label)).toBeDisabled()
+      await field.press('Space')
+      await field.press('Shift+ArrowDown')
+      await button('Enter').click()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter', request_id: id } })
+      await field.press('Control+y')
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'y', ctrl: true, request_id: id } })
+      expect(await next()).toMatchObject({ kind: 'key_release', payload: { key: 'y' } })
+      publish('key', { panel })
+      await expect(button('First')).toBeVisible()
+      await field.press('Escape')
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'esc' } })
+      expect(await next()).toEqual({ kind: 'key_release', payload: { key: 'esc' } })
+      publish('key', { screen: active, panel: snapshot.panel })
+      await expect(button('Model')).toHaveText(active.model_name)
+    }
+  } finally {
+    stop()
+  }
+})
+
 test('live reasoning and tools fold into the reply and remain available after reconnect', async ({ page, context }) => {
   await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
   await openClient(page)

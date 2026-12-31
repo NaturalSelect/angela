@@ -240,8 +240,10 @@ article[data-status=error] small { color: inherit; }
 .actions .menu-trigger, .actions .slash { flex: none; min-width: 40px; }
 .actions .slash { color: var(--accent); font: 600 20px var(--mono); }
 .actions .slash:first-child { margin-left: 24px; }
+.actions button:has(> span) { min-width: 52px; }
 .actions .permission { margin-left: auto; padding-right: 0; }
-.session-actions { display: flex; }
+.session-actions, .stack-actions { display: flex; }
+.stack-actions { flex: none; }
 .session-actions button:first-child { color: var(--accent); }
 .panel .actions button { flex: none; }
 .keypad { padding-block: 4px; overflow-x: auto; scrollbar-width: thin; }
@@ -272,7 +274,8 @@ article[data-status=error] small { color: inherit; }
 .option .lucide-check { position: absolute; right: 8px; color: var(--accent); }
 .option-text { display: flex; flex: 1; align-items: baseline; gap: 16px; min-width: 0; }
 .option-text span { flex: 1; }
-.option-text small { width: 54%; font-weight: 400; }
+.option-text small { display: block; width: 54%; font-weight: 400; }
+.option-text strong { color: var(--warning); font-weight: 550; }
 .option:disabled { color: var(--muted); opacity: 1; font-size: 13px; }
 .option > svg { color: var(--muted); }
 .option[aria-current=true], .option[aria-current=true]:enabled:hover, .field[aria-current=true] {

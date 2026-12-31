@@ -34,6 +34,28 @@ func newConfigStack(primary, workspace string) ConfigStack {
 	return stack
 }
 
+// NOTE: Project discovery and substitutions must wait for confinement.
+func ReadSandboxStartup() (SandboxStartup, error) {
+	stack := newConfigStack(GlobalConfig(), "")
+	var startup SandboxStartup
+	for _, path := range stack.paths() {
+		if !stack.trustedConfigLayer(path) {
+			continue
+		}
+		data, err := readConfigSource(path)
+		if err != nil {
+			return SandboxStartup{}, fmt.Errorf("sandbox startup %s: %w", path, err)
+		}
+		if data == nil {
+			continue
+		}
+		if err := startup.mergeLayer(data); err != nil {
+			return SandboxStartup{}, fmt.Errorf("decode sandbox settings in %s: %w", path, err)
+		}
+	}
+	return startup, nil
+}
+
 func discoverConfigStack(cwd, primary string) ConfigStack {
 	stack := newConfigStack(primary, "")
 	// NOTE: Reversing also puts the private file last in each directory.

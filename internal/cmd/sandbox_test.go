@@ -20,6 +20,23 @@ func newSandboxTestCmd(t *testing.T) *cobra.Command {
 	return cmd
 }
 
+func TestApplySandboxFlagsPreservesBaseProfile(t *testing.T) {
+	t.Parallel()
+	cmd := newSandboxTestCmd(t)
+	require.NoError(t, cmd.ParseFlags([]string{"--sandbox", "--sandbox-rw=extra,extra", "--sandbox-ro=shared", "--sandbox-no-network"}))
+	cwd := t.TempDir()
+	base := sandbox.Config{ReadWrite: []string{cwd}, AllowNetwork: true}
+	permissions := &config.Permissions{Rules: []permission.Rule{
+		{Action: permission.RuleAllow, Tool: "write", Pattern: "output/**"},
+		{Action: permission.RuleAllow, Tool: "Read", Pattern: "input/file"},
+	}}
+	got := applySandboxFlags(base, cmd, cwd, permissions)
+	require.Equal(t, []string{cwd, "extra", filepath.Join(cwd, "output")}, got.ReadWrite)
+	require.Equal(t, []string{"shared"}, got.ReadOnly)
+	require.Equal(t, []string{filepath.Join(cwd, "input/file")}, got.ReadOnlyFiles)
+	require.False(t, got.AllowNetwork)
+}
+
 func TestSandboxConfigFromFlags_Disabled(t *testing.T) {
 	t.Parallel()
 

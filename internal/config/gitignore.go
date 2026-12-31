@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
+
+	"github.com/NaturalSelect/angela/internal/fsext"
 )
 
 const maxGlobalGitignoreSize = 1 << 20
@@ -95,8 +97,7 @@ func createGlobalGitignore(path string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	// NOTE: Unlike rename, Link cannot replace a file created concurrently.
-	return os.Link(tmp.Name(), path)
+	return fsext.PublishNewFile(tmp.Name(), path)
 }
 
 func gitIgnoreCase(dir string) (bool, error) {

@@ -46,7 +46,17 @@ type ruleSet struct {
 // Config{} still restricts nothing on either platform, matching both
 // backends' long-standing behavior.
 func resolve(cfg Config) ruleSet {
-	rs := ruleSet{
+	rs := cfg.pathRules()
+	if rs.empty() {
+		return rs
+	}
+	rs.readFiles = DedupePaths(append(rs.readFiles, safeDevReadFiles...))
+	rs.writeFiles = DedupePaths(append(rs.writeFiles, safeDevWriteFiles...))
+	return rs
+}
+
+func (cfg Config) pathRules() ruleSet {
+	return ruleSet{
 		readDirs:             DedupePaths(append(append([]string{}, cfg.ReadOnly...), cfg.ReadWrite...)),
 		writeDirs:            DedupePaths(append([]string{}, cfg.ReadWrite...)),
 		readFiles:            DedupePaths(append(append([]string{}, cfg.ReadOnlyFiles...), cfg.ReadWriteFiles...)),
@@ -54,12 +64,6 @@ func resolve(cfg Config) ruleSet {
 		unixSockets:          DedupePaths(append([]string{}, cfg.UnixSockets...)),
 		restrictChildNetwork: !cfg.AllowNetwork,
 	}
-	if rs.empty() {
-		return rs
-	}
-	rs.readFiles = DedupePaths(append(append([]string{}, rs.readFiles...), safeDevReadFiles...))
-	rs.writeFiles = DedupePaths(append(append([]string{}, rs.writeFiles...), safeDevWriteFiles...))
-	return rs
 }
 
 // empty reports whether rs carries no path rules at all.

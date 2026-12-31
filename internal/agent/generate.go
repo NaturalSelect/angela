@@ -16,6 +16,8 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/agent/prompt"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/filepathext"
+	"github.com/NaturalSelect/angela/internal/fsext"
 )
 
 // GeneratedAgent is the structured output schema for LLM-based agent
@@ -155,11 +157,11 @@ func (c *coordinator) writeGeneratedAgent(generated GeneratedAgent) (config.Agen
 // linked agent directory cannot be used to write generated prompts
 // somewhere the user never agreed to.
 func requireInsideWorkspace(dir, workingDir string) error {
-	realDir, err := filepath.EvalSymlinks(dir)
+	realDir, err := filepathext.ResolveExisting(dir)
 	if err != nil {
 		return fmt.Errorf("resolve agent directory: %w", err)
 	}
-	realRoot, err := filepath.EvalSymlinks(workingDir)
+	realRoot, err := filepathext.ResolveExisting(workingDir)
 	if err != nil {
 		return fmt.Errorf("resolve working directory: %w", err)
 	}
@@ -172,8 +174,7 @@ func requireInsideWorkspace(dir, workingDir string) error {
 
 // writeNewFileAtomic writes content to path via a temporary file in the
 // same directory, so a crash or a short write cannot leave a partially
-// written agent behind. os.Link supplies the "must not already exist"
-// guarantee that a plain rename would silently overwrite.
+// written agent behind. Publication must not replace an existing agent.
 func writeNewFileAtomic(path string, content []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".agent-*.md")
 	if err != nil {
@@ -188,7 +189,7 @@ func writeNewFileAtomic(path string, content []byte) error {
 	if err := os.Chmod(tmpName, 0o644); err != nil {
 		return fmt.Errorf("chmod agent file: %w", err)
 	}
-	if err := os.Link(tmpName, path); err != nil {
+	if err := fsext.PublishNewFile(tmpName, path); err != nil {
 		if os.IsExist(err) {
 			return fmt.Errorf("agent file already exists: %s", path)
 		}

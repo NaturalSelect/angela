@@ -38,6 +38,7 @@ func TestIsSupportMidProcess(t *testing.T) {
 	require.True(t, SeatbeltSandbox{}.IsSupportMidProcess())
 	require.False(t, DockerSandbox{}.IsSupportMidProcess())
 	require.False(t, NoneSandbox{}.IsSupportMidProcess())
+	require.False(t, PSECSandbox{}.IsSupportMidProcess())
 }
 
 func TestNoneSandbox(t *testing.T) {
@@ -54,6 +55,11 @@ func TestNew_Other(t *testing.T) {
 	}
 	t.Parallel()
 
+	if runtime.GOOS == "windows" && runtime.GOARCH == "amd64" {
+		require.IsType(t, PSECSandbox{}, New(false))
+		require.IsType(t, PSECSandbox{}, New(true))
+		return
+	}
 	require.IsType(t, NoneSandbox{}, New(false))
 }
 

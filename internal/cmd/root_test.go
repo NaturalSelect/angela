@@ -292,7 +292,7 @@ func TestSetupLocalWorkspace_SandboxFlagErrorPropagates(t *testing.T) {
 // discovery) below the sandbox block.
 func TestSetupLocalWorkspace_SandboxEnabled_EntersWithoutError(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("sandbox enforcement is Linux/macOS-only")
+		t.Skip("in-place sandbox entry requires Linux or macOS")
 	}
 
 	t.Chdir(t.TempDir())

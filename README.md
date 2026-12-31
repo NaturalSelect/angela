@@ -702,11 +702,10 @@ set `"yolo": true` or `"sandbox": true` at the top level of your global
 Use `--yolo=false` or `--sandbox=false` to turn either one off for a single
 launch. `--auto-accept-edits` also takes precedence over configured yolo.
 
-Use `--sandbox` to restrict the process itself with OS-level isolation
-(Linux via Landlock, macOS via Seatbelt) instead of relying on approval
-prompts. By default it leaves the working directory, Angela's own data
-directories, and outbound network access writable/reachable, and makes
-the rest of the filesystem read-only:
+Use `--sandbox` to restrict Angela and its child processes at the OS level.
+It works with `angela`, `angela run` and `angela agent create`. Startup
+sandboxing does not change your permission mode. The restriction ends with
+the process tree, but **writes to allowed host files persist**.
 
 ```bash
 angela --sandbox
@@ -716,17 +715,51 @@ angela run --sandbox "..."
 angela run --sandbox --sandbox-rw /extra/writable --sandbox-ro /extra/readable "..."
 
 # Also block outbound network access for commands the agent runs
-# (Angela's own provider requests are unaffected; Linux only, refused on macOS)
+# (Linux shell commands only; refused on macOS and Windows)
 angela run --sandbox --sandbox-no-network "..."
 ```
 
-The default set is also widened with any directory an unconditional
-filesystem allow rule under `permissions.rules` (see [Permissions](#permissions)
-above) already covers, so an edit or read the permission policy already
-approves without a prompt doesn't instead run into a confusing sandbox I/O
-error.
+**Windows x64** uses Windows Process Security Environments (PSEC) at startup
+only. Angela checks for PSEC 1.1 and network ingress support, then launches
+one confined copy of the same executable. If the host cannot enforce the
+request, startup fails rather than running unrestricted. No VM, system
+service or persistent access-control changes are needed. The `/sandbox`
+dialog is unavailable on Windows.
 
-If the `docker` or `podman` command line tool is installed, `--sandbox` and the
+```powershell
+angela.exe run --sandbox --cwd C:\work\app --sandbox-ro C:\sdk --sandbox-rw C:\build "Run the tests"
+```
+
+- The workspace, global Angela config directory, authorized data directory
+  and private session temp are writable. Reads also cover the executable,
+  exact attachments and eligible installed tool directories. Angela does not
+  grant the whole drive, user profile, AppData or host temp by default.
+  Existing Windows AppContainer permissions can allow other reads.
+- Only static global filesystem allow rules and explicit flags add access.
+  Use local drive paths for the executable, workspace and grants. Create
+  extra directories first. Angela inspects writable trees and refuses
+  reparse points such as junctions, or files with multiple hard links.
+  This can take time or reject package-manager trees. Choose a smaller,
+  link-free workspace rather than granting its parent.
+- Networking stays enabled for public, localhost and LAN providers. Private
+  network access is bidirectional and Windows Firewall still applies.
+  Windows rejects `--sandbox-no-network` and `--sandbox-allow-docker-socket`.
+  Container MCP cannot use an engine named pipe or TCP endpoint in this
+  sandbox. This is not a general block on local services or IPC.
+
+**Sandboxed ACP** requires a backend that can enter after the editor supplies
+its workspace. Windows, unsupported platforms and the Docker/OCI shortcut
+reject a sandbox request, including a configured default. Use
+`angela acp --sandbox=false` to opt out or, in a Linux container, select
+Landlock with `--no-docker-sandbox`.
+
+**Linux and macOS** use Landlock and Seatbelt respectively. Their default
+profiles allow writes to the workspace, Angela's data and global config
+directories, and system temp. The rest of the filesystem stays readable.
+Unconditional filesystem allow rules in `permissions.rules` add directories
+or exact files. On Linux, Landlock is best-effort on older kernels.
+
+On Unix, if the `docker` or `podman` CLI is installed, `--sandbox` and the
 `/sandbox` command detect the daemon sockets it talks to (for example
 `/var/run/docker.sock`), but they stay blocked by default. No image storage
 directory is ever opened: the storage that backs the overlay filesystem
@@ -755,10 +788,9 @@ Inside a Docker or other OCI container Angela treats the container as the
 sandbox and does not apply Landlock on top. Pass `--no-docker-sandbox` to
 apply it anyway.
 
-`--sandbox` is independent from `--yolo`, and the restriction is irreversible
-for the life of the process. Both Linux and macOS restrict the running
-process in place and return normally on success, so the interactive
-`/sandbox` command works the same way on both, not just at startup.
+The interactive `/sandbox` command is available only when the selected
+backend can restrict the running process in place and is not already active.
+Unlike the startup flag, entering from this dialog also enables yolo mode.
 `--sandbox-no-network` is Linux-only: an already-sandboxed macOS process
 can't apply a second, tighter profile to just the commands it spawns, so
 `--sandbox --sandbox-no-network` fails at startup on macOS instead of

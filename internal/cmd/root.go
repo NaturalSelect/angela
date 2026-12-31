@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -315,7 +316,20 @@ func randomExitMessage() string {
 	return messages[rand.IntN(len(messages))]
 }
 
+func startDebugServer() {
+	if os.Getenv("ANGELA_PROFILE") != "" {
+		go func() {
+			slog.Info("Serving pprof at localhost:6060")
+			if httpErr := http.ListenAndServe("localhost:6060", nil); httpErr != nil {
+				slog.Error("Failed to pprof listen", "error", httpErr)
+			}
+		}()
+	}
+}
+
 func Execute() {
+	configureStartup()
+
 	// FIXME: config.Load uses slog internally during provider resolution,
 	// but the file-based logger isn't set up until after config is loaded
 	// (because the log path depends on the data directory from config).
@@ -503,6 +517,16 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 	}()
 
 	cfg := store.Config()
+	if sandbox.Enforced() {
+		status := sandbox.CurrentStatus(o.NoDockerSandbox)
+		if status.Backend == sandbox.BackendPSEC {
+			if !status.AllowsWriteDirectory(cfg.Options.DataDirectory) {
+				return nil, nil, fmt.Errorf("data directory %q is outside the Windows sandbox; use --data-dir or --sandbox-rw", cfg.Options.DataDirectory)
+			}
+			// NOTE: Project rules must never rebuild the startup policy.
+			o.Sandbox = nil
+		}
+	}
 
 	// NOTE: This must stay ahead of everything that starts something, so a
 	// workspace that is built only to be dropped never opens the database or

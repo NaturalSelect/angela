@@ -21,8 +21,7 @@ type Config struct {
 	// write to.
 	ReadWrite []string
 	// ReadOnly lists directories the process may only read from.
-	// Paths outside both ReadWrite and ReadOnly become inaccessible
-	// once EnterSandbox succeeds.
+	// NOTE: Existing Windows AppContainer permissions can also allow reads.
 	ReadOnly []string
 	// ReadWriteFiles lists individual files the process may read
 	// from and write to, without granting access to any other file
@@ -45,15 +44,12 @@ type Config struct {
 	// commands have their outbound network syscalls blocked (see
 	// ShouldRestrictChildNetwork). It never affects the sandboxed
 	// process's own network access, which Angela needs for its own
-	// provider calls. Not supported on macOS: SeatbeltSandbox fails
-	// EnterSandbox instead of restricting anything, since an
-	// already-sandboxed process cannot apply a second, tighter
-	// profile to just its own children the way Landlock's
-	// restrictChildNetwork side channel does.
+	// provider calls. Both macOS and Windows reject false because
+	// their profiles cannot restrict only the shell's children.
 	AllowNetwork bool
 }
 
-// DefaultConfig returns the "workspace" profile: workingDir and
+// NOTE: DefaultConfig is the Unix workspace profile. workingDir and
 // dataDir (Angela's own state directory, skipped when empty) stay
 // writable along with globalConfigDir and the system temp directory,
 // the rest of the disk stays read-only, and outbound network is
@@ -93,7 +89,7 @@ func DedupePaths(paths []string) []string {
 type Sandbox interface {
 	// IsInSandbox reports whether the current process is already
 	// confined by an external sandbox (e.g. a Docker/OCI container)
-	// or by an earlier call to EnterSandbox.
+	// or by an earlier call to EnterSandbox or verified PSEC startup.
 	IsInSandbox() bool
 
 	// NOTE: Only backends that can confine the running process without a
@@ -113,8 +109,8 @@ type Sandbox interface {
 	// without a supported enforcement mechanism, it fails with
 	// ErrNotSupported instead of restricting anything. If Landlock is
 	// merely unavailable on the running (Linux) kernel, it degrades to
-	// a safe no-op instead of failing. On macOS, cfg.AllowNetwork
-	// false also fails with ErrNotSupported; see Config.AllowNetwork.
+	// a no-op instead of failing. PSEC requires a launch-time policy
+	// and rejects in-place entry. See Config.AllowNetwork for limits.
 	EnterSandbox(cfg Config) error
 }
 
@@ -125,7 +121,7 @@ type Sandbox interface {
 // and SeatbeltSandbox on macOS. noDockerSandbox disables the
 // Docker/OCI shortcut so a container is treated like any other Linux
 // host, still getting Landlock enforcement on top of it; it has no
-// effect outside Linux.
+// effect outside Linux. Windows x64 uses PSEC at startup only.
 func New(noDockerSandbox bool) Sandbox {
 	switch runtime.GOOS {
 	case "linux":
@@ -135,9 +131,28 @@ func New(noDockerSandbox bool) Sandbox {
 		return LandlockSandbox{}
 	case "darwin":
 		return SeatbeltSandbox{}
+	case "windows":
+		if runtime.GOARCH == "amd64" {
+			return PSECSandbox{}
+		}
+		return NoneSandbox{}
 	default:
 		return NoneSandbox{}
 	}
+}
+
+// NOTE: Only the verified startup handoff can mark a PSEC child as entered.
+type PSECSandbox struct{}
+
+func (PSECSandbox) IsInSandbox() bool { return entered.Load() }
+
+func (PSECSandbox) IsSupportMidProcess() bool { return false }
+
+func (s PSECSandbox) EnterSandbox(Config) error {
+	if s.IsInSandbox() {
+		return nil
+	}
+	return ErrNotSupported
 }
 
 // NoneSandbox represents a platform with no supported sandboxing

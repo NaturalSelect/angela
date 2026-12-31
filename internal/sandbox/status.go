@@ -13,6 +13,7 @@ import (
 const (
 	BackendLandlock = "landlock"
 	BackendSeatbelt = "seatbelt"
+	BackendPSEC     = "psec"
 	BackendDocker   = "docker"
 	BackendNone     = "none"
 )
@@ -108,6 +109,19 @@ var landlockABI = sync.OnceValue(func() int {
 	return v
 })
 
+// NOTE: Preflight cannot trust a project-selected data directory. The
+// confined child must check it against the fixed startup grants.
+func (s Status) AllowsWriteDirectory(path string) bool {
+	return coveredByDirectory(s.WriteDirs, path)
+}
+
+func coveredByDirectory(dirs []string, path string) bool {
+	return slices.ContainsFunc(dirs, func(dir string) bool {
+		rel, err := filepath.Rel(dir, path)
+		return err == nil && filepath.IsLocal(rel)
+	})
+}
+
 // CurrentStatus reports the sandbox New(noDockerSandbox) would return and
 // whether it is active.
 func CurrentStatus(noDockerSandbox bool) Status {
@@ -123,6 +137,8 @@ func CurrentStatus(noDockerSandbox bool) Status {
 		st.LandlockABI = landlockABI()
 	case SeatbeltSandbox:
 		st.Backend = BackendSeatbelt
+	case PSECSandbox:
+		st.Backend = BackendPSEC
 	default:
 		st.Backend = BackendNone
 		return st

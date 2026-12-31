@@ -7,6 +7,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/home"
+	"github.com/NaturalSelect/angela/internal/permission"
 )
 
 func isolateConfigStack(t *testing.T) (project, workspace string) {
@@ -86,6 +89,86 @@ func TestStartupDefaultsTrust(t *testing.T) {
 	require.NoError(t, store.ReloadFromDisk(t.Context()))
 	require.True(t, store.Config().Yolo)
 	require.False(t, store.Config().Sandbox)
+}
+
+func TestReadSandboxStartupTrustedLayers(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeGlobalConfig(t, `{
+		"SaNdBoX":true, "Options":{"DATA_DIRECTORY":"old"},
+		"permissions":{"rules":[{"action":"allow","tool":"read","pattern":"~/notes/**"}]}
+	}`)
+	require.NoError(t, os.WriteFile(GlobalPrivateConfig(), []byte(`{
+		"SANDBOX":false, "options":{"data_directory":"state"},
+		"Permissions":{"RULES":[{"ACTION":"allow","TOOL":"Edit","PATTERN":"keys/file"}]}
+	}`), 0o600))
+
+	// NOTE: Invalid project or workspace layers must not affect startup.
+	require.NoError(t, os.Mkdir("state", 0o700))
+	require.NoError(t, os.Mkdir(".angela", 0o700))
+	for _, path := range []string{"angela.json", ".angela.json", "state/angela.json", ".angela/angela.json"} {
+		require.NoError(t, os.WriteFile(path, []byte(`{`), 0o600))
+	}
+	startup, err := ReadSandboxStartup()
+	require.NoError(t, err)
+	require.False(t, startup.Enabled)
+	require.Equal(t, "state", startup.DataDirectory)
+	require.NotNil(t, startup.Permissions)
+	require.Equal(t, []permission.Rule{
+		{Action: permission.RuleAllow, Tool: "read", Pattern: home.Dir() + "/notes/**"},
+		{Action: permission.RuleAllow, Tool: "Edit", Pattern: "keys/file"},
+	}, startup.Permissions.Rules)
+
+	require.NoError(t, os.WriteFile(GlobalPrivateConfig(), []byte(`{"sandbox":null,"options":{},"permissions":{"rules":[]}}`), 0o600))
+	startup, err = ReadSandboxStartup()
+	require.NoError(t, err)
+	require.True(t, startup.Enabled)
+	require.Equal(t, "old", startup.DataDirectory)
+	require.Len(t, startup.Permissions.Rules, 1)
+}
+
+func TestReadSandboxStartupStaticGrantsOnly(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("ANGELA_STARTUP_TEST", "unchanged")
+	require.NoError(t, os.WriteFile(".env", []byte("ANGELA_STARTUP_TEST=dotenv\n"), 0o600))
+	writeGlobalConfig(t, `{
+		"sandbox":true,
+		"env":{"ANGELA_STARTUP_TEST":"$(echo ran > sentinel)"},
+		"providers":{"example":{"api_key":"$(echo ran > sentinel)"}},
+		"permissions":{"allowed_tools":["Edit"],"rules":[
+			{"action":"allow","tool":"write","pattern":"static/**"},
+			{"action":"allow","tool":"edit","pattern":"$(echo ran > sentinel)/**"},
+			{"action":"allow","tool":"read","pattern":"prefix/$ANGELA_STARTUP_TEST/**"},
+			{"action":"allow","tool":"read","pattern":"${HOME}/file"},
+			{"action":"allow","tool":"read","pattern":"%USERPROFILE%/file"},
+			{"action":"allow","tool":"read","pattern":"\u0060echo ran > sentinel\u0060/**"},
+			{"action":"allow","tool":"read","pattern":"~other/file"},
+			{"action":"ask","tool":"read","pattern":"ask/**"},
+			{"action":"deny","tool":"edit","pattern":"deny/**"},
+			{"action":"allow","tool":"execute","pattern":"other/**"}
+		]}
+	}`)
+	startup, err := ReadSandboxStartup()
+	require.NoError(t, err)
+	require.True(t, startup.Enabled)
+	require.Equal(t, "unchanged", os.Getenv("ANGELA_STARTUP_TEST"))
+	require.NoFileExists(t, "sentinel")
+	require.Equal(t, &Permissions{Rules: []permission.Rule{
+		{Action: permission.RuleAllow, Tool: "write", Pattern: "static/**"},
+	}}, startup.Permissions)
+}
+
+func TestReadSandboxStartupErrors(t *testing.T) {
+	writeGlobalConfig(t, `{"sandbox":true}`)
+	private := GlobalPrivateConfig()
+	for _, data := range []string{`{`, `{"sandbox":"no","SANDBOX":false}`, `{"options":{"data_directory":42}}`, `{"permissions":{"rules":false}}`} {
+		require.NoError(t, os.WriteFile(private, []byte(data), 0o600))
+		_, err := ReadSandboxStartup()
+		require.ErrorContains(t, err, private)
+	}
+	require.NoError(t, os.Remove(private))
+	require.NoError(t, os.Mkdir(private, 0o700))
+	_, err := ReadSandboxStartup()
+	require.ErrorContains(t, err, private)
 }
 
 func TestPrivateLayerStaleness(t *testing.T) {

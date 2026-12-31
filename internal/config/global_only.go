@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/tidwall/gjson"
+
+	"github.com/NaturalSelect/angela/internal/home"
+	"github.com/NaturalSelect/angela/internal/permission"
 )
 
 var globalOnlyEnvKeys = []string{
@@ -45,6 +49,72 @@ func isCloudEndpointEnv(name string) bool {
 
 func isGlobalOnlyEnv(name string) bool {
 	return isFunnelEnv(name) || isCloudEndpointEnv(name) || slices.ContainsFunc(globalOnlyEnvKeys, func(key string) bool { return strings.EqualFold(key, name) })
+}
+
+// NOTE: Permissions contains only static file grants, not the policy used
+// to authorize tool calls. Relative data paths use the future workspace.
+type SandboxStartup struct {
+	Enabled       bool
+	DataDirectory string
+	Permissions   *Permissions
+}
+
+// NOTE: Match applyGlobalOnly's case-insensitive layer precedence.
+func (s *SandboxStartup) mergeLayer(data []byte) error {
+	var layer struct {
+		Sandbox *bool `json:"sandbox"`
+		Options struct {
+			DataDirectory *string `json:"data_directory"`
+		} `json:"options"`
+		Permissions *struct {
+			Rules []permission.Rule `json:"rules"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal(data, &layer); err != nil {
+		return err
+	}
+	if layer.Sandbox != nil {
+		s.Enabled = *layer.Sandbox
+	}
+	if layer.Options.DataDirectory != nil {
+		s.DataDirectory = *layer.Options.DataDirectory
+	}
+	if layer.Permissions == nil {
+		return nil
+	}
+	if s.Permissions == nil {
+		s.Permissions = &Permissions{}
+	}
+	for _, rule := range layer.Permissions.Rules {
+		rule.Pattern = staticSandboxPattern(rule.Pattern)
+		if rule.Pattern == "" {
+			continue
+		}
+		// NOTE: Resolve relative patterns only once the workspace is known.
+		ro, rw, roFiles, rwFiles := permission.FilesystemAllowPaths([]permission.Rule{rule}, "")
+		if len(ro)+len(rw)+len(roFiles)+len(rwFiles) > 0 {
+			s.Permissions.Rules = append(s.Permissions.Rules, rule)
+		}
+	}
+	return nil
+}
+
+// NOTE: Even the literal prefix of a dynamic pattern could widen a grant.
+func staticSandboxPattern(pattern string) string {
+	if strings.ContainsAny(pattern, "$`") || strings.Count(pattern, "%") >= 2 {
+		return ""
+	}
+	if !strings.HasPrefix(pattern, "~") {
+		return pattern
+	}
+	if pattern != "~" && !strings.HasPrefix(filepath.ToSlash(pattern), "~/") {
+		return ""
+	}
+	// NOTE: A glob in the home path could grant a parent directory.
+	if !filepath.IsAbs(home.Dir()) || strings.ContainsAny(filepath.ToSlash(home.Dir()), "*?[{\\") {
+		return ""
+	}
+	return home.Long(pattern)
 }
 
 // NOTE: Match the loader's case-insensitive JSON field names.

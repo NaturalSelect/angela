@@ -243,7 +243,10 @@ Angela keeps application data in two kinds of data directory:
   set, otherwise `~/.local/share/angela` on Unix-like systems and
   `%LOCALAPPDATA%\angela` on Windows. It holds the provider catalog cache,
   unless `ANGELA_CACHE_DIR` is set. Then the cache is
-  `$ANGELA_CACHE_DIR/providers.json` instead.
+  `$ANGELA_CACHE_DIR/providers.json` instead. In the Windows sandbox, if
+  neither variable is set, the catalog uses private session temp because
+  redirected LocalAppData can deny atomic file replacement. This cache
+  disappears at exit. The session database does not.
 - The project data directory is `options.data_directory`, which `--data-dir`
   overrides. It defaults to the nearest `.angela` directory found by walking
   up from the working directory, otherwise `<working directory>/.angela`. It
@@ -284,7 +287,39 @@ angela --yolo=false --sandbox=false  # Turn off both defaults
   `angela agent create` and `angela acp`. You can pass `--sandbox-rw`,
   `--sandbox-ro` or `--sandbox-no-network` without repeating `--sandbox`
   when the setting is on. They are rejected if you pass `--sandbox=false`.
-  See [Permissions](../../README.md#permissions) for platform limits.
+  Platform limits still apply. The startup flag never enables yolo mode.
+
+`angela acp` learns the working directory from the editor after startup.
+A sandbox request therefore requires mid-process entry. Windows, an
+unsupported backend or an auto-detected Docker/OCI container will reject it
+before serving the editor. Use `angela acp --sandbox=false` for ordinary ACP
+or `--no-docker-sandbox` to select Landlock inside a Linux container.
+
+**Windows x64 startup.** Angela requires Windows Process Security Environments
+(PSEC) 1.1 with network ingress support. It reads global `angela.json` and
+then global `.angela.json` before starting one confined copy of `angela.exe`.
+Windows has no system config file. An unsupported host or an invalid required
+grant stops startup. There is no interactive entry or unrestricted fallback.
+
+- The working directory, global config directory, authorized project data
+  directory and private session temp are writable. `--data-dir` overrides a
+  static global `options.data_directory`. Relative data paths and additional
+  grants use the effective `--cwd`. If a project selects an uncovered data
+  directory, authorize it with `--data-dir` or `--sandbox-rw` before opening
+  that session store. The launcher creates only Angela's own directories.
+- Reads include the executable, exact `--attach` files and eligible local
+  tool directories on the original `PATH` and under `%LOCALAPPDATA%\Programs`.
+  Relative `--output` paths still use the original invocation directory.
+  Naming an output file does not grant permission to write it.
+- Only static, unconditional global filesystem allow rules add OS grants.
+  A literal pattern grants just that file, not its siblings. A glob grants
+  its literal directory prefix. Project or workspace rules, shell and
+  environment substitutions, `.env` and reloads cannot widen the policy.
+  Use existing local paths. Writable trees are scanned for reparse points
+  and multiply linked files and rejected if either is found.
+- Networking remains enabled, including loopback and bidirectional private
+  network access. Windows rejects child-only network blocking and container
+  socket grants. See [Permissions](../../README.md#permissions) for limits.
 
 ### Providers
 
@@ -1596,9 +1631,9 @@ Some settings can also come from the environment or the command line.
 | `--show-summary[=false]`              | Same as `options.tui.show_summary`                                       |
 | `--sandbox[=false]`                   | Overrides `sandbox` for this launch. Restricts the process at the OS level when enabled. |
 | `--sandbox-rw`, `--sandbox-ro`        | Extra read-write or read-only directories for `--sandbox`                |
-| `--sandbox-no-network`                | Blocks outbound network access for commands under `--sandbox`            |
+| `--sandbox-no-network`                | Blocks network access for shell commands on Linux only. Rejected on macOS and Windows. |
 | `--no-docker-sandbox`                 | Applies Landlock even inside a detected container                        |
-| `--sandbox-allow-docker-socket`       | Lets the sandbox connect to detected Docker/Podman daemon sockets, which are blocked by default |
+| `--sandbox-allow-docker-socket`       | Grants detected Docker/Podman daemon sockets on Unix. Rejected by PSEC. |
 
 Run `angela dirs` to list system, global and project paths in merge order.
 `angela config validate` lists the files actually loaded (including workspace

@@ -12,6 +12,20 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestPublishNewFileDoesNotReplace(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	tmp, path := filepath.Join(dir, "temp"), filepath.Join(dir, "agent")
+	require.NoError(t, os.WriteFile(tmp, []byte("original"), 0o600))
+	require.NoError(t, PublishNewFile(tmp, path))
+	require.NoError(t, os.WriteFile(tmp, []byte("other"), 0o600))
+	err := PublishNewFile(tmp, path)
+	require.True(t, os.IsExist(err), "%v", err)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "original", string(data))
+}
+
 // Regression test for the windows-latest CI flake where
 // TestConfigStore_SetConfigFields_concurrentInProcess failed with
 // "rename ...angela.json.<rand>.tmp ...angela.json: Access is denied":

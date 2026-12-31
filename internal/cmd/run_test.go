@@ -21,6 +21,8 @@ func TestRunAttach(t *testing.T) {
 		Execute()
 		return
 	}
+	exe, err := os.Executable()
+	require.NoError(t, err)
 	isolateSessionEnv(t)
 	t.Setenv("ANGELA_TEST_RUN_ATTACH", "1")
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
@@ -57,7 +59,7 @@ func TestRunAttach(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.NoError(t, os.WriteFile("answer", []byte("previous\n"), 0o600))
-			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunAttach$", "--",
+			cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestRunAttach$", "--",
 				"run", "--cwd", workspace, "--continue", "--output", "answer",
 				"--attach", "first, clip.wav", "--attach", tc.second)
 			out, err := cmd.CombinedOutput()

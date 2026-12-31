@@ -19,6 +19,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/home"
+	"github.com/NaturalSelect/angela/internal/sandbox"
 )
 
 type syncer[T any] interface {
@@ -37,6 +38,11 @@ func cachePathFor(name string) string {
 		return filepath.Join(angelaCache, name+".json")
 	}
 
+	// NOTE: PSEC allows atomic renames in private temp but can deny them
+	// in redirected LocalAppData. Keep explicit cache and data overrides.
+	if runtime.GOOS == "windows" && sandbox.Enforced() && os.Getenv("XDG_DATA_HOME") == "" {
+		return filepath.Join(os.TempDir(), appName, name+".json")
+	}
 	return filepath.Join(GlobalDataDir(), name+".json")
 }
 

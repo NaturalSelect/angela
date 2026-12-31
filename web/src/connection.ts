@@ -1,5 +1,6 @@
 import '../generated/wasm_exec.js'
 import noiseUrl from '../generated/remote.wasm?url'
+import { DraftEcho } from './draft'
 import { editingDraft } from './keyboard'
 import { project, type Input, type Projection, type parseLink, type View } from './protocol'
 
@@ -41,10 +42,15 @@ export function connect(
   let closed = false
   let state: Projection | undefined
   let handshake = true
+  const echo = new DraftEcho()
   let pending: Input[] = []
   let timer: number | undefined
   let nextSlot = 0
   let historyTimeout: number | undefined
+
+  function render(view: View | null) {
+    update(echo.display(view))
+  }
 
   function requestHistory(cursor: string) {
     pending.push({ kind: 'history', payload: { history_cursor: cursor } })
@@ -52,7 +58,7 @@ export function connect(
       const view = state?.view
       if (!state || !view?.history || view.history.next !== cursor) return
       state.view = { ...view, history: { ...view.history, status: 'error' } }
-      update(state.view)
+      render(state.view)
     }, 15000)
     if (timer === undefined) drain()
   }
@@ -86,6 +92,7 @@ export function connect(
     clearTimeout(timer)
     clearTimeout(historyTimeout)
     pending.length = 0
+    echo.clear()
     pairing.key.fill(0)
     noise?.call('close')
     noise = null
@@ -111,6 +118,7 @@ export function connect(
       const event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain))
       state = project(state, event)
       const current = state.view
+      if (current === previous && event.kind !== 'paste') return
       const reset = event.kind === 'snapshot' || previous?.screen.session_id !== current?.screen.session_id
       const newHistory = reset || previous?.screen.history_cursor !== current?.screen.history_cursor
       if (newHistory || current?.history?.status !== 'loading') {
@@ -118,17 +126,20 @@ export function connect(
         pending = pending.filter((input) => input.kind !== 'history')
       }
       if (!current || !previous || reset) {
+        echo.clear()
         pending.length = 0
       } else if (
         previous.editor.shell_mode !== current.editor.shell_mode ||
         (!current.screen.supports_images && pending.some(isPNG))
       ) {
+        echo.clear()
         pending = pending.filter((input) => input.kind === 'history')
       } else if (
         previous.screen.focus !== current.screen.focus ||
         previous.panel.id !== current.panel.id ||
         previous.panel.request_id !== current.panel.request_id
       ) {
+        echo.clear()
         // NOTE: Only literal draft input can follow a completion popup, never Enter or Tab.
         const draft = editingDraft(previous) && editingDraft(current)
         pending = pending.filter(
@@ -136,9 +147,13 @@ export function connect(
             input.kind === 'history' ||
             (draft && (isPNG(input) || (input.kind === 'key' && input.payload.key === 'extended'))),
         )
+      } else if (current.editor !== previous.editor) {
+        echo.reconcile(current.editor)
+      } else if (event.kind === 'key' || event.kind === 'paste') {
+        echo.clear()
       }
       clearTimeout(timeout)
-      update(current)
+      render(current)
       if (newHistory && current?.history?.status === 'loading' && current.history.next)
         requestHistory(current.history.next)
     } catch {
@@ -186,12 +201,13 @@ export function connect(
         const { history } = state.view
         if (!history || history.status === 'loading' || input.payload.history_cursor !== history.next) return
         state.view = { ...state.view, history: { ...history, status: 'loading' } }
-        update(state.view)
+        render(state.view)
         return requestHistory(input.payload.history_cursor)
       }
       if (pending.length >= 64) return close('Too many pending inputs. Reconnect to continue.')
       pending.push(input)
       if (timer === undefined) drain()
+      if (state?.view && echo.preview(state.view, input)) render(state.view)
     },
   }
 }

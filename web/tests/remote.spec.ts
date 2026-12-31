@@ -111,6 +111,16 @@ test('viewport deltas are ordered, evict invisible content and require a fresh s
   expect(() => project(paused, { seq: 11, kind: 'key', payload: snapshot })).toThrow()
 })
 
+test('release acknowledgments advance the sequence without redrawing an unchanged view', () => {
+  const first = project(undefined, { seq: 1, kind: 'snapshot', payload: snapshot })
+  const release = project(first, { seq: 2, kind: 'key_release', payload: {} })
+  expect(release.view).toBe(first.view)
+  const editor = { ...snapshot.editor, draft: 'a', column: 1 }
+  const changed = project(release, { seq: 3, kind: 'key_release', payload: { editor } })
+  expect(changed.view?.editor).toEqual(editor)
+  expect(project(changed, { seq: 4, kind: 'key', payload: {} }).view?.inputSeq).toBe(4)
+})
+
 test('activity deltas preserve the input target and clear on completion or a fresh snapshot', () => {
   const first = project(undefined, { seq: 1, kind: 'snapshot', payload: snapshot })
   expect(first.view?.activity).toBe('')
@@ -1030,6 +1040,54 @@ function commitComposition(el: HTMLTextAreaElement, data: string) {
 test.describe('mobile keyboard', () => {
   test.use({ isMobile: true, hasTouch: true, viewport: { width: 360, height: 720 } })
 
+  test('typing stays visible until the terminal confirms or corrects it', async ({ page, context }) => {
+    await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+    await openClient(page)
+    const { next, publish, stop } = startHost()
+    try {
+      await pair(page, Buffer.from(await next(), 'base64'), next)
+      const editor = (text: string) => ({
+        ...snapshot.editor, draft: `abc\n𐐀${text}Z`, line: 1, column: 1 + [...text].length,
+      })
+      publish('snapshot', { ...snapshot, editor: editor('') })
+      const field = page.getByLabel('Terminal input')
+      const draft = page.locator('.draft')
+      await field.tap()
+      await field.press('a')
+      await page.keyboard.insertText('中文')
+      await field.press('Backspace')
+      await expect(draft).toHaveText(editor('a中').draft)
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'a', text: 'a' } })
+      expect(await next()).toMatchObject({ kind: 'key_release', payload: { key: 'a' } })
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'extended', text: '中文' } })
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'backspace' } })
+      expect(await next()).toMatchObject({ kind: 'key_release', payload: { key: 'backspace' } })
+      publish('key', { editor: editor('a') })
+      publish('key_release', {})
+      publish('result', { screen: { ...screen, busy: true } })
+      await expect(page.getByText('Working', { exact: true })).toBeVisible()
+      await expect(draft).toHaveText(editor('a中').draft)
+      publish('key', { editor: editor('a中文') })
+      publish('key', { editor: editor('a中') })
+      await page.keyboard.insertText('b')
+      await expect(draft).toHaveText(editor('a中b').draft)
+      publish('key', { editor: editor('corrected') })
+      await expect(draft).toHaveText(editor('corrected').draft)
+      await page.keyboard.insertText('ignored')
+      await expect(draft).toHaveText(editor('correctedignored').draft)
+      publish('key', {})
+      await expect(draft).toHaveText(editor('corrected').draft)
+      await page.keyboard.insertText('discard')
+      await expect(draft).toHaveText(editor('correcteddiscard').draft)
+      publish('session', { ...snapshot, screen: { ...screen, session_id: 'another' } })
+      await expect(page.locator('.hint')).toBeVisible()
+      await field.pressSequentially('/new')
+      await expect(page.locator('.hint')).toBeVisible()
+    } finally {
+      stop()
+    }
+  })
+
   test('tapping Send commits the last word before Enter', async ({ page, context }) => {
     await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
     await openClient(page)
@@ -1047,6 +1105,7 @@ test.describe('mobile keyboard', () => {
       await compose('nihao')
       await page.keyboard.insertText('你好')
       expect(await next()).toEqual({ kind: 'key', payload: { key: 'extended', text: '你好' } })
+      await expect(page.locator('.draft')).toHaveText('你好')
       publish('key', { editor: { ...snapshot.editor, draft: '你好', column: 2 } })
       await compose('안')
       await compose('안녕')
@@ -1055,6 +1114,10 @@ test.describe('mobile keyboard', () => {
       expect(await next()).toEqual({ kind: 'key', payload: { key: 'extended', text: '안녕' } })
       expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter' } })
       await expect(page.locator('.composing')).toBeEmpty()
+      await expect(page.locator('.draft')).toHaveText('你好안녕')
+      publish('key', { editor: { ...snapshot.editor, draft: '你好안녕', column: 4 } })
+      publish('key', { editor: snapshot.editor })
+      await expect(page.locator('.hint')).toBeVisible()
       await expect(field).toBeFocused()
     } finally {
       stop()

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   ArrowDown,
   ArrowLeft,
@@ -12,6 +12,7 @@ import {
   SquareTerminal,
   Terminal,
 } from 'lucide-react'
+import { cursorOffset, draftText } from './draft'
 import { committedText, editingDraft, keyboardInput } from './keyboard'
 import { Menu } from './Menu'
 import { sessionTitles, type Press, type Send, type View } from './protocol'
@@ -33,37 +34,36 @@ function readPNG(reader: FileReader, file: File) {
   })
 }
 
-function activeText({ screen, editor, panel }: View) {
+function activeText({ screen, editor, panel, draftPreview }: View) {
   if (screen.focus === 'chat')
     return { text: '', cursor: 0, hint: 'Browsing chat · Tab to return to the editor' }
   if (panel.id && panel.id !== 'completions') {
     if (panel.id === 'session' && panel.title === sessionTitles.delete)
       return { text: '', cursor: 0, choice: true, hint: 'Confirm deletion or press Esc to cancel' }
-    if (panel.id === 'commands')
-      return { text: panel.input ?? '', cursor: panel.cursor, hint: 'Filter commands' }
+    const text = panel.input ?? ''
+    const cursor = cursorOffset(text, 0, panel.cursor)
+    if (panel.id === 'commands') return { text, cursor, hint: 'Filter commands' }
     const field = panel.fields?.find((f) => f.focused)
     const choice =
       !field &&
       !panel.input &&
       (['sandbox', 'permissions', 'question'].includes(panel.id) || panel.options?.[0]?.id === 'yes')
     return {
-      text: panel.input ?? '',
-      cursor: panel.cursor,
+      text,
+      cursor,
       choice,
       hint:
         field?.label ??
         (choice ? 'Choose an option, then press Enter' : 'Type to filter or use the arrow keys'),
     }
   }
-  const lines = editor.draft.split('\n')
-  const cursor = lines.slice(0, editor.line).reduce((n, line) => n + [...line].length + 1, editor.column)
   const hint =
     panel.id === 'completions'
       ? 'Type to filter or press Esc to dismiss'
       : editor.shell_mode
         ? 'Enter a shell command'
         : 'Message Angela or type /'
-  return { text: editor.draft, cursor, hint }
+  return { ...(draftPreview ?? draftText(editor)), hint }
 }
 
 export function Composer({
@@ -94,8 +94,10 @@ export function Composer({
   const [composition, setComposition] = useState('')
   const [keys, setKeys] = useState(false)
   const [error, setError] = useState('')
-  const { text, cursor, hint, choice } = activeText(view)
-  const chars = [...text]
+  const { text, cursor, hint, choice } = useMemo(
+    () => activeText(view),
+    [screen.focus, panel, view.editor, view.draftPreview],
+  )
   const editor = screen.focus === 'editor'
   const browsing = screen.focus === 'chat'
   const completing = panel.id === 'completions' && !browsing
@@ -138,7 +140,8 @@ export function Composer({
     setKeys(screen.focus === 'chat')
   }, [panel.id, screen.focus])
   useLayoutEffect(() => {
-    caret.current?.scrollIntoView({ block: 'nearest' })
+    const frame = requestAnimationFrame(() => caret.current?.scrollIntoView({ block: 'nearest' }))
+    return () => cancelAnimationFrame(frame)
   }, [text, cursor, composition])
   useLayoutEffect(() => {
     if (matchMedia('(pointer: fine)').matches) field.current?.focus({ preventScroll: true })
@@ -286,10 +289,10 @@ export function Composer({
         {modal && panel.id === 'commands' && <span className="prefix">/</span>}
         <div className="capture" data-choice={choice}>
           <div className="draft">
-            {chars.slice(0, cursor).join('')}
+            {text.slice(0, cursor)}
             <span className="composing">{composition}</span>
             <span className="caret" ref={caret} />
-            {chars.slice(cursor).join('')}
+            {text.slice(cursor)}
             {!text && !composition && <span className="hint">{hint}</span>}
           </div>
           <textarea

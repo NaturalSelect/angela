@@ -75,6 +75,7 @@ type History = {
   next?: string
   status: 'loading' | 'ready' | 'error'
 }
+export type DraftText = { text: string; cursor: number }
 export type View = {
   screen: Screen
   activity: string
@@ -83,6 +84,7 @@ export type View = {
   viewport: Viewport
   history?: History
   inputSeq?: number
+  draftPreview?: DraftText
 }
 export type Projection = { seq: number; view: View | null }
 type RemoteEvent = {
@@ -225,6 +227,18 @@ export function project(previous: Projection | undefined, event: RemoteEvent): P
   // NOTE: A key at the scroll boundary can be acknowledged without a viewport delta.
   const inputSeq = kind === 'key' || kind === 'wheel' ? seq : session?.inputSeq
   const activity = payload.activity ?? session?.activity ?? ''
+  if (
+    session &&
+    screen === session.screen &&
+    editor === session.editor &&
+    panel === session.panel &&
+    viewport === session.viewport &&
+    history === session.history &&
+    activity === session.activity &&
+    inputSeq === session.inputSeq
+  ) {
+    return { seq, view: session }
+  }
   return { seq, view: { screen, activity, editor, panel, viewport, history, inputSeq } }
 }
 

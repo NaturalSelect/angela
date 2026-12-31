@@ -56,13 +56,33 @@ func (m *UI) skillsInfo(width, maxItems int, isSection bool) string {
 func (m *UI) skillStatusItems() []skillStatusItem {
 	t := m.com.Styles
 	var items []skillStatusItem
-	stateNames := make(map[string]struct{}, len(m.skillStates))
+	for _, skill := range m.skillStatuses() {
+		icon := t.Resource.OnlineIcon.String()
+		if skill.state == skills.StateError {
+			icon = t.Resource.ErrorIcon.String()
+		}
+		items = append(items, skillStatusItem{
+			icon:  icon,
+			name:  skill.name,
+			title: t.Resource.Name.Render(skill.name),
+		})
+	}
+	return items
+}
 
-	disabledSet := make(map[string]bool)
+type skillStatus struct {
+	name  string
+	state skills.DiscoveryState
+}
+
+// NOTE: Discovered skills take precedence over embedded ones of the same name.
+func (m *UI) skillStatuses() []skillStatus {
+	var items []skillStatus
+	skip := make(map[string]bool, len(m.skillStates))
 	if m.com != nil && m.com.Workspace != nil {
-		if cfg := m.com.Config(); cfg != nil {
+		if cfg := m.com.Config(); cfg != nil && cfg.Options != nil {
 			for _, name := range cfg.Options.DisabledSkills {
-				disabledSet[name] = true
+				skip[name] = true
 			}
 		}
 	}
@@ -76,43 +96,22 @@ func (m *UI) skillStatusItems() []skillStatusItem {
 		if name == "" {
 			name = filepath.Base(filepath.Dir(state.Path))
 		}
-		if disabledSet[name] {
+		if skip[name] {
 			continue
 		}
-		if _, exists := stateNames[name]; exists {
-			continue
-		}
-		stateNames[name] = struct{}{}
-		icon := t.Resource.OnlineIcon.String()
-		if state.State == skills.StateError {
-			icon = t.Resource.ErrorIcon.String()
-		}
-		items = append(items, skillStatusItem{
-			icon:  icon,
-			name:  name,
-			title: t.Resource.Name.Render(name),
-		})
+		skip[name] = true
+		items = append(items, skillStatus{name: name, state: state.State})
 	}
 
-	builtin := cachedBuiltinSkills()
-	slices.SortStableFunc(builtin, func(a, b *skills.Skill) int {
-		return strings.Compare(a.Name, b.Name)
-	})
-	for _, skill := range builtin {
-		if _, ok := stateNames[skill.Name]; ok {
+	for _, skill := range cachedBuiltinSkills() {
+		if skip[skill.Name] {
 			continue
 		}
-		if disabledSet[skill.Name] {
-			continue
-		}
-		items = append(items, skillStatusItem{
-			icon:  t.Resource.OnlineIcon.String(),
-			name:  skill.Name,
-			title: t.Resource.Name.Render(skill.Name),
-		})
+		skip[skill.Name] = true
+		items = append(items, skillStatus{name: skill.Name, state: skills.StateNormal})
 	}
 
-	slices.SortStableFunc(items, func(a, b skillStatusItem) int {
+	slices.SortStableFunc(items, func(a, b skillStatus) int {
 		return strings.Compare(a.name, b.name)
 	})
 

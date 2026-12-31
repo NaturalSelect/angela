@@ -76,6 +76,8 @@ func RemotePanel(d Dialog) (remote.Panel, bool) {
 		return remotePermission(d)
 	case *Sandbox:
 		return remoteSandbox(d)
+	case *Arguments:
+		return remoteArguments(d)
 	case *Commands:
 		if d.selected > MCPPrompts {
 			return remote.Panel{}, false
@@ -192,12 +194,83 @@ func remoteInput(input textinput.Model) (string, bool) {
 	return value, remotePlainLine(value)
 }
 
+// NOTE: Other forms and their metadata may contain private host values.
+func remoteArguments(d *Arguments) (remote.Panel, bool) {
+	if d == nil || d.loading || len(d.arguments) != 1 || len(d.inputs) != 1 || d.focused != 0 || !d.inputs[0].Focused() {
+		return remote.Panel{}, false
+	}
+	arg := d.arguments[0]
+	p := remote.Panel{ID: ArgumentsID, Selected: -1}
+	var label string
+	switch d.resultAction.(type) {
+	case ActionAskSideQuestion:
+		if arg.ID != "QUESTION" || !arg.Required {
+			return remote.Panel{}, false
+		}
+		p.Title, label = "Ask Side Question", "Question"
+		p.Text = "Ask about this conversation without using tools or saving the exchange in session history."
+		if d.missingRequired {
+			p.Text = "Question is required"
+		}
+	case ActionGenerateTitle:
+		if arg.ID != "PROMPT" || arg.Required {
+			return remote.Panel{}, false
+		}
+		p.Title, label = "Generate Session Title", "Prompt"
+		p.Text = "Give optional guidance for the title or leave the prompt blank to use the opening message."
+	default:
+		return remote.Panel{}, false
+	}
+	value, ok := remoteInput(d.inputs[0])
+	if !ok {
+		return remote.Panel{}, false
+	}
+	p.Input, p.Cursor = value, d.inputs[0].Position()
+	p.Fields = []remote.Field{{Label: label, Value: value, Cursor: p.Cursor, Focused: true}}
+	return p, true
+}
+
 func remoteButtons(p *remote.Panel, yes, no string, selectedNo bool) {
 	p.Selected = 0
 	if selectedNo {
 		p.Selected = 1
 	}
 	p.Options = []remote.Option{{ID: "yes", Label: yes, Selected: !selectedNo}, {ID: "no", Label: no, Selected: selectedNo}}
+}
+
+// NOTE: Custom commands can reuse a built-in label or shortcut.
+func RemoteCommandUnavailableReason(action Action) string {
+	const private = "Private setup — use the host"
+	switch a := action.(type) {
+	case ActionOpenDialog:
+		switch a.DialogID {
+		case RemoteID, SetEnvID, ProvidersID, CustomProviderID, APIKeyInputID, OAuthID, AWSSSOID, MCPAuthID:
+			return private
+		case CommandsID, SessionsID, SubSessionsID, ModelsID, VariantsID, AgentsID, AgentModelAgentsID, SandboxID, QuitID:
+			return ""
+		}
+	case RemoteChanged, ActionSelectProvider, ActionAddCustomProvider, ActionChangeCustomProviderState,
+		ActionChangeAPIKeyState, ActionInitiateOAuth, *ActionMCPAuthStarted:
+		return private
+	case ActionRunCustomCommand:
+		if len(a.Arguments) == 0 {
+			return ""
+		}
+	case ActionRunMCPPrompt:
+		if len(a.Arguments) == 0 {
+			return ""
+		}
+	case ActionCmd, ActionClose, ActionNewSession, ActionToggleDetails, ActionAskSideQuestion,
+		ActionGenerateTitle, ActionSummarize, ActionUndo, ActionCommit, ActionReload, ActionAttachSkill,
+		ActionShowTodos, ActionShowTPS, ActionShowCache, ActionShowTreeUsage, ActionShowTTFT,
+		ActionScrollToTop, ActionScrollToBottom, ActionScrollToLatestUser, ActionGoToParent, ActionAbortBranch,
+		ActionToggleThinking, ActionClearSessionModel, ActionClearAgentModels, ActionCyclePermissionMode,
+		ActionEnableYoloSkipMerge, ActionDisableYoloSkipMerge, ActionEnableDockerMCP, ActionDisableDockerMCP,
+		ActionToggleHelp, ActionToggleCompactMode, ActionToggleTranslation, ActionToggleTransparentBackground,
+		ActionToggleSummaryDisplay, ActionInitializeProject, ActionSuspend, ActionQuit:
+		return ""
+	}
+	return "Not available in the browser"
 }
 
 // NOTE: Provider errors can contain details private to the host.
@@ -246,6 +319,7 @@ func remotePickerAt(d Dialog, title string, rows *list.List, input *textinput.Mo
 		switch item := rows.ItemAt(i).(type) {
 		case *CommandItem:
 			o.Label, o.Description = item.title, cmp.Or(item.description, item.shortcut)
+			o.UnavailableReason = RemoteCommandUnavailableReason(item.Action())
 			o.ID = item.id
 			if strings.HasPrefix(item.id, "custom_") || strings.HasPrefix(item.id, toolnames.MCPPrefix) {
 				o.ID = fmt.Sprintf("command:%x", sha256.Sum256([]byte(item.id)))

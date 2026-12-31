@@ -191,6 +191,7 @@ type agentRunSubmittedMsg struct{}
 // prompts off the Update goroutine, either after its turn failed or when
 // the user pressed esc.
 type queuedPromptsTakenMsg struct {
+	notice        *remoteOperation
 	sessionID     string
 	prompts       []message.QueuedPrompt
 	err           error

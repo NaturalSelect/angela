@@ -484,6 +484,40 @@ func TestModelWireAndQueueWeight(t *testing.T) {
 	require.Equal(t, e, got)
 }
 
+func TestRemoteStatusWireAndQueueWeight(t *testing.T) {
+	t.Parallel()
+	e := Event{Kind: "result"}
+	data, err := json.Marshal(e.Payload)
+	require.NoError(t, err)
+	require.JSONEq(t, `{}`, string(data))
+	e.Payload = Changes{SessionTitle: new(""), Turn: &TurnStatus{}, Details: &SessionDetails{}, Notice: &Notice{}}
+	data, err = json.Marshal(e.Payload)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"session_title":"","turn":{},"details":{"open":false},"notice":{}}`, string(data))
+	base := e.weight()
+	label := strings.Repeat("会", 100)
+	e.Payload.SessionTitle = &label
+	e.Payload.Turn = &TurnStatus{Usage: label, Cost: label, Elapsed: label, Escape: label, Queued: 5, TodosDone: 1, TodosTotal: 2}
+	e.Payload.Notice = &Notice{Text: label, Level: label, Pending: true}
+	d := e.Payload.Details
+	d.Open, d.Project, d.Version = true, label, label
+	require.Equal(t, 9*len(label), e.weight()-base)
+	for range 2 {
+		before := e.weight()
+		d.Todos = append(d.Todos, Todo{Text: label, Status: label})
+		d.Files = append(d.Files, ChangedFile{Path: label})
+		d.LSP = append(d.LSP, LanguageServer{Name: label, State: label})
+		d.MCP = append(d.MCP, MCPServer{Name: label, State: label})
+		d.Skills = append(d.Skills, Skill{Name: label, State: label})
+		require.Greater(t, e.weight()-before, 9*len(label))
+	}
+	data, err = json.Marshal(e)
+	require.NoError(t, err)
+	var got Event
+	require.NoError(t, json.Unmarshal(data, &got))
+	require.Equal(t, e, got)
+}
+
 func TestActivityAndThinkingWire(t *testing.T) {
 	t.Parallel()
 	data, err := json.Marshal(Changes{Activity: new("")})

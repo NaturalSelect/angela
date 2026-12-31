@@ -511,8 +511,7 @@ func TestTurnStatusPrefersTheTurnOverABackgroundAgent(t *testing.T) {
 	t.Parallel()
 	m, _ := newBackgroundTranscriptUI(t)
 	m.backgroundAgentsCache.set(1)
-	m.agentBusyCache.set(true)
-	m.sessionBusyCache.set(true)
+	warmCaches(m, true)
 
 	status := ansi.Strip(m.renderTurnStatus(200))
 

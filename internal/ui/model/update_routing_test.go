@@ -316,7 +316,7 @@ func TestUpdate_SessionFilesUpdatesMsg_StartsLSPs(t *testing.T) {
 	m, _ := newMockBusyUI(t)
 	files := []SessionFile{{LatestVersion: history.File{Path: "main.go"}}}
 
-	_, cmd := m.Update(sessionFilesUpdatesMsg{sessionFiles: files})
+	_, cmd := m.Update(sessionFilesUpdatesMsg{sessionID: m.currentSessionID(), sessionFiles: files})
 
 	require.Equal(t, files, m.sessionFiles)
 	require.NotNil(t, cmd)

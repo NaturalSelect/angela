@@ -329,7 +329,7 @@ undo work already accepted by the TUI.
 with one of them can see chats, drafts, model thinking text, tool targets and
 command history across sessions. They can also run commands, respond to
 approvals, change permission modes and enter the sandbox. Keep secrets out of
-shared drafts, chats and command lines.
+shared drafts, chats, command lines, session titles and todos.
 
 While the dialog or pairing blocks are visible, clients cannot observe the
 screen or send input. Credential entry, environment settings, onboarding and
@@ -395,6 +395,21 @@ use Tab to change categories or type to filter. Choose a row, check the
 terminal's highlighted selection, then press Enter. This also applies to each
 path and access control in Sandbox.
 
+The session link shows the current title. Choose **Session details** in
+**Actions** or press Ctrl+D to toggle the terminal's details view. It shows
+project, version, agent and model information, plus bounded lists of todos,
+changed files, language servers, MCP servers and skills. File entries show
+paths and change counts, not file contents. Server entries show states and
+counts, not diagnostics or sign-in links.
+
+In **Commands**, choose **Ask Side Question** to ask about the conversation
+without interrupting a turn or saving the exchange to session history. Choose
+**Generate Session Title** to give optional guidance or leave the prompt blank.
+Neither form replaces your draft. **Private setup** rows require the terminal
+for pairing, credentials or environment settings. **Not available in the
+browser** marks other unsupported workflows, such as the host file picker
+and commands that need a general argument form.
+
 Choose **Model** in the composer or **Models** in **Actions** to search the
 host's models. Highlight a model and press Enter to use it for the next turn.
 The composer shows the active model. **Actions** also shows its provider and
@@ -424,6 +439,16 @@ with any readable thinking text the model returns. These steps collapse when
 the reply starts or the turn ends. Select the summary to review them. Long
 messages prioritize the reply and keep only the end of the thinking text
 that fits alongside it.
+
+The composer shows usage, cost, elapsed time, todo progress and queued prompts
+when available. Its action follows the terminal's Esc key. **Restore queued
+prompts to editor** puts them before the current draft without cancelling the
+turn. **Stop** asks for confirmation. Choose **Press again to cancel** while
+the terminal offers it to confirm. Each press sends one Esc.
+
+The browser shows progress and short outcomes for session loads, side questions,
+title generation, queue recovery, commits and reloads. Check the terminal for
+detailed errors, commit subjects and full reload reports.
 
 History uses the same filtered text, attachment names and tool statuses as
 the live view. Bash and shell entries show command lines, not their output.
@@ -479,6 +504,17 @@ without a deployment branch.
   ID and discard items no longer visible. Never infer state by replaying keys.
   On `pause` or a paused snapshot, clear shared state and wait for a fresh
   snapshot. Drafts over 64 KiB also pause sharing.
+- `session_title`, `turn`, `details` and `notice` are optional independent
+  payload sections. Omission preserves a section. A supplied value replaces
+  the whole section. Clear the title with `""`, turn or notice with `{}`, and
+  details with `{"open":false}`. Hosts supporting details include that section
+  even when closed on a snapshot. Discard previous sections on snapshots,
+  session changes, pause and disconnect. A status update alone does not change
+  the screen, panel or input target.
+- `turn.escape` is `stop`, `confirm` or `restore` when an action is available.
+  Do not infer it from the busy flag or run a client-side confirmation timer.
+  Toggle details with Ctrl+D. `notice` carries public `text`, `level` and
+  `pending` rather than the terminal's raw status messages.
 - `payload.activity` is the current activity label, updated independently of
   the screen. Keep the previous label when omitted and clear it on an empty
   string. Assistant items may carry `thinking` alongside `text`, with
@@ -508,6 +544,10 @@ without a deployment branch.
   `esc`, `space`, `pgup` or `f1` through `f63`. Prefix keypad names with `kp`,
   as in `kpenter` or `kp7`. Optional `base_code` and `shifted_code` are Unicode
   code points. Set `repeat` for auto-repeat.
+- Command rows with `unavailable_reason` still count for keyboard navigation
+  but cannot be activated. The `arguments` panel supports only the required
+  side question or optional title prompt. It has one focused field and
+  `selected: -1`. Bind Enter to the current `request_id` without an `option_id`.
 - For permission dialogs, include the current `request_id` and selected
   `option_id` on each `key` press. Omit `option_id` in the denial reason
   field. The terminal ignores these keys if the request or selection changed.

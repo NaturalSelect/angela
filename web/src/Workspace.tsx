@@ -9,6 +9,7 @@ import {
   Folder,
   Globe,
   History,
+  Info,
   Plus,
   Trash2,
   Unplug,
@@ -21,6 +22,7 @@ import {
   editingSession,
   modelDetails,
   modelPicker,
+  type Details,
   type Input,
   type Panel,
   type Press,
@@ -160,6 +162,8 @@ function usePanelKeys(view: View, send: Send) {
       return send(input)
     }
     const enter = key === 'enter' || key === 'kpenter'
+    const accept = enter || (ctrl && key === 'y')
+    if (panel.id === 'commands' && option?.unavailable_reason && accept) return
     const insert = !alt && !shift && !meta && (ctrl ? key === 'y' : enter || key === 'tab')
     if (completing) {
       if (movement.moving.current && insert) return
@@ -174,7 +178,7 @@ function usePanelKeys(view: View, send: Send) {
       })
     }
     if (request) {
-      if (pending && (enter || (ctrl && key === 'y'))) return
+      if (pending && accept) return
       if (input.kind === 'key_release') return send(input)
       if (option && !ctrl && !alt && !shift && !meta) {
         if (key === 'left' || key === 'h' || key === 'right' || key === 'l' || key === 'tab') {
@@ -197,13 +201,13 @@ function usePanelKeys(view: View, send: Send) {
     const stackAction = model?.kind === 'stack' && (space || reorder)
     if (model) {
       if (model.kind === 'catalog' && ctrl && key === 'e') return
-      if ((enter || (ctrl && key === 'y')) && !model.canConfirm) return
+      if (accept && !model.canConfirm) return
       if (stackAction && !model.canUseRow) return
     }
     const confirm =
-      enter ||
+      accept ||
       (question && (shortcut === '[' || shortcut === ']' || (ctrl && sideways))) ||
-      (ctrl && ['y', 'x', 'r', 'c', 'e'].includes(key)) ||
+      (ctrl && ['x', 'r', 'c', 'e'].includes(key)) ||
       (session && key === 'tab') ||
       ((session || panel.id === 'quit' || (question && movement.horizontal && !editing)) &&
         (shortcut === 'y' || shortcut === 'n')) ||
@@ -273,6 +277,7 @@ function TerminalPanel({
   }, [panel])
 
   const form = panel.id === 'sandbox' && options.some((o) => o.control)
+  const argument = panel.id === 'arguments'
   const warning = panel.id === 'permissions' || panel.id === 'undo'
   const locked = editingSession(panel)
   function row(option: (typeof options)[number], i: number) {
@@ -348,7 +353,9 @@ function TerminalPanel({
       {panel.id === 'sandbox' && panel.text && <p className="warning">{panel.text}</p>}
       <div className="panel-body" data-panel={panel.id} ref={body}>
         {panel.id !== 'sandbox' && panel.text && (
-          <p className={warning ? 'plain warning' : 'plain'}>{panel.text}</p>
+          <p className={warning ? 'plain warning' : 'plain'} aria-live={argument ? 'polite' : undefined}>
+            {panel.text}
+          </p>
         )}
         {form ? (
           <>
@@ -360,6 +367,7 @@ function TerminalPanel({
             ))}
           </>
         ) : (
+          !argument &&
           panel.fields?.map((field, i) => (
             <div key={i} className="field" aria-current={field.focused}>
               <span>{field.label}</span>
@@ -368,11 +376,84 @@ function TerminalPanel({
           ))
         )}
         {actions}
-        {!options.length && !panel.fields?.length && !panel.text && (
+        {!argument && !options.length && !panel.fields?.length && !panel.text && (
           <p className="empty">{panel.title?.endsWith('(loading)') ? 'Loading…' : 'No matches'}</p>
         )}
       </div>
     </>
+  )
+}
+
+function Inventory({ title, total, children = [] }: { title: string; total?: number; children?: ReactNode[] }) {
+  if (!children.length && total === undefined) return null
+  const count = total ?? children.length
+  return (
+    <section>
+      <h3>
+        {title} ({count})
+      </h3>
+      <ul>{children}</ul>
+      {count > children.length && <small>Showing {children.length} of {count}</small>}
+    </section>
+  )
+}
+
+function SessionDetails({ details, screen, press }: { details: Details; screen: Screen; press: Press }) {
+  const model = modelDetails(screen)
+  return (
+    <aside className="session-details" aria-label="Session details">
+      <div className="panel-title row">
+        <h2>Session details</h2>
+        <button
+          aria-label="Close session details"
+          title="Close session details · Ctrl D"
+          onClick={() => press('d', { ctrl: true })}
+        >
+          <X />
+        </button>
+      </div>
+      {details.project && <div>Project: {details.project}</div>}
+      {details.version && <div>Version: {details.version}</div>}
+      {screen.agent_name && <div>Agent: {screen.agent_name}</div>}
+      {model && <div>Model: {model}</div>}
+      <Inventory title="Todos" total={details.todos_total}>
+        {details.todos?.map(({ text, status }, i) => (
+          <li key={i}>
+            {text} <small>{status}</small>
+          </li>
+        ))}
+      </Inventory>
+      <Inventory title="Files" total={details.files_total}>
+        {details.files?.map(({ path, added, removed }, i) => (
+          <li key={i}>
+            {path} <small>+{added} -{removed}</small>
+          </li>
+        ))}
+      </Inventory>
+      <Inventory title="LSP" total={details.lsp_total}>
+        {details.lsp?.map(({ name, state, errors, warnings }, i) => (
+          <li key={i}>
+            {name} · {state}
+            <small>Errors: {errors} · Warnings: {warnings}</small>
+          </li>
+        ))}
+      </Inventory>
+      <Inventory title="MCP" total={details.mcp_total}>
+        {details.mcp?.map(({ name, state, tools, prompts, resources }, i) => (
+          <li key={i}>
+            {name} · {state}
+            <small>Tools: {tools} · Prompts: {prompts} · Resources: {resources}</small>
+          </li>
+        ))}
+      </Inventory>
+      <Inventory title="Skills" total={details.skills_total}>
+        {details.skills?.map(({ name, state }, i) => (
+          <li key={i}>
+            {name} <small>{state}</small>
+          </li>
+        ))}
+      </Inventory>
+    </aside>
   )
 }
 
@@ -385,11 +466,13 @@ const actions = [
 
 function Actions({
   screen,
+  details,
   host,
   modal,
   press,
 }: {
   screen: Screen
+  details?: Details
   host: string
   modal: boolean
   press: Press
@@ -424,6 +507,11 @@ function Actions({
           <Icon /> {label} <kbd>Ctrl {key.toUpperCase()}</kbd>
         </button>
       ))}
+      {details && (
+        <button aria-pressed={details.open} onClick={() => press('d', { ctrl: true })}>
+          <Info /> Session details <kbd>Ctrl D</kbd>
+        </button>
+      )}
     </Menu>
   )
 }
@@ -450,7 +538,7 @@ function useKeyboardViewport() {
   return workspace
 }
 
-const pickers = ['commands', 'completions', 'session', 'agents']
+const pickers = ['commands', 'completions', 'session', 'agents', 'arguments']
 
 export function Workspace({
   host,
@@ -472,6 +560,8 @@ export function Workspace({
   const history = view.history
   const first = history?.pages[0]?.values().next().value ?? history?.tail?.[0]
   const subject = !history?.next && first?.role === 'user' ? first.text?.slice(0, 120) : undefined
+  const title = preview?.title || view.session_title || subject
+  const details = screen.session_id ? view.details : undefined
   const navigation = useChatNavigation(view, send)
   const keys = usePanelKeys(view, navigation.send)
   const press = useCallback<Press>(
@@ -491,7 +581,7 @@ export function Workspace({
         {preview ? (
           <strong>Angela</strong>
         ) : (
-          <Actions host={host} screen={screen} modal={modal} press={press} />
+          <Actions host={host} screen={screen} details={details} modal={modal} press={press} />
         )}
         <span className="machine" title={host}>
           {host}
@@ -508,12 +598,14 @@ export function Workspace({
           <button
             className="session-link"
             aria-label="/sessions"
+            aria-description={title}
             title="Sessions · Ctrl S"
             onClick={() => press('s', { ctrl: true })}
           >
-            <span aria-hidden="true">›</span> <span>{preview?.title || subject || 'Sessions'}</span>
+            <span aria-hidden="true">›</span> <span title={title}>{title || 'Sessions'}</span>
           </button>
         )}
+        {!modal && details?.open && <SessionDetails details={details} screen={screen} press={press} />}
         <Chat
           key={`${screen.session_id}:${screen.history_cursor ?? ''}`}
           view={view}

@@ -23,6 +23,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+const newSessionBusyWarning = "Agent is busy, please wait before starting a new session..."
+
 // NOTE: Stays until the transcript lands.
 var sessionLoadingInfo = pendingInfo("Loading session")
 
@@ -37,6 +39,7 @@ func (m *UI) clearSessionLoading() {
 // loadSessionMsg is a message indicating that a session and its files have
 // been loaded.
 type loadSessionMsg struct {
+	notice    *remoteOperation
 	session   *session.Session
 	files     []SessionFile
 	readFiles []string
@@ -128,18 +131,19 @@ func (m *UI) loadSession(sessionID string, opts ...loadSessionOpt) tea.Cmd {
 	requestedAt := time.Now()
 	titleRevision := m.com.SessionTitles.Revision()
 	branchEventGen := m.branchEventGen
+	notice := m.startRemoteNotice(sessionLoadingInfo.Msg)
 	load := func() tea.Msg {
 		start := time.Now()
 		session, err := m.com.Workspace.GetSession(context.Background(), sessionID)
 		if err != nil {
-			return util.ReportError(err)()
+			return notice.failed(err, "Could not load the session. Check the host.")
 		}
 		getDur := time.Since(start)
 
 		start = time.Now()
 		sessionFiles, err := m.loadSessionFiles(sessionID)
 		if err != nil {
-			return util.ReportError(err)()
+			return notice.failed(err, "Could not load the session files. Check the host.")
 		}
 		filesDur := time.Since(start)
 
@@ -163,6 +167,7 @@ func (m *UI) loadSession(sessionID string, opts ...loadSessionOpt) tea.Cmd {
 		)
 
 		return loadSessionMsg{
+			notice:          notice,
 			session:         &session,
 			files:           sessionFiles,
 			readFiles:       readFiles,
@@ -237,7 +242,7 @@ func (m *UI) loadSessionFiles(sessionID string) ([]SessionFile, error) {
 		if a.LatestVersion.UpdatedAt < b.LatestVersion.UpdatedAt {
 			return 1
 		}
-		return 0
+		return strings.Compare(a.FirstVersion.Path, b.FirstVersion.Path)
 	})
 	return sessionFiles, nil
 }
@@ -249,14 +254,15 @@ func (m *UI) handleFileEvent(file history.File) tea.Cmd {
 		return nil
 	}
 
+	sessionID := file.SessionID
 	return func() tea.Msg {
-		sessionFiles, err := m.loadSessionFiles(m.session.ID)
-		// could not load session files
+		sessionFiles, err := m.loadSessionFiles(sessionID)
 		if err != nil {
 			return util.NewErrorMsg(err)
 		}
 
 		return sessionFilesUpdatesMsg{
+			sessionID:    sessionID,
 			sessionFiles: sessionFiles,
 		}
 	}
@@ -363,7 +369,7 @@ func (m *UI) handleSummarize(msg dialog.ActionSummarize) tea.Cmd {
 	// whole process, so another session's run would block this one's
 	// compact even while it sits idle.
 	if ws.AgentIsSessionBusy(msg.SessionID) {
-		return util.ReportWarn("Agent is busy, please wait before summarizing session...")
+		return m.reportBusy("Agent is busy, please wait before summarizing session...")
 	}
 	m.dialog.CloseDialog(dialog.CommandsID)
 	slot := m.promptDispatch.Reserve(msg.SessionID)

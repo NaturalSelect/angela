@@ -8,6 +8,7 @@ import {
   CornerDownLeft,
   ImagePlus,
   Keyboard,
+  LoaderCircle,
   Plus,
   SquareTerminal,
   Terminal,
@@ -15,7 +16,15 @@ import {
 import { cursorOffset, draftText } from './draft'
 import { committedText, editingDraft, keyboardInput } from './keyboard'
 import { Menu } from './Menu'
-import { modelDetails, modelPicker, sessionTitles, type Press, type Send, type View } from './protocol'
+import {
+  modelDetails,
+  modelPicker,
+  sessionTitles,
+  type Press,
+  type Send,
+  type Turn,
+  type View,
+} from './protocol'
 
 const maxPaste = 5 * 1024 * 1024
 const sentinel = '\u200b'
@@ -44,6 +53,7 @@ function activeText({ screen, editor, panel, draftPreview }: View) {
     const cursor = cursorOffset(text, 0, panel.cursor)
     if (panel.id === 'commands') return { text, cursor, hint: 'Filter commands' }
     const field = panel.fields?.find((f) => f.focused)
+    if (panel.id === 'arguments') return { text, cursor, hint: field?.label || 'Enter text' }
     const choice =
       !field &&
       !panel.input &&
@@ -66,6 +76,29 @@ function activeText({ screen, editor, panel, draftPreview }: View) {
   return { ...(draftPreview ?? draftText(editor)), hint }
 }
 
+const escapeLabels = {
+  stop: 'Stop',
+  confirm: 'Press again to cancel',
+  restore: 'Restore queued prompts to editor',
+}
+
+function TurnStatus({ turn, press }: { turn: Turn; press: Press }) {
+  const metrics = [
+    turn.usage,
+    turn.cost,
+    turn.elapsed,
+    turn.queued !== undefined && `${turn.queued} queued`,
+    turn.todos_total !== undefined && `${turn.todos_done ?? 0}/${turn.todos_total} todos`,
+  ].filter(Boolean)
+  if (!metrics.length && !turn.escape) return null
+  return (
+    <div className="turn-status" role="group" aria-label="Turn status">
+      {metrics.length > 0 && <small>{metrics.join(' · ')}</small>}
+      {turn.escape && <button onClick={() => press('esc')}>{escapeLabels[turn.escape]}</button>}
+    </div>
+  )
+}
+
 export function Composer({
   view,
   send,
@@ -81,7 +114,7 @@ export function Composer({
   browseTerminal: () => void
   preview?: { agent: string; model: string }
 }) {
-  const { panel, screen } = view
+  const { panel, screen, notice, turn } = view
   const field = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const caret = useRef<HTMLSpanElement>(null)
@@ -261,6 +294,7 @@ export function Composer({
   const modelName = preview?.model || screen.model_name
   const details = preview?.model || modelDetails(screen)
   const lockHint = screen.model_locked ? 'Use Switch Agent Model in Commands.' : ''
+  const argument = modal && panel.id === 'arguments'
   const sessions = modal && panel.id === 'session'
   const deleting = sessions && panel.title === sessionTitles.delete
   const pickingSession = sessions && panel.title === sessionTitles.session
@@ -271,11 +305,23 @@ export function Composer({
         selected?.disabled ||
         (model && !model.canConfirm) ||
         (completing && !selected?.id) ||
-        ((panel.id === 'commands' || sessions) && !selected)))
+        (panel.id === 'commands' && (!selected || !!selected.unavailable_reason)) ||
+        (sessions && !selected)))
   const stackDisabled = disabled || !model?.canUseRow
   const submit = completing ? 'Insert' : shell ? 'Run' : sending ? 'Send' : 'Enter'
   return (
     <div className="composer">
+      {!modal && turn && <TurnStatus turn={turn} press={press} />}
+      {(notice?.text || notice?.pending) && (
+        <p
+          className="notice plain"
+          data-level={notice.level}
+          role={notice.level === 'error' || notice.level === 'warning' ? 'alert' : 'status'}
+        >
+          {notice.pending && notice.text && <LoaderCircle className="spin" role="img" aria-label="Pending" />}
+          {notice.text || 'Pending…'}
+        </p>
+      )}
       {shell && (
         <small className="shell-mode">
           <Terminal /> Shell command
@@ -294,6 +340,11 @@ export function Composer({
       {reading && <p role="status">Reading PNG…</p>}
       {error && <p role="alert">{error}</p>}
       {selectionPending && !completing && <p role="status">Waiting for selection. Choose again to retry.</p>}
+      {argument && (
+        <label className="argument-label" htmlFor="terminal-input">
+          {hint}
+        </label>
+      )}
       <div className="prompt-line">
         <button className="prompt-mark" aria-label="Focus input" onClick={() => field.current?.focus()}>
           <ChevronRight />
@@ -305,12 +356,13 @@ export function Composer({
             <span className="composing">{composition}</span>
             <span className="caret" ref={caret} />
             {text.slice(cursor)}
-            {!text && !composition && <span className="hint">{hint}</span>}
+            {!argument && !text && !composition && <span className="hint">{hint}</span>}
           </div>
           <textarea
             ref={field}
-            aria-label="Terminal input"
-            aria-description={shell ? `Shell command: ${text || hint}` : text || hint}
+            id="terminal-input"
+            aria-label={argument ? `${hint} · Terminal input` : 'Terminal input'}
+            aria-description={shell ? `Shell command: ${text || hint}` : text || (argument ? panel.text : hint)}
             defaultValue={sentinel}
             autoCapitalize="off"
             autoCorrect="off"
@@ -517,7 +569,7 @@ export function Composer({
             </>
           )}
           {browsing && <button onClick={() => press('esc')}>Esc</button>}
-          {!preview && !sessions && !stack && (modal || browsing) && (
+          {!preview && !sessions && !argument && !stack && (modal || browsing) && (
             <button disabled={completing && disabled} onClick={() => press('tab')}>
               {panel.id === 'commands' ? 'Tab to switch' : 'Tab'}
             </button>

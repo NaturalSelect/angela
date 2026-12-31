@@ -107,8 +107,38 @@ type History = {
   next?: string
   status: 'loading' | 'ready' | 'error'
 }
+export type Turn = {
+  usage?: string
+  cost?: string
+  elapsed?: string
+  queued?: number
+  todos_done?: number
+  todos_total?: number
+  escape?: 'stop' | 'confirm' | 'restore'
+}
+export type Details = {
+  open: boolean
+  project?: string
+  version?: string
+  todos?: { text: string; status: string }[]
+  todos_total?: number
+  files?: { path: string; added: number; removed: number }[]
+  files_total?: number
+  lsp?: { name: string; state: string; errors: number; warnings: number }[]
+  lsp_total?: number
+  mcp?: { name: string; state: string; tools: number; prompts: number; resources: number }[]
+  mcp_total?: number
+  skills?: { name: string; state: string }[]
+  skills_total?: number
+}
+type SessionStatus = {
+  session_title?: string
+  turn?: Turn
+  details?: Details
+  notice?: { level?: 'info' | 'success' | 'error' | 'warning'; text?: string; pending?: boolean }
+}
 export type DraftText = { text: string; cursor: number }
-export type View = {
+export type View = SessionStatus & {
   screen: Screen
   activity: string
   editor: Editor
@@ -122,7 +152,7 @@ export type Projection = { seq: number; view: View | null }
 type RemoteEvent = {
   seq: number
   kind: string
-  payload: {
+  payload: SessionStatus & {
     paused?: boolean
     screen?: Screen
     activity?: string
@@ -259,6 +289,11 @@ export function project(previous: Projection | undefined, event: RemoteEvent): P
   // NOTE: A key at the scroll boundary can be acknowledged without a viewport delta.
   const inputSeq = kind === 'key' || kind === 'wheel' ? seq : session?.inputSeq
   const activity = payload.activity ?? session?.activity ?? ''
+  // NOTE: Each status section replaces its previous value, even when empty.
+  const session_title = payload.session_title ?? session?.session_title
+  const turn = payload.turn ?? session?.turn
+  const details = payload.details ?? session?.details
+  const notice = payload.notice ?? session?.notice
   if (
     session &&
     screen === session.screen &&
@@ -267,11 +302,18 @@ export function project(previous: Projection | undefined, event: RemoteEvent): P
     viewport === session.viewport &&
     history === session.history &&
     activity === session.activity &&
+    session_title === session.session_title &&
+    turn === session.turn &&
+    details === session.details &&
+    notice === session.notice &&
     inputSeq === session.inputSeq
   ) {
     return { seq, view: session }
   }
-  return { seq, view: { screen, activity, editor, panel, viewport, history, inputSeq } }
+  return {
+    seq,
+    view: { screen, activity, editor, panel, viewport, history, inputSeq, session_title, turn, details, notice },
+  }
 }
 
 export type Modifiers = { ctrl?: boolean; alt?: boolean; shift?: boolean; super?: boolean }

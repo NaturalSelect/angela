@@ -163,6 +163,7 @@ type (
 
 	// sessionFilesUpdatesMsg is sent when the files for this session have been updated
 	sessionFilesUpdatesMsg struct {
+		sessionID    string
 		sessionFiles []SessionFile
 	}
 )
@@ -743,6 +744,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		defer m.publishRemoteEvent(msg)
 	}
 	var cmds []tea.Cmd
+	if outcome, ok := msg.(remoteOutcome); ok {
+		cmds = append(cmds, m.finishRemoteNotice(outcome.target, outcome.level, outcome.text))
+		msg = outcome.local
+	}
 	// Update terminal capabilities
 	m.caps.Update(msg)
 	switch msg := msg.(type) {
@@ -960,10 +965,17 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case lastSessionFoundMsg:
 		cmds = append(cmds, m.loadSession(msg.id))
 	case loadSessionMsg:
+		showLoading := m.currentRemoteOperation(msg.notice)
 		cmds = append(cmds, m.activateSession(msg)...)
 		cmds = append(cmds, m.loadSessionMessagesCmd(msg.session.ID))
+		if showLoading {
+			m.loadingTranscript.notice = m.startRemoteNotice(sessionLoadingInfo.Msg)
+		}
 
 	case sessionFilesUpdatesMsg:
+		if msg.sessionID != m.currentSessionID() {
+			break
+		}
 		m.sessionFiles = msg.sessionFiles
 		var paths []string
 		for _, f := range msg.sessionFiles {
@@ -1249,6 +1261,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, cmd)
 			}
 		}
+	case remoteNoticeExpired:
+		m.finishRemoteNotice(msg.target, "", "")
 	case util.InfoMsg:
 		m.control.modelNotice = ""
 		cmds = append(cmds, m.handleInfoMsg(msg)...)
@@ -1429,9 +1443,14 @@ func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (cmd tea.Cmd) {
 
 func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 	var cmds []tea.Cmd
+	_, fromCommands := m.dialog.DialogLast().(*dialog.Commands)
 	action := m.dialog.Update(msg)
 	if action == nil {
 		return tea.Batch(cmds...)
+	}
+	// NOTE: A shortcut can invoke a command other than the highlighted row.
+	if m.control.applying != nil && fromCommands && dialog.RemoteCommandUnavailableReason(action) != "" {
+		return nil
 	}
 
 	switch msg := action.(type) {
@@ -1503,7 +1522,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		return m.handleSelectNotificationStyle(msg)
 	case dialog.ActionNewSession:
 		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
+			cmds = append(cmds, m.reportBusy(newSessionBusyWarning))
 			break
 		}
 		if cmd := m.newSessionKeepingModels(); cmd != nil {
@@ -1612,7 +1631,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 	case dialog.ActionSuspend:
 		m.dialog.CloseDialog(dialog.CommandsID)
 		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait..."))
+			cmds = append(cmds, m.reportBusy("Agent is busy, please wait..."))
 			break
 		}
 		cmds = append(cmds, tea.Suspend)
@@ -1654,7 +1673,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		cmds = append(cmds, m.showPending(sandboxEnteringInfo), func() tea.Msg { return m.enterSandbox(cfg) })
 	case dialog.ActionInitializeProject:
 		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before summarizing session..."))
+			cmds = append(cmds, m.reportBusy("Agent is busy, please wait before summarizing session..."))
 			break
 		}
 		cmds = append(cmds, m.initializeProject())
@@ -1890,6 +1909,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 			switch {
 			case key.Matches(msg, m.keyMap.Editor.AddAttachment):
+				if m.control.applying != nil {
+					return nil
+				}
 				if cmd := m.openFilesDialog(); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
@@ -1958,7 +1980,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					break
 				}
 				if m.isAgentBusy() {
-					cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
+					cmds = append(cmds, m.reportBusy(newSessionBusyWarning))
 					break
 				}
 				if cmd := m.newSessionKeepingModels(); cmd != nil {
@@ -1972,6 +1994,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					m.chat.SetSelected(m.chat.Len() - 1)
 				}
 			case key.Matches(msg, m.keyMap.Editor.OpenEditor):
+				if m.control.applying != nil {
+					return nil
+				}
 				if m.isAgentBusy() {
 					cmds = append(cmds, util.ReportWarn("Agent is working, please wait..."))
 					break
@@ -2066,7 +2091,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					break
 				}
 				if m.isAgentBusy() {
-					cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
+					cmds = append(cmds, m.reportBusy(newSessionBusyWarning))
 					break
 				}
 				m.focus = uiFocusEditor

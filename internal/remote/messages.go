@@ -31,6 +31,69 @@ type Screen struct {
 	ModelNotice    string `json:"model_notice,omitempty"`
 }
 
+type TurnStatus struct {
+	Usage      string `json:"usage,omitempty"`
+	Cost       string `json:"cost,omitempty"`
+	Elapsed    string `json:"elapsed,omitempty"`
+	Queued     int    `json:"queued,omitempty"`
+	TodosDone  int    `json:"todos_done,omitempty"`
+	TodosTotal int    `json:"todos_total,omitempty"`
+	Escape     string `json:"escape,omitempty"`
+}
+
+type SessionDetails struct {
+	Open        bool             `json:"open"`
+	Project     string           `json:"project,omitempty"`
+	Version     string           `json:"version,omitempty"`
+	Todos       []Todo           `json:"todos,omitempty"`
+	TodosTotal  int              `json:"todos_total,omitempty"`
+	Files       []ChangedFile    `json:"files,omitempty"`
+	FilesTotal  int              `json:"files_total,omitempty"`
+	LSP         []LanguageServer `json:"lsp,omitempty"`
+	LSPTotal    int              `json:"lsp_total,omitempty"`
+	MCP         []MCPServer      `json:"mcp,omitempty"`
+	MCPTotal    int              `json:"mcp_total,omitempty"`
+	Skills      []Skill          `json:"skills,omitempty"`
+	SkillsTotal int              `json:"skills_total,omitempty"`
+}
+
+type Todo struct {
+	Text   string `json:"text"`
+	Status string `json:"status"`
+}
+
+type ChangedFile struct {
+	Path    string `json:"path"`
+	Added   int    `json:"added"`
+	Removed int    `json:"removed"`
+}
+
+type LanguageServer struct {
+	Name     string `json:"name"`
+	State    string `json:"state"`
+	Errors   int    `json:"errors"`
+	Warnings int    `json:"warnings"`
+}
+
+type MCPServer struct {
+	Name      string `json:"name"`
+	State     string `json:"state"`
+	Tools     int    `json:"tools"`
+	Prompts   int    `json:"prompts"`
+	Resources int    `json:"resources"`
+}
+
+type Skill struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+type Notice struct {
+	Level   string `json:"level,omitempty"`
+	Text    string `json:"text,omitempty"`
+	Pending bool   `json:"pending,omitempty"`
+}
+
 type Editor struct {
 	Draft           string   `json:"draft"`
 	Line            int      `json:"line"`
@@ -47,14 +110,18 @@ type Event struct {
 }
 
 type Changes struct {
-	Paused   bool      `json:"paused,omitempty"`
-	Screen   *Screen   `json:"screen,omitempty"`
-	Activity *string   `json:"activity,omitempty"`
-	Editor   *Editor   `json:"editor,omitempty"`
-	Viewport *Viewport `json:"viewport,omitempty"`
-	History  *History  `json:"history,omitempty"`
-	Panel    *Panel    `json:"panel,omitempty"`
-	Input    *Controls `json:"input,omitempty"`
+	Paused       bool            `json:"paused,omitempty"`
+	Screen       *Screen         `json:"screen,omitempty"`
+	Activity     *string         `json:"activity,omitempty"`
+	SessionTitle *string         `json:"session_title,omitempty"`
+	Turn         *TurnStatus     `json:"turn,omitempty"`
+	Details      *SessionDetails `json:"details,omitempty"`
+	Notice       *Notice         `json:"notice,omitempty"`
+	Editor       *Editor         `json:"editor,omitempty"`
+	Viewport     *Viewport       `json:"viewport,omitempty"`
+	History      *History        `json:"history,omitempty"`
+	Panel        *Panel          `json:"panel,omitempty"`
+	Input        *Controls       `json:"input,omitempty"`
 }
 
 type Input struct {
@@ -228,6 +295,18 @@ func (e Event) weight() int {
 	if a := p.Activity; a != nil {
 		n += stringEntryWeight(*a)
 	}
+	if title := p.SessionTitle; title != nil {
+		n += stringEntryWeight(*title)
+	}
+	if t := p.Turn; t != nil {
+		n += 88 + len(t.Usage) + len(t.Cost) + len(t.Elapsed) + len(t.Escape)
+	}
+	if notice := p.Notice; notice != nil {
+		n += 40 + len(notice.Text) + len(notice.Level)
+	}
+	if d := p.Details; d != nil {
+		n += d.weight()
+	}
 	if d := p.Editor; d != nil {
 		n += len(d.Draft) + stringsWeight(d.Attachments)
 	}
@@ -257,6 +336,26 @@ func (e Event) weight() int {
 		for _, f := range d.Fields {
 			n += 48 + len(f.Label) + len(f.Value)
 		}
+	}
+	return n
+}
+
+func (d *SessionDetails) weight() int {
+	n := 200 + len(d.Project) + len(d.Version)
+	for _, todo := range d.Todos {
+		n += 32 + len(todo.Text) + len(todo.Status)
+	}
+	for _, file := range d.Files {
+		n += 32 + len(file.Path)
+	}
+	for _, server := range d.LSP {
+		n += 48 + len(server.Name) + len(server.State)
+	}
+	for _, server := range d.MCP {
+		n += 56 + len(server.Name) + len(server.State)
+	}
+	for _, skill := range d.Skills {
+		n += 32 + len(skill.Name) + len(skill.State)
 	}
 	return n
 }

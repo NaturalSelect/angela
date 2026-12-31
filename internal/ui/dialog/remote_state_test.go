@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/question"
 	"github.com/NaturalSelect/angela/internal/remote"
@@ -158,6 +159,175 @@ func TestRemotePanelUnreviewable(t *testing.T) {
 		p, ok := RemotePanel(d)
 		require.False(t, ok)
 		require.Empty(t, p)
+	}
+}
+
+func TestRemotePanelArguments(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		arg          commands.Argument
+		action, want Action
+		title, label string
+	}{
+		{
+			arg: commands.Argument{ID: "QUESTION", Required: true}, title: "Ask Side Question", label: "Question",
+			action: ActionAskSideQuestion{}, want: ActionAskSideQuestion{Question: "你好?"},
+		},
+		{
+			arg: commands.Argument{ID: "PROMPT"}, title: "Generate Session Title", label: "Prompt",
+			action: ActionGenerateTitle{}, want: ActionGenerateTitle{Guidance: "你好?", Asked: true},
+		},
+	} {
+		t.Run(tc.title, func(t *testing.T) {
+			t.Parallel()
+			tc.arg.Title, tc.arg.Description = "private", "private"
+			d := NewArguments(&common.Common{Styles: testStyles()}, "private", "private", []commands.Argument{tc.arg}, tc.action)
+			overlay := NewOverlay(d)
+			p, ok := overlay.RemotePanel()
+			require.True(t, ok)
+			require.NotEmpty(t, p.RequestID)
+			require.NotEmpty(t, p.Text)
+			require.NotContains(t, p.Text, "editor")
+			require.NotContains(t, fmt.Sprint(p), "private")
+			require.Equal(t, remote.Panel{
+				ID: ArgumentsID, RequestID: p.RequestID, Title: tc.title, Text: p.Text, Selected: -1,
+				Fields: []remote.Field{{Label: tc.label, Focused: true}},
+			}, p)
+			if tc.arg.Required {
+				require.IsType(t, ActionCmd{}, overlay.Update(keyEnter))
+				invalid, ok := overlay.RemotePanel()
+				require.True(t, ok)
+				require.Equal(t, "Question is required", invalid.Text)
+			} else {
+				require.Equal(t, ActionGenerateTitle{Asked: true}, overlay.Update(keyEnter))
+			}
+			overlay.Update(tea.PasteMsg{Content: "你好?"})
+			overlay.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+			p.Input, p.Cursor = "你好?", 2
+			p.Fields[0].Value, p.Fields[0].Cursor = p.Input, p.Cursor
+			edited, ok := overlay.RemotePanel()
+			require.True(t, ok)
+			require.Equal(t, p, edited)
+			require.Equal(t, tc.want, overlay.Update(keyEnter))
+		})
+	}
+}
+
+func TestRemoteArgumentsFailClosed(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*Arguments){
+		"missing action":    func(d *Arguments) { d.resultAction = nil },
+		"pointer action":    func(d *Arguments) { d.resultAction = &ActionAskSideQuestion{} },
+		"custom command":    func(d *Arguments) { d.resultAction = ActionRunCustomCommand{} },
+		"MCP prompt":        func(d *Arguments) { d.resultAction = ActionRunMCPPrompt{} },
+		"wrong action":      func(d *Arguments) { d.resultAction = ActionGenerateTitle{} },
+		"required prompt":   func(d *Arguments) { d.resultAction = ActionGenerateTitle{}; d.arguments[0].ID = "PROMPT" },
+		"optional question": func(d *Arguments) { d.arguments[0].Required = false },
+		"wrong ID":          func(d *Arguments) { d.arguments[0].ID = "PASSWORD" },
+		"missing argument":  func(d *Arguments) { d.arguments = nil },
+		"extra argument":    func(d *Arguments) { d.arguments = append(d.arguments, commands.Argument{}) },
+		"missing input":     func(d *Arguments) { d.inputs = nil },
+		"extra input":       func(d *Arguments) { d.inputs = append(d.inputs, textinput.New()) },
+		"loading":           func(d *Arguments) { d.loading = true },
+		"wrong focus":       func(d *Arguments) { d.focused = 1 },
+		"blurred":           func(d *Arguments) { d.inputs[0].Blur() },
+		"masked":            func(d *Arguments) { d.inputs[0].EchoMode = textinput.EchoPassword },
+		"hidden":            func(d *Arguments) { d.inputs[0].EchoMode = textinput.EchoNone },
+		"bidi":              func(d *Arguments) { d.SetValue("QUESTION", "unsafe\u202e") },
+		"oversized":         func(d *Arguments) { d.SetValue("QUESTION", strings.Repeat("界", remoteTextLimit/3+1)) },
+	} {
+		d := NewSideQuestion(&common.Common{Styles: testStyles()}, ActionAskSideQuestion{})
+		d.SetValue("QUESTION", "private")
+		change(d)
+		p, ok := RemotePanel(d)
+		require.False(t, ok, name)
+		require.Empty(t, p, name)
+	}
+	form := NewSideQuestion(&common.Common{Styles: testStyles()}, ActionAskSideQuestion{})
+	p, ok := NewOverlay(&SetEnv{}, form).RemotePanel()
+	require.False(t, ok)
+	require.Empty(t, p)
+}
+
+func TestRemoteCommandAvailability(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{RemoteID, SetEnvID, APIKeyInputID, OAuthID, AWSSSOID, MCPAuthID, ProvidersID, CustomProviderID} {
+		require.Equal(t, "Private setup — use the host", RemoteCommandUnavailableReason(ActionOpenDialog{id}), id)
+	}
+	for _, action := range []Action{
+		nil,
+		struct{}{},
+		ActionOpenDialog{"unknown"},
+		ActionOpenDialog{FilePickerID},
+		ActionOpenDialog{MCPServersID},
+		ActionOpenDialog{NotificationsID},
+		ActionOpenDialog{DataMaskingID},
+		ActionEditSubagentLimits{},
+		ActionExternalEditor{},
+		ActionExportSession{},
+		ActionExportProfile{},
+		ActionExportImage{},
+		ActionOpenImage{},
+		ActionDescribe{},
+		ActionExportReport{},
+		ActionOpenReport{},
+		ActionImportReport{},
+	} {
+		require.Equal(t, "Not available in the browser", RemoteCommandUnavailableReason(action), "%#v", action)
+	}
+	for _, action := range []Action{
+		ActionOpenDialog{SessionsID},
+		ActionOpenDialog{SubSessionsID},
+		ActionOpenDialog{SandboxID},
+		ActionOpenDialog{ModelsID},
+		ActionOpenDialog{VariantsID},
+		ActionOpenDialog{AgentsID},
+		ActionOpenDialog{AgentModelAgentsID},
+		ActionToggleDetails{},
+		ActionCyclePermissionMode{},
+		ActionUndo{},
+		ActionAskSideQuestion{},
+		ActionGenerateTitle{},
+		ActionAttachSkill{},
+		ActionCommit{},
+		ActionReload{},
+		ActionEnableYoloSkipMerge{},
+		ActionDisableYoloSkipMerge{},
+		ActionSummarize{},
+		ActionQuit{},
+	} {
+		require.Empty(t, RemoteCommandUnavailableReason(action), "%#v", action)
+	}
+}
+
+func TestRemotePromptAvailability(t *testing.T) {
+	t.Parallel()
+	args := []commands.Argument{{ID: "PROMPT", Description: "private"}}
+	d := newTestCommands(t, nil, "", false, nil, []commands.CustomCommand{
+		{ID: "private/path", Name: "Generate Session Title", Arguments: args},
+		{ID: "private/plain", Name: "Remote Control"},
+	}, []commands.MCPPrompt{
+		{ID: "private/prompt", PromptID: "Generate Session Title", Arguments: args},
+		{ID: "private/plain", PromptID: "Remote Control"},
+	})
+	for _, kind := range []CommandType{UserCommands, MCPPrompts} {
+		d.setCommandItems(kind)
+		p, ok := RemotePanel(d)
+		require.True(t, ok)
+		require.Len(t, p.Options, 2)
+		require.Equal(t, 0, p.Selected)
+		require.Equal(t, "Not available in the browser", p.Options[0].UnavailableReason)
+		require.Empty(t, p.Options[1].UnavailableReason)
+		require.NotContains(t, fmt.Sprint(p), "private")
+		for _, option := range p.Options {
+			require.False(t, option.Disabled)
+			require.True(t, strings.HasPrefix(option.ID, "command:"))
+		}
+		d.HandleMsg(keyDown)
+		moved, ok := RemotePanel(d)
+		require.True(t, ok)
+		require.Equal(t, 1, moved.Selected)
+		require.Equal(t, p.Options[1].ID, moved.Options[1].ID)
 	}
 }
 

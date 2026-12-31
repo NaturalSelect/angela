@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
@@ -38,12 +39,10 @@ func (m *UI) handleGenerateTitle(msg dialog.ActionGenerateTitle) tea.Cmd {
 // update the workspace publishes, so success needs no state change here.
 func (m *UI) generateSessionTitle(sessionID, guidance string) tea.Cmd {
 	slot := m.com.SessionRenames.Reserve(sessionID)
+	pending := pendingInfo("Generating session title")
+	notice := m.startRemoteNotice(pending.Msg)
 	return tea.Batch(
-		util.CmdHandler(util.InfoMsg{
-			Type:     util.InfoTypeInfo,
-			Msg:      "Generating session title",
-			Animated: true,
-		}),
+		util.CmdHandler(pending),
 		func() tea.Msg {
 			ctx := slot.Wait(context.Background())
 			defer slot.Release()
@@ -52,11 +51,16 @@ func (m *UI) generateSessionTitle(sessionID, guidance string) tea.Cmd {
 			case errors.Is(err, context.Canceled):
 				// NOTE: A cancelled request is neither a failure nor an update;
 				// only the "Generating" toast is left to clear.
-				return util.ClearStatusMsg{}
+				return notice.result(util.ClearStatusMsg{}, "", "")
 			case err != nil:
-				return util.ReportError(fmt.Errorf("failed to generate session title: %w", err))()
+				local := fmt.Errorf("failed to generate session title: %w", err)
+				if errors.Is(err, agent.ErrSessionBusy) {
+					return notice.result(util.NewErrorMsg(local), "warning", "Session is busy. Try again when the turn ends.")
+				}
+				return notice.failed(local, "Could not generate the session title. Check the host.")
 			}
-			return util.ReportInfo("Session title updated")()
+			const text = "Session title updated"
+			return notice.result(util.NewInfoMsg(text), "success", text)
 		},
 	)
 }

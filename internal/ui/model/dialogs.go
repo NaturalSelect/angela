@@ -302,12 +302,13 @@ func (m *UI) openSessionsDialog() tea.Cmd {
 
 	ws := m.com.Workspace
 	titleRevision := m.com.SessionTitles.Revision()
+	notice := m.startRemoteNotice(sessionsListingInfo.Msg)
 	return tea.Batch(m.showPending(sessionsListingInfo), func() tea.Msg {
 		page, err := ws.ListSessionPage(context.Background(), session.PageCursor{}, dialog.SessionsPageSize)
 		if err != nil {
-			return util.ReportError(err)()
+			return notice.failed(err, "Could not list sessions. Check the host.")
 		}
-		return sessionsListedMsg{titleRevision: titleRevision, page: page}
+		return notice.result(sessionsListedMsg{titleRevision: titleRevision, page: page}, "", "")
 	})
 }
 

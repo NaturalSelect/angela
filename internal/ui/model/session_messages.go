@@ -21,6 +21,7 @@ import (
 
 // NOTE: A snapshot may predate results delivered during its load.
 type transcriptRead struct {
+	notice       *remoteOperation
 	sessionID    string
 	completed    []*shellExecution
 	translations pendingTranslations
@@ -86,6 +87,7 @@ func (m *UI) loadSessionMessagesCmd(sessionID string) tea.Cmd {
 	read := &transcriptRead{sessionID: sessionID}
 	if prev := m.loadingTranscript; prev != nil && prev.sessionID == sessionID {
 		read.completed = prev.completed
+		read.notice = prev.notice
 	}
 	m.loadingTranscript = read
 	m.control.history = remoteHistory{}
@@ -880,8 +882,10 @@ func (m *UI) handleSessionMessages(msg sessionMessagesMsg) []tea.Cmd {
 	m.clearSessionLoading()
 	if msg.err != nil {
 		m.transcript.unavailable = true
-		return []tea.Cmd{util.ReportError(msg.err)}
+		expire := m.finishRemoteNotice(msg.notice, "error", "Could not load messages. Check the host.")
+		return []tea.Cmd{tea.Batch(util.ReportError(msg.err), expire)}
 	}
+	m.finishRemoteNotice(msg.notice, "", "")
 	var cmds []tea.Cmd
 	if !m.sessionLoadRequestedAt.IsZero() {
 		slog.Debug(

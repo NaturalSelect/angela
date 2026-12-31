@@ -300,35 +300,61 @@ func (m *UI) expireCancel(msg cancelGesture) {
 	}
 }
 
-// cancelAgent handles the cancel key press. The first press sets isCanceling to true
-// and starts a timer. The second press (before the timer expires) actually
-// cancels the agent.
+type cancelAction string
+
+const (
+	cancelStop    cancelAction = "stop"
+	cancelConfirm cancelAction = "confirm"
+	cancelRestore cancelAction = "restore"
+)
+
+func (q *shellQueue) pendingID() string {
+	if q == nil {
+		return ""
+	}
+	return q.pending.ID()
+}
+
+// NOTE: A delayed timer must not extend confirmation to a different turn.
+func (m *UI) cancelArmed() bool {
+	g := m.cancelGesture
+	if !m.isCanceling || g.gen == 0 {
+		return m.isCanceling
+	}
+	id := m.currentSessionID()
+	return g.sessionID == id && g.pendingID == m.bangQueues[id].pendingID() &&
+		g.agentBusy == m.sessionBusyCache.val && time.Now().Before(g.deadline)
+}
+
+// NOTE: Hints and key handling must agree without probing the workspace.
+func (m *UI) cancelAction() cancelAction {
+	if !m.hasSession() || !m.escapeCancels() {
+		return ""
+	}
+	dialogOpen := m.dialog != nil && m.dialog.HasDialogs()
+	if dialogOpen || m.focus == uiFocusEditor && m.activeInline != nil {
+		return ""
+	}
+	if !m.agentReady && m.bangQueues[m.session.ID] == nil {
+		return ""
+	}
+	if m.cancelArmed() {
+		return cancelConfirm
+	}
+	if m.promptQueue > 0 {
+		return cancelRestore
+	}
+	return cancelStop
+}
+
 func (m *UI) cancelAgent() tea.Cmd {
-	if !m.hasSession() {
+	action := m.cancelAction()
+	if action == "" {
 		return nil
 	}
-
-	// Gate on the memoized ready state: esc is a hot key and AgentIsReady
-	// may block.
+	m.isCanceling = false
 	q := m.bangQueues[m.session.ID]
-	if !m.agentReady && q == nil {
-		return nil
-	}
-
-	var pendingID string
-	if q != nil {
-		pendingID = q.pending.ID()
-	}
-	gesture := m.cancelGesture
-	if m.isCanceling && gesture.gen != 0 && (gesture.sessionID != m.session.ID ||
-		gesture.pendingID != pendingID || gesture.agentBusy != m.sessionBusyCache.val ||
-		!time.Now().Before(gesture.deadline)) {
-		m.isCanceling = false
-	}
-	if m.isCanceling {
-		// Second escape press — actually cancel.
-		m.isCanceling = false
-
+	if action == cancelConfirm {
 		if q != nil {
 			q.commands = q.commands[:1]
 			q.cancel()
@@ -344,20 +370,17 @@ func (m *UI) cancelAgent() tea.Cmd {
 		return m.takeQueuedPromptsToEditorCmd(m.session.ID, true)
 	}
 
-	// Queued prompts pending: esc pops them back into the editor instead
-	// of discarding them. Decide from the cached count (event-driven)
-	// instead of a synchronous workspace probe.
-	if m.promptQueue > 0 {
+	if action == cancelRestore {
 		return m.takeQueuedPromptsToEditorCmd(m.session.ID, false)
 	}
 
 	// First escape press - set canceling state and start timer.
 	m.isCanceling = true
-	gesture = cancelGesture{
+	gesture := cancelGesture{
 		sessionID: m.session.ID,
-		pendingID: pendingID,
+		pendingID: q.pendingID(),
 		agentBusy: m.sessionBusyCache.val,
-		gen:       gesture.gen + 1,
+		gen:       m.cancelGesture.gen + 1,
 		deadline:  time.Now().Add(cancelTimerDuration),
 	}
 	m.cancelGesture = gesture
@@ -370,6 +393,11 @@ func (m *UI) cancelAgent() tea.Cmd {
 func (m *UI) takeQueuedPromptsToEditorCmd(sessionID string, cancel bool) tea.Cmd {
 	ws := m.com.Workspace
 	localCopy := m.promptQueueItems
+	pending := "Restoring queued prompts"
+	if cancel {
+		pending = "Cancelling turn"
+	}
+	notice := m.startRemoteNotice(pending)
 	// NOTE: Take only after earlier submissions, before any later ones.
 	slot := m.promptDispatch.Reserve(sessionID)
 	return func() tea.Msg {
@@ -387,6 +415,7 @@ func (m *UI) takeQueuedPromptsToEditorCmd(sessionID string, cancel bool) tea.Cmd
 				ws.AgentClearQueue(sessionID)
 			}
 		}
+		msg.notice = notice
 		msg.prompts = prompts
 		if cancel {
 			ws.AgentCancel(sessionID)
@@ -457,13 +486,14 @@ func (m *UI) restoreQueueOnAgentError(sessionID string) tea.Cmd {
 }
 
 func (m *UI) takeQueuedPromptsCmd(sessionID string) tea.Cmd {
+	notice := m.startRemoteNotice("Checking queued prompts")
 	ws := m.com.Workspace
 	slot := m.promptDispatch.Reserve(sessionID)
 	return func() tea.Msg {
 		slot.Wait(context.Background())
 		defer slot.Release()
 		prompts, err := ws.AgentTakeQueuedPrompts(sessionID)
-		return queuedPromptsTakenMsg{sessionID: sessionID, prompts: prompts, err: err}
+		return queuedPromptsTakenMsg{sessionID: sessionID, prompts: prompts, err: err, notice: notice}
 	}
 }
 
@@ -483,14 +513,25 @@ func (m *UI) applyQueuedPromptsTaken(msg queuedPromptsTakenMsg) tea.Cmd {
 		// NOTE: The queue is still on the backend, so leave the mirror alone.
 		slog.Warn("Failed to take queued prompts after an agent error",
 			"session", msg.sessionID, "error", msg.err)
-		cmds = append(cmds, util.ReportWarn("Could not recover queued prompts; they are still queued."))
+		const warning = "Could not recover queued prompts; they are still queued."
+		cmds = append(cmds, util.ReportWarn(warning), m.finishRemoteNotice(msg.notice, "warning", warning))
 	case msg.sessionID != m.currentSessionID():
 		// NOTE: The prompts already left the backend queue, so hold them
 		// until that session is shown again.
 		m.stashRestoredPrompts(msg.sessionID, msg.prompts)
 	default:
-		if msg.usedLocalCopy && len(msg.prompts) > 0 {
-			cmds = append(cmds, util.ReportWarn("Could not take queued prompts; restored the local copy (attachments may be missing)."))
+		switch {
+		case msg.usedLocalCopy && len(msg.prompts) > 0:
+			const warning = "Could not take queued prompts; restored the local copy (attachments may be missing)."
+			cmds = append(cmds, util.ReportWarn(warning), m.finishRemoteNotice(msg.notice, "warning", warning))
+		case msg.usedLocalCopy:
+			cmds = append(cmds, m.finishRemoteNotice(msg.notice, "warning", "Could not recover queued prompts. Check the host."))
+		case len(msg.prompts) > 0:
+			cmds = append(cmds, m.finishRemoteNotice(msg.notice, "info", "Queued prompts restored to the editor."))
+		case msg.cancelled:
+			cmds = append(cmds, m.finishRemoteNotice(msg.notice, "info", "Cancellation requested."))
+		default:
+			m.finishRemoteNotice(msg.notice, "", "")
 		}
 		cmds = append(cmds, m.restoreQueuedPrompts(msg.prompts))
 	}

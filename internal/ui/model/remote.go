@@ -23,18 +23,22 @@ import (
 const remoteDraftLimit = 64 << 10
 
 type remoteState struct {
-	generation  uint64
-	seq         uint64
-	paused      bool
-	applying    *remote.Controls
-	screen      remote.Screen
-	activity    string
-	modelNotice string
-	editor      remote.Editor
-	panel       remote.Panel
-	viewport    remote.Viewport
-	chat        remoteChatCache
-	history     remoteHistory
+	generation   uint64
+	seq          uint64
+	paused       bool
+	applying     *remote.Controls
+	screen       remote.Screen
+	activity     string
+	sessionTitle string
+	turn         remote.TurnStatus
+	details      remote.SessionDetails
+	modelNotice  string
+	feedback     remoteFeedback
+	editor       remote.Editor
+	panel        remote.Panel
+	viewport     remote.Viewport
+	chat         remoteChatCache
+	history      remoteHistory
 }
 
 func (m *UI) applyRemoteChange(change dialog.RemoteChanged) tea.Cmd {
@@ -149,11 +153,29 @@ func (m *UI) projectRemote(full bool, panel remote.Panel, draft string) remote.C
 	screen := m.remoteScreen()
 	delta.History = m.projectRemoteHistory(&screen)
 	switchSession := screen.SessionID != r.screen.SessionID
+	m.projectRemoteNotice(&delta, full, switchSession)
 	if switchSession {
 		r.modelNotice = ""
 	}
 	screen.ModelNotice = r.modelNotice
-	delta.Activity = m.remoteActivity(full || switchSession)
+	force := full || switchSession
+	delta.Activity = m.remoteActivity(force)
+	delta.Turn = m.remoteTurn(m.remoteTurnMetrics(), force)
+	var title string
+	if m.state == uiChat && m.hasSession() {
+		title = chat.RemoteActivityText(m.session.DisplayTitle(m.translation.Enabled))
+	}
+	if force || r.sessionTitle != title {
+		r.sessionTitle = title
+		delta.SessionTitle = &title
+	}
+	if force || m.detailsOpen || r.details.Open {
+		details := m.remoteSessionDetails()
+		if force || !reflect.DeepEqual(r.details, details) {
+			r.details = details
+			delta.Details = &details
+		}
+	}
 	if full || r.screen != screen {
 		r.screen = screen
 		delta.Screen = &screen
@@ -172,15 +194,15 @@ func (m *UI) projectRemote(full bool, panel remote.Panel, draft string) remote.C
 		r.panel = panel
 		delta.Panel = &panel
 	}
-	delta.Viewport = m.remoteViewport(full || switchSession)
+	delta.Viewport = m.remoteViewport(force)
 	return delta
 }
 
 // NOTE: Changing the screen on each tick would invalidate pending input.
 func (m *UI) remoteActivity(full bool) *string {
 	var activity string
-	if m.state == uiChat && m.isSessionWorking() {
-		activity = chat.RemoteActivityText(m.currentActivity())
+	if m.state == uiChat && m.hasSession() && m.isSessionWorking() {
+		activity = chat.RemoteActivityText(m.activityLabel(false))
 	}
 	if !full && activity == m.control.activity {
 		return nil
@@ -220,7 +242,8 @@ func (m *UI) publishRemoteEvent(msg tea.Msg) {
 			return
 		}
 		e.Payload.Activity = m.remoteActivity(false)
-		if e.Payload.Activity == nil {
+		e.Payload.Turn = m.remoteTurnTick()
+		if e.Payload.Activity == nil && e.Payload.Turn == nil {
 			return
 		}
 		e.Kind = "result"

@@ -48,6 +48,7 @@ type Arguments struct {
 	description         string
 	preferredInputWidth int
 	resultAction        Action
+	missingRequired     bool
 
 	help   help.Model
 	keyMap struct {
@@ -159,6 +160,7 @@ func (a *Arguments) SetValue(argID, value string) {
 		}
 		a.inputs[i].SetValue(value)
 		a.inputs[i].CursorEnd()
+		a.missingRequired = false
 		return
 	}
 }
@@ -252,16 +254,12 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 			// If we're on the last input or there's only one input, submit.
 			if a.focused == len(a.inputs)-1 || len(a.inputs) == 1 {
 				args := make(map[string]string)
-				var warning tea.Cmd
 				for i, arg := range a.arguments {
 					args[arg.ID] = a.inputs[i].Value()
-					if arg.Required && strings.TrimSpace(a.inputs[i].Value()) == "" {
-						warning = util.ReportWarn("Required argument '" + arg.Title + "' is missing.")
-						break
+					if arg.Required && strings.TrimSpace(args[arg.ID]) == "" {
+						a.missingRequired = true
+						return ActionCmd{Cmd: util.ReportWarn("Required argument '" + arg.Title + "' is missing.")}
 					}
-				}
-				if warning != nil {
-					return ActionCmd{Cmd: warning}
 				}
 
 				switch action := a.resultAction.(type) {
@@ -332,9 +330,7 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, a.keyMap.Previous):
 			a.focusInput(a.focused - 1)
 		default:
-			var cmd tea.Cmd
-			a.inputs[a.focused], cmd = a.inputs[a.focused].Update(msg)
-			return ActionCmd{Cmd: cmd}
+			return a.updateInput(msg)
 		}
 	case common.CoalescedWheelMsg:
 		a.viewport, _ = a.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
@@ -343,11 +339,23 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 			a.focusInput(a.findVisibleFieldByOffset(msg.DeltaY > 0))
 		}
 	case tea.PasteMsg:
-		var cmd tea.Cmd
-		a.inputs[a.focused], cmd = a.inputs[a.focused].Update(msg)
-		return ActionCmd{Cmd: cmd}
+		return a.updateInput(msg)
 	}
 	return nil
+}
+
+func (a *Arguments) updateInput(msg tea.Msg) Action {
+	input := &a.inputs[a.focused]
+	var before string
+	if a.missingRequired {
+		before = input.Value()
+	}
+	var cmd tea.Cmd
+	*input, cmd = input.Update(msg)
+	if a.missingRequired && input.Value() != before {
+		a.missingRequired = false
+	}
+	return ActionCmd{Cmd: cmd}
 }
 
 // windowInput returns a copy of input i holding only the part of its value

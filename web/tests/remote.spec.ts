@@ -169,6 +169,64 @@ function historySnapshot(items: Item[]) {
   })
 }
 
+test('session status deltas replace independent sections without disturbing history or input', () => {
+  const first = historySnapshot([{ id: 'latest', role: 'assistant', text: 'Working' }])
+  const details = { open: true, project: 'Initial', files_total: 8 }
+  const notice = { text: 'Generating title', pending: true }
+  const active = project(first, {
+    seq: 2, kind: 'result',
+    payload: { session_title: 'Original', turn: { usage: '12%', escape: 'stop' }, details, notice },
+  })
+  const tick = project(active, { seq: 3, kind: 'result', payload: { turn: { elapsed: '2s' } } })
+  expect(tick.view!.turn).toEqual({ elapsed: '2s' })
+  expect(tick.view!.details).toBe(details)
+  expect(tick.view!.notice).toBe(notice)
+  expect(tick.view!.session_title).toBe('Original')
+  const renamed = project(tick, { seq: 4, kind: 'session', payload: { session_title: 'Updated' } })
+  expect(renamed.view!.session_title).toBe('Updated')
+  expect(renamed.view!.turn).toBe(tick.view!.turn)
+  const done = project(renamed, { seq: 5, kind: 'result', payload: { notice: { text: 'Done' } } })
+  expect(done.view!.notice).toEqual({ text: 'Done' })
+  const closed = project(done, { seq: 6, kind: 'result', payload: { details: { open: false } } })
+  expect(closed.view!.details).toEqual({ open: false })
+  const clear = project(closed, { seq: 7, kind: 'result', payload: { session_title: '', turn: {}, notice: {} } })
+  expect(clear.view!.session_title).toBe('')
+  expect(clear.view!.details).toBe(closed.view!.details)
+  expect(clear.view!.turn).toEqual({})
+  expect(clear.view!.notice).toEqual({})
+  for (const key of ['screen', 'editor', 'panel', 'history', 'viewport'] as const) {
+    expect(clear.view![key]).toBe(first.view![key])
+  }
+  expect(project(clear, { seq: 8, kind: 'result', payload: {} }).view).toBe(clear.view)
+})
+
+test('legacy snapshots, resume and session switches never inherit session status', () => {
+  const legacy = { ...snapshot, screen: { ...screen, session_id: 'first' } }
+  const active = project(undefined, {
+    seq: 1, kind: 'snapshot',
+    payload: {
+      ...legacy, session_title: 'Private', turn: { escape: 'confirm' },
+      details: { open: true }, notice: { text: 'Private' },
+    },
+  })
+  const paused = project(active, { seq: 2, kind: 'pause', payload: { paused: true } })
+  expect(paused.view).toBeNull()
+  const switched = project(active, {
+    seq: 2, kind: 'session', payload: { screen: { ...screen, session_id: 'second' }, viewport: snapshot.viewport },
+  })
+  for (const state of [
+    switched,
+    project(active, { seq: 2, kind: 'snapshot', payload: legacy }),
+    project(paused, { seq: 3, kind: 'snapshot', payload: legacy }),
+    project(undefined, { seq: 1, kind: 'snapshot', payload: legacy }),
+  ]) {
+    expect(state.view!.session_title).toBeUndefined()
+    expect(state.view!.turn).toBeUndefined()
+    expect(state.view!.details).toBeUndefined()
+    expect(state.view!.notice).toBeUndefined()
+  }
+})
+
 function loading(state: Projection): Projection {
   const view = state.view!
   return { ...state, view: { ...view, history: { ...view.history!, status: 'loading' } } }
@@ -340,6 +398,7 @@ test('local preview exercises commands and sessions without pairing or retaining
   const field = page.getByLabel('Terminal input')
   await preview.click()
   await expect(page.getByText('Local preview', { exact: true })).toBeVisible()
+  await expect(button('/sessions')).toContainText('Check the mobile command menu')
   await button('2 tools').click()
   await expect(page.locator('.tool')).toHaveCount(2)
   await field.pressSequentially('/new')
@@ -1044,6 +1103,264 @@ function commitComposition(el: HTMLTextAreaElement, data: string) {
 
 test.describe('mobile keyboard', () => {
   test.use({ isMobile: true, hasTouch: true, viewport: { width: 360, height: 720 } })
+
+  test('the session title and host escape actions stay visible while reading old history', async ({ page, context }) => {
+    await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+    await openClient(page)
+    const { next, publish, stop } = startHost()
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const link = button('/sessions')
+    const status = page.getByRole('group', { name: 'Turn status' })
+    const active = { ...screen, page: 'chat', session_id: 'current', busy: true, history_cursor: 'history' }
+    const items = Array.from({ length: 24 }, (_, i) => ({ id: String(i), role: 'user', text: `Prompt ${i}` }))
+    try {
+      const qr = Buffer.from(await next(), 'base64')
+      await pair(page, qr, next)
+      publish('snapshot', { ...snapshot, screen: active })
+      expect(await next()).toEqual({ kind: 'history', payload: { history_cursor: 'history' } })
+      publish('history', { history: { mode: 'tail', cursor: 'history', ids: items.map((i) => i.id), items } })
+      await expect(link).toContainText('Prompt 0')
+      await expect(status).toHaveCount(0)
+      await button('Actions').tap()
+      await expect(button('Session details Ctrl D')).toHaveCount(0)
+      await button('Close actions').tap()
+      const first = page.locator('.log').getByText('Prompt 0', { exact: true })
+      await page.locator('.log').evaluate((el) => { el.scrollTop = 0 })
+      await expect(button('Follow latest')).toBeVisible()
+      const title = 'Session title ' + 'long'.repeat(40)
+      publish('result', { session_title: title })
+      await expect(link).toHaveAccessibleDescription(title)
+      await expect(link).toContainText(title)
+      publish('result', {
+        turn: { usage: '38%', cost: '$0.21', elapsed: '1m 02s', queued: 2, todos_done: 1, todos_total: 3, escape: 'stop' },
+      })
+      await expect(status).toContainText('38% · $0.21 · 1m 02s · 2 queued · 1/3 todos')
+      await expect(button('Stop')).toBeInViewport({ ratio: 1 })
+      await button('Stop').tap()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'esc' } })
+      await expect(button('Stop')).toBeVisible()
+      publish('key', { turn: { elapsed: '1m 03s', escape: 'confirm' } })
+      await expect(status).not.toContainText('$0.21')
+      await expect(button('Press again to cancel')).toBeInViewport({ ratio: 1 })
+      publish('result', { notice: { level: 'info', text: 'Saving', pending: true } })
+      await expect(page.getByRole('status').filter({ hasText: 'Saving' })).toBeVisible()
+      await expect(page.getByRole('img', { name: 'Pending' })).toBeVisible()
+      await button('Press again to cancel').tap()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'esc' } })
+      publish('key', { screen: { ...active, busy: false }, turn: { escape: 'restore', queued: 2 } })
+      const restore = button('Restore queued prompts to editor')
+      await expect(restore).toBeInViewport({ ratio: 1 })
+      await expect(first).toBeInViewport()
+      for (const selector of ['.stage', '.session-link', '.composer']) {
+        expect(await page.locator(selector).evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+      }
+      await restore.tap()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'esc' } })
+      await link.tap()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 's', ctrl: true } })
+      publish('key', { turn: {}, notice: {}, session_title: '' })
+      await expect(link).toContainText('Prompt 0')
+      await expect(status).toHaveCount(0)
+      await expect(page.getByText('Saving')).toHaveCount(0)
+      publish('result', { session_title: 'Private', notice: { text: 'Saved' }, turn: { escape: 'stop' } })
+      await expect(link).toContainText('Private')
+      await button('Disconnect').tap()
+      await pair(page, qr, next)
+      publish('snapshot', snapshot)
+      await expect(link).toContainText('Sessions')
+      await expect(page.getByText('Saved')).toHaveCount(0)
+      await expect(status).toHaveCount(0)
+    } finally {
+      stop()
+    }
+  })
+
+  test('session details follow Ctrl D without replacing the chat, editor or real dialogs', async ({ page, context }) => {
+    await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+    await openClient(page)
+    const { next, publish, stop } = startHost()
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const details = page.getByRole('complementary', { name: 'Session details' })
+    const field = page.getByLabel('Terminal input')
+    const toggle = { kind: 'key', payload: { key: 'd', ctrl: true } }
+    const active = {
+      ...screen, page: 'chat', session_id: 'current', agent_name: 'Coder', model_name: 'Sol',
+      model_provider: 'Local', model_variant: 'fast', model_notice: 'Model changed',
+    }
+    try {
+      await pair(page, Buffer.from(await next(), 'base64'), next)
+      publish('snapshot', { ...snapshot, details: { open: false } })
+      await button('Actions').tap()
+      await expect(button('Session details Ctrl D')).toHaveCount(0)
+      await button('Close actions').tap()
+      publish('session', {
+        ...snapshot, screen: active, details: { open: false }, session_title: 'Draft review',
+        editor: { ...snapshot.editor, draft: 'Retained draft', column: 14 },
+      })
+      await expect(page.locator('.draft')).toHaveText('Retained draft')
+      const log = await page.locator('.log').elementHandle()
+      const input = await field.elementHandle()
+      await button('Actions').tap()
+      await button('Session details Ctrl D').tap()
+      expect(await next()).toEqual(toggle)
+      await expect(details).toHaveCount(0)
+      publish('key', {
+        details: {
+          open: true, project: '/workspace/' + 'repo'.repeat(50), version: 'v1.5',
+          todos: [{ text: 'Inspect files', status: 'completed' }], todos_total: 6,
+          files: [{ path: 'main.go', added: 12, removed: 4 }], files_total: 7,
+          lsp: [{ name: 'gopls', state: 'ready', errors: 3, warnings: 2 }], lsp_total: 2,
+          mcp: [{ name: 'Tools', state: 'running', tools: 4, prompts: 5, resources: 6 }], mcp_total: 3,
+          skills: [{ name: 'setup', state: 'loaded' }], skills_total: 9,
+        },
+      })
+      await expect(details).toBeVisible()
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+      for (const text of [
+        '/workspace/', 'v1.5', 'Model: Sol · Local · fast', 'Todos (6)', 'Inspect files', 'completed',
+        'Files (7)', 'main.go', '+12 -4', 'LSP (2)', 'gopls · ready', 'Errors: 3 · Warnings: 2',
+        'MCP (3)', 'Tools · running', 'Tools: 4 · Prompts: 5 · Resources: 6', 'Skills (9)', 'setup', 'loaded',
+      ]) await expect(details).toContainText(text)
+      expect(await details.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+      expect(await details.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await details.getByText('Showing 1 of 9').scrollIntoViewIfNeeded()
+      await expect(button('Close session details')).toBeInViewport()
+      await expect(button('Send')).toBeInViewport({ ratio: 1 })
+      await field.press('Escape')
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'esc' } })
+      expect(await next()).toEqual({ kind: 'key_release', payload: { key: 'esc' } })
+      await expect(details).toBeVisible()
+      for (const size of [{ width: 720, height: 360 }, { width: 1280, height: 800 }]) {
+        await page.setViewportSize(size)
+        await expect(button('/sessions')).toBeInViewport()
+        await expect(button('Send')).toBeInViewport({ ratio: 1 })
+        const chat = (await page.locator('.log').boundingBox())!
+        expect((await details.boundingBox())!.x).toBeGreaterThanOrEqual(chat.x + chat.width)
+      }
+      publish('key', {
+        screen: { ...active, focus: 'dialog' },
+        panel: {
+          id: 'models', title: 'Switch model', request_id: 'catalog', selected: 0,
+          options: [{ id: 'sol', label: 'Sol' }],
+        },
+        notice: { level: 'error', text: 'Could not generate title' },
+      })
+      const dialog = page.getByRole('dialog', { name: 'Switch model' })
+      await expect(dialog.getByRole('alert')).toHaveText('Could not generate title')
+      await expect(dialog.getByRole('status')).toHaveText('Model changed')
+      await expect(details).not.toBeVisible()
+      await expect(button('Actions')).toBeDisabled()
+      publish('result', { notice: { level: 'success', text: 'Title generated' } })
+      await expect(dialog.getByRole('status').filter({ hasText: 'Title generated' })).toBeVisible()
+      await button('Close panel').tap()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'esc' } })
+      publish('key', { screen: active, panel: snapshot.panel })
+      await expect(details).toBeVisible()
+      await button('Close session details').tap()
+      expect(await next()).toEqual(toggle)
+      await expect(details).toBeVisible()
+      publish('key', { details: { open: false } })
+      await expect(details).not.toBeVisible()
+      await expect(page.locator('.draft')).toHaveText('Retained draft')
+      expect(await input!.evaluate((el) => el.isConnected)).toBe(true)
+      expect(await log!.evaluate((el) => el.isConnected)).toBe(true)
+      await field.press('Control+d')
+      expect(await next()).toEqual(toggle)
+      expect(await next()).toMatchObject({ kind: 'key_release', payload: { key: 'd' } })
+    } finally {
+      stop()
+    }
+  })
+
+  test('unavailable commands stay navigable and argument forms submit only the active request', async ({ page, context }) => {
+    await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+    await openClient(page)
+    const { next, publish, stop } = startHost()
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const enter = button('Enter')
+    const field = page.getByLabel('Terminal input')
+    const dialog = page.getByRole('dialog')
+    const commands = {
+      id: 'commands', title: 'Commands', request_id: 'commands', selected: 0,
+      options: [
+        { id: 'one', label: 'First command' },
+        { id: 'two', label: 'Other command', unavailable_reason: 'Only available on the host' },
+        { id: 'three', label: 'Ask Side Question' },
+      ],
+    }
+    const question = {
+      id: 'arguments', title: 'Ask Side Question', request_id: 'ask:1', selected: -1,
+      text: 'Ask without interrupting the current turn.', input: '', cursor: 0,
+      fields: [{ label: 'Question', focused: true, value: '', cursor: 0 }],
+    }
+    try {
+      await pair(page, Buffer.from(await next(), 'base64'), next)
+      publish('snapshot', { ...snapshot, screen: { ...screen, focus: 'dialog' }, panel: commands })
+      const row = page.getByRole('button', { name: /Other command Only available on the host/ })
+      await row.tap()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'down' } })
+      await expect(enter).toBeDisabled()
+      await field.press('Enter')
+      publish('key', { panel: { ...commands, selected: 1 } })
+      await expect(row).toHaveAttribute('aria-current', 'true')
+      await expect(enter).toBeDisabled()
+      for (const key of ['Enter', 'NumpadEnter', 'Control+y']) await field.press(key)
+      await field.evaluate((el) => {
+        el.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertLineBreak', bubbles: true }))
+      })
+      await field.press('ArrowDown')
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'down' } })
+      expect(await next()).toEqual({ kind: 'key_release', payload: { key: 'down' } })
+      publish('key', { panel: { ...commands, selected: 2 } })
+      await enter.tap()
+      expect(await next()).toEqual({
+        kind: 'key', payload: { key: 'enter', request_id: 'commands', option_id: 'three' },
+      })
+      publish('key', { panel: question })
+      await expect(dialog).toHaveAccessibleName(question.title)
+      await expect(dialog).toContainText(question.text)
+      await expect(field).toHaveAccessibleName(/Question/)
+      await expect(dialog.getByText('Question', { exact: true })).toHaveCount(1)
+      await expect(dialog).not.toContainText(/filter|No matches/i)
+      await field.press('Enter')
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter', request_id: 'ask:1' } })
+      expect(await next()).toEqual({ kind: 'key_release', payload: { key: 'enter' } })
+      publish('key', { panel: { ...question, text: 'Question is required.' } })
+      await expect(dialog).toContainText('Question is required.')
+      await field.tap()
+      const ime = await context.newCDPSession(page)
+      await ime.send('Input.imeSetComposition', { text: 'なぜ', selectionStart: 2, selectionEnd: 2 })
+      await expect(page.locator('.composing')).toHaveText('なぜ')
+      publish('result', { notice: { level: 'warning', text: 'Still working' } })
+      await expect(dialog.getByRole('alert')).toHaveText('Still working')
+      await enter.tap()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'extended', text: 'なぜ' } })
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter', request_id: 'ask:1' } })
+      const prompt = {
+        ...question, title: 'Generate Session Title', text: 'Optional guidance for the title.', request_id: 'generate:2',
+        fields: [{ label: 'Prompt', focused: true, value: '', cursor: 0 }],
+      }
+      const input = '𐐀 Review'
+      publish('key', {
+        panel: { ...prompt, input, cursor: 1, fields: [{ ...prompt.fields[0], value: input, cursor: 1 }] }, notice: {},
+      })
+      await expect(dialog).toHaveAccessibleName(prompt.title)
+      await expect(dialog.getByText('Prompt', { exact: true })).toHaveCount(1)
+      await expect(dialog).not.toContainText(/filter|No matches/i)
+      await expect(page.locator('.draft')).toHaveText(input)
+      expect(await page.locator('.draft').evaluate((el) => el.firstChild?.textContent)).toBe('𐐀')
+      expect((await dialog.textContent())!.split(input)).toHaveLength(2)
+      publish('key', { panel: prompt })
+      await expect(page.locator('.draft')).toHaveText('')
+      await expect(enter).toBeEnabled()
+      await enter.tap()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter', request_id: 'generate:2' } })
+      await button('Close panel').tap()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'esc' } })
+    } finally {
+      stop()
+    }
+  })
 
   test('typing stays visible until the terminal confirms or corrects it', async ({ page, context }) => {
     await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })

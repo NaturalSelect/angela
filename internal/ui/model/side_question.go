@@ -15,6 +15,7 @@ import (
 // sideQuestionAnsweredMsg carries the result of a /btw side question,
 // fetched off the Update goroutine.
 type sideQuestionAnsweredMsg struct {
+	notice    *remoteOperation
 	pendingID string
 	sessionID string
 	exchange  message.SideExchange
@@ -42,11 +43,12 @@ func (m *UI) askSideQuestion(sessionID, question string) tea.Cmd {
 		cmds = append(cmds, cmd)
 	}
 
+	notice := m.startRemoteNotice("Asking side question")
 	pendingID := pendingItem.ID()
 	promptContext := m.promptContext()
 	cmds = append(cmds, func() tea.Msg {
 		exchange, err := m.com.Workspace.AgentAskSideQuestion(context.Background(), sessionID, question, promptContext)
-		return sideQuestionAnsweredMsg{pendingID: pendingID, sessionID: sessionID, exchange: exchange, err: err}
+		return sideQuestionAnsweredMsg{notice: notice, pendingID: pendingID, sessionID: sessionID, exchange: exchange, err: err}
 	})
 
 	return tea.Batch(cmds...)
@@ -84,18 +86,17 @@ func (m *UI) handleSideQuestionAnswered(msg sideQuestionAnsweredMsg) []tea.Cmd {
 			completed = true
 		}
 	}
-	if !completed {
-		if msg.err != nil {
-			cmds = append(cmds, util.ReportError(msg.err))
-			return cmds
-		}
-		if m.hasSession() && m.session.ID == msg.sessionID {
-			item := chat.NewPendingSideQuestionItem(m.com.Styles, msg.exchange.Question.Working)
-			item.Complete(msg.exchange)
-			m.chat.AppendMessages(item)
-			if cmd := m.chat.ScrollToBottomAndAnimate(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
+	if !completed && msg.err != nil {
+		expire := m.finishRemoteNotice(msg.notice, "error", "Could not answer the side question. Check the host.")
+		return []tea.Cmd{tea.Batch(util.ReportError(msg.err), expire)}
+	}
+	m.finishRemoteNotice(msg.notice, "", "")
+	if !completed && m.hasSession() && m.session.ID == msg.sessionID {
+		item := chat.NewPendingSideQuestionItem(m.com.Styles, msg.exchange.Question.Working)
+		item.Complete(msg.exchange)
+		m.chat.AppendMessages(item)
+		if cmd := m.chat.ScrollToBottomAndAnimate(); cmd != nil {
+			cmds = append(cmds, cmd)
 		}
 	}
 	return cmds

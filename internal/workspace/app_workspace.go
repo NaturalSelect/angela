@@ -821,12 +821,23 @@ func (w *AppWorkspace) IsInSandbox() bool {
 	return w.app.Sandbox.IsInSandbox()
 }
 
+func (w *AppWorkspace) CanEnterSandbox() bool {
+	return !w.IsInSandbox() && w.app.Sandbox.IsSupportMidProcess()
+}
+
 // NOTE: Container servers the new sandbox would cut off from the engine socket
 // are stopped first, so they can still remove their containers. They stay in
 // the error state until the sandbox grants the socket.
 func (w *AppWorkspace) EnterSandbox(ctx context.Context, cfg sandbox.Config) error {
+	if w.IsInSandbox() {
+		return nil
+	}
+	if !w.app.Sandbox.IsSupportMidProcess() {
+		return sandbox.ErrNotSupported
+	}
+
 	enter := func() error { return w.app.Sandbox.EnterSandbox(cfg) }
-	if w.store == nil || w.app.Sandbox.IsInSandbox() {
+	if w.store == nil {
 		return enter()
 	}
 	return sandboxEntry{

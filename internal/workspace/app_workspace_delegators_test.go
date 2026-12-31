@@ -23,13 +23,16 @@ import (
 // process-wide, which would restrict this entire test binary rather
 // than just the fixture under test.
 type fakeSandbox struct {
-	inSandbox bool
-	enterErr  error
-	entered   bool
-	enterCfg  sandbox.Config
+	inSandbox   bool
+	startupOnly bool
+	enterErr    error
+	entered     bool
+	enterCfg    sandbox.Config
 }
 
 func (f *fakeSandbox) IsInSandbox() bool { return f.inSandbox }
+
+func (f *fakeSandbox) IsSupportMidProcess() bool { return !f.startupOnly }
 
 func (f *fakeSandbox) EnterSandbox(cfg sandbox.Config) error {
 	f.entered = true
@@ -393,6 +396,18 @@ func TestAppWorkspace_IsInSandbox(t *testing.T) {
 	fx.app.Sandbox = &fakeSandbox{inSandbox: true}
 
 	require.True(t, fx.ws.IsInSandbox())
+	require.False(t, fx.ws.CanEnterSandbox())
+}
+
+func TestAppWorkspace_EnterSandbox_StartupOnly(t *testing.T) {
+	t.Parallel()
+	fx := newAWFixture(t)
+	fake := &fakeSandbox{startupOnly: true}
+	fx.app.Sandbox = fake
+
+	require.False(t, fx.ws.CanEnterSandbox())
+	require.ErrorIs(t, fx.ws.EnterSandbox(t.Context(), sandbox.Config{}), sandbox.ErrNotSupported)
+	require.False(t, fake.entered)
 }
 
 func TestAppWorkspace_EnterSandbox(t *testing.T) {
@@ -402,6 +417,7 @@ func TestAppWorkspace_EnterSandbox(t *testing.T) {
 	fx.app.Sandbox = fake
 	cfg := sandbox.Config{ReadWrite: []string{"/tmp"}}
 
+	require.True(t, fx.ws.CanEnterSandbox())
 	require.NoError(t, fx.ws.EnterSandbox(t.Context(), cfg))
 	require.True(t, fake.entered)
 	require.Equal(t, cfg, fake.enterCfg)

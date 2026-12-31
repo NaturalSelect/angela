@@ -96,11 +96,13 @@ type Sandbox interface {
 	// or by an earlier call to EnterSandbox.
 	IsInSandbox() bool
 
-	// EnterSandbox restricts the process according to cfg, in place:
-	// unlike a re-exec-based sandbox, it returns normally on success
-	// and can be called at any point in the process's life, not just
-	// at startup. Filesystem restrictions cover every goroutine in
-	// this process and are inherited by every child process spawned
+	// NOTE: Only backends that can confine the running process without a
+	// relaunch can be entered after startup.
+	IsSupportMidProcess() bool
+
+	// NOTE: EnterSandbox applies cfg at startup or, if IsSupportMidProcess
+	// returns true, during a session. Filesystem restrictions cover every
+	// goroutine and are inherited by every child process spawned
 	// afterwards. Network restriction is narrower and never applies
 	// to this process itself, which may still need outbound access
 	// (e.g. for its own provider calls): it only marks commands the
@@ -145,6 +147,8 @@ type NoneSandbox struct{}
 // IsInSandbox always reports false: this platform has no mechanism
 // to confine the process.
 func (NoneSandbox) IsInSandbox() bool { return false }
+
+func (NoneSandbox) IsSupportMidProcess() bool { return false }
 
 // EnterSandbox always fails with ErrNotSupported: this platform has
 // no mechanism to confine the process.

@@ -29,6 +29,8 @@ func (SeatbeltSandbox) IsInSandbox() bool {
 	return entered.Load()
 }
 
+func (SeatbeltSandbox) IsSupportMidProcess() bool { return true }
+
 // EnterSandbox applies cfg to the current process via
 // applySeatbeltProfile. A second call, on either backend, is a no-op;
 // see sandbox.go's entered doc.

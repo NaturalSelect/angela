@@ -351,6 +351,7 @@ type Workspace interface {
 
 	// Sandbox operations
 	IsInSandbox() bool
+	CanEnterSandbox() bool
 	EnterSandbox(ctx context.Context, cfg sandbox.Config) error
 	// SandboxContainerGrants returns the Docker/Podman daemon sockets the
 	// sandbox could open up. Sockets are only granted when

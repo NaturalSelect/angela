@@ -48,7 +48,7 @@ func remoteUI(t *testing.T) (*UI, *MockWorkspace) {
 	ws := NewMockWorkspace(gomock.NewController(t))
 	ws.EXPECT().WorkingDir().Return("/work").AnyTimes()
 	ws.EXPECT().Config().Return(&config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}).AnyTimes()
-	ws.EXPECT().IsInSandbox().Return(false).AnyTimes()
+	ws.EXPECT().CanEnterSandbox().Return(true).AnyTimes()
 	ws.EXPECT().PermissionYoloSkipMerge().Return(true).AnyTimes()
 	ws.EXPECT().DataMaskingPolicy().Return(config.DataMaskingPolicy{}).AnyTimes()
 	m := newBusyUIWithWorkspace(ws)

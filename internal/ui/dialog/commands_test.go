@@ -372,6 +372,17 @@ func TestDefaultCommands_DockerMCPGating(t *testing.T) {
 	})
 }
 
+func TestDefaultCommands_SandboxGating(t *testing.T) {
+	t.Parallel()
+
+	c := newCommandsForDefaults(t, nil, false, nil, nil)
+	c.sandboxState = &configWorkspace{canEnterSandbox: false}
+	require.NotContains(t, commandIDs(c.defaultCommands()), SandboxID)
+
+	c.sandboxState = &configWorkspace{canEnterSandbox: true}
+	require.Contains(t, commandIDs(c.defaultCommands()), SandboxID)
+}
+
 // TestDefaultCommands_YoloSkipMergeGating verifies the enable/disable
 // yolo-skip-merge commands are mutually exclusive and named for the
 // action they perform, the opposite of the current setting.

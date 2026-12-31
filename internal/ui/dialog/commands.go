@@ -37,7 +37,7 @@ const (
 
 // SandboxPermissionState reports which sandbox and permission commands apply.
 type SandboxPermissionState interface {
-	IsInSandbox() bool
+	CanEnterSandbox() bool
 	PermissionYoloSkipMerge() bool
 }
 
@@ -704,9 +704,7 @@ func (c *Commands) defaultCommands() []*CommandItem {
 		commands = append(commands, NewCommandItem(c.com.Styles, "reset_agent_models", "Reset Agent Models", "", ActionClearAgentModels{}))
 	}
 
-	// Sandbox restriction is irreversible for the life of the process, so
-	// once it is active there is nothing left for the command to do.
-	if !c.sandboxState.IsInSandbox() {
+	if c.sandboxState.CanEnterSandbox() {
 		commands = append(commands, NewCommandItem(c.com.Styles, "sandbox", "Enter Sandbox", "", ActionOpenDialog{DialogID: SandboxID}))
 	}
 

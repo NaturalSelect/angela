@@ -44,7 +44,7 @@ func (d idOnlyDialog) HandleMsg(msg tea.Msg) dialog.Action { return msg }
 func newDialogUI(t *testing.T, ws *MockWorkspace) *UI {
 	t.Helper()
 
-	ws.EXPECT().IsInSandbox().Return(false).AnyTimes()
+	ws.EXPECT().CanEnterSandbox().Return(true).AnyTimes()
 	ws.EXPECT().PermissionYoloSkipMerge().Return(true).AnyTimes()
 	ws.EXPECT().DataMaskingPolicy().Return(config.DataMaskingPolicy{}).AnyTimes()
 
@@ -128,10 +128,23 @@ func TestOpenDialog_RoutesEveryKnownID(t *testing.T) {
 	}
 }
 
+func TestOpenSandboxDialog_Unavailable(t *testing.T) {
+	t.Parallel()
+
+	ws := NewMockWorkspace(gomock.NewController(t))
+	ws.EXPECT().CanEnterSandbox().Return(false)
+	m := newTestUI()
+	m.com.Workspace = ws
+	m.dialog = dialog.NewOverlay()
+
+	require.Nil(t, m.openDialog(dialog.SandboxID))
+	require.False(t, m.dialog.HasDialogs())
+}
+
 func TestOpenSandboxDialog_BringsExistingToFront(t *testing.T) {
 	t.Parallel()
 
-	m := newTestUI()
+	m := newDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
 	m.dialog = dialog.NewOverlay(idOnlyDialog{id: dialog.SandboxID}, idOnlyDialog{id: dialog.QuitID})
 
 	cmd := m.openSandboxDialog()
@@ -396,7 +409,7 @@ func TestOpenCommandsDialog_OpensWithoutSession(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
 	ws.EXPECT().Config().Return(&config.Config{}).AnyTimes()
-	ws.EXPECT().IsInSandbox().Return(false).AnyTimes()
+	ws.EXPECT().CanEnterSandbox().Return(true).AnyTimes()
 	ws.EXPECT().PermissionYoloSkipMerge().Return(true).AnyTimes()
 	ws.EXPECT().DataMaskingPolicy().Return(config.DataMaskingPolicy{}).AnyTimes()
 

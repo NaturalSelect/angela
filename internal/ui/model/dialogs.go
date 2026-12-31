@@ -114,6 +114,9 @@ func (m *UI) openQuitDialog() tea.Cmd {
 
 // openSandboxDialog opens the sandbox configuration dialog.
 func (m *UI) openSandboxDialog() tea.Cmd {
+	if !m.com.Workspace.CanEnterSandbox() {
+		return nil
+	}
 	if m.dialog.ContainsDialog(dialog.SandboxID) {
 		// Bring to front
 		m.dialog.BringToFront(dialog.SandboxID)

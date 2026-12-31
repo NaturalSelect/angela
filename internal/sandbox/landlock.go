@@ -17,6 +17,8 @@ func (LandlockSandbox) IsInSandbox() bool {
 	return entered.Load()
 }
 
+func (LandlockSandbox) IsSupportMidProcess() bool { return true }
+
 // EnterSandbox applies cfg using Landlock's best-effort mode: it
 // enforces as much as the running kernel supports and never fails
 // just because a stronger ABI version isn't available. Landlock has

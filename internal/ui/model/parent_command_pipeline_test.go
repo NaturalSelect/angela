@@ -23,7 +23,7 @@ func newParentPaletteUI(t *testing.T, ws *MockWorkspace) *UI {
 
 	ws.EXPECT().Config().Return(&config.Config{}).AnyTimes()
 	ws.EXPECT().WorkingDir().Return("").AnyTimes()
-	ws.EXPECT().IsInSandbox().Return(false).AnyTimes()
+	ws.EXPECT().CanEnterSandbox().Return(true).AnyTimes()
 	ws.EXPECT().PermissionYoloSkipMerge().Return(true).AnyTimes()
 
 	m := newBusyUIWithWorkspace(ws)

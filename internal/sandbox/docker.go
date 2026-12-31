@@ -19,6 +19,8 @@ type DockerSandbox struct{}
 // detected at startup.
 func (DockerSandbox) IsInSandbox() bool { return true }
 
+func (DockerSandbox) IsSupportMidProcess() bool { return false }
+
 // EnterSandbox is a no-op: the surrounding container is trusted to
 // already confine both the filesystem and cfg.AllowNetwork's intent
 // the way its operator wants, unlike LandlockSandbox which must

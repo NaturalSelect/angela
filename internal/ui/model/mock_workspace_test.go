@@ -370,6 +370,20 @@ func (mr *MockWorkspaceMockRecorder) AgentTakeQueuedPrompts(sessionID any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentTakeQueuedPrompts", reflect.TypeOf((*MockWorkspace)(nil).AgentTakeQueuedPrompts), sessionID)
 }
 
+// CanEnterSandbox mocks base method.
+func (m *MockWorkspace) CanEnterSandbox() bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CanEnterSandbox")
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// CanEnterSandbox indicates an expected call of CanEnterSandbox.
+func (mr *MockWorkspaceMockRecorder) CanEnterSandbox() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CanEnterSandbox", reflect.TypeOf((*MockWorkspace)(nil).CanEnterSandbox))
+}
+
 // Config mocks base method.
 func (m *MockWorkspace) Config() *config.Config {
 	m.ctrl.T.Helper()

@@ -31,6 +31,15 @@ func TestDefaultConfig_DedupesRepeatedPaths(t *testing.T) {
 	require.Equal(t, []string{"/same", os.TempDir()}, cfg.ReadWrite)
 }
 
+func TestIsSupportMidProcess(t *testing.T) {
+	t.Parallel()
+
+	require.True(t, LandlockSandbox{}.IsSupportMidProcess())
+	require.True(t, SeatbeltSandbox{}.IsSupportMidProcess())
+	require.False(t, DockerSandbox{}.IsSupportMidProcess())
+	require.False(t, NoneSandbox{}.IsSupportMidProcess())
+}
+
 func TestNoneSandbox(t *testing.T) {
 	t.Parallel()
 

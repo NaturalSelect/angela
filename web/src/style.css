@@ -278,9 +278,13 @@ article[data-status=error] small { color: inherit; }
 .option[aria-current=true], .option[aria-current=true]:enabled:hover, .field[aria-current=true] {
   background: color-mix(in srgb, var(--accent) 10%, var(--bg)); box-shadow: inset 2px 0 var(--accent);
 }
-.picker { max-height: min(72%, 37rem); }
+.picker {
+  max-height: min(72%, 37rem); padding: 8px; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 14px; box-shadow: var(--shadow);
+}
+.picker .panel-title { min-height: 40px; padding-inline: 4px; border-bottom: 1px solid var(--line); }
 .picker .panel-title h2 { font-size: 13px; font-weight: 500; color: var(--muted); }
-.picker .panel-body { padding: 0; }
+.picker .panel-body { padding: 0 4px 4px; }
 .picker .option { min-height: 46px; font-size: 13px; gap: 12px; padding-left: 8px; }
 .picker .panel-body:not([data-panel=session]) .option:enabled, .index { font-family: var(--mono); color: var(--accent); }
 .picker .option small { font-family: system-ui, sans-serif; }

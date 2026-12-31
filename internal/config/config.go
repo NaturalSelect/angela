@@ -1312,6 +1312,9 @@ type Config struct {
 
 	Permissions *Permissions `json:"permissions,omitempty" jsonschema:"description=Permission settings for tool usage"`
 
+	Yolo    bool `json:"yolo,omitempty" jsonschema:"description=Start in yolo mode and skip permission prompts (system and global config only). Override with --yolo=false."`
+	Sandbox bool `json:"sandbox,omitempty" jsonschema:"description=Enable OS-level sandboxing at startup on commands that support --sandbox (system and global config only). Override with --sandbox=false."`
+
 	Tools Tools `json:"tools,omitzero" jsonschema:"description=Tool configurations"`
 
 	Hooks map[string][]HookConfig `json:"hooks,omitempty" jsonschema:"description=Experimental: user-defined shell commands that fire on hook events (e.g. PreToolUse). No compatibility guarantee; may change or be removed."`

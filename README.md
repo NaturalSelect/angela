@@ -696,6 +696,12 @@ about everything else; it cannot be combined with `--yolo`. Even in yolo
 mode, merging a branch agent's result still asks first. Add `--yolo-merge`
 to auto-approve that too.
 
+To make yolo or sandbox a [startup default](docs/config/README.md#startup-defaults),
+set `"yolo": true` or `"sandbox": true` at the top level of your global
+`angela.json` and restart. Only system and global files can set these defaults.
+Use `--yolo=false` or `--sandbox=false` to turn either one off for a single
+launch. `--auto-accept-edits` also takes precedence over configured yolo.
+
 Use `--sandbox` to restrict the process itself with OS-level isolation
 (Linux via Landlock, macOS via Seatbelt) instead of relying on approval
 prompts. By default it leaves the working directory, Angela's own data

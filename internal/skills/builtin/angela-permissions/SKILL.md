@@ -179,6 +179,11 @@ angela --yolo --yolo-merge       # yolo, and also auto-approve branch merges
 angela --auto-accept-edits       # auto-accept edits only
 ```
 
+To start in yolo mode by default, set top-level `"yolo": true` in your global
+`angela.json` or `.angela.json` and restart. Only system and global config can
+set this default. Use `--yolo=false` for normal prompts or `--auto-accept-edits`
+for edits-only approval on one launch. Neither changes the sandbox setting.
+
 `--yolo` and `--auto-accept-edits` are mutually exclusive. All three flags are
 persistent, so they also work on `angela run`. `--yolo-merge` defaults to off
 and only matters in yolo mode: by default a merge still prompts even in yolo.

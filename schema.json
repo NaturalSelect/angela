@@ -316,6 +316,14 @@
           "$ref": "#/$defs/Permissions",
           "description": "Permission settings for tool usage"
         },
+        "yolo": {
+          "type": "boolean",
+          "description": "Start in yolo mode and skip permission prompts (system and global config only). Override with --yolo=false."
+        },
+        "sandbox": {
+          "type": "boolean",
+          "description": "Enable OS-level sandboxing at startup on commands that support --sandbox (system and global config only). Override with --sandbox=false."
+        },
         "tools": {
           "$ref": "#/$defs/Tools",
           "description": "Tool configurations"

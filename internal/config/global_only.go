@@ -49,6 +49,8 @@ func isGlobalOnlyEnv(name string) bool {
 
 // NOTE: Match the loader's case-insensitive JSON field names.
 type globalOnlyProbe struct {
+	Yolo      *bool             `json:"yolo"`
+	Sandbox   *bool             `json:"sandbox"`
 	Env       map[string]string `json:"env"`
 	Providers map[string]struct {
 		BaseURL      *string         `json:"base_url"`
@@ -82,6 +84,7 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 	trustedBaseURLs := map[string]string{}
 	var trustedFetch ToolWebFetch
 	var trustedRemote RemoteOptions
+	var trustedYolo, trustedSandbox bool
 	for i, layer := range layers {
 		path := paths[i]
 		trusted := stack.trustedConfigLayer(path)
@@ -117,6 +120,19 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 				slog.Warn("Ignoring env var outside the system and global config", "key", name, "path", path)
 			}
 		}
+
+		startupFlag := func(name string, value *bool, previous bool) bool {
+			if value == nil {
+				return previous
+			}
+			if !trusted {
+				slog.Warn("Ignoring startup setting outside the system and global config", "field", name, "path", path)
+				return previous
+			}
+			return *value
+		}
+		trustedYolo = startupFlag("yolo", probe.Yolo, trustedYolo)
+		trustedSandbox = startupFlag("sandbox", probe.Sandbox, trustedSandbox)
 
 		if key := probe.Options.Remote.TailscaleAuthKey; key != nil {
 			if trusted {
@@ -167,6 +183,8 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 		cfg.Env[name] = value
 	}
 
+	cfg.Yolo = trustedYolo
+	cfg.Sandbox = trustedSandbox
 	cfg.Tools.WebSearch.BaseURLs = nil
 	if len(trustedBaseURLs) > 0 {
 		cfg.Tools.WebSearch.BaseURLs = trustedBaseURLs

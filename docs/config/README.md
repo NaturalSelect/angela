@@ -92,8 +92,9 @@ and `GOOGLE_VERTEX_BASE_URL`. The same restriction applies to
 since Vertex uses them to build the request URL. References in these
 settings also use only trusted environment values.
 
-Only the system and global configs can set [Web fetch](#web-fetch) options,
-[Web search](#web-search) base URLs and the [Funnel auth key](#funnel-authentication)
+Only the system and global configs can set [startup defaults](#startup-defaults),
+[Web fetch](#web-fetch) options, [Web search](#web-search) base URLs and the
+[Funnel auth key](#funnel-authentication)
 `options.remote.tailscale_auth_key`. None supports command substitution.
 
 Everywhere else — including MCP and LSP `command`, `args`, and `env` — a
@@ -252,6 +253,38 @@ Angela keeps application data in two kinds of data directory:
 
 `angela.json` and `.angela.json` use the same schema. See
 [`schema.json`](../../schema.json).
+
+### Startup defaults
+
+To start with fewer permission prompts and OS-level sandboxing, add these
+independent top-level booleans to your global `angela.json` or `.angela.json`:
+
+```json
+{
+  "yolo": true,
+  "sandbox": true
+}
+```
+
+Both default to `false`. Only system and global files can set them. Angela
+ignores either value in project and workspace files. Restart Angela to apply
+changes. Explicit flags override just that launch:
+
+```bash
+angela --yolo=false                  # Keep the sandbox, restore normal prompts
+angela run --sandbox=false "..."     # Keep yolo, skip startup sandboxing
+angela --yolo=false --sandbox=false  # Turn off both defaults
+```
+
+- `yolo` has the same effect as `--yolo`. Deny rules still apply and branch
+  merges still need approval unless you pass `--yolo-merge`. Use
+  `--auto-accept-edits` instead of `--yolo` to override configured yolo with
+  edits-only approval.
+- `sandbox` has the same effect as `--sandbox` on `angela`, `angela run`,
+  `angela agent create` and `angela acp`. You can pass `--sandbox-rw`,
+  `--sandbox-ro` or `--sandbox-no-network` without repeating `--sandbox`
+  when the setting is on. They are rejected if you pass `--sandbox=false`.
+  See [Permissions](../../README.md#permissions) for platform limits.
 
 ### Providers
 
@@ -1553,7 +1586,7 @@ Some settings can also come from the environment or the command line.
 | `-c, --cwd <dir>`                     | Run as if started in this directory                                      |
 | `-D, --data-dir <dir>`                | Overrides `options.data_directory`                                       |
 | `-d, --debug`                         | Turns on debug logging                                                   |
-| `-y, --yolo`                          | Accepts every permission prompt. Dangerous.                              |
+| `-y, --yolo[=false]`                  | Overrides `yolo` for this launch. Skips permission prompts when enabled. |
 | `--yolo-merge`                        | Lets yolo mode also approve the branch merge tool                        |
 | `--auto-accept-edits`                 | Accepts file edits and still asks about everything else                  |
 | `--data-masking[=false]`              | Force text masking on or off for all model requests                      |
@@ -1561,7 +1594,7 @@ Some settings can also come from the environment or the command line.
 | `--kitty-placeholders[=false]`        | Same as `options.tui.kitty_placeholders`                                 |
 | `--translate[=false]`                 | Override translation for this TUI or `angela run` invocation            |
 | `--show-summary[=false]`              | Same as `options.tui.show_summary`                                       |
-| `--sandbox`                           | Restricts Angela and its commands at the OS level                        |
+| `--sandbox[=false]`                   | Overrides `sandbox` for this launch. Restricts the process at the OS level when enabled. |
 | `--sandbox-rw`, `--sandbox-ro`        | Extra read-write or read-only directories for `--sandbox`                |
 | `--sandbox-no-network`                | Blocks outbound network access for commands under `--sandbox`            |
 | `--no-docker-sandbox`                 | Applies Landlock even inside a detected container                        |

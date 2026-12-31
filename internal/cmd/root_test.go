@@ -15,6 +15,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -121,33 +122,49 @@ func TestResolveCwd_GetwdErrorPropagates(t *testing.T) {
 	require.Contains(t, err.Error(), "failed to get current working directory")
 }
 
-// TestPermissionModeFromFlags covers every combination of --yolo and
-// --auto-accept-edits reaching setupLocalWorkspace.
-// cobra rejects the two flags being set together via
-// MarkFlagsMutuallyExclusive, but the helper is exercised directly
-// here anyway, which also documents that yolo would stay the wider
-// mode if that guard were ever bypassed.
-func TestPermissionModeFromFlags(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name            string
-		yolo            bool
-		autoAcceptEdits bool
-		want            permission.PermissionMode
+func TestOpenLocalWorkspace_StartupDefaults(t *testing.T) {
+	const both = `{"yolo":true,"sandbox":true}`
+	for _, tt := range []struct {
+		name, settings string
+		args           []string
+		wantMode       permission.PermissionMode
+		wantSandbox    bool
 	}{
-		{"neither flag set", false, false, permission.ModeManual},
-		{"auto-accept-edits only", false, true, permission.ModeAutoAcceptEdits},
-		{"yolo only", true, false, permission.ModeYolo},
-		{"both set", true, true, permission.ModeYolo},
-	}
-	for _, tt := range tests {
+		{"neither", `{}`, nil, permission.ModeManual, false},
+		{"yolo only", `{"yolo":true}`, nil, permission.ModeYolo, false},
+		{"sandbox only", `{"sandbox":true}`, nil, permission.ModeManual, true},
+		{"both", both, nil, permission.ModeYolo, true},
+		{"enable both", `{"yolo":false,"sandbox":false}`, []string{"--yolo", "--sandbox"}, permission.ModeYolo, true},
+		{"disable yolo", both, []string{"--yolo=false"}, permission.ModeManual, true},
+		{"disable sandbox", both, []string{"--sandbox=false"}, permission.ModeYolo, false},
+		{"disable both", both, []string{"--yolo=false", "--sandbox=false"}, permission.ModeManual, false},
+		{"edits only", `{}`, []string{"--auto-accept-edits"}, permission.ModeAutoAcceptEdits, false},
+		{"edits override yolo", both, []string{"--auto-accept-edits"}, permission.ModeAutoAcceptEdits, true},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			cmd := &cobra.Command{}
-			cmd.Flags().Bool("yolo", tt.yolo, "")
-			cmd.Flags().Bool("auto-accept-edits", tt.autoAcceptEdits, "")
+			isolateSessionEnv(t)
+			cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+			cmd.Flags().Bool("auto-accept-edits", false, "")
+			require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(tt.settings), 0o600))
+			require.NoError(t, cmd.ParseFlags(tt.args))
+			opts := localWorkspaceOptionsFromFlags(cmd, t.TempDir())
 
-			require.Equal(t, tt.want, permissionModeFromFlags(cmd))
+			// NOTE: Resolve the real profile without confining the test process.
+			resolve := opts.Sandbox
+			var gotSandbox bool
+			opts.Sandbox = func(cwd, dataDir string, enabled bool, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
+				_, got, err := resolve(cwd, dataDir, enabled, permissions, grants)
+				gotSandbox = got
+				return sandbox.Config{}, false, err
+			}
+			ws, cleanup, err := openLocalWorkspace(t.Context(), opts)
+			require.NoError(t, err)
+			t.Cleanup(cleanup)
+			require.Equal(t, tt.wantMode, ws.PermissionMode())
+			require.Equal(t, tt.wantSandbox, gotSandbox)
+			data, err := os.ReadFile(config.GlobalConfig())
+			require.NoError(t, err)
+			require.JSONEq(t, tt.settings, string(data))
 		})
 	}
 }

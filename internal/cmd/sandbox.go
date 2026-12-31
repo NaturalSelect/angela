@@ -20,7 +20,7 @@ var sandboxFlagNames = []string{"sandbox-rw", "sandbox-ro", "sandbox-no-network"
 // addSandboxFlags registers the --sandbox flag and its refinements on
 // cmd.
 func addSandboxFlags(cmd *cobra.Command) {
-	cmd.Flags().Bool("sandbox", false, "Restrict this process and the commands it runs to the working directory, Angela's own data directories, and any path already allowed by a permissions.rules entry, using OS-level sandboxing (Linux via Landlock, macOS via Seatbelt); outbound network is unrestricted by default")
+	cmd.Flags().Bool("sandbox", false, "Restrict this process and the commands it runs to the working directory, Angela's own data directories, and any path already allowed by a permissions.rules entry, using OS-level sandboxing (Linux via Landlock, macOS via Seatbelt); outbound network is unrestricted by default. Use =false to override sandbox in the system or global config")
 	cmd.Flags().StringSlice("sandbox-rw", nil, "Additional read-write directory for --sandbox, on top of the default set (repeatable)")
 	cmd.Flags().StringSlice("sandbox-ro", nil, "Additional read-only directory for --sandbox, on top of the default set (repeatable)")
 	cmd.Flags().Bool("sandbox-no-network", false, "Block outbound network access for commands run under --sandbox, without affecting Angela's own provider requests; has no effect inside an auto-detected Docker/OCI container unless --no-docker-sandbox is also set, and is not supported on macOS: --sandbox then fails at startup")
@@ -28,11 +28,9 @@ func addSandboxFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("sandbox-allow-docker-socket", false, "Let --sandbox and the /sandbox command connect to the detected Docker/Podman daemon sockets (for example /var/run/docker.sock); off by default because a daemon socket lets sandboxed commands start containers that mount any host path")
 }
 
-// sandboxConfigFromFlags builds the sandbox config from cmd's --sandbox
-// flags. The returned bool reports whether --sandbox was requested; when
-// false, cfg is the zero value. workingDir and dataDir seed the same
-// default read-write set the /sandbox TUI dialog pre-fills, and
-// --sandbox-rw/--sandbox-ro add to it rather than replacing it.
+// NOTE: Resolve the startup default before checking the extra sandbox flags.
+// The working and data directories seed the same read-write set as the
+// /sandbox TUI dialog. --sandbox-rw and --sandbox-ro add to it.
 // permissions, when non-nil, contributes further: every directory its
 // rules already allow without a prompt (see
 // permission.FilesystemAllowPaths) is folded in too, so entering the
@@ -42,8 +40,13 @@ func addSandboxFlags(cmd *cobra.Command) {
 // grants carries the Docker/Podman daemon sockets the caller detected; it
 // is folded in before --sandbox-rw so the sandbox stays usable for
 // container tooling. Pass the zero value to grant nothing.
-func sandboxConfigFromFlags(cmd *cobra.Command, workingDir, dataDir string, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
-	enabled, _ := cmd.Flags().GetBool("sandbox")
+func sandboxConfigFromFlags(cmd *cobra.Command, workingDir, dataDir string, enabled bool, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
+	if cmd.Flags().Lookup("sandbox") == nil {
+		return sandbox.Config{}, false, nil
+	}
+	if override := optionalBoolFlag(cmd, "sandbox"); override != nil {
+		enabled = *override
+	}
 	if !enabled {
 		for _, name := range sandboxFlagNames {
 			if cmd.Flags().Changed(name) {

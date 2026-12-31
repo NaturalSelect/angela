@@ -149,6 +149,15 @@ when listed here. Set `options.auto_lsp` to `true` to discover servers from
 root markers instead.
 **Reference:** `reference/lsp.md`
 
+### Set startup defaults for yolo or sandbox
+
+Set `"yolo": true` or `"sandbox": true` at the top level, not under `options`
+or `permissions`. Both default to `false`. Only system and global files can set
+them. Restart Angela to apply changes. `--yolo=false` and `--sandbox=false`
+override each setting for one launch. `--auto-accept-edits` overrides configured
+yolo with edits-only approval. Sandbox defaults apply only to commands that
+support `--sandbox`. See `angela-permissions` and `angela-sandbox` for details.
+
 ### Tune permissions
 
 **Ask:** how much friction the user wants — every tool prompted, read-only

@@ -44,7 +44,7 @@ yolo would skip.
 
 | Flag | Notes |
 |---|---|
-| `--sandbox` | Enables the sandbox. Required for `--sandbox-rw`, `--sandbox-ro` and `--sandbox-no-network`. |
+| `--sandbox[=false]` | Enables or disables startup sandboxing for one launch, overriding the `sandbox` setting. |
 | `--sandbox-rw <dir>` | Additional read-write directory. Repeatable. |
 | `--sandbox-ro <dir>` | Additional read-only directory. Repeatable. |
 | `--sandbox-no-network` | Blocks outbound network for spawned commands. Linux only — fails at startup on macOS. |
@@ -52,11 +52,12 @@ yolo would skip.
 | `--sandbox-allow-docker-socket` | Let the sandbox connect to the detected Docker/Podman daemon sockets, which are blocked by default (see Default Profile). Also governs the **Enter Sandbox** dialog, so it is legal without `--sandbox`. |
 
 The flags are registered on `angela`, `angela run`, `angela agent create` and
-`angela acp`. None has an environment-variable or `angela.json` equivalent.
-Using `--sandbox-rw`,
-`--sandbox-ro` or `--sandbox-no-network`
-without `--sandbox` itself is an error at startup (`--sandbox-rw requires
---sandbox`).
+`angela acp`. To enable sandboxing by default, set top-level `"sandbox": true`
+in your global `angela.json` or `.angela.json` and restart. Only system and
+global config can set this default. This does not enable yolo mode.
+`--sandbox-rw`, `--sandbox-ro` and `--sandbox-no-network` require sandboxing
+to be enabled by config or flag. They fail with `--sandbox=false`. The other
+sandbox flags have no config equivalents.
 
 ## Default Profile
 

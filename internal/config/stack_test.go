@@ -57,6 +57,37 @@ func TestGlobalPrivateLayer(t *testing.T) {
 	check()
 }
 
+func TestStartupDefaultsTrust(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	write := func(path, settings string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte(settings), 0o600))
+	}
+	write(filepath.Join(project, "angela.json"), `{"yolo":true,"Sandbox":true}`)
+	write(filepath.Join(workspace, "angela.json"), `{"YOLO":true,"sandbox":true}`)
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	require.False(t, store.Config().Yolo)
+	require.False(t, store.Config().Sandbox)
+
+	write(GlobalConfig(), `{"yolo":true,"sandbox":true}`)
+	write(filepath.Join(project, "angela.json"), `{"yolo":false,"SANDBOX":false}`)
+	write(filepath.Join(workspace, "angela.json"), `{"Yolo":false,"sandbox":false}`)
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.True(t, store.Config().Yolo)
+	require.True(t, store.Config().Sandbox)
+
+	write(GlobalPrivateConfig(), `{"yolo":false}`)
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.False(t, store.Config().Yolo)
+	require.True(t, store.Config().Sandbox)
+
+	write(GlobalPrivateConfig(), `{"sandbox":false}`)
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.True(t, store.Config().Yolo)
+	require.False(t, store.Config().Sandbox)
+}
+
 func TestPrivateLayerStaleness(t *testing.T) {
 	project, workspace := isolateConfigStack(t)
 	t.Setenv("ANGELA_GLOBAL_CONFIG", "")

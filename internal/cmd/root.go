@@ -56,7 +56,7 @@ func init() {
 	// the permission ladder now has no other way to skip a prompt a
 	// headless run cannot answer, so --yolo must reach every command
 	// that can end up gating a permission request.
-	rootCmd.PersistentFlags().BoolP("yolo", "y", false, "Automatically accept all permissions (dangerous mode)")
+	rootCmd.PersistentFlags().BoolP("yolo", "y", false, "Automatically accept permissions (dangerous); use =false to override yolo in the system or global config")
 	rootCmd.PersistentFlags().Bool("yolo-merge", false, "Auto-approve the merge tool in yolo mode (by default, merge still requires approval)")
 	rootCmd.PersistentFlags().Bool("auto-accept-edits", false, "Automatically accept file edits but still ask about everything else (same as cycling Shift+Tab once)")
 	rootCmd.MarkFlagsMutuallyExclusive("yolo", "auto-accept-edits")
@@ -384,25 +384,11 @@ func setupWorkspaceWithProgressBar(cmd *cobra.Command) (*workspace.AppWorkspace,
 	return ws, cleanup, err
 }
 
-// permissionModeFromFlags maps --yolo / --auto-accept-edits to the
-// startup PermissionMode. cobra rejects the two flags being set
-// together (see the MarkFlagsMutuallyExclusive call in init), so the
-// order checked here only documents that yolo is the wider of the two.
-func permissionModeFromFlags(cmd *cobra.Command) permission.PermissionMode {
-	if yolo, _ := cmd.Flags().GetBool("yolo"); yolo {
-		return permission.ModeYolo
-	}
-	if autoAcceptEdits, _ := cmd.Flags().GetBool("auto-accept-edits"); autoAcceptEdits {
-		return permission.ModeAutoAcceptEdits
-	}
-	return permission.ModeManual
-}
-
 // sandboxResolver builds the sandbox config once the workspace's data
 // directory and permission rules are known. It reports false when no
 // sandbox was requested. grants is the detected container tooling
 // access.
-type sandboxResolver func(workingDir, dataDir string, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error)
+type sandboxResolver func(workingDir, dataDir string, enabled bool, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error)
 
 // localWorkspaceOptions is everything openLocalWorkspace needs, so callers
 // other than the cobra commands can build a workspace too.
@@ -412,7 +398,8 @@ type localWorkspaceOptions struct {
 	Cwd              string
 	DataDir          string
 	Debug            bool
-	PermissionMode   permission.PermissionMode
+	Yolo             *bool
+	AutoAcceptEdits  bool
 	YoloMerge        bool
 	NoVSCodeDiff     bool
 	VSCodeContext    bool
@@ -438,8 +425,22 @@ type localWorkspaceOptions struct {
 	RequireProvider bool
 }
 
+func (o localWorkspaceOptions) permissionMode(yolo bool) permission.PermissionMode {
+	if o.AutoAcceptEdits {
+		return permission.ModeAutoAcceptEdits
+	}
+	if o.Yolo != nil {
+		yolo = *o.Yolo
+	}
+	if yolo {
+		return permission.ModeYolo
+	}
+	return permission.ModeManual
+}
+
 func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspaceOptions {
 	debug, _ := cmd.Flags().GetBool("debug")
+	autoAcceptEdits, _ := cmd.Flags().GetBool("auto-accept-edits")
 	yoloMerge, _ := cmd.Flags().GetBool("yolo-merge")
 	noVSCodeDiff, _ := cmd.Flags().GetBool("no-vscode-diff")
 	channels, _ := cmd.Flags().GetStringSlice("channels")
@@ -453,7 +454,8 @@ func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspa
 		Cwd:                      cwd,
 		DataDir:                  dataDir,
 		Debug:                    debug,
-		PermissionMode:           permissionModeFromFlags(cmd),
+		Yolo:                     optionalBoolFlag(cmd, "yolo"),
+		AutoAcceptEdits:          autoAcceptEdits,
 		YoloMerge:                yoloMerge,
 		NoVSCodeDiff:             noVSCodeDiff,
 		VSCodeContext:            vscodeContextFromFlags(cmd),
@@ -464,8 +466,8 @@ func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspa
 		NoDockerSandbox:          noDockerSandbox,
 		SandboxAllowDockerSocket: allowDockerSocket,
 		Channels:                 channels,
-		Sandbox: func(workingDir, dataDir string, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
-			return sandboxConfigFromFlags(cmd, workingDir, dataDir, permissions, grants)
+		Sandbox: func(workingDir, dataDir string, enabled bool, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
+			return sandboxConfigFromFlags(cmd, workingDir, dataDir, enabled, permissions, grants)
 		},
 	}
 }
@@ -516,7 +518,7 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 	}
 
 	overrides := store.Overrides()
-	overrides.PermissionMode = o.PermissionMode
+	overrides.PermissionMode = o.permissionMode(cfg.Yolo)
 	overrides.EnabledChannels = o.Channels
 	overrides.NoDockerSandbox = o.NoDockerSandbox
 	overrides.YoloMerge = o.YoloMerge
@@ -555,7 +557,7 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 	// process in place and return normally on success.
 	if o.Sandbox != nil {
 		grants := containermcp.SandboxGrants(store, o.SandboxAllowDockerSocket)
-		sandboxCfg, sandboxEnabled, err := o.Sandbox(o.Cwd, cfg.Options.DataDirectory, cfg.Permissions, grants)
+		sandboxCfg, sandboxEnabled, err := o.Sandbox(o.Cwd, cfg.Options.DataDirectory, cfg.Sandbox, cfg.Permissions, grants)
 		if err != nil {
 			return nil, nil, err
 		}

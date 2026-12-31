@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/acp"
-	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/profiling"
 	"github.com/NaturalSelect/angela/internal/workspace"
 )
@@ -126,7 +125,7 @@ func acpDataDir(t *testing.T) string {
 
 func acpTestBase(t *testing.T) localWorkspaceOptions {
 	t.Helper()
-	return localWorkspaceOptions{DataDir: acpDataDir(t), PermissionMode: permission.ModeManual}
+	return localWorkspaceOptions{DataDir: acpDataDir(t)}
 }
 
 func initializeParams() map[string]any {

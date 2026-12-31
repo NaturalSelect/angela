@@ -161,6 +161,19 @@ func TestResolveAgents_BuiltinBranchesAreExactlyPlanCoDesignAndDeepResearch(t *t
 	require.Equal(t, []string{AgentCoDesign, AgentDeepResearch, AgentPlan}, branches)
 }
 
+func TestResolveAgents_PlanIsNotRequiredForRoutineFixes(t *testing.T) {
+	t.Parallel()
+
+	agents := (&Config{Options: &Options{}}).ResolveAgents()
+	plan := agents[AgentPlan].Description
+	require.Contains(t, plan, "explicitly asks for an implementation plan")
+	require.Contains(t, plan, "substantial design tradeoffs")
+	require.Contains(t, plan, "skip planning for routine fixes")
+	require.Contains(t, plan, "use `Question` instead")
+	require.NotContains(t, plan, "Use it proactively")
+	require.Contains(t, agents[AgentExplore].Description, "Use it proactively")
+}
+
 // Co-design hands back a design document the user builds through plans. If its
 // description told the coder to implement the result, merging the branch
 // would start building the whole solution at once.

@@ -1694,7 +1694,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 		AgentPlan: {
 			ID:          AgentPlan,
 			Name:        "Plan",
-			Description: "Forks this conversation into a branch where the user settles an implementation approach with you, then hands back a step-by-step plan to execute. Use it proactively, without waiting to be asked, before non-trivial work: a new feature, a refactor, a change with several viable designs, or a request whose scope has to be pinned down first — getting sign-off before code changes prevents wasted effort. It never edits files and has no shell; it can read git history through a read-only git tool.",
+			Description: "Forks this conversation into a branch where the user settles an implementation approach with you, then hands back a step-by-step plan to execute. Use it when the user explicitly asks for an implementation plan or when substantial design tradeoffs need discussion with the user before coding. Otherwise, skip planning for routine fixes, even if they need investigation. If a single clarification would settle the scope, use `Question` instead. It never edits files and has no shell; it can read git history through a read-only git tool.",
 			Mode:        AgentModeBranch,
 			Model:       ModelSelection{Slot: SlotMain},
 			// The proposal is only worth as much as the conventions it

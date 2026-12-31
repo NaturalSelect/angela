@@ -1,6 +1,6 @@
-Update the todo list for the current session. Use it proactively and often to track progress and pending tasks.
+Update the todo list for the current session.
 
-- Use it for multi-step work: 3 or more distinct steps, tasks needing careful planning, or a list of things the user asked for. Skip it for a single straightforward task, trivial work, or purely conversational requests.
+- Use it for several distinct requests or longer work with meaningful milestones. Skip it for conversation and straightforward tasks. Investigating, fixing, and testing a small bug is one task.
 - Each call sends the complete list and replaces the previous one.
 - Every task needs both `content` (imperative, e.g. "Fix authentication bug") and `active_form` (present continuous, e.g. "Fixing authentication bug").
 - Keep exactly one task `in_progress` at a time, and mark it in_progress before you start working on it.

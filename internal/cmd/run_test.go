@@ -108,9 +108,53 @@ func TestRunOutputPathPreservesTraversal(t *testing.T) {
 	require.Equal(t, "unrelated", string(untouched))
 }
 
-func TestWorkerRunOutputStdout(t *testing.T) {
+func TestWorkerRunOutputDestination(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("requires a Unix execution worker")
+	}
+	isolateSessionEnv(t)
+	ctx := t.Context()
+	project := t.TempDir()
+	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd.Use = rootCommandName
+	cmd.SetContext(ctx)
+	require.NoError(t, cmd.Flags().Set("cwd", project))
+	ws, cleanup, err := setupLocalWorkspace(cmd)
+	require.NoError(t, err)
+	defer cleanup()
+	require.NotNil(t, ws.App().Worker)
+
+	file, inWorker, err := openRunOutput(ctx, ws.App(), "/dev/stdout")
+	require.NoError(t, err)
+	require.Same(t, os.Stdout, file)
+	require.False(t, inWorker)
+
+	path, err := runOutputPath(filepath.Join(project, "report-\xff"))
+	require.NoError(t, err)
+	other := filepath.Join(project, "report-\ufffd")
+	err = os.WriteFile(path, []byte("original"), 0o600)
+	if err != nil && runtime.GOOS == "darwin" {
+		t.Skipf("filesystem does not support non-UTF-8 filenames: %v", err)
+	}
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(other, []byte("unrelated"), 0o600))
+	file, inWorker, err = openRunOutput(ctx, ws.App(), path)
+	require.NoError(t, err)
+	require.Nil(t, file)
+	require.True(t, inWorker)
+	_, err = ws.App().Worker.Call(ctx, "app.saveOutput", []byte("updated"))
+	require.NoError(t, err)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "updated\n", string(got))
+	untouched, err := os.ReadFile(other)
+	require.NoError(t, err)
+	require.Equal(t, "unrelated", string(untouched))
+}
+
+func TestRunOutputRedirectedStdout(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("requires /dev/stdout")
 	}
 	isolateSessionEnv(t)
 	t.Setenv("ANGELA_TEST_RUN_ATTACH", "1")

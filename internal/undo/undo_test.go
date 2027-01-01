@@ -501,6 +501,16 @@ func TestUndoSkipsFilesModifiedOutsideTheSession(t *testing.T) {
 	require.Equal(t, "old b\n", string(revertedContent))
 }
 
+func TestUndoDistinguishesRefusedPreviewFromCommittedEdit(t *testing.T) {
+	t.Parallel()
+	s := service{workingDir: t.TempDir()}
+	call := message.ToolCall{ID: "edit", Name: toolnames.Edit, Input: `{"file_path":"requested"}`}
+	result := message.ToolResult{ToolCallID: call.ID, Name: call.Name, IsError: true, Metadata: `{"created":true,"new_content":"preview"}`}
+	require.Empty(t, s.decodeToolResult(result, call))
+	result.Metadata = `{"file_path":"actual","created":true,"new_content":"applied"}`
+	require.Equal(t, []fileTouch{{path: filepath.Join(s.workingDir, "actual"), created: true}}, s.decodeToolResult(result, call))
+}
+
 func TestUndoRetainsTurnWhenCommittedResultWasLost(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

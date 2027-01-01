@@ -86,6 +86,7 @@ func runAfterHooks(ctx context.Context, inner fantasy.AgentTool, call fantasy.To
 
 	if result.UpdatedInput != "" {
 		call.Input = result.UpdatedInput
+		ctx = tools.WithRewrittenInput(ctx)
 	}
 
 	// An explicit allow from a hook pre-approves the permission prompt for
@@ -138,7 +139,8 @@ func hookMetadataJSON(result hooks.AggregateResult) string {
 
 // mergeHookMetadata injects hook metadata into existing tool metadata.
 func mergeHookMetadata(existing string, result hooks.AggregateResult) string {
-	if result.HookCount == 0 {
+	// NOTE: Undo must recognize the exact marker even when hooks ran.
+	if result.HookCount == 0 || existing == tools.MissingFileChangeMetadata {
 		return existing
 	}
 	meta := buildHookMetadata(result)

@@ -256,11 +256,12 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 	}
 	defer release()
 	result, err := w.app.RunShell(ctx, opts, onProgress)
-	if err != nil && (onProgress == nil || w.app.Worker != nil) {
-		return ShellCommandResponse{}, err
+	response := ShellCommandResponse{Output: result.Output, ExitCode: result.ExitCode}
+	if err != nil {
+		return response, err
 	}
 
-	if sessionID != "" && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+	if sessionID != "" && ctx.Err() == nil {
 		err := w.persistShellOutput(ctx, sessionID, command, result)
 		switch {
 		case errors.Is(err, session.ErrSessionNotFound):
@@ -272,10 +273,7 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 		}
 	}
 
-	return ShellCommandResponse{
-		Output:   result.Output,
-		ExitCode: result.ExitCode,
-	}, nil
+	return response, nil
 }
 
 func (w *AppWorkspace) persistShellOutput(ctx context.Context, sessionID, command string, result shell.CaptureResult) error {

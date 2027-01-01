@@ -7,6 +7,7 @@ import (
 
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
+	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/hooks"
 	"github.com/NaturalSelect/angela/internal/permission"
@@ -110,6 +111,12 @@ func TestHookedTool_SilentDoesNotStampApproval(t *testing.T) {
 	require.Equal(t, permission.OutcomeCancelled, decision.Outcome,
 		"no approval stamped => request should reach the prompt path")
 	require.False(t, decision.Allowed())
+}
+
+func TestHookMetadataPreservesMissingFileChangeMarker(t *testing.T) {
+	t.Parallel()
+	got := mergeHookMetadata(tools.MissingFileChangeMetadata, hooks.AggregateResult{HookCount: 1})
+	require.Equal(t, tools.MissingFileChangeMetadata, got)
 }
 
 func TestHookedTool_DenySkipsInnerTool(t *testing.T) {

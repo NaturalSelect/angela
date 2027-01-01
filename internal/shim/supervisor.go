@@ -71,7 +71,7 @@ func Start(ctx context.Context, opts Options, policy sandbox.Policy) (*Superviso
 	if err != nil {
 		return nil, err
 	}
-	if err := s.activate(ctx, prepared); err != nil {
+	if err := s.launchAndActivate(ctx, prepared); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -302,29 +302,42 @@ func (s *Supervisor) checkCleanup(err error) error {
 	return s.cleanupErr
 }
 
-func (s *Supervisor) activate(ctx context.Context, policy sandbox.Policy) error {
+func (s *Supervisor) launchAndActivate(ctx context.Context, policy sandbox.Policy) error {
 	s.mu.Lock()
 	s.state.Generation++
 	generation := s.state.Generation
 	s.mu.Unlock()
 	p, status, err := s.launch(ctx, generation, policy)
-	if err == nil && s.configure != nil {
-		err = s.configure(ctx, scopedClient{p.peer, generation})
+	if err != nil {
+		return s.failTransition(err)
+	}
+	return s.activate(ctx, p, generation, policy, status)
+}
+
+func (s *Supervisor) activate(ctx context.Context, p *process, generation uint64, policy sandbox.Policy, status sandbox.Status) error {
+	if s.configure != nil {
+		err := p.withControlDeadline(ctx, func(ctx context.Context) error {
+			return s.configure(ctx, scopedClient{p.peer, generation})
+		})
 		if err != nil {
-			err = errors.Join(err, s.checkCleanup(p.stop()))
+			cleanupErr := s.checkCleanup(p.stop())
+			return s.failTransition(errors.Join(err, cleanupErr))
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err != nil {
-		s.state.Phase, s.state.Failure = Unavailable, err.Error()
-		return err
-	}
 	s.current = p
 	s.state.Phase, s.state.Failure = Ready, ""
 	s.state.Policy, s.state.Status = policy, status
 	go s.watch(p)
 	return nil
+}
+
+func (s *Supervisor) failTransition(err error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.Phase, s.state.Failure = Unavailable, err.Error()
+	return err
 }
 
 func (s *Supervisor) watch(p *process) {
@@ -435,13 +448,10 @@ func (s *Supervisor) Change(ctx context.Context, expected uint64, policy sandbox
 	s.mu.Unlock()
 	if old != nil {
 		if err := s.checkCleanup(old.stop()); err != nil {
-			s.mu.Lock()
-			s.state.Phase, s.state.Failure = Unavailable, err.Error()
-			s.mu.Unlock()
-			return err
+			return s.failTransition(err)
 		}
 	}
-	return s.activate(ctx, prepared)
+	return s.launchAndActivate(ctx, prepared)
 }
 
 func (s *Supervisor) Close() error {
@@ -460,9 +470,23 @@ func (s *Supervisor) Close() error {
 }
 
 func (p *process) control(ctx context.Context, method string, in, out any) error {
+	return p.withControlDeadline(ctx, func(ctx context.Context) error {
+		return p.peer.Request(ctx, method, in, out)
+	})
+}
+
+// NOTE: Only startup and shutdown can close the peer on cancellation.
+// A dispatched call would otherwise wait for a terminal reply.
+func (p *process) withControlDeadline(ctx context.Context, run func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
-	stop := context.AfterFunc(ctx, func() { _ = p.peer.Close() })
-	defer stop()
-	return p.peer.Request(ctx, method, in, out)
+	stop := context.AfterFunc(ctx, func() { _ = p.peer.shutdown(ctx.Err()) })
+	err := run(ctx)
+	stop()
+	if cause := ctx.Err(); cause != nil {
+		// NOTE: A successful reply can race the cancellation callback.
+		_ = p.peer.shutdown(cause)
+		return cause
+	}
+	return err
 }

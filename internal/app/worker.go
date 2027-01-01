@@ -161,10 +161,8 @@ func (w *worker) Handle(ctx context.Context, method string, data []byte) ([]byte
 		file.Content = nil
 		return shim.PackMedia(ctx, w.peer, "app.media", req.ID, file, content)
 	case method == "app.openOutput":
-		var path string
-		if err := json.Unmarshal(data, &path); err != nil {
-			return nil, err
-		}
+		// NOTE: Unix paths need not be valid UTF-8. Never JSON-decode them.
+		path := string(data)
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if w.output != nil {
@@ -331,9 +329,14 @@ func (a *App) RunShell(ctx context.Context, opts shell.RunOptions, progress func
 	in := shellRequest{Command: opts.Command, Width: opts.TermWidth, ID: rand.Text(), Stream: progress != nil}
 	var mu sync.Mutex
 	var output strings.Builder
+	var finished bool
 	receive := func(text string) {
 		mu.Lock()
 		defer mu.Unlock()
+		// NOTE: A disconnect can leave a progress callback in flight.
+		if finished {
+			return
+		}
 		output.WriteString(text)
 		if progress != nil {
 			progress(text)
@@ -343,15 +346,14 @@ func (a *App) RunShell(ctx context.Context, opts shell.RunOptions, progress func
 	defer a.progress.Delete(in.ID)
 
 	var reply shellReply
-	if err := a.Worker.Request(ctx, "shell.run", in, &reply); err != nil {
-		return shell.CaptureResult{}, err
-	}
-	if len(reply.Tail) > 0 {
+	err := a.Worker.Request(ctx, "shell.run", in, &reply)
+	if err == nil && len(reply.Tail) > 0 {
 		receive(string(reply.Tail))
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	return shell.CaptureResult{Output: output.String(), ExitCode: reply.ExitCode}, nil
+	finished = true
+	return shell.CaptureResult{Output: output.String(), ExitCode: reply.ExitCode}, err
 }
 
 type lspChange struct {

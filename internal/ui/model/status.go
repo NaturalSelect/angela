@@ -1,7 +1,6 @@
 package model
 
 import (
-	"log/slog"
 	"strings"
 	"time"
 
@@ -160,9 +159,7 @@ func clearInfoMsgCmd(ttl time.Duration) tea.Cmd {
 // handleInfoMsg handles util.InfoMsg.
 func (m *UI) handleInfoMsg(msg util.InfoMsg) []tea.Cmd {
 	var cmds []tea.Cmd
-	if msg.Type == util.InfoTypeError {
-		slog.Error("Error reported", "error", msg.Msg)
-	}
+	// NOTE: Status text may contain credential templates. Do not log it.
 	if cmd := m.status.SetInfoMsg(msg); cmd != nil {
 		cmds = append(cmds, cmd)
 	}

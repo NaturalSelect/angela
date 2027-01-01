@@ -628,7 +628,9 @@ type fileTouch struct {
 // decodeToolResult resolves a tool's recorded paths for undo.
 func (s *service) decodeToolResult(tr message.ToolResult, call message.ToolCall) []fileTouch {
 	input := call.Input
-	if call.ID == "" {
+	// NOTE: Errors can carry a refused preview. Only a committed target in
+	// the result itself can establish a change in that case.
+	if call.ID == "" || tr.IsError {
 		input = ""
 	}
 	var touches []fileTouch

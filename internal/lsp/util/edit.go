@@ -15,9 +15,35 @@ import (
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
 
+// NOTE: A removed or moved file is distinct from an empty file.
+type AppliedFile struct {
+	Content string
+	Exists  bool
+}
+
 type workspaceEditor struct {
-	locks   *fsext.FileLocks
-	preview map[string]string
+	locks *fsext.FileLocks
+
+	// NOTE: Only previews and checked edits track successive writes.
+	preview bool
+	before  map[string]string
+	applied map[string]AppliedFile
+}
+
+func (e workspaceEditor) snapshot(path string) (string, bool) {
+	if file, ok := e.applied[path]; ok {
+		return file.Content, file.Exists
+	}
+	content, ok := e.before[path]
+	return content, ok
+}
+
+func (e workspaceEditor) checkSnapshot(path string, current []byte, exists bool) error {
+	expected, ok := e.snapshot(path)
+	if ok != exists || expected != string(current) {
+		return fmt.Errorf("file changed after the preview: %s", path)
+	}
+	return nil
 }
 
 func (e workspaceEditor) applyTextEdits(ctx context.Context, uri protocol.DocumentURI, edits []protocol.TextEdit, encoding powernap.OffsetEncoding) error {
@@ -26,8 +52,8 @@ func (e workspaceEditor) applyTextEdits(ctx context.Context, uri protocol.Docume
 		return fmt.Errorf("invalid URI: %w", err)
 	}
 
-	if e.preview != nil {
-		content, ok := e.preview[path]
+	if e.preview {
+		content, ok := e.snapshot(path)
 		if !ok {
 			// NOTE: Only files with a snapshot can contribute to history.
 			return nil
@@ -36,17 +62,23 @@ func (e workspaceEditor) applyTextEdits(ctx context.Context, uri protocol.Docume
 		if err != nil {
 			return err
 		}
-		e.preview[path] = next
+		e.applied[path] = AppliedFile{Content: next, Exists: true}
 		return nil
 	}
 
+	var next string
 	var changeErr error
 	err = e.locks.UpdateFile(ctx, path, 0o644, func(content []byte, exists bool) ([]byte, error) {
+		if e.applied != nil {
+			changeErr = e.checkSnapshot(path, content, exists)
+			if changeErr != nil {
+				return nil, changeErr
+			}
+		}
 		if !exists {
 			changeErr = fmt.Errorf("failed to read file: %w", os.ErrNotExist)
 			return nil, changeErr
 		}
-		var next string
 		next, changeErr = editedText(string(content), edits, encoding)
 		return []byte(next), changeErr
 	})
@@ -64,6 +96,9 @@ func (e workspaceEditor) applyTextEdits(ctx context.Context, uri protocol.Docume
 		return fmt.Errorf("failed to write file: %w", err)
 	}
 
+	if e.applied != nil {
+		e.applied[path] = AppliedFile{Content: next, Exists: true}
+	}
 	return nil
 }
 
@@ -162,12 +197,69 @@ func applyTextEdit(lines []string, edit protocol.TextEdit, encoding powernap.Off
 }
 
 func (e workspaceEditor) exists(path string) bool {
-	if e.preview != nil {
-		_, ok := e.preview[path]
+	if e.preview {
+		_, ok := e.snapshot(path)
 		return ok
 	}
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// NOTE: Rename and recursive removal have no UpdateFile callback.
+// Check their file operands immediately before the operation.
+func (e workspaceEditor) checkResource(path string) error {
+	if e.applied == nil {
+		return nil
+	}
+	current, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return e.checkSnapshot(path, nil, false)
+	}
+	if err != nil {
+		if info, statErr := os.Stat(path); statErr == nil && info.IsDir() {
+			return e.checkSnapshot(path, nil, false)
+		}
+		return fmt.Errorf("failed to read file: %w", err)
+	}
+	return e.checkSnapshot(path, current, true)
+}
+
+func (e workspaceEditor) createFile(ctx context.Context, path string) error {
+	if e.applied == nil {
+		return os.WriteFile(path, nil, 0o644)
+	}
+	return e.locks.UpdateFile(ctx, path, 0o644, func(current []byte, exists bool) ([]byte, error) {
+		return nil, e.checkSnapshot(path, current, exists)
+	})
+}
+
+func (e workspaceEditor) deleteFile(ctx context.Context, path string, recursive bool) error {
+	if _, existed := e.snapshot(path); existed {
+		// NOTE: RemoveFile skips the callback if the file disappeared.
+		checked := false
+		err := e.locks.RemoveFile(ctx, path, func(current []byte) error {
+			checked = true
+			return e.checkSnapshot(path, current, true)
+		})
+		if err != nil {
+			return fmt.Errorf("failed to delete file: %w", err)
+		}
+		if !checked {
+			return e.checkSnapshot(path, nil, false)
+		}
+		return nil
+	}
+	if err := e.checkResource(path); err != nil {
+		return err
+	}
+	if recursive {
+		if err := os.RemoveAll(path); err != nil {
+			return fmt.Errorf("failed to delete directory recursively: %w", err)
+		}
+	} else if err := os.Remove(path); err != nil {
+		return fmt.Errorf("failed to delete file: %w", err)
+	}
+	return nil
 }
 
 func (e workspaceEditor) applyDocumentChange(ctx context.Context, change protocol.DocumentChange, encoding powernap.OffsetEncoding) error {
@@ -181,10 +273,13 @@ func (e workspaceEditor) applyDocumentChange(ctx context.Context, change protoco
 		if opts != nil && !opts.Overwrite && opts.IgnoreIfExists && e.exists(path) {
 			return nil
 		}
-		if e.preview != nil {
-			e.preview[path] = ""
-		} else if err := os.WriteFile(path, nil, 0o644); err != nil {
-			return fmt.Errorf("failed to create file: %w", err)
+		if !e.preview {
+			if err := e.createFile(ctx, path); err != nil {
+				return fmt.Errorf("failed to create file: %w", err)
+			}
+		}
+		if e.applied != nil {
+			e.applied[path] = AppliedFile{Exists: true}
 		}
 	}
 
@@ -194,16 +289,14 @@ func (e workspaceEditor) applyDocumentChange(ctx context.Context, change protoco
 			return fmt.Errorf("invalid URI: %w", err)
 		}
 
-		if e.preview != nil {
-			delete(e.preview, path)
-		} else if change.DeleteFile.Options != nil && change.DeleteFile.Options.Recursive {
-			if err := os.RemoveAll(path); err != nil {
-				return fmt.Errorf("failed to delete directory recursively: %w", err)
+		if !e.preview {
+			recursive := change.DeleteFile.Options != nil && change.DeleteFile.Options.Recursive
+			if err := e.deleteFile(ctx, path, recursive); err != nil {
+				return err
 			}
-		} else {
-			if err := os.Remove(path); err != nil {
-				return fmt.Errorf("failed to delete file: %w", err)
-			}
+		}
+		if e.applied != nil {
+			e.applied[path] = AppliedFile{}
 		}
 	}
 
@@ -225,16 +318,21 @@ func (e workspaceEditor) applyDocumentChange(ctx context.Context, change protoco
 		if opts != nil && !opts.Overwrite && e.exists(newPath) {
 			return fmt.Errorf("target file already exists and overwrite is not allowed: %s", newPath)
 		}
-		if e.preview != nil {
-			content, ok := e.preview[oldPath]
-			delete(e.preview, oldPath)
-			if ok {
-				e.preview[newPath] = content
-			} else {
-				delete(e.preview, newPath)
+		if !e.preview {
+			if err := e.checkResource(oldPath); err != nil {
+				return err
 			}
-		} else if err := os.Rename(oldPath, newPath); err != nil {
-			return fmt.Errorf("failed to rename file: %w", err)
+			if err := e.checkResource(newPath); err != nil {
+				return err
+			}
+			if err := os.Rename(oldPath, newPath); err != nil {
+				return fmt.Errorf("failed to rename file: %w", err)
+			}
+		}
+		if e.applied != nil {
+			content, ok := e.snapshot(oldPath)
+			e.applied[oldPath] = AppliedFile{}
+			e.applied[newPath] = AppliedFile{Content: content, Exists: ok}
 		}
 	}
 
@@ -289,12 +387,26 @@ func ApplyWorkspaceEdit(ctx context.Context, locks *fsext.FileLocks, edit protoc
 	return workspaceEditor{locks: locks}.apply(ctx, edit, encoding)
 }
 
-// NOTE: Project the same ordered operations onto snapshots without opening
-// files or taking locks. Actual text edits still run under file locks.
+// NOTE: Return successful writes even on failure so Undo can restore them.
+func ApplyWorkspaceEditChecked(ctx context.Context, locks *fsext.FileLocks, before map[string]string, edit protocol.WorkspaceEdit, encoding powernap.OffsetEncoding) (map[string]AppliedFile, error) {
+	editor := workspaceEditor{locks: locks, before: before, applied: make(map[string]AppliedFile)}
+	err := editor.apply(ctx, edit, encoding)
+	return editor.applied, err
+}
+
+// NOTE: Preview uses the same operation order without touching disk.
 func PreviewWorkspaceEdit(ctx context.Context, before map[string]string, edit protocol.WorkspaceEdit, encoding powernap.OffsetEncoding) (map[string]string, error) {
 	after := make(map[string]string, len(before))
 	maps.Copy(after, before)
-	err := workspaceEditor{preview: after}.apply(ctx, edit, encoding)
+	editor := workspaceEditor{preview: true, before: before, applied: make(map[string]AppliedFile)}
+	err := editor.apply(ctx, edit, encoding)
+	for path, file := range editor.applied {
+		if file.Exists {
+			after[path] = file.Content
+		} else {
+			delete(after, path)
+		}
+	}
 	return after, err
 }
 

@@ -250,6 +250,8 @@ func TestExecutionProxyCommittedWriteSurvivesCancellation(t *testing.T) {
 	require.False(t, resp.IsError, resp.Content)
 	require.Contains(t, resp.Content, "successfully written")
 	path := filepath.Join(cfg.WorkingDir(), "rewritten")
+	require.Equal(t, []tools.FileChange{{Path: path, NewContent: "worker content", Created: true}},
+		tools.DecodeFileChanges(toolnames.Write, `{"file_path":"original","content":"model content"}`, resp.Metadata))
 	latest, err := c.history.GetByPathAndSession(ctx, path, session.ID)
 	require.NoError(t, err)
 	require.Equal(t, "worker content", latest.Content)
@@ -261,6 +263,67 @@ func TestExecutionProxyCommittedWriteSurvivesCancellation(t *testing.T) {
 	require.False(t, resp.IsError, resp.Content)
 	require.Contains(t, resp.Content, "worker-only")
 	require.Zero(t, c.execution.live.Len())
+}
+
+func TestExecutionProxyUndoHookWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name, command, content string
+		redirected             bool
+	}{
+		{"denied", `echo denied >&2; exit 2`, "next", false},
+		{"unchanged", `echo '{"context":"checked"}'`, "keep me", false},
+		{"redirected", `echo '{"updated_input":{"file_path":"other","content":"actual"}}'`, "next", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newGateTestCoordinator(t, true)
+			c.permissions.SetMode(permission.ModeAutoAcceptEdits)
+			sess, err := c.sessions.Create(t.Context(), "undo")
+			require.NoError(t, err)
+			ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, sess.ID)
+			worker := startExecutionTestWorker(t, ctx, c)
+			write := func(content string) fantasy.ToolResponse {
+				t.Helper()
+				palette := executionPalette(t, c, c.cfg.Config().Agents[config.AgentCoder])
+				input, err := json.Marshal(tools.WriteParams{FilePath: "fixture", Content: content})
+				require.NoError(t, err)
+				resp := runExecutionTool(t, ctx, executionTool(t, palette, toolnames.Write), string(input))
+				for _, msg := range []message.CreateMessageParams{
+					{Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "write"}}},
+					{Role: message.Assistant, Parts: []message.ContentPart{message.ToolCall{ID: "repeated", Name: toolnames.Write, Input: string(input), Finished: true}}},
+					{Role: message.Tool, Parts: []message.ContentPart{message.ToolResult{ToolCallID: "repeated", Name: toolnames.Write, Metadata: resp.Metadata, Content: resp.Content, IsError: resp.IsError}}},
+				} {
+					_, err := c.messages.Create(ctx, sess.ID, msg)
+					require.NoError(t, err)
+				}
+				return resp
+			}
+			require.False(t, write("keep me").IsError)
+			c.cfg.Config().Hooks = map[string][]config.HookConfig{hooks.EventPreToolUse: {{Matcher: "^" + toolnames.Write + "$", Command: tc.command}}}
+			resp := write(tc.content)
+			require.Equal(t, !tc.redirected, resp.IsError, resp.Content)
+			require.Contains(t, resp.Metadata, `"hook"`)
+			dir := c.cfg.WorkingDir()
+			other := filepath.Join(dir, "other")
+			svc := undo.NewService(c.messages, c.history, c.sessions, c.filetracker, c, dir, c.fileLocks, worker)
+			preview, err := svc.Preview(ctx, sess.ID)
+			require.NoError(t, err)
+			require.Empty(t, preview.Revert)
+			if tc.redirected {
+				require.Equal(t, []string{other}, preview.Delete)
+				require.FileExists(t, other)
+			} else {
+				require.Empty(t, preview.Delete)
+			}
+			result, err := svc.Undo(ctx, sess.ID, preview.CutMessageID)
+			require.NoError(t, err)
+			require.Equal(t, preview.Delete, result.Deleted)
+			require.Empty(t, result.Reverted)
+			got, err := os.ReadFile(filepath.Join(dir, "fixture"))
+			require.NoError(t, err)
+			require.Equal(t, "keep me", string(got))
+			require.NoFileExists(t, other)
+		})
+	}
 }
 
 func TestExecutionProxyLargeEditMetadata(t *testing.T) {
@@ -290,7 +353,7 @@ func TestExecutionProxyLargeEditMetadata(t *testing.T) {
 	require.Greater(t, len(resp.Metadata), 64<<20)
 	changes := tools.DecodeFileChanges(toolnames.Edit, input, resp.Metadata)
 	require.Len(t, changes, 1)
-	require.Equal(t, "fixture", changes[0].Path)
+	require.Equal(t, path, changes[0].Path)
 	require.False(t, changes[0].Created)
 	require.True(t, changes[0].OldContent == before)
 	require.True(t, changes[0].NewContent == "changed"+suffix)

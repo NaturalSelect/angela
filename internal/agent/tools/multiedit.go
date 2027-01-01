@@ -48,6 +48,7 @@ type FailedEdit struct {
 }
 
 type MultiEditResponseMetadata struct {
+	FilePath     string       `json:"file_path,omitempty"`
 	Additions    int          `json:"additions"`
 	Removals     int          `json:"removals"`
 	OldContent   string       `json:"old_content,omitempty"`
@@ -212,7 +213,9 @@ func (t *multiEditTool) planWithCreation(edit editContext, params MultiEditParam
 			if len(failedEdits) > 0 {
 				message = fmt.Sprintf("File created with %d of %d edits: %s (%d edit(s) failed)", editsApplied, len(params.Edits), params.FilePath, len(failedEdits))
 			}
-			return edit.apply(ctx, sessionID, diskState{}, change, metadata, func() string {
+			committed := metadata
+			committed.FilePath = change.Path
+			return edit.apply(ctx, sessionID, diskState{}, change, committed, func() string {
 				return editReport(ctx, t.lspManager, params.FilePath, withWhitespaceNote(message, whitespaceCorrected))
 			})
 		},
@@ -277,7 +280,9 @@ func (t *multiEditTool) planExistingFile(edit editContext, params MultiEditParam
 			if len(failedEdits) > 0 {
 				message = fmt.Sprintf("Applied %d of %d edits to file: %s (%d edit(s) failed)", editsApplied, len(params.Edits), params.FilePath, len(failedEdits))
 			}
-			return edit.apply(ctx, sessionID, planned, change, metadata, func() string {
+			committed := metadata
+			committed.FilePath = change.Path
+			return edit.apply(ctx, sessionID, planned, change, committed, func() string {
 				return editReport(ctx, t.lspManager, params.FilePath, withWhitespaceNote(message, whitespaceCorrected))
 			})
 		},

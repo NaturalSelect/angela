@@ -132,17 +132,10 @@ func (t *renameTool) plan(ctx context.Context, params RenameParams) Plan {
 			},
 		},
 		Apply: func(ctx context.Context) Result {
-			if err := ctx.Err(); err != nil {
-				return FailErr("rename canceled", err)
+			result := t.applyRename(ctx, affectedFiles, *edit, encoding)
+			if result.resp.IsError {
+				return result
 			}
-			sessionID := GetSessionFromContext(ctx)
-			before := t.readAll(affectedFiles)
-			if err := t.applyRename(ctx, affectedFiles, before, *edit, encoding); err != nil {
-				return Failf("failed to apply rename edits: %s", err)
-			}
-
-			renamed := t.recordRename(ctx, sessionID, affectedFiles, before)
-			notifyLSPs(ctx, t.lspManager, "")
 
 			var b strings.Builder
 			fmt.Fprintf(&b, "Renamed '%s' to '%s' in %d file(s):\n\n", params.Symbol, params.NewName, len(affectedFiles))
@@ -154,25 +147,56 @@ func (t *renameTool) plan(ctx context.Context, params RenameParams) Plan {
 			if len(affectedFiles) > 0 {
 				text += "\n" + getDiagnostics(affectedFiles[0], t.lspManager)
 			}
-			return Ok(text).WithMetadata(RenameResponseMetadata{Files: renamed}).MarkCommitted()
+			result.resp.Content = text
+			return result
 		},
 	}
 }
 
-func (t *renameTool) applyRename(ctx context.Context, paths []string, before map[string]string, edit protocol.WorkspaceEdit, encoding powernap.OffsetEncoding) error {
-	if limits, ok := ctx.Value(fileChangeLimitsKey{}).(FileChangeLimits); ok {
-		after, err := lsputil.PreviewWorkspaceEdit(ctx, before, edit, encoding)
+func (t *renameTool) applyRename(ctx context.Context, paths []string, edit protocol.WorkspaceEdit, encoding powernap.OffsetEncoding) Result {
+	if err := ctx.Err(); err != nil {
+		return FailErr("rename canceled", err)
+	}
+	before := t.readAll(paths)
+	limits, limited := ctx.Value(fileChangeLimitsKey{}).(FileChangeLimits)
+	if limited {
+		preview, err := lsputil.PreviewWorkspaceEdit(ctx, before, edit, encoding)
 		if err != nil {
-			return err
+			return FailErr("failed to preview rename edits", err)
 		}
-		if err := limits.checkRename(paths, before, after); err != nil {
-			return err
+		if err := limits.checkRename(paths, before, preview); err != nil {
+			return FailErr("failed to apply rename edits", err)
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return FailErr("rename canceled", err)
 	}
-	return lsputil.ApplyWorkspaceEdit(context.WithoutCancel(ctx), t.locks, edit, encoding)
+
+	applied, err := lsputil.ApplyWorkspaceEditChecked(context.WithoutCancel(ctx), t.locks, before, edit, encoding)
+	if err != nil && len(applied) == 0 {
+		return FailErr("failed to apply rename edits", err)
+	}
+
+	// NOTE: A later conflict must not hide earlier writes from Undo.
+	renamed := t.recordRename(ctx, GetSessionFromContext(ctx), paths, before, applied)
+	notifyLSPs(ctx, t.lspManager, "")
+	result := Ok("")
+	if err != nil {
+		result = FailErr("rename partially applied", err)
+	}
+	if err != nil && limited {
+		// NOTE: Intermediate versions may exceed the final transfer budget.
+		after := make(map[string]string, len(renamed))
+		for _, file := range renamed {
+			after[file.Path] = file.NewContent
+		}
+		if checkErr := limits.checkRename(paths, before, after); checkErr != nil {
+			result = Halt(result.resp.Content + "; cannot transfer partial rename for undo: " + checkErr.Error())
+			result.resp.Metadata = MissingFileChangeMetadata
+			return result.MarkCommitted()
+		}
+	}
+	return result.WithMetadata(RenameResponseMetadata{Files: renamed}).MarkCommitted()
 }
 
 func (limits FileChangeLimits) checkRename(paths []string, before, after map[string]string) error {
@@ -232,26 +256,24 @@ func (t *renameTool) readAll(paths []string) map[string]string {
 	return before
 }
 
-func (t *renameTool) recordRename(ctx context.Context, sessionID string, paths []string, before map[string]string) []RenamedFile {
+func (t *renameTool) recordRename(ctx context.Context, sessionID string, paths []string, before map[string]string, applied map[string]lsputil.AppliedFile) []RenamedFile {
 	if sessionID == "" {
 		return nil
 	}
 	c := fileCommitter{t.files, t.filetracker, t.locks}
 	var renamed []RenamedFile
 	for _, path := range paths {
-		oldContent, ok := before[path]
-		if !ok {
+		file, written := applied[path]
+		if !written {
+			continue
+		}
+		oldContent, existed := before[path]
+		if !existed || !file.Exists {
 			c.recordRead(ctx, sessionID, path)
 			continue
 		}
-		after, err := os.ReadFile(path)
-		if err != nil {
-			slog.Warn("Failed to read renamed file for version tracking", "path", path, "error", err)
-			c.recordRead(ctx, sessionID, path)
-			continue
-		}
-		c.record(ctx, sessionID, path, oldContent, string(after))
-		renamed = append(renamed, RenamedFile{Path: path, OldContent: oldContent, NewContent: string(after)})
+		c.record(ctx, sessionID, path, oldContent, file.Content)
+		renamed = append(renamed, RenamedFile{Path: path, OldContent: oldContent, NewContent: file.Content})
 	}
 	return renamed
 }

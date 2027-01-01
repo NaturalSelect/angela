@@ -131,24 +131,12 @@ angela run --continue "Follow up on your last response"
 			return err
 		}
 		defer cleanup()
-		worker := ws.App().Worker
-		var resultFile *os.File
-		// NOTE: Only the caller owns stdout. The worker's stdout is private.
-		toStdout := runtime.GOOS != "windows" && outputPath == "/dev/stdout"
-		workerOutput := worker != nil && outputPath != "" && !toStdout
-		switch {
-		case toStdout:
-			resultFile = os.Stdout
-		case workerOutput:
-			err = worker.Request(ctx, "app.openOutput", outputPath, nil)
-		case outputPath != "":
-			resultFile, err = os.OpenFile(outputPath, os.O_WRONLY|os.O_CREATE, 0o644)
-			if err == nil {
-				defer func() { retErr = errors.Join(retErr, resultFile.Close()) }()
-			}
-		}
+		resultFile, workerOutput, err := openRunOutput(ctx, ws.App(), outputPath)
 		if err != nil {
 			return fmt.Errorf("failed to open output file: %w", err)
+		}
+		if resultFile != nil && resultFile != os.Stdout {
+			defer func() { retErr = errors.Join(retErr, resultFile.Close()) }()
 		}
 
 		event.AppInitialized()
@@ -195,7 +183,7 @@ angela run --continue "Follow up on your last response"
 		prompt, attachments := runPrompt(prompt, input, policy.Enabled, files...)
 		final, err := ws.App().RunNonInteractive(ctx, os.Stdout, prompt, largeModel, smallModel, newSpinner, sessionID, useLast, attachments...)
 		if workerOutput && err == nil {
-			_, err = worker.Call(context.WithoutCancel(ctx), "app.saveOutput", []byte(final))
+			_, err = ws.App().Worker.Call(context.WithoutCancel(ctx), "app.saveOutput", []byte(final))
 			if err == nil {
 				warnEmptyResult(cmd.ErrOrStderr(), outputPath, final)
 			}
@@ -203,6 +191,22 @@ angela run --continue "Follow up on your last response"
 		}
 		return saveRunResult(resultFile, final, err, cmd.ErrOrStderr())
 	},
+}
+
+func openRunOutput(ctx context.Context, a *app.App, path string) (file *os.File, inWorker bool, err error) {
+	if path == "" {
+		return nil, false, nil
+	}
+	// NOTE: Only the caller owns stdout. The worker's stdout is private.
+	if runtime.GOOS != "windows" && path == "/dev/stdout" {
+		return os.Stdout, false, nil
+	}
+	if worker := a.Worker; worker != nil {
+		_, err := worker.Call(ctx, "app.openOutput", []byte(path))
+		return nil, true, err
+	}
+	file, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o644)
+	return file, false, err
 }
 
 // NOTE: Anchor before --cwd without cleaning. Unix follows a symlink

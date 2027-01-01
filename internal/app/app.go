@@ -167,7 +167,7 @@ func (app *App) ImportReport(ctx context.Context, sessionID string, report agent
 // per-workspace skill discovery results computed by the caller; the
 // caller is responsible for constructing it (typically via
 // skills.NewManager + skills.DiscoverFromConfig).
-func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager) (*App, error) {
+func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager) (_ *App, err error) {
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
 	messages := message.NewService(q)
@@ -204,6 +204,8 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	permissions := permission.NewPermissionService(store.WorkingDir(), permissionMode, policy, readRoots...)
 	permissions.SetYoloSkipMerge(store.Overrides().YoloMerge)
 
+	// NOTE: Worker loss can publish during Bind, before subscriptions start.
+	eventsCtx, cancelEvents := context.WithCancel(ctx)
 	app := &App{
 		Sessions:    sessions,
 		Messages:    messages,
@@ -223,12 +225,23 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		config:    store,
 		fileLocks: fileLocks,
 
+		eventsCtx:          eventsCtx,
 		events:             pubsub.NewBroker[any](),
 		serviceEventsWG:    &sync.WaitGroup{},
 		tuiWG:              &sync.WaitGroup{},
 		agentNotifications: pubsub.NewBroker[notify.Notification](),
 		runCompletions:     pubsub.NewBroker[notify.RunComplete](),
 	}
+
+	cleanupEvents := app.eventCleanup(cancelEvents)
+	defer func() {
+		if err != nil {
+			if app.Worker != nil {
+				app.Worker.OnLoss(nil)
+			}
+			_ = cleanupEvents(ctx)
+		}
+	}()
 
 	if app.Worker != nil {
 		app.startupPermissions = cfg.Permissions
@@ -276,6 +289,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	dataDir := cfg.Options.DataDirectory
 	app.cleanupFuncs = append(
 		app.cleanupFuncs,
+		cleanupEvents,
 		func(context.Context) error { return db.Release(dataDir) },
 		app.MCPClients.Close,
 	)
@@ -786,8 +800,7 @@ func (app *App) applyModelOverrides(largeModel, smallModel string) (*config.Sele
 }
 
 func (app *App) setupEvents() {
-	ctx, cancel := context.WithCancel(app.globalCtx)
-	app.eventsCtx = ctx
+	ctx := app.eventsCtx
 	setupSubscriber(ctx, app.serviceEventsWG, "sessions", app.Sessions.Subscribe, app.events)
 	setupSubscriber(ctx, app.serviceEventsWG, "messages", app.Messages.Subscribe, app.events)
 	setupSubscriberMustDeliver(ctx, app.serviceEventsWG, "permissions", app.Permissions.Subscribe, app.events)
@@ -802,7 +815,6 @@ func (app *App) setupEvents() {
 	if app.Skills != nil {
 		setupSubscriber(ctx, app.serviceEventsWG, "skills", app.Skills.SubscribeEvents, app.events)
 	}
-	app.cleanupFuncs = append(app.cleanupFuncs, app.eventCleanup(cancel))
 }
 
 func (app *App) eventCleanup(cancel context.CancelFunc) func(context.Context) error {

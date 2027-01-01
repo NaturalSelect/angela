@@ -215,6 +215,112 @@ func TestSupervisorLiveControlTimeout(t *testing.T) {
 	}
 }
 
+// NOTE: In-memory pipes let synctest control both the RPC and the reap.
+func activationProcess(t *testing.T, handle Handler) *process {
+	t.Helper()
+	r1, w1 := io.Pipe()
+	r2, w2 := io.Pipe()
+	child := NewPeer(r1, w2, handle)
+	parent := NewPeer(r2, w1, nil)
+	t.Cleanup(func() {
+		_ = parent.Close()
+		_ = child.Close()
+	})
+	p := newProcess(func() error {
+		<-child.Done()
+		// NOTE: A disconnect alone must not count as reaping the worker.
+		time.Sleep(time.Second)
+		return nil
+	}, func() error { return errors.New("unexpected forced termination") })
+	p.peer = parent
+	return p
+}
+
+func TestSupervisorActivationDeadline(t *testing.T) {
+	t.Parallel()
+	for _, stalled := range []string{"app.install", "skills.discover"} {
+		t.Run(stalled, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				release := make(chan struct{})
+				defer close(release)
+				p := activationProcess(t, func(_ context.Context, method string, _ []byte) ([]byte, error) {
+					switch method {
+					case stalled:
+						<-release
+					case "app.install":
+						time.Sleep(time.Second)
+					default:
+						return nil, fmt.Errorf("unexpected request: %s", method)
+					}
+					return nil, nil
+				})
+				s := &Supervisor{state: State{Phase: Switching, Generation: 2}}
+				s.configure = func(ctx context.Context, client Client) error {
+					require.Equal(t, uint64(2), Generation(client))
+					if err := client.Request(ctx, "app.install", nil, nil); err != nil {
+						return err
+					}
+					return client.Request(ctx, "skills.discover", nil, nil)
+				}
+				start := time.Now()
+				err := s.activate(t.Context(), p, 2, sandbox.Policy{}, sandbox.Status{})
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.ErrorIs(t, p.peer.Err(), context.DeadlineExceeded)
+				require.Equal(t, controlTimeout+time.Second, time.Since(start))
+				require.NoError(t, s.cleanupErr)
+				require.Nil(t, s.current)
+				require.Equal(t, Unavailable, s.State().Phase)
+				require.ErrorIs(t, s.Request(t.Context(), "pid", nil, nil), ErrUnavailable)
+				require.NoError(t, s.Close())
+			})
+		})
+	}
+}
+
+func TestSupervisorCloseDuringActivation(t *testing.T) {
+	s := newSupervisor(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	closed := make(chan error, 1)
+	err := s.Bind(ctx, nil, func(ctx context.Context, client Client) error {
+		if client == s {
+			return nil
+		}
+		if err := client.Request(ctx, "pid", nil, nil); err != nil {
+			return err
+		}
+		// NOTE: Shutdown can race the last successful reply.
+		go func() { closed <- s.Close() }()
+		cancel()
+		return nil
+	})
+	require.NoError(t, err)
+	err = s.Change(ctx, s.Generation(), sandbox.Policy{}, func() error { return nil })
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, awaitPeer(t, closed))
+	require.Equal(t, Unavailable, s.State().Phase)
+	require.NoError(t, s.cleanupErr)
+}
+
+func TestSupervisorActivationDisarmsDeadline(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		p := activationProcess(t, func(context.Context, string, []byte) ([]byte, error) { return nil, nil })
+		s := &Supervisor{state: State{Phase: Switching, Generation: 2}}
+		s.configure = func(ctx context.Context, client Client) error {
+			return client.Request(ctx, "app.install", nil, nil)
+		}
+		require.NoError(t, s.activate(ctx, p, 2, sandbox.Policy{}, sandbox.Status{}))
+		cancel()
+		time.Sleep(2 * controlTimeout)
+		require.NoError(t, s.Request(t.Context(), "ping", nil, nil))
+		require.NoError(t, s.Close())
+	})
+}
+
 func TestSupervisorRetainsEventsOnRefusedChange(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

@@ -41,6 +41,7 @@ func (p EditPermissionsParams) DiffPreview() (filePath, oldContent, newContent s
 }
 
 type EditResponseMetadata struct {
+	FilePath   string `json:"file_path,omitempty"`
 	Additions  int    `json:"additions"`
 	Removals   int    `json:"removals"`
 	OldContent string `json:"old_content,omitempty"`
@@ -181,7 +182,9 @@ func (t *editTool) planCreateNewFile(edit editContext, filePath, content string)
 		Refusal: metadata,
 		Apply: func(ctx context.Context) Result {
 			change := FileChange{Path: filePath, NewContent: content, Created: true}
-			return edit.apply(ctx, sessionID, diskState{}, change, metadata, func() string {
+			committed := metadata
+			committed.FilePath = filePath
+			return edit.apply(ctx, sessionID, diskState{}, change, committed, func() string {
 				return editReport(ctx, t.lspManager, filePath, "File created: "+filePath)
 			})
 		},
@@ -247,7 +250,7 @@ func (t *editTool) planRewrite(edit editContext, r rewrite) Plan {
 		},
 		Apply: func(ctx context.Context) Result {
 			change := FileChange{Path: r.filePath, OldContent: oldContent, NewContent: writeContent}
-			metadata := EditResponseMetadata{OldContent: oldContent, NewContent: writeContent, Additions: additions, Removals: removals}
+			metadata := EditResponseMetadata{FilePath: r.filePath, OldContent: oldContent, NewContent: writeContent, Additions: additions, Removals: removals}
 			return edit.apply(ctx, sessionID, planned, change, metadata, func() string {
 				return editReport(ctx, t.lspManager, r.filePath, withWhitespaceNote(r.done+r.filePath, whitespaceCorrected))
 			})

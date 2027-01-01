@@ -41,10 +41,12 @@ func (p WritePermissionsParams) DiffPreview() (filePath, oldContent, newContent 
 }
 
 type WriteResponseMetadata struct {
-	Diff       string `json:"diff"`
-	Additions  int    `json:"additions"`
-	Removals   int    `json:"removals"`
-	OldContent string `json:"old_content,omitempty"`
+	FilePath   string  `json:"file_path,omitempty"`
+	NewContent *string `json:"new_content,omitempty"`
+	Diff       string  `json:"diff"`
+	Additions  int     `json:"additions"`
+	Removals   int     `json:"removals"`
+	OldContent string  `json:"old_content,omitempty"`
 	// Created reports whether the write created FilePath rather than
 	// overwriting it, so a later undo knows to delete it instead of
 	// restoring OldContent (which is empty either way).
@@ -176,6 +178,11 @@ func (t *writeTool) apply(
 	metadata WriteResponseMetadata,
 ) Result {
 	c := fileCommitter{t.files, t.filetracker, t.locks}
+	metadata.FilePath = filePath
+	// NOTE: Only rewritten writes lack the effective content in the saved call.
+	if ctx.Value(rewrittenInputKey{}) != nil {
+		metadata.NewContent = &params.Content
+	}
 	change := FileChange{Path: filePath, OldContent: metadata.OldContent, NewContent: params.Content, Created: metadata.Created}
 	return c.apply(ctx, sessionID, planned, change, metadata, func() string {
 		notifyLSPs(ctx, t.lspManager, params.FilePath)

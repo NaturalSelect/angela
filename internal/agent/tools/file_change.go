@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,8 +39,13 @@ func RecordsFileChanges(name string) bool {
 // discarding the turn.
 const MissingFileChangeMetadata = `{"file_changes_unavailable":true}`
 
-// DecodeFileChanges returns nil for untracked tools, invalid metadata or
-// missing paths. Write records the new content in its input, not its result.
+type rewrittenInputKey struct{}
+
+func WithRewrittenInput(ctx context.Context) context.Context {
+	return context.WithValue(ctx, rewrittenInputKey{}, true)
+}
+
+// NOTE: The saved call is the model's request, not necessarily what ran.
 func DecodeFileChanges(toolName, callInput, resultMetadata string) []FileChange {
 	if resultMetadata == MissingFileChangeMetadata {
 		return nil
@@ -47,27 +53,38 @@ func DecodeFileChanges(toolName, callInput, resultMetadata string) []FileChange 
 	data := []byte(resultMetadata)
 	var change FileChange
 	switch toolName {
-	case toolnames.Edit:
-		in, ok := decodeInput[EditParams](callInput)
-		var meta EditResponseMetadata
-		if !ok || json.Unmarshal(data, &meta) != nil {
+	case toolnames.Edit, toolnames.MultiEdit, toolnames.Write:
+		var meta struct {
+			WriteResponseMetadata
+			Hook struct {
+				InputRewrite bool `json:"input_rewrite"`
+			} `json:"hook"`
+		}
+		if json.Unmarshal(data, &meta) != nil {
 			return nil
 		}
-		change = FileChange{in.FilePath, meta.OldContent, meta.NewContent, meta.Created}
-	case toolnames.MultiEdit:
-		in, ok := decodeInput[MultiEditParams](callInput)
-		var meta MultiEditResponseMetadata
-		if !ok || json.Unmarshal(data, &meta) != nil {
+		// NOTE: Older sessions omitted the path. Never guess it for a
+		// rewritten call, or mistake hook-only metadata for a write.
+		legacy := meta.FilePath == ""
+		hasEdit := meta.Created || meta.OldContent != "" || meta.NewContent != nil || meta.Diff != ""
+		if legacy && (meta.Hook.InputRewrite || !hasEdit) {
 			return nil
 		}
-		change = FileChange{in.FilePath, meta.OldContent, meta.NewContent, meta.Created}
-	case toolnames.Write:
-		in, ok := decodeInput[WriteParams](callInput)
-		var meta WriteResponseMetadata
-		if !ok || json.Unmarshal(data, &meta) != nil {
-			return nil
+		change = FileChange{Path: meta.FilePath, OldContent: meta.OldContent, Created: meta.Created}
+		if meta.NewContent != nil {
+			change.NewContent = *meta.NewContent
 		}
-		change = FileChange{in.FilePath, meta.OldContent, in.Content, meta.Created}
+		useWriteInput := toolName == toolnames.Write && (legacy || meta.NewContent == nil)
+		if legacy || useWriteInput {
+			in, ok := decodeInput[WriteParams](callInput)
+			if !ok {
+				return nil
+			}
+			change.Path = cmp.Or(change.Path, in.FilePath)
+			if useWriteInput {
+				change.NewContent = in.Content
+			}
+		}
 	case toolnames.LSPReplaceSymbol:
 		var meta ReplaceSymbolResponseMetadata
 		if json.Unmarshal(data, &meta) != nil {

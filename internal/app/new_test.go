@@ -31,9 +31,32 @@ import (
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/update"
 )
+
+func TestMain(m *testing.M) {
+	if shim.IsWorker(os.Args) {
+		if err := shim.Serve(os.Args, func(ctx context.Context, client shim.Client) shim.Runtime {
+			return testWorker{NewWorker(ctx, client)}
+		}); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(m.Run())
+}
+
+type testWorker struct{ shim.Runtime }
+
+func (w testWorker) Handle(ctx context.Context, method string, data []byte) ([]byte, error) {
+	if method == "app.install" && os.Getenv("ANGELA_TEST_EXIT_ON_INSTALL") == "1" {
+		os.Exit(31)
+	}
+	return w.Runtime.Handle(ctx, method, data)
+}
 
 // mustConnectTestDB opens a real, migrated SQLite database in dataDir for
 // New to wrap, mirroring how production connects before calling New.
@@ -108,6 +131,40 @@ func newConfiguredStore(dataDir, baseURL string) *config.ConfigStore {
 	store.Config().Agents[config.AgentCoder] = coderCfg
 
 	return store
+}
+
+func TestNew_WorkerLossDuringBind(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("ANGELA_GLOBAL_CONFIG", filepath.Join(home, ".config", "angela"))
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
+	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
+	t.Setenv("ANGELA_TEST_EXIT_ON_INSTALL", "1")
+
+	ctx := t.Context()
+	project, dataDir := t.TempDir(), t.TempDir()
+	cfg := newOfflineConfiguredStore(dataDir).Config()
+	data, err := json.Marshal(config.Config{Providers: cfg.Providers, Slots: cfg.Slots})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), data, 0o600))
+	worker, err := shim.Start(ctx, shim.Options{Directory: project}, sandbox.Policy{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = worker.Close() })
+	store, err := config.LoadWorkspace(ctx, project, dataDir, false, worker)
+	require.NoError(t, err)
+
+	// NOTE: Close joins the loss callback even when Bind returns first.
+	before := lspStates.Copy()
+	t.Cleanup(func() { lspStates.Reset(before) })
+	lspStates.Set(t.Name(), LSPClientInfo{})
+	application, err := New(ctx, mustConnectTestDB(t, dataDir), store, nil)
+	require.Error(t, err)
+	require.Nil(t, application)
+	require.Equal(t, shim.Unavailable, worker.State().Phase)
+	require.NoError(t, worker.Close())
+	require.NotContains(t, GetLSPStates(), t.Name())
 }
 
 // TestNew_Unconfigured_WiresCoreServicesAndSkipsAgentInit drives New
@@ -212,6 +269,8 @@ func TestNew_ConfiguredButNoCoderAgent_ReturnsWrappedError(t *testing.T) {
 	application, err := New(context.Background(), conn, store, skillsMgr)
 	require.Nil(t, application)
 	require.ErrorContains(t, err, "failed to initialize coder agent")
+	// NOTE: No caller can run Shutdown after New fails.
+	require.Eventually(t, func() bool { return lspBroker.GetSubscriberCount() == 0 }, time.Second, time.Millisecond)
 }
 
 // TestApp_RunNonInteractive_InvalidModelOverride verifies that

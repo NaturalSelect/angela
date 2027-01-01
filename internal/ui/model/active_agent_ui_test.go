@@ -15,6 +15,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
+	"github.com/NaturalSelect/angela/internal/env"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
@@ -100,6 +101,29 @@ func TestActiveAgentProbeDoesNotLogCredentials(t *testing.T) {
 	require.False(t, msg.activeKnown)
 	require.Contains(t, logs.String(), "Failed to probe the session's active agent")
 	require.NotContains(t, logs.String(), "test-credential")
+}
+
+func TestActiveAgentEditKeepsProviderErrorsOutOfLogs(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newMockBusyUI(t)
+	warmCaches(m, false)
+	provider := config.ProviderConfig{APIKey: "fixture-marker-${MISSING}"}
+	resolver := config.NewShellVariableResolver(env.New(), config.WithExpander(func(context.Context, string, []string) (string, error) {
+		return "", errors.New("missing variable")
+	}))
+	_, err := provider.ResolveAPIKey(resolver)
+	require.ErrorContains(t, err, "fixture-marker")
+	ws.EXPECT().AgentEditActive(gomock.Any(), "s1", config.ActiveAgentEdit{ToggleThink: true}).Return(workspace.ActiveAgent{}, err)
+
+	var logs bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	commands := sequencedCmds(m.toggleThinkingCmd()())
+	require.NotEmpty(t, commands)
+	m.Update(commands[0]())
+	require.Equal(t, util.InfoTypeError, m.status.msg.Type)
+	require.Equal(t, err.Error(), m.status.msg.Msg)
+	require.NotContains(t, logs.String(), "fixture-marker")
 }
 
 // TestRuntimeEditsGoToTheSessionNotTheConfig pins the point of the whole

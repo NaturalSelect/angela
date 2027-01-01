@@ -13,7 +13,21 @@ import (
 	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/toolnames"
 )
+
+func renameTextChange(path string, end uint32, replacement string) protocol.DocumentChange {
+	return protocol.DocumentChange{TextDocumentEdit: &protocol.TextDocumentEdit{
+		TextDocument: protocol.OptionalVersionedTextDocumentIdentifier{
+			TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: protocol.URIFromPath(path)},
+		},
+		Edits: []protocol.Or_TextDocumentEdit_edits_Elem{{Value: protocol.TextEdit{
+			Range:   protocol.Range{End: protocol.Position{Character: end}},
+			NewText: replacement,
+		}}},
+	}}
+}
 
 // TestRenameRecordsBothSides pins the fix for a rename that only ever
 // stored the pre-edit content: with one side missing, restoring a file
@@ -35,12 +49,25 @@ func TestRenameRecordsBothSides(t *testing.T) {
 	before := tool.readAll(paths)
 	require.Equal(t, map[string]string{first: "old one\n", second: "old two\n"}, before)
 
-	// The language server writes the files; the tool records what it
-	// finds afterwards.
-	require.NoError(t, os.WriteFile(first, []byte("new one\n"), 0o644))
-	require.NoError(t, os.WriteFile(second, []byte("new two\n"), 0o644))
-
-	tool.recordRename(t.Context(), "session", paths, before)
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
+	ctx = WithFileChangeRecorder(ctx, func(ctx context.Context, change FileChange) {
+		// NOTE: The user saves after our writes but before history is recorded.
+		if change.Path == first {
+			require.NoError(t, os.WriteFile(second, []byte("new two\nuser edit\n"), 0o644))
+		}
+		require.NoError(t, RecordFileChange(ctx, files, tracker, "session", change))
+	})
+	edit := protocol.WorkspaceEdit{DocumentChanges: []protocol.DocumentChange{
+		renameTextChange(first, 3, "new"),
+		renameTextChange(second, 3, "new"),
+	}}
+	resp := tool.applyRename(ctx, paths, edit, powernap.UTF16).Response()
+	require.False(t, resp.IsError, resp.Content)
+	require.Equal(t, []FileChange{
+		{Path: first, OldContent: "old one\n", NewContent: "new one\n"},
+		{Path: second, OldContent: "old two\n", NewContent: "new two\n"},
+	}, DecodeFileChanges(toolnames.LSPRename, "", resp.Metadata))
+	require.Equal(t, "new two\nuser edit\n", tool.readAll(paths)[second])
 
 	require.Equal(t,
 		[]string{"old one\n", "new one\n", "old two\n", "new two\n"},
@@ -100,14 +127,125 @@ func TestRenameChecksAllTransfersBeforeWriting(t *testing.T) {
 				return nil
 			},
 		})
-		err := tool.applyRename(ctx, paths, before, edit, powernap.UTF16)
-		require.ErrorIs(t, err, tc.wantErr)
+		resp := tool.applyRename(ctx, paths, edit, powernap.UTF16).Response()
+		require.Equal(t, tc.wantErr != nil, resp.IsError, resp.Content)
 		require.Equal(t, paths, checked)
 		if tc.wantErr != nil {
+			require.Contains(t, resp.Content, tc.wantErr.Error())
 			require.Equal(t, before, tool.readAll(paths))
 		}
 	}
 	require.Equal(t, map[string]string{first: "<>&\r\n", second: "<>&\r\n"}, tool.readAll(paths))
+}
+
+func TestRenameRejectsChangesDuringPreflight(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "example.go")
+	require.NoError(t, os.WriteFile(path, []byte("old\n"), 0o600))
+	files, recorded := newRecordingHistoryService(t, "", true)
+	tracker, reads := newRecordingFileTracker(t, time.Time{})
+	tool := NewRenameTool(nil, files, tracker, nil).(*renameTool)
+	edit := protocol.WorkspaceEdit{Changes: map[protocol.DocumentURI][]protocol.TextEdit{
+		protocol.URIFromPath(path): {{Range: protocol.Range{End: protocol.Position{Character: 3}}, NewText: "new"}},
+	}}
+	predicted, err := json.Marshal(RenameResponseMetadata{Files: []RenamedFile{
+		{Path: path, OldContent: "old\n", NewContent: "new\n"},
+	}})
+	require.NoError(t, err)
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
+	ctx = WithFileChangeLimits(ctx, FileChangeLimits{
+		MetadataBytes: len(predicted),
+		Check: func(change FileChange, index int) error {
+			return os.WriteFile(path, []byte("old\nuser edit\n"), 0o600)
+		},
+	})
+	result := tool.applyRename(ctx, []string{path}, edit, powernap.UTF16)
+	resp := result.Response()
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "file changed")
+	require.False(t, result.committed)
+	require.Empty(t, resp.Metadata)
+	require.Empty(t, *recorded)
+	require.Empty(t, *reads)
+	require.Equal(t, "old\nuser edit\n", tool.readAll([]string{path})[path])
+}
+
+func TestRenameKeepsUndoOnLaterConflict(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	first, second, third := filepath.Join(dir, "a.go"), filepath.Join(dir, "b.go"), filepath.Join(dir, "c.go")
+	paths := []string{first, second, third}
+	for _, path := range paths {
+		require.NoError(t, os.WriteFile(path, []byte("old\n"), 0o600))
+	}
+	files, recorded := newRecordingHistoryService(t, "", true)
+	tracker, reads := newRecordingFileTracker(t, time.Time{})
+	tool := NewRenameTool(nil, files, tracker, nil).(*renameTool)
+	edit := protocol.WorkspaceEdit{DocumentChanges: []protocol.DocumentChange{
+		renameTextChange(first, 3, "new"),
+		renameTextChange(second, 3, "new"),
+		renameTextChange(third, 3, "new"),
+	}}
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
+	ctx = WithFileChangeLimits(ctx, FileChangeLimits{
+		MetadataBytes: 1 << 20,
+		Check: func(change FileChange, index int) error {
+			if change.Path == second {
+				return os.WriteFile(second, []byte("old\nuser edit\n"), 0o600)
+			}
+			return nil
+		},
+	})
+	ctx, cancel := context.WithCancel(ctx)
+	result := tool.applyRename(ctx, paths, edit, powernap.UTF16)
+	cancel()
+	resp, err := result.Deliver(ctx)
+	require.NoError(t, err)
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "partially applied")
+	require.Contains(t, resp.Content, second)
+	require.Equal(t, []FileChange{{Path: first, OldContent: "old\n", NewContent: "new\n"}},
+		DecodeFileChanges(toolnames.LSPRename, "", resp.Metadata))
+	require.Equal(t, []string{"old\n", "new\n"}, *recorded)
+	require.Equal(t, []string{first}, *reads)
+	require.Equal(t, map[string]string{first: "new\n", second: "old\nuser edit\n", third: "old\n"}, tool.readAll(paths))
+}
+
+func TestRenameChecksIntermediateTransferOnFailure(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "a.go"), filepath.Join(dir, "b.go")
+	paths := []string{first, second}
+	for _, path := range paths {
+		require.NoError(t, os.WriteFile(path, []byte("old"), 0o600))
+	}
+	tool := NewRenameTool(nil, nil, nil, nil).(*renameTool)
+	edit := protocol.WorkspaceEdit{DocumentChanges: []protocol.DocumentChange{
+		renameTextChange(first, 3, "intermediate"),
+		renameTextChange(second, 3, "new"),
+		renameTextChange(first, 12, "new"),
+	}}
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
+	ctx = WithFileChangeLimits(ctx, FileChangeLimits{
+		MetadataBytes: 1 << 20,
+		Check: func(change FileChange, index int) error {
+			if change.NewContent == "intermediate" {
+				return errors.New("intermediate version too large")
+			}
+			if change.Path == second {
+				return os.WriteFile(second, []byte("user edit"), 0o600)
+			}
+			return nil
+		},
+	})
+	result := tool.applyRename(ctx, paths, edit, powernap.UTF16)
+	require.True(t, result.committed)
+	resp := result.Response()
+	require.True(t, resp.IsError)
+	require.True(t, resp.StopTurn)
+	require.Contains(t, resp.Content, "intermediate version too large")
+	require.Equal(t, MissingFileChangeMetadata, resp.Metadata)
+	require.Equal(t, map[string]string{first: "intermediate", second: "user edit"}, tool.readAll(paths))
 }
 
 // TestRenameRecordsNothingWithoutSession pins that a rename outside a
@@ -124,7 +262,9 @@ func TestRenameRecordsNothingWithoutSession(t *testing.T) {
 	tracker, reads := newRecordingFileTracker(t, time.Time{})
 	tool := NewRenameTool(nil, files, tracker, nil).(*renameTool)
 
-	tool.recordRename(t.Context(), "", []string{path}, map[string]string{path: "old\n"})
+	edit := protocol.WorkspaceEdit{DocumentChanges: []protocol.DocumentChange{renameTextChange(path, 3, "new")}}
+	resp := tool.applyRename(t.Context(), []string{path}, edit, powernap.UTF16).Response()
+	require.False(t, resp.IsError, resp.Content)
 
 	require.Empty(t, *recorded)
 	require.Empty(t, *reads)
@@ -147,8 +287,14 @@ func TestRenameSkipsUnreadableFiles(t *testing.T) {
 	before := tool.readAll([]string{present, absent})
 	require.NotContains(t, before, absent)
 
-	require.NoError(t, os.WriteFile(present, []byte("new\n"), 0o644))
-	tool.recordRename(t.Context(), "session", []string{present, absent}, before)
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
+	edit := protocol.WorkspaceEdit{DocumentChanges: []protocol.DocumentChange{
+		renameTextChange(present, 3, "new"),
+		{CreateFile: &protocol.CreateFile{URI: protocol.URIFromPath(absent)}},
+		renameTextChange(absent, 0, "created"),
+	}}
+	resp := tool.applyRename(ctx, []string{present, absent}, edit, powernap.UTF16).Response()
+	require.False(t, resp.IsError, resp.Content)
 
 	require.Equal(t, []string{"old\n", "new\n"}, *recorded)
 }

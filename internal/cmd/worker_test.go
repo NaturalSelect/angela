@@ -154,6 +154,21 @@ func TestWorkerShellOutput(t *testing.T) {
 	require.Len(t, saved, 1)
 	require.Equal(t, 7, saved[0].ExitCode)
 	require.True(t, saved[0].Output == output+"warning")
+
+	// NOTE: A single builtin write leaves a large unsent tail on cancellation.
+	cancelCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	progress.Reset()
+	partial, err := ws.AgentRunShellCommand(cancelCtx, sess.ID, `jq -n -r '"x" * 8388608'`, 80, func(chunk string) {
+		progress.WriteString(chunk)
+		cancel()
+	}, false)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Positive(t, progress.Len())
+	require.True(t, partial.Output == progress.String())
+	messages, err = ws.ListMessages(ctx, sess.ID)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
 }
 
 func TestInteractiveWorkerDataDirectory(t *testing.T) {

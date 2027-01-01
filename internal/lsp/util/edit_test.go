@@ -889,6 +889,110 @@ func TestPreviewWorkspaceEditUsesOrderedFileOperations(t *testing.T) {
 	require.Equal(t, after[second], string(got))
 }
 
+func TestApplyWorkspaceEditCheckedTracksOrderedWrites(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first"), filepath.Join(dir, "second")
+	a, b := protocol.URIFromPath(first), protocol.URIFromPath(second)
+	require.NoError(t, os.WriteFile(first, []byte("old\r\n"), 0o600))
+	before := map[string]string{first: "old\r\n"}
+	prepend := func(uri protocol.DocumentURI, text string) protocol.DocumentChange {
+		return protocol.DocumentChange{TextDocumentEdit: &protocol.TextDocumentEdit{
+			TextDocument: protocol.OptionalVersionedTextDocumentIdentifier{
+				TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: uri},
+			},
+			Edits: []protocol.Or_TextDocumentEdit_edits_Elem{{Value: protocol.TextEdit{NewText: text}}},
+		}}
+	}
+	edit := protocol.WorkspaceEdit{
+		Changes: map[protocol.DocumentURI][]protocol.TextEdit{a: {{NewText: "one "}}},
+		DocumentChanges: []protocol.DocumentChange{
+			prepend(a, "two "),
+			{RenameFile: &protocol.RenameFile{OldURI: a, NewURI: b}},
+			{CreateFile: &protocol.CreateFile{URI: b, Options: &protocol.CreateFileOptions{IgnoreIfExists: true}}},
+			prepend(b, "three "),
+			{CreateFile: &protocol.CreateFile{URI: a}},
+			prepend(a, "temporary"),
+			{DeleteFile: &protocol.DeleteFile{URI: a}},
+		},
+	}
+	preview, err := PreviewWorkspaceEdit(t.Context(), before, edit, powernap.UTF16)
+	require.NoError(t, err)
+	applied, err := ApplyWorkspaceEditChecked(t.Context(), nil, before, edit, powernap.UTF16)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{first: "old\r\n"}, before)
+	require.Equal(t, map[string]AppliedFile{
+		first:  {},
+		second: {Exists: true, Content: "three two one old\r\n"},
+	}, applied)
+	require.NoFileExists(t, first)
+	content, err := os.ReadFile(second)
+	require.NoError(t, err)
+	require.Equal(t, applied[second].Content, string(content))
+	require.Equal(t, map[string]string{second: string(content)}, preview)
+}
+
+func TestApplyWorkspaceEditCheckedRejectsStaleSnapshots(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		before   string
+		snapshot bool
+		onDisk   string
+	}{
+		{"changed", "old", true, "old and user edit"},
+		{"appeared empty", "", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "file")
+			require.NoError(t, os.WriteFile(path, []byte(tc.onDisk), 0o600))
+			before := make(map[string]string)
+			if tc.snapshot {
+				before[path] = tc.before
+			}
+			uri := protocol.URIFromPath(path)
+			edit := protocol.WorkspaceEdit{Changes: map[protocol.DocumentURI][]protocol.TextEdit{uri: {{NewText: "prefix "}}}}
+			applied, err := ApplyWorkspaceEditChecked(t.Context(), nil, before, edit, powernap.UTF16)
+			require.ErrorContains(t, err, "file changed")
+			require.Empty(t, applied)
+			content, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, tc.onDisk, string(content))
+
+			// NOTE: Ordinary server edits still use the current contents.
+			require.NoError(t, ApplyWorkspaceEdit(t.Context(), nil, edit, powernap.UTF16))
+			content, err = os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, "prefix "+tc.onDisk, string(content))
+		})
+	}
+}
+
+func TestApplyWorkspaceEditCheckedProtectsResourceTargets(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	source, target := filepath.Join(dir, "source"), filepath.Join(dir, "target")
+	require.NoError(t, os.WriteFile(source, []byte("source"), 0o600))
+	require.NoError(t, os.WriteFile(target, []byte("user edit"), 0o600))
+	before := map[string]string{source: "source", target: "old"}
+	uri := protocol.URIFromPath(target)
+	for _, change := range []protocol.DocumentChange{
+		{CreateFile: &protocol.CreateFile{URI: uri, Options: &protocol.CreateFileOptions{Overwrite: true}}},
+		{DeleteFile: &protocol.DeleteFile{URI: uri}},
+		{RenameFile: &protocol.RenameFile{OldURI: protocol.URIFromPath(source), NewURI: uri}},
+	} {
+		edit := protocol.WorkspaceEdit{DocumentChanges: []protocol.DocumentChange{change}}
+		applied, err := ApplyWorkspaceEditChecked(t.Context(), nil, before, edit, powernap.UTF16)
+		require.ErrorContains(t, err, "file changed")
+		require.Empty(t, applied)
+		require.FileExists(t, source)
+		content, err := os.ReadFile(target)
+		require.NoError(t, err)
+		require.Equal(t, "user edit", string(content))
+	}
+}
+
 func TestApplyWorkspaceEdit(t *testing.T) {
 	t.Parallel()
 

@@ -1,6 +1,7 @@
 package psec
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -9,14 +10,50 @@ import (
 func TestNetworkedPolicy(t *testing.T) {
 	t.Parallel()
 
-	deny := []string{`C:\workspace\private`, `C:\workspace\.env`}
-	wire := NetworkedPolicy([]string{`C:\workspace`}, []string{`D:\附件.txt`}, deny)
+	for _, tc := range []struct {
+		name      string
+		support   Support
+		wireMinor uint16
+	}{
+		{"baseline", Support{}, 0},
+		{"old schema with ingress bit", Support{Features: FeatureNetworkIngress}, 0},
+		{"no ingress bit", Support{Minor: 1}, 0},
+		{"ingress", Support{Minor: 1, Features: FeatureNetworkIngress}, 1},
+		{"unknown features", Support{Minor: 3, Features: 1 << 63}, 0},
+		{"newer host", Support{Minor: 3, Features: 1<<63 | FeatureNetworkIngress}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			writes := []string{`C:\workspace`}
+			reads := []string{`D:\附件.txt`}
+			deny := []string{`C:\workspace\私有`, `C:\workspace\.env`}
+			wire, err := tc.support.NetworkedPolicy(writes, reads, deny)
+			require.ErrorIs(t, err, errors.ErrUnsupported)
+			require.ErrorContains(t, err, "filesystem exclusions")
+			require.Nil(t, wire)
+
+			withDeny := tc.support
+			withDeny.Features |= FeatureFilesystemDeny
+			for _, host := range []Support{tc.support, withDeny} {
+				wire, err := host.NetworkedPolicy(writes, reads, nil)
+				require.NoError(t, err)
+				checkNetworkedPolicy(t, wire, tc.wireMinor, nil)
+			}
+			wire, err = withDeny.NetworkedPolicy(writes, reads, deny)
+			require.NoError(t, err)
+			checkNetworkedPolicy(t, wire, tc.wireMinor, deny)
+		})
+	}
+}
+
+func checkNetworkedPolicy(t *testing.T, wire []byte, minor uint16, deny []string) {
+	t.Helper()
 	require.True(t, ProcessSecurityEnvironmentBufferHasIdentifier(wire))
 	policy := GetRootAsProcessSecurityEnvironment(wire, 0)
 	version := policy.Version(nil)
 	require.NotNil(t, version)
 	require.Equal(t, uint16(1), version.Major())
-	require.Equal(t, uint16(1), version.Minor())
+	require.Equal(t, minor, version.Minor())
 	require.Equal(t, 1, policy.FsReadWriteLength())
 	require.Equal(t, `C:\workspace`, string(policy.FsReadWrite(0)))
 	require.Equal(t, 1, policy.FsReadOnlyLength())
@@ -25,8 +62,6 @@ func TestNetworkedPolicy(t *testing.T) {
 	for i, path := range deny {
 		require.Equal(t, path, string(policy.FsDeny(i)))
 	}
-	withoutDeny := GetRootAsProcessSecurityEnvironment(NetworkedPolicy(nil, nil, nil), 0)
-	require.Zero(t, withoutDeny.FsDenyLength())
 	require.Zero(t, policy.FsEnumerateLength())
 	require.Equal(t, "internetClient,privateNetworkClientServer,networkLoopback", string(policy.Capabilities()))
 	network := policy.NetworkPolicy(nil)
@@ -39,6 +74,10 @@ func TestNetworkedPolicy(t *testing.T) {
 	require.Zero(t, egress.AllowLength())
 	require.Zero(t, egress.DenyLength())
 	ingress := network.Ingress(nil)
+	if minor == 0 {
+		require.Nil(t, ingress)
+		return
+	}
 	require.NotNil(t, ingress)
 	require.Equal(t, FilterActionallow, ingress.DefaultAction())
 	require.Equal(t, FilterActionallow, ingress.HostLoopback())

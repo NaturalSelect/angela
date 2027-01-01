@@ -7,6 +7,8 @@ import (
 	"os"
 	"reflect"
 	"sync/atomic"
+
+	"github.com/NaturalSelect/angela/internal/sandbox/internal/psec"
 )
 
 type WorkerExitError uint32
@@ -78,7 +80,7 @@ func (w WindowsWorkerLaunch) startWorker(ctx context.Context, launch psecLaunch,
 	if launch.args[0] != self {
 		return nil, errors.New("PSEC worker must use the supervisor executable")
 	}
-	api, err := psecForLaunch(policy.Config)
+	api, err := psecForLaunch()
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +88,7 @@ func (w WindowsWorkerLaunch) startWorker(ctx context.Context, launch psecLaunch,
 	if err != nil {
 		return nil, err
 	}
-	grants, wire, err := w.preparePolicy(launch.startup.WorkingDir, policy.Config)
+	grants, wire, err := w.preparePolicy(launch.startup.WorkingDir, policy.Config, api.support)
 	if err != nil {
 		return nil, err
 	}
@@ -95,19 +97,20 @@ func (w WindowsWorkerLaunch) startWorker(ctx context.Context, launch psecLaunch,
 	return launch.spawn(ctx, api, wire)
 }
 
-func (w WindowsWorkerLaunch) preparePolicy(cwd string, cfg Config) (Config, []byte, error) {
+func (w WindowsWorkerLaunch) preparePolicy(cwd string, cfg Config, support psec.Support) (Config, []byte, error) {
 	if w.hostTemp == "" {
 		return Config{}, nil, errors.New("missing PSEC host temporary directory")
 	}
-	return preparePSECPolicy(cwd, cfg, w.tools)
+	return preparePSECPolicy(cwd, cfg, w.tools, support)
 }
 
 // Preflight checks the same captured tool directories that Start reopens.
 func (w WindowsWorkerLaunch) Preflight(cwd string, cfg Config) error {
-	if _, err := psecForLaunch(cfg); err != nil {
+	api, err := psecForLaunch()
+	if err != nil {
 		return err
 	}
-	_, _, err := w.preparePolicy(cwd, cfg)
+	_, _, err = w.preparePolicy(cwd, cfg, api.support)
 	return err
 }
 

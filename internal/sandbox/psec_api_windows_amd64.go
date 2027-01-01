@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"runtime"
@@ -17,9 +18,7 @@ type psecAPI struct {
 	checkVersion      *windows.LazyProc
 	createEnvironment *windows.LazyProc
 	closeEnvironment  *windows.LazyProc
-	available         byte
-	minor             uint32
-	features          uint64
+	support           psec.Support
 }
 
 var loadPSEC = sync.OnceValues(func() (*psecAPI, error) {
@@ -33,23 +32,19 @@ var loadPSEC = sync.OnceValues(func() (*psecAPI, error) {
 	if err := api.resolve(); err != nil {
 		return nil, err
 	}
-	hr, _, _ := api.checkVersion.Call(psec.Major, uintptr(unsafe.Pointer(&api.available)), uintptr(unsafe.Pointer(&api.minor)))
-	if err := psecResult(api.checkVersion.Name, hr); err != nil {
+	if err := api.probeVersion(); err != nil {
 		return nil, err
 	}
 	// NOTE: The native query may write eight bytes despite the SDK enum.
-	hr, _, _ = api.querySupport.Call(uintptr(unsafe.Pointer(&api.features)))
+	hr, _, _ := api.querySupport.Call(uintptr(unsafe.Pointer(&api.support.Features)))
 	if err := psecResult(api.querySupport.Name, hr); err != nil {
-		return nil, err
-	}
-	if err := api.requireSupport(psec.Minor, psecNetworkIngress); err != nil {
 		return nil, err
 	}
 	return api, nil
 })
 
 func (api *psecAPI) resolve() error {
-	for _, proc := range []*windows.LazyProc{api.querySupport, api.checkVersion, api.createEnvironment, api.closeEnvironment} {
+	for _, proc := range []*windows.LazyProc{api.querySupport, api.createEnvironment, api.closeEnvironment} {
 		if err := proc.Find(); err != nil {
 			return fmt.Errorf("%w: PSEC requires %s: %w", ErrNotSupported, proc.Name, err)
 		}
@@ -57,17 +52,25 @@ func (api *psecAPI) resolve() error {
 	return nil
 }
 
-const (
-	psecFilesystemDeny = 0x1
-	psecNetworkIngress = 0x8
-)
-
-func (api *psecAPI) requireSupport(minor uint32, required uint64) error {
-	if api.available == 0 || api.minor < minor {
-		return fmt.Errorf("PSEC %d.%d unavailable: %w", psec.Major, minor, ErrNotSupported)
+func (api *psecAPI) probeVersion() error {
+	if err := api.checkVersion.Find(); err != nil {
+		// NOTE: The original PSEC 1.0 API predates the version query.
+		if errors.Is(err, windows.ERROR_PROC_NOT_FOUND) {
+			return nil
+		}
+		return fmt.Errorf("resolve %s: %w", api.checkVersion.Name, err)
 	}
-	if missing := required &^ api.features; missing != 0 {
-		return fmt.Errorf("PSEC missing features 0x%X: %w", missing, ErrNotSupported)
+	var available byte
+	hr, _, _ := api.checkVersion.Call(psec.Major, uintptr(unsafe.Pointer(&available)), uintptr(unsafe.Pointer(&api.support.Minor)))
+	return api.versionResult(hr, available)
+}
+
+func (api *psecAPI) versionResult(hr uintptr, available byte) error {
+	if err := psecResult(api.checkVersion.Name, hr); err != nil {
+		return err
+	}
+	if available == 0 {
+		return fmt.Errorf("PSEC major version %d unavailable: %w", psec.Major, ErrNotSupported)
 	}
 	return nil
 }

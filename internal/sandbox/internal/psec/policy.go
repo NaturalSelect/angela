@@ -1,6 +1,11 @@
 package psec
 
-import flatbuffers "github.com/google/flatbuffers/go"
+import (
+	"errors"
+	"fmt"
+
+	flatbuffers "github.com/google/flatbuffers/go"
+)
 
 // NOTE: ProcessSecurityEnvironment.fbs comes from microsoft/mxc at
 // 635879ac3d9c573280bc4b0d08bdc295e3c400c8, external/windows-sdk.
@@ -9,21 +14,48 @@ import flatbuffers "github.com/google/flatbuffers/go"
 //go:generate gofumpt -w ProcessSecurityEnvironment_generated.go
 
 const (
-	Major = 1
-	Minor = 1
+	Major        = 1
+	ingressMinor = 1
+
+	FeatureFilesystemDeny uint64 = 0x1
+	FeatureNetworkIngress uint64 = 0x8
+)
+
+type Support struct {
+	Minor    uint32
+	Features uint64
+}
+
+func (s Support) SupportsFilesystemDeny() bool {
+	return s.Features&FeatureFilesystemDeny != 0
+}
+
+type networkMode uint8
+
+const (
+	filesystemOnly networkMode = iota
+	baselineNetwork
+	networkWithIngress
 )
 
 // NOTE: Filesystem-only probes need no network capabilities.
 func FilesystemPolicy(readWrite, readOnly, deny []string) []byte {
-	return encodePolicy(readWrite, readOnly, deny, false)
+	return encodePolicy(readWrite, readOnly, deny, filesystemOnly)
 }
 
 // NOTE: The shared environment must allow provider access.
-func NetworkedPolicy(readWrite, readOnly, deny []string) []byte {
-	return encodePolicy(readWrite, readOnly, deny, true)
+func (s Support) NetworkedPolicy(readWrite, readOnly, deny []string) ([]byte, error) {
+	if len(deny) > 0 && !s.SupportsFilesystemDeny() {
+		return nil, fmt.Errorf("PSEC on this host cannot enforce filesystem exclusions: %w", errors.ErrUnsupported)
+	}
+	mode := baselineNetwork
+	if s.Minor >= ingressMinor && s.Features&FeatureNetworkIngress != 0 {
+		mode = networkWithIngress
+	}
+	return encodePolicy(readWrite, readOnly, deny, mode), nil
 }
 
-func encodePolicy(readWrite, readOnly, deny []string, network bool) []byte {
+func encodePolicy(readWrite, readOnly, deny []string, mode networkMode) []byte {
 	builder := flatbuffers.NewBuilder(512)
 	writes := stringVector(builder, readWrite)
 	reads := stringVector(builder, readOnly)
@@ -31,10 +63,12 @@ func encodePolicy(readWrite, readOnly, deny []string, network bool) []byte {
 
 	var minor uint16
 	var capabilities, policy flatbuffers.UOffsetT
-	if network {
-		minor = Minor
+	if mode == networkWithIngress {
+		minor = ingressMinor
+	}
+	if mode != filesystemOnly {
 		capabilities = builder.CreateString("internetClient,privateNetworkClientServer,networkLoopback")
-		policy = allowNetwork(builder)
+		policy = allowNetwork(builder, mode)
 	}
 
 	ProcessSecurityEnvironmentStart(builder)
@@ -48,16 +82,19 @@ func encodePolicy(readWrite, readOnly, deny []string, network bool) []byte {
 	return builder.FinishedBytes()
 }
 
-func allowNetwork(builder *flatbuffers.Builder) flatbuffers.UOffsetT {
+func allowNetwork(builder *flatbuffers.Builder, mode networkMode) flatbuffers.UOffsetT {
 	peer := builder.CreateString("MXC-Loopback")
 	EndpointPolicyStart(builder)
 	EndpointPolicyAddDefaultAction(builder, FilterActionallow)
 	egress := EndpointPolicyEnd(builder)
 
-	IngressPolicyStart(builder)
-	IngressPolicyAddDefaultAction(builder, FilterActionallow)
-	IngressPolicyAddHostLoopback(builder, FilterActionallow)
-	ingress := IngressPolicyEnd(builder)
+	var ingress flatbuffers.UOffsetT
+	if mode == networkWithIngress {
+		IngressPolicyStart(builder)
+		IngressPolicyAddDefaultAction(builder, FilterActionallow)
+		IngressPolicyAddHostLoopback(builder, FilterActionallow)
+		ingress = IngressPolicyEnd(builder)
+	}
 
 	NetworkPolicyStart(builder)
 	NetworkPolicyAddEgress(builder, egress)

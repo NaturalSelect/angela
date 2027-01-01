@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"errors"
 	"flag"
 	"net"
 	"os"
@@ -13,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
+
+	"github.com/NaturalSelect/angela/internal/sandbox/internal/psec"
 )
 
 func TestPSECPaths(t *testing.T) {
@@ -67,7 +68,7 @@ func TestPSECNormalizeGrants(t *testing.T) {
 		require.Error(t, err)
 	}
 	for _, invalid := range []Config{{}, {AllowNetwork: true, UnixSockets: []string{"docker"}}} {
-		_, _, err := preparePSECPolicy(cwd, invalid, nil)
+		_, _, err := preparePSECPolicy(cwd, invalid, nil, psec.Support{})
 		require.ErrorIs(t, err, ErrNotSupported)
 	}
 }
@@ -189,11 +190,7 @@ func TestPSECPolicyExactWrite(t *testing.T) {
 		return
 	}
 	cfg := Config{Deny: []string{"private", "denied.txt"}, AllowNetwork: true}
-	api, err := psecForLaunch(cfg)
-	if errors.Is(err, ErrNotSupported) && os.Getenv("ANGELA_TEST_PSEC") != "1" {
-		t.Skip(err)
-	}
-	require.NoError(t, err)
+	api := requirePSECHost(t, true)
 	exe, local := localPSECTest(t)
 	if !local {
 		return
@@ -215,8 +212,9 @@ func TestPSECPolicyExactWrite(t *testing.T) {
 	cfg.ReadWrite = []string{cwd, nested}
 	cfg.ReadWriteFiles = []string{path, secret}
 	cfg.ReadOnly = []string{root}
-	grants, wire, err := preparePSECPolicy(cwd, cfg, psecToolDirectories(os.TempDir()))
+	grants, wire, err := preparePSECPolicy(cwd, cfg, psecToolDirectories(os.TempDir()), api.support)
 	require.NoError(t, err)
+	logPSECPolicy(t, wire)
 	launch := psecLaunch{
 		environ:  os.Environ(),
 		hostTemp: os.TempDir(),

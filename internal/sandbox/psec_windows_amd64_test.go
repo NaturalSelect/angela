@@ -37,21 +37,37 @@ func TestPSECStartupOnly(t *testing.T) {
 
 func TestPSECMissingExport(t *testing.T) {
 	t.Parallel()
-	api := psecAPI{querySupport: windows.NewLazySystemDLL("kernel32.dll").NewProc("MissingPSECExport")}
-	err := api.resolve()
-	require.ErrorIs(t, err, ErrNotSupported)
-	require.ErrorContains(t, err, "MissingPSECExport")
+	dll := windows.NewLazySystemDLL("kernel32.dll")
+	present := dll.NewProc("GetCurrentProcess")
+	missing := dll.NewProc("MissingPSECExport")
+	for _, api := range []psecAPI{
+		{querySupport: missing, createEnvironment: present, closeEnvironment: present},
+		{querySupport: present, createEnvironment: missing, closeEnvironment: present},
+		{querySupport: present, createEnvironment: present, closeEnvironment: missing},
+	} {
+		err := api.resolve()
+		require.ErrorIs(t, err, ErrNotSupported)
+		require.ErrorContains(t, err, missing.Name)
+	}
+	api := psecAPI{querySupport: present, createEnvironment: present, closeEnvironment: present, checkVersion: missing}
+	require.NoError(t, api.resolve())
+	require.NoError(t, api.probeVersion())
+	require.Zero(t, api.support.Minor)
+
+	api.checkVersion = dll.NewProc("invalid\x00name")
+	require.Error(t, api.probeVersion())
 }
 
 func TestPSECRejectsUnsupportedHosts(t *testing.T) {
 	t.Parallel()
-	for _, api := range []psecAPI{{}, {available: 1, features: psecNetworkIngress}, {available: 1, minor: 1}} {
-		require.ErrorIs(t, api.requireSupport(1, psecNetworkIngress), ErrNotSupported)
-	}
+	api := psecAPI{checkVersion: windows.NewLazySystemDLL("processmodel.dll").NewProc("IsProcessSecurityEnvironmentVersionSupported")}
+	require.NoError(t, api.versionResult(0, 1))
+	require.ErrorIs(t, api.versionResult(0, 0), ErrNotSupported)
+	require.ErrorIs(t, api.versionResult(0x80070005, 1), windows.ERROR_ACCESS_DENIED)
+	require.ErrorIs(t, api.versionResult(0x80004001, 0), ErrNotSupported)
 	require.ErrorIs(t, psecResult("probe", 0x80004001), ErrNotSupported)
 	require.ErrorIs(t, psecResult("create", 0x80070005), windows.ERROR_ACCESS_DENIED)
 	require.ErrorContains(t, psecResult("create", 0x8000ffff), "0x8000FFFF")
-	api := psecAPI{}
 	_, err := api.create(nil)
 	require.Error(t, err)
 	msg := psecHandoff{PSECStartup: PSECStartup{WorkingDir: strings.Repeat("a", maxStartupSize)}}
@@ -91,6 +107,32 @@ func localPSECTest(t *testing.T) (string, bool) {
 	return "", false
 }
 
+func requirePSECHost(t *testing.T, needsDeny bool) *psecAPI {
+	t.Helper()
+	required := os.Getenv("ANGELA_TEST_PSEC") == "1"
+	api, err := psecForLaunch()
+	if errors.Is(err, ErrNotSupported) && !required {
+		t.Skip(err)
+	}
+	require.NoError(t, err)
+	t.Logf("PSEC host %d.%d, features=0x%X", psec.Major, api.support.Minor, api.support.Features)
+	if needsDeny && !api.support.SupportsFilesystemDeny() {
+		if required {
+			t.Fatal("PSEC filesystem exclusions required")
+		}
+		t.Skip("PSEC filesystem exclusions unavailable")
+	}
+	return api
+}
+
+func logPSECPolicy(t *testing.T, wire []byte) {
+	t.Helper()
+	policy := psec.GetRootAsProcessSecurityEnvironment(wire, 0)
+	version := policy.Version(nil)
+	require.NotNil(t, version)
+	t.Logf("PSEC policy %d.%d, networked=%t, exclusions=%d", version.Major(), version.Minor(), policy.NetworkPolicy(nil) != nil, policy.FsDenyLength())
+}
+
 func TestPSECEnforcement(t *testing.T) {
 	if flag.Arg(0) == "psec-supervisor" {
 		runPSECTestSupervisor(t)
@@ -103,13 +145,7 @@ func TestPSECEnforcement(t *testing.T) {
 
 	version := windows.RtlGetVersion()
 	t.Logf("Windows amd64 build %d, elevated=%t", version.BuildNumber, windows.GetCurrentProcessToken().IsElevated())
-	api, err := loadPSEC()
-	if errors.Is(err, ErrNotSupported) && os.Getenv("ANGELA_TEST_PSEC") != "1" {
-		t.Skip(err)
-	}
-	require.NoError(t, err)
-
-	t.Logf("PSEC %d.%d, features=0x%X", psec.Major, api.minor, api.features)
+	api := requirePSECHost(t, true)
 	exe, local := localPSECTest(t)
 	if !local {
 		return
@@ -126,9 +162,9 @@ func TestPSECEnforcement(t *testing.T) {
 	require.NoError(t, os.WriteFile(attachment, []byte("attachment"), 0o600))
 	alias := filepath.Join(writeDir, "alias")
 	require.NoError(t, os.Link(filepath.Join(control, "fixture"), alias))
-	require.NoError(t, api.requireSupport(0, psecFilesystemDeny))
 	grants := Config{ReadWrite: []string{writeDir}, ReadOnly: []string{readDir}, ReadOnlyFiles: []string{attachment, exe}, AllowNetwork: true}
 	policy := psec.FilesystemPolicy(grants.ReadWrite, append(grants.ReadOnly, grants.ReadOnlyFiles...), []string{alias})
+	logPSECPolicy(t, policy)
 	runProbe := func(t *testing.T, mode string, streams [3]*os.File) int {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)

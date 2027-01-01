@@ -16,15 +16,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func psecForLaunch(cfg Config) (*psecAPI, error) {
+func psecForLaunch() (*psecAPI, error) {
 	api, err := loadPSEC()
 	if err != nil {
 		return nil, err
-	}
-	if len(cfg.Deny) > 0 {
-		if err := api.requireSupport(0, psecFilesystemDeny); err != nil {
-			return nil, err
-		}
 	}
 	isolated, err := isAppContainer(windows.CurrentProcess())
 	if err != nil {
@@ -37,7 +32,7 @@ func psecForLaunch(cfg Config) (*psecAPI, error) {
 }
 
 func LaunchPSEC(ctx context.Context, cwd string, cfg Config) (int, error) {
-	api, err := psecForLaunch(cfg)
+	api, err := psecForLaunch()
 	if err != nil {
 		return 0, err
 	}
@@ -50,7 +45,7 @@ func LaunchPSEC(ctx context.Context, cwd string, cfg Config) (int, error) {
 		return 0, err
 	}
 	hostTemp := os.TempDir()
-	grants, policy, err := preparePSECPolicy(cwd, cfg, psecToolDirectories(hostTemp))
+	grants, policy, err := preparePSECPolicy(cwd, cfg, psecToolDirectories(hostTemp), api.support)
 	if err != nil {
 		return 0, err
 	}

@@ -120,15 +120,20 @@ granting access: Unix backends can drop missing grants, unlike exclusions.
 - **macOS:** Seatbelt applies the filesystem profile to the new worker.
   Unmanaged detached services can survive replacement and retain their old
   privileges. Stop them separately before relying on a narrower policy.
-- **Windows x64:** PSEC applies at process creation, including replacement
-  workers. It requires PSEC 1.1 with network ingress support, plus filesystem
-  deny capability for exclusions. Missing support prevents launch. Default
-  writes cover the workspace, global config, authorized data and private temp.
-  Reads also include Angela, eligible tool directories and exact `--attach`
-  files. Existing AppContainer permissions may allow other reads. Use existing
+- **Windows x64:** Angela applies PSEC at process creation, including worker
+  replacement. It selects a 1.1 policy when the host supports both PSEC 1.1
+  and network ingress, or a networked 1.0 policy on other PSEC 1.x hosts.
+  Both policies reject exclusions without native filesystem deny support.
+  Default writes cover the workspace, global config, authorized data and
+  private temp. Reads also include Angela, eligible tool directories and exact
+  `--attach` files. AppContainer permissions may allow other reads. Use existing
   local drive paths; writable trees with reparse points or multiply linked
-  files are rejected. Networking stays enabled. PSEC rejects socket grants
-  and container MCP cannot use a named pipe or TCP endpoint.
+  files are rejected. PSEC rejects socket grants and container MCP cannot use
+  a named pipe or TCP endpoint.
+- **Windows networking:** Both policies allow connections to remote and
+  localhost providers. With the 1.0 policy, a host browser may not reach a
+  development server inside the sandbox. This is not an inbound traffic
+  block. Private network access is bidirectional and Windows Firewall applies.
 
 ## Docker, Podman and container MCP
 

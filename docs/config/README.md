@@ -336,19 +336,29 @@ namespaces to mask paths before Landlock. Without exclusions, fixed Linux
 runs use best-effort Landlock or trust a detected container. On macOS,
 unmanaged detached services may retain their old Seatbelt privileges.
 
-**Windows x64.** Angela applies PSEC at process creation, including worker
-replacement. It requires PSEC 1.1 with network ingress support and, for
-exclusions, filesystem deny support. Windows has no system config file.
+**Windows x64.** Angela applies a Process Security Environment (PSEC) when
+starting a sandboxed process or replacing a worker. It selects a 1.1 policy
+when Windows supports both PSEC 1.1 and network ingress. Other PSEC 1.x
+hosts use a networked 1.0 policy. If only the version query is missing,
+Angela assumes 1.0. The feature query must still succeed. A failed query or
+launch does not trigger a retry with a weaker policy. Windows has no system
+config file.
 
+- Both policies require native filesystem deny support for `sandbox_deny`
+  and `--sandbox-deny`. Without it, requests with exclusions fail before
+  launch.
 - Default writes cover the workspace, global config, authorized data directory
   and private session temp. Reads include the executable, exact `--attach`
   files and eligible local tool directories. Relative `--output` paths use
   the original invocation directory and grant no extra access.
   Use existing local paths. Writable trees are scanned for reparse points
   and multiply linked files and rejected if either is found.
-- Networking remains enabled, including loopback and bidirectional private
-  network access. Windows rejects child-only network blocking and container
-  socket grants. See [Permissions](../../README.md#permissions) for limits.
+- Both policies allow outbound connections to remote and localhost providers.
+  With the 1.0 policy, a browser on the host may not reach a development
+  server inside the sandbox. Do not rely on this to block inbound traffic.
+  Private network access remains bidirectional and Windows Firewall still
+  applies. Windows rejects child-only network blocking and container socket
+  grants. See [Permissions](../../README.md#permissions) for limits.
 
 ### Providers
 

@@ -783,9 +783,11 @@ operations. Inspect files and other effects before retrying.
 even when Linux needs a worker for path exclusions.
 
 **Windows x64** applies Windows Process Security Environments (PSEC) at
-process creation, including each new sandboxed worker. Angela requires PSEC
-1.1 with network ingress support and, for exclusions, the filesystem deny
-capability. Missing support prevents launch.
+process creation, including each new sandboxed worker. Angela automatically
+selects a PSEC 1.1 policy when Windows supports both that version and network
+ingress, or a networked 1.0 policy on other PSEC 1.x hosts. Both can grant
+access to files and directories. If Windows lacks filesystem deny support,
+Angela rejects requests with path exclusions rather than ignoring them.
 
 ```powershell
 angela.exe run --sandbox --cwd C:\work\app --sandbox-ro C:\sdk --sandbox-rw C:\build "Run the tests"
@@ -799,8 +801,11 @@ angela.exe run --sandbox --cwd C:\work\app --sandbox-ro C:\sdk --sandbox-rw C:\b
 - Use existing local drive paths for grants. Windows checks writable trees
   for reparse points such as junctions and files with multiple hard links.
   If a package-manager tree fails this check, choose a smaller workspace.
-- Networking stays enabled for public, localhost and LAN providers. Private
-  network access is bidirectional and Windows Firewall still applies.
+- Both policies allow connections to remote and localhost providers. With
+  the 1.0 policy, a browser on the host may not reach a development server
+  running inside the sandbox. This does not guarantee that incoming traffic
+  is blocked. Private network access is bidirectional and Windows Firewall
+  still applies.
   Windows rejects `--sandbox-no-network` and `--sandbox-allow-docker-socket`.
   Container MCP cannot use an engine named pipe or TCP endpoint in this
   sandbox. This is not a general block on local services or IPC.

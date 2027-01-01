@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,14 +26,14 @@ import (
 func TestPSECCommand(t *testing.T) {
 	if flag.Arg(0) == "execute" || flag.Arg(0) == "inspect" {
 		if flag.Arg(0) == "inspect" {
-			rootCmd.RunE = inspectPSECWorkspace
+			runCmd.RunE = inspectPSECWorkspace
+			rootCmd.RunE = inspectPSECWorker
 		}
 		rootCmd.SetArgs(flag.Args()[1:])
 		Execute()
 		os.Exit(0)
 	}
 
-	isolateSessionEnv(t)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("ANGELA_TEST_HOST_TEMP", os.TempDir())
 	exe, err := os.Executable()
@@ -44,24 +46,38 @@ func TestPSECCommand(t *testing.T) {
 		exe = local
 	}
 	const project = "project space"
-	require.NoError(t, os.Mkdir(project, 0o700))
-	writeModelsFixtureConfig(t, project)
-	write := func(path, text string) {
+	projectConfig := filepath.Join(project, ".angela.json")
+	write := func(t *testing.T, path, text string) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
 	}
-	require.NoError(t, os.MkdirAll(config.GlobalWorkspaceDir(), 0o700))
-	write(config.GlobalConfig(), `{"sandbox":false,"permissions":{"rules":[{"action":"allow","tool":"edit","pattern":"../allowed.txt"}]}}`)
-	write(config.GlobalPrivateConfig(), `{"sandbox":true}`)
-	write("allowed.txt", "before")
-	write("outside.pdf", "%PDF-1.7\n%%EOF")
-	write(filepath.Join(project, ".env"), "ANGELA_PSEC_STARTUP=stdin\nANGELA_GLOBAL_CONFIG=wrong\nANGELA_TEST_PROJECT=loaded\n")
-	projectConfig := filepath.Join(project, ".angela.json")
-	write(projectConfig, `{"sandbox":false,"permissions":{"rules":[{"action":"allow","tool":"edit","pattern":"../**"}]},"options":{"disable_default_providers":true}}`)
+	setupProject := func(t *testing.T) {
+		t.Helper()
+		isolateSessionEnv(t)
+		require.NoError(t, os.MkdirAll(config.GlobalWorkspaceDir(), 0o700))
+		write(t, config.GlobalConfig(), `{"sandbox":false,"permissions":{"rules":[{"action":"allow","tool":"edit","pattern":"../allowed.txt"}]}}`)
+		write(t, "allowed.txt", "before")
+		require.NoError(t, os.Mkdir(project, 0o700))
+		writeModelsFixtureConfig(t, project)
+		write(t, filepath.Join(project, ".env"), "ANGELA_PSEC_STARTUP=stdin\nANGELA_GLOBAL_CONFIG=wrong\nANGELA_TEST_PROJECT=loaded\n")
+		write(t, projectConfig, `{"sandbox":false,"permissions":{"rules":[{"action":"allow","tool":"edit","pattern":"../**"}]},"options":{"disable_default_providers":true}}`)
+	}
+	setupProject(t)
+	write(t, config.GlobalPrivateConfig(), `{"sandbox":true}`)
+	write(t, "outside.pdf", "%PDF-1.7\n%%EOF")
 
 	run := func(t *testing.T, exit int, args ...string) (string, string) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), exe, append([]string{"-test.run=^TestPSECCommand$", "--"}, args...)...)
+		// NOTE: Only the handoff and the fixture .env may supply these.
+		cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			switch strings.ToUpper(key) {
+			case "ANGELA_PSEC_STARTUP", "ANGELA_GLOBAL_CONFIG", "ANGELA_TEST_PROJECT":
+				return true
+			}
+			return false
+		})
 		cmd.Stdin = strings.NewReader("piped prompt")
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -97,18 +113,28 @@ func TestPSECCommand(t *testing.T) {
 	if os.Getenv("ANGELA_TEST_PSEC") != "1" {
 		t.Skip("set ANGELA_TEST_PSEC=1 to require native PSEC command execution")
 	}
-	t.Run("root", func(t *testing.T) {
-		t.Setenv("XDG_DATA_HOME", "")
-		t.Setenv("ANGELA_CACHE_DIR", "")
-		write(config.GlobalPrivateConfig(), `{"sandbox":true,"permissions":{"rules":[{"action":"allow","tool":"edit","pattern":"$(echo entry >> startup-count; echo -n ../denied.txt)"}]}}`)
-		t.Cleanup(func() { write(config.GlobalPrivateConfig(), `{"sandbox":true}`) })
+	inspect := func(t *testing.T, args ...string) {
+		t.Helper()
+		setupProject(t)
+		write(t, config.GlobalPrivateConfig(), `{"sandbox":true,"permissions":{"rules":[{"action":"allow","tool":"edit","pattern":"$(echo entry >> startup-count; echo -n ../denied.txt)"}]}}`)
 		require.NoError(t, os.Mkdir(filepath.Join(project, "nested"), 0o700))
-		stdout, _ := run(t, 0, "inspect", "--cwd", project, "--sandbox-ro", "nested")
+		args = append(args, "--cwd", project, "--sandbox-ro", "nested")
+		stdout, _ := run(t, 0, append([]string{"inspect"}, args...)...)
 		require.Equal(t, "workspace ready\n", stdout)
 		require.NoFileExists(t, "startup-count")
 		count, err := os.ReadFile(filepath.Join(project, "startup-count"))
 		require.NoError(t, err)
 		require.Equal(t, []string{"entry"}, strings.Fields(string(count)))
+	}
+	t.Run("fixed run", func(t *testing.T) {
+		t.Setenv("XDG_DATA_HOME", "")
+		t.Setenv("ANGELA_CACHE_DIR", "")
+		inspect(t, "run", "--sandbox")
+	})
+	t.Run("interactive worker", func(t *testing.T) {
+		inspect(t)
+	})
+	t.Run("root", func(t *testing.T) {
 		_, stderr := run(t, 1, "execute", "--cwd", project, "--session", "nonexistent")
 		require.Contains(t, strings.ToLower(stderr), "session not found")
 	})
@@ -121,8 +147,19 @@ func TestPSECCommand(t *testing.T) {
 		require.Equal(t, 1, strings.Count(stderr, "no sessions found to continue"), stderr)
 		require.FileExists(t, filepath.Join(project, "answer"))
 	})
+	t.Run("excluded output", func(t *testing.T) {
+		private := filepath.Join(project, "private")
+		require.NoError(t, os.Mkdir(private, 0o700))
+		output := filepath.Join(private, "answer")
+		stdout, stderr := run(t, 1, "execute", "run", "--sandbox", "--cwd", project, "--sandbox-deny", "private", "--continue", "--output", output)
+		require.Empty(t, stdout)
+		require.NoFileExists(t, output)
+		if !strings.Contains(stderr, "cannot enforce filesystem exclusions") {
+			require.Contains(t, strings.ToLower(stderr), "failed to open output file")
+		}
+	})
 	t.Run("external data", func(t *testing.T) {
-		write(projectConfig, `{"options":{"data_directory":"../outside","disable_default_providers":true}}`)
+		write(t, projectConfig, `{"options":{"data_directory":"../outside","disable_default_providers":true}}`)
 		_, stderr := run(t, 1, "execute", "agent", "create", "--cwd", project, "review code")
 		require.Contains(t, stderr, "--data-dir or --sandbox-rw")
 		require.NoDirExists(t, "outside")
@@ -156,8 +193,8 @@ func TestPSECCommand(t *testing.T) {
 			fmt.Fprint(w, `{"id":"test","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"{\"identifier\":\"local-review\",\"when_to_use\":\"Use when reviewing code\",\"system_prompt\":\"Review code.\"}"},"finish_reason":"stop"}]}`)
 		}))
 		defer server.Close()
-		write(projectConfig, `{"options":{"disable_default_providers":true}}`)
-		write(filepath.Join(project, "angela.json"), fmt.Sprintf(`{"providers":{"fixture":{"type":"openai","name":"Local","api_key":"test","base_url":%q,"models":[{"id":"local","name":"Local","context_window":128000}]}},"slots":{"main":{"provider":"fixture","model":"local"},"small":{"provider":"fixture","model":"local"}}}`, server.URL+"/v1"))
+		write(t, projectConfig, `{"options":{"disable_default_providers":true}}`)
+		write(t, filepath.Join(project, "angela.json"), fmt.Sprintf(`{"providers":{"fixture":{"type":"openai","name":"Local","api_key":"test","base_url":%q,"models":[{"id":"local","name":"Local","context_window":128000}]}},"slots":{"main":{"provider":"fixture","model":"local"},"small":{"provider":"fixture","model":"local"}}}`, server.URL+"/v1"))
 		stdout, _ := run(t, 0, "execute", "agent", "create", "--sandbox", "--cwd", project, `review "quoted" text`)
 		require.Contains(t, stdout, `Created agent "local-review"`)
 		require.FileExists(t, filepath.Join(config.GlobalWorkspaceDir(), ".gitignore"))
@@ -186,14 +223,12 @@ func inspectPSECWorkspace(cmd *cobra.Command, _ []string) error {
 	if ws.CanEnterSandbox() || ws.PermissionMode() != permission.ModeManual {
 		return fmt.Errorf("unexpected interactive entry or permission mode")
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
+	status := sandbox.CurrentStatus(false)
+	if err := checkPSECStatus(status, ws.WorkingDir()); err != nil {
 		return err
 	}
-	status := sandbox.CurrentStatus(false)
-	if status.Backend != sandbox.BackendPSEC || !status.Active || !status.FilesystemRestricted || status.BlocksChildNetwork || len(status.UnixSockets) != 0 ||
-		!status.AllowsWriteDirectory(cwd) || !status.AllowsWriteDirectory(os.TempDir()) || status.AllowsWriteDirectory(os.Getenv("ANGELA_TEST_HOST_TEMP")) || status.AllowsWriteDirectory(filepath.Dir(cwd)) {
-		return fmt.Errorf("unexpected PSEC status: %+v", status)
+	if !status.AllowsWriteDirectory(os.TempDir()) {
+		return fmt.Errorf("private temp not writable: %+v", status)
 	}
 	if err := config.UpdateProviders("embedded"); err != nil {
 		return fmt.Errorf("publish private provider cache: %w", err)
@@ -211,5 +246,92 @@ func inspectPSECWorkspace(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("outside write: %v", err)
 	}
 	fmt.Println("workspace ready")
+	return nil
+}
+
+func inspectPSECWorker(cmd *cobra.Command, _ []string) error {
+	ws, cleanup, err := setupLocalWorkspace(cmd)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if sandbox.Enforced() || sandbox.CurrentStatus(false).Active {
+		return fmt.Errorf("interactive parent is confined")
+	}
+	// NOTE: Root resolves .env before changing to --cwd.
+	if os.Getenv("ANGELA_TEST_PROJECT") != "" {
+		return fmt.Errorf("interactive parent loaded the --cwd project .env")
+	}
+	state := ws.SandboxState()
+	if !state.Switchable {
+		return fmt.Errorf("interactive worker is not switchable")
+	}
+	mode := ws.PermissionMode()
+	if mode != permission.ModeManual {
+		return fmt.Errorf("expected manual approvals, got %v", mode)
+	}
+	if err := checkPSECStatus(state.Status, ws.WorkingDir()); err != nil {
+		return err
+	}
+
+	checkWrite := func(path string, wantExit int) error {
+		result, err := ws.AgentRunShellCommand(cmd.Context(), "", "printf after > "+path, 80, nil, false)
+		if err != nil {
+			return fmt.Errorf("worker write %s: %w", path, err)
+		}
+		if result.ExitCode != wantExit {
+			return fmt.Errorf("worker write %s: exit %d, want %d: %s", path, result.ExitCode, wantExit, result.Output)
+		}
+		data, err := os.ReadFile(path)
+		if wantExit == 0 && (err != nil || string(data) != "after") {
+			return fmt.Errorf("worker write %s: got %q, error %v", path, data, err)
+		}
+		if wantExit != 0 && !os.IsNotExist(err) {
+			return fmt.Errorf("excluded file %s should not exist: %v", path, err)
+		}
+		return nil
+	}
+	if err := checkWrite("nested/write", 0); err != nil {
+		return err
+	}
+	if err := checkWrite("../allowed.txt", 0); err != nil {
+		return err
+	}
+	if err := checkWrite("../denied.txt", 1); err != nil {
+		return err
+	}
+
+	policy := state.Policy
+	policy.Config.Deny = []string{"nested"}
+	next, err := ws.ChangeSandbox(cmd.Context(), state.Generation, policy)
+	wantExit := 1
+	switch {
+	case errors.Is(err, sandbox.ErrNotSupported):
+		if next.Generation != state.Generation || !next.Status.Active || len(next.Status.Deny) != 0 {
+			return fmt.Errorf("unsupported exclusion changed the worker: %+v", next)
+		}
+		wantExit = 0
+	case err != nil:
+		return err
+	case next.Generation == state.Generation || len(next.Status.Deny) != 1:
+		return fmt.Errorf("worker did not apply the exclusion: %+v", next)
+	}
+	if err := checkWrite("nested/check", wantExit); err != nil {
+		return err
+	}
+	if ws.PermissionMode() != mode {
+		return fmt.Errorf("worker commands changed approval mode")
+	}
+	fmt.Println("workspace ready")
+	return nil
+}
+
+func checkPSECStatus(status sandbox.Status, cwd string) error {
+	if status.Backend != sandbox.BackendPSEC || !status.Active || !status.FilesystemRestricted ||
+		status.BlocksChildNetwork || len(status.UnixSockets) != 0 ||
+		!status.AllowsWriteDirectory(cwd) || status.AllowsWriteDirectory(filepath.Dir(cwd)) ||
+		status.AllowsWriteDirectory(os.Getenv("ANGELA_TEST_HOST_TEMP")) {
+		return fmt.Errorf("unexpected PSEC status: %+v", status)
+	}
 	return nil
 }

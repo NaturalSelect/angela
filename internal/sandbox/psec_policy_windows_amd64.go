@@ -16,7 +16,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/sandbox/internal/psec"
 )
 
-func preparePSECPolicy(cwd string, cfg Config, tools []psecToolDirectory) (Config, []byte, error) {
+func preparePSECPolicy(cwd string, cfg Config, tools []psecToolDirectory, support psec.Support) (Config, []byte, error) {
 	if !cfg.AllowNetwork {
 		return Config{}, nil, fmt.Errorf("PSEC cannot restrict only child networking; drop --sandbox-no-network: %w", ErrNotSupported)
 	}
@@ -36,7 +36,11 @@ func preparePSECPolicy(cwd string, cfg Config, tools []psecToolDirectory) (Confi
 	}
 	writes := slices.Concat(grants.ReadWrite, grants.ReadWriteFiles)
 	reads := slices.Concat(grants.ReadOnly, grants.ReadOnlyFiles)
-	return grants, psec.NetworkedPolicy(writes, reads, grants.Deny), nil
+	wire, err := support.NetworkedPolicy(writes, reads, grants.Deny)
+	if err != nil {
+		return Config{}, nil, err
+	}
+	return grants, wire, nil
 }
 
 func (cfg Config) hasPSECWorkspace(cwd string) bool {

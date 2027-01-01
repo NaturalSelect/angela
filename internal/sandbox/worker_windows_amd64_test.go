@@ -3,7 +3,6 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -15,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
+
+	"github.com/NaturalSelect/angela/internal/sandbox/internal/psec"
 )
 
 func TestWindowsWorkerCapturedTools(t *testing.T) {
@@ -33,9 +34,9 @@ func TestWindowsWorkerCapturedTools(t *testing.T) {
 	hostTemp := os.TempDir()
 	launcher := CaptureWindowsWorkerLaunch()
 	cfg := Config{ReadWrite: []string{cwd}, AllowNetwork: true}
-	_, _, err := launcher.preparePolicy(cwd, Config{ReadOnly: []string{cwd}, AllowNetwork: true})
+	_, _, err := launcher.preparePolicy(cwd, Config{ReadOnly: []string{cwd}, AllowNetwork: true}, psec.Support{})
 	require.ErrorContains(t, err, "read-write directory grant")
-	before, wire, err := launcher.preparePolicy(cwd, cfg)
+	before, wire, err := launcher.preparePolicy(cwd, cfg, psec.Support{})
 	require.NoError(t, err)
 	require.Equal(t, []string{bin, installed}, before.ReadOnly)
 
@@ -46,17 +47,27 @@ func TestWindowsWorkerCapturedTools(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", later)
 	t.Setenv("TEMP", later)
 	t.Setenv("TMP", later)
-	after, nextWire, err := launcher.preparePolicy(cwd, cfg)
+	after, nextWire, err := launcher.preparePolicy(cwd, cfg, psec.Support{})
 	require.NoError(t, err)
 	require.Equal(t, before, after)
 	require.Equal(t, wire, nextWire)
 	require.Equal(t, hostTemp, launcher.hostTemp)
 
 	cfg.Deny = []string{filepath.Dir(bin), installed}
-	denied, _, err := launcher.preparePolicy(cwd, cfg)
+	_, wire, err = launcher.preparePolicy(cwd, cfg, psec.Support{})
+	require.ErrorIs(t, err, ErrNotSupported)
+	require.Nil(t, wire)
+	support := psec.Support{Features: psec.FeatureFilesystemDeny}
+	denied, baseline, err := launcher.preparePolicy(cwd, cfg, support)
 	require.NoError(t, err)
 	require.Empty(t, denied.ReadOnly)
 	require.Equal(t, cfg.Deny, denied.Deny)
+	support.Minor = 1
+	support.Features |= psec.FeatureNetworkIngress
+	withIngress, current, err := launcher.preparePolicy(cwd, cfg, support)
+	require.NoError(t, err)
+	require.Equal(t, denied, withIngress)
+	require.NotEqual(t, baseline, current)
 }
 
 func TestWindowsWorkerRejectsChangedToolDirectory(t *testing.T) {
@@ -70,16 +81,16 @@ func TestWindowsWorkerRejectsChangedToolDirectory(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	launcher := CaptureWindowsWorkerLaunch()
 	cfg := Config{ReadWrite: []string{cwd}, AllowNetwork: true}
-	grants, _, err := launcher.preparePolicy(cwd, cfg)
+	grants, _, err := launcher.preparePolicy(cwd, cfg, psec.Support{})
 	require.NoError(t, err)
 	require.Equal(t, []string{bin}, grants.ReadOnly)
 
 	t.Setenv("PATH", "")
 	require.NoError(t, os.Rename(filepath.Dir(bin), filepath.Join(root, "original")))
-	_, _, err = launcher.preparePolicy(cwd, cfg)
+	_, _, err = launcher.preparePolicy(cwd, cfg, psec.Support{})
 	require.Error(t, err)
 	require.NoError(t, os.MkdirAll(bin, 0o700))
-	_, _, err = launcher.preparePolicy(cwd, cfg)
+	_, _, err = launcher.preparePolicy(cwd, cfg, psec.Support{})
 	require.ErrorContains(t, err, "tool directory changed")
 
 	// Even a junction back to the original identity is not a safe ancestor.
@@ -91,7 +102,7 @@ func TestWindowsWorkerRejectsChangedToolDirectory(t *testing.T) {
 	cmd.Dir = root
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", out)
-	_, _, err = launcher.preparePolicy(cwd, cfg)
+	_, _, err = launcher.preparePolicy(cwd, cfg, psec.Support{})
 	require.ErrorContains(t, err, "revalidate PSEC tool directory")
 }
 
@@ -122,11 +133,18 @@ func TestWindowsWorker(t *testing.T) {
 		if confined {
 			require.NoError(t, EnterWorker(cfg))
 			require.True(t, Enforced())
-			require.Equal(t, cfg.Deny, CurrentStatus(true).Deny)
-			probeWorkerPrograms(t, true)
-			_, err := os.ReadFile("denied.exe")
-			require.ErrorIs(t, err, windows.ERROR_ACCESS_DENIED)
-			cfg.Deny = nil
+			status := CurrentStatus(true)
+			require.True(t, status.Active)
+			require.Equal(t, BackendPSEC, status.Backend)
+			require.Equal(t, cfg.Deny, status.Deny)
+			require.NoError(t, os.WriteFile("inside", []byte("worker"), 0o600))
+			require.ErrorIs(t, os.WriteFile("../outside", nil, 0o600), windows.ERROR_ACCESS_DENIED)
+			probeWorkerPrograms(t, len(cfg.Deny) > 0)
+			if len(cfg.Deny) > 0 {
+				_, err := os.ReadFile("denied.exe")
+				require.ErrorIs(t, err, windows.ERROR_ACCESS_DENIED)
+			}
+			cfg.Deny = []string{filepath.Join(cfg.ReadWrite[0], "allowed.exe")}
 			require.ErrorContains(t, EnterWorker(cfg), "does not match")
 		} else {
 			require.ErrorIs(t, EnterWorker(cfg), ErrNotSupported)
@@ -146,23 +164,31 @@ func TestWindowsWorker(t *testing.T) {
 		return
 	}
 	launcher := CaptureWindowsWorkerLaunch()
-	for _, mode := range []string{"off", "kill", "cancel", "confined"} {
+	for _, mode := range []string{"off", "kill", "cancel", "grants", "confined"} {
 		t.Run(mode, func(t *testing.T) {
-			cwd := t.TempDir()
+			root := t.TempDir()
+			cwd := filepath.Join(root, "workspace")
+			require.NoError(t, os.Mkdir(cwd, 0o700))
+			outside := filepath.Join(root, "outside")
 			var policy Policy
-			if mode == "confined" {
-				policy.Enabled = true
-				policy.Config = Config{
-					ReadWrite:    []string{cwd},
-					Deny:         []string{filepath.Join(cwd, "denied.exe"), filepath.Join(cwd, "private")},
-					AllowNetwork: true,
-				}
-				_, err := psecForLaunch(policy.Config)
-				if errors.Is(err, ErrNotSupported) && os.Getenv("ANGELA_TEST_PSEC") != "1" {
-					t.Skip(err)
-				}
-				require.NoError(t, err)
+			if mode == "grants" || mode == "confined" {
+				api := requirePSECHost(t, mode == "confined")
 				installWorkerPrograms(t, cwd, exe)
+				require.NoError(t, os.WriteFile(outside, []byte("host"), 0o600))
+				cfg := Config{ReadWrite: []string{cwd}, AllowNetwork: true}
+				denied := filepath.Join(cwd, "denied.exe")
+				if mode == "confined" {
+					cfg.Deny = []string{denied, filepath.Join(cwd, "private")}
+				} else if !api.support.SupportsFilesystemDeny() {
+					unsupported := cfg
+					unsupported.Deny = []string{denied}
+					require.ErrorIs(t, launcher.Preflight(cwd, unsupported), ErrNotSupported)
+				}
+				require.NoError(t, launcher.Preflight(cwd, cfg))
+				_, wire, err := launcher.preparePolicy(cwd, cfg, api.support)
+				require.NoError(t, err)
+				logPSECPolicy(t, wire)
+				policy = Policy{Enabled: true, Config: cfg}
 			}
 			stdin, input, err := os.Pipe()
 			require.NoError(t, err)
@@ -212,6 +238,14 @@ func TestWindowsWorker(t *testing.T) {
 			status, err := windows.WaitForSingleObject(process, 0)
 			require.NoError(t, err)
 			require.EqualValues(t, windows.WAIT_OBJECT_0, status)
+			if policy.Enabled {
+				data, err := os.ReadFile(filepath.Join(cwd, "inside"))
+				require.NoError(t, err)
+				require.Equal(t, "worker", string(data))
+				data, err = os.ReadFile(outside)
+				require.NoError(t, err)
+				require.Equal(t, "host", string(data))
+			}
 		})
 	}
 }

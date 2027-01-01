@@ -1424,7 +1424,7 @@ func TestSandbox_ReviewLayout(t *testing.T) {
 	require.NotContains(t, out, "scroll")
 	require.Contains(t, out, "Read-write directories (3)")
 	require.Contains(t, out, "Deny (1)")
-	require.Contains(t, out, "Network: allowed for shell commands")
+	require.Regexp(t, `New policy.*\n.*Network: allowed for shell commands`, out)
 	require.True(t, m.selectedNo)
 }
 
@@ -1587,7 +1587,7 @@ func TestSandbox_ConfirmWidthIsCapped(t *testing.T) {
 	m.Draw(scr, image.Rect(0, 0, 200, sandboxTestH))
 	out := ansi.Strip(scr.Render())
 
-	require.LessOrEqual(t, confirmFrameWidth(t, out), m.frame.Measure(image.Rect(0, 0, 200, sandboxTestH)).Width)
+	require.Equal(t, m.frame.Measure(image.Rect(0, 0, 200, sandboxTestH)).Width, confirmFrameWidth(t, out))
 	require.Contains(t, out, "tail-file", "the whole path must be reviewable")
 	require.NotContains(t, out, "…")
 	require.Contains(t, out, "restart")

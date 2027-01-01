@@ -190,6 +190,9 @@ func TestNew_WorkerLossDuringBind(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, application)
 	require.Equal(t, shim.Unavailable, worker.State().Phase)
+	files, err := ListCompletionFiles(ctx, store, 1, 10)
+	require.ErrorIs(t, err, shim.ErrUnavailable)
+	require.Empty(t, files, "worker loss must not expose the host's angela.json")
 	require.NoError(t, worker.Close())
 	require.NotContains(t, GetLSPStates(), t.Name())
 }

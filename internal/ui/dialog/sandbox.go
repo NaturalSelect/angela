@@ -65,6 +65,8 @@ const (
 // flat focus-index sequence (see focusTarget).
 const sandboxColCount = 3
 
+const sandboxMaxWidth = 76
+
 // sandboxHeightRatio is the share of the screen height the form may
 // take before the path rows start to scroll.
 const sandboxHeightRatio = 0.8
@@ -180,8 +182,8 @@ var _ Dialog = (*Sandbox)(nil)
 func NewSandbox(com *common.Common) *Sandbox {
 	t := com.Styles
 	m := &Sandbox{com: com}
-	m.frame = NewFrame(t, FrameSpec{MaxWidth: 64, HeightRatio: sandboxHeightRatio})
-	m.confirmFrame = NewFrame(t, FrameSpec{MaxWidth: 64, HeightRatio: sandboxConfirmHeightRatio})
+	m.frame = NewFrame(t, FrameSpec{MaxWidth: sandboxMaxWidth, HeightRatio: sandboxHeightRatio})
+	m.confirmFrame = NewFrame(t, FrameSpec{MaxWidth: sandboxMaxWidth, HeightRatio: sandboxConfirmHeightRatio})
 
 	m.help = help.New()
 	m.help.Styles = t.DialogHelpStyles()
@@ -1086,11 +1088,10 @@ func (m *Sandbox) policyView(title string, cfg sandbox.Config, width int) string
 		network = "allowed"
 	}
 	note := "Network: " + network + " for shell commands"
-	heading := " " + common.Section(t, title, width, note)
-	if lipgloss.Width(title)+lipgloss.Width(note)+3 > width {
-		heading = " " + common.Section(t, title, width) + "\n" + t.Dialog.PrimaryText.Bold(false).Width(width+1).Render(note)
+	lines := []string{
+		" " + common.Section(t, title, width),
+		t.Dialog.PrimaryText.Bold(false).Width(width + 1).Render(note),
 	}
-	lines := []string{heading}
 	warning := t.Dialog.WarningText.PaddingLeft(1).Width(width + 1)
 	if runtime.GOOS != "windows" && !cfg.HasGrants() {
 		lines = append(lines, warning.Render("No allowlist: paths outside Deny keep their existing access."))

@@ -207,7 +207,7 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 type expansionKey struct{}
 
 func LoadWorkspace(ctx context.Context, workingDir, dataDir string, debug bool, worker *shim.Supervisor) (*ConfigStore, error) {
-	globalDataPath := GlobalConfig()
+	globalDataPath := globalConfigAt(workingDir)
 	// NOTE: Reuse this snapshot so project env cannot redirect keys on reload.
 	baseEnv := snapshotProcessEnv()
 	loaded, err := loadConfigLayers(ctx, workingDir, dataDir, globalDataPath, debug, baseEnv, nil, worker)
@@ -913,7 +913,7 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 		c.Options.TUI = &TUIOptions{}
 	}
 	if len(c.Options.GlobalContextPaths) == 0 {
-		angelaConfigDir := filepath.Dir(GlobalConfig())
+		angelaConfigDir := filepath.Dir(globalConfigAt(workingDir))
 		c.Options.GlobalContextPaths = []string{
 			filepath.Join(angelaConfigDir, "ANGELA.md"),
 			filepath.Join(filepath.Dir(angelaConfigDir), "AGENTS.md"),
@@ -1303,7 +1303,7 @@ func (r resolvedModels) install(cfg *Config) {
 // up. Global user-level config locations are always included
 // regardless of the boundary.
 func lookupConfigs(cwd string) []string {
-	return discoverConfigStack(cwd, GlobalConfig()).paths()
+	return discoverConfigStack(cwd, globalConfigAt(cwd)).paths()
 }
 
 // dedupeConfigPathsByIdentity drops entries that resolve to the same
@@ -1802,8 +1802,17 @@ func hasAWSCredentials(env env.Env) bool {
 
 // GlobalConfig returns the global configuration file path for the application.
 func GlobalConfig() string {
-	if angelaGlobal := os.Getenv("ANGELA_GLOBAL_CONFIG"); angelaGlobal != "" {
-		return filepath.Join(angelaGlobal, fmt.Sprintf("%s.json", appName))
+	return globalConfigAt("")
+}
+
+// NOTE: Resolve relative overrides before state checks without following links.
+func globalConfigAt(workingDir string) string {
+	if dir := os.Getenv("ANGELA_GLOBAL_CONFIG"); dir != "" {
+		dir = filepathext.SmartJoin(workingDir, dir)
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+		return filepath.Join(dir, appName+".json")
 	}
 	return filepath.Join(home.Config(), appName, fmt.Sprintf("%s.json", appName))
 }

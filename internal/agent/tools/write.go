@@ -176,14 +176,10 @@ func (t *writeTool) apply(
 	metadata WriteResponseMetadata,
 ) Result {
 	c := fileCommitter{t.files, t.filetracker, t.locks}
-	if err := c.commit(ctx, sessionID, filePath, planned, metadata.OldContent, params.Content); err != nil {
-		return Fail(err.Error())
-	}
-
-	notifyLSPs(ctx, t.lspManager, params.FilePath)
-
-	result := fmt.Sprintf("File successfully written: %s", filePath)
-	result = fmt.Sprintf("<result>\n%s\n</result>", result)
-	result += getDiagnostics(filePath, t.lspManager)
-	return Ok(result).WithMetadata(metadata).MarkCommitted()
+	change := FileChange{Path: filePath, OldContent: metadata.OldContent, NewContent: params.Content, Created: metadata.Created}
+	return c.apply(ctx, sessionID, planned, change, metadata, func() string {
+		notifyLSPs(ctx, t.lspManager, params.FilePath)
+		result := fmt.Sprintf("<result>\nFile successfully written: %s\n</result>", filePath)
+		return result + getDiagnostics(filePath, t.lspManager)
+	})
 }

@@ -25,6 +25,8 @@ func TestWorkerRechecksDenyTargets(t *testing.T) {
 	require.NoError(t, err)
 	exe, err := os.Executable()
 	require.NoError(t, err)
+	cwd = filepath.Join(cwd, "release[1]")
+	require.NoError(t, os.Mkdir(cwd, 0o700))
 	dir := filepath.Join(cwd, "private")
 	require.NoError(t, os.Mkdir(dir, 0o700))
 	path := filepath.Join(dir, "key")

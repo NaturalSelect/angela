@@ -46,7 +46,7 @@ func ReadSandboxStartup() (SandboxStartup, error) {
 		if err != nil {
 			return SandboxStartup{}, fmt.Errorf("sandbox startup %s: %w", path, err)
 		}
-		if data == nil {
+		if len(data) == 0 {
 			continue
 		}
 		if err := startup.mergeLayer(data); err != nil {
@@ -64,7 +64,7 @@ func StartupWarnings() []string {
 		if path == "" {
 			continue
 		}
-		if data, err := readConfigSource(path); err == nil && data != nil {
+		if data, err := readConfigSource(path); err == nil && len(data) > 0 {
 			_, _ = loaded.prepareLayer(path, data)
 		}
 	}

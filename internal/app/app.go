@@ -1038,6 +1038,11 @@ func (app *App) ForwardEvents(deliver func(event any), abort func()) {
 	defer app.tuiWG.Done()
 
 	events := app.events.Subscribe(app.eventsCtx)
+	if app.Worker != nil {
+		if state := app.Worker.State(); state.Phase == shim.Unavailable {
+			deliver(state)
+		}
+	}
 	// NOTE: The tracker usually connects before the TUI is listening, and an
 	// event nobody subscribed to is gone, so the header would stay blank
 	// until the selection next moved.

@@ -62,6 +62,53 @@ func TestMCPAuthDisabledAdmission(t *testing.T) {
 	}
 }
 
+func TestMCPAuthAfterSessionEnable(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m := config.MCPConfig{Type: config.MCPHttp, URL: "https://login.test", OAuth: true, Disabled: true}
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{"login": m}})
+	for _, mode := range []string{"direct", "worker", "replacement"} {
+		t.Run(mode, func(t *testing.T) {
+			clients := NewClientSet()
+			var bridge *mcpBridge
+			if mode != "direct" {
+				bridge = newMCPBridge(t)
+				clients = bridge.parent
+			}
+			start := func() *ClientSet {
+				host := clients
+				if bridge != nil {
+					host = bridge.serve(t, cfg)
+				} else {
+					host.cleanupServer(t, "login")
+				}
+				host.stubNewSession(t, func() (*ClientSession, error) { return nil, mcpoauth.ErrInteractiveAuthRequired })
+				clients.Initialize(ctx, cfg)
+				require.NoError(t, clients.WaitForInit(ctx))
+				return host
+			}
+			host := start()
+			require.ErrorContains(t, clients.AuthenticateMCP(ctx, cfg, "login"), "disabled")
+			require.NoError(t, clients.InitializeSingle(ctx, "login", cfg))
+			require.Len(t, clients.PendingAuthMCPs(cfg), 1)
+			if mode == "replacement" {
+				clients.DisarmInit()
+				host = start()
+			}
+			require.ErrorContains(t, clients.AuthenticateMCP(ctx, cfg, "login"), "authorization required")
+			pending := clients.PendingAuthMCPs(cfg)
+			require.Len(t, pending, 1)
+			session, _ := liveSession(t, "read")
+			host.stubNewSession(t, func() (*ClientSession, error) { return session, nil })
+			require.NoError(t, clients.AuthenticatePendingMCP(ctx, cfg, pending[0]))
+			require.Equal(t, StateConnected, clients.GetStates()["login"].State)
+			require.True(t, cfg.Config().MCP["login"].Disabled)
+			require.NoError(t, clients.DisableSingle(cfg, "login"))
+			require.ErrorContains(t, clients.AuthenticateMCP(ctx, cfg, "login"), "disabled")
+		})
+	}
+}
+
 func TestMCPAuthPendingAdmission(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

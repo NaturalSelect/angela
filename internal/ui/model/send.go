@@ -64,6 +64,32 @@ func (m *UI) promptContext() message.PromptContext {
 	return message.PromptContext(m.vscode.Notice())
 }
 
+const sandboxInputWarning = "Wait for the sandbox change to finish, then submit again."
+
+// NOTE: The worker cannot see pending preparation or dispatch. Track
+// these across session switches until their results reach Update.
+func (m *UI) beginPromptDispatch() uint64 {
+	if m.pendingDispatches == nil {
+		m.pendingDispatches = make(map[uint64]struct{})
+	}
+	m.nextDispatch++
+	m.pendingDispatches[m.nextDispatch] = struct{}{}
+	return m.nextDispatch
+}
+
+func (m *UI) preparePrompt(load func() (string, error)) tea.Cmd {
+	dispatch := m.beginPromptDispatch()
+	promptContext := m.promptContext()
+	return func() tea.Msg {
+		text, err := load()
+		return sendMessageMsg{
+			dispatch: dispatch,
+			prompt:   message.QueuedPrompt{Prompt: text, Generated: true, Context: promptContext},
+			err:      err,
+		}
+	}
+}
+
 func (m *UI) sendMessage(content string, attachments ...message.Attachment) tea.Cmd {
 	return m.submitMessage(message.QueuedPrompt{Prompt: content, Attachments: attachments, Context: m.promptContext()})
 }
@@ -72,10 +98,6 @@ func (m *UI) submitMessage(prompt message.QueuedPrompt) tea.Cmd {
 	if m.viewingSubAgent() {
 		return util.ReportWarn("This is a sub-agent's transcript. Press ctrl+up to go back and reply there.")
 	}
-	if err := m.com.Workspace.AgentReadyErr(); err != nil {
-		return tea.Batch(util.ReportError(err), m.prependPrompts([]message.QueuedPrompt{prompt}))
-	}
-
 	return m.submitInput(sessionInput{prompt: prompt})
 }
 
@@ -91,6 +113,14 @@ type sessionCreatedMsg struct {
 }
 
 func (m *UI) submitInput(input sessionInput) tea.Cmd {
+	if m.sandboxChange != nil {
+		return tea.Batch(util.ReportWarn(sandboxInputWarning), m.restoreInputs([]sessionInput{input}))
+	}
+	if input.command == "" {
+		if err := m.com.Workspace.AgentReadyErr(); err != nil {
+			return tea.Batch(util.ReportError(err), m.prependPrompts([]message.QueuedPrompt{input.prompt}))
+		}
+	}
 	if m.hasSession() {
 		return m.runInput(input, false)
 	}
@@ -108,7 +138,7 @@ func (m *UI) submitInput(input sessionInput) tea.Cmd {
 	}
 }
 
-func (m *UI) restoreLandingInputs(inputs []sessionInput) tea.Cmd {
+func (m *UI) restoreInputs(inputs []sessionInput) tea.Cmd {
 	if len(inputs) == 1 && inputs[0].command != "" && m.unsentEditorText() == (editorText{}) {
 		prevHeight := m.textarea.Height()
 		m.historyReset()
@@ -134,7 +164,7 @@ func (m *UI) handleSessionCreated(msg sessionCreatedMsg) []tea.Cmd {
 	inputs := m.pendingSessionInputs
 	m.pendingSessionInputs = nil
 	if msg.err != nil {
-		return []tea.Cmd{util.ReportError(msg.err), m.restoreLandingInputs(inputs)}
+		return []tea.Cmd{util.ReportError(msg.err), m.restoreInputs(inputs)}
 	}
 
 	// NOTE: Reloading an empty transcript could erase live shell output.
@@ -156,6 +186,7 @@ func (m *UI) runInput(input sessionInput, first bool) tea.Cmd {
 }
 
 type promptFailedMsg struct {
+	dispatch  uint64
 	sessionID string
 	err       error
 	prompts   []message.QueuedPrompt
@@ -191,6 +222,7 @@ func (m *UI) runPrompt(prompt message.QueuedPrompt) tea.Cmd {
 	m.sessionBusyCache.set(true)
 	m.busyFetchGen++
 	m.invalidatePromptQueue()
+	dispatch := m.beginPromptDispatch()
 	slot := m.promptDispatch.Reserve(sessionID)
 	cmds = append(cmds, func() tea.Msg {
 		runCtx := slot.Wait(ctx)
@@ -202,10 +234,10 @@ func (m *UI) runPrompt(prompt message.QueuedPrompt) tea.Cmd {
 				prompts = []message.QueuedPrompt{prompt}
 			}
 			if len(prompts) > 0 || !errors.Is(err, context.Canceled) {
-				return promptFailedMsg{sessionID: sessionID, err: err, prompts: prompts}
+				return promptFailedMsg{dispatch: dispatch, sessionID: sessionID, err: err, prompts: prompts}
 			}
 		}
-		return agentRunSubmittedMsg{}
+		return agentRunSubmittedMsg{dispatch: dispatch}
 	})
 	return tea.Batch(cmds...)
 }

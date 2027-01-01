@@ -632,6 +632,8 @@ func TestLandingInputStartsSession(t *testing.T) {
 		first := message.QueuedPrompt{Prompt: "first", Context: message.PromptContext(m.vscode.Notice())}
 		require.NotEmpty(t, first.Context)
 		create := m.sendMessage("first")
+		require.Contains(t, infoText(t, m.openSandboxDialog()()), "pending prompts")
+		require.False(t, m.dialog.ContainsDialog(dialog.SandboxID))
 		m.vscode.Selection.Text = "changed"
 		m.vscode.RecentFiles[0] = "new.go"
 		require.Nil(t, m.sendMessage("second", att))
@@ -639,6 +641,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		m.vscode = editorcontext.Snapshot{}
 		require.Nil(t, m.sendMessage("third"))
 		_, pending := m.Update(create())
+		require.NotEmpty(t, m.sandboxChangeBlocker(), "session creation must hand off directly to dispatch")
 		m.vscode = editorcontext.Snapshot{Connected: true, ActiveFile: "b.go"}
 		last := m.sendMessage("fourth")
 		fourth := message.QueuedPrompt{Prompt: "fourth", Context: message.PromptContext(m.vscode.Notice())}
@@ -651,16 +654,26 @@ func TestLandingInputStartsSession(t *testing.T) {
 		)
 		msgs := runInputBatch(tea.Batch(last, pending))
 		// NOTE: The error arrives after the next submission has registered.
-		rejected := promptFailedMsg{
-			sessionID: "new", err: failed,
-			prompts: []message.QueuedPrompt{second},
+		var rejected promptFailedMsg
+		for _, msg := range msgs {
+			switch msg := msg.(type) {
+			case agentRunSubmittedMsg:
+				m.Update(msg)
+			case promptFailedMsg:
+				rejected = msg
+			}
 		}
-		require.Contains(t, msgs, rejected)
+		require.Equal(t, "new", rejected.sessionID)
+		require.ErrorIs(t, rejected.err, failed)
+		require.Equal(t, []message.QueuedPrompt{second}, rejected.prompts)
+		require.NotEmpty(t, m.sandboxChangeBlocker(), "the failed prompt has not yet been restored")
 		m.promptQueue = 2
 		m.promptQueueItems = []message.QueuedPrompt{{Prompt: "third"}, {Prompt: "fourth"}}
 		m.textarea.SetValue("draft")
 		_, cmd := m.Update(rejected)
 		runCmds(m, cmd)
+		require.Empty(t, m.pendingDispatches)
+		require.NotEmpty(t, m.sandboxChangeBlocker(), "accepted prompts are still queued")
 		require.Equal(t, "second\n\ndraft", m.textarea.Value())
 		require.Equal(t, []message.Attachment{att}, m.attachments.List())
 		require.Equal(t, 2, m.promptQueue)
@@ -749,6 +762,8 @@ func TestLandingInputStartsSession(t *testing.T) {
 			result := oneResult(t, msgs)
 			require.Equal(t, command, result.Command)
 			require.Zero(t, result.ExitCode)
+			require.Contains(t, infoText(t, m.openSandboxDialog()()), "shell commands")
+			require.False(t, m.dialog.ContainsDialog(dialog.SandboxID))
 			for _, msg := range msgs {
 				if chunk, ok := msg.(shellStreamMsg); ok {
 					m.Update(chunk)
@@ -761,6 +776,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		}
 		require.False(t, m.isAgentBusy())
 		require.False(t, m.isSessionBusy())
+		require.Empty(t, m.sandboxChangeBlocker())
 	})
 
 	t.Run("cancel stops the batch and waits for the running shell to finish", func(t *testing.T) {
@@ -847,6 +863,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		require.Equal(t, 2, m.chat.Len())
 		require.False(t, m.isSessionBusy())
 		require.True(t, m.isAgentBusy(), "the first session still has a running shell")
+		require.NotEmpty(t, m.sandboxChangeBlocker(), "the offscreen shell still owns its queue")
 
 		m.Update(loadSessionMsg{session: &session.Session{ID: "new"}})
 		items, _ := m.buildSessionItems("new", []message.Message{{
@@ -932,6 +949,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		require.Empty(t, m.pendingSessionInputs)
 		require.Zero(t, m.chat.Len())
 		require.Equal(t, editorText{text: "pwd", shell: true}, m.currentEditorText())
+		require.Empty(t, m.sandboxChangeBlocker(), "a recovered draft is no longer pending")
 	})
 
 	t.Run("failed creation restores the batch ahead of the new draft", func(t *testing.T) {
@@ -963,7 +981,8 @@ func TestLandingInputStartsSession(t *testing.T) {
 		m, ws := landing(t)
 		att := message.Attachment{FileName: "first.txt", Content: []byte("first")}
 		ws.EXPECT().CreateSession(gomock.Any(), "New Session").Return(session.Session{ID: "old"}, nil)
-		create := m.submitInput(sessionInput{prompt: message.QueuedPrompt{Prompt: "!literal", Attachments: []message.Attachment{att}}})
+		ws.EXPECT().AgentReadyErr().Return(nil)
+		create := m.sendMessage("!literal", att)
 		m.Update(loadSessionMsg{session: &session.Session{ID: "other"}, draftAfter: &editorDraft{}})
 		require.Empty(t, m.textarea.Value())
 		require.Empty(t, m.attachments.List())
@@ -994,7 +1013,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		require.Nil(t, m.submitInput(sessionInput{command: "pwd"}))
 		_, cmd = m.Update(cmd())
 		msgs := runInputBatch(cmd)
-		require.Contains(t, msgs, agentRunSubmittedMsg{})
+		require.Contains(t, msgs, agentRunSubmittedMsg{dispatch: m.nextDispatch})
 		m.Update(oneResult(t, msgs))
 		require.Equal(t, "new", m.currentSessionID())
 	})
@@ -1017,7 +1036,8 @@ func TestFailedLiteralPromptRetriesAsPrompt(t *testing.T) {
 	}
 	require.Equal(t, editorText{text: "!pwd"}, m.currentEditorText())
 	ws.EXPECT().AgentRun(gomock.Any(), "s1", message.QueuedPrompt{Prompt: "!pwd"}).Return(nil)
-	require.Contains(t, runInputBatch(m.handleKeyPressMsg(keyMsg("enter"))), agentRunSubmittedMsg{})
+	msgs := runInputBatch(m.handleKeyPressMsg(keyMsg("enter")))
+	require.Contains(t, msgs, agentRunSubmittedMsg{dispatch: m.nextDispatch})
 	require.Empty(t, m.bangQueues)
 }
 

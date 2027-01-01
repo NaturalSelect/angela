@@ -95,6 +95,9 @@ func runAfterHooks(ctx context.Context, inner fantasy.AgentTool, call fantasy.To
 		ctx = permission.WithHookApproval(ctx, call.ID)
 	}
 
+	if result.HookCount > 0 && tools.RecordsFileChanges(call.Name) {
+		ctx = tools.ReserveFileChangeMetadata(ctx, len(hookMetadataJSON(result)))
+	}
 	resp, err := inner.Run(ctx, call)
 	if err != nil {
 		return resp, err

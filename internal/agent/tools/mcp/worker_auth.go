@@ -31,7 +31,7 @@ func (clients *ClientSet) workerAuthRequest(cfg *config.ConfigStore, name string
 	if !usesOAuth(m) {
 		return nil, req, fmt.Errorf("mcp '%s' does not use OAuth authentication", name)
 	}
-	if m.Disabled || (exists && info.State == StateDisabled) {
+	if clients.authDisabled(name, m, info, exists) {
 		return nil, req, fmt.Errorf("mcp '%s' is disabled", name)
 	}
 	return p.active, req, nil

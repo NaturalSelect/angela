@@ -96,7 +96,7 @@ func (m *UI) attachRemote(a remote.Attach) tea.Cmd {
 }
 
 func (m *UI) remotePanel() (remote.Panel, bool) {
-	if m.pairingVisible() || m.state != uiChat && m.state != uiLanding {
+	if m.sandboxChange != nil || m.pairingVisible() || m.state != uiChat && m.state != uiLanding {
 		return remote.Panel{}, false
 	}
 	form, known := m.activeInline.(*dialog.QuestionForm)

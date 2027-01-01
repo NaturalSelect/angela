@@ -590,13 +590,26 @@ func (clients *ClientSet) MCPAuthURL(name string) string {
 	return h.AuthURL()
 }
 
+func (clients *ClientSet) authDisabled(name string, m config.MCPConfig, info ClientInfo, exists bool) bool {
+	if exists && info.State == StateDisabled {
+		return true
+	}
+	// NOTE: Direct clients have no worker choice mirror. Only an explicit
+	// enable can start a connection for this exact disabled definition.
+	if clients.proxy == nil && clients.worker == nil && m.Disabled && (info.State == StateNeedsAuth || info.State == StateConnected) {
+		original, _ := info.authConfig()
+		return !ConfigEqual(original, m)
+	}
+	return clients.disabled(name, m)
+}
+
 // PendingAuthMCPs returns MCP servers in StateNeedsAuth with their URLs.
 func (clients *ClientSet) PendingAuthMCPs(cfg *config.ConfigStore) []PendingAuthServer {
 	var pending []PendingAuthServer
 	servers := cfg.Config().MCP
 	for name, info := range clients.states.Seq2() {
 		m, ok := servers[name]
-		if info.State != StateNeedsAuth || !ok || m.Disabled {
+		if info.State != StateNeedsAuth || !ok || clients.authDisabled(name, m, info, true) {
 			continue
 		}
 		if original, _ := info.authConfig(); original.Type != "" && !ConfigEqual(original, m) {
@@ -676,6 +689,9 @@ func (clients *ClientSet) BeginAuth(cfg *config.ConfigStore, name string) (finis
 // NOTE: Unlike startup, interactive flows return authentication failures.
 func (clients *ClientSet) runAuthFlow(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, attempt *connectionAttempt) error {
 	_, err := clients.connectAndRegister(ctx, cfg, name, m, attempt.gen, attempt.resolver, false)
+	if errors.Is(err, mcpoauth.ErrInteractiveAuthRequired) {
+		clients.disconnectIfCurrent(name, attempt.gen, StateNeedsAuth, nil)
+	}
 	return err
 }
 
@@ -1033,7 +1049,7 @@ func (clients *ClientSet) beginAttempt(ctx context.Context, cfg *config.ConfigSt
 	current, _ := clients.sessions.Get(name)
 	info, exists := clients.states.Get(name)
 	if guard != nil && guard.auth {
-		if m.Disabled || (exists && info.State == StateDisabled) {
+		if clients.authDisabled(name, m, info, exists) {
 			return nil, nil, fmt.Errorf("mcp '%s' is disabled", name)
 		}
 		if guard.requirePending {

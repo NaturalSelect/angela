@@ -184,7 +184,7 @@ type promptQueueMsg struct {
 // agentRunSubmittedMsg reports that AgentRun accepted a prompt (it either
 // started a run or was enqueued behind one), so busy and queue state should
 // be re-fetched.
-type agentRunSubmittedMsg struct{}
+type agentRunSubmittedMsg struct{ dispatch uint64 }
 
 // queuedPromptsTakenMsg carries the result of taking a session's queued
 // prompts off the Update goroutine, either after its turn failed or when

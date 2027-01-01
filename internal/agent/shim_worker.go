@@ -113,6 +113,16 @@ func (w *ExecutionWorker) Handle(ctx context.Context, method string, data []byte
 		if req.Binding.Name == toolnames.Read {
 			return shim.PackMedia(ctx, w.client, "tool.media", req.ID, result, response.Data, []byte(response.Content), []byte(response.Metadata))
 		}
+		if req.Binding.transfersEditMetadata() {
+			if len(response.Metadata) > maxEditMetadataBytes {
+				return nil, errors.New("file change metadata exceeds the sandbox transfer limit")
+			}
+			// NOTE: Cancellation must not hide an already committed edit.
+			if result.Stats.Commits > 0 {
+				ctx = context.WithoutCancel(ctx)
+			}
+			return shim.PackMedia(ctx, w.client, "tool.media", req.ID, result, []byte(response.Metadata), []byte(response.Content), response.Data)
+		}
 		return shim.Pack(result, []byte(response.Content), []byte(response.Metadata), response.Data)
 	case "tool.hooks":
 		return shim.Handle(w.preHooks)(ctx, data)
@@ -147,7 +157,7 @@ func (w *ExecutionWorker) run(ctx context.Context, req executionRequest) (execut
 	if w.stale(req.Generation) {
 		return executionResult{}, errStaleTool
 	}
-	if req.ID == "" || req.Permission.Revision == 0 || req.Context.SessionID == "" || req.Permission.SessionID != req.Context.SessionID || req.Call.Name != req.Binding.Name {
+	if req.ID == "" || req.Context.SessionID == "" || req.Call.Name != req.Binding.Name {
 		return executionResult{}, errors.New("invalid sandbox tool call")
 	}
 	call := &workerCall{client: w.client, id: req.ID, sessionID: req.Context.SessionID}
@@ -155,12 +165,14 @@ func (w *ExecutionWorker) run(ctx context.Context, req executionRequest) (execut
 	if err != nil {
 		return executionResult{}, err
 	}
-	w.observeRevision(req.Permission.Revision)
-	gate := &invocationGate{Service: permission.NewWorkerGate(w.permissions, req.Permission, call.ask), worker: w, revision: req.Permission.Revision, call: call}
+	gate := &invocationGate{Service: w.permissions, worker: w, call: call}
 	c := coordinator{cfg: w.cfg, permissions: gate}
 	ctx = context.WithValue(ctx, workerTracker{}, call)
 	ctx = req.Context.WithValues(ctx)
 	ctx = tools.WithFileChangeRecorder(ctx, call.record)
+	if req.Binding.transfersEditMetadata() {
+		ctx = tools.WithFileChangeLimits(ctx, tools.FileChangeLimits{Check: call.checkCommit, MetadataBytes: maxEditMetadataBytes})
+	}
 	if req.Call.Name == toolnames.Read {
 		call.result.Skill = &tools.SkillRead{}
 		ctx = tools.WithSkillRead(ctx, call.result.Skill)
@@ -184,26 +196,22 @@ func (w *ExecutionWorker) observeRevision(revision uint64) {
 	}
 }
 
-// NOTE: A slow hook or edit preview can outlive the permission snapshot.
-// Only a concurrent change requires another trip to the parent.
+// NOTE: Static policy applies before planning. Mutable permissions must
+// come from the parent after planning, even if no invalidation has arrived.
 type invocationGate struct {
 	permission.Service
-	worker   *ExecutionWorker
-	revision uint64
-	call     *workerCall
+	worker *ExecutionWorker
+	call   *workerCall
 }
 
 func (g *invocationGate) Gate(ctx context.Context, req permission.GateRequest) permission.Decision {
-	if g.revision != 0 && g.revision == g.worker.revision.Load() {
-		return g.Service.Gate(ctx, req)
-	}
 	var snapshot permission.WorkerSnapshot
 	err := g.call.client.Request(ctx, "tool.snapshot", g.call.id, &snapshot)
 	if err != nil || snapshot.Revision == 0 || snapshot.Revision < g.worker.revision.Load() || snapshot.SessionID != g.call.sessionID {
 		return permission.Decision{Outcome: permission.OutcomePolicyDeny, Reason: "permission state changed and could not be verified"}
 	}
 	g.worker.observeRevision(snapshot.Revision)
-	return permission.NewWorkerGate(g.worker.permissions, snapshot, g.call.ask).Gate(ctx, req)
+	return permission.NewWorkerGate(g.Service, snapshot, g.call.ask).Gate(ctx, req)
 }
 
 func (w *ExecutionWorker) ResetTools() {

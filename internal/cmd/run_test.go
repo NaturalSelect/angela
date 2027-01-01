@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -72,6 +77,81 @@ func TestRunAttach(t *testing.T) {
 			require.Equal(t, "previous\n", string(got))
 		})
 	}
+}
+
+func TestRunOutputPathPreservesTraversal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows resolves .. before traversing symlinks")
+	}
+	caller := t.TempDir()
+	t.Chdir(caller)
+	require.NoError(t, os.MkdirAll("target/subdir", 0o700))
+	require.NoError(t, os.Symlink("target/subdir", "link"))
+	require.NoError(t, os.WriteFile("answer", []byte("unrelated"), 0o600))
+	require.NoError(t, os.WriteFile("target/answer", []byte("old answer"), 0o600))
+
+	path, err := runOutputPath("link/../answer")
+	require.NoError(t, err)
+	absolute, err := runOutputPath(path)
+	require.NoError(t, err)
+	require.Equal(t, path, absolute)
+	t.Chdir(t.TempDir())
+	f := openOutputFile(t, path)
+	require.NoError(t, saveRunResult(f, "final", nil, &bytes.Buffer{}))
+	require.NoError(t, f.Close())
+
+	got, err := os.ReadFile(filepath.Join(caller, "target/answer"))
+	require.NoError(t, err)
+	require.Equal(t, "final\n", string(got))
+	untouched, err := os.ReadFile(filepath.Join(caller, "answer"))
+	require.NoError(t, err)
+	require.Equal(t, "unrelated", string(untouched))
+}
+
+func TestWorkerRunOutputStdout(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("requires a Unix execution worker")
+	}
+	isolateSessionEnv(t)
+	t.Setenv("ANGELA_TEST_RUN_ATTACH", "1")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if bytes.Contains(body, []byte(`"stream":true`)) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintln(w, `data: {"id":"test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"final answer"},"finish_reason":"stop"}]}`)
+			fmt.Fprint(w, "\ndata: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"test","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"fixture"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+	project := t.TempDir()
+	cfg := fmt.Sprintf(`{
+		"options":{"disable_default_providers":true},
+		"providers":{"fixture":{"type":"openai","name":"Local","api_key":"test","base_url":%q,"models":[{"id":"local","name":"Local","context_window":128000}]}},
+		"slots":{"main":{"provider":"fixture","model":"local"},"chore":{"provider":"fixture","model":"local"}}
+	}`, server.URL+"/v1")
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(cfg), 0o600))
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestRunAttach$", "--", "run", "--quiet", "--sandbox=false", "--cwd", project, "--output", "/dev/stdout", "test")
+	stdout := openOutputFile(t, filepath.Join(t.TempDir(), "redirected"))
+	cmd.Stdout = stdout
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	require.NoError(t, stdout.Close())
+	require.NoError(t, err, "%s", stderr.String())
+	out, err := os.ReadFile(stdout.Name())
+	require.NoError(t, err)
+	// NOTE: The conversation and the requested final response share stdout.
+	require.Contains(t, string(out), "final answer\nfinal answer\n")
 }
 
 func openOutputFile(t *testing.T, path string) *os.File {

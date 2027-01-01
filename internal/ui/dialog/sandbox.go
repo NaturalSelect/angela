@@ -244,6 +244,11 @@ func (m *Sandbox) SetState(state shim.State, grants sandbox.ContainerGrants) {
 	m.setFocus(0)
 }
 
+// NOTE: Keep edits, but never reuse a previous confirmation.
+func (m *Sandbox) ChangeBlocked(reason string) {
+	m.stage, m.problem = sandboxStageForm, reason
+}
+
 // ChangeFailed keeps correctable edits, but never moves a draft to a
 // different generation or retries a failed switch without another review.
 func (m *Sandbox) ChangeFailed(state shim.State, err error) {

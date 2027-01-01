@@ -57,6 +57,7 @@ func (s *ConfigStore) refreshCopilotForDiscovery(ctx context.Context, candidate 
 	// NOTE: Share disk locks without publishing to the store being reloaded.
 	staged := ConfigStore{
 		config:         candidate,
+		execution:      s.execution,
 		globalDataPath: s.globalDataPath,
 		baseEnv:        s.baseEnv,
 		exchangeToken:  s.exchangeToken,

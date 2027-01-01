@@ -3,12 +3,15 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"charm.land/fantasy"
+	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
+	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,6 +47,67 @@ func TestRenameRecordsBothSides(t *testing.T) {
 		*recorded,
 		"every renamed file leaves both of its sides in history")
 	require.Equal(t, paths, *reads)
+}
+
+func TestRenameChecksAllTransfersBeforeWriting(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first.go")
+	second := filepath.Join(dir, "second.go")
+	paths := []string{first, second}
+	for _, path := range paths {
+		require.NoError(t, os.WriteFile(path, []byte("old\r\n"), 0o600))
+	}
+	tool := NewRenameTool(nil, nil, nil, nil).(*renameTool)
+	before := tool.readAll(paths)
+	replace := protocol.TextEdit{Range: protocol.Range{End: protocol.Position{Character: 3}}, NewText: "<>&"}
+	edit := protocol.WorkspaceEdit{
+		Changes: map[protocol.DocumentURI][]protocol.TextEdit{protocol.URIFromPath(first): {replace}},
+		DocumentChanges: []protocol.DocumentChange{{TextDocumentEdit: &protocol.TextDocumentEdit{
+			TextDocument: protocol.OptionalVersionedTextDocumentIdentifier{
+				TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: protocol.URIFromPath(second)},
+			},
+			Edits: []protocol.Or_TextDocumentEdit_edits_Elem{{Value: replace}},
+		}}},
+	}
+	metadata := RenameResponseMetadata{Files: []RenamedFile{
+		{Path: first, OldContent: "old\r\n", NewContent: "<>&\r\n"},
+		{Path: second, OldContent: "old\r\n", NewContent: "<>&\r\n"},
+	}}
+	encoded, err := json.Marshal(metadata)
+	require.NoError(t, err)
+	tooLarge := errors.New("second history transfer too large")
+	for _, tc := range []struct {
+		budget     int
+		historyErr error
+		wantErr    error
+	}{
+		{len(encoded), tooLarge, tooLarge},
+		{len(encoded) - 1, nil, errFileChangeMetadataSize},
+		{len(encoded), nil, nil},
+	} {
+		var checked []string
+		ctx := WithFileChangeLimits(t.Context(), FileChangeLimits{
+			MetadataBytes: tc.budget,
+			Check: func(change FileChange, index int) error {
+				require.Equal(t, len(checked), index)
+				checked = append(checked, change.Path)
+				require.Equal(t, "old\r\n", change.OldContent)
+				require.Equal(t, "<>&\r\n", change.NewContent)
+				if index == 1 {
+					return tc.historyErr
+				}
+				return nil
+			},
+		})
+		err := tool.applyRename(ctx, paths, before, edit, powernap.UTF16)
+		require.ErrorIs(t, err, tc.wantErr)
+		require.Equal(t, paths, checked)
+		if tc.wantErr != nil {
+			require.Equal(t, before, tool.readAll(paths))
+		}
+	}
+	require.Equal(t, map[string]string{first: "<>&\r\n", second: "<>&\r\n"}, tool.readAll(paths))
 }
 
 // TestRenameRecordsNothingWithoutSession pins that a rename outside a

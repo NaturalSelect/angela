@@ -120,6 +120,18 @@ type sandboxLoadedMsg struct {
 	grants sandbox.ContainerGrants
 }
 
+// NOTE: Session creation, dispatch and shell queues can outlive the
+// session currently on screen. Recheck at confirmation.
+func (m *UI) sandboxChangeBlocker() string {
+	if m.sandboxChange != nil {
+		return "Wait for the current sandbox change to finish."
+	}
+	if len(m.pendingSessionInputs) > 0 || len(m.pendingDispatches) > 0 || len(m.bangQueues) > 0 || m.promptQueue > 0 {
+		return "Wait for pending prompts and shell commands to finish before changing the sandbox."
+	}
+	return ""
+}
+
 // Open the private overlay immediately, before probing the worker and host
 // sockets off-thread. A late reply cannot populate a reopened dialog.
 func (m *UI) openSandboxDialog() tea.Cmd {
@@ -133,6 +145,9 @@ func (m *UI) openSandboxDialog() tea.Cmd {
 		return nil
 	}
 
+	if reason := m.sandboxChangeBlocker(); reason != "" {
+		return util.ReportWarn(reason)
+	}
 	d := dialog.NewSandbox(m.com)
 	m.dialog.OpenDialog(d)
 	return func() tea.Msg {

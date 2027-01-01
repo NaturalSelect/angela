@@ -153,7 +153,11 @@ type (
 	mcpStateChangedMsg struct {
 		states map[string]mcp.ClientInfo
 	}
-	sendMessageMsg message.QueuedPrompt
+	sendMessageMsg struct {
+		dispatch uint64
+		prompt   message.QueuedPrompt
+		err      error
+	}
 
 	// closeDialogMsg is sent to close the current dialog.
 	closeDialogMsg struct{}
@@ -179,6 +183,9 @@ type UI struct {
 	interruptedInputs    []sessionInput
 	sessionCreateGen     uint64
 	promptDispatch       agent.DispatchOrder
+	nextDispatch         uint64
+	pendingDispatches    map[uint64]struct{}
+	sandboxChange        *dialog.Sandbox
 
 	// sessionStack holds the levels drilled down from, root first. session
 	// is always the level in view, so everything reading it — the pubsub
@@ -777,8 +784,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Phase != shim.Unavailable || m.com.Workspace.SandboxState().Generation != msg.Generation || !m.updateSandboxIndicator(msg) {
 			break
 		}
+		// NOTE: Only the change command's own reply may reopen admission.
 		m.clearPending(sandboxChangingInfo)
-		err := errors.New(msg.Failure)
+		err := sandboxUnavailableError(msg)
 		if target, ok := m.dialog.Dialog(dialog.SandboxID).(*dialog.Sandbox); ok {
 			target.ChangeFailed(msg, err)
 		}
@@ -788,9 +796,16 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			msg.target.SetState(msg.state, msg.grants)
 		}
 	case sandboxChangedMsg:
+		if m.sandboxChange != nil && m.sandboxChange != msg.target {
+			break
+		}
+		m.sandboxChange = nil
 		m.clearPending(sandboxChangingInfo)
 		if !m.updateSandboxIndicator(msg.state) {
 			break
+		}
+		if msg.err == nil && msg.state.Phase == shim.Unavailable {
+			msg.err = sandboxUnavailableError(msg.state)
 		}
 		if msg.err != nil {
 			if m.dialog.Dialog(dialog.SandboxID) == msg.target {
@@ -960,6 +975,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmds = append(cmds, util.ReportInfo("Summaries "+status))
 	case agentRunSubmittedMsg:
+		delete(m.pendingDispatches, msg.dispatch)
 		// A prompt was just accepted (run started or enqueued): fetch the
 		// authoritative busy/queue state to confirm the optimistic values
 		// sendMessage wrote.
@@ -972,6 +988,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 	case promptFailedMsg:
+		delete(m.pendingDispatches, msg.dispatch)
 		if msg.err != nil && !errors.Is(msg.err, context.Canceled) {
 			cmds = append(cmds, util.ReportError(msg.err))
 		}
@@ -1011,7 +1028,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.startLSPs(paths))
 
 	case sendMessageMsg:
-		cmds = append(cmds, m.submitMessage(message.QueuedPrompt(msg)))
+		delete(m.pendingDispatches, msg.dispatch)
+		if msg.err != nil {
+			cmds = append(cmds, util.ReportError(msg.err))
+		} else if msg.prompt.Prompt != "" || len(msg.prompt.Attachments) > 0 {
+			cmds = append(cmds, m.submitMessage(msg.prompt))
+		}
 
 	case userCommandsLoadedMsg:
 		m.customCommands = msg.Commands
@@ -1703,7 +1725,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		if !ok || m.control.applying != nil {
 			return nil
 		}
-		cmds = append(cmds, m.showPending(sandboxChangingInfo), m.changeSandbox(d, msg))
+		cmds = append(cmds, m.changeSandbox(d, msg))
 	case dialog.ActionInitializeProject:
 		if m.isAgentBusy() {
 			cmds = append(cmds, m.reportBusy("Agent is busy, please wait before summarizing session..."))
@@ -1970,6 +1992,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				value = strings.TrimSpace(value)
 				quit := value == "exit" || value == "quit"
 				shell := m.bangMode && value != ""
+				if !quit && m.sandboxChange != nil {
+					return util.ReportWarn(sandboxInputWarning)
+				}
 				if !quit && !shell {
 					if len(m.attachmentLoads) > 0 {
 						return util.ReportWarn("Wait for attachments to finish loading, then press Enter again.")
@@ -2328,7 +2353,7 @@ func (m *UI) newSession() tea.Cmd {
 			return nil
 		},
 		m.loadPromptHistory(),
-		m.restoreLandingInputs(inputs),
+		m.restoreInputs(inputs),
 		m.reportCurrentSession(""),
 	)
 }
@@ -2406,19 +2431,13 @@ func (m *UI) drawSessionDetails(scr uv.Screen, area uv.Rectangle) {
 }
 
 func (m *UI) runMCPPrompt(clientID, promptID string, arguments map[string]string) tea.Cmd {
-	promptContext := m.promptContext()
-	load := func() tea.Msg {
-		prompt, err := m.com.Workspace.GetMCPPrompt(clientID, promptID, arguments)
-		if err != nil {
-			// TODO: make this better
-			return util.ReportError(err)()
-		}
-
-		if prompt == "" {
-			return nil
-		}
-		return sendMessageMsg{Prompt: prompt, Generated: true, Context: promptContext}
+	if m.sandboxChange != nil {
+		return util.ReportWarn(sandboxInputWarning)
 	}
+	ws := m.com.Workspace
+	load := m.preparePrompt(func() (string, error) {
+		return ws.GetMCPPrompt(clientID, promptID, arguments)
+	})
 
 	var cmds []tea.Cmd
 	if cmd := m.dialog.StartLoading(); cmd != nil {
@@ -2475,11 +2494,23 @@ type sandboxChangedMsg struct {
 }
 
 func (m *UI) changeSandbox(target *dialog.Sandbox, change dialog.ActionChangeSandbox) tea.Cmd {
+	if reason := m.sandboxChangeBlocker(); reason != "" {
+		target.ChangeBlocked(reason)
+		return util.ReportWarn(reason)
+	}
+	m.sandboxChange = target
 	ws := m.com.Workspace
-	return func() tea.Msg {
+	return tea.Batch(m.showPending(sandboxChangingInfo), func() tea.Msg {
 		state, err := ws.ChangeSandbox(context.Background(), change.ExpectedGeneration, change.Policy)
 		return sandboxChangedMsg{target: target, state: state, err: err}
+	})
+}
+
+func sandboxUnavailableError(state shim.State) error {
+	if state.Failure != "" {
+		return errors.New(state.Failure)
 	}
+	return shim.ErrUnavailable
 }
 
 func (m *UI) updateSandboxIndicator(state shim.State) bool {

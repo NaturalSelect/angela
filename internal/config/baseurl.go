@@ -154,7 +154,10 @@ func (c *Config) bindProviderEndpoint(p *ProviderConfig, trust *dataFieldTrust, 
 		}
 		if strings.ContainsAny(p.BaseURL, "$`") {
 			p.localBaseURL = p.BaseURL
-			p.localBaseURLShell = !trust.providerUntrusted(p.ID, "base_url")
+			live := env.New()
+			p.localBaseURLResolver = providerFieldResolver(trust,
+				NewShellVariableResolver(live, WithExpander(c.expander)),
+				NewEnvOnlyVariableResolver(live), p.ID, "base_url")
 		}
 	} else if c.providerEnv != nil {
 		resolver = c.globalEndpointResolver()
@@ -173,10 +176,7 @@ func (p ProviderConfig) ResolveBaseURL() (string, error) {
 		return p.adapterBaseURL(p.BaseURL)
 	}
 	p.BaseURL = p.localBaseURL
-	if p.localBaseURLShell {
-		return p.resolveBaseURL(NewShellVariableResolver(env.New()))
-	}
-	return p.resolveBaseURL(NewEnvOnlyVariableResolver(env.New()))
+	return p.resolveBaseURL(p.localBaseURLResolver)
 }
 
 // NormalizeBaseURL rewrites a user-supplied provider base URL to the form

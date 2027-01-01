@@ -103,6 +103,59 @@ func TestInteractiveWorker(t *testing.T) {
 	require.ErrorContains(t, err, "review")
 }
 
+func TestWorkerShellOutput(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("requires a Unix execution worker and cat")
+	}
+	isolateSessionEnv(t)
+	ctx := t.Context()
+	project := t.TempDir()
+	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd.Use = rootCommandName
+	cmd.SetContext(ctx)
+	require.NoError(t, cmd.Flags().Set("cwd", project))
+	ws, cleanup, err := setupLocalWorkspace(cmd)
+	require.NoError(t, err)
+	defer cleanup()
+	require.NotNil(t, ws.App().Worker)
+	require.NoError(t, ws.MCPWaitForInit(ctx))
+
+	// NOTE: JSON escaping alone would exceed the message limit, and a
+	// text-only response would also corrupt the last byte.
+	output := strings.Repeat("<", 11<<20) + "\xff"
+	path := filepath.Join(project, "output")
+	require.NoError(t, os.WriteFile(path, []byte(output), 0o600))
+	const command = "cat output; printf warning >&2; exit 7"
+	var progress strings.Builder
+	streamed, err := ws.AgentRunShellCommand(ctx, "", command, 80, func(chunk string) {
+		progress.WriteString(chunk)
+	}, false)
+	require.NoError(t, err)
+	require.Equal(t, 7, streamed.ExitCode)
+	require.True(t, streamed.Output == output+"warning")
+	require.True(t, progress.String() == streamed.Output)
+
+	captured, err := ws.AgentRunShellCommand(ctx, "", command, 80, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, 7, captured.ExitCode)
+	require.True(t, captured.Output == output+"\nwarning")
+
+	// NOTE: Persisted history expects valid UTF-8.
+	sess, err := ws.CreateSession(ctx, "shell output")
+	require.NoError(t, err)
+	output = strings.Repeat("x", 2<<20)
+	require.NoError(t, os.WriteFile(path, []byte(output), 0o600))
+	_, err = ws.AgentRunShellCommand(ctx, sess.ID, command, 80, func(string) {}, false)
+	require.NoError(t, err)
+	messages, err := ws.ListMessages(ctx, sess.ID)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	saved := messages[0].ShellCommands()
+	require.Len(t, saved, 1)
+	require.Equal(t, 7, saved[0].ExitCode)
+	require.True(t, saved[0].Output == output+"warning")
+}
+
 func TestInteractiveWorkerDataDirectory(t *testing.T) {
 	for _, allowed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("inside-%t", allowed), func(t *testing.T) {

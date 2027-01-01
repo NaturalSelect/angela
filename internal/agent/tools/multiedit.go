@@ -207,15 +207,14 @@ func (t *multiEditTool) planWithCreation(edit editContext, params MultiEditParam
 		},
 		Refusal: metadata,
 		Apply: func(ctx context.Context) Result {
-			if err := edit.commit(ctx, sessionID, params.FilePath, diskState{}, "", currentContent); err != nil {
-				return Fail(err.Error())
-			}
-
+			change := FileChange{Path: params.FilePath, NewContent: currentContent, Created: true}
 			message := fmt.Sprintf("File created with %d edits: %s", len(params.Edits), params.FilePath)
 			if len(failedEdits) > 0 {
 				message = fmt.Sprintf("File created with %d of %d edits: %s (%d edit(s) failed)", editsApplied, len(params.Edits), params.FilePath, len(failedEdits))
 			}
-			return t.finish(ctx, params.FilePath, withWhitespaceNote(message, whitespaceCorrected), metadata)
+			return edit.apply(ctx, sessionID, diskState{}, change, metadata, func() string {
+				return editReport(ctx, t.lspManager, params.FilePath, withWhitespaceNote(message, whitespaceCorrected))
+			})
 		},
 	}
 }
@@ -273,26 +272,16 @@ func (t *multiEditTool) planExistingFile(edit editContext, params MultiEditParam
 		},
 		Refusal: metadata,
 		Apply: func(ctx context.Context) Result {
-			if err := edit.commit(ctx, sessionID, params.FilePath, planned, oldContent, writeContent); err != nil {
-				return Fail(err.Error())
-			}
-
+			change := FileChange{Path: params.FilePath, OldContent: oldContent, NewContent: writeContent}
 			message := fmt.Sprintf("Applied %d edits to file: %s", len(params.Edits), params.FilePath)
 			if len(failedEdits) > 0 {
 				message = fmt.Sprintf("Applied %d of %d edits to file: %s (%d edit(s) failed)", editsApplied, len(params.Edits), params.FilePath, len(failedEdits))
 			}
-			return t.finish(ctx, params.FilePath, withWhitespaceNote(message, whitespaceCorrected), metadata)
+			return edit.apply(ctx, sessionID, planned, change, metadata, func() string {
+				return editReport(ctx, t.lspManager, params.FilePath, withWhitespaceNote(message, whitespaceCorrected))
+			})
 		},
 	}
-}
-
-// finish tells the language servers what changed and folds the fresh
-// diagnostics into the answer the model reads.
-func (t *multiEditTool) finish(ctx context.Context, filePath, message string, metadata MultiEditResponseMetadata) Result {
-	notifyLSPs(ctx, t.lspManager, filePath)
-	text := fmt.Sprintf("<result>\n%s\n</result>\n", message)
-	text += getDiagnostics(filePath, t.lspManager)
-	return FromResponse(fantasy.WithResponseMetadata(fantasy.NewTextResponse(text), metadata)).MarkCommitted()
 }
 
 // applyEditToContent applies a single edit, reporting whether it only matched

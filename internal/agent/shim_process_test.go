@@ -25,6 +25,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/toolnames"
+	"github.com/NaturalSelect/angela/internal/undo"
 )
 
 type executionTestRuntime struct {
@@ -42,7 +43,7 @@ func (r *executionTestRuntime) Shutdown(context.Context) error { return nil }
 
 func (r *executionTestRuntime) Call(ctx context.Context, method string, data []byte) ([]byte, error) {
 	// NOTE: Crash after the real locked write, before the first history byte.
-	if method == "tool.committed" {
+	if method == "tool.committed" && os.Getenv("ANGELA_TEST_CRASH_ON_COMMIT") == "1" {
 		os.Exit(31)
 	}
 	return r.Client.Call(ctx, method, data)
@@ -63,7 +64,11 @@ func (r *executionTestRuntime) Handle(ctx context.Context, method string, data [
 		r.worker.Store(worker)
 		return nil, worker.Ready()
 	}
-	return r.worker.Load().Handle(ctx, method, data)
+	worker := r.worker.Load()
+	if method == "undo.file" {
+		return undo.WorkerFile(ctx, worker.locks, data)
+	}
+	return worker.Handle(ctx, method, data)
 }
 
 func startExecutionTestWorker(t *testing.T, ctx context.Context, c *coordinator) *shim.Supervisor {
@@ -177,6 +182,7 @@ func TestExecutionProcessRecordingLimit(t *testing.T) {
 }
 
 func TestExecutionProcessTurnAndInterruptedCommit(t *testing.T) {
+	t.Setenv("ANGELA_TEST_CRASH_ON_COMMIT", "1")
 	c := newGateTestCoordinator(t, true)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()

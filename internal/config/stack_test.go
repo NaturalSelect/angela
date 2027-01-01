@@ -91,6 +91,54 @@ func TestStartupDefaultsTrust(t *testing.T) {
 	require.False(t, store.Config().Sandbox)
 }
 
+func TestStartupSkipsEmptyConfigLayers(t *testing.T) {
+	project, _ := isolateConfigStack(t)
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(`{"sandbox":true,"options":{"data_directory":"state"}}`), 0o600))
+	require.NoError(t, os.WriteFile(GlobalPrivateConfig(), nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), nil, 0o600))
+	startup, err := ReadSandboxStartup()
+	require.NoError(t, err)
+	require.True(t, startup.Enabled)
+	worker := startConfigWorker(t, project)
+	selection, err := WorkspaceDataDirectory(t.Context(), worker, project, startup.DataDirectory)
+	require.NoError(t, err)
+	require.Equal(t, "state", selection.Path)
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(`{`), 0o600))
+	_, err = WorkspaceDataDirectory(t.Context(), worker, project, startup.DataDirectory)
+	require.ErrorContains(t, err, "angela.json")
+}
+
+func TestRelativeGlobalConfigUsesWorkingDirectory(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	t.Setenv("ANGELA_GLOBAL_CONFIG", "./settings")
+	dir := filepath.Join(project, "settings")
+	path := filepath.Join(dir, "angela.json")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(`{"sandbox":true}`), 0o600))
+	worker := startConfigWorker(t, project)
+	store, err := LoadWorkspace(t.Context(), project, workspace, false, worker)
+	require.NoError(t, err)
+	require.Equal(t, []string{path}, store.LoadedPaths())
+	require.True(t, store.Config().Sandbox)
+
+	t.Chdir(project)
+	require.Equal(t, dir, GlobalWorkspaceDir())
+	require.Equal(t, path, GlobalConfig())
+	require.Equal(t, filepath.Join(dir, ".angela.json"), GlobalPrivateConfig())
+	startup, err := ReadSandboxStartup()
+	require.NoError(t, err)
+	require.True(t, startup.Enabled)
+
+	t.Run("symlink still rejected", func(t *testing.T) {
+		if err := os.Symlink(dir, "alias"); err != nil {
+			t.Skip(err)
+		}
+		t.Setenv("ANGELA_GLOBAL_CONFIG", "./alias")
+		_, err := LoadWorkspace(t.Context(), project, workspace, false, worker)
+		require.Error(t, err)
+	})
+}
+
 func TestReadSandboxStartupTrustedLayers(t *testing.T) {
 	t.Chdir(t.TempDir())
 	writeGlobalConfig(t, `{
@@ -265,11 +313,18 @@ func TestPrivateLayerProjectAliasIsUntrusted(t *testing.T) {
 	if err := os.Symlink(private, local); err != nil {
 		t.Skip(err)
 	}
-	store, err := Load(project, workspace, false)
+	direct, err := Load(project, workspace, false)
 	require.NoError(t, err)
-	require.Equal(t, []string{local}, store.LoadedPaths())
-	require.Empty(t, store.Config().Options.Remote.ResolvedTailscaleAuthKey())
-	require.Equal(t, []string{"Read"}, store.Config().Options.DisabledTools)
+	protected, err := LoadWorkspace(t.Context(), project, workspace, false, startConfigWorker(t, project))
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(local))
+	require.NoError(t, os.WriteFile(local, []byte(`{}`), 0o600))
+	for _, store := range []*ConfigStore{direct, protected} {
+		require.Equal(t, []string{local}, store.LoadedPaths())
+		require.Empty(t, store.Config().Options.Remote.ResolvedTailscaleAuthKey())
+		require.Equal(t, []string{"Read"}, store.Config().Options.DisabledTools)
+		require.Equal(t, []string{local}, store.ConfigStaleness().Changed)
+	}
 }
 
 func TestLoadLeavesLegacyConfigUntouched(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -148,6 +149,68 @@ func TestSupervisorAdmitsPendingWorkAfterChange(t *testing.T) {
 		require.Equal(t, generation, s.Generation())
 		require.ErrorContains(t, s.Change(t.Context(), generation, sandbox.Policy{}, nil), "active")
 		release()
+	}
+}
+
+func TestSupervisorCanceledIdleRetainsWorker(t *testing.T) {
+	t.Parallel()
+	image, err := os.Executable()
+	require.NoError(t, err)
+	identity, err := os.Stat(image)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	parent, _ := peerPair(t, nil, func(ctx context.Context, method string, _ []byte) ([]byte, error) {
+		if method == "worker.idle" {
+			cancel()
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return nil, nil
+	})
+	s := Supervisor{image: image, identity: identity, current: &process{peer: parent}, state: State{Generation: 1, Phase: Ready, Switchable: true}}
+	before := s.State()
+	err = s.Change(ctx, 1, sandbox.Policy{}, func() error { return nil })
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, before, s.State())
+	require.NoError(t, s.Request(t.Context(), "ping", nil, nil))
+}
+
+func TestSupervisorLiveControlTimeout(t *testing.T) {
+	t.Parallel()
+	image, err := os.Executable()
+	require.NoError(t, err)
+	identity, err := os.Stat(image)
+	require.NoError(t, err)
+	for _, method := range []string{"worker.idle", "app.env"} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r1, w1 := io.Pipe()
+				r2, w2 := io.Pipe()
+				hold := make(chan struct{})
+				defer close(hold)
+				child := NewPeer(r1, w2, func(_ context.Context, name string, _ []byte) ([]byte, error) {
+					if name != method {
+						return nil, errors.New("unexpected method")
+					}
+					<-hold
+					return nil, nil
+				})
+				defer child.Close()
+				parent := NewPeer(r2, w1, nil)
+				defer parent.Close()
+				s := Supervisor{image: image, identity: identity, current: &process{peer: parent}, state: State{Generation: 1, Phase: Ready, Switchable: true}}
+				var err error
+				if method == "worker.idle" {
+					err = s.Change(t.Context(), 1, sandbox.Policy{}, func() error { return nil })
+				} else {
+					err = s.Control(t.Context(), method, nil)
+				}
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Equal(t, Unavailable, s.State().Phase)
+				require.ErrorIs(t, s.Request(t.Context(), "pid", nil, nil), ErrUnavailable)
+			})
+		})
 	}
 }
 

@@ -13,15 +13,9 @@ func Pack(header any, parts ...[]byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxMessage-4 {
-		return nil, errMessageSize
-	}
-	size := 4 + len(data)
-	for _, part := range parts {
-		if len(part) > maxMessage-size-4 {
-			return nil, errMessageSize
-		}
-		size += 4 + len(part)
+	size, err := payloadSize(data, parts)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]byte, 0, size)
 	out = binary.LittleEndian.AppendUint32(out, uint32(len(data)))
@@ -31,6 +25,30 @@ func Pack(header any, parts ...[]byte) ([]byte, error) {
 		out = append(out, part...)
 	}
 	return out, nil
+}
+
+// NOTE: Preflight must use Pack's exact size without copying file contents.
+func CheckPayload(header any, parts ...string) error {
+	data, err := json.Marshal(header)
+	if err != nil {
+		return err
+	}
+	_, err = payloadSize(data, parts)
+	return err
+}
+
+func payloadSize[T []byte | string](header []byte, parts []T) (int, error) {
+	if len(header) > maxMessage-4 {
+		return 0, errMessageSize
+	}
+	size := 4 + len(header)
+	for _, part := range parts {
+		if len(part) > maxMessage-size-4 {
+			return 0, errMessageSize
+		}
+		size += 4 + len(part)
+	}
+	return size, nil
 }
 
 func Unpack(data []byte, header any, parts ...*[]byte) error {

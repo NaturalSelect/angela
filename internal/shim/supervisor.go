@@ -16,6 +16,8 @@ const (
 	Ready       = "ready"
 	Switching   = "switching"
 	Unavailable = "unavailable"
+
+	controlTimeout = 35 * time.Second
 )
 
 var ErrUnavailable = errors.New("execution worker unavailable; check sandbox status before continuing")
@@ -185,14 +187,14 @@ func (s *Supervisor) Generation() uint64 {
 	return s.state.Generation
 }
 
-func (s *Supervisor) acquire() (*Peer, error) {
+func (s *Supervisor) acquire() (*process, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.state.Phase != Ready || s.current == nil {
 		return nil, ErrUnavailable
 	}
 	s.active++
-	return s.current.peer, nil
+	return s.current, nil
 }
 
 func (s *Supervisor) release() {
@@ -223,7 +225,7 @@ func (s *Supervisor) Call(ctx context.Context, method string, body []byte) ([]by
 		return nil, err
 	}
 	defer s.release()
-	return p.Call(ctx, method, body)
+	return p.peer.Call(ctx, method, body)
 }
 
 func (s *Supervisor) Request(ctx context.Context, method string, in, out any) error {
@@ -232,7 +234,35 @@ func (s *Supervisor) Request(ctx context.Context, method string, in, out any) er
 		return err
 	}
 	defer s.release()
-	return p.Request(ctx, method, in, out)
+	return p.peer.Request(ctx, method, in, out)
+}
+
+// NOTE: Control is for short worker updates, not ordinary tools that can
+// wait for user input or take an arbitrary amount of time.
+func (s *Supervisor) Control(ctx context.Context, method string, in any) error {
+	p, err := s.acquire()
+	if err != nil {
+		return err
+	}
+	defer s.release()
+	return s.liveControl(ctx, p, method, in)
+}
+
+func (s *Supervisor) liveControl(ctx context.Context, p *process, method string, in any) error {
+	// NOTE: Caller cancellation requests a reply. Only a missed hard
+	// deadline should disconnect an otherwise healthy worker.
+	deadline := time.AfterFunc(controlTimeout, func() {
+		_ = p.peer.shutdown(context.DeadlineExceeded)
+	})
+	err := p.peer.Request(ctx, method, in, nil)
+	if !deadline.Stop() {
+		s.unavailable(p, "worker control timed out; the update was not confirmed")
+		return context.DeadlineExceeded
+	}
+	if p.peer.Err() != nil {
+		s.disconnected(p)
+	}
+	return err
 }
 
 func (s *Supervisor) callback(generation uint64) Handler {
@@ -299,6 +329,10 @@ func (s *Supervisor) activate(ctx context.Context, policy sandbox.Policy) error 
 
 func (s *Supervisor) watch(p *process) {
 	<-p.peer.Done()
+	s.disconnected(p)
+}
+
+func (s *Supervisor) disconnected(p *process) {
 	s.unavailable(p, fmt.Sprintf("worker disconnected: %v; effects of interrupted operations are uncertain, inspect files before retrying", p.peer.Err()))
 }
 
@@ -381,7 +415,7 @@ func (s *Supervisor) Change(ctx context.Context, expected uint64, policy sandbox
 		return err
 	}
 	if old != nil && previous == Ready {
-		if err := old.peer.Request(ctx, "worker.idle", nil, nil); err != nil {
+		if err := s.liveControl(ctx, old, "worker.idle", nil); err != nil {
 			return err
 		}
 	}
@@ -426,7 +460,7 @@ func (s *Supervisor) Close() error {
 }
 
 func (p *process) control(ctx context.Context, method string, in, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = p.peer.Close() })
 	defer stop()

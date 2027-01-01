@@ -173,16 +173,19 @@ func (t *executionTurn) proxies(allowed []fantasy.AgentTool, tracker *skills.Tra
 }
 
 type executionRequest struct {
-	Generation uint64                    `json:"generation"`
-	ID         string                    `json:"id"`
-	Binding    toolBinding               `json:"binding"`
-	Hooks      turnHooks                 `json:"hooks"`
-	Model      string                    `json:"model"`
-	BuiltinKey string                    `json:"builtin_key,omitempty"`
-	Call       fantasy.ToolCall          `json:"call"`
-	Context    tools.InvocationContext   `json:"context"`
-	Permission permission.WorkerSnapshot `json:"permission"`
+	Generation uint64                  `json:"generation"`
+	ID         string                  `json:"id"`
+	Binding    toolBinding             `json:"binding"`
+	Hooks      turnHooks               `json:"hooks"`
+	Model      string                  `json:"model"`
+	BuiltinKey string                  `json:"builtin_key,omitempty"`
+	Call       fantasy.ToolCall        `json:"call"`
+	Context    tools.InvocationContext `json:"context"`
 }
+
+// NOTE: JSON escaping can expand a tracked edit beyond one message.
+// Its metadata stream belongs to the same invocation as its history.
+const maxEditMetadataBytes = 128 << 20
 
 type executionResult struct {
 	Unrecorded []string             `json:"unrecorded,omitempty"`
@@ -229,7 +232,13 @@ func (t *executionTurn) invoke(ctx context.Context, req executionRequest) (execu
 		}
 	}
 	var content, metadata, media []byte
-	if err := t.owner.media.Call(ctx, t.owner.client, call, &result, &media, &content, &metadata); err != nil {
+	if req.Binding.transfersEditMetadata() {
+		call.Limit = maxEditMetadataBytes
+		err = t.owner.media.Call(ctx, t.owner.client, call, &result, &metadata, &content, &media)
+	} else {
+		err = t.owner.media.Call(ctx, t.owner.client, call, &result, &media, &content, &metadata)
+	}
+	if err != nil {
 		return result, err
 	}
 	result.Response.Content, result.Response.Metadata = string(content), string(metadata)
@@ -290,15 +299,18 @@ func (p *executionProxy) Run(ctx context.Context, call fantasy.ToolCall) (fantas
 		live.builtins = p.turn.builtins
 	}
 	owner.live.Set(id, live)
-	req.Permission = permission.SnapshotForWorker(owner.permissions, values.SessionID)
 	result, err := p.turn.invoke(ctx, req)
 	owner.live.Del(id)
 	live.mu.Lock()
 	live.closed = true
 	commits := live.commits
 	live.mu.Unlock()
-	if recordsChanges(call.Name) && (len(result.Unrecorded) > 0 || result.Stats.Commits != commits || uncertain(err)) {
-		return owner.interruptedWrite(ctx, values.SessionID, result, err), nil
+	if p.binding.transfersEditMetadata() && (len(result.Unrecorded) > 0 || result.Stats.Commits != commits || uncertain(err)) {
+		response := owner.interruptedWrite(ctx, values.SessionID, result, err)
+		if response.Metadata == "" && (commits > 0 || result.Stats.Commits > 0) {
+			response.Metadata = tools.MissingFileChangeMetadata
+		}
+		return response, nil
 	}
 	if err != nil {
 		return tools.Fail(err.Error()).Deliver(ctx)

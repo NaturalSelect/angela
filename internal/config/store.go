@@ -816,6 +816,11 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 	// regardless of whether any provider is configured.
 	prepareResolvedConfig(cfg)
 
+	// NOTE: Best-effort discovery can finish after cancellation. Stop
+	// before changing runtime overrides, files or the process environment.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.reapplyRuntimeMCP(cfg)
 	if key != nil {
 		if err := key.checkActive(cfg); err != nil {
@@ -861,7 +866,9 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 	// before publishing it, without implicitly starting new services.
 	var installErr error
 	if s.installExecution != nil {
-		if err := s.installExecution(ctx, s.executionSettingsLocked(cfg)); err != nil {
+		// NOTE: Once committed locally, finish the worker update even if
+		// the reload's caller has gone away.
+		if err := s.installExecution(context.WithoutCancel(ctx), s.executionSettingsLocked(cfg)); err != nil {
 			s.execution.RejectSettings(err)
 			installErr = fmt.Errorf("execution blocked after configuration update: %w", err)
 		}

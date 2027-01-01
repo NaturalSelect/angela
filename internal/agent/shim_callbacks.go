@@ -108,17 +108,13 @@ func (c *ExecutionClient) lastRead(ctx context.Context, req lastReadRequest) (ti
 	}
 }
 
-func recordsChanges(name string) bool {
-	switch name {
-	case toolnames.Edit, toolnames.MultiEdit, toolnames.Write, toolnames.LSPReplaceSymbol, toolnames.LSPRename:
-		return true
-	}
-	return false
+func (b toolBinding) transfersEditMetadata() bool {
+	return b.Server == "" && tools.RecordsFileChanges(b.Name)
 }
 
 func (c *ExecutionClient) committed(ctx context.Context, req commitRequest) error {
 	call, ok := c.lookup(req.ID, req.SessionID)
-	if !ok || req.Path == "" || !recordsChanges(call.binding.Name) {
+	if !ok || req.Path == "" || !call.binding.transfersEditMetadata() {
 		return errInvalidCallback
 	}
 	call.mu.Lock()
@@ -150,12 +146,23 @@ func (w *workerCall) ask(ctx context.Context, prompt permission.WorkerPrompt) (p
 	return decision, err
 }
 
-func (w *workerCall) record(ctx context.Context, change tools.FileChange) {
-	w.result.Stats.Commits++
-	req := commitRequest{
-		ID: w.id, SessionID: w.sessionID, Path: change.Path,
-		Sequence: w.result.Stats.Commits,
+func (w *workerCall) commitHeader(path string, index int) commitRequest {
+	return commitRequest{
+		ID: w.id, SessionID: w.sessionID, Path: path,
+		Sequence: index + 1,
 	}
+}
+
+func (w *workerCall) checkCommit(change tools.FileChange, index int) error {
+	if err := shim.CheckPayload(w.commitHeader(change.Path, index), change.OldContent, change.NewContent); err != nil {
+		return fmt.Errorf("cannot transfer file change to sandbox history: %w", err)
+	}
+	return nil
+}
+
+func (w *workerCall) record(ctx context.Context, change tools.FileChange) {
+	req := w.commitHeader(change.Path, w.result.Stats.Commits)
+	w.result.Stats.Commits++
 	payload, err := shim.Pack(req, []byte(change.OldContent), []byte(change.NewContent))
 	if err == nil {
 		_, err = w.client.Call(ctx, "tool.committed", payload)

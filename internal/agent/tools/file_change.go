@@ -26,9 +26,24 @@ type FileChange struct {
 	Created    bool
 }
 
+func RecordsFileChanges(name string) bool {
+	switch name {
+	case toolnames.Edit, toolnames.MultiEdit, toolnames.Write, toolnames.LSPReplaceSymbol, toolnames.LSPRename:
+		return true
+	}
+	return false
+}
+
+// NOTE: A lost result after a confirmed write must prevent Undo from
+// discarding the turn.
+const MissingFileChangeMetadata = `{"file_changes_unavailable":true}`
+
 // DecodeFileChanges returns nil for untracked tools, invalid metadata or
 // missing paths. Write records the new content in its input, not its result.
 func DecodeFileChanges(toolName, callInput, resultMetadata string) []FileChange {
+	if resultMetadata == MissingFileChangeMetadata {
+		return nil
+	}
 	data := []byte(resultMetadata)
 	var change FileChange
 	switch toolName {
@@ -92,7 +107,10 @@ type diskState struct {
 	content []byte
 }
 
-var errFileChangedSincePlan = errors.New("file changed after the preview; read the file again before modifying it")
+var (
+	errFileChangedSincePlan   = errors.New("file changed after the preview; read the file again before modifying it")
+	errFileChangeMetadataSize = errors.New("file change metadata exceeds the sandbox transfer limit")
+)
 
 // matches reports whether the file still holds what the preview saw.
 func (s diskState) matches(current []byte, exists bool) bool {
@@ -100,6 +118,28 @@ func (s diskState) matches(current []byte, exists bool) bool {
 		return false
 	}
 	return !exists || bytes.Equal(current, s.content)
+}
+
+// NOTE: Check both transfers before writing, but run diagnostics afterwards.
+func (c fileCommitter) apply(ctx context.Context, sessionID string, planned diskState, change FileChange, metadata any, report func() string) Result {
+	if err := ctx.Err(); err != nil {
+		return Fail(err.Error())
+	}
+	limits, limited := ctx.Value(fileChangeLimitsKey{}).(FileChangeLimits)
+	if limited {
+		if err := limits.Check(change, 0); err != nil {
+			return Fail(err.Error())
+		}
+	}
+	result := Ok("").WithMetadata(metadata)
+	if limited && len(result.resp.Metadata) > limits.MetadataBytes {
+		return Fail(errFileChangeMetadataSize.Error())
+	}
+	if err := c.commit(ctx, sessionID, change.Path, planned, change.OldContent, change.NewContent); err != nil {
+		return Fail(err.Error())
+	}
+	result.resp.Content = report()
+	return result.MarkCommitted()
 }
 
 // commit checks the preview, writes the file, then records the change.
@@ -129,6 +169,29 @@ func (c fileCommitter) commit(ctx context.Context, sessionID, path string, plann
 	}
 	c.record(ctx, sessionID, path, oldContent, newContent)
 	return nil
+}
+
+type fileChangeLimitsKey struct{}
+
+// NOTE: Each history transfer has its own sequence number and size limit.
+// All files in the result share a single metadata allowance.
+type FileChangeLimits struct {
+	Check         func(change FileChange, index int) error
+	MetadataBytes int
+}
+
+func WithFileChangeLimits(ctx context.Context, limits FileChangeLimits) context.Context {
+	return context.WithValue(ctx, fileChangeLimitsKey{}, limits)
+}
+
+// NOTE: Wrappers add their fields after it is too late to reject the edit.
+func ReserveFileChangeMetadata(ctx context.Context, n int) context.Context {
+	limits, ok := ctx.Value(fileChangeLimitsKey{}).(FileChangeLimits)
+	if !ok {
+		return ctx
+	}
+	limits.MetadataBytes -= n
+	return WithFileChangeLimits(ctx, limits)
 }
 
 type fileChangeRecorderKey struct{}

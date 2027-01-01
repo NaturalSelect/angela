@@ -33,7 +33,8 @@ type expansion struct {
 type projectSources struct {
 	Root           string
 	InsideWorktree bool
-	Paths          []string
+	ProjectPaths   []string
+	ConfigPaths    []string
 	Data           map[string][]byte
 }
 
@@ -54,18 +55,26 @@ func (l *configLayers) discoverProtected(ctx context.Context, worker *shim.Super
 	if err := worker.Request(ctx, "config.sources", req, &project); err != nil {
 		return project, err
 	}
-	l.configPaths = append(l.stack.paths(), project.Paths...)
-	l.stack.project, l.sources = project.Paths, project.Data
+	l.configPaths = project.ConfigPaths
+	l.stack.project, l.sources = project.ProjectPaths, project.Data
 	return project, nil
 }
 
 func sources(project string, req sourceRequest) (projectSources, error) {
 	stack := discoverConfigStack(project, req.Global)
-	// NOTE: An alias of a trusted layer must not be merged twice.
-	paths := dedupeConfigPathsByIdentity(slices.Concat(stack.project, stack.global, []string{systemConfigPath}))
-	stack.project = slices.DeleteFunc(paths, stack.trustedConfigLayer)
-	out := projectSources{Root: worktreeRoot(project), InsideWorktree: isInsideWorktree(), Paths: stack.project, Data: make(map[string][]byte)}
-	for _, path := range append(stack.project, req.Workspace) {
+	// NOTE: A project alias must retain project trust and be watched for
+	// changes even when it points at a global configuration file.
+	out := projectSources{
+		Root:           worktreeRoot(project),
+		InsideWorktree: isInsideWorktree(),
+		ProjectPaths:   stack.project,
+		ConfigPaths:    stack.paths(),
+		Data:           make(map[string][]byte),
+	}
+	for _, path := range append(out.ConfigPaths, req.Workspace) {
+		if path == "" || stack.trustedConfigLayer(path) {
+			continue
+		}
 		data, err := readConfigSource(path)
 		if err != nil {
 			return projectSources{}, fmt.Errorf("load %q: %w", path, err)
@@ -107,15 +116,16 @@ func WorkspaceDataDirectory(ctx context.Context, worker *shim.Supervisor, cwd, f
 		if err != nil {
 			return DataDirectorySelection{}, err
 		}
+		if len(data) == 0 {
+			continue
+		}
 		var layer struct {
 			Options struct {
 				DataDirectory *string `json:"data_directory"`
 			} `json:"options"`
 		}
-		if data != nil {
-			if err := json.Unmarshal(data, &layer); err != nil {
-				return DataDirectorySelection{}, fmt.Errorf("read data directory in %q: %w", path, err)
-			}
+		if err := json.Unmarshal(data, &layer); err != nil {
+			return DataDirectorySelection{}, fmt.Errorf("read data directory in %q: %w", path, err)
 		}
 		if layer.Options.DataDirectory != nil {
 			fallback = *layer.Options.DataDirectory

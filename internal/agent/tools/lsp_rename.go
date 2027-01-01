@@ -4,12 +4,15 @@ import (
 	"cmp"
 	"context"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"strings"
 
 	"charm.land/fantasy"
+	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
+	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 
 	"github.com/NaturalSelect/angela/internal/filetracker"
 	"github.com/NaturalSelect/angela/internal/fsext"
@@ -134,8 +137,7 @@ func (t *renameTool) plan(ctx context.Context, params RenameParams) Plan {
 			}
 			sessionID := GetSessionFromContext(ctx)
 			before := t.readAll(affectedFiles)
-
-			if err := lsputil.ApplyWorkspaceEdit(context.WithoutCancel(ctx), t.locks, *edit, encoding); err != nil {
+			if err := t.applyRename(ctx, affectedFiles, before, *edit, encoding); err != nil {
 				return Failf("failed to apply rename edits: %s", err)
 			}
 
@@ -155,6 +157,64 @@ func (t *renameTool) plan(ctx context.Context, params RenameParams) Plan {
 			return Ok(text).WithMetadata(RenameResponseMetadata{Files: renamed}).MarkCommitted()
 		},
 	}
+}
+
+func (t *renameTool) applyRename(ctx context.Context, paths []string, before map[string]string, edit protocol.WorkspaceEdit, encoding powernap.OffsetEncoding) error {
+	if limits, ok := ctx.Value(fileChangeLimitsKey{}).(FileChangeLimits); ok {
+		after, err := lsputil.PreviewWorkspaceEdit(ctx, before, edit, encoding)
+		if err != nil {
+			return err
+		}
+		if err := limits.checkRename(paths, before, after); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return lsputil.ApplyWorkspaceEdit(context.WithoutCancel(ctx), t.locks, edit, encoding)
+}
+
+func (limits FileChangeLimits) checkRename(paths []string, before, after map[string]string) error {
+	// NOTE: Count the encoded files incrementally so an oversized rename
+	// never needs to allocate the whole response to discover it won't fit.
+	remaining := limits.MetadataBytes
+	index := 0
+	for _, path := range paths {
+		oldContent, existed := before[path]
+		newContent, exists := after[path]
+		if !existed || !exists {
+			continue
+		}
+		change := FileChange{Path: path, OldContent: oldContent, NewContent: newContent}
+		if err := limits.Check(change, index); err != nil {
+			return err
+		}
+		encoded, err := json.Marshal(RenamedFile{Path: path, OldContent: oldContent, NewContent: newContent})
+		if err != nil {
+			return err
+		}
+		if index > 0 {
+			remaining -= len(",")
+		}
+		remaining -= len(encoded)
+		if remaining < 0 {
+			return errFileChangeMetadataSize
+		}
+		index++
+	}
+	var envelope RenameResponseMetadata
+	if index > 0 {
+		envelope.Files = []RenamedFile{}
+	}
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		return err
+	}
+	if len(encoded) > remaining {
+		return errFileChangeMetadataSize
+	}
+	return nil
 }
 
 // readAll snapshots the files a rename is about to rewrite, so both

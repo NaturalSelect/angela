@@ -33,7 +33,7 @@ func workerDenyTargets(cwd, executable string, cfg Config) ([]denyTarget, error)
 			return nil, fmt.Errorf("sandbox deny %q: %w", path, err)
 		}
 	}
-	policy, err := PreparePolicy(cwd, "", Policy{Enabled: true, Config: cfg}, executable)
+	policy, err := resolvePolicy(cwd, "", Policy{Enabled: true, Config: cfg}, executable)
 	if err != nil {
 		return nil, err
 	}

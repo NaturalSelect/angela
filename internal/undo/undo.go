@@ -570,6 +570,9 @@ func (s *service) walkMessages(ctx context.Context, ownerSessionID string, msgs 
 		msg := msgs[i]
 
 		for _, tr := range msg.ToolResults() {
+			if tr.Metadata == tools.MissingFileChangeMetadata && tools.RecordsFileChanges(tr.Name) {
+				return fmt.Errorf("cannot undo: %s committed file changes but its result was lost; inspect the files manually", tr.Name)
+			}
 			for _, touch := range s.decodeToolResult(tr, toolCalls[tr.ToolCallID]) {
 				a, seen := out.actions[touch.path]
 				if !seen {
@@ -744,24 +747,45 @@ func (s *service) resolveFile(ctx context.Context, path string, action fileActio
 }
 
 type fileRequest struct {
-	Path, Target, Expected string
-	Created, Apply         bool
+	Path    string `json:"path"`
+	Created bool   `json:"created"`
+	Apply   bool   `json:"apply"`
+}
+
+// NOTE: Preview needs only the drift baseline, but must reject an oversized
+// restore before any file in the turn is changed.
+func (rf resolvedFile) pack(apply bool) ([]byte, error) {
+	req := fileRequest{Path: rf.path, Created: rf.created, Apply: true}
+	if !apply {
+		if err := shim.CheckPayload(req, rf.target, rf.expected); err != nil {
+			return nil, err
+		}
+		req.Apply = false
+		return shim.Pack(req, nil, []byte(rf.expected))
+	}
+	return shim.Pack(req, []byte(rf.target), []byte(rf.expected))
 }
 
 func (s *service) workerFile(ctx context.Context, rf resolvedFile, apply bool) (string, error) {
-	var reason string
-	err := s.worker.Request(ctx, "undo.file", fileRequest{rf.path, rf.target, rf.expected, rf.created, apply}, &reason)
-	return reason, err
+	data, err := rf.pack(apply)
+	if err != nil {
+		return "", fmt.Errorf("packing undo for %q: %w", rf.path, err)
+	}
+	reason, err := s.worker.Call(ctx, "undo.file", data)
+	return string(reason), err
 }
 
 func WorkerFile(ctx context.Context, locks *fsext.FileLocks, data []byte) ([]byte, error) {
-	return shim.Handle(func(ctx context.Context, in fileRequest) (string, error) {
-		rf := resolvedFile{path: in.Path, target: in.Target, expected: in.Expected, created: in.Created}
-		if !in.Apply {
-			return rf.inspect(), nil
-		}
-		return (&service{fileLocks: locks}).revertFile(ctx, rf), nil
-	})(ctx, data)
+	var in fileRequest
+	var target, expected []byte
+	if err := shim.Unpack(data, &in, &target, &expected); err != nil {
+		return nil, err
+	}
+	rf := resolvedFile{path: in.Path, target: string(target), expected: string(expected), created: in.Created}
+	if !in.Apply {
+		return []byte(rf.inspect()), nil
+	}
+	return []byte((&service{fileLocks: locks}).revertFile(ctx, rf)), nil
 }
 
 func (rf resolvedFile) inspect() string {

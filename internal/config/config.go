@@ -167,9 +167,9 @@ type ProviderConfig struct {
 	// The provider's name, used for display purposes.
 	Name       string `json:"name,omitempty" jsonschema:"description=Human-readable name for the provider,example=OpenAI"`
 	catalogURL string
-	// NOTE: Keep the local template and its trust policy in the same snapshot.
-	localBaseURL      string
-	localBaseURLShell bool
+	// NOTE: Keep the local template, trust policy and worker in one snapshot.
+	localBaseURL         string
+	localBaseURLResolver VariableResolver
 	// The provider's API endpoint.
 	BaseURL string `json:"base_url,omitempty" jsonschema:"description=Base URL for the provider's API,format=uri,example=https://api.openai.com/v1"`
 	// The provider type, e.g. "openai", "anthropic", etc. if empty it defaults to openai-compat.
@@ -1068,8 +1068,8 @@ type Agent struct {
 	// whitelist with every deny list already applied.
 	AllowedTools *AllowedToolSet `json:"allowed_tools,omitempty" jsonschema:"description=Tools available to this agent: an array of names\\, \"all\"\\, or \"inherited\""`
 
-	// DisabledTools removes tools from the resolved whitelist.
-	DisabledTools []string `json:"disabled_tools,omitempty" jsonschema:"description=Tools to remove from the allowed set"`
+	// NOTE: A nil slice inherits the lower layer's list. An empty one clears it.
+	DisabledTools []string `json:"disabled_tools,omitzero" jsonschema:"description=Tools to remove from the allowed set"`
 
 	// AllowedMCP controls which MCP servers and tools are available,
 	// with the same tri-state semantics as AllowedTools. nil means

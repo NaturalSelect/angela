@@ -25,6 +25,32 @@ func PreparePolicy(cwd, home string, policy Policy, required ...string) (Policy,
 		return policy, nil
 	}
 
+	for _, raw := range policy.Config.Deny {
+		expression := denyExpression(cwd, home, raw)
+		if strings.ContainsAny(expression, "$`*?[{\\") || strings.Count(expression, "%") >= 2 {
+			return Policy{}, fmt.Errorf("sandbox deny %q: expected a literal path without substitutions or globs", raw)
+		}
+	}
+	return resolvePolicy(cwd, home, policy, required...)
+}
+
+// NOTE: Reapplying a prepared exclusion must not parse literal characters
+// inherited from the trusted workspace or home as part of the expression.
+func denyExpression(cwd, home, raw string) string {
+	if !filepath.IsAbs(raw) {
+		return filepath.ToSlash(raw)
+	}
+	expression := raw
+	for _, base := range []string{cwd, home} {
+		rel, err := filepath.Rel(base, raw)
+		if err == nil && filepath.IsLocal(rel) && len(rel) < len(expression) {
+			expression = rel
+		}
+	}
+	return filepath.ToSlash(expression)
+}
+
+func resolvePolicy(cwd, home string, policy Policy, required ...string) (Policy, error) {
 	cfg := &policy.Config
 	for _, dirs := range []*[]string{&cfg.ReadWrite, &cfg.ReadOnly} {
 		resolved, err := ResolveDirectoryGrants(cwd, *dirs)
@@ -113,9 +139,6 @@ func resolveDeny(cwd, home, raw string) (string, error) {
 	name := filepath.ToSlash(raw)
 	if strings.TrimSpace(name) == "" || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
 		return "", fmt.Errorf("expected a non-empty path without control characters")
-	}
-	if strings.ContainsAny(name, "$`*?[{\\") || strings.Count(name, "%") >= 2 {
-		return "", fmt.Errorf("expected a literal path without substitutions or globs")
 	}
 	if strings.HasPrefix(name, "//") {
 		return "", fmt.Errorf("expected a local path")

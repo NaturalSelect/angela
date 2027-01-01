@@ -821,6 +821,23 @@ func TestRemotePermission(t *testing.T) {
 	require.Equal(t, permission.ModeManual.Next().String(), r.receive("key").Screen.PermissionMode)
 }
 
+func TestRemoteSandboxWaitsForPairedSubmission(t *testing.T) {
+	pinTTLs(t)
+	m, ws := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	r.key("a")
+	ws.EXPECT().AgentReadyErr().Return(nil)
+	ws.EXPECT().CreateSession(gomock.Any(), "New Session").Return(session.Session{}, context.Canceled)
+	create := r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter"}})
+	r.receive("key")
+	require.Contains(t, infoText(t, m.openSandboxDialog()()), "pending prompts")
+	require.False(t, m.dialog.HasDialogs())
+	m.Update(create())
+	require.Equal(t, "a", r.receive("result").Editor.Draft)
+	require.Empty(t, m.sandboxChangeBlocker())
+}
+
 func TestRemoteSandboxIsHostOnly(t *testing.T) {
 	pinTTLs(t)
 	m, ws := remoteUI(t)

@@ -32,6 +32,33 @@ func requireStalePlan(t *testing.T, ctx context.Context, plan Plan, path, change
 	require.Equal(t, changed, string(content))
 }
 
+func TestFileChangeLimitsRejectBeforeCreatingFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nested", "file")
+	plan, ctx := editPlan(t, dir, nil, nil, EditParams{FilePath: path, NewString: "<>&"})
+	require.NotNil(t, plan.Apply)
+	for _, checkErr := range []error{errors.New("history too large"), nil} {
+		limited := WithFileChangeLimits(ctx, FileChangeLimits{
+			Check: func(change FileChange, index int) error {
+				require.Zero(t, index)
+				require.Equal(t, FileChange{Path: path, NewContent: "<>&", Created: true}, change)
+				return checkErr
+			},
+			MetadataBytes: 8,
+		})
+		resp := plan.Apply(limited).Response()
+		require.True(t, resp.IsError)
+		if checkErr != nil {
+			require.Contains(t, resp.Content, checkErr.Error())
+		} else {
+			require.Contains(t, resp.Content, "metadata")
+		}
+		require.Empty(t, resp.Metadata)
+		require.NoDirExists(t, filepath.Dir(path))
+	}
+}
+
 func TestFileCommitterStartsHistoryWithoutDuplicate(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "file")

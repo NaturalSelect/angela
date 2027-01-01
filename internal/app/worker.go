@@ -217,7 +217,8 @@ func (a *App) readAttachment(ctx context.Context, path string, remaining int64) 
 }
 
 func WriteRunOutput(file *os.File, final string) error {
-	if info, err := file.Stat(); err == nil && info.Mode().IsRegular() {
+	// NOTE: Redirected stdout may be a regular file containing prior output.
+	if info, err := file.Stat(); file != os.Stdout && err == nil && info.Mode().IsRegular() {
 		if err := file.Truncate(0); err != nil {
 			return fmt.Errorf("failed to clear output file: %w", err)
 		}
@@ -263,9 +264,10 @@ type EnvChange struct {
 }
 
 type shellRequest struct {
-	Command  string
-	Width    int
-	Progress string
+	Command string
+	Width   int
+	ID      string
+	Stream  bool
 }
 
 type shellProgress struct {
@@ -273,15 +275,50 @@ type shellProgress struct {
 	Data []byte
 }
 
-func (w *worker) runShell(ctx context.Context, in shellRequest) (shell.CaptureResult, error) {
-	opts := shell.RunOptions{Command: in.Command, Cwd: w.store.WorkingDir(), TermWidth: in.Width}
-	if in.Progress == "" {
-		return shell.RunAndCapturePTY(ctx, opts)
+type shellReply struct {
+	ExitCode int
+	Tail     []byte
+}
+
+func (w *worker) runShell(ctx context.Context, in shellRequest) (shellReply, error) {
+	// NOTE: Bound even a single large builtin write. Byte slices survive split
+	// UTF-8 characters and don't expand HTML characters into JSON escapes.
+	const chunkSize = 1 << 20
+	var sent int
+	var sendErr error
+	send := func(text string) {
+		for len(text) > 0 && sendErr == nil {
+			n := min(len(text), chunkSize)
+			sendErr = w.peer.Request(ctx, "shell.progress", shellProgress{in.ID, []byte(text[:n])}, nil)
+			if sendErr != nil {
+				return
+			}
+			sent += n
+			text = text[n:]
+		}
 	}
-	return shell.RunAndCaptureStream(ctx, opts, func(text string) {
-		// NOTE: A write can split a UTF-8 character across JSON messages.
-		_ = w.peer.Request(ctx, "shell.progress", shellProgress{in.Progress, []byte(text)}, nil)
-	})
+
+	opts := shell.RunOptions{Command: in.Command, Cwd: w.store.WorkingDir(), TermWidth: in.Width}
+	var result shell.CaptureResult
+	var err error
+	if in.Stream {
+		result, err = shell.RunAndCaptureStream(ctx, opts, send)
+	} else {
+		// NOTE: The non-streaming path orders stdout before stderr.
+		result, err = shell.RunAndCapturePTY(ctx, opts)
+		if len(result.Output) > chunkSize {
+			send(result.Output)
+		}
+	}
+	if err != nil {
+		return shellReply{}, err
+	}
+	// NOTE: Short output can still fit in a reply after cancellation.
+	tail := result.Output[sent:]
+	if sendErr != nil && len(tail) > chunkSize {
+		return shellReply{}, sendErr
+	}
+	return shellReply{ExitCode: result.ExitCode, Tail: []byte(tail)}, nil
 }
 
 func (a *App) RunShell(ctx context.Context, opts shell.RunOptions, progress func(string)) (shell.CaptureResult, error) {
@@ -291,15 +328,30 @@ func (a *App) RunShell(ctx context.Context, opts shell.RunOptions, progress func
 		}
 		return shell.RunAndCaptureStream(ctx, opts, progress)
 	}
-	in := shellRequest{Command: opts.Command, Width: opts.TermWidth}
-	if progress != nil {
-		in.Progress = rand.Text()
-		a.progress.Store(in.Progress, progress)
-		defer a.progress.Delete(in.Progress)
+	in := shellRequest{Command: opts.Command, Width: opts.TermWidth, ID: rand.Text(), Stream: progress != nil}
+	var mu sync.Mutex
+	var output strings.Builder
+	receive := func(text string) {
+		mu.Lock()
+		defer mu.Unlock()
+		output.WriteString(text)
+		if progress != nil {
+			progress(text)
+		}
 	}
-	var out shell.CaptureResult
-	err := a.Worker.Request(ctx, "shell.run", in, &out)
-	return out, err
+	a.progress.Store(in.ID, receive)
+	defer a.progress.Delete(in.ID)
+
+	var reply shellReply
+	if err := a.Worker.Request(ctx, "shell.run", in, &reply); err != nil {
+		return shell.CaptureResult{}, err
+	}
+	if len(reply.Tail) > 0 {
+		receive(string(reply.Tail))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return shell.CaptureResult{Output: output.String(), ExitCode: reply.ExitCode}, nil
 }
 
 type lspChange struct {
@@ -418,6 +470,9 @@ func (a *App) configureWorker(ctx context.Context, client shim.Client) error {
 		settings.Options.Debug = slog.Default().Enabled(ctx, slog.LevelDebug)
 		settings.Permissions = a.startupPermissions
 		settings.ReadRoots = a.startupReadRoots
+		if client == a.Worker {
+			return a.Worker.Control(ctx, "app.install", settings)
+		}
 		return client.Request(ctx, "app.install", settings, nil)
 	}
 	if client == a.Worker {

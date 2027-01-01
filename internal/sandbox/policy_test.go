@@ -83,6 +83,30 @@ func TestPreparePolicyDenyPrecedence(t *testing.T) {
 	require.Equal(t, got, again)
 }
 
+func TestPreparePolicyLiteralBaseDirectories(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	home := filepath.Join(root, "$user")
+	cwd := filepath.Join(home, "release[1]")
+	private := filepath.Join(cwd, "private")
+	key := filepath.Join(home, "key")
+	pattern := filepath.Join(cwd, "file[1]")
+	mkdirs(t, private, key, pattern)
+	policy := Policy{Enabled: true, Config: Config{Deny: []string{"private", "~/key"}}}
+	prepared, err := PreparePolicy(cwd, home, policy)
+	require.NoError(t, err)
+	require.Equal(t, []string{private, key}, prepared.Config.Deny)
+	again, err := PreparePolicy(cwd, home, prepared)
+	require.NoError(t, err)
+	require.Equal(t, prepared, again)
+	for _, raw := range []string{"file[1]", pattern} {
+		policy.Config.Deny = []string{raw}
+		_, err := PreparePolicy(cwd, home, policy)
+		require.ErrorContains(t, err, "literal path")
+	}
+}
+
 func TestPreparePolicyInvalidDeny(t *testing.T) {
 	t.Parallel()
 	cwd := t.TempDir()

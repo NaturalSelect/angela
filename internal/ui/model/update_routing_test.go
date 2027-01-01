@@ -334,7 +334,7 @@ func TestUpdate_SendMessageMsg_RoutesToSendMessage(t *testing.T) {
 	m := newBusyUIWithWorkspace(ws)
 	warmCaches(m, false)
 
-	_, cmd := m.Update(sendMessageMsg{Prompt: "hello"})
+	_, cmd := m.Update(sendMessageMsg{prompt: message.QueuedPrompt{Prompt: "hello"}})
 
 	require.NotNil(t, cmd)
 	found := false
@@ -1642,6 +1642,35 @@ func TestUpdate_DefaultCase_RoutesUnknownMsgToDialog(t *testing.T) {
 	})
 }
 
+func TestUpdate_SandboxUnavailableChangeIsNotSuccess(t *testing.T) {
+	pinTTLs(t)
+	for _, failure := range []string{"worker disconnected", ""} {
+		m, ws := newMockBusyUI(t)
+		warmCaches(m, false)
+		d := dialog.NewSandbox(m.com)
+		m.dialog.OpenDialog(d)
+		lost := shim.State{Generation: 9, Phase: shim.Unavailable, Switchable: true, Failure: failure}
+		ws.EXPECT().ChangeSandbox(gomock.Any(), uint64(8), sandbox.Policy{}).Return(lost, nil)
+		change := m.changeSandbox(d, dialog.ActionChangeSandbox{ExpectedGeneration: 8})
+		if failure != "" {
+			ws.EXPECT().SandboxState().Return(lost)
+			m.Update(lost)
+			require.NotEmpty(t, m.sandboxChangeBlocker(), "the change reply is still outstanding")
+		} else {
+			failure = shim.ErrUnavailable.Error()
+		}
+		_, cmd := m.Update(workMsg(t, change))
+		info := workMsg(t, cmd).(util.InfoMsg)
+		require.Equal(t, util.InfoTypeError, info.Type)
+		require.Contains(t, info.Msg, failure)
+		require.True(t, m.sandboxUnavailable)
+		require.False(t, m.sandboxActive)
+		require.Same(t, d, m.dialog.Dialog(dialog.SandboxID))
+		require.Empty(t, m.sandboxChangeBlocker(), "the recovery dialog must be usable")
+		require.IsType(t, dialog.ActionClose{}, d.HandleMsg(keyMsg("esc")))
+	}
+}
+
 func TestUpdate_SandboxLossWinsOverLateSuccess(t *testing.T) {
 	pinTTLs(t)
 	m, ws := newMockBusyUI(t)
@@ -1738,6 +1767,94 @@ func TestUpdate_MCPStateChangedMsg_RefreshesOpenDialog(t *testing.T) {
 	require.NotContains(t, rendered, "alpha", "the stale server must be gone once SetStates rebuilds the list")
 }
 
+func TestChangeSandbox_RechecksPendingInputsAtConfirmation(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newKeyRoutingUI(t)
+	warmCaches(m, false)
+	state := shim.State{Generation: 7, Phase: shim.Ready, Switchable: true}
+	ws.EXPECT().SandboxState().Return(state)
+	ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{})
+	m.Update(m.openSandboxDialog()())
+	m.handleDialogMsg(keyMsg("up"))
+	m.handleDialogMsg(keyMsg("enter"))
+	buf := uv.NewScreenBuffer(100, 30)
+	m.dialog.Draw(&buf, buf.Bounds())
+	m.handleDialogMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
+
+	// NOTE: A prompt arrives after review, before either command can run.
+	ws.EXPECT().AgentReadyErr().Return(nil)
+	run := m.sendMessage("pending")
+	warmCaches(m, false)
+	warn := m.handleDialogMsg(keyMsg("enter"))
+	require.Contains(t, infoText(t, workMsg(t, warn)), "pending prompts")
+	require.Nil(t, m.sandboxChange)
+	require.Nil(t, m.status.msgAnim)
+	require.True(t, m.dialog.ContainsDialog(dialog.SandboxID))
+
+	// NOTE: An unrelated summary error must not free this submission's slot.
+	m.Update(promptFailedMsg{sessionID: "s1", err: errors.New("summary failed")})
+	require.NotEmpty(t, m.sandboxChangeBlocker())
+	ws.EXPECT().AgentRun(gomock.Any(), "s1", message.QueuedPrompt{Prompt: "pending"}).Return(nil)
+	m.Update(workMsg(t, run))
+	require.Empty(t, m.sandboxChangeBlocker())
+	require.Nil(t, m.handleDialogMsg(keyMsg("enter")), "the old confirmation cannot be reused")
+	m.handleDialogMsg(keyMsg("esc"))
+	require.False(t, m.dialog.HasDialogs(), "the dialog must not be stuck switching")
+}
+
+func TestChangeSandbox_PreservesInputDuringSwitch(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newKeyRoutingUI(t)
+	warmCaches(m, false)
+	d := dialog.NewSandbox(m.com)
+	m.dialog.OpenDialog(d)
+	state := shim.State{Generation: 7, Phase: shim.Ready, Switchable: true}
+	ws.EXPECT().ChangeSandbox(gomock.Any(), uint64(7), sandbox.Policy{}).Return(state, errors.New("busy"))
+	change := m.changeSandbox(d, dialog.ActionChangeSandbox{ExpectedGeneration: 7})
+	// NOTE: Losing the overlay or status notice cannot reopen admission.
+	m.dialog.CloseDialog(dialog.SandboxID)
+	m.status.ClearInfoMsg()
+	m.Update(sandboxChangedMsg{target: dialog.NewSandbox(m.com), state: state})
+	att := message.Attachment{FileName: "note.txt", Content: []byte("draft")}
+	m.attachments.Update(att)
+	for _, shell := range []bool{false, true} {
+		draft := editorText{text: "  keep this  ", shell: shell}
+		m.setEditorText(draft)
+		warn := m.handleKeyPressMsg(keyMsg("enter"))
+		require.Equal(t, sandboxInputWarning, infoText(t, workMsg(t, warn)))
+		require.Equal(t, draft, m.currentEditorText())
+		require.Equal(t, []message.Attachment{att}, m.attachments.List())
+	}
+	_, safe := m.remotePanel()
+	require.False(t, safe, "a paired editor must remain paused during the switch")
+	m.sendMessage("delayed")
+	require.Equal(t, editorText{text: "delayed\n\n!  keep this  "}, m.currentEditorText())
+	require.Empty(t, m.pendingSessionInputs)
+	require.Empty(t, m.pendingDispatches)
+	require.Empty(t, m.bangQueues)
+	m.Update(workMsg(t, change))
+	require.Empty(t, m.sandboxChangeBlocker())
+}
+
+func TestChangeSandbox_WaitsForGeneratedPrompts(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newKeyRoutingUI(t)
+	warmCaches(m, false)
+	for _, err := range []error{errors.New("prompt unavailable"), nil} {
+		load := m.preparePrompt(func() (string, error) { return "", err })
+		require.NotEmpty(t, m.sandboxChangeBlocker())
+		m.Update(load())
+		require.Empty(t, m.sandboxChangeBlocker())
+	}
+	load := m.preparePrompt(func() (string, error) { return "generated", nil })
+	ws.EXPECT().AgentReadyErr().Return(nil)
+	_, run := m.Update(load())
+	require.NotEmpty(t, m.sandboxChangeBlocker())
+	ws.EXPECT().AgentRun(gomock.Any(), "s1", message.QueuedPrompt{Prompt: "generated", Generated: true}).Return(nil)
+	m.Update(workMsg(t, run))
+	require.Empty(t, m.sandboxChangeBlocker())
+}
+
 func TestChangeSandbox_BlockedThenUnavailable(t *testing.T) {
 	pinTTLs(t)
 	m, ws := newMockBusyUI(t)
@@ -1757,7 +1874,7 @@ func TestChangeSandbox_BlockedThenUnavailable(t *testing.T) {
 			state.Status = sandbox.Status{}
 		}
 		ws.EXPECT().ChangeSandbox(gomock.Any(), uint64(7), sandbox.Policy{}).Return(state, errors.New(reason))
-		_, cmd := m.Update(m.changeSandbox(d, change)())
+		_, cmd := m.Update(workMsg(t, m.changeSandbox(d, change)))
 		require.Contains(t, infoText(t, workMsg(t, cmd)), reason)
 		require.Equal(t, state.Status.Active, m.sandboxActive)
 		require.Equal(t, permission.ModeManual, m.permissionModeCached())

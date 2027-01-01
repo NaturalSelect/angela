@@ -63,7 +63,7 @@ func NewAppWorkspace(a *app.App, store *config.ConfigStore, startupWarnings ...s
 	if a != nil && a.Worker != nil {
 		w.envOverrides.BeforeChange = func(name, value string, present bool) error {
 			change := app.EnvChange{Name: name, Value: value, Remove: !present}
-			return a.Worker.Request(context.Background(), "app.env", change, nil)
+			return a.Worker.Control(context.Background(), "app.env", change)
 		}
 	}
 	return w
@@ -881,7 +881,11 @@ func (w *AppWorkspace) ChangeSandbox(ctx context.Context, expected uint64, polic
 		return w.SandboxState(), sandbox.ErrNotSupported
 	}
 	err := w.app.ChangeSandbox(ctx, expected, policy)
-	return w.SandboxState(), err
+	state := w.SandboxState()
+	if err == nil && state.Phase != shim.Ready {
+		err = shim.ErrUnavailable
+	}
+	return state, err
 }
 
 func (w *AppWorkspace) CanEnterSandbox() bool {

@@ -23,10 +23,12 @@ import (
 	"github.com/NaturalSelect/angela/internal/filetracker"
 	"github.com/NaturalSelect/angela/internal/hooks"
 	"github.com/NaturalSelect/angela/internal/lsp"
+	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/toolnames"
+	"github.com/NaturalSelect/angela/internal/undo"
 )
 
 type executionTestPeer struct {
@@ -261,6 +263,62 @@ func TestExecutionProxyCommittedWriteSurvivesCancellation(t *testing.T) {
 	require.Zero(t, c.execution.live.Len())
 }
 
+func TestExecutionProxyLargeEditMetadata(t *testing.T) {
+	c := newGateTestCoordinator(t, true)
+	c.permissions.SetMode(permission.ModeAutoAcceptEdits)
+	sess, err := c.sessions.Create(t.Context(), "large edit")
+	require.NoError(t, err)
+	ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, sess.ID)
+	worker := startExecutionTestWorker(t, ctx, c)
+	path := filepath.Join(c.cfg.WorkingDir(), "fixture")
+	// NOTE: The raw commit fits in one message, but the JSON-escaped file
+	// versions exceed the message limit even for this one-word change.
+	suffix := "\na\nb\nc\nd\n" + strings.Repeat(strings.Repeat("<", 1023)+"\n", 6*1024)
+	before := "original" + suffix
+	require.NoError(t, os.WriteFile(path, []byte(before), 0o600))
+	c.filetracker.RecordRead(ctx, sess.ID, path)
+	editCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	c.execution.tracker = cancelOnCommitTracker{c.filetracker, cancel}
+	edit := executionTool(t, executionPalette(t, c, c.cfg.Config().Agents[config.AgentCoder]), toolnames.Edit)
+	const input = `{"file_path":"fixture","old_string":"original","new_string":"changed"}`
+	resp := runExecutionTool(t, editCtx, edit, input)
+	require.ErrorIs(t, editCtx.Err(), context.Canceled)
+	require.False(t, resp.StopTurn, resp.Content)
+	require.False(t, resp.IsError, resp.Content)
+	require.Empty(t, resp.Data)
+	require.Greater(t, len(resp.Metadata), 64<<20)
+	changes := tools.DecodeFileChanges(toolnames.Edit, input, resp.Metadata)
+	require.Len(t, changes, 1)
+	require.Equal(t, "fixture", changes[0].Path)
+	require.False(t, changes[0].Created)
+	require.True(t, changes[0].OldContent == before)
+	require.True(t, changes[0].NewContent == "changed"+suffix)
+	latest, err := c.history.GetByPathAndSession(ctx, path, sess.ID)
+	require.NoError(t, err)
+	require.True(t, latest.Content == changes[0].NewContent)
+
+	for _, msg := range []message.CreateMessageParams{
+		{Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "Change word"}}},
+		{Role: message.Assistant, Parts: []message.ContentPart{message.ToolCall{ID: "repeated", Name: toolnames.Edit, Input: input, Finished: true}}},
+		{Role: message.Tool, Parts: []message.ContentPart{message.ToolResult{ToolCallID: "repeated", Name: toolnames.Edit, Metadata: resp.Metadata, Content: resp.Content}}},
+	} {
+		_, err := c.messages.Create(ctx, sess.ID, msg)
+		require.NoError(t, err)
+	}
+	svc := undo.NewService(c.messages, c.history, c.sessions, c.filetracker, c, c.cfg.WorkingDir(), c.fileLocks, worker)
+	preview, err := svc.Preview(ctx, sess.ID)
+	require.NoError(t, err)
+	require.Equal(t, []string{path}, preview.Revert)
+	result, err := svc.Undo(ctx, sess.ID, preview.CutMessageID)
+	require.NoError(t, err)
+	require.Equal(t, []string{path}, result.Reverted)
+	require.Equal(t, 3, result.MessageCount)
+	restored, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.True(t, string(restored) == before)
+}
+
 func TestExecutionProxyDisconnectBeforeCommitAck(t *testing.T) {
 	c := newGateTestCoordinator(t, true)
 	sess, err := c.sessions.Create(t.Context(), "interrupted edit")
@@ -276,6 +334,8 @@ func TestExecutionProxyDisconnectBeforeCommitAck(t *testing.T) {
 	resp := runExecutionTool(t, ctx, edit, `{"file_path":"fixture","old_string":"original","new_string":"original+one"}`)
 	require.True(t, resp.StopTurn, resp.Content)
 	require.Contains(t, resp.Content, "uncertain")
+	require.Equal(t, tools.MissingFileChangeMetadata, resp.Metadata)
+	require.Empty(t, tools.DecodeFileChanges(toolnames.Edit, `{"file_path":"fixture"}`, resp.Metadata))
 	require.Zero(t, c.filetracker.LastReadTime(ctx, sess.ID, path))
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -490,6 +550,12 @@ func (s pausedReadTracker) LastReadTime(ctx context.Context, sessionID, path str
 }
 
 func TestExecutionProxyPermissionChangeDuringPlan(t *testing.T) {
+	t.Run("before invalidation", func(t *testing.T) { testPermissionChangeDuringPlan(t, false) })
+	t.Run("after invalidation", func(t *testing.T) { testPermissionChangeDuringPlan(t, true) })
+}
+
+func testPermissionChangeDuringPlan(t *testing.T, notify bool) {
+	t.Helper()
 	c := newGateTestCoordinator(t, true)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -515,10 +581,15 @@ func TestExecutionProxyPermissionChangeDuringPlan(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	if !notify {
+		permission.OnWorkerRevision(c.permissions, nil)
+	}
 	c.permissions.SetMode(permission.ModeManual)
-	revision := permission.SnapshotForWorker(c.permissions, sess.ID).Revision
-	require.Eventually(t, func() bool { return worker.revision.Load() == revision }, 3*time.Second, time.Millisecond)
-	worker.observeRevision(revision - 1)
+	if notify {
+		revision := permission.SnapshotForWorker(c.permissions, sess.ID).Revision
+		require.Eventually(t, func() bool { return worker.revision.Load() == revision }, 3*time.Second, time.Millisecond)
+		worker.observeRevision(revision - 1)
+	}
 	close(tracker.resume)
 	resp := <-done
 	require.True(t, resp.IsError, resp.Content)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/filetracker"
+	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/history"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/reminder"
@@ -497,6 +499,88 @@ func TestUndoSkipsFilesModifiedOutsideTheSession(t *testing.T) {
 	revertedContent, err := os.ReadFile(pathB)
 	require.NoError(t, err)
 	require.Equal(t, "old b\n", string(revertedContent))
+}
+
+func TestUndoRetainsTurnWhenCommittedResultWasLost(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	id := f.newSession(t)
+	f.userMessage(t, id, "edit")
+	_, err := f.messages.Create(t.Context(), id, message.CreateMessageParams{
+		Role: message.Tool,
+		Parts: []message.ContentPart{message.ToolResult{
+			ToolCallID: "edit", Name: toolnames.Edit, IsError: true, Metadata: tools.MissingFileChangeMetadata,
+		}},
+	})
+	require.NoError(t, err)
+	msgs, err := f.messages.List(t.Context(), id)
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
+	_, err = f.svc.Preview(t.Context(), id)
+	require.ErrorContains(t, err, "committed file changes")
+	_, err = f.svc.Undo(t.Context(), id, msgs[0].ID)
+	require.ErrorContains(t, err, "committed file changes")
+	msgs, err = f.messages.List(t.Context(), id)
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
+}
+
+func TestUndoIgnoresUnrelatedToolMetadata(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	id := f.newSession(t)
+	f.userMessage(t, id, "list")
+	_, err := f.messages.Create(t.Context(), id, message.CreateMessageParams{
+		Role: message.Tool,
+		Parts: []message.ContentPart{message.ToolResult{
+			ToolCallID: "list", Name: toolnames.LS, Metadata: tools.MissingFileChangeMetadata,
+		}},
+	})
+	require.NoError(t, err)
+	preview, err := f.svc.Preview(t.Context(), id)
+	require.NoError(t, err)
+	require.Empty(t, preview.Revert)
+}
+
+func TestWorkerFilePreviewRejectsOversizedRestore(t *testing.T) {
+	t.Parallel()
+	body := strings.Repeat("a", 32<<20)
+	rf := resolvedFile{path: "fixture", target: body, expected: body}
+	_, err := rf.pack(false)
+	require.ErrorContains(t, err, "64 MiB")
+}
+
+func TestWorkerFileLargeEscapedEdit(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "edited")
+	locks := fsext.NewFileLocks(t.TempDir())
+	// NOTE: These versions exceed 64 MiB as JSON, but are only 12 MiB
+	// on disk. Neither escaping nor UTF-8 repair belongs in the transport.
+	body := strings.Repeat("<>&", 2<<20)
+	rf := resolvedFile{path: path, target: "old\xff" + body, expected: "new\xfe" + body}
+	require.NoError(t, os.WriteFile(path, []byte(rf.expected), 0o600))
+	preview, err := rf.pack(false)
+	require.NoError(t, err)
+	require.Less(t, len(preview), 7<<20)
+	reason, err := WorkerFile(t.Context(), locks, preview)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+
+	apply, err := rf.pack(true)
+	require.NoError(t, err)
+	require.Less(t, len(apply), 13<<20)
+	_, err = WorkerFile(t.Context(), locks, apply[:len(apply)-1])
+	require.Error(t, err)
+	reason, err = WorkerFile(t.Context(), locks, apply)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.True(t, string(got) == rf.target)
+
+	reason, err = WorkerFile(t.Context(), locks, apply)
+	require.NoError(t, err)
+	require.Equal(t, "modified outside the session", string(reason))
 }
 
 // resolveFile checks the file before the write, and another Angela process

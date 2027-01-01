@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/shim"
 )
@@ -60,7 +61,7 @@ func (a *App) resetWorkerServices() {
 func (a *App) workerLost(state shim.State) {
 	a.stopEditor()
 	a.resetWorkerServices()
-	a.SendEvent(state)
+	a.events.PublishReliable(a.eventsCtx, pubsub.UpdatedEvent, state)
 }
 
 func (a *App) bindWorker(ctx context.Context, client shim.Client) error {

@@ -17,15 +17,25 @@ type Policy struct {
 	Config  Config
 }
 
-// PreparePolicy resolves exclusions before the worker enters its sandbox.
+// NOTE: Resolve directory grants and exclusions before sandbox entry.
 // The caller supplies the future workspace and trusted home, not values
 // from a potentially project-controlled process environment.
 func PreparePolicy(cwd, home string, policy Policy, required ...string) (Policy, error) {
-	if !policy.Enabled || len(policy.Config.Deny) == 0 {
+	if !policy.Enabled {
 		return policy, nil
 	}
 
 	cfg := &policy.Config
+	for _, dirs := range []*[]string{&cfg.ReadWrite, &cfg.ReadOnly} {
+		resolved, err := ResolveDirectoryGrants(cwd, *dirs)
+		if err != nil {
+			return Policy{}, err
+		}
+		*dirs = resolved
+	}
+	if len(cfg.Deny) == 0 {
+		return policy, nil
+	}
 	var deny []string
 	for _, raw := range cfg.Deny {
 		path, err := resolveDeny(cwd, home, raw)
@@ -71,6 +81,25 @@ func PreparePolicy(cwd, home string, policy Policy, required ...string) (Policy,
 		return Policy{}, fmt.Errorf("sandbox deny would remove every grant and allow access to unrelated paths")
 	}
 	return policy, nil
+}
+
+// NOTE: The process parsing flags may run outside the selected workspace.
+func ResolveDirectoryGrants(cwd string, dirs []string) ([]string, error) {
+	if !filepath.IsAbs(cwd) || len(dirs) == 0 {
+		return dirs, nil
+	}
+	resolved := slices.Clone(dirs)
+	for i, dir := range dirs {
+		if dir == "" || filepath.IsAbs(dir) {
+			continue
+		}
+		path, err := relativeGrant(cwd, dir)
+		if err != nil {
+			return nil, fmt.Errorf("sandbox grant %q: %w", dir, err)
+		}
+		resolved[i] = path
+	}
+	return DedupePaths(resolved), nil
 }
 
 func workspacePath(cwd, path string) string {

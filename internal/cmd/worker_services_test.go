@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -103,6 +104,43 @@ func serveWorkerLanguageFixture(t *testing.T, path string, diagnosticsOnly bool)
 	}
 }
 
+func TestWorkerLanguageServerLogging(t *testing.T) {
+	if sandbox.CurrentStatus(true).Backend == sandbox.BackendNone {
+		t.Skip("platform has no execution worker")
+	}
+	isolateSessionEnv(t)
+	project := t.TempDir()
+	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd.Use = rootCommandName
+	cmd.SetContext(t.Context())
+	require.NoError(t, cmd.Flags().Set("cwd", project))
+	settings, err := json.Marshal(map[string]config.LSPs{"lsp": {"log-fixture": {
+		Command: filepath.Join(project, "absent-executable"), FileTypes: []string{"fixture"},
+	}}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), settings, 0o600))
+	writeModelsFixtureConfig(t, project)
+	ws, cleanup, err := setupLocalWorkspace(cmd)
+	require.NoError(t, err)
+	defer cleanup()
+	require.NoError(t, ws.MCPWaitForInit(t.Context()))
+	logs, err := os.CreateTemp(t.TempDir(), "worker-log")
+	require.NoError(t, err)
+	defer logs.Close()
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	// NOTE: A new worker picks up the parent's current log level.
+	_, err = ws.ChangeSandbox(t.Context(), ws.SandboxState().Generation, sandbox.Policy{})
+	require.NoError(t, err)
+	ws.LSPStart(t.Context(), filepath.Join(project, "file.fixture"))
+	data, err := os.ReadFile(logs.Name())
+	require.NoError(t, err)
+	require.Contains(t, string(data), "log-fixture")
+	require.Contains(t, string(data), `"level":"ERROR"`)
+	require.Contains(t, string(data), `"level":"DEBUG"`)
+	require.NotContains(t, string(data), "absent-executable")
+}
+
 func TestInteractiveWorkerInitialDiagnostics(t *testing.T) {
 	if sandbox.CurrentStatus(true).Backend == sandbox.BackendNone {
 		t.Skip("platform has no execution worker")
@@ -135,7 +173,16 @@ func TestInteractiveWorkerInitialDiagnostics(t *testing.T) {
 	require.Equal(t, lsp.StateReady, ws.LSPGetStates()[name].State)
 	require.Equal(t, 3, ws.LSPGetStates()[name].DiagnosticCount)
 	require.Equal(t, lsp.DiagnosticCounts{Error: 1, Warning: 1}, ws.LSPGetDiagnosticCounts(name))
+	require.NoError(t, ws.MCPWaitForInit(t.Context()))
+	_, err = ws.ChangeSandbox(t.Context(), ws.SandboxState().Generation, sandbox.Policy{})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		return ws.LSPGetStates()[name].State == lsp.StateReady && ws.LSPGetStates()[name].DiagnosticCount == 3
+	}, 5*time.Second, 10*time.Millisecond)
+	require.Equal(t, lsp.DiagnosticCounts{Error: 1, Warning: 1}, ws.LSPGetDiagnosticCounts(name))
 	ws.LSPStopAll(t.Context())
+	// NOTE: A delayed startup request must not undo an explicit stop.
+	require.NoError(t, ws.App().Worker.Request(t.Context(), "lsp.track", map[string]string{name: path}, nil))
 	require.Equal(t, lsp.StateStopped, ws.LSPGetStates()[name].State)
 	require.Zero(t, ws.LSPGetStates()[name].DiagnosticCount)
 	require.Zero(t, ws.LSPGetDiagnosticCounts(name))
@@ -291,11 +338,10 @@ func TestInteractiveWorkerServices(t *testing.T) {
 		require.NotEqual(t, lastInstance, instance)
 		lastInstance = instance
 		require.Contains(t, instance, fmt.Sprintf(":%t", visible))
-		ws.LSPStart(ctx, sibling)
 		marker := filepath.Join(project, "lsp-result")
 		require.Eventually(t, func() bool {
 			result, err := os.ReadFile(marker)
-			return err == nil && string(result) == fmt.Sprintf("read=%t applied=%t", visible, visible)
+			return err == nil && string(result) == fmt.Sprintf("read=%t applied=%t", visible, visible) && ws.LSPGetStates()["fixture"].State == lsp.StateReady
 		}, 5*time.Second, 10*time.Millisecond, "language server state: %+v", ws.LSPGetStates())
 		require.NoError(t, os.Remove(marker))
 		if visible {
@@ -306,6 +352,7 @@ func TestInteractiveWorkerServices(t *testing.T) {
 		require.Equal(t, want, string(content))
 		require.Equal(t, mode, ws.PermissionMode())
 	}
+	ws.LSPStart(ctx, sibling)
 	check(!explicit)
 	limited := sandbox.Policy{Enabled: true, Config: sandbox.Config{
 		AllowNetwork: true, ReadWrite: []string{project, data, config.GlobalWorkspaceDir()},

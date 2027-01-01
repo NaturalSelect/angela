@@ -5,17 +5,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/containermcp"
 	mcpoauth "github.com/NaturalSelect/angela/internal/oauth/mcp"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 )
@@ -181,6 +187,75 @@ func TestMCPWorkerCatalogAndOperations(t *testing.T) {
 	require.False(t, b.leaked.Load())
 }
 
+func TestMCPWorkerLaunchErrors(t *testing.T) {
+	const secret = "private-credential"
+	box := config.MCPConfig{Type: config.MCPContainer, Image: secret}
+	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(t.TempDir(), "engine.sock"))
+	for _, tc := range []struct {
+		name    string
+		server  config.MCPConfig
+		host    string
+		openErr error
+		want    string
+	}{
+		{"validation", config.MCPConfig{Type: config.MCPContainer, Image: "img", Network: secret}, "", nil, "container configuration"},
+		{"endpoint", box, "https://host.invalid/" + secret, nil, "DOCKER_HOST"},
+		{"socket", box, "", fmt.Errorf("%w: %s", containermcp.ErrSandboxSocketDenied, secret), "--sandbox-allow-docker-socket"},
+		{"non-unix", box, "", fmt.Errorf("%w: %s", containermcp.ErrSandboxNeedsUnixSocket, secret), "Unix socket"},
+		{"engine", box, "", errors.New("engine failure: " + secret), "socket permissions"},
+		{"image", box, "", fmt.Errorf("image %s is %w", secret, containermcp.ErrImageNotLocal), "pull it"},
+		{"command", config.MCPConfig{Type: config.MCPStdio, Command: filepath.Join(t.TempDir(), secret)}, "", nil, "executable not found"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.host != "" {
+				t.Setenv("DOCKER_HOST", tc.host)
+			}
+			cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{"docs": tc.server}})
+			b := newMCPBridge(t)
+			p, w := b.parent, b.serve(t, cfg)
+			w.stubOpenContainer(func(containermcp.Endpoint, containermcp.Group) (containerSession, error) {
+				return nil, tc.openErr
+			})
+			p.Initialize(t.Context(), cfg)
+			info := p.GetStates()["docs"]
+			require.Equal(t, StateError, info.State)
+			require.ErrorContains(t, info.Error, tc.want)
+			require.ErrorContains(t, w.GetStates()["docs"].Error, secret)
+			err := p.InitializeSingle(t.Context(), "docs", cfg)
+			require.EqualError(t, err, info.Error.Error())
+			require.NotContains(t, err.Error(), "://")
+			require.False(t, b.leaked.Load())
+		})
+	}
+}
+
+func TestWorkerErrorOnlyReportsKnownCauses(t *testing.T) {
+	t.Parallel()
+	m := config.MCPConfig{Type: config.MCPStdio}
+	const fallback = "MCP operation failed in the sandbox worker"
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&exec.Error{Name: "private-credential", Err: exec.ErrNotFound}, "PATH"},
+		{&os.PathError{Path: "private-credential", Err: os.ErrPermission}, "Permission denied"},
+		{exec.ErrDot, "absolute path"},
+		{errStdioCommand, "non-empty"},
+		{errors.New("exec: private-credential: executable file not found in PATH"), fallback},
+	} {
+		got := workerError(fmt.Errorf("https://private-credential.invalid: %w", tc.err), m)
+		require.Contains(t, got, tc.want)
+		require.NotContains(t, got, "private-credential")
+	}
+	conflict := config.MCPConfig{Type: config.MCPContainer, Image: "private-credential", Compose: "file"}
+	_, err := containermcp.FromConfig(t.Context(), "docs", conflict, "", nil, nil)
+	require.Error(t, err)
+	require.Equal(t, "container mcp config sets both 'image' and 'compose'; use one", workerError(err, conflict))
+	spoof := errors.New("start container mcp: image private-credential is not present locally")
+	require.Equal(t, fallback, workerError(spoof, config.MCPConfig{Type: config.MCPContainer}))
+	require.Equal(t, fallback, workerError(os.ErrPermission, config.MCPConfig{Type: config.MCPHttp}))
+}
+
 func TestMCPWorkerGenerationAndGate(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -227,6 +302,10 @@ func TestMCPWorkerGenerationAndGate(t *testing.T) {
 	tools, _ := p.allTools.Get("test")
 	require.Equal(t, "fresh", tools[0].Name)
 	stale = second.workerSnapshot("test")
+	_, err := p.requestWorker(ctx, "mcp.disable", workerRequest{Name: "test", ConfigID: configID(config.MCPConfig{Command: "previous"})})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, StateConnected, second.GetStates()["test"].State)
+	require.Equal(t, StateConnected, p.GetStates()["test"].State)
 	require.NoError(t, p.DisableSingle(cfg, "test"))
 	require.NoError(t, loopback(p.WorkerEvent).Request(ctx, "mcp.event", workerEvent{
 		Generation: second.worker.generation, Type: EventStateChanged, Name: "test", Server: &stale,
@@ -309,6 +388,50 @@ func TestMCPWorkerSessionChoices(t *testing.T) {
 			toggle(second, tc.disabled)
 			start(tc.disabled)
 			require.False(t, b.leaked.Load())
+		})
+	}
+}
+
+func TestMCPWorkerDisableSlowTeardown(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"reload", "shutdown"} {
+		t.Run(action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := config.MCPConfig{Type: config.MCPContainer, Image: "docs"}
+				cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{"docs": m}})
+				b := newMCPBridge(t)
+				p, w := b.parent, b.serve(t, cfg)
+				s, closed := liveSession(t, "search")
+				s.addCancel(func() { time.Sleep(2 * workerControlTimeout) })
+				w.stubNewSession(t, func() (*ClientSession, error) { return s, nil })
+				p.Initialize(t.Context(), cfg)
+				require.Equal(t, StateConnected, p.GetStates()["docs"].State)
+
+				done := make(chan error, 1)
+				go func() { done <- p.DisableSingle(cfg, "docs") }()
+				synctest.Wait()
+				require.Equal(t, StateDisabled, w.GetStates()["docs"].State)
+				require.NoError(t, closed.Err(), "the old session is still retiring")
+				if action == "shutdown" {
+					require.NoError(t, p.Close(t.Context()))
+					require.NoError(t, w.Close(t.Context()))
+					require.ErrorIs(t, closed.Err(), context.Canceled, "shutdown must wait for retirement")
+					require.ErrorIs(t, <-done, context.Canceled)
+					require.Empty(t, p.GetStates())
+					return
+				}
+
+				w.stubNewSession(t, func() (*ClientSession, error) { return nil, context.Canceled })
+				gen := w.currentGen("docs")
+				p.Reinitialize(t.Context(), cfg)
+
+				require.NoError(t, <-done)
+				require.Equal(t, gen, w.currentGen("docs"), "reload during teardown must not restart the server")
+				require.ErrorIs(t, closed.Err(), context.Canceled)
+				require.True(t, w.disabled("docs", m))
+				require.True(t, p.disabled("docs", m))
+				require.Equal(t, StateDisabled, p.GetStates()["docs"].State)
+			})
 		})
 	}
 }

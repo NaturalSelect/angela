@@ -34,6 +34,7 @@ type ExecutionClient struct {
 	history     history.Service
 	tracker     filetracker.Service
 	live        *csync.Map[string, *liveToolCall]
+	media       shim.MediaTransfers
 }
 
 func NewExecutionClient(client shim.Client, permissions permission.Service, history history.Service, tracker filetracker.Service) *ExecutionClient {
@@ -63,11 +64,14 @@ var errStaleTool = errors.New("sandbox changed; this turn's tools are no longer 
 // model display name in Bash attribution can differ from the model name
 // in a Read error, so it travels separately from the invocation context.
 type executionTurn struct {
-	owner      *ExecutionClient
-	generation uint64
-	hooks      turnHooks
-	model      string
-	workingDir string
+	owner         *ExecutionClient
+	generation    uint64
+	hooks         turnHooks
+	model         string
+	builtins      []byte
+	builtinKey    string
+	maxImageBytes int64
+	workingDir    string
 }
 
 func (c *coordinator) bindExecution(agentID string, depth int, model string) *executionTurn {
@@ -133,7 +137,19 @@ func (p *executionProxy) ProviderOptions() fantasy.ProviderOptions { return p.op
 
 func (p *executionProxy) SetProviderOptions(options fantasy.ProviderOptions) { p.options = options }
 
-func (t *executionTurn) proxies(allowed []fantasy.AgentTool, tracker *skills.Tracker) ([]fantasy.AgentTool, error) {
+func builtinSettingsKey(data []byte) string {
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func (t *executionTurn) proxies(allowed []fantasy.AgentTool, tracker *skills.Tracker, settings builtinSettings) ([]fantasy.AgentTool, error) {
+	// NOTE: Freeze pointer and slice values. Only cache misses need the bytes.
+	data, err := json.Marshal(settings)
+	if err != nil {
+		return nil, fmt.Errorf("encoding sandbox built-ins: %w", err)
+	}
+	t.builtins = data
+	t.maxImageBytes = int64(settings.Tools.Read.GetMaxImageSize())
+	t.builtinKey = builtinSettingsKey(data)
 	seen := make(map[string]bool, len(allowed))
 	out := make([]fantasy.AgentTool, len(allowed))
 	for i, tool := range allowed {
@@ -162,6 +178,7 @@ type executionRequest struct {
 	Binding    toolBinding               `json:"binding"`
 	Hooks      turnHooks                 `json:"hooks"`
 	Model      string                    `json:"model"`
+	BuiltinKey string                    `json:"builtin_key,omitempty"`
 	Call       fantasy.ToolCall          `json:"call"`
 	Context    tools.InvocationContext   `json:"context"`
 	Permission permission.WorkerSnapshot `json:"permission"`
@@ -189,6 +206,7 @@ type liveToolCall struct {
 	sessionID  string
 	callID     string
 	binding    toolBinding
+	builtins   []byte
 	generation uint64
 }
 
@@ -203,12 +221,15 @@ func (t *executionTurn) invoke(ctx context.Context, req executionRequest) (execu
 	if err != nil {
 		return result, err
 	}
-	body, err = t.owner.client.Call(ctx, "tool.run", body)
-	if err != nil {
-		return result, err
+	call := shim.MediaRequest{Method: "tool.run", ID: req.ID, Body: body}
+	if req.Binding.Name == toolnames.Read {
+		call.Limit = req.Context.MaxRecordingBytes
+		if req.Context.SupportsImages {
+			call.Limit = max(call.Limit, t.maxImageBytes)
+		}
 	}
 	var content, metadata, media []byte
-	if err := shim.Unpack(body, &result, &content, &metadata, &media); err != nil {
+	if err := t.owner.media.Call(ctx, t.owner.client, call, &result, &media, &content, &metadata); err != nil {
 		return result, err
 	}
 	result.Response.Content, result.Response.Metadata = string(content), string(metadata)
@@ -260,12 +281,16 @@ func (p *executionProxy) Run(ctx context.Context, call fantasy.ToolCall) (fantas
 	// is unique to this dispatch and expires on its terminal reply.
 	id := rand.Text()
 	live := &liveToolCall{sessionID: values.SessionID, callID: call.ID, binding: p.binding, generation: p.turn.generation}
-	owner.live.Set(id, live)
 	req := executionRequest{
 		Generation: p.turn.generation, ID: id, Binding: p.binding,
 		Hooks: p.turn.hooks, Model: p.turn.model, Call: call, Context: values,
-		Permission: permission.SnapshotForWorker(owner.permissions, values.SessionID),
 	}
+	if p.binding.Server == "" {
+		req.BuiltinKey = p.turn.builtinKey
+		live.builtins = p.turn.builtins
+	}
+	owner.live.Set(id, live)
+	req.Permission = permission.SnapshotForWorker(owner.permissions, values.SessionID)
 	result, err := p.turn.invoke(ctx, req)
 	owner.live.Del(id)
 	live.mu.Lock()

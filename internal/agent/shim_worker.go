@@ -27,18 +27,18 @@ import (
 // ExecutionWorker shares workspace services across calls, but never a
 // database, conversation, permission snapshot or plan.
 type ExecutionWorker struct {
-	client       shim.Client
-	cfg          *config.ConfigStore
-	manager      *lsp.Manager
-	clients      *mcp.ClientSet
-	locks        *fsext.FileLocks
-	permissions  permission.Service
-	revision     atomic.Uint64
-	initErr      error
-	cacheMu      sync.Mutex
-	cachedConfig *config.Config
-	cachedModel  string
-	builtins     map[toolBinding]fantasy.AgentTool
+	client      shim.Client
+	cfg         *config.ConfigStore
+	manager     *lsp.Manager
+	clients     *mcp.ClientSet
+	locks       *fsext.FileLocks
+	permissions permission.Service
+	revision    atomic.Uint64
+	initErr     error
+	cacheMu     sync.Mutex
+	builtinKey  string
+	cachedModel string
+	builtins    map[toolBinding]fantasy.AgentTool
 }
 
 func NewExecutionWorker(client shim.Client, cfg *config.ConfigStore, manager *lsp.Manager, clients *mcp.ClientSet, locks *fsext.FileLocks, roots ...string) *ExecutionWorker {
@@ -110,6 +110,9 @@ func (w *ExecutionWorker) Handle(ctx context.Context, method string, data []byte
 		}
 		response := result.Response
 		result.Response.Content, result.Response.Metadata, result.Response.Data = "", "", nil
+		if req.Binding.Name == toolnames.Read {
+			return shim.PackMedia(ctx, w.client, "tool.media", req.ID, result, response.Data, []byte(response.Content), []byte(response.Metadata))
+		}
 		return shim.Pack(result, []byte(response.Content), []byte(response.Metadata), response.Data)
 	case "tool.hooks":
 		return shim.Handle(w.preHooks)(ctx, data)
@@ -148,7 +151,7 @@ func (w *ExecutionWorker) run(ctx context.Context, req executionRequest) (execut
 		return executionResult{}, errors.New("invalid sandbox tool call")
 	}
 	call := &workerCall{client: w.client, id: req.ID, sessionID: req.Context.SessionID}
-	tool, err := w.boundTool(req.Model, req.Binding)
+	tool, err := w.boundTool(ctx, req)
 	if err != nil {
 		return executionResult{}, err
 	}
@@ -206,10 +209,37 @@ func (g *invocationGate) Gate(ctx context.Context, req permission.GateRequest) p
 func (w *ExecutionWorker) ResetTools() {
 	w.cacheMu.Lock()
 	defer w.cacheMu.Unlock()
-	w.cachedConfig = nil
+	w.builtins = nil
+	w.builtinKey = ""
 }
 
-func (w *ExecutionWorker) boundTool(model string, want toolBinding) (fantasy.AgentTool, error) {
+// NOTE: If a reload overtook the turn, retrieve the frozen inputs from
+// the live proxy without replacing the current workspace settings.
+func (w *ExecutionWorker) turnSettings(ctx context.Context, req executionRequest) (builtinSettings, error) {
+	var data []byte
+	current, err := newBuiltinSettings(w.cfg.Config())
+	if err == nil {
+		data, err = json.Marshal(current)
+	}
+	if err != nil || builtinSettingsKey(data) != req.BuiltinKey {
+		data, err = w.client.Call(ctx, "tool.builtins", []byte(req.ID))
+		if err != nil {
+			return builtinSettings{}, err
+		}
+		if builtinSettingsKey(data) != req.BuiltinKey {
+			return builtinSettings{}, errors.New("sandbox built-in settings do not match this turn")
+		}
+	}
+	// NOTE: Cached closures must not retain pointers into the live store.
+	var settings builtinSettings
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return builtinSettings{}, err
+	}
+	return settings, nil
+}
+
+func (w *ExecutionWorker) boundTool(ctx context.Context, req executionRequest) (fantasy.AgentTool, error) {
+	want := req.Binding
 	if want.Server != "" {
 		// NOTE: A server can renew without a config change.
 		var candidates []fantasy.AgentTool
@@ -218,12 +248,18 @@ func (w *ExecutionWorker) boundTool(model string, want toolBinding) (fantasy.Age
 		}
 		return findExecutionTool(candidates, want)
 	}
+	if req.BuiltinKey == "" {
+		return nil, errors.New("missing sandbox built-in settings key")
+	}
 	w.cacheMu.Lock()
 	defer w.cacheMu.Unlock()
-	cfg := w.cfg.Config()
-	if w.cachedConfig != cfg || w.cachedModel != model {
+	if w.builtinKey != req.BuiltinKey || w.cachedModel != req.Model {
+		settings, err := w.turnSettings(ctx, req)
+		if err != nil {
+			return nil, err
+		}
 		factory := coordinator{cfg: w.cfg, lspManager: w.manager, mcpClients: w.clients, fileLocks: w.locks, filetracker: workerTracker{}}
-		available, err := factory.builtinExecutionTools(model)
+		available, err := factory.builtinExecutionTools(req.Model, settings)
 		if err != nil {
 			return nil, err
 		}
@@ -235,7 +271,7 @@ func (w *ExecutionWorker) boundTool(model string, want toolBinding) (fantasy.Age
 			}
 			builtins[binding] = tool
 		}
-		w.cachedConfig, w.cachedModel, w.builtins = cfg, model, builtins
+		w.builtinKey, w.cachedModel, w.builtins = req.BuiltinKey, req.Model, builtins
 	}
 	if tool := w.builtins[want]; tool != nil {
 		return tool, nil

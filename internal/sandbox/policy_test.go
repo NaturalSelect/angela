@@ -21,6 +21,24 @@ func TestPreparePolicyWithoutExclusions(t *testing.T) {
 	}
 }
 
+func TestPreparePolicyWorkspaceDirectoryGrants(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cwd, state := filepath.Join(root, "src"), filepath.Join(root, ".angela")
+	mkdirs(t, cwd, state)
+	policy := Policy{Enabled: true, Config: Config{
+		ReadWrite: []string{"../.angela", state},
+		ReadOnly:  []string{"./docs"},
+	}}
+	got, err := PreparePolicy(cwd, "", policy)
+	require.NoError(t, err)
+	require.Equal(t, []string{state}, got.Config.ReadWrite)
+	require.Equal(t, []string{filepath.Join(cwd, "docs")}, got.Config.ReadOnly)
+	require.Equal(t, []string{"../.angela", state}, policy.Config.ReadWrite)
+	require.True(t, got.Config.AllowsWriteDirectory(filepath.Join(state, "locks")))
+	require.False(t, got.Config.AllowsWriteDirectory(state+"-other"))
+}
+
 func TestPreparePolicyDenyPrecedence(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -100,6 +118,10 @@ func TestPreparePolicySymlink(t *testing.T) {
 	if err := os.Symlink(private, link); err != nil {
 		t.Skip(err)
 	}
+	if filepath.Separator == '/' {
+		_, err := PreparePolicy(cwd, "", Policy{Enabled: true, Config: Config{ReadWrite: []string{"alias/.."}}})
+		require.ErrorContains(t, err, "symlink")
+	}
 	for _, name := range []string{"alias", "alias/file"} {
 		_, err := PreparePolicy(cwd, "", Policy{Enabled: true, Config: Config{Deny: []string{name}}})
 		require.ErrorContains(t, err, "symbolic link")
@@ -142,6 +164,9 @@ func TestPolicyDenyOnly(t *testing.T) {
 	cwd := t.TempDir()
 	path := filepath.Join(cwd, "private")
 	cfg := Config{AllowNetwork: true, Deny: []string{path}}
+	require.True(t, Config{}.AllowsWriteDirectory(cwd))
+	require.True(t, cfg.AllowsWriteDirectory(cwd))
+	require.False(t, cfg.AllowsWriteDirectory(path))
 	rs := resolve(cfg).existing()
 	require.False(t, rs.empty())
 	require.False(t, rs.hasGrants())

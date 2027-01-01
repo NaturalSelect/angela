@@ -150,6 +150,32 @@ func TestExecutionProcessProtectedTools(t *testing.T) {
 	check(true)
 }
 
+func TestExecutionProcessRecordingLimit(t *testing.T) {
+	c := newGateTestCoordinator(t, true)
+	ctx := sessionCtx(t.Context())
+	startExecutionTestWorker(t, ctx, c)
+	read := executionTool(t, executionPalette(t, c, c.cfg.Config().Agents[config.AgentCoder]), toolnames.Read)
+	path := filepath.Join(c.cfg.WorkingDir(), "clip.webm")
+	header := []byte{0x1a, 0x45, 0xdf, 0xa3}
+	require.NoError(t, os.WriteFile(path, header, 0o600))
+	const size = 9 << 20
+	require.NoError(t, os.Truncate(path, size))
+	const input = `{"file_path":"clip.webm"}`
+	unsupported := runExecutionTool(t, ctx, read, input)
+	require.True(t, unsupported.IsError)
+	require.Empty(t, unsupported.Data)
+	limited := tools.WithReadAttachments(read, []string{".webm"}, size-1)
+	tooLarge := runExecutionTool(t, ctx, limited, input)
+	require.True(t, tooLarge.IsError)
+	require.Contains(t, tooLarge.Content, "recording limit")
+	require.Empty(t, tooLarge.Data)
+	allowed := tools.WithReadAttachments(read, []string{".webm"}, size)
+	got := runExecutionTool(t, ctx, allowed, input)
+	require.False(t, got.IsError, got.Content)
+	require.Len(t, got.Data, size)
+	require.Equal(t, header, got.Data[:len(header)])
+}
+
 func TestExecutionProcessTurnAndInterruptedCommit(t *testing.T) {
 	c := newGateTestCoordinator(t, true)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)

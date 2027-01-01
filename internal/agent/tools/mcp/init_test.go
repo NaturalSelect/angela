@@ -2715,6 +2715,7 @@ func TestInitializeSingle_StdioExit(t *testing.T) {
 	var exit *exec.ExitError
 	require.ErrorAs(t, err, &exit)
 	require.Equal(t, 23, exit.ExitCode())
+	require.Contains(t, workerError(err, cfg.Config().MCP["stdio"]), "exit code 23")
 	info, ok := clients.GetState("stdio")
 	require.True(t, ok)
 	require.Equal(t, StateError, info.State)

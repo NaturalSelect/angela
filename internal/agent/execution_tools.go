@@ -12,11 +12,44 @@ import (
 	"github.com/NaturalSelect/angela/internal/scratch"
 )
 
+// NOTE: Freeze tool inputs, not the worker's permissions or live services.
+type builtinSettings struct {
+	LSPEnabled   bool                    `json:"lsp_enabled"`
+	MCPResources bool                    `json:"mcp_resources"`
+	SkillsPaths  []string                `json:"skills_paths,omitempty"`
+	Attribution  *config.Attribution     `json:"attribution,omitempty"`
+	Tools        config.Tools            `json:"tools"`
+	Web          config.ResolvedWebTools `json:"web"`
+}
+
+func newBuiltinSettings(cfg *config.Config) (builtinSettings, error) {
+	keys, err := webSearchKeys(cfg.Tools.WebSearch)
+	if err != nil {
+		return builtinSettings{}, fmt.Errorf("build web search router: %w", err)
+	}
+	// NOTE: Keep only the resolved endpoints and keys, not their templates.
+	search := cfg.Tools.WebSearch
+	search.APIKeys = keys
+	search.BaseURLs = nil
+	return builtinSettings{
+		LSPEnabled:   len(cfg.LSP) > 0 || cfg.Options.AutoLSPEnabled(),
+		MCPResources: len(cfg.MCP) > 0,
+		SkillsPaths:  cfg.Options.SkillsPaths,
+		Attribution:  cfg.Options.Attribution,
+		Tools: config.Tools{
+			Read: cfg.Tools.Read, Ls: cfg.Tools.Ls, Glob: cfg.Tools.Glob, Grep: cfg.Tools.Grep,
+			WebSearch: search,
+			WebFetch:  config.ToolWebFetch{Engine: cfg.Tools.WebFetch.Engine},
+		},
+		Web: cfg.Tools.ResolvedWebTools(),
+	}, nil
+}
+
 // executionTools is the common factory for local execution, the definitions
 // advertised by the parent and the real tools run by the sandbox. It needs
 // neither a model provider nor any of the conversation services.
-func (c *coordinator) executionTools(modelName string) ([]fantasy.AgentTool, error) {
-	out, err := c.builtinExecutionTools(modelName)
+func (c *coordinator) executionTools(modelName string, settings builtinSettings) ([]fantasy.AgentTool, error) {
+	out, err := c.builtinExecutionTools(modelName, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -28,25 +61,25 @@ func (c *coordinator) executionTools(modelName string) ([]fantasy.AgentTool, err
 	return out, nil
 }
 
-func (c *coordinator) builtinExecutionTools(modelName string) ([]fantasy.AgentTool, error) {
-	cfg := c.cfg.Config()
+func (c *coordinator) builtinExecutionTools(modelName string, settings builtinSettings) ([]fantasy.AgentTool, error) {
+	cfg := settings.Tools.WithResolvedWebTools(settings.Web)
 	wd := c.cfg.WorkingDir()
-	logFile := filepath.Join(cfg.Options.DataDirectory, "logs", "angela.log")
+	dataDir := c.cfg.Config().Options.DataDirectory
+	logFile := filepath.Join(dataDir, "logs", "angela.log")
 	pageClient := browserhttp.NewClient(browserhttp.Options{})
 	downloadClient := browserhttp.NewClient(browserhttp.Options{Timeout: tools.DownloadHTTPTimeout})
-	webSearchRouter, err := c.newWebSearchRouter(pageClient)
+	webSearchRouter, err := newWebSearchRouter(pageClient, cfg.WebSearch)
 	if err != nil {
 		return nil, fmt.Errorf("build web search router: %w", err)
 	}
 
-	lspEnabled := len(cfg.LSP) > 0 || cfg.Options.AutoLSPEnabled()
 	// Without any LSP, Read touches no shared state and can run in parallel.
 	readLSPManager := c.lspManager
-	if !lspEnabled {
+	if !settings.LSPEnabled {
 		readLSPManager = nil
 	}
-	read := tools.NewReadTool(readLSPManager, c.filetracker, c.skillTracker, wd, cfg.Tools.Read, cfg.Options.SkillsPaths...)
-	if c.execution != nil && lspEnabled && readLSPManager == nil {
+	read := tools.NewReadTool(readLSPManager, c.filetracker, c.skillTracker, wd, cfg.Read, settings.SkillsPaths...)
+	if c.execution != nil && settings.LSPEnabled && readLSPManager == nil {
 		// Only the worker owns a manager. The parent must still advertise
 		// the worker's serial Read, not the local no-LSP default.
 		serial, ok := read.(interface{ SetParallel(bool) })
@@ -55,7 +88,7 @@ func (c *coordinator) builtinExecutionTools(modelName string) ([]fantasy.AgentTo
 		}
 		serial.SetParallel(false)
 	}
-	attribution := cfg.Options.Attribution
+	attribution := settings.Attribution
 	if attribution == nil {
 		attribution = &config.Attribution{}
 	}
@@ -69,17 +102,17 @@ func (c *coordinator) builtinExecutionTools(modelName string) ([]fantasy.AgentTo
 		tools.NewEditTool(c.lspManager, c.history, c.filetracker, c.fileLocks, wd),
 		tools.NewMultiEditTool(c.lspManager, c.history, c.filetracker, c.fileLocks, wd),
 		tools.NewFetchTool(wd, pageClient),
-		tools.NewWebFetchTool(filepath.Join(cfg.Options.DataDirectory, scratch.WebFetchDir), pageClient, cfg.Tools.WebFetch),
+		tools.NewWebFetchTool(filepath.Join(dataDir, scratch.WebFetchDir), pageClient, cfg.WebFetch),
 		tools.NewWebSearchTool(webSearchRouter),
 		tools.NewMultiSearchTool(webSearchRouter),
-		tools.NewGlobTool(wd, cfg.Tools.Glob),
-		tools.NewGrepTool(wd, cfg.Tools.Grep),
-		tools.NewLsTool(wd, cfg.Tools.Ls),
+		tools.NewGlobTool(wd, cfg.Glob),
+		tools.NewGrepTool(wd, cfg.Grep),
+		tools.NewLsTool(wd, cfg.Ls),
 		tools.NewSourcegraphTool(pageClient),
 		read,
 		tools.NewWriteTool(c.lspManager, c.history, c.filetracker, c.fileLocks, wd),
 	}
-	if lspEnabled {
+	if settings.LSPEnabled {
 		out = append(
 			out,
 			tools.NewDiagnosticsTool(c.lspManager),
@@ -92,7 +125,7 @@ func (c *coordinator) builtinExecutionTools(modelName string) ([]fantasy.AgentTo
 			tools.NewReplaceSymbolTool(c.lspManager, c.history, c.filetracker, c.fileLocks),
 		)
 	}
-	if len(cfg.MCP) > 0 {
+	if settings.MCPResources {
 		out = append(
 			out,
 			tools.NewListMCPResourcesTool(c.cfg, c.mcpClients),

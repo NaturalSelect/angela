@@ -119,6 +119,11 @@ var landlockABI = sync.OnceValue(func() int {
 	return v
 })
 
+// NOTE: With no grants, only explicit exclusions restrict writes.
+func (c Config) AllowsWriteDirectory(path string) bool {
+	return !c.Denies(path) && (!c.HasGrants() || coveredByDirectory(filterExisting(c.ReadWrite), path))
+}
+
 // NOTE: Preflight cannot trust a project-selected data directory. The
 // confined child must check it against the fixed startup grants.
 func (s Status) AllowsWriteDirectory(path string) bool {

@@ -765,7 +765,11 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		)
 	}
 
-	executable, err := c.executionTools(modelName)
+	settings, err := newBuiltinSettings(c.cfg.Config())
+	if err != nil {
+		return nil, err
+	}
+	executable, err := c.executionTools(modelName, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -783,7 +787,7 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 	}
 	if turn != nil {
 		filteredTools = turn.parentTools(filteredTools, agent.AllowYoloMerge)
-		allowed, err = turn.proxies(allowed, c.skillTracker)
+		allowed, err = turn.proxies(allowed, c.skillTracker, settings)
 		if err != nil {
 			return nil, err
 		}

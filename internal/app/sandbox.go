@@ -102,9 +102,13 @@ func (a *App) startWorkerServices(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	a.lspMu.Lock()
+	paths := a.lspStartPaths
+	a.lspStartPaths = nil
+	a.lspMu.Unlock()
 	go func() {
 		defer releaseLSP()
-		if err := a.Worker.Request(ctx, "lsp.track", nil, nil); err != nil && ctx.Err() == nil {
+		if err := a.Worker.Request(ctx, "lsp.track", paths, nil); err != nil && ctx.Err() == nil {
 			slog.Warn("Failed to track configured language servers", "error", err)
 		}
 	}()

@@ -88,12 +88,14 @@ func FromConfig(ctx context.Context, name string, m config.MCPConfig, workDir st
 	return g, nil
 }
 
+var ErrImageAndCompose = errors.New("container mcp config sets both 'image' and 'compose'; use one")
+
 // NOTE: The compose file owns everything about the containers, so the per-image fields are refused instead of merged.
 func fromComposeConfig(ctx context.Context, name string, m config.MCPConfig, workDir string, resolve func(field, value string) (string, error)) (Group, error) {
 	var conflict string
 	switch {
 	case m.Image != "":
-		return Group{}, errors.New("container mcp config sets both 'image' and 'compose'; use one")
+		return Group{}, ErrImageAndCompose
 	case m.Compose == "":
 		return Group{}, errors.New("container mcp config sets 'service' without 'compose'")
 	case m.Service == "":

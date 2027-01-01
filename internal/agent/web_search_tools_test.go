@@ -26,9 +26,10 @@ func (respond searchTransport) RoundTrip(req *http.Request) (*http.Response, err
 
 func testSearchRouter(t *testing.T, search config.ToolWebSearch, respond searchTransport) *websearch.Router {
 	t.Helper()
-	cfg := &config.Config{Tools: config.Tools{WebSearch: search}}
-	c := &coordinator{cfg: config.NewTestStore(cfg)}
-	router, err := c.newWebSearchRouter(&http.Client{Transport: respond})
+	settings, err := newBuiltinSettings(&config.Config{Options: &config.Options{}, Tools: config.Tools{WebSearch: search}})
+	require.NoError(t, err)
+	resolved := settings.Tools.WithResolvedWebTools(settings.Web)
+	router, err := newWebSearchRouter(&http.Client{Transport: respond}, resolved.WebSearch)
 	require.NoError(t, err)
 	return router
 }
@@ -51,14 +52,11 @@ func TestWebSearchUsesTrustedBaseURLAfterReload(t *testing.T) {
 	require.NoError(t, err)
 	t.Setenv("ANGELA_TEST_SEARCH_BASE", "https://changed.example")
 	require.NoError(t, store.ReloadFromDisk(t.Context()))
-	c := coordinator{cfg: store}
-	client := &http.Client{Transport: searchTransport(func(req *http.Request) (int, string) {
+	router := testSearchRouter(t, store.Config().Tools.WebSearch, func(req *http.Request) (int, string) {
 		require.Equal(t, "https://proxy.example/ds/v1/tools/search", req.URL.String())
 		require.Equal(t, "Bearer key", req.Header.Get("Authorization"))
 		return 200, deepSeekResults
-	})}
-	router, err := c.newWebSearchRouter(client)
-	require.NoError(t, err)
+	})
 	result, err := router.Search(t.Context(), websearch.Request{Query: "golang"})
 	require.NoError(t, err)
 	require.Equal(t, "deepseek", result.Engine)

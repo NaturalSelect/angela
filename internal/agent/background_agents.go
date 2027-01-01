@@ -439,6 +439,14 @@ func (c *coordinator) wakeForNotices(sessionID string) {
 		return
 	}
 	go func() {
+		if worker := c.cfg.Execution(); worker != nil {
+			release, err := worker.AdmitAfterChange()
+			if err != nil {
+				slog.Warn("Background agent notices remain pending", "session", sessionID, "error", err)
+				return
+			}
+			defer release()
+		}
 		_, err := c.run(c.lifetime, SessionAgentCall{SessionID: sessionID, noticeWake: true})
 		if err != nil && !errors.Is(err, context.Canceled) {
 			slog.Warn("Failed to deliver background agent notices", "session", sessionID, "error", err)

@@ -75,8 +75,10 @@ type App struct {
 	startupPermissions *config.Permissions
 	startupReadRoots   []string
 	progress           sync.Map
+	attachments        shim.MediaTransfers
 	lspMu              sync.Mutex
 	diagnostics        map[string]lsp.DiagnosticCounts
+	lspStartPaths      map[string]string
 
 	// MCP events can refresh models while the coordinator is being installed.
 	coordinatorMu    sync.Mutex

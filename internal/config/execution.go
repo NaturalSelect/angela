@@ -212,18 +212,39 @@ func workerExpander(worker *shim.Supervisor) Expander {
 	}
 }
 
+// NOTE: Ordinary tool JSON omits these trusted values. Neither installation
+// nor a turn may re-expand them.
+type ResolvedWebTools struct {
+	SearchBaseURLs map[string]string
+	FetchBaseURL   string
+	FetchAPIKey    string
+}
+
+func (t Tools) ResolvedWebTools() ResolvedWebTools {
+	return ResolvedWebTools{
+		SearchBaseURLs: t.WebSearch.ResolvedBaseURLs(),
+		FetchBaseURL:   t.WebFetch.resolvedBaseURL,
+		FetchAPIKey:    t.WebFetch.resolvedAPIKey,
+	}
+}
+
+func (t Tools) WithResolvedWebTools(web ResolvedWebTools) Tools {
+	t.WebSearch.resolvedBaseURLs = web.SearchBaseURLs
+	t.WebFetch.resolvedBaseURL = web.FetchBaseURL
+	t.WebFetch.resolvedAPIKey = web.FetchAPIKey
+	return t
+}
+
 type ExecutionSettings struct {
-	Directory       string
-	GlobalPath      string
-	MCP             MCPs
-	RuntimeMCP      MCPs
-	Untrusted       map[string]map[string]bool
-	LSP             LSPs
-	Options         *Options
-	Tools           Tools
-	SearchBaseURLs  map[string]string
-	FetchBaseURL    string
-	FetchAPIKey     string
+	Directory  string
+	GlobalPath string
+	MCP        MCPs
+	RuntimeMCP MCPs
+	Untrusted  map[string]map[string]bool
+	LSP        LSPs
+	Options    *Options
+	Tools      Tools
+	ResolvedWebTools
 	Hooks           map[string][]HookConfig
 	Permissions     *Permissions
 	ReadRoots       []string
@@ -281,9 +302,8 @@ func (s *ConfigStore) executionSettingsLocked(cfg *Config) ExecutionSettings {
 			MaxRecordingBytes: options.MaxRecordingBytes, InitializeAs: options.InitializeAs,
 		},
 		Tools: cfg.Tools, Hooks: cfg.Hooks, Permissions: cfg.Permissions,
-		SearchBaseURLs: cfg.Tools.WebSearch.ResolvedBaseURLs(),
-		FetchBaseURL:   cfg.Tools.WebFetch.resolvedBaseURL, FetchAPIKey: cfg.Tools.WebFetch.resolvedAPIKey,
-		EnabledChannels: slices.Clone(s.overrides.EnabledChannels), NoDockerSandbox: s.overrides.NoDockerSandbox, Environment: snapshotProcessEnv(),
+		ResolvedWebTools: cfg.Tools.ResolvedWebTools(),
+		EnabledChannels:  slices.Clone(s.overrides.EnabledChannels), NoDockerSandbox: s.overrides.NoDockerSandbox, Environment: snapshotProcessEnv(),
 	}
 	if s.dataTrust != nil {
 		settings.Untrusted = s.dataTrust.mcp
@@ -300,10 +320,8 @@ func NewExecutionStore(settings ExecutionSettings) (*ConfigStore, error) {
 }
 
 func (s *ConfigStore) Install(settings ExecutionSettings) error {
-	cfg := &Config{MCP: settings.MCP, LSP: settings.LSP, Options: settings.Options, Tools: settings.Tools, Hooks: settings.Hooks, Permissions: settings.Permissions}
-	cfg.Tools.WebSearch.resolvedBaseURLs = settings.SearchBaseURLs
-	cfg.Tools.WebFetch.resolvedBaseURL = settings.FetchBaseURL
-	cfg.Tools.WebFetch.resolvedAPIKey = settings.FetchAPIKey
+	cfg := &Config{MCP: settings.MCP, LSP: settings.LSP, Options: settings.Options, Hooks: settings.Hooks, Permissions: settings.Permissions}
+	cfg.Tools = settings.Tools.WithResolvedWebTools(settings.ResolvedWebTools)
 	if err := cfg.ValidateHooks(); err != nil {
 		return err
 	}

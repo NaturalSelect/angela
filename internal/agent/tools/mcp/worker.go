@@ -7,14 +7,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
+	"os"
+	"os/exec"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/containermcp"
 	"github.com/NaturalSelect/angela/internal/csync"
 	mcpoauth "github.com/NaturalSelect/angela/internal/oauth/mcp"
 	"github.com/NaturalSelect/angela/internal/shim"
@@ -182,6 +186,7 @@ func configID(m config.MCPConfig) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// NOTE: Even executable paths and image names can contain resolved secrets.
 func workerError(err error, m config.MCPConfig) string {
 	switch {
 	case err == nil:
@@ -192,9 +197,36 @@ func workerError(err error, m config.MCPConfig) string {
 		return context.DeadlineExceeded.Error()
 	case usesOAuth(m):
 		return mcpoauth.SafeError(err).Error()
-	default:
-		return "MCP operation failed in the sandbox worker"
+	case errors.Is(err, containermcp.ErrImageAndCompose):
+		return containermcp.ErrImageAndCompose.Error()
+	case errors.Is(err, errContainerConfig):
+		return "Invalid MCP container configuration; check the image, volumes and network or the Compose file and service"
+	case errors.Is(err, errContainerEndpoint):
+		return "Cannot find the container engine; start Docker or Podman and check DOCKER_HOST or CONTAINER_HOST"
+	case errors.Is(err, containermcp.ErrSandboxNeedsUnixSocket):
+		return "The sandbox requires a Unix socket for the container engine; check DOCKER_HOST or CONTAINER_HOST"
+	case errors.Is(err, containermcp.ErrSandboxSocketDenied):
+		return "The sandbox blocks the container engine socket; review access before using --sandbox-allow-docker-socket"
+	case errors.Is(err, containermcp.ErrImageNotLocal):
+		return "A required container image is not present locally; pull it with Docker or Podman before starting the server"
+	case errors.Is(err, errContainerStart):
+		return "Cannot start the MCP container; check Docker or Podman access, socket permissions and service settings"
+	case m.Type == config.MCPStdio:
+		switch {
+		case errors.Is(err, errStdioCommand):
+			return errStdioCommand.Error()
+		case errors.Is(err, exec.ErrNotFound), errors.Is(err, os.ErrNotExist):
+			return "MCP server executable not found; check the command and PATH"
+		case errors.Is(err, os.ErrPermission):
+			return "Permission denied launching the MCP server; check executable permissions and sandbox access"
+		case errors.Is(err, exec.ErrDot):
+			return "MCP server executable resolves relative to the working directory; use an absolute path"
+		}
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+			return fmt.Sprintf("MCP server exited during startup (exit code %d); check the command, arguments and environment", exit.ExitCode())
+		}
 	}
+	return "MCP operation failed in the sandbox worker"
 }
 
 func (clients *ClientSet) workerSnapshot(name string) workerServer {
@@ -258,6 +290,32 @@ func (clients *ClientSet) installRuntime(req workerRequest) {
 	clients.PruneSessionChoices(w.cfg.Config().MCP)
 }
 
+func (clients *ClientSet) disableInWorker(ctx context.Context, req workerRequest) error {
+	w := clients.worker
+	// NOTE: Reload must see the choice before teardown, and Close must
+	// still wait for the detached session.
+	var retire func()
+	mu := clients.commitLock(req.Name)
+	w.runtimeMu.Lock()
+	mu.Lock()
+	clients.attemptsMu.Lock()
+	current, exists := w.cfg.Config().MCP[req.Name]
+	if !clients.closed && ctx.Err() == nil && exists && configID(current) == req.ConfigID {
+		w.pending.Add(1)
+		_, retire = clients.stopServerLocked(req.Name, reinitDisable)
+		clients.recordSessionChoice(w.cfg, req, true)
+	}
+	clients.attemptsMu.Unlock()
+	mu.Unlock()
+	w.runtimeMu.Unlock()
+	if retire == nil {
+		return context.Canceled
+	}
+	defer w.pending.Done()
+	retire()
+	return nil
+}
+
 func (clients *ClientSet) dispatchWorker(ctx context.Context, method string, req workerRequest) (workerReply, error) {
 	w := clients.worker
 	cfg := w.cfg
@@ -314,7 +372,7 @@ func (clients *ClientSet) dispatchWorker(ctx context.Context, method string, req
 			err = clients.InitializeSingle(ctx, name, cfg)
 		}
 	case "mcp.disable":
-		err = clients.DisableSingle(cfg, name)
+		err = clients.disableInWorker(ctx, req)
 	case "mcp.stopContainers":
 		reply.Stopped = clients.StopContainerServers(cfg, func(name string) error {
 			if slices.Contains(req.Names, name) {
@@ -367,9 +425,9 @@ func (clients *ClientSet) dispatchWorker(ctx context.Context, method string, req
 		}
 		return workerReply{}, ctx.Err()
 	}
-	if err == nil && (method == "mcp.enable" || method == "mcp.disable") {
+	if err == nil && method == "mcp.enable" {
 		w.runtimeMu.Lock()
-		clients.recordSessionChoice(cfg, req, method == "mcp.disable")
+		clients.recordSessionChoice(cfg, req, false)
 		w.runtimeMu.Unlock()
 	}
 	// A synchronous caller must see at least this revision before returning,

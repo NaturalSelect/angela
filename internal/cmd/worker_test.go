@@ -51,6 +51,13 @@ func TestInteractiveWorker(t *testing.T) {
 	commandDir := filepath.Join(ws.Config().Options.DataDirectory, "commands")
 	require.NoError(t, os.MkdirAll(commandDir, 0o700))
 	require.NoError(t, os.Symlink(outside, filepath.Join(commandDir, "fixture.md")))
+	var progress strings.Builder
+	result, err := ws.AgentRunShellCommand(t.Context(), "", `printf '\342'; printf '\202\254'`, 80, func(chunk string) {
+		progress.WriteString(chunk)
+	}, false)
+	require.NoError(t, err)
+	require.Equal(t, "€", result.Output)
+	require.Equal(t, result.Output, progress.String())
 	mode := ws.PermissionMode()
 	state := ws.SandboxState()
 	require.True(t, state.Switchable)
@@ -242,6 +249,15 @@ func TestInteractiveWorkerProtectsAttachmentsAndReload(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, files, 2)
 	require.Equal(t, content, files[1].Content)
+	recording := filepath.Join(project, "clip.webm")
+	header := []byte{0x1a, 0x45, 0xdf, 0xa3}
+	require.NoError(t, os.WriteFile(recording, header, 0o600))
+	require.NoError(t, os.Truncate(recording, 9<<20))
+	files, err = ws.App().ReadAttachments(ctx, []string{recording})
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	require.Len(t, files[0].Content, 9<<20)
+	require.Equal(t, header, files[0].Content[:len(header)])
 	limited := sandbox.Policy{Enabled: true, Config: sandbox.Config{AllowNetwork: true, ReadWrite: []string{project, ws.Config().Options.DataDirectory, config.GlobalWorkspaceDir()}}}
 	state, err = ws.ChangeSandbox(ctx, state.Generation, limited)
 	require.NoError(t, err)

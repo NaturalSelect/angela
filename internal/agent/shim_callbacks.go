@@ -37,6 +37,14 @@ type commitRequest struct {
 // tool access back into the unconfined parent.
 func (c *ExecutionClient) Handle(ctx context.Context, method string, data []byte) ([]byte, error) {
 	switch method {
+	case "tool.builtins":
+		call, ok := c.live.Get(string(data))
+		if !ok || call.generation != shim.Generation(c.client) || call.builtins == nil {
+			return nil, errInvalidCallback
+		}
+		return call.builtins, nil
+	case "tool.media":
+		return nil, c.media.Receive(data)
 	case "tool.snapshot":
 		return shim.Handle(func(_ context.Context, id string) (permission.WorkerSnapshot, error) {
 			call, ok := c.live.Get(id)

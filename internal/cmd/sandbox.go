@@ -54,9 +54,7 @@ func sandboxConfigFromFlags(cmd *cobra.Command, workingDir, dataDir string, enab
 	}
 
 	cfg := sandbox.DefaultConfig(workingDir, dataDir, filepath.Dir(config.GlobalConfig())).WithContainerGrants(grants)
-	cfg = applySandboxFlags(cfg, cmd, workingDir, permissions)
-	warnMissingSandboxPaths(cfg)
-	return cfg, true, nil
+	return applySandboxFlags(cfg, cmd, workingDir, permissions), true, nil
 }
 
 // NOTE: Literal files must stay separate from directory grants.

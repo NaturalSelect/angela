@@ -84,15 +84,20 @@ func CheckSandbox(server string, ep Endpoint) error {
 	return nil
 }
 
+var (
+	ErrSandboxNeedsUnixSocket = errors.New("the sandbox can only grant unix sockets")
+	ErrSandboxSocketDenied    = errors.New("this sandbox does not allow the container engine socket")
+)
+
 func checkSandbox(server string, ep Endpoint, enforced bool, allows func(string) bool) error {
 	if !enforced {
 		return nil
 	}
 	if ep.Socket == "" {
-		return fmt.Errorf("container mcp server %q cannot use %s inside the sandbox, which can only grant unix sockets", server, ep.Host)
+		return fmt.Errorf("container mcp server %q cannot use %s: %w", server, ep.Host, ErrSandboxNeedsUnixSocket)
 	}
 	if !allows(ep.Socket) {
-		return fmt.Errorf("container mcp server %q needs the container engine socket %s, which this sandbox does not allow; start Angela with --sandbox-allow-docker-socket", server, ep.Socket)
+		return fmt.Errorf("container mcp server %q: %w %s; start Angela with --sandbox-allow-docker-socket", server, ErrSandboxSocketDenied, ep.Socket)
 	}
 	return nil
 }

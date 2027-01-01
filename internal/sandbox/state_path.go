@@ -6,7 +6,26 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
+
+// NOTE: A link followed by .. need not name the lexical parent.
+func relativeGrant(cwd, raw string) (string, error) {
+	path := cwd
+	for part := range strings.SplitSeq(raw, string(filepath.Separator)) {
+		if part == ".." {
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return "", err
+			}
+			if !sameDenyPath(path, resolved) {
+				return "", fmt.Errorf("parent traversal through symlink at %q", path)
+			}
+		}
+		path = filepath.Join(path, part)
+	}
+	return path, nil
+}
 
 // NOTE: Windows x64 uses the stricter PSEC path walk instead.
 func CheckStatePath(path string) error {

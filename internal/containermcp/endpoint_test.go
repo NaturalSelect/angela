@@ -100,10 +100,12 @@ func TestCheckSandbox(t *testing.T) {
 	require.NoError(t, checkSandbox("s", unix, true, allowAll))
 
 	err := checkSandbox("s", unix, true, allowNone)
+	require.ErrorIs(t, err, ErrSandboxSocketDenied)
 	require.ErrorContains(t, err, "/run/docker.sock")
 	require.ErrorContains(t, err, "--sandbox-allow-docker-socket")
 
 	err = checkSandbox("s", tcp, true, allowAll)
+	require.ErrorIs(t, err, ErrSandboxNeedsUnixSocket)
 	require.ErrorContains(t, err, "tcp://127.0.0.1:2375")
 	require.ErrorContains(t, err, "unix sockets")
 }

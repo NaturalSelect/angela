@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -26,16 +27,17 @@ import (
 )
 
 type worker struct {
-	ctx     context.Context
-	peer    shim.Client
-	mu      sync.RWMutex
-	store   *config.ConfigStore
-	clients *mcp.ClientSet
-	manager *lsp.Manager
-	lspMu   sync.Mutex
-	tools   *agent.ExecutionWorker
-	locks   *fsext.FileLocks
-	output  *os.File
+	ctx        context.Context
+	peer       shim.Client
+	mu         sync.RWMutex
+	store      *config.ConfigStore
+	clients    *mcp.ClientSet
+	manager    *lsp.Manager
+	lspMu      sync.Mutex
+	lspStartup sync.Once
+	tools      *agent.ExecutionWorker
+	locks      *fsext.FileLocks
+	output     *os.File
 }
 
 func NewWorker(ctx context.Context, peer shim.Client) shim.Runtime {
@@ -53,6 +55,11 @@ func (w *worker) install(_ context.Context, settings config.ExecutionSettings) (
 		w.clients.PruneSessionChoices(settings.MCP)
 		return struct{}{}, nil
 	}
+	level := slog.LevelInfo
+	if settings.Options.Debug {
+		level = slog.LevelDebug
+	}
+	slog.SetDefault(slog.New(workerLogHandler{peer: w.peer, level: level}))
 	store, err := config.NewExecutionStore(settings)
 	if err != nil {
 		return struct{}{}, err
@@ -115,7 +122,14 @@ func (w *worker) Handle(ctx context.Context, method string, data []byte) ([]byte
 	case method == "lsp.status":
 		return json.Marshal(w.manager.Snapshot())
 	case method == "lsp.track":
-		w.manager.TrackConfigured(w.ctx)
+		var paths map[string]string
+		if err := json.Unmarshal(data, &paths); err != nil {
+			return nil, err
+		}
+		w.lspStartup.Do(func() {
+			w.manager.TrackConfigured(w.ctx)
+			w.manager.Resume(paths)
+		})
 		return nil, nil
 	case method == "lsp.start":
 		var path string
@@ -125,6 +139,8 @@ func (w *worker) Handle(ctx context.Context, method string, data []byte) ([]byte
 		w.manager.Start(w.ctx, path)
 		return nil, nil
 	case method == "lsp.stop":
+		// NOTE: Finish or suppress a pending restart before stopping servers.
+		w.lspStartup.Do(func() {})
 		return nil, w.manager.StopChecked(ctx)
 	case method == "app.commands":
 		list, err := commands.LoadCustomCommands(w.store.Config())
@@ -143,7 +159,7 @@ func (w *worker) Handle(ctx context.Context, method string, data []byte) ([]byte
 		}
 		content := file.Content
 		file.Content = nil
-		return shim.Pack(file, content)
+		return shim.PackMedia(ctx, w.peer, "app.media", req.ID, file, content)
 	case method == "app.openOutput":
 		var path string
 		if err := json.Unmarshal(data, &path); err != nil {
@@ -183,26 +199,21 @@ func (a *App) ReadAttachments(ctx context.Context, paths []string) ([]message.At
 }
 
 type attachmentRequest struct {
+	ID        string
 	Path      string
 	Remaining int64
 }
 
 func (a *App) readAttachment(ctx context.Context, path string, remaining int64) (message.Attachment, error) {
 	var file message.Attachment
-	body, err := json.Marshal(attachmentRequest{Path: path, Remaining: remaining})
+	req := attachmentRequest{ID: rand.Text(), Path: path, Remaining: remaining}
+	body, err := json.Marshal(req)
 	if err != nil {
 		return file, err
 	}
-	data, err := a.Worker.Call(ctx, "app.attachment", body)
-	if err != nil {
-		return file, err
-	}
-	var content []byte
-	if err := shim.Unpack(data, &file, &content); err != nil {
-		return file, err
-	}
-	file.Content = content
-	return file, nil
+	call := shim.MediaRequest{Method: "app.attachment", ID: req.ID, Limit: remaining, Body: body}
+	err = a.attachments.Call(ctx, a.Worker, call, &file, &file.Content)
+	return file, err
 }
 
 func WriteRunOutput(file *os.File, final string) error {
@@ -259,7 +270,7 @@ type shellRequest struct {
 
 type shellProgress struct {
 	ID   string
-	Text string
+	Data []byte
 }
 
 func (w *worker) runShell(ctx context.Context, in shellRequest) (shell.CaptureResult, error) {
@@ -267,7 +278,10 @@ func (w *worker) runShell(ctx context.Context, in shellRequest) (shell.CaptureRe
 	if in.Progress == "" {
 		return shell.RunAndCapturePTY(ctx, opts)
 	}
-	return shell.RunAndCaptureStream(ctx, opts, func(text string) { _ = w.peer.Request(ctx, "shell.progress", shellProgress{in.Progress, text}, nil) })
+	return shell.RunAndCaptureStream(ctx, opts, func(text string) {
+		// NOTE: A write can split a UTF-8 character across JSON messages.
+		_ = w.peer.Request(ctx, "shell.progress", shellProgress{in.Progress, []byte(text)}, nil)
+	})
 }
 
 func (a *App) RunShell(ctx context.Context, opts shell.RunOptions, progress func(string)) (shell.CaptureResult, error) {
@@ -290,6 +304,7 @@ func (a *App) RunShell(ctx context.Context, opts shell.RunOptions, progress func
 
 type lspChange struct {
 	Name       string
+	StartPath  string
 	State      lsp.ServerState
 	Diagnostic bool
 	Count      int
@@ -308,6 +323,9 @@ func (w *worker) lspChanged(name string, client *lsp.Client) {
 	msg := lspChange{Name: name, State: lsp.StateUnstarted}
 	if client != nil {
 		msg.State = client.GetServerState()
+		if msg.State == lsp.StateReady {
+			msg.StartPath = client.StartPath()
+		}
 		switch msg.State {
 		case lsp.StateUnstarted, lsp.StateStopped, lsp.StateDisabled:
 			client.SetDiagnosticsCallback(nil)
@@ -340,6 +358,10 @@ func (a *App) workerEvent(ctx context.Context, method string, data []byte) ([]by
 		return a.MCPClients.WorkerEvent(ctx, method, data)
 	case method == "agent.authURL":
 		return nil, agent.WorkerAuthURL(a.Worker, data)
+	case method == "app.media":
+		return nil, a.attachments.Receive(data)
+	case method == "app.log":
+		return shim.Handle(logWorkerEvent)(ctx, data)
 	case method == "shell.progress":
 		var msg shellProgress
 		if err := json.Unmarshal(data, &msg); err != nil {
@@ -349,7 +371,7 @@ func (a *App) workerEvent(ctx context.Context, method string, data []byte) ([]by
 		if !ok {
 			return nil, errors.New("unknown shell progress request")
 		}
-		fn.(func(string))(msg.Text)
+		fn.(func(string))(string(msg.Data))
 		return nil, nil
 	case method == "lsp.event":
 		var msg lspChange
@@ -369,6 +391,14 @@ func (a *App) workerEvent(ctx context.Context, method string, data []byte) ([]by
 		if msg.Diagnostic {
 			updateLSPDiagnostics(msg.Name, msg.Count)
 		} else {
+			if msg.StartPath != "" {
+				if a.lspStartPaths == nil {
+					a.lspStartPaths = make(map[string]string)
+				}
+				a.lspStartPaths[msg.Name] = msg.StartPath
+			} else {
+				delete(a.lspStartPaths, msg.Name)
+			}
 			updateLSPState(msg.Name, msg.State, nil, nil, msg.Count)
 		}
 		return nil, nil
@@ -385,6 +415,7 @@ func (a *App) DiagnosticCounts(name string) lsp.DiagnosticCounts {
 func (a *App) configureWorker(ctx context.Context, client shim.Client) error {
 	install := func(ctx context.Context, settings config.ExecutionSettings) error {
 		a.MCPClients.PruneSessionChoices(settings.MCP)
+		settings.Options.Debug = slog.Default().Enabled(ctx, slog.LevelDebug)
 		settings.Permissions = a.startupPermissions
 		settings.ReadRoots = a.startupReadRoots
 		return client.Request(ctx, "app.install", settings, nil)

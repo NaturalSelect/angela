@@ -439,6 +439,8 @@ func mainAlive(c listedContainer) bool {
 	return false
 }
 
+var ErrImageNotLocal = errors.New("not present locally")
+
 // NOTE: Images are never pulled here, so a slow registry cannot stall startup.
 func ensureImage(ctx context.Context, eng engine, image string) error {
 	exists, err := eng.ImageExists(ctx, image)
@@ -446,7 +448,7 @@ func ensureImage(ctx context.Context, eng engine, image string) error {
 		return fmt.Errorf("inspect image %s: %w", image, err)
 	}
 	if !exists {
-		return fmt.Errorf("image %s is not present locally; pull it with docker or podman before starting the server", image)
+		return fmt.Errorf("image %s is %w; pull it with docker or podman before starting the server", image, ErrImageNotLocal)
 	}
 	return nil
 }

@@ -27,25 +27,30 @@ type Options struct {
 	Defaults        sandbox.Config
 	Switchable      bool
 	NoDockerSandbox bool
+
+	// NOTE: Only worker state needs write grants. Required also includes
+	// host files and the executable, which must not be explicitly denied.
+	requiredWriteDirs []string
 }
 
 type Supervisor struct {
-	options    Options
-	image      string
-	identity   os.FileInfo
-	bootstrap  []string
-	platform   platformLaunch
-	transition sync.Mutex
-	mu         sync.Mutex
-	state      State
-	current    *process
-	active     int
-	handler    Handler
-	callbacks  sync.WaitGroup
-	onLoss     func(State)
-	configure  func(context.Context, Client) error
-	closed     bool
-	cleanupErr error
+	options       Options
+	image         string
+	identity      os.FileInfo
+	bootstrap     []string
+	platform      platformLaunch
+	transition    sync.Mutex
+	mu            sync.Mutex
+	state         State
+	current       *process
+	active        int
+	preflightDone chan struct{}
+	handler       Handler
+	callbacks     sync.WaitGroup
+	onLoss        func(State)
+	configure     func(context.Context, Client) error
+	closed        bool
+	cleanupErr    error
 }
 
 func Start(ctx context.Context, opts Options, policy sandbox.Policy) (*Supervisor, error) {
@@ -82,7 +87,7 @@ func (s *Supervisor) Bind(ctx context.Context, handler Handler, configure func(c
 
 // NOTE: Pin additional application state after protected project discovery.
 // This can only add conflicts, never grant access.
-func (s *Supervisor) RequirePaths(paths []string) error {
+func (s *Supervisor) RequirePaths(paths []string, writeDirs ...string) error {
 	s.transition.Lock()
 	defer s.transition.Unlock()
 	s.mu.Lock()
@@ -95,8 +100,18 @@ func (s *Supervisor) RequirePaths(paths []string) error {
 			return fmt.Errorf("sandbox deny conflicts with required path %q", path)
 		}
 	}
+	for _, dir := range writeDirs {
+		if s.state.Status.FilesystemRestricted && !s.state.Status.AllowsWriteDirectory(dir) {
+			return missingWriteGrant(dir)
+		}
+	}
 	s.options.Required = append(s.options.Required, paths...)
+	s.options.requiredWriteDirs = append(s.options.requiredWriteDirs, writeDirs...)
 	return nil
+}
+
+func missingWriteGrant(dir string) error {
+	return fmt.Errorf("sandbox cannot write to the data directory %q; add a read-write directory grant or restart with --sandbox-rw %q", dir, dir)
 }
 
 func (s *Supervisor) OnLoss(notify func(State)) {
@@ -124,6 +139,14 @@ func (s *Supervisor) prepare(policy sandbox.Policy) (sandbox.Policy, error) {
 	prepared, err := sandbox.PreparePolicy(s.options.Directory, s.options.Home, policy, s.options.Required...)
 	if err != nil {
 		return sandbox.Policy{}, err
+	}
+	for _, dir := range s.options.requiredWriteDirs {
+		if err := sandbox.CheckStatePath(dir); err != nil {
+			return sandbox.Policy{}, err
+		}
+		if !prepared.Config.AllowsWriteDirectory(dir) {
+			return sandbox.Policy{}, missingWriteGrant(dir)
+		}
 	}
 	if err := s.preflight(prepared.Config); err != nil {
 		return sandbox.Policy{}, err
@@ -186,6 +209,14 @@ func (s *Supervisor) Admit() (func(), error) {
 	return s.release, nil
 }
 
+// NOTE: Pending notices have not resolved any tools yet. They can use
+// whichever generation survives a concurrent switch.
+func (s *Supervisor) AdmitAfterChange() (func(), error) {
+	s.transition.Lock()
+	defer s.transition.Unlock()
+	return s.Admit()
+}
+
 func (s *Supervisor) Call(ctx context.Context, method string, body []byte) ([]byte, error) {
 	p, err := s.acquire()
 	if err != nil {
@@ -207,6 +238,17 @@ func (s *Supervisor) Request(ctx context.Context, method string, in, out any) er
 func (s *Supervisor) callback(generation uint64) Handler {
 	return func(ctx context.Context, method string, data []byte) ([]byte, error) {
 		s.mu.Lock()
+		// NOTE: A refused switch keeps this worker and its pending events.
+		for s.preflightDone != nil && s.state.Generation == generation {
+			done := s.preflightDone
+			s.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-done:
+			}
+			s.mu.Lock()
+		}
 		if s.closed || s.state.Phase != Ready || s.state.Generation != generation || s.handler == nil {
 			s.mu.Unlock()
 			return nil, ErrUnavailable
@@ -317,12 +359,17 @@ func (s *Supervisor) Change(ctx context.Context, expected uint64, policy sandbox
 		return errors.New("wait for active turns, tools and service requests to finish")
 	}
 	old, previous := s.current, s.state.Phase
+	s.preflightDone = make(chan struct{})
 	s.state.Phase = Switching
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		if s.state.Phase == Switching {
-			s.state.Phase = previous
+		if s.preflightDone != nil {
+			if s.state.Phase == Switching {
+				s.state.Phase = previous
+			}
+			close(s.preflightDone)
+			s.preflightDone = nil
 		}
 		s.mu.Unlock()
 	}()
@@ -346,6 +393,9 @@ func (s *Supervisor) Change(ctx context.Context, expected uint64, policy sandbox
 		s.mu.Unlock()
 		return ErrUnavailable
 	}
+	// NOTE: Release pending callbacks before shutdown joins their senders.
+	close(s.preflightDone)
+	s.preflightDone = nil
 	s.current = nil
 	s.state.Status = sandbox.Status{}
 	s.mu.Unlock()

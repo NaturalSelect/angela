@@ -13,6 +13,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/containermcp"
 	"github.com/NaturalSelect/angela/internal/home"
 	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/scratch"
 	"github.com/NaturalSelect/angela/internal/shim"
 )
 
@@ -95,6 +96,9 @@ func (o *localWorkspaceOptions) startExecution(ctx context.Context) (*shim.Super
 			return nil, err
 		}
 	}
+	if enabled && runtime.GOOS != "windows" {
+		warnMissingSandboxPaths(policy.Config)
+	}
 	var worker *shim.Supervisor
 	if o.TUI || o.RequireProvider || runtime.GOOS == "linux" && len(policy.Config.Deny) > 0 {
 		worker, err = shim.Start(ctx, options, policy)
@@ -109,12 +113,14 @@ func (o *localWorkspaceOptions) startExecution(ctx context.Context) (*shim.Super
 	}
 	if o.DataDir == "" {
 		data, err = o.selectStateDirectory(ctx, worker, policy, data)
-		if err != nil {
-			if worker != nil {
-				err = errors.Join(err, worker.Close())
-			}
-			return nil, err
+	} else if worker != nil {
+		err = worker.RequirePaths(nil, data)
+	}
+	if err != nil {
+		if worker != nil {
+			err = errors.Join(err, worker.Close())
 		}
+		return nil, err
 	}
 	o.DataDir = data
 	return worker, nil
@@ -130,7 +136,11 @@ func statePaths(data, global string) []string {
 	}
 	if data != "" {
 		paths = append(paths, data)
-		for _, name := range []string{"angela.json", "angela.json.lock", "angela.db", "angela.db-shm", "angela.db-wal", "angela.db-journal", "angela.lock", "logs/angela.log", "recent_models.json", "recent_models.json.lock", ".gitignore", "locks"} {
+		for _, name := range []string{
+			"angela.json", "angela.json.lock", "angela.db", "angela.db-shm", "angela.db-wal", "angela.db-journal",
+			"angela.lock", "logs/angela.log", "recent_models.json", "recent_models.json.lock", ".gitignore", "locks",
+			config.InitFlagFilename, scratch.ToolOutputDir,
+		} {
 			paths = append(paths, filepath.Join(data, name))
 		}
 	}
@@ -158,7 +168,11 @@ func (o localWorkspaceOptions) authorizedStateDirectory(ctx context.Context, wor
 	path = filepath.Clean(path)
 	// NOTE: Automatic temp and global grants are not authority for a project
 	// to place the parent's database or logs outside the workspace.
-	roots := sandbox.Status{WriteDirs: append([]string{o.Cwd}, o.StateRoots...)}
+	explicit, err := sandbox.ResolveDirectoryGrants(o.Cwd, o.StateRoots)
+	if err != nil {
+		return "", err
+	}
+	roots := sandbox.Status{WriteDirs: append([]string{o.Cwd}, explicit...)}
 	worktreeDefault := !policy.Enabled && selection.IsWorktreeDefault(o.Cwd)
 	if path != trusted && !worktreeDefault && !roots.AllowsWriteDirectory(path) {
 		return "", fmt.Errorf("project data directory %q is outside authorized roots; use --data-dir or --sandbox-rw", path)
@@ -176,12 +190,8 @@ func (o localWorkspaceOptions) selectStateDirectory(ctx context.Context, worker 
 		return "", err
 	}
 	if worker != nil {
-		if err := worker.RequirePaths(paths); err != nil {
+		if err := worker.RequirePaths(paths, path); err != nil {
 			return "", err
-		}
-		status := worker.State().Status
-		if policy.Enabled && status.FilesystemRestricted && !status.AllowsWriteDirectory(path) {
-			return "", fmt.Errorf("data directory %q is not writable under the active sandbox", path)
 		}
 	} else if _, err := sandbox.PreparePolicy(o.Cwd, home.Dir(), policy, paths...); err != nil {
 		return "", err

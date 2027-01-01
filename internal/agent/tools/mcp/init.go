@@ -875,9 +875,9 @@ func listBounded[T any](ctx context.Context, timeout time.Duration, what string,
 // DisableSingle disables and closes a single MCP client by name.
 func (clients *ClientSet) DisableSingle(cfg *config.ConfigStore, name string) error {
 	if clients.proxy != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), workerControlTimeout)
-		defer cancel()
-		_, err := clients.requestWorker(ctx, "mcp.disable", workerRequest{Name: name, ConfigID: configID(cfg.Config().MCP[name])})
+		// NOTE: Container teardown may span several timeouts. The worker
+		// generation still bounds the request.
+		_, err := clients.requestWorker(context.Background(), "mcp.disable", workerRequest{Name: name, ConfigID: configID(cfg.Config().MCP[name])})
 		return err
 	}
 	// NOTE: A runtime disable overrides the config, unlike reconciliation.
@@ -1089,6 +1089,15 @@ func (clients *ClientSet) stopServer(name string, cfg *config.ConfigStore, actio
 			return clients.currentGen(name)
 		}
 	}
+	gen, retire := clients.stopServerLocked(name, action)
+	clients.attemptsMu.Unlock()
+	mu.Unlock()
+	retire()
+	return gen
+}
+
+// NOTE: Retire the transport outside the commit and attempts locks.
+func (clients *ClientSet) stopServerLocked(name string, action reinitAction) (uint64, func()) {
 	gen := clients.nextGenLocked(name)
 	retire := clients.detachLocked(name)
 	switch action {
@@ -1100,10 +1109,7 @@ func (clients *ClientSet) stopServer(name string, cfg *config.ConfigStore, actio
 			clients.broker.Publish(pubsub.DeletedEvent, Event{Type: EventStateChanged, Name: name})
 		}
 	}
-	clients.attemptsMu.Unlock()
-	mu.Unlock()
-	retire()
-	return gen
+	return gen, retire
 }
 
 // NOTE: Transport and OAuth callback shutdown can block. The caller must
@@ -1625,6 +1631,8 @@ func runtimeMCP(cfg mcpHTTPConfig, resolver config.VariableResolver, name string
 	return cfg.IsRuntimeMCP(name)
 }
 
+var errStdioCommand = errors.New("mcp stdio config requires a non-empty 'command' field")
+
 func (clients *ClientSet) createTransport(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, resolver config.VariableResolver) (mcp.Transport, *mcpoauth.Handler, error) {
 	if m.Type == config.MCPHttp || m.Type == config.MCPSSE {
 		var httpCfg mcpHTTPConfig
@@ -1646,7 +1654,7 @@ func (clients *ClientSet) createTransport(ctx context.Context, cfg *config.Confi
 			return nil, nil, fmt.Errorf("invalid mcp command: %w", err)
 		}
 		if strings.TrimSpace(command) == "" {
-			return nil, nil, fmt.Errorf("mcp stdio config requires a non-empty 'command' field")
+			return nil, nil, errStdioCommand
 		}
 		args, err := m.ResolvedArgs(resolver)
 		if err != nil {

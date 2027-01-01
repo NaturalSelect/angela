@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -115,6 +116,64 @@ func TestSupervisorClosesAdmissionBeforeIdleCheck(t *testing.T) {
 	require.ErrorIs(t, err, busy)
 	require.Equal(t, before, s.State())
 	require.NoError(t, s.Request(ctx, "pid", nil, nil))
+}
+
+func TestSupervisorAdmitsPendingWorkAfterChange(t *testing.T) {
+	s := newSupervisor(t)
+	for _, refuse := range []bool{true, false} {
+		generation := s.Generation()
+		started := make(chan struct{})
+		admitted := make(chan func(), 1)
+		busy := errors.New("not idle")
+		err := s.Change(t.Context(), generation, sandbox.Policy{}, func() error {
+			go func() {
+				close(started)
+				release, _ := s.AdmitAfterChange()
+				admitted <- release
+			}()
+			<-started
+			if refuse {
+				return busy
+			}
+			return nil
+		})
+		if refuse {
+			require.ErrorIs(t, err, busy)
+		} else {
+			require.NoError(t, err)
+			generation++
+		}
+		release := <-admitted
+		require.NotNil(t, release)
+		require.Equal(t, generation, s.Generation())
+		require.ErrorContains(t, s.Change(t.Context(), generation, sandbox.Policy{}, nil), "active")
+		release()
+	}
+}
+
+func TestSupervisorRetainsEventsOnRefusedChange(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := &Supervisor{state: State{Generation: 1, Phase: Ready, Switchable: true}}
+		s.handler = func(_ context.Context, method string, data []byte) ([]byte, error) {
+			return []byte(s.State().Phase + ":" + method), nil
+		}
+		refused := errors.New("not idle")
+		reply := make(chan result, 1)
+		err := s.Change(t.Context(), 1, sandbox.Policy{}, func() error {
+			go func() {
+				body, err := s.callback(1)(t.Context(), "mcp.event", nil)
+				reply <- result{body: body, err: err}
+			}()
+			synctest.Wait()
+			require.Empty(t, reply)
+			return refused
+		})
+		require.ErrorIs(t, err, refused)
+		got := <-reply
+		require.NoError(t, got.err)
+		require.Equal(t, "ready:mcp.event", string(got.body))
+	})
 }
 
 func TestSupervisorLaunchFailureAndRecovery(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/scratch"
 )
 
 func TestExecutionWorktreeDataDirectory(t *testing.T) {
@@ -25,6 +26,8 @@ func TestExecutionWorktreeDataDirectory(t *testing.T) {
 		override  string
 		link      bool
 		sandboxed bool
+		grant     bool
+		absolute  bool
 		wantErr   string
 	}{
 		{name: "discover existing parent state"},
@@ -33,6 +36,10 @@ func TestExecutionWorktreeDataDirectory(t *testing.T) {
 		{name: "project cannot select sibling", override: "../other", wantErr: "outside authorized roots"},
 		{name: "check discovered state files", link: true, wantErr: "angela.db"},
 		{name: "sandbox still needs explicit grant", sandboxed: true, wantErr: "outside authorized roots"},
+		{name: "relative grant from workspace", sandboxed: true, grant: true},
+		{name: "absolute grant", sandboxed: true, grant: true, absolute: true},
+		{name: "grant does not authorize siblings", sandboxed: true, grant: true, override: "../other", wantErr: "outside authorized roots"},
+		{name: "grant does not bypass state checks", sandboxed: true, grant: true, link: true, wantErr: "angela.db"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.sandboxed && sandbox.CurrentStatus(true).LandlockABI == 0 {
@@ -61,8 +68,17 @@ func TestExecutionWorktreeDataDirectory(t *testing.T) {
 			cmd := newSetupWorkspaceTestCmd(t, "")
 			cmd.Use = rootCommandName
 			cmd.SetContext(t.Context())
-			t.Chdir(cwd)
+			require.NoError(t, cmd.Flags().Set("cwd", cwd))
 			require.NoError(t, cmd.Flags().Set("sandbox", strconv.FormatBool(tc.sandboxed)))
+			if tc.grant {
+				// NOTE: The default temp grant must not cover the ancestor.
+				t.Setenv("TMPDIR", t.TempDir())
+				grant := "../.angela"
+				if tc.absolute {
+					grant = data
+				}
+				require.NoError(t, cmd.Flags().Set("sandbox-rw", grant))
+			}
 			ws, cleanup, err := setupLocalWorkspace(cmd)
 			if cleanup != nil {
 				defer cleanup()
@@ -80,7 +96,89 @@ func TestExecutionWorktreeDataDirectory(t *testing.T) {
 			}
 			require.Equal(t, want, ws.Config().Options.DataDirectory)
 			require.FileExists(t, filepath.Join(want, "angela.db"))
-			require.NotContains(t, ws.SandboxState().Defaults.ReadWrite, data)
+			state := ws.SandboxState()
+			require.NotContains(t, state.Defaults.ReadWrite, data)
+			if tc.sandboxed {
+				require.Contains(t, state.Policy.Config.ReadWrite, data)
+				require.True(t, state.Status.AllowsWriteDirectory(data))
+				require.NoError(t, ws.MarkProjectInitialized())
+			}
+		})
+	}
+}
+
+func TestExecutionSwitchRequiresWritableState(t *testing.T) {
+	if sandbox.CurrentStatus(true).LandlockABI == 0 {
+		t.Skip("requires Landlock")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("requires git")
+	}
+	for _, tc := range []struct {
+		name, dataDir string
+	}{
+		{"discovered", ""},
+		{"explicit", "../custom-state"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateSessionEnv(t)
+			repo := t.TempDir()
+			require.NoError(t, exec.Command("git", "init", "-q", repo).Run())
+			cwd := filepath.Join(repo, "src")
+			require.NoError(t, os.Mkdir(cwd, 0o700))
+			data := filepath.Join(repo, ".angela")
+			if tc.dataDir == "" {
+				require.NoError(t, os.Mkdir(data, 0o700))
+			} else {
+				data = filepath.Join(cwd, tc.dataDir)
+			}
+			t.Setenv("TMPDIR", t.TempDir())
+			cmd := newSetupWorkspaceTestCmd(t, tc.dataDir)
+			cmd.Use = rootCommandName
+			ctx := t.Context()
+			cmd.SetContext(ctx)
+			require.NoError(t, cmd.Flags().Set("cwd", cwd))
+			ws, cleanup, err := setupLocalWorkspace(cmd)
+			require.NoError(t, err)
+			defer cleanup()
+			require.NoError(t, ws.MCPWaitForInit(ctx))
+			require.Equal(t, data, ws.Config().Options.DataDirectory)
+			before := ws.SandboxState()
+			policy := sandbox.Policy{Enabled: true, Config: before.Defaults}
+			if tc.dataDir != "" {
+				policy.Config.ReadWrite = []string{cwd}
+				policy.Config.ReadWriteFiles = []string{filepath.Join(data, "angela.db")}
+			}
+			require.NotContains(t, policy.Config.ReadWrite, data)
+			_, err = ws.ChangeSandbox(ctx, before.Generation, policy)
+			require.ErrorContains(t, err, data)
+			require.ErrorContains(t, err, "--sandbox-rw")
+			require.Equal(t, before, ws.SandboxState())
+			require.NoError(t, ws.MarkProjectInitialized())
+
+			// NOTE: A deny-only policy must leave worker state writable.
+			for _, subpath := range []string{config.InitFlagFilename, scratch.ToolOutputDir, "locks"} {
+				denied := filepath.Join(data, subpath)
+				if subpath != config.InitFlagFilename {
+					require.NoError(t, os.MkdirAll(denied, 0o700))
+				}
+				excluded := sandbox.Config{AllowNetwork: true, Deny: []string{denied}}
+				_, err = ws.ChangeSandbox(ctx, before.Generation, sandbox.Policy{Enabled: true, Config: excluded})
+				require.ErrorContains(t, err, "required path")
+				require.Equal(t, before, ws.SandboxState())
+			}
+
+			policy.Config.ReadWrite = append(policy.Config.ReadWrite, filepath.Join("..", filepath.Base(data)))
+			after, err := ws.ChangeSandbox(ctx, before.Generation, policy)
+			require.NoError(t, err)
+			require.NoError(t, ws.MCPWaitForInit(ctx))
+			require.True(t, after.Status.AllowsWriteDirectory(data))
+			require.NoError(t, ws.MarkProjectInitialized())
+			var path string
+			require.NoError(t, ws.App().Worker.Request(ctx, "tool.spill", map[string]any{
+				"generation": after.Generation, "session_id": "s1", "content": "output",
+			}, &path))
+			require.FileExists(t, path)
 		})
 	}
 }

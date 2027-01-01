@@ -40,6 +40,7 @@ type Client struct {
 
 	// File types this LSP server handles (e.g., .go, .rs, .py)
 	fileTypes []string
+	startPath string
 
 	// Configuration for this LSP client
 	config config.LSPConfig
@@ -333,6 +334,8 @@ func (c *Client) SetServerState(state ServerState) {
 func (c *Client) GetName() string {
 	return c.name
 }
+
+func (c *Client) StartPath() string { return c.startPath }
 
 // FileTypes returns the file types this LSP client handles
 func (c *Client) FileTypes() []string {

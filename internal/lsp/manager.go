@@ -114,6 +114,19 @@ func (s *Manager) TrackConfigured(ctx context.Context) {
 	wg.Wait()
 }
 
+// NOTE: Recheck eligibility without starting unrelated servers.
+func (s *Manager) Resume(paths map[string]string) {
+	var wg sync.WaitGroup
+	for name, path := range paths {
+		server, ok := s.manager.GetServer(name)
+		if !ok || !fsext.HasPrefix(path, s.cfg.WorkingDir()) {
+			continue
+		}
+		wg.Go(func() { s.startServer(name, path, server) })
+	}
+	wg.Wait()
+}
+
 // Start starts an LSP server that can handle the given file path.
 // If an appropriate LSP is already running, this is a no-op.
 func (s *Manager) Start(ctx context.Context, path string) {
@@ -187,7 +200,7 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 	}
 
 	if isUserConfigured {
-		if !handles(server, filepath, s.cfg.WorkingDir()) {
+		if !handles(name, server, filepath, s.cfg.WorkingDir()) {
 			return
 		}
 	} else if !s.canAutoStart(name, filepath, s.cfg.WorkingDir(), server) {
@@ -225,6 +238,7 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 			return
 		}
 	}
+	client.startPath = filepath
 	s.clients.Set(name, client)
 	defer func() {
 		s.callback(name, client)
@@ -275,7 +289,7 @@ func (s *Manager) canAutoStart(
 	// Filtering by file type is cheap and usually rejects a server before the
 	// root marker check. Do both before searching PATH, which can require a stat
 	// for every directory in PATH for every bundled server.
-	if !handles(server, filePath, workDir) {
+	if !handles(name, server, filePath, workDir) {
 		return false
 	}
 
@@ -382,8 +396,8 @@ func hasRootMarkers(dir string, markers []string) bool {
 	return false
 }
 
-func handles(server *powernapconfig.ServerConfig, filePath, workDir string) bool {
-	return handlesFiletype(server.Command, server.FileTypes, filePath) &&
+func handles(name string, server *powernapconfig.ServerConfig, filePath, workDir string) bool {
+	return handlesFiletype(name, server.FileTypes, filePath) &&
 		hasRootMarkers(workDir, server.RootMarkers)
 }
 

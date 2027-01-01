@@ -330,6 +330,64 @@ func TestExecutionProxyReadCapabilitiesAndSkills(t *testing.T) {
 	require.Equal(t, &params, full)
 }
 
+func TestExecutionBuiltinsStayWithTurn(t *testing.T) {
+	c := newGateTestCoordinator(t, true)
+	store, err := config.NewExecutionStore(c.cfg.ExecutionSettings())
+	require.NoError(t, err)
+	_, worker := connectExecution(t, c, store)
+	agent := c.cfg.Config().Agents[config.AgentCoder]
+	ctx := sessionCtx(t.Context())
+	read := func(palette []fantasy.AgentTool, parallel bool) {
+		t.Helper()
+		tool := executionTool(t, palette, toolnames.Read)
+		require.Equal(t, parallel, tool.Info().Parallel)
+		got := runExecutionTool(t, ctx, tool, `{"file_path":"angela://skills/jq/SKILL.md"}`)
+		require.False(t, got.IsError, got.Content)
+	}
+
+	before := executionPalette(t, c, agent)
+	read(before, true)
+	c.cfg.Config().Options.AutoLSP = new(true)
+	require.NoError(t, store.Install(c.cfg.ExecutionSettings()))
+	read(before, true)
+	after := executionPalette(t, c, agent)
+	read(after, false)
+	// NOTE: A cached tool cannot be the only copy of the turn's settings.
+	worker.ResetTools()
+	read(before, true)
+	read(after, false)
+}
+
+func TestExecutionLimitsStayWithTurn(t *testing.T) {
+	c := newGateTestCoordinator(t, true)
+	c.cfg.Config().Tools.Ls.MaxItems = new(1)
+	store, err := config.NewExecutionStore(c.cfg.ExecutionSettings())
+	require.NoError(t, err)
+	connectExecution(t, c, store)
+	dir := filepath.Join(c.cfg.WorkingDir(), "items")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	for _, name := range []string{"first", "second"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o600))
+	}
+	agent := c.cfg.Config().Agents[config.AgentCoder]
+	before := executionTool(t, executionPalette(t, c, agent), toolnames.LS)
+	// NOTE: LS has the same schema despite the change in its limits.
+	c.cfg.Config().Tools.Ls.MaxItems = new(100)
+	require.NoError(t, store.Install(c.cfg.ExecutionSettings()))
+	after := executionTool(t, executionPalette(t, c, agent), toolnames.LS)
+	check := func(tool fantasy.AgentTool, files int) {
+		t.Helper()
+		got := runExecutionTool(t, sessionCtx(t.Context()), tool, `{"path":"items"}`)
+		require.False(t, got.IsError, got.Content)
+		var meta tools.LSResponseMetadata
+		require.NoError(t, json.Unmarshal([]byte(got.Metadata), &meta))
+		require.Equal(t, files, meta.NumberOfFiles, got.Content)
+	}
+	check(before, 1)
+	check(after, 2)
+	check(before, 1)
+}
+
 func TestExecutionHooksStayWithTurn(t *testing.T) {
 	c := newGateTestCoordinator(t, true)
 	worker, err := config.NewExecutionStore(c.cfg.ExecutionSettings())
@@ -471,6 +529,7 @@ func TestExecutionProxyPermissionChangeDuringPlan(t *testing.T) {
 
 func TestExecutionProxyConcurrentCallScope(t *testing.T) {
 	c := newGateTestCoordinator(t, true)
+	t.Setenv("ANGELA_DEEPSEEK_API_KEY", "model-only-secret")
 	_, worker := connectExecution(t, c, c.cfg)
 	c.permissions.SetMode(permission.ModeManual)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -498,6 +557,9 @@ func TestExecutionProxyConcurrentCallScope(t *testing.T) {
 	var expired lastReadRequest
 	for id, live := range c.execution.live.Seq2() {
 		require.NotEqual(t, live.callID, id)
+		settings, err := worker.client.Call(ctx, "tool.builtins", []byte(id))
+		require.NoError(t, err)
+		require.False(t, strings.Contains(string(settings), "model-only-secret"))
 		expired = lastReadRequest{ID: id, SessionID: live.sessionID, Path: "new"}
 		for _, p := range []permission.WorkerPrompt{
 			{SessionID: "wrong", ToolCallID: live.callID, ToolName: toolnames.Write},
@@ -513,6 +575,8 @@ func TestExecutionProxyConcurrentCallScope(t *testing.T) {
 		require.True(t, (<-done).StopTurn)
 	}
 	require.Zero(t, c.execution.live.Len())
+	_, err := worker.client.Call(ctx, "tool.builtins", []byte(expired.ID))
+	require.ErrorContains(t, err, errInvalidCallback.Error())
 	require.ErrorContains(t, worker.client.Request(ctx, "tool.lastRead", expired, nil), errInvalidCallback.Error())
 	require.ErrorContains(t, worker.client.Request(ctx, "tool.run", nil, nil), "unknown tool callback")
 }

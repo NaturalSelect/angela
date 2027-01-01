@@ -118,6 +118,11 @@ func TestWorkerFilesystem(t *testing.T) {
 			}
 			require.NoError(t, err)
 			cmd.Env = append(os.Environ(), workerConfigEnv+"="+string(encoded), workerRoleEnv+"=worker")
+			if testing.CoverMode() != "" {
+				// NOTE: Re-executed tests create their own coverage temp directory.
+				// Keep it and runtime coverage writes inside the workspace grant.
+				cmd.Env = append(cmd.Env, "TMPDIR="+cwd, "GOCOVERDIR="+cwd)
+			}
 			var out bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &out
 			err = cmd.Start()

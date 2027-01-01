@@ -331,7 +331,7 @@ func TestCoderAgent(t *testing.T) {
 
 				res, err := agent.Run(t.Context(), SessionAgentCall{
 					Agent:           resolved,
-					Prompt:          "download the file from https://example-files.online-convert.com/document/txt/example.txt and save it as example.txt",
+					Prompt:          "use only the Download tool to save https://example-files.online-convert.com/document/txt/example.txt as example.txt",
 					SessionID:       session.ID,
 					MaxOutputTokens: 10000,
 				})
@@ -375,7 +375,7 @@ func TestCoderAgent(t *testing.T) {
 
 				res, err := agent.Run(t.Context(), SessionAgentCall{
 					Agent:           resolved,
-					Prompt:          "fetch the content from https://example-files.online-convert.com/website/html/example.html and tell me if it contains the word 'John Doe'",
+					Prompt:          "use only the Fetch tool to check whether https://example-files.online-convert.com/website/html/example.html contains 'John Doe'",
 					SessionID:       session.ID,
 					MaxOutputTokens: 10000,
 				})

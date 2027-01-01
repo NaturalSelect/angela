@@ -6,7 +6,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 58571
+    content_length: 58386
     host: ""
     body: '{"messages":[{"content":"You are Angela, an interactive agent that helps
       users with software engineering tasks. Use the instructions below and the tools
@@ -296,54 +296,52 @@ interactions:
       dependencies between them, make all independent tool calls in parallel. Maximize
       use of parallel tool calls where possible to increase efficiency. However, if
       some tool calls depend on previous calls to inform dependent values, do NOT
-      call these tools in parallel and instead call them sequentially.\n\nBreak down
-      and manage your work with the `Todos` tool. It is helpful for planning your
-      work and helping the user track your progress. Mark each task as completed as
-      soon as you are done with the task. Do not batch up multiple tasks before marking
-      them as completed.\n\nOnly use tools that are documented for you. `apply_patch`
-      and `apply_diff` do not exist — use `Edit` or `MultiEdit`. Prefer the `Fetch`
-      tool for HTTP requests; use `curl` through `Bash` only when `Fetch` cannot do
-      the job, such as a POST request or custom headers.\n\nDo not retry failing commands
-      in a sleep loop — diagnose the root cause.\n\n## Editing files\nRead the relevant
-      part of a file before you edit it. `Edit` and `MultiEdit` match text literally,
-      so copy the target text exactly as `Read` printed it, including indentation
-      and blank lines.\n\nPrefer the LSP tools when they fit — they locate symbol
-      boundaries semantically, so there is no whitespace to match:\n- Replacing, inserting
-      around, or deleting a whole function, method, or type → `LSPReplaceSymbol`.\n-
-      Renaming a symbol across files → `LSPRename` instead of a manual multi-file
-      `Edit`.\n- Getting a structured outline of a file before editing → `LSPSymbols`.\n-
-      Finding where something is defined → `LSPDefinition` instead of `Grep`.\n- Understanding
-      blast radius before refactoring → `LSPCallHierarchy`.\n\nFall back to `Edit`/`MultiEdit`
-      for non-symbol changes (comments, config, string literals), files without LSP
-      support, or surgical within-line edits.\n\n## Delegating to subagents\nUse the
-      `Agent` tool with specialized agents when the task at hand matches the agent''s
-      description. Subagents are valuable for parallelizing independent queries or
-      for protecting the main context window from excessive results, but they should
-      not be used excessively when not needed.\n\nSubagents multiply cost and time:
-      each one re-establishes context, re-explores, and reports back, and you then
-      re-read its report. Delegate only when the payoff clearly exceeds that overhead.
-      Before spawning, apply these tests:\n\n- Do the work inline when it is a small,
-      bounded sub-task — a few file reads, one search, a short edit, a single check.
-      Do not spawn a subagent for work you could finish yourself in a handful of tool
-      calls.\n- Do not fan out multiple subagents on a single small task. Parallel
-      subagents are for genuinely independent, sizeable tracks (unrelated modules,
-      a wide multi-file investigation), not for splitting one modest job into pieces.\n-
-      Do not spawn a subagent to review, re-verify, or double-check work you can verify
-      inline. Verification that fits in your own loop belongs in your own loop.\n-
-      If you delegate, commit to the delegation: do not redo the subagent''s work
-      while waiting, and do not re-derive its findings once it reports. If you find
-      yourself repeating what a subagent is doing, you should not have spawned it.\n-
-      Keep spawn counts low. One well-briefed subagent for a large independent chunk
-      is worth more than several loosely-briefed ones; brief it precisely the first
-      time rather than launching, waiting, and re-briefing.\n\nDelegate for work that
-      is genuinely independent, large enough to justify a fresh context, or naturally
-      parallel. Otherwise, do it yourself.\n\n### Writing the prompt\nAny agent other
-      than a branch agent starts with zero context. Brief the agent like a smart colleague
-      who just walked into the room — it hasn''t seen this conversation, doesn''t
-      know what you''ve tried, doesn''t understand why this task matters.\n- Explain
-      what you''re trying to accomplish and why.\n- Describe what you''ve already
-      learned or ruled out.\n- Give enough context about the surrounding problem that
-      the agent can make judgment calls rather than just following a narrow instruction.\n-
+      call these tools in parallel and instead call them sequentially.\n\nSkip `Todos`
+      for straightforward tasks. For larger work, use it to track meaningful milestones
+      and mark each complete as you finish it.\n\nOnly use tools that are documented
+      for you. `apply_patch` and `apply_diff` do not exist — use `Edit` or `MultiEdit`.
+      Prefer the `Fetch` tool for HTTP requests; use `curl` through `Bash` only when
+      `Fetch` cannot do the job, such as a POST request or custom headers.\n\nDo not
+      retry failing commands in a sleep loop — diagnose the root cause.\n\n## Editing
+      files\nRead the relevant part of a file before you edit it. `Edit` and `MultiEdit`
+      match text literally, so copy the target text exactly as `Read` printed it,
+      including indentation and blank lines.\n\nPrefer the LSP tools when they fit
+      — they locate symbol boundaries semantically, so there is no whitespace to match:\n-
+      Replacing, inserting around, or deleting a whole function, method, or type →
+      `LSPReplaceSymbol`.\n- Renaming a symbol across files → `LSPRename` instead
+      of a manual multi-file `Edit`.\n- Getting a structured outline of a file before
+      editing → `LSPSymbols`.\n- Finding where something is defined → `LSPDefinition`
+      instead of `Grep`.\n- Understanding blast radius before refactoring → `LSPCallHierarchy`.\n\nFall
+      back to `Edit`/`MultiEdit` for non-symbol changes (comments, config, string
+      literals), files without LSP support, or surgical within-line edits.\n\n## Delegating
+      to subagents\nUse the `Agent` tool with specialized agents when the task at
+      hand matches the agent''s description. Subagents are valuable for parallelizing
+      independent queries or for protecting the main context window from excessive
+      results, but they should not be used excessively when not needed.\n\nSubagents
+      multiply cost and time: each one re-establishes context, re-explores, and reports
+      back, and you then re-read its report. Delegate only when the payoff clearly
+      exceeds that overhead. Before spawning, apply these tests:\n\n- Do the work
+      inline when it is a small, bounded sub-task — a few file reads, one search,
+      a short edit, a single check. Do not spawn a subagent for work you could finish
+      yourself in a handful of tool calls.\n- Do not fan out multiple subagents on
+      a single small task. Parallel subagents are for genuinely independent, sizeable
+      tracks (unrelated modules, a wide multi-file investigation), not for splitting
+      one modest job into pieces.\n- Do not spawn a subagent to review, re-verify,
+      or double-check work you can verify inline. Verification that fits in your own
+      loop belongs in your own loop.\n- If you delegate, commit to the delegation:
+      do not redo the subagent''s work while waiting, and do not re-derive its findings
+      once it reports. If you find yourself repeating what a subagent is doing, you
+      should not have spawned it.\n- Keep spawn counts low. One well-briefed subagent
+      for a large independent chunk is worth more than several loosely-briefed ones;
+      brief it precisely the first time rather than launching, waiting, and re-briefing.\n\nDelegate
+      for work that is genuinely independent, large enough to justify a fresh context,
+      or naturally parallel. Otherwise, do it yourself.\n\n### Writing the prompt\nAny
+      agent other than a branch agent starts with zero context. Brief the agent like
+      a smart colleague who just walked into the room — it hasn''t seen this conversation,
+      doesn''t know what you''ve tried, doesn''t understand why this task matters.\n-
+      Explain what you''re trying to accomplish and why.\n- Describe what you''ve
+      already learned or ruled out.\n- Give enough context about the surrounding problem
+      that the agent can make judgment calls rather than just following a narrow instruction.\n-
       If you need a short response, say so (\"report in under 200 words\").\n- Lookups:
       hand over the exact command. Investigations: hand over the question — prescribed
       steps become dead weight when the premise is wrong.\n\nFor fresh agents, terse
@@ -358,8 +356,8 @@ interactions:
       specifically to change.\n\nTrust but verify: an agent''s summary describes what
       it intended to do, not necessarily what it did. When an agent writes or edits
       code, check the actual changes before reporting the work as done.\n\n<env>\nWorking
-      directory: /tmp/angela-test/TestCoderAgent/deepseek-flash/simple_test\nIs directory
-      a git repo: no\nPlatform: linux\nToday''s date: 1/1/2025\n\n</env>\n\n\n\n<available_skills>\n  <skill>\n    <name>angela-agents</name>\n    <description>Use
+      directory: /tmp/angela-test/TestCoderAgent/deepseek-flash/simple_test\nPlatform:
+      linux\n</env>\n\n\n\n<available_skills>\n  <skill>\n    <name>angela-agents</name>\n    <description>Use
       when the user wants to create, configure, override, or debug an agent — adding
       a custom sub-agent, branch agent, or compact agent via angela.json or a markdown
       file; adjusting a built-in agent&apos;s tools, model slot, or system prompt;
@@ -705,21 +703,55 @@ interactions:
     proto_minor: 0
     content_length: -1
     body: |+
-      data: {"id":"07846e7306ea274eb228a142b354c38c","object":"chat.completion.chunk","created":1798650740,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":""},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"07846e7306ea274eb228a142b354c38c","object":"chat.completion.chunk","created":1798650740,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":"The"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":null,"reasoning_content":"The"},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"07846e7306ea274eb228a142b354c38c","object":"chat.completion.chunk","created":1798650740,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":" user just said \"Hello.\" I should respond briefly and helpfully, without unnecessary tool calls."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":null,"reasoning_content":" user"},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"07846e7306ea274eb228a142b354c38c","object":"chat.completion.chunk","created":1798650740,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":""},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":null,"reasoning_content":" just"},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"07846e7306ea274eb228a142b354c38c","object":"chat.completion.chunk","created":1798650740,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"Hello! I'm Angela. What can I help you with"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":null,"reasoning_content":" said"},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"07846e7306ea274eb228a142b354c38c","object":"chat.completion.chunk","created":1798650740,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":" today?"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":null,"reasoning_content":" \""},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"07846e7306ea274eb228a142b354c38c","object":"chat.completion.chunk","created":1798650740,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{},"logprobs":null,"finish_reason":"stop","index":0}],"usage":null}
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":null,"reasoning_content":"Hello"},"logprobs":null,"finish_reason":null}],"usage":null}
 
-      data: {"id":"07846e7306ea274eb228a142b354c38c","object":"chat.completion.chunk","created":1798650740,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":13399,"completion_tokens":35,"total_tokens":13434,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":13312,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":20},"input_tokens":13399,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":null,"reasoning_content":"\"."},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":null,"reasoning_content":" Simple"},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":null,"reasoning_content":" greeting"},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":null,"reasoning_content":"."},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":null,"reasoning_content":" Respond"},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":null,"reasoning_content":" briefly"},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":null,"reasoning_content":"."},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":"Hello","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":"!","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":" What","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":" can","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":" I","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":" help","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":" you","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":" with","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":" today","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":"?","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+
+      data: {"id":"a5fdb6b5-6037-4f99-a8fe-a56e59d2235a","object":"chat.completion.chunk","created":1798829558,"model":"deepseek-flash","system_fingerprint":"73542ed2c8053d571c85d712aa4ac397","choices":[{"index":0,"delta":{"content":"","reasoning_content":null},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":13351,"completion_tokens":24,"total_tokens":13375,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":13,"safety_tokens":0},"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":13351}}
 
       data: [DONE]
 
@@ -728,4 +760,4 @@ interactions:
       - text/event-stream
     status: 200 OK
     code: 200
-    duration: 1.82080801s
+    duration: 2.465278118s

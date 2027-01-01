@@ -2,7 +2,9 @@ package completions
 
 import (
 	"cmp"
+	"context"
 	"iter"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -14,7 +16,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
-	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/ui/list"
 	"github.com/charmbracelet/x/ansi"
@@ -83,6 +84,7 @@ type Completions struct {
 	focusedStyle lipgloss.Style
 	matchStyle   lipgloss.Style
 
+	listFiles     func(context.Context, int, int) ([]string, error)
 	listResources func() iter.Seq2[string, []*mcp.Resource]
 
 	allItems []list.FilterableItem
@@ -119,12 +121,17 @@ var namePriorityRules = []namePriorityRule{
 }
 
 // New creates a new completions component.
-func New(normalStyle, focusedStyle, matchStyle lipgloss.Style, listResources func() iter.Seq2[string, []*mcp.Resource]) *Completions {
+func New(
+	normalStyle, focusedStyle, matchStyle lipgloss.Style,
+	listFiles func(context.Context, int, int) ([]string, error),
+	listResources func() iter.Seq2[string, []*mcp.Resource],
+) *Completions {
 	l := list.NewFilterableList()
 	l.SetGap(0)
 	l.SetReverse(true)
 
 	return &Completions{
+		listFiles:     listFiles,
 		listResources: listResources,
 		keyMap:        DefaultKeyMap(),
 		list:          l,
@@ -175,7 +182,7 @@ func (c *Completions) Open(depth, limit int) tea.Cmd {
 		msg := CompletionItemsLoadedMsg{Generation: generation}
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			msg.Files = loadFiles(depth, limit)
+			msg.Files = c.loadFiles(depth, limit)
 		})
 		wg.Go(func() {
 			msg.Resources = loadMCPResources(c.listResources())
@@ -578,8 +585,12 @@ func (c *Completions) Render() string {
 	return c.list.List.Render()
 }
 
-func loadFiles(depth, limit int) []FileCompletionValue {
-	files, _, _ := fsext.ListDirectory(".", nil, depth, limit)
+func (c *Completions) loadFiles(depth, limit int) []FileCompletionValue {
+	files, err := c.listFiles(context.Background(), depth, limit)
+	if err != nil {
+		slog.Debug("Failed to list completion files", "error", err)
+		return nil
+	}
 	slices.Sort(files)
 	result := make([]FileCompletionValue, 0, len(files))
 	for _, file := range files {

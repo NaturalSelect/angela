@@ -133,6 +133,33 @@ func newConfiguredStore(dataDir, baseURL string) *config.ConfigStore {
 	return store
 }
 
+func TestListCompletionFiles(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, "src"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "main.go"), nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "src", "test.go"), nil, 0o600))
+	store, err := config.NewExecutionStore(config.ExecutionSettings{Directory: root, Options: &config.Options{}})
+	require.NoError(t, err)
+
+	files, err := ListCompletionFiles(t.Context(), store, 0, 0)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"main.go", filepath.FromSlash("src/"), filepath.Join("src", "test.go")}, files)
+
+	w := worker{store: store}
+	body, err := w.Handle(t.Context(), "workspace.listCompletionFiles", []byte(`{"depth":1,"limit":10}`))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(body, &files))
+	require.ElementsMatch(t, []string{"main.go", filepath.FromSlash("src/")}, files)
+	body, err = w.Handle(t.Context(), "workspace.listCompletionFiles", []byte(`{"depth":0,"limit":1}`))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(body, &files))
+	require.Len(t, files, 1)
+}
+
 func TestNew_WorkerLossDuringBind(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

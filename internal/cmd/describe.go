@@ -1,18 +1,16 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/NaturalSelect/angela/internal/branchdiff"
+	"github.com/NaturalSelect/angela/internal/localgit"
 	"github.com/NaturalSelect/angela/internal/scratch"
 	"github.com/NaturalSelect/angela/internal/vscodemcp"
 	"github.com/charmbracelet/x/term"
@@ -160,30 +158,9 @@ func openDescriptionInVSCode(ctx context.Context, dataDir, description string, o
 // branchChanges gathers what a description of head against base in dir is
 // written from.
 func branchChanges(ctx context.Context, dir, base, head string) (string, error) {
-	changes, err := branchdiff.Changes(ctx, func(ctx context.Context, args ...string) (string, error) {
-		return runGit(ctx, dir, args...)
-	}, base, head)
+	changes, err := localgit.New(dir).BranchChanges(ctx, base, head)
 	if errors.Is(err, branchdiff.ErrNotRepository) {
 		return "", fmt.Errorf("%s is not inside a git repository", dir)
 	}
 	return changes, err
-}
-
-// runGit runs git in dir and returns its trimmed standard output. A failure
-// carries git's own message from standard error.
-func runGit(ctx context.Context, dir string, args ...string) (string, error) {
-	c := exec.CommandContext(ctx, "git", args...)
-	c.Dir = dir
-	var stderr bytes.Buffer
-	c.Stderr = &stderr
-
-	out, err := c.Output()
-	if err != nil {
-		detail := strings.TrimSpace(stderr.String())
-		if detail == "" {
-			detail = err.Error()
-		}
-		return "", errors.New("git " + args[0] + " failed: " + detail)
-	}
-	return strings.TrimSpace(string(out)), nil
 }

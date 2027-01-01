@@ -971,8 +971,13 @@ func TestHandleDialogMsg_ChangeSandbox(t *testing.T) {
 		state.Policy = want
 		state.Status.Active = want.Enabled
 		ws.EXPECT().ChangeSandbox(gomock.Any(), generation, want).Return(state, nil)
-		_, toast := m.Update(workMsg(t, cmd))
-		m.Update(workMsg(t, toast))
+		_, refresh := m.Update(workMsg(t, cmd))
+		ws.EXPECT().ListCustomCommands(gomock.Any()).Return([]commands.CustomCommand{{ID: op}}, nil)
+		ws.EXPECT().ListSkills(gomock.Any()).Return(nil, nil)
+		for _, msg := range runCmds(m, refresh) {
+			m.Update(msg)
+		}
+		require.Equal(t, []commands.CustomCommand{{ID: op}}, m.customCommands)
 		require.False(t, m.dialog.HasDialogs())
 		require.Nil(t, m.status.msgAnim)
 		require.Equal(t, want.Enabled, m.sandboxActive)

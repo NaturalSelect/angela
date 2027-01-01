@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -1675,10 +1676,17 @@ func TestUpdate_SandboxLossWinsOverLateSuccess(t *testing.T) {
 	pinTTLs(t)
 	m, ws := newMockBusyUI(t)
 	warmCaches(m, false)
+	stale := userCommandsLoadedMsg{Commands: []commands.CustomCommand{{ID: "stale"}}}
+	m.Update(stale)
+	m.openCompletions("#", 0)
+	m.completions.SetItems([]completions.FileCompletionValue{{Path: "stale.go"}}, nil)
 	ready := shim.State{Generation: 7, Phase: shim.Ready, Status: sandbox.Status{Active: true}}
 	lost := shim.State{Generation: 7, Phase: shim.Unavailable, Failure: "worker disconnected"}
 	ws.EXPECT().SandboxState().Return(lost)
 	m.Update(lost)
+	m.Update(stale)
+	require.Empty(t, m.customCommands)
+	require.False(t, m.completionsOpen)
 	m.Update(sandboxChangedMsg{state: ready})
 	require.False(t, m.sandboxActive)
 	ready.Generation++
@@ -1687,6 +1695,55 @@ func TestUpdate_SandboxLossWinsOverLateSuccess(t *testing.T) {
 	ws.EXPECT().SandboxState().Return(ready)
 	m.Update(lost)
 	require.True(t, m.sandboxActive)
+}
+
+func TestUpdate_SandboxReplacementRefreshesDiscoveryWhenReady(t *testing.T) {
+	pinTTLs(t)
+	limits := config.Completions{MaxDepth: ptrTo(3), MaxItems: ptrTo(17)}
+	m := newRealUIWithTUI(t, true, config.TUIOptions{Completions: limits}, nil)
+	ws := m.com.Workspace.(*MockWorkspace)
+	warmCaches(m, false)
+	ws.EXPECT().ListCustomCommands(gomock.Any()).Return([]commands.CustomCommand{{ID: "old"}}, nil)
+	ws.EXPECT().ListSkills(gomock.Any()).Return([]skills.CatalogEntry{{Name: "old"}}, nil)
+	ws.EXPECT().ListCompletionFiles(gomock.Any(), 3, 17).Return([]string{"old.go"}, nil)
+	ws.EXPECT().MCPListResources().Return(maps.All(map[string][]*mcp.Resource(nil))).Times(2)
+	oldCommands := m.loadCustomCommands()()
+	m.Update(oldCommands)
+	m.openCompletions("#", 0)
+	oldFiles := m.loadFileCompletions()()
+	m.Update(oldFiles)
+	m.completionsQuery = "go"
+	m.completions.Filter(m.completionsQuery)
+	require.True(t, m.completions.HasItems())
+
+	d := dialog.NewSandbox(m.com)
+	m.dialog.OpenDialog(d)
+	change := m.changeSandbox(d, dialog.ActionChangeSandbox{ExpectedGeneration: 4})
+	_, early := m.Update(pubsub.Event[skills.Event]{})
+	require.Nil(t, early, "skill discovery can precede worker admission")
+	ready := shim.State{Generation: 5, Phase: shim.Ready, Status: sandbox.Status{Active: true}}
+	ws.EXPECT().ChangeSandbox(gomock.Any(), uint64(4), sandbox.Policy{}).Return(ready, nil)
+	_, refresh := m.Update(workMsg(t, change))
+	require.Empty(t, m.customCommands)
+	require.Empty(t, m.skillEntries)
+	require.False(t, m.completions.HasItems())
+	m.Update(oldFiles)
+	require.False(t, m.completions.HasItems())
+
+	fresh := []commands.CustomCommand{{ID: "new"}}
+	ws.EXPECT().ListCustomCommands(gomock.Any()).Return(fresh, nil)
+	ws.EXPECT().ListSkills(gomock.Any()).Return(nil, nil)
+	ws.EXPECT().ListCompletionFiles(gomock.Any(), 3, 17).Return([]string{"new.go", "other.txt"}, nil)
+	for _, msg := range runCmds(m, refresh) {
+		m.Update(msg)
+	}
+	m.Update(oldCommands)
+	require.Equal(t, fresh, m.customCommands)
+	require.Empty(t, m.skillEntries)
+	require.Equal(t, "go", m.completions.Query())
+	options := m.completions.RemotePanel().Options
+	require.Len(t, options, 1)
+	require.Equal(t, "new.go", options[0].Label)
 }
 
 func TestUpdate_SandboxLossDuringSwitch(t *testing.T) {
@@ -1719,7 +1776,9 @@ func TestUpdate_SandboxLossDuringSwitch(t *testing.T) {
 
 func TestUpdate_SandboxChangePreservesPermissionMode(t *testing.T) {
 	pinTTLs(t)
-	m, _ := newMockBusyUI(t)
+	m, ws := newMockBusyUI(t)
+	ws.EXPECT().ListCustomCommands(gomock.Any()).Return(nil, nil).AnyTimes()
+	ws.EXPECT().ListSkills(gomock.Any()).Return(nil, nil).AnyTimes()
 	warmCaches(m, false)
 	for _, mode := range []permission.PermissionMode{permission.ModeManual, permission.ModeAutoAcceptEdits, permission.ModeYolo} {
 		m.permissionModeCache.set(mode)
@@ -1730,7 +1789,9 @@ func TestUpdate_SandboxChangePreservesPermissionMode(t *testing.T) {
 			require.Equal(t, enabled, m.sandboxActive)
 			require.Equal(t, cache, m.permissionModeCache)
 			require.Equal(t, gen, m.busyFetchGen)
-			require.NotContains(t, infoText(t, workMsg(t, cmd)), "yolo")
+			infos := infoMsgsIn(runCmds(m, cmd))
+			require.Len(t, infos, 1)
+			require.NotContains(t, infos[0].Msg, "yolo")
 		}
 	}
 }
@@ -1897,6 +1958,8 @@ func TestLoadCustomCommands_ReturnsSkillDerivedCommands(t *testing.T) {
 	ws := NewMockWorkspace(ctrl)
 	ws.EXPECT().Config().Return(&config.Config{Options: &config.Options{}}).AnyTimes()
 	ws.EXPECT().WorkingDir().Return("").AnyTimes()
+	custom := commands.CustomCommand{ID: "project:review", Content: "Review this"}
+	ws.EXPECT().ListCustomCommands(gomock.Any()).Return([]commands.CustomCommand{custom}, nil)
 	entries := []skills.CatalogEntry{{Name: "jq", UserInvocable: true, Label: "user:jq"}}
 	ws.EXPECT().ListSkills(gomock.Any()).Return(entries, nil)
 	m := newBusyUIWithWorkspace(ws)
@@ -1907,11 +1970,23 @@ func TestLoadCustomCommands_ReturnsSkillDerivedCommands(t *testing.T) {
 	require.True(t, ok, "loadCustomCommands must report userCommandsLoadedMsg")
 	require.Equal(t, entries, loaded.Skills)
 
-	found := false
-	for _, c := range loaded.Commands {
-		if c.ID == "user:jq" {
-			found = true
-		}
-	}
-	require.True(t, found, "skill-derived commands must be appended to the loaded set")
+	require.Len(t, loaded.Commands, 2)
+	require.Equal(t, custom, loaded.Commands[0])
+	require.Equal(t, "user:jq", loaded.Commands[1].ID)
+}
+
+func TestUpdate_CommandReloadFailureKeepsSkillsOnly(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newMockBusyUI(t)
+	warmCaches(m, false)
+	m.customCommands = []commands.CustomCommand{{ID: "stale"}}
+	ws.EXPECT().ListCustomCommands(gomock.Any()).Return([]commands.CustomCommand{{ID: "partial"}}, shim.ErrUnavailable)
+	entries := []skills.CatalogEntry{{Name: "jq", UserInvocable: true, Label: "user:jq"}}
+	ws.EXPECT().ListSkills(gomock.Any()).Return(entries, nil)
+
+	_, reload := m.Update(pubsub.Event[skills.Event]{})
+	m.Update(workMsg(t, reload))
+	require.Equal(t, entries, m.skillEntries)
+	require.Len(t, m.customCommands, 1)
+	require.Equal(t, "user:jq", m.customCommands[0].ID)
 }

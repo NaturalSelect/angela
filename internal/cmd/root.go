@@ -32,6 +32,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/event"
+	"github.com/NaturalSelect/angela/internal/localgit"
 	angelalog "github.com/NaturalSelect/angela/internal/log"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/projects"
@@ -535,6 +536,10 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 			}
 		}()
 	}
+	var repository localgit.Repository
+	if o.TUI {
+		repository = localgit.New(o.Cwd)
+	}
 	if o.Dotenv != "" {
 		if err := config.LoadWorkspaceEnv(ctx, worker, o.Dotenv); err != nil {
 			return nil, nil, err
@@ -673,6 +678,7 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 	}
 
 	ws = workspace.NewAppWorkspace(appInstance, store, warnings...)
+	ws.Repository = repository
 	cleanup = func() { appInstance.Shutdown() }
 	return ws, cleanup, nil
 }

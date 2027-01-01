@@ -3,13 +3,16 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/NaturalSelect/angela/internal/branchdiff"
 	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/scratch"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
@@ -26,21 +29,8 @@ const describeTestChanges = "Commits (oldest first, at most 100):\n- feat: add x
 	"Diffstat:\nx.txt | 1 +\n\n" +
 	"Diff:\ndiff --git a/x.txt b/x.txt\n+x"
 
-// expectGit stubs one workspace shell command to answer with output.
-func expectGit(ws *MockWorkspace, command, output string, exitCode int) {
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", command, 0, nil, false).
-		Return(workspace.ShellCommandResponse{Output: output, ExitCode: exitCode}, nil)
-}
-
-// expectBranchChanges stubs every git command the comparison of head against
-// base runs, for a repository where they differ by one commit.
 func expectBranchChanges(ws *MockWorkspace, base, head string) {
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true\n", 0)
-	expectGit(ws, "git rev-parse --verify --quiet '"+base+"^{commit}'", "1111111\n", 0)
-	expectGit(ws, "git rev-parse --verify --quiet '"+head+"^{commit}'", "2222222\n", 0)
-	expectGit(ws, "git diff --no-color "+base+"..."+head+" --", "diff --git a/x.txt b/x.txt\n+x\n", 0)
-	expectGit(ws, "git diff --no-color --stat "+base+"..."+head+" --", " x.txt | 1 +\n", 0)
-	expectGit(ws, "git log --no-color --no-merges --reverse '--max-count=100' '--format=- %s' "+base+".."+head+" --", "- feat: add x\n", 0)
+	ws.EXPECT().BranchChanges(gomock.Any(), base, head).Return(describeTestChanges, nil)
 }
 
 // TestHandleDialogMsg_ActionDescribe_EmptyBaseOpensArguments verifies that
@@ -91,10 +81,6 @@ func TestArgumentsDialog_DescribeLeavesHeadEmpty(t *testing.T) {
 	require.Equal(t, dialog.ActionDescribe{Base: "main"}, a.HandleMsg(keyMsg("enter")))
 }
 
-// TestHandleDialogMsg_ActionDescribe_OutsideVSCodeOpensViewer drives the
-// whole happy path outside VS Code: the comparison is read through the
-// workspace shell, the agent is handed it unchanged, and the text lands in a
-// Viewer dialog with no file written and no opener called.
 func TestHandleDialogMsg_ActionDescribe_OutsideVSCodeOpensViewer(t *testing.T) {
 	t.Parallel()
 
@@ -219,16 +205,12 @@ func TestHandleDialogMsg_ActionDescribe_OpenerFailureFallsBackToViewer(t *testin
 	require.True(t, warned, "the user must be told why VS Code was skipped")
 }
 
-// TestHandleDialogMsg_ActionDescribe_QuotesUserTypedRefs verifies a branch
-// name cannot add a command or an option to the git invocation: the typed
-// text reaches the shell as one quoted word, and an unknown ref stops before
-// anything is diffed or sent to the model.
-func TestHandleDialogMsg_ActionDescribe_QuotesUserTypedRefs(t *testing.T) {
+func TestHandleDialogMsg_ActionDescribe_LiteralRefs(t *testing.T) {
 	t.Parallel()
 
 	ws := NewMockWorkspace(gomock.NewController(t))
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true\n", 0)
-	expectGit(ws, "git rev-parse --verify --quiet '$(touch pwned)^{commit}'", "", 1)
+	ws.EXPECT().BranchChanges(gomock.Any(), "$(touch pwned)", "feature").
+		Return("", errors.New(`unknown branch or commit "$(touch pwned)"`))
 
 	m := newHandleDialogUI(t, ws)
 
@@ -239,22 +221,14 @@ func TestHandleDialogMsg_ActionDescribe_QuotesUserTypedRefs(t *testing.T) {
 	require.Contains(t, info.Msg, `unknown branch or commit "$(touch pwned)"`)
 }
 
-// TestHandleDialogMsg_ActionDescribe_RejectsOptionLookingRef verifies a ref
-// that git would read as an option never reaches git at all beyond the
-// repository check.
-func TestHandleDialogMsg_ActionDescribe_RejectsOptionLookingRef(t *testing.T) {
+func TestRemoteInputCannotSubmitLocalDescribe(t *testing.T) {
 	t.Parallel()
 
-	ws := NewMockWorkspace(gomock.NewController(t))
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true\n", 0)
-
-	m := newHandleDialogUI(t, ws)
-
-	cmd := m.handleDialogMsg(dialog.ActionDescribe{Base: "--output=/tmp/pwned", Head: "feature"})
-	info, ok := workMsg(t, cmd).(util.InfoMsg)
-	require.True(t, ok)
-	require.Equal(t, util.InfoTypeError, info.Type)
-	require.Contains(t, info.Msg, "invalid revision")
+	m := newHandleDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
+	require.Nil(t, m.handleDialogMsg(dialog.ActionDescribe{}))
+	m.control.applying = &remote.Controls{}
+	require.Nil(t, m.handleDescribe(dialog.ActionDescribe{Base: "main"}))
+	require.True(t, m.dialog.ContainsDialog(dialog.ArgumentsID))
 }
 
 // TestHandleDialogMsg_ActionDescribe_OutsideRepositoryWarns verifies a
@@ -264,7 +238,7 @@ func TestHandleDialogMsg_ActionDescribe_OutsideRepositoryWarns(t *testing.T) {
 	t.Parallel()
 
 	ws := NewMockWorkspace(gomock.NewController(t))
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "fatal: not a git repository\n", 128)
+	ws.EXPECT().BranchChanges(gomock.Any(), "main", "HEAD").Return("", branchdiff.ErrNotRepository)
 
 	m := newHandleDialogUI(t, ws)
 
@@ -281,10 +255,8 @@ func TestHandleDialogMsg_ActionDescribe_NoChangesWarns(t *testing.T) {
 	t.Parallel()
 
 	ws := NewMockWorkspace(gomock.NewController(t))
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true\n", 0)
-	expectGit(ws, "git rev-parse --verify --quiet 'main^{commit}'", "1111111\n", 0)
-	expectGit(ws, "git rev-parse --verify --quiet 'feature^{commit}'", "1111111\n", 0)
-	expectGit(ws, "git diff --no-color main...feature --", "", 0)
+	ws.EXPECT().BranchChanges(gomock.Any(), "main", "feature").
+		Return("", fmt.Errorf("%w between main and feature", branchdiff.ErrNoChanges))
 
 	m := newHandleDialogUI(t, ws)
 

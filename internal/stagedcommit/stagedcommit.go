@@ -37,8 +37,8 @@ func ReadDiff(ctx context.Context, git Git) (string, error) {
 	return diff, nil
 }
 
-// BuildCommitArgs signs off the commit and skips repository hooks so the
-// staged changes are committed as they stand. The message is one argument.
+// NOTE: The message is always a single argument. Git's sign-off trailer
+// is independent of the user's commit signing settings.
 func BuildCommitArgs(message string) []string {
 	return []string{"commit", "-s", "--no-verify", "-m", message}
 }

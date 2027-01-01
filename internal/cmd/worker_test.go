@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +41,7 @@ func TestInteractiveWorker(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "outside")
 	require.NoError(t, os.WriteFile(outside, []byte("fixture-only"), 0o600))
 	require.NoError(t, os.Symlink(outside, filepath.Join(project, "AGENTS.md")))
+	require.NoError(t, os.Symlink(filepath.Dir(outside), filepath.Join(project, "linked")))
 	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
 	cmd.Use = rootCommandName
 	cmd.SetContext(t.Context())
@@ -78,6 +81,10 @@ func TestInteractiveWorker(t *testing.T) {
 			found = found || cmd.Content == "fixture-only"
 		}
 		require.Equal(t, want, found)
+		paths, err := ws.ListCompletionFiles(ctx, 4, 100)
+		require.NoError(t, err)
+		require.Contains(t, paths, "AGENTS.md")
+		require.Equal(t, want, slices.Contains(paths, filepath.Join("linked", "outside")))
 		out, err := ws.AgentRunShellCommand(ctx, "", "read -r line < AGENTS.md; echo \"$line\"", 80, nil, false)
 		require.NoError(t, err)
 		if want {
@@ -101,6 +108,65 @@ func TestInteractiveWorker(t *testing.T) {
 	check(true)
 	_, err = ws.ChangeSandbox(ctx, state.Generation-1, limited)
 	require.ErrorContains(t, err, "review")
+}
+
+func TestLocalGitWithConfinedWorker(t *testing.T) {
+	if runtime.GOOS != "linux" || sandbox.CurrentStatus(true).LandlockABI == 0 {
+		t.Skip("requires Landlock")
+	}
+	for _, name := range []string{"gpg", "gpgconf"} {
+		if _, err := exec.LookPath(name); err != nil {
+			t.Skipf("%s is not installed", name)
+		}
+	}
+	isolateSessionEnv(t)
+	ctx := t.Context()
+	home := t.TempDir()
+	t.Setenv("GNUPGHOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	project := newBranchRepo(t)
+	stageFileForTest(t, project, "signed.txt", "signed\n")
+	t.Cleanup(func() {
+		_ = exec.CommandContext(context.Background(), "gpgconf", "--homedir", home, "--kill", "gpg-agent").Run()
+	})
+	key := exec.CommandContext(ctx, "gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "",
+		"--quick-generate-key", "Test User <test@example.com>", "ed25519", "sign", "1d")
+	out, err := key.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "commit.gpgSign")
+	t.Setenv("GIT_CONFIG_VALUE_0", "true")
+
+	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd.Use = rootCommandName
+	cmd.SetContext(ctx)
+	require.NoError(t, cmd.Flags().Set("cwd", project))
+	ws, cleanup, err := setupLocalWorkspace(cmd)
+	require.NoError(t, err)
+	defer cleanup()
+	require.NoError(t, ws.MCPWaitForInit(ctx))
+	limited := sandbox.Policy{Enabled: true, Config: sandbox.Config{
+		ReadWrite:    []string{project, ws.Config().Options.DataDirectory, config.GlobalWorkspaceDir()},
+		AllowNetwork: true,
+	}}
+	state, err := ws.ChangeSandbox(ctx, ws.SandboxState().Generation, limited)
+	require.NoError(t, err)
+	require.True(t, state.Status.Active)
+	blocked, err := ws.AgentRunShellCommand(ctx, "", `echo test > "$GNUPGHOME/worker-lock"`, 80, nil, false)
+	require.NoError(t, err)
+	require.NotZero(t, blocked.ExitCode)
+	require.NoFileExists(t, filepath.Join(home, "worker-lock"))
+
+	diff, err := ws.StagedDiff(ctx)
+	require.NoError(t, err)
+	require.Contains(t, diff, "+signed")
+	require.NoError(t, ws.CommitStaged(ctx, "feat: sign staged changes"))
+	runGitForTest(t, project, "verify-commit", "HEAD")
+	changes, err := ws.BranchChanges(ctx, "base", "HEAD")
+	require.NoError(t, err)
+	require.Contains(t, changes, "feat: sign staged changes")
+	require.Equal(t, state, ws.SandboxState())
 }
 
 func TestWorkerShellOutput(t *testing.T) {
@@ -282,6 +348,10 @@ func TestInteractiveWorkerRejectsUnconfirmedReload(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrPermission)
 	require.Equal(t, shim.Unavailable, ws.SandboxState().Phase)
 	_, err = ws.ProjectNeedsInitialization()
+	require.ErrorIs(t, err, shim.ErrUnavailable)
+	_, err = ws.ListCustomCommands(t.Context())
+	require.ErrorIs(t, err, shim.ErrUnavailable)
+	_, err = ws.ListCompletionFiles(t.Context(), 1, 10)
 	require.ErrorIs(t, err, shim.ErrUnavailable)
 }
 

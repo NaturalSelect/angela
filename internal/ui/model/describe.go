@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/NaturalSelect/angela/internal/branchdiff"
 	"github.com/NaturalSelect/angela/internal/commands"
@@ -33,6 +31,9 @@ type describeReadyMsg struct {
 
 // handleDescribe handles dialog.ActionDescribe.
 func (m *UI) handleDescribe(msg dialog.ActionDescribe) tea.Cmd {
+	if m.control.applying != nil {
+		return nil
+	}
 	if msg.Base == "" {
 		m.dialog.CloseDialog(dialog.CommandsID)
 		m.dialog.OpenDialog(dialog.NewArguments(
@@ -60,10 +61,6 @@ func (m *UI) handleDescribe(msg dialog.ActionDescribe) tea.Cmd {
 // describe them, and delivers the text: to the editor when the TUI runs in
 // VS Code's terminal, else, or when the editor fails, back to Update as a
 // describeReadyMsg.
-//
-// NOTE: The git commands are fixed here and run with an empty session ID, so
-// none of them is persisted into the chat history. Only the description text
-// comes from the model.
 func (m *UI) describeBranchCmd(sessionID, base, head string) tea.Cmd {
 	inVSCode := m.inVSCode()
 	open := m.openInVSCode
@@ -79,7 +76,7 @@ func (m *UI) describeBranchCmd(sessionID, base, head string) tea.Cmd {
 	return func() tea.Msg {
 		ctx := context.Background()
 
-		changes, err := branchdiff.Changes(ctx, m.workspaceGit, base, head)
+		changes, err := m.com.Workspace.BranchChanges(ctx, base, head)
 		switch {
 		case errors.Is(err, branchdiff.ErrNotRepository):
 			return util.ReportWarn("The workspace is not inside a git repository")()
@@ -138,29 +135,4 @@ func (m *UI) openDescriptionViewer(msg describeReadyMsg) {
 		Content:   msg.description,
 		Markdown:  true,
 	}))
-}
-
-// workspaceGit runs git in the workspace's directory through its shell and
-// returns the trimmed output. Every argument is quoted as one inert shell
-// word, so a branch name typed by the user cannot add commands or options.
-func (m *UI) workspaceGit(ctx context.Context, args ...string) (string, error) {
-	words := make([]string, 0, len(args)+1)
-	words = append(words, "git")
-	for _, arg := range args {
-		quoted, err := syntax.Quote(arg, syntax.LangBash)
-		if err != nil {
-			return "", fmt.Errorf("cannot quote %q for shell: %w", arg, err)
-		}
-		words = append(words, quoted)
-	}
-
-	resp, err := m.com.Workspace.AgentRunShellCommand(ctx, "", strings.Join(words, " "), 0, nil, false)
-	if err != nil {
-		return "", err
-	}
-	output := strings.TrimSpace(resp.Output)
-	if resp.ExitCode != 0 {
-		return "", fmt.Errorf("git %s failed: %s", args[0], output)
-	}
-	return output, nil
 }

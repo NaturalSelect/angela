@@ -67,6 +67,12 @@ keeps the UI, model requests, approvals and session database. The worker runs
 file tools, shell commands, hooks, MCP and LSP. Changing policy replaces the
 worker and restarts its managed services, not the conversation.
 
+Local `/commit` and `/describe` use host Git with the launch environment.
+Use these actions only in repositories you trust. Signing does not require
+making `~/.gnupg` writable by the worker. Remote `/commit`, `!` commands,
+agent Git calls, custom command discovery and workspace file suggestions
+stay on the worker. `/describe` is not available remotely.
+
 1. Finish active turns, approvals, branches, queued prompts, background agents
    and jobs, MCP authorization and config reloads first.
 2. Open `/sandbox` locally. When off, the form includes startup defaults, the

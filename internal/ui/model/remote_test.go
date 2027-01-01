@@ -175,6 +175,7 @@ func TestRemoteProgram(t *testing.T) {
 	m, ws := remoteUI(t)
 	ws.EXPECT().StartupWarnings().Return(nil)
 	ws.EXPECT().ListAllUserMessages(gomock.Any()).Return(nil, nil).AnyTimes()
+	ws.EXPECT().ListCustomCommands(gomock.Any()).Return(nil, nil).AnyTimes()
 	ws.EXPECT().ListSkills(gomock.Any()).Return(nil, nil).AnyTimes()
 	ws.EXPECT().LSPGetStates().Return(nil).AnyTimes()
 	ws.EXPECT().AgentIsReady().Return(false).AnyTimes()

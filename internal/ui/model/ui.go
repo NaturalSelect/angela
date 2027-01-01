@@ -142,8 +142,9 @@ type (
 	// userCommandsLoadedMsg is sent when user commands are loaded.
 
 	userCommandsLoadedMsg struct {
-		Commands []commands.CustomCommand
-		Skills   []skills.CatalogEntry
+		generation uint64
+		Commands   []commands.CustomCommand
+		Skills     []skills.CatalogEntry
 	}
 	// mcpPromptsLoadedMsg is sent when mcp prompts are loaded.
 	mcpPromptsLoadedMsg struct {
@@ -331,8 +332,9 @@ type UI struct {
 	notifyBackend       notification.Backend
 	notifyWindowFocused bool
 	// custom commands & mcp commands
-	customCommands []commands.CustomCommand
-	mcpPrompts     []commands.MCPPrompt
+	customCommands    []commands.CustomCommand
+	customCommandsGen uint64
+	mcpPrompts        []commands.MCPPrompt
 	// skillEntries is the full skill catalog (regardless of
 	// UserInvocable), used to populate the "&" mention popup.
 	skillEntries []skills.CatalogEntry
@@ -395,6 +397,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		com.Styles.Completions.Normal,
 		com.Styles.Completions.Focused,
 		com.Styles.Completions.Match,
+		com.Workspace.ListCompletionFiles,
 		com.Workspace.MCPListResources,
 	)
 
@@ -693,19 +696,38 @@ func (m *UI) setState(state uiState, focus uiFocusState) {
 
 // loadCustomCommands loads the custom commands asynchronously.
 func (m *UI) loadCustomCommands() tea.Cmd {
+	m.customCommandsGen++
+	generation := m.customCommandsGen
+	ws := m.com.Workspace
 	return func() tea.Msg {
-		customCommands, err := commands.LoadCustomCommands(m.com.Config())
+		customCommands, err := ws.ListCustomCommands(context.Background())
 		if err != nil {
 			slog.Error("Failed to load custom commands", "error", err)
+			customCommands = nil
 		}
 		// Append user-invocable skills as commands.
-		skillEntries, err := m.com.Workspace.ListSkills(context.Background())
+		skillEntries, err := ws.ListSkills(context.Background())
 		if err != nil {
 			slog.Error("Failed to load skill commands", "error", err)
 		}
 		customCommands = append(customCommands, commands.FromSkillCatalog(skillEntries)...)
-		return userCommandsLoadedMsg{Commands: customCommands, Skills: skillEntries}
+		return userCommandsLoadedMsg{generation: generation, Commands: customCommands, Skills: skillEntries}
 	}
+}
+
+func (m *UI) setUserCommands(custom []commands.CustomCommand, entries []skills.CatalogEntry) {
+	m.customCommands = custom
+	m.skillEntries = entries
+	if d, ok := m.dialog.Dialog(dialog.CommandsID).(*dialog.Commands); ok {
+		d.SetCustomCommands(custom)
+	}
+}
+
+func (m *UI) loadFileCompletions() tea.Cmd {
+	depth, limit := m.com.Config().Options.TUI.Completions.Limits()
+	cmd := m.completions.Open(depth, limit)
+	m.completions.Filter(m.completionsQuery)
+	return cmd
 }
 
 // loadMCPrompts loads the MCP prompts asynchronously.
@@ -815,6 +837,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			if m.dialog.Dialog(dialog.SandboxID) == msg.target {
 				m.dialog.CloseDialog(dialog.SandboxID)
+			}
+			m.setUserCommands(nil, nil)
+			cmds = append(cmds, m.loadCustomCommands())
+			if m.completionsOpen && m.completionsTrigger == "#" {
+				cmds = append(cmds, m.loadFileCompletions())
 			}
 			text := "Worker sandbox disabled"
 			if msg.state.Policy.Enabled {
@@ -1036,16 +1063,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case userCommandsLoadedMsg:
-		m.customCommands = msg.Commands
-		m.skillEntries = msg.Skills
-		dia := m.dialog.Dialog(dialog.CommandsID)
-		if dia == nil {
-			break
-		}
-
-		commands, ok := dia.(*dialog.Commands)
-		if ok {
-			commands.SetCustomCommands(m.customCommands)
+		if msg.generation == m.customCommandsGen {
+			m.setUserCommands(msg.Commands, msg.Skills)
 		}
 
 	case mcpStateChangedMsg:
@@ -1119,10 +1138,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.vscode = msg.Payload
 	case pubsub.Event[skills.Event]:
 		m.skillStates = msg.Payload.States
-		// NOTE: New reads the states itself and Init loads the commands, so
-		// a reload is the only way here, and the command and skill lists are
-		// stale after it.
-		cmds = append(cmds, m.loadCustomCommands())
+		// NOTE: Replacement workers publish skills before accepting requests.
+		if m.sandboxChange == nil && !m.sandboxUnavailable {
+			cmds = append(cmds, m.loadCustomCommands())
+		}
 	case pubsub.Event[mcp.Event]:
 		if cmd, handled := m.handleMCPEvent(msg); handled {
 			return m, cmd
@@ -2122,8 +2141,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 						}
 					case "#":
 						m.openCompletions("#", curIdx)
-						depth, limit := m.com.Config().Options.TUI.Completions.Limits()
-						cmds = append(cmds, m.completions.Open(depth, limit))
+						cmds = append(cmds, m.loadFileCompletions())
 						justOpened = true
 					case "&":
 						// Same empty-popup guard as "@": nothing to
@@ -2520,6 +2538,13 @@ func (m *UI) updateSandboxIndicator(state shim.State) bool {
 	}
 	m.sandboxGeneration = state.Generation
 	m.sandboxUnavailable = state.Phase == shim.Unavailable
+	if m.sandboxUnavailable {
+		m.customCommandsGen++
+		m.setUserCommands(nil, nil)
+		if m.completionsOpen && m.completionsTrigger == "#" {
+			m.closeCompletions()
+		}
+	}
 	active := state.Status.Active && state.Phase == shim.Ready
 	if m.sandboxActive != active {
 		m.sandboxActive = active

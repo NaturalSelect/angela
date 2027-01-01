@@ -1,19 +1,15 @@
 package cmd
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"io"
-	"os/exec"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
 
+	"github.com/NaturalSelect/angela/internal/localgit"
 	"github.com/NaturalSelect/angela/internal/stagedcommit"
 )
-
-var errNothingStaged = errors.New("nothing staged to commit")
 
 func init() {
 	commitCmd.Flags().Int("max-diff-runes", 0, "Maximum characters (runes) of the staged diff sent to the model; overrides options.commit_diff_runes (default 48000)")
@@ -60,7 +56,11 @@ angela commit --max-diff-runes 100000`,
 			return fmt.Errorf("failed to resolve working directory: %w", err)
 		}
 
-		diff, err := stagedDiff(ctx, repoDir)
+		repo := localgit.New(repoDir)
+		diff, err := repo.StagedDiff(ctx)
+		if errors.Is(err, stagedcommit.ErrNotRepository) {
+			return fmt.Errorf("%s is not inside a git repository", repoDir)
+		}
 		if err != nil {
 			return err
 		}
@@ -80,35 +80,6 @@ angela commit --max-diff-runes 100000`,
 			return fmt.Errorf("failed to generate commit message: %w", err)
 		}
 
-		return commitStaged(ctx, repoDir, message, cmd.OutOrStdout(), cmd.ErrOrStderr())
+		return repo.CommitStagedTo(ctx, message, cmd.OutOrStdout(), cmd.ErrOrStderr())
 	},
-}
-
-// stagedDiff returns the output of `git diff --cached` run in dir, or
-// errNothingStaged when it is blank.
-func stagedDiff(ctx context.Context, dir string) (string, error) {
-	diff, err := stagedcommit.ReadDiff(ctx, func(ctx context.Context, args ...string) (string, error) {
-		return runGit(ctx, dir, args...)
-	})
-	switch {
-	case errors.Is(err, stagedcommit.ErrNotRepository):
-		return "", fmt.Errorf("%s is not inside a git repository", dir)
-	case errors.Is(err, stagedcommit.ErrNothingStaged):
-		return "", errNothingStaged
-	default:
-		return diff, err
-	}
-}
-
-// commitStaged commits what is staged in dir with message, streaming git's
-// own output to stdout and stderr.
-func commitStaged(ctx context.Context, dir, message string, stdout, stderr io.Writer) error {
-	commit := exec.CommandContext(ctx, "git", stagedcommit.BuildCommitArgs(message)...)
-	commit.Dir = dir
-	commit.Stdout = stdout
-	commit.Stderr = stderr
-	if err := commit.Run(); err != nil {
-		return fmt.Errorf("git commit failed: %w", err)
-	}
-	return nil
 }

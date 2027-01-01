@@ -21,6 +21,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/env"
 	"github.com/NaturalSelect/angela/internal/history"
 	"github.com/NaturalSelect/angela/internal/images"
+	"github.com/NaturalSelect/angela/internal/localgit"
 	"github.com/NaturalSelect/angela/internal/lsp"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
@@ -37,6 +38,8 @@ import (
 // AppWorkspace implements the Workspace interface by delegating
 // directly to an in-process [app.App] instance.
 type AppWorkspace struct {
+	localgit.Repository
+
 	app             *app.App
 	store           *config.ConfigStore
 	inDocker        bool
@@ -1005,6 +1008,10 @@ func (w *AppWorkspace) ListCustomCommands(ctx context.Context) ([]commands.Custo
 		return list, err
 	}
 	return commands.LoadCustomCommands(w.store.Config())
+}
+
+func (w *AppWorkspace) ListCompletionFiles(ctx context.Context, depth, limit int) ([]string, error) {
+	return app.ListCompletionFiles(ctx, w.store, depth, limit)
 }
 
 func (w *AppWorkspace) Shutdown() {

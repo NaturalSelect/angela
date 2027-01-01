@@ -1,6 +1,7 @@
 package completions
 
 import (
+	"context"
 	"iter"
 	"maps"
 	"testing"
@@ -15,7 +16,8 @@ func emptyResources() iter.Seq2[string, []*mcp.Resource] {
 }
 
 func newTestCompletions() *Completions {
-	return New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle(), emptyResources)
+	emptyFiles := func(context.Context, int, int) ([]string, error) { return nil, nil }
+	return New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle(), emptyFiles, emptyResources)
 }
 
 func TestFilterPrefersExactBasenameStem(t *testing.T) {

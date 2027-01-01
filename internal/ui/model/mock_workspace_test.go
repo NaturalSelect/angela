@@ -371,6 +371,21 @@ func (mr *MockWorkspaceMockRecorder) AgentTakeQueuedPrompts(sessionID any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentTakeQueuedPrompts", reflect.TypeOf((*MockWorkspace)(nil).AgentTakeQueuedPrompts), sessionID)
 }
 
+// BranchChanges mocks base method.
+func (m *MockWorkspace) BranchChanges(ctx context.Context, base, head string) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BranchChanges", ctx, base, head)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// BranchChanges indicates an expected call of BranchChanges.
+func (mr *MockWorkspaceMockRecorder) BranchChanges(ctx, base, head any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BranchChanges", reflect.TypeOf((*MockWorkspace)(nil).BranchChanges), ctx, base, head)
+}
+
 // CanEnterSandbox mocks base method.
 func (m *MockWorkspace) CanEnterSandbox() bool {
 	m.ctrl.T.Helper()
@@ -398,6 +413,20 @@ func (m *MockWorkspace) ChangeSandbox(ctx context.Context, expectedGeneration ui
 func (mr *MockWorkspaceMockRecorder) ChangeSandbox(ctx, expectedGeneration, policy any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ChangeSandbox", reflect.TypeOf((*MockWorkspace)(nil).ChangeSandbox), ctx, expectedGeneration, policy)
+}
+
+// CommitStaged mocks base method.
+func (m *MockWorkspace) CommitStaged(ctx context.Context, arg1 string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CommitStaged", ctx, arg1)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CommitStaged indicates an expected call of CommitStaged.
+func (mr *MockWorkspaceMockRecorder) CommitStaged(ctx, arg1 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CommitStaged", reflect.TypeOf((*MockWorkspace)(nil).CommitStaged), ctx, arg1)
 }
 
 // Config mocks base method.
@@ -781,6 +810,36 @@ func (m *MockWorkspace) ListAllUserMessages(ctx context.Context) ([]message.Mess
 func (mr *MockWorkspaceMockRecorder) ListAllUserMessages(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListAllUserMessages", reflect.TypeOf((*MockWorkspace)(nil).ListAllUserMessages), ctx)
+}
+
+// ListCompletionFiles mocks base method.
+func (m *MockWorkspace) ListCompletionFiles(ctx context.Context, depth, limit int) ([]string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListCompletionFiles", ctx, depth, limit)
+	ret0, _ := ret[0].([]string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListCompletionFiles indicates an expected call of ListCompletionFiles.
+func (mr *MockWorkspaceMockRecorder) ListCompletionFiles(ctx, depth, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListCompletionFiles", reflect.TypeOf((*MockWorkspace)(nil).ListCompletionFiles), ctx, depth, limit)
+}
+
+// ListCustomCommands mocks base method.
+func (m *MockWorkspace) ListCustomCommands(ctx context.Context) ([]commands.CustomCommand, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListCustomCommands", ctx)
+	ret0, _ := ret[0].([]commands.CustomCommand)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListCustomCommands indicates an expected call of ListCustomCommands.
+func (mr *MockWorkspaceMockRecorder) ListCustomCommands(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListCustomCommands", reflect.TypeOf((*MockWorkspace)(nil).ListCustomCommands), ctx)
 }
 
 // ListMCPPrompts mocks base method.
@@ -1505,6 +1564,21 @@ func (m *MockWorkspace) SkillStates() []*skills.SkillState {
 func (mr *MockWorkspaceMockRecorder) SkillStates() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SkillStates", reflect.TypeOf((*MockWorkspace)(nil).SkillStates))
+}
+
+// StagedDiff mocks base method.
+func (m *MockWorkspace) StagedDiff(ctx context.Context) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StagedDiff", ctx)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// StagedDiff indicates an expected call of StagedDiff.
+func (mr *MockWorkspaceMockRecorder) StagedDiff(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StagedDiff", reflect.TypeOf((*MockWorkspace)(nil).StagedDiff), ctx)
 }
 
 // StartupWarnings mocks base method.

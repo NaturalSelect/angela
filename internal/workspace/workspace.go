@@ -126,6 +126,12 @@ type Workspace interface {
 	ListUserMessages(ctx context.Context, sessionID string) ([]message.Message, error)
 	ListAllUserMessages(ctx context.Context) ([]message.Message, error)
 
+	// NOTE: Only built-in commands dispatched from the local terminal may
+	// use the host repository. Remote and agent execution stay on the worker.
+	StagedDiff(ctx context.Context) (string, error)
+	CommitStaged(ctx context.Context, message string) error
+	BranchChanges(ctx context.Context, base, head string) (string, error)
+
 	// Agent
 	AgentRun(ctx context.Context, sessionID string, prompt message.QueuedPrompt) error
 	AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (ShellCommandResponse, error)
@@ -323,6 +329,8 @@ type Workspace interface {
 	ProjectNeedsInitialization() (bool, error)
 	MarkProjectInitialized() error
 	InitializePrompt() (string, error)
+	ListCustomCommands(ctx context.Context) ([]commands.CustomCommand, error)
+	ListCompletionFiles(ctx context.Context, depth, limit int) ([]string, error)
 	ListSkills(ctx context.Context) ([]skills.CatalogEntry, error)
 	ReadSkill(ctx context.Context, skillID string) ([]byte, skills.SkillReadResult, error)
 	// SkillStates returns the latest discovery result, so a client can show

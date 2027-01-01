@@ -716,7 +716,8 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	}
 
 	if c.sandboxState.CanEnterSandbox() {
-		commands = append(commands, NewCommandItem(c.com.Styles, SandboxID, "Manage Sandbox", "", ActionOpenDialog{DialogID: SandboxID}))
+		commands = append(commands, NewCommandItem(c.com.Styles, SandboxID, "Manage Sandbox", "", ActionOpenDialog{DialogID: SandboxID}).
+			WithAliases(enterSandboxLabel, leaveSandboxLabel))
 	}
 
 	// Environment variables set here reach the commands started after

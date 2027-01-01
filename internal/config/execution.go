@@ -15,6 +15,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/env"
 	"github.com/NaturalSelect/angela/internal/fsext"
+	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/shell"
 	"github.com/NaturalSelect/angela/internal/shim"
@@ -243,6 +244,24 @@ func (t Tools) WithResolvedWebTools(web ResolvedWebTools) Tools {
 	t.WebFetch.resolvedBaseURL = web.FetchBaseURL
 	t.WebFetch.resolvedAPIKey = web.FetchAPIKey
 	return t
+}
+
+// NOTE: Literal file grants must never widen access to the parent directory.
+func (p Permissions) AddSandboxGrants(cfg *sandbox.Config, cwd string) bool {
+	added := false
+	merge := func(readOnly, readWrite, extraRead, extraWrite []string) ([]string, []string) {
+		rw := sandbox.DedupePaths(slices.Concat(readWrite, extraWrite))
+		ro := sandbox.DedupePaths(slices.Concat(readOnly, extraRead))
+		ro = permission.ExcludeWritable(ro, rw)
+		if len(rw) > len(readWrite) || len(ro) > len(readOnly) {
+			added = true
+		}
+		return ro, rw
+	}
+	ro, rw, roFiles, rwFiles := permission.FilesystemAllowPaths(p.Rules, cwd)
+	cfg.ReadOnly, cfg.ReadWrite = merge(cfg.ReadOnly, cfg.ReadWrite, ro, rw)
+	cfg.ReadOnlyFiles, cfg.ReadWriteFiles = merge(cfg.ReadOnlyFiles, cfg.ReadWriteFiles, roFiles, rwFiles)
+	return added
 }
 
 type ExecutionSettings struct {

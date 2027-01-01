@@ -39,10 +39,9 @@ angela run --sandbox --sandbox-no-network "run the tests"
   must not cover the workspace itself, the Angela executable or required host
   state: config and data directories, config files, the database and its
   sidecars, log or OAuth store. Engine socket grants conflict with any deny.
-- Only static, unconditional filesystem `allow` rules in trusted
-  `permissions.rules` add grants to startup and dialog defaults. A literal
-  grants an exact file, a glob its literal directory prefix. Project and
-  workspace rules, `.env`, substitutions and reloads cannot add OS grants.
+- At startup only static, unconditional filesystem `allow` rules in trusted
+  `permissions.rules` add grants. A literal grants an exact file, a glob its
+  literal directory prefix. Project rules cannot change the running policy.
   Permission `deny` rules don't create path exclusions. See `angela-permissions`.
 
 ## Flags
@@ -70,13 +69,15 @@ worker and restarts its managed services, not the conversation.
 
 1. Finish active turns, approvals, branches, queued prompts, background agents
    and jobs, MCP authorization and config reloads first.
-2. Open `/sandbox` locally. It shows the active policy or the startup defaults
-   when off. Check directory grants, exact-file grants, **Deny** rows, shell
-   networking and socket choices. On Unix, removing all grants does
+2. Open `/sandbox` locally. When off, the form includes startup defaults, the
+   data directory, loaded filesystem `allow` rules and trusted `sandbox_deny`
+   paths. Check project-supplied grants, shell networking and sockets before
+   confirming. When on, the form shows the current policy without reapplying
+   defaults. On Unix, removing all grants does
    **not** deny everything: exclusions alone leave unrelated paths unrestricted.
-3. Choose **Enter Sandbox**, **Apply changes** or **Exit Sandbox**. Review the
-   proposed policy and explicitly confirm (default **Cancel**), even for exit.
-   Exit starts a worker without Angela's sandbox. These edits don't rewrite
+3. Choose **Enter sandbox**, **Apply changes** or **Leave sandbox**. Review the
+   proposed policy and explicitly confirm (default **Cancel**), even to leave.
+   Leaving starts a worker without Angela's sandbox. These edits don't rewrite
    startup config.
 
 A busy workspace, stale confirmation or failed check before teardown leaves

@@ -23,7 +23,10 @@ func workspaceDefaults(cwd, data string, startup config.SandboxStartup) sandbox.
 		cfg = windowsGrants(cwd, data, config.GlobalWorkspaceDir())
 	}
 	cfg.Deny = slices.Clone(startup.SandboxDeny)
-	return withPermissionGrants(cfg, cwd, startup.Permissions)
+	if startup.Permissions != nil {
+		startup.Permissions.AddSandboxGrants(&cfg, cwd)
+	}
+	return cfg
 }
 
 func windowsGrants(cwd, data, global string) sandbox.Config {

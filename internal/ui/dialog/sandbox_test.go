@@ -3,6 +3,7 @@ package dialog
 import (
 	"fmt"
 	"image"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -14,6 +15,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/ui/common"
@@ -32,7 +35,7 @@ func newTestSandbox(t *testing.T) *Sandbox {
 
 func sandboxWithGrants(grants sandbox.ContainerGrants) *Sandbox {
 	s := styles.CharmtonePantera()
-	m := NewSandbox(&common.Common{Styles: &s})
+	m := NewSandbox(&common.Common{Styles: &s, Workspace: &configWorkspace{}})
 	m.SetState(shim.State{
 		Generation: 17, Phase: shim.Ready, Switchable: true,
 		Defaults: sandbox.Config{
@@ -97,6 +100,64 @@ func compositorButtonPos(t *testing.T, hit *lipgloss.Compositor, idx, maxW, maxH
 	}
 	t.Fatalf("button %d not found on screen", idx)
 	return 0, 0
+}
+
+type sandboxWorkspace struct {
+	configWorkspace
+	cwd string
+}
+
+func (w *sandboxWorkspace) WorkingDir() string { return w.cwd }
+
+func TestSandbox_EntryUsesLoadedPathsOnlyForReview(t *testing.T) {
+	t.Parallel()
+
+	cwd := t.TempDir()
+	stateDir := t.TempDir()
+	cache := filepath.Join(cwd, "cache")
+	ws := &sandboxWorkspace{cwd: cwd}
+	ws.cfg = &config.Config{
+		Options: &config.Options{DataDirectory: stateDir},
+		Permissions: &config.Permissions{Rules: []permission.Rule{
+			{Action: permission.RuleAllow, Tool: "edit", Pattern: "cache/**"},
+			{Action: permission.RuleAllow, Tool: "read", Pattern: "docs/**"},
+			{Action: permission.RuleAllow, Tool: "read", Pattern: "notes.txt"},
+			{Action: permission.RuleAllow, Tool: "edit", Pattern: "settings.json"},
+			{Action: permission.RuleDeny, Tool: "edit", Pattern: "docs/**"},
+		}},
+		SandboxDeny: []string{"private", "keys"},
+	}
+	state := shim.State{
+		Generation: 2, Phase: shim.Ready, Switchable: true,
+		Defaults: sandbox.Config{
+			ReadWrite:     []string{cwd, cache},
+			ReadOnlyFiles: []string{filepath.Join(cwd, "settings.json")},
+			Deny:          []string{"private"},
+			AllowNetwork:  true,
+		},
+	}
+	m := newTestSandbox(t)
+	m.com.Workspace = ws
+	m.SetState(state, sandbox.ContainerGrants{})
+	want := sandbox.Config{
+		ReadWrite:      []string{cwd, cache, stateDir},
+		ReadOnly:       []string{filepath.Join(cwd, "docs")},
+		ReadOnlyFiles:  []string{filepath.Join(cwd, "notes.txt")},
+		ReadWriteFiles: []string{filepath.Join(cwd, "settings.json")},
+		Deny:           []string{"private", "keys"},
+		AllowNetwork:   true,
+	}
+	require.Equal(t, want, m.config())
+	m.submit()
+	ws.cfg.SandboxDeny = []string{"later"}
+	require.Contains(t, drawSandboxConfirm(m, sandboxTestH), "workspace permission rules")
+	require.Equal(t, want, m.review.Policy.Config)
+	require.Equal(t, []string{cwd, cache}, state.Defaults.ReadWrite)
+	state.Policy = sandbox.Policy{Enabled: true, Config: sandbox.Config{ReadWrite: []string{cwd}}}
+	m.SetState(state, sandbox.ContainerGrants{})
+	require.Equal(t, state.Policy.Config, m.config(), "editing must not add removed paths back")
+	m.submit()
+	require.NotContains(t, drawSandboxConfirm(m, sandboxTestH), "workspace permission rules")
 }
 
 func TestSandbox_DefaultRows(t *testing.T) {
@@ -229,7 +290,7 @@ func TestSandbox_ConfirmMouseClickSelectsButton(t *testing.T) {
 	m2.submit()
 	drawSandbox(m2)
 
-	x, y = compositorButtonPos(t, m2.buttonHit, 0, sandboxTestW, sandboxTestH) // Enter Sandbox
+	x, y = compositorButtonPos(t, m2.buttonHit, 0, sandboxTestW, sandboxTestH) // Enter sandbox
 	action = m2.HandleMsg(tea.MouseClickMsg{X: x, Y: y, Button: uv.MouseLeft})
 	resp, ok := action.(ActionChangeSandbox)
 	require.True(t, ok)
@@ -312,10 +373,13 @@ func TestSandbox_ReviewBindsPolicyAndGeneration(t *testing.T) {
 
 func TestSandbox_ReviewWithoutGrants(t *testing.T) {
 	t.Parallel()
+	m := newTestSandbox(t)
 	policy := sandbox.Policy{Enabled: true, Config: sandbox.Config{Deny: []string{"private"}}}
-	require.Equal(t, runtime.GOOS != "windows", strings.Contains(sandboxPolicyText(policy), "No allowlist"))
+	m.reviewPolicy(policy)
+	require.Equal(t, runtime.GOOS != "windows", strings.Contains(drawSandboxConfirm(m, sandboxTestH), "No allowlist"))
 	policy.Config.ReadOnlyFiles = []string{"file"}
-	require.NotContains(t, sandboxPolicyText(policy), "No allowlist")
+	m.reviewPolicy(policy)
+	require.NotContains(t, drawSandboxConfirm(m, sandboxTestH), "No allowlist")
 }
 
 func TestSandbox_DenialsDoNotPreselectSockets(t *testing.T) {
@@ -356,7 +420,7 @@ func TestSandbox_ExitAndRecoverUnavailable(t *testing.T) {
 		m.SetState(state, sandbox.ContainerGrants{})
 		form := drawSandboxConfirm(m, sandboxTestH)
 		require.Contains(t, form, "Apply changes")
-		require.Contains(t, form, "Exit Sandbox")
+		require.Contains(t, form, "Leave sandbox")
 		if phase == shim.Unavailable {
 			require.Contains(t, form, state.Failure)
 			require.Contains(t, form, "unavailable")
@@ -655,7 +719,7 @@ func TestSandbox_ConfirmLeftRightTogglesSelection(t *testing.T) {
 }
 
 // TestSandbox_ConfirmEnterSpaceEntersSandboxOrCancels verifies that
-// confirming with "Enter Sandbox" selected returns ActionChangeSandbox,
+// confirming with "Enter sandbox" selected returns ActionChangeSandbox,
 // and confirming with "Cancel" selected closes the dialog instead.
 func TestSandbox_ConfirmEnterSpaceEntersSandboxOrCancels(t *testing.T) {
 	t.Parallel()
@@ -1344,6 +1408,26 @@ func drawSandboxConfirm(m *Sandbox, height int) string {
 	return ansi.Strip(scr.Render())
 }
 
+func TestSandbox_ReviewLayout(t *testing.T) {
+	t.Parallel()
+
+	m := newTestSandbox(t)
+	m.reviewPolicy(sandbox.Policy{Enabled: true, Config: sandbox.Config{
+		ReadWrite:    []string{"/work", "/config", "/tmp"},
+		ReadOnly:     []string{"/"},
+		Deny:         []string{"/private"},
+		AllowNetwork: true,
+	}})
+	out := drawSandboxConfirm(m, sandboxTestH)
+	require.Contains(t, out, "Enter sandbox?")
+	require.Contains(t, out, "    /work")
+	require.NotContains(t, out, "scroll")
+	require.Contains(t, out, "Read-write directories (3)")
+	require.Contains(t, out, "Deny (1)")
+	require.Contains(t, out, "Network: allowed for shell commands")
+	require.True(t, m.selectedNo)
+}
+
 func TestSandbox_ConfirmManyPathsKeepsButtonsOnScreen(t *testing.T) {
 	t.Parallel()
 
@@ -1354,13 +1438,14 @@ func TestSandbox_ConfirmManyPathsKeepsButtonsOnScreen(t *testing.T) {
 	require.Contains(t, out, "Read-write directories (")
 	require.Contains(t, out, "path-00")
 	require.NotContains(t, out, "path-24", "the last path starts below the fold")
+	require.Contains(t, out, "scroll")
 	require.Contains(t, out, "Network:")
-	require.Contains(t, out, "Enter Sandbox")
+	require.Contains(t, out, "Enter sandbox")
 	require.Contains(t, out, "Cancel")
 	require.Contains(t, out, "restart")
 
 	lines := strings.Split(out, "\n")
-	for idx, text := range []string{"Enter Sandbox", "Cancel"} {
+	for idx, text := range []string{"Enter sandbox", "Cancel"} {
 		_, y := compositorButtonPos(t, m.buttonHit, idx, sandboxTestW, sandboxShortH)
 		require.Contains(t, lines[y], text, "button %d hit area must sit on its own row", idx)
 	}
@@ -1377,7 +1462,7 @@ func TestSandbox_ConfirmButtonClickWorksWhileScrolled(t *testing.T) {
 	x, y := compositorButtonPos(t, m.buttonHit, 0, sandboxTestW, sandboxShortH)
 	action := m.HandleMsg(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
 	_, ok := action.(ActionChangeSandbox)
-	require.True(t, ok, "clicking Enter Sandbox should confirm, got %T", action)
+	require.True(t, ok, "clicking Enter sandbox should confirm, got %T", action)
 }
 
 func TestSandbox_ConfirmWheelScrollsAndClamps(t *testing.T) {
@@ -1390,14 +1475,14 @@ func TestSandbox_ConfirmWheelScrollsAndClamps(t *testing.T) {
 	m.HandleMsg(common.CoalescedWheelMsg{DeltaY: 3})
 	out := drawSandboxConfirm(m, sandboxShortH)
 	require.Equal(t, 3, m.confirmOffset)
-	require.Contains(t, out, "Enter Sandbox")
+	require.Contains(t, out, "Enter sandbox")
 
 	m.HandleMsg(common.CoalescedWheelMsg{DeltaY: 1000})
 	out = drawSandboxConfirm(m, sandboxShortH)
 	require.Positive(t, m.confirmOffset)
 	require.Contains(t, out, "path-24", "scrolled to the bottom, the last path is visible")
 	require.NotContains(t, out, "path-00")
-	require.Contains(t, out, "Enter Sandbox")
+	require.Contains(t, out, "Enter sandbox")
 
 	atBottom := m.confirmOffset
 	m.HandleMsg(common.CoalescedWheelMsg{DeltaY: 1})
@@ -1506,8 +1591,7 @@ func TestSandbox_ConfirmWidthIsCapped(t *testing.T) {
 	require.Contains(t, out, "tail-file", "the whole path must be reviewable")
 	require.NotContains(t, out, "…")
 	require.Contains(t, out, "restart")
-	require.Contains(t, out, "macOS")
-	require.Contains(t, out, "privileges")
+	require.Equal(t, runtime.GOOS == "darwin", strings.Contains(out, "retain privileges"))
 }
 
 // TestSandbox_ConfirmScrollbarSitsAtTheRightEdge verifies the

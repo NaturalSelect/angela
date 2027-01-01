@@ -64,14 +64,14 @@ func FilesystemAllowPaths(rules []Rule, cwd string) (readOnlyDirs, readWriteDirs
 			}
 		}
 	}
-	readOnlyDirs = excludeWritable(readOnlyDirs, readWriteDirs)
-	readOnlyFiles = excludeWritable(readOnlyFiles, readWriteFiles)
+	readOnlyDirs = ExcludeWritable(readOnlyDirs, readWriteDirs)
+	readOnlyFiles = ExcludeWritable(readOnlyFiles, readWriteFiles)
 	return readOnlyDirs, readWriteDirs, readOnlyFiles, readWriteFiles
 }
 
-// excludeWritable returns readOnly with every entry that also appears
+// ExcludeWritable returns readOnly with every entry that also appears
 // in readWrite dropped, preserving readOnly's order.
-func excludeWritable(readOnly, readWrite []string) []string {
+func ExcludeWritable(readOnly, readWrite []string) []string {
 	if len(readOnly) == 0 || len(readWrite) == 0 {
 		return readOnly
 	}

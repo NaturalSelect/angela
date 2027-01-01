@@ -10,7 +10,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/NaturalSelect/angela/internal/config"
-	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 )
 
@@ -75,16 +74,8 @@ func applySandboxFlags(cfg sandbox.Config, cmd *cobra.Command, workingDir string
 	if noNetwork {
 		cfg.AllowNetwork = false
 	}
-	return withPermissionGrants(cfg, workingDir, permissions)
-}
-
-func withPermissionGrants(cfg sandbox.Config, workingDir string, permissions *config.Permissions) sandbox.Config {
 	if permissions != nil {
-		ruleReadOnlyDirs, ruleReadWriteDirs, ruleReadOnlyFiles, ruleReadWriteFiles := permission.FilesystemAllowPaths(permissions.Rules, workingDir)
-		cfg.ReadOnly = sandbox.DedupePaths(append(cfg.ReadOnly, ruleReadOnlyDirs...))
-		cfg.ReadWrite = sandbox.DedupePaths(append(cfg.ReadWrite, ruleReadWriteDirs...))
-		cfg.ReadOnlyFiles = sandbox.DedupePaths(append(cfg.ReadOnlyFiles, ruleReadOnlyFiles...))
-		cfg.ReadWriteFiles = sandbox.DedupePaths(append(cfg.ReadWriteFiles, ruleReadWriteFiles...))
+		permissions.AddSandboxGrants(&cfg, workingDir)
 	}
 	return cfg
 }

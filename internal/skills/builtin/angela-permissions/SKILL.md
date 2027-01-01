@@ -141,10 +141,11 @@ skill for authoring hooks.
 ## Filesystem Allow Rules Also Widen the Sandbox
 
 Only static, unconditional filesystem `allow` rules in **system and global**
-`permissions.rules` add OS grants to the startup and `/sandbox` defaults.
+`permissions.rules` add OS grants at startup. When entering via `/sandbox`,
+the editable draft also includes loaded rules from the workspace and project.
+Review these paths before confirming. Reloads do not change an active policy.
 This covers `read`, `list`, `edit`/`write` and the matching built-in tools
-(`Read`, `Edit`, `Write`, `Glob`, `Grep`, `LS`, `MultiEdit`). Project and
-workspace rules, substitutions, `.env` and reloads cannot add OS grants.
+(`Read`, `Edit`, `Write`, `Glob`, `Grep`, `LS`, `MultiEdit`).
 
 - A pattern with a glob wildcard contributes its literal parent directory;
   a pattern naming one literal file (no wildcard) contributes only that

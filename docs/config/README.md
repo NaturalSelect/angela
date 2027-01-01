@@ -311,10 +311,14 @@ angela --sandbox --sandbox-deny '~/.ssh' --sandbox-deny .env
   itself, its executable, required host state (data and config directories,
   database and sidecars, log and OAuth files), or any engine socket grant.
 - Only static, unconditional filesystem `allow` rules in trusted
-  `permissions.rules` add OS grants to startup and dialog defaults. A literal
-  grants one file; a glob grants its literal directory prefix. Project rules,
-  substitutions, `.env` and reloads cannot widen the policy. `--data-dir`
-  overrides a static `options.data_directory`; relative paths use the workspace.
+  `permissions.rules` add OS grants at startup. A literal grants one file;
+  a glob grants its literal directory prefix. `--data-dir` overrides a static
+  `options.data_directory`; relative paths use the workspace.
+- While sandboxing is off, `/sandbox` also pre-fills the resolved data directory,
+  loaded filesystem `allow` rules and trusted `sandbox_deny` paths. Review the
+  draft before confirming: project rules and expanded patterns can add paths.
+  Reloading configuration or editing an active policy does not reapply defaults.
+  Permission `deny` rules block tool calls, not OS access.
 
 **Interactive `angela`** uses a replaceable execution worker even with
 sandboxing enabled at launch. Use `/sandbox` locally while idle to review and

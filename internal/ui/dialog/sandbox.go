@@ -25,6 +25,11 @@ import (
 // SandboxID is the identifier for the sandbox configuration dialog.
 const SandboxID = "sandbox"
 
+const (
+	enterSandboxLabel = "Enter sandbox"
+	leaveSandboxLabel = "Leave sandbox"
+)
+
 type sandboxStage int
 
 const (
@@ -120,10 +125,11 @@ type Sandbox struct {
 	review  ActionChangeSandbox
 	problem string
 
-	rows         []sandboxPathRow
-	sockets      []sandboxSocket // one focus stop each, between the network toggle and continue
-	focused      int             // flat index into the focus-stop sequence; see focusTarget
-	allowNetwork bool
+	rows          []sandboxPathRow
+	sockets       []sandboxSocket // one focus stop each, between the network toggle and continue
+	focused       int             // flat index into the focus-stop sequence; see focusTarget
+	allowNetwork  bool
+	hasRuleGrants bool
 
 	// Scroll state of the rows block (the path rows plus the add
 	// button, one line each). rowsHeight is the viewport height the
@@ -182,10 +188,11 @@ func NewSandbox(com *common.Common) *Sandbox {
 
 	m.keyMap.Next = key.NewBinding(key.WithKeys("down", "tab"), key.WithHelp("↓/tab", "next"))
 	m.keyMap.Previous = key.NewBinding(key.WithKeys("up", "shift+tab"), key.WithHelp("↑/shift+tab", "previous"))
-	m.keyMap.Toggle = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "toggle/remove/add/continue"))
+	m.keyMap.Toggle = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "select"))
 	m.keyMap.LeftRight = key.NewBinding(key.WithKeys("left", "right", "tab", "shift+tab"), key.WithHelp("←/→", "choose"))
 	m.keyMap.EnterSpace = key.NewBinding(key.WithKeys("enter", " "), key.WithHelp("enter/space", "confirm"))
 	m.keyMap.Close = CloseKey
+	m.keyMap.Close.SetHelp("esc", "cancel")
 	m.keyMap.ScrollUp = key.NewBinding(key.WithKeys("up"), key.WithHelp("↑/↓", "scroll"))
 	m.keyMap.ScrollDown = key.NewBinding(key.WithKeys("down"))
 	m.keyMap.PageUp = key.NewBinding(key.WithKeys("pgup"))
@@ -209,14 +216,15 @@ func newSandboxRow(t *styles.Styles, path string, access sandboxAccess) sandboxP
 	return row
 }
 
-// SetState populates the form from one snapshot, never from the host's
-// permission rules or assumptions about the worker's filesystem.
+// NOTE: The loaded workspace can suggest paths for local review on entry.
+// Never merge them into an active policy or reapply them after edits.
 func (m *Sandbox) SetState(state shim.State, grants sandbox.ContainerGrants) {
 	m.state, m.grants = state, grants
 	m.stage, m.problem = sandboxStageForm, state.Failure
-	cfg := state.Defaults
-	if state.Policy.Enabled {
-		cfg = state.Policy.Config
+	m.hasRuleGrants = false
+	cfg := state.Policy.Config
+	if !state.Policy.Enabled {
+		cfg = m.entryDefaults(state.Defaults).WithContainerGrants(grants)
 	}
 	m.rows = nil
 	add := func(paths []string, access sandboxAccess) {
@@ -242,6 +250,21 @@ func (m *Sandbox) SetState(state shim.State, grants sandbox.ContainerGrants) {
 	}
 	m.hitTargets, m.buttonHit = nil, nil
 	m.setFocus(0)
+}
+
+func (m *Sandbox) entryDefaults(cfg sandbox.Config) sandbox.Config {
+	loaded := m.com.Config()
+	if loaded == nil {
+		return cfg
+	}
+	if loaded.Options != nil && loaded.Options.DataDirectory != "" {
+		cfg.ReadWrite = sandbox.DedupePaths(slices.Concat(cfg.ReadWrite, []string{loaded.Options.DataDirectory}))
+	}
+	if loaded.Permissions != nil {
+		m.hasRuleGrants = loaded.Permissions.AddSandboxGrants(&cfg, m.com.Workspace.WorkingDir())
+	}
+	cfg.Deny = sandbox.DedupePaths(slices.Concat(cfg.Deny, loaded.SandboxDeny))
+	return cfg
 }
 
 // NOTE: Keep edits, but never reuse a previous confirmation.
@@ -663,13 +686,13 @@ func (m *Sandbox) policyTitle() string {
 	} else if backend := m.state.Status.Backend; backend != "" {
 		mode += " · " + backend
 	}
-	return fmt.Sprintf("Sandbox policy: %s · generation %d", mode, m.state.Generation)
+	return "Sandbox policy: " + mode
 }
 
 func (m *Sandbox) drawForm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	m.metrics = m.frame.Measure(area)
-	m.frame.SetTitle(m.policyTitle(), "")
 	t := m.com.Styles
+	m.frame.SetTitle(m.policyTitle(), m.generationInfo(m.state.Generation))
 	innerWidth := max(1, m.metrics.ContentWidth-2)
 
 	rowLeftPad := t.Dialog.InputPrompt.GetMarginLeft()
@@ -705,16 +728,17 @@ func (m *Sandbox) drawForm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	tail, tailTargets := buildTail(-1)
 	continueBlock, actionTargets := m.actionsView(rowLeftPad, -1)
 
-	head := m.headerView()
+	head := section("Filesystem", "Access")
 	if m.problem != "" {
 		problem := strings.Join(strings.Fields(ansi.Strip(m.problem)), " ")
-		head += "\n" + t.Dialog.WarningText.Width(innerWidth).Render(ansi.Truncate(problem, 2*innerWidth, "…"))
+		warning := t.Dialog.WarningText.PaddingLeft(rowLeftPad).Width(m.metrics.ContentWidth)
+		head = warning.Render(ansi.Truncate(problem, 2*innerWidth, "…")) + "\n" + head
 	}
-	head += "\n" + section("Filesystem", "Dir/File RW, RO or Deny")
+	linesBeforeRows := titleContentHeight + t.Dialog.Title.GetVerticalFrameSize() + lipgloss.Height(head)
 
 	// Everything except the rows block is fixed height; the rows block
 	// gets whatever the frame has left and scrolls past that.
-	chromeHeight := lipgloss.Height(head) + lipgloss.Height(tail) + 1 + // +1 for the blank line above continue
+	chromeHeight := linesBeforeRows + lipgloss.Height(tail) + 1 + // +1 for the blank line above continue
 		lipgloss.Height(continueBlock) + lipgloss.Height(helpView)
 	m.layoutRowsViewport(min(m.rowsLineCount(), max(1, m.metrics.ContentHeight-chromeHeight)))
 
@@ -732,16 +756,15 @@ func (m *Sandbox) drawForm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 
 	assemble := func(rowsBlock, tail, continueBlock string) string {
-		return strings.Join([]string{head, rowsBlock, tail, "", continueBlock, helpView}, "\n")
+		return m.frame.Render(m.metrics, []string{head, rowsBlock, tail, "\n" + continueBlock}, helpView)
 	}
 
 	rowsBlock, rowTargets := m.rowsView(rowLeftPad, -1)
-	view := dialogStyle.Render(assemble(rowsBlock, tail, continueBlock))
+	view := assemble(rowsBlock, tail, continueBlock)
 	vw, vh := lipgloss.Size(view)
 	center := common.CenterRect(area, min(vw, area.Dx()), min(vh, area.Dy()))
 	originX := center.Min.X + dialogStyle.GetBorderLeftSize() + dialogStyle.GetPaddingLeft() + dialogStyle.GetMarginLeft()
 	originY := center.Min.Y + dialogStyle.GetBorderTopSize() + dialogStyle.GetPaddingTop() + dialogStyle.GetMarginTop()
-	linesBeforeRows := lipgloss.Height(head)
 	linesBeforeTail := linesBeforeRows + lipgloss.Height(rowsBlock)
 	linesBeforeContinue := linesBeforeTail + lipgloss.Height(tail) + 1 // +1 for the blank line above continue
 
@@ -765,13 +788,13 @@ func (m *Sandbox) drawForm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	switch hovered := m.hitTest(m.hoverX, m.hoverY); {
 	case hovered >= 0 && hovered < len(rowTargets):
 		hoveredRows, _ := m.rowsView(rowLeftPad, hovered)
-		view = dialogStyle.Render(assemble(hoveredRows, tail, continueBlock))
+		view = assemble(hoveredRows, tail, continueBlock)
 	case hovered >= len(rowTargets) && hovered < len(rowTargets)+len(tailTargets):
 		hoveredTail, _ := buildTail(hovered - len(rowTargets))
-		view = dialogStyle.Render(assemble(rowsBlock, hoveredTail, continueBlock))
+		view = assemble(rowsBlock, hoveredTail, continueBlock)
 	case hovered >= 0:
 		hoveredContinue, _ := m.actionsView(rowLeftPad, hovered-len(rowTargets)-len(tailTargets))
-		view = dialogStyle.Render(assemble(rowsBlock, tail, hoveredContinue))
+		view = assemble(rowsBlock, tail, hoveredContinue)
 	}
 
 	var cur *tea.Cursor
@@ -790,8 +813,7 @@ func (m *Sandbox) drawForm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	}
 
-	DrawCenterCursor(scr, area, view, cur)
-	return cur
+	return m.frame.Draw(scr, area, view, cur)
 }
 
 // rowsView renders the visible window of the filesystem-access rows
@@ -816,7 +838,7 @@ func (m *Sandbox) rowsView(rowLeftPad, hoverIdx int) (string, []sandboxHitTarget
 		y := i - m.rowsOffset
 		inputView := row.input.View()
 
-		toggleText := sandboxAccessLabels[row.access]
+		toggleText := lipgloss.PlaceHorizontal(len("File RW"), lipgloss.Center, sandboxAccessLabels[row.access])
 		base := len(targets)
 		toggle := common.Button(t, common.ButtonOpts{
 			Text:           toggleText,
@@ -956,12 +978,12 @@ func (m *Sandbox) actionLabel(enabled bool) string {
 		if !m.state.Policy.Enabled {
 			return "Start without sandbox"
 		}
-		return "Exit Sandbox"
+		return leaveSandboxLabel
 	}
 	if m.state.Policy.Enabled {
 		return "Apply changes"
 	}
-	return "Enter Sandbox"
+	return enterSandboxLabel
 }
 
 func (m *Sandbox) actionsView(rowLeftPad, hovered int) (string, []sandboxHitTarget) {
@@ -987,15 +1009,8 @@ func (m *Sandbox) actionsView(rowLeftPad, hovered int) (string, []sandboxHitTarg
 	return line, targets
 }
 
-func (m *Sandbox) headerView() string {
-	var (
-		t           = m.com.Styles
-		titleStyle  = t.Dialog.Title
-		dialogStyle = t.Dialog.View.Width(m.metrics.Width)
-		title       = m.frame.Spec().Title
-	)
-	headerOffset := titleStyle.GetHorizontalFrameSize() + dialogStyle.GetHorizontalFrameSize()
-	return common.DialogTitle(t, titleStyle.Render(title), m.metrics.Width-headerOffset, t.Dialog.TitleGradFromColor, t.Dialog.TitleGradToColor)
+func (m *Sandbox) generationInfo(generation uint64) string {
+	return m.com.Styles.Dialog.SecondaryText.UnsetPadding().Render(fmt.Sprintf("generation %d", generation))
 }
 
 func (m *Sandbox) drawConfirm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
@@ -1013,74 +1028,96 @@ func (m *Sandbox) drawConfirm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	buttons := common.ButtonGroup(t, buttonOpts, " ")
 
 	width := metrics.ContentWidth
-	warning := "Active turns, approvals and jobs block changes.\n" +
-		"The worker and its MCP and LSP servers will restart.\n" +
-		"On macOS, unmanaged detached services may retain privileges."
+	m.confirmFrame.SetTitle(label+"?", m.generationInfo(m.review.ExpectedGeneration))
+	header := t.Dialog.SecondaryText.Width(width).Render("The worker and its MCP and LSP servers will restart.")
+	warning := t.Dialog.WarningText.Padding(0, 1).Width(width)
 	if !policy.Enabled {
-		warning = "The new worker will run without sandbox restrictions.\n" + warning
+		header += "\n" + warning.Render("The new worker will run without sandbox restrictions.")
+	} else if m.hasRuleGrants {
+		header += "\n" + warning.Render("Check the paths added by workspace permission rules.")
 	}
-	question := fmt.Sprintf("%s? Worker generation %d", label, m.review.ExpectedGeneration)
-	header := t.Dialog.WarningText.Width(width).Render(question + "\n" + warning)
-	footer := m.confirmFrame.RenderHelp(&m.help, m, width)
-	fixedHeight := lipgloss.Height(header) + lipgloss.Height(buttons) + lipgloss.Height(footer)
+	if runtime.GOOS == "darwin" {
+		header += "\n" + warning.Render("Detached services may retain privileges on macOS.")
+	}
+	titleHeight := titleContentHeight + t.Dialog.Title.GetVerticalFrameSize()
+	footerHeight := 1 + t.Dialog.HelpView.GetVerticalFrameSize()
+	fixedHeight := titleHeight + lipgloss.Height(header) + lipgloss.Height(buttons) + footerHeight
 	if width < lipgloss.Width(buttons) || metrics.ContentHeight <= fixedHeight {
 		m.buttonHit, m.confirmHeight = nil, 0
 		return m.drawNotice(scr, area, "Enlarge the terminal to review this change, or press Esc to cancel.")
 	}
 
-	// Quote and hard-wrap paths before scrolling. Neither the hidden end of a
-	// long path nor a control character may change what the user approves.
-	body := "New policy: " + sandboxPolicyText(policy)
-	if m.state.Policy.Enabled {
-		body += "\n\nPrevious policy: " + sandboxPolicyText(m.state.Policy)
+	var sections []string
+	if policy.Enabled {
+		sections = append(sections, m.policyView("New policy", policy.Config, width-2))
 	}
-	lines := strings.Split(ansi.Hardwrap(body, width-1, true), "\n")
-	m.confirmHeight = min(len(lines), metrics.ContentHeight-fixedHeight)
+	if m.state.Policy.Enabled {
+		sections = append(sections, m.policyView("Current policy", m.state.Policy.Config, width-2))
+	}
+	lines := strings.Split(strings.Join(sections, "\n\n"), "\n")
+	available := metrics.ContentHeight - fixedHeight
+	if available >= len(lines)+2 {
+		header += "\n"
+		buttons = "\n" + buttons
+		available -= 2
+	}
+	m.confirmHeight = min(len(lines), available)
 	m.confirmOffset = min(max(0, m.confirmOffset), len(lines)-m.confirmHeight)
 	visible := lines[m.confirmOffset : m.confirmOffset+m.confirmHeight]
 	paths := lipgloss.NewStyle().Width(width - 1).Render(strings.Join(visible, "\n"))
 	paths = m.confirmFrame.JoinScrollbar(paths, m.confirmHeight, len(lines), m.confirmHeight, m.confirmOffset)
 	parts := []string{header, paths, lipgloss.PlaceHorizontal(width, lipgloss.Center, buttons)}
+	m.keyMap.ScrollUp.SetEnabled(len(lines) > m.confirmHeight)
+	footer := m.confirmFrame.RenderHelp(&m.help, m, width)
 	view := m.confirmFrame.Render(metrics, parts, footer)
 
 	vw, vh := lipgloss.Size(view)
 	center := common.CenterRect(area, vw, vh)
 	x := center.Min.X + t.Dialog.View.GetBorderLeftSize() + t.Dialog.View.GetPaddingLeft() + (width-lipgloss.Width(buttons))/2
-	y := center.Min.Y + t.Dialog.View.GetBorderTopSize() + t.Dialog.View.GetPaddingTop() + lipgloss.Height(header) + m.confirmHeight
+	y := center.Max.Y - t.Dialog.View.GetBorderBottomSize() - t.Dialog.View.GetPaddingBottom() - footerHeight - 1
 	m.buttonHit = common.ButtonHitCompositor(t, buttonOpts, " ", x, y)
 	return m.confirmFrame.Draw(scr, area, view, nil)
 }
 
-func sandboxPolicyText(policy sandbox.Policy) string {
-	if !policy.Enabled {
-		return "off (no worker sandbox)"
-	}
-	cfg := policy.Config
+func (m *Sandbox) policyView(title string, cfg sandbox.Config, width int) string {
+	t := m.com.Styles
 	network := "blocked"
 	if cfg.AllowNetwork {
 		network = "allowed"
 	}
-	lines := []string{"on · Network: " + network + " for shell commands"}
-	if runtime.GOOS != "windows" && !cfg.HasGrants() {
-		lines = append(lines, "No allowlist: all paths outside Deny keep their existing access.")
+	note := "Network: " + network + " for shell commands"
+	heading := " " + common.Section(t, title, width, note)
+	if lipgloss.Width(title)+lipgloss.Width(note)+3 > width {
+		heading = " " + common.Section(t, title, width) + "\n" + t.Dialog.PrimaryText.Bold(false).Width(width+1).Render(note)
 	}
-	add := func(title string, paths []string) {
+	lines := []string{heading}
+	warning := t.Dialog.WarningText.PaddingLeft(1).Width(width + 1)
+	if runtime.GOOS != "windows" && !cfg.HasGrants() {
+		lines = append(lines, warning.Render("No allowlist: paths outside Deny keep their existing access."))
+	}
+	add := func(label string, paths []string, style lipgloss.Style) {
 		if len(paths) == 0 {
 			return
 		}
-		lines = append(lines, fmt.Sprintf("%s (%d):", title, len(paths)))
-		for _, p := range paths {
-			lines = append(lines, "  "+strconv.Quote(p))
+		count := t.Dialog.SecondaryText.UnsetPadding().Render(fmt.Sprintf(" (%d)", len(paths)))
+		lines = append(lines, " "+ansi.Hardwrap(style.Render(label)+count, width, true))
+		for _, path := range paths {
+			// NOTE: Keep escapes and boundary spaces unambiguous during review.
+			if quoted := strconv.Quote(path); quoted != `"`+path+`"` || strings.TrimSpace(path) != path {
+				path = quoted
+			}
+			wrapped := ansi.Hardwrap(path, width-3, true)
+			lines = append(lines, lipgloss.NewStyle().PaddingLeft(4).Render(wrapped))
 		}
 	}
-	add("Read-write directories", cfg.ReadWrite)
-	add("Read-only directories", cfg.ReadOnly)
-	add("Read-write files", cfg.ReadWriteFiles)
-	add("Read-only files", cfg.ReadOnlyFiles)
-	add("Deny", cfg.Deny)
-	add("Unix sockets", cfg.UnixSockets)
+	add("Read-write directories", cfg.ReadWrite, t.Dialog.TitleText)
+	add("Read-only directories", cfg.ReadOnly, t.Dialog.TitleText)
+	add("Read-write files", cfg.ReadWriteFiles, t.Dialog.TitleText)
+	add("Read-only files", cfg.ReadOnlyFiles, t.Dialog.TitleText)
+	add("Deny", cfg.Deny, t.Dialog.TitleError)
+	add("Unix sockets", cfg.UnixSockets, t.Dialog.TitleText)
 	if len(cfg.UnixSockets) > 0 {
-		lines = append(lines, "Container sockets can grant access to the entire host.")
+		lines = append(lines, warning.Render("Container sockets can grant access to the entire host."))
 	}
 	return strings.Join(lines, "\n")
 }

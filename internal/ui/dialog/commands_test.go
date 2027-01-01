@@ -372,6 +372,21 @@ func TestDefaultCommands_DockerMCPGating(t *testing.T) {
 	})
 }
 
+func TestSandboxCommandSearch(t *testing.T) {
+	t.Parallel()
+
+	for _, query := range []string{"sandbox", "Enter sandbox", "Leave sandbox"} {
+		s := styles.CharmtonePantera()
+		ws := &configWorkspace{cfg: &config.Config{}, canEnterSandbox: true}
+		c, err := NewCommands(&common.Common{Styles: &s, Workspace: ws}, ws, CommandsSpec{})
+		require.NoError(t, err)
+		for _, r := range query {
+			c.HandleMsg(tea.KeyPressMsg{Code: r, Text: string(r)})
+		}
+		require.Equal(t, ActionOpenDialog{DialogID: SandboxID}, c.HandleMsg(enterKey), query)
+	}
+}
+
 func TestDefaultCommands_SandboxGating(t *testing.T) {
 	t.Parallel()
 

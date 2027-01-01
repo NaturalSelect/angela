@@ -1882,7 +1882,7 @@ func TestChangeSandbox_BlockedThenUnavailable(t *testing.T) {
 		m.dialog.Draw(&buf, buf.Bounds())
 		form := ansi.Strip(buf.Render())
 		require.Contains(t, form, reason)
-		require.Contains(t, form, "Exit Sandbox")
+		require.Contains(t, form, "Leave sandbox")
 	}
 }
 

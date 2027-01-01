@@ -328,17 +328,19 @@ mode. Failed checks before teardown leave the old worker in place. If cleanup
 or replacement fails, or the worker dies, execution becomes unavailable.
 Angela doesn't replay operations or undo writes. Check effects before retrying.
 
-**Local Git commands.** When you select `/commit` or `/describe` in the local
-terminal, the main process runs Git outside the worker sandbox. It uses the Git
-executable and environment from before Angela loaded project settings. Signing
-works without giving the worker access to your signing directory. Use these
-commands only in repositories whose Git configuration you trust. The commands
-send the staged diff or branch comparison to the configured model.
+**Built-in Git commands.** Whether you select `/commit` or `/describe` in the
+terminal or a paired browser, the main process runs Git outside the worker
+sandbox. Anyone with a pairing link can request a commit using your signing
+settings. Angela captures the Git executable and environment before loading
+project settings. Signing works without giving the worker access to your
+signing directory. Use these commands only in repositories whose Git
+configuration you trust. The commands send the staged diff or branch
+comparison to the configured model.
 
-Remote `/commit`, `!` shell commands and agent tools still run in the worker.
-Remote clients cannot invoke `/describe`. The worker also discovers custom
-commands and workspace file suggestions. Explicit local attachment and export
-actions still use the host filesystem.
+`!` shell commands and agent tools run in the worker for both local and
+remote requests. The worker also discovers custom commands and workspace
+file suggestions. Explicit local attachment and export actions still use
+the host filesystem.
 
 **Fixed policies.** `angela run`, `angela agent create` and `angela acp` cannot
 switch policies. ACP receives its workspace from the editor and requires a

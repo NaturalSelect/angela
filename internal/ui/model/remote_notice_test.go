@@ -144,7 +144,9 @@ func TestRemoteCommitNotice(t *testing.T) {
 	m, ws := remoteUI(t)
 	r := startControl(t, m)
 	r.attach()
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "fatal: private path", 128)
+	ws.EXPECT().StagedDiff(gomock.Any()).Return("+change", nil)
+	ws.EXPECT().AgentGenerateCommitMessage(gomock.Any(), "", "+change").Return("fix: add y", nil)
+	ws.EXPECT().CommitStaged(gomock.Any(), "fix: add y").Return(errors.New("gpg failed to sign: private path"))
 	cmd := r.apply(panelKey(r.command("commit"), "enter"))
 	require.True(t, r.receive("key").Notice.Pending)
 	for _, result := range runCmds(m, cmd) {

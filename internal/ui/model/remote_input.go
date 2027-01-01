@@ -33,6 +33,11 @@ func (m *UI) acceptRemote(d remote.Delivery) bool {
 		h := &m.control.history
 		return m.historyAvailable() && h.sessionID == m.currentSessionID() && h.accepts(d.Input.Payload.HistoryCursor)
 	}
+	if panel.ID == dialog.ViewerID {
+		// NOTE: The viewer's copy shortcut writes to the host clipboard.
+		k, ok := m.remoteInput(d.Input).(tea.KeyPressMsg)
+		return ok && key.Matches(k, dialog.CloseKey) && matchesPanel(panel, d.Input.Payload)
+	}
 	if d.Input.Kind != "key" {
 		// NOTE: Clicks cannot carry a binding for a button or choice.
 		buttons := m.dialog.HasDialogs() || panel.ID == "question" && len(panel.Options) > 0

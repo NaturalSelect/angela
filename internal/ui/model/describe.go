@@ -26,14 +26,12 @@ const describeViewerFile = "describe.md"
 type describeReadyMsg struct {
 	base, head  string
 	description string
+	notice      *remoteOperation
 	openErr     error
 }
 
 // handleDescribe handles dialog.ActionDescribe.
 func (m *UI) handleDescribe(msg dialog.ActionDescribe) tea.Cmd {
-	if m.control.applying != nil {
-		return nil
-	}
 	if msg.Base == "" {
 		m.dialog.CloseDialog(dialog.CommandsID)
 		m.dialog.OpenDialog(dialog.NewArguments(
@@ -57,12 +55,15 @@ func (m *UI) handleDescribe(msg dialog.ActionDescribe) tea.Cmd {
 	return tea.Batch(m.showPending(describingInfo), m.describeBranchCmd(msg.SessionID, msg.Base, head))
 }
 
-// describeBranchCmd gathers the changes of head against base, has the model
-// describe them, and delivers the text: to the editor when the TUI runs in
-// VS Code's terminal, else, or when the editor fails, back to Update as a
-// describeReadyMsg.
 func (m *UI) describeBranchCmd(sessionID, base, head string) tea.Cmd {
-	inVSCode := m.inVSCode()
+	// NOTE: A browser request needs the result in the shared viewer, not
+	// a file opened in the host's editor.
+	remoteRequest := m.control.applying != nil
+	var notice *remoteOperation
+	if remoteRequest {
+		notice = m.startRemoteNotice(describingInfo.Msg)
+	}
+	inVSCode := !remoteRequest && m.inVSCode()
 	open := m.openInVSCode
 	if open == nil {
 		open = (&vscodemcp.Client{}).Open
@@ -76,22 +77,24 @@ func (m *UI) describeBranchCmd(sessionID, base, head string) tea.Cmd {
 	return func() tea.Msg {
 		ctx := context.Background()
 
+		const failed = "Could not describe branch changes. Check the host."
 		changes, err := m.com.Workspace.BranchChanges(ctx, base, head)
 		switch {
 		case errors.Is(err, branchdiff.ErrNotRepository):
-			return util.ReportWarn("The workspace is not inside a git repository")()
+			const text = "The workspace is not inside a git repository"
+			return notice.result(util.NewWarnMsg(text), "warning", text)
 		case errors.Is(err, branchdiff.ErrNoChanges):
-			return util.ReportWarn(err.Error())()
+			return notice.result(util.NewWarnMsg(err.Error()), "warning", "No changes between the selected revisions")
 		case err != nil:
-			return util.ReportError(err)()
+			return notice.failed(err, failed)
 		}
 
 		description, err := m.com.Workspace.AgentGenerateChangeDescription(ctx, sessionID, base, head, changes)
 		if err != nil {
-			return util.ReportError(fmt.Errorf("failed to generate change description: %w", err))()
+			return notice.failed(fmt.Errorf("failed to generate change description: %w", err), failed)
 		}
 
-		ready := describeReadyMsg{base: base, head: head, description: description}
+		ready := describeReadyMsg{base: base, head: head, description: description, notice: notice}
 		if !inVSCode {
 			return ready
 		}
@@ -127,12 +130,19 @@ func openDescriptionInVSCode(ctx context.Context, dir, description string, open 
 
 // openDescriptionViewer shows a generated description in a Viewer dialog.
 func (m *UI) openDescriptionViewer(msg describeReadyMsg) {
+	if msg.notice != nil {
+		if !m.currentRemoteOperation(msg.notice) {
+			return
+		}
+		m.finishRemoteNotice(msg.notice, "", "")
+	}
 	// NOTE: Closing first keeps a second run from stacking a second viewer.
 	m.dialog.CloseDialog(dialog.ViewerID)
 	m.dialog.OpenDialog(dialog.NewViewer(m.com, dialog.ViewerSpec{
-		Title:     "Describe",
-		TitleInfo: msg.base + "..." + msg.head,
-		Content:   msg.description,
-		Markdown:  true,
+		Title:         "Describe",
+		TitleInfo:     msg.base + "..." + msg.head,
+		Content:       msg.description,
+		Markdown:      true,
+		ShareRemotely: msg.notice != nil,
 	}))
 }

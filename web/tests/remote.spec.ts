@@ -1362,6 +1362,46 @@ test.describe('mobile keyboard', () => {
     }
   })
 
+  test('Describe advances to the head branch and opens a read-only result', async ({ page, context }) => {
+    await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+    await openClient(page)
+    const { next, publish, stop } = startHost()
+    const dialog = page.getByRole('dialog')
+    const enter = dialog.getByRole('button', { name: 'Enter', exact: true })
+    const base = { label: 'Base Branch', value: 'main', focused: true, cursor: 4 }
+    const head = { label: 'Head Branch', value: '', focused: false, cursor: 0 }
+    const form = {
+      id: 'arguments', title: 'Describe Branch Changes', selected: -1, request_id: 'panel:1:0',
+      input: base.value, cursor: base.cursor, fields: [base, head],
+    }
+    try {
+      await pair(page, Buffer.from(await next(), 'base64'), next)
+      publish('snapshot', { ...snapshot, screen: { ...screen, focus: 'dialog' }, panel: form })
+      await expect(dialog.getByRole('textbox')).toHaveAccessibleName(/Base Branch/)
+      await enter.tap()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter', request_id: 'panel:1:0' } })
+      publish('key', { panel: {
+        ...form, request_id: 'panel:1:1', input: '', cursor: 0,
+        fields: [{ ...base, focused: false }, { ...head, focused: true }],
+      } })
+      await expect(dialog.getByRole('textbox')).toHaveAccessibleName(/Head Branch/)
+      await expect(dialog.getByText('main', { exact: true })).toBeVisible()
+      await enter.tap()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter', request_id: 'panel:1:1' } })
+      const viewer = { id: 'viewer', title: 'Describe', request_id: 'panel:2', selected: -1, cursor: 0, text: '## Summary\nAdds x.' }
+      publish('result', { panel: viewer })
+      await expect(dialog).toHaveAccessibleName(viewer.title)
+      await expect(dialog).toContainText(viewer.text)
+      await expect(dialog.getByRole('textbox')).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'esc', request_id: 'panel:2' } })
+      await dialog.getByRole('button', { name: 'Close panel' }).tap()
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'esc', request_id: 'panel:2' } })
+    } finally {
+      stop()
+    }
+  })
+
   test('typing stays visible until the terminal confirms or corrects it', async ({ page, context }) => {
     await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
     await openClient(page)

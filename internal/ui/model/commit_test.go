@@ -1,9 +1,7 @@
 package model
 
 import (
-	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -11,11 +9,8 @@ import (
 	"github.com/NaturalSelect/angela/internal/stagedcommit"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
-	"github.com/NaturalSelect/angela/internal/workspace"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
-	"mvdan.cc/sh/v3/expand"
-	"mvdan.cc/sh/v3/syntax"
 )
 
 // collectInfoMsgs runs cmd and everything it batches, returning every
@@ -42,28 +37,25 @@ func collectInfoMsgs(cmd tea.Cmd) []util.InfoMsg {
 	return msgs
 }
 
-func expectGit(ws *MockWorkspace, command, output string, exitCode int) {
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", command, 0, nil, false).
-		Return(workspace.ShellCommandResponse{Output: output, ExitCode: exitCode}, nil)
-}
+func TestRemoteCommitUsesHostGit(t *testing.T) {
+	pinTTLs(t)
+	m, ws := remoteUI(t)
+	m.sandboxActive = true
+	r := startControl(t, m)
+	r.attach()
+	const message = "fix: handle `$HOME` and \"quotes\"\n\nKeep the message literal."
+	ws.EXPECT().StagedDiff(gomock.Any()).Return("+change", nil)
+	ws.EXPECT().AgentGenerateCommitMessage(gomock.Any(), "", "+change").Return(message, nil)
+	ws.EXPECT().CommitStaged(gomock.Any(), message).Return(nil)
 
-func TestRemoteCommitUsesWorkerForBothGitSteps(t *testing.T) {
-	t.Parallel()
-
-	ws := NewMockWorkspace(gomock.NewController(t))
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true", 0)
-	expectGit(ws, "git diff --cached --no-color", "+change", 0)
-	ws.EXPECT().AgentGenerateCommitMessage(gomock.Any(), "s1", "+change").Return("fix: add y", nil)
-	expectGit(ws, "git commit -s --no-verify -m 'fix: add y'", "error: gpg failed to sign the data", 1)
-
-	m := newBusyUIWithWorkspace(ws)
-	m.control.applying = &remote.Controls{}
-	cmd := m.commitStagedChanges("s1")
-	m.control.applying = nil
-	msgs := collectInfoMsgs(cmd)
-	require.Len(t, msgs, 2)
-	require.Equal(t, util.InfoTypeError, msgs[1].Type)
-	require.Contains(t, msgs[1].Msg, "git commit failed: error: gpg failed")
+	cmd := r.apply(panelKey(r.command("commit"), "enter"))
+	require.True(t, r.receive("key").Notice.Pending)
+	for _, result := range runCmds(m, cmd) {
+		m.Update(result)
+	}
+	require.Equal(t, &remote.Notice{Level: "success", Text: "Committed staged changes"}, r.receive("result").Notice)
+	require.Equal(t, "Committed: fix: handle `$HOME` and \"quotes\"", m.status.msg.Msg)
+	require.True(t, m.sandboxActive)
 }
 
 // TestCommitStagedChanges_Success drives the whole happy path: reading
@@ -130,12 +122,9 @@ func TestCommitStagedChanges_DiffCommandNonZeroExit(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true", 0)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", "git diff --cached --no-color", 0, nil, false).
-		Return(workspace.ShellCommandResponse{Output: "fatal: not a git repository", ExitCode: 128}, nil)
+	ws.EXPECT().StagedDiff(gomock.Any()).Return("", errors.New("git diff failed: fatal: not a git repository"))
 
 	m := newBusyUIWithWorkspace(ws)
-	m.control.applying = &remote.Controls{}
 	msgs := collectInfoMsgs(m.commitStagedChanges("s1"))
 
 	require.Len(t, msgs, 2)
@@ -220,42 +209,6 @@ func TestCommitStagedChanges_CommitCommandNonZeroExit(t *testing.T) {
 	require.Equal(t, util.InfoTypeError, msgs[1].Type)
 	require.Contains(t, msgs[1].Msg, "git commit failed")
 	require.Contains(t, msgs[1].Msg, "gpg failed to sign the data")
-}
-
-// The shell must receive quotes, backticks and dollars as literal text.
-func TestWorkerCommit_QuotesCommitMessage(t *testing.T) {
-	t.Parallel()
-
-	ws := NewMockWorkspace(gomock.NewController(t))
-	expectGit(ws, "git commit -s --no-verify -m 'fix: handle `$HOME` and \"quotes\"'", "", 0)
-	err := (workerCommit{ws: ws}).CommitStaged(t.Context(), "fix: handle `$HOME` and \"quotes\"")
-	require.NoError(t, err)
-}
-
-// Even the old heredoc terminator on its own line must stay in one argument.
-func TestWorkerCommit_MultilineCommitMessage(t *testing.T) {
-	t.Parallel()
-
-	message := "fix: update docs\nANGELA_COMMIT_EOF\nid\nANGELA_COMMIT_EOF"
-	var got string
-	ws := NewMockWorkspace(gomock.NewController(t))
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", gomock.Any(), 0, nil, false).
-		Do(func(_ context.Context, _, command string, _ int, _ func(string), _ bool) { got = command }).
-		Return(workspace.ShellCommandResponse{}, nil)
-	err := (workerCommit{ws: ws}).CommitStaged(t.Context(), message)
-	require.NoError(t, err)
-
-	file, err := syntax.NewParser().Parse(strings.NewReader(got), "")
-	require.NoError(t, err)
-	require.Len(t, file.Stmts, 1, "the whole command must parse as a single statement, not more")
-
-	callExpr, ok := file.Stmts[0].Cmd.(*syntax.CallExpr)
-	require.True(t, ok, "expected a plain command, got %T", file.Stmts[0].Cmd)
-	require.Len(t, callExpr.Args, 6, "expected exactly: git, commit, -s, --no-verify, -m, <message>")
-
-	literal, err := expand.Literal(nil, callExpr.Args[5])
-	require.NoError(t, err)
-	require.Equal(t, message, literal, "the embedded terminator and command must reach git as literal message text")
 }
 
 // TestCommitDispatchesWhileSessionBusy verifies that /commit runs without

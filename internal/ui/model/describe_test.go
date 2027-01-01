@@ -221,14 +221,80 @@ func TestHandleDialogMsg_ActionDescribe_LiteralRefs(t *testing.T) {
 	require.Contains(t, info.Msg, `unknown branch or commit "$(touch pwned)"`)
 }
 
-func TestRemoteInputCannotSubmitLocalDescribe(t *testing.T) {
-	t.Parallel()
+func TestRemoteDescribeUsesHostGitAndSharedViewer(t *testing.T) {
+	pinTTLs(t)
+	m, ws := remoteUI(t)
+	m.sandboxActive = true
+	m.caps.Env = uv.Environ{"TERM_PROGRAM=vscode"}
+	r := startControl(t, m)
+	r.attach()
+	r.apply(panelKey(r.command("describe"), "enter"))
+	base := r.receive("key").Panel
+	require.Equal(t, dialog.ArgumentsID, base.ID)
+	require.Equal(t, "Base Branch", base.Fields[0].Label)
+	r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: "main"}})
+	require.Equal(t, "main", r.receive("paste").Panel.Input)
+	advance := panelKey(base, "enter")
+	r.apply(advance)
+	head := r.receive("key").Panel
+	require.Equal(t, "main", head.Fields[0].Value)
+	require.Equal(t, "Head Branch", head.Fields[1].Label)
+	require.Empty(t, head.Input)
+	require.Nil(t, r.filter.Filter(m, r.queue(advance)), "a delayed Enter must not submit the next field")
+	r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: "feature"}})
+	require.Equal(t, "feature", r.receive("paste").Panel.Input)
 
-	m := newHandleDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
-	require.Nil(t, m.handleDialogMsg(dialog.ActionDescribe{}))
-	m.control.applying = &remote.Controls{}
-	require.Nil(t, m.handleDescribe(dialog.ActionDescribe{Base: "main"}))
-	require.True(t, m.dialog.ContainsDialog(dialog.ArgumentsID))
+	expectBranchChanges(ws, "main", "feature")
+	ws.EXPECT().AgentGenerateChangeDescription(gomock.Any(), "", "main", "feature", describeTestChanges).
+		Return("## Summary\nAdds x.", nil)
+	cmd := r.apply(panelKey(head, "enter"))
+	require.True(t, r.receive("key").Notice.Pending)
+	ready := workMsg(t, cmd).(describeReadyMsg)
+	require.NoError(t, ready.openErr, "remote requests must not try the host editor")
+	m.Update(ready)
+	result := r.receive("result")
+	require.Equal(t, &remote.Notice{}, result.Notice)
+	require.Equal(t, dialog.ViewerID, result.Panel.ID)
+	require.Equal(t, "## Summary\nAdds x.", result.Panel.Text)
+	for _, key := range []string{"c", "y"} {
+		require.Nil(t, r.filter.Filter(m, r.queue(panelKey(result.Panel, key))))
+	}
+	r.apply(panelKey(result.Panel, "esc"))
+	require.Empty(t, r.receive("key").Panel.ID)
+	require.True(t, m.sandboxActive)
+}
+
+func TestRemoteDescribeDiscardsResultAfterReconnect(t *testing.T) {
+	pinTTLs(t)
+	m, _ := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	notice := m.startRemoteNotice(describingInfo.Msg)
+	require.NotNil(t, notice)
+	r.attach()
+	m.Update(describeReadyMsg{notice: notice, description: "late result"})
+	require.False(t, m.dialog.HasDialogs())
+	require.Equal(t, r.seq, m.control.seq)
+}
+
+func TestRemoteDescribeFailureKeepsDetailsLocal(t *testing.T) {
+	pinTTLs(t)
+	m, ws := remoteUI(t)
+	m.handleDescribe(dialog.ActionDescribe{})
+	args := m.dialog.DialogLast().(*dialog.Arguments)
+	args.SetValue("BASE", "main")
+	r := startControl(t, m)
+	base := r.attach().Panel
+	r.apply(panelKey(base, "enter"))
+	head := r.receive("key").Panel
+	ws.EXPECT().BranchChanges(gomock.Any(), "main", "HEAD").Return("", errors.New("private git error"))
+	cmd := r.apply(panelKey(head, "enter"))
+	require.True(t, r.receive("key").Notice.Pending)
+	m.Update(workMsg(t, cmd))
+	n := r.receive("result").Notice
+	require.Equal(t, "error", n.Level)
+	require.NotContains(t, n.Text, "private")
+	require.Contains(t, m.status.msg.Msg, "private git error")
 }
 
 // TestHandleDialogMsg_ActionDescribe_OutsideRepositoryWarns verifies a

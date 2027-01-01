@@ -270,6 +270,7 @@ func TestRemoteFunnelConfirmationWarnsBeforeSharing(t *testing.T) {
 	require.Contains(t, view, "model thinking")
 	require.Contains(t, view, "run commands")
 	require.Contains(t, view, "change permissions")
+	require.Contains(t, view, "signing settings")
 	require.Contains(t, view, "Start sharing")
 }
 

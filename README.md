@@ -328,8 +328,11 @@ undo work already accepted by the TUI.
 **Treat the QR code and both links like a password for this process.** Anyone
 with one of them can see chats, drafts, model thinking text, tool targets and
 command history across sessions. They can also run commands, respond to
-approvals and change permission modes. `/sandbox` is local. Keep secrets out of
-shared drafts, chats, command lines, session titles and todos.
+approvals and change permission modes. They can use `/commit` to commit staged
+changes with your Git signing settings and `/describe` to compare revisions.
+Both use host Git, so share only in repositories whose Git configuration you
+trust. `/sandbox` is local. Keep secrets out of shared drafts, chats, command
+lines, session titles and todos.
 
 While the dialog or pairing blocks are visible, clients cannot observe the
 screen or send input. Credential entry, environment settings, onboarding and
@@ -392,8 +395,7 @@ details. Focus the input to send terminal keys, including `/` for commands,
 Shift+Tab to cycle permissions and Shift+Enter for a newline. Open **+** for
 extra terminal keys, PNG attachments and terminal browsing. In **Commands**,
 use Tab to change categories or type to filter. Choose a row, check the
-terminal's highlighted selection, then press Enter. This also applies to each
-path and access control in Sandbox.
+terminal's highlighted selection, then press Enter.
 
 The session link shows the current title. Choose **Session details** in
 **Actions** or press Ctrl+D to toggle the terminal's details view. It shows
@@ -405,8 +407,11 @@ counts, not diagnostics or sign-in links.
 In **Commands**, choose **Ask Side Question** to ask about the conversation
 without interrupting a turn or saving the exchange to session history. Choose
 **Generate Session Title** to give optional guidance or leave the prompt blank.
-Neither form replaces your draft. **Private setup** rows require the terminal
-for pairing, credentials or environment settings. **Not available in the
+For **Describe Branch Changes**, enter the base branch, then an optional head
+branch. Leave the head blank to use the checked-out commit. The result opens
+in a read-only browser panel, not the host's editor. None of these forms
+replace your draft. **Private setup** rows require the terminal for pairing,
+sandbox policy, credentials or environment settings. **Not available in the
 browser** marks other unsupported workflows, such as the host file picker
 and commands that need a general argument form.
 
@@ -447,8 +452,8 @@ turn. **Stop** asks for confirmation. Choose **Press again to cancel** while
 the terminal offers it to confirm. Each press sends one Esc.
 
 The browser shows progress and short outcomes for session loads, side questions,
-title generation, queue recovery, commits and reloads. Check the terminal for
-detailed errors, commit subjects and full reload reports.
+title generation, queue recovery, commits, branch descriptions and reloads.
+Check the terminal for detailed errors, commit subjects and full reload reports.
 
 History uses the same filtered text, attachment names and tool statuses as
 the live view. Bash and shell entries show command lines, not their output.
@@ -531,9 +536,8 @@ without a deployment branch.
   ends pagination. Match replies to the requested cursor and retry `error`
   only for that cursor. Discard history and outstanding requests on a new
   snapshot, screen cursor change, session change, pause or disconnect.
-- Sandbox options may include `control` and a zero-based `field_index`.
-  Group path, access and remove controls by field, but preserve the original
-  option indices and IDs for selection and confirmation.
+- The terminal pauses remote control during sandbox configuration. Only the
+  local operator can review paths or confirm policy changes.
 - Send inputs only after a non-paused snapshot. The limit is 120 messages per
   second, burst 60. Only the local terminal controls dimensions and focus reports.
   Keyboard and mouse payloads accept `ctrl`, `alt`, `shift`, `super`, `meta`,
@@ -545,9 +549,11 @@ without a deployment branch.
   as in `kpenter` or `kp7`. Optional `base_code` and `shifted_code` are Unicode
   code points. Set `repeat` for auto-repeat.
 - Command rows with `unavailable_reason` still count for keyboard navigation
-  but cannot be activated. The `arguments` panel supports only the required
-  side question or optional title prompt. It has one focused field and
-  `selected: -1`. Bind Enter to the current `request_id` without an `option_id`.
+  but cannot be activated. The `arguments` panel supports the side question,
+  title prompt and branch comparison. It has one focused field and `selected: -1`.
+  Bind Enter to the current `request_id` without an `option_id`. Advancing from
+  base to head changes the request ID. The read-only `viewer` panel carries
+  the generated description in `text`. Send Esc with its `request_id` to close.
 - For permission dialogs, include the current `request_id` and selected
   `option_id` on each `key` press. Omit `option_id` in the denial reason
   field. The terminal ignores these keys if the request or selection changed.

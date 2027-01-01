@@ -126,8 +126,8 @@ type Workspace interface {
 	ListUserMessages(ctx context.Context, sessionID string) ([]message.Message, error)
 	ListAllUserMessages(ctx context.Context) ([]message.Message, error)
 
-	// NOTE: Only built-in commands dispatched from the local terminal may
-	// use the host repository. Remote and agent execution stay on the worker.
+	// NOTE: Authorized Commit and Describe actions use host Git. Agent
+	// tools and shell commands always use the execution worker.
 	StagedDiff(ctx context.Context) (string, error)
 	CommitStaged(ctx context.Context, message string) error
 	BranchChanges(ctx context.Context, base, head string) (string, error)

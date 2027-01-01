@@ -25,9 +25,10 @@ import (
 )
 
 const (
-	remoteRows       = 64
-	remoteLabelLimit = 512
-	remoteTextLimit  = 4096
+	remoteRows        = 64
+	remoteLabelLimit  = 512
+	remoteTextLimit   = 4096
+	remoteViewerLimit = 64 << 10
 )
 
 // NOTE: Bind each visit, even when a dialog or question is reopened.
@@ -62,6 +63,11 @@ func (d *Overlay) RemotePanel() (remote.Panel, bool) {
 		}
 	case *Commands:
 		front.RequestID += fmt.Sprintf(":%d", panel.selected)
+	case *Arguments:
+		// NOTE: Enter advances the first field but submits the last one.
+		if len(panel.inputs) > 1 {
+			front.RequestID += fmt.Sprintf(":%d", panel.focused)
+		}
 	}
 	return front, true
 }
@@ -71,7 +77,16 @@ func RemotePanel(d Dialog) (remote.Panel, bool) {
 	case *Permissions:
 		return remotePermission(d)
 	case *Arguments:
-		return remoteArguments(d)
+		if d != nil {
+			return remoteArguments(d)
+		}
+	case *Viewer:
+		if d.spec.ShareRemotely {
+			return remote.Panel{
+				ID: ViewerID, Title: remoteLabel(d.spec.Title), Selected: -1,
+				Text: remoteText(d.spec.Content, remoteViewerLimit),
+			}, true
+		}
 	case *Commands:
 		if d.selected > MCPPrompts {
 			return remote.Panel{}, false
@@ -190,37 +205,50 @@ func remoteInput(input textinput.Model) (string, bool) {
 
 // NOTE: Other forms and their metadata may contain private host values.
 func remoteArguments(d *Arguments) (remote.Panel, bool) {
-	if d == nil || d.loading || len(d.arguments) != 1 || len(d.inputs) != 1 || d.focused != 0 || !d.inputs[0].Focused() {
+	if d.loading || len(d.arguments) != len(d.inputs) || d.focused < 0 || d.focused >= len(d.inputs) {
 		return remote.Panel{}, false
 	}
-	arg := d.arguments[0]
+	args := d.arguments
 	p := remote.Panel{ID: ArgumentsID, Selected: -1}
-	var label string
+	var labels []string
 	switch d.resultAction.(type) {
 	case ActionAskSideQuestion:
-		if arg.ID != "QUESTION" || !arg.Required {
+		if len(args) != 1 || args[0].ID != "QUESTION" || !args[0].Required {
 			return remote.Panel{}, false
 		}
-		p.Title, label = "Ask Side Question", "Question"
+		p.Title, labels = "Ask Side Question", []string{"Question"}
 		p.Text = "Ask about this conversation without using tools or saving the exchange in session history."
 		if d.missingRequired {
 			p.Text = "Question is required"
 		}
 	case ActionGenerateTitle:
-		if arg.ID != "PROMPT" || arg.Required {
+		if len(args) != 1 || args[0].ID != "PROMPT" || args[0].Required {
 			return remote.Panel{}, false
 		}
-		p.Title, label = "Generate Session Title", "Prompt"
+		p.Title, labels = "Generate Session Title", []string{"Prompt"}
 		p.Text = "Give optional guidance for the title or leave the prompt blank to use the opening message."
+	case ActionDescribe:
+		if len(args) != 2 || args[0].ID != "BASE" || !args[0].Required || args[1].ID != "HEAD" || args[1].Required {
+			return remote.Panel{}, false
+		}
+		p.Title, labels = "Describe Branch Changes", []string{"Base Branch", "Head Branch"}
+		p.Text = "Enter the base branch or commit, then the head branch. Leave the head blank to use the checked-out commit."
+		if d.missingRequired {
+			p.Text = "Base branch is required."
+		}
 	default:
 		return remote.Panel{}, false
 	}
-	value, ok := remoteInput(d.inputs[0])
-	if !ok {
-		return remote.Panel{}, false
+	for i, input := range d.inputs {
+		value, ok := remoteInput(input)
+		if !ok || input.Focused() != (i == d.focused) {
+			return remote.Panel{}, false
+		}
+		p.Fields = append(p.Fields, remote.Field{Label: labels[i], Value: value, Cursor: input.Position(), Focused: input.Focused()})
+		if input.Focused() {
+			p.Input, p.Cursor = value, input.Position()
+		}
 	}
-	p.Input, p.Cursor = value, d.inputs[0].Position()
-	p.Fields = []remote.Field{{Label: label, Value: value, Cursor: p.Cursor, Focused: true}}
 	return p, true
 }
 
@@ -255,7 +283,7 @@ func RemoteCommandUnavailableReason(action Action) string {
 			return ""
 		}
 	case ActionCmd, ActionClose, ActionNewSession, ActionToggleDetails, ActionAskSideQuestion,
-		ActionGenerateTitle, ActionSummarize, ActionUndo, ActionCommit, ActionReload, ActionAttachSkill,
+		ActionGenerateTitle, ActionSummarize, ActionUndo, ActionCommit, ActionDescribe, ActionReload, ActionAttachSkill,
 		ActionShowTodos, ActionShowTPS, ActionShowCache, ActionShowTreeUsage, ActionShowTTFT,
 		ActionScrollToTop, ActionScrollToBottom, ActionScrollToLatestUser, ActionGoToParent, ActionAbortBranch,
 		ActionToggleThinking, ActionClearSessionModel, ActionClearAgentModels, ActionCyclePermissionMode,

@@ -30,7 +30,8 @@ type ViewerSpec struct {
 	TitleInfo string
 	Content   string
 	// Markdown renders Content through glamour; plain text otherwise.
-	Markdown bool
+	Markdown      bool
+	ShareRemotely bool
 }
 
 // Viewer is a scrollable, read-only view over a block of text. It knows

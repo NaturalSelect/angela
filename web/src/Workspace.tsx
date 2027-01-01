@@ -216,7 +216,7 @@ function usePanelKeys(view: View, send: Send) {
       (space && (movement.horizontal || (question && !editing)))
     if (movement.moving.current && (confirm || space)) return
     if (input.kind === 'key_release') return send(input)
-    if (confirm || (question && key === 'esc')) {
+    if (confirm || ((question || panel.id === 'viewer') && key === 'esc')) {
       if (!panel.request_id || option?.disabled || (enter && input.payload.repeat)) return
       if (question && enter && !alt && !shift && !ctrl && !meta) {
         const now = performance.now()
@@ -268,7 +268,12 @@ function TerminalPanel({
   const current = useRef<HTMLButtonElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const { selected, options = [] } = panel
+  const viewer = panel.id === 'viewer'
   useLayoutEffect(() => {
+    if (viewer) {
+      body.current!.focus()
+      return
+    }
     const reveal = () => current.current?.scrollIntoView({ block: 'nearest' })
     reveal()
     const observer = new ResizeObserver(reveal)
@@ -351,7 +356,15 @@ function TerminalPanel({
         </button>
       </div>
       {panel.id === 'sandbox' && panel.text && <p className="warning">{panel.text}</p>}
-      <div className="panel-body" data-panel={panel.id} ref={body}>
+      <div
+        className="panel-body"
+        data-panel={panel.id}
+        ref={body}
+        tabIndex={viewer ? 0 : undefined}
+        onKeyDown={(e) => {
+          if (viewer && e.key === 'Escape') press('esc')
+        }}
+      >
         {panel.id !== 'sandbox' && panel.text && (
           <p className={warning ? 'plain warning' : 'plain'} aria-live={argument ? 'polite' : undefined}>
             {panel.text}
@@ -367,13 +380,15 @@ function TerminalPanel({
             ))}
           </>
         ) : (
-          !argument &&
-          panel.fields?.map((field, i) => (
-            <div key={i} className="field" aria-current={field.focused}>
-              <span>{field.label}</span>
-              <strong>{field.value}</strong>
-            </div>
-          ))
+          panel.fields?.map((field, i) => {
+            if (argument && field.focused) return null
+            return (
+              <div key={i} className="field" aria-current={field.focused}>
+                <span>{field.label}</span>
+                <strong>{field.value}</strong>
+              </div>
+            )
+          })
         )}
         {actions}
         {!argument && !options.length && !panel.fields?.length && !panel.text && (
@@ -625,14 +640,16 @@ export function Workspace({
               choose={preview?.choose ?? keys.choose}
             />
           )}
-          <Composer
-            view={view}
-            send={keys.send}
-            press={press}
-            preview={preview}
-            selectionPending={keys.pending}
-            browseTerminal={() => navigation.wheel('up')}
-          />
+          {panel.id !== 'viewer' && (
+            <Composer
+              view={view}
+              send={keys.send}
+              press={press}
+              preview={preview}
+              selectionPending={keys.pending}
+              browseTerminal={() => navigation.wheel('up')}
+            />
+          )}
         </section>
       </div>
     </main>

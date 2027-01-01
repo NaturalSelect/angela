@@ -249,6 +249,43 @@ func TestRemoteArgumentsFailClosed(t *testing.T) {
 	require.Empty(t, p)
 }
 
+func TestRemoteDescribeArguments(t *testing.T) {
+	t.Parallel()
+	com := &common.Common{Styles: testStyles()}
+	d := NewArguments(com, "private", "private", []commands.Argument{
+		{ID: "BASE", Title: "private", Required: true},
+		{ID: "HEAD", Description: "private"},
+	}, ActionDescribe{})
+	overlay := NewOverlay(d)
+	first, ok := overlay.RemotePanel()
+	require.True(t, ok)
+	require.NotContains(t, fmt.Sprint(first), "private")
+	require.True(t, first.Fields[0].Focused)
+	overlay.Update(keyEnter)
+	overlay.Update(keyEnter)
+	second, ok := overlay.RemotePanel()
+	require.True(t, ok)
+	require.NotEqual(t, first.RequestID, second.RequestID)
+	require.True(t, second.Fields[1].Focused)
+	require.Contains(t, second.Text, "Base branch is required")
+
+	d.inputs[0].EchoMode = textinput.EchoPassword
+	_, ok = overlay.RemotePanel()
+	require.False(t, ok, "an inactive masked field must stay private")
+	d.inputs[0].EchoMode = textinput.EchoNormal
+	d.arguments[1].ID = "PATH"
+	_, ok = overlay.RemotePanel()
+	require.False(t, ok)
+}
+
+func TestRemoteViewerPrivateByDefault(t *testing.T) {
+	t.Parallel()
+	viewer := newTestViewer(t, ViewerSpec{Title: "Describe", Content: "private report"})
+	p, ok := RemotePanel(viewer)
+	require.False(t, ok)
+	require.Empty(t, p)
+}
+
 func TestRemoteCommandAvailability(t *testing.T) {
 	t.Parallel()
 	for _, id := range []string{RemoteID, SandboxID, SetEnvID, APIKeyInputID, OAuthID, AWSSSOID, MCPAuthID, ProvidersID, CustomProviderID} {
@@ -269,7 +306,6 @@ func TestRemoteCommandAvailability(t *testing.T) {
 		ActionExportProfile{},
 		ActionExportImage{},
 		ActionOpenImage{},
-		ActionDescribe{},
 		ActionExportReport{},
 		ActionOpenReport{},
 		ActionImportReport{},
@@ -290,6 +326,7 @@ func TestRemoteCommandAvailability(t *testing.T) {
 		ActionGenerateTitle{},
 		ActionAttachSkill{},
 		ActionCommit{},
+		ActionDescribe{},
 		ActionReload{},
 		ActionEnableYoloSkipMerge{},
 		ActionDisableYoloSkipMerge{},

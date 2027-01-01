@@ -165,7 +165,7 @@ func (w *ExecutionWorker) run(ctx context.Context, req executionRequest) (execut
 	// Keep the concrete tool directly inside the permission decorator.
 	// Its planner and the closure applying the reviewed preview never
 	// cross the transport, nor does the parent re-plan the change.
-	runner := c.toolHookRunner(req.Agent.ID, req.Agent.Depth)
+	runner := req.Hooks.runner(w.cfg.WorkingDir())
 	wrapped := c.wrapTools([]fantasy.AgentTool{tool}, runner, nil)
 	call.result.Response, err = wrapped[0].Run(ctx, req.Call)
 	call.result.Stats.Duration = time.Since(start)
@@ -266,8 +266,7 @@ func (w *ExecutionWorker) preHooks(ctx context.Context, req hookRequest) (hooks.
 	if req.SessionID == "" || req.Call.Name == "" {
 		return hooks.AggregateResult{}, errors.New("invalid sandbox hook call")
 	}
-	c := coordinator{cfg: w.cfg}
-	runner := c.toolHookRunner(req.Agent.ID, req.Agent.Depth)
+	runner := req.Hooks.runner(w.cfg.WorkingDir())
 	if runner == nil {
 		return hooks.AggregateResult{}, nil
 	}

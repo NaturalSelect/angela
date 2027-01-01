@@ -124,11 +124,15 @@ func (p *workerProxy) initialize(ctx context.Context, clients *ClientSet, cfg *c
 		p.mu.Unlock()
 		return
 	}
+	clients.PruneSessionChoices(cfg.Config().MCP)
+	choices := clients.choices.Copy()
 	g.id = id
 	close(g.ready)
 	p.mu.Unlock()
 	if err == nil {
-		_, err = clients.callWorker(ctx, g, "mcp.initialize", p.runtimeRequest(cfg))
+		req := p.runtimeRequest(cfg)
+		req.Choices = choices
+		_, err = clients.callWorker(ctx, g, "mcp.initialize", req)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -203,6 +207,14 @@ func (clients *ClientSet) callWorker(ctx context.Context, g *workerGeneration, m
 	}
 	for _, s := range reply.Servers {
 		clients.applyWorkerServer(g, s)
+	}
+	switch method {
+	case "mcp.reinitialize", "mcp.attach":
+		clients.PruneSessionChoices(g.cfg.Config().MCP)
+	case "mcp.enable", "mcp.disable":
+		if reply.Error == "" {
+			clients.recordSessionChoice(g.cfg, req, method == "mcp.disable")
+		}
 	}
 	return reply, remoteError(reply.Error)
 }

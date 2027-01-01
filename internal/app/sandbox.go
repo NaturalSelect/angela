@@ -15,7 +15,21 @@ func (a *App) ChangeSandbox(ctx context.Context, expected uint64, policy sandbox
 		return errors.New("wait for configuration reload to finish")
 	}
 	defer a.reloadMu.Unlock()
-	if err := a.Worker.Change(ctx, expected, policy, a.checkExecutionIdle); err != nil {
+	// NOTE: Revoke editor access while admission is closed. A failed
+	// preflight may leave the unrestricted worker in place.
+	paused := false
+	err := a.Worker.Change(ctx, expected, policy, func() error {
+		if err := a.checkExecutionIdle(); err != nil {
+			return err
+		}
+		a.stopEditor()
+		paused = true
+		return nil
+	})
+	if paused {
+		a.startEditor()
+	}
+	if err != nil {
 		if a.Worker.State().Phase == shim.Unavailable {
 			a.resetWorkerServices()
 		}
@@ -36,12 +50,15 @@ func (a *App) checkExecutionIdle() error {
 }
 
 func (a *App) resetWorkerServices() {
-	a.diagnostics.Clear()
+	a.lspMu.Lock()
+	clear(a.diagnostics)
 	lspStates.Reset(map[string]LSPClientInfo{})
+	a.lspMu.Unlock()
 	a.MCPClients.DisarmInit()
 }
 
 func (a *App) workerLost(state shim.State) {
+	a.stopEditor()
 	a.resetWorkerServices()
 	a.SendEvent(state)
 }

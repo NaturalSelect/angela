@@ -285,16 +285,18 @@ type Service interface {
 	// SetEditorReviewer attaches an external editor as a second,
 	// parallel channel for edit-shaped approval prompts: prompt asks
 	// it alongside the terminal dialog and takes whichever answers
-	// first. Nil disables it, which is also the default.
+	// first. Replacing it cancels any outstanding editor reviews, not
+	// the terminal prompts. Nil disables it, which is also the default.
 	SetEditorReviewer(editor EditorReviewer)
 	SubscribeNotifications(ctx context.Context) <-chan pubsub.Event[PermissionNotification]
 }
 
 type pendingPrompt struct {
-	ticket Ticket
-	ctx    context.Context
-	reply  chan Decision
-	settle context.CancelFunc
+	ticket       Ticket
+	ctx          context.Context
+	reply        chan Decision
+	settle       context.CancelFunc
+	cancelReview context.CancelFunc
 }
 
 type permissionService struct {
@@ -330,10 +332,8 @@ type permissionService struct {
 	// the merge tool. Defaults to true, matching the historical
 	// behavior of yolo mode approving everything.
 	yoloSkipMerge atomic.Bool
-	// editor is the optional external editor prompt races against the
-	// terminal dialog for edit-shaped requests. A nil pointer, which
-	// is also the zero value, means the channel is disabled.
-	editor atomic.Pointer[EditorReviewer]
+	// NOTE: The reviewer and its pending reviews change together under mu.
+	editor EditorReviewer
 }
 
 // NewPermissionService builds the service. A nil policy settles nothing
@@ -556,15 +556,9 @@ func (s *permissionService) prompt(ctx context.Context, req GateRequest, grant G
 	}
 
 	prompt := &pendingPrompt{ticket: ticket, ctx: promptCtx, reply: make(chan Decision, 1), settle: settle}
-	if decision, settled := s.registerPrompt(request, prompt); settled {
+	if decision, settled := s.registerPrompt(request, prompt, preview); settled {
 		s.notify(ticket.sessionID, ticket.toolCallID, "", decision.Allowed(), !decision.Allowed())
 		return decision
-	}
-
-	if reviewer := s.editorReviewer(); reviewer != nil && reviewer.Available() {
-		if edReq, ok := editorRequest(preview); ok {
-			go s.editorReview(promptCtx, reviewer, request, edReq)
-		}
 	}
 
 	select {
@@ -587,7 +581,7 @@ func cancelledPrompt() Decision {
 	return Decision{Outcome: OutcomeCancelled, Reason: "cancelled while waiting for approval"}
 }
 
-func (s *permissionService) registerPrompt(request PermissionRequest, prompt *pendingPrompt) (Decision, bool) {
+func (s *permissionService) registerPrompt(request PermissionRequest, prompt *pendingPrompt, preview Preview) (Decision, bool) {
 	// NOTE: Register or reuse a sibling decision without a lost-wakeup gap.
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -605,6 +599,11 @@ func (s *permissionService) registerPrompt(request PermissionRequest, prompt *pe
 	}
 	s.pendingRequests[request.ID] = prompt
 	s.PublishReliable(prompt.ctx, pubsub.CreatedEvent, request)
+	if diff, ok := preview.Params.(diffPreview); ok && s.editor != nil {
+		ctx, cancel := context.WithCancel(prompt.ctx)
+		prompt.cancelReview = cancel
+		go s.editorReview(ctx, s.editor, request, diff, preview.Description)
+	}
 	return Decision{}, false
 }
 
@@ -619,46 +618,26 @@ type diffPreview interface {
 	DiffPreview() (filePath, oldContent, newContent string)
 }
 
-// editorRequest builds an editorapproval.Request from a Preview whose
-// Params describes a file diff. It reports false for anything else,
-// such as a bash command or an MCP call.
-func editorRequest(preview Preview) (editorapproval.Request, bool) {
-	dp, ok := preview.Params.(diffPreview)
-	if !ok {
-		return editorapproval.Request{}, false
+// NOTE: Asking the editor must not block a terminal answer.
+func (s *permissionService) editorReview(ctx context.Context, reviewer EditorReviewer, request PermissionRequest, diff diffPreview, description string) {
+	if ctx.Err() != nil || !reviewer.Available() {
+		return
 	}
-	filePath, oldContent, newContent := dp.DiffPreview()
-	return editorapproval.Request{
+	filePath, oldContent, newContent := diff.DiffPreview()
+	req := editorapproval.Request{
 		FilePath:    filePath,
 		OldContent:  oldContent,
 		NewContent:  newContent,
-		Description: preview.Description,
-	}, true
-}
-
-// editorReviewer loads the attached EditorReviewer, if any.
-func (s *permissionService) editorReviewer() EditorReviewer {
-	p := s.editor.Load()
-	if p == nil {
-		return nil
+		Description: description,
 	}
-	return *p
-}
-
-// editorReview asks an external editor to review req and feeds its
-// decision into the same resolution path a terminal answer takes.
-// resolve makes the first answer from either side win and turns the
-// other into a no-op, so this needs no coordination with prompt's own
-// select beyond the context it's passed.
-func (s *permissionService) editorReview(ctx context.Context, reviewer EditorReviewer, request PermissionRequest, req editorapproval.Request) {
 	if request.Translation != nil {
 		translated, err := request.Translation()
-		if ctx.Err() != nil {
-			return
-		}
 		if err == nil {
 			req.NewContent = translated
 		}
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	decision, err := reviewer.Review(ctx, req)
 	if err != nil {
@@ -667,12 +646,18 @@ func (s *permissionService) editorReview(ctx context.Context, reviewer EditorRev
 		}
 		return
 	}
+	// NOTE: A detached reviewer may return an answer after cancellation.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	switch decision.Outcome {
 	case editorapproval.OutcomeApprove:
-		s.Grant(request)
+		s.resolveLocked(request, true, false)
 	case editorapproval.OutcomeDeny:
 		request.DenyReason = decision.Reason
-		s.Deny(request)
+		s.resolveLocked(request, false, false)
 	}
 }
 
@@ -899,6 +884,10 @@ func (s *permissionService) notify(sessionID, toolCallID, requestID string, gran
 func (s *permissionService) resolve(request PermissionRequest, granted, persistent bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.resolveLocked(request, granted, persistent)
+}
+
+func (s *permissionService) resolveLocked(request PermissionRequest, granted, persistent bool) bool {
 	prompt := s.pendingRequests[request.ID]
 	if prompt == nil {
 		return false
@@ -999,11 +988,14 @@ func (s *permissionService) SetYoloSkipMerge(enabled bool) {
 
 // SetEditorReviewer implements Service.
 func (s *permissionService) SetEditorReviewer(editor EditorReviewer) {
-	if editor == nil {
-		s.editor.Store(nil)
-		return
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, prompt := range s.pendingRequests {
+		if prompt.cancelReview != nil {
+			prompt.cancelReview()
+		}
 	}
-	s.editor.Store(&editor)
+	s.editor = editor
 }
 
 // withinScope reports the accesses that need no approval because they

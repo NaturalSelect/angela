@@ -237,7 +237,7 @@ func TestExecutionProxyCommittedWriteSurvivesCancellation(t *testing.T) {
 	// must record the effective write, not the model's original input.
 	cfg, err := config.Load(t.TempDir(), t.TempDir(), false)
 	require.NoError(t, err)
-	cfg.Config().Hooks = map[string][]config.HookConfig{hooks.EventPreToolUse: {
+	c.cfg.Config().Hooks = map[string][]config.HookConfig{hooks.EventPreToolUse: {
 		{Matcher: "^" + toolnames.Write + "$", Command: `echo '{"updated_input":{"file_path":"rewritten","content":"worker content"}}'`},
 	}}
 	connectExecution(t, c, cfg)
@@ -330,11 +330,40 @@ func TestExecutionProxyReadCapabilitiesAndSkills(t *testing.T) {
 	require.Equal(t, &params, full)
 }
 
+func TestExecutionHooksStayWithTurn(t *testing.T) {
+	c := newGateTestCoordinator(t, true)
+	worker, err := config.NewExecutionStore(c.cfg.ExecutionSettings())
+	require.NoError(t, err)
+	connectExecution(t, c, worker)
+	agent := config.Agent{ID: "branch", Mode: config.AgentModeBranch, AllowedTools: &config.AllowedToolSet{Tools: []string{toolnames.Read}}}
+	ctx := sessionCtx(t.Context())
+	inputs := map[string]string{
+		toolnames.Read:          `{"file_path":"angela://skills/jq/SKILL.md"}`,
+		toolnames.ProposalWrite: `{"content":"proposal"}`,
+	}
+	before := executionPalette(t, c, agent)
+	c.cfg.Config().Hooks = map[string][]config.HookConfig{hooks.EventPreToolUse: {{Command: "echo new-hook >&2; exit 49"}}}
+	require.NoError(t, worker.Install(c.cfg.ExecutionSettings()))
+	for name, input := range inputs {
+		got := runExecutionTool(t, ctx, executionTool(t, before, name), input)
+		require.False(t, got.IsError, got.Content)
+	}
+
+	after := executionPalette(t, c, agent)
+	c.cfg.Config().Hooks = nil
+	require.NoError(t, worker.Install(c.cfg.ExecutionSettings()))
+	for name, input := range inputs {
+		got := runExecutionTool(t, ctx, executionTool(t, after, name), input)
+		require.True(t, got.StopTurn, got.Content)
+		require.Contains(t, got.Content, "new-hook")
+	}
+}
+
 func TestExecutionProxyParentHooksAndSpill(t *testing.T) {
 	c := newGateTestCoordinator(t, true)
 	cfg, err := config.Load(c.cfg.WorkingDir(), t.TempDir(), false)
 	require.NoError(t, err)
-	cfg.Config().Hooks = map[string][]config.HookConfig{hooks.EventPreToolUse: {
+	c.cfg.Config().Hooks = map[string][]config.HookConfig{hooks.EventPreToolUse: {
 		{Matcher: "^" + toolnames.ProposalWrite + "$", Command: `echo '{"updated_input":{"content":"worker rewrite"},"context":"hook context"}'`},
 		{Matcher: "^" + toolnames.Read + "$", Command: `echo blocked >&2; exit 49`},
 	}}

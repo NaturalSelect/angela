@@ -18,8 +18,15 @@ import (
 	"github.com/sourcegraph/jsonrpc2"
 	"github.com/stretchr/testify/require"
 
+	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/editorcontext"
+	"github.com/NaturalSelect/angela/internal/lsp"
+	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/toolnames"
+	"github.com/NaturalSelect/angela/internal/vscodemcp/vscodemcptest"
 )
 
 const workerFixtureURI = "fixture://access"
@@ -39,12 +46,12 @@ func TestWorkerServiceHelper(t *testing.T) {
 			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: workerFixtureURI, Text: fmt.Sprintf("%s:%t", instance, err == nil)}}}, nil
 		})
 		require.NoError(t, server.Run(t.Context(), &mcp.StdioTransport{}))
-	case "lsp":
-		serveWorkerLanguageFixture(t, path)
+	case "lsp", "diagnostics":
+		serveWorkerLanguageFixture(t, path, args[1] == "diagnostics")
 	}
 }
 
-func serveWorkerLanguageFixture(t *testing.T, path string) {
+func serveWorkerLanguageFixture(t *testing.T, path string, diagnosticsOnly bool) {
 	t.Helper()
 	codec := jsonrpc2.VSCodeObjectCodec{}
 	input := bufio.NewReader(os.Stdin)
@@ -58,6 +65,20 @@ func serveWorkerLanguageFixture(t *testing.T, path string) {
 		require.NoError(t, codec.ReadObject(input, &msg))
 		switch msg.Method {
 		case "initialized":
+			if diagnosticsOnly {
+				params := protocol.PublishDiagnosticsParams{
+					URI: protocol.URIFromPath(path),
+					Diagnostics: []protocol.Diagnostic{
+						{Severity: protocol.SeverityError, Message: "initial error"},
+						{Severity: protocol.SeverityWarning, Message: "initial warning"},
+						{Message: "severity omitted"},
+					},
+				}
+				require.NoError(t, codec.WriteObject(os.Stdout, map[string]any{
+					"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": params,
+				}))
+				continue
+			}
 			edit := protocol.WorkspaceEdit{Changes: map[protocol.DocumentURI][]protocol.TextEdit{
 				protocol.URIFromPath(path): {{NewText: "+"}},
 			}}
@@ -80,6 +101,133 @@ func serveWorkerLanguageFixture(t *testing.T, path string) {
 			}
 		}
 	}
+}
+
+func TestInteractiveWorkerInitialDiagnostics(t *testing.T) {
+	if sandbox.CurrentStatus(true).Backend == sandbox.BackendNone {
+		t.Skip("platform has no execution worker")
+	}
+	isolateSessionEnv(t)
+	project := t.TempDir()
+	path := filepath.Join(project, "test.fixture")
+	require.NoError(t, os.WriteFile(path, []byte("fixture"), 0o600))
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd.Use = rootCommandName
+	cmd.SetContext(t.Context())
+	require.NoError(t, cmd.Flags().Set("cwd", project))
+	require.NoError(t, cmd.Flags().Set("sandbox", "false"))
+	const name = "early-diagnostics"
+	settings, err := json.Marshal(map[string]config.LSPs{"lsp": {name: {
+		Command: exe, Args: []string{"-test.run=^TestWorkerServiceHelper$", "--", "worker-service", "diagnostics", path},
+		FileTypes: []string{"fixture"}, Timeout: 5,
+	}}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), settings, 0o600))
+	writeModelsFixtureConfig(t, project)
+	ws, cleanup, err := setupLocalWorkspace(cmd)
+	require.NoError(t, err)
+	defer cleanup()
+	require.NotNil(t, ws.App().Worker)
+
+	ws.LSPStart(t.Context(), path)
+	require.Equal(t, lsp.StateReady, ws.LSPGetStates()[name].State)
+	require.Equal(t, 3, ws.LSPGetStates()[name].DiagnosticCount)
+	require.Equal(t, lsp.DiagnosticCounts{Error: 1, Warning: 1}, ws.LSPGetDiagnosticCounts(name))
+	ws.LSPStopAll(t.Context())
+	require.Equal(t, lsp.StateStopped, ws.LSPGetStates()[name].State)
+	require.Zero(t, ws.LSPGetStates()[name].DiagnosticCount)
+	require.Zero(t, ws.LSPGetDiagnosticCounts(name))
+}
+
+func TestInteractiveWorkerEditor(t *testing.T) {
+	if sandbox.CurrentStatus(true).Backend == sandbox.BackendNone {
+		t.Skip("platform has no execution worker")
+	}
+	isolateSessionEnv(t)
+	result := func(text string) *mcp.CallToolResult {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}
+	}
+	server := vscodemcptest.Start(t, vscodemcptest.Options{
+		OpenDiff: func(context.Context, vscodemcptest.OpenDiffArgs) (*mcp.CallToolResult, error) {
+			return result(`{"success":true,"result":"SAVED","trigger":"accept_button"}`), nil
+		},
+		Tools: map[string]func(context.Context, json.RawMessage) *mcp.CallToolResult{
+			"get_selection": func(context.Context, json.RawMessage) *mcp.CallToolResult {
+				return result(`{"current":true,"filePath":"file.go","fileUrl":"file:///file.go","text":"selected"}`)
+			},
+		},
+	})
+	home, project := server.Install(t)
+	t.Setenv("TERM_PROGRAM", "vscode")
+	t.Setenv("COPILOT_HOME", home)
+	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd.Use = rootCommandName
+	cmd.SetContext(t.Context())
+	cmd.Flags().Bool("no-vscode-context", false, "")
+	require.NoError(t, cmd.Flags().Set("cwd", project))
+	require.NoError(t, cmd.Flags().Set("sandbox", "false"))
+	ws, cleanup, err := setupLocalWorkspace(cmd)
+	require.NoError(t, err)
+	defer cleanup()
+	require.NotNil(t, ws.App().Worker)
+
+	snapshots := make(chan editorcontext.Snapshot, 16)
+	go ws.ForwardEvents(func(event any) {
+		if update, ok := event.(pubsub.Event[editorcontext.Snapshot]); ok {
+			snapshots <- update.Payload
+		}
+	}, func() { t.Error("unexpected abort") })
+	check := func(enabled bool) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			select {
+			case snap := <-snapshots:
+				if enabled {
+					return snap.Connected && snap.Selection != nil && snap.Selection.Text == "selected"
+				}
+				return !snap.Connected && snap.ActiveFile == "" && snap.Selection == nil && len(snap.RecentFiles) == 0
+			default:
+				return false
+			}
+		}, 5*time.Second, 10*time.Millisecond, "editor enabled: %t", enabled)
+
+		timeout, want := 5*time.Second, permission.OutcomeAllow
+		if !enabled {
+			// NOTE: Only the terminal can answer while the editor is detached.
+			timeout, want = 200*time.Millisecond, permission.OutcomeCancelled
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), timeout)
+		defer cancel()
+		path := filepath.Join(project, "file.go")
+		params, err := json.Marshal(tools.EditPermissionsParams{FilePath: path, NewContent: "new"})
+		require.NoError(t, err)
+		decision, err := permission.ResolveWorkerPrompt(ctx, ws.App().Permissions, permission.WorkerPrompt{
+			SessionID: "editor", ToolCallID: "edit", ToolName: toolnames.Edit,
+			Access: permission.Access{Tool: toolnames.Edit, Action: permission.ActionEdit, Path: path},
+			Params: params,
+		})
+		require.NoError(t, err)
+		require.Equal(t, want, decision.Outcome)
+	}
+	check(true)
+	if runtime.GOOS == "linux" && sandbox.CurrentStatus(true).LandlockABI > 0 {
+		require.NoError(t, ws.MCPWaitForInit(t.Context()))
+		state := ws.SandboxState()
+		limited := sandbox.Policy{Enabled: true, Config: sandbox.Config{
+			AllowNetwork: true, ReadWrite: []string{project, ws.Config().Options.DataDirectory, config.GlobalWorkspaceDir()},
+		}}
+		state, err = ws.ChangeSandbox(t.Context(), state.Generation, limited)
+		require.NoError(t, err)
+		check(false)
+		require.NoError(t, ws.MCPWaitForInit(t.Context()))
+		_, err = ws.ChangeSandbox(t.Context(), state.Generation, sandbox.Policy{})
+		require.NoError(t, err)
+		check(true)
+	}
+	ws.App().Worker.RejectSettings(fmt.Errorf("lost worker"))
+	check(false)
 }
 
 func TestInteractiveWorkerServices(t *testing.T) {

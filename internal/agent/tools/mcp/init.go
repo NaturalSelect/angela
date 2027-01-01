@@ -110,6 +110,8 @@ type ClientSet struct {
 	proxy  *workerProxy
 	worker *workerService
 
+	choices *csync.Map[string, sessionChoice]
+
 	sessions     *csync.Map[string, *ClientSession]
 	states       *csync.Map[string, ClientInfo]
 	authURLs     *csync.Map[string, *mcpoauth.Handler]
@@ -178,6 +180,7 @@ type connectionAttempt struct {
 // NewClientSet returns an empty set with its own event broker and init gate.
 func NewClientSet() *ClientSet {
 	clients := &ClientSet{
+		choices:       csync.NewMap[string, sessionChoice](),
 		sessions:      csync.NewMap[string, *ClientSession](),
 		states:        csync.NewMap[string, ClientInfo](),
 		authURLs:      csync.NewMap[string, *mcpoauth.Handler](),
@@ -441,9 +444,9 @@ func (clients *ClientSet) Initialize(ctx context.Context, cfg *config.ConfigStor
 	var wg sync.WaitGroup
 	// Initialize states for all configured MCPs
 	current, running, gens := clients.reconcileSnapshot(cfg)
-	actions := reconcile(cfg, current, running)
+	actions := clients.reconcile(cfg, current, running)
 	for name, m := range current {
-		if m.Disabled {
+		if clients.disabled(name, m) {
 			clients.stopServer(name, cfg, reinitDisable)
 			slog.Debug("Skipping disabled MCP", "name", name)
 			continue
@@ -457,7 +460,7 @@ func (clients *ClientSet) Initialize(ctx context.Context, cfg *config.ConfigStor
 	// NOTE: Reinitialize can win admission before or during this pass.
 	// Successful attempts publish tools before leaving the map.
 	for name, m := range current {
-		if m.Disabled || (actions[name] != reinitStart && running[name].State != StateStarting) {
+		if clients.disabled(name, m) || (actions[name] != reinitStart && running[name].State != StateStarting) {
 			continue
 		}
 		if done := clients.attemptDone(name); done != nil {
@@ -874,7 +877,7 @@ func (clients *ClientSet) DisableSingle(cfg *config.ConfigStore, name string) er
 	if clients.proxy != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), workerControlTimeout)
 		defer cancel()
-		_, err := clients.requestWorker(ctx, "mcp.disable", workerRequest{Name: name})
+		_, err := clients.requestWorker(ctx, "mcp.disable", workerRequest{Name: name, ConfigID: configID(cfg.Config().MCP[name])})
 		return err
 	}
 	// NOTE: A runtime disable overrides the config, unlike reconciliation.
@@ -1080,7 +1083,7 @@ func (clients *ClientSet) stopServer(name string, cfg *config.ConfigStore, actio
 	clients.attemptsMu.Lock()
 	if cfg != nil {
 		m, exists := cfg.Config().MCP[name]
-		if clients.closed || (action == reinitRemove && exists) || (action == reinitDisable && (!exists || !m.Disabled)) {
+		if clients.closed || (action == reinitRemove && exists) || (action == reinitDisable && (!exists || !clients.disabled(name, m))) {
 			clients.attemptsMu.Unlock()
 			mu.Unlock()
 			return clients.currentGen(name)

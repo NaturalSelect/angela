@@ -39,9 +39,9 @@ const (
 //     and disabled servers carry no config, and retrying a failed server on
 //     each config write is the desired recovery path.
 //
-// Servers gone from config are removed entirely; enabled-in-config servers
-// marked disabled are disabled.
-func reconcile(cfg *config.ConfigStore, current config.MCPs, running map[string]ClientInfo) map[string]reinitAction {
+// Servers gone from config are removed entirely. In a worker, an explicit
+// session choice takes precedence over the same definition's default.
+func (clients *ClientSet) reconcile(cfg *config.ConfigStore, current config.MCPs, running map[string]ClientInfo) map[string]reinitAction {
 	actions := map[string]reinitAction{}
 
 	// Servers no longer in config are removed entirely.
@@ -53,7 +53,7 @@ func reconcile(cfg *config.ConfigStore, current config.MCPs, running map[string]
 
 	for name, m := range current {
 		info, exists := running[name]
-		if m.Disabled {
+		if clients.disabled(name, m) {
 			if exists && info.State != StateDisabled {
 				actions[name] = reinitDisable
 			}
@@ -176,7 +176,7 @@ func (clients *ClientSet) Attach(ctx context.Context, cfg *config.ConfigStore, n
 		}
 	}
 
-	for name, action := range reconcile(cfg, wanted, runningWanted) {
+	for name, action := range clients.reconcile(cfg, wanted, runningWanted) {
 		switch action {
 		case reinitDisable:
 			clients.stopServer(name, cfg, reinitDisable)
@@ -221,7 +221,7 @@ func (clients *ClientSet) reconcileSnapshot(cfg *config.ConfigStore) (config.MCP
 // reconcileOnce applies one reconciliation pass against the current config.
 func (clients *ClientSet) reconcileOnce(ctx context.Context, cfg *config.ConfigStore) {
 	current, running, gens := clients.reconcileSnapshot(cfg)
-	actions := reconcile(cfg, current, running)
+	actions := clients.reconcile(cfg, current, running)
 	for name, action := range actions {
 		switch action {
 		case reinitRemove:

@@ -75,7 +75,8 @@ type App struct {
 	startupPermissions *config.Permissions
 	startupReadRoots   []string
 	progress           sync.Map
-	diagnostics        sync.Map
+	lspMu              sync.Mutex
+	diagnostics        map[string]lsp.DiagnosticCounts
 
 	// MCP events can refresh models while the coordinator is being installed.
 	coordinatorMu    sync.Mutex
@@ -113,8 +114,9 @@ type App struct {
 	// a herdr-managed pane. Nil when not in a herdr environment.
 	herdrClient *herdr.Client
 
-	// editorContext follows the VS Code window the user works in. Nil when
-	// sharing it with the model is off.
+	// NOTE: Only the current tracker may publish editor snapshots.
+	editorMu      sync.Mutex
+	editorWG      sync.WaitGroup
 	editorContext *editorcontext.Tracker
 
 	// clientImageSupport records whether a connected client has ever
@@ -199,12 +201,6 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	readRoots := append(slices.Clone(cfg.Options.SkillsPaths), agent.ToolOutputRoot(cfg.Options.DataDirectory))
 	permissions := permission.NewPermissionService(store.WorkingDir(), permissionMode, policy, readRoots...)
 	permissions.SetYoloSkipMerge(store.Overrides().YoloMerge)
-	if store.Execution() == nil && !store.Overrides().NoVSCodeDiff {
-		permissions.SetEditorReviewer(editorapproval.VSCodeMCP{
-			WorkingDir: store.WorkingDir(),
-			Getenv:     clientEnvGetenv(store),
-		})
-	}
 
 	app := &App{
 		Sessions:    sessions,
@@ -246,21 +242,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	}
 	app.Undo = undo.NewService(messages, files, sessions, fileTracker, coordinatorBusyChecker{app: app}, store.WorkingDir(), fileLocks, app.Worker)
 
-	if app.Worker == nil && store.Overrides().VSCodeContext && cfg.Options.VSCodeContextEnabled() {
-		app.editorContext = editorcontext.New(clientEnvGetenv(store), store.WorkingDir())
-	}
-
 	app.setupEvents()
-
-	// Started after setupEvents so that the first snapshot reaches the
-	// subscriber it registered.
-	if app.editorContext != nil {
-		app.editorContext.Start(ctx)
-		app.cleanupFuncs = append(app.cleanupFuncs, func(context.Context) error {
-			app.editorContext.Close()
-			return nil
-		})
-	}
 
 	// Initialize clipboard support. This is best-effort; if it fails
 	// (e.g., headless environment), clipboard operations will return nil.
@@ -303,7 +285,8 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		}
 	}
 
-	// NOTE: Only a successful New has a caller to shut down the check.
+	// NOTE: Only a successful New has a caller to shut these services down.
+	app.startEditor()
 	app.serviceEventsWG.Go(func() { app.checkForUpdates(app.eventsCtx) })
 	if !configured {
 		slog.Warn("No agent configuration found")
@@ -329,6 +312,65 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	go app.LSPManager.TrackConfigured(ctx)
 
 	return app, nil
+}
+
+// NOTE: The parent must not open editor connections for a confined worker.
+// Docker detection alone applies equally to the parent and worker.
+func (app *App) startEditor() {
+	opts := app.config.Overrides()
+	getenv := clientEnvGetenv(app.config)
+	dir := app.config.WorkingDir()
+
+	app.editorMu.Lock()
+	defer app.editorMu.Unlock()
+	if app.eventsCtx.Err() != nil {
+		return
+	}
+	if app.Worker != nil {
+		state := app.Worker.State()
+		if state.Phase != shim.Ready || state.Policy.Enabled {
+			return
+		}
+	} else if sandbox.Enforced() {
+		return
+	}
+
+	if !opts.NoVSCodeDiff {
+		app.Permissions.SetEditorReviewer(editorapproval.VSCodeMCP{WorkingDir: dir, Getenv: getenv})
+	}
+	if !opts.VSCodeContext || !app.Config().Options.VSCodeContextEnabled() {
+		return
+	}
+
+	tracker := editorcontext.New(getenv, dir)
+	app.editorContext = tracker
+	setupSubscriber(app.eventsCtx, &app.editorWG, "vscode-context", tracker.Subscribe, app.events)
+	tracker.Start(app.eventsCtx)
+}
+
+func (app *App) stopEditor() {
+	app.editorMu.Lock()
+	defer app.editorMu.Unlock()
+	if app.Permissions != nil {
+		app.Permissions.SetEditorReviewer(nil)
+	}
+	if app.editorContext != nil {
+		// NOTE: Drain the subscription so no late update restores a selection.
+		app.editorContext.Close()
+		app.editorWG.Wait()
+		app.editorContext = nil
+		reset := pubsub.Event[editorcontext.Snapshot]{Type: pubsub.UpdatedEvent}
+		app.events.PublishReliable(app.eventsCtx, pubsub.UpdatedEvent, reset)
+	}
+}
+
+func (app *App) editorSnapshot() (editorcontext.Snapshot, bool) {
+	app.editorMu.Lock()
+	defer app.editorMu.Unlock()
+	if app.editorContext == nil {
+		return editorcontext.Snapshot{}, false
+	}
+	return app.editorContext.Snapshot(), true
 }
 
 // clientEnvGetenv returns a Getenv function for editorapproval.VSCodeMCP
@@ -758,18 +800,16 @@ func (app *App) setupEvents() {
 	if app.Skills != nil {
 		setupSubscriber(ctx, app.serviceEventsWG, "skills", app.Skills.SubscribeEvents, app.events)
 	}
-	if app.editorContext != nil {
-		setupSubscriber(ctx, app.serviceEventsWG, "vscode-context", app.editorContext.Subscribe, app.events)
-	}
 	app.cleanupFuncs = append(app.cleanupFuncs, app.eventCleanup(cancel))
 }
 
 func (app *App) eventCleanup(cancel context.CancelFunc) func(context.Context) error {
 	return func(context.Context) error {
-		// NOTE: Prevent shell titles from joining after Wait starts.
+		// NOTE: No shell titles or TUI subscribers may join after Wait starts.
 		app.coordinatorMu.Lock()
 		cancel()
 		app.coordinatorMu.Unlock()
+		app.tuiWG.Wait()
 		app.serviceEventsWG.Wait()
 		app.events.Shutdown()
 		return nil
@@ -986,32 +1026,37 @@ func (app *App) ForwardEvents(deliver func(event any), abort func()) {
 		abort()
 	})
 
+	app.coordinatorMu.Lock()
+	if app.eventsCtx.Err() != nil {
+		app.coordinatorMu.Unlock()
+		return
+	}
 	app.tuiWG.Add(1)
-	tuiCtx, tuiCancel := context.WithCancel(app.globalCtx)
-	app.cleanupFuncs = append(app.cleanupFuncs, func(context.Context) error {
-		slog.Debug("Cancelling TUI message handler")
-		tuiCancel()
-		app.tuiWG.Wait()
-		return nil
-	})
+	app.coordinatorMu.Unlock()
 	defer app.tuiWG.Done()
 
-	events := app.events.Subscribe(tuiCtx)
+	events := app.events.Subscribe(app.eventsCtx)
 	// NOTE: The tracker usually connects before the TUI is listening, and an
 	// event nobody subscribed to is gone, so the header would stay blank
 	// until the selection next moved.
-	if app.editorContext != nil {
-		deliver(pubsub.Event[editorcontext.Snapshot]{Type: pubsub.UpdatedEvent, Payload: app.editorContext.Snapshot()})
+	if snapshot, ok := app.editorSnapshot(); ok {
+		deliver(pubsub.Event[editorcontext.Snapshot]{Type: pubsub.UpdatedEvent, Payload: snapshot})
 	}
 	for {
 		select {
-		case <-tuiCtx.Done():
+		case <-app.eventsCtx.Done():
 			slog.Debug("TUI message handler shutting down")
 			return
 		case ev, ok := <-events:
 			if !ok {
 				slog.Debug("TUI message channel closed")
 				return
+			}
+			if update, ok := ev.Payload.(pubsub.Event[editorcontext.Snapshot]); ok {
+				// NOTE: A policy change may have retired the queued snapshot.
+				update.Payload, _ = app.editorSnapshot()
+				deliver(update)
+				continue
 			}
 			deliver(ev.Payload)
 		}
@@ -1034,6 +1079,8 @@ func (app *App) Shutdown() {
 			slog.Error("Failed to stop execution worker", "error", err)
 		}
 	}
+
+	app.stopEditor()
 
 	// Shared shutdown context for all timeout-bounded cleanup.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

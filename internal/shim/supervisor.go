@@ -286,9 +286,13 @@ func (s *Supervisor) unavailable(p *process, failure string) {
 	}
 	s.mu.Unlock()
 	if notify != nil {
-		defer s.callbacks.Done()
-		defer s.release()
-		notify(s.State())
+		// NOTE: Rejection can hold the config write lock. Loss handlers may
+		// need that lock, but admission must close synchronously.
+		go func() {
+			defer s.callbacks.Done()
+			defer s.release()
+			notify(s.State())
+		}()
 	}
 }
 

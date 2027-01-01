@@ -65,7 +65,7 @@ var errStaleTool = errors.New("sandbox changed; this turn's tools are no longer 
 type executionTurn struct {
 	owner      *ExecutionClient
 	generation uint64
-	agent      hooks.AgentIdentity
+	hooks      turnHooks
 	model      string
 	workingDir string
 }
@@ -76,7 +76,7 @@ func (c *coordinator) bindExecution(agentID string, depth int, model string) *ex
 	}
 	return &executionTurn{
 		owner: c.execution, generation: shim.Generation(c.execution.client),
-		agent: hooks.AgentIdentity{ID: agentID, Depth: depth},
+		hooks: c.turnHooks(agentID, depth),
 		model: model, workingDir: c.cfg.WorkingDir(),
 	}
 }
@@ -160,7 +160,7 @@ type executionRequest struct {
 	Generation uint64                    `json:"generation"`
 	ID         string                    `json:"id"`
 	Binding    toolBinding               `json:"binding"`
-	Agent      hooks.AgentIdentity       `json:"agent"`
+	Hooks      turnHooks                 `json:"hooks"`
 	Model      string                    `json:"model"`
 	Call       fantasy.ToolCall          `json:"call"`
 	Context    tools.InvocationContext   `json:"context"`
@@ -263,7 +263,7 @@ func (p *executionProxy) Run(ctx context.Context, call fantasy.ToolCall) (fantas
 	owner.live.Set(id, live)
 	req := executionRequest{
 		Generation: p.turn.generation, ID: id, Binding: p.binding,
-		Agent: p.turn.agent, Model: p.turn.model, Call: call, Context: values,
+		Hooks: p.turn.hooks, Model: p.turn.model, Call: call, Context: values,
 		Permission: permission.SnapshotForWorker(owner.permissions, values.SessionID),
 	}
 	result, err := p.turn.invoke(ctx, req)
@@ -310,17 +310,17 @@ type parentTool struct {
 }
 
 type hookRequest struct {
-	Generation uint64              `json:"generation"`
-	Agent      hooks.AgentIdentity `json:"agent"`
-	SessionID  string              `json:"session_id"`
-	Call       fantasy.ToolCall    `json:"call"`
+	Generation uint64           `json:"generation"`
+	Hooks      turnHooks        `json:"hooks"`
+	SessionID  string           `json:"session_id"`
+	Call       fantasy.ToolCall `json:"call"`
 }
 
 func (p *parentTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 	if call.Name != p.Info().Name {
 		return tools.Fail("tool call does not match the advertised tool").Deliver(ctx)
 	}
-	req := hookRequest{Generation: p.turn.generation, Agent: p.turn.agent, SessionID: tools.GetSessionFromContext(ctx), Call: call}
+	req := hookRequest{Generation: p.turn.generation, Hooks: p.turn.hooks, SessionID: tools.GetSessionFromContext(ctx), Call: call}
 	var result hooks.AggregateResult
 	if err := p.turn.request(ctx, "tool.hooks", req, &result); err != nil {
 		// A transport failure is not permission to bypass the hooks.

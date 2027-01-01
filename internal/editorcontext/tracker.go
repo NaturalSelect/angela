@@ -52,6 +52,9 @@ type Snapshot struct {
 	// RecentFiles lists the files that were active, newest first, the
 	// active one included. It survives a disconnect.
 	RecentFiles []string
+
+	// NOTE: Previously delivered snapshots can outlive this tracker.
+	retired <-chan struct{}
 }
 
 // Tracker keeps a Snapshot of the VS Code window up to date for as long
@@ -210,6 +213,7 @@ func (t *Tracker) update(mutate func(*Snapshot)) {
 	defer t.mu.Unlock()
 
 	next := t.state
+	next.retired = t.done
 	mutate(&next)
 	if reflect.DeepEqual(next, t.state) {
 		return

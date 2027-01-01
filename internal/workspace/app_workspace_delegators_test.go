@@ -13,6 +13,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/lsp"
 	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/shell"
 	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/undo"
@@ -245,6 +246,8 @@ func TestAppWorkspace_WorkerBoundary(t *testing.T) {
 	t.Setenv("ANGELA_GLOBAL_CONFIG", filepath.Join(home, ".config", "angela"))
 	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
 
+	const inherited = "ANGELA_TEST_INHERITED"
+	t.Setenv(inherited, "original")
 	worker, err := shim.Start(ctx, shim.Options{Directory: project}, sandbox.Policy{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, worker.Close()) })
@@ -283,6 +286,22 @@ func TestAppWorkspace_WorkerBoundary(t *testing.T) {
 	needsInit, err = ws.ProjectNeedsInitialization()
 	require.NoError(t, err)
 	require.False(t, needsInit)
+
+	t.Run("environment overrides restore the inherited value", func(t *testing.T) {
+		check := func(want string) {
+			t.Helper()
+			require.Equal(t, want, os.Getenv(inherited))
+			result, err := ws.App().RunShell(ctx, shell.RunOptions{Command: `echo "$ANGELA_TEST_INHERITED"`}, func(string) {})
+			require.NoError(t, err)
+			require.Equal(t, want+"\n", result.Output)
+		}
+		require.Error(t, ws.UnsetEnv(inherited))
+		check("original")
+		require.NoError(t, ws.SetEnv(inherited, "temporary"))
+		check("temporary")
+		require.NoError(t, ws.UnsetEnv(inherited))
+		check("original")
+	})
 
 	t.Run("Docker probes use the worker PATH", func(t *testing.T) {
 		if _, err := os.Stat("/bin/sh"); err != nil {
@@ -511,7 +530,7 @@ func TestAppWorkspace_SessionEnv(t *testing.T) {
 	// Not parallel: it changes the real process environment.
 	const name = "ANGELA_TEST_WORKSPACE_ENV"
 	t.Cleanup(func() { _ = os.Unsetenv(name) })
-	fx := newAWFixture(t)
+	fx, _ := newAWFixtureWithStore(t)
 
 	require.NoError(t, fx.ws.SetEnv(name, "s3cret"))
 	require.Equal(t, "s3cret", os.Getenv(name))
@@ -524,7 +543,7 @@ func TestAppWorkspace_SessionEnv(t *testing.T) {
 }
 
 func TestAppWorkspace_SetEnv_RejectsInvalidName(t *testing.T) {
-	fx := newAWFixture(t)
+	fx, _ := newAWFixtureWithStore(t)
 
 	require.Error(t, fx.ws.SetEnv("not a name", "x"))
 	require.Empty(t, fx.ws.SessionEnvNames())

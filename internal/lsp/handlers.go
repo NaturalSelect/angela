@@ -121,14 +121,10 @@ func HandleDiagnostics(client *Client, params json.RawMessage) {
 
 	client.diagnostics.Set(diagParams.URI, diagParams.Diagnostics)
 
-	// Calculate total diagnostic count
-	totalCount := 0
-	for _, diagnostics := range client.diagnostics.Seq2() {
-		totalCount += len(diagnostics)
-	}
-
-	// Trigger callback if set
-	if client.onDiagnosticsChanged != nil {
-		client.onDiagnosticsChanged(client.name, totalCount)
+	client.diagnosticsCallbackMu.Lock()
+	callback := client.onDiagnosticsChanged
+	client.diagnosticsCallbackMu.Unlock()
+	if callback != nil {
+		callback(client.name, client.DiagnosticCount())
 	}
 }

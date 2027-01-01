@@ -120,13 +120,13 @@ func TestTracker_SeedsFromTheActiveEditor(t *testing.T) {
 			return string(raw)
 		})
 
-		snap := f.waitFor(t, activeFile(filepath.Join("pkg", "a.go")))
-		require.Equal(t, editorcontext.Snapshot{
-			Connected:   true,
-			ActiveFile:  filepath.Join("pkg", "a.go"),
-			Selection:   &editorcontext.Selection{StartLine: 3, EndLine: 5, Text: "body"},
-			RecentFiles: []string{filepath.Join("pkg", "a.go")},
-		}, snap)
+		snap := f.waitFor(t, connected)
+		require.Equal(t, filepath.Join("pkg", "a.go"), snap.ActiveFile)
+		require.Equal(t, &editorcontext.Selection{StartLine: 3, EndLine: 5, Text: "body"}, snap.Selection)
+		require.Equal(t, []string{snap.ActiveFile}, snap.RecentFiles)
+		require.Contains(t, snap.Notice(), "body")
+		f.tracker.Close()
+		require.Empty(t, snap.Notice(), "retired selections must not enter new prompts")
 	})
 
 	t.Run("replayed selection is not the active editor", func(t *testing.T) {

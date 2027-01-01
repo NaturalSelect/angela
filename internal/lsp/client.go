@@ -51,8 +51,9 @@ type Client struct {
 	cancelCtx context.CancelFunc
 	resolver  config.VariableResolver
 
-	// Diagnostic change callback
-	onDiagnosticsChanged func(name string, count int)
+	// NOTE: Notifications can arrive while the manager installs a callback.
+	diagnosticsCallbackMu sync.Mutex
+	onDiagnosticsChanged  func(name string, count int)
 
 	// Diagnostic cache
 	diagnostics *csync.VersionedMap[protocol.DocumentURI, []protocol.Diagnostic]
@@ -340,6 +341,8 @@ func (c *Client) FileTypes() []string {
 
 // SetDiagnosticsCallback sets the callback function for diagnostic changes
 func (c *Client) SetDiagnosticsCallback(callback func(name string, count int)) {
+	c.diagnosticsCallbackMu.Lock()
+	defer c.diagnosticsCallbackMu.Unlock()
 	c.onDiagnosticsChanged = callback
 }
 
@@ -497,6 +500,15 @@ func (c *Client) GetDiagnostics() map[protocol.DocumentURI][]protocol.Diagnostic
 		return nil
 	}
 	return c.diagnostics.Copy()
+}
+
+// NOTE: The total includes diagnostics with no severity.
+func (c *Client) DiagnosticCount() int {
+	total := 0
+	for _, diagnostics := range c.diagnostics.Seq2() {
+		total += len(diagnostics)
+	}
+	return total
 }
 
 // GetDiagnosticCounts returns cached diagnostic counts by severity.

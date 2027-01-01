@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/containermcp"
 	"github.com/NaturalSelect/angela/internal/home"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/shim"
@@ -47,7 +48,8 @@ func (o *localWorkspaceOptions) startExecution(ctx context.Context) (*shim.Super
 		data = filepath.Join(o.Cwd, data)
 	}
 	global := config.GlobalWorkspaceDir()
-	cfg, enabled, err := o.Sandbox(o.Cwd, data, startup.Enabled, startup.Permissions, sandbox.DetectContainerGrants(o.SandboxAllowDockerSocket))
+	grants := containermcp.StartupGrants(o.SandboxAllowDockerSocket)
+	cfg, enabled, err := o.Sandbox(o.Cwd, data, startup.Enabled, startup.Permissions, grants)
 	if err != nil {
 		return nil, err
 	}
@@ -59,6 +61,20 @@ func (o *localWorkspaceOptions) startExecution(ctx context.Context) (*shim.Super
 		cfg.Deny = slices.Concat(startup.SandboxDeny, cfg.Deny)
 	}
 	policy := sandbox.Policy{Enabled: enabled, Config: cfg}
+	// NOTE: Only unsupported platforms may run an unrestricted TUI in process.
+	if sandbox.CurrentStatus(true).Backend == sandbox.BackendNone {
+		if enabled {
+			return nil, fmt.Errorf("sandbox on %s/%s: %w", runtime.GOOS, runtime.GOARCH, sandbox.ErrNotSupported)
+		}
+		if o.DataDir == "" {
+			data, err = o.authorizedStateDirectory(ctx, nil, policy, data)
+			if err != nil {
+				return nil, err
+			}
+		}
+		o.DataDir = data
+		return nil, checkStatePaths(statePaths(data, global))
+	}
 	options := shim.Options{
 		Directory: o.Cwd, Home: home.Dir(), Switchable: o.TUI,
 		Defaults: workspaceDefaults(o.Cwd, data, startup), NoDockerSandbox: o.NoDockerSandbox,
@@ -130,11 +146,12 @@ func checkStatePaths(paths []string) error {
 	return nil
 }
 
-func (o localWorkspaceOptions) selectStateDirectory(ctx context.Context, worker *shim.Supervisor, policy sandbox.Policy, trusted string) (string, error) {
-	path, err := config.WorkspaceDataDirectory(ctx, worker, o.Cwd, trusted)
+func (o localWorkspaceOptions) authorizedStateDirectory(ctx context.Context, worker *shim.Supervisor, policy sandbox.Policy, trusted string) (string, error) {
+	selection, err := config.WorkspaceDataDirectory(ctx, worker, o.Cwd, trusted)
 	if err != nil {
 		return "", err
 	}
+	path := selection.Path
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(o.Cwd, path)
 	}
@@ -142,8 +159,17 @@ func (o localWorkspaceOptions) selectStateDirectory(ctx context.Context, worker 
 	// NOTE: Automatic temp and global grants are not authority for a project
 	// to place the parent's database or logs outside the workspace.
 	roots := sandbox.Status{WriteDirs: append([]string{o.Cwd}, o.StateRoots...)}
-	if path != trusted && !roots.AllowsWriteDirectory(path) {
+	worktreeDefault := !policy.Enabled && selection.IsWorktreeDefault(o.Cwd)
+	if path != trusted && !worktreeDefault && !roots.AllowsWriteDirectory(path) {
 		return "", fmt.Errorf("project data directory %q is outside authorized roots; use --data-dir or --sandbox-rw", path)
+	}
+	return path, nil
+}
+
+func (o localWorkspaceOptions) selectStateDirectory(ctx context.Context, worker *shim.Supervisor, policy sandbox.Policy, trusted string) (string, error) {
+	path, err := o.authorizedStateDirectory(ctx, worker, policy, trusted)
+	if err != nil {
+		return "", err
 	}
 	paths := statePaths(path, "")
 	if err := checkStatePaths(paths); err != nil {

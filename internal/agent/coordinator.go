@@ -796,7 +796,7 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 	if turn != nil {
 		return filteredTools, nil
 	}
-	return c.wrapTools(filteredTools, c.toolHookRunner(agent.ID, depth), agent.AllowYoloMerge), nil
+	return c.wrapTools(filteredTools, c.turnHooks(agent.ID, depth).runner(c.cfg.WorkingDir()), agent.AllowYoloMerge), nil
 }
 
 func (c *coordinator) backgroundTools() []fantasy.AgentTool {
@@ -820,19 +820,30 @@ func (c *coordinator) restoreBackgroundTools(ctx context.Context, sessionID stri
 	if turn := c.bindExecution(agent.ID, depth, ""); turn != nil {
 		management = turn.parentTools(management, agent.AllowYoloMerge)
 	} else {
-		management = c.wrapTools(management, c.toolHookRunner(agent.ID, depth), agent.AllowYoloMerge)
+		management = c.wrapTools(management, c.turnHooks(agent.ID, depth).runner(c.cfg.WorkingDir()), agent.AllowYoloMerge)
 	}
 	resolved.FormalTools = slices.Concat(resolved.FormalTools, management)
 	resolved.ActualTools = slices.Concat(resolved.ActualTools, management)
 }
 
-func (c *coordinator) toolHookRunner(agentID string, depth int) *hooks.Runner {
-	preToolHooks := c.cfg.Config().Hooks[hooks.EventPreToolUse]
-	if len(preToolHooks) == 0 {
+// NOTE: Reloads replace the config, not the hooks of an existing turn.
+type turnHooks struct {
+	Agent      hooks.AgentIdentity `json:"agent"`
+	PreToolUse []config.HookConfig `json:"pre_tool_use,omitempty"`
+}
+
+func (c *coordinator) turnHooks(agentID string, depth int) turnHooks {
+	return turnHooks{
+		Agent:      hooks.AgentIdentity{ID: agentID, Depth: depth},
+		PreToolUse: c.cfg.Config().Hooks[hooks.EventPreToolUse],
+	}
+}
+
+func (h turnHooks) runner(dir string) *hooks.Runner {
+	if len(h.PreToolUse) == 0 {
 		return nil
 	}
-	return hooks.NewRunner(preToolHooks, c.cfg.WorkingDir(), c.cfg.WorkingDir(),
-		hooks.AgentIdentity{ID: agentID, Depth: depth})
+	return hooks.NewRunner(h.PreToolUse, dir, dir, h.Agent)
 }
 
 func (c *coordinator) wrapTools(filteredTools []fantasy.AgentTool, hookRunner *hooks.Runner, allowYoloMerge *bool) []fantasy.AgentTool {

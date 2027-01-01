@@ -75,18 +75,37 @@ func sources(project string, req sourceRequest) (projectSources, error) {
 	return out, nil
 }
 
+type DataDirectorySelection struct {
+	Path string
+	// NOTE: An explicit project setting never establishes a worktree root.
+	WorktreeRoot string
+}
+
+func (d DataDirectorySelection) IsWorktreeDefault(cwd string) bool {
+	parent := filepath.Dir(d.Path)
+	if d.WorktreeRoot == "" || d.Path != filepath.Join(parent, defaultDataDirectory) {
+		return false
+	}
+	rel, err := filepath.Rel(d.WorktreeRoot, parent)
+	if err != nil || !filepath.IsLocal(rel) {
+		return false
+	}
+	rel, err = filepath.Rel(parent, cwd)
+	return err == nil && filepath.IsLocal(rel)
+}
+
 // NOTE: Discover state only inside the execution boundary. The parent
 // validates the choice against its own roots before opening anything.
-func WorkspaceDataDirectory(ctx context.Context, worker *shim.Supervisor, cwd, fallback string) (string, error) {
+func WorkspaceDataDirectory(ctx context.Context, worker *shim.Supervisor, cwd, fallback string) (DataDirectorySelection, error) {
 	if worker != nil {
-		var result string
+		var result DataDirectorySelection
 		err := worker.Request(ctx, "config.dataDirectory", fallback, &result)
 		return result, err
 	}
 	for _, path := range discoverConfigStack(cwd, "").project {
 		data, err := readConfigSource(path)
 		if err != nil {
-			return "", err
+			return DataDirectorySelection{}, err
 		}
 		var layer struct {
 			Options struct {
@@ -95,7 +114,7 @@ func WorkspaceDataDirectory(ctx context.Context, worker *shim.Supervisor, cwd, f
 		}
 		if data != nil {
 			if err := json.Unmarshal(data, &layer); err != nil {
-				return "", fmt.Errorf("read data directory in %q: %w", path, err)
+				return DataDirectorySelection{}, fmt.Errorf("read data directory in %q: %w", path, err)
 			}
 		}
 		if layer.Options.DataDirectory != nil {
@@ -103,12 +122,13 @@ func WorkspaceDataDirectory(ctx context.Context, worker *shim.Supervisor, cwd, f
 		}
 	}
 	if fallback != "" {
-		return fallback, nil
+		return DataDirectorySelection{Path: fallback}, nil
 	}
-	if dir, found := fsext.LookupClosestBounded(cwd, projectBoundary(cwd), defaultDataDirectory); found {
-		return dir, nil
+	root := projectBoundary(cwd)
+	if dir, found := fsext.LookupClosestBounded(cwd, root, defaultDataDirectory); found {
+		return DataDirectorySelection{Path: dir, WorktreeRoot: root}, nil
 	}
-	return filepath.Join(cwd, defaultDataDirectory), nil
+	return DataDirectorySelection{Path: filepath.Join(cwd, defaultDataDirectory)}, nil
 }
 
 func WorkerRequest(ctx context.Context, method string, data []byte) ([]byte, error) {
@@ -123,10 +143,10 @@ func WorkerRequest(ctx context.Context, method string, data []byte) ([]byte, err
 			return snapshotFiles(paths), nil
 		})(ctx, data)
 	case "config.dataDirectory":
-		return shim.Handle(func(ctx context.Context, fallback string) (string, error) {
+		return shim.Handle(func(ctx context.Context, fallback string) (DataDirectorySelection, error) {
 			cwd, err := os.Getwd()
 			if err != nil {
-				return "", err
+				return DataDirectorySelection{}, err
 			}
 			return WorkspaceDataDirectory(ctx, nil, cwd, fallback)
 		})(ctx, data)
@@ -212,10 +232,43 @@ type ExecutionSettings struct {
 	Environment     envSnapshot
 }
 
+// NOTE: Initial installation and reloads run under the same lock so an
+// older snapshot cannot overwrite a newer one. install must not read s.
+func (s *ConfigStore) BindExecutionSettings(ctx context.Context, install func(context.Context, ExecutionSettings) error) error {
+	if s.execution == nil {
+		return shim.ErrUnavailable
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if err := install(ctx, s.executionSettingsLocked(s.Config())); err != nil {
+		return err
+	}
+	s.installExecution = install
+	return nil
+}
+
+// NOTE: A reload must not sample the parent environment between the worker
+// update and the local change. The callback must not read the store.
+func (s *ConfigStore) UpdateEnvironment(change func() error) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if s.execution != nil {
+		release, err := s.execution.Admit()
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	return change()
+}
+
 func (s *ConfigStore) ExecutionSettings() ExecutionSettings {
 	s.writeMu.RLock()
 	defer s.writeMu.RUnlock()
-	cfg := s.Config()
+	return s.executionSettingsLocked(s.Config())
+}
+
+func (s *ConfigStore) executionSettingsLocked(cfg *Config) ExecutionSettings {
 	options := cfg.Options
 	settings := ExecutionSettings{
 		Directory: s.workingDir, GlobalPath: s.globalDataPath,

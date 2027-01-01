@@ -154,6 +154,7 @@ func TestSupervisorRejectedSettingsBlockExecution(t *testing.T) {
 	s.RejectSettings(errors.New("invalid hook"))
 	require.Equal(t, Unavailable, s.State().Phase)
 	require.Contains(t, (<-notified).Failure, "invalid hook")
+	s.callbacks.Wait()
 	require.ErrorIs(t, s.Request(ctx, "pid", nil, nil), ErrUnavailable)
 	require.ErrorContains(t, s.Change(ctx, generation, sandbox.Policy{}, func() error { return nil }), "review")
 	require.NoError(t, s.Change(ctx, s.Generation(), sandbox.Policy{}, func() error { return nil }))

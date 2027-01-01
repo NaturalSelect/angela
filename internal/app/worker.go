@@ -32,6 +32,7 @@ type worker struct {
 	store   *config.ConfigStore
 	clients *mcp.ClientSet
 	manager *lsp.Manager
+	lspMu   sync.Mutex
 	tools   *agent.ExecutionWorker
 	locks   *fsext.FileLocks
 	output  *os.File
@@ -46,7 +47,11 @@ func (w *worker) install(_ context.Context, settings config.ExecutionSettings) (
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.store != nil {
-		return struct{}{}, w.store.Install(settings)
+		if err := w.store.Install(settings); err != nil {
+			return struct{}{}, err
+		}
+		w.clients.PruneSessionChoices(settings.MCP)
+		return struct{}{}, nil
 	}
 	store, err := config.NewExecutionStore(settings)
 	if err != nil {
@@ -292,14 +297,39 @@ type lspChange struct {
 }
 
 func (w *worker) lspChanged(name string, client *lsp.Client) {
+	// NOTE: Register before sampling so diagnostics published during
+	// initialization are included and new ones cannot overtake the snapshot.
+	w.lspMu.Lock()
+	defer w.lspMu.Unlock()
+	// NOTE: TrackConfigured may finish after an on-demand start.
+	if current, ok := w.manager.Clients().Get(name); ok && current != client {
+		return
+	}
 	msg := lspChange{Name: name, State: lsp.StateUnstarted}
 	if client != nil {
 		msg.State = client.GetServerState()
-		client.SetDiagnosticsCallback(func(name string, count int) {
-			_ = w.peer.Request(w.ctx, "lsp.event", lspChange{Name: name, Diagnostic: true, Count: count, Counts: client.GetDiagnosticCounts()}, nil)
-		})
+		switch msg.State {
+		case lsp.StateUnstarted, lsp.StateStopped, lsp.StateDisabled:
+			client.SetDiagnosticsCallback(nil)
+		default:
+			client.SetDiagnosticsCallback(func(name string, count int) {
+				w.lspDiagnostics(name, client, count)
+			})
+			msg.Count = client.DiagnosticCount()
+			msg.Counts = client.GetDiagnosticCounts()
+		}
 	}
 	_ = w.peer.Request(w.ctx, "lsp.event", msg, nil)
+}
+
+func (w *worker) lspDiagnostics(name string, client *lsp.Client, count int) {
+	w.lspMu.Lock()
+	defer w.lspMu.Unlock()
+	if current, _ := w.manager.Clients().Get(name); current != client {
+		return
+	}
+	change := lspChange{Name: name, Diagnostic: true, Count: count, Counts: client.GetDiagnosticCounts()}
+	_ = w.peer.Request(w.ctx, "lsp.event", change, nil)
 }
 
 func (a *App) workerEvent(ctx context.Context, method string, data []byte) ([]byte, error) {
@@ -326,11 +356,20 @@ func (a *App) workerEvent(ctx context.Context, method string, data []byte) ([]by
 		if err := json.Unmarshal(data, &msg); err != nil {
 			return nil, err
 		}
+		// NOTE: Loss can race a callback admitted before the disconnect.
+		a.lspMu.Lock()
+		defer a.lspMu.Unlock()
+		if a.Worker != nil && a.Worker.State().Phase != shim.Ready {
+			return nil, shim.ErrUnavailable
+		}
+		if a.diagnostics == nil {
+			a.diagnostics = make(map[string]lsp.DiagnosticCounts)
+		}
+		a.diagnostics[msg.Name] = msg.Counts
 		if msg.Diagnostic {
-			a.diagnostics.Store(msg.Name, msg.Counts)
 			updateLSPDiagnostics(msg.Name, msg.Count)
 		} else {
-			updateLSPState(msg.Name, msg.State, nil, nil, 0)
+			updateLSPState(msg.Name, msg.State, nil, nil, msg.Count)
 		}
 		return nil, nil
 	}
@@ -338,17 +377,22 @@ func (a *App) workerEvent(ctx context.Context, method string, data []byte) ([]by
 }
 
 func (a *App) DiagnosticCounts(name string) lsp.DiagnosticCounts {
-	if counts, ok := a.diagnostics.Load(name); ok {
-		return counts.(lsp.DiagnosticCounts)
-	}
-	return lsp.DiagnosticCounts{}
+	a.lspMu.Lock()
+	defer a.lspMu.Unlock()
+	return a.diagnostics[name]
 }
 
 func (a *App) configureWorker(ctx context.Context, client shim.Client) error {
-	settings := a.config.ExecutionSettings()
-	settings.Permissions = a.startupPermissions
-	settings.ReadRoots = a.startupReadRoots
-	return client.Request(ctx, "app.install", settings, nil)
+	install := func(ctx context.Context, settings config.ExecutionSettings) error {
+		a.MCPClients.PruneSessionChoices(settings.MCP)
+		settings.Permissions = a.startupPermissions
+		settings.ReadRoots = a.startupReadRoots
+		return client.Request(ctx, "app.install", settings, nil)
+	}
+	if client == a.Worker {
+		return a.config.BindExecutionSettings(ctx, install)
+	}
+	return install(ctx, a.config.ExecutionSettings())
 }
 
 func (a *App) IsInSandbox() bool {

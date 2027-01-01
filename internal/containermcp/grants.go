@@ -8,6 +8,16 @@ import (
 	"github.com/NaturalSelect/angela/internal/sandbox"
 )
 
+// NOTE: Container MCP needs no CLI. Only the launch environment is trusted
+// before the sandbox can read the project configuration.
+func StartupGrants(grantSockets bool) sandbox.ContainerGrants {
+	g := sandbox.DetectContainerGrants(grantSockets)
+	if !grantSockets {
+		return g
+	}
+	return g.WithSockets(engineSockets(existingCandidateSockets), true)
+}
+
 // NOTE: Adds the socket container servers connect to, which the CLI based detection misses when no docker or podman CLI is installed.
 func SandboxGrants(store *config.ConfigStore, grantSockets bool) sandbox.ContainerGrants {
 	g := sandbox.DetectContainerGrants(grantSockets)
@@ -27,18 +37,17 @@ func withServerSockets(g sandbox.ContainerGrants, servers config.MCPs, discover 
 }
 
 func serverSockets(servers config.MCPs, discover func() []string) []string {
-	enabled := false
 	for _, m := range servers {
 		if m.Type == config.MCPContainer && !m.Disabled {
-			enabled = true
-			break
+			return engineSockets(discover)
 		}
 	}
-	if !enabled {
-		return nil
-	}
+	return nil
+}
+
+func engineSockets(discover func() []string) []string {
 	ep, err := resolveEndpoint(os.Getenv, discover)
-	if err != nil || ep.Socket == "" {
+	if err != nil || !filepath.IsAbs(ep.Socket) {
 		return nil
 	}
 	if fi, err := os.Stat(ep.Socket); err == nil && fi.Mode()&os.ModeSocket != 0 {

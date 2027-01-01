@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -125,6 +126,88 @@ func TestInteractiveWorkerDataDirectory(t *testing.T) {
 			require.NoDirExists(t, filepath.Join(project, ".angela"))
 		})
 	}
+}
+
+func TestInteractiveWorkerImplicitReload(t *testing.T) {
+	if sandbox.CurrentStatus(true).Backend == sandbox.BackendNone {
+		t.Skip("platform has no execution worker")
+	}
+	isolateSessionEnv(t)
+	ctx := t.Context()
+	project := t.TempDir()
+	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd.Use = rootCommandName
+	cmd.SetContext(ctx)
+	require.NoError(t, cmd.Flags().Set("cwd", project))
+	writeModelsFixtureConfig(t, project)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	writeServer := func(path string) {
+		t.Helper()
+		args := []string{"-test.run=^TestWorkerServiceHelper$", "--", "worker-service", "mcp", path}
+		settings := map[string]config.MCPs{"mcp": {"fixture": {Type: config.MCPStdio, Command: exe, Args: args}}}
+		data, err := json.Marshal(settings)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(config.GlobalConfig(), data, 0o600))
+	}
+	writeServer(filepath.Join(project, "absent"))
+	ws, cleanup, err := setupLocalWorkspace(cmd)
+	require.NoError(t, err)
+	defer cleanup()
+	require.NoError(t, ws.MCPWaitForInit(ctx))
+	require.NoError(t, ws.MCPDisable("fixture"))
+	marker := filepath.Join(project, "marker")
+	require.NoError(t, os.WriteFile(marker, []byte("present"), 0o600))
+	writeServer(marker)
+	require.NoError(t, ws.SetConfigField(config.ScopeGlobal, "options.tui.transparent", true))
+	require.NoError(t, ws.MCPEnable(ctx, "fixture"))
+	contents, err := ws.ReadMCPResource(ctx, "fixture", workerFixtureURI)
+	require.NoError(t, err)
+	require.Len(t, contents, 1)
+	require.Contains(t, contents[0].Text, ":true")
+
+	// NOTE: Removing a definition retires its choice even if it is restored
+	// before the next service refresh.
+	require.NoError(t, ws.MCPDisable("fixture"))
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(`{}`), 0o600))
+	require.NoError(t, ws.SetConfigField(config.ScopeGlobal, "options.tui.transparent", false))
+	require.NotContains(t, ws.Config().MCP, "fixture")
+	writeServer(marker)
+	require.NoError(t, ws.SetConfigField(config.ScopeGlobal, "options.tui.transparent", true))
+	<-ws.App().MCPClients.Attach(ctx, ws.Store(), []string{"fixture"})
+	_, err = ws.ReadMCPResource(ctx, "fixture", workerFixtureURI)
+	require.NoError(t, err)
+	_, err = ws.ChangeSandbox(ctx, ws.SandboxState().Generation, sandbox.Policy{})
+	require.NoError(t, err)
+	require.NoError(t, ws.MCPWaitForInit(ctx))
+	_, err = ws.ReadMCPResource(ctx, "fixture", workerFixtureURI)
+	require.NoError(t, err)
+}
+
+func TestInteractiveWorkerRejectsUnconfirmedReload(t *testing.T) {
+	isolateSessionEnv(t)
+	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd.Use = rootCommandName
+	cmd.SetContext(t.Context())
+	require.NoError(t, cmd.Flags().Set("cwd", t.TempDir()))
+	ws, cleanup, err := setupLocalWorkspace(cmd)
+	require.NoError(t, err)
+	defer cleanup()
+	if ws.App().Worker == nil {
+		t.Skip("platform has no execution worker")
+	}
+	require.NoError(t, ws.MCPWaitForInit(t.Context()))
+	require.NoError(t, ws.Store().BindExecutionSettings(t.Context(), func(_ context.Context, settings config.ExecutionSettings) error {
+		if len(settings.MCP) != 0 {
+			return os.ErrPermission
+		}
+		return nil
+	}))
+	err = ws.SetConfigField(config.ScopeGlobal, "mcp.fixture", config.MCPConfig{Type: config.MCPStdio, Command: "fixture", Disabled: true})
+	require.ErrorIs(t, err, os.ErrPermission)
+	require.Equal(t, shim.Unavailable, ws.SandboxState().Phase)
+	_, err = ws.ProjectNeedsInitialization()
+	require.ErrorIs(t, err, shim.ErrUnavailable)
 }
 
 func TestInteractiveWorkerProtectsAttachmentsAndReload(t *testing.T) {

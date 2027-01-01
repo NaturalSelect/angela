@@ -2047,9 +2047,7 @@ type fakeEditor struct {
 	available bool
 	// reviewed, if set, receives every request Review is called with.
 	reviewed chan editorapproval.Request
-	// hold makes Review block until ctx is cancelled instead of
-	// returning immediately, standing in for a diff tab the user
-	// hasn't answered yet.
+	// NOTE: Hold the reply until cancellation to simulate a late answer.
 	hold bool
 	// cancelled, if set, is closed once a held Review observes ctx
 	// cancellation.
@@ -2069,7 +2067,6 @@ func (f *fakeEditor) Review(ctx context.Context, req editorapproval.Request) (ed
 		if f.cancelled != nil {
 			close(f.cancelled)
 		}
-		return editorapproval.Decision{}, ctx.Err()
 	}
 	return f.decision, f.err
 }
@@ -2297,6 +2294,32 @@ func TestPermissionService_EditorReviewer_TerminalAnswerCancelsEditor(t *testing
 	case <-time.After(2 * time.Second):
 		t.Fatal("prompt returning must cancel the editor review still in flight")
 	}
+}
+
+func TestPermissionService_EditorReviewer_DetachCancelsOnlyEditor(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		service := NewPermissionService("/work", ModeManual, nil)
+		reviewed := make(chan editorapproval.Request, 1)
+		cancelled := make(chan struct{})
+		service.SetEditorReviewer(&fakeEditor{
+			available: true, hold: true, reviewed: reviewed, cancelled: cancelled,
+			decision: editorapproval.Decision{Outcome: editorapproval.OutcomeDeny},
+		})
+		events := service.Subscribe(t.Context())
+		wait := gateWithPreviewAsync(t.Context(), service, GateRequest{
+			SessionID: "review", ToolCallID: "edit",
+			Access: editAccess("/work/main.go"), Preview: diffPreviewOf("/work/main.go", "old", "new"),
+		})
+		request := (<-events).Payload
+		<-reviewed
+		service.SetEditorReviewer(nil)
+		<-cancelled
+		synctest.Wait()
+		require.False(t, request.Resolved())
+		require.True(t, service.Grant(request))
+		require.True(t, wait().Allowed())
+	})
 }
 
 // TestPermissionService_EditorReviewer_ErrorLeavesTerminalPrompting

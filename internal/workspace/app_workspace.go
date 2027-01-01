@@ -54,12 +54,19 @@ type AppWorkspace struct {
 // NewAppWorkspace creates a new AppWorkspace wrapping the given app
 // and config store.
 func NewAppWorkspace(a *app.App, store *config.ConfigStore, startupWarnings ...string) *AppWorkspace {
-	return &AppWorkspace{
+	w := &AppWorkspace{
 		app:             a,
 		store:           store,
 		inDocker:        sandbox.InDocker(),
 		startupWarnings: startupWarnings,
 	}
+	if a != nil && a.Worker != nil {
+		w.envOverrides.BeforeChange = func(name, value string, present bool) error {
+			change := app.EnvChange{Name: name, Value: value, Remove: !present}
+			return a.Worker.Request(context.Background(), "app.env", change, nil)
+		}
+	}
+	return w
 }
 
 func (w *AppWorkspace) StartupWarnings() []string {
@@ -926,31 +933,15 @@ func (w *AppWorkspace) SandboxContainerGrants() sandbox.ContainerGrants {
 // -- Environment --
 
 func (w *AppWorkspace) SetEnv(name, value string) error {
-	if worker := w.app.Worker; worker != nil {
-		release, err := worker.Admit()
-		if err != nil {
-			return err
-		}
-		defer release()
-		if err := worker.Request(context.Background(), "app.env", app.EnvChange{Name: name, Value: value}, nil); err != nil {
-			return err
-		}
-	}
-	return w.envOverrides.Set(name, value)
+	return w.store.UpdateEnvironment(func() error {
+		return w.envOverrides.Set(name, value)
+	})
 }
 
 func (w *AppWorkspace) UnsetEnv(name string) error {
-	if worker := w.app.Worker; worker != nil {
-		release, err := worker.Admit()
-		if err != nil {
-			return err
-		}
-		defer release()
-		if err := worker.Request(context.Background(), "app.env", app.EnvChange{Name: name, Remove: true}, nil); err != nil {
-			return err
-		}
-	}
-	return w.envOverrides.Unset(name)
+	return w.store.UpdateEnvironment(func() error {
+		return w.envOverrides.Unset(name)
+	})
 }
 
 func (w *AppWorkspace) SessionEnvNames() []string {

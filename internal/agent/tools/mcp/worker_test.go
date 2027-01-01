@@ -240,6 +240,119 @@ func TestMCPWorkerGenerationAndGate(t *testing.T) {
 	require.Empty(t, p.GetStates())
 }
 
+func TestMCPWorkerSessionChoices(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		disabled bool
+	}{
+		{"disable", false},
+		{"enable", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			store := func() *config.ConfigStore {
+				return config.NewTestStore(&config.Config{MCP: config.MCPs{"docs": {
+					Type: config.MCPStdio, Disabled: tc.disabled, Env: map[string]string{"KEY": "private-credential"},
+				}}})
+			}
+			b := newMCPBridge(t)
+			p, cfg := b.parent, store()
+			connect := func(w *ClientSet) {
+				s, _ := liveSession(t, "search")
+				w.stubNewSession(t, func() (*ClientSession, error) { return s, nil })
+			}
+			start := func(disabled bool) *ClientSet {
+				t.Helper()
+				p.DisarmInit()
+				require.Empty(t, p.GetStates())
+				remote := store()
+				w := b.serve(t, remote)
+				want := StateConnected
+				if disabled {
+					want = StateDisabled
+					w.stubNewSession(t, func() (*ClientSession, error) {
+						t.Error("disabled server started a transport")
+						return nil, context.Canceled
+					})
+				} else {
+					connect(w)
+				}
+				p.ArmInit()
+				p.Initialize(ctx, cfg)
+				require.NoError(t, p.WaitForInit(ctx))
+				require.Contains(t, p.GetStates(), "docs")
+				require.Equal(t, want, p.GetStates()["docs"].State)
+				require.Equal(t, want, w.GetStates()["docs"].State)
+				require.Equal(t, tc.disabled, cfg.Config().MCP["docs"].Disabled)
+				require.Equal(t, tc.disabled, remote.Config().MCP["docs"].Disabled)
+				return w
+			}
+			toggle := func(w *ClientSet, disable bool) {
+				t.Helper()
+				if disable {
+					require.NoError(t, p.DisableSingle(cfg, "docs"))
+				} else {
+					connect(w)
+					require.NoError(t, p.InitializeSingle(ctx, "docs", cfg))
+				}
+			}
+
+			first := start(tc.disabled)
+			toggle(first, !tc.disabled)
+			second := start(!tc.disabled)
+			gen := second.currentGen("docs")
+			p.Reinitialize(ctx, cfg)
+			requireSettled(t, p.Attach(ctx, cfg, []string{"docs"}))
+			require.Equal(t, gen, second.currentGen("docs"), "unchanged definitions keep their session choice")
+			toggle(second, tc.disabled)
+			start(tc.disabled)
+			require.False(t, b.leaked.Load())
+		})
+	}
+}
+
+func TestMCPWorkerSessionChoiceExpires(t *testing.T) {
+	t.Parallel()
+	original := config.MCPConfig{Type: config.MCPStdio, Command: "original", Disabled: true}
+	for _, tc := range []struct {
+		name    string
+		servers config.MCPs
+	}{
+		{"changed", config.MCPs{"docs": {Type: config.MCPStdio, Command: "replacement", Disabled: true}}},
+		{"removed", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			b := newMCPBridge(t)
+			p := b.parent
+			start := func(servers config.MCPs) (*ClientSet, *config.ConfigStore) {
+				t.Helper()
+				cfg := config.NewTestStore(&config.Config{})
+				cfg.AddRuntimeMCP(servers)
+				w := b.serve(t, config.NewTestStore(&config.Config{}))
+				w.stubNewSession(t, func() (*ClientSession, error) {
+					t.Error("stale enable started a transport")
+					return nil, context.Canceled
+				})
+				p.Initialize(ctx, cfg)
+				require.NoError(t, p.WaitForInit(ctx))
+				require.Len(t, p.GetStates(), len(servers))
+				return w, cfg
+			}
+			w, cfg := start(config.MCPs{"docs": original})
+			s, _ := liveSession(t, "search")
+			w.stubNewSession(t, func() (*ClientSession, error) { return s, nil })
+			require.NoError(t, p.InitializeSingle(ctx, "docs", cfg))
+			start(tc.servers)
+			start(config.MCPs{"docs": original})
+			require.Equal(t, StateDisabled, p.GetStates()["docs"].State)
+		})
+	}
+}
+
 func TestMCPWorkerRuntimeAndEvents(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

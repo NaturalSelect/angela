@@ -72,6 +72,22 @@ func TestOverrides_UnsetRestoresEmptyOriginal(t *testing.T) {
 	require.Empty(t, value)
 }
 
+func TestOverrides_UnsetRetainsOverrideOnSyncError(t *testing.T) {
+	const name = "ANGELA_TEST_OVERRIDE_SYNC"
+	t.Setenv(name, "")
+	var o Overrides
+	require.NoError(t, o.Set(name, "temporary"))
+	o.BeforeChange = func(key, value string, present bool) error {
+		require.Equal(t, name, key)
+		require.True(t, present)
+		require.Empty(t, value)
+		return os.ErrPermission
+	}
+	require.ErrorIs(t, o.Unset(name), os.ErrPermission)
+	require.Equal(t, "temporary", os.Getenv(name))
+	require.Equal(t, []string{name}, o.Names())
+}
+
 func TestOverrides_UnsetLeavesForeignVariablesAlone(t *testing.T) {
 	const name = "ANGELA_TEST_OVERRIDE_FOREIGN"
 	t.Setenv(name, "mine")

@@ -25,17 +25,18 @@ const workerControlTimeout = 10 * time.Second
 // Only editor-supplied definitions cross this boundary. The worker already
 // has the trusted store and must use its own resolvers and OAuth persistence.
 type workerRequest struct {
-	Generation      string            `json:"generation"`
-	Name            string            `json:"name,omitempty"`
-	Names           []string          `json:"names,omitempty"`
-	Runtime         config.MCPs       `json:"runtime,omitempty"`
-	RuntimeRevision uint64            `json:"runtime_revision,omitempty"`
-	ConfigID        string            `json:"config_id,omitempty"`
-	Prompt          string            `json:"prompt,omitempty"`
-	Args            map[string]string `json:"args,omitempty"`
-	URI             string            `json:"uri,omitempty"`
-	Pending         uint64            `json:"pending,omitempty"`
-	Flow            string            `json:"flow,omitempty"`
+	Generation      string                   `json:"generation"`
+	Name            string                   `json:"name,omitempty"`
+	Names           []string                 `json:"names,omitempty"`
+	Runtime         config.MCPs              `json:"runtime,omitempty"`
+	RuntimeRevision uint64                   `json:"runtime_revision,omitempty"`
+	Choices         map[string]sessionChoice `json:"choices,omitempty"`
+	ConfigID        string                   `json:"config_id,omitempty"`
+	Prompt          string                   `json:"prompt,omitempty"`
+	Args            map[string]string        `json:"args,omitempty"`
+	URI             string                   `json:"uri,omitempty"`
+	Pending         uint64                   `json:"pending,omitempty"`
+	Flow            string                   `json:"flow,omitempty"`
 }
 
 type workerReply struct {
@@ -88,6 +89,45 @@ type workerService struct {
 	flows           *csync.Map[string, *workerFlow]
 	runtimeMu       sync.Mutex
 	runtimeRevision uint64
+}
+
+// NOTE: Bind choices to a definition without copying its credentials.
+type sessionChoice struct {
+	ConfigID string `json:"config_id"`
+	Disabled bool   `json:"disabled"`
+}
+
+// NOTE: A server can disappear and return between service refreshes.
+func (clients *ClientSet) PruneSessionChoices(servers config.MCPs) {
+	for name, choice := range clients.choices.Seq2() {
+		if m, ok := servers[name]; !ok || configID(m) != choice.ConfigID {
+			clients.choices.CompareAndDelete(name, choice)
+		}
+	}
+}
+
+// NOTE: A delayed reply must not overwrite a newer choice or definition.
+func (clients *ClientSet) recordSessionChoice(cfg *config.ConfigStore, req workerRequest, disabled bool) {
+	m, ok := cfg.Config().MCP[req.Name]
+	if !ok || configID(m) != req.ConfigID {
+		return
+	}
+	info, ok := clients.GetState(req.Name)
+	if !ok || (info.State == StateDisabled) != disabled {
+		return
+	}
+	if disabled == m.Disabled {
+		clients.choices.Del(req.Name)
+		return
+	}
+	clients.choices.Set(req.Name, sessionChoice{ConfigID: req.ConfigID, Disabled: disabled})
+}
+
+func (clients *ClientSet) disabled(name string, m config.MCPConfig) bool {
+	if choice, ok := clients.choices.Get(name); ok && choice.ConfigID == configID(m) {
+		return choice.Disabled
+	}
+	return m.Disabled
 }
 
 func (clients *ClientSet) AuthInProgress() bool {
@@ -204,7 +244,8 @@ func (clients *ClientSet) WorkerRequest(ctx context.Context, method string, data
 
 // Attach is asynchronous. A delayed attach must not replace a definition
 // from a later attach or reload. Only runtime definitions are mutable here.
-func (w *workerService) installRuntime(req workerRequest) {
+func (clients *ClientSet) installRuntime(req workerRequest) {
+	w := clients.worker
 	w.runtimeMu.Lock()
 	defer w.runtimeMu.Unlock()
 	if req.RuntimeRevision <= w.runtimeRevision {
@@ -214,6 +255,7 @@ func (w *workerService) installRuntime(req workerRequest) {
 	if len(req.Runtime) != 0 {
 		w.cfg.AddRuntimeMCP(req.Runtime)
 	}
+	clients.PruneSessionChoices(w.cfg.Config().MCP)
 }
 
 func (clients *ClientSet) dispatchWorker(ctx context.Context, method string, req workerRequest) (workerReply, error) {
@@ -224,8 +266,15 @@ func (clients *ClientSet) dispatchWorker(ctx context.Context, method string, req
 	name := req.Name
 	names := []string{name}
 	if method == "mcp.initialize" {
-		w.installRuntime(req)
-		w.start.Do(func() { close(w.ready) })
+		clients.installRuntime(req)
+		// NOTE: Restore choices before any request can start a transport.
+		w.start.Do(func() {
+			if len(req.Choices) != 0 {
+				clients.choices.Reset(req.Choices)
+				clients.PruneSessionChoices(cfg.Config().MCP)
+			}
+			close(w.ready)
+		})
 	} else {
 		select {
 		case <-w.ready:
@@ -238,13 +287,13 @@ func (clients *ClientSet) dispatchWorker(ctx context.Context, method string, req
 		if method == "mcp.initialize" {
 			clients.Initialize(ctx, cfg)
 		} else {
-			w.installRuntime(req)
+			clients.installRuntime(req)
 			clients.Reinitialize(w.ctx, cfg)
 		}
 		// Generations outlive removal, so include tombstones for deletions.
 		names = slices.Collect(maps.Keys(clients.gens.Copy()))
 	case "mcp.attach":
-		w.installRuntime(req)
+		clients.installRuntime(req)
 		names = req.Names
 		select {
 		case <-clients.Attach(w.ctx, cfg, names):
@@ -252,7 +301,7 @@ func (clients *ClientSet) dispatchWorker(ctx context.Context, method string, req
 			return reply, ctx.Err()
 		}
 	case "mcp.enable":
-		w.installRuntime(req)
+		clients.installRuntime(req)
 		// The Docker toggle stages its built-in definition in memory before
 		// it is persisted, so it may not be in the worker's store yet.
 		if name == config.DockerMCPName && req.ConfigID == configID(config.DockerMCPConfig()) && !cfg.Config().IsDockerMCPEnabled() {
@@ -317,6 +366,11 @@ func (clients *ClientSet) dispatchWorker(ctx context.Context, method string, req
 			_ = w.finishFlow(ctx, reply.Flow, true)
 		}
 		return workerReply{}, ctx.Err()
+	}
+	if err == nil && (method == "mcp.enable" || method == "mcp.disable") {
+		w.runtimeMu.Lock()
+		clients.recordSessionChoice(cfg, req, method == "mcp.disable")
+		w.runtimeMu.Unlock()
 	}
 	// A synchronous caller must see at least this revision before returning,
 	// even if the asynchronous notification is still in flight.

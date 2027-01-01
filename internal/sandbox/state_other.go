@@ -2,5 +2,4 @@
 
 package sandbox
 
-func CheckStatePath(string) error { return ErrNotSupported }
 func EnsureStateDir(string) error { return ErrNotSupported }

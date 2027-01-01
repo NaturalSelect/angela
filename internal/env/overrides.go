@@ -35,6 +35,9 @@ func ValidateName(name string) error {
 // can be put back. Nothing is persisted: the changes last as long as the
 // process does. The zero value is ready to use.
 type Overrides struct {
+	// NOTE: A failed worker update must leave the local override intact.
+	BeforeChange func(name, value string, present bool) error
+
 	mu    sync.Mutex
 	saved map[string]previous
 }
@@ -60,7 +63,7 @@ func (o *Overrides) Set(name, value string) error {
 	defer o.mu.Unlock()
 
 	prev, had := os.LookupEnv(name)
-	if err := os.Setenv(name, value); err != nil {
+	if err := o.apply(name, value, true); err != nil {
 		return err
 	}
 	if _, ok := o.saved[name]; !ok {
@@ -83,17 +86,23 @@ func (o *Overrides) Unset(name string) error {
 	if !ok {
 		return fmt.Errorf("%s: %w", name, ErrNotOverridden)
 	}
-	var err error
-	if prev.set {
-		err = os.Setenv(name, prev.value)
-	} else {
-		err = os.Unsetenv(name)
-	}
-	if err != nil {
+	if err := o.apply(name, prev.value, prev.set); err != nil {
 		return err
 	}
 	delete(o.saved, name)
 	return nil
+}
+
+func (o *Overrides) apply(name, value string, present bool) error {
+	if o.BeforeChange != nil {
+		if err := o.BeforeChange(name, value, present); err != nil {
+			return err
+		}
+	}
+	if !present {
+		return os.Unsetenv(name)
+	}
+	return os.Setenv(name, value)
 }
 
 // Names returns the overridden variable names in alphabetical order.

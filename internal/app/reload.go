@@ -63,12 +63,6 @@ func (app *App) Reload(ctx context.Context) (ReloadReport, error) {
 	if err := app.config.ReloadFromDisk(ctx); err != nil {
 		return ReloadReport{}, err
 	}
-	if app.Worker != nil {
-		if err := app.configureWorker(ctx, app.Worker); err != nil {
-			app.Worker.RejectSettings(err)
-			return ReloadReport{}, fmt.Errorf("execution blocked after configuration update: %w", err)
-		}
-	}
 	return app.refreshServices(ctx), nil
 }
 
@@ -77,13 +71,11 @@ func (app *App) Reload(ctx context.Context) (ReloadReport, error) {
 func (app *App) ReconcileConfig() {
 	app.reloadMu.Lock()
 	defer app.reloadMu.Unlock()
-	if app.Worker != nil {
-		if err := app.configureWorker(app.globalCtx, app.Worker); err != nil {
-			app.Worker.RejectSettings(err)
-			slog.Error("Failed to update execution settings", "error", err)
-			return
-		}
+	release, err := app.Admit()
+	if err != nil {
+		return
 	}
+	defer release()
 	app.refreshServices(app.globalCtx)
 }
 

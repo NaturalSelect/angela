@@ -129,6 +129,7 @@ type RuntimeOverrides struct {
 // NOTE: Snapshot writers take writeMu before mu and sorted file locks.
 type ConfigStore struct {
 	execution          *shim.Supervisor
+	installExecution   func(context.Context, ExecutionSettings) error
 	config             *Config
 	workingDir         string
 	debug              bool // Debug flag passed to Load, reapplied on reload.
@@ -719,7 +720,8 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 
 // ReloadFromDisk re-runs the config load/merge flow and updates the in-memory
 // config atomically. It rebuilds the staleness snapshot after successful reload.
-// On failure, the store state is rolled back to its previous state.
+// Invalid config leaves the store unchanged. If the worker cannot confirm a
+// valid update, the store retains it and blocks execution until recovery.
 // Concurrent calls are serialised via writeMu.
 func (s *ConfigStore) ReloadFromDisk(ctx context.Context) error {
 	if s.workingDir == "" {
@@ -736,6 +738,13 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 }
 
 func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *providerKeyChange) error {
+	if s.execution != nil {
+		release, err := s.execution.Admit()
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	var dataDir string
 	if cur := s.Config(); cur != nil && cur.Options != nil {
 		dataDir = cur.Options.DataDirectory
@@ -833,7 +842,6 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 		defer unlock()
 	}
 	s.applyEnv(cfg, updates)
-	s.setConfig(cfg)
 	s.loadedPaths = loaded.loadedPaths
 	liveEnv := env.New()
 	s.resolver = NewShellVariableResolver(liveEnv, WithExpander(cfg.expander))
@@ -849,5 +857,15 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 	// is detected as a change on the next staleness check.
 	s.captureStalenessSnapshot(loaded.configPaths)
 
-	return nil
+	// NOTE: Preference writes can reload all layers. Install the same snapshot
+	// before publishing it, without implicitly starting new services.
+	var installErr error
+	if s.installExecution != nil {
+		if err := s.installExecution(ctx, s.executionSettingsLocked(cfg)); err != nil {
+			s.execution.RejectSettings(err)
+			installErr = fmt.Errorf("execution blocked after configuration update: %w", err)
+		}
+	}
+	s.setConfig(cfg)
+	return installErr
 }

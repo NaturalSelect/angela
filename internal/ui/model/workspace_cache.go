@@ -263,8 +263,7 @@ func (m *UI) dispatchBusyRefresh() tea.Cmd {
 				// Leaving activeKnown false renders as blank and keeps
 				// the model picker from mistaking an unprobed session
 				// for one whose pick belongs in the global config.
-				slog.Warn("Failed to probe the session's active agent",
-					"session", sessionID, "error", err)
+				slog.Warn("Failed to probe the session's active agent")
 			} else {
 				st.active, st.activeKnown = active, true
 			}

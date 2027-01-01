@@ -396,6 +396,7 @@ func TestMCPWorkerDisableSlowTeardown(t *testing.T) {
 	t.Parallel()
 	for _, action := range []string{"reload", "shutdown"} {
 		t.Run(action, func(t *testing.T) {
+			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				m := config.MCPConfig{Type: config.MCPContainer, Image: "docs"}
 				cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{"docs": m}})

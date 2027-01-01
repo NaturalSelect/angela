@@ -64,11 +64,12 @@ func TestMCPAuthDisabledAdmission(t *testing.T) {
 
 func TestMCPAuthAfterSessionEnable(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	m := config.MCPConfig{Type: config.MCPHttp, URL: "https://login.test", OAuth: true, Disabled: true}
-	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{"login": m}})
 	for _, mode := range []string{"direct", "worker", "replacement"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			m := config.MCPConfig{Type: config.MCPHttp, URL: "https://login.test", OAuth: true, Disabled: true}
+			cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{"login": m}})
 			clients := NewClientSet()
 			var bridge *mcpBridge
 			if mode != "direct" {

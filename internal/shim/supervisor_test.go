@@ -184,6 +184,7 @@ func TestSupervisorLiveControlTimeout(t *testing.T) {
 	require.NoError(t, err)
 	for _, method := range []string{"worker.idle", "app.env"} {
 		t.Run(method, func(t *testing.T) {
+			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r1, w1 := io.Pipe()
 				r2, w2 := io.Pipe()

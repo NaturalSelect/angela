@@ -1,8 +1,10 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"testing"
 
@@ -80,6 +82,24 @@ func TestActiveAgentIsScopedToTheCurrentSession(t *testing.T) {
 	require.NotNil(t, got)
 	require.Equal(t, "s2-model", got.ModelCfg.Model,
 		"the refreshed agent must be the one belonging to the open session")
+}
+
+func TestActiveAgentProbeDoesNotLogCredentials(t *testing.T) {
+	m, ws := newMockBusyUI(t)
+	ws.EXPECT().AgentIsReady().Return(true)
+	ws.EXPECT().AgentIsBusy().Return(false)
+	ws.EXPECT().AgentSessionStatus("s1").Return(false, 0)
+	ws.EXPECT().AgentActive(gomock.Any(), "s1").Return(workspace.ActiveAgent{}, errors.New("provider rejected test-credential"))
+	ws.EXPECT().PermissionMode().Return(permission.ModeManual)
+
+	var logs bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	msg := m.dispatchBusyRefresh()().(busyStateMsg)
+
+	require.False(t, msg.activeKnown)
+	require.Contains(t, logs.String(), "Failed to probe the session's active agent")
+	require.NotContains(t, logs.String(), "test-credential")
 }
 
 // TestRuntimeEditsGoToTheSessionNotTheConfig pins the point of the whole

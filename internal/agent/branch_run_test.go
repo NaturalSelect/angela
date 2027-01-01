@@ -448,10 +448,8 @@ func requireBranchSession(t *testing.T, c *coordinator, parentID string) string 
 	return requireBranchSessions(t, c, parentID, 1)[0]
 }
 
-// requireBranchSessions waits until the parent has exactly want branches
-// registered and returns their IDs. Registration happens after a session
-// create and a transcript fork, so a dispatch is visible here well after
-// its goroutine started.
+// NOTE: Registration precedes setup. Tests that need the opening turn must
+// also wait for the agent to run.
 func requireBranchSessions(t *testing.T, c *coordinator, parentID string, want int) []string {
 	t.Helper()
 	for range 100 {
@@ -578,8 +576,10 @@ func TestRunBranchAgentBillsTheOpeningTurnToTheParent(t *testing.T) {
 	forking, err := env.messages.Create(t.Context(), parent.ID, message.CreateMessageParams{Role: message.Assistant})
 	require.NoError(t, err)
 
+	seen := make(chan string, 1)
 	agent, resolved := newMockAgent(t, branchProviderID, 4096, func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
 		require.NoError(t, env.sessions.AddCost(ctx, call.SessionID, 0.75))
+		seen <- call.Prompt
 		return agentResultWithText("hello"), nil
 	})
 
@@ -590,9 +590,7 @@ func TestRunBranchAgentBillsTheOpeningTurnToTheParent(t *testing.T) {
 		c.runBranchAgent(t.Context(), branchParams(agent, resolved, parent.ID, forking.ID))
 	}()
 
-	// The branch registers before its opening turn runs, and a merge that
-	// lands early is held for the wait. Either way the dispatch cannot
-	// return before the turn has finished and been billed.
+	requireBranchStarted(t, seen)
 	branchID := requireBranchSession(t, c, parent.ID)
 	require.True(t, c.branches.Signal(branchID, branchOutcome{Merged: true, Payload: "done"}))
 	wg.Wait()
@@ -618,8 +616,10 @@ func TestRunBranchAgentBillsTheOpeningTurnOnlyToItsDirectParent(t *testing.T) {
 	forking, err := env.messages.Create(t.Context(), sub.ID, message.CreateMessageParams{Role: message.Assistant})
 	require.NoError(t, err)
 
+	seen := make(chan string, 1)
 	agent, resolved := newMockAgent(t, branchProviderID, 4096, func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
 		require.NoError(t, env.sessions.AddCost(ctx, call.SessionID, 0.75))
+		seen <- call.Prompt
 		return agentResultWithText("hello"), nil
 	})
 
@@ -630,6 +630,7 @@ func TestRunBranchAgentBillsTheOpeningTurnOnlyToItsDirectParent(t *testing.T) {
 		c.runBranchAgent(t.Context(), branchParams(agent, resolved, sub.ID, forking.ID))
 	}()
 
+	requireBranchStarted(t, seen)
 	branchID := requireBranchSession(t, c, sub.ID)
 	require.True(t, c.branches.Signal(branchID, branchOutcome{Merged: true, Payload: "done"}))
 	wg.Wait()
@@ -758,6 +759,7 @@ func TestCancelOnAnIdleBranchDoesNotAbandonIt(t *testing.T) {
 	requireBranchStarted(t, seen)
 	branchID := requireBranchSession(t, c, parent.ID)
 	require.False(t, c.IsSessionBusy(branchID), "the fixture must present an idle branch")
+	require.ErrorContains(t, c.CheckExecutionIdle(), "active branches")
 
 	// Falls through to the ordinary interrupt path, same as any other
 	// session; on the real agent that is a no-op with nothing active to
@@ -1107,8 +1109,10 @@ func TestRunBranchAgentSurvivesAGenericOpeningTurnFailure(t *testing.T) {
 	forking, err := env.messages.Create(t.Context(), parent.ID, message.CreateMessageParams{Role: message.Assistant})
 	require.NoError(t, err)
 
+	seen := make(chan string, 1)
 	agent, resolved := newMockAgent(t, branchProviderID, 4096,
-		func(context.Context, SessionAgentCall) (*fantasy.AgentResult, error) {
+		func(_ context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+			seen <- call.Prompt
 			return nil, context.DeadlineExceeded
 		})
 
@@ -1120,7 +1124,8 @@ func TestRunBranchAgentSurvivesAGenericOpeningTurnFailure(t *testing.T) {
 		resp = c.runBranchAgent(t.Context(), branchParams(agent, resolved, parent.ID, forking.ID)).Response()
 	}()
 
-	branchID := requireBranchSessions(t, c, parent.ID, 1)[0]
+	requireBranchStarted(t, seen)
+	branchID := requireBranchSession(t, c, parent.ID)
 	require.True(t, c.branches.Waiting(branchID),
 		"a generic failure on the opening turn must leave the branch alive, not report it as failed to start")
 
@@ -1143,8 +1148,10 @@ func TestRunBranchAgentSurvivesACancelledOpeningTurn(t *testing.T) {
 	forking, err := env.messages.Create(t.Context(), parent.ID, message.CreateMessageParams{Role: message.Assistant})
 	require.NoError(t, err)
 
+	seen := make(chan string, 1)
 	agent, resolved := newMockAgent(t, branchProviderID, 4096,
-		func(context.Context, SessionAgentCall) (*fantasy.AgentResult, error) {
+		func(_ context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+			seen <- call.Prompt
 			return nil, context.Canceled
 		})
 
@@ -1156,7 +1163,8 @@ func TestRunBranchAgentSurvivesACancelledOpeningTurn(t *testing.T) {
 		resp = c.runBranchAgent(t.Context(), branchParams(agent, resolved, parent.ID, forking.ID)).Response()
 	}()
 
-	branchID := requireBranchSessions(t, c, parent.ID, 1)[0]
+	requireBranchStarted(t, seen)
+	branchID := requireBranchSession(t, c, parent.ID)
 	require.True(t, c.branches.Waiting(branchID),
 		"a cancelled opening turn must leave the branch alive, not report it as failed to start")
 
@@ -1179,8 +1187,10 @@ func TestRunBranchAgentSurvivesATransportErrorOnOpeningTurn(t *testing.T) {
 	forking, err := env.messages.Create(t.Context(), parent.ID, message.CreateMessageParams{Role: message.Assistant})
 	require.NoError(t, err)
 
+	seen := make(chan string, 1)
 	agent, resolved := newMockAgent(t, branchProviderID, 4096,
-		func(context.Context, SessionAgentCall) (*fantasy.AgentResult, error) {
+		func(_ context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+			seen <- call.Prompt
 			return nil, errors.New("http2: connection error: PROTOCOL_ERROR")
 		})
 
@@ -1192,7 +1202,8 @@ func TestRunBranchAgentSurvivesATransportErrorOnOpeningTurn(t *testing.T) {
 		resp = c.runBranchAgent(t.Context(), branchParams(agent, resolved, parent.ID, forking.ID)).Response()
 	}()
 
-	branchID := requireBranchSessions(t, c, parent.ID, 1)[0]
+	requireBranchStarted(t, seen)
+	branchID := requireBranchSession(t, c, parent.ID)
 	require.True(t, c.branches.Waiting(branchID),
 		"a transport error on the opening turn must leave the branch alive, not report it as failed to start")
 

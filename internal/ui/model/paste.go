@@ -173,7 +173,7 @@ func (m *UI) validateAttachments(files []message.Attachment) error {
 }
 
 func (m *UI) queueAttachment(load attachmentLoad) tea.Cmd {
-	if message.IsPDFOrRecordingPath(load.path) && (m.bangMode || m.control.applying != nil) {
+	if m.control.applying != nil || (m.bangMode && message.IsPDFOrRecordingPath(load.path)) {
 		return nil
 	}
 	load.sessionID = m.currentSessionID()

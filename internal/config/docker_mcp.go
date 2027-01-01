@@ -29,16 +29,23 @@ const DockerMCPName = "docker"
 // IsDockerMCPAvailable checks if Docker MCP is available by running
 // 'docker mcp version'.
 func IsDockerMCPAvailable() bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	err := dockerMCPVersionRunner(ctx)
-	return err == nil
+	return probeDockerMCP(context.Background())
 }
 
-// DockerMCPAvailabilityCached returns the cached Docker MCP availability and
-// whether the cached value is still fresh.
-func DockerMCPAvailabilityCached() (available bool, known bool) {
+func probeDockerMCP(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return dockerMCPVersionRunner(ctx) == nil
+}
+
+// DockerMCPAvailabilityCached returns a fresh result without doing I/O.
+// Supervised workspaces keep their cache in the worker so a policy change
+// cannot reuse a result from another execution environment.
+func (s *ConfigStore) DockerMCPAvailabilityCached() (available bool, known bool) {
+	if s.Execution() != nil {
+		return false, false
+	}
+
 	dockerMCPAvailabilityCache.mu.Lock()
 	defer dockerMCPAvailabilityCache.mu.Unlock()
 
@@ -51,15 +58,27 @@ func DockerMCPAvailabilityCached() (available bool, known bool) {
 	return dockerMCPAvailabilityCache.available, true
 }
 
-// RefreshDockerMCPAvailability refreshes and caches Docker MCP availability.
-func RefreshDockerMCPAvailability() bool {
-	available := IsDockerMCPAvailable()
+// DockerMCPAvailable checks the execution environment that will run Docker.
+// The command palette may use cached results; enabling the server must not.
+func (s *ConfigStore) DockerMCPAvailable(ctx context.Context, useCache bool) (bool, error) {
+	if worker := s.Execution(); worker != nil {
+		var available bool
+		err := worker.Request(ctx, "workspace.dockerMCPAvailable", useCache, &available)
+		return available, err
+	}
+	if !useCache {
+		return probeDockerMCP(ctx), nil
+	}
+	if available, known := s.DockerMCPAvailabilityCached(); known {
+		return available, nil
+	}
+	available := probeDockerMCP(ctx)
 	dockerMCPAvailabilityCache.mu.Lock()
 	dockerMCPAvailabilityCache.available = available
 	dockerMCPAvailabilityCache.checkedAt = time.Now()
 	dockerMCPAvailabilityCache.known = true
 	dockerMCPAvailabilityCache.mu.Unlock()
-	return available
+	return available, nil
 }
 
 // IsDockerMCPEnabled checks if Docker MCP is already configured.
@@ -84,7 +103,11 @@ func DockerMCPConfig() MCPConfig {
 // PrepareDockerMCPConfig validates Docker MCP availability and stages the
 // Docker MCP configuration in memory.
 func (s *ConfigStore) PrepareDockerMCPConfig() (MCPConfig, error) {
-	if !IsDockerMCPAvailable() {
+	available, err := s.DockerMCPAvailable(context.Background(), false)
+	if err != nil {
+		return MCPConfig{}, err
+	}
+	if !available {
 		return MCPConfig{}, fmt.Errorf("docker mcp is not available, please ensure docker is installed and 'docker mcp version' succeeds")
 	}
 

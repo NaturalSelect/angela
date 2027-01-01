@@ -3,22 +3,21 @@ package dialog
 import (
 	"fmt"
 	"image"
-	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/NaturalSelect/angela/internal/config"
-	"github.com/NaturalSelect/angela/internal/permission"
-	"github.com/NaturalSelect/angela/internal/sandbox"
-	"github.com/NaturalSelect/angela/internal/ui/common"
-	"github.com/NaturalSelect/angela/internal/ui/styles"
-	"github.com/NaturalSelect/angela/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/shim"
+	"github.com/NaturalSelect/angela/internal/ui/common"
+	"github.com/NaturalSelect/angela/internal/ui/styles"
 )
 
 const (
@@ -26,29 +25,22 @@ const (
 	sandboxTestH = 30
 )
 
-// sandboxTestWorkspace is the least workspace NewSandbox needs: a
-// working directory to seed the default read-write row, and a (nil)
-// config so defaultSandboxReadWrite skips the data-directory entry.
-type sandboxTestWorkspace struct {
-	workspace.Workspace
-
-	dir    string
-	grants sandbox.ContainerGrants
-}
-
-func (w *sandboxTestWorkspace) WorkingDir() string     { return w.dir }
-func (w *sandboxTestWorkspace) Config() *config.Config { return nil }
-
-func (w *sandboxTestWorkspace) SandboxContainerGrants() sandbox.ContainerGrants { return w.grants }
-
 func newTestSandbox(t *testing.T) *Sandbox {
 	t.Helper()
+	return sandboxWithGrants(sandbox.ContainerGrants{})
+}
+
+func sandboxWithGrants(grants sandbox.ContainerGrants) *Sandbox {
 	s := styles.CharmtonePantera()
-	com := &common.Common{
-		Styles:    &s,
-		Workspace: &sandboxTestWorkspace{dir: t.TempDir()},
-	}
-	return NewSandbox(com, com.Workspace)
+	m := NewSandbox(&common.Common{Styles: &s})
+	m.SetState(shim.State{
+		Generation: 17, Phase: shim.Ready, Switchable: true,
+		Defaults: sandbox.Config{
+			ReadWrite: []string{"/work"}, ReadOnly: []string{"/"},
+			AllowNetwork: true, UnixSockets: grants.UnixSockets,
+		},
+	}, grants)
+	return m
 }
 
 // drawSandbox draws m at a fixed size, populating m.hitTargets and
@@ -114,10 +106,10 @@ func TestSandbox_DefaultRows(t *testing.T) {
 	require.NotEmpty(t, m.rows)
 	last := m.rows[len(m.rows)-1]
 	require.Equal(t, "/", last.input.Value())
-	require.True(t, last.readOnly)
+	require.Equal(t, sandboxDirRO, last.access)
 
 	cfg := m.config()
-	require.Contains(t, cfg.ReadWrite, m.com.Workspace.WorkingDir())
+	require.Equal(t, []string{"/work"}, cfg.ReadWrite)
 	require.Contains(t, cfg.ReadOnly, "/")
 	require.True(t, cfg.AllowNetwork)
 }
@@ -129,13 +121,13 @@ func TestSandbox_MouseClickTogglesReadOnly(t *testing.T) {
 
 	m := newTestSandbox(t)
 	drawSandbox(m)
-	before := m.rows[0].readOnly
+	require.Equal(t, sandboxDirRW, m.rows[0].access)
 
 	x, y := targetPoint(t, m, rowTarget(0, sandboxColToggle))
 	action := m.HandleMsg(tea.MouseClickMsg{X: x, Y: y, Button: uv.MouseLeft})
 
 	require.Nil(t, action)
-	require.Equal(t, !before, m.rows[0].readOnly)
+	require.Equal(t, sandboxDirRO, m.rows[0].access)
 }
 
 // TestSandbox_MouseClickRemovesRow verifies clicking a row's "-"
@@ -172,7 +164,7 @@ func TestSandbox_MouseClickAddsRow(t *testing.T) {
 	require.Len(t, m.rows, before+1)
 	last := m.rows[len(m.rows)-1]
 	require.Empty(t, last.input.Value())
-	require.False(t, last.readOnly)
+	require.Equal(t, sandboxDirRW, last.access)
 	require.True(t, last.input.Focused(), "clicking + should focus the new row's input")
 
 	area, row, col := m.focusTarget(m.focused)
@@ -189,14 +181,14 @@ func TestSandbox_MouseClickContinueSubmitsForm(t *testing.T) {
 
 	m := newTestSandbox(t)
 	drawSandbox(m)
-	m.selectedNo = true
+	m.selectedNo = false
 
 	x, y := targetPoint(t, m, continueTarget())
 	action := m.HandleMsg(tea.MouseClickMsg{X: x, Y: y, Button: uv.MouseLeft})
 
 	require.Nil(t, action)
 	require.Equal(t, sandboxStageConfirm, m.stage)
-	require.False(t, m.selectedNo)
+	require.True(t, m.selectedNo)
 }
 
 // TestSandbox_MouseHoverTracksTarget verifies mouse motion is recorded
@@ -220,12 +212,12 @@ func TestSandbox_MouseHoverTracksTarget(t *testing.T) {
 
 // TestSandbox_ConfirmMouseClickSelectsButton verifies clicking Cancel
 // in the confirmation stage closes the dialog, and clicking Enter
-// Sandbox produces ActionEnterSandbox.
+// Sandbox produces ActionChangeSandbox.
 func TestSandbox_ConfirmMouseClickSelectsButton(t *testing.T) {
 	t.Parallel()
 
 	m := newTestSandbox(t)
-	m.stage = sandboxStageConfirm
+	m.submit()
 	drawSandbox(m)
 	require.NotNil(t, m.buttonHit)
 
@@ -234,14 +226,14 @@ func TestSandbox_ConfirmMouseClickSelectsButton(t *testing.T) {
 	require.IsType(t, ActionClose{}, action)
 
 	m2 := newTestSandbox(t)
-	m2.stage = sandboxStageConfirm
+	m2.submit()
 	drawSandbox(m2)
 
 	x, y = compositorButtonPos(t, m2.buttonHit, 0, sandboxTestW, sandboxTestH) // Enter Sandbox
 	action = m2.HandleMsg(tea.MouseClickMsg{X: x, Y: y, Button: uv.MouseLeft})
-	resp, ok := action.(ActionEnterSandbox)
+	resp, ok := action.(ActionChangeSandbox)
 	require.True(t, ok)
-	require.True(t, resp.Config.AllowNetwork)
+	require.True(t, resp.Policy.Config.AllowNetwork)
 }
 
 // TestSandbox_KeyboardFocusCyclesAndActivates verifies Tab/Shift+Tab
@@ -281,83 +273,133 @@ func TestSandbox_ID(t *testing.T) {
 	require.Equal(t, SandboxID, m.ID())
 }
 
-// sandboxDataDirWorkspace additionally reports a non-nil config with
-// a data directory set, exercising the branch sandboxTestWorkspace's
-// nil Config() always skips.
-type sandboxDataDirWorkspace struct {
-	workspace.Workspace
-
-	dir     string
-	dataDir string
-}
-
-func (w *sandboxDataDirWorkspace) WorkingDir() string { return w.dir }
-func (w *sandboxDataDirWorkspace) Config() *config.Config {
-	return &config.Config{Options: &config.Options{DataDirectory: w.dataDir}}
-}
-
-func (w *sandboxDataDirWorkspace) SandboxContainerGrants() sandbox.ContainerGrants {
-	return sandbox.ContainerGrants{}
-}
-
-// TestSandbox_DefaultConfigIncludesConfiguredDataDirectory verifies
-// that sandboxDefaultConfig adds the workspace's configured data
-// directory as a read-write path when one is set.
-func TestSandbox_DefaultConfigIncludesConfiguredDataDirectory(t *testing.T) {
+func TestSandbox_ReviewBindsPolicyAndGeneration(t *testing.T) {
 	t.Parallel()
 
-	dataDir := t.TempDir()
-	s := styles.CharmtonePantera()
-	com := &common.Common{
-		Styles:    &s,
-		Workspace: &sandboxDataDirWorkspace{dir: t.TempDir(), dataDir: dataDir},
+	m := newTestSandbox(t)
+	cfg := sandbox.Config{
+		ReadWrite: []string{"/project"}, ReadOnly: []string{"/deps"},
+		ReadWriteFiles: []string{"/out/a "}, ReadOnlyFiles: []string{"/config/b", "/line\nbreak"},
+		Deny: []string{"/project/.secrets"},
 	}
-	m := NewSandbox(com, com.Workspace)
+	state := shim.State{Generation: 23, Phase: shim.Ready, Switchable: true, Defaults: cfg}
+	m.SetState(state, sandbox.ContainerGrants{})
+	require.Equal(t, cfg, m.config(), "worker defaults must round-trip exactly")
 
-	require.Contains(t, m.config().ReadWrite, dataDir)
+	state.Policy = sandbox.Policy{Enabled: true, Config: cfg}
+	state.Defaults = sandbox.Config{AllowNetwork: true, UnixSockets: []string{"/removed"}}
+	m.SetState(state, sandbox.ContainerGrants{
+		UnixSockets: []string{"/removed"}, OptionalSockets: []string{"/optional"},
+		PreselectedSockets: []string{"/optional"},
+	})
+	require.Len(t, m.sockets, 2)
+	require.Equal(t, cfg, m.config(), "re-edit must not merge defaults or preselect sockets")
+	m.setFocus(m.stopCount() - 2)
+	require.Nil(t, m.HandleMsg(enterKey))
+	m.rows[0].input.SetValue("/not-reviewed")
+	m.allowNetwork = true
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
+	require.Nil(t, m.HandleMsg(enterKey), "cannot approve before review is displayed")
+	out := drawSandboxConfirm(m, 60)
+	for _, want := range []string{"Apply changes", "generation 23", "Read-write files", "Read-only files", `"/out/a "`, "/config/b", `"/line\nbreak"`, "Deny", "/project/.secrets", "blocked"} {
+		require.Contains(t, out, want)
+	}
+	require.NotContains(t, out, "/not-reviewed")
+	require.Nil(t, m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter, IsRepeat: true}))
+	require.Equal(t, ActionChangeSandbox{ExpectedGeneration: 23, Policy: state.Policy}, m.HandleMsg(enterKey))
+	require.Nil(t, m.HandleMsg(enterKey), "already switching")
 }
 
-// sandboxPermissionsWorkspace additionally reports a config with
-// permission rules set, exercising the branch that folds
-// permission.FilesystemAllowPaths into the pre-filled form.
-type sandboxPermissionsWorkspace struct {
-	workspace.Workspace
-
-	dir   string
-	rules []permission.Rule
-}
-
-func (w *sandboxPermissionsWorkspace) WorkingDir() string { return w.dir }
-func (w *sandboxPermissionsWorkspace) Config() *config.Config {
-	return &config.Config{Permissions: &config.Permissions{Rules: w.rules}}
-}
-
-func (w *sandboxPermissionsWorkspace) SandboxContainerGrants() sandbox.ContainerGrants {
-	return sandbox.ContainerGrants{}
-}
-
-// TestSandbox_DefaultConfigIncludesPermissionRulePaths verifies that
-// sandboxDefaultConfig widens the pre-filled form with directories a
-// filesystem allow rule in the config already covers, so the dialog
-// starts pre-populated with what the user has already approved
-// without a prompt.
-func TestSandbox_DefaultConfigIncludesPermissionRulePaths(t *testing.T) {
+func TestSandbox_ReviewWithoutGrants(t *testing.T) {
 	t.Parallel()
+	policy := sandbox.Policy{Enabled: true, Config: sandbox.Config{Deny: []string{"private"}}}
+	require.Equal(t, runtime.GOOS != "windows", strings.Contains(sandboxPolicyText(policy), "No allowlist"))
+	policy.Config.ReadOnlyFiles = []string{"file"}
+	require.NotContains(t, sandboxPolicyText(policy), "No allowlist")
+}
 
-	dir := t.TempDir()
-	s := styles.CharmtonePantera()
-	com := &common.Common{
-		Styles: &s,
-		Workspace: &sandboxPermissionsWorkspace{
-			dir: dir,
-			rules: []permission.Rule{
-				{Action: permission.RuleAllow, Tool: "edit", Pattern: "external/**"},
-			},
-		},
+func TestSandbox_DenialsDoNotPreselectSockets(t *testing.T) {
+	t.Parallel()
+	m := newTestSandbox(t)
+	defaults := sandbox.Config{Deny: []string{"~/private"}, UnixSockets: []string{"/engine"}}
+	grants := sandbox.ContainerGrants{OptionalSockets: []string{"/optional"}, PreselectedSockets: []string{"/optional"}}
+	m.SetState(shim.State{Phase: shim.Ready, Defaults: defaults}, grants)
+	require.Len(t, m.sockets, 2)
+	require.Empty(t, m.config().UnixSockets)
+	require.Equal(t, defaults.Deny, m.config().Deny)
+}
+
+func TestSandbox_DenyPathChoice(t *testing.T) {
+	t.Parallel()
+	m := newTestSandbox(t)
+	m.addRow()
+	m.HandleMsg(tea.PasteMsg{Content: "/work/private"})
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyTab})
+	m.HandleMsg(enterKey)
+	m.HandleMsg(enterKey)
+	require.Equal(t, []string{"/work/private"}, m.config().Deny)
+	require.Equal(t, []string{"/work"}, m.config().ReadWrite)
+	require.Equal(t, []string{"/"}, m.config().ReadOnly)
+}
+
+func TestSandbox_ExitAndRecoverUnavailable(t *testing.T) {
+	t.Parallel()
+	for _, phase := range []string{shim.Ready, shim.Unavailable} {
+		m := newTestSandbox(t)
+		state := shim.State{
+			Generation: 41, Phase: phase, Switchable: true,
+			Policy: sandbox.Policy{Enabled: true, Config: sandbox.Config{ReadOnlyFiles: []string{"/exact"}}},
+		}
+		if phase == shim.Unavailable {
+			state.Failure = "worker startup failed"
+		}
+		m.SetState(state, sandbox.ContainerGrants{})
+		form := drawSandboxConfirm(m, sandboxTestH)
+		require.Contains(t, form, "Apply changes")
+		require.Contains(t, form, "Exit Sandbox")
+		if phase == shim.Unavailable {
+			require.Contains(t, form, state.Failure)
+			require.Contains(t, form, "unavailable")
+		}
+		x, y := targetPoint(t, m, func(hit sandboxHitTarget) bool { return hit.area == sandboxFocusExit })
+		require.Nil(t, m.HandleMsg(tea.MouseClickMsg{X: x, Y: y, Button: uv.MouseLeft}))
+		out := drawSandboxConfirm(m, sandboxTestH)
+		require.Contains(t, out, "without sandbox restrictions")
+		require.Contains(t, out, "/exact")
+		m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
+		require.Equal(t, ActionChangeSandbox{ExpectedGeneration: 41}, m.HandleMsg(enterKey))
 	}
-	m := NewSandbox(com, com.Workspace)
+}
 
-	require.Contains(t, m.config().ReadWrite, filepath.Join(dir, "external"))
+func TestSandbox_UnavailableWorkerCanRestartOff(t *testing.T) {
+	t.Parallel()
+	m := newTestSandbox(t)
+	m.SetState(shim.State{Phase: shim.Unavailable, Switchable: true, Generation: 9}, sandbox.ContainerGrants{})
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyUp})
+	m.HandleMsg(enterKey)
+	out := drawSandboxConfirm(m, sandboxTestH)
+	require.Contains(t, out, "Start without sandbox")
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
+	require.Equal(t, ActionChangeSandbox{ExpectedGeneration: 9}, m.HandleMsg(enterKey))
+}
+
+func TestSandbox_ChangingGenerationRequiresNewReview(t *testing.T) {
+	t.Parallel()
+	m := newTestSandbox(t)
+	m.submit()
+	drawSandbox(m)
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
+	require.IsType(t, ActionChangeSandbox{}, m.HandleMsg(enterKey))
+	state := shim.State{
+		Phase: shim.Ready, Switchable: true, Generation: 18,
+		Policy: sandbox.Policy{Enabled: true, Config: sandbox.Config{ReadOnlyFiles: []string{"/new"}}},
+	}
+	m.ChangeFailed(state, fmt.Errorf("sandbox changed"))
+	require.Equal(t, sandboxStageForm, m.stage)
+	require.Equal(t, state.Policy.Config, m.config())
+	m.submit()
+	require.True(t, m.selectedNo)
+	require.Equal(t, uint64(18), m.review.ExpectedGeneration)
 }
 
 // TestSandbox_RemoveRowOutOfBounds verifies that removeRow silently
@@ -384,11 +426,11 @@ func TestSandbox_ActivateFocusedRowToggleAndRemoveViaKeyboard(t *testing.T) {
 	t.Parallel()
 
 	m := newTestSandbox(t)
-	before := m.rows[0].readOnly
+	require.Equal(t, sandboxDirRW, m.rows[0].access)
 
 	m.setFocus(0*sandboxColCount + int(sandboxColToggle))
 	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
-	require.Equal(t, !before, m.rows[0].readOnly)
+	require.Equal(t, sandboxDirRO, m.rows[0].access)
 
 	rowCount := len(m.rows)
 	removedPath := m.rows[0].input.Value()
@@ -417,7 +459,7 @@ func TestSandbox_ActivateFocusedAddViaKeyboard(t *testing.T) {
 	require.Len(t, m.rows, before+1)
 	last := m.rows[len(m.rows)-1]
 	require.Empty(t, last.input.Value())
-	require.False(t, last.readOnly)
+	require.Equal(t, sandboxDirRW, last.access)
 }
 
 // TestSandbox_HandleFormClickMiss verifies that clicking outside every
@@ -486,7 +528,7 @@ func TestSandbox_ConfigSkipsEmptyPaths(t *testing.T) {
 	m := newTestSandbox(t)
 	before := m.config()
 
-	m.rows = append(m.rows, newSandboxRow(m.com.Styles, "   ", false))
+	m.rows = append(m.rows, newSandboxRow(m.com.Styles, "   ", sandboxDirRW))
 	after := m.config()
 
 	require.Equal(t, before.ReadWrite, after.ReadWrite)
@@ -506,19 +548,19 @@ func TestSandbox_FormCloseReturnsActionClose(t *testing.T) {
 
 // TestSandbox_FormSubmitEntersConfirmStage verifies that activating
 // the continue button transitions to the confirmation stage and
-// resets a stale "Cancel" selection back to "Enter Sandbox".
+// selects Cancel by default, even after a previous confirmation.
 func TestSandbox_FormSubmitEntersConfirmStage(t *testing.T) {
 	t.Parallel()
 
 	m := newTestSandbox(t)
-	m.selectedNo = true
+	m.selectedNo = false
 	m.setFocus(m.stopCount() - 1) // the continue button is the last stop
 
 	action := m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	require.Nil(t, action)
 	require.Equal(t, sandboxStageConfirm, m.stage)
-	require.False(t, m.selectedNo)
+	require.True(t, m.selectedNo)
 }
 
 // TestSandbox_FormEnterOnInputDoesNotSubmit verifies that pressing
@@ -589,7 +631,7 @@ func TestSandbox_ConfirmCloseReturnsActionClose(t *testing.T) {
 	t.Parallel()
 
 	m := newTestSandbox(t)
-	m.stage = sandboxStageConfirm
+	m.submit()
 
 	action := m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEscape})
 
@@ -602,31 +644,33 @@ func TestSandbox_ConfirmLeftRightTogglesSelection(t *testing.T) {
 	t.Parallel()
 
 	m := newTestSandbox(t)
-	m.stage = sandboxStageConfirm
-	require.False(t, m.selectedNo)
-
-	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
+	m.submit()
 	require.True(t, m.selectedNo)
 
-	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyRight})
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
 	require.False(t, m.selectedNo)
+
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyRight})
+	require.True(t, m.selectedNo)
 }
 
 // TestSandbox_ConfirmEnterSpaceEntersSandboxOrCancels verifies that
-// confirming with "Enter Sandbox" selected returns ActionEnterSandbox,
+// confirming with "Enter Sandbox" selected returns ActionChangeSandbox,
 // and confirming with "Cancel" selected closes the dialog instead.
 func TestSandbox_ConfirmEnterSpaceEntersSandboxOrCancels(t *testing.T) {
 	t.Parallel()
 
 	m := newTestSandbox(t)
-	m.stage = sandboxStageConfirm
+	m.submit()
+	drawSandbox(m)
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
 	action := m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
-	resp, ok := action.(ActionEnterSandbox)
+	resp, ok := action.(ActionChangeSandbox)
 	require.True(t, ok)
-	require.Equal(t, m.config(), resp.Config)
+	require.Equal(t, m.config(), resp.Policy.Config)
 
 	m2 := newTestSandbox(t)
-	m2.stage = sandboxStageConfirm
+	m2.submit()
 	m2.selectedNo = true
 	action2 := m2.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
 	require.IsType(t, ActionClose{}, action2)
@@ -639,7 +683,7 @@ func TestSandbox_ConfirmMouseMotionTracksHover(t *testing.T) {
 	t.Parallel()
 
 	m := newTestSandbox(t)
-	m.stage = sandboxStageConfirm
+	m.submit()
 	drawSandbox(m)
 
 	action := m.HandleMsg(tea.MouseMotionMsg{X: 5, Y: 7})
@@ -649,24 +693,11 @@ func TestSandbox_ConfirmMouseMotionTracksHover(t *testing.T) {
 	require.Equal(t, 7, m.hoverY)
 }
 
-// TestSandbox_DrawFormHoverRerendersRowButtonStyle verifies that
-// hovering a row's toggle button changes its rendered style on the
-// next draw.
-// TestSandbox_DrawFormHoverRerendersRowButtonStyle verifies that
-// hovering a row's toggle button changes its rendered style on the
-// next draw. It uses a short, fixed working directory rather than
-// newTestSandbox's t.TempDir() so row 0's input stays short enough
-// that the toggle button's hit target lands inside the dialog's
-// fixed 64-column width regardless of the running test's name.
+// Hovering a row's access button changes its style on the next draw.
 func TestSandbox_DrawFormHoverRerendersRowButtonStyle(t *testing.T) {
 	t.Parallel()
 
-	s := styles.CharmtonePantera()
-	com := &common.Common{
-		Styles:    &s,
-		Workspace: &sandboxTestWorkspace{dir: "/tmp/short"},
-	}
-	m := NewSandbox(com, com.Workspace)
+	m := newTestSandbox(t)
 
 	scr1 := uv.NewScreenBuffer(sandboxTestW, sandboxTestH)
 	m.Draw(scr1, image.Rect(0, 0, sandboxTestW, sandboxTestH))
@@ -695,20 +726,11 @@ func TestSandbox_DrawFormHoverRerendersRowButtonStyle(t *testing.T) {
 
 // TestSandbox_DrawFormHoverRerendersContinueButtonStyle verifies that
 // hovering the continue button changes its rendered style on the next
-// draw, mirroring TestSandbox_DrawFormHoverRerendersRowButtonStyle. It
-// uses the same short, fixed working directory as that test rather
-// than newTestSandbox's t.TempDir(), so row 0 stays short enough that
-// the dialog's fixed 64-column width never wraps it and shifts the
-// continue button's hit target, regardless of the running test's name.
+// draw, mirroring TestSandbox_DrawFormHoverRerendersRowButtonStyle.
 func TestSandbox_DrawFormHoverRerendersContinueButtonStyle(t *testing.T) {
 	t.Parallel()
 
-	s := styles.CharmtonePantera()
-	com := &common.Common{
-		Styles:    &s,
-		Workspace: &sandboxTestWorkspace{dir: "/tmp/short"},
-	}
-	m := NewSandbox(com, com.Workspace)
+	m := newTestSandbox(t)
 	scr1 := uv.NewScreenBuffer(sandboxTestW, sandboxTestH)
 	m.Draw(scr1, image.Rect(0, 0, sandboxTestW, sandboxTestH))
 	var rect image.Rectangle
@@ -756,7 +778,8 @@ func TestSandbox_DrawConfirmHoverChangesButtonStyle(t *testing.T) {
 	t.Parallel()
 
 	m := newTestSandbox(t)
-	m.stage = sandboxStageConfirm
+	m.submit()
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyLeft}) // Hover an unselected Cancel button.
 	scr1 := uv.NewScreenBuffer(sandboxTestW, sandboxTestH)
 	m.Draw(scr1, image.Rect(0, 0, sandboxTestW, sandboxTestH))
 	x, y := compositorButtonPos(t, m.buttonHit, 1, sandboxTestW, sandboxTestH) // Cancel
@@ -787,7 +810,7 @@ func TestSandbox_DrawConfirmNarrowWidthNeverPanics(t *testing.T) {
 	t.Parallel()
 
 	m := newTestSandbox(t)
-	m.stage = sandboxStageConfirm
+	m.submit()
 
 	scr := uv.NewScreenBuffer(20, 10)
 	require.NotPanics(t, func() {
@@ -801,9 +824,9 @@ func TestSandbox_ShortHelpConfirmStage(t *testing.T) {
 	t.Parallel()
 
 	m := newTestSandbox(t)
-	m.stage = sandboxStageConfirm
+	m.submit()
 
-	require.Equal(t, []key.Binding{m.keyMap.LeftRight, m.keyMap.EnterSpace, m.keyMap.Close}, m.ShortHelp())
+	require.Equal(t, []key.Binding{m.keyMap.LeftRight, m.keyMap.EnterSpace, m.keyMap.ScrollUp, m.keyMap.Close}, m.ShortHelp())
 }
 
 // TestSandbox_FullHelp verifies that FullHelp wraps ShortHelp in a
@@ -1028,10 +1051,10 @@ func TestSandbox_ClickHitsScrolledRow(t *testing.T) {
 	drawSandboxShort(m)
 	require.Equal(t, 5, m.rowsOffset)
 
-	before := m.rows[5].readOnly
+	require.Equal(t, sandboxDirRW, m.rows[5].access)
 	x, y := targetPoint(t, m, rowTarget(5, sandboxColToggle))
 	m.HandleMsg(tea.MouseClickMsg{X: x, Y: y, Button: uv.MouseLeft})
-	require.Equal(t, !before, m.rows[5].readOnly)
+	require.Equal(t, sandboxDirRO, m.rows[5].access)
 }
 
 // TestSandbox_LongPathStaysOnItsRow verifies a path wider than the row
@@ -1043,8 +1066,8 @@ func TestSandbox_LongPathStaysOnItsRow(t *testing.T) {
 	const width = 60
 	m := newTestSandbox(t)
 	m.rows = []sandboxPathRow{
-		newSandboxRow(m.com.Styles, "/short", false),
-		newSandboxRow(m.com.Styles, "/home/nature/.local/share/containers/storage/overlay", false),
+		newSandboxRow(m.com.Styles, "/short", sandboxDirRW),
+		newSandboxRow(m.com.Styles, "/home/nature/.local/share/containers/storage/overlay", sandboxDirRW),
 	}
 
 	for _, focus := range []int{0, sandboxColCount} {
@@ -1069,15 +1092,7 @@ func TestSandbox_LongPathStaysOnItsRow(t *testing.T) {
 func TestSandbox_DefaultConfigIncludesContainerGrants(t *testing.T) {
 	t.Parallel()
 
-	s := styles.CharmtonePantera()
-	com := &common.Common{
-		Styles: &s,
-		Workspace: &sandboxTestWorkspace{
-			dir:    t.TempDir(),
-			grants: sandbox.ContainerGrants{UnixSockets: []string{"/var/run/docker.sock"}},
-		},
-	}
-	m := NewSandbox(com, com.Workspace)
+	m := sandboxWithGrants(sandbox.ContainerGrants{UnixSockets: []string{"/var/run/docker.sock"}})
 
 	require.Equal(t, []string{"/var/run/docker.sock"}, m.config().UnixSockets)
 }
@@ -1097,15 +1112,7 @@ func TestSandbox_NoContainerGrantsLeavesConfigUnchanged(t *testing.T) {
 func TestSandbox_ConfirmStageListsUnixSockets(t *testing.T) {
 	t.Parallel()
 
-	s := styles.CharmtonePantera()
-	com := &common.Common{
-		Styles: &s,
-		Workspace: &sandboxTestWorkspace{
-			dir:    t.TempDir(),
-			grants: sandbox.ContainerGrants{UnixSockets: []string{"/var/run/docker.sock"}},
-		},
-	}
-	m := NewSandbox(com, com.Workspace)
+	m := sandboxWithGrants(sandbox.ContainerGrants{UnixSockets: []string{"/var/run/docker.sock"}})
 	m.submit()
 
 	scr := uv.NewScreenBuffer(sandboxTestW, sandboxTestH)
@@ -1124,17 +1131,9 @@ func socketTarget(idx int) func(sandboxHitTarget) bool {
 // two daemon sockets that were not granted.
 func newSandboxWithOptionalSockets(t *testing.T) *Sandbox {
 	t.Helper()
-	s := styles.CharmtonePantera()
-	com := &common.Common{
-		Styles: &s,
-		Workspace: &sandboxTestWorkspace{
-			dir: t.TempDir(),
-			grants: sandbox.ContainerGrants{
-				OptionalSockets: []string{"/var/run/docker.sock", "/run/podman/podman.sock"},
-			},
-		},
-	}
-	return NewSandbox(com, com.Workspace)
+	return sandboxWithGrants(sandbox.ContainerGrants{
+		OptionalSockets: []string{"/var/run/docker.sock", "/run/podman/podman.sock"},
+	})
 }
 
 // TestSandbox_OptionalSocketsStartBlocked verifies a detected socket
@@ -1154,18 +1153,10 @@ func TestSandbox_OptionalSocketsStartBlocked(t *testing.T) {
 func TestSandbox_PreselectedSocketStartsAllowed(t *testing.T) {
 	t.Parallel()
 
-	s := styles.CharmtonePantera()
-	com := &common.Common{
-		Styles: &s,
-		Workspace: &sandboxTestWorkspace{
-			dir: t.TempDir(),
-			grants: sandbox.ContainerGrants{
-				OptionalSockets:    []string{"/var/run/docker.sock", "/run/podman/podman.sock"},
-				PreselectedSockets: []string{"/run/podman/podman.sock"},
-			},
-		},
-	}
-	m := NewSandbox(com, com.Workspace)
+	m := sandboxWithGrants(sandbox.ContainerGrants{
+		OptionalSockets:    []string{"/var/run/docker.sock", "/run/podman/podman.sock"},
+		PreselectedSockets: []string{"/run/podman/podman.sock"},
+	})
 
 	require.Len(t, m.sockets, 2)
 	require.False(t, m.sockets[0].allowed)
@@ -1183,18 +1174,10 @@ func TestSandbox_PreselectedSocketStartsAllowed(t *testing.T) {
 func TestSandbox_GrantedSocketsStartAllowed(t *testing.T) {
 	t.Parallel()
 
-	s := styles.CharmtonePantera()
-	com := &common.Common{
-		Styles: &s,
-		Workspace: &sandboxTestWorkspace{
-			dir: t.TempDir(),
-			grants: sandbox.ContainerGrants{
-				UnixSockets:     []string{"/var/run/docker.sock"},
-				OptionalSockets: []string{"/var/run/docker.sock"},
-			},
-		},
-	}
-	m := NewSandbox(com, com.Workspace)
+	m := sandboxWithGrants(sandbox.ContainerGrants{
+		UnixSockets:     []string{"/var/run/docker.sock"},
+		OptionalSockets: []string{"/var/run/docker.sock"},
+	})
 
 	require.Len(t, m.sockets, 1)
 	require.Equal(t, []string{"/var/run/docker.sock"}, m.config().UnixSockets)
@@ -1368,13 +1351,13 @@ func TestSandbox_ConfirmManyPathsKeepsButtonsOnScreen(t *testing.T) {
 	out := drawSandboxConfirm(m, sandboxShortH)
 
 	require.Positive(t, m.confirmHeight)
-	require.Contains(t, out, "Read-write (")
+	require.Contains(t, out, "Read-write directories (")
 	require.Contains(t, out, "path-00")
 	require.NotContains(t, out, "path-24", "the last path starts below the fold")
 	require.Contains(t, out, "Network:")
 	require.Contains(t, out, "Enter Sandbox")
 	require.Contains(t, out, "Cancel")
-	require.Contains(t, out, "undone")
+	require.Contains(t, out, "restart")
 
 	lines := strings.Split(out, "\n")
 	for idx, text := range []string{"Enter Sandbox", "Cancel"} {
@@ -1393,7 +1376,7 @@ func TestSandbox_ConfirmButtonClickWorksWhileScrolled(t *testing.T) {
 
 	x, y := compositorButtonPos(t, m.buttonHit, 0, sandboxTestW, sandboxShortH)
 	action := m.HandleMsg(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
-	_, ok := action.(ActionEnterSandbox)
+	_, ok := action.(ActionChangeSandbox)
 	require.True(t, ok, "clicking Enter Sandbox should confirm, got %T", action)
 }
 
@@ -1447,7 +1430,7 @@ func TestSandbox_ConfirmKeysScroll(t *testing.T) {
 	require.Zero(t, m.confirmOffset)
 
 	// Scrolling must not disturb which button is selected.
-	require.False(t, m.selectedNo)
+	require.True(t, m.selectedNo)
 }
 
 // TestSandbox_ConfirmListUsesMoreThanFormHeightBudget verifies the
@@ -1513,15 +1496,18 @@ func TestSandbox_ConfirmWidthIsCapped(t *testing.T) {
 	t.Parallel()
 
 	m := newConfirmSandbox(t, 3)
-	m.rows[0].input.SetValue("/data/" + strings.Repeat("deeply-nested/", 20) + "file")
+	m.rows[0].input.SetValue("/data/" + strings.Repeat("deeply-nested/", 20) + "tail-file")
+	m.submit()
 	scr := uv.NewScreenBuffer(200, sandboxTestH)
 	m.Draw(scr, image.Rect(0, 0, 200, sandboxTestH))
 	out := ansi.Strip(scr.Render())
 
 	require.LessOrEqual(t, confirmFrameWidth(t, out), m.frame.Measure(image.Rect(0, 0, 200, sandboxTestH)).Width)
-	require.Contains(t, out, "…", "an over-long path is clipped")
-	require.Contains(t, out, "undone")
-	require.Contains(t, out, "process.")
+	require.Contains(t, out, "tail-file", "the whole path must be reviewable")
+	require.NotContains(t, out, "…")
+	require.Contains(t, out, "restart")
+	require.Contains(t, out, "macOS")
+	require.Contains(t, out, "privileges")
 }
 
 // TestSandbox_ConfirmScrollbarSitsAtTheRightEdge verifies the
@@ -1543,7 +1529,7 @@ func TestSandbox_ConfirmScrollbarSitsAtTheRightEdge(t *testing.T) {
 	require.NotEmpty(t, barLine, "a scrollbar must be drawn")
 
 	// Past the bar only the frame's right padding and border remain.
-	frame := m.com.Styles.Dialog.Quit.Frame
+	frame := m.com.Styles.Dialog.View
 	rest := strings.TrimSpace(barLine[strings.IndexAny(barLine, styles.ScrollbarThumb+styles.ScrollbarTrack):])
 	require.Equal(t, 1+frame.GetPaddingRight()+frame.GetBorderRightSize(), lipgloss.Width(rest))
 }

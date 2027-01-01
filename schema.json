@@ -324,6 +324,13 @@
           "type": "boolean",
           "description": "Enable OS-level sandboxing at startup on commands that support --sandbox (system and global config only). Override with --sandbox=false."
         },
+        "sandbox_deny": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Literal files or directories to deny when sandboxing is enabled (system and global config only). Paths accumulate across trusted layers and repeated --sandbox-deny flags."
+        },
         "tools": {
           "$ref": "#/$defs/Tools",
           "description": "Tool configurations"

@@ -45,6 +45,7 @@ type Querier interface {
 	GetUsageByHour(ctx context.Context) ([]GetUsageByHourRow, error)
 	GetUsageByModel(ctx context.Context) ([]GetUsageByModelRow, error)
 	InsertSessionMasking(ctx context.Context, arg InsertSessionMaskingParams) (int64, error)
+	InvalidateSessionReads(ctx context.Context, sessionID string) error
 	ListAllUserMessages(ctx context.Context) ([]Message, error)
 	ListChildSessions(ctx context.Context, parentSessionID sql.NullString) ([]Session, error)
 	ListFilesByPath(ctx context.Context, path string) ([]File, error)

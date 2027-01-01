@@ -593,6 +593,7 @@ func TestWriteSandbox_RestrictedFilesystem(t *testing.T) {
 		WriteDirs:            []string{"/work", "/tmp"},
 		ReadFiles:            []string{"/etc/hosts", "/work/out.log"},
 		WriteFiles:           []string{"/work/out.log"},
+		Deny:                 []string{"/work/fixture"},
 		BlocksChildNetwork:   true,
 	})
 
@@ -605,6 +606,8 @@ func TestWriteSandbox_RestrictedFilesystem(t *testing.T) {
 		"read_only = /\n" +
 		"read_write_files = /work/out.log\n" +
 		"read_only_files = /etc/hosts\n" +
+		"deny = /work/fixture\n" +
+		"socket_filter = unsupported on this Landlock ABI\n" +
 		"child_network = blocked\n\n"
 	require.Equal(t, want, b.String())
 }

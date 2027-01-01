@@ -37,6 +37,28 @@ func TestApplySandboxFlagsPreservesBaseProfile(t *testing.T) {
 	require.False(t, got.AllowNetwork)
 }
 
+func TestSandboxDenyFlags(t *testing.T) {
+	t.Parallel()
+	cmd := newSandboxTestCmd(t)
+	require.NoError(t, cmd.ParseFlags([]string{"--sandbox-deny=literal,comma", "--sandbox-deny", "~/private", "--sandbox-deny="}))
+	cfg, enabled, err := sandboxConfigFromFlags(cmd, t.TempDir(), "", true, nil, sandbox.ContainerGrants{})
+	require.NoError(t, err)
+	require.True(t, enabled)
+	require.Equal(t, []string{"literal,comma", "~/private", ""}, cfg.Deny)
+
+	base := sandbox.Config{Deny: []string{"base"}}
+	got := applySandboxFlags(base, cmd, "", nil)
+	require.Equal(t, []string{"base", "literal,comma", "~/private", ""}, got.Deny)
+
+	require.NoError(t, cmd.ParseFlags([]string{"--sandbox=false"}))
+	_, _, err = sandboxConfigFromFlags(cmd, "", "", true, nil, sandbox.ContainerGrants{})
+	require.ErrorContains(t, err, "--sandbox-deny requires --sandbox")
+
+	empty := newSandboxTestCmd(t)
+	require.NoError(t, empty.ParseFlags([]string{"--sandbox", "--sandbox-deny="}))
+	require.Equal(t, []string{""}, applySandboxFlags(sandbox.Config{}, empty, "", nil).Deny)
+}
+
 func TestSandboxConfigFromFlags_Disabled(t *testing.T) {
 	t.Parallel()
 

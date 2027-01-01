@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,8 @@ import (
 	"unicode/utf8"
 
 	"charm.land/fantasy"
+	"github.com/tidwall/sjson"
+
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/filepathext"
 	"github.com/NaturalSelect/angela/internal/filetracker"
@@ -139,6 +142,38 @@ func (r readWithAttachments) Run(ctx context.Context, call fantasy.ToolCall) (fa
 	return r.AgentTool.Run(context.WithValue(ctx, readAttachmentsKey{}, r.attachments), call)
 }
 
+type skillReadKey struct{}
+
+// SkillRead records the effective input after hooks and whether diagnostics
+// must be retained. Only the parent knows which skills are active.
+type SkillRead struct {
+	Params         ReadParams `json:"params"`
+	HasDiagnostics bool       `json:"has_diagnostics,omitempty"`
+}
+
+func WithSkillRead(ctx context.Context, read *SkillRead) context.Context {
+	return context.WithValue(ctx, skillReadKey{}, read)
+}
+
+// Record replays activation against the parent's tracker using the bytes
+// already returned. Partial reads have no skill metadata and never activate.
+func (r SkillRead) Record(tracker *skills.Tracker, sessionID string, response *fantasy.ToolResponse) {
+	if tracker == nil || filepath.Base(r.Params.FilePath) != skills.SkillFileName {
+		return
+	}
+	var meta ReadResponseMetadata
+	if json.Unmarshal([]byte(response.Metadata), &meta) != nil || meta.ResourceType != ReadResourceSkill {
+		return
+	}
+	meta.recordSkill(r.Params, tracker, sessionID, "")
+	if meta.FullSkillRead != nil && !r.HasDiagnostics {
+		// Preserve any hook metadata added after Read ran.
+		if updated, err := sjson.Set(response.Metadata, "full_skill_read", meta.FullSkillRead); err == nil {
+			response.Metadata = updated
+		}
+	}
+}
+
 func NewReadTool(
 	lspManager *lsp.Manager,
 	filetracker filetracker.Service,
@@ -162,6 +197,10 @@ func NewReadTool(
 			}
 
 			sessionID := GetSessionFromContext(ctx)
+			observation, _ := ctx.Value(skillReadKey{}).(*SkillRead)
+			if observation != nil && filepath.Base(params.FilePath) == skills.SkillFileName {
+				observation.Params = params
+			}
 			if strings.HasPrefix(params.FilePath, skills.BuiltinPrefix) {
 				return readBuiltinFile(params, skillTracker, sessionID)
 			}
@@ -280,6 +319,9 @@ func NewReadTool(
 				Content:  read.content,
 			}
 			if isSkillFile && !read.hasMore && read.truncatedLines == 0 {
+				if observation != nil {
+					observation.HasDiagnostics = diagnostics != ""
+				}
 				meta.recordSkill(params, skillTracker, sessionID, diagnostics)
 			}
 

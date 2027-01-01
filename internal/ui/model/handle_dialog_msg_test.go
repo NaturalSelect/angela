@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/profiling"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/common"
@@ -928,30 +930,60 @@ func TestHandleDialogMsg_ActionToggleMCPServer(t *testing.T) {
 	require.True(t, ok, "expected mcpStateChangedMsg, got %T", result)
 }
 
-// TestHandleDialogMsg_ActionEnterSandbox pins that confirming the
-// sandbox dialog closes it and applies the chosen configuration through
-// enterSandbox.
-func TestHandleDialogMsg_ActionEnterSandbox(t *testing.T) {
+func TestHandleDialogMsg_ChangeSandbox(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newMockBusyUI(t)
+	warmCaches(m, false)
+	cfg := sandbox.Config{ReadWrite: []string{"/tmp"}, Deny: []string{"/tmp/secret"}}
+	state := shim.State{Generation: 4, Phase: shim.Ready, Switchable: true, Defaults: cfg}
+	for _, op := range []string{"enter", "edit", "exit"} {
+		ws.EXPECT().CanEnterSandbox().Return(true)
+		ws.EXPECT().SandboxState().Return(state)
+		ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{})
+		m.Update(m.openSandboxDialog()())
+		want := sandbox.Policy{Enabled: true, Config: cfg}
+		steps := 1
+		switch op {
+		case "edit":
+			m.handleDialogMsg(charKeyMsg('x'))
+			want.Config.ReadWrite = []string{"/tmpx"}
+			steps = 2 // Skip Exit to select Apply changes.
+		case "exit":
+			want = sandbox.Policy{}
+		}
+		for range steps {
+			m.handleDialogMsg(tea.KeyPressMsg{Code: tea.KeyUp})
+		}
+		enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+		require.Nil(t, m.handleDialogMsg(enter))
+		buf := uv.NewScreenBuffer(100, 30)
+		m.dialog.Draw(&buf, buf.Bounds())
+		m.handleDialogMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
+		cmd := m.handleDialogMsg(enter)
+		require.NotNil(t, cmd)
+		require.Equal(t, sandboxChangingInfo, m.status.msg)
+		require.NotNil(t, m.status.msgAnim)
+		require.Nil(t, m.handleDialogMsg(enter), "no duplicate switch")
+		require.True(t, m.dialog.ContainsDialog(dialog.SandboxID), "stay private during the switch")
+
+		generation := state.Generation
+		state.Generation++
+		state.Policy = want
+		state.Status.Active = want.Enabled
+		ws.EXPECT().ChangeSandbox(gomock.Any(), generation, want).Return(state, nil)
+		_, toast := m.Update(workMsg(t, cmd))
+		m.Update(workMsg(t, toast))
+		require.False(t, m.dialog.HasDialogs())
+		require.Nil(t, m.status.msgAnim)
+		require.Equal(t, want.Enabled, m.sandboxActive)
+		require.Equal(t, permission.ModeManual, m.permissionModeCached())
+	}
+}
+
+func TestHandleDialogMsg_RejectsSandboxActionFromAnotherDialog(t *testing.T) {
 	t.Parallel()
-
-	ctrl := gomock.NewController(t)
-	ws := NewMockWorkspace(ctrl)
-	var gotCfg sandbox.Config
-	ws.EXPECT().EnterSandbox(gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, cfg sandbox.Config) error {
-			gotCfg = cfg
-			return nil
-		})
-	ws.EXPECT().PermissionSetMode(permission.ModeYolo)
-	m := newHandleDialogUI(t, ws)
-	m.dialog = dialog.NewOverlay(idOnlyDialog{id: dialog.SandboxID})
-
-	wantCfg := sandbox.Config{ReadWrite: []string{"/tmp"}}
-	cmd := m.handleDialogMsg(dialog.ActionEnterSandbox{Config: wantCfg})
-	require.False(t, m.dialog.ContainsDialog(dialog.SandboxID), "applying the sandbox config must close its dialog")
-	require.NotNil(t, cmd)
-	require.Equal(t, sandboxEnteredMsg{}, workMsg(t, cmd))
-	require.Equal(t, wantCfg, gotCfg)
+	m := newHandleDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
+	require.Nil(t, m.handleDialogMsg(dialog.ActionChangeSandbox{ExpectedGeneration: 4}))
 }
 
 func TestHandleDialogMsg_ActionAbortBranch(t *testing.T) {

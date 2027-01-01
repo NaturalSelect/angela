@@ -156,13 +156,14 @@ image, or when the user already runs MCP servers through `docker run` or
 
 Things to tell the user:
 
-- **Sandbox.** The Angela process connects to the engine socket, so under
-  `--sandbox` the server fails to start unless the socket is allowed with
-  `--sandbox-allow-docker-socket` or the `/sandbox` dialog, which starts with
-  the server's socket allowed while a container server is configured. That
-  socket lets a
-  container mount any host path, so granting it is a real widening. Load the
-  `angela-sandbox` skill for the details.
+- **Sandbox.** With the default sandbox grants, container MCP needs its
+  engine socket explicitly allowed. `--sandbox-allow-docker-socket` grants
+  detected Unix sockets. `/sandbox` may preselect the server's socket on
+  entry; review it before confirming. Worker replacement restarts MCP.
+  An engine can mount host paths, so socket grants conflict with all path
+  exclusions. Landlock ABI < 9 cannot filter pathname socket connections:
+  Angela's MCP check does not stop other commands from connecting. Windows
+  PSEC rejects socket grants. See `angela-sandbox`.
 - **Rootless Podman.** The API socket must be running:
   `systemctl --user start podman.socket`.
 - **Images.** Angela never pulls an image and does not read registry

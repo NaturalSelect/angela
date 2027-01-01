@@ -9,23 +9,37 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-func LaunchPSEC(ctx context.Context, cwd string, cfg Config) (int, error) {
+func psecForLaunch(cfg Config) (*psecAPI, error) {
 	api, err := loadPSEC()
 	if err != nil {
-		return 0, err
+		return nil, err
+	}
+	if len(cfg.Deny) > 0 {
+		if err := api.requireSupport(0, psecFilesystemDeny); err != nil {
+			return nil, err
+		}
 	}
 	isolated, err := isAppContainer(windows.CurrentProcess())
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if isolated {
-		return 0, fmt.Errorf("cannot launch PSEC inside an existing AppContainer: %w", ErrNotSupported)
+		return nil, fmt.Errorf("cannot launch PSEC inside an existing AppContainer: %w", ErrNotSupported)
+	}
+	return api, nil
+}
+
+func LaunchPSEC(ctx context.Context, cwd string, cfg Config) (int, error) {
+	api, err := psecForLaunch(cfg)
+	if err != nil {
+		return 0, err
 	}
 	original, err := os.Getwd()
 	if err != nil {
@@ -35,50 +49,98 @@ func LaunchPSEC(ctx context.Context, cwd string, cfg Config) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	grants, policy, err := preparePSECPolicy(cwd, cfg)
+	hostTemp := os.TempDir()
+	grants, policy, err := preparePSECPolicy(cwd, cfg, psecToolDirectories(hostTemp))
 	if err != nil {
 		return 0, err
 	}
 	launch := psecLaunch{
-		args:    append([]string{exe}, os.Args[1:]...),
-		streams: [3]*os.File{os.Stdin, os.Stdout, os.Stderr},
-		startup: PSECStartup{OriginalDir: original, WorkingDir: cwd},
-		grants:  grants,
+		args:     append([]string{exe}, os.Args[1:]...),
+		environ:  os.Environ(),
+		hostTemp: hostTemp,
+		streams:  [3]*os.File{os.Stdin, os.Stdout, os.Stderr},
+		startup:  PSECStartup{OriginalDir: original, WorkingDir: cwd},
+		grants:   grants,
 	}
 	return launch.run(ctx, api, policy)
 }
 
 type psecLaunch struct {
-	args    []string
-	streams [3]*os.File
-	startup PSECStartup
-	grants  Config
+	args         []string
+	environ      []string
+	hostTemp     string
+	streams      [3]*os.File
+	startup      PSECStartup
+	grants       Config
+	workerConfig *Config
 }
 
 func (launch psecLaunch) run(ctx context.Context, api *psecAPI, policy []byte) (int, error) {
-	if err := ctx.Err(); err != nil {
+	child, err := launch.spawn(ctx, api, policy)
+	if err != nil {
 		return 0, err
+	}
+	return child.wait(ctx)
+}
+
+type psecProcess struct {
+	pid         int
+	handle      windows.Handle
+	job         windows.Handle
+	environment *psecEnvironment
+	kill        func() error
+}
+
+func (launch psecLaunch) spawn(ctx context.Context, api *psecAPI, policy []byte) (*psecProcess, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	environment, err := api.create(policy)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	defer environment.close()
+	return launch.startJob(ctx, environment)
+}
+
+// startJob takes ownership of the environment. Only an explicitly unconfined
+// worker skips creating one.
+func (launch psecLaunch) startJob(ctx context.Context, environment *psecEnvironment) (*psecProcess, error) {
 	job, err := newPSECJob()
-	if err != nil {
-		return 0, err
+	child := &psecProcess{environment: environment, job: job}
+	if err == nil {
+		err = launch.start(ctx, child)
 	}
-	defer windows.CloseHandle(job)
-	process, err := launch.start(ctx, environment, job)
 	if err != nil {
-		return 0, err
+		child.close()
+		return nil, err
 	}
-	defer windows.CloseHandle(process)
-	code, waitErr := waitPSEC(ctx, process)
-	if err := windows.TerminateJobObject(job, 1); err != nil {
+	// A worker can be killed concurrently with wait. Terminate exactly once
+	// before closing the job, so even a late kill cannot use a recycled handle.
+	child.kill = sync.OnceValue(func() error {
+		return windows.TerminateJobObject(child.job, 1)
+	})
+	return child, nil
+}
+
+func (child *psecProcess) close() {
+	if child.handle != 0 {
+		windows.CloseHandle(child.handle)
+	}
+	if child.job != 0 {
+		windows.CloseHandle(child.job)
+	}
+	if child.environment != nil {
+		child.environment.close()
+	}
+}
+
+func (child *psecProcess) wait(ctx context.Context) (int, error) {
+	defer child.close()
+	code, waitErr := waitPSEC(ctx, child.handle)
+	if err := child.kill(); err != nil {
 		return 0, fmt.Errorf("terminate PSEC descendants: %w", err)
 	}
-	return code, errors.Join(waitErr, drainPSECJob(job))
+	return code, errors.Join(waitErr, drainPSECJob(child.job))
 }
 
 func newPSECJob() (windows.Handle, error) {
@@ -96,16 +158,21 @@ func newPSECJob() (windows.Handle, error) {
 	return job, nil
 }
 
-func (launch psecLaunch) start(ctx context.Context, env *psecEnvironment, job windows.Handle) (windows.Handle, error) {
-	reader, writer, err := psecPipe()
-	if err != nil {
-		return 0, fmt.Errorf("create PSEC startup pipe: %w", err)
+func (launch psecLaunch) start(ctx context.Context, child *psecProcess) error {
+	reader := launch.streams[0]
+	var writer *os.File
+	if child.environment != nil {
+		var err error
+		reader, writer, err = psecPipe()
+		if err != nil {
+			return fmt.Errorf("create PSEC startup pipe: %w", err)
+		}
+		defer reader.Close()
+		defer writer.Close()
 	}
-	defer reader.Close()
-	defer writer.Close()
-	process, err := launch.createSuspended(env, reader)
+	process, err := launch.createSuspended(child.environment, reader)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer windows.CloseHandle(process.Thread)
 	resumed := false
@@ -116,38 +183,50 @@ func (launch psecLaunch) start(ctx context.Context, env *psecEnvironment, job wi
 			windows.CloseHandle(process.Process)
 		}
 	}()
-	if err := windows.AssignProcessToJobObject(job, process.Process); err != nil {
-		return 0, fmt.Errorf("assign PSEC job: %w", err)
+	if err := windows.AssignProcessToJobObject(child.job, process.Process); err != nil {
+		return fmt.Errorf("assign PSEC job: %w", err)
 	}
+	if child.environment != nil {
+		if err := launch.sendStartup(process, writer); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := windows.ResumeThread(process.Thread); err != nil {
+		return fmt.Errorf("resume PSEC process: %w", err)
+	}
+	resumed = true
+	child.handle = process.Process
+	child.pid = int(process.ProcessId)
+	return nil
+}
+
+func (launch psecLaunch) sendStartup(process windows.ProcessInformation, writer *os.File) error {
 	if err := checkAppContainer(process.Process); err != nil {
-		return 0, err
+		return err
 	}
 	// NOTE: PSEC remaps standard handles and drops extra ones. Send the
 	// child's actual stdin handle over its temporary startup stream.
 	input, err := duplicatePSECStream(launch.streams[0], process.Process, false)
 	if err != nil {
-		return 0, fmt.Errorf("transfer PSEC stdin: %w", err)
+		return fmt.Errorf("transfer PSEC stdin: %w", err)
 	}
 	message := psecHandoff{
-		Input:       input,
-		HostTemp:    os.TempDir(),
-		PSECStartup: launch.startup,
-		Version:     1,
-		Parent:      os.Getpid(),
-		Child:       int(process.ProcessId),
-		Grants:      launch.grants,
+		Input:        input,
+		HostTemp:     launch.hostTemp,
+		PSECStartup:  launch.startup,
+		Version:      1,
+		Parent:       os.Getpid(),
+		Child:        int(process.ProcessId),
+		Grants:       launch.grants,
+		WorkerConfig: launch.workerConfig,
 	}
 	if err := message.send(writer); err != nil {
-		return 0, fmt.Errorf("send PSEC startup: %w", err)
+		return fmt.Errorf("send PSEC startup: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	if _, err := windows.ResumeThread(process.Thread); err != nil {
-		return 0, fmt.Errorf("resume PSEC process: %w", err)
-	}
-	resumed = true
-	return process.Process, nil
+	return nil
 }
 
 func duplicatePSECStream(file *os.File, target windows.Handle, inherit bool) (windows.Handle, error) {
@@ -183,8 +262,10 @@ func (launch psecLaunch) createSuspended(env *psecEnvironment, reader *os.File) 
 		return process, err
 	}
 	defer attributes.Delete()
-	if err := env.attach(attributes); err != nil {
-		return process, err
+	if env != nil {
+		if err := env.attach(attributes); err != nil {
+			return process, err
+		}
 	}
 
 	// NOTE: Never mark the parent's original handles inheritable.
@@ -210,7 +291,7 @@ func (launch psecLaunch) createSuspended(env *psecEnvironment, reader *os.File) 
 		},
 		ProcThreadAttributeList: attributes.List(),
 	}
-	block, err := psecEnvironmentBlock()
+	block, err := psecEnvironmentBlock(launch.environ, env != nil)
 	if err != nil {
 		return process, err
 	}
@@ -221,13 +302,31 @@ func (launch psecLaunch) createSuspended(env *psecEnvironment, reader *os.File) 
 	return process, nil
 }
 
-func psecEnvironmentBlock() ([]uint16, error) {
-	for _, name := range []string{"SYSTEMROOT", "LOCALAPPDATA"} {
-		if os.Getenv(name) == "" {
-			return nil, fmt.Errorf("PSEC requires %s", name)
+func psecEnvironmentBlock(environ []string, confined bool) ([]uint16, error) {
+	entries := make([]string, 0, len(environ)+1)
+	for _, entry := range environ {
+		name, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			return nil, errors.New("invalid Windows environment entry")
+		}
+		if !strings.EqualFold(name, startupPipeEnv) {
+			entries = append(entries, entry)
 		}
 	}
-	entries := append(os.Environ(), startupPipeEnv+"=stdin")
+	if confined {
+		for _, required := range []string{"SYSTEMROOT", "LOCALAPPDATA"} {
+			if !slices.ContainsFunc(entries, func(entry string) bool {
+				name, value, _ := strings.Cut(entry, "=")
+				return strings.EqualFold(name, required) && value != ""
+			}) {
+				return nil, fmt.Errorf("PSEC requires %s", required)
+			}
+		}
+		entries = append(entries, startupPipeEnv+"=stdin")
+	}
+	if len(entries) == 0 {
+		return []uint16{0, 0}, nil
+	}
 	slices.SortFunc(entries, func(a, b string) int { return strings.Compare(strings.ToUpper(a), strings.ToUpper(b)) })
 	var block []uint16
 	for _, entry := range entries {

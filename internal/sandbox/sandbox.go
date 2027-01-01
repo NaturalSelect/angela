@@ -39,6 +39,9 @@ type Config struct {
 	// connecting to a pathname socket is denied unless it is listed
 	// here; the other path fields never grant it.
 	UnixSockets []string
+	// Deny excludes individual files and directory trees even within a
+	// broader grant. PreparePolicy validates and canonicalizes these paths.
+	Deny []string
 	// AllowNetwork leaves outbound network access unrestricted for
 	// commands the shell tool spawns when true. When false, those
 	// commands have their outbound network syscalls blocked (see

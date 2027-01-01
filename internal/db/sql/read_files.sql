@@ -10,6 +10,9 @@ INSERT INTO read_files (
 ) ON CONFLICT(path, session_id) DO UPDATE SET
     read_at = excluded.read_at;
 
+-- name: InvalidateSessionReads :exec
+DELETE FROM read_files WHERE session_id = ?;
+
 -- name: GetFileRead :one
 SELECT * FROM read_files
 WHERE session_id = ? AND path = ? LIMIT 1;

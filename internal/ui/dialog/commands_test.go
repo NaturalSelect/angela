@@ -954,8 +954,11 @@ func TestCommands_InitialCmd(t *testing.T) {
 		c := newTestCommands(t, nil, "", false, nil, nil, nil)
 		c.dockerMCPAvailable = nil
 		c.dockerMCPCheckInFlight = false
-		require.NotNil(t, c.InitialCmd())
+		cmd := c.InitialCmd()
+		require.NotNil(t, cmd)
 		require.True(t, c.dockerMCPCheckInFlight)
+		// A workspace without a store cannot probe Docker on the host.
+		require.Equal(t, dockerMCPAvailabilityCheckedMsg{available: false}, cmd())
 	})
 }
 

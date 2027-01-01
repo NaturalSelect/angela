@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/NaturalSelect/angela/internal/env"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,6 +54,22 @@ func TestIsDockerMCPEnabled(t *testing.T) {
 		}
 		require.True(t, cfg.IsDockerMCPEnabled())
 	})
+}
+
+func TestDockerMCPUnavailableWorkerDoesNotUseHost(t *testing.T) {
+	setDockerMCPVersionRunner(t, func(context.Context) error {
+		t.Fatal("unexpected host Docker probe")
+		return nil
+	})
+	store := &ConfigStore{config: &Config{}, execution: &shim.Supervisor{}}
+	_, known := store.DockerMCPAvailabilityCached()
+	require.False(t, known)
+	available, err := store.DockerMCPAvailable(t.Context(), true)
+	require.ErrorIs(t, err, shim.ErrUnavailable)
+	require.False(t, available)
+	_, err = store.PrepareDockerMCPConfig()
+	require.ErrorIs(t, err, shim.ErrUnavailable)
+	require.False(t, store.Config().IsDockerMCPEnabled())
 }
 
 func TestEnableDockerMCP(t *testing.T) {

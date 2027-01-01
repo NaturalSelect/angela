@@ -40,6 +40,9 @@ func (s *ConfigStore) CheckOAuthProtection() error {
 }
 
 func (s *ConfigStore) oauthProtection(create bool) error {
+	if s.execution != nil {
+		return s.execution.Request(context.Background(), "config.oauthProtection", protectionRequest{Global: s.globalDataPath, Create: create}, nil)
+	}
 	dir := filepath.Dir(s.globalDataPath)
 	if dir == "." {
 		return fmt.Errorf("cannot protect OAuth credentials: set a global configuration directory")

@@ -71,7 +71,7 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 			return
 		}
 		c.branches.Forget(branchSessionID)
-		removeWebFetchScratch(c.cfg.Config().Options.DataDirectory, branchSessionID)
+		c.removeScratch(branchSessionID)
 		c.subSessions.end(branchSessionID, tools.SubSessionFailed)
 	}()
 
@@ -163,7 +163,7 @@ func (c *coordinator) forkBranch(ctx context.Context, params subAgentParams, bac
 func (c *coordinator) awaitBranch(ctx context.Context, branch forkedBranch, params subAgentParams) (branchOutcome, bool) {
 	branchStatus := tools.SubSessionStopped
 	defer func() { c.subSessions.end(branch.Session.ID, branchStatus) }()
-	defer removeWebFetchScratch(c.cfg.Config().Options.DataDirectory, branch.Session.ID)
+	defer c.removeScratch(branch.Session.ID)
 	defer func() {
 		c.branches.Forget(branch.Session.ID)
 		if c.notify != nil {

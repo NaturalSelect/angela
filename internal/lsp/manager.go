@@ -35,6 +35,19 @@ type Manager struct {
 	lookPath    func(string) (string, error)
 }
 
+type ServerSnapshot struct {
+	State     ServerState `json:"state"`
+	FileTypes []string    `json:"file_types"`
+}
+
+func (m *Manager) Snapshot() map[string]ServerSnapshot {
+	out := make(map[string]ServerSnapshot)
+	for name, client := range m.clients.Seq2() {
+		out[name] = ServerSnapshot{State: client.GetServerState(), FileTypes: client.FileTypes()}
+	}
+	return out
+}
+
 // NewManager creates a new LSP manager service.
 func NewManager(cfg *config.ConfigStore, fileLocks *fsext.FileLocks) *Manager {
 	manager := powernapconfig.NewManager()
@@ -396,6 +409,12 @@ func (s *Manager) KillAll(context.Context) {
 
 // StopAll stops all running LSP clients and clears the client map.
 func (s *Manager) StopAll(ctx context.Context) {
+	_ = s.StopChecked(ctx)
+}
+
+func (s *Manager) StopChecked(ctx context.Context) error {
+	var mu sync.Mutex
+	var failures error
 	var wg sync.WaitGroup
 	for name, client := range s.clients.Seq2() {
 		wg.Go(func() {
@@ -406,6 +425,9 @@ func (s *Manager) StopAll(ctx context.Context) {
 				!errors.Is(err, jsonrpc2.ErrClosed) &&
 				err.Error() != "signal: killed" {
 				slog.Warn("Failed to stop LSP client", "name", name, "error", err)
+				mu.Lock()
+				failures = errors.Join(failures, err)
+				mu.Unlock()
 			}
 			client.cancelCtx()
 			client.SetServerState(StateStopped)
@@ -414,4 +436,5 @@ func (s *Manager) StopAll(ctx context.Context) {
 		})
 	}
 	wg.Wait()
+	return errors.Join(failures, ctx.Err())
 }

@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"log/slog"
 	"slices"
 
@@ -35,10 +36,24 @@ func (clients *ClientSet) StopContainerServers(cfg *config.ConfigStore, reason f
 		if err == nil {
 			continue
 		}
+		if clients.proxy != nil {
+			stopped = append(stopped, name)
+			continue
+		}
 		slog.Info("Stopping container MCP server before the sandbox is entered", "name", name)
 		gen := clients.teardown(name)
 		clients.failIfCurrent(name, gen, err)
 		stopped = append(stopped, name)
+	}
+	if clients.proxy != nil && len(stopped) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), workerControlTimeout)
+		defer cancel()
+		reply, err := clients.requestWorker(ctx, "mcp.stopContainers", workerRequest{Names: stopped})
+		if err != nil {
+			slog.Error("Failed to stop container MCP servers in sandbox worker")
+			return nil
+		}
+		return reply.Stopped
 	}
 	slices.Sort(stopped)
 	return stopped

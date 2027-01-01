@@ -3,19 +3,33 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
+	"github.com/NaturalSelect/angela/internal/app"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/lsp"
 	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/undo"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
+
+func TestMain(m *testing.M) {
+	if shim.IsWorker(os.Args) {
+		if err := shim.Serve(os.Args, app.NewWorker); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(m.Run())
+}
 
 // fakeSandbox is a minimal sandbox.Sandbox double for the delegator
 // tests below. It must never be a real sandbox.New(): on a Linux
@@ -217,6 +231,76 @@ func TestAppWorkspace_ReadSkill(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "do the thing", string(content))
 		require.Equal(t, "My Skill", result.Name)
+	})
+}
+
+func TestAppWorkspace_WorkerBoundary(t *testing.T) {
+	ctx := t.Context()
+	project := t.TempDir()
+	data := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("ANGELA_GLOBAL_CONFIG", filepath.Join(home, ".config", "angela"))
+	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
+
+	worker, err := shim.Start(ctx, shim.Options{Directory: project}, sandbox.Policy{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, worker.Close()) })
+	store, err := config.LoadWorkspace(ctx, project, data, false, worker)
+	require.NoError(t, err)
+	path := filepath.Join(project, skills.SkillFileName)
+	require.NoError(t, os.WriteFile(path, []byte("skill body"), 0o600))
+	active := []*skills.Skill{{SkillFilePath: path, Name: "example"}}
+	manager := skills.NewManager(active, active, nil, skills.WithWorkingDir(project), skills.WithResolvedPaths([]string{project}))
+	t.Cleanup(manager.Shutdown)
+	ws := NewAppWorkspace(&app.App{Skills: manager, Worker: worker}, store)
+
+	// Before installation the worker refuses requests. The host could read
+	// the file and write the flag, but neither operation may fall back.
+	_, _, err = ws.ReadSkill(ctx, path)
+	require.ErrorContains(t, err, shim.ErrUnavailable.Error())
+	_, err = ws.ProjectNeedsInitialization()
+	require.ErrorContains(t, err, shim.ErrUnavailable.Error())
+	require.ErrorContains(t, ws.MarkProjectInitialized(), shim.ErrUnavailable.Error())
+	require.NoFileExists(t, filepath.Join(data, config.InitFlagFilename))
+
+	require.NoError(t, worker.Request(ctx, "app.install", store.ExecutionSettings(), nil))
+	content, result, err := ws.ReadSkill(ctx, path)
+	require.NoError(t, err)
+	require.Equal(t, "skill body", string(content))
+	require.Equal(t, "example", result.Name)
+	require.Equal(t, skills.SourceProject, result.Source)
+	_, _, err = ws.ReadSkill(ctx, filepath.Join(project, "not-active"))
+	require.ErrorIs(t, err, skills.ErrSkillNotFound)
+
+	needsInit, err := ws.ProjectNeedsInitialization()
+	require.NoError(t, err)
+	require.True(t, needsInit)
+	require.NoError(t, ws.MarkProjectInitialized())
+	require.FileExists(t, filepath.Join(data, config.InitFlagFilename))
+	needsInit, err = ws.ProjectNeedsInitialization()
+	require.NoError(t, err)
+	require.False(t, needsInit)
+
+	t.Run("Docker probes use the worker PATH", func(t *testing.T) {
+		if _, err := os.Stat("/bin/sh"); err != nil {
+			t.Skip("Docker fixture requires /bin/sh")
+		}
+		t.Setenv("PATH", t.TempDir())
+		bin := t.TempDir()
+		docker := filepath.Join(bin, "docker")
+		require.NoError(t, os.WriteFile(docker, []byte("#!/bin/sh\n[ \"$*\" = 'mcp version' ]\n"), 0o700))
+		require.NoError(t, worker.Request(ctx, "app.env", app.EnvChange{Name: "PATH", Value: bin}, nil))
+		available, err := store.DockerMCPAvailable(ctx, true)
+		require.NoError(t, err)
+		require.True(t, available)
+
+		// Enabling must check again, not trust the palette's cached result.
+		require.NoError(t, os.Remove(docker))
+		_, err = store.PrepareDockerMCPConfig()
+		require.ErrorContains(t, err, "docker mcp is not available")
 	})
 }
 

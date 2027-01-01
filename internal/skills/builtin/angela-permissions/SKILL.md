@@ -140,13 +140,11 @@ skill for authoring hooks.
 
 ## Filesystem Allow Rules Also Widen the Sandbox
 
-An unconditional `allow` rule for a filesystem category (`read`, `list`,
-`edit`/`write`) or a matching built-in tool (`Read`, `Edit`, `Write`, `Glob`,
-`Grep`, `LS`, `MultiEdit`) is automatically folded into the OS-level sandbox's allowed
-paths (see the `angela-sandbox` skill) whenever `--sandbox` is active. This
-is why a rule permitting edits outside the sandbox's default set doesn't
-turn an approved edit into a confusing I/O error instead of the prompt it
-would otherwise skip.
+Only static, unconditional filesystem `allow` rules in **system and global**
+`permissions.rules` add OS grants to the startup and `/sandbox` defaults.
+This covers `read`, `list`, `edit`/`write` and the matching built-in tools
+(`Read`, `Edit`, `Write`, `Glob`, `Grep`, `LS`, `MultiEdit`). Project and
+workspace rules, substitutions, `.env` and reloads cannot add OS grants.
 
 - A pattern with a glob wildcard contributes its literal parent directory;
   a pattern naming one literal file (no wildcard) contributes only that
@@ -158,9 +156,10 @@ would otherwise skip.
 - `edit` wins over `read` for the same path — it ends up read-write only,
   not listed as both.
 
-This folding happens automatically for the CLI flags and the **Enter Sandbox**
-command-palette dialog; no separate configuration keeps the two in sync. The
-dialog folds in directories only and leaves out single-file grants.
+`/sandbox` keeps file and directory grants separate. A permission `deny`
+blocks a tool call, not OS access to a path. Conversely, an explicit
+`sandbox_deny` or `--sandbox-deny` exclusion takes precedence over grants,
+even for approved calls (see `angela-sandbox`).
 
 ## Runtime Permission Modes
 
@@ -187,8 +186,8 @@ for edits-only approval on one launch. Neither changes the sandbox setting.
 `--yolo` and `--auto-accept-edits` are mutually exclusive. All three flags are
 persistent, so they also work on `angela run`. `--yolo-merge` defaults to off
 and only matters in yolo mode: by default a merge still prompts even in yolo.
-The TUI command palette can toggle it at runtime. Confirming the **Enter
-Sandbox** dialog also switches to yolo mode (see `angela-sandbox`).
+The TUI command palette can toggle it at runtime. Neither `--sandbox` nor
+entering, changing or exiting via `/sandbox` changes the approval mode.
 
 Per-agent override in `angela.json`:
 ```json

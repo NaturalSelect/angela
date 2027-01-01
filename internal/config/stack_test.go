@@ -126,6 +126,26 @@ func TestReadSandboxStartupTrustedLayers(t *testing.T) {
 	require.Len(t, startup.Permissions.Rules, 1)
 }
 
+func TestSandboxDenyTrustedLayers(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	for path, text := range map[string]string{
+		GlobalConfig():                          `{"sandbox_deny":["~/first","$HOME","$(echo unsafe)"]}`,
+		GlobalPrivateConfig():                   `{"SANDBOX_DENY":["~/first","second",""]}`,
+		filepath.Join(project, "angela.json"):   `{"sandbox_deny":["project"]}`,
+		filepath.Join(workspace, "angela.json"): `{"Sandbox_Deny":["workspace"]}`,
+	} {
+		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+	}
+	want := []string{"~/first", "$HOME", "$(echo unsafe)", "second", ""}
+	startup, err := ReadSandboxStartup()
+	require.NoError(t, err)
+	require.False(t, startup.Enabled)
+	require.Equal(t, want, startup.SandboxDeny)
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	require.Equal(t, want, store.Config().SandboxDeny)
+}
+
 func TestReadSandboxStartupStaticGrantsOnly(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("ANGELA_STARTUP_TEST", "unchanged")
@@ -160,7 +180,10 @@ func TestReadSandboxStartupStaticGrantsOnly(t *testing.T) {
 func TestReadSandboxStartupErrors(t *testing.T) {
 	writeGlobalConfig(t, `{"sandbox":true}`)
 	private := GlobalPrivateConfig()
-	for _, data := range []string{`{`, `{"sandbox":"no","SANDBOX":false}`, `{"options":{"data_directory":42}}`, `{"permissions":{"rules":false}}`} {
+	for _, data := range []string{
+		`{`, `{"sandbox":"no","SANDBOX":false}`, `{"sandbox_deny":"secret"}`,
+		`{"options":{"data_directory":42}}`, `{"permissions":{"rules":false}}`,
+	} {
 		require.NoError(t, os.WriteFile(private, []byte(data), 0o600))
 		_, err := ReadSandboxStartup()
 		require.ErrorContains(t, err, private)

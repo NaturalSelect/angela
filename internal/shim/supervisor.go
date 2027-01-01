@@ -1,0 +1,380 @@
+package shim
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/NaturalSelect/angela/internal/sandbox"
+)
+
+const (
+	Ready       = "ready"
+	Switching   = "switching"
+	Unavailable = "unavailable"
+)
+
+var ErrUnavailable = errors.New("execution worker unavailable; check sandbox status before continuing")
+
+type Options struct {
+	Directory       string
+	Home            string
+	Required        []string
+	Defaults        sandbox.Config
+	Switchable      bool
+	NoDockerSandbox bool
+}
+
+type Supervisor struct {
+	options    Options
+	image      string
+	identity   os.FileInfo
+	bootstrap  []string
+	platform   platformLaunch
+	transition sync.Mutex
+	mu         sync.Mutex
+	state      State
+	current    *process
+	active     int
+	handler    Handler
+	callbacks  sync.WaitGroup
+	onLoss     func(State)
+	configure  func(context.Context, Client) error
+	closed     bool
+	cleanupErr error
+}
+
+func Start(ctx context.Context, opts Options, policy sandbox.Policy) (*Supervisor, error) {
+	image, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(image)
+	if err != nil {
+		return nil, err
+	}
+	opts.Required = append(slices.Clone(opts.Required), opts.Directory, image)
+	opts.Defaults = cloneConfig(opts.Defaults)
+	s := &Supervisor{options: opts, image: image, identity: info, bootstrap: bootstrapEnv(), platform: capturePlatformLaunch(), state: State{Phase: Switching, Switchable: opts.Switchable, Defaults: opts.Defaults}}
+	prepared, err := s.prepare(policy)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.activate(ctx, prepared); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// NOTE: Initial config discovery uses the protected worker before the app exists.
+func (s *Supervisor) Bind(ctx context.Context, handler Handler, configure func(context.Context, Client) error) error {
+	s.transition.Lock()
+	defer s.transition.Unlock()
+	s.mu.Lock()
+	s.handler, s.configure = handler, configure
+	s.mu.Unlock()
+	return configure(ctx, s)
+}
+
+// NOTE: Pin additional application state after protected project discovery.
+// This can only add conflicts, never grant access.
+func (s *Supervisor) RequirePaths(paths []string) error {
+	s.transition.Lock()
+	defer s.transition.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.current == nil || s.state.Phase != Ready || s.configure != nil {
+		return ErrUnavailable
+	}
+	for _, path := range paths {
+		if s.state.Policy.Config.Denies(path) {
+			return fmt.Errorf("sandbox deny conflicts with required path %q", path)
+		}
+	}
+	s.options.Required = append(s.options.Required, paths...)
+	return nil
+}
+
+func (s *Supervisor) OnLoss(notify func(State)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onLoss = notify
+}
+
+func (s *Supervisor) checkImage() error {
+	fi, err := os.Stat(s.image)
+	if err != nil || !os.SameFile(fi, s.identity) {
+		return errors.New("the Angela executable changed; restart Angela before changing sandbox")
+	}
+	return nil
+}
+
+func (s *Supervisor) prepare(policy sandbox.Policy) (sandbox.Policy, error) {
+	if err := s.checkImage(); err != nil {
+		return sandbox.Policy{}, err
+	}
+	if !policy.Enabled {
+		return sandbox.Policy{}, nil
+	}
+	policy.Config = cloneConfig(policy.Config)
+	prepared, err := sandbox.PreparePolicy(s.options.Directory, s.options.Home, policy, s.options.Required...)
+	if err != nil {
+		return sandbox.Policy{}, err
+	}
+	if err := s.preflight(prepared.Config); err != nil {
+		return sandbox.Policy{}, err
+	}
+	return prepared, nil
+}
+
+func (s *Supervisor) State() State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.state
+	st.Defaults = cloneConfig(st.Defaults)
+	st.Policy.Config = cloneConfig(st.Policy.Config)
+	st.Status.ReadDirs = slices.Clone(st.Status.ReadDirs)
+	st.Status.WriteDirs = slices.Clone(st.Status.WriteDirs)
+	st.Status.ReadFiles = slices.Clone(st.Status.ReadFiles)
+	st.Status.WriteFiles = slices.Clone(st.Status.WriteFiles)
+	st.Status.Deny = slices.Clone(st.Status.Deny)
+	st.Status.UnixSockets = slices.Clone(st.Status.UnixSockets)
+	return st
+}
+
+func cloneConfig(c sandbox.Config) sandbox.Config {
+	c.ReadOnly = slices.Clone(c.ReadOnly)
+	c.ReadWrite = slices.Clone(c.ReadWrite)
+	c.ReadOnlyFiles = slices.Clone(c.ReadOnlyFiles)
+	c.ReadWriteFiles = slices.Clone(c.ReadWriteFiles)
+	c.UnixSockets = slices.Clone(c.UnixSockets)
+	c.Deny = slices.Clone(c.Deny)
+	return c
+}
+
+func (s *Supervisor) Generation() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.Generation
+}
+
+func (s *Supervisor) acquire() (*Peer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.state.Phase != Ready || s.current == nil {
+		return nil, ErrUnavailable
+	}
+	s.active++
+	return s.current.peer, nil
+}
+
+func (s *Supervisor) release() {
+	s.mu.Lock()
+	s.active--
+	s.mu.Unlock()
+}
+
+func (s *Supervisor) Admit() (func(), error) {
+	_, err := s.acquire()
+	if err != nil {
+		return nil, err
+	}
+	return s.release, nil
+}
+
+func (s *Supervisor) Call(ctx context.Context, method string, body []byte) ([]byte, error) {
+	p, err := s.acquire()
+	if err != nil {
+		return nil, err
+	}
+	defer s.release()
+	return p.Call(ctx, method, body)
+}
+
+func (s *Supervisor) Request(ctx context.Context, method string, in, out any) error {
+	p, err := s.acquire()
+	if err != nil {
+		return err
+	}
+	defer s.release()
+	return p.Request(ctx, method, in, out)
+}
+
+func (s *Supervisor) callback(generation uint64) Handler {
+	return func(ctx context.Context, method string, data []byte) ([]byte, error) {
+		s.mu.Lock()
+		if s.closed || s.state.Phase != Ready || s.state.Generation != generation || s.handler == nil {
+			s.mu.Unlock()
+			return nil, ErrUnavailable
+		}
+		h := s.handler
+		s.active++
+		s.callbacks.Add(1)
+		s.mu.Unlock()
+		defer s.callbacks.Done()
+		defer s.release()
+		return h(ctx, method, data)
+	}
+}
+
+// NOTE: A failed reap blocks later attempts even if startup never finished.
+func (s *Supervisor) checkCleanup(err error) error {
+	if err == nil {
+		return nil
+	}
+	s.cleanupErr = fmt.Errorf("could not verify execution worker cleanup: %w", err)
+	return s.cleanupErr
+}
+
+func (s *Supervisor) activate(ctx context.Context, policy sandbox.Policy) error {
+	s.mu.Lock()
+	s.state.Generation++
+	generation := s.state.Generation
+	s.mu.Unlock()
+	p, status, err := s.launch(ctx, generation, policy)
+	if err == nil && s.configure != nil {
+		err = s.configure(ctx, scopedClient{p.peer, generation})
+		if err != nil {
+			err = errors.Join(err, s.checkCleanup(p.stop()))
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.state.Phase, s.state.Failure = Unavailable, err.Error()
+		return err
+	}
+	s.current = p
+	s.state.Phase, s.state.Failure = Ready, ""
+	s.state.Policy, s.state.Status = policy, status
+	go s.watch(p)
+	return nil
+}
+
+func (s *Supervisor) watch(p *process) {
+	<-p.peer.Done()
+	s.unavailable(p, fmt.Sprintf("worker disconnected: %v; effects of interrupted operations are uncertain, inspect files before retrying", p.peer.Err()))
+}
+
+// NOTE: Once the parent publishes new settings an old worker cannot be used.
+func (s *Supervisor) RejectSettings(cause error) {
+	s.mu.Lock()
+	p := s.current
+	s.mu.Unlock()
+	s.unavailable(p, "worker settings were not confirmed: "+cause.Error())
+}
+
+func (s *Supervisor) unavailable(p *process, failure string) {
+	s.mu.Lock()
+	if s.current != p || s.closed || s.state.Phase == Unavailable {
+		s.mu.Unlock()
+		return
+	}
+	// NOTE: A review of a live worker cannot authorize recovery after loss.
+	s.state.Generation++
+	s.state.Phase = Unavailable
+	s.state.Status = sandbox.Status{}
+	s.state.Failure = failure
+	notify := s.onLoss
+	if notify != nil {
+		s.active++
+		s.callbacks.Add(1)
+	}
+	s.mu.Unlock()
+	if notify != nil {
+		defer s.callbacks.Done()
+		defer s.release()
+		notify(s.State())
+	}
+}
+
+func (s *Supervisor) Change(ctx context.Context, expected uint64, policy sandbox.Policy, checkIdle func() error) error {
+	if !s.transition.TryLock() {
+		return errors.New("sandbox transition in progress")
+	}
+	defer s.transition.Unlock()
+	s.mu.Lock()
+	switch {
+	case s.closed || !s.state.Switchable:
+		s.mu.Unlock()
+		return errors.New("this workspace has a fixed sandbox policy")
+	case s.cleanupErr != nil:
+		s.mu.Unlock()
+		return s.cleanupErr
+	case expected != s.state.Generation:
+		s.mu.Unlock()
+		return errors.New("sandbox changed; review the current policy again")
+	case s.active != 0:
+		s.mu.Unlock()
+		return errors.New("wait for active turns, tools and service requests to finish")
+	}
+	old, previous := s.current, s.state.Phase
+	s.state.Phase = Switching
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		if s.state.Phase == Switching {
+			s.state.Phase = previous
+		}
+		s.mu.Unlock()
+	}()
+	if err := checkIdle(); err != nil {
+		return err
+	}
+	prepared, err := s.prepare(policy)
+	if err != nil {
+		return err
+	}
+	if old != nil && previous == Ready {
+		if err := old.peer.Request(ctx, "worker.idle", nil, nil); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.state.Phase != Switching {
+		s.mu.Unlock()
+		return ErrUnavailable
+	}
+	s.current = nil
+	s.state.Status = sandbox.Status{}
+	s.mu.Unlock()
+	if old != nil {
+		if err := s.checkCleanup(old.stop()); err != nil {
+			s.mu.Lock()
+			s.state.Phase, s.state.Failure = Unavailable, err.Error()
+			s.mu.Unlock()
+			return err
+		}
+	}
+	return s.activate(ctx, prepared)
+}
+
+func (s *Supervisor) Close() error {
+	s.transition.Lock()
+	defer s.transition.Unlock()
+	s.mu.Lock()
+	p := s.current
+	s.closed, s.current, s.state.Phase = true, nil, Unavailable
+	s.mu.Unlock()
+	var err error
+	if p != nil {
+		err = p.stop()
+	}
+	s.callbacks.Wait()
+	return err
+}
+
+func (p *process) control(ctx context.Context, method string, in, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { _ = p.peer.Close() })
+	defer stop()
+	return p.peer.Request(ctx, method, in, out)
+}

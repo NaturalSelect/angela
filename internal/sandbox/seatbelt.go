@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -32,8 +33,8 @@ func (SeatbeltSandbox) IsInSandbox() bool {
 func (SeatbeltSandbox) IsSupportMidProcess() bool { return true }
 
 // EnterSandbox applies cfg to the current process via
-// applySeatbeltProfile. A second call, on either backend, is a no-op;
-// see sandbox.go's entered doc.
+// applySeatbeltProfile. An existing profile cannot be tightened with
+// additional deny rules.
 //
 // Seatbelt has no way to restrict network access for only this
 // process's children the way Landlock's restrictChildNetwork side
@@ -44,6 +45,9 @@ func (SeatbeltSandbox) IsSupportMidProcess() bool { return true }
 // instead of silently leaving children's network access open.
 func (SeatbeltSandbox) EnterSandbox(cfg Config) error {
 	if entered.Load() {
+		if len(cfg.Deny) > 0 {
+			return fmt.Errorf("enter sandbox: cannot apply deny rules to an existing Seatbelt profile: %w", ErrNotSupported)
+		}
 		return nil
 	}
 	if !cfg.AllowNetwork {
@@ -79,45 +83,70 @@ func seatbeltProfile(rs ruleSet) (string, error) {
 	var b strings.Builder
 	b.WriteString("(version 1)\n(allow default)\n")
 
-	if rs.empty() {
-		return b.String(), nil
+	// A deny-only policy must leave unrelated files alone.
+	if rs.hasGrants() {
+		b.WriteString("(deny file-read* file-write*)\n")
+		b.WriteString("(allow file-read-metadata)\n")
+		for _, rule := range []struct {
+			op, kind string
+			paths    []string
+		}{
+			{"allow file-read*", "subpath", rs.readDirs},
+			{"allow file-write*", "subpath", rs.writeDirs},
+			{"allow file-read*", "literal", rs.readFiles},
+			{"allow file-write*", "literal", rs.writeFiles},
+			// Grant both file rights for connect(2) on Unix sockets.
+			{"allow file-read*", "literal", rs.unixSockets},
+			{"allow file-write*", "literal", rs.unixSockets},
+		} {
+			if err := writePathRule(&b, rule.op, rule.kind, rule.paths); err != nil {
+				return "", err
+			}
+		}
 	}
 
-	b.WriteString("(deny file-read* file-write*)\n")
-	b.WriteString("(allow file-read-metadata)\n")
-
-	if err := writePathRule(&b, "file-read*", "subpath", rs.readDirs); err != nil {
+	// Seatbelt matches paths, not inodes. Prevent renaming an enclosing
+	// directory to move a secret out from under the final deny rule.
+	var parents, files, dirs []string
+	for _, path := range rs.deny {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return "", fmt.Errorf("inspect sandbox denial %q: %w", path, err)
+		}
+		switch {
+		case info.IsDir():
+			dirs = append(dirs, path)
+		case info.Mode().IsRegular():
+			files = append(files, path)
+		default:
+			return "", fmt.Errorf("sandbox deny %q: expected a regular file or directory", path)
+		}
+		for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			parents = append(parents, dir)
+		}
+	}
+	if err := writePathRule(&b, "deny file-write-unlink", "literal", DedupePaths(parents)); err != nil {
 		return "", err
 	}
-	if err := writePathRule(&b, "file-write*", "subpath", rs.writeDirs); err != nil {
+	const deny = "deny file-read* file-write* file-link file-clone process-exec file-map-executable"
+	if err := writePathRule(&b, deny, "literal", files); err != nil {
 		return "", err
 	}
-	if err := writePathRule(&b, "file-read*", "literal", rs.readFiles); err != nil {
-		return "", err
-	}
-	if err := writePathRule(&b, "file-write*", "literal", rs.writeFiles); err != nil {
-		return "", err
-	}
-	// NOTE: connect(2) on a unix socket is granted both file rights, the
-	// conservative choice since the exact Seatbelt operation is unverified.
-	if err := writePathRule(&b, "file-read*", "literal", rs.unixSockets); err != nil {
-		return "", err
-	}
-	if err := writePathRule(&b, "file-write*", "literal", rs.unixSockets); err != nil {
+	if err := writePathRule(&b, deny, "subpath", dirs); err != nil {
 		return "", err
 	}
 
 	return b.String(), nil
 }
 
-// writePathRule appends "(allow op (kind "f1") (kind "f2") ...)" to b,
+// writePathRule appends "(op (kind \"f1\") (kind \"f2\") ...)" to b,
 // one kind clause per alias form (see seatbeltPathForms) of every path
 // in paths, or does nothing if paths is empty.
 func writePathRule(b *strings.Builder, op, kind string, paths []string) error {
 	if len(paths) == 0 {
 		return nil
 	}
-	fmt.Fprintf(b, "(allow %s", op)
+	fmt.Fprintf(b, "(%s", op)
 	for _, p := range paths {
 		for _, form := range seatbeltPathForms(p) {
 			q, err := seatbeltQuote(form)

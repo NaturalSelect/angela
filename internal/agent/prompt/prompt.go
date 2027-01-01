@@ -17,6 +17,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/filepathext"
 	"github.com/NaturalSelect/angela/internal/home"
 	"github.com/NaturalSelect/angela/internal/shell"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 )
 
@@ -268,7 +269,44 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 	if p.contextPaths != nil {
 		contextPaths = p.contextPaths
 	}
-	contextFiles := loadContextFiles(contextPaths, store)
+	request := contextRequest{Paths: contextPaths, SkipGit: p.skipGitStatus}
+	var snapshot contextSnapshot
+	var err error
+	if worker := store.Execution(); worker != nil {
+		err = worker.Request(ctx, "prompt.context", request, &snapshot)
+	} else {
+		snapshot, err = readContext(ctx, store, request)
+	}
+	if err != nil {
+		return PromptDat{}, err
+	}
+	return PromptDat{
+		Provider: provider, Model: model, Config: *cfg, WorkingDir: filepath.ToSlash(workingDir), Platform: platform, Date: p.now().Format("1/2/2006"), Extra: p.extra,
+		ContextFiles: snapshot.Files, GlobalContextFiles: snapshot.Global, AvailSkillXML: snapshot.Skills, IsGitRepo: snapshot.GitRepo, GitStatus: snapshot.Status,
+	}, nil
+}
+
+type (
+	contextRequest struct {
+		Paths   []string
+		SkipGit bool
+	}
+	contextSnapshot struct {
+		Files, Global  []ContextFile
+		Skills, Status string
+		GitRepo        bool
+	}
+)
+
+func WorkerContext(ctx context.Context, store *config.ConfigStore, data []byte) ([]byte, error) {
+	return shim.Handle(func(ctx context.Context, in contextRequest) (contextSnapshot, error) {
+		return readContext(ctx, store, in)
+	})(ctx, data)
+}
+
+func readContext(ctx context.Context, store *config.ConfigStore, request contextRequest) (contextSnapshot, error) {
+	cfg := store.Config()
+	contextFiles := loadContextFiles(request.Paths, store)
 	globalContextFiles := loadContextFiles(cfg.Options.GlobalContextPaths, store)
 
 	// Discover and load skills metadata.
@@ -305,27 +343,12 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		availSkillXML = skills.ToPromptXML(allSkills)
 	}
 
-	data := PromptDat{
-		Provider:           provider,
-		Model:              model,
-		Config:             *cfg,
-		WorkingDir:         filepath.ToSlash(workingDir),
-		IsGitRepo:          isGitRepo(store.WorkingDir()),
-		Platform:           platform,
-		Date:               p.now().Format("1/2/2006"),
-		ContextFiles:       contextFiles,
-		GlobalContextFiles: globalContextFiles,
-		AvailSkillXML:      availSkillXML,
-		Extra:              p.extra,
+	data := contextSnapshot{Files: contextFiles, Global: globalContextFiles, Skills: availSkillXML, GitRepo: isGitRepo(store.WorkingDir())}
+	var err error
+	if data.GitRepo && !request.SkipGit {
+		data.Status, err = getGitStatus(ctx, store.WorkingDir())
 	}
-	if data.IsGitRepo && !p.skipGitStatus {
-		var err error
-		data.GitStatus, err = getGitStatus(ctx, store.WorkingDir())
-		if err != nil {
-			return PromptDat{}, err
-		}
-	}
-	return data, nil
+	return data, err
 }
 
 func isGitRepo(dir string) bool {

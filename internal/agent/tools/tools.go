@@ -62,6 +62,37 @@ func GetModelNameFromContext(ctx context.Context) string {
 	return getContextValue(ctx, ModelNameContextKey, "")
 }
 
+// InvocationContext carries only the values a tool consumes. Model and
+// attachment capabilities are frozen on the calling turn, not resolved
+// from the worker's current provider configuration.
+type InvocationContext struct {
+	SessionID         string   `json:"session_id"`
+	MessageID         string   `json:"message_id"`
+	ModelName         string   `json:"model_name"`
+	SupportsImages    bool     `json:"supports_images"`
+	Extensions        []string `json:"extensions,omitempty"`
+	MaxRecordingBytes int64    `json:"max_recording_bytes,omitempty"`
+}
+
+func CaptureInvocationContext(ctx context.Context) InvocationContext {
+	attachments := getContextValue(ctx, readAttachmentsKey{}, readAttachments{})
+	return InvocationContext{
+		SessionID: GetSessionFromContext(ctx), MessageID: GetMessageFromContext(ctx),
+		ModelName: GetModelNameFromContext(ctx), SupportsImages: GetSupportsImagesFromContext(ctx),
+		Extensions: attachments.extensions, MaxRecordingBytes: attachments.maxRecordingBytes,
+	}
+}
+
+func (in InvocationContext) WithValues(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, SessionIDContextKey, in.SessionID)
+	ctx = context.WithValue(ctx, MessageIDContextKey, in.MessageID)
+	ctx = context.WithValue(ctx, ModelNameContextKey, in.ModelName)
+	ctx = context.WithValue(ctx, SupportsImagesContextKey, in.SupportsImages)
+	return context.WithValue(ctx, readAttachmentsKey{}, readAttachments{
+		extensions: in.Extensions, maxRecordingBytes: in.MaxRecordingBytes,
+	})
+}
+
 // NewPermissionDeniedResponse returns a tool response indicating the user
 // denied permission. A bare denial (no reason) sets StopTurn so the agent
 // loop does not retry; a denial with a reason instead carries the reason

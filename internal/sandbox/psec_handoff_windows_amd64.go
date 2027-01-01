@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -33,6 +32,9 @@ type psecHandoff struct {
 	Input    windows.Handle `json:"input"`
 	HostTemp string         `json:"host_temp"`
 	Grants   Config         `json:"grants"`
+	// Workers also receive the original request, before normalization and
+	// automatic tool grants, to compare with their first IPC message.
+	WorkerConfig *Config `json:"worker_config,omitempty"`
 }
 
 func psecPipe() (*os.File, *os.File, error) {
@@ -120,6 +122,10 @@ func psecImage(pid int) (string, error) {
 }
 
 func AcceptPSECStartup() (PSECStartup, bool, error) {
+	return acceptPSECStartup(nil)
+}
+
+func acceptPSECStartup(worker *Config) (PSECStartup, bool, error) {
 	locator, present := os.LookupEnv(startupPipeEnv)
 	if !present {
 		return PSECStartup{}, false, nil
@@ -155,12 +161,15 @@ func AcceptPSECStartup() (PSECStartup, bool, error) {
 		!filepath.IsAbs(message.OriginalDir) || !strings.EqualFold(cwd, message.WorkingDir) {
 		return PSECStartup{}, false, errors.New("inconsistent PSEC startup identity or working directory")
 	}
+	if (worker != nil) != (message.WorkerConfig != nil) {
+		return PSECStartup{}, false, errors.New("unexpected PSEC worker startup mode")
+	}
 	grants := message.Grants
-	if !grants.AllowNetwork || len(grants.UnixSockets) != 0 || !slices.ContainsFunc(grants.ReadWrite, func(dir string) bool { return strings.EqualFold(dir, cwd) }) {
+	if !grants.AllowNetwork || len(grants.UnixSockets) != 0 || grants.Denies(cwd) || !grants.hasPSECWorkspace(cwd) {
 		return PSECStartup{}, false, errors.New("inconsistent PSEC startup grants")
 	}
 	temp := filepath.Clean(os.TempDir())
-	if !localDrivePath(temp) || message.HostTemp == "" || strings.EqualFold(temp, filepath.Clean(message.HostTemp)) {
+	if !localDrivePath(temp) || grants.Denies(temp) || message.HostTemp == "" || strings.EqualFold(temp, filepath.Clean(message.HostTemp)) {
 		return PSECStartup{}, false, errors.New("PSEC did not provide private temporary storage")
 	}
 	if message.Input == 0 || message.Input == windows.InvalidHandle || uintptr(message.Input) == pipe.Fd() {
@@ -171,6 +180,9 @@ func AcceptPSECStartup() (PSECStartup, bool, error) {
 	}
 	syscall.Stdin = syscall.Handle(message.Input)
 	os.Stdin = os.NewFile(uintptr(message.Input), "/dev/stdin")
+	if worker != nil {
+		*worker = *message.WorkerConfig
+	}
 	grants.ReadWrite = append(grants.ReadWrite, temp)
 	recordApplied(grants.pathRules())
 	entered.Store(true)

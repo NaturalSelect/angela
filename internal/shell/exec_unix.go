@@ -28,6 +28,12 @@ func isolateProcess(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
+	// NOTE: A worker already has a private session without a terminal.
+	// Keep cancellable job groups in that session so they can be reaped.
+	if GetBackgroundShellManager().workerID != "" {
+		cmd.SysProcAttr.Setpgid = true
+		return
+	}
 	cmd.SysProcAttr.Setsid = true
 }
 

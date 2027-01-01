@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -107,17 +108,12 @@ angela run --continue "Follow up on your last response"
 			return fmt.Errorf("no prompt provided")
 		}
 
-		// NOTE: Opened before the run so an unwritable path fails fast
-		// instead of after a long run, and before --cwd takes effect so a
-		// relative path resolves like a shell redirect. It is not truncated
-		// here: the run may need to read the file it is about to replace.
-		var resultFile *os.File
+		// NOTE: Resolve before --cwd, but open only under the verified policy.
 		if outputPath != "" {
-			resultFile, err = os.OpenFile(outputPath, os.O_WRONLY|os.O_CREATE, 0o644)
+			outputPath, err = filepath.Abs(outputPath)
 			if err != nil {
-				return fmt.Errorf("failed to open output file: %w", err)
+				return err
 			}
-			defer func() { retErr = errors.Join(retErr, resultFile.Close()) }()
 		}
 
 		event.SetNonInteractive(true)
@@ -134,6 +130,21 @@ angela run --continue "Follow up on your last response"
 			return err
 		}
 		defer cleanup()
+		worker := ws.App().Worker
+		var resultFile *os.File
+		if outputPath != "" {
+			if worker != nil {
+				err = worker.Request(ctx, "app.openOutput", outputPath, nil)
+			} else {
+				resultFile, err = os.OpenFile(outputPath, os.O_WRONLY|os.O_CREATE, 0o644)
+				if err == nil {
+					defer func() { retErr = errors.Join(retErr, resultFile.Close()) }()
+				}
+			}
+			if err != nil {
+				return fmt.Errorf("failed to open output file: %w", err)
+			}
+		}
 
 		event.AppInitialized()
 
@@ -172,12 +183,19 @@ angela run --continue "Follow up on your last response"
 		if policy.Warning != "" && !slices.Contains(ws.StartupWarnings(), policy.Warning) {
 			fmt.Fprintln(cmd.ErrOrStderr(), "warning:", policy.Warning)
 		}
-		files, err := message.ReadAttachments(ctx, paths, cfg.RecordingByteLimit())
+		files, err := ws.App().ReadAttachments(ctx, paths)
 		if err != nil {
 			return fmt.Errorf("--attach: %w", err)
 		}
 		prompt, attachments := runPrompt(prompt, input, policy.Enabled, files...)
 		final, err := ws.App().RunNonInteractive(ctx, os.Stdout, prompt, largeModel, smallModel, newSpinner, sessionID, useLast, attachments...)
+		if worker != nil && outputPath != "" && err == nil {
+			_, err = worker.Call(context.WithoutCancel(ctx), "app.saveOutput", []byte(final))
+			if err == nil {
+				warnEmptyResult(cmd.ErrOrStderr(), outputPath, final)
+			}
+			return err
+		}
 		return saveRunResult(resultFile, final, err, cmd.ErrOrStderr())
 	},
 }
@@ -220,22 +238,17 @@ func saveRunResult(f *os.File, final string, runErr error, warn io.Writer) error
 	if runErr != nil || f == nil {
 		return runErr
 	}
-	// NOTE: Only a regular file can be truncated. A device such as
-	// /dev/stdout is a valid target and has nothing to clear.
-	if info, err := f.Stat(); err == nil && info.Mode().IsRegular() {
-		if err := f.Truncate(0); err != nil {
-			return fmt.Errorf("failed to clear output file: %w", err)
-		}
+	if err := app.WriteRunOutput(f, final); err != nil {
+		return err
 	}
-	final = strings.TrimSpace(final)
-	if final == "" {
-		fmt.Fprintf(warn, "Warning: the run produced no final response, so %s was left empty\n", f.Name())
-		return nil
-	}
-	if _, err := f.WriteString(final + "\n"); err != nil {
-		return fmt.Errorf("failed to write output file: %w", err)
-	}
+	warnEmptyResult(warn, f.Name(), final)
 	return nil
+}
+
+func warnEmptyResult(warn io.Writer, path, final string) {
+	if strings.TrimSpace(final) == "" {
+		fmt.Fprintf(warn, "Warning: the run produced no final response, so %s was left empty\n", path)
+	}
 }
 
 // logToStderr sends logs to stderr, where a headless run's stdout is

@@ -189,6 +189,11 @@ func (c *coordinator) resolveAgent(ctx context.Context, active config.ActiveAgen
 	var readEnvironment func(context.Context) reminder.TurnEnvironment
 	if usesCoderPrompt(agentCfg) {
 		readEnvironment = func(ctx context.Context) reminder.TurnEnvironment {
+			if worker := c.cfg.Execution(); worker != nil {
+				var env reminder.TurnEnvironment
+				_ = worker.Request(ctx, "agent.environment", nil, &env)
+				return env
+			}
 			return readTurnEnvironment(ctx, dir)
 		}
 	}

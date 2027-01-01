@@ -37,6 +37,20 @@ func (a *sessionAgent) pendingCancelMark(sessionID string) uint64 {
 	return mark
 }
 
+func TestExecutionIdleCoversOtherSessions(t *testing.T) {
+	c := newGateTestCoordinator(t, true)
+	executor, _ := newCancelTestAgent(t)
+	c.rootExecutor = executor
+	require.NoError(t, c.CheckExecutionIdle())
+	accepted := executor.BeginAccepted("pending")
+	require.ErrorContains(t, c.CheckExecutionIdle(), "accepted")
+	executor.enqueueCall(SessionAgentCall{SessionID: "another", Prompt: "queued"})
+	accepted.Close()
+	require.ErrorContains(t, c.CheckExecutionIdle(), "queued")
+	executor.messageQueue.Del("another")
+	require.NoError(t, c.CheckExecutionIdle())
+}
+
 func TestAcceptedRun_CloseIsIdempotent(t *testing.T) {
 	t.Parallel()
 	sa, _ := newCancelTestAgent(t)

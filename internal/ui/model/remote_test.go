@@ -11,6 +11,7 @@ import (
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -25,6 +26,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/remote/remotetest"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/common"
@@ -791,7 +793,7 @@ func TestRemoteArgumentSubmission(t *testing.T) {
 	}
 }
 
-func TestRemotePermissionAndSandbox(t *testing.T) {
+func TestRemotePermission(t *testing.T) {
 	t.Parallel()
 	m, ws := remoteUI(t)
 	m.state, m.session = uiChat, &session.Session{ID: "s1"}
@@ -817,33 +819,64 @@ func TestRemotePermissionAndSandbox(t *testing.T) {
 	ws.EXPECT().PermissionSetMode(permission.ModeManual.Next())
 	r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Key: "tab", Shift: true}})
 	require.Equal(t, permission.ModeManual.Next().String(), r.receive("key").Screen.PermissionMode)
+}
+
+func TestRemoteSandboxIsHostOnly(t *testing.T) {
+	pinTTLs(t)
+	m, ws := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	// Even an Enter already accepted in the editor cannot approve a local
+	// confirmation that opens before the delivery reaches Update.
+	queued := r.filter.Filter(m, r.queue(remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter"}}))
+	require.NotNil(t, queued)
+	menu := r.command("sandbox")
+	require.Equal(t, "Private setup — use the host", menu.Options[menu.Selected].UnavailableReason)
+	for _, key := range []string{"enter", "kpenter"} {
+		require.Nil(t, r.filter.Filter(m, r.queue(panelKey(menu, key))))
+	}
+	require.False(t, m.dialog.ContainsDialog(dialog.SandboxID))
+
+	ws.EXPECT().SandboxState().Return(shim.State{
+		Generation: 5, Phase: shim.Ready, Switchable: true,
+		Defaults: sandbox.Config{ReadWrite: []string{"/secret"}},
+	})
 	ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{})
-	r.apply(panelKey(r.command("sandbox"), "enter"))
-	panel := r.receive("key").Panel
-	require.Equal(t, dialog.SandboxID, panel.ID)
-	for i := 0; i < len(panel.Options) && panel.Options[panel.Selected].Label != "Continue"; i++ {
-		panel = r.key("tab").Panel
-	}
-	proceed := panelKey(panel, "enter")
-	r.apply(proceed)
-	panel = r.receive("key").Panel
-	require.Contains(t, panel.Title, "Enter the sandbox")
-	require.NotEqual(t, proceed.Payload.RequestID, panel.RequestID)
-	require.Nil(t, r.filter.Filter(m, r.queue(proceed)))
-	require.Nil(t, r.filter.Filter(m, r.queue(remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter"}})))
-	require.Nil(t, r.filter.Filter(m, r.queue(remote.Input{Kind: "click", Payload: remote.Controls{Button: "left"}})))
-	ws.EXPECT().EnterSandbox(gomock.Any(), gomock.Any()).Return(nil)
-	ws.EXPECT().PermissionSetMode(permission.ModeYolo)
-	cmd := r.apply(panelKey(panel, "enter"))
-	require.Empty(t, r.receive("key").Panel.ID)
-	for _, msg := range runCmds(m, cmd) {
-		if _, ok := msg.(sandboxEnteredMsg); ok {
-			m.Update(msg)
-		}
-	}
-	screen := r.receive("result").Screen
-	require.True(t, screen.Sandbox)
-	require.Equal(t, permission.ModeYolo.String(), screen.PermissionMode)
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	_, load := m.Update(enter)
+	require.Equal(t, remote.Changes{Paused: true}, r.receive("pause"))
+	m.Update(workMsg(t, load))
+	require.True(t, m.dialog.ContainsDialog(dialog.SandboxID))
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	m.Update(enter)
+	buf := uv.NewScreenBuffer(100, 30)
+	m.dialog.Draw(&buf, buf.Bounds())
+	require.Contains(t, ansi.Strip(buf.Render()), "/secret")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	_, cmd := m.Update(queued)
+	require.Nil(t, cmd)
+	require.Equal(t, remote.Changes{Paused: true}, r.attach())
+	require.True(t, m.dialog.ContainsDialog(dialog.SandboxID))
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	require.Empty(t, r.receive("snapshot").Panel.ID)
+}
+
+func TestRemoteHostPathsStayText(t *testing.T) {
+	pinTTLs(t)
+	m, _ := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	path := "/host/private.png"
+	require.Nil(t, r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: path}}))
+	require.Equal(t, path, r.receive("paste").Editor.Draft)
+	require.Empty(t, m.attachmentLoads)
+	m.textarea.Reset()
+	r.key("#")
+	m.Update(completions.CompletionItemsLoadedMsg{Generation: 1, Files: []completions.FileCompletionValue{{Path: path}}})
+	cmd := r.apply(completionInsert(r.receive("result").Panel))
+	require.Nil(t, cmd, "remote file completion must not schedule a host read")
+	require.Equal(t, path+" ", r.receive("key").Editor.Draft)
+	require.Empty(t, m.attachmentLoads)
 }
 
 func TestRemoteUndoConfirmation(t *testing.T) {

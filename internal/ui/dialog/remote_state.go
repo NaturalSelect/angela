@@ -52,10 +52,6 @@ func (d *Overlay) RemotePanel() (remote.Panel, bool) {
 	front.RequestID = d.remoteRequest
 	// NOTE: A single dialog can change the action behind the same row.
 	switch panel := d.DialogLast().(type) {
-	case *Sandbox:
-		if panel.stage == sandboxStageConfirm {
-			front.RequestID += ":confirm"
-		}
 	case *Session:
 		if panel.sessionsMode != sessionsModeNormal {
 			front.RequestID += fmt.Sprintf(":%d", panel.sessionsMode)
@@ -74,8 +70,6 @@ func RemotePanel(d Dialog) (remote.Panel, bool) {
 	switch d := d.(type) {
 	case *Permissions:
 		return remotePermission(d)
-	case *Sandbox:
-		return remoteSandbox(d)
 	case *Arguments:
 		return remoteArguments(d)
 	case *Commands:
@@ -244,9 +238,9 @@ func RemoteCommandUnavailableReason(action Action) string {
 	switch a := action.(type) {
 	case ActionOpenDialog:
 		switch a.DialogID {
-		case RemoteID, SetEnvID, ProvidersID, CustomProviderID, APIKeyInputID, OAuthID, AWSSSOID, MCPAuthID:
+		case RemoteID, SandboxID, SetEnvID, ProvidersID, CustomProviderID, APIKeyInputID, OAuthID, AWSSSOID, MCPAuthID:
 			return private
-		case CommandsID, SessionsID, SubSessionsID, ModelsID, VariantsID, AgentsID, AgentModelAgentsID, SandboxID, QuitID:
+		case CommandsID, SessionsID, SubSessionsID, ModelsID, VariantsID, AgentsID, AgentModelAgentsID, QuitID:
 			return ""
 		}
 	case RemoteChanged, ActionSelectProvider, ActionAddCustomProvider, ActionChangeCustomProviderState,
@@ -468,81 +462,6 @@ func remotePlainLine(s string) bool {
 	return len(s) <= remoteTextLimit && utf8.ValidString(s) && strings.IndexFunc(s, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
 	}) < 0
-}
-
-func remoteSandbox(d *Sandbox) (remote.Panel, bool) {
-	if d.stage != sandboxStageForm && d.stage != sandboxStageConfirm {
-		return remote.Panel{}, false
-	}
-	if len(d.rows)*sandboxColCount+len(d.sockets)+3 > remoteRows {
-		return remote.Panel{}, false
-	}
-	confirm := d.stage == sandboxStageConfirm
-	p := remote.Panel{ID: SandboxID, Title: "Sandbox", Selected: d.focused}
-	add := func(control, label string, field *int) {
-		idx := len(p.Options)
-		p.Options = append(p.Options, remote.Option{
-			ID: strconv.Itoa(idx), Label: label, Selected: p.Selected == idx,
-			Control: control, FieldIndex: field,
-		})
-	}
-	for i, row := range d.rows {
-		value, ok := remoteInput(row.input)
-		if !ok {
-			return remote.Panel{}, false
-		}
-		access := "Read-write"
-		if row.readOnly {
-			access = "Read-only"
-		}
-		field := remote.Field{Label: access, Value: value}
-		if confirm {
-			field.Value = strings.TrimSpace(value)
-			if field.Value == "" {
-				continue
-			}
-		} else {
-			field.Cursor, field.Focused = row.input.Position(), d.focused == len(p.Options)
-			if field.Focused {
-				p.Input, p.Cursor = value, field.Cursor
-			}
-			add("path", fmt.Sprintf("Path %d", i+1), &i)
-			add("access", fmt.Sprintf("%d: %s", i+1, access), &i)
-			add("remove", fmt.Sprintf("Remove path %d", i+1), &i)
-		}
-		p.Fields = append(p.Fields, field)
-	}
-	if !confirm {
-		add("add", "Add path", nil)
-	}
-	grant := func(control, label string, allowed bool) {
-		status := "Blocked"
-		if allowed {
-			status = "Allowed"
-		}
-		if confirm {
-			p.Fields = append(p.Fields, remote.Field{Label: label, Value: status})
-		} else {
-			add(control, label+": "+status, nil)
-		}
-	}
-	grant("network", "Network", d.allowNetwork)
-	for _, s := range d.sockets {
-		if !remotePlainLine(s.path) {
-			return remote.Panel{}, false
-		}
-		if !confirm || s.allowed {
-			grant("socket", "Unix socket: "+s.path, s.allowed)
-		}
-	}
-	if confirm {
-		p.Title = "Enter the sandbox with these restrictions?"
-		p.Text = "Permissions switch to yolo mode once inside. This cannot be undone for this process."
-		remoteButtons(&p, "Enter Sandbox", "Cancel", d.selectedNo)
-	} else {
-		add("continue", "Continue", nil)
-	}
-	return p, true
 }
 
 func RemoteQuestion(form *QuestionForm) remote.Panel {

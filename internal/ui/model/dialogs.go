@@ -12,7 +12,9 @@ import (
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/question"
+	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	fimage "github.com/NaturalSelect/angela/internal/ui/image"
 	"github.com/NaturalSelect/angela/internal/ui/util"
@@ -112,9 +114,17 @@ func (m *UI) openQuitDialog() tea.Cmd {
 	return nil
 }
 
-// openSandboxDialog opens the sandbox configuration dialog.
+type sandboxLoadedMsg struct {
+	target *dialog.Sandbox
+	state  shim.State
+	grants sandbox.ContainerGrants
+}
+
+// Open the private overlay immediately, before probing the worker and host
+// sockets off-thread. A late reply cannot populate a reopened dialog.
 func (m *UI) openSandboxDialog() tea.Cmd {
-	if !m.com.Workspace.CanEnterSandbox() {
+	ws := m.com.Workspace
+	if m.control.applying != nil || !ws.CanEnterSandbox() {
 		return nil
 	}
 	if m.dialog.ContainsDialog(dialog.SandboxID) {
@@ -123,8 +133,11 @@ func (m *UI) openSandboxDialog() tea.Cmd {
 		return nil
 	}
 
-	m.dialog.OpenDialog(dialog.NewSandbox(m.com, m.com.Workspace))
-	return nil
+	d := dialog.NewSandbox(m.com)
+	m.dialog.OpenDialog(d)
+	return func() tea.Msg {
+		return sandboxLoadedMsg{target: d, state: ws.SandboxState(), grants: ws.SandboxContainerGrants()}
+	}
 }
 
 // openSetEnvDialog opens the dialog for setting environment variables on

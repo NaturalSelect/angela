@@ -17,7 +17,7 @@ var (
 	reloadingInfo          = pendingInfo("Reloading config, skills and MCP servers")
 	dockerMCPStartingInfo  = pendingInfo("Starting Docker MCP")
 	dockerMCPStoppingInfo  = pendingInfo("Stopping Docker MCP")
-	sandboxEnteringInfo    = pendingInfo("Entering sandbox")
+	sandboxChangingInfo    = pendingInfo("Changing sandbox policy")
 	exportingSessionInfo   = pendingInfo("Exporting session")
 	exportingImageInfo     = pendingInfo("Exporting image")
 	openingImageInfo       = pendingInfo("Opening image")

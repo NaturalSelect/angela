@@ -15,6 +15,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
@@ -98,7 +99,8 @@ func TestOpenDialog_RoutesEveryKnownID(t *testing.T) {
 	ws := NewMockWorkspace(ctrl)
 	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1"}}}, nil).AnyTimes()
 	ws.EXPECT().WorkingDir().Return("/tmp/work").AnyTimes()
-	ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{}).AnyTimes()
+	ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{})
+	ws.EXPECT().SandboxState().Return(shim.State{Generation: 1, Switchable: true, Phase: shim.Ready})
 	ws.EXPECT().MCPGetStates().Return(map[string]mcp.ClientInfo{}).AnyTimes()
 	ws.EXPECT().SessionEnvNames().Return(nil).AnyTimes()
 	m := newDialogUI(t, ws)
@@ -119,8 +121,8 @@ func TestOpenDialog_RoutesEveryKnownID(t *testing.T) {
 		dialog.MCPServersID,
 	} {
 		cmd := m.openDialog(id)
-		if id == dialog.SessionsID {
-			// The session list is read off the Update goroutine.
+		if id == dialog.SessionsID || id == dialog.SandboxID {
+			// Both snapshots are read off the Update goroutine.
 			require.NotNil(t, cmd)
 			m.Update(cmd())
 		}
@@ -159,12 +161,14 @@ func TestOpenSandboxDialog_OpensNewDialogWhenNotPresent(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
 	ws.EXPECT().WorkingDir().Return("/tmp/work").AnyTimes()
-	ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{}).AnyTimes()
+	ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{})
+	ws.EXPECT().SandboxState().Return(shim.State{Generation: 1, Switchable: true, Phase: shim.Ready})
 	m := newDialogUI(t, ws)
 
 	cmd := m.openSandboxDialog()
-	require.Nil(t, cmd)
+	require.NotNil(t, cmd)
 	require.True(t, m.dialog.ContainsDialog(dialog.SandboxID))
+	m.Update(cmd())
 	require.IsType(t, &dialog.Sandbox{}, m.dialog.DialogLast(),
 		"a fresh open must construct the real Sandbox dialog")
 }

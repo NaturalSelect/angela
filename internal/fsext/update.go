@@ -77,6 +77,32 @@ func (l *FileLocks) UpdateFile(
 		return err
 	}
 
+	return l.withFileLock(ctx, target, func() error {
+		return replaceFile(target, perm, change)
+	})
+}
+
+func (l *FileLocks) RemoveFile(ctx context.Context, path string, check func([]byte) error) error {
+	target, err := resolveWriteTarget(path)
+	if err != nil {
+		return err
+	}
+	return l.withFileLock(ctx, target, func() error {
+		current, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := check(current); err != nil {
+			return err
+		}
+		return os.Remove(path)
+	})
+}
+
+func (l *FileLocks) withFileLock(ctx context.Context, target string, apply func() error) error {
 	shard := shardIndex(target)
 	fileLocks[shard].Lock()
 	defer fileLocks[shard].Unlock()
@@ -87,7 +113,7 @@ func (l *FileLocks) UpdateFile(
 	}
 	defer release()
 
-	return replaceFile(target, perm, change)
+	return apply()
 }
 
 func (l *FileLocks) lockShard(ctx context.Context, shard int, target string) (func(), error) {

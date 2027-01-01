@@ -22,6 +22,10 @@ func (clients *ClientSet) Resources() iter.Seq2[string, []*Resource] {
 
 // ListResources returns the current resources for an MCP server.
 func (clients *ClientSet) ListResources(ctx context.Context, cfg *config.ConfigStore, name string) ([]*Resource, error) {
+	if clients.proxy != nil {
+		reply, err := clients.requestWorker(ctx, "mcp.listResources", workerRequest{Name: name, ConfigID: configID(cfg.Config().MCP[name])})
+		return reply.Resources, err
+	}
 	session, err := clients.getOrRenewClient(ctx, cfg, name)
 	if err != nil {
 		return nil, err
@@ -43,6 +47,10 @@ func (clients *ClientSet) ListResources(ctx context.Context, cfg *config.ConfigS
 
 // ReadResource reads the contents of a resource from an MCP server.
 func (clients *ClientSet) ReadResource(ctx context.Context, cfg *config.ConfigStore, name, uri string) ([]*ResourceContents, error) {
+	if clients.proxy != nil {
+		reply, err := clients.requestWorker(ctx, "mcp.readResource", workerRequest{Name: name, ConfigID: configID(cfg.Config().MCP[name]), URI: uri})
+		return reply.Contents, err
+	}
 	session, err := clients.getOrRenewClient(ctx, cfg, name)
 	if err != nil {
 		return nil, err
@@ -56,6 +64,10 @@ func (clients *ClientSet) ReadResource(ctx context.Context, cfg *config.ConfigSt
 
 // RefreshResources updates the resources advertised by a server.
 func (clients *ClientSet) RefreshResources(ctx context.Context, name string) {
+	if clients.proxy != nil {
+		clients.updateWorker(ctx, "mcp.refreshResources", workerRequest{Name: name})
+		return
+	}
 	session, ok := clients.sessions.Get(name)
 	if !ok {
 		slog.Warn("Refresh resources: no session", "name", name)

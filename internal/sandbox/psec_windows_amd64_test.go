@@ -134,10 +134,12 @@ func TestPSECEnforcement(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		launch := psecLaunch{
-			args:    []string{exe, psecTestRun, "--", "psec-probe", mode, root, os.TempDir()},
-			streams: streams,
-			startup: PSECStartup{OriginalDir: root, WorkingDir: writeDir},
-			grants:  grants,
+			environ:  os.Environ(),
+			hostTemp: os.TempDir(),
+			args:     []string{exe, psecTestRun, "--", "psec-probe", mode, root, os.TempDir()},
+			streams:  streams,
+			startup:  PSECStartup{OriginalDir: root, WorkingDir: writeDir},
+			grants:   grants,
 		}
 		code, err := launch.run(ctx, api, policy)
 		require.NoError(t, err)
@@ -257,14 +259,16 @@ func TestPSECEnforcement(t *testing.T) {
 		defer extra.Close()
 		require.NoError(t, windows.SetHandleInformation(windows.Handle(extra.Fd()), windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT))
 		launch := psecLaunch{
-			args:    []string{exe, psecTestRun, "--", "psec-probe", "wait", root, os.TempDir()},
-			streams: [3]*os.File{os.Stdin, os.Stdout, os.Stderr},
-			startup: PSECStartup{OriginalDir: root, WorkingDir: writeDir},
-			grants:  grants,
+			environ:  os.Environ(),
+			hostTemp: os.TempDir(),
+			args:     []string{exe, psecTestRun, "--", "psec-probe", "wait", root, os.TempDir()},
+			streams:  [3]*os.File{os.Stdin, os.Stdout, os.Stderr},
+			startup:  PSECStartup{OriginalDir: root, WorkingDir: writeDir},
+			grants:   grants,
 		}
-		process, err := launch.start(t.Context(), env, job)
-		require.NoError(t, err)
-		defer windows.CloseHandle(process)
+		child := &psecProcess{environment: env, job: job}
+		require.NoError(t, launch.start(t.Context(), child))
+		defer windows.CloseHandle(child.handle)
 		defer func() {
 			require.NoError(t, windows.TerminateJobObject(job, 1))
 			require.NoError(t, drainPSECJob(job))
@@ -277,13 +281,19 @@ func TestPSECEnforcement(t *testing.T) {
 		file, err := windows.CreateFile(path, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
 		require.NoError(t, err)
 		require.NoError(t, windows.CloseHandle(file))
-		status, err := windows.WaitForSingleObject(process, 0)
+		status, err := windows.WaitForSingleObject(child.handle, 0)
 		require.NoError(t, err)
 		require.EqualValues(t, windows.WAIT_TIMEOUT, status)
 	})
 
 	t.Run("failed launch", func(t *testing.T) {
-		launch := psecLaunch{args: []string{filepath.Join(writeDir, "missing.exe")}, streams: [3]*os.File{os.Stdin, os.Stdout, os.Stderr}, startup: PSECStartup{WorkingDir: writeDir}}
+		launch := psecLaunch{
+			args:     []string{filepath.Join(writeDir, "missing.exe")},
+			environ:  os.Environ(),
+			hostTemp: os.TempDir(),
+			streams:  [3]*os.File{os.Stdin, os.Stdout, os.Stderr},
+			startup:  PSECStartup{WorkingDir: writeDir},
+		}
 		_, err := launch.run(t.Context(), api, policy)
 		require.ErrorContains(t, err, "create PSEC process")
 		ctx, cancel := context.WithCancel(t.Context())
@@ -305,7 +315,7 @@ func TestPSECEnforcement(t *testing.T) {
 		defer attributes.Delete()
 		require.NoError(t, env.attach(attributes))
 		require.ErrorContains(t, env.attach(attributes), "attach PSEC environment")
-		_, err = launch.start(t.Context(), env, 0)
+		err = launch.start(t.Context(), &psecProcess{environment: env})
 		require.ErrorContains(t, err, "assign PSEC job")
 
 		launch.streams[0] = closed

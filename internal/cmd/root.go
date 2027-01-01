@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -29,7 +30,6 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/app"
 	"github.com/NaturalSelect/angela/internal/config"
-	"github.com/NaturalSelect/angela/internal/containermcp"
 	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/event"
 	angelalog "github.com/NaturalSelect/angela/internal/log"
@@ -410,7 +410,9 @@ type localWorkspaceOptions struct {
 	WarningWriter    io.Writer
 	TUI              bool
 	Cwd              string
+	Dotenv           string
 	DataDir          string
+	StateRoots       []string
 	Debug            bool
 	Yolo             *bool
 	AutoAcceptEdits  bool
@@ -459,14 +461,18 @@ func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspa
 	noVSCodeDiff, _ := cmd.Flags().GetBool("no-vscode-diff")
 	channels, _ := cmd.Flags().GetStringSlice("channels")
 	dataDir, _ := cmd.Flags().GetString("data-dir")
+	stateRoots, _ := cmd.Flags().GetStringSlice("sandbox-rw")
 	noDockerSandbox, _ := cmd.Flags().GetBool("no-docker-sandbox")
 	allowDockerSocket, _ := cmd.Flags().GetBool("sandbox-allow-docker-socket")
 
+	dotenv, _ := filepath.Abs(".env")
 	return localWorkspaceOptions{
+		Dotenv:                   dotenv,
 		WarningWriter:            cmd.ErrOrStderr(),
 		TUI:                      cmd.Name() == rootCommandName,
 		Cwd:                      cwd,
 		DataDir:                  dataDir,
+		StateRoots:               stateRoots,
 		Debug:                    debug,
 		Yolo:                     optionalBoolFlag(cmd, "yolo"),
 		AutoAcceptEdits:          autoAcceptEdits,
@@ -481,6 +487,16 @@ func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspa
 		SandboxAllowDockerSocket: allowDockerSocket,
 		Channels:                 channels,
 		Sandbox: func(workingDir, dataDir string, enabled bool, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
+			if runtime.GOOS == "windows" && cmd.Name() == rootCommandName {
+				enabled, err := sandboxEnabledFromFlags(cmd, enabled)
+				if err != nil || !enabled {
+					return sandbox.Config{}, false, err
+				}
+				if allowDockerSocket {
+					return sandbox.Config{}, false, errors.New("PSEC cannot grant container sockets")
+				}
+				return applySandboxFlags(windowsGrants(workingDir, dataDir, config.GlobalWorkspaceDir()), cmd, workingDir, permissions), true, nil
+			}
 			return sandboxConfigFromFlags(cmd, workingDir, dataDir, enabled, permissions, grants)
 		},
 	}
@@ -489,11 +505,13 @@ func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspa
 // setupLocalWorkspace creates an in-process app.App and wraps it in an
 // AppWorkspace.
 func setupLocalWorkspace(cmd *cobra.Command) (*workspace.AppWorkspace, func(), error) {
+	o := localWorkspaceOptionsFromFlags(cmd, "")
 	cwd, err := ResolveCwd(cmd)
 	if err != nil {
 		return nil, nil, err
 	}
-	ws, cleanup, err := openLocalWorkspace(cmd.Context(), localWorkspaceOptionsFromFlags(cmd, cwd))
+	o.Cwd = cwd
+	ws, cleanup, err := openLocalWorkspace(cmd.Context(), o)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -503,7 +521,26 @@ func setupLocalWorkspace(cmd *cobra.Command) (*workspace.AppWorkspace, func(), e
 // openLocalWorkspace builds an AppWorkspace for o.Cwd. The returned cleanup
 // shuts the app down, which AppWorkspace.Shutdown does as well.
 func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *workspace.AppWorkspace, cleanup func(), err error) {
-	store, err := config.Init(o.Cwd, o.DataDir, o.Debug)
+	worker, err := o.startExecution(ctx)
+	if err != nil {
+		if o.WarningWriter != nil {
+			printWarnings(o.WarningWriter, config.StartupWarnings())
+		}
+		return nil, nil, err
+	}
+	if worker != nil {
+		defer func() {
+			if ws == nil {
+				_ = worker.Close()
+			}
+		}()
+	}
+	if o.Dotenv != "" {
+		if err := config.LoadWorkspaceEnv(ctx, worker, o.Dotenv); err != nil {
+			return nil, nil, err
+		}
+	}
+	store, err := config.LoadWorkspace(ctx, o.Cwd, o.DataDir, o.Debug, worker)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -535,6 +572,18 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 		return nil, nil, workspace.ErrAgentNotInitialized
 	}
 
+	if worker != nil && !o.TUI {
+		// NOTE: ACP can retry an unconfigured project. Only enter the
+		// irreversible parent sandbox once the provider check has passed.
+		fixed := worker.State().Policy.Config
+		if runtime.GOOS == "linux" {
+			fixed.Deny = nil
+		}
+		if err := sandbox.New(true).EnterSandbox(fixed); err != nil {
+			return nil, nil, fmt.Errorf("failed to enter sandbox: %w", err)
+		}
+	}
+
 	if o.Translate != nil {
 		if err := store.SetTranslationEnabled(*o.Translate); err != nil {
 			return nil, nil, err
@@ -558,6 +607,11 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 		overrides.MaxConcurrentSubagents = config.DefaultMaxConcurrentSubagents
 	}
 
+	if worker != nil {
+		if err := checkStatePaths(statePaths(cfg.Options.DataDirectory, config.GlobalWorkspaceDir())); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := os.MkdirAll(cfg.Options.DataDirectory, 0o700); err != nil {
 		return nil, nil, fmt.Errorf("failed to create data directory: %q %w", cfg.Options.DataDirectory, err)
 	}
@@ -567,36 +621,14 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 		warnings = append(warnings, err.Error())
 	}
 
-	// Entered before the database connection and any other child
-	// process (LSP, MCP, bash tool) starts, so the path restriction
-	// covers all of them. Network restriction is narrower: only
-	// commands the shell tool spawns afterward are affected (see
-	// sandbox.ShouldRestrictChildNetwork); this process itself and
-	// any LSP/MCP servers keep whatever network access they'd
-	// otherwise have. It must come after MkdirAll above: Landlock's
-	// IgnoreIfMissing mode, and the equivalent existing-path check
-	// on macOS, both silently drop rules for paths that don't exist
-	// yet, so entering any earlier would leave the still-missing
-	// data directory unprotected. Both backends restrict the running
-	// process in place and return normally on success.
-	if o.Sandbox != nil {
-		grants := containermcp.SandboxGrants(store, o.SandboxAllowDockerSocket)
-		sandboxCfg, sandboxEnabled, err := o.Sandbox(o.Cwd, cfg.Options.DataDirectory, cfg.Sandbox, cfg.Permissions, grants)
-		if err != nil {
-			return nil, nil, err
-		}
-		if sandboxEnabled {
-			if err := sandbox.New(o.NoDockerSandbox).EnterSandbox(sandboxCfg); err != nil {
-				return nil, nil, fmt.Errorf("failed to enter sandbox: %w", err)
-			}
-		}
-	}
-
 	gitIgnorePath := filepath.Join(cfg.Options.DataDirectory, ".gitignore")
-	if _, err := os.Stat(gitIgnorePath); os.IsNotExist(err) {
-		if err := os.WriteFile(gitIgnorePath, []byte("*\n"), 0o644); err != nil {
-			return nil, nil, fmt.Errorf("failed to create .gitignore file: %q %w", gitIgnorePath, err)
-		}
+	ignore, err := os.OpenFile(gitIgnorePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err == nil {
+		_, writeErr := ignore.WriteString("*\n")
+		err = errors.Join(writeErr, ignore.Close())
+	}
+	if err != nil && !os.IsExist(err) {
+		return nil, nil, fmt.Errorf("failed to create .gitignore file: %q %w", gitIgnorePath, err)
 	}
 
 	if err := projects.Register(o.Cwd, cfg.Options.DataDirectory); err != nil {
@@ -613,7 +645,11 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 
 	// Discover the workspace's initial skills before app.New.
 	discoveryCfg := localSkillsDiscoveryConfig(store)
-	allSkills, activeSkills, skillStates := skills.DiscoverFromConfig(discoveryCfg)
+	allSkills, activeSkills, skillStates, err := discoveryCfg.Discover(ctx)
+	if err != nil {
+		_ = db.Release(cfg.Options.DataDirectory)
+		return nil, nil, err
+	}
 	skillsMgr := skills.NewManager(
 		allSkills, activeSkills, skillStates,
 		skills.WithResolvedPaths(discoveryCfg.ResolvePaths()),
@@ -655,6 +691,7 @@ func localSkillsDiscoveryConfig(store *config.ConfigStore) skills.DiscoveryConfi
 		resolver = r.ResolveValue
 	}
 	return skills.DiscoveryConfig{
+		Worker:         store.Execution(),
 		SkillsPaths:    paths,
 		DisabledSkills: disabled,
 		WorkingDir:     store.WorkingDir(),

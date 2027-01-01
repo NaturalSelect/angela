@@ -59,6 +59,9 @@ func (m *Tool) MCP() string {
 	return m.source.Name
 }
 
+// WorkerID returns the opaque identity of the advertised MCP source.
+func (m *Tool) WorkerID() string { return m.source.WorkerID() }
+
 func (m *Tool) MCPToolName() string {
 	return m.tool.Name
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/question"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/undo"
 )
@@ -352,6 +353,8 @@ type Workspace interface {
 	// Sandbox operations
 	IsInSandbox() bool
 	CanEnterSandbox() bool
+	SandboxState() shim.State
+	ChangeSandbox(ctx context.Context, expectedGeneration uint64, policy sandbox.Policy) (shim.State, error)
 	EnterSandbox(ctx context.Context, cfg sandbox.Config) error
 	// SandboxContainerGrants returns the Docker/Podman daemon sockets the
 	// sandbox could open up. Sockets are only granted when

@@ -16,7 +16,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/sandbox/internal/psec"
 )
 
-func preparePSECPolicy(cwd string, cfg Config) (Config, []byte, error) {
+func preparePSECPolicy(cwd string, cfg Config, tools []psecToolDirectory) (Config, []byte, error) {
 	if !cfg.AllowNetwork {
 		return Config{}, nil, fmt.Errorf("PSEC cannot restrict only child networking; drop --sandbox-no-network: %w", ErrNotSupported)
 	}
@@ -27,16 +27,23 @@ func preparePSECPolicy(cwd string, cfg Config) (Config, []byte, error) {
 	if err != nil {
 		return Config{}, nil, err
 	}
-	grants, err := normalizePSECGrants(cwd, cfg, exe)
+	grants, err := normalizePSECGrants(cwd, cfg, exe, tools)
 	if err != nil {
 		return Config{}, nil, err
 	}
+	if !grants.hasPSECWorkspace(cwd) {
+		return Config{}, nil, fmt.Errorf("PSEC requires a read-write directory grant for the workspace %q", cwd)
+	}
 	writes := slices.Concat(grants.ReadWrite, grants.ReadWriteFiles)
 	reads := slices.Concat(grants.ReadOnly, grants.ReadOnlyFiles)
-	return grants, psec.NetworkedPolicy(writes, reads), nil
+	return grants, psec.NetworkedPolicy(writes, reads, grants.Deny), nil
 }
 
-func normalizePSECGrants(cwd string, cfg Config, exe string) (Config, error) {
+func (cfg Config) hasPSECWorkspace(cwd string) bool {
+	return slices.ContainsFunc(cfg.ReadWrite, func(dir string) bool { return strings.EqualFold(dir, cwd) })
+}
+
+func normalizePSECGrants(cwd string, cfg Config, exe string, tools []psecToolDirectory) (Config, error) {
 	cwd, info, err := resolvePSECPath("", cwd, psecExisting)
 	if err != nil {
 		return Config{}, err
@@ -45,20 +52,37 @@ func normalizePSECGrants(cwd string, cfg Config, exe string) (Config, error) {
 		return Config{}, fmt.Errorf("PSEC working directory %q is not a directory", cwd)
 	}
 
-	// NOTE: PSEC prefers the more specific grant. Never put a read-only
-	// exception inside a writable tree, even for an attachment or tool.
+	// Reopen even prevalidated denies at launch. A path component may have
+	// been replaced by a junction since the policy was prepared.
 	out := Config{AllowNetwork: true}
+	for _, raw := range cfg.Deny {
+		path, _, err := resolvePSECPath(cwd, raw, psecExisting)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid PSEC deny %q: %w", raw, err)
+		}
+		if !coveredByDirectory(out.Deny, path) {
+			out.Deny = append(out.Deny, path)
+		}
+	}
+	if out.Denies(cwd) {
+		return Config{}, fmt.Errorf("PSEC deny conflicts with working directory %q", cwd)
+	}
+
+	// PSEC prefers the more specific grant. Never allow exceptions under a
+	// deny, or read-only exceptions inside a writable tree.
 	seen := make(map[string]bool)
 	for _, group := range []struct {
 		paths    []string
 		target   *[]string
 		dir      bool
 		writable bool
+		required bool
 	}{
-		{cfg.ReadWrite, &out.ReadWrite, true, true},
-		{cfg.ReadWriteFiles, &out.ReadWriteFiles, false, true},
-		{cfg.ReadOnly, &out.ReadOnly, true, false},
-		{slices.Concat(cfg.ReadOnlyFiles, []string{exe}), &out.ReadOnlyFiles, false, false},
+		{paths: cfg.ReadWrite, target: &out.ReadWrite, dir: true, writable: true},
+		{paths: cfg.ReadWriteFiles, target: &out.ReadWriteFiles, writable: true},
+		{paths: cfg.ReadOnly, target: &out.ReadOnly, dir: true},
+		{paths: cfg.ReadOnlyFiles, target: &out.ReadOnlyFiles},
+		{paths: []string{exe}, target: &out.ReadOnlyFiles, required: true},
 	} {
 		for _, raw := range group.paths {
 			path, info, err := resolvePSECPath(cwd, raw, psecExisting)
@@ -67,6 +91,12 @@ func normalizePSECGrants(cwd string, cfg Config, exe string) (Config, error) {
 			}
 			if info.directory() != group.dir {
 				return Config{}, fmt.Errorf("PSEC grant %q has the wrong file or directory type", raw)
+			}
+			if out.Denies(path) {
+				if group.required {
+					return Config{}, fmt.Errorf("PSEC deny conflicts with executable %q", path)
+				}
+				continue
 			}
 			key := strings.ToUpper(path)
 			if seen[key] || (!group.writable && coveredByDirectory(out.ReadWrite, path)) {
@@ -81,9 +111,13 @@ func normalizePSECGrants(cwd string, cfg Config, exe string) (Config, error) {
 			*group.target = append(*group.target, path)
 		}
 	}
-	for _, path := range psecToolDirectories() {
+	for _, tool := range tools {
+		if err := tool.check(); err != nil {
+			return Config{}, err
+		}
+		path := tool.path
 		key := strings.ToUpper(path)
-		if !seen[key] && !coveredByDirectory(out.ReadWrite, path) {
+		if !seen[key] && !out.Denies(path) && !coveredByDirectory(out.ReadWrite, path) {
 			seen[key] = true
 			out.ReadOnly = append(out.ReadOnly, path)
 		}
@@ -323,7 +357,27 @@ func inspectPSECDirectory(parent windows.Handle, name, path string) error {
 	return nil
 }
 
-func psecToolDirectories() []string {
+type psecToolDirectory struct {
+	path string
+	info psecFileInfo
+}
+
+// Reopen every component without following reparse points. The canonical
+// name alone cannot distinguish a replacement directory at the same path.
+func (tool psecToolDirectory) check() error {
+	path, info, err := resolvePSECPath("", tool.path, psecExisting)
+	if err != nil {
+		return fmt.Errorf("revalidate PSEC tool directory %q: %w", tool.path, err)
+	}
+	if !info.directory() || !strings.EqualFold(path, tool.path) ||
+		info.VolumeSerialNumber != tool.info.VolumeSerialNumber ||
+		info.FileIndexHigh != tool.info.FileIndexHigh || info.FileIndexLow != tool.info.FileIndexLow {
+		return fmt.Errorf("PSEC tool directory changed: %q", tool.path)
+	}
+	return nil
+}
+
+func psecToolDirectories(hostTemp string) []psecToolDirectory {
 	candidates := filepath.SplitList(os.Getenv("PATH"))
 	local := os.Getenv("LOCALAPPDATA")
 	programs := filepath.Join(local, "Programs")
@@ -336,7 +390,7 @@ func psecToolDirectories() []string {
 			}
 		}
 	}
-	broad := []string{os.TempDir(), programs}
+	broad := []string{hostTemp, programs}
 	for _, key := range []string{"USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"} {
 		broad = append(broad, os.Getenv(key))
 	}
@@ -360,7 +414,7 @@ func psecToolDirectories() []string {
 	if err != nil {
 		return nil
 	}
-	var tools []string
+	var tools []psecToolDirectory
 	for _, raw := range candidates {
 		path, info, err := resolvePSECPath("", raw, psecExisting)
 		if err != nil || !info.directory() || blocked[strings.ToUpper(path)] {
@@ -369,7 +423,7 @@ func psecToolDirectories() []string {
 		if strings.HasPrefix(strings.ToUpper(path)+`\`, strings.ToUpper(windir)+`\`) {
 			continue
 		}
-		tools = append(tools, path)
+		tools = append(tools, psecToolDirectory{path: path, info: info})
 	}
 	return tools
 }

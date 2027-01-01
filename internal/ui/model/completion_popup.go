@@ -164,6 +164,10 @@ func (m *UI) insertFileCompletion(path string) tea.Cmd {
 		return nil
 	}
 	heightCmd := m.handleTextareaHeightChange(prevHeight)
+	// Remote completion can insert text, not read a host file as an attachment.
+	if m.control.applying != nil {
+		return heightCmd
+	}
 	if message.IsPDFOrRecordingPath(path) {
 		return tea.Batch(heightCmd, m.queueAttachment(attachmentLoad{path: path}))
 	}

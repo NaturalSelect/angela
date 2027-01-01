@@ -158,6 +158,31 @@ func TestApplyGlobalOnly(t *testing.T) {
 	}
 }
 
+func TestApplyGlobalOnlySandboxDeny(t *testing.T) {
+	base, global := trustedConfigPaths(t)
+	paths := []string{base, global, "/project/angela.json", "/project/.angela/angela.json"}
+	layers := [][]byte{
+		[]byte(`{"Sandbox_Deny":["~/first","shared"]}`),
+		[]byte(`{"sandbox_deny":["shared","second"]}`),
+		[]byte(`{"SANDBOX_DENY":["untrusted"]}`),
+		[]byte(`{"sandbox_deny":[]}`),
+	}
+	cfg, err := loadFromBytes(layers)
+	require.NoError(t, err)
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	_, err = newConfigStack(GlobalConfig(), paths[3]).applyGlobalOnly(cfg, paths, layers)
+	require.NoError(t, err)
+	require.Equal(t, []string{"~/first", "shared", "second"}, cfg.SandboxDeny)
+	for _, path := range paths[2:] {
+		require.Contains(t, logs.String(), "field=sandbox_deny path="+path)
+	}
+	require.NotContains(t, logs.String(), "untrusted")
+}
+
 func TestApplyGlobalOnly_WebSearchBaseURLs(t *testing.T) {
 	base, global := trustedConfigPaths(t)
 	const (

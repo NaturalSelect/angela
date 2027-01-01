@@ -9,6 +9,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/home"
 	"github.com/NaturalSelect/angela/internal/pubsub"
+	"github.com/NaturalSelect/angela/internal/shim"
 )
 
 // Manager owns per-workspace skill discovery state: the latest discovery
@@ -143,6 +144,10 @@ func (m *Manager) Snapshot() (active []*Skill, resolvedPaths []string, workingDi
 // change in active skills. Reload is safe to call concurrently with
 // readers and with other Reload calls.
 func (m *Manager) Reload() (ReloadDiff, error) {
+	return m.ReloadFrom(context.Background(), nil)
+}
+
+func (m *Manager) ReloadFrom(ctx context.Context, replacement shim.Client) (ReloadDiff, error) {
 	if m.source == nil {
 		return ReloadDiff{}, ErrNoDiscoverySource
 	}
@@ -151,7 +156,15 @@ func (m *Manager) Reload() (ReloadDiff, error) {
 	defer m.reloadMu.Unlock()
 
 	cfg := m.source()
-	all, active, states := DiscoverFromConfig(cfg)
+	if replacement != nil {
+		// NOTE: Reuse this revision's resolved paths without dispatching
+		// shell expansions through the supervisor during a transition.
+		cfg.SkillsPaths, cfg.Resolver = m.ResolvedPaths(), nil
+	}
+	all, active, states, err := cfg.discover(ctx, replacement)
+	if err != nil {
+		return ReloadDiff{}, err
+	}
 
 	m.mu.Lock()
 	diff := diffActive(m.activeSkills, active)
@@ -264,6 +277,7 @@ func DiscoverFromConfig(cfg DiscoveryConfig) (allSkills, activeSkills []*Skill, 
 // dedicated struct (rather than importing internal/config) keeps the
 // skills package's dependency graph small.
 type DiscoveryConfig struct {
+	Worker         *shim.Supervisor
 	SkillsPaths    []string
 	DisabledSkills []string
 	WorkingDir     string

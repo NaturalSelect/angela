@@ -9,7 +9,8 @@ import (
 func TestNetworkedPolicy(t *testing.T) {
 	t.Parallel()
 
-	wire := NetworkedPolicy([]string{`C:\workspace`}, []string{`D:\附件.txt`})
+	deny := []string{`C:\workspace\private`, `C:\workspace\.env`}
+	wire := NetworkedPolicy([]string{`C:\workspace`}, []string{`D:\附件.txt`}, deny)
 	require.True(t, ProcessSecurityEnvironmentBufferHasIdentifier(wire))
 	policy := GetRootAsProcessSecurityEnvironment(wire, 0)
 	version := policy.Version(nil)
@@ -20,7 +21,12 @@ func TestNetworkedPolicy(t *testing.T) {
 	require.Equal(t, `C:\workspace`, string(policy.FsReadWrite(0)))
 	require.Equal(t, 1, policy.FsReadOnlyLength())
 	require.Equal(t, `D:\附件.txt`, string(policy.FsReadOnly(0)))
-	require.Zero(t, policy.FsDenyLength())
+	require.Equal(t, len(deny), policy.FsDenyLength())
+	for i, path := range deny {
+		require.Equal(t, path, string(policy.FsDeny(i)))
+	}
+	withoutDeny := GetRootAsProcessSecurityEnvironment(NetworkedPolicy(nil, nil, nil), 0)
+	require.Zero(t, withoutDeny.FsDenyLength())
 	require.Zero(t, policy.FsEnumerateLength())
 	require.Equal(t, "internetClient,privateNetworkClientServer,networkLoopback", string(policy.Capabilities()))
 	network := policy.NetworkPolicy(nil)

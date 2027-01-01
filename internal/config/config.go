@@ -1300,6 +1300,8 @@ type Config struct {
 	copilotOAuthBaseURL string
 	providerSetup       map[string]ProviderSetup
 	providerEnv         env.Env
+	expander            Expander
+	agentFiles          map[string]Agent
 
 	// The providers that are configured
 	Providers *csync.Map[string, ProviderConfig] `json:"providers,omitempty" jsonschema:"description=AI provider configurations"`
@@ -1312,8 +1314,9 @@ type Config struct {
 
 	Permissions *Permissions `json:"permissions,omitempty" jsonschema:"description=Permission settings for tool usage"`
 
-	Yolo    bool `json:"yolo,omitempty" jsonschema:"description=Start in yolo mode and skip permission prompts (system and global config only). Override with --yolo=false."`
-	Sandbox bool `json:"sandbox,omitempty" jsonschema:"description=Enable OS-level sandboxing at startup on commands that support --sandbox (system and global config only). Override with --sandbox=false."`
+	Yolo        bool     `json:"yolo,omitempty" jsonschema:"description=Start in yolo mode and skip permission prompts (system and global config only). Override with --yolo=false."`
+	Sandbox     bool     `json:"sandbox,omitempty" jsonschema:"description=Enable OS-level sandboxing at startup on commands that support --sandbox (system and global config only). Override with --sandbox=false."`
+	SandboxDeny []string `json:"sandbox_deny,omitempty" jsonschema:"description=Literal files or directories to deny when sandboxing is enabled (system and global config only). Paths accumulate across trusted layers and repeated --sandbox-deny flags."`
 
 	Tools Tools `json:"tools,omitzero" jsonschema:"description=Tool configurations"`
 
@@ -1926,7 +1929,10 @@ func (c *Config) ResolveAgents() map[string]Agent {
 	agents := builtinAgents(base, c.Options.ContextPaths)
 
 	// Layer 2: markdown agent files.
-	mdAgents := DiscoverAgentFiles(c.Options.AgentPaths)
+	mdAgents := c.agentFiles
+	if mdAgents == nil {
+		mdAgents = DiscoverAgentFiles(c.Options.AgentPaths)
+	}
 	for key, override := range mdAgents {
 		if replacement, retired := retiredAgentIDs[key]; retired {
 			warnRetiredAgent(key, replacement)

@@ -1,0 +1,167 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+
+	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/home"
+	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/shim"
+)
+
+func workspaceDefaults(cwd, data string, startup config.SandboxStartup) sandbox.Config {
+	cfg := sandbox.DefaultConfig(cwd, data, config.GlobalWorkspaceDir())
+	if runtime.GOOS == "windows" {
+		cfg = windowsGrants(cwd, data, config.GlobalWorkspaceDir())
+	}
+	cfg.Deny = slices.Clone(startup.SandboxDeny)
+	return withPermissionGrants(cfg, cwd, startup.Permissions)
+}
+
+func windowsGrants(cwd, data, global string) sandbox.Config {
+	return sandbox.Config{ReadWrite: sandbox.DedupePaths([]string{cwd, global, data}), AllowNetwork: true}
+}
+
+func (o *localWorkspaceOptions) startExecution(ctx context.Context) (*shim.Supervisor, error) {
+	if o.Sandbox == nil || sandbox.Enforced() && runtime.GOOS == "windows" {
+		return nil, nil
+	}
+	startup, err := config.ReadSandboxStartup()
+	if err != nil {
+		return nil, err
+	}
+	data := o.DataDir
+	if data == "" {
+		data = startup.DataDirectory
+		if strings.ContainsAny(data, "$`") || strings.Count(data, "%") >= 2 {
+			return nil, fmt.Errorf("sandbox requires a static data directory; use --data-dir")
+		}
+	}
+	if data != "" && !filepath.IsAbs(data) {
+		data = filepath.Join(o.Cwd, data)
+	}
+	global := config.GlobalWorkspaceDir()
+	cfg, enabled, err := o.Sandbox(o.Cwd, data, startup.Enabled, startup.Permissions, sandbox.DetectContainerGrants(o.SandboxAllowDockerSocket))
+	if err != nil {
+		return nil, err
+	}
+	o.Sandbox = nil
+	if !o.TUI && !enabled {
+		return nil, nil
+	}
+	if enabled {
+		cfg.Deny = slices.Concat(startup.SandboxDeny, cfg.Deny)
+	}
+	policy := sandbox.Policy{Enabled: enabled, Config: cfg}
+	options := shim.Options{
+		Directory: o.Cwd, Home: home.Dir(), Switchable: o.TUI,
+		Defaults: workspaceDefaults(o.Cwd, data, startup), NoDockerSandbox: o.NoDockerSandbox,
+		Required: statePaths(data, global),
+	}
+	policy, err = sandbox.PreparePolicy(o.Cwd, options.Home, policy, options.Required...)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkStatePaths(options.Required); err != nil {
+		return nil, err
+	}
+	for _, path := range []string{global, data} {
+		if path == "" {
+			continue
+		}
+		if err := sandbox.EnsureStateDir(path); err != nil {
+			return nil, err
+		}
+	}
+	var worker *shim.Supervisor
+	if o.TUI || o.RequireProvider || runtime.GOOS == "linux" && len(policy.Config.Deny) > 0 {
+		worker, err = shim.Start(ctx, options, policy)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !o.TUI && enabled && worker == nil {
+		if err := sandbox.New(o.NoDockerSandbox).EnterSandbox(policy.Config); err != nil {
+			return nil, fmt.Errorf("failed to enter sandbox: %w", err)
+		}
+	}
+	if o.DataDir == "" {
+		data, err = o.selectStateDirectory(ctx, worker, policy, data)
+		if err != nil {
+			if worker != nil {
+				err = errors.Join(err, worker.Close())
+			}
+			return nil, err
+		}
+	}
+	o.DataDir = data
+	return worker, nil
+}
+
+func statePaths(data, global string) []string {
+	var paths []string
+	if global != "" {
+		paths = append(paths, global, filepath.Join(global, "locks"))
+		for _, path := range []string{config.GlobalConfig(), config.GlobalPrivateConfig(), filepath.Join(global, ".oauth.json"), filepath.Join(global, "recent_models.json")} {
+			paths = append(paths, path, path+".lock")
+		}
+	}
+	if data != "" {
+		paths = append(paths, data)
+		for _, name := range []string{"angela.json", "angela.json.lock", "angela.db", "angela.db-shm", "angela.db-wal", "angela.db-journal", "angela.lock", "logs/angela.log", "recent_models.json", "recent_models.json.lock", ".gitignore", "locks"} {
+			paths = append(paths, filepath.Join(data, name))
+		}
+	}
+	return paths
+}
+
+func checkStatePaths(paths []string) error {
+	for _, path := range paths {
+		if err := sandbox.CheckStatePath(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (o localWorkspaceOptions) selectStateDirectory(ctx context.Context, worker *shim.Supervisor, policy sandbox.Policy, trusted string) (string, error) {
+	path, err := config.WorkspaceDataDirectory(ctx, worker, o.Cwd, trusted)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(o.Cwd, path)
+	}
+	path = filepath.Clean(path)
+	// NOTE: Automatic temp and global grants are not authority for a project
+	// to place the parent's database or logs outside the workspace.
+	roots := sandbox.Status{WriteDirs: append([]string{o.Cwd}, o.StateRoots...)}
+	if path != trusted && !roots.AllowsWriteDirectory(path) {
+		return "", fmt.Errorf("project data directory %q is outside authorized roots; use --data-dir or --sandbox-rw", path)
+	}
+	paths := statePaths(path, "")
+	if err := checkStatePaths(paths); err != nil {
+		return "", err
+	}
+	if worker != nil {
+		if err := worker.RequirePaths(paths); err != nil {
+			return "", err
+		}
+		status := worker.State().Status
+		if policy.Enabled && status.FilesystemRestricted && !status.AllowsWriteDirectory(path) {
+			return "", fmt.Errorf("data directory %q is not writable under the active sandbox", path)
+		}
+	} else if _, err := sandbox.PreparePolicy(o.Cwd, home.Dir(), policy, paths...); err != nil {
+		return "", err
+	}
+	if err := sandbox.EnsureStateDir(path); err != nil {
+		return "", err
+	}
+	return path, nil
+}

@@ -1,14 +1,14 @@
 package sandbox
 
-import "os"
+import (
+	"os"
+	"slices"
+)
 
-// safeDevWriteFiles and safeDevReadFiles list device files that stay
-// accessible regardless of the rest of a ruleSet: they don't expose or
-// persist anything, and are routinely needed for I/O redirection and
-// random data generation, e.g. "cmd >/dev/null" or "head -c16
-// /dev/urandom". Without them, a read-only "/" grant would otherwise
-// block writing to /dev/null. Only granted once at least one user path
-// is configured; see resolve.
+// Device files for I/O redirection and random data generation stay
+// accessible unless explicitly denied. A read-only "/" grant would
+// otherwise block writing to /dev/null. Only add these to an existing
+// allowlist; see resolve.
 var (
 	safeDevWriteFiles = []string{"/dev/null"}
 	safeDevReadFiles  = []string{"/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"}
@@ -27,32 +27,44 @@ type ruleSet struct {
 	// writeDirs is cfg.ReadWrite.
 	writeDirs []string
 	// readFiles is cfg.ReadOnlyFiles union cfg.ReadWriteFiles, plus
-	// safeDevReadFiles once rs is not empty.
+	// safeDevReadFiles when there are grants.
 	readFiles []string
-	// writeFiles is cfg.ReadWriteFiles, plus safeDevWriteFiles once
-	// rs is not empty.
+	// writeFiles is cfg.ReadWriteFiles, plus safeDevWriteFiles when there
+	// are grants.
 	writeFiles []string
 	// unixSockets is cfg.UnixSockets.
 	unixSockets []string
+	// deny holds files and directory trees excluded from every grant.
+	deny []string
 	// restrictChildNetwork mirrors !cfg.AllowNetwork.
 	restrictChildNetwork bool
 }
 
 // resolve computes the ruleSet cfg implies. It never touches the
 // filesystem; call existing() on the result immediately before
-// enforcing it to drop paths that don't exist. A Config with none of
+// enforcing it to drop grants for missing paths. A Config with none of
 // its path fields set resolves to a ruleSet with empty() true
 // and no /dev grants either, so entering a sandbox with a bare
 // Config{} still restricts nothing on either platform, matching both
 // backends' long-standing behavior.
 func resolve(cfg Config) ruleSet {
 	rs := cfg.pathRules()
-	if rs.empty() {
+	// Exclusions alone must not turn on an allowlist of just device files.
+	if !rs.hasGrants() {
 		return rs
 	}
 	rs.readFiles = DedupePaths(append(rs.readFiles, safeDevReadFiles...))
 	rs.writeFiles = DedupePaths(append(rs.writeFiles, safeDevWriteFiles...))
+	if len(rs.deny) > 0 {
+		denied := func(path string) bool { return coveredByDirectory(rs.deny, path) }
+		rs.readFiles = slices.DeleteFunc(rs.readFiles, denied)
+		rs.writeFiles = slices.DeleteFunc(rs.writeFiles, denied)
+	}
 	return rs
+}
+
+func (cfg Config) HasGrants() bool {
+	return cfg.pathRules().hasGrants()
 }
 
 func (cfg Config) pathRules() ruleSet {
@@ -62,20 +74,23 @@ func (cfg Config) pathRules() ruleSet {
 		readFiles:            DedupePaths(append(append([]string{}, cfg.ReadOnlyFiles...), cfg.ReadWriteFiles...)),
 		writeFiles:           DedupePaths(append([]string{}, cfg.ReadWriteFiles...)),
 		unixSockets:          DedupePaths(append([]string{}, cfg.UnixSockets...)),
+		deny:                 slices.Clone(cfg.Deny),
 		restrictChildNetwork: !cfg.AllowNetwork,
 	}
 }
 
 // empty reports whether rs carries no path rules at all.
 func (rs ruleSet) empty() bool {
-	return len(rs.readDirs) == 0 && len(rs.writeDirs) == 0 && len(rs.readFiles) == 0 && len(rs.writeFiles) == 0 && len(rs.unixSockets) == 0
+	return len(rs.deny) == 0 && !rs.hasGrants()
 }
 
-// existing returns a copy of rs with every path that fails os.Stat
-// removed, so a Config naming a not-yet-created path (see
-// warnMissingSandboxPaths in internal/cmd) drops that rule on both
-// platforms instead of just the one backend whose enforcement
-// mechanism happens to tolerate it natively.
+func (rs ruleSet) hasGrants() bool {
+	return len(rs.readDirs) > 0 || len(rs.writeDirs) > 0 ||
+		len(rs.readFiles) > 0 || len(rs.writeFiles) > 0 || len(rs.unixSockets) > 0
+}
+
+// Existing grants may be dropped when their paths disappear. Never drop a
+// deny: the backend must enforce it or fail to enter the sandbox.
 func (rs ruleSet) existing() ruleSet {
 	return ruleSet{
 		readDirs:             filterExisting(rs.readDirs),
@@ -83,6 +98,7 @@ func (rs ruleSet) existing() ruleSet {
 		readFiles:            filterExisting(rs.readFiles),
 		writeFiles:           filterExisting(rs.writeFiles),
 		unixSockets:          filterExisting(rs.unixSockets),
+		deny:                 slices.Clone(rs.deny),
 		restrictChildNetwork: rs.restrictChildNetwork,
 	}
 }

@@ -251,7 +251,7 @@ func TestRemoteArgumentsFailClosed(t *testing.T) {
 
 func TestRemoteCommandAvailability(t *testing.T) {
 	t.Parallel()
-	for _, id := range []string{RemoteID, SetEnvID, APIKeyInputID, OAuthID, AWSSSOID, MCPAuthID, ProvidersID, CustomProviderID} {
+	for _, id := range []string{RemoteID, SandboxID, SetEnvID, APIKeyInputID, OAuthID, AWSSSOID, MCPAuthID, ProvidersID, CustomProviderID} {
 		require.Equal(t, "Private setup — use the host", RemoteCommandUnavailableReason(ActionOpenDialog{id}), id)
 	}
 	for _, action := range []Action{
@@ -262,6 +262,7 @@ func TestRemoteCommandAvailability(t *testing.T) {
 		ActionOpenDialog{MCPServersID},
 		ActionOpenDialog{NotificationsID},
 		ActionOpenDialog{DataMaskingID},
+		ActionChangeSandbox{},
 		ActionEditSubagentLimits{},
 		ActionExternalEditor{},
 		ActionExportSession{},
@@ -278,7 +279,6 @@ func TestRemoteCommandAvailability(t *testing.T) {
 	for _, action := range []Action{
 		ActionOpenDialog{SessionsID},
 		ActionOpenDialog{SubSessionsID},
-		ActionOpenDialog{SandboxID},
 		ActionOpenDialog{ModelsID},
 		ActionOpenDialog{VariantsID},
 		ActionOpenDialog{AgentsID},
@@ -612,37 +612,15 @@ func TestRemoteSessionRenamePaste(t *testing.T) {
 
 func TestRemotePanelSandbox(t *testing.T) {
 	t.Parallel()
-	sty := styles.CharmtonePantera()
-	d := &Sandbox{
-		rows:    []sandboxPathRow{newSandboxRow(&sty, "/work", false), newSandboxRow(&sty, "/logs", true)},
-		sockets: []sandboxSocket{{path: "/socket", allowed: true}},
-		focused: sandboxColCount,
+	d := newSandboxWithOptionalSockets(t)
+	for _, stage := range []sandboxStage{sandboxStageLoading, sandboxStageForm, sandboxStageConfirm, sandboxStageSwitching} {
+		d.stage = stage
+		p, ok := RemotePanel(d)
+		require.False(t, ok)
+		require.Empty(t, p)
+		_, ok = NewOverlay(d, NewQuit(nil)).RemotePanel()
+		require.False(t, ok, "even a covered sandbox must keep the remote paused")
 	}
-	p, ok := RemotePanel(d)
-	require.True(t, ok)
-	require.Equal(t, "/logs", p.Input)
-	require.True(t, p.Fields[1].Focused)
-	require.True(t, p.Options[p.Selected].Selected)
-	controls := []string{"path", "access", "remove", "path", "access", "remove", "add", "network", "socket", "continue"}
-	require.Len(t, p.Options, len(controls))
-	for i, opt := range p.Options {
-		require.Equal(t, controls[i], opt.Control)
-		require.Equal(t, fmt.Sprint(i), opt.ID)
-		if i < len(d.rows)*sandboxColCount {
-			require.NotNil(t, opt.FieldIndex)
-			require.Equal(t, i/sandboxColCount, *opt.FieldIndex)
-		} else {
-			require.Nil(t, opt.FieldIndex)
-		}
-	}
-	d.stage, d.selectedNo = sandboxStageConfirm, true
-	p, ok = RemotePanel(d)
-	require.True(t, ok)
-	require.Equal(t, "Cancel", p.Options[p.Selected].Label)
-	require.Contains(t, p.Text, "cannot be undone")
-	require.Contains(t, p.Fields, remote.Field{Label: "Read-only", Value: "/logs"})
-	require.Contains(t, p.Fields, remote.Field{Label: "Network", Value: "Blocked"})
-	require.Contains(t, p.Fields, remote.Field{Label: "Unix socket: /socket", Value: "Allowed"})
 }
 
 func TestRemotePanelConfirmations(t *testing.T) {

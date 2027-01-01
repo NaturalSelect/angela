@@ -1,0 +1,188 @@
+package sandbox
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Policy keeps the decision to enter a sandbox separate from its rules.
+type Policy struct {
+	Enabled bool
+	Config  Config
+}
+
+// PreparePolicy resolves exclusions before the worker enters its sandbox.
+// The caller supplies the future workspace and trusted home, not values
+// from a potentially project-controlled process environment.
+func PreparePolicy(cwd, home string, policy Policy, required ...string) (Policy, error) {
+	if !policy.Enabled || len(policy.Config.Deny) == 0 {
+		return policy, nil
+	}
+
+	cfg := &policy.Config
+	var deny []string
+	for _, raw := range cfg.Deny {
+		path, err := resolveDeny(cwd, home, raw)
+		if err != nil {
+			return Policy{}, fmt.Errorf("sandbox deny %q: %w", raw, err)
+		}
+		if coveredByDirectory(deny, path) {
+			continue
+		}
+		// A later parent subsumes its earlier children too.
+		deny = slices.DeleteFunc(deny, func(child string) bool {
+			return withinDirectory(path, child)
+		})
+		deny = append(deny, path)
+	}
+	cfg.Deny = deny
+
+	if cfg.Denies(cwd) {
+		return Policy{}, fmt.Errorf("sandbox deny conflicts with working directory %q", cwd)
+	}
+	for _, path := range required {
+		if cfg.Denies(workspacePath(cwd, path)) {
+			return Policy{}, fmt.Errorf("sandbox deny conflicts with required path %q", path)
+		}
+	}
+	// A container daemon can mount any host path, including a denied one.
+	if len(cfg.UnixSockets) > 0 {
+		return Policy{}, fmt.Errorf("sandbox deny conflicts with container socket grant %q", cfg.UnixSockets[0])
+	}
+
+	// Keep broader grants intact. The backend carves the exclusions out of
+	// them. Never modify a caller's profile when preparing a replacement.
+	var hadGrants, keptGrants bool
+	for _, grants := range []*[]string{&cfg.ReadOnly, &cfg.ReadWrite, &cfg.ReadOnlyFiles, &cfg.ReadWriteFiles} {
+		hadGrants = hadGrants || len(*grants) > 0
+		*grants = slices.DeleteFunc(slices.Clone(*grants), func(path string) bool {
+			return cfg.Denies(workspacePath(cwd, path))
+		})
+		keptGrants = keptGrants || len(*grants) > 0
+	}
+	// No grants means unrestricted access elsewhere, not an empty allowlist.
+	if hadGrants && !keptGrants {
+		return Policy{}, fmt.Errorf("sandbox deny would remove every grant and allow access to unrelated paths")
+	}
+	return policy, nil
+}
+
+func workspacePath(cwd, path string) string {
+	if path == "" || filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(cwd, path)
+}
+
+func resolveDeny(cwd, home, raw string) (string, error) {
+	name := filepath.ToSlash(raw)
+	if strings.TrimSpace(name) == "" || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return "", fmt.Errorf("expected a non-empty path without control characters")
+	}
+	if strings.ContainsAny(name, "$`*?[{\\") || strings.Count(name, "%") >= 2 {
+		return "", fmt.Errorf("expected a literal path without substitutions or globs")
+	}
+	if strings.HasPrefix(name, "//") {
+		return "", fmt.Errorf("expected a local path")
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		// Cleaning link/../file before inspecting link could change the target.
+		if part == ".." {
+			return "", fmt.Errorf("ambiguous parent traversal")
+		}
+	}
+
+	path := raw
+	if strings.HasPrefix(name, "~") {
+		if !strings.HasPrefix(name, "~/") || !filepath.IsAbs(home) {
+			return "", fmt.Errorf("expected ~/ with an absolute trusted home directory")
+		}
+		path = filepath.Join(home, name[2:])
+	} else if !filepath.IsAbs(path) {
+		if !filepath.IsAbs(cwd) || !filepath.IsLocal(path) {
+			return "", fmt.Errorf("expected a path relative to an absolute workspace")
+		}
+		path = filepath.Join(cwd, path)
+	}
+	path = filepath.Clean(path)
+	if runtime.GOOS == "windows" {
+		// Only local drive paths have an unambiguous meaning across the
+		// supervisor and worker. In particular, never accept data streams.
+		volume := filepath.VolumeName(path)
+		if len(volume) != 2 || volume[1] != ':' || strings.ContainsAny(path[2:], `:<>"|`) {
+			return "", fmt.Errorf("expected a local drive path without streams")
+		}
+		for part := range strings.SplitSeq(filepath.ToSlash(path[2:]), "/") {
+			if part != "" && (!filepath.IsLocal(part) || strings.TrimRight(part, " .") != part) {
+				return "", fmt.Errorf("ambiguous or reserved component %q", part)
+			}
+		}
+	}
+	if path == filepath.Dir(path) {
+		return "", fmt.Errorf("cannot deny a filesystem root")
+	}
+
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	if !sameDenyPath(path, resolved) {
+		return "", fmt.Errorf("unsafe symbolic link in path %q", path)
+	}
+	info, err := os.Lstat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() && (!info.Mode().IsRegular() || strings.HasSuffix(name, "/") || strings.HasSuffix(name, "/.")) {
+		return "", fmt.Errorf("expected a regular file or directory")
+	}
+	return resolved, nil
+}
+
+// Accept only platform aliases, not arbitrary links an untrusted workspace
+// can retarget after preparation. macOS puts temporary paths under /private.
+func sameDenyPath(path, resolved string) bool {
+	if path == resolved {
+		return true
+	}
+	switch runtime.GOOS {
+	case "windows":
+		return strings.EqualFold(path, resolved)
+	case "darwin":
+		return resolved == "/private"+path && coveredByDirectory(privatePrefixes, path)
+	}
+	return false
+}
+
+// Denies reports whether a path is excluded by a prepared policy, including
+// descendants and aliases through symlinks in an existing parent directory.
+func (c Config) Denies(path string) bool {
+	return deniesPath(c.Deny, path)
+}
+
+func deniesPath(deny []string, path string) bool {
+	if len(deny) == 0 || path == "" {
+		return false
+	}
+	if coveredByDirectory(deny, path) {
+		return true
+	}
+	// Runtime files and permission grants need not exist yet. Resolve the
+	// longest existing prefix before checking the remaining components.
+	for cur := filepath.Clean(path); ; cur = filepath.Dir(cur) {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			rest, err := filepath.Rel(cur, path)
+			return err == nil && coveredByDirectory(deny, filepath.Join(resolved, rest))
+		}
+		if cur == filepath.Dir(cur) || (!os.IsNotExist(err) && !os.IsPermission(err)) {
+			return false
+		}
+	}
+}

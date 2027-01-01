@@ -38,8 +38,8 @@ import (
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/question"
 	"github.com/NaturalSelect/angela/internal/remote"
-	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/ui/anim"
 	"github.com/NaturalSelect/angela/internal/ui/attachments"
@@ -442,8 +442,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	mode := com.Workspace.PermissionMode()
 	ui.permissionModeCache.set(mode)
 
-	// Seed the sandbox indicator the same way; see the sandboxActive
-	// field doc for why no refresh loop is needed afterwards.
+	// Refresh the sandbox indicator on subsequent worker snapshots.
 	ui.sandboxActive = com.Workspace.IsInSandbox()
 
 	// Seed the memoized agent ready/active state the same way so the
@@ -774,12 +773,40 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.isSessionBusy() {
 			m.isCanceling = false
 		}
-	case sandboxEnteredMsg:
-		m.sandboxActive = true
-		m.permissionModeCache.set(permission.ModeYolo)
-		m.busyFetchGen++
-		m.setEditorPrompt(permission.ModeYolo)
-		cmds = append(cmds, util.CmdHandler(util.NewInfoMsg("Entered sandbox — permissions switched to yolo mode")))
+	case shim.State:
+		if msg.Phase != shim.Unavailable || m.com.Workspace.SandboxState().Generation != msg.Generation || !m.updateSandboxIndicator(msg) {
+			break
+		}
+		m.clearPending(sandboxChangingInfo)
+		err := errors.New(msg.Failure)
+		if target, ok := m.dialog.Dialog(dialog.SandboxID).(*dialog.Sandbox); ok {
+			target.ChangeFailed(msg, err)
+		}
+		cmds = append(cmds, util.ReportError(err))
+	case sandboxLoadedMsg:
+		if m.dialog.Dialog(dialog.SandboxID) == msg.target && m.updateSandboxIndicator(msg.state) {
+			msg.target.SetState(msg.state, msg.grants)
+		}
+	case sandboxChangedMsg:
+		m.clearPending(sandboxChangingInfo)
+		if !m.updateSandboxIndicator(msg.state) {
+			break
+		}
+		if msg.err != nil {
+			if m.dialog.Dialog(dialog.SandboxID) == msg.target {
+				msg.target.ChangeFailed(msg.state, msg.err)
+			}
+			cmds = append(cmds, util.ReportError(msg.err))
+		} else {
+			if m.dialog.Dialog(dialog.SandboxID) == msg.target {
+				m.dialog.CloseDialog(dialog.SandboxID)
+			}
+			text := "Worker sandbox disabled"
+			if msg.state.Policy.Enabled {
+				text = "Sandbox policy applied"
+			}
+			cmds = append(cmds, util.CmdHandler(util.NewInfoMsg(text)))
+		}
 	case branchAbortedMsg:
 		if d, ok := m.dialog.Dialog(dialog.SubSessionsID).(*dialog.SubSessions); ok {
 			d.MarkAborted(msg.sessionID)
@@ -1442,6 +1469,9 @@ func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (cmd tea.Cmd) {
 }
 
 func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
+	if m.control.applying != nil && m.dialog.ContainsDialog(dialog.SandboxID) {
+		return nil
+	}
 	var cmds []tea.Cmd
 	_, fromCommands := m.dialog.DialogLast().(*dialog.Commands)
 	action := m.dialog.Update(msg)
@@ -1492,7 +1522,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 
 	// Open dialog message.
 	case dialog.ActionOpenDialog:
-		if msg.DialogID == dialog.RemoteID && m.control.applying != nil {
+		if m.control.applying != nil && (msg.DialogID == dialog.RemoteID || msg.DialogID == dialog.SandboxID) {
 			return nil
 		}
 		m.dialog.CloseDialog(dialog.CommandsID)
@@ -1667,10 +1697,13 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		// Left open deliberately: toggling should not close the dialog,
 		// so the user can flip several servers in one visit.
 		cmds = append(cmds, m.toggleMCPServer(msg.Name))
-	case dialog.ActionEnterSandbox:
-		m.dialog.CloseDialog(dialog.SandboxID)
-		cfg := msg.Config
-		cmds = append(cmds, m.showPending(sandboxEnteringInfo), func() tea.Msg { return m.enterSandbox(cfg) })
+	case dialog.ActionChangeSandbox:
+		// Only the live local confirmation can authorize a worker change.
+		d, ok := m.dialog.DialogLast().(*dialog.Sandbox)
+		if !ok || m.control.applying != nil {
+			return nil
+		}
+		cmds = append(cmds, m.showPending(sandboxChangingInfo), m.changeSandbox(d, msg))
 	case dialog.ActionInitializeProject:
 		if m.isAgentBusy() {
 			cmds = append(cmds, m.reportBusy("Agent is busy, please wait before summarizing session..."))
@@ -2435,24 +2468,33 @@ func (m *UI) disableDockerMCP() tea.Msg {
 	return util.NewInfoMsg("Docker MCP disabled. Other scopes may re-enable it on reload.")
 }
 
-// sandboxEnteredMsg reports that EnterSandbox succeeded and permissions
-// were switched to yolo mode. A dedicated message (rather than reusing
-// util.InfoMsg) is needed because, unlike a plain toast, this must also
-// write through the sandbox/permission-mode caches on the main Update
-// loop.
-type sandboxEnteredMsg struct{}
+type sandboxChangedMsg struct {
+	target *dialog.Sandbox
+	state  shim.State
+	err    error
+}
 
-// enterSandbox applies cfg's kernel-level restrictions to the workspace
-// process, then switches permissions to yolo: the sandbox already
-// enforces the boundaries yolo mode would otherwise skip past, so
-// approval prompts stop adding friction without adding safety.
-func (m *UI) enterSandbox(cfg sandbox.Config) tea.Msg {
-	ctx := context.Background()
-	if err := m.com.Workspace.EnterSandbox(ctx, cfg); err != nil {
-		return util.ReportError(err)()
+func (m *UI) changeSandbox(target *dialog.Sandbox, change dialog.ActionChangeSandbox) tea.Cmd {
+	ws := m.com.Workspace
+	return func() tea.Msg {
+		state, err := ws.ChangeSandbox(context.Background(), change.ExpectedGeneration, change.Policy)
+		return sandboxChangedMsg{target: target, state: state, err: err}
 	}
-	m.com.Workspace.PermissionSetMode(permission.ModeYolo)
-	return sandboxEnteredMsg{}
+}
+
+func (m *UI) updateSandboxIndicator(state shim.State) bool {
+	// NOTE: A delayed success must not revive an already lost worker.
+	if state.Generation < m.sandboxGeneration || state.Generation == m.sandboxGeneration && m.sandboxUnavailable && state.Phase == shim.Ready {
+		return false
+	}
+	m.sandboxGeneration = state.Generation
+	m.sandboxUnavailable = state.Phase == shim.Unavailable
+	active := state.Status.Active && state.Phase == shim.Ready
+	if m.sandboxActive != active {
+		m.sandboxActive = active
+		m.setEditorPrompt(m.permissionModeCached())
+	}
+	return true
 }
 
 // renderLogo renders the Angela letterform wall at the given width.

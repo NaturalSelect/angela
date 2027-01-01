@@ -41,6 +41,20 @@ func (m *MockFileTracker) EXPECT() *MockFileTrackerMockRecorder {
 	return m.recorder
 }
 
+// InvalidateSessionReads mocks base method.
+func (m *MockFileTracker) InvalidateSessionReads(ctx context.Context, sessionID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InvalidateSessionReads", ctx, sessionID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// InvalidateSessionReads indicates an expected call of InvalidateSessionReads.
+func (mr *MockFileTrackerMockRecorder) InvalidateSessionReads(ctx, sessionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InvalidateSessionReads", reflect.TypeOf((*MockFileTracker)(nil).InvalidateSessionReads), ctx, sessionID)
+}
+
 // LastReadTime mocks base method.
 func (m *MockFileTracker) LastReadTime(ctx context.Context, sessionID, path string) time.Time {
 	m.ctrl.T.Helper()

@@ -22,6 +22,8 @@ import (
 	"github.com/NaturalSelect/angela/internal/lock"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/shim"
 )
 
 // configLockDeadline bounds how long lockPath waits for the
@@ -126,6 +128,7 @@ type RuntimeOverrides struct {
 // providers), and persistence to both global and workspace config files.
 // NOTE: Snapshot writers take writeMu before mu and sorted file locks.
 type ConfigStore struct {
+	execution          *shim.Supervisor
 	config             *Config
 	workingDir         string
 	debug              bool // Debug flag passed to Load, reapplied on reload.
@@ -361,6 +364,14 @@ func (s *ConfigStore) LoadedPaths() []string {
 func (s *ConfigStore) lockPath(ctx context.Context, paths ...string) (func(), error) {
 	ordered := slices.Clone(paths)
 	for i, path := range ordered {
+		if s.execution != nil {
+			if err := sandbox.CheckStatePath(path); err != nil {
+				return nil, err
+			}
+			if err := sandbox.CheckStatePath(path + ".lock"); err != nil {
+				return nil, err
+			}
+		}
 		ordered[i] = filepath.Clean(path)
 	}
 	slices.Sort(ordered)
@@ -729,7 +740,7 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 	if cur := s.Config(); cur != nil && cur.Options != nil {
 		dataDir = cur.Options.DataDirectory
 	}
-	loaded, err := loadConfigLayers(ctx, s.workingDir, dataDir, s.globalDataPath, s.debug, s.baseEnv, edits)
+	loaded, err := loadConfigLayers(ctx, s.workingDir, dataDir, s.globalDataPath, s.debug, s.baseEnv, edits, s.execution)
 	if err != nil {
 		return fmt.Errorf("failed to reload config: %w", err)
 	}
@@ -772,7 +783,7 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 		}
 	}
 	candidate, updates := cfg.stageEnv(s.baseEnv, s.appliedEnv, loaded.globalEnv)
-	if err := cfg.configureProviders(ctx, s, candidate, NewShellVariableResolver(candidate), providers, withDataTrust(dataTrust), withProviderKeyChange(key)); err != nil {
+	if err := cfg.configureProviders(ctx, s, candidate, NewShellVariableResolver(candidate, WithExpander(cfg.expander)), providers, withDataTrust(dataTrust), withProviderKeyChange(key)); err != nil {
 		return fmt.Errorf("failed to configure providers during reload: %w", err)
 	}
 
@@ -809,7 +820,7 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 		if err != nil {
 			return err
 		}
-		if err := s.checkProviderSources(loaded); err != nil {
+		if err := s.checkProviderSources(ctx, loaded); err != nil {
 			unlock()
 			return err
 		}
@@ -825,7 +836,7 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 	s.setConfig(cfg)
 	s.loadedPaths = loaded.loadedPaths
 	liveEnv := env.New()
-	s.resolver = NewShellVariableResolver(liveEnv)
+	s.resolver = NewShellVariableResolver(liveEnv, WithExpander(cfg.expander))
 	s.envOnlyResolver = NewEnvOnlyVariableResolver(liveEnv)
 	s.dataTrust = dataTrust
 	s.knownProviders = providers

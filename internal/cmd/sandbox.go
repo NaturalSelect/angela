@@ -16,7 +16,7 @@ import (
 
 // sandboxFlagNames lists the --sandbox-* refinement flags, i.e. every
 // sandbox flag except the --sandbox switch itself.
-var sandboxFlagNames = []string{"sandbox-rw", "sandbox-ro", "sandbox-no-network"}
+var sandboxFlagNames = []string{"sandbox-rw", "sandbox-ro", "sandbox-deny", "sandbox-no-network"}
 
 // addSandboxFlags registers the --sandbox flag and its refinements on
 // cmd.
@@ -24,6 +24,7 @@ func addSandboxFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("sandbox", false, "Restrict Angela and its children with Landlock on Linux, Seatbelt on macOS or startup-only PSEC on supported Windows x64 hosts. ACP requires mid-process entry. Use --sandbox=false to override the configured default")
 	cmd.Flags().StringSlice("sandbox-rw", nil, "Additional read-write directory for --sandbox, on top of the default set (repeatable)")
 	cmd.Flags().StringSlice("sandbox-ro", nil, "Additional read-only directory for --sandbox, on top of the default set (repeatable)")
+	cmd.Flags().StringArray("sandbox-deny", nil, "Deny access to an existing literal file or directory under --sandbox (repeatable)")
 	cmd.Flags().Bool("sandbox-no-network", false, "Block network access for shell commands, not provider requests (Linux only; use --no-docker-sandbox in containers). Rejected on macOS and Windows")
 	cmd.Flags().Bool("no-docker-sandbox", false, "Do not treat an existing Docker/OCI container as sufficient sandboxing; apply Landlock restriction as well, both under --sandbox and for the /sandbox command")
 	cmd.Flags().Bool("sandbox-allow-docker-socket", false, "Grant detected Docker/Podman daemon sockets on Unix. This lets containers mount any host path. Rejected by the Windows sandbox")
@@ -62,10 +63,24 @@ func sandboxConfigFromFlags(cmd *cobra.Command, workingDir, dataDir string, enab
 func applySandboxFlags(cfg sandbox.Config, cmd *cobra.Command, workingDir string, permissions *config.Permissions) sandbox.Config {
 	rw, _ := cmd.Flags().GetStringSlice("sandbox-rw")
 	ro, _ := cmd.Flags().GetStringSlice("sandbox-ro")
+	deny, _ := cmd.Flags().GetStringArray("sandbox-deny")
 	noNetwork, _ := cmd.Flags().GetBool("sandbox-no-network")
 
 	cfg.ReadWrite = sandbox.DedupePaths(append(cfg.ReadWrite, rw...))
 	cfg.ReadOnly = sandbox.DedupePaths(append(cfg.ReadOnly, ro...))
+	// GetStringArray reports a single --sandbox-deny= as an empty slice.
+	// Keep it for validation instead of silently dropping the exclusion.
+	if len(deny) == 0 && cmd.Flags().Changed("sandbox-deny") {
+		deny = []string{""}
+	}
+	cfg.Deny = slices.Concat(cfg.Deny, deny)
+	if noNetwork {
+		cfg.AllowNetwork = false
+	}
+	return withPermissionGrants(cfg, workingDir, permissions)
+}
+
+func withPermissionGrants(cfg sandbox.Config, workingDir string, permissions *config.Permissions) sandbox.Config {
 	if permissions != nil {
 		ruleReadOnlyDirs, ruleReadWriteDirs, ruleReadOnlyFiles, ruleReadWriteFiles := permission.FilesystemAllowPaths(permissions.Rules, workingDir)
 		cfg.ReadOnly = sandbox.DedupePaths(append(cfg.ReadOnly, ruleReadOnlyDirs...))
@@ -73,17 +88,11 @@ func applySandboxFlags(cfg sandbox.Config, cmd *cobra.Command, workingDir string
 		cfg.ReadOnlyFiles = sandbox.DedupePaths(append(cfg.ReadOnlyFiles, ruleReadOnlyFiles...))
 		cfg.ReadWriteFiles = sandbox.DedupePaths(append(cfg.ReadWriteFiles, ruleReadWriteFiles...))
 	}
-	if noNetwork {
-		cfg.AllowNetwork = false
-	}
 	return cfg
 }
 
-// warnMissingSandboxPaths logs a warning for every path in cfg that
-// doesn't exist. Both backends resolve cfg through ruleSet.existing()
-// (see internal/sandbox/profile.go), which silently drops rules for
-// missing paths, so entering the sandbox would otherwise succeed
-// without actually restricting (or granting access to) them.
+// Warn about grants that ruleSet.existing drops for missing paths.
+// Missing exclusions instead fail validation in sandbox.PreparePolicy.
 func warnMissingSandboxPaths(cfg sandbox.Config) {
 	for _, p := range slices.Concat(cfg.ReadWrite, cfg.ReadOnly, cfg.ReadWriteFiles, cfg.ReadOnlyFiles, cfg.UnixSockets) {
 		if _, err := os.Stat(p); err != nil {

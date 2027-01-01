@@ -26,6 +26,15 @@ func (q *Queries) GetFileRead(ctx context.Context, arg GetFileReadParams) (ReadF
 	return i, err
 }
 
+const invalidateSessionReads = `-- name: InvalidateSessionReads :exec
+DELETE FROM read_files WHERE session_id = ?
+`
+
+func (q *Queries) InvalidateSessionReads(ctx context.Context, sessionID string) error {
+	_, err := q.exec(ctx, q.invalidateSessionReadsStmt, invalidateSessionReads, sessionID)
+	return err
+}
+
 const listSessionReadFiles = `-- name: ListSessionReadFiles :many
 SELECT session_id, path, read_at FROM read_files
 WHERE session_id = ?

@@ -22,6 +22,10 @@ func configureStartup() {
 	for _, command := range []*cobra.Command{rootCmd, runCmd, agentCreateCmd} {
 		run := command.RunE
 		command.RunE = func(cmd *cobra.Command, args []string) error {
+			if cmd == rootCmd {
+				startDebugServer()
+				return run(cmd, args)
+			}
 			if err := routeWindowsSandbox(cmd); err != nil {
 				return fmt.Errorf("failed to start Windows sandbox: %w", err)
 			}

@@ -19,8 +19,8 @@ func FilesystemPolicy(readWrite, readOnly, deny []string) []byte {
 }
 
 // NOTE: The shared environment must allow provider access.
-func NetworkedPolicy(readWrite, readOnly []string) []byte {
-	return encodePolicy(readWrite, readOnly, nil, true)
+func NetworkedPolicy(readWrite, readOnly, deny []string) []byte {
+	return encodePolicy(readWrite, readOnly, deny, true)
 }
 
 func encodePolicy(readWrite, readOnly, deny []string, network bool) []byte {

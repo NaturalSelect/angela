@@ -19,6 +19,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/discover"
 	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/oauth"
+	"github.com/NaturalSelect/angela/internal/sandbox"
 )
 
 // NOTE: This file is not a config layer. Names are literal map keys.
@@ -36,7 +37,13 @@ func (s *ConfigStore) oauthStorePath() (string, error) {
 	if s.globalDataPath == "" {
 		return "", errors.New("no global config path for OAuth credentials")
 	}
-	return filepath.Join(filepath.Dir(s.globalDataPath), ".oauth.json"), nil
+	path := filepath.Join(filepath.Dir(s.globalDataPath), ".oauth.json")
+	if s.execution != nil {
+		if err := sandbox.CheckStatePath(path); err != nil {
+			return "", err
+		}
+	}
+	return path, nil
 }
 
 func readOAuthStore(path string) (*oauthStoreFile, error) {

@@ -79,9 +79,10 @@ type deferredProviderEnv struct {
 	base     envSnapshot
 	pending  envSnapshot
 	expanded func() envSnapshot
+	opts     []ShellResolverOption
 }
 
-func deferProviderEnv(base envSnapshot, keys []string, global map[string]string) *deferredProviderEnv {
+func deferProviderEnv(base envSnapshot, keys []string, global map[string]string, opts ...ShellResolverOption) *deferredProviderEnv {
 	pending := make(envSnapshot, len(keys))
 	for _, k := range keys {
 		pending[envKey(k)] = k
@@ -89,9 +90,10 @@ func deferProviderEnv(base envSnapshot, keys []string, global map[string]string)
 	return &deferredProviderEnv{
 		base:    base,
 		pending: pending,
+		opts:    opts,
 		expanded: sync.OnceValue(func() envSnapshot {
 			full := maps.Clone(base)
-			resolver := NewShellVariableResolver(full)
+			resolver := NewShellVariableResolver(full, opts...)
 			for _, k := range keys {
 				if value, ok := resolveEnvVar(resolver, k, global[k]); ok {
 					full[envKey(k)] = value
@@ -121,9 +123,9 @@ func (e *deferredProviderEnv) needsPending(template string) bool {
 
 func (e *deferredProviderEnv) ResolveValue(template string) (string, error) {
 	if e.needsPending(template) {
-		return NewShellVariableResolver(e.expanded()).ResolveValue(template)
+		return NewShellVariableResolver(e.expanded(), e.opts...).ResolveValue(template)
 	}
-	return NewShellVariableResolver(e.base).ResolveValue(template)
+	return NewShellVariableResolver(e.base, e.opts...).ResolveValue(template)
 }
 
 func (c *Config) globalEndpointResolver() VariableResolver {
@@ -133,7 +135,7 @@ func (c *Config) globalEndpointResolver() VariableResolver {
 	if c.providerEnv == nil {
 		return NewShellVariableResolver(envSnapshot{})
 	}
-	return NewShellVariableResolver(c.providerEnv)
+	return NewShellVariableResolver(c.providerEnv, WithExpander(c.expander))
 }
 
 func (c *Config) bindProviderEndpoint(p *ProviderConfig, trust *dataFieldTrust, shell, envOnly VariableResolver) error {

@@ -56,6 +56,25 @@ func ReadSandboxStartup() (SandboxStartup, error) {
 	return startup, nil
 }
 
+// NOTE: A rejected startup must not evaluate project files or substitutions.
+func StartupWarnings() []string {
+	var loaded configLayers
+	stack := newConfigStack(GlobalConfig(), "")
+	for _, path := range stack.paths() {
+		if path == "" {
+			continue
+		}
+		if data, err := readConfigSource(path); err == nil && data != nil {
+			_, _ = loaded.prepareLayer(path, data)
+		}
+	}
+	store := ConfigStore{globalDataPath: GlobalConfig()}
+	if err := store.CheckOAuthProtection(); err != nil {
+		loaded.warnings = append(loaded.warnings, err.Error())
+	}
+	return loaded.warnings
+}
+
 func discoverConfigStack(cwd, primary string) ConfigStack {
 	stack := newConfigStack(primary, "")
 	// NOTE: Reversing also puts the private file last in each directory.

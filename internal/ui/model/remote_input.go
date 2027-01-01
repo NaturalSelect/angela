@@ -88,8 +88,6 @@ func panelConfirmation(panel remote.Panel, k tea.KeyPressMsg) bool {
 		return space
 	case dialog.StackVariantsID, dialog.AgentModelStackVariantsID:
 		return space || stroke == "shift+up" || stroke == "shift+down"
-	case dialog.SandboxID:
-		return space && len(panel.Options) == 2
 	case dialog.QuitID:
 		return space || yesNo || stroke == "ctrl+c"
 	case dialog.SessionsID:

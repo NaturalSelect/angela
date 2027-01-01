@@ -114,10 +114,14 @@ func RemainingRecordingBytes(limit int64, attachments []Attachment) (int64, erro
 }
 
 func ReadAttachments(ctx context.Context, paths []string, recordingLimit int64) ([]Attachment, error) {
+	return ReadAttachmentsWith(ctx, paths, recordingLimit, ReadAttachment)
+}
+
+func ReadAttachmentsWith(ctx context.Context, paths []string, recordingLimit int64, read func(context.Context, string, int64) (Attachment, error)) ([]Attachment, error) {
 	var files []Attachment
 	remaining := recordingLimit
 	for _, path := range paths {
-		file, err := ReadAttachment(ctx, path, remaining)
+		file, err := read(ctx, path, remaining)
 		if err != nil {
 			return nil, err
 		}

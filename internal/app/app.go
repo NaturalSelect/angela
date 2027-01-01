@@ -45,6 +45,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/shell"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/undo"
 	"github.com/NaturalSelect/angela/internal/update"
@@ -59,16 +60,22 @@ type UpdateAvailableMsg struct {
 }
 
 type App struct {
-	Sessions    session.Service
-	Messages    message.Service
-	History     history.Service
-	Permissions permission.Service
-	Questions   question.Service
-	FileTracker filetracker.Service
-	Images      images.Service
-	maskings    datamasking.Store
-	Undo        undo.Service
-	Sandbox     sandbox.Sandbox
+	Sessions           session.Service
+	Messages           message.Service
+	History            history.Service
+	Permissions        permission.Service
+	Questions          question.Service
+	FileTracker        filetracker.Service
+	Images             images.Service
+	maskings           datamasking.Store
+	Undo               undo.Service
+	Sandbox            sandbox.Sandbox
+	Worker             *shim.Supervisor
+	execution          *agent.ExecutionClient
+	startupPermissions *config.Permissions
+	startupReadRoots   []string
+	progress           sync.Map
+	diagnostics        sync.Map
 
 	// MCP events can refresh models while the coordinator is being installed.
 	coordinatorMu    sync.Mutex
@@ -192,7 +199,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	readRoots := append(slices.Clone(cfg.Options.SkillsPaths), agent.ToolOutputRoot(cfg.Options.DataDirectory))
 	permissions := permission.NewPermissionService(store.WorkingDir(), permissionMode, policy, readRoots...)
 	permissions.SetYoloSkipMerge(store.Overrides().YoloMerge)
-	if !store.Overrides().NoVSCodeDiff {
+	if store.Execution() == nil && !store.Overrides().NoVSCodeDiff {
 		permissions.SetEditorReviewer(editorapproval.VSCodeMCP{
 			WorkingDir: store.WorkingDir(),
 			Getenv:     clientEnvGetenv(store),
@@ -208,7 +215,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		FileTracker: fileTracker,
 		Images:      imageService,
 		maskings:    datamasking.NewStore(conn),
-		LSPManager:  lsp.NewManager(store, fileLocks),
+		Worker:      store.Execution(),
 		MCPClients:  mcp.NewClientSet(),
 		Skills:      skillsMgr,
 		Sandbox:     sandbox.New(store.Overrides().NoDockerSandbox),
@@ -225,9 +232,21 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		runCompletions:     pubsub.NewBroker[notify.RunComplete](),
 	}
 
-	app.Undo = undo.NewService(messages, files, sessions, fileTracker, coordinatorBusyChecker{app: app}, store.WorkingDir(), fileLocks)
+	if app.Worker != nil {
+		app.startupPermissions = cfg.Permissions
+		app.startupReadRoots = readRoots
+		app.MCPClients.UseWorker(app.Worker)
+		app.execution = agent.NewExecutionClient(app.Worker, permissions, files, fileTracker)
+		app.Worker.OnLoss(app.workerLost)
+		if err := app.Worker.Bind(ctx, app.workerEvent, app.bindWorker); err != nil {
+			return nil, err
+		}
+	} else {
+		app.LSPManager = lsp.NewManager(store, fileLocks)
+	}
+	app.Undo = undo.NewService(messages, files, sessions, fileTracker, coordinatorBusyChecker{app: app}, store.WorkingDir(), fileLocks, app.Worker)
 
-	if store.Overrides().VSCodeContext && cfg.Options.VSCodeContextEnabled() {
+	if app.Worker == nil && store.Overrides().VSCodeContext && cfg.Options.VSCodeContextEnabled() {
 		app.editorContext = editorcontext.New(clientEnvGetenv(store), store.WorkingDir())
 	}
 
@@ -253,7 +272,11 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	// blocks for the in-flight init instead of racing the goroutine and
 	// returning before any MCP tools register.
 	app.MCPClients.ArmInit()
-	go app.MCPClients.Initialize(ctx, store)
+	if app.Worker != nil {
+		app.startWorkerServices(ctx)
+	} else {
+		go app.MCPClients.Initialize(ctx, store)
+	}
 
 	// Start herdr integration when running inside a herdr pane.
 	app.herdrClient = herdr.Init()
@@ -284,6 +307,10 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	app.serviceEventsWG.Go(func() { app.checkForUpdates(app.eventsCtx) })
 	if !configured {
 		slog.Warn("No agent configuration found")
+		return app, nil
+	}
+
+	if app.Worker != nil {
 		return app, nil
 	}
 
@@ -919,6 +946,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool, runTransla
 	}
 	coord, err := agent.NewCoordinator(ctx, agent.CoordinatorOptions{
 		Config:         app.config,
+		Execution:      app.execution,
 		Sessions:       app.Sessions,
 		Messages:       app.Messages,
 		Permissions:    app.Permissions,
@@ -937,7 +965,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool, runTransla
 		Reload:         app.reloadForTool,
 		Interactive:    interactive,
 		RunTranslation: runTranslation,
-		InSandbox:      func() bool { return app.Sandbox.IsInSandbox() },
+		InSandbox:      app.IsInSandbox,
 
 		NoBranchAgents: app.config.Overrides().NoBranchAgents,
 	})
@@ -1001,6 +1029,12 @@ func (app *App) Shutdown() {
 		app.AgentCoordinator.CancelAll()
 	}
 
+	if app.Worker != nil {
+		if err := app.Worker.Close(); err != nil {
+			slog.Error("Failed to stop execution worker", "error", err)
+		}
+	}
+
 	// Shared shutdown context for all timeout-bounded cleanup.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -1033,7 +1067,9 @@ func (app *App) Shutdown() {
 
 	// Shutdown all LSP clients.
 	wg.Go(func() {
-		app.LSPManager.KillAll(shutdownCtx)
+		if app.LSPManager != nil {
+			app.LSPManager.KillAll(shutdownCtx)
+		}
 	})
 
 	// Call all cleanup functions.

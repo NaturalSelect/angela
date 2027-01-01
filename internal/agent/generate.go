@@ -112,11 +112,28 @@ func (c *coordinator) writeGeneratedAgent(generated GeneratedAgent) (config.Agen
 		return config.Agent{}, "", fmt.Errorf("agent %q already exists", generated.Identifier)
 	}
 
-	agentDir := config.GeneratedAgentDir(c.cfg.WorkingDir())
+	if worker := c.cfg.Execution(); worker != nil {
+		var result generatedResult
+		err := worker.Request(context.Background(), "agent.generate", generated, &result)
+		return result.Agent, result.Path, err
+	}
+	return saveGeneratedAgent(c.cfg.WorkingDir(), generated)
+}
+
+type generatedResult struct {
+	Agent config.Agent
+	Path  string
+}
+
+func saveGeneratedAgent(dir string, generated GeneratedAgent) (config.Agent, string, error) {
+	if err := config.ValidateAgentID(generated.Identifier); err != nil {
+		return config.Agent{}, "", err
+	}
+	agentDir := config.GeneratedAgentDir(dir)
 	if err := os.MkdirAll(agentDir, 0o755); err != nil {
 		return config.Agent{}, "", fmt.Errorf("create agent directory: %w", err)
 	}
-	if err := requireInsideWorkspace(agentDir, c.cfg.WorkingDir()); err != nil {
+	if err := requireInsideWorkspace(agentDir, dir); err != nil {
 		return config.Agent{}, "", err
 	}
 
@@ -141,7 +158,7 @@ func (c *coordinator) writeGeneratedAgent(generated GeneratedAgent) (config.Agen
 	// A prompt that only fails when it is executed would leave a
 	// permanently broken agent on disk, so run it through the same
 	// loader a dispatch would.
-	if _, err := agentPrompt(parsed, prompt.WithWorkingDir(c.cfg.WorkingDir())); err != nil {
+	if _, err := agentPrompt(parsed, prompt.WithWorkingDir(dir)); err != nil {
 		return config.Agent{}, "", fmt.Errorf("generated system prompt is not a valid template: %w", err)
 	}
 

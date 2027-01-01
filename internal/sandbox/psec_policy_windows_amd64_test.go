@@ -50,7 +50,7 @@ func TestPSECNormalizeGrants(t *testing.T) {
 	t.Setenv("PATH", strings.Join([]string{nested, tool, strings.ToUpper(tool), os.TempDir(), os.Getenv("USERPROFILE"), `C:\`, os.Getenv("SystemRoot"), "."}, ";"))
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	cfg := Config{ReadWrite: []string{cwd, "."}, ReadOnly: []string{strings.ToUpper(cwd), nested}, ReadOnlyFiles: []string{file, attachment}, AllowNetwork: true}
-	grants, err := normalizePSECGrants(cwd, cfg, exe)
+	grants, err := normalizePSECGrants(cwd, cfg, exe, psecToolDirectories(os.TempDir()))
 	require.NoError(t, err)
 	require.Equal(t, []string{cwd}, grants.ReadWrite)
 	require.Equal(t, []string{tool}, grants.ReadOnly)
@@ -63,12 +63,48 @@ func TestPSECNormalizeGrants(t *testing.T) {
 		{ReadOnlyFiles: []string{"missing"}},
 		{ReadWrite: []string{"missing"}},
 	} {
-		_, err := normalizePSECGrants(cwd, invalid, exe)
+		_, err := normalizePSECGrants(cwd, invalid, exe, nil)
 		require.Error(t, err)
 	}
 	for _, invalid := range []Config{{}, {AllowNetwork: true, UnixSockets: []string{"docker"}}} {
-		_, _, err := preparePSECPolicy(cwd, invalid)
+		_, _, err := preparePSECPolicy(cwd, invalid, nil)
 		require.ErrorIs(t, err, ErrNotSupported)
+	}
+}
+
+func TestPSECNormalizeDeny(t *testing.T) {
+	cwd := t.TempDir()
+	exe := filepath.Join(t.TempDir(), "angela.exe")
+	private := filepath.Join(cwd, "private")
+	sibling := private + "-tools"
+	local := t.TempDir()
+	programs := filepath.Join(local, "Programs")
+	tool := filepath.Join(programs, "blocked", "bin")
+	for _, dir := range []string{private, sibling, tool} {
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+	}
+	file := filepath.Join(cwd, "denied.txt")
+	secret := filepath.Join(private, "secret")
+	for _, name := range []string{exe, file, secret} {
+		require.NoError(t, os.WriteFile(name, nil, 0o600))
+	}
+	t.Setenv("PATH", tool+";"+sibling)
+	t.Setenv("LOCALAPPDATA", local)
+	cfg := Config{
+		ReadWrite: []string{private}, ReadWriteFiles: []string{secret},
+		ReadOnly: []string{tool}, ReadOnlyFiles: []string{file},
+		Deny: []string{"PRIVATE", private, file, programs}, AllowNetwork: true,
+	}
+	grants, err := normalizePSECGrants(cwd, cfg, exe, psecToolDirectories(os.TempDir()))
+	require.NoError(t, err)
+	require.Equal(t, []string{private, file, programs}, grants.Deny)
+	require.Empty(t, grants.ReadWrite)
+	require.Empty(t, grants.ReadWriteFiles)
+	require.Equal(t, []string{sibling}, grants.ReadOnly)
+	require.Equal(t, []string{exe}, grants.ReadOnlyFiles)
+	for _, denied := range []string{exe, filepath.Dir(exe), cwd, filepath.Dir(cwd), "missing", ""} {
+		_, err := normalizePSECGrants(cwd, Config{Deny: []string{denied}}, exe, nil)
+		require.Error(t, err, "deny %q", denied)
 	}
 }
 
@@ -81,7 +117,7 @@ func TestPSECRejectsHardlinks(t *testing.T) {
 	alias := filepath.Join(cwd, "sub", "alias")
 	require.NoError(t, os.Link(file, alias))
 	for _, cfg := range []Config{{ReadWrite: []string{cwd}}, {ReadWriteFiles: []string{alias}}} {
-		_, err := normalizePSECGrants(cwd, cfg, file)
+		_, err := normalizePSECGrants(cwd, cfg, file, nil)
 		require.ErrorContains(t, err, "hard links")
 	}
 }
@@ -105,26 +141,55 @@ func TestPSECRejectsReparseTarget(t *testing.T) {
 	_, err = EnsurePSECDirectory(cwd, `link\cache`)
 	require.Error(t, err)
 	require.NoDirExists(t, filepath.Join(outside, "cache"))
-	_, err = normalizePSECGrants(cwd, Config{ReadWrite: []string{cwd}}, link)
+	file := filepath.Join(outside, "target")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	for _, path := range []string{link, filepath.Join(link, "target")} {
+		_, err := normalizePSECGrants(cwd, Config{Deny: []string{path}}, file, nil)
+		require.ErrorContains(t, err, "invalid PSEC deny")
+	}
+	_, err = normalizePSECGrants(cwd, Config{ReadWrite: []string{cwd}}, link, nil)
 	require.ErrorContains(t, err, "reparse")
 }
 
 func TestPSECPolicyExactWrite(t *testing.T) {
-	if flag.Arg(0) == "psec-policy-write" {
+	if flag.Arg(0) == "psec-policy-write" || flag.Arg(0) == "psec-policy-descendant" {
 		_, received, err := AcceptPSECStartup()
 		require.NoError(t, err)
-		require.True(t, received)
+		require.Equal(t, flag.Arg(0) == "psec-policy-write", received)
 		f, err := os.OpenFile(filepath.Join(flag.Arg(1), "write.txt"), os.O_WRONLY, 0)
 		require.NoError(t, err)
 		require.NoError(t, f.Close())
 		_, err = os.OpenFile(filepath.Join(flag.Arg(1), "sibling.txt"), os.O_WRONLY, 0)
 		require.ErrorIs(t, err, windows.ERROR_ACCESS_DENIED)
+		// The workspace grant still permits ordinary reads and writes, but
+		// neither an exact file nor a descendant of a denied root is usable.
+		require.NoError(t, os.WriteFile("visible", []byte("ok"), 0o600))
+		data, err := os.ReadFile("visible")
+		require.NoError(t, err)
+		require.Equal(t, "ok", string(data))
+		_, err = os.ReadDir("private")
+		require.ErrorIs(t, err, windows.ERROR_ACCESS_DENIED)
+		for _, path := range []string{"denied.txt", filepath.Join("private", "nested", "secret")} {
+			_, err := os.ReadFile(path)
+			require.ErrorIs(t, err, windows.ERROR_ACCESS_DENIED, "read %s", path)
+			err = os.WriteFile(path, nil, 0o600)
+			require.ErrorIs(t, err, windows.ERROR_ACCESS_DENIED, "write %s", path)
+		}
+		err = os.WriteFile(filepath.Join("private", "new"), nil, 0o600)
+		require.ErrorIs(t, err, windows.ERROR_ACCESS_DENIED)
+		if !received {
+			return
+		}
+		child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPSECPolicyExactWrite$", "--", "psec-policy-descendant", flag.Arg(1))
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		require.NoError(t, child.Run())
 		conn, err := net.DialTimeout("tcp", flag.Arg(2), 5*time.Second)
 		require.NoError(t, err)
 		require.NoError(t, conn.Close())
 		return
 	}
-	api, err := loadPSEC()
+	cfg := Config{Deny: []string{"private", "denied.txt"}, AllowNetwork: true}
+	api, err := psecForLaunch(cfg)
 	if errors.Is(err, ErrNotSupported) && os.Getenv("ANGELA_TEST_PSEC") != "1" {
 		t.Skip(err)
 	}
@@ -141,16 +206,24 @@ func TestPSECPolicyExactWrite(t *testing.T) {
 	require.NoError(t, err)
 	defer listener.Close()
 	cwd := t.TempDir()
-	grants, wire, err := preparePSECPolicy(cwd, Config{
-		ReadWrite: []string{cwd}, ReadWriteFiles: []string{path},
-		ReadOnly: []string{root}, AllowNetwork: true,
-	})
+	nested := filepath.Join(cwd, "private", "nested")
+	require.NoError(t, os.MkdirAll(nested, 0o700))
+	secret := filepath.Join(nested, "secret")
+	for _, file := range []string{secret, filepath.Join(cwd, "denied.txt")} {
+		require.NoError(t, os.WriteFile(file, []byte("host"), 0o600))
+	}
+	cfg.ReadWrite = []string{cwd, nested}
+	cfg.ReadWriteFiles = []string{path, secret}
+	cfg.ReadOnly = []string{root}
+	grants, wire, err := preparePSECPolicy(cwd, cfg, psecToolDirectories(os.TempDir()))
 	require.NoError(t, err)
 	launch := psecLaunch{
-		args:    []string{exe, "-test.run=^TestPSECPolicyExactWrite$", "-test.v", "--", "psec-policy-write", root, listener.Addr().String()},
-		startup: PSECStartup{OriginalDir: root, WorkingDir: cwd},
-		streams: [3]*os.File{os.Stdin, os.Stdout, os.Stderr},
-		grants:  grants,
+		environ:  os.Environ(),
+		hostTemp: os.TempDir(),
+		args:     []string{exe, "-test.run=^TestPSECPolicyExactWrite$", "-test.v", "--", "psec-policy-write", root, listener.Addr().String()},
+		startup:  PSECStartup{OriginalDir: root, WorkingDir: cwd},
+		streams:  [3]*os.File{os.Stdin, os.Stdout, os.Stderr},
+		grants:   grants,
 	}
 	code, err := launch.run(t.Context(), api, wire)
 	require.NoError(t, err)

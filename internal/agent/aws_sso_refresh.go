@@ -85,8 +85,18 @@ func (c *coordinator) refreshAWSCredentials(ctx context.Context, providerCfg con
 // verification URL to the UI as soon as it appears in the output and
 // returning any failure with captured stderr for context.
 func (c *coordinator) runAWSAuthRefresh(ctx context.Context, providerCfg config.ProviderConfig) error {
-	cmd := exec.CommandContext(ctx, "sh", "-c", providerCfg.AWSAuthRefresh)
-	cmd.Dir = c.cfg.WorkingDir()
+	publish := func(url string) {
+		c.notify.Publish(pubsub.CreatedEvent, notify.Notification{Type: notify.TypeAWSSSOAuth, ProviderID: providerCfg.ID, AWSSOCommand: providerCfg.AWSAuthRefresh, AWSSOURL: url})
+	}
+	if worker := c.cfg.Execution(); worker != nil {
+		return runWorkerAuth(ctx, worker, providerCfg.AWSAuthRefresh, publish)
+	}
+	return runAuthCommand(ctx, c.cfg.WorkingDir(), providerCfg.AWSAuthRefresh, publish)
+}
+
+func runAuthCommand(ctx context.Context, dir, command string, publish func(string)) error {
+	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd.Dir = dir
 	executil.CancelProcessGroup(cmd)
 
 	stdout, err := cmd.StdoutPipe()
@@ -124,14 +134,7 @@ func (c *coordinator) runAWSAuthRefresh(ctx context.Context, providerCfg config.
 		}
 		if url := extractAWSSSOURL(line); url != "" {
 			urlSent = true
-			// Second phase of the two-part publish: the dialog is already
-			// open from refreshAWSCredentials; this fills in the URL on it.
-			c.notify.Publish(pubsub.CreatedEvent, notify.Notification{
-				Type:         notify.TypeAWSSSOAuth,
-				ProviderID:   providerCfg.ID,
-				AWSSOCommand: providerCfg.AWSAuthRefresh,
-				AWSSOURL:     url,
-			})
+			publish(url)
 		}
 	}
 

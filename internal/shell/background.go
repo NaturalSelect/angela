@@ -3,6 +3,7 @@ package shell
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"slices"
 	"sync"
@@ -62,7 +63,8 @@ type BackgroundShell struct {
 
 // BackgroundShellManager manages background shell instances.
 type BackgroundShellManager struct {
-	shells *csync.Map[string, *BackgroundShell]
+	shells   *csync.Map[string, *BackgroundShell]
+	workerID string
 }
 
 var (
@@ -86,6 +88,19 @@ func GetBackgroundShellManager() *BackgroundShellManager {
 	return backgroundManager
 }
 
+func (m *BackgroundShellManager) SetGeneration(generation uint64) {
+	m.workerID = fmt.Sprintf("%X-%s", generation, rand.Text())
+}
+
+func (m *BackgroundShellManager) Running() bool {
+	for job := range m.shells.Seq() {
+		if !job.IsDone() {
+			return true
+		}
+	}
+	return false
+}
+
 // Start creates and starts a new background shell with the given command.
 // The shell belongs to sessionID: only that session can later look it up,
 // read its output, or kill it.
@@ -96,6 +111,9 @@ func (m *BackgroundShellManager) Start(ctx context.Context, sessionID string, wo
 	}
 
 	id := fmt.Sprintf("%03X", idCounter.Add(1))
+	if m.workerID != "" {
+		id = m.workerID + "-" + id
+	}
 
 	shell := NewShell(&Options{
 		WorkingDir: workingDir,

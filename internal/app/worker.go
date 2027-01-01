@@ -1,0 +1,366 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/NaturalSelect/angela/internal/agent"
+	"github.com/NaturalSelect/angela/internal/agent/prompt"
+	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
+	"github.com/NaturalSelect/angela/internal/commands"
+	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/containermcp"
+	"github.com/NaturalSelect/angela/internal/fsext"
+	"github.com/NaturalSelect/angela/internal/lsp"
+	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/shell"
+	"github.com/NaturalSelect/angela/internal/shim"
+	"github.com/NaturalSelect/angela/internal/skills"
+	"github.com/NaturalSelect/angela/internal/undo"
+)
+
+type worker struct {
+	ctx     context.Context
+	peer    shim.Client
+	mu      sync.RWMutex
+	store   *config.ConfigStore
+	clients *mcp.ClientSet
+	manager *lsp.Manager
+	tools   *agent.ExecutionWorker
+	locks   *fsext.FileLocks
+	output  *os.File
+}
+
+func NewWorker(ctx context.Context, peer shim.Client) shim.Runtime {
+	shell.GetBackgroundShellManager().SetGeneration(shim.Generation(peer))
+	return &worker{ctx: ctx, peer: peer}
+}
+
+func (w *worker) install(_ context.Context, settings config.ExecutionSettings) (struct{}, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.store != nil {
+		return struct{}{}, w.store.Install(settings)
+	}
+	store, err := config.NewExecutionStore(settings)
+	if err != nil {
+		return struct{}{}, err
+	}
+	w.store = store
+	w.locks = fsext.NewFileLocks(settings.Options.DataDirectory)
+	w.manager = lsp.NewManager(store, w.locks)
+	w.manager.SetCallback(w.lspChanged)
+	w.clients = mcp.NewClientSet()
+	w.clients.ServeWorker(w.ctx, w.peer, store)
+	w.tools = agent.NewExecutionWorker(w.peer, store, w.manager, w.clients, w.locks, settings.ReadRoots...)
+	return struct{}{}, w.tools.Ready()
+}
+
+func (w *worker) Handle(ctx context.Context, method string, data []byte) ([]byte, error) {
+	switch {
+	case strings.HasPrefix(method, "config."):
+		return config.WorkerRequest(ctx, method, data)
+	case method == "skills.discover":
+		return skills.WorkerDiscover(ctx, data)
+	case method == "app.install":
+		return shim.Handle(w.install)(ctx, data)
+	case method == "app.env":
+		return shim.Handle(func(_ context.Context, in EnvChange) (struct{}, error) {
+			if !shim.CanSetEnv(in.Name) {
+				return struct{}{}, errors.New("reserved worker bootstrap variable")
+			}
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			if w.tools != nil {
+				defer w.tools.ResetTools()
+			}
+			if in.Remove {
+				return struct{}{}, os.Unsetenv(in.Name)
+			}
+			return struct{}{}, os.Setenv(in.Name, in.Value)
+		})(ctx, data)
+	}
+	w.mu.RLock()
+	ready := w.store != nil
+	w.mu.RUnlock()
+	if !ready {
+		return nil, shim.ErrUnavailable
+	}
+	switch {
+	case strings.HasPrefix(method, "workspace."):
+		return w.workspaceRequest(ctx, method, data)
+	case strings.HasPrefix(method, "tool."):
+		return w.tools.Handle(ctx, method, data)
+	case strings.HasPrefix(method, "mcp."):
+		return w.clients.WorkerRequest(ctx, method, data)
+	case strings.HasPrefix(method, "agent."):
+		return agent.WorkerRequest(ctx, w.peer, w.store, method, data)
+	case method == "prompt.context":
+		return prompt.WorkerContext(ctx, w.store, data)
+	case method == "undo.file":
+		return undo.WorkerFile(ctx, w.locks, data)
+	case method == "shell.run":
+		return shim.Handle(w.runShell)(ctx, data)
+	case method == "lsp.status":
+		return json.Marshal(w.manager.Snapshot())
+	case method == "lsp.track":
+		w.manager.TrackConfigured(w.ctx)
+		return nil, nil
+	case method == "lsp.start":
+		var path string
+		if err := json.Unmarshal(data, &path); err != nil {
+			return nil, err
+		}
+		w.manager.Start(w.ctx, path)
+		return nil, nil
+	case method == "lsp.stop":
+		return nil, w.manager.StopChecked(ctx)
+	case method == "app.commands":
+		list, err := commands.LoadCustomCommands(w.store.Config())
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(list)
+	case method == "app.attachment":
+		var req attachmentRequest
+		if err := json.Unmarshal(data, &req); err != nil {
+			return nil, err
+		}
+		file, err := message.ReadAttachment(ctx, req.Path, req.Remaining)
+		if err != nil {
+			return nil, err
+		}
+		content := file.Content
+		file.Content = nil
+		return shim.Pack(file, content)
+	case method == "app.openOutput":
+		var path string
+		if err := json.Unmarshal(data, &path); err != nil {
+			return nil, err
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.output != nil {
+			return nil, errors.New("output file already open")
+		}
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o644)
+		w.output = file
+		return nil, err
+	case method == "app.saveOutput":
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.output == nil {
+			return nil, errors.New("no output file open")
+		}
+		file := w.output
+		w.output = nil
+		return nil, errors.Join(WriteRunOutput(file, string(data)), file.Close())
+	}
+	return nil, fmt.Errorf("unknown execution request %q", method)
+}
+
+func (a *App) ReadAttachments(ctx context.Context, paths []string) ([]message.Attachment, error) {
+	if a.Worker == nil {
+		return message.ReadAttachments(ctx, paths, a.config.Config().RecordingByteLimit())
+	}
+	release, err := a.Worker.Admit()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return message.ReadAttachmentsWith(ctx, paths, a.config.Config().RecordingByteLimit(), a.readAttachment)
+}
+
+type attachmentRequest struct {
+	Path      string
+	Remaining int64
+}
+
+func (a *App) readAttachment(ctx context.Context, path string, remaining int64) (message.Attachment, error) {
+	var file message.Attachment
+	body, err := json.Marshal(attachmentRequest{Path: path, Remaining: remaining})
+	if err != nil {
+		return file, err
+	}
+	data, err := a.Worker.Call(ctx, "app.attachment", body)
+	if err != nil {
+		return file, err
+	}
+	var content []byte
+	if err := shim.Unpack(data, &file, &content); err != nil {
+		return file, err
+	}
+	file.Content = content
+	return file, nil
+}
+
+func WriteRunOutput(file *os.File, final string) error {
+	if info, err := file.Stat(); err == nil && info.Mode().IsRegular() {
+		if err := file.Truncate(0); err != nil {
+			return fmt.Errorf("failed to clear output file: %w", err)
+		}
+	}
+	if final = strings.TrimSpace(final); final != "" {
+		if _, err := file.WriteString(final + "\n"); err != nil {
+			return fmt.Errorf("failed to write output file: %w", err)
+		}
+	}
+	return nil
+}
+
+func (w *worker) Idle() error {
+	if shell.GetBackgroundShellManager().Running() {
+		return errors.New("stop running background jobs before changing sandbox")
+	}
+	if w.clients != nil && w.clients.AuthInProgress() {
+		return errors.New("finish pending MCP authorization before changing sandbox")
+	}
+	return nil
+}
+
+func (w *worker) Shutdown(ctx context.Context) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.store == nil {
+		return nil
+	}
+	if w.output != nil {
+		_ = w.output.Close()
+	}
+	shell.GetBackgroundShellManager().KillAll(ctx)
+	err := errors.Join(w.clients.Close(ctx), w.manager.StopChecked(ctx))
+	if busy := containermcp.WaitIdle(ctx); len(busy) > 0 {
+		err = errors.Join(err, fmt.Errorf("container servers still running: %s", strings.Join(busy, ", ")))
+	}
+	return errors.Join(err, ctx.Err())
+}
+
+type EnvChange struct {
+	Name, Value string
+	Remove      bool
+}
+
+type shellRequest struct {
+	Command  string
+	Width    int
+	Progress string
+}
+
+type shellProgress struct {
+	ID   string
+	Text string
+}
+
+func (w *worker) runShell(ctx context.Context, in shellRequest) (shell.CaptureResult, error) {
+	opts := shell.RunOptions{Command: in.Command, Cwd: w.store.WorkingDir(), TermWidth: in.Width}
+	if in.Progress == "" {
+		return shell.RunAndCapturePTY(ctx, opts)
+	}
+	return shell.RunAndCaptureStream(ctx, opts, func(text string) { _ = w.peer.Request(ctx, "shell.progress", shellProgress{in.Progress, text}, nil) })
+}
+
+func (a *App) RunShell(ctx context.Context, opts shell.RunOptions, progress func(string)) (shell.CaptureResult, error) {
+	if a.Worker == nil {
+		if progress == nil {
+			return shell.RunAndCapturePTY(ctx, opts)
+		}
+		return shell.RunAndCaptureStream(ctx, opts, progress)
+	}
+	in := shellRequest{Command: opts.Command, Width: opts.TermWidth}
+	if progress != nil {
+		in.Progress = rand.Text()
+		a.progress.Store(in.Progress, progress)
+		defer a.progress.Delete(in.Progress)
+	}
+	var out shell.CaptureResult
+	err := a.Worker.Request(ctx, "shell.run", in, &out)
+	return out, err
+}
+
+type lspChange struct {
+	Name       string
+	State      lsp.ServerState
+	Diagnostic bool
+	Count      int
+	Counts     lsp.DiagnosticCounts
+}
+
+func (w *worker) lspChanged(name string, client *lsp.Client) {
+	msg := lspChange{Name: name, State: lsp.StateUnstarted}
+	if client != nil {
+		msg.State = client.GetServerState()
+		client.SetDiagnosticsCallback(func(name string, count int) {
+			_ = w.peer.Request(w.ctx, "lsp.event", lspChange{Name: name, Diagnostic: true, Count: count, Counts: client.GetDiagnosticCounts()}, nil)
+		})
+	}
+	_ = w.peer.Request(w.ctx, "lsp.event", msg, nil)
+}
+
+func (a *App) workerEvent(ctx context.Context, method string, data []byte) ([]byte, error) {
+	switch {
+	case strings.HasPrefix(method, "tool."):
+		return a.execution.Handle(ctx, method, data)
+	case strings.HasPrefix(method, "mcp."):
+		return a.MCPClients.WorkerEvent(ctx, method, data)
+	case method == "agent.authURL":
+		return nil, agent.WorkerAuthURL(a.Worker, data)
+	case method == "shell.progress":
+		var msg shellProgress
+		if err := json.Unmarshal(data, &msg); err != nil {
+			return nil, err
+		}
+		fn, ok := a.progress.Load(msg.ID)
+		if !ok {
+			return nil, errors.New("unknown shell progress request")
+		}
+		fn.(func(string))(msg.Text)
+		return nil, nil
+	case method == "lsp.event":
+		var msg lspChange
+		if err := json.Unmarshal(data, &msg); err != nil {
+			return nil, err
+		}
+		if msg.Diagnostic {
+			a.diagnostics.Store(msg.Name, msg.Counts)
+			updateLSPDiagnostics(msg.Name, msg.Count)
+		} else {
+			updateLSPState(msg.Name, msg.State, nil, nil, 0)
+		}
+		return nil, nil
+	}
+	return nil, errors.New("unrecognized worker callback")
+}
+
+func (a *App) DiagnosticCounts(name string) lsp.DiagnosticCounts {
+	if counts, ok := a.diagnostics.Load(name); ok {
+		return counts.(lsp.DiagnosticCounts)
+	}
+	return lsp.DiagnosticCounts{}
+}
+
+func (a *App) configureWorker(ctx context.Context, client shim.Client) error {
+	settings := a.config.ExecutionSettings()
+	settings.Permissions = a.startupPermissions
+	settings.ReadRoots = a.startupReadRoots
+	return client.Request(ctx, "app.install", settings, nil)
+}
+
+func (a *App) IsInSandbox() bool {
+	if a.Worker != nil {
+		return a.Worker.State().Status.Active
+	}
+	return a.Sandbox.IsInSandbox()
+}
+
+func (a *App) Admit() (func(), error) {
+	if a.Worker == nil {
+		return func() {}, nil
+	}
+	return a.Worker.Admit()
+}

@@ -34,7 +34,9 @@ import (
 	"github.com/NaturalSelect/angela/internal/fsext"
 	"github.com/NaturalSelect/angela/internal/home"
 	"github.com/NaturalSelect/angela/internal/hookevents"
+	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/shell"
+	"github.com/NaturalSelect/angela/internal/shim"
 )
 
 const defaultCatwalkURL = "https://catwalk.charm.land"
@@ -51,11 +53,26 @@ type configLayers struct {
 	legacyMCP   []string
 	globalEnv   map[string]string
 	edits       scopeEdits
+	sources     map[string][]byte
 }
 
-func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath string, debug bool, baseEnv env.Env, edits scopeEdits) (configLayers, error) {
-	loaded := configLayers{stack: discoverConfigStack(workingDir, globalDataPath), edits: edits}
-	loaded.configPaths = loaded.stack.paths()
+func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath string, debug bool, baseEnv env.Env, edits scopeEdits, worker *shim.Supervisor) (configLayers, error) {
+	loaded := configLayers{edits: edits}
+	var inside bool
+	if worker == nil {
+		loaded.stack = discoverConfigStack(workingDir, globalDataPath)
+		loaded.configPaths = loaded.stack.paths()
+		inside = isInsideWorktree()
+	} else {
+		workspace := filepath.Join(dataDir, appName+".json")
+		project, err := loaded.discoverProtected(ctx, worker, globalDataPath, workspace)
+		if err != nil {
+			return configLayers{}, err
+		}
+		worktreeRootCache.Store(workingDir, project.Root)
+		inside = project.InsideWorktree
+		ctx = context.WithValue(ctx, expansionKey{}, workerExpander(worker))
+	}
 	cfg, loadedPaths, layers, err := loaded.loadFromConfigPaths(ctx, loaded.configPaths)
 	if err != nil {
 		return configLayers{}, fmt.Errorf("failed to load config: %w", err)
@@ -116,6 +133,13 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 	// file (see recent_models.go) rather than in the config JSON itself;
 	// load it last so it always wins over any legacy recent_models key
 	// a config file still carries.
+	if worker != nil {
+		for _, path := range []string{globalDataPath, workspacePath} {
+			if err := sandbox.CheckStatePath(recentModelsSidecarPath(path)); err != nil {
+				return configLayers{}, err
+			}
+		}
+	}
 	cfg.RecentModels = loadRecentModels(globalDataPath, workspacePath, legacyRecentModels)
 
 	// Settings only the system and global config may change, applied
@@ -147,7 +171,7 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 	}
 	cfg.Options.Remote.resolve(baseEnv)
 
-	if !isInsideWorktree() {
+	if !inside {
 		const depth = 2
 		const items = 100
 		slog.Warn("No git repository detected in working directory, will limit file walk operations", "depth", depth, "items", items)
@@ -162,6 +186,12 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 		assignIfNil(&cfg.Options.TUI.Transparent, true)
 	}
 
+	if worker != nil {
+		cfg.expander = workerExpander(worker)
+		if err := worker.Request(ctx, "config.agents", cfg.Options.AgentPaths, &cfg.agentFiles); err != nil {
+			return configLayers{}, err
+		}
+	}
 	loaded.cfg = cfg
 	loaded.loadedPaths = loadedPaths
 	loaded.layers = layers
@@ -171,17 +201,23 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 // Load loads the configuration from the default paths and returns a
 // ConfigStore that owns both the pure-data Config and all runtime state.
 func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
-	ctx := context.Background()
+	return LoadWorkspace(context.Background(), workingDir, dataDir, debug, nil)
+}
+
+type expansionKey struct{}
+
+func LoadWorkspace(ctx context.Context, workingDir, dataDir string, debug bool, worker *shim.Supervisor) (*ConfigStore, error) {
 	globalDataPath := GlobalConfig()
 	// NOTE: Reuse this snapshot so project env cannot redirect keys on reload.
 	baseEnv := snapshotProcessEnv()
-	loaded, err := loadConfigLayers(ctx, workingDir, dataDir, globalDataPath, debug, baseEnv, nil)
+	loaded, err := loadConfigLayers(ctx, workingDir, dataDir, globalDataPath, debug, baseEnv, nil, worker)
 	if err != nil {
 		return nil, err
 	}
 	cfg := loaded.cfg
 	store := &ConfigStore{
 		config:         cfg,
+		execution:      worker,
 		workingDir:     workingDir,
 		debug:          debug,
 		baseEnv:        baseEnv,
@@ -206,13 +242,13 @@ func Load(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 	store.knownProviders = providers
 
 	liveEnv := env.New()
-	store.resolver = NewShellVariableResolver(liveEnv)
+	store.resolver = NewShellVariableResolver(liveEnv, WithExpander(cfg.expander))
 	store.envOnlyResolver = NewEnvOnlyVariableResolver(liveEnv)
 	dataTrust := loaded.dataTrust()
 	store.dataTrust = dataTrust
 
 	candidate, updates := cfg.stageEnv(baseEnv, nil, loaded.globalEnv)
-	if err := cfg.configureProviders(ctx, store, candidate, NewShellVariableResolver(candidate), store.knownProviders, withDataTrust(dataTrust)); err != nil {
+	if err := cfg.configureProviders(ctx, store, candidate, NewShellVariableResolver(candidate, WithExpander(cfg.expander)), store.knownProviders, withDataTrust(dataTrust)); err != nil {
 		return nil, fmt.Errorf("failed to configure providers: %w", err)
 	}
 
@@ -753,7 +789,7 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 			delete(snapshot, key)
 		}
 	}
-	startup := NewShellVariableResolver(baseEnv)
+	startup := NewShellVariableResolver(baseEnv, WithExpander(c.expander))
 	keys := slices.AppendSeq(slices.Collect(maps.Keys(c.Env)), maps.Keys(global))
 	slices.Sort(keys)
 	var ordinary []string
@@ -782,8 +818,8 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 		}
 	}
 	// NOTE: Expand in key order, keeping project values out of providerEnv.
-	trusted := NewShellVariableResolver(trustedEnv)
-	staged := NewShellVariableResolver(snapshot)
+	trusted := NewShellVariableResolver(trustedEnv, WithExpander(c.expander))
+	staged := NewShellVariableResolver(snapshot, WithExpander(c.expander))
 	var pending []string
 	for _, k := range ordinary {
 		original, inGlobal := global[k]
@@ -792,10 +828,10 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 		// references in a global override must use trusted inputs.
 		if isCloudEndpointEnv(k) {
 			if len(pending) != 0 {
-				deferred := deferProviderEnv(trustedEnv, pending, global)
+				deferred := deferProviderEnv(trustedEnv, pending, global, WithExpander(c.expander))
 				if deferred.needsPending(original) {
 					trustedEnv = deferred.expanded()
-					trusted = NewShellVariableResolver(trustedEnv)
+					trusted = NewShellVariableResolver(trustedEnv, WithExpander(c.expander))
 					pending = nil
 				}
 			}
@@ -847,7 +883,7 @@ func (c *Config) stageEnv(baseEnv envSnapshot, previous, global map[string]strin
 	updates = slices.AppendSeq(updates, maps.Values(protected))
 	c.providerEnv = trustedEnv
 	if len(pending) > 0 {
-		c.providerEnv = deferProviderEnv(trustedEnv, pending, global)
+		c.providerEnv = deferProviderEnv(trustedEnv, pending, global, WithExpander(c.expander))
 	}
 	return snapshot, updates
 }
@@ -1409,6 +1445,9 @@ func expandPermissionRulePatterns(ctx context.Context, trusted bool, data []byte
 func expandRulePattern(ctx context.Context, pattern string, trusted bool, e env.Env) (string, error) {
 	pattern = home.Long(pattern)
 	if trusted {
+		if expand, ok := ctx.Value(expansionKey{}).(Expander); ok {
+			return expand(ctx, pattern, e.Env())
+		}
 		return shell.ExpandValue(ctx, pattern, e.Env())
 	}
 	return os.Expand(pattern, e.Get), nil

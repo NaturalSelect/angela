@@ -92,6 +92,10 @@ func reconcile(cfg *config.ConfigStore, current config.MCPs, running map[string]
 // most two reconciles instead of queueing a redundant no-op pass per write,
 // while still guaranteeing the final state reflects the latest config.
 func (clients *ClientSet) Reinitialize(ctx context.Context, cfg *config.ConfigStore) {
+	if clients.proxy != nil {
+		clients.updateWorker(ctx, "mcp.reinitialize", clients.proxy.runtimeRequest(cfg))
+		return
+	}
 	clients.reinitMu.Lock()
 	if clients.reinitRunning {
 		clients.reinitDirty = true
@@ -156,6 +160,9 @@ func (clients *ClientSet) currentSession(cfg *config.ConfigStore, name string, m
 // that is slow or stuck cannot hold up a request. ctx is the lifetime of the
 // sessions it starts, so it must outlive the request that asked for them.
 func (clients *ClientSet) Attach(ctx context.Context, cfg *config.ConfigStore, names []string) <-chan struct{} {
+	if clients.proxy != nil {
+		return clients.attachWorker(ctx, cfg, names)
+	}
 	clients.attachMu.Lock()
 	current, running, gens := clients.reconcileSnapshot(cfg)
 	wanted := make(config.MCPs, len(names))

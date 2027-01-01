@@ -343,6 +343,29 @@ func TestRunACP_RejectsARelativeDirectory(t *testing.T) {
 // opens the database and starts MCP servers. An attempt that finds no
 // provider must stop before it builds anything. The data directory is the
 // visible trace: it is created right before the database is opened.
+func TestOpenACPWorkspace_SandboxRetryBeforeParentEntry(t *testing.T) {
+	if sandbox.CurrentStatus(true).LandlockABI == 0 {
+		t.Skip("requires Landlock")
+	}
+	isolateSessionEnv(t)
+	project, err := os.Getwd()
+	require.NoError(t, err)
+	cmd := newSetupWorkspaceTestCmd(t, acpDataDir(t))
+	cmd.Use = "acp"
+	require.NoError(t, cmd.ParseFlags([]string{"--sandbox", "--no-docker-sandbox"}))
+	base := localWorkspaceOptionsFromFlags(cmd, project)
+	ws, err := openACPWorkspace(t.Context(), base, project, acp.ClientCaps{})
+	require.ErrorIs(t, err, workspace.ErrAgentNotInitialized)
+	require.Nil(t, ws)
+	require.False(t, sandbox.Enforced())
+	writeModelsFixtureConfig(t, project)
+	require.NoError(t, cmd.ParseFlags([]string{"--sandbox=false"}))
+	ws, err = openACPWorkspace(t.Context(), localWorkspaceOptionsFromFlags(cmd, project), project, acp.ClientCaps{})
+	require.NoError(t, err)
+	t.Cleanup(ws.Shutdown)
+	require.NoError(t, ws.AgentReadyErr())
+}
+
 func TestOpenACPWorkspace_NoProviderStartsNothing(t *testing.T) {
 	isolateSessionEnv(t)
 	project, err := os.Getwd()

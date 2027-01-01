@@ -66,7 +66,6 @@ func launchWindowsSandbox(cmd *cobra.Command, startup config.SandboxStartup) (in
 	if err != nil {
 		return 0, err
 	}
-	cfg := sandbox.Config{ReadWrite: []string{cwd, global}, AllowNetwork: true}
 	data, _ := cmd.Flags().GetString("data-dir")
 	if data == "" {
 		data = startup.DataDirectory
@@ -79,9 +78,18 @@ func launchWindowsSandbox(cmd *cobra.Command, startup config.SandboxStartup) (in
 		if err != nil {
 			return 0, err
 		}
-		cfg.ReadWrite = append(cfg.ReadWrite, data)
 	}
+	cfg := windowsGrants(cwd, data, global)
+	cfg.Deny = startup.SandboxDeny
 	cfg.ReadOnlyFiles, _ = cmd.Flags().GetStringArray("attach")
 	cfg = applySandboxFlags(cfg, cmd, cwd, startup.Permissions)
-	return sandbox.LaunchPSEC(cmd.Context(), cwd, cfg)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return 0, err
+	}
+	policy, err := sandbox.PreparePolicy(cwd, home, sandbox.Policy{Enabled: true, Config: cfg}, statePaths(data, global)...)
+	if err != nil {
+		return 0, err
+	}
+	return sandbox.LaunchPSEC(cmd.Context(), cwd, policy.Config)
 }

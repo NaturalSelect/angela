@@ -87,8 +87,7 @@ type PromptTranslator interface {
 	TranslateReason(ctx context.Context, reason string) string
 }
 
-// Ticket carries an access the gate has already evaluated, from the
-// decision ladder to the prompt it ends at.
+// Ticket ties a pending prompt to the access and session that requested it.
 type Ticket struct {
 	sessionID  string
 	toolCallID string
@@ -98,7 +97,6 @@ type Ticket struct {
 	// access always needs approval, the command is dangerous or it could
 	// not be analysed.
 	forced bool
-	reason string
 }
 
 // GrantKey scopes a session grant. Deriving it from the access rather
@@ -314,6 +312,8 @@ type permissionService struct {
 	// session. It is checked before any form of approval.
 	sessionDenials  *csync.Map[GrantKey, bool]
 	mu              sync.Mutex
+	revision        uint64
+	onRevision      func(uint64)
 	pendingRequests map[string]*pendingPrompt
 	// sessionParents maps a derived session (sub-agent, branch) to
 	// whichever session spawned it, so attendedness and grants can be
@@ -350,10 +350,16 @@ func NewPermissionService(workingDir string, initialMode PermissionMode, policy 
 			roots = append(roots, resolvePath(root, workingDir))
 		}
 	}
+	return newPermissionService(workingDir, initialMode, policy, roots)
+}
+
+// The roots have already been resolved in the filesystem used by the gate.
+func newPermissionService(workingDir string, initialMode PermissionMode, policy *Policy, roots []string) *permissionService {
 	svc := &permissionService{
 		Broker:             pubsub.NewBroker[PermissionRequest](),
 		notificationBroker: pubsub.NewBroker[PermissionNotification](),
 		workingDir:         workingDir,
+		revision:           1,
 		readRoots:          roots,
 		policy:             policy,
 		sessionPermissions: csync.NewMap[GrantKey, bool](),
@@ -368,17 +374,33 @@ func NewPermissionService(workingDir string, initialMode PermissionMode, policy 
 	return svc
 }
 
-// Gate walks the decision ladder. The order is load bearing: a deny
+func (s *permissionService) Gate(ctx context.Context, req GateRequest) Decision {
+	decision, need := s.evaluate(ctx, req)
+	if need == nil {
+		return decision
+	}
+	return s.prompt(ctx, req, need.grant, need.forced)
+}
+
+// A non-nil promptNeed means the ladder could not settle the request.
+// Only the process that presents the prompt will issue a ticket.
+type promptNeed struct {
+	grant  GrantKey
+	forced bool
+	reason string
+}
+
+// Evaluate walks the decision ladder. The order is load bearing: a deny
 // rule is the configuration's word and outranks even the user's own
 // yolo mode, while a dangerous or unanalysable command — and an ask
 // rule, which asks for exactly the same reason — outranks every form
 // of pre-approval below it.
-func (s *permissionService) Gate(ctx context.Context, req GateRequest) Decision {
+func (s *permissionService) evaluate(ctx context.Context, req GateRequest) (Decision, *promptNeed) {
 	access := req.Access
 
 	verdict := s.policy.Evaluate(access, s.workingDir)
 	if decision, denied := denialOf(verdict); denied {
-		return decision
+		return decision, nil
 	}
 
 	mode := s.Mode()
@@ -390,7 +412,7 @@ func (s *permissionService) Gate(ctx context.Context, req GateRequest) Decision 
 	agentAllowsYoloMerge := req.AllowYoloMerge == nil || *req.AllowYoloMerge
 	yoloSkips := access.Action != ActionMerge || (s.YoloSkipMerge() && agentAllowsYoloMerge)
 	if mode == ModeYolo && yoloSkips {
-		return Decision{Outcome: OutcomeAllow, Reason: "permission prompts are disabled"}
+		return Decision{Outcome: OutcomeAllow, Reason: "permission prompts are disabled"}, nil
 	}
 
 	forced, forcedReason := s.forcedPrompt(access)
@@ -398,58 +420,41 @@ func (s *permissionService) Gate(ctx context.Context, req GateRequest) Decision 
 		forced, forcedReason = true, verdict.Reason
 	}
 
-	// Grants live at the session tree's root, so a sub-agent and the
-	// session that dispatched it share one approval rather than each
-	// asking on its own.
-	grant := GrantKey{
-		SessionID: s.rootOf(req.SessionID),
-		Action:    access.Action,
-		Dir:       s.grantDir(access),
-		Scope:     s.grantScope(access),
-		ViaURL:    access.ViaURL,
-	}
+	grant := s.grantKey(req.SessionID, access, s.grantDir(access))
 
 	// The user's own refusal outranks every automatic approval below,
 	// and unlike a grant it applies to a forced request too, since
 	// refusing is never the unsafe direction.
 	if s.deniedForSession(grant) {
-		return sessionDenial()
+		return sessionDenial(), nil
 	}
 
 	if !forced && hookApproved(ctx, req.ToolCallID) {
 		s.notify(req.SessionID, req.ToolCallID, "", true, false)
-		return Decision{Outcome: OutcomeAllow, Reason: "approved by a PreToolUse hook"}
+		return Decision{Outcome: OutcomeAllow, Reason: "approved by a PreToolUse hook"}, nil
 	}
 
 	if !forced {
 		if mode == ModeAutoAcceptEdits && access.Action == ActionEdit {
-			return Decision{Outcome: OutcomeAllow, Reason: "auto-accepting edits"}
+			return Decision{Outcome: OutcomeAllow, Reason: "auto-accepting edits"}, nil
 		}
 		if _, ok := s.sessionPermissions.Get(grant); ok {
 			s.notify(req.SessionID, req.ToolCallID, "", true, false)
-			return Decision{Outcome: OutcomeAllow, Reason: "granted earlier in this session"}
+			return Decision{Outcome: OutcomeAllow, Reason: "granted earlier in this session"}, nil
 		}
 		if verdict.Matched && verdict.Action == RuleAllow {
-			return Decision{Outcome: OutcomeAllow, Reason: verdict.Reason}
+			return Decision{Outcome: OutcomeAllow, Reason: verdict.Reason}, nil
 		}
 		if reason, ok := s.withinScope(access); ok {
-			return Decision{Outcome: OutcomeAllow, Reason: reason}
+			return Decision{Outcome: OutcomeAllow, Reason: reason}, nil
 		}
 	}
 
 	if decision, refused := s.promptRefusal(req.SessionID, forcedReason); refused {
-		return decision
+		return decision, nil
 	}
 
-	ticket := &Ticket{
-		sessionID:  req.SessionID,
-		toolCallID: req.ToolCallID,
-		access:     access,
-		grant:      grant,
-		forced:     forced,
-		reason:     forcedReason,
-	}
-	return s.prompt(ctx, ticket, req.Preview)
+	return Decision{}, &promptNeed{grant: grant, forced: forced, reason: forcedReason}
 }
 
 func (s *permissionService) deniedForSession(grant GrantKey) bool {
@@ -504,7 +509,14 @@ func (s *permissionService) promptRefusal(sessionID, forcedReason string) (Decis
 	}
 }
 
-func (s *permissionService) prompt(ctx context.Context, ticket *Ticket, preview Preview) Decision {
+func (s *permissionService) prompt(ctx context.Context, req GateRequest, grant GrantKey, forced bool) Decision {
+	ticket := Ticket{
+		sessionID:  req.SessionID,
+		toolCallID: req.ToolCallID,
+		access:     req.Access,
+		grant:      grant,
+		forced:     forced,
+	}
 	// Announce the request before queueing behind other prompts, so a
 	// waiting call shows as pending rather than silently stalling.
 	s.notify(ticket.sessionID, ticket.toolCallID, "", false, false)
@@ -516,6 +528,7 @@ func (s *permissionService) prompt(ctx context.Context, ticket *Ticket, preview 
 	}
 	defer release()
 
+	preview := req.Preview
 	description := preview.Description
 	if description == "" {
 		description = describe(ticket.access)
@@ -542,7 +555,7 @@ func (s *permissionService) prompt(ctx context.Context, ticket *Ticket, preview 
 		})
 	}
 
-	prompt := &pendingPrompt{ticket: *ticket, ctx: promptCtx, reply: make(chan Decision, 1), settle: settle}
+	prompt := &pendingPrompt{ticket: ticket, ctx: promptCtx, reply: make(chan Decision, 1), settle: settle}
 	if decision, settled := s.registerPrompt(request, prompt); settled {
 		s.notify(ticket.sessionID, ticket.toolCallID, "", decision.Allowed(), !decision.Allowed())
 		return decision
@@ -695,6 +708,18 @@ func (s *permissionService) forcedPrompt(access Access) (bool, string) {
 	return false, ""
 }
 
+// Grants live at the session tree's root. Only the directory must be
+// resolved where the command runs; deriving the rest requires no file IO.
+func (s *permissionService) grantKey(sessionID string, access Access, resolvedDir string) GrantKey {
+	return GrantKey{
+		SessionID: s.rootOf(sessionID),
+		Action:    access.Action,
+		Dir:       resolvedDir,
+		Scope:     s.grantScope(access),
+		ViaURL:    access.ViaURL,
+	}
+}
+
 // grantDir is the directory a grant is tied to. Only a command has
 // one: the same words mean different things in different places, so
 // `go test ./...` approved in the workspace must not also approve it
@@ -802,7 +827,12 @@ func (s *permissionService) RegisterChild(childID, parentID string) {
 	if childID == "" || parentID == "" || childID == parentID {
 		return
 	}
-	s.sessionParents.Set(childID, parentID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current, _ := s.sessionParents.Get(childID); current != parentID {
+		s.sessionParents.Set(childID, parentID)
+		s.advanceRevision()
+	}
 }
 
 // sessionChain lists sessionID and every ancestor RegisterChild
@@ -837,7 +867,12 @@ func (s *permissionService) rootOf(sessionID string) string {
 }
 
 func (s *permissionService) SetSessionUnattended(sessionID string, unattended bool) {
-	s.sessionUnattended.Set(sessionID, unattended)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current, ok := s.sessionUnattended.Get(sessionID); !ok || current != unattended {
+		s.sessionUnattended.Set(sessionID, unattended)
+		s.advanceRevision()
+	}
 }
 
 // SessionUnattended reports the nearest explicit mark on sessionID's
@@ -886,6 +921,7 @@ func (s *permissionService) resolve(request PermissionRequest, granted, persiste
 	} else {
 		s.sessionDenials.Set(grant, true)
 	}
+	s.advanceRevision()
 	for id, sibling := range s.pendingRequests {
 		if sibling == prompt {
 			continue
@@ -942,7 +978,11 @@ func (s *permissionService) Mode() PermissionMode {
 }
 
 func (s *permissionService) SetMode(mode PermissionMode) {
-	s.mode.Store(uint32(mode))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mode.Swap(uint32(mode)) != uint32(mode) {
+		s.advanceRevision()
+	}
 }
 
 func (s *permissionService) YoloSkipMerge() bool {
@@ -950,7 +990,11 @@ func (s *permissionService) YoloSkipMerge() bool {
 }
 
 func (s *permissionService) SetYoloSkipMerge(enabled bool) {
-	s.yoloSkipMerge.Store(enabled)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.yoloSkipMerge.Swap(enabled) != enabled {
+		s.advanceRevision()
+	}
 }
 
 // SetEditorReviewer implements Service.

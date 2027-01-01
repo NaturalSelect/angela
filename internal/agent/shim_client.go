@@ -1,0 +1,373 @@
+package agent
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"charm.land/fantasy"
+
+	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/csync"
+	"github.com/NaturalSelect/angela/internal/filetracker"
+	"github.com/NaturalSelect/angela/internal/history"
+	"github.com/NaturalSelect/angela/internal/hooks"
+	"github.com/NaturalSelect/angela/internal/imagegen"
+	"github.com/NaturalSelect/angela/internal/permission"
+	_ "github.com/NaturalSelect/angela/internal/permission/workerpreview"
+	"github.com/NaturalSelect/angela/internal/shim"
+	"github.com/NaturalSelect/angela/internal/skills"
+	"github.com/NaturalSelect/angela/internal/toolnames"
+)
+
+// NOTE: Only in-flight calls have access to parent callbacks.
+type ExecutionClient struct {
+	client      shim.Client
+	permissions permission.Service
+	history     history.Service
+	tracker     filetracker.Service
+	live        *csync.Map[string, *liveToolCall]
+}
+
+func NewExecutionClient(client shim.Client, permissions permission.Service, history history.Service, tracker filetracker.Service) *ExecutionClient {
+	c := &ExecutionClient{
+		client: client, permissions: permissions, history: history, tracker: tracker,
+		live: csync.NewMap[string, *liveToolCall](),
+	}
+	permission.OnWorkerRevision(permissions, func(revision uint64) {
+		if c.live.Len() != 0 {
+			go c.invalidatePermissions(revision)
+		}
+	})
+	return c
+}
+
+func (c *ExecutionClient) invalidatePermissions(revision uint64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := c.client.Request(ctx, "tool.revision", revision, nil); err != nil {
+		slog.Warn("Failed to invalidate worker permissions", "error", err)
+	}
+}
+
+var errStaleTool = errors.New("sandbox changed; this turn's tools are no longer available")
+
+// executionTurn is shared by the proxies built for one resolution. The
+// model display name in Bash attribution can differ from the model name
+// in a Read error, so it travels separately from the invocation context.
+type executionTurn struct {
+	owner      *ExecutionClient
+	generation uint64
+	agent      hooks.AgentIdentity
+	model      string
+	workingDir string
+}
+
+func (c *coordinator) bindExecution(agentID string, depth int, model string) *executionTurn {
+	if c.execution == nil {
+		return nil
+	}
+	return &executionTurn{
+		owner: c.execution, generation: shim.Generation(c.execution.client),
+		agent: hooks.AgentIdentity{ID: agentID, Depth: depth},
+		model: model, workingDir: c.cfg.WorkingDir(),
+	}
+}
+
+func (t *executionTurn) request(ctx context.Context, method string, in, out any) error {
+	if shim.Generation(t.owner.client) != t.generation {
+		return errStaleTool
+	}
+	return t.owner.client.Request(ctx, method, in, out)
+}
+
+// A generated MCP name is ambiguous. Check the original pair, source and
+// advertised schema rather than parsing or looking up just the name.
+type toolBinding struct {
+	Name     string   `json:"name"`
+	Server   string   `json:"server,omitempty"`
+	MCPTool  string   `json:"mcp_tool,omitempty"`
+	SourceID string   `json:"source_id,omitempty"`
+	Schema   [32]byte `json:"schema"`
+}
+
+func bindingOf(tool fantasy.AgentTool) (toolBinding, error) {
+	info := tool.Info()
+	binding := toolBinding{Name: info.Name}
+	if m, ok := tool.(*tools.Tool); ok {
+		binding.Server, binding.MCPTool, binding.SourceID = m.MCP(), m.MCPToolName(), m.WorkerID()
+	} else {
+		// Built-in descriptions mention executables found on PATH. A worker
+		// bootstrapped with a minimal environment can see a different set.
+		// Compare the input schema and scheduling flag, not that prose.
+		info.Description = ""
+	}
+	data, err := json.Marshal(info)
+	if err != nil {
+		return toolBinding{}, fmt.Errorf("encoding %s definition: %w", info.Name, err)
+	}
+	binding.Schema = sha256.Sum256(data)
+	return binding, nil
+}
+
+// Keep the original definition and provider options but no local Run
+// implementation to fall back to if the worker is unavailable.
+type executionProxy struct {
+	info    fantasy.ToolInfo
+	options fantasy.ProviderOptions
+	turn    *executionTurn
+	binding toolBinding
+	skills  *skills.Tracker
+}
+
+func (p *executionProxy) Info() fantasy.ToolInfo { return p.info }
+
+func (p *executionProxy) ProviderOptions() fantasy.ProviderOptions { return p.options }
+
+func (p *executionProxy) SetProviderOptions(options fantasy.ProviderOptions) { p.options = options }
+
+func (t *executionTurn) proxies(allowed []fantasy.AgentTool, tracker *skills.Tracker) ([]fantasy.AgentTool, error) {
+	seen := make(map[string]bool, len(allowed))
+	out := make([]fantasy.AgentTool, len(allowed))
+	for i, tool := range allowed {
+		binding, err := bindingOf(tool)
+		if err != nil {
+			return nil, err
+		}
+		if seen[binding.Name] {
+			return nil, fmt.Errorf("ambiguous sandbox tool name %q", binding.Name)
+		}
+		seen[binding.Name] = true
+		out[i] = newSafeTool(&executionProxy{
+			info: tool.Info(), options: tool.ProviderOptions(),
+			turn: t, binding: binding, skills: tracker,
+		})
+		if id, ok := tool.(tools.MCPIdentity); ok {
+			out[i] = identifiedMCPTool{out[i], id}
+		}
+	}
+	return out, nil
+}
+
+type executionRequest struct {
+	Generation uint64                    `json:"generation"`
+	ID         string                    `json:"id"`
+	Binding    toolBinding               `json:"binding"`
+	Agent      hooks.AgentIdentity       `json:"agent"`
+	Model      string                    `json:"model"`
+	Call       fantasy.ToolCall          `json:"call"`
+	Context    tools.InvocationContext   `json:"context"`
+	Permission permission.WorkerSnapshot `json:"permission"`
+}
+
+type executionResult struct {
+	Unrecorded []string             `json:"unrecorded,omitempty"`
+	Response   fantasy.ToolResponse `json:"response"`
+	Reads      []string             `json:"reads,omitempty"`
+	Skill      *tools.SkillRead     `json:"skill,omitempty"`
+	Stats      executionStats       `json:"stats"`
+}
+
+type executionStats struct {
+	Duration  time.Duration `json:"duration"`
+	Prompts   int           `json:"prompts"`
+	LastReads int           `json:"last_reads"`
+	Commits   int           `json:"commits"`
+}
+
+type liveToolCall struct {
+	mu         sync.Mutex
+	closed     bool
+	commits    int
+	sessionID  string
+	callID     string
+	binding    toolBinding
+	generation uint64
+}
+
+func (t *executionTurn) invoke(ctx context.Context, req executionRequest) (executionResult, error) {
+	var result executionResult
+	if shim.Generation(t.owner.client) != t.generation {
+		return result, errStaleTool
+	}
+	input := req.Call.Input
+	req.Call.Input = ""
+	body, err := shim.Pack(req, []byte(input))
+	if err != nil {
+		return result, err
+	}
+	body, err = t.owner.client.Call(ctx, "tool.run", body)
+	if err != nil {
+		return result, err
+	}
+	var content, metadata, media []byte
+	if err := shim.Unpack(body, &result, &content, &metadata, &media); err != nil {
+		return result, err
+	}
+	result.Response.Content, result.Response.Metadata = string(content), string(metadata)
+	if len(media) > 0 {
+		result.Response.Data = media
+	}
+	return result, nil
+}
+
+func uncertain(err error) bool {
+	return err != nil && !errors.Is(err, errStaleTool) && !errors.Is(err, shim.ErrUnavailable) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+}
+
+func (c *ExecutionClient) interruptedWrite(ctx context.Context, sessionID string, result executionResult, cause error) fantasy.ToolResponse {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	message := "File changes are uncertain. Inspect the files before retrying."
+	if len(result.Unrecorded) > 0 {
+		message = "Changes reached disk but history was not confirmed for: " + strings.Join(result.Unrecorded, ", ") + ". Do not repeat the write."
+	}
+	if cause != nil {
+		message += " " + cause.Error()
+	}
+	if c.tracker != nil {
+		if err := c.tracker.InvalidateSessionReads(ctx, sessionID); err != nil {
+			message += " Failed to invalidate previous reads: " + err.Error()
+		}
+	}
+	response := result.Response
+	if response.Type == "" {
+		response = fantasy.NewTextErrorResponse(message)
+	} else {
+		response.Content += "\n" + message
+	}
+	response.StopTurn = true
+	return response
+}
+
+func (p *executionProxy) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	if call.Name != p.binding.Name {
+		return tools.Fail("tool call does not match the advertised tool").Deliver(ctx)
+	}
+	values := tools.CaptureInvocationContext(ctx)
+	if values.SessionID == "" {
+		return tools.Failf("session ID is required to run %s", call.Name).Deliver(ctx)
+	}
+	owner := p.turn.owner
+	// Model call IDs can repeat, including on simultaneous calls. The token
+	// is unique to this dispatch and expires on its terminal reply.
+	id := rand.Text()
+	live := &liveToolCall{sessionID: values.SessionID, callID: call.ID, binding: p.binding, generation: p.turn.generation}
+	owner.live.Set(id, live)
+	req := executionRequest{
+		Generation: p.turn.generation, ID: id, Binding: p.binding,
+		Agent: p.turn.agent, Model: p.turn.model, Call: call, Context: values,
+		Permission: permission.SnapshotForWorker(owner.permissions, values.SessionID),
+	}
+	result, err := p.turn.invoke(ctx, req)
+	owner.live.Del(id)
+	live.mu.Lock()
+	live.closed = true
+	commits := live.commits
+	live.mu.Unlock()
+	if recordsChanges(call.Name) && (len(result.Unrecorded) > 0 || result.Stats.Commits != commits || uncertain(err)) {
+		return owner.interruptedWrite(ctx, values.SessionID, result, err), nil
+	}
+	if err != nil {
+		return tools.Fail(err.Error()).Deliver(ctx)
+	}
+	if owner.tracker != nil && (call.Name == toolnames.Read || call.Name == toolnames.LSPRename) {
+		for _, path := range result.Reads {
+			owner.tracker.RecordRead(context.WithoutCancel(ctx), values.SessionID, path)
+		}
+	}
+	if call.Name == toolnames.Read && result.Skill != nil {
+		result.Skill.Record(p.skills, values.SessionID, &result.Response)
+	}
+	slog.Debug("Sandbox tool completed", "tool", call.Name, "reads", len(result.Reads), "stats", result.Stats)
+	return result.Response, nil
+}
+
+// Parent tools retain their own permissions and plans (notably Merge's
+// proposal and translator). Shell hooks and spill files still live in the
+// sandbox, in the same order as on the direct path.
+func (t *executionTurn) parentTools(parent []fantasy.AgentTool, allowYoloMerge *bool) []fantasy.AgentTool {
+	out := wrapToolsWithPermissions(parent, t.owner.permissions, t.workingDir, allowYoloMerge)
+	for i, tool := range out {
+		if _, exempt := spillExempt[tool.Info().Name]; !exempt {
+			tool = &spillingTool{inner: tool, save: t.spill}
+		}
+		out[i] = newSafeTool(&parentTool{AgentTool: tool, turn: t})
+	}
+	return out
+}
+
+type parentTool struct {
+	fantasy.AgentTool
+	turn *executionTurn
+}
+
+type hookRequest struct {
+	Generation uint64              `json:"generation"`
+	Agent      hooks.AgentIdentity `json:"agent"`
+	SessionID  string              `json:"session_id"`
+	Call       fantasy.ToolCall    `json:"call"`
+}
+
+func (p *parentTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	if call.Name != p.Info().Name {
+		return tools.Fail("tool call does not match the advertised tool").Deliver(ctx)
+	}
+	req := hookRequest{Generation: p.turn.generation, Agent: p.turn.agent, SessionID: tools.GetSessionFromContext(ctx), Call: call}
+	var result hooks.AggregateResult
+	if err := p.turn.request(ctx, "tool.hooks", req, &result); err != nil {
+		// A transport failure is not permission to bypass the hooks.
+		return tools.Fail(err.Error()).Deliver(ctx)
+	}
+	return runAfterHooks(ctx, p.AgentTool, call, result)
+}
+
+type spillRequest struct {
+	Generation uint64 `json:"generation"`
+	SessionID  string `json:"session_id"`
+	Content    string `json:"content"`
+}
+
+func (t *executionTurn) spill(ctx context.Context, sessionID, content string) (string, error) {
+	var path string
+	err := t.request(ctx, "tool.spill", spillRequest{Generation: t.generation, SessionID: sessionID, Content: content}, &path)
+	return path, err
+}
+
+type imageRequest struct {
+	Generation uint64 `json:"generation"`
+	Path       string `json:"path"`
+}
+
+func (t *executionTurn) imageReader(workingDir string) tools.ImageFileReader {
+	if t == nil {
+		return tools.LocalImageReader(workingDir)
+	}
+	return func(ctx context.Context, path string) (imagegen.Source, error) {
+		var source imagegen.Source
+		if shim.Generation(t.owner.client) != t.generation {
+			return source, errStaleTool
+		}
+		body, err := json.Marshal(imageRequest{Generation: t.generation, Path: path})
+		if err != nil {
+			return source, err
+		}
+		body, err = t.owner.client.Call(ctx, "tool.image", body)
+		if err != nil {
+			return source, err
+		}
+		var media []byte
+		if err := shim.Unpack(body, &source, &media); err != nil {
+			return source, err
+		}
+		source.Data = media
+		return source, nil
+	}
+}

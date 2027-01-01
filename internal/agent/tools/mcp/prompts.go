@@ -18,6 +18,12 @@ func (clients *ClientSet) Prompts() iter.Seq2[string, []*Prompt] {
 
 // GetPromptMessages retrieves the content of an MCP prompt with the given arguments.
 func (clients *ClientSet) GetPromptMessages(ctx context.Context, cfg *config.ConfigStore, clientName, promptName string, args map[string]string) ([]string, error) {
+	if clients.proxy != nil {
+		reply, err := clients.requestWorker(ctx, "mcp.getPrompt", workerRequest{
+			Name: clientName, ConfigID: configID(cfg.Config().MCP[clientName]), Prompt: promptName, Args: args,
+		})
+		return reply.Messages, err
+	}
 	c, err := clients.getOrRenewClient(ctx, cfg, clientName)
 	if err != nil {
 		return nil, err
@@ -44,6 +50,10 @@ func (clients *ClientSet) GetPromptMessages(ctx context.Context, cfg *config.Con
 
 // RefreshPrompts updates the prompts advertised by a server.
 func (clients *ClientSet) RefreshPrompts(ctx context.Context, name string) {
+	if clients.proxy != nil {
+		clients.updateWorker(ctx, "mcp.refreshPrompts", workerRequest{Name: name})
+		return
+	}
 	session, ok := clients.sessions.Get(name)
 	if !ok {
 		slog.Warn("Refresh prompts: no session", "name", name)

@@ -57,12 +57,22 @@ func parseLevel(level string) slog.Level {
 // on close.
 type ClientSession struct {
 	*mcp.ClientSession
+	// The parent holds only the advertised instructions, not a transport.
+	advertised   *mcp.InitializeResult
 	cancel       context.CancelFunc
 	oauthHandler *mcpoauth.Handler
 	// NOTE: Set before publication and immutable thereafter.
 	gen uint64
 	// NOTE: Rejected requests can require a newer grant.
 	cfg *config.ConfigStore
+}
+
+// InitializeResult also works on the parent's metadata-only session.
+func (s *ClientSession) InitializeResult() *mcp.InitializeResult {
+	if s.advertised != nil {
+		return s.advertised
+	}
+	return s.ClientSession.InitializeResult()
 }
 
 func (s *ClientSession) addCancel(parent context.CancelFunc) {
@@ -75,6 +85,9 @@ func (s *ClientSession) addCancel(parent context.CancelFunc) {
 
 // Close cancels the session context and then closes the underlying session.
 func (s *ClientSession) Close() error {
+	if s.advertised != nil {
+		return nil
+	}
 	s.cancel()
 	if s.oauthHandler != nil {
 		s.oauthHandler.Close()
@@ -93,6 +106,10 @@ func (s *ClientSession) safeError(method string, err error) error {
 // ClientSet manages the MCP sessions and registries for one workspace.
 // Use NewClientSet to create an independent set.
 type ClientSet struct {
+	// Set before startup. Only the worker or an in-process set owns sessions.
+	proxy  *workerProxy
+	worker *workerService
+
 	sessions     *csync.Map[string, *ClientSession]
 	states       *csync.Map[string, ClientInfo]
 	authURLs     *csync.Map[string, *mcpoauth.Handler]
@@ -189,6 +206,10 @@ type suppressBrowserKey struct{}
 // goroutine; otherwise WaitForInit could observe the not-yet-started state and
 // return early, letting the tool list be read before MCP tools register.
 func (clients *ClientSet) ArmInit() {
+	if clients.proxy != nil {
+		clients.proxy.arm(clients)
+		return
+	}
 	clients.initMu.Lock()
 	clients.initStarted = true
 	clients.initMu.Unlock()
@@ -199,6 +220,10 @@ func (clients *ClientSet) ArmInit() {
 // without ever running Initialize and must not leak a permanently-blocking
 // gate into the rest of the test binary. Production code never needs it.
 func (clients *ClientSet) DisarmInit() {
+	if clients.proxy != nil {
+		clients.proxy.reset(clients, false)
+		return
+	}
 	clients.initMu.Lock()
 	clients.initStarted = false
 	clients.initMu.Unlock()
@@ -317,6 +342,8 @@ type ClientInfo struct {
 	// NOTE: These follow Config and PendingConfig through state changes.
 	inputs, pendingInputs *connectionInputs
 	authGeneration        uint64
+	sourceID              string
+	revision              uint64
 }
 
 // SubscribeEvents returns a channel for MCP events.
@@ -354,6 +381,14 @@ func (clients *ClientSet) GetState(name string) (ClientInfo, bool) {
 
 // Close closes all MCP clients. This should be called during application shutdown.
 func (clients *ClientSet) Close(ctx context.Context) error {
+	if clients.proxy != nil {
+		clients.proxy.reset(clients, true)
+		clients.broker.Shutdown()
+		return nil
+	}
+	if clients.worker != nil {
+		clients.worker.cancel()
+	}
 	// NOTE: A server listing capabilities may not have a session yet.
 	clients.attemptsMu.Lock()
 	clients.closed = true
@@ -376,18 +411,29 @@ func (clients *ClientSet) Close(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
 		wg.Wait()
+		if clients.worker != nil {
+			clients.worker.pending.Wait()
+		}
 		close(done)
 	}()
+	var err error
 	select {
 	case <-done:
 	case <-ctx.Done():
+		if clients.worker != nil {
+			err = ctx.Err()
+		}
 	}
 	clients.broker.Shutdown()
-	return nil
+	return err
 }
 
 // Initialize initializes MCP clients based on the provided configuration.
 func (clients *ClientSet) Initialize(ctx context.Context, cfg *config.ConfigStore) {
+	if clients.proxy != nil {
+		clients.proxy.initialize(ctx, clients, cfg)
+		return
+	}
 	clients.ArmInit()
 	slog.Info("Initializing MCP clients")
 	start := time.Now()
@@ -434,6 +480,9 @@ func (clients *ClientSet) Initialize(ctx context.Context, cfg *config.ConfigStor
 // startup), there is nothing to wait for and this returns nil immediately
 // rather than blocking until ctx is cancelled.
 func (clients *ClientSet) WaitForInit(ctx context.Context) error {
+	if clients.proxy != nil {
+		return clients.proxy.wait(ctx)
+	}
 	clients.initMu.Lock()
 	started := clients.initStarted
 	clients.initMu.Unlock()
@@ -454,6 +503,9 @@ func (clients *ClientSet) WaitForInit(ctx context.Context) error {
 // MCP-enable action, whose entire purpose is to start a config-disabled
 // server for the current session without persisting the change.
 func (clients *ClientSet) InitializeSingle(ctx context.Context, name string, cfg *config.ConfigStore) error {
+	if clients.proxy != nil {
+		return clients.enableWorker(ctx, cfg, name)
+	}
 	m, exists := cfg.Config().MCP[name]
 	if !exists {
 		return fmt.Errorf("mcp '%s' not found in configuration", name)
@@ -469,11 +521,17 @@ func (clients *ClientSet) InitializeSingle(ctx context.Context, name string, cfg
 
 // NOTE: An explicit sign-in need not originate from a pending prompt.
 func (clients *ClientSet) AuthenticateMCP(ctx context.Context, cfg *config.ConfigStore, name string) error {
+	if clients.proxy != nil {
+		return clients.authenticateWorker(ctx, cfg, name, nil)
+	}
 	return clients.authenticateMCP(ctx, cfg, name, attemptGuard{generation: clients.currentGen(name), auth: true})
 }
 
 // NOTE: A dialog may approve only the server generation it displayed.
 func (clients *ClientSet) AuthenticatePendingMCP(ctx context.Context, cfg *config.ConfigStore, server PendingAuthServer) error {
+	if clients.proxy != nil {
+		return clients.authenticateWorker(ctx, cfg, server.Name, &server)
+	}
 	return clients.authenticateMCP(ctx, cfg, server.Name, attemptGuard{generation: server.Generation, auth: true, requirePending: true})
 }
 
@@ -513,6 +571,15 @@ func (info ClientInfo) authConfig() (config.MCPConfig, *connectionInputs) {
 // MCPAuthURL returns the current OAuth authorization URL for the named
 // MCP, or empty if none is in progress.
 func (clients *ClientSet) MCPAuthURL(name string) string {
+	if clients.proxy != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		reply, err := clients.requestWorker(ctx, "mcp.authURL", workerRequest{Name: name})
+		if err != nil {
+			return ""
+		}
+		return reply.URL
+	}
 	h, ok := clients.authURLs.Get(name)
 	if !ok || h == nil {
 		return ""
@@ -550,6 +617,9 @@ func (clients *ClientSet) PendingAuthMCPs(cfg *config.ConfigStore) []PendingAuth
 // returned cancel function aborts the flow without waiting; use it when the
 // caller's context is cancelled.
 func (clients *ClientSet) BeginAuth(cfg *config.ConfigStore, name string) (finish func(ctx context.Context) error, cancel context.CancelFunc, err error) {
+	if clients.proxy != nil {
+		return clients.beginWorkerAuth(cfg, name)
+	}
 	guard := &attemptGuard{generation: clients.currentGen(name), auth: true}
 	m, exists := cfg.Config().MCP[name]
 	if !exists {
@@ -576,6 +646,12 @@ func (clients *ClientSet) BeginAuth(cfg *config.ConfigStore, name string) (finis
 		defer lock.Unlock()
 		defer clients.settleAttempt(name, attempt)
 		defer attempt.cancel()
+		if err := flowCtx.Err(); clients.worker != nil && err != nil {
+			// An abort can arrive before the finish RPC. Retire the attempt
+			// without opening a canceled login's listener or transport.
+			clients.failIfCurrent(name, attempt.gen, err)
+			return err
+		}
 
 		done := make(chan error, 1)
 		go func() {
@@ -644,13 +720,17 @@ func (clients *ClientSet) connectOnce(ctx context.Context, cfg *config.ConfigSto
 	if clients.currentGen(name) != gen {
 		return nil, context.Canceled
 	}
-	// NOTE: A renewed stdio process must outlive the turn that started it.
-	// Follow caller cancellation until the session is published.
+	// A renewed session must outlive the turn, and a worker session must
+	// outlive the RPC. Follow caller cancellation until publication.
 	sessionCtx := ctx
 	var cancelSession context.CancelFunc
 	var stopCaller func() bool
-	if renew && !usesOAuth(m) {
-		sessionCtx, cancelSession = context.WithCancel(context.WithoutCancel(ctx))
+	if (renew || clients.worker != nil) && !usesOAuth(m) {
+		parent := context.WithoutCancel(ctx)
+		if clients.worker != nil {
+			parent = clients.worker.ctx
+		}
+		sessionCtx, cancelSession = context.WithCancel(parent)
 		stopCaller = context.AfterFunc(ctx, cancelSession)
 		defer stopCaller()
 	}
@@ -791,6 +871,12 @@ func listBounded[T any](ctx context.Context, timeout time.Duration, what string,
 
 // DisableSingle disables and closes a single MCP client by name.
 func (clients *ClientSet) DisableSingle(cfg *config.ConfigStore, name string) error {
+	if clients.proxy != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), workerControlTimeout)
+		defer cancel()
+		_, err := clients.requestWorker(ctx, "mcp.disable", workerRequest{Name: name})
+		return err
+	}
 	// NOTE: A runtime disable overrides the config, unlike reconciliation.
 	clients.stopServer(name, nil, reinitDisable)
 	slog.Info("Disabled mcp client", "name", name)
@@ -849,6 +935,9 @@ func (clients *ClientSet) settleAttempt(name string, attempt *connectionAttempt)
 	}
 	clients.attemptsMu.Unlock()
 	close(attempt.done)
+	if clients.worker != nil {
+		clients.worker.pending.Done()
+	}
 }
 
 // NOTE: A published session must survive both settlement and the start of
@@ -963,6 +1052,10 @@ func (clients *ClientSet) beginAttempt(ctx context.Context, cfg *config.ConfigSt
 	ctx, cancel := context.WithCancel(ctx)
 	attempt := &connectionAttempt{gen: clients.nextGenLocked(name), cancel: cancel, done: make(chan struct{}), resolver: resolver}
 	clients.attempts[name] = attempt
+	if clients.worker != nil {
+		// Close seals admission under attemptsMu before waiting.
+		clients.worker.pending.Add(1)
+	}
 	if changed {
 		// NOTE: Only a same-config replacement can keep serving until the swap.
 		retire = clients.detachLocked(name)
@@ -1000,6 +1093,9 @@ func (clients *ClientSet) stopServer(name string, cfg *config.ConfigStore, actio
 		clients.updateState(name, StateDisabled, nil, nil, Counts{})
 	case reinitRemove:
 		clients.states.Del(name)
+		if clients.worker != nil {
+			clients.broker.Publish(pubsub.DeletedEvent, Event{Type: EventStateChanged, Name: name})
+		}
 	}
 	clients.attemptsMu.Unlock()
 	mu.Unlock()
@@ -1263,6 +1359,9 @@ func (clients *ClientSet) transition(name string, state State, err error, client
 			info.authGeneration = clients.currentGen(name)
 		}
 		retire = clients.detachLocked(name)
+	}
+	if clients.worker != nil {
+		clients.worker.stamp(&info, prev)
 	}
 	clients.states.Set(name, info)
 

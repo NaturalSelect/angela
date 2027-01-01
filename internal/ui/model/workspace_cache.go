@@ -75,12 +75,11 @@ type workspaceProbes struct {
 	// counts them. It is probed with sessionBusyCache and scoped like it.
 	backgroundAgentsCache ttlCache[int]
 	busyFetchInFlight     bool
-	// sandboxActive reports whether the workspace process is currently
-	// confined by a sandbox. Landlock restriction is irreversible for the
-	// life of the process and a Docker sandbox starts (and stays) active,
-	// so this only ever flips false->true; it is seeded once at
-	// construction and updated write-through by enterSandbox.
-	sandboxActive bool
+	// Seeded at startup and refreshed from the actual worker status, even
+	// when a failed change rolled back or left the worker unavailable.
+	sandboxActive      bool
+	sandboxGeneration  uint64
+	sandboxUnavailable bool
 	// agentReady / agentActive memoize the coordinator readiness and the
 	// agent the session runs on (AgentIsReady/AgentActive may block, and
 	// modelInfo renders

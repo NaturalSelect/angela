@@ -512,6 +512,8 @@ func NewSessionAgent(
 // completed the dispatch handoff in Run. Close is the only way to
 // release the reservation and is idempotent.
 type AcceptedRun struct {
+	release   func()
+	refused   error
 	state     *runState
 	sessionID string
 	// seq is the monotonic accept sequence stamped by BeginAccepted. A
@@ -533,7 +535,13 @@ func (r *AcceptedRun) Close() {
 	if !r.done.CompareAndSwap(false, true) {
 		return
 	}
+	if r.refused != nil {
+		return
+	}
 	r.state.endAccepted(r.sessionID)
+	if r.release != nil {
+		r.release()
+	}
 	if r.registered != nil {
 		close(r.registered)
 	}

@@ -180,12 +180,9 @@ func resolveDeny(cwd, home, raw string) (string, error) {
 		return "", fmt.Errorf("cannot deny a filesystem root")
 	}
 
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err := canonicalDenyPath(path)
 	if err != nil {
 		return "", err
-	}
-	if !sameDenyPath(path, resolved) {
-		return "", fmt.Errorf("unsafe symbolic link in path %q", path)
 	}
 	info, err := os.Lstat(resolved)
 	if err != nil {
@@ -195,21 +192,6 @@ func resolveDeny(cwd, home, raw string) (string, error) {
 		return "", fmt.Errorf("expected a regular file or directory")
 	}
 	return resolved, nil
-}
-
-// Accept only platform aliases, not arbitrary links an untrusted workspace
-// can retarget after preparation. macOS puts temporary paths under /private.
-func sameDenyPath(path, resolved string) bool {
-	if path == resolved {
-		return true
-	}
-	switch runtime.GOOS {
-	case "windows":
-		return strings.EqualFold(path, resolved)
-	case "darwin":
-		return resolved == "/private"+path && coveredByDirectory(privatePrefixes, path)
-	}
-	return false
 }
 
 // Denies reports whether a path is excluded by a prepared policy, including

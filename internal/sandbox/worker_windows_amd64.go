@@ -88,18 +88,19 @@ func (w WindowsWorkerLaunch) startWorker(ctx context.Context, launch psecLaunch,
 	if err != nil {
 		return nil, err
 	}
-	grants, wire, err := w.preparePolicy(launch.startup.WorkingDir, policy.Config, api.support)
+	prepared, err := w.preparePolicy(launch.startup.WorkingDir, policy.Config, api.support)
 	if err != nil {
 		return nil, err
 	}
-	launch.grants = grants
+	launch.startup.WorkingDir = prepared.workingDir
+	launch.grants = prepared.grants
 	launch.workerConfig = &policy.Config
-	return launch.spawn(ctx, api, wire)
+	return launch.spawn(ctx, api, prepared.wire)
 }
 
-func (w WindowsWorkerLaunch) preparePolicy(cwd string, cfg Config, support psec.Support) (Config, []byte, error) {
+func (w WindowsWorkerLaunch) preparePolicy(cwd string, cfg Config, support psec.Support) (psecPolicy, error) {
 	if w.hostTemp == "" {
-		return Config{}, nil, errors.New("missing PSEC host temporary directory")
+		return psecPolicy{}, errors.New("missing PSEC host temporary directory")
 	}
 	return preparePSECPolicy(cwd, cfg, w.tools, support)
 }
@@ -110,7 +111,7 @@ func (w WindowsWorkerLaunch) Preflight(cwd string, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	_, _, err = w.preparePolicy(cwd, cfg, api.support)
+	_, err = w.preparePolicy(cwd, cfg, api.support)
 	return err
 }
 

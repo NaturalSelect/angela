@@ -45,7 +45,7 @@ func LaunchPSEC(ctx context.Context, cwd string, cfg Config) (int, error) {
 		return 0, err
 	}
 	hostTemp := os.TempDir()
-	grants, policy, err := preparePSECPolicy(cwd, cfg, psecToolDirectories(hostTemp), api.support)
+	policy, err := preparePSECPolicy(cwd, cfg, psecToolDirectories(hostTemp), api.support)
 	if err != nil {
 		return 0, err
 	}
@@ -54,10 +54,10 @@ func LaunchPSEC(ctx context.Context, cwd string, cfg Config) (int, error) {
 		environ:  os.Environ(),
 		hostTemp: hostTemp,
 		streams:  [3]*os.File{os.Stdin, os.Stdout, os.Stderr},
-		startup:  PSECStartup{OriginalDir: original, WorkingDir: cwd},
-		grants:   grants,
+		startup:  PSECStartup{OriginalDir: original, WorkingDir: policy.workingDir},
+		grants:   policy.grants,
 	}
-	return launch.run(ctx, api, policy)
+	return launch.run(ctx, api, policy.wire)
 }
 
 type psecLaunch struct {

@@ -134,7 +134,7 @@ func (s Status) AllowsWriteDirectory(path string) bool {
 	if len(s.Deny) > 0 && len(s.ReadDirs)+len(s.WriteDirs)+len(s.ReadFiles)+len(s.WriteFiles)+len(s.UnixSockets) == 0 {
 		return true
 	}
-	return coveredByDirectory(s.WriteDirs, path)
+	return s.coversWriteDirectory(path)
 }
 
 func coveredByDirectory(dirs []string, path string) bool {

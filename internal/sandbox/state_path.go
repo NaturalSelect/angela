@@ -6,8 +6,34 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
+
+func canonicalDenyPath(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	if !sameDenyPath(path, resolved) {
+		return "", fmt.Errorf("unsafe symbolic link in path %q", path)
+	}
+	return resolved, nil
+}
+
+// NOTE: Only accept platform aliases, not links a workspace can retarget.
+func sameDenyPath(path, resolved string) bool {
+	if path == resolved {
+		return true
+	}
+	switch runtime.GOOS {
+	case "windows":
+		return strings.EqualFold(path, resolved)
+	case "darwin":
+		return resolved == "/private"+path && coveredByDirectory(privatePrefixes, path)
+	}
+	return false
+}
 
 // NOTE: A link followed by .. need not name the lexical parent.
 func relativeGrant(cwd, raw string) (string, error) {
@@ -25,6 +51,10 @@ func relativeGrant(cwd, raw string) (string, error) {
 		path = filepath.Join(path, part)
 	}
 	return path, nil
+}
+
+func (s Status) coversWriteDirectory(path string) bool {
+	return coveredByDirectory(s.WriteDirs, path)
 }
 
 // NOTE: Windows x64 uses the stricter PSEC path walk instead.

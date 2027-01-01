@@ -150,7 +150,7 @@ func TestPSECEnforcement(t *testing.T) {
 	if !local {
 		return
 	}
-	root := t.TempDir()
+	root := longTestPath(t, t.TempDir())
 	writeDir := filepath.Join(root, "write here")
 	readDir := filepath.Join(root, "read only")
 	control := filepath.Join(root, "outside")

@@ -16,31 +16,45 @@ import (
 	"github.com/NaturalSelect/angela/internal/sandbox/internal/psec"
 )
 
-func preparePSECPolicy(cwd string, cfg Config, tools []psecToolDirectory, support psec.Support) (Config, []byte, error) {
+type psecPolicy struct {
+	workingDir string
+	grants     Config
+	wire       []byte
+}
+
+func preparePSECPolicy(cwd string, cfg Config, tools []psecToolDirectory, support psec.Support) (psecPolicy, error) {
 	if !cfg.AllowNetwork {
-		return Config{}, nil, fmt.Errorf("PSEC cannot restrict only child networking; drop --sandbox-no-network: %w", ErrNotSupported)
+		return psecPolicy{}, fmt.Errorf("PSEC cannot restrict only child networking; drop --sandbox-no-network: %w", ErrNotSupported)
 	}
 	if len(cfg.UnixSockets) != 0 {
-		return Config{}, nil, fmt.Errorf("PSEC does not support Unix socket grants: %w", ErrNotSupported)
+		return psecPolicy{}, fmt.Errorf("PSEC does not support Unix socket grants: %w", ErrNotSupported)
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return Config{}, nil, err
+		return psecPolicy{}, err
+	}
+	// NOTE: Both the grant check and CreateProcess need the long name.
+	cwd, info, err := resolvePSECPath("", cwd, psecExisting)
+	if err != nil {
+		return psecPolicy{}, err
+	}
+	if !info.directory() {
+		return psecPolicy{}, fmt.Errorf("PSEC working directory %q is not a directory", cwd)
 	}
 	grants, err := normalizePSECGrants(cwd, cfg, exe, tools)
 	if err != nil {
-		return Config{}, nil, err
+		return psecPolicy{}, err
 	}
 	if !grants.hasPSECWorkspace(cwd) {
-		return Config{}, nil, fmt.Errorf("PSEC requires a read-write directory grant for the workspace %q", cwd)
+		return psecPolicy{}, fmt.Errorf("PSEC requires a read-write directory grant for the workspace %q", cwd)
 	}
 	writes := slices.Concat(grants.ReadWrite, grants.ReadWriteFiles)
 	reads := slices.Concat(grants.ReadOnly, grants.ReadOnlyFiles)
 	wire, err := support.NetworkedPolicy(writes, reads, grants.Deny)
 	if err != nil {
-		return Config{}, nil, err
+		return psecPolicy{}, err
 	}
-	return grants, wire, nil
+	return psecPolicy{workingDir: cwd, grants: grants, wire: wire}, nil
 }
 
 func (cfg Config) hasPSECWorkspace(cwd string) bool {
@@ -48,14 +62,6 @@ func (cfg Config) hasPSECWorkspace(cwd string) bool {
 }
 
 func normalizePSECGrants(cwd string, cfg Config, exe string, tools []psecToolDirectory) (Config, error) {
-	cwd, info, err := resolvePSECPath("", cwd, psecExisting)
-	if err != nil {
-		return Config{}, err
-	}
-	if !info.directory() {
-		return Config{}, fmt.Errorf("PSEC working directory %q is not a directory", cwd)
-	}
-
 	// Reopen even prevalidated denies at launch. A path component may have
 	// been replaced by a junction since the policy was prepared.
 	out := Config{AllowNetwork: true}
@@ -245,9 +251,15 @@ func walkPSECPath(path string, mode psecPathMode) (string, psecFileInfo, error) 
 		disposition = windows.FILE_OPEN_IF
 	}
 	remaining := path[3:]
-	for remaining != "" {
-		if !info.directory() || info.reparse() {
-			return "", psecFileInfo{}, errors.New("unsafe reparse point or non-directory ancestor")
+	for {
+		if info.reparse() {
+			return "", psecFileInfo{}, errors.New("unsafe symbolic link or reparse point")
+		}
+		if remaining == "" {
+			break
+		}
+		if !info.directory() {
+			return "", psecFileInfo{}, errors.New("non-directory ancestor")
 		}
 		part, rest, _ := strings.Cut(remaining, `\`)
 		next, child, err := openPSECAt(h, part, disposition, false)
@@ -259,9 +271,6 @@ func walkPSECPath(path string, mode psecPathMode) (string, psecFileInfo, error) 
 		}
 		windows.CloseHandle(h)
 		h, info, remaining = next, child, rest
-	}
-	if info.reparse() {
-		return "", psecFileInfo{}, errors.New("cannot grant a reparse point")
 	}
 	canonical, err := filepathext.FinalPath(h)
 	if err != nil {
@@ -298,6 +307,9 @@ func openPSECAt(parent windows.Handle, name string, disposition uint32, list boo
 	err = windows.NtCreateFile(&h, access, &attrs, &windows.IO_STATUS_BLOCK{}, nil,
 		windows.FILE_ATTRIBUTE_NORMAL, share, disposition, options, 0, 0)
 	if err != nil {
+		if err == windows.STATUS_REPARSE_POINT_ENCOUNTERED {
+			return 0, psecFileInfo{}, fmt.Errorf("unsafe symbolic link or reparse point: %w", windows.STATUS_REPARSE_POINT_ENCOUNTERED.Errno())
+		}
 		if status, ok := err.(windows.NTStatus); ok {
 			err = status.Errno()
 		}

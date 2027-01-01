@@ -34,11 +34,12 @@ func TestWindowsWorkerCapturedTools(t *testing.T) {
 	hostTemp := os.TempDir()
 	launcher := CaptureWindowsWorkerLaunch()
 	cfg := Config{ReadWrite: []string{cwd}, AllowNetwork: true}
-	_, _, err := launcher.preparePolicy(cwd, Config{ReadOnly: []string{cwd}, AllowNetwork: true}, psec.Support{})
+	_, err := launcher.preparePolicy(cwd, Config{ReadOnly: []string{cwd}, AllowNetwork: true}, psec.Support{})
 	require.ErrorContains(t, err, "read-write directory grant")
-	before, wire, err := launcher.preparePolicy(cwd, cfg, psec.Support{})
+	before, err := launcher.preparePolicy(cwd, cfg, psec.Support{})
 	require.NoError(t, err)
-	require.Equal(t, []string{bin, installed}, before.ReadOnly)
+	require.Equal(t, longTestPath(t, cwd), before.workingDir)
+	require.Equal(t, []string{longTestPath(t, bin), longTestPath(t, installed)}, before.grants.ReadOnly)
 
 	// Neither new installations nor project environment changes can add grants.
 	require.NoError(t, os.Mkdir(filepath.Join(local, "Programs", "extra"), 0o700))
@@ -47,27 +48,26 @@ func TestWindowsWorkerCapturedTools(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", later)
 	t.Setenv("TEMP", later)
 	t.Setenv("TMP", later)
-	after, nextWire, err := launcher.preparePolicy(cwd, cfg, psec.Support{})
+	after, err := launcher.preparePolicy(cwd, cfg, psec.Support{})
 	require.NoError(t, err)
 	require.Equal(t, before, after)
-	require.Equal(t, wire, nextWire)
 	require.Equal(t, hostTemp, launcher.hostTemp)
 
 	cfg.Deny = []string{filepath.Dir(bin), installed}
-	_, wire, err = launcher.preparePolicy(cwd, cfg, psec.Support{})
+	unsupported, err := launcher.preparePolicy(cwd, cfg, psec.Support{})
 	require.ErrorIs(t, err, ErrNotSupported)
-	require.Nil(t, wire)
+	require.Nil(t, unsupported.wire)
 	support := psec.Support{Features: psec.FeatureFilesystemDeny}
-	denied, baseline, err := launcher.preparePolicy(cwd, cfg, support)
+	baseline, err := launcher.preparePolicy(cwd, cfg, support)
 	require.NoError(t, err)
-	require.Empty(t, denied.ReadOnly)
-	require.Equal(t, cfg.Deny, denied.Deny)
+	require.Empty(t, baseline.grants.ReadOnly)
+	require.Equal(t, []string{longTestPath(t, filepath.Dir(bin)), longTestPath(t, installed)}, baseline.grants.Deny)
 	support.Minor = 1
 	support.Features |= psec.FeatureNetworkIngress
-	withIngress, current, err := launcher.preparePolicy(cwd, cfg, support)
+	current, err := launcher.preparePolicy(cwd, cfg, support)
 	require.NoError(t, err)
-	require.Equal(t, denied, withIngress)
-	require.NotEqual(t, baseline, current)
+	require.Equal(t, baseline.grants, current.grants)
+	require.NotEqual(t, baseline.wire, current.wire)
 }
 
 func TestWindowsWorkerRejectsChangedToolDirectory(t *testing.T) {
@@ -81,16 +81,16 @@ func TestWindowsWorkerRejectsChangedToolDirectory(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	launcher := CaptureWindowsWorkerLaunch()
 	cfg := Config{ReadWrite: []string{cwd}, AllowNetwork: true}
-	grants, _, err := launcher.preparePolicy(cwd, cfg, psec.Support{})
+	policy, err := launcher.preparePolicy(cwd, cfg, psec.Support{})
 	require.NoError(t, err)
-	require.Equal(t, []string{bin}, grants.ReadOnly)
+	require.Equal(t, []string{longTestPath(t, bin)}, policy.grants.ReadOnly)
 
 	t.Setenv("PATH", "")
 	require.NoError(t, os.Rename(filepath.Dir(bin), filepath.Join(root, "original")))
-	_, _, err = launcher.preparePolicy(cwd, cfg, psec.Support{})
+	_, err = launcher.preparePolicy(cwd, cfg, psec.Support{})
 	require.Error(t, err)
 	require.NoError(t, os.MkdirAll(bin, 0o700))
-	_, _, err = launcher.preparePolicy(cwd, cfg, psec.Support{})
+	_, err = launcher.preparePolicy(cwd, cfg, psec.Support{})
 	require.ErrorContains(t, err, "tool directory changed")
 
 	// Even a junction back to the original identity is not a safe ancestor.
@@ -102,7 +102,7 @@ func TestWindowsWorkerRejectsChangedToolDirectory(t *testing.T) {
 	cmd.Dir = root
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", out)
-	_, _, err = launcher.preparePolicy(cwd, cfg, psec.Support{})
+	_, err = launcher.preparePolicy(cwd, cfg, psec.Support{})
 	require.ErrorContains(t, err, "revalidate PSEC tool directory")
 }
 
@@ -184,11 +184,13 @@ func TestWindowsWorker(t *testing.T) {
 					unsupported.Deny = []string{denied}
 					require.ErrorIs(t, launcher.Preflight(cwd, unsupported), ErrNotSupported)
 				}
-				require.NoError(t, launcher.Preflight(cwd, cfg))
-				_, wire, err := launcher.preparePolicy(cwd, cfg, api.support)
+				var err error
+				policy, err = PreparePolicy(cwd, "", Policy{Enabled: true, Config: cfg})
 				require.NoError(t, err)
-				logPSECPolicy(t, wire)
-				policy = Policy{Enabled: true, Config: cfg}
+				require.NoError(t, launcher.Preflight(cwd, policy.Config))
+				prepared, err := launcher.preparePolicy(cwd, policy.Config, api.support)
+				require.NoError(t, err)
+				logPSECPolicy(t, prepared.wire)
 			}
 			stdin, input, err := os.Pipe()
 			require.NoError(t, err)

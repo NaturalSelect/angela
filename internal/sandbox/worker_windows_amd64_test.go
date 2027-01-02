@@ -237,7 +237,8 @@ func TestWindowsWorker(t *testing.T) {
 				require.NoError(t, wait())
 			}
 			require.NoError(t, kill())
-			status, err := windows.WaitForSingleObject(process, 0)
+			// NOTE: Job accounting can reach zero before the process handle signals.
+			status, err := windows.WaitForSingleObject(process, 5000)
 			require.NoError(t, err)
 			require.EqualValues(t, windows.WAIT_OBJECT_0, status)
 			if policy.Enabled {

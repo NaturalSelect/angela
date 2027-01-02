@@ -46,7 +46,7 @@ func TestAgentPrompt_CoderStableAcrossDateAndGitChanges(t *testing.T) {
 	}
 
 	base := build()
-	require.Contains(t, base, "<env>\nWorking directory: "+filepath.ToSlash(dir)+"\nPlatform: test-os\n</env>")
+	require.Contains(t, strings.ReplaceAll(base, "\r\n", "\n"), "<env>\nWorking directory: "+filepath.ToSlash(dir)+"\nPlatform: test-os\n</env>")
 	now = now.AddDate(0, 0, 1)
 	require.Equal(t, base, build())
 	git := initEnvironmentRepo(t, dir)

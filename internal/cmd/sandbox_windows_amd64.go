@@ -80,7 +80,6 @@ func launchWindowsSandbox(cmd *cobra.Command, startup config.SandboxStartup) (in
 		}
 	}
 	cfg := windowsGrants(cwd, data, global)
-	cfg.Deny = startup.SandboxDeny
 	cfg.ReadOnlyFiles, _ = cmd.Flags().GetStringArray("attach")
 	cfg = applySandboxFlags(cfg, cmd, cwd, startup.Permissions)
 	home, err := os.UserHomeDir()

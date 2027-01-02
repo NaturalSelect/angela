@@ -176,7 +176,7 @@ angela --kitty-placeholders
 # Use the image tools in a terminal without inline image support
 angela --enable-image-tools
 
-# Run inside an OS-level sandbox instead of relying on prompts
+# Use the default OS sandbox even if disabled in the global config
 angela --sandbox
 
 # Run the sandbox even when already inside a Docker/OCI container

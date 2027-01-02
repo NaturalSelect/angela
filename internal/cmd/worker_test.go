@@ -47,7 +47,6 @@ func TestInteractiveWorker(t *testing.T) {
 	cmd.SetContext(t.Context())
 	require.NoError(t, cmd.Flags().Set("cwd", project))
 	require.NoError(t, cmd.Flags().Set("yolo", "true"))
-	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(`{"sandbox":true}`), 0o600))
 	ws, closeWorkspace, err := setupLocalWorkspace(cmd)
 	require.NoError(t, err)
 	defer closeWorkspace()
@@ -138,7 +137,7 @@ func TestLocalGitWithConfinedWorker(t *testing.T) {
 	t.Setenv("GIT_CONFIG_KEY_0", "commit.gpgSign")
 	t.Setenv("GIT_CONFIG_VALUE_0", "true")
 
-	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 	cmd.Use = rootCommandName
 	cmd.SetContext(ctx)
 	require.NoError(t, cmd.Flags().Set("cwd", project))
@@ -176,7 +175,7 @@ func TestWorkerShellOutput(t *testing.T) {
 	isolateSessionEnv(t)
 	ctx := t.Context()
 	project := t.TempDir()
-	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 	cmd.Use = rootCommandName
 	cmd.SetContext(ctx)
 	require.NoError(t, cmd.Flags().Set("cwd", project))
@@ -249,7 +248,7 @@ func TestInteractiveWorkerDataDirectory(t *testing.T) {
 			body, err := json.Marshal(map[string]any{"options": map[string]string{"data_directory": data}})
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), body, 0o600))
-			cmd := newSetupWorkspaceTestCmd(t, "")
+			cmd := newUnsandboxedWorkspaceTestCmd(t, "")
 			cmd.Use = rootCommandName
 			cmd.SetContext(t.Context())
 			require.NoError(t, cmd.Flags().Set("cwd", project))
@@ -276,7 +275,7 @@ func TestInteractiveWorkerImplicitReload(t *testing.T) {
 	isolateSessionEnv(t)
 	ctx := t.Context()
 	project := t.TempDir()
-	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 	cmd.Use = rootCommandName
 	cmd.SetContext(ctx)
 	require.NoError(t, cmd.Flags().Set("cwd", project))
@@ -327,7 +326,7 @@ func TestInteractiveWorkerImplicitReload(t *testing.T) {
 
 func TestInteractiveWorkerRejectsUnconfirmedReload(t *testing.T) {
 	isolateSessionEnv(t)
-	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 	cmd.Use = rootCommandName
 	cmd.SetContext(t.Context())
 	require.NoError(t, cmd.Flags().Set("cwd", t.TempDir()))
@@ -361,7 +360,7 @@ func TestInteractiveWorkerProtectsAttachmentsAndReload(t *testing.T) {
 	}
 	isolateSessionEnv(t)
 	project, outside := t.TempDir(), t.TempDir()
-	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 	cmd.Use = rootCommandName
 	cmd.SetContext(t.Context())
 	require.NoError(t, cmd.Flags().Set("cwd", project))
@@ -424,7 +423,7 @@ func TestDenyWithoutBubblewrapKeepsWorker(t *testing.T) {
 		t.Skip("requires absent bubblewrap")
 	}
 	isolateSessionEnv(t)
-	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 	cmd.Use = rootCommandName
 	cmd.SetContext(t.Context())
 	require.NoError(t, cmd.Flags().Set("cwd", t.TempDir()))

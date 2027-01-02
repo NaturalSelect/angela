@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"log/slog"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -158,29 +159,18 @@ func TestApplyGlobalOnly(t *testing.T) {
 	}
 }
 
-func TestApplyGlobalOnlySandboxDeny(t *testing.T) {
-	base, global := trustedConfigPaths(t)
-	paths := []string{base, global, "/project/angela.json", "/project/.angela/angela.json"}
-	layers := [][]byte{
-		[]byte(`{"Sandbox_Deny":["~/first","shared"]}`),
-		[]byte(`{"sandbox_deny":["shared","second"]}`),
-		[]byte(`{"SANDBOX_DENY":["untrusted"]}`),
-		[]byte(`{"sandbox_deny":[]}`),
+func TestRemovedSandboxDeny(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	for _, layer := range []string{GlobalConfig(), GlobalPrivateConfig()} {
+		require.NoError(t, os.WriteFile(layer, []byte(`{"Sandbox_Deny":["private"]}`), 0o600))
+		_, err := ReadSandboxStartup()
+		require.ErrorContains(t, err, "permissions.rules")
+		require.ErrorContains(t, err, layer)
+		_, err = Load(project, workspace, false)
+		require.ErrorContains(t, err, "permissions.rules")
+		require.ErrorContains(t, err, layer)
+		require.NoError(t, os.Remove(layer))
 	}
-	cfg, err := loadFromBytes(layers)
-	require.NoError(t, err)
-	var logs bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-
-	_, err = newConfigStack(GlobalConfig(), paths[3]).applyGlobalOnly(cfg, paths, layers)
-	require.NoError(t, err)
-	require.Equal(t, []string{"~/first", "shared", "second"}, cfg.SandboxDeny)
-	for _, path := range paths[2:] {
-		require.Contains(t, logs.String(), "field=sandbox_deny path="+path)
-	}
-	require.NotContains(t, logs.String(), "untrusted")
 }
 
 func TestApplyGlobalOnly_WebSearchBaseURLs(t *testing.T) {

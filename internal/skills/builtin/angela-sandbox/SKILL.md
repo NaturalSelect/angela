@@ -5,44 +5,43 @@ description: Use when the user wants to restrict Angela or the commands it runs 
 
 # Angela Sandbox
 
-Sandboxing is opt-in. Tool permissions decide whether to approve a call;
+Sandboxing is on by default. Tool permissions decide whether to approve a call;
 the OS may still refuse it. Neither `--sandbox` nor `/sandbox` changes the
 approval mode, including yolo. Writes to allowed host files persist.
 
 ## Startup and path exclusions
 
-To enable sandboxing and exclude an existing SSH directory, put this at the
-top level of the global `angela.json` or `.angela.json` and restart:
+Angela excludes `~/.ssh` and `~/.gnupg` when present at startup, plus
+`~/AppData/Roaming/gnupg` on Windows. To exclude another existing path, put
+this at the top level of the global `angela.json` or `.angela.json` and restart:
 
 ```json
-{"sandbox":true,"sandbox_deny":["~/.ssh"]}
+{"permissions":{"rules":[{"action":"deny","mode":"path","pattern":"~/.aws/**"}]}}
 ```
 
-There is **no implicit deny list**, even for `~/.ssh`. `sandbox_deny` alone
-supplies inactive defaults, not protection. Angela reads the system file,
-then global `angela.json` and `.angela.json`. The last trusted `sandbox`
-boolean wins. Deny lists combine across these files and repeated
-`--sandbox-deny` flags. An empty list doesn't clear earlier entries.
+Angela reads the system file, then global `angela.json` and `.angela.json`.
+The last trusted `sandbox` boolean wins. Only static filesystem rules from
+these files affect startup. Replace `sandbox_deny` with `permissions.rules`
+as above. Turning sandboxing off does not disable tool permissions.
 
 ```bash
-angela --sandbox --sandbox-deny '~/.ssh' --sandbox-deny .env
+angela --sandbox-deny .env
 angela run --sandbox --sandbox-rw /var/build-output "run the build"
 angela run --sandbox --sandbox-no-network "run the tests"
 ```
 
-- Use one existing regular file or directory per exclusion, not a comma list.
-  Absolute local paths, workspace-relative paths and `~/` (trusted home) are
-  supported. Directories include descendants. Don't use globs, substitutions,
-  `..`, roots or symlinks. Missing or unsafe targets fail validation. Unix
-  workers also reject individual files with multiple hard links.
+- Use an existing regular file or directory per exclusion. Absolute local
+  paths, workspace-relative paths and `~/` (trusted home) work. Directories
+  include descendants. Avoid `..`, roots and symlinks. Unix workers also
+  reject files with multiple hard links. `--sandbox-deny` takes literal paths.
 - Exclusions take precedence over grants, even within a writable tree. They
   must not cover the workspace itself, the Angela executable or required host
   state: config and data directories, config files, the database and its
   sidecars, log or OAuth store. Engine socket grants conflict with any deny.
-- At startup only static, unconditional filesystem `allow` rules in trusted
-  `permissions.rules` add grants. A literal grants an exact file, a glob its
-  literal directory prefix. Project rules cannot change the running policy.
-  Permission `deny` rules don't create path exclusions. See `angela-permissions`.
+- Filesystem `allow` rules grant a literal file or a glob's directory prefix.
+  A `deny` rule for a literal path or a tree ending in `/**` excludes it from
+  all sandboxed access. Other globs and substitutions don't add exclusions
+  at startup. See `angela-permissions` for supported tools and modes.
 
 ## Flags
 
@@ -77,8 +76,8 @@ workspace file suggestions stay on the worker.
 1. Finish active turns, approvals, branches, queued prompts, background agents
    and jobs, MCP authorization and config reloads first.
 2. Open `/sandbox` locally. When off, the form includes startup defaults, the
-   data directory, loaded filesystem `allow` rules and trusted `sandbox_deny`
-   paths. Check project-supplied grants, shell networking and sockets before
+   data directory and paths from loaded filesystem `allow` and `deny` rules.
+   Check project-supplied paths, shell networking and sockets before
    confirming. When on, the form shows the current policy without reapplying
    defaults. On Unix, removing all grants does
    **not** deny everything: exclusions alone leave unrelated paths unrestricted.

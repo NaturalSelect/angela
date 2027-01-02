@@ -1,10 +1,12 @@
 package cmd
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/home"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/spf13/cobra"
@@ -37,8 +39,37 @@ func TestApplySandboxFlagsPreservesBaseProfile(t *testing.T) {
 	require.False(t, got.AllowNetwork)
 }
 
+func TestSandboxDefaultExclusions(t *testing.T) {
+	cwd := t.TempDir()
+	cmd := newSetupWorkspaceTestCmd(t, "")
+	cmd.Use = rootCommandName
+	ssh := filepath.Join(home.Dir(), ".ssh")
+	gpg := filepath.Join(home.Dir(), ".gnupg")
+	for _, path := range []string{ssh, gpg, filepath.Join(cwd, "private")} {
+		require.NoError(t, os.Mkdir(path, 0o700))
+	}
+	const settings = `{"permissions":{"rules":[
+		{"action":"deny","mode":"path","pattern":"private/**"},
+		{"action":"deny","mode":"path","pattern":"~/.ssh/**"}
+	]}}`
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(settings), 0o600))
+	startup, err := config.ReadSandboxStartup()
+	require.NoError(t, err)
+	defaults := workspaceDefaults(cwd, "", startup)
+	require.Equal(t, []string{ssh, gpg, "private"}, defaults.Deny)
+
+	require.NoError(t, cmd.ParseFlags([]string{"--sandbox-deny=missing"}))
+	opts := localWorkspaceOptionsFromFlags(cmd, cwd)
+	cfg, enabled, err := opts.Sandbox(cwd, "", startup.Enabled, startup.Permissions, sandbox.ContainerGrants{})
+	require.NoError(t, err)
+	require.True(t, enabled)
+	require.ElementsMatch(t, []string{ssh, gpg, "private", "missing"}, cfg.Deny)
+	_, err = sandbox.PreparePolicy(cwd, home.Dir(), sandbox.Policy{Enabled: enabled, Config: cfg})
+	require.ErrorContains(t, err, "missing")
+}
+
 func TestSandboxDenyFlags(t *testing.T) {
-	t.Parallel()
+	t.Cleanup(home.SetDirForTest(t.TempDir()))
 	cmd := newSandboxTestCmd(t)
 	require.NoError(t, cmd.ParseFlags([]string{"--sandbox-deny=literal,comma", "--sandbox-deny", "~/private", "--sandbox-deny="}))
 	cfg, enabled, err := sandboxConfigFromFlags(cmd, t.TempDir(), "", true, nil, sandbox.ContainerGrants{})

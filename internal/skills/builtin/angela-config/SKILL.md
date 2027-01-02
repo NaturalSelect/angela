@@ -151,9 +151,10 @@ root markers instead.
 
 ### Set startup defaults for yolo or sandbox
 
-Set `"yolo": true` or `"sandbox": true` at the top level, not under `options`
-or `permissions`. Both default to `false`. Only system and global files can set
-them. Restart Angela to apply changes. `--yolo=false` and `--sandbox=false`
+`sandbox` defaults to `true` and `yolo` defaults to `false`. Set them at the
+top level of system or global files, not under `options` or `permissions`.
+Use `permissions.rules` for additional sandbox path exclusions.
+Restart Angela to apply changes. `--yolo=false` and `--sandbox=false`
 override each setting for one launch. `--auto-accept-edits` overrides configured
 yolo with edits-only approval. Sandbox defaults apply only to commands that
 support `--sandbox`. See `angela-permissions` and `angela-sandbox` for details.

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 
 	"github.com/NaturalSelect/angela/internal/config"
@@ -18,19 +17,23 @@ import (
 )
 
 func workspaceDefaults(cwd, data string, startup config.SandboxStartup) sandbox.Config {
-	cfg := sandbox.DefaultConfig(cwd, data, config.GlobalWorkspaceDir())
+	profile := sandbox.DefaultConfig
 	if runtime.GOOS == "windows" {
-		cfg = windowsGrants(cwd, data, config.GlobalWorkspaceDir())
+		profile = windowsGrants
 	}
-	cfg.Deny = slices.Clone(startup.SandboxDeny)
+	cfg := profile(cwd, data, config.GlobalWorkspaceDir())
 	if startup.Permissions != nil {
-		startup.Permissions.AddSandboxGrants(&cfg, cwd)
+		startup.Permissions.AddSandboxPaths(&cfg, cwd)
 	}
 	return cfg
 }
 
 func windowsGrants(cwd, data, global string) sandbox.Config {
-	return sandbox.Config{ReadWrite: sandbox.DedupePaths([]string{cwd, global, data}), AllowNetwork: true}
+	return sandbox.Config{
+		ReadWrite:    sandbox.DedupePaths([]string{cwd, global, data}),
+		Deny:         sandbox.DefaultDenyPaths(),
+		AllowNetwork: true,
+	}
 }
 
 func (o *localWorkspaceOptions) startExecution(ctx context.Context) (*shim.Supervisor, error) {
@@ -60,9 +63,6 @@ func (o *localWorkspaceOptions) startExecution(ctx context.Context) (*shim.Super
 	o.Sandbox = nil
 	if !o.TUI && !enabled {
 		return nil, nil
-	}
-	if enabled {
-		cfg.Deny = slices.Concat(startup.SandboxDeny, cfg.Deny)
 	}
 	policy := sandbox.Policy{Enabled: enabled, Config: cfg}
 	// NOTE: Only unsupported platforms may run an unrestricted TUI in process.

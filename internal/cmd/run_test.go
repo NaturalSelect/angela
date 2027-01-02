@@ -65,7 +65,7 @@ func TestRunAttach(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require.NoError(t, os.WriteFile("answer", []byte("previous\n"), 0o600))
 			cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestRunAttach$", "--",
-				"run", "--cwd", workspace, "--continue", "--output", "answer",
+				"run", "--sandbox=false", "--cwd", workspace, "--continue", "--output", "answer",
 				"--attach", "first, clip.wav", "--attach", tc.second)
 			out, err := cmd.CombinedOutput()
 			var exitErr *exec.ExitError
@@ -115,7 +115,7 @@ func TestWorkerRunOutputDestination(t *testing.T) {
 	isolateSessionEnv(t)
 	ctx := t.Context()
 	project := t.TempDir()
-	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 	cmd.Use = rootCommandName
 	cmd.SetContext(ctx)
 	require.NoError(t, cmd.Flags().Set("cwd", project))

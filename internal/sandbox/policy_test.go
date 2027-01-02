@@ -13,7 +13,6 @@ func TestPreparePolicyWithoutExclusions(t *testing.T) {
 	for _, policy := range []Policy{
 		{Config: Config{Deny: []string{"", "missing"}}},
 		{Enabled: true, Config: Config{ReadOnly: []string{"missing"}, UnixSockets: []string{"engine.sock"}}},
-		{Enabled: true, Config: DefaultConfig("workspace", "data", "global")},
 	} {
 		got, err := PreparePolicy("", "", policy)
 		require.NoError(t, err)

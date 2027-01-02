@@ -242,7 +242,7 @@ func (t Tools) WithResolvedWebTools(web ResolvedWebTools) Tools {
 }
 
 // NOTE: Literal file grants must never widen access to the parent directory.
-func (p Permissions) AddSandboxGrants(cfg *sandbox.Config, cwd string) bool {
+func (p Permissions) AddSandboxPaths(cfg *sandbox.Config, cwd string) bool {
 	added := false
 	merge := func(readOnly, readWrite, extraRead, extraWrite []string) ([]string, []string) {
 		rw := sandbox.DedupePaths(slices.Concat(readWrite, extraWrite))
@@ -256,6 +256,17 @@ func (p Permissions) AddSandboxGrants(cfg *sandbox.Config, cwd string) bool {
 	ro, rw, roFiles, rwFiles := permission.FilesystemAllowPaths(p.Rules, cwd)
 	cfg.ReadOnly, cfg.ReadWrite = merge(cfg.ReadOnly, cfg.ReadWrite, ro, rw)
 	cfg.ReadOnlyFiles, cfg.ReadWriteFiles = merge(cfg.ReadOnlyFiles, cfg.ReadWriteFiles, roFiles, rwFiles)
+	var deny []string
+	for _, rule := range p.Rules {
+		if path := rule.SandboxDenyPath(); path != "" {
+			deny = append(deny, path)
+		}
+	}
+	if len(deny) > 0 {
+		previous := len(cfg.Deny)
+		cfg.Deny = dedupeKeepFirst(slices.Concat(cfg.Deny, deny))
+		added = added || len(cfg.Deny) > previous
+	}
 	return added
 }
 

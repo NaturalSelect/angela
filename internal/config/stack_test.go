@@ -10,6 +10,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/home"
 	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/sandbox"
 )
 
 func isolateConfigStack(t *testing.T) (project, workspace string) {
@@ -69,12 +70,12 @@ func TestStartupDefaultsTrust(t *testing.T) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(path, []byte(settings), 0o600))
 	}
-	write(filepath.Join(project, "angela.json"), `{"yolo":true,"Sandbox":true}`)
-	write(filepath.Join(workspace, "angela.json"), `{"YOLO":true,"sandbox":true}`)
+	write(filepath.Join(project, "angela.json"), `{"yolo":true,"Sandbox":false}`)
+	write(filepath.Join(workspace, "angela.json"), `{"YOLO":true,"sandbox":false}`)
 	store, err := Load(project, workspace, false)
 	require.NoError(t, err)
 	require.False(t, store.Config().Yolo)
-	require.False(t, store.Config().Sandbox)
+	require.True(t, store.Config().Sandbox)
 
 	write(GlobalConfig(), `{"yolo":true,"sandbox":true}`)
 	write(filepath.Join(project, "angela.json"), `{"yolo":false,"SANDBOX":false}`)
@@ -89,6 +90,8 @@ func TestStartupDefaultsTrust(t *testing.T) {
 	require.True(t, store.Config().Sandbox)
 
 	write(GlobalPrivateConfig(), `{"sandbox":false}`)
+	write(filepath.Join(project, "angela.json"), `{"sandbox":true}`)
+	write(filepath.Join(workspace, "angela.json"), `{"Sandbox":true}`)
 	require.NoError(t, store.ReloadFromDisk(t.Context()))
 	require.True(t, store.Config().Yolo)
 	require.False(t, store.Config().Sandbox)
@@ -179,25 +182,34 @@ func TestReadSandboxStartupTrustedLayers(t *testing.T) {
 
 func TestSandboxDenyTrustedLayers(t *testing.T) {
 	project, workspace := isolateConfigStack(t)
+	t.Chdir(project)
 	for path, text := range map[string]string{
-		GlobalConfig():                          `{"sandbox_deny":["~/first","$HOME","$(echo unsafe)"]}`,
-		GlobalPrivateConfig():                   `{"SANDBOX_DENY":["~/first","second",""]}`,
-		filepath.Join(project, "angela.json"):   `{"sandbox_deny":["project"]}`,
-		filepath.Join(workspace, "angela.json"): `{"Sandbox_Deny":["workspace"]}`,
+		GlobalConfig(): `{"permissions":{"rules":[
+			{"action":"deny","tool":"read","pattern":"~/first/**"},
+			{"action":"deny","tool":"edit","pattern":"$(echo ran > sentinel)"},
+			{"action":"deny","tool":"read","pattern":"$HOME/private"}
+		]}}`,
+		GlobalPrivateConfig(): `{"Permissions":{"RULES":[
+			{"action":"deny","tool":"Read","pattern":"~/first/**"},
+			{"action":"deny","mode":"path","pattern":"second"}
+		]}}`,
+		filepath.Join(project, "angela.json"):   `{"permissions":{"rules":[{"action":"deny","tool":"edit","pattern":"project"}]}}`,
+		filepath.Join(workspace, "angela.json"): `{"permissions":{"rules":[{"action":"deny","tool":"read","pattern":"workspace"}]}}`,
 	} {
 		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
 	}
-	want := []string{"~/first", "$HOME", "$(echo unsafe)", "second", ""}
 	startup, err := ReadSandboxStartup()
 	require.NoError(t, err)
-	require.False(t, startup.Enabled)
-	require.Equal(t, want, startup.SandboxDeny)
-	store, err := Load(project, workspace, false)
-	require.NoError(t, err)
-	require.Equal(t, want, store.Config().SandboxDeny)
+	require.True(t, startup.Enabled)
+	require.NoFileExists(t, "sentinel")
+	require.NotNil(t, startup.Permissions)
+	cfg := sandbox.Config{Deny: []string{"existing"}}
+	require.True(t, startup.Permissions.AddSandboxPaths(&cfg, project))
+	require.Equal(t, []string{"existing", filepath.Join(home.Dir(), "first"), "second"}, cfg.Deny)
+	require.False(t, startup.Permissions.AddSandboxPaths(&cfg, project))
 }
 
-func TestReadSandboxStartupStaticGrantsOnly(t *testing.T) {
+func TestReadSandboxStartupStaticPathsOnly(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("ANGELA_STARTUP_TEST", "unchanged")
 	require.NoError(t, os.WriteFile(".env", []byte("ANGELA_STARTUP_TEST=dotenv\n"), 0o600))
@@ -225,6 +237,7 @@ func TestReadSandboxStartupStaticGrantsOnly(t *testing.T) {
 	require.NoFileExists(t, "sentinel")
 	require.Equal(t, &Permissions{Rules: []permission.Rule{
 		{Action: permission.RuleAllow, Tool: "write", Pattern: "static/**"},
+		{Action: permission.RuleDeny, Tool: "edit", Pattern: "deny/**"},
 	}}, startup.Permissions)
 }
 

@@ -37,7 +37,7 @@ func newConfigStack(primary, workspace string) ConfigStack {
 // NOTE: Project discovery and substitutions must wait for confinement.
 func ReadSandboxStartup() (SandboxStartup, error) {
 	stack := newConfigStack(GlobalConfig(), "")
-	var startup SandboxStartup
+	startup := SandboxStartup{Enabled: DefaultSandboxEnabled}
 	for _, path := range stack.paths() {
 		if !stack.trustedConfigLayer(path) {
 			continue

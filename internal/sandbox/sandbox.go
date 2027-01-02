@@ -7,8 +7,11 @@ package sandbox
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync/atomic"
+
+	"github.com/NaturalSelect/angela/internal/home"
 )
 
 // ErrNotSupported indicates the running platform has no supported
@@ -55,8 +58,8 @@ type Config struct {
 // NOTE: DefaultConfig is the Unix workspace profile. workingDir and
 // dataDir (Angela's own state directory, skipped when empty) stay
 // writable along with globalConfigDir and the system temp directory,
-// the rest of the disk stays read-only, and outbound network is
-// allowed.
+// the rest of the disk outside exclusions stays read-only, and outbound
+// network is allowed.
 func DefaultConfig(workingDir, dataDir, globalConfigDir string) Config {
 	paths := []string{workingDir}
 	if dataDir != "" {
@@ -66,8 +69,28 @@ func DefaultConfig(workingDir, dataDir, globalConfigDir string) Config {
 	return Config{
 		ReadWrite:    DedupePaths(paths),
 		ReadOnly:     []string{"/"},
+		Deny:         DefaultDenyPaths(),
 		AllowNetwork: true,
 	}
+}
+
+func DefaultDenyPaths() []string {
+	paths := []string{"~/.ssh", "~/.gnupg"}
+	if runtime.GOOS == "windows" {
+		paths = append(paths, "~/AppData/Roaming/gnupg")
+	}
+	if !filepath.IsAbs(home.Dir()) {
+		return paths
+	}
+	var deny []string
+	for _, path := range paths {
+		// NOTE: Keep dangling links and inaccessible targets for validation.
+		path = filepath.FromSlash(home.Long(path))
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			deny = append(deny, path)
+		}
+	}
+	return deny
 }
 
 // DedupePaths drops empty and repeated entries while preserving order,

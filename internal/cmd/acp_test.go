@@ -144,11 +144,12 @@ func TestACPSandboxPreflight(t *testing.T) {
 		wantErr  string
 	}{
 		{"supported", sandbox.LandlockSandbox{}, `{}`, []string{"--sandbox"}, ""},
-		{"supported default", sandbox.SeatbeltSandbox{}, `{"sandbox":true}`, []string{"--sandbox-ro=extra"}, ""},
+		{"supported default", sandbox.SeatbeltSandbox{}, `{}`, []string{"--sandbox-ro=extra"}, ""},
 		{"unsupported", sandbox.NoneSandbox{}, `{}`, []string{"--sandbox"}, "mid-process"},
 		{"Docker default", sandbox.DockerSandbox{}, `{"SANDBOX":true}`, nil, "mid-process"},
 		{"ignore Docker", sandbox.DockerSandbox{}, `{"sandbox":true}`, []string{"--no-docker-sandbox"}, ""},
-		{"no request", sandbox.NoneSandbox{}, `{}`, nil, ""},
+		{"unsupported default", sandbox.NoneSandbox{}, `{}`, nil, "mid-process"},
+		{"configured off", sandbox.NoneSandbox{}, `{"sandbox":false}`, nil, ""},
 		{"explicitly off", sandbox.NoneSandbox{}, `{"sandbox":true}`, []string{"--sandbox=false"}, ""},
 		{"invalid refinement", sandbox.NoneSandbox{}, `{"sandbox":true}`, []string{"--sandbox=false", "--sandbox-rw=extra"}, "--sandbox-rw requires --sandbox"},
 		{"invalid settings", sandbox.NoneSandbox{}, `{"sandbox":"true"}`, nil, "decode sandbox settings"},
@@ -178,6 +179,7 @@ func TestACPSandboxRecheckedOnRetry(t *testing.T) {
 	isolateSessionEnv(t)
 	dataDir := filepath.Join(acpDataDir(t), "data")
 	cmd := newSetupWorkspaceTestCmd(t, dataDir)
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(`{"sandbox":false}`), 0o600))
 	open, err := acpWorkspaceOpener(cmd, func(bool) sandbox.Sandbox { return sandbox.DockerSandbox{} })
 	require.NoError(t, err)
 	project, err := os.Getwd()
@@ -518,7 +520,7 @@ func TestACPCmd_ProtocolStreamStaysClean(t *testing.T) {
 	previousLogger := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(previousLogger) })
 
-	cmd := newSetupWorkspaceTestCmd(t, acpDataDir(t))
+	cmd := newUnsandboxedWorkspaceTestCmd(t, acpDataDir(t))
 	cmd.SetContext(t.Context())
 
 	stdinR, stdinW, err := os.Pipe()

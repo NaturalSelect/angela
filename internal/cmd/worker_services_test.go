@@ -110,7 +110,7 @@ func TestWorkerLanguageServerLogging(t *testing.T) {
 	}
 	isolateSessionEnv(t)
 	project := t.TempDir()
-	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 	cmd.Use = rootCommandName
 	cmd.SetContext(t.Context())
 	require.NoError(t, cmd.Flags().Set("cwd", project))
@@ -307,9 +307,11 @@ func TestInteractiveWorkerServices(t *testing.T) {
 		"mcp": config.MCPs{"fixture": {Type: config.MCPStdio, Command: exe, Args: args("mcp")}},
 		"lsp": config.LSPs{"fixture": {Command: exe, Args: args("lsp"), FileTypes: []string{"fixture"}, Timeout: 5}},
 	}
+	settings["sandbox"] = explicit
 	if explicit {
-		settings["sandbox"] = true
-		settings["sandbox_deny"] = []string{private}
+		settings["permissions"] = config.Permissions{Rules: []permission.Rule{
+			{Action: permission.RuleDeny, Mode: permission.PatternPath, Pattern: filepath.ToSlash(private) + "/**"},
+		}}
 	}
 	body, err := json.Marshal(settings)
 	require.NoError(t, err)

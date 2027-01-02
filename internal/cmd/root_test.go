@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/home"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
@@ -130,15 +131,16 @@ func TestOpenLocalWorkspace_StartupDefaults(t *testing.T) {
 		wantMode       permission.PermissionMode
 		wantSandbox    bool
 	}{
-		{"neither", `{}`, nil, permission.ModeManual, false},
-		{"yolo only", `{"yolo":true}`, nil, permission.ModeYolo, false},
+		{"defaults", `{}`, nil, permission.ModeManual, true},
+		{"configured off", `{"sandbox":false}`, nil, permission.ModeManual, false},
+		{"yolo only", `{"yolo":true}`, nil, permission.ModeYolo, true},
 		{"sandbox only", `{"sandbox":true}`, nil, permission.ModeManual, true},
 		{"both", both, nil, permission.ModeYolo, true},
 		{"enable both", `{"yolo":false,"sandbox":false}`, []string{"--yolo", "--sandbox"}, permission.ModeYolo, true},
 		{"disable yolo", both, []string{"--yolo=false"}, permission.ModeManual, true},
 		{"disable sandbox", both, []string{"--sandbox=false"}, permission.ModeYolo, false},
 		{"disable both", both, []string{"--yolo=false", "--sandbox=false"}, permission.ModeManual, false},
-		{"edits only", `{}`, []string{"--auto-accept-edits"}, permission.ModeAutoAcceptEdits, false},
+		{"edits only", `{}`, []string{"--auto-accept-edits"}, permission.ModeAutoAcceptEdits, true},
 		{"edits override yolo", both, []string{"--auto-accept-edits"}, permission.ModeAutoAcceptEdits, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -174,6 +176,7 @@ func TestOpenLocalWorkspace_StartupDefaults(t *testing.T) {
 // sandbox_test.go) for the --sandbox-* flags.
 func newSetupWorkspaceTestCmd(t *testing.T, dataDir string) *cobra.Command {
 	t.Helper()
+	t.Cleanup(home.SetDirForTest(t.TempDir()))
 	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
 	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
 	t.Setenv("ANGELA_DISABLE_METRICS", "true")
@@ -186,11 +189,19 @@ func newSetupWorkspaceTestCmd(t *testing.T, dataDir string) *cobra.Command {
 	return cmd
 }
 
+// NOTE: In-process sandbox entry would confine the rest of the test binary.
+func newUnsandboxedWorkspaceTestCmd(t *testing.T, dataDir string) *cobra.Command {
+	t.Helper()
+	cmd := newSetupWorkspaceTestCmd(t, dataDir)
+	require.NoError(t, cmd.Flags().Set("sandbox", "false"))
+	return cmd
+}
+
 func TestSetupLocalWorkspace_SubagentLimits(t *testing.T) {
 	for _, command := range []string{"angela", "run", "acp"} {
 		t.Run(command, func(t *testing.T) {
 			isolateSessionEnv(t)
-			cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+			cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 			cmd.Use = command
 			cmd.SetContext(t.Context())
 			require.NoError(t, cmd.Flags().Set("cwd", t.TempDir()))
@@ -222,7 +233,7 @@ func TestSetupLocalWorkspace_StartupWarnings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateSessionEnv(t)
 			t.Setenv("HOME", t.TempDir())
-			cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+			cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 			cmd.Use = tc.command
 			cmd.SetContext(t.Context())
 			var stdout, stderr bytes.Buffer
@@ -262,14 +273,9 @@ func TestSetupLocalWorkspace_StartupWarnings(t *testing.T) {
 	}
 }
 
-// TestSetupLocalWorkspace_SandboxFlagErrorPropagates covers the early
-// return when sandboxConfigFromFlags itself fails (a --sandbox-*
-// refinement flag set without --sandbox): setupLocalWorkspace must
-// propagate that error before ever calling
-// sandbox.New().EnterSandbox.
 func TestSetupLocalWorkspace_SandboxFlagErrorPropagates(t *testing.T) {
 	t.Chdir(t.TempDir())
-	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 	require.NoError(t, cmd.Flags().Set("sandbox-ro", "/extra"))
 
 	ws, cleanup, err := setupLocalWorkspace(cmd)
@@ -319,7 +325,7 @@ func TestSetupLocalWorkspace_SandboxEnabled_EntersWithoutError(t *testing.T) {
 // without touching angela.json.
 func TestSetupLocalWorkspace_EnableImageToolsFlagSetsOverride(t *testing.T) {
 	t.Chdir(t.TempDir())
-	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 	cmd.Flags().Bool("enable-image-tools", false, "")
 	require.NoError(t, cmd.Flags().Set("enable-image-tools", "true"))
 
@@ -342,7 +348,7 @@ func TestSetupLocalWorkspace_EnableImageToolsFlagSetsOverride(t *testing.T) {
 // angela.json.
 func TestSetupLocalWorkspace_CommitDiffRunesFlagSetsOverride(t *testing.T) {
 	t.Chdir(t.TempDir())
-	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 	cmd.Flags().Int("max-diff-runes", 0, "")
 	require.NoError(t, cmd.Flags().Set("max-diff-runes", "777"))
 
@@ -747,7 +753,7 @@ func TestSetupLocalWorkspace_TranslateFlag(t *testing.T) {
 			isolateSessionEnv(t)
 			body := `{"options":{"translation":{"enabled":` + strconv.FormatBool(tc.configured) + `,"communication_language":"French"}}}`
 			require.NoError(t, os.WriteFile("angela.json", []byte(body), 0o600))
-			cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+			cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 			cmd.SetContext(t.Context())
 			addTranslationFlag(cmd)
 			require.NoError(t, cmd.ParseFlags(tc.args))
@@ -765,7 +771,7 @@ func TestSetupLocalWorkspace_TranslateFlag(t *testing.T) {
 
 func TestSetupLocalWorkspace_TranslateNeedsLanguages(t *testing.T) {
 	isolateSessionEnv(t)
-	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 	cmd.SetContext(t.Context())
 	addTranslationFlag(cmd)
 	require.NoError(t, cmd.ParseFlags([]string{"--translate"}))
@@ -779,7 +785,7 @@ func TestSetupLocalWorkspace_TranslateNeedsLanguages(t *testing.T) {
 func TestSetupLocalWorkspace_IncompleteTranslationConfigWarns(t *testing.T) {
 	isolateSessionEnv(t)
 	require.NoError(t, os.WriteFile("angela.json", []byte(`{"options":{"translation":{"enabled":true}}}`), 0o600))
-	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 	cmd.SetContext(t.Context())
 	addTranslationFlag(cmd)
 	ws, cleanup, err := setupLocalWorkspace(cmd)
@@ -919,7 +925,7 @@ func TestSetupLocalWorkspace_AllowDockerSocketFlagSetsOverride(t *testing.T) {
 	for _, set := range []bool{false, true} {
 		t.Run(strconv.FormatBool(set), func(t *testing.T) {
 			t.Chdir(t.TempDir())
-			cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+			cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
 			if set {
 				require.NoError(t, cmd.Flags().Set("sandbox-allow-docker-socket", "true"))
 			}

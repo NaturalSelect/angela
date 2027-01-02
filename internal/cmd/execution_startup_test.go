@@ -134,7 +134,7 @@ func TestExecutionSwitchRequiresWritableState(t *testing.T) {
 				data = filepath.Join(cwd, tc.dataDir)
 			}
 			t.Setenv("TMPDIR", t.TempDir())
-			cmd := newSetupWorkspaceTestCmd(t, tc.dataDir)
+			cmd := newUnsandboxedWorkspaceTestCmd(t, tc.dataDir)
 			cmd.Use = rootCommandName
 			ctx := t.Context()
 			cmd.SetContext(ctx)
@@ -194,7 +194,8 @@ func TestExecutionWithoutWorkerBackend(t *testing.T) {
 		flags    []string
 		wantErr  bool
 	}{
-		{"default off", `{}`, nil, false},
+		{"default on", `{}`, nil, true},
+		{"configured off", `{"sandbox":false}`, nil, false},
 		{"explicitly off", `{"sandbox":true}`, []string{"--sandbox=false"}, false},
 		{"configured on", `{"sandbox":true}`, nil, true},
 		{"explicitly on", `{}`, []string{"--sandbox"}, true},

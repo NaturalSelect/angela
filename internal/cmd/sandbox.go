@@ -20,10 +20,10 @@ var sandboxFlagNames = []string{"sandbox-rw", "sandbox-ro", "sandbox-deny", "san
 // addSandboxFlags registers the --sandbox flag and its refinements on
 // cmd.
 func addSandboxFlags(cmd *cobra.Command) {
-	cmd.Flags().Bool("sandbox", false, "Restrict Angela and its children with Landlock on Linux, Seatbelt on macOS or startup-only PSEC on supported Windows x64 hosts. ACP requires mid-process entry. Use --sandbox=false to override the configured default")
+	cmd.Flags().Bool("sandbox", config.DefaultSandboxEnabled, "Restrict Angela and its children with Landlock on Linux, Seatbelt on macOS or startup-only PSEC on supported Windows x64 hosts. ACP requires mid-process entry. Use --sandbox=false to override the configured default")
 	cmd.Flags().StringSlice("sandbox-rw", nil, "Additional read-write directory for --sandbox, on top of the default set (repeatable)")
 	cmd.Flags().StringSlice("sandbox-ro", nil, "Additional read-only directory for --sandbox, on top of the default set (repeatable)")
-	cmd.Flags().StringArray("sandbox-deny", nil, "Deny access to an existing literal file or directory under --sandbox (repeatable)")
+	cmd.Flags().StringArray("sandbox-deny", nil, "Deny access to another existing file or directory in addition to the default SSH and GPG exclusions (repeatable)")
 	cmd.Flags().Bool("sandbox-no-network", false, "Block network access for shell commands, not provider requests (Linux only; use --no-docker-sandbox in containers). Rejected on macOS and Windows")
 	cmd.Flags().Bool("no-docker-sandbox", false, "Do not treat an existing Docker/OCI container as sufficient sandboxing; apply Landlock restriction as well, both under --sandbox and for the /sandbox command")
 	cmd.Flags().Bool("sandbox-allow-docker-socket", false, "Grant detected Docker/Podman daemon sockets on Unix. This lets containers mount any host path. Rejected by the Windows sandbox")
@@ -75,7 +75,7 @@ func applySandboxFlags(cfg sandbox.Config, cmd *cobra.Command, workingDir string
 		cfg.AllowNetwork = false
 	}
 	if permissions != nil {
-		permissions.AddSandboxGrants(&cfg, workingDir)
+		permissions.AddSandboxPaths(&cfg, workingDir)
 	}
 	return cfg
 }

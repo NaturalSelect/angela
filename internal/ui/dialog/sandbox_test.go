@@ -123,9 +123,9 @@ func TestSandbox_EntryUsesLoadedPathsOnlyForReview(t *testing.T) {
 			{Action: permission.RuleAllow, Tool: "read", Pattern: "docs/**"},
 			{Action: permission.RuleAllow, Tool: "read", Pattern: "notes.txt"},
 			{Action: permission.RuleAllow, Tool: "edit", Pattern: "settings.json"},
-			{Action: permission.RuleDeny, Tool: "edit", Pattern: "docs/**"},
+			{Action: permission.RuleDeny, Tool: "read", Pattern: "private/**"},
+			{Action: permission.RuleDeny, Tool: "edit", Pattern: "keys"},
 		}},
-		SandboxDeny: []string{"private", "keys"},
 	}
 	state := shim.State{
 		Generation: 2, Phase: shim.Ready, Switchable: true,
@@ -149,7 +149,7 @@ func TestSandbox_EntryUsesLoadedPathsOnlyForReview(t *testing.T) {
 	}
 	require.Equal(t, want, m.config())
 	m.submit()
-	ws.cfg.SandboxDeny = []string{"later"}
+	ws.cfg.Permissions.Rules = []permission.Rule{{Action: permission.RuleDeny, Tool: "read", Pattern: "later"}}
 	require.Contains(t, drawSandboxConfirm(m, sandboxTestH), "workspace permission rules")
 	require.Equal(t, want, m.review.Policy.Config)
 	require.Equal(t, []string{cwd, cache}, state.Defaults.ReadWrite)

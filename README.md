@@ -21,7 +21,7 @@ Key capabilities:
 - **MCP support** — extend with Model Context Protocol servers (`stdio`, `http`, `sse`)
 - **Image input** — paste images from clipboard or attach files for vision-capable models
 - **Hooks** — user-defined shell scripts that fire before tool execution for policy enforcement
-- **Permissions and sandboxing** — declarative allow/ask/deny rules, plus optional OS-level isolation (Landlock, Seatbelt)
+- **Permissions and sandboxing** — declarative allow/ask/deny rules, plus OS-level isolation by default (Landlock, Seatbelt, PSEC)
 - **Sessions** — resume, branch, list, and export conversations from the TUI or the command line
 - **Agent Skills** — reusable instruction packages ([Agent Skills](https://agentskills.io) standard), with built-in skills for configuring Angela itself
 - **Cross-platform** — macOS, Linux, Windows, Android, FreeBSD, OpenBSD, NetBSD
@@ -778,31 +778,33 @@ about everything else; it cannot be combined with `--yolo`. Even in yolo
 mode, merging a branch agent's result still asks first. Add `--yolo-merge`
 to auto-approve that too.
 
-To make yolo or sandbox a [startup default](docs/config/README.md#startup-defaults),
-set `"yolo": true` or `"sandbox": true` at the top level of your global
-`angela.json` and restart. Only system and global files can set these defaults.
-Use `--yolo=false` or `--sandbox=false` to turn either one off for a single
+**Sandboxing is on by default and independent of tool approvals.** Yolo
+is off by default. Only system and global files can change these
+[startup defaults](docs/config/README.md#startup-defaults). Set `"sandbox": false`
+or `"yolo": true` at the top level of your global `angela.json` and restart.
+Use `--sandbox=false` or `--yolo=false` to turn either one off for a single
 launch. `--auto-accept-edits` also takes precedence over configured yolo.
 
-**Sandboxing is opt-in and independent of tool approvals.** `--sandbox`
-restricts execution at the OS level. It doesn't enable yolo or implicitly
-hide sensitive paths. For example, to exclude an existing `~/.ssh` directory
-from an otherwise readable home directory, put this in your global config:
+The sandbox excludes `~/.ssh` and `~/.gnupg` when present at startup, plus
+`~/AppData/Roaming/gnupg` on Windows. These exclusions cover the entire
+directories, not just private keys. On Linux, exclusions require Bubblewrap
+at `/usr/bin/bwrap`. To protect another existing path, add it to your global
+config:
 
 ```json
-{"sandbox":true,"sandbox_deny":["~/.ssh"]}
+{"permissions":{"rules":[{"action":"deny","mode":"path","pattern":"~/.aws/**"}]}}
 ```
 
-`sandbox_deny` alone doesn't enable sandboxing. Lists from system and global
-files combine with each `--sandbox-deny` flag. Use one existing literal file
-or directory per entry: absolute, relative to the workspace, or under `~/`.
-No globs, substitutions or `..`. An exclusion overrides broader grants, but
-cannot cover the workspace itself, Angela's executable or required host
-state such as its config, session database, logs or OAuth store.
+Trusted filesystem `deny` rules for a literal path or a tree ending in `/**`
+add sandbox exclusions, as does each `--sandbox-deny` flag. Other globs stay
+tool rules. With the sandbox off, permission rules still govern tool calls.
+Use an existing file or directory, absolute, workspace-relative or under `~/`.
+Exclusions override broader grants but cannot cover the workspace itself,
+Angela's executable or required host state such as its config or database.
 
 ```bash
-angela --sandbox
-angela --sandbox --sandbox-deny '~/.ssh' --sandbox-deny .env
+angela                             # Sandbox enabled by default
+angela --sandbox-deny .env
 angela run --sandbox --sandbox-rw /extra/writable --sandbox-ro /extra/readable "..."
 angela run --sandbox --sandbox-no-network "..."  # Linux shell children only
 ```
@@ -860,9 +862,9 @@ Landlock with `--no-docker-sandbox`.
 
 **Linux and macOS** default to read access to `/` and write access to the
 workspace, Angela's data and global config directories, and system temp.
-On all platforms, only static, unconditional filesystem allow rules from
-system and global `permissions.rules` add grants to the defaults. Project
-rules and tool approvals don't widen the OS policy.
+On all platforms, only static filesystem rules from system and global
+`permissions.rules` change the startup grants and exclusions. Project rules
+and tool approvals don't widen the OS policy.
 
 **Linux** sandbox workers require Landlock, even inside Docker/OCI. Plain
 Landlock grants are additive: they cannot exclude a subtree. For exclusions,

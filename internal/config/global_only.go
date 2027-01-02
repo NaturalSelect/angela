@@ -51,21 +51,24 @@ func isGlobalOnlyEnv(name string) bool {
 	return isFunnelEnv(name) || isCloudEndpointEnv(name) || slices.ContainsFunc(globalOnlyEnvKeys, func(key string) bool { return strings.EqualFold(key, name) })
 }
 
-// NOTE: Permissions contains only static file grants, not the policy used
+const DefaultSandboxEnabled = true
+
+// NOTE: Permissions contains only static file rules, not the policy used
 // to authorize tool calls. Relative data paths use the future workspace.
 type SandboxStartup struct {
 	Enabled       bool
-	SandboxDeny   []string
 	DataDirectory string
 	Permissions   *Permissions
 }
 
 // NOTE: Match applyGlobalOnly's case-insensitive layer precedence.
 func (s *SandboxStartup) mergeLayer(data []byte) error {
+	if err := rejectLegacySandboxDeny(data); err != nil {
+		return err
+	}
 	var layer struct {
-		Sandbox     *bool    `json:"sandbox"`
-		SandboxDeny []string `json:"sandbox_deny"`
-		Options     struct {
+		Sandbox *bool `json:"sandbox"`
+		Options struct {
 			DataDirectory *string `json:"data_directory"`
 		} `json:"options"`
 		Permissions *struct {
@@ -78,7 +81,6 @@ func (s *SandboxStartup) mergeLayer(data []byte) error {
 	if layer.Sandbox != nil {
 		s.Enabled = *layer.Sandbox
 	}
-	s.SandboxDeny = mergeSandboxDeny(s.SandboxDeny, layer.SandboxDeny)
 	if layer.Options.DataDirectory != nil {
 		s.DataDirectory = *layer.Options.DataDirectory
 	}
@@ -95,20 +97,11 @@ func (s *SandboxStartup) mergeLayer(data []byte) error {
 		}
 		// NOTE: Resolve relative patterns only once the workspace is known.
 		ro, rw, roFiles, rwFiles := permission.FilesystemAllowPaths([]permission.Rule{rule}, "")
-		if len(ro)+len(rw)+len(roFiles)+len(rwFiles) > 0 {
+		if len(ro)+len(rw)+len(roFiles)+len(rwFiles) > 0 || rule.SandboxDenyPath() != "" {
 			s.Permissions.Rules = append(s.Permissions.Rules, rule)
 		}
 	}
 	return nil
-}
-
-// Keep raw entries, even empty or dynamic ones. An enabled policy must
-// reject invalid exclusions rather than silently discarding them.
-func mergeSandboxDeny(previous, layer []string) []string {
-	if len(layer) == 0 {
-		return previous
-	}
-	return dedupeKeepFirst(append(previous, layer...))
 }
 
 // NOTE: Even the literal prefix of a dynamic pattern could widen a grant.
@@ -131,11 +124,10 @@ func staticSandboxPattern(pattern string) string {
 
 // NOTE: Match the loader's case-insensitive JSON field names.
 type globalOnlyProbe struct {
-	Yolo        *bool             `json:"yolo"`
-	Sandbox     *bool             `json:"sandbox"`
-	SandboxDeny []string          `json:"sandbox_deny"`
-	Env         map[string]string `json:"env"`
-	Providers   map[string]struct {
+	Yolo      *bool             `json:"yolo"`
+	Sandbox   *bool             `json:"sandbox"`
+	Env       map[string]string `json:"env"`
+	Providers map[string]struct {
 		BaseURL      *string         `json:"base_url"`
 		APIKey       *string         `json:"api_key"`
 		ExtraHeaders json.RawMessage `json:"extra_headers"`
@@ -167,8 +159,8 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 	trustedBaseURLs := map[string]string{}
 	var trustedFetch ToolWebFetch
 	var trustedRemote RemoteOptions
-	var trustedYolo, trustedSandbox bool
-	var trustedSandboxDeny []string
+	var trustedYolo bool
+	trustedSandbox := DefaultSandboxEnabled
 	for i, layer := range layers {
 		path := paths[i]
 		trusted := stack.trustedConfigLayer(path)
@@ -217,11 +209,6 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 		}
 		trustedYolo = startupFlag("yolo", probe.Yolo, trustedYolo)
 		trustedSandbox = startupFlag("sandbox", probe.Sandbox, trustedSandbox)
-		if trusted {
-			trustedSandboxDeny = mergeSandboxDeny(trustedSandboxDeny, probe.SandboxDeny)
-		} else if probe.SandboxDeny != nil {
-			slog.Warn("Ignoring startup setting outside the system and global config", "field", "sandbox_deny", "path", path)
-		}
 
 		if key := probe.Options.Remote.TailscaleAuthKey; key != nil {
 			if trusted {
@@ -274,7 +261,6 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 
 	cfg.Yolo = trustedYolo
 	cfg.Sandbox = trustedSandbox
-	cfg.SandboxDeny = trustedSandboxDeny
 	cfg.Tools.WebSearch.BaseURLs = nil
 	if len(trustedBaseURLs) > 0 {
 		cfg.Tools.WebSearch.BaseURLs = trustedBaseURLs

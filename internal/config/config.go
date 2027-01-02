@@ -583,7 +583,7 @@ const (
 
 type Permissions struct {
 	AllowedTools []string          `json:"allowed_tools,omitempty" jsonschema:"description=List of tools that don't require permission prompts,example=bash,example=read"`
-	Rules        []permission.Rule `json:"rules,omitempty" jsonschema:"description=Declarative permission rules evaluated in deny > ask > allow order"`
+	Rules        []permission.Rule `json:"rules,omitempty" jsonschema:"description=Declarative permission rules evaluated in deny > ask > allow order. Trusted static filesystem rules also supply sandbox grants and exclusions."`
 	Prompt       string            `json:"prompt,omitempty" jsonschema:"description=What to do when no rule settles a request,enum=ask,enum=deny"`
 }
 
@@ -1314,9 +1314,8 @@ type Config struct {
 
 	Permissions *Permissions `json:"permissions,omitempty" jsonschema:"description=Permission settings for tool usage"`
 
-	Yolo        bool     `json:"yolo,omitempty" jsonschema:"description=Start in yolo mode and skip permission prompts (system and global config only). Override with --yolo=false."`
-	Sandbox     bool     `json:"sandbox,omitempty" jsonschema:"description=Enable OS-level sandboxing at startup on commands that support --sandbox (system and global config only). Override with --sandbox=false."`
-	SandboxDeny []string `json:"sandbox_deny,omitempty" jsonschema:"description=Literal files or directories to deny when sandboxing is enabled (system and global config only). Paths accumulate across trusted layers and repeated --sandbox-deny flags."`
+	Yolo    bool `json:"yolo,omitempty" jsonschema:"description=Start in yolo mode and skip permission prompts (system and global config only). Override with --yolo=false."`
+	Sandbox bool `json:"sandbox,omitempty" jsonschema:"description=Enable OS-level sandboxing at startup on commands that support --sandbox (system and global config only). Existing SSH and GPG key directories are excluded by default. Override with --sandbox=false.,default=true"`
 
 	Tools Tools `json:"tools,omitzero" jsonschema:"description=Tool configurations"`
 

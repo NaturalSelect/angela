@@ -59,7 +59,7 @@ angela run --quiet "Generate a README for this project"
 # Run in verbose mode (show logs)
 angela run --verbose "Generate a README for this project"
 
-# Run inside an OS-level sandbox instead of relying on prompts
+# Use the default OS sandbox even if disabled in the global config
 angela run --sandbox "Generate a README for this project"
 
 # Run in yolo mode (auto-accept all permissions; use with care). Without

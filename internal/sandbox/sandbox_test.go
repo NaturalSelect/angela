@@ -2,10 +2,13 @@ package sandbox
 
 import (
 	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/home"
 )
 
 func TestDefaultConfig(t *testing.T) {
@@ -15,6 +18,48 @@ func TestDefaultConfig(t *testing.T) {
 	require.Equal(t, []string{"/work", "/data", "/global", os.TempDir()}, cfg.ReadWrite)
 	require.Equal(t, []string{"/"}, cfg.ReadOnly)
 	require.True(t, cfg.AllowNetwork)
+}
+
+func TestDefaultConfigKeyDirectories(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(home.SetDirForTest(root))
+	cwd := t.TempDir()
+	cfg := DefaultConfig(cwd, "", root)
+	require.Empty(t, cfg.Deny)
+	withoutKeys := Policy{Enabled: true, Config: cfg}
+	prepared, err := PreparePolicy("", root, withoutKeys)
+	require.NoError(t, err)
+	require.Equal(t, withoutKeys, prepared)
+
+	want := []string{filepath.Join(root, ".ssh"), filepath.Join(root, ".gnupg")}
+	if runtime.GOOS == "windows" {
+		want = append(want, filepath.Join(root, "AppData", "Roaming", "gnupg"))
+	}
+	for i, path := range want {
+		require.NoError(t, os.MkdirAll(path, 0o700))
+		cfg = DefaultConfig(cwd, "", root)
+		require.Equal(t, want[:i+1], cfg.Deny)
+	}
+	policy, err := PreparePolicy("", root, Policy{Enabled: true, Config: cfg})
+	require.NoError(t, err)
+	require.True(t, policy.Config.Denies(filepath.Join(root, ".ssh", "custom-key")))
+	require.True(t, policy.Config.Denies(filepath.Join(root, ".gnupg", "private-keys-v1.d", "key")))
+	require.False(t, policy.Config.Denies(filepath.Join(root, ".ssh-other")))
+}
+
+func TestDefaultConfigRejectsDanglingKeyDirectory(t *testing.T) {
+	root := t.TempDir()
+	t.Cleanup(home.SetDirForTest(root))
+	ssh := filepath.Join(root, ".ssh")
+	if err := os.Symlink(filepath.Join(root, "missing"), ssh); err != nil {
+		t.Skip(err)
+	}
+	cwd := t.TempDir()
+	cfg := DefaultConfig(cwd, "", root)
+	require.Contains(t, cfg.Deny, ssh)
+	_, err := PreparePolicy("", root, Policy{Enabled: true, Config: cfg})
+	require.ErrorContains(t, err, "sandbox deny")
 }
 
 func TestDefaultConfig_SkipsEmptyDataDir(t *testing.T) {

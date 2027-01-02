@@ -138,29 +138,28 @@ commands — those still refuse or prompt. A hook `deny` blocks the call, and
 permissions judge the input as rewritten by hooks. See the `angela-hooks`
 skill for authoring hooks.
 
-## Filesystem Allow Rules Also Widen the Sandbox
+## Filesystem Rules and the Sandbox
 
-Only static, unconditional filesystem `allow` rules in **system and global**
-`permissions.rules` add OS grants at startup. When entering via `/sandbox`,
+Only static filesystem rules in **system and global** `permissions.rules`
+add OS grants or exclusions at startup. When entering via `/sandbox`,
 the editable draft also includes loaded rules from the workspace and project.
 Review these paths before confirming. Reloads do not change an active policy.
 This covers `read`, `list`, `edit`/`write` and the matching built-in tools
 (`Read`, `Edit`, `Write`, `Glob`, `Grep`, `LS`, `MultiEdit`).
 
-- A pattern with a glob wildcard contributes its literal parent directory;
-  a pattern naming one literal file (no wildcard) contributes only that
-  file, not its whole directory.
-- Only unconditional allow rules under `permissions.rules` count (not
-  `allowed_tools`; `mode` is ignored). `deny`/`ask` rules and patterns
-  with no literal anchor (empty, `*`, a leading wildcard, a filesystem
-  root) contribute nothing.
+- An `allow` rule grants a glob's literal parent directory or a literal
+  file. It ignores `mode`. Neither `allowed_tools` nor `ask` adds paths.
+- A `deny` rule in `auto` or `path` mode excludes a literal file, directory
+  or tree ending in `/**` from **all** sandbox access. To cover all tools,
+  omit `tool` and set `mode` to `path`. Explicit targets must exist. Other
+  globs and patterns with substitutions don't add exclusions at startup.
 - `edit` wins over `read` for the same path — it ends up read-write only,
   not listed as both.
 
-`/sandbox` keeps file and directory grants separate. A permission `deny`
-blocks a tool call, not OS access to a path. Conversely, an explicit
-`sandbox_deny` or `--sandbox-deny` exclusion takes precedence over grants,
-even for approved calls (see `angela-sandbox`).
+`/sandbox` keeps file and directory grants separate. The sandbox is on by
+default and excludes existing SSH and GPG key directories. Exclusions take
+precedence over grants, even for approved calls. Tool permission rules still
+apply outside the sandbox. See `angela-sandbox`.
 
 ## Runtime Permission Modes
 

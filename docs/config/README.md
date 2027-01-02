@@ -259,24 +259,25 @@ Angela keeps application data in two kinds of data directory:
 
 ### Startup defaults
 
-To start with fewer permission prompts and OS-level sandboxing, add these
-independent top-level booleans to your global `angela.json` or `.angela.json`:
+OS-level sandboxing is on by default. Yolo mode is off. These independent
+top-level settings in your global `angela.json` or `.angela.json` show the
+defaults:
 
 ```json
 {
-  "yolo": true,
+  "yolo": false,
   "sandbox": true
 }
 ```
 
-Both default to `false`. Only system and global files can set these defaults
-or `sandbox_deny`. Angela ignores them in project and workspace files.
+Only system and global files can change these defaults. Angela ignores these
+booleans in project and workspace files.
 Restart to pick up changed defaults. Explicit flags override one launch:
 
 ```bash
-angela --yolo=false                  # Keep the sandbox, restore normal prompts
-angela run --sandbox=false "..."     # Keep yolo, skip startup sandboxing
-angela --yolo=false --sandbox=false  # Turn off both defaults
+angela --yolo=false               # Restore normal prompts if yolo was enabled
+angela run --sandbox=false "..."  # Skip sandboxing without changing approvals
+angela --sandbox                  # Override a configured opt-out
 ```
 
 - `yolo` has the same effect as `--yolo`. Deny rules still apply and branch
@@ -287,26 +288,42 @@ angela --yolo=false --sandbox=false  # Turn off both defaults
   `--sandbox-deny` and `--sandbox-no-network` require it to be enabled by
   config or flag. They are rejected with `--sandbox=false`.
 
-**Path exclusions are opt-in.** For example, to start sandboxed and exclude
-an existing SSH directory without enabling yolo:
+**Default path exclusions.** Angela denies access to the entire `~/.ssh` and
+`~/.gnupg` directories, plus `~/AppData/Roaming/gnupg` on Windows. It skips
+built-in paths that do not exist at startup. The sandbox adds these paths
+automatically without writing them to your configuration.
+
+**Custom exclusions.** Replace the removed `sandbox_deny` field with a
+`deny` rule per path in system or global `permissions.rules`. Use `mode: "path"`
+without a tool to cover all tools. For example:
 
 ```json
-{"sandbox":true,"sandbox_deny":["~/.ssh"]}
+{
+  "permissions": {
+    "rules": [
+      { "action": "deny", "mode": "path", "pattern": "~/.aws/**" },
+      { "action": "deny", "mode": "path", "pattern": "private.key" }
+    ]
+  }
+}
 ```
 
-There are no implicit exclusions. `sandbox_deny` alone leaves sandboxing off
-but supplies defaults for `/sandbox`. At startup, Angela takes the union of
-all trusted lists and repeated `--sandbox-deny` flags. An empty list in a
-later file doesn't clear earlier entries.
+At startup, static filesystem `deny` rules for literal paths and trees ending
+in `/**` add OS exclusions. A rule for a filesystem tool or category can use
+`auto` or `path` mode. Exclusions block **all** access by sandboxed processes,
+even when the rule names only one tool or action. More selective globs like
+`**/.env` and patterns with substitutions remain tool rules at startup. Tool
+rules still apply when sandboxing is off. For a single launch, use a literal
+path with `--sandbox-deny`:
 
 ```bash
-angela --sandbox --sandbox-deny '~/.ssh' --sandbox-deny .env
+angela --sandbox-deny .env
 ```
 
-- Each entry names one **existing** regular file or directory tree. Use an
-  absolute local path, a path relative to the effective workspace (`--cwd`),
-  or `~/` for the trusted home. Missing targets, roots, `..`, unsafe symlinks,
-  globs and variable or command substitutions are errors.
+- Each explicit exclusion must name an **existing** regular file or directory.
+  Use an absolute local path, a path relative to the effective workspace
+  (`--cwd`), or `~/` for the trusted home. Missing targets, roots, `..` and
+  unsafe symlinks are errors. Flags don't accept globs or substitutions.
 - Exclusions override grants. Angela rejects conflicts with the workspace
   itself, its executable, required host state (data and config directories,
   database and sidecars, log and OAuth files), or any engine socket grant.
@@ -315,10 +332,9 @@ angela --sandbox --sandbox-deny '~/.ssh' --sandbox-deny .env
   a glob grants its literal directory prefix. `--data-dir` overrides a static
   `options.data_directory`; relative paths use the workspace.
 - While sandboxing is off, `/sandbox` also pre-fills the resolved data directory,
-  loaded filesystem `allow` rules and trusted `sandbox_deny` paths. Review the
-  draft before confirming: project rules and expanded patterns can add paths.
-  Reloading configuration or editing an active policy does not reapply defaults.
-  Permission `deny` rules block tool calls, not OS access.
+  grants and exclusions from loaded filesystem rules. Review the draft before
+  confirming: project rules and expanded patterns can add paths. Reloading
+  configuration or editing an active policy does not reapply defaults.
 
 **Interactive `angela`** uses a replaceable execution worker even with
 sandboxing enabled at launch. Use `/sandbox` locally while idle to review and
@@ -362,8 +378,8 @@ Angela assumes 1.0. The feature query must still succeed. A failed query or
 launch does not trigger a retry with a weaker policy. Windows has no system
 config file.
 
-- Both policies require native filesystem deny support for `sandbox_deny`
-  and `--sandbox-deny`. Without it, requests with exclusions fail before
+- Both policies require native filesystem deny support for all exclusions,
+  including the defaults. Without it, requests with exclusions fail before
   launch.
 - Default writes cover the workspace, global config, authorized data directory
   and private session temp. Reads include the executable, exact `--attach`

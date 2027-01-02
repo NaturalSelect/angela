@@ -127,11 +127,11 @@ type Sandbox struct {
 	review  ActionChangeSandbox
 	problem string
 
-	rows          []sandboxPathRow
-	sockets       []sandboxSocket // one focus stop each, between the network toggle and continue
-	focused       int             // flat index into the focus-stop sequence; see focusTarget
-	allowNetwork  bool
-	hasRuleGrants bool
+	rows         []sandboxPathRow
+	sockets      []sandboxSocket // one focus stop each, between the network toggle and continue
+	focused      int             // flat index into the focus-stop sequence; see focusTarget
+	allowNetwork bool
+	hasRulePaths bool
 
 	// Scroll state of the rows block (the path rows plus the add
 	// button, one line each). rowsHeight is the viewport height the
@@ -223,7 +223,7 @@ func newSandboxRow(t *styles.Styles, path string, access sandboxAccess) sandboxP
 func (m *Sandbox) SetState(state shim.State, grants sandbox.ContainerGrants) {
 	m.state, m.grants = state, grants
 	m.stage, m.problem = sandboxStageForm, state.Failure
-	m.hasRuleGrants = false
+	m.hasRulePaths = false
 	cfg := state.Policy.Config
 	if !state.Policy.Enabled {
 		cfg = m.entryDefaults(state.Defaults).WithContainerGrants(grants)
@@ -263,9 +263,8 @@ func (m *Sandbox) entryDefaults(cfg sandbox.Config) sandbox.Config {
 		cfg.ReadWrite = sandbox.DedupePaths(slices.Concat(cfg.ReadWrite, []string{loaded.Options.DataDirectory}))
 	}
 	if loaded.Permissions != nil {
-		m.hasRuleGrants = loaded.Permissions.AddSandboxGrants(&cfg, m.com.Workspace.WorkingDir())
+		m.hasRulePaths = loaded.Permissions.AddSandboxPaths(&cfg, m.com.Workspace.WorkingDir())
 	}
-	cfg.Deny = sandbox.DedupePaths(slices.Concat(cfg.Deny, loaded.SandboxDeny))
 	return cfg
 }
 
@@ -1035,7 +1034,7 @@ func (m *Sandbox) drawConfirm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	warning := t.Dialog.WarningText.Padding(0, 1).Width(width)
 	if !policy.Enabled {
 		header += "\n" + warning.Render("The new worker will run without sandbox restrictions.")
-	} else if m.hasRuleGrants {
+	} else if m.hasRulePaths {
 		header += "\n" + warning.Render("Check the paths added by workspace permission rules.")
 	}
 	if runtime.GOOS == "darwin" {

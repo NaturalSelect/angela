@@ -322,14 +322,8 @@
         },
         "sandbox": {
           "type": "boolean",
-          "description": "Enable OS-level sandboxing at startup on commands that support --sandbox (system and global config only). Override with --sandbox=false."
-        },
-        "sandbox_deny": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array",
-          "description": "Literal files or directories to deny when sandboxing is enabled (system and global config only). Paths accumulate across trusted layers and repeated --sandbox-deny flags."
+          "description": "Enable OS-level sandboxing at startup on commands that support --sandbox (system and global config only). Existing SSH and GPG key directories are excluded by default. Override with --sandbox=false.",
+          "default": true
         },
         "tools": {
           "$ref": "#/$defs/Tools",
@@ -970,7 +964,7 @@
             "$ref": "#/$defs/Rule"
           },
           "type": "array",
-          "description": "Declarative permission rules evaluated in deny \u003e ask \u003e allow order"
+          "description": "Declarative permission rules evaluated in deny \u003e ask \u003e allow order. Trusted static filesystem rules also supply sandbox grants and exclusions."
         },
         "prompt": {
           "type": "string",

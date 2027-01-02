@@ -22,6 +22,13 @@ func Dir() string {
 	return homedir
 }
 
+// NOTE: Setting HOME in a non-parallel test doesn't change the launch home.
+func SetDirForTest(dir string) func() {
+	previous := homedir
+	homedir = dir
+	return func() { homedir = previous }
+}
+
 // Config returns the user config directory.
 func Config() string {
 	return cmp.Or(

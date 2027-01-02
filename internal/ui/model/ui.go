@@ -980,6 +980,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.handleUndoResult(msg)...)
 	case sideQuestionAnsweredMsg:
 		cmds = append(cmds, m.handleSideQuestionAnswered(msg)...)
+	case notificationStyleSavedMsg:
+		m.updateNotificationBackend()
+		cmds = append(cmds, m.handleInfoMsg(util.NewInfoMsg(msg.text))...)
 	case transparentToggledMsg:
 		m.isTransparent = msg.on
 		status := "disabled"

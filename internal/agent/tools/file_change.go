@@ -35,7 +35,7 @@ func RecordsFileChanges(name string) bool {
 	return false
 }
 
-// NOTE: A lost result after a confirmed write must prevent Undo from
+// NOTE: A lost result after a possible write must keep Undo from
 // discarding the turn.
 const MissingFileChangeMetadata = `{"file_changes_unavailable":true}`
 

@@ -34,6 +34,7 @@ type remoteState struct {
 	details      remote.SessionDetails
 	modelNotice  string
 	feedback     remoteFeedback
+	description  *remoteOperation
 	editor       remote.Editor
 	panel        remote.Panel
 	viewport     remote.Viewport
@@ -156,6 +157,7 @@ func (m *UI) projectRemote(full bool, panel remote.Panel, draft string) remote.C
 	m.projectRemoteNotice(&delta, full, switchSession)
 	if switchSession {
 		r.modelNotice = ""
+		r.description = nil
 	}
 	screen.ModelNotice = r.modelNotice
 	force := full || switchSession

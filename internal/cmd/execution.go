@@ -135,7 +135,8 @@ func statePaths(data, global string) []string {
 	var paths []string
 	if global != "" {
 		paths = append(paths, global, filepath.Join(global, "locks"))
-		for _, path := range []string{config.GlobalConfig(), config.GlobalPrivateConfig(), filepath.Join(global, ".oauth.json"), filepath.Join(global, "recent_models.json")} {
+		for _, name := range []string{"angela.json", ".angela.json", ".oauth.json", "recent_models.json"} {
+			path := filepath.Join(global, name)
 			paths = append(paths, path, path+".lock")
 		}
 	}

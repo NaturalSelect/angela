@@ -383,6 +383,17 @@ func TestExecutionProxyLargeEditMetadata(t *testing.T) {
 	require.True(t, string(restored) == before)
 }
 
+func TestExecutionProxyDisconnectBeforeDispatch(t *testing.T) {
+	c := newGateTestCoordinator(t, true)
+	parent, _ := connectExecution(t, c, c.cfg)
+	write := executionTool(t, executionPalette(t, c, c.cfg.Config().Agents[config.AgentCoder]), toolnames.Write)
+	require.NoError(t, parent.Close())
+	resp := runExecutionTool(t, sessionCtx(t.Context()), write, `{"file_path":"fixture","content":"new"}`)
+	require.True(t, resp.IsError)
+	require.Empty(t, resp.Metadata, "an unsent request must not block Undo")
+	require.NoFileExists(t, filepath.Join(c.cfg.WorkingDir(), "fixture"))
+}
+
 func TestExecutionProxyDisconnectBeforeCommitAck(t *testing.T) {
 	c := newGateTestCoordinator(t, true)
 	sess, err := c.sessions.Create(t.Context(), "interrupted edit")

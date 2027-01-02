@@ -29,10 +29,23 @@ type JobOutputResponseMetadata struct {
 
 type jobReceiptKey struct{}
 
-// NOTE: The worker cannot release a job until the parent receives its
-// output. Capture the ID after hooks and session checks, not from the call.
-func WithJobReceipt(ctx context.Context, completedID *string) context.Context {
-	return context.WithValue(ctx, jobReceiptKey{}, completedID)
+// NOTE: Only the ID crosses the worker boundary. The owner supplies the
+// release operation after hooks and session checks have selected the job.
+type JobReceipt struct {
+	ShellID string
+	Release func()
+}
+
+func WithJobReceipt(ctx context.Context, receipt *JobReceipt) context.Context {
+	return context.WithValue(ctx, jobReceiptKey{}, receipt)
+}
+
+func (r JobReceipt) DeferRelease(ctx context.Context) bool {
+	dst, ok := ctx.Value(jobReceiptKey{}).(*JobReceipt)
+	if ok {
+		*dst = r
+	}
+	return ok
 }
 
 func NewJobOutputTool() fantasy.AgentTool {
@@ -98,13 +111,16 @@ func NewJobOutputTool() fantasy.AgentTool {
 				return result
 			}
 
-			if completedID, ok := ctx.Value(jobReceiptKey{}).(*string); ok {
-				*completedID = bgShell.ID
+			receipt := JobReceipt{
+				ShellID: bgShell.ID,
+				Release: func() { _ = bgManager.Remove(bgShell.ID, sessionID) },
+			}
+			if receipt.DeferRelease(ctx) {
 				return result
 			}
 
-			// NOTE: Once the job is gone, a late cancellation must not hide its output.
-			_ = bgManager.Remove(bgShell.ID, sessionID)
+			// NOTE: Standalone calls deliver the result directly to the caller.
+			receipt.Release()
 			return result.MarkCommitted()
 		},
 	)

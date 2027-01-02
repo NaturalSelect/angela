@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -201,15 +200,7 @@ func TestExecutionProcessTurnAndInterruptedCommit(t *testing.T) {
 		{Name: toolnames.Bash, Input: `{"command":"echo barrier","description":"check barrier"}`},
 		{Name: toolnames.Read, Input: `{"file_path":"fixture"}`},
 	}
-	batch := fantasy.StreamResponse(func(yield func(fantasy.StreamPart) bool) {
-		for i, call := range calls {
-			if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: strconv.Itoa(i), ToolCallName: call.Name, ToolCallInput: call.Input}) {
-				return
-			}
-		}
-		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonToolCalls})
-	})
-	model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(batch, nil)
+	model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(executionCalls(calls...), nil)
 	model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(streamOf([]string{"done"}, fantasy.FinishReasonStop), nil)
 	resolved := resolvedAgent{ID: config.AgentCoder, FormalTools: palette, ActualTools: palette, Model: Model{Model: model}, MaxParallelToolCalls: 5}
 	sa := NewSessionAgent(SessionAgentOptions{Sessions: c.sessions, Messages: c.messages})
@@ -226,11 +217,16 @@ func TestExecutionProcessTurnAndInterruptedCommit(t *testing.T) {
 	}
 	require.Equal(t, []string{"0", "1", "2", "3"}, ids)
 	require.NotZero(t, c.filetracker.LastReadTime(ctx, sess.ID, path))
-	ctx = context.WithValue(ctx, tools.SessionIDContextKey, sess.ID)
-	edit := executionTool(t, palette, toolnames.Edit)
-	result := runExecutionTool(t, ctx, edit, `{"file_path":"fixture","old_string":"initial","new_string":"initial+one"}`)
-	require.True(t, result.StopTurn, result.Content)
-	require.Contains(t, result.Content, "uncertain")
+	edit := fantasy.ToolCall{Name: toolnames.Edit, Input: `{"file_path":"fixture","old_string":"initial","new_string":"initial+one"}`}
+	model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(executionCalls(edit), nil)
+	_, err = sa.Run(ctx, SessionAgentCall{Agent: resolved, SessionID: sess.ID, Prompt: "edit"})
+	require.NoError(t, err)
+	updated, err := c.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	require.Greater(t, len(updated), len(msgs))
+	results := updated[len(updated)-1].ToolResults()
+	require.Len(t, results, 1)
+	require.Contains(t, results[0].Content, "uncertain")
 	require.Zero(t, c.filetracker.LastReadTime(ctx, sess.ID, path))
 	require.Eventually(t, func() bool { return s.State().Phase == shim.Unavailable }, 3*time.Second, time.Millisecond)
 	require.NoError(t, s.Change(ctx, s.Generation(), sandbox.Policy{}, c.CheckExecutionIdle))
@@ -238,4 +234,11 @@ func TestExecutionProcessTurnAndInterruptedCommit(t *testing.T) {
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, "initial+one", string(data))
+	svc := undo.NewService(c.messages, c.history, c.sessions, c.filetracker, c, dir, c.fileLocks, s)
+	_, err = svc.Undo(ctx, sess.ID, updated[len(msgs)].ID)
+	require.ErrorContains(t, err, "cannot undo")
+	require.Equal(t, tools.MissingFileChangeMetadata, results[0].Metadata)
+	remaining, err := c.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+	require.Len(t, remaining, len(updated))
 }

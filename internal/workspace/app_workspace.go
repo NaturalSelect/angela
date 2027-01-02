@@ -45,8 +45,6 @@ type AppWorkspace struct {
 	inDocker        bool
 	startupWarnings []string
 
-	envOverrides env.Overrides
-
 	// NOTE: Record the live ID before transcript readers see the row.
 	shellMu sync.RWMutex
 
@@ -64,7 +62,7 @@ func NewAppWorkspace(a *app.App, store *config.ConfigStore, startupWarnings ...s
 		startupWarnings: startupWarnings,
 	}
 	if a != nil && a.Worker != nil {
-		w.envOverrides.BeforeChange = func(name, value string, present bool) error {
+		store.Overrides().SessionEnv.BeforeChange = func(name, value string, present bool) error {
 			change := app.EnvChange{Name: name, Value: value, Remove: !present}
 			return a.Worker.Control(context.Background(), "app.env", change)
 		}
@@ -247,11 +245,12 @@ func WithShellMessageID(ctx context.Context, record func(string)) context.Contex
 }
 
 func (w *AppWorkspace) RunUserShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (ShellCommandResponse, error) {
+	overrides := w.store.Overrides()
 	opts := shell.RunOptions{
 		Command:   command,
 		Cwd:       w.store.WorkingDir(),
 		TermWidth: termWidth,
-		Env:       w.envOverrides.Snapshot(w.store.Overrides().Env),
+		Env:       overrides.SessionEnv.Snapshot(overrides.Env),
 	}
 
 	var result shell.CaptureResult
@@ -943,19 +942,19 @@ func (w *AppWorkspace) SandboxContainerGrants() sandbox.ContainerGrants {
 // -- Environment --
 
 func (w *AppWorkspace) SetEnv(name, value string) error {
-	return w.store.UpdateEnvironment(func() error {
-		return w.envOverrides.Set(name, value)
+	return w.store.UpdateEnvironment(func(session *env.Overrides) error {
+		return session.Set(name, value)
 	})
 }
 
 func (w *AppWorkspace) UnsetEnv(name string) error {
-	return w.store.UpdateEnvironment(func() error {
-		return w.envOverrides.Unset(name)
+	return w.store.UpdateEnvironment(func(session *env.Overrides) error {
+		return session.Unset(name)
 	})
 }
 
 func (w *AppWorkspace) SessionEnvNames() []string {
-	return w.envOverrides.Names()
+	return w.store.Overrides().SessionEnv.Names()
 }
 
 // -- Lifecycle --

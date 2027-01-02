@@ -8,19 +8,22 @@ import (
 	"path/filepath"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
 	"github.com/NaturalSelect/angela/internal/branchdiff"
 	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/scratch"
+	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 	"github.com/NaturalSelect/angela/internal/vscodemcp"
 	"github.com/NaturalSelect/angela/internal/workspace"
-	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 // describeTestChanges is what the git outputs stubbed by expectBranchChanges
@@ -264,17 +267,76 @@ func TestRemoteDescribeUsesHostGitAndSharedViewer(t *testing.T) {
 	require.True(t, m.sandboxActive)
 }
 
-func TestRemoteDescribeDiscardsResultAfterReconnect(t *testing.T) {
+func (r *testControl) describe() tea.Cmd {
+	r.t.Helper()
+	r.apply(panelKey(r.command("describe"), "enter"))
+	base := r.receive("key").Panel
+	r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: "main"}})
+	r.receive("paste")
+	r.apply(panelKey(base, "enter"))
+	head := r.receive("key").Panel
+	cmd := r.apply(panelKey(head, "enter"))
+	r.receive("key")
+	require.NotNil(r.t, cmd)
+	return cmd
+}
+
+func TestRemoteDescribeSurvivesSessions(t *testing.T) {
 	pinTTLs(t)
-	m, _ := remoteUI(t)
-	r := startControl(t, m)
-	r.attach()
-	notice := m.startRemoteNotice(describingInfo.Msg)
-	require.NotNil(t, notice)
-	r.attach()
-	m.Update(describeReadyMsg{notice: notice, description: "late result"})
-	require.False(t, m.dialog.HasDialogs())
-	require.Equal(t, r.seq, m.control.seq)
+	for _, listed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("listed=%t", listed), func(t *testing.T) {
+			m, ws := remoteUI(t)
+			r := startControl(t, m)
+			r.attach()
+			expectBranchChanges(ws, "main", "HEAD")
+			ws.EXPECT().AgentGenerateChangeDescription(gomock.Any(), "", "main", "HEAD", describeTestChanges).Return("Summary", nil)
+			describe := r.describe()
+			list := r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Key: "s", Ctrl: true}})
+			require.True(t, r.receive("key").Notice.Pending)
+			if listed {
+				ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{}, nil)
+				m.Update(workMsg(t, list))
+				require.Equal(t, dialog.SessionsID, r.receive("result").Panel.ID)
+			}
+			m.Update(workMsg(t, describe))
+			require.True(t, m.dialog.ContainsDialog(dialog.ViewerID))
+			result := r.receive("result")
+			require.Equal(t, "Summary", result.Panel.Text)
+			require.Nil(t, result.Notice, "the description must not clear a newer notice")
+		})
+	}
+}
+
+func TestRemoteDescribeDiscardsStaleResult(t *testing.T) {
+	pinTTLs(t)
+	for _, reason := range []string{"reconnect", "disconnect", "switch back", "newer description"} {
+		t.Run(reason, func(t *testing.T) {
+			m, ws := remoteUI(t)
+			r := startControl(t, m)
+			r.attach()
+			expectBranchChanges(ws, "main", "HEAD")
+			ws.EXPECT().AgentGenerateChangeDescription(gomock.Any(), "", "main", "HEAD", describeTestChanges).Return("late result", nil)
+			cmd := r.describe()
+			switch reason {
+			case "reconnect":
+				r.attach()
+			case "disconnect":
+				m.com.Remote.Stop()
+			case "switch back":
+				m.session = &session.Session{ID: "other"}
+				m.Update(plainMsg{})
+				r.receive("result")
+				m.session = nil
+				m.Update(plainMsg{})
+				r.receive("result")
+			case "newer description":
+				r.describe()
+			}
+			m.Update(workMsg(t, cmd))
+			require.False(t, m.dialog.HasDialogs())
+			require.Equal(t, r.seq, m.control.seq)
+		})
+	}
 }
 
 func TestRemoteDescribeFailureKeepsDetailsLocal(t *testing.T) {

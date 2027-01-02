@@ -1049,6 +1049,9 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	var stepTTFT time.Duration
 	sanitizedToolCalls := make(map[string]bool)
 	var toolResultWriteErr, stepWriteErr error
+	// NOTE: JobOutput is serial. Its result callback runs before the next
+	// job can start, even when the model reuses a tool call ID.
+	var job tools.JobReceipt
 	maxRetries := streamMaxRetries
 	retryAttempt := 0
 	retryModel := &atomic.Pointer[fantasy.LanguageModel]{}
@@ -1151,6 +1154,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 			if err != nil {
 				return callContext, prepared, err
 			}
+			callContext = tools.WithJobReceipt(callContext, &job)
 			callContext = context.WithValue(callContext, tools.MessageIDContextKey, assistantMsg.ID)
 			callContext = context.WithValue(callContext, tools.SupportsImagesContextKey, runModel.CatwalkCfg.SupportsImages)
 			callContext = context.WithValue(callContext, tools.ModelNameContextKey, runModel.CatwalkCfg.Name)
@@ -1303,8 +1307,15 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 				// NOTE: Fantasy ignores local result callback errors; stop before the next step.
 				toolResultWriteErr = fmt.Errorf("persisting tool result %q: %w", result.ToolCallID, createMsgErr)
 				cancel()
+				return toolResultWriteErr
 			}
-			return toolResultWriteErr
+			if result.ToolName == toolnames.JobOutput && job.Release != nil {
+				if !toolResult.IsError {
+					job.Release()
+				}
+				job = tools.JobReceipt{}
+			}
+			return nil
 		},
 		OnStreamFinish: func(usage fantasy.Usage, reason fantasy.FinishReason, metadata fantasy.ProviderMetadata) error {
 			pendingUsage.record(usage, metadata)

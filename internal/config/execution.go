@@ -305,7 +305,7 @@ func (s *ConfigStore) BindExecutionSettings(ctx context.Context, install func(co
 
 // NOTE: A reload must not sample the parent environment between the worker
 // update and the local change. The callback must not read the store.
-func (s *ConfigStore) UpdateEnvironment(change func() error) error {
+func (s *ConfigStore) UpdateEnvironment(change func(*env.Overrides) error) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	if s.execution != nil {
@@ -315,7 +315,7 @@ func (s *ConfigStore) UpdateEnvironment(change func() error) error {
 		}
 		defer release()
 	}
-	return change()
+	return change(&s.overrides.SessionEnv)
 }
 
 func (s *ConfigStore) ExecutionSettings() ExecutionSettings {
@@ -340,6 +340,7 @@ func (s *ConfigStore) executionSettingsLocked(cfg *Config) ExecutionSettings {
 		ResolvedWebTools: cfg.Tools.ResolvedWebTools(),
 		EnabledChannels:  slices.Clone(s.overrides.EnabledChannels), NoDockerSandbox: s.overrides.NoDockerSandbox, Environment: snapshotProcessEnv(),
 	}
+	settings.Environment.overlay(s.overrides.SessionEnv.Snapshot(nil))
 	if s.dataTrust != nil {
 		settings.Untrusted = s.dataTrust.mcp
 	}

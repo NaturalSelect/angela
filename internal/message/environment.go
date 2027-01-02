@@ -18,10 +18,10 @@ func LastTurnEnvironment(msgs []Message) reminder.TurnEnvironment {
 		if last.Date == "" {
 			last.Date = snapshot.Date
 		}
-		if !last.Git.Available() {
+		if !last.Git.Known() {
 			last.Git = snapshot.Git
 		}
-		if last.Date != "" && last.Git.Available() {
+		if last.Date != "" && last.Git.Known() {
 			break
 		}
 	}

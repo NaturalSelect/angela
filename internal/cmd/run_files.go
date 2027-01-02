@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -91,7 +92,13 @@ func (h *hostRunFiles) pinOutput(path string) error {
 	if err != nil {
 		return err
 	}
-	h.output, err = os.OpenFile(path, os.O_WRONLY, 0)
+	// NOTE: A FIFO without a reader must not stall startup before the child
+	// validates its prompt. A connected reader can still receive the answer.
+	flags := os.O_WRONLY
+	if runtime.GOOS != "windows" {
+		flags |= syscall.O_NONBLOCK
+	}
+	h.output, err = os.OpenFile(path, flags, 0)
 	if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

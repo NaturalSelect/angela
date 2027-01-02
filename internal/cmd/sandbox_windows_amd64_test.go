@@ -24,6 +24,27 @@ import (
 	"github.com/NaturalSelect/angela/internal/shell"
 )
 
+func TestWindowsSandboxRelativeGlobalConfig(t *testing.T) {
+	isolateSessionEnv(t)
+	t.Setenv("ANGELA_GLOBAL_CONFIG", "settings")
+	require.NoError(t, os.Mkdir("settings", 0o700))
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(`{"sandbox":true}`), 0o600))
+	global, err := filepath.Abs(filepath.Join("project", "settings"))
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(global, 0o700))
+	private := filepath.Join(global, ".angela.json")
+	require.NoError(t, os.WriteFile(private, []byte(`{"sandbox":false}`), 0o600))
+
+	cmd := newSandboxTestCmd(t)
+	cmd.Flags().String("cwd", "", "")
+	require.NoError(t, cmd.ParseFlags([]string{"--cwd", "project", "--sandbox-no-network"}))
+	require.ErrorContains(t, routeWindowsSandbox(cmd), "--sandbox-no-network requires --sandbox")
+	paths := statePaths("", global)
+	require.Contains(t, paths, private)
+	require.Contains(t, paths, filepath.Join(global, "angela.json.lock"))
+	require.NotContains(t, paths, config.GlobalConfig())
+}
+
 func TestPSECCommand(t *testing.T) {
 	if flag.Arg(0) == "execute" || flag.Arg(0) == "inspect" {
 		if flag.Arg(0) == "inspect" {

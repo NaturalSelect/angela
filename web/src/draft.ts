@@ -31,7 +31,9 @@ function editDraft(current: DraftText, input: Input): DraftText | undefined {
     if ((key === '/' && !current.text) || (key === '!' && !before.trim())) return
     return { text: before + text + after, cursor: before.length + text.length }
   }
-  if (key === 'backspace' && !shift && before && !before.endsWith('\n')) {
+  if (key === 'backspace' && !shift) {
+    if (!current.text) return current
+    if (!before || before.endsWith('\n')) return
     const prefix = before.replace(/.$/su, '')
     return { text: prefix + after, cursor: prefix.length }
   }
@@ -55,7 +57,9 @@ export class DraftEcho {
   preview(view: View, input: Input) {
     if (this.waiting || view.screen.focus !== 'editor' || view.panel.id || view.editor.shell_mode) return false
     if (input.kind !== 'key' && input.kind !== 'paste') return false
-    const edit = editDraft(this.edits.at(-1) ?? draftText(view.editor), input)
+    const current = this.edits.at(-1) ?? draftText(view.editor)
+    const edit = editDraft(current, input)
+    if (edit === current) return false
     // NOTE: After a shortcut, paste or cursor move, only the host knows where typing goes.
     if (!edit || this.edits.length >= 64) {
       this.waiting = true

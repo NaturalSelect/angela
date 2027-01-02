@@ -56,7 +56,7 @@ func launchWindowsSandbox(cmd *cobra.Command, startup config.SandboxStartup) (in
 	if !info.IsDir() {
 		return 0, fmt.Errorf("working directory %q is not a directory", cwd)
 	}
-	global := config.GlobalWorkspaceDir()
+	global := startup.GlobalDirectory
 	if !filepath.IsAbs(global) {
 		return 0, fmt.Errorf("Windows sandbox requires an absolute global config directory: %q", global)
 	}

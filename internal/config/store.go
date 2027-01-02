@@ -114,6 +114,8 @@ type RuntimeOverrides struct {
 	// NOTE: The TUI snapshots the launch environment for the editor and
 	// user shell before loading project settings.
 	Env []string
+	// NOTE: User and worker shells share these overrides, not their bases.
+	SessionEnv env.Overrides `json:"-"`
 	// MCP holds servers a front end registered for this process only, such
 	// as the ones an ACP editor passes with a session request. They are
 	// merged into the config after every reload and never written to disk.

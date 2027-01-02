@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import { expect, test, type Page } from '@playwright/test'
+import { DraftEcho } from '../src/draft'
 import { chatRows, summarizeSteps } from '../src/rows'
 import { parseLink, project, type HistoryPage, type Item, type Projection, type Screen } from '../src/protocol'
 
@@ -111,6 +112,19 @@ test('viewport deltas are ordered, evict invisible content and require a fresh s
   const paused = project(next, { seq: 10, kind: 'pause', payload: { paused: true } })
   expect(paused.view).toBeNull()
   expect(() => project(paused, { seq: 11, kind: 'key', payload: snapshot })).toThrow()
+})
+
+test('Backspace on an empty draft keeps typing visible before the host replies', () => {
+  const view = project(undefined, { seq: 1, kind: 'snapshot', payload: snapshot }).view!
+  const echo = new DraftEcho()
+  const type = (key: string, text?: string) => echo.preview(view, { kind: 'key', payload: { key, text } })
+  expect(type('backspace')).toBe(false)
+  expect(echo.display(view)).toBe(view)
+  expect(type('a', 'a')).toBe(true)
+  expect(echo.display(view)?.draftPreview).toEqual({ text: 'a', cursor: 1 })
+  expect(type('left')).toBe(false)
+  expect(type('b', 'b')).toBe(false)
+  expect(echo.display(view)?.draftPreview?.text).toBe('a')
 })
 
 test('release acknowledgments advance the sequence without redrawing an unchanged view', () => {

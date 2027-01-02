@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"strings"
 
@@ -120,8 +121,18 @@ func (t *renameTool) plan(ctx context.Context, params RenameParams) Plan {
 		return settled(Ok(fmt.Sprintf("No rename edits generated for symbol '%s'", params.Symbol)))
 	}
 
+	return t.planEdit(params, edit, resolved.client.GetOffsetEncoding())
+}
+
+func (t *renameTool) planEdit(params RenameParams, edit *protocol.WorkspaceEdit, encoding powernap.OffsetEncoding) Plan {
+	// NOTE: Undo can restore text, but not a change in file existence.
+	for _, change := range edit.DocumentChanges {
+		if change.TextDocumentEdit == nil {
+			return settled(Fail("symbol rename supports only text edits; the language server requested a file creation, deletion or move"))
+		}
+	}
 	affectedFiles := collectAffectedFiles(edit)
-	encoding := resolved.client.GetOffsetEncoding()
+	before := t.readAll(affectedFiles)
 
 	return Plan{
 		Preview: permission.Preview{
@@ -132,7 +143,7 @@ func (t *renameTool) plan(ctx context.Context, params RenameParams) Plan {
 			},
 		},
 		Apply: func(ctx context.Context) Result {
-			result := t.applyRename(ctx, affectedFiles, *edit, encoding)
+			result := t.applyRename(ctx, affectedFiles, before, *edit, encoding)
 			if result.resp.IsError {
 				return result
 			}
@@ -153,17 +164,15 @@ func (t *renameTool) plan(ctx context.Context, params RenameParams) Plan {
 	}
 }
 
-func (t *renameTool) applyRename(ctx context.Context, paths []string, edit protocol.WorkspaceEdit, encoding powernap.OffsetEncoding) Result {
+func (t *renameTool) applyRename(ctx context.Context, paths []string, before map[string]string, edit protocol.WorkspaceEdit, encoding powernap.OffsetEncoding) Result {
 	if err := ctx.Err(); err != nil {
 		return FailErr("rename canceled", err)
 	}
-	// NOTE: Undo can restore text, but not a change in file existence.
-	for _, change := range edit.DocumentChanges {
-		if change.TextDocumentEdit == nil {
-			return Fail("symbol rename supports only text edits; the language server requested a file creation, deletion or move")
-		}
+	// NOTE: Reject the whole proposal if approval outlived its ranges.
+	// Each locked write still checks its own snapshot for later changes.
+	if !maps.Equal(before, t.readAll(paths)) {
+		return FailErr("failed to apply rename edits", errFileChangedSincePlan)
 	}
-	before := t.readAll(paths)
 	limits, limited := ctx.Value(fileChangeLimitsKey{}).(FileChangeLimits)
 	if limited {
 		preview, err := lsputil.PreviewWorkspaceEdit(ctx, before, edit, encoding)

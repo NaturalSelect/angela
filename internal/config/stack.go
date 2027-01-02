@@ -36,8 +36,15 @@ func newConfigStack(primary, workspace string) ConfigStack {
 
 // NOTE: Project discovery and substitutions must wait for confinement.
 func ReadSandboxStartup() (SandboxStartup, error) {
-	stack := newConfigStack(GlobalConfig(), "")
-	startup := SandboxStartup{Enabled: DefaultSandboxEnabled}
+	return ReadSandboxStartupAt("")
+}
+
+// NOTE: A fixed-policy launcher must resolve the same global files as
+// LoadWorkspace before it changes directories.
+func ReadSandboxStartupAt(workingDir string) (SandboxStartup, error) {
+	primary := globalConfigAt(workingDir)
+	stack := newConfigStack(primary, "")
+	startup := SandboxStartup{Enabled: DefaultSandboxEnabled, GlobalDirectory: filepath.Dir(primary)}
 	for _, path := range stack.paths() {
 		if !stack.trustedConfigLayer(path) {
 			continue

@@ -33,6 +33,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
+	"github.com/NaturalSelect/angela/internal/ui/notification"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 	"github.com/NaturalSelect/angela/internal/workspace"
 )
@@ -261,16 +262,26 @@ func TestHandleDialogMsg_ActionSelectNotificationStyle(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	cfg := &config.Config{Options: &config.Options{}}
-	ws.EXPECT().Config().Return(cfg).AnyTimes()
-	ws.EXPECT().SetConfigField(config.ScopeGlobal, "options.notifications", "desktop").Return(nil)
+	old := &config.Config{Options: &config.Options{Notifications: "osc"}}
+	current := old
+	ws.EXPECT().Config().DoAndReturn(func() *config.Config { return current }).AnyTimes()
 	m := newHandleDialogUI(t, ws)
 	m.dialog = dialog.NewOverlay(idOnlyDialog{id: dialog.NotificationsID})
+	m.updateNotificationBackend()
+	backend := m.notifyBackend
 
-	cmd := m.handleDialogMsg(dialog.ActionSelectNotificationStyle{Style: "desktop"})
+	cmd := m.handleDialogMsg(dialog.ActionSelectNotificationStyle{Style: "bell"})
 	require.NotNil(t, cmd)
-	require.Equal(t, "desktop", cfg.Options.Notifications)
 	require.False(t, m.dialog.ContainsDialog(dialog.NotificationsID))
+	ws.EXPECT().SetConfigField(config.ScopeGlobal, "options.notifications", "bell").Do(func(config.Scope, string, any) {
+		current = &config.Config{Options: &config.Options{Notifications: "bell"}}
+	}).Return(nil)
+	result := cmd()
+	require.Equal(t, "osc", old.Options.Notifications)
+	require.Same(t, backend, m.notifyBackend, "only Update may change the backend")
+	m.Update(result)
+	require.IsType(t, &notification.BellBackend{}, m.notifyBackend)
+	require.Contains(t, m.status.msg.Msg, "bell")
 }
 
 func TestHandleDialogMsg_ActionSelectNotificationStyle_ReportsSetError(t *testing.T) {
@@ -278,16 +289,19 @@ func TestHandleDialogMsg_ActionSelectNotificationStyle_ReportsSetError(t *testin
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	cfg := &config.Config{Options: &config.Options{}}
+	cfg := &config.Config{Options: &config.Options{Notifications: "osc"}}
 	ws.EXPECT().Config().Return(cfg).AnyTimes()
-	ws.EXPECT().SetConfigField(config.ScopeGlobal, "options.notifications", "desktop").
-		Return(errors.New("boom"))
+	ws.EXPECT().SetConfigField(config.ScopeGlobal, "options.notifications", "bell").Return(errors.New("boom"))
 	m := newHandleDialogUI(t, ws)
+	m.updateNotificationBackend()
+	backend := m.notifyBackend
 
-	cmd := m.handleDialogMsg(dialog.ActionSelectNotificationStyle{Style: "desktop"})
+	cmd := m.handleDialogMsg(dialog.ActionSelectNotificationStyle{Style: "bell"})
 	require.NotNil(t, cmd)
-	msg := cmd().(util.InfoMsg)
-	require.Equal(t, util.InfoTypeError, msg.Type)
+	m.Update(cmd())
+	require.Equal(t, util.InfoTypeError, m.status.msg.Type)
+	require.Equal(t, "osc", cfg.Options.Notifications)
+	require.Same(t, backend, m.notifyBackend)
 }
 
 func TestHandleDialogMsg_ActionNewSession_BusyIsRefusedAndDialogStays(t *testing.T) {

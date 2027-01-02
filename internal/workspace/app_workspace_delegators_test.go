@@ -303,6 +303,35 @@ func TestAppWorkspace_WorkerBoundary(t *testing.T) {
 		check("original")
 	})
 
+	t.Run("session overrides survive reload in worker and user shells", func(t *testing.T) {
+		store.Overrides().Env = []string{inherited + "=launch"}
+		require.NoError(t, store.BindExecutionSettings(ctx, func(ctx context.Context, settings config.ExecutionSettings) error {
+			return worker.Control(ctx, "app.install", settings)
+		}))
+		const command = `echo "$ANGELA_TEST_INHERITED"`
+		check := func(user, tool string) {
+			t.Helper()
+			host, err := ws.RunUserShellCommand(ctx, "", command, 80, nil, false)
+			require.NoError(t, err)
+			require.Equal(t, user+"\n", host.Output)
+			result, err := ws.App().RunShell(ctx, shell.RunOptions{Command: command}, nil)
+			require.NoError(t, err)
+			require.Equal(t, tool+"\n", result.Output)
+		}
+		require.NoError(t, ws.SetEnv(inherited, "session=value"))
+		check("session=value", "session=value")
+		path := filepath.Join(project, "angela.json")
+		require.NoError(t, os.WriteFile(path, []byte(`{"env":{"ANGELA_TEST_INHERITED":"project"}}`), 0o600))
+		require.NoError(t, store.ReloadFromDisk(ctx))
+		require.Equal(t, "project", os.Getenv(inherited))
+		require.Equal(t, []string{inherited}, ws.SessionEnvNames())
+		check("session=value", "session=value")
+		require.NoError(t, ws.UnsetEnv(inherited))
+		check("launch", "original")
+		require.NoError(t, store.ReloadFromDisk(ctx))
+		check("launch", "project")
+	})
+
 	t.Run("Docker probes use the worker PATH", func(t *testing.T) {
 		if _, err := os.Stat("/bin/sh"); err != nil {
 			t.Skip("Docker fixture requires /bin/sh")

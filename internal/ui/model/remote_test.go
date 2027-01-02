@@ -758,7 +758,7 @@ func (r *testControl) openSetting(label string) *remote.Panel {
 }
 
 func TestRemoteSettingsPickers(t *testing.T) {
-	t.Parallel()
+	pinTTLs(t)
 	m, ws := remoteUI(t)
 	r := startControl(t, m)
 	r.attach()
@@ -791,11 +791,42 @@ func TestRemoteSettingsPickers(t *testing.T) {
 		} else {
 			ws.EXPECT().SetDataMaskingMode(config.MaskingOn)
 		}
-		r.apply(panelKey(p, "enter"))
+		cmd := r.apply(panelKey(p, "enter"))
 		result := r.receive("key")
 		require.Empty(t, result.Panel.ID)
+		if tc.id == dialog.NotificationsID {
+			require.True(t, result.Notice.Pending)
+			m.Update(workMsg(t, cmd))
+			result = r.receive("result")
+		}
 		require.Equal(t, "success", result.Notice.Level)
 	}
+}
+
+func TestRemoteNotificationSaveFailure(t *testing.T) {
+	pinTTLs(t)
+	m, ws := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	save := func() tea.Cmd {
+		p := r.openSetting("Notification Style")
+		ws.EXPECT().SetConfigField(config.ScopeGlobal, "options.notifications", "auto").Return(io.ErrUnexpectedEOF)
+		cmd := r.apply(panelKey(p, "enter"))
+		require.True(t, r.receive("key").Notice.Pending)
+		return cmd
+	}
+	m.Update(workMsg(t, save()))
+	n := r.receive("result").Notice
+	require.Equal(t, "error", n.Level)
+	require.NotContains(t, n.Text, io.ErrUnexpectedEOF.Error())
+	require.Contains(t, m.status.msg.Msg, io.ErrUnexpectedEOF.Error())
+
+	cmd := save()
+	m.startRemoteNotice("Another action")
+	m.Update(plainMsg{})
+	require.Equal(t, "Another action", r.receive("result").Notice.Text)
+	m.Update(workMsg(t, cmd))
+	require.Equal(t, r.seq, m.control.seq, "the late failure must not replace a newer notice")
 }
 
 func TestRemoteSubagentLimits(t *testing.T) {

@@ -144,6 +144,10 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 
 	// Settings only the system and global config may change, applied
 	// before applyEnv so a project env cannot set them first.
+	loaded.loadedPaths, loaded.layers = loadedPaths, layers
+	if err := loaded.applyStartupFlags(cfg); err != nil {
+		return configLayers{}, err
+	}
 	loaded.globalEnv, err = loaded.stack.applyGlobalOnly(cfg, loadedPaths, layers)
 	if err != nil {
 		return configLayers{}, err
@@ -193,8 +197,6 @@ func loadConfigLayers(ctx context.Context, workingDir, dataDir, globalDataPath s
 		}
 	}
 	loaded.cfg = cfg
-	loaded.loadedPaths = loadedPaths
-	loaded.layers = layers
 	return loaded, nil
 }
 
@@ -722,12 +724,16 @@ func (s envSnapshot) Env() []string         { return env.NewFromMap(s).Env() }
 
 func snapshotProcessEnv() envSnapshot {
 	snapshot := envSnapshot{}
-	for _, pair := range os.Environ() {
+	snapshot.overlay(os.Environ())
+	return snapshot
+}
+
+func (s envSnapshot) overlay(entries []string) {
+	for _, pair := range entries {
 		if k, v, ok := strings.Cut(pair, "="); ok && k != "" {
-			snapshot[envKey(k)] = v
+			s[envKey(k)] = v
 		}
 	}
-	return snapshot
 }
 
 type envUpdate struct {

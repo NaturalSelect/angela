@@ -180,8 +180,9 @@ func (w *ExecutionWorker) run(ctx context.Context, req executionRequest) (execut
 	ctx = context.WithValue(ctx, workerTracker{}, call)
 	ctx = req.Context.WithValues(ctx)
 	ctx = tools.WithFileChangeRecorder(ctx, call.record)
+	var job tools.JobReceipt
 	if req.Binding.Name == toolnames.JobOutput && req.Binding.Server == "" {
-		ctx = tools.WithJobReceipt(ctx, &call.result.CompletedJob)
+		ctx = tools.WithJobReceipt(ctx, &job)
 	}
 	if req.Binding.transfersEditMetadata() {
 		ctx = tools.WithFileChangeLimits(ctx, tools.FileChangeLimits{Check: call.checkCommit, MetadataBytes: maxEditMetadataBytes})
@@ -196,6 +197,7 @@ func (w *ExecutionWorker) run(ctx context.Context, req executionRequest) (execut
 	runner := req.Hooks.runner(w.cfg.WorkingDir())
 	wrapped := c.wrapTools([]fantasy.AgentTool{tool}, runner, nil)
 	call.result.Response, err = wrapped[0].Run(ctx, req.Call)
+	call.result.CompletedJob = job.ShellID
 	call.result.Stats.Duration = time.Since(start)
 	return call.result, err
 }

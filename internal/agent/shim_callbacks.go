@@ -51,6 +51,11 @@ func (c *ExecutionClient) Handle(ctx context.Context, method string, data []byte
 			if !ok || call.generation != shim.Generation(c.client) {
 				return permission.WorkerSnapshot{}, errInvalidCallback
 			}
+			// NOTE: A worker must fetch this snapshot before applying an edit.
+			// After that it can die between the write and its first callback.
+			call.mu.Lock()
+			call.gateReached = true
+			call.mu.Unlock()
 			return permission.SnapshotForWorker(c.permissions, call.sessionID), nil
 		})(ctx, data)
 	case "tool.prompt":

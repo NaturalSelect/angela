@@ -27,7 +27,7 @@ func readGitHead(ctx context.Context, dir string) reminder.GitHead {
 		argv := append([]string{"--no-pager", "--no-optional-locks"}, args...)
 		cmd := exec.CommandContext(ctx, "git", argv...)
 		cmd.Dir = dir
-		cmd.Env = append(cmd.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1")
+		cmd.Env = append(cmd.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "LC_ALL=C")
 		// NOTE: A child of Git may keep the output pipes open.
 		cmd.WaitDelay = 100 * time.Millisecond
 		out, err := cmd.Output()
@@ -50,7 +50,12 @@ func readGitHead(ctx context.Context, dir string) reminder.GitHead {
 			return reminder.GitHead{}
 		}
 	} else if !exitOne(err) || ref != "" {
-		// NOTE: Only a detached HEAD gives exit 1 with no output.
+		// NOTE: Other fatal errors, such as a bad config, say nothing about
+		// whether the workspace is still a repository.
+		exit, ok := err.(*exec.ExitError)
+		if ok && exit.ExitCode() == 128 && strings.HasPrefix(string(exit.Stderr), "fatal: not a git repository (or any ") {
+			return reminder.GitHead{NotRepository: true}
+		}
 		return reminder.GitHead{}
 	}
 

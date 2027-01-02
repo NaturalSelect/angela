@@ -116,11 +116,19 @@ func TestStartupSkipsEmptyConfigLayers(t *testing.T) {
 
 func TestRelativeGlobalConfigUsesWorkingDirectory(t *testing.T) {
 	project, workspace := isolateConfigStack(t)
+	t.Chdir(t.TempDir())
 	t.Setenv("ANGELA_GLOBAL_CONFIG", "./settings")
+	require.NoError(t, os.Mkdir("settings", 0o700))
+	require.NoError(t, os.WriteFile(GlobalConfig(), []byte(`{"sandbox":false}`), 0o600))
 	dir := filepath.Join(project, "settings")
 	path := filepath.Join(dir, "angela.json")
 	require.NoError(t, os.Mkdir(dir, 0o700))
-	require.NoError(t, os.WriteFile(path, []byte(`{"sandbox":true}`), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(`{"sandbox":true,"options":{"data_directory":"state"}}`), 0o600))
+	beforeChdir, err := ReadSandboxStartupAt(project)
+	require.NoError(t, err)
+	require.Equal(t, dir, beforeChdir.GlobalDirectory)
+	require.True(t, beforeChdir.Enabled)
+	require.Equal(t, "state", beforeChdir.DataDirectory)
 	worker := startConfigWorker(t, project)
 	store, err := LoadWorkspace(t.Context(), project, workspace, false, worker)
 	require.NoError(t, err)
@@ -133,7 +141,7 @@ func TestRelativeGlobalConfigUsesWorkingDirectory(t *testing.T) {
 	require.Equal(t, filepath.Join(dir, ".angela.json"), GlobalPrivateConfig())
 	startup, err := ReadSandboxStartup()
 	require.NoError(t, err)
-	require.True(t, startup.Enabled)
+	require.Equal(t, beforeChdir, startup)
 
 	t.Run("symlink still rejected", func(t *testing.T) {
 		if err := os.Symlink(dir, "alias"); err != nil {
@@ -321,10 +329,31 @@ func TestLegacyMCPOrphansAfterMerge(t *testing.T) {
 	require.Equal(t, 24, servers["later"].Timeout)
 }
 
+func TestStartupFlagsKeepTrustedOrderWithProjectAlias(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	primary, private := GlobalConfig(), GlobalPrivateConfig()
+	require.NoError(t, os.WriteFile(primary, []byte(`{"yolo":true,"sandbox":false}`), 0o600))
+	require.NoError(t, os.WriteFile(private, []byte(`{"yolo":false,"sandbox":true}`), 0o600))
+	alias := filepath.Join(project, "angela.json")
+	if err := os.Symlink(primary, alias); err != nil {
+		t.Skip(err)
+	}
+	store, err := Load(project, workspace, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{private, alias}, store.LoadedPaths())
+	require.False(t, store.Config().Yolo)
+	require.True(t, store.Config().Sandbox)
+
+	require.NoError(t, os.Remove(private))
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	require.True(t, store.Config().Yolo)
+	require.False(t, store.Config().Sandbox)
+}
+
 func TestPrivateLayerProjectAliasIsUntrusted(t *testing.T) {
 	project, workspace := isolateConfigStack(t)
 	private := GlobalPrivateConfig()
-	require.NoError(t, os.WriteFile(private, []byte(`{"options":{"remote":{"tailscale_auth_key":"not-trusted"},"disabled_tools":["Read"]}}`), 0o600))
+	require.NoError(t, os.WriteFile(private, []byte(`{"Yolo":true,"SANDBOX":false,"options":{"remote":{"tailscale_auth_key":"not-trusted"},"disabled_tools":["Read"]}}`), 0o600))
 	local := filepath.Join(project, "angela.json")
 	if err := os.Symlink(private, local); err != nil {
 		t.Skip(err)
@@ -337,6 +366,8 @@ func TestPrivateLayerProjectAliasIsUntrusted(t *testing.T) {
 	require.NoError(t, os.WriteFile(local, []byte(`{}`), 0o600))
 	for _, store := range []*ConfigStore{direct, protected} {
 		require.Equal(t, []string{local}, store.LoadedPaths())
+		require.True(t, store.Config().Yolo)
+		require.False(t, store.Config().Sandbox)
 		require.Empty(t, store.Config().Options.Remote.ResolvedTailscaleAuthKey())
 		require.Equal(t, []string{"Read"}, store.Config().Options.DisabledTools)
 		require.Equal(t, []string{local}, store.ConfigStaleness().Changed)

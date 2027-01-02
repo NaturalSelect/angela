@@ -571,7 +571,7 @@ func (s *service) walkMessages(ctx context.Context, ownerSessionID string, msgs 
 
 		for _, tr := range msg.ToolResults() {
 			if tr.Metadata == tools.MissingFileChangeMetadata && tools.RecordsFileChanges(tr.Name) {
-				return fmt.Errorf("cannot undo: %s committed file changes but its result was lost; inspect the files manually", tr.Name)
+				return fmt.Errorf("cannot undo: %s may have committed file changes but its result was lost; inspect the files manually", tr.Name)
 			}
 			for _, touch := range s.decodeToolResult(tr, toolCalls[tr.ToolCallID]) {
 				a, seen := out.actions[touch.path]

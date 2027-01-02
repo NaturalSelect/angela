@@ -62,6 +62,7 @@ func (m *UI) describeBranchCmd(sessionID, base, head string) tea.Cmd {
 	var notice *remoteOperation
 	if remoteRequest {
 		notice = m.startRemoteNotice(describingInfo.Msg)
+		m.control.description = notice
 	}
 	inVSCode := !remoteRequest && m.inVSCode()
 	open := m.openInVSCode
@@ -131,9 +132,12 @@ func openDescriptionInVSCode(ctx context.Context, dir, description string, open 
 // openDescriptionViewer shows a generated description in a Viewer dialog.
 func (m *UI) openDescriptionViewer(msg describeReadyMsg) {
 	if msg.notice != nil {
-		if !m.currentRemoteOperation(msg.notice) {
+		// NOTE: A newer notice need not supersede the description.
+		if msg.notice != m.control.description || msg.notice.sessionID != m.currentSessionID() ||
+			!m.com.Remote.Connected(msg.notice.generation) {
 			return
 		}
+		m.control.description = nil
 		m.finishRemoteNotice(msg.notice, "", "")
 	}
 	// NOTE: Closing first keeps a second run from stacking a second viewer.

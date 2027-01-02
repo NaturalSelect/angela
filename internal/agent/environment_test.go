@@ -90,9 +90,25 @@ func TestReadTurnEnvironment(t *testing.T) {
 	require.NotEmpty(t, withoutGit.Date)
 	require.Zero(t, withoutGit.Git)
 
-	outside := readTurnEnvironment(t.Context(), t.TempDir())
-	require.NotEmpty(t, outside.Date)
-	require.Zero(t, outside.Git)
+	withoutGit.Date = env.Date
+	notices, last := withoutGit.AppendTo(nil, env)
+	require.Empty(t, notices)
+	require.Equal(t, env, last)
+
+	require.NoError(t, os.Rename(filepath.Join(dir, ".git"), filepath.Join(dir, "saved-git")))
+	outside := readTurnEnvironment(t.Context(), dir)
+	outside.Date = env.Date
+	notices, last = outside.AppendTo(nil, env)
+	require.Len(t, notices, 1)
+	require.Contains(t, notices[0], "not a Git repository")
+	require.False(t, last.Git.Available())
+	notices, _ = outside.AppendTo(nil, last)
+	require.Empty(t, notices)
+	notices, _ = outside.AppendTo(nil, reminder.TurnEnvironment{Date: outside.Date})
+	require.Empty(t, notices)
+	notices, _ = env.AppendTo(nil, last)
+	require.Len(t, notices, 1)
+	require.NotContains(t, notices[0], "Previous:")
 }
 
 func TestReadGitHeadLogErrorDoesNotIndicateUnbornBranch(t *testing.T) {

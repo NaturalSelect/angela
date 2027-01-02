@@ -519,24 +519,26 @@ func (m *UI) handlePermissionResponse(msg dialog.ActionPermissionResponse) tea.C
 	return tea.Batch(cmds...)
 }
 
+type notificationStyleSavedMsg struct{ text string }
+
 // handleSelectNotificationStyle handles dialog.ActionSelectNotificationStyle.
 func (m *UI) handleSelectNotificationStyle(msg dialog.ActionSelectNotificationStyle) tea.Cmd {
-	var cmds []tea.Cmd
-	cfg := m.com.Config()
-	if cfg != nil && cfg.Options != nil {
-		cfg.Options.Notifications = msg.Style
-		if err := m.com.Workspace.SetConfigField(config.ScopeGlobal, "options.notifications", msg.Style); err != nil {
-			notice := m.remoteSettingNotice("error", "Could not save the notification style on the host.")
-			cmds = append(cmds, util.ReportError(err), notice)
-		} else {
-			text := "Notifications set to: " + msg.Style
-			cmds = append(cmds, util.ReportInfo(text), m.remoteSettingNotice("success", text))
-		}
-		// Reinitialize notification backend with new style.
-		m.notifyBackend = selectNotificationBackend(m.caps, cfg)
-	}
 	m.dialog.CloseDialog(dialog.NotificationsID)
-	return tea.Batch(cmds...)
+	if cfg := m.com.Config(); cfg == nil || cfg.Options == nil {
+		return nil
+	}
+	var notice *remoteOperation
+	if m.control.applying != nil {
+		notice = m.startRemoteNotice("Saving notification style")
+	}
+	ws := m.com.Workspace
+	return func() tea.Msg {
+		if err := ws.SetConfigField(config.ScopeGlobal, "options.notifications", msg.Style); err != nil {
+			return notice.failed(err, "Could not save the notification style on the host.")
+		}
+		text := "Notifications set to: " + msg.Style
+		return notice.result(notificationStyleSavedMsg{text: text}, "success", text)
+	}
 }
 
 // handleClose handles dialog.ActionClose.

@@ -210,14 +210,15 @@ type executionStats struct {
 }
 
 type liveToolCall struct {
-	mu         sync.Mutex
-	closed     bool
-	commits    int
-	sessionID  string
-	callID     string
-	binding    toolBinding
-	builtins   []byte
-	generation uint64
+	mu          sync.Mutex
+	closed      bool
+	gateReached bool
+	commits     int
+	sessionID   string
+	callID      string
+	binding     toolBinding
+	builtins    []byte
+	generation  uint64
 }
 
 func (t *executionTurn) invoke(ctx context.Context, req executionRequest) (executionResult, error) {
@@ -248,11 +249,19 @@ func (t *executionTurn) invoke(ctx context.Context, req executionRequest) (execu
 	if err != nil {
 		return result, err
 	}
-	if result.CompletedJob != "" {
+	if req.Binding.Name == toolnames.JobOutput && result.CompletedJob != "" {
 		// NOTE: A failed receipt must not replace output already received.
 		receipt := jobReceipt{Generation: t.generation, SessionID: req.Context.SessionID, ShellID: result.CompletedJob}
-		if err := t.request(context.WithoutCancel(ctx), "tool.jobRead", receipt, nil); err != nil {
-			slog.Warn("Failed to release completed job", "error", err)
+		job := tools.JobReceipt{
+			ShellID: result.CompletedJob,
+			Release: func() {
+				if err := t.request(context.WithoutCancel(ctx), "tool.jobRead", receipt, nil); err != nil {
+					slog.Warn("Failed to release completed job", "error", err)
+				}
+			},
+		}
+		if !job.DeferRelease(ctx) {
+			job.Release()
 		}
 	}
 	result.Response.Content, result.Response.Metadata = string(content), string(metadata)
@@ -317,11 +326,11 @@ func (p *executionProxy) Run(ctx context.Context, call fantasy.ToolCall) (fantas
 	owner.live.Del(id)
 	live.mu.Lock()
 	live.closed = true
-	commits := live.commits
+	commits, gateReached := live.commits, live.gateReached
 	live.mu.Unlock()
 	if p.binding.transfersEditMetadata() && (len(result.Unrecorded) > 0 || result.Stats.Commits != commits || uncertain(err)) {
 		response := owner.interruptedWrite(ctx, values.SessionID, result, err)
-		if response.Metadata == "" && (commits > 0 || result.Stats.Commits > 0) {
+		if response.Metadata == "" && (gateReached || commits > 0 || result.Stats.Commits > 0) {
 			response.Metadata = tools.MissingFileChangeMetadata
 		}
 		return response, nil

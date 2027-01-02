@@ -56,12 +56,13 @@ const DefaultSandboxEnabled = true
 // NOTE: Permissions contains only static file rules, not the policy used
 // to authorize tool calls. Relative data paths use the future workspace.
 type SandboxStartup struct {
-	Enabled       bool
-	DataDirectory string
-	Permissions   *Permissions
+	Enabled         bool
+	GlobalDirectory string
+	DataDirectory   string
+	Permissions     *Permissions
 }
 
-// NOTE: Match applyGlobalOnly's case-insensitive layer precedence.
+// NOTE: Match the full loader's case-insensitive layer precedence.
 func (s *SandboxStartup) mergeLayer(data []byte) error {
 	if err := rejectLegacySandboxDeny(data); err != nil {
 		return err
@@ -122,10 +123,50 @@ func staticSandboxPattern(pattern string) string {
 	return home.Long(pattern)
 }
 
+type startupFlags struct {
+	Yolo    *bool `json:"yolo"`
+	Sandbox *bool `json:"sandbox"`
+}
+
+// NOTE: A higher-priority project alias wins the ordinary merge, but must
+// neither supply nor suppress the trusted startup flags.
+func (l *configLayers) applyStartupFlags(cfg *Config) error {
+	cfg.Yolo, cfg.Sandbox = false, DefaultSandboxEnabled
+	for _, path := range slices.Concat([]string{systemConfigPath}, l.stack.global) {
+		if path == "" {
+			continue
+		}
+		var data []byte
+		if i := slices.Index(l.loadedPaths, path); i >= 0 {
+			data = l.layers[i]
+		} else if !slices.Contains(l.configPaths, path) {
+			// NOTE: Read the deduplicated path directly, never via its alias.
+			var err error
+			data, err = l.readLayer(path)
+			if err != nil {
+				return fmt.Errorf("read startup flags in %s: %w", path, err)
+			}
+		}
+		if len(data) == 0 {
+			continue
+		}
+		var flags startupFlags
+		if err := json.Unmarshal(data, &flags); err != nil {
+			return fmt.Errorf("decode startup flags in %s: %w", path, err)
+		}
+		if flags.Yolo != nil {
+			cfg.Yolo = *flags.Yolo
+		}
+		if flags.Sandbox != nil {
+			cfg.Sandbox = *flags.Sandbox
+		}
+	}
+	return nil
+}
+
 // NOTE: Match the loader's case-insensitive JSON field names.
 type globalOnlyProbe struct {
-	Yolo      *bool             `json:"yolo"`
-	Sandbox   *bool             `json:"sandbox"`
+	startupFlags
 	Env       map[string]string `json:"env"`
 	Providers map[string]struct {
 		BaseURL      *string         `json:"base_url"`
@@ -159,8 +200,6 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 	trustedBaseURLs := map[string]string{}
 	var trustedFetch ToolWebFetch
 	var trustedRemote RemoteOptions
-	var trustedYolo bool
-	trustedSandbox := DefaultSandboxEnabled
 	for i, layer := range layers {
 		path := paths[i]
 		trusted := stack.trustedConfigLayer(path)
@@ -197,18 +236,12 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 			}
 		}
 
-		startupFlag := func(name string, value *bool, previous bool) bool {
-			if value == nil {
-				return previous
-			}
-			if !trusted {
-				slog.Warn("Ignoring startup setting outside the system and global config", "field", name, "path", path)
-				return previous
-			}
-			return *value
+		if !trusted && probe.Yolo != nil {
+			slog.Warn("Ignoring startup setting outside the system and global config", "field", "yolo", "path", path)
 		}
-		trustedYolo = startupFlag("yolo", probe.Yolo, trustedYolo)
-		trustedSandbox = startupFlag("sandbox", probe.Sandbox, trustedSandbox)
+		if !trusted && probe.Sandbox != nil {
+			slog.Warn("Ignoring startup setting outside the system and global config", "field", "sandbox", "path", path)
+		}
 
 		if key := probe.Options.Remote.TailscaleAuthKey; key != nil {
 			if trusted {
@@ -259,8 +292,6 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 		cfg.Env[name] = value
 	}
 
-	cfg.Yolo = trustedYolo
-	cfg.Sandbox = trustedSandbox
 	cfg.Tools.WebSearch.BaseURLs = nil
 	if len(trustedBaseURLs) > 0 {
 		cfg.Tools.WebSearch.BaseURLs = trustedBaseURLs

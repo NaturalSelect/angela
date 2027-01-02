@@ -39,4 +39,12 @@ func TestLastTurnEnvironmentFollowsVisibleHistory(t *testing.T) {
 	require.Empty(t, LastTurnEnvironment(history[5:]))
 	notices, _ := third.AppendTo(nil, LastTurnEnvironment(history))
 	require.Empty(t, notices)
+
+	outside := reminder.TurnEnvironment{Date: third.Date, Git: reminder.GitHead{NotRepository: true}}
+	notices, _ = outside.AppendTo(nil, third)
+	require.Len(t, notices, 1)
+	history = append(history, user(notices[0]))
+	require.Equal(t, outside, LastTurnEnvironment(history))
+	notices, _ = outside.AppendTo(nil, LastTurnEnvironment(history))
+	require.Empty(t, notices)
 }

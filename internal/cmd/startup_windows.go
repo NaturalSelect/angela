@@ -45,7 +45,8 @@ func routeWindowsSandbox(cmd *cobra.Command) error {
 	if err != nil || received {
 		return err
 	}
-	startup, err := config.ReadSandboxStartup()
+	cwd, _ := cmd.Flags().GetString("cwd")
+	startup, err := config.ReadSandboxStartupAt(cwd)
 	if err != nil {
 		return err
 	}

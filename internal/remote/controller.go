@@ -336,22 +336,23 @@ func (s *share) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.CloseNow()
-	ch, err := authenticate(s.ctx, conn, s.key)
+	s.servePeer(conn)
+}
+
+func (s *share) servePeer(conn *websocket.Conn) {
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	ch, err := authenticate(ctx, conn, s.key)
 	if err != nil {
 		return
 	}
-	s.servePeer(ch)
-}
 
-func (s *share) servePeer(ch *secureChannel) {
 	c := s.owner
 	s.mu.Lock()
 	if s.ctx.Err() != nil {
 		s.mu.Unlock()
 		return
 	}
-	ctx, cancel := context.WithCancel(s.ctx)
-	defer cancel()
 	c.next++
 	p := &peer{generation: c.next, cancel: cancel, queue: make(chan Event, queueLimit)}
 	first := !s.paired
@@ -369,7 +370,7 @@ func (s *share) servePeer(ch *secureChannel) {
 	})
 	inputs := rate.NewLimiter(120, 60)
 	for {
-		data, err := ch.read(ctx)
+		data, err := ch.read()
 		if err != nil || !inputs.Allow() {
 			return
 		}
@@ -404,7 +405,7 @@ func (p *peer) writeLoop(ctx context.Context, ch *secureChannel, token []byte) {
 				return
 			}
 			data, err := json.Marshal(e)
-			if err != nil || bytes.Contains(data, token) || ch.write(ctx, data) != nil {
+			if err != nil || bytes.Contains(data, token) || ch.write(data) != nil {
 				return
 			}
 		}

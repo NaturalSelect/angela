@@ -317,6 +317,12 @@ two reusable links.
 - Use **Copy 2** for the raw **WebSocket** link to pair manually or use another
   client. Both copy buttons copy the full URL even when it wraps.
 
+**Update the terminal and browser client together.** Reload any open client
+pages after upgrading. All connection modes require end-to-end hybrid TLS
+inside the authenticated pairing channel. A WSS proxy can see connection
+metadata but does not terminate this inner TLS connection. Older clients and
+hosts cannot pair. There is no fallback to the previous protocol.
+
 The pairing blocks stay local and out of session history and model context.
 Press Esc to hide them without stopping sharing. A new authenticated connection
 also hides them and takes over from the previous one. Reopen `/remote` locally
@@ -436,8 +442,8 @@ On connection, resume or session change, the browser requests the latest
 shareable messages. Scroll up or choose **Load earlier messages** to read
 older pages without moving the terminal. Choose **Browse terminal** to scroll
 the terminal with the arrows beside **Terminal**. **Follow latest** returns to
-the end. Older hosts share only their visible viewport, so scrolling past its
-edge also scrolls the terminal.
+the end. When only the visible viewport is shared, scrolling past its edge
+also scrolls the terminal.
 
 While Angela works, the chat shows the current activity and groups tool calls
 with any readable thinking text the model returns. These steps collapse when
@@ -479,7 +485,7 @@ go run -ldflags='-X github.com/NaturalSelect/angela/internal/remote.webOrigin=ht
 
 Open `http://127.0.0.1:5173` and pair with that process. To publish, set
 **Settings / Pages / Source** to **GitHub Actions**. The Remote client workflow
-builds the shared Go Noise code as WebAssembly, type-checks TypeScript, bundles
+builds the Go Noise and TLS client as WebAssembly, type-checks TypeScript, bundles
 with Vite and tests the static build in Chromium. Pull requests only build and
 test. Relevant pushes to `main` or a manual run on `main` publish `web/dist`
 without a deployment branch.
@@ -489,19 +495,31 @@ without a deployment branch.
 - Split `ws://host:port/ws#Token` or `wss://host/ws#Token` locally. Decode the
   fragment as an unpadded Base64URL 32-byte pre-shared key. Never send or log the
   fragment. Dial the URL **without** it. Use binary WebSocket messages only.
+- Treat the binary messages as a byte stream. Limit each WebSocket message to
+  65,537 bytes. Prefix every Noise handshake message and transport record with
+  its byte length as an unsigned 16-bit big-endian integer, excluding the prefix.
+  Noise messages can span WebSocket messages.
 - Use `Noise_XXpsk0_25519_AESGCM_SHA256` with the exact UTF-8 prologue
-  `angela-remote/v1 client-initiator tui-responder`. Generate fresh static and
-  ephemeral key pairs on both sides for every connection. The client writes,
-  reads, then writes three empty-payload handshake messages of 48, 96 and 64
-  bytes respectively within five seconds. The first split cipher sends client
-  input and the second sends TUI events. Use ordered Noise records with empty
-  associated data. Never reuse cipher state on reconnect.
-- Each subsequent binary message contains one UTF-8 JSON object encrypted in
-  consecutive Noise records. Split ciphertext at 65,535 bytes with no length
-  prefixes. The last record can be shorter. This applies in both directions.
-  Plaintext JSON is limited to 8 MiB per input and 4 MiB per event. A full queue
-  or protocol error disconnects the client. Reconnect for a new snapshot, never
-  replay inputs.
+  `angela-remote/v2 client-initiator tui-responder`. Generate fresh static and
+  ephemeral keys on both sides for every connection. The client sends a 48-byte
+  handshake message, reads the reply and sends a 64-byte final message. Both
+  client payloads are empty. The reply payload is a fresh, self-signed ML-DSA-87
+  server certificate in DER format, authenticated by the pairing key.
+- Carry the TLS byte stream in ordered Noise transport records with empty
+  associated data. The first split cipher sends client data and the second
+  sends terminal data. Each record holds 1 to 65,519 plaintext bytes plus a
+  16-byte authentication tag. Never reuse cipher state on reconnect.
+- Require TLS 1.3 with `SecP384r1MLKEM1024` only, combining P-384 and ML-KEM-1024.
+  Disable session tickets. Trust only the leaf received in the Noise handshake
+  and verify the server name `angela-remote.invalid`, not the WSS hostname.
+  The certificate is valid from one hour before to one hour after issuance.
+  The terminal allows five seconds for both handshakes together. Only a client
+  that completes both can take control or exchange application data.
+- Inside TLS, prefix each UTF-8 JSON object with its byte length as an unsigned
+  32-bit big-endian integer, excluding the prefix. Reject empty messages and
+  lengths over 8 MiB per input or 4 MiB per event. Do not rely on TLS record
+  boundaries. A full queue or protocol error disconnects the client. Reconnect
+  for a new snapshot, never replay inputs.
 - See `internal/remote/messages.go` for field types. The first event is
   `snapshot` with `seq` and `payload`. Each following event increments `seq`.
   Replace supplied screen, editor and panel sections. An empty panel ID closes

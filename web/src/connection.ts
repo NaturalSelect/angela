@@ -1,24 +1,29 @@
 import '../generated/wasm_exec.js'
-import noiseUrl from '../generated/remote.wasm?url'
+import remoteUrl from '../generated/remote.wasm?url'
 import { DraftEcho } from './draft'
 import { editingDraft } from './keyboard'
 import { project, type Input, type Projection, type parseLink, type View } from './protocol'
 
-type Noise = {
-  first: Uint8Array<ArrayBuffer>
-  call(op: 'finish' | 'encrypt' | 'decrypt', bytes: Uint8Array): Uint8Array<ArrayBuffer> | null
-  call(op: 'close'): void
+type Transport = {
+  send(data: Uint8Array): boolean
+  close(): void
 }
 
 declare global {
   var Go: new () => { importObject: WebAssembly.Imports; run(instance: WebAssembly.Instance): Promise<void> }
-  var startAngelaNoise: (key: Uint8Array) => Noise | null
+  var startAngelaRemote: (
+    address: string,
+    key: Uint8Array,
+    receive: (data: Uint8Array) => void,
+    sent: () => void,
+    disconnected: () => void,
+  ) => Transport | null
 }
 
 let runtime: Promise<void> | undefined
-async function loadNoise() {
+async function loadTransport() {
   const go = new Go()
-  const response = await fetch(noiseUrl)
+  const response = await fetch(remoteUrl)
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), go.importObject)
   void go.run(instance)
 }
@@ -37,11 +42,10 @@ export function connect(
   update: (view: View | null) => void,
   disconnected: (reason: string) => void,
 ): Connection {
-  let socket: WebSocket | undefined
-  let noise: Noise | null = null
+  let transport: Transport | null = null
+  let sending = false
   let closed = false
   let state: Projection | undefined
-  let handshake = true
   const echo = new DraftEcho()
   let pending: Input[] = []
   let timer: number | undefined
@@ -66,18 +70,22 @@ export function connect(
   // NOTE: A click across a 64-row picker can exceed the host's 60-input burst.
   function drain() {
     timer = undefined
-    while (pending.length && noise && socket?.readyState === WebSocket.OPEN) {
-      const now = performance.now()
-      const delay = nextSlot - now - 300
-      if (delay > 0) {
-        timer = window.setTimeout(drain, delay)
-        return
-      }
-      nextSlot = Math.max(now, nextSlot) + 10
-      const wire = noise.call('encrypt', new TextEncoder().encode(JSON.stringify(pending.shift())))
-      if (!wire) return close('Could not encrypt the input. Reconnect to continue.')
-      socket.send(wire)
+    if (sending || !pending.length || !transport) return
+    const now = performance.now()
+    const delay = nextSlot - now - 300
+    if (delay > 0) {
+      timer = window.setTimeout(drain, delay)
+      return
     }
+    nextSlot = Math.max(now, nextSlot) + 10
+    sending = true
+    const data = new TextEncoder().encode(JSON.stringify(pending.shift()))
+    if (!transport.send(data)) close('Could not send the input. Reconnect to continue.')
+  }
+
+  function sent() {
+    sending = false
+    drain()
   }
 
   const timeout = window.setTimeout(
@@ -94,26 +102,15 @@ export function connect(
     pending.length = 0
     echo.clear()
     pairing.key.fill(0)
-    noise?.call('close')
-    noise = null
+    transport?.close()
+    transport = null
     state = undefined
-    socket?.close()
     disconnected(reason)
   }
 
-  function receive({ data }: MessageEvent) {
+  function receive(plain: Uint8Array) {
     if (closed) return
     try {
-      if (!(data instanceof ArrayBuffer) || !noise) throw new Error()
-      if (handshake) {
-        const last = noise.call('finish', new Uint8Array(data))
-        if (!last) throw new Error()
-        socket!.send(last)
-        handshake = false
-        return
-      }
-      const plain = noise.call('decrypt', new Uint8Array(data))
-      if (!plain) throw new Error()
       const previous = state?.view
       const event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain))
       state = project(state, event)
@@ -162,23 +159,17 @@ export function connect(
   }
 
   async function open() {
-    await (runtime ??= loadNoise())
+    await (runtime ??= loadTransport())
     if (closed) return
-    noise = startAngelaNoise(pairing.key)
-    pairing.key.fill(0)
-    if (!noise) throw new Error()
-    socket = new WebSocket(pairing.address)
-    socket.binaryType = 'arraybuffer'
-    socket.onopen = () => {
-      if (noise) socket!.send(noise.first)
-    }
-    socket.onmessage = receive
-    socket.onclose = () =>
+    transport = startAngelaRemote(pairing.address, pairing.key, receive, sent, () =>
       close(
         state
           ? 'Disconnected. Sharing may have stopped or another device took control.'
           : 'Could not connect. Check the link, sharing status and browser network permissions.',
-      )
+      ),
+    )
+    pairing.key.fill(0)
+    if (!transport) throw new Error()
   }
   open().catch(() => {
     runtime = undefined
@@ -190,9 +181,8 @@ export function connect(
     send(input, view) {
       // NOTE: Drop late clipboard and pointer events from an earlier screen.
       if (
-        !noise ||
+        !transport ||
         !state?.view ||
-        socket?.readyState !== WebSocket.OPEN ||
         state.view.screen !== view.screen ||
         state.view.panel !== view.panel
       )

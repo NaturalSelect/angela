@@ -457,6 +457,33 @@ function startHost() {
   return { next, publish, stop: () => host.stdin.end() }
 }
 
+test('a failed pairing clears the link and allows a fresh secure connection', async ({ page, context }) => {
+  await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+  const { next, publish, stop } = startHost()
+  try {
+    await openClient(page)
+    const qr = Buffer.from(await next(), 'base64')
+    await page.getByText('Scan QR').click()
+    await page.getByLabel('Choose QR image').setInputFiles({ name: 'qr.png', mimeType: 'image/png', buffer: qr })
+    const link = page.getByLabel('Pairing link')
+    await link.evaluate((input: HTMLInputElement) => {
+      const token = input.value.slice(-43)
+      input.value = input.value.slice(0, -43) + (token[0] === 'A' ? 'B' : 'A') + token.slice(1)
+    })
+    await page.getByRole('button', { name: 'Connect', exact: true }).click()
+    await expect(page.getByRole('alert')).toContainText('Could not connect')
+    await expect(link).toHaveValue('')
+    await expect(page.getByLabel('Terminal input')).toHaveCount(0)
+    await pair(page, qr, next)
+    publish('snapshot', snapshot)
+    await expect(page.getByLabel('Terminal input')).toBeVisible()
+  } finally {
+    stop()
+  }
+  await expect(page.getByRole('alert')).toContainText('Disconnected')
+  await expect(page.getByLabel('Terminal input')).toHaveCount(0)
+})
+
 test('Pages client pairs with the Go controller and follows terminal state', async ({ page, context }) => {
   test.slow()
   await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })

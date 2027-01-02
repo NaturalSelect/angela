@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -26,6 +27,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/vscodemcp/vscodemcptest"
 )
@@ -365,13 +367,28 @@ func TestInteractiveWorkerServices(t *testing.T) {
 		limited.Config.Deny = []string{key}
 		limited.Config.ReadWriteFiles = []string{key}
 	}
-	state, err = ws.ChangeSandbox(ctx, state.Generation, limited)
-	require.NoError(t, err)
+	// NOTE: Services can report ready before their startup requests return.
+	// Only retry a refusal that precedes the start of the switch.
+	change := func(policy sandbox.Policy) {
+		t.Helper()
+		for {
+			next, err := ws.ChangeSandbox(ctx, state.Generation, policy)
+			if !errors.Is(err, shim.ErrActiveOperations) {
+				require.NoError(t, err)
+				state = next
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("waiting for worker generation %d to become idle: %v", state.Generation, err)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	change(limited)
 	check(false)
-	state, err = ws.ChangeSandbox(ctx, state.Generation, sandbox.Policy{})
-	require.NoError(t, err)
+	change(sandbox.Policy{})
 	check(true)
-	_, err = ws.ChangeSandbox(ctx, state.Generation, limited)
-	require.NoError(t, err)
+	change(limited)
 	check(false)
 }

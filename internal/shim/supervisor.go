@@ -20,7 +20,10 @@ const (
 	controlTimeout = 35 * time.Second
 )
 
-var ErrUnavailable = errors.New("execution worker unavailable; check sandbox status before continuing")
+var (
+	ErrUnavailable      = errors.New("execution worker unavailable; check sandbox status before continuing")
+	ErrActiveOperations = errors.New("wait for active turns, tools and service requests to finish")
+)
 
 type Options struct {
 	Directory       string
@@ -403,7 +406,7 @@ func (s *Supervisor) Change(ctx context.Context, expected uint64, policy sandbox
 		return errors.New("sandbox changed; review the current policy again")
 	case s.active != 0:
 		s.mu.Unlock()
-		return errors.New("wait for active turns, tools and service requests to finish")
+		return ErrActiveOperations
 	}
 	old, previous := s.current, s.state.Phase
 	s.preflightDone = make(chan struct{})

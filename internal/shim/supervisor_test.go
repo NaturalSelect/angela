@@ -73,7 +73,7 @@ func TestSupervisorReplacement(t *testing.T) {
 	generation := s.Generation()
 	release, err := s.Admit()
 	require.NoError(t, err)
-	require.ErrorContains(t, s.Change(ctx, generation, sandbox.Policy{}, idle), "active")
+	require.ErrorIs(t, s.Change(ctx, generation, sandbox.Policy{}, idle), ErrActiveOperations)
 	release()
 	bad := sandbox.Policy{Enabled: true, Config: sandbox.Config{Deny: []string{"missing"}}}
 	require.ErrorContains(t, s.Change(ctx, generation, bad, idle), "missing")

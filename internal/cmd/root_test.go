@@ -181,6 +181,11 @@ func newSetupWorkspaceTestCmd(t *testing.T, dataDir string) *cobra.Command {
 	t.Setenv("ANGELA_GLOBAL_CONFIG", t.TempDir())
 	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
 	t.Setenv("ANGELA_DISABLE_METRICS", "true")
+	return newWorkspaceCmdWithTestFlags(t, dataDir)
+}
+
+func newWorkspaceCmdWithTestFlags(t *testing.T, dataDir string) *cobra.Command {
+	t.Helper()
 	cmd := newSandboxTestCmd(t)
 	cmd.Flags().Bool("debug", false, "")
 	cmd.Flags().Bool("yolo", false, "")
@@ -293,19 +298,22 @@ func TestSetupLocalWorkspace_SandboxEnabled_EntersWithoutError(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	// NOTE: In-place sandbox entry cannot be undone for later tests.
-	if os.Getenv("ANGELA_TEST_IN_PLACE_SANDBOX") != "1" {
+	// NOTE: The sandboxed child cannot remove the temp tree containing
+	// its global config. Let the parent own all fixture directories.
+	const dataDirEnv = "ANGELA_TEST_IN_PLACE_SANDBOX_DATA_DIR"
+	dataDir := os.Getenv(dataDirEnv)
+	if dataDir == "" {
+		isolateSessionEnv(t)
 		exe, err := os.Executable()
 		require.NoError(t, err)
 		child := exec.CommandContext(ctx, exe, "-test.run=^"+t.Name()+"$")
-		child.Env = append(os.Environ(), "ANGELA_TEST_IN_PLACE_SANDBOX=1")
+		child.Env = append(os.Environ(), dataDirEnv+"="+t.TempDir(), "HOME="+t.TempDir())
 		out, err := child.CombinedOutput()
 		require.NoError(t, err, "%s", out)
 		return
 	}
 
-	isolateSessionEnv(t)
-	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd := newWorkspaceCmdWithTestFlags(t, dataDir)
 	require.NoError(t, cmd.Flags().Set("sandbox", "true"))
 	cmd.SetContext(ctx)
 

@@ -2108,7 +2108,7 @@ func mergeRequest(translator PromptTranslator) GateRequest {
 	preview.Translator = translator
 	return GateRequest{
 		SessionID: "branch",
-		Access:    Access{Tool: toolnames.Merge, Action: ActionMerge, AlwaysAsk: true},
+		Access:    Access{Tool: toolnames.Merge, Action: ActionMerge},
 		Preview:   preview,
 	}
 }

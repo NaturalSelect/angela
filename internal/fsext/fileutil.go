@@ -10,11 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/NaturalSelect/angela/internal/csync"
-	"github.com/NaturalSelect/angela/internal/home"
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/charlievieth/fastwalk"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/NaturalSelect/angela/internal/csync"
+	"github.com/NaturalSelect/angela/internal/filepathext"
+	"github.com/NaturalSelect/angela/internal/home"
 )
 
 type FileInfo struct {
@@ -231,7 +233,7 @@ func PathOrPrefix(path, prefix string) string {
 // HasPrefix checks if the given path starts with the specified prefix.
 // Uses filepath.Rel to determine if path is within prefix.
 func HasPrefix(path, prefix string) bool {
-	rel, err := filepath.Rel(prefix, path)
+	rel, err := filepath.Rel(filepathext.ExpandSystemAlias(prefix), filepathext.ExpandSystemAlias(path))
 	if err != nil {
 		return false
 	}

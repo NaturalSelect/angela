@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 
 	llsyscall "github.com/landlock-lsm/go-landlock/landlock/syscall"
+
+	"github.com/NaturalSelect/angela/internal/filepathext"
 )
 
 const (
@@ -144,7 +146,7 @@ func coveredByDirectory(dirs []string, path string) bool {
 }
 
 func withinDirectory(dir, path string) bool {
-	rel, err := filepath.Rel(dir, path)
+	rel, err := filepath.Rel(filepathext.ExpandSystemAlias(dir), filepathext.ExpandSystemAlias(path))
 	return err == nil && filepath.IsLocal(rel)
 }
 

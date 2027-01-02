@@ -19,7 +19,10 @@ func isolateConfigStack(t *testing.T) (project, workspace string) {
 	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
 	resetProviderState()
 	t.Cleanup(resetProviderState)
-	return t.TempDir(), t.TempDir()
+	// NOTE: The worker discovers project files from os.Getwd().
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	return project, t.TempDir()
 }
 
 func TestGlobalPrivateLayer(t *testing.T) {

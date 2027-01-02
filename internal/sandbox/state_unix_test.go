@@ -5,10 +5,22 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestStateDirectorySystemAliases(t *testing.T) {
+	t.Parallel()
+	const project = "/var/folders/work"
+	const physical = "/private" + project
+	status := Status{WriteDirs: []string{physical}, Deny: []string{physical + "/secrets"}}
+	require.Equal(t, runtime.GOOS == "darwin", status.AllowsWriteDirectory(project+"/new"))
+	require.Equal(t, runtime.GOOS == "darwin", IsStateAncestor(project, physical+"/src"))
+	require.False(t, status.AllowsWriteDirectory(project+"/secrets/new"))
+	require.False(t, status.AllowsWriteDirectory(project+"-other/new"))
+}
 
 func TestStatePathRejectsRedirects(t *testing.T) {
 	t.Parallel()
@@ -19,6 +31,8 @@ func TestStatePathRejectsRedirects(t *testing.T) {
 	require.DirExists(t, state)
 	link := filepath.Join(root, "link")
 	require.NoError(t, os.Symlink(target, link))
+	require.False(t, IsStateAncestor(target, link))
+	require.False(t, Status{WriteDirs: []string{target}}.AllowsWriteDirectory(link))
 	for _, path := range []string{link, filepath.Join(link, "new", "nested")} {
 		require.ErrorContains(t, CheckStatePath(path), "symlink")
 		require.Error(t, EnsureStateDir(path))

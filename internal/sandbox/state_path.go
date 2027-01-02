@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/NaturalSelect/angela/internal/filepathext"
 )
 
 func canonicalDenyPath(path string) (string, error) {
@@ -26,13 +28,10 @@ func sameDenyPath(path, resolved string) bool {
 	if path == resolved {
 		return true
 	}
-	switch runtime.GOOS {
-	case "windows":
+	if runtime.GOOS == "windows" {
 		return strings.EqualFold(path, resolved)
-	case "darwin":
-		return resolved == "/private"+path && coveredByDirectory(privatePrefixes, path)
 	}
-	return false
+	return filepathext.ExpandSystemAlias(path) == resolved
 }
 
 // NOTE: A link followed by .. need not name the lexical parent.

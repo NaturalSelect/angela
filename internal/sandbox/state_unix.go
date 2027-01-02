@@ -6,20 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/NaturalSelect/angela/internal/filepathext"
 )
 
 func EnsureStateDir(path string) error {
 	if !filepath.IsAbs(path) {
 		return fmt.Errorf("expected an absolute state directory: %q", path)
 	}
-	path = filepath.Clean(path)
-	if runtime.GOOS == "darwin" && coveredByDirectory(privatePrefixes, path) {
-		path = "/private" + path
-	}
+	path = filepathext.ExpandSystemAlias(filepath.Clean(path))
 	flags := unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW
 	fd, err := unix.Open("/", flags, 0)
 	if err != nil {

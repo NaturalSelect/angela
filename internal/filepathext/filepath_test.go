@@ -6,6 +6,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDarwinPathForms(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/var/folders/project", "/tmp", "/etc/config"} {
+		for _, spelling := range []string{path, "/private" + path} {
+			logical, physical := DarwinPathForms(spelling)
+			require.Equal(t, path, logical)
+			require.Equal(t, "/private"+path, physical)
+		}
+	}
+	for _, path := range []string{"/variable", "/private/tmp-other", "/home/var", "/private/home", "var"} {
+		logical, physical := DarwinPathForms(path)
+		require.Equal(t, path, logical)
+		require.Equal(t, path, physical)
+	}
+}
+
 func TestSplitGlobPrefix(t *testing.T) {
 	t.Parallel()
 

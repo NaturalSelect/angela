@@ -46,7 +46,8 @@ func TestExecutionWorktreeDataDirectory(t *testing.T) {
 				t.Skip("requires Landlock")
 			}
 			isolateSessionEnv(t)
-			parent := t.TempDir()
+			parent, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
 			repo := filepath.Join(parent, "repo")
 			require.NoError(t, exec.CommandContext(t.Context(), "git", "init", "-q", repo).Run())
 			cwd := filepath.Join(repo, "src")

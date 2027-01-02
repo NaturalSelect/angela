@@ -5,15 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-)
 
-// privatePrefixes lists macOS top-level directories that are actually
-// symlinks into /private. The kernel resolves a path before matching
-// it against an SBPL rule, so a rule written against one spelling
-// (e.g. "/tmp/x") never matches the path the kernel actually checks
-// once resolved ("/private/tmp/x"), and a caller-supplied path might
-// arrive in either form. seatbeltPathForms emits both.
-var privatePrefixes = []string{"/tmp", "/var", "/etc"}
+	"github.com/NaturalSelect/angela/internal/filepathext"
+)
 
 // SeatbeltSandbox restricts the process using macOS's Seatbelt
 // mechanism, applied to the running process in place via
@@ -160,29 +154,13 @@ func writePathRule(b *strings.Builder, op, kind string, paths []string) error {
 	return nil
 }
 
-// seatbeltPathForms returns p, cleaned, plus every alias the kernel
-// might resolve it to or from: the /private/... form of a path under
-// one of privatePrefixes (or the reverse), and the result of
-// resolving any symlinks in p, when that differs from p itself (e.g.
-// os.TempDir() on macOS is under a per-user symlinked path). Every
-// returned form is forward-slash: SBPL is macOS-only and always uses
-// "/", regardless of the separator convention of whatever OS happens
-// to be building and running this package's tests.
+// NOTE: Seatbelt matches resolved paths. Emit both system spellings and
+// the resolved target, using forward slashes even in cross-platform tests.
 func seatbeltPathForms(p string) []string {
 	nativeClean := filepath.Clean(p)
 	clean := filepath.ToSlash(nativeClean)
-	forms := []string{clean}
-
-	for _, prefix := range privatePrefixes {
-		if rest, ok := strings.CutPrefix(clean, prefix); ok && (rest == "" || rest[0] == '/') {
-			forms = append(forms, "/private"+clean)
-			break
-		}
-		if rest, ok := strings.CutPrefix(clean, "/private"+prefix); ok && (rest == "" || rest[0] == '/') {
-			forms = append(forms, strings.TrimPrefix(clean, "/private"))
-			break
-		}
-	}
+	logical, physical := filepathext.DarwinPathForms(clean)
+	forms := []string{clean, logical, physical}
 
 	if resolved, err := filepath.EvalSymlinks(nativeClean); err == nil {
 		if resolved = filepath.ToSlash(resolved); resolved != clean {

@@ -32,6 +32,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/event"
+	"github.com/NaturalSelect/angela/internal/home"
 	"github.com/NaturalSelect/angela/internal/localgit"
 	angelalog "github.com/NaturalSelect/angela/internal/log"
 	"github.com/NaturalSelect/angela/internal/permission"
@@ -537,13 +538,14 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 		}()
 	}
 	var repository localgit.Repository
-	var editorEnv []string
+	var launchEnv []string
 	if o.TUI {
 		repository = localgit.New(o.Cwd)
-		// NOTE: Project settings must not choose the editor that approves edits.
-		editorEnv = []string{
-			"TERM_PROGRAM=" + os.Getenv("TERM_PROGRAM"),
-			"COPILOT_HOME=" + os.Getenv("COPILOT_HOME"),
+		// NOTE: Project settings must not choose host executables or the editor.
+		launchEnv = os.Environ()
+		// NOTE: Otherwise the interpreter looks up the process home at run time.
+		if _, ok := os.LookupEnv("HOME"); !ok {
+			launchEnv = append(launchEnv, "HOME="+home.Dir())
 		}
 	}
 	if o.Dotenv != "" {
@@ -615,7 +617,7 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 	overrides.NonInteractive = o.NonInteractive
 	overrides.NoBranchAgents = o.NoBranchAgents
 	if o.TUI {
-		overrides.Env = editorEnv
+		overrides.Env = launchEnv
 		overrides.MaxConcurrentSubagents = config.DefaultMaxConcurrentSubagents
 	}
 

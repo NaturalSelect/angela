@@ -536,12 +536,12 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
     await test.step('only shell drafts offer Run instead of Send', async () => {
       const draft = { ...snapshot.editor, draft: 'pwd' }
       publish('key', { editor: { ...draft, shell_mode: true } })
-      await expect(page.getByText('Shell command', { exact: true })).toBeVisible()
+      await expect(page.getByText('Host shell', { exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: 'Send', exact: true })).toHaveCount(0)
       publish('key', { editor: draft })
       await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
-      await expect(page.getByText('Shell command', { exact: true })).toHaveCount(0)
+      await expect(page.getByText('Host shell', { exact: true })).toHaveCount(0)
       publish('key', { editor: snapshot.editor })
     })
     await test.step('completions keep the draft and insert or dismiss instead of sending', async () => {
@@ -596,7 +596,7 @@ test('Pages client pairs with the Go controller and follows terminal state', asy
         panel: { id: 'completions', title: 'Files and resources', request_id: 'completions:2', selected: -1, text: 'No matches. Esc to dismiss.' },
       })
       await expect(page.locator('.draft')).toHaveText('cat #z')
-      await expect(page.getByText('Shell command', { exact: true })).toBeVisible()
+      await expect(page.getByText('Host shell', { exact: true })).toBeVisible()
       await expect(submit).toHaveCount(0)
       await expect(insert).toBeDisabled()
       publish('result', {

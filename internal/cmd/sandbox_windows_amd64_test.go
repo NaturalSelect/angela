@@ -21,6 +21,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/shell"
 )
 
 func TestPSECCommand(t *testing.T) {
@@ -275,7 +276,7 @@ func inspectPSECWorker(cmd *cobra.Command, _ []string) error {
 	}
 
 	checkWrite := func(path string, wantExit int) error {
-		result, err := ws.AgentRunShellCommand(cmd.Context(), "", "printf after > "+path, 80, nil, false)
+		result, err := ws.App().RunShell(cmd.Context(), shell.RunOptions{Command: "printf after > " + path}, nil)
 		if err != nil {
 			return fmt.Errorf("worker write %s: %w", path, err)
 		}
@@ -299,6 +300,14 @@ func inspectPSECWorker(cmd *cobra.Command, _ []string) error {
 	}
 	if err := checkWrite("../denied.txt", 1); err != nil {
 		return err
+	}
+
+	host, err := ws.RunUserShellCommand(cmd.Context(), "", "printf host > ../user-shell.txt", 80, nil, false)
+	if err != nil || host.ExitCode != 0 {
+		return fmt.Errorf("user shell write: exit %d: %s, error %v", host.ExitCode, host.Output, err)
+	}
+	if data, err := os.ReadFile("../user-shell.txt"); err != nil || string(data) != "host" {
+		return fmt.Errorf("user shell write: got %q, error %v", data, err)
 	}
 
 	policy := state.Policy

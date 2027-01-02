@@ -568,7 +568,7 @@ func TestRemoteCompletions(t *testing.T) {
 	require.Equal(t, "ask @explore &jz", m.textarea.Value())
 }
 
-func TestRemoteGitShellCommandUsesWorker(t *testing.T) {
+func TestRemoteBangCommandUsesUserShellWithSandboxActive(t *testing.T) {
 	pinTTLs(t)
 	m, ws := remoteUI(t)
 	m.state, m.session = uiChat, &session.Session{ID: "s1"}
@@ -580,7 +580,7 @@ func TestRemoteGitShellCommandUsesWorker(t *testing.T) {
 	const command = "git commit -m example"
 	r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: command}})
 	require.Equal(t, command, r.receive("paste").Editor.Draft)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "s1", command, gomock.Any(), gomock.Not(nil), false)
+	ws.EXPECT().RunUserShellCommand(gomock.Any(), "s1", command, gomock.Any(), gomock.Not(nil), false)
 	runInputBatch(r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter"}}))
 }
 

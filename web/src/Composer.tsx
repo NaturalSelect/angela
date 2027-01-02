@@ -72,7 +72,7 @@ function activeText({ screen, editor, panel, draftPreview }: View) {
     panel.id === 'completions'
       ? 'Type to filter or press Esc to dismiss'
       : editor.shell_mode
-        ? 'Enter a shell command'
+        ? 'Run a command on the host'
         : 'Message Angela or type /'
   return { ...(draftPreview ?? draftText(editor)), hint }
 }
@@ -326,7 +326,7 @@ export function Composer({
       )}
       {shell && (
         <small className="shell-mode">
-          <Terminal /> Shell command
+          <Terminal /> Host shell
         </small>
       )}
       {editor && !shell && count > 0 && (
@@ -364,7 +364,7 @@ export function Composer({
             ref={field}
             id="terminal-input"
             aria-label={argument ? `${hint} · Terminal input` : 'Terminal input'}
-            aria-description={shell ? `Shell command: ${text || hint}` : text || (argument ? panel.text : hint)}
+            aria-description={shell ? `Host shell: ${text || hint}` : text || (argument ? panel.text : hint)}
             defaultValue={sentinel}
             autoCapitalize="off"
             autoCorrect="off"

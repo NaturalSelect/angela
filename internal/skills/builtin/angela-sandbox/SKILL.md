@@ -54,7 +54,7 @@ config or flag; they fail with `--sandbox=false`.
 | `--sandbox[=false]` | Override the startup default for this launch. |
 | `--sandbox-rw <dir>`, `--sandbox-ro <dir>` | Add writable or readable directories (repeatable). Read-only doesn't revoke an existing write grant. |
 | `--sandbox-deny <path>` | Add one literal exclusion (repeatable). |
-| `--sandbox-no-network` | Restrict Linux shell child processes only. Rejected on macOS and Windows. |
+| `--sandbox-no-network` | Restrict sandboxed Linux shell children, not `!` commands. Rejected on macOS and Windows. |
 | `--no-docker-sandbox` | Skip the Docker/OCI shortcut for in-place Landlock. Enabled workers already skip it. |
 | `--sandbox-allow-docker-socket` | Grant detected Docker/Podman Unix sockets. Rejected by PSEC. |
 
@@ -62,16 +62,22 @@ config or flag; they fail with `--sandbox=false`.
 
 The TUI starts an execution worker even when sandboxing is off. When enabled
 at launch, the **first worker** starts sandboxed, not the parent. The parent
-keeps the UI, model requests, approvals and session database. The worker runs
-file tools, shell commands, hooks, MCP and LSP. Changing policy replaces the
+keeps the UI, model requests, approvals, session database and built-in VS Code
+integration. The worker runs the model's file, Bash and Git tools, hooks,
+configured MCP servers and language servers. Changing policy replaces the
 worker and restarts its managed services, not the conversation.
 
 Built-in `/commit` and `/describe` use host Git with the launch environment
 from both the terminal and a paired browser. Trust the repository's Git
 configuration before using these commands or sharing access. Paired clients
 can request signed commits without giving the worker write access to
-`~/.gnupg`. `!` commands, agent Git calls, custom command discovery and
-workspace file suggestions stay on the worker.
+`~/.gnupg`.
+
+Explicit `!` commands from either client run on the host outside the sandbox,
+using the launch environment plus user overrides. Their output enters session
+history and can reach the model. Only share access with trusted operators.
+Custom command discovery and automatic `#` file suggestions stay in the worker.
+Selecting an attachment in the terminal reads that file on the host.
 
 1. Finish active turns, approvals, branches, queued prompts, background agents
    and jobs, MCP authorization and config reloads first.
@@ -88,9 +94,9 @@ workspace file suggestions stay on the worker.
 
 A busy workspace, stale confirmation or failed check before teardown leaves
 an existing worker in place. If cleanup or replacement fails, or the worker
-dies, execution becomes **unavailable**. Angela doesn't fall back to a less
-restrictive policy or replay interrupted operations. Inspect files and other
-effects before retrying. Review the policy again in `/sandbox`; restart
+dies, worker operations become **unavailable**. Angela doesn't fall back to
+a less restrictive policy or replay interrupted operations. Inspect files and
+other effects before retrying. Review the policy again in `/sandbox`; restart
 Angela if cleanup couldn't be confirmed.
 
 Use `AngelaInfo` to check `[execution]` phase and generation and `[sandbox]`
@@ -122,8 +128,8 @@ granting access: Unix backends can drop missing grants, unlike exclusions.
   unless `--no-docker-sandbox` is set. Neither shortcut implements exclusions.
 - **Linux networking:** `--sandbox-no-network` uses seccomp to block network
   calls from shell children, including loopback and Unix socket connections.
-  It doesn't cover the worker itself, provider requests, MCP or LSP servers,
-  or the Git tool.
+  It doesn't cover `!` commands, the worker itself, provider requests, MCP
+  or LSP servers, or the Git tool.
 - **macOS:** Seatbelt applies the filesystem profile to the new worker.
   Unmanaged detached services can survive replacement and retain their old
   privileges. Stop them separately before relying on a narrower policy.

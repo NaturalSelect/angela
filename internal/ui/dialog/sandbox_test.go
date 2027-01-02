@@ -1424,7 +1424,7 @@ func TestSandbox_ReviewLayout(t *testing.T) {
 	require.NotContains(t, out, "scroll")
 	require.Contains(t, out, "Read-write directories (3)")
 	require.Contains(t, out, "Deny (1)")
-	require.Regexp(t, `New policy.*\n.*Network: allowed for shell commands`, out)
+	require.Regexp(t, `New policy.*\n.*Network: allowed for worker shell commands`, out)
 	require.True(t, m.selectedNo)
 }
 

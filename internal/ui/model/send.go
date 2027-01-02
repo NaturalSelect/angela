@@ -294,7 +294,7 @@ func (m *UI) startShellCommand(sessionID string, q *shellQueue) tea.Cmd {
 	ws := m.com.Workspace
 	cmds = append(cmds, func() tea.Msg {
 		defer close(streamCh)
-		resp, err := ws.AgentRunShellCommand(ctx, sessionID, run.command, contentWidth, onProgress, run.first)
+		resp, err := ws.RunUserShellCommand(ctx, sessionID, run.command, contentWidth, onProgress, run.first)
 		// NOTE: The streaming runner may return nil error after cancellation.
 		switch {
 		case ctx.Err() != nil || errors.Is(err, context.Canceled):

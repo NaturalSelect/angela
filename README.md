@@ -333,9 +333,10 @@ undo work already accepted by the TUI.
 
 **Treat the QR code and both links like a password for this process.** Anyone
 with one of them can see chats, drafts, model thinking text, tool targets and
-command history across sessions. They can also run commands, respond to
-approvals and change permission modes. They can use `/commit` to commit staged
-changes with your Git signing settings and `/describe` to compare revisions.
+command history across sessions. They can run `!` commands on your host
+**outside Angela's sandbox**, respond to approvals and change permission
+modes. They can commit staged changes with your Git signing settings using
+`/commit` and compare revisions with `/describe`.
 Both use host Git, so share only in repositories whose Git configuration you
 trust. `/sandbox` is local. Keep secrets out of shared drafts, chats, command
 lines, session titles and todos.
@@ -809,9 +810,9 @@ angela run --sandbox --sandbox-rw /extra/writable --sandbox-ro /extra/readable "
 angela run --sandbox --sandbox-no-network "..."  # Linux shell children only
 ```
 
-**Interactive sessions** run file tools, commands and hooks in a separate
-worker. `--sandbox` or a configured default restricts the first worker, not
-the parent that keeps the UI, model and session database running. When idle,
+**Interactive sessions** run the model's file, Bash and Git tools, hooks and
+automatic file discovery in a separate worker. The sandbox restricts that
+worker, not the parent running the UI, model and session database. When idle,
 open `/sandbox` locally to enter, apply changes or exit. Review and confirm
 each change (the default is **Cancel**). Angela replaces the worker and
 restarts configured MCP servers and language servers. The built-in VS Code
@@ -819,9 +820,15 @@ integration stays connected in the main process. Exiting starts a worker
 without Angela's sandbox. Your session and approval mode stay the same.
 **Host writes persist.**
 
+**Commands you submit with `!` run on the host**, whether you use the terminal
+or a paired browser. They use the launch environment plus explicit session
+overrides, not project environment settings. Only run scripts you trust.
+Angela saves the command and output in session history, where the model can
+see them. Approving a model tool call never turns it into a host command.
+
 Busy sessions, pending approvals, jobs and failed checks before teardown
 leave the current worker in place. If cleanup or replacement fails after
-teardown starts, or the worker dies, execution becomes **unavailable**.
+teardown starts, or the worker dies, worker operations become **unavailable**.
 Angela doesn't fall back to unsandboxed execution or replay interrupted
 operations. Inspect files and other effects before retrying.
 
@@ -886,8 +893,8 @@ Angela rejects socket grants together with path exclusions. Landlock ABI
 below 9 cannot filter pathname Unix socket connections: even if Angela
 refuses a container MCP server, other commands may still reach the engine.
 
-`--sandbox-no-network` targets only Linux shell child processes, not model
-requests, MCP, LSP or the Git tool. It isn't a network block for the worker.
+`--sandbox-no-network` targets only sandboxed Linux shell child processes.
+It doesn't block `!` commands, model requests, MCP, LSP or the Git tool.
 
 **macOS** applies a fresh Seatbelt profile to each sandboxed worker.
 Unmanaged detached services can outlive a switch and retain their previous

@@ -283,21 +283,6 @@ func (mr *MockWorkspaceMockRecorder) AgentRun(ctx, sessionID, prompt any) *gomoc
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentRun", reflect.TypeOf((*MockWorkspace)(nil).AgentRun), ctx, sessionID, prompt)
 }
 
-// AgentRunShellCommand mocks base method.
-func (m *MockWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (workspace.ShellCommandResponse, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "AgentRunShellCommand", ctx, sessionID, command, termWidth, onProgress, isFirstMessage)
-	ret0, _ := ret[0].(workspace.ShellCommandResponse)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// AgentRunShellCommand indicates an expected call of AgentRunShellCommand.
-func (mr *MockWorkspaceMockRecorder) AgentRunShellCommand(ctx, sessionID, command, termWidth, onProgress, isFirstMessage any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AgentRunShellCommand", reflect.TypeOf((*MockWorkspace)(nil).AgentRunShellCommand), ctx, sessionID, command, termWidth, onProgress, isFirstMessage)
-}
-
 // AgentSeedDraft mocks base method.
 func (m *MockWorkspace) AgentSeedDraft(ctx context.Context, fromSessionID string) error {
 	m.ctrl.T.Helper()
@@ -1384,6 +1369,21 @@ func (m *MockWorkspace) Resolver() config.VariableResolver {
 func (mr *MockWorkspaceMockRecorder) Resolver() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Resolver", reflect.TypeOf((*MockWorkspace)(nil).Resolver))
+}
+
+// RunUserShellCommand mocks base method.
+func (m *MockWorkspace) RunUserShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (workspace.ShellCommandResponse, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RunUserShellCommand", ctx, sessionID, command, termWidth, onProgress, isFirstMessage)
+	ret0, _ := ret[0].(workspace.ShellCommandResponse)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RunUserShellCommand indicates an expected call of RunUserShellCommand.
+func (mr *MockWorkspaceMockRecorder) RunUserShellCommand(ctx, sessionID, command, termWidth, onProgress, isFirstMessage any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RunUserShellCommand", reflect.TypeOf((*MockWorkspace)(nil).RunUserShellCommand), ctx, sessionID, command, termWidth, onProgress, isFirstMessage)
 }
 
 // SandboxContainerGrants mocks base method.

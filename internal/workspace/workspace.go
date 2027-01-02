@@ -126,15 +126,15 @@ type Workspace interface {
 	ListUserMessages(ctx context.Context, sessionID string) ([]message.Message, error)
 	ListAllUserMessages(ctx context.Context) ([]message.Message, error)
 
-	// NOTE: Authorized Commit and Describe actions use host Git. Agent
-	// tools and shell commands always use the execution worker.
+	// NOTE: Explicit user actions run on the host for both local and paired
+	// operators. Agent Bash and Git tools stay on the execution worker.
 	StagedDiff(ctx context.Context) (string, error)
 	CommitStaged(ctx context.Context, message string) error
 	BranchChanges(ctx context.Context, base, head string) (string, error)
+	RunUserShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (ShellCommandResponse, error)
 
 	// Agent
 	AgentRun(ctx context.Context, sessionID string, prompt message.QueuedPrompt) error
-	AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (ShellCommandResponse, error)
 	// AgentCancel interrupts a running turn. On a conversation suspended
 	// waiting on one or more branches it reaches through and interrupts
 	// those too, since the parent has nothing running of its own. It

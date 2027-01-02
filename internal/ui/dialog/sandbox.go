@@ -1086,7 +1086,7 @@ func (m *Sandbox) policyView(title string, cfg sandbox.Config, width int) string
 	if cfg.AllowNetwork {
 		network = "allowed"
 	}
-	note := "Network: " + network + " for shell commands"
+	note := "Network: " + network + " for worker shell commands"
 	lines := []string{
 		" " + common.Section(t, title, width),
 		t.Dialog.PrimaryText.Bold(false).Width(width + 1).Render(note),

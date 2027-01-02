@@ -17,7 +17,9 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/app"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/home"
 	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/shell"
 	"github.com/NaturalSelect/angela/internal/shim"
 )
 
@@ -54,9 +56,9 @@ func TestInteractiveWorker(t *testing.T) {
 	require.NoError(t, os.MkdirAll(commandDir, 0o700))
 	require.NoError(t, os.Symlink(outside, filepath.Join(commandDir, "fixture.md")))
 	var progress strings.Builder
-	result, err := ws.AgentRunShellCommand(t.Context(), "", `printf '\342'; printf '\202\254'`, 80, func(chunk string) {
+	result, err := ws.App().RunShell(t.Context(), shell.RunOptions{Command: `printf '\342'; printf '\202\254'`, TermWidth: 80}, func(chunk string) {
 		progress.WriteString(chunk)
-	}, false)
+	})
 	require.NoError(t, err)
 	require.Equal(t, "€", result.Output)
 	require.Equal(t, result.Output, progress.String())
@@ -84,7 +86,12 @@ func TestInteractiveWorker(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, paths, "AGENTS.md")
 		require.Equal(t, want, slices.Contains(paths, filepath.Join("linked", "outside")))
-		out, err := ws.AgentRunShellCommand(ctx, "", "read -r line < AGENTS.md; echo \"$line\"", 80, nil, false)
+		const command = `read -r line < AGENTS.md; echo "$line"`
+		host, err := ws.RunUserShellCommand(ctx, "", command, 80, nil, false)
+		require.NoError(t, err)
+		require.Equal(t, "fixture-only\n", host.Output)
+		require.Equal(t, state, ws.SandboxState())
+		out, err := ws.App().RunShell(ctx, shell.RunOptions{Command: command}, nil)
 		require.NoError(t, err)
 		if want {
 			require.Contains(t, out.Output, "fixture-only")
@@ -98,11 +105,9 @@ func TestInteractiveWorker(t *testing.T) {
 	}
 	check(true)
 	limited := sandbox.Policy{Enabled: true, Config: sandbox.Config{AllowNetwork: true, ReadWrite: []string{project, ws.Config().Options.DataDirectory, config.GlobalWorkspaceDir()}}}
-	state, err = ws.ChangeSandbox(ctx, state.Generation, limited)
-	require.NoError(t, err)
+	state = changeSandboxWhenIdle(t, ctx, ws, state.Generation, limited)
 	check(false)
-	state, err = ws.ChangeSandbox(ctx, state.Generation, sandbox.Policy{})
-	require.NoError(t, err)
+	state = changeSandboxWhenIdle(t, ctx, ws, state.Generation, sandbox.Policy{})
 	require.False(t, state.Policy.Enabled)
 	check(true)
 	_, err = ws.ChangeSandbox(ctx, state.Generation-1, limited)
@@ -149,10 +154,9 @@ func TestLocalGitWithConfinedWorker(t *testing.T) {
 		ReadWrite:    []string{project, ws.Config().Options.DataDirectory, config.GlobalWorkspaceDir()},
 		AllowNetwork: true,
 	}}
-	state, err := ws.ChangeSandbox(ctx, ws.SandboxState().Generation, limited)
-	require.NoError(t, err)
+	state := changeSandboxWhenIdle(t, ctx, ws, ws.SandboxState().Generation, limited)
 	require.True(t, state.Status.Active)
-	blocked, err := ws.AgentRunShellCommand(ctx, "", `echo test > "$GNUPGHOME/worker-lock"`, 80, nil, false)
+	blocked, err := ws.App().RunShell(ctx, shell.RunOptions{Command: `echo test > "$GNUPGHOME/worker-lock"`}, nil)
 	require.NoError(t, err)
 	require.NotZero(t, blocked.ExitCode)
 	require.NoFileExists(t, filepath.Join(home, "worker-lock"))
@@ -166,6 +170,68 @@ func TestLocalGitWithConfinedWorker(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, changes, "feat: sign staged changes")
 	require.Equal(t, state, ws.SandboxState())
+}
+
+func TestUserShellEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses executable Unix scripts")
+	}
+	isolateSessionEnv(t)
+	ctx := t.Context()
+	project, launchBin, projectBin := t.TempDir(), t.TempDir(), t.TempDir()
+	for dir, text := range map[string]string{launchBin: "launch", projectBin: "project", project: "cwd"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "fixture-exec"), []byte("#!/bin/sh\necho "+text+"\n"), 0o755))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(project, "script"), []byte("#!/usr/bin/env fixture-exec\n"), 0o755))
+	t.Setenv("PATH", launchBin)
+	t.Setenv("ANGELA_TEST_SHELL", "launch")
+	const dotenvKey = "ANGELA_TEST_SHELL_DOTENV"
+	for _, name := range []string{dotenvKey, "HOME"} {
+		t.Setenv(name, "")
+		require.NoError(t, os.Unsetenv(name))
+	}
+	require.NoError(t, os.WriteFile(".env", []byte(dotenvKey+"=dotenv\n"), 0o600))
+	writeConfig := func(value string) {
+		t.Helper()
+		data, err := json.Marshal(map[string]any{"env": map[string]string{"PATH": projectBin, "ANGELA_TEST_SHELL": value}})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), data, 0o600))
+	}
+	writeConfig("project")
+	cmd := newUnsandboxedWorkspaceTestCmd(t, t.TempDir())
+	cmd.Use = rootCommandName
+	cmd.SetContext(ctx)
+	require.NoError(t, cmd.Flags().Set("cwd", project))
+	ws, cleanup, err := setupLocalWorkspace(cmd)
+	require.NoError(t, err)
+	defer cleanup()
+	require.Equal(t, "dotenv", os.Getenv(dotenvKey))
+	t.Setenv("HOME", "after-launch")
+	require.Equal(t, projectBin, os.Getenv("PATH"))
+	worker, err := ws.App().RunShell(ctx, shell.RunOptions{Command: `fixture-exec; echo "$ANGELA_TEST_SHELL"`}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "project\nproject\n", worker.Output)
+
+	check := func(value string) {
+		t.Helper()
+		const command = `fixture-exec
+./script
+echo "$HOME:$ANGELA_TEST_SHELL:$ANGELA_TEST_SHELL_DOTENV"
+jq -n -r 'env.ANGELA_TEST_SHELL'`
+		result, err := ws.RunUserShellCommand(ctx, "", command, 80, nil, false)
+		require.NoError(t, err)
+		require.Zero(t, result.ExitCode)
+		require.Equal(t, "launch\nlaunch\n"+home.Dir()+":"+value+":\n"+value+"\n", result.Output)
+	}
+	check("launch")
+	require.NoError(t, ws.SetEnv("ANGELA_TEST_SHELL", "session"))
+	check("session")
+	writeConfig("reloaded")
+	require.NoError(t, ws.ReloadFromDisk(ctx))
+	require.Equal(t, "reloaded", os.Getenv("ANGELA_TEST_SHELL"))
+	check("session")
+	require.NoError(t, ws.UnsetEnv("ANGELA_TEST_SHELL"))
+	check("launch")
 }
 
 func TestWorkerShellOutput(t *testing.T) {
@@ -192,25 +258,31 @@ func TestWorkerShellOutput(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(output), 0o600))
 	const command = "cat output; printf warning >&2; exit 7"
 	var progress strings.Builder
-	streamed, err := ws.AgentRunShellCommand(ctx, "", command, 80, func(chunk string) {
+	opts := shell.RunOptions{Command: command, TermWidth: 80}
+	streamed, err := ws.App().RunShell(ctx, opts, func(chunk string) {
 		progress.WriteString(chunk)
-	}, false)
+	})
 	require.NoError(t, err)
 	require.Equal(t, 7, streamed.ExitCode)
 	require.True(t, streamed.Output == output+"warning")
 	require.True(t, progress.String() == streamed.Output)
 
-	captured, err := ws.AgentRunShellCommand(ctx, "", command, 80, nil, false)
+	captured, err := ws.App().RunShell(ctx, opts, nil)
 	require.NoError(t, err)
 	require.Equal(t, 7, captured.ExitCode)
 	require.True(t, captured.Output == output+"\nwarning")
+
+	host, err := ws.RunUserShellCommand(ctx, "", command, 80, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, captured.ExitCode, host.ExitCode)
+	require.True(t, captured.Output == host.Output)
 
 	// NOTE: Persisted history expects valid UTF-8.
 	sess, err := ws.CreateSession(ctx, "shell output")
 	require.NoError(t, err)
 	output = strings.Repeat("x", 2<<20)
 	require.NoError(t, os.WriteFile(path, []byte(output), 0o600))
-	_, err = ws.AgentRunShellCommand(ctx, sess.ID, command, 80, func(string) {}, false)
+	_, err = ws.RunUserShellCommand(ctx, sess.ID, command, 80, func(string) {}, false)
 	require.NoError(t, err)
 	messages, err := ws.ListMessages(ctx, sess.ID)
 	require.NoError(t, err)
@@ -221,16 +293,28 @@ func TestWorkerShellOutput(t *testing.T) {
 	require.True(t, saved[0].Output == output+"warning")
 
 	// NOTE: A single builtin write leaves a large unsent tail on cancellation.
+	workerCtx, stopWorkerCommand := context.WithCancel(ctx)
+	defer stopWorkerCommand()
+	progress.Reset()
+	large := shell.RunOptions{Command: `jq -n -r '"x" * 8388608'`}
+	workerPartial, err := ws.App().RunShell(workerCtx, large, func(chunk string) {
+		progress.WriteString(chunk)
+		stopWorkerCommand()
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Positive(t, progress.Len())
+	require.True(t, workerPartial.Output == progress.String())
+
 	cancelCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	progress.Reset()
-	partial, err := ws.AgentRunShellCommand(cancelCtx, sess.ID, `jq -n -r '"x" * 8388608'`, 80, func(chunk string) {
+	partial, err := ws.RunUserShellCommand(cancelCtx, sess.ID, "printf first; printf second", 80, func(chunk string) {
 		progress.WriteString(chunk)
 		cancel()
 	}, false)
 	require.ErrorIs(t, err, context.Canceled)
-	require.Positive(t, progress.Len())
-	require.True(t, partial.Output == progress.String())
+	require.Equal(t, "first", progress.String())
+	require.Equal(t, progress.String(), partial.Output)
 	messages, err = ws.ListMessages(ctx, sess.ID)
 	require.NoError(t, err)
 	require.Len(t, messages, 1)
@@ -352,6 +436,13 @@ func TestInteractiveWorkerRejectsUnconfirmedReload(t *testing.T) {
 	require.ErrorIs(t, err, shim.ErrUnavailable)
 	_, err = ws.ListCompletionFiles(t.Context(), 1, 10)
 	require.ErrorIs(t, err, shim.ErrUnavailable)
+	_, err = ws.App().RunShell(t.Context(), shell.RunOptions{Command: "echo worker > replayed"}, nil)
+	require.ErrorIs(t, err, shim.ErrUnavailable)
+	result, err := ws.RunUserShellCommand(t.Context(), "", "echo host", 80, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, "host\n", result.Output)
+	require.NoFileExists(t, filepath.Join(ws.WorkingDir(), "replayed"))
+	require.Equal(t, shim.Unavailable, ws.SandboxState().Phase)
 }
 
 func TestInteractiveWorkerProtectsAttachmentsAndReload(t *testing.T) {

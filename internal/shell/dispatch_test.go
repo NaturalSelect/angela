@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"mvdan.cc/sh/v3/expand"
 )
 
 // writeScript is a small helper that drops a file with the given contents
@@ -346,6 +348,7 @@ func TestDispatch_BashShebang(t *testing.T) {
 	err = Run(t.Context(), RunOptions{
 		Command: script,
 		Cwd:     dir,
+		Env:     os.Environ(),
 		Stdout:  &stdout,
 		Stderr:  &stderr,
 	})
@@ -369,6 +372,7 @@ func TestDispatch_ShebangPassesExitCode(t *testing.T) {
 	err := Run(t.Context(), RunOptions{
 		Command: script,
 		Cwd:     dir,
+		Env:     os.Environ(),
 	})
 	if err == nil {
 		t.Fatal("expected non-nil error from exit 5")
@@ -557,10 +561,6 @@ func TestDispatch_SymlinkLoop(t *testing.T) {
 // installed so the test is deterministic everywhere.
 func TestResolveInterpreter_PermissiveFallback(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		// exec.LookPath on Windows requires a recognized extension
-		// (.exe/.bat/.cmd). Producing one of those without a compiler
-		// run is more ceremony than this smoke test deserves; the
-		// logic under test is exercised by the Unix run.
 		t.Skip("Windows PATH lookup requires an extension-matched binary")
 	}
 	dir := t.TempDir()
@@ -568,12 +568,12 @@ func TestResolveInterpreter_PermissiveFallback(t *testing.T) {
 	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatalf("write fake bash: %v", err)
 	}
-	t.Setenv("PATH", dir)
+	env := expand.ListEnviron("PATH=" + dir)
 
 	// Basename must match the fake we planted on PATH; the directory
 	// prefix must not exist so the literal stat fails.
 	missingDir := filepath.Join(dir, "definitely-not-here-"+randSuffix())
-	resolved, err := resolveInterpreter(filepath.Join(missingDir, "bash"))
+	resolved, err := resolveInterpreter(dir, env, filepath.Join(missingDir, "bash"))
 	if err != nil {
 		t.Fatalf("expected fallback to succeed, got: %v", err)
 	}
@@ -611,7 +611,7 @@ func TestResolveInterpreter_NonENOENTErrorsSurface(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(inner, 0o755) })
 
-	_, err := resolveInterpreter(interp)
+	_, err := resolveInterpreter(dir, expand.ListEnviron(), interp)
 	if err == nil {
 		t.Fatal("expected error for unreadable interpreter, got nil")
 	}

@@ -173,16 +173,15 @@ func isBinary(probe []byte) bool {
 // stdio. Returns interp.ExitStatus on non-zero interpreter exit so the
 // parent interpreter sees it as a normal non-zero status.
 func dispatchShebang(ctx context.Context, scriptPath string, probe []byte, args []string) error {
+	hc := interp.HandlerCtx(ctx)
 	sb, err := parseShebang(probe)
 	if err != nil {
-		hc := interp.HandlerCtx(ctx)
 		fmt.Fprintf(hc.Stderr, "angela: %s: %s\n", scriptPath, err)
 		return interp.ExitStatus(126)
 	}
 
-	interpreter, err := resolveInterpreter(sb.interpreter)
+	interpreter, err := resolveInterpreter(hc.Dir, hc.Env, sb.interpreter)
 	if err != nil {
-		hc := interp.HandlerCtx(ctx)
 		fmt.Fprintf(hc.Stderr, "angela: %s: %s\n", scriptPath, err)
 		return interp.ExitStatus(127)
 	}
@@ -193,15 +192,13 @@ func dispatchShebang(ctx context.Context, scriptPath string, probe []byte, args 
 
 	execPath, execArgs := interpreter, cmdArgs
 	if sandbox.ShouldRestrictChildNetwork() {
-		resolved, lookErr := exec.LookPath(interpreter)
+		resolved, lookErr := interp.LookPathDir(hc.Dir, hc.Env, interpreter)
 		if lookErr != nil {
-			hc := interp.HandlerCtx(ctx)
 			fmt.Fprintf(hc.Stderr, "angela: %s: %s\n", scriptPath, lookErr)
 			return interp.ExitStatus(127)
 		}
 		wrapped, wrapErr := sandbox.WrapForChildNetworkRestriction(resolved, append([]string{interpreter}, cmdArgs...))
 		if wrapErr != nil {
-			hc := interp.HandlerCtx(ctx)
 			fmt.Fprintf(hc.Stderr, "angela: %s: %s\n", scriptPath, wrapErr)
 			return interp.ExitStatus(127)
 		}
@@ -209,7 +206,6 @@ func dispatchShebang(ctx context.Context, scriptPath string, probe []byte, args 
 	}
 
 	cmd := exec.CommandContext(ctx, execPath, execArgs...)
-	hc := interp.HandlerCtx(ctx)
 	cmd.Dir = hc.Dir
 	cmd.Env = execEnvList(hc.Env)
 	cmd.Stdin = hc.Stdin
@@ -231,35 +227,27 @@ func dispatchShebang(ctx context.Context, scriptPath string, probe []byte, args 
 	return nil
 }
 
-// resolveInterpreter tries the literal shebang path first, then falls back
-// to PATH-lookup on its basename — but only when the literal path is
-// genuinely missing. A file that exists but fails stat for another reason
-// (EACCES, ELOOP, etc.) surfaces the real error: silently resolving a
-// different binary off PATH in that case would hide a real problem and
-// produce surprising behavior for the user.
-//
-// The permissive fallback is what makes #!/bin/bash portable to Windows
-// boxes where Git for Windows puts bash.exe on PATH but there is no
-// /bin/bash on disk.
-func resolveInterpreter(path string) (string, error) {
-	_, statErr := os.Stat(path)
-	if statErr == nil {
-		return path, nil
-	}
-	if !errors.Is(statErr, fs.ErrNotExist) {
-		return "", statErr
-	}
-
-	base := filepath.Base(path)
-	if base == "" || base == path && !strings.ContainsAny(path, `/\`) {
-		// Already a bare name — just do a PATH lookup.
-		resolved, err := exec.LookPath(path)
+// NOTE: Resolve bare names only on the runner's PATH. Project settings can
+// change the process PATH, and its working directory can contain a namesake.
+func resolveInterpreter(cwd string, env expand.Environ, path string) (string, error) {
+	if filepath.Base(path) == path {
+		resolved, err := interp.LookPathDir(cwd, env, path)
 		if err != nil {
 			return "", fmt.Errorf("interpreter %q not found in PATH", path)
 		}
 		return resolved, nil
 	}
-	resolved, err := exec.LookPath(base)
+
+	literal := filepathext.SmartJoin(cwd, path)
+	if _, err := os.Stat(literal); err == nil {
+		return literal, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+
+	// NOTE: A missing /bin/bash can still resolve to Git for Windows' bash.
+	base := filepath.Base(path)
+	resolved, err := interp.LookPathDir(cwd, env, base)
 	if err != nil {
 		return "", fmt.Errorf("interpreter %q not found and %q not in PATH", path, base)
 	}

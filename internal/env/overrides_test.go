@@ -2,6 +2,7 @@ package env
 
 import (
 	"os"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -86,6 +87,41 @@ func TestOverrides_UnsetRetainsOverrideOnSyncError(t *testing.T) {
 	require.ErrorIs(t, o.Unset(name), os.ErrPermission)
 	require.Equal(t, "temporary", os.Getenv(name))
 	require.Equal(t, []string{name}, o.Names())
+}
+
+func TestOverrides_Snapshot(t *testing.T) {
+	const name = "ANGELA_TEST_SNAPSHOT"
+	t.Setenv(name, "project")
+	base := []string{name + "=launch"}
+	var o Overrides
+	require.NotNil(t, o.Snapshot(nil))
+	require.NoError(t, o.Set(name, "first"))
+	require.NoError(t, o.Set(name, "second"))
+	require.NoError(t, os.Setenv(name, "reloaded"))
+	first := o.Snapshot(base)
+	first[0] = "changed"
+	require.Equal(t, []string{name + "=launch", name + "=second"}, o.Snapshot(base))
+	o.BeforeChange = func(string, string, bool) error { return os.ErrPermission }
+	require.ErrorIs(t, o.Set(name, "failed"), os.ErrPermission)
+	require.ErrorIs(t, o.Unset(name), os.ErrPermission)
+	require.Equal(t, []string{name + "=second"}, o.Snapshot(nil))
+	o.BeforeChange = nil
+	require.NoError(t, o.Unset(name))
+	require.Equal(t, "project", os.Getenv(name))
+	require.Equal(t, base, o.Snapshot(base))
+}
+
+func TestOverrides_WindowsNameCasing(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows environment names are case insensitive")
+	}
+	t.Setenv("ANGELA_TEST_CASE", "original")
+	var o Overrides
+	require.NoError(t, o.Set("ANGELA_TEST_CASE", "first"))
+	require.NoError(t, o.Set("angela_test_case", "second"))
+	require.Equal(t, []string{"ANGELA_TEST_CASE=second"}, o.Snapshot(nil))
+	require.NoError(t, o.Unset("Angela_Test_Case"))
+	require.Equal(t, "original", os.Getenv("ANGELA_TEST_CASE"))
 }
 
 func TestOverrides_UnsetLeavesForeignVariablesAlone(t *testing.T) {

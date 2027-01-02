@@ -346,7 +346,7 @@ model even when the worker cannot read the file. Use `--no-vscode-context` to
 stop sharing it. Approving a diff does not grant the worker filesystem access.
 
 Failed checks before teardown leave the old worker in place. If cleanup
-or replacement fails, or the worker dies, execution becomes unavailable.
+or replacement fails, or the worker dies, worker operations become unavailable.
 Angela doesn't replay operations or undo writes. Check effects before retrying.
 
 **Built-in Git commands.** Whether you select `/commit` or `/describe` in the
@@ -358,14 +358,22 @@ signing directory. Use these commands only in repositories whose Git
 configuration you trust. The commands send the staged diff or branch
 comparison to the configured model.
 
-`!` shell commands and agent tools run in the worker for both local and
-remote requests. The worker also discovers custom commands and workspace
-file suggestions. Explicit local attachment and export actions still use
-the host filesystem.
+**User shell.** Commands submitted with `!` in the terminal or a paired browser
+run in the main process, outside the worker sandbox. They use the launch
+environment plus explicit session overrides, not `.env` or project config.
+Only run scripts you trust. The command and output become part of session
+history and can reach the model. The first command can also generate a title.
+
+The model's Bash, Git and file tools stay in the worker, even after approval.
+So do hooks, custom command discovery and the search for `#` file suggestions.
+That search can follow project symlinks before you choose a file. When you
+select a file to attach in the terminal, the main process reads it. Interactive
+exports also use the host filesystem.
 
 **Fixed policies.** `angela run`, `angela agent create` and `angela acp` cannot
-switch policies. ACP receives its workspace from the editor and requires a
-backend with mid-process entry. Windows and Docker/OCI detection reject
+switch policies. File access for `angela run --attach` and `--output` remains
+subject to the fixed policy. ACP gets its workspace from the editor and needs
+a backend with mid-process entry. Windows and Docker/OCI detection reject
 sandboxed ACP. Use `angela acp --sandbox=false` to opt out, or select Landlock
 in a Linux container with `--no-docker-sandbox`.
 
@@ -1706,7 +1714,7 @@ Some settings can also come from the environment or the command line.
 | `--sandbox[=false]`                   | Override the startup sandbox setting, not the approval mode              |
 | `--sandbox-rw`, `--sandbox-ro`        | Add read-write or read-only directories (repeatable)                     |
 | `--sandbox-deny <path>`               | Exclude one existing literal file or directory tree (repeatable)         |
-| `--sandbox-no-network`                | Block networking for Linux shell children only, not provider calls       |
+| `--sandbox-no-network`                | Block network access for sandboxed Linux shell children, not `!`         |
 | `--no-docker-sandbox`                 | Skip Docker/OCI detection for in-place Landlock; workers don't need it   |
 | `--sandbox-allow-docker-socket`       | Grant detected Docker/Podman Unix sockets; not with exclusions or PSEC   |
 

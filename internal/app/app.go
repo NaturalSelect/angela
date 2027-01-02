@@ -19,6 +19,7 @@ import (
 	"charm.land/fantasy"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
+	"mvdan.cc/sh/v3/expand"
 
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
@@ -359,13 +360,8 @@ func clientEnvGetenv(store *config.ConfigStore) func(string) string {
 	if overrides == nil {
 		return os.Getenv
 	}
-	env := make(map[string]string, len(overrides))
-	for _, kv := range overrides {
-		if key, value, ok := strings.Cut(kv, "="); ok {
-			env[key] = value
-		}
-	}
-	return func(key string) string { return env[key] }
+	env := expand.ListEnviron(overrides...)
+	return func(key string) string { return env.Get(key).String() }
 }
 
 // Config returns the pure-data configuration.

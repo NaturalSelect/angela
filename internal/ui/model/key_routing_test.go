@@ -689,7 +689,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		ws.EXPECT().ListUserMessages(gomock.Any(), "new").Return(nil, nil)
 
 		for i, command := range []string{"pwd", "echo next"} {
-			ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", command, gomock.Any(), gomock.Not(nil), i == 0).
+			ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", command, gomock.Any(), gomock.Not(nil), i == 0).
 				Return(workspace.ShellCommandResponse{Output: "done"}, nil)
 			m.handleKeyPressMsg(keyMsg("!"))
 			m.textarea.SetValue(command)
@@ -751,7 +751,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		m, ws, cmd := queuedShells(t)
 		require.Nil(t, m.submitInput(sessionInput{command: "third"}))
 		for i, command := range []string{"first", "second", "third"} {
-			ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", command, gomock.Any(), gomock.Not(nil), i == 0).
+			ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", command, gomock.Any(), gomock.Not(nil), i == 0).
 				DoAndReturn(func(ctx context.Context, _, _ string, _ int, progress func(string), _ bool) (workspace.ShellCommandResponse, error) {
 					progress("streaming")
 					return workspace.ShellCommandResponse{Output: "done"}, ctx.Err()
@@ -783,7 +783,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		t.Parallel()
 		m, ws, cmd := queuedShells(t)
 		m.agentReady = false
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
 			Return(workspace.ShellCommandResponse{}, nil)
 		m.handleKeyPressMsg(keyMsg("esc"))
 		m.handleKeyPressMsg(keyMsg("esc"))
@@ -794,7 +794,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		require.NoError(t, result.Err)
 		_, cmd = m.Update(result)
 		require.Contains(t, m.chat.MessageItem(result.PendingID).Render(80), "exit 130")
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "after cancel", gomock.Any(), gomock.Not(nil), false).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "after cancel", gomock.Any(), gomock.Not(nil), false).
 			Return(workspace.ShellCommandResponse{}, nil)
 		m.Update(oneResult(t, runInputBatch(cmd)))
 		require.False(t, m.isSessionBusy())
@@ -803,9 +803,9 @@ func TestLandingInputStartsSession(t *testing.T) {
 	t.Run("shell failure completes the item and advances the queue", func(t *testing.T) {
 		t.Parallel()
 		m, ws, cmd := queuedShells(t)
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
 			Return(workspace.ShellCommandResponse{}, errors.New("spawn failed"))
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "second", gomock.Any(), gomock.Not(nil), false).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "second", gomock.Any(), gomock.Not(nil), false).
 			Return(workspace.ShellCommandResponse{}, nil)
 		failed := oneResult(t, runInputBatch(cmd))
 		_, cmd = m.Update(failed)
@@ -821,15 +821,15 @@ func TestLandingInputStartsSession(t *testing.T) {
 		t.Parallel()
 		m, ws, firstCmd := queuedShells(t)
 		ws.EXPECT().ListUserMessages(gomock.Any(), "other").Return(nil, nil).AnyTimes()
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
 			Return(workspace.ShellCommandResponse{Output: "old output"}, nil)
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "second", gomock.Any(), gomock.Not(nil), false).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "second", gomock.Any(), gomock.Not(nil), false).
 			DoAndReturn(func(ctx context.Context, _, _ string, _ int, progress func(string), _ bool) (workspace.ShellCommandResponse, error) {
 				progress("offscreen chunk")
 				return workspace.ShellCommandResponse{Output: "second output"}, ctx.Err()
 			})
 		for _, command := range []string{"other first", "other second"} {
-			ws.EXPECT().AgentRunShellCommand(gomock.Any(), "other", command, gomock.Any(), gomock.Not(nil), false).
+			ws.EXPECT().RunUserShellCommand(gomock.Any(), "other", command, gomock.Any(), gomock.Not(nil), false).
 				Return(workspace.ShellCommandResponse{Output: command}, nil)
 		}
 
@@ -885,11 +885,11 @@ func TestLandingInputStartsSession(t *testing.T) {
 		t.Parallel()
 		m, ws, firstCmd := queuedShells(t)
 		m.agentReady = false
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
 			Return(workspace.ShellCommandResponse{}, nil)
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "second", gomock.Any(), gomock.Not(nil), false).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "second", gomock.Any(), gomock.Not(nil), false).
 			Return(workspace.ShellCommandResponse{}, nil)
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "other", "cancel me", gomock.Any(), gomock.Not(nil), false).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "other", "cancel me", gomock.Any(), gomock.Not(nil), false).
 			Return(workspace.ShellCommandResponse{}, nil)
 
 		m.handleKeyPressMsg(keyMsg("esc"))
@@ -922,7 +922,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 	t.Run("deleting an offscreen session stops its queue and ignores its late result", func(t *testing.T) {
 		t.Parallel()
 		m, ws, cmd := queuedShells(t)
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
 			Return(workspace.ShellCommandResponse{Output: "discard me"}, nil)
 		m.Update(loadSessionMsg{session: &session.Session{ID: "other"}})
 		m.Update(pubsub.Event[session.Session]{Type: pubsub.DeletedEvent, Payload: session.Session{ID: "new"}})
@@ -1007,7 +1007,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		ws.EXPECT().SetCurrentSession(gomock.Any(), "new").Return(nil)
 		ws.EXPECT().ListUserMessages(gomock.Any(), "new").Return(nil, nil)
 		ws.EXPECT().AgentRun(gomock.Any(), "new", message.QueuedPrompt{Prompt: "read this", Attachments: []message.Attachment{att}}).Return(nil)
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "pwd", gomock.Any(), gomock.Not(nil), false).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "pwd", gomock.Any(), gomock.Not(nil), false).
 			Return(workspace.ShellCommandResponse{}, nil)
 		cmd := m.sendMessage("read this", att)
 		require.Nil(t, m.submitInput(sessionInput{command: "pwd"}))

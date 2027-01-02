@@ -246,25 +246,30 @@ func WithShellMessageID(ctx context.Context, record func(string)) context.Contex
 	return context.WithValue(ctx, shellMessageKey{}, record)
 }
 
-func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (ShellCommandResponse, error) {
+func (w *AppWorkspace) RunUserShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (ShellCommandResponse, error) {
 	opts := shell.RunOptions{
 		Command:   command,
 		Cwd:       w.store.WorkingDir(),
 		TermWidth: termWidth,
+		Env:       w.envOverrides.Snapshot(w.store.Overrides().Env),
 	}
 
-	release, err := w.app.Admit()
-	if err != nil {
-		return ShellCommandResponse{}, err
+	var result shell.CaptureResult
+	var err error
+	if onProgress == nil {
+		result, err = shell.RunAndCapturePTY(ctx, opts)
+	} else {
+		result, err = shell.RunAndCaptureStream(ctx, opts, onProgress)
 	}
-	defer release()
-	result, err := w.app.RunShell(ctx, opts, onProgress)
 	response := ShellCommandResponse{Output: result.Output, ExitCode: result.ExitCode}
 	if err != nil {
 		return response, err
 	}
 
-	if sessionID != "" && ctx.Err() == nil {
+	if err := ctx.Err(); err != nil {
+		return response, err
+	}
+	if sessionID != "" {
 		err := w.persistShellOutput(ctx, sessionID, command, result)
 		switch {
 		case errors.Is(err, session.ErrSessionNotFound):

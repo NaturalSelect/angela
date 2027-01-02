@@ -22,7 +22,7 @@ import (
 // mode. Narrow terminals get the bare prompt without the hint tail.
 func (m *UI) editorPlaceholder() string {
 	if m.bangMode {
-		return "Run a shell command"
+		return "Run a command on the host"
 	}
 	switch m.permissionModeCached() {
 	case permission.ModeYolo:
@@ -55,7 +55,7 @@ func (m *UI) editorCaption(width int) string {
 	var mode string
 	switch {
 	case m.bangMode:
-		mode = "shell"
+		mode = "host shell"
 	case m.permissionModeCached() == permission.ModeYolo:
 		mode = "yolo"
 	case m.permissionModeCached() == permission.ModeAutoAcceptEdits:

@@ -143,7 +143,7 @@ func handleJQ(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	}
 
 	opts := []gojq.CompilerOption{
-		gojq.WithEnvironLoader(os.Environ),
+		gojq.WithEnvironLoader(func() []string { return execEnvList(interp.HandlerCtx(ctx).Env) }),
 	}
 	if len(argNames) > 0 {
 		opts = append(opts, gojq.WithVariables(argNames))

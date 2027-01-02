@@ -111,8 +111,8 @@ type RuntimeOverrides struct {
 	// when the session is interactive, for front ends that cannot hand a
 	// conversation over to a sub-session.
 	NoBranchAgents bool
-	// NOTE: The TUI captures the editor environment before project config
-	// can change it. A nil snapshot uses the process environment.
+	// NOTE: The TUI snapshots the launch environment for the editor and
+	// user shell before loading project settings.
 	Env []string
 	// MCP holds servers a front end registered for this process only, such
 	// as the ones an ACP editor passes with a session request. They are

@@ -306,8 +306,13 @@ func TestSetupLocalWorkspace_SandboxEnabled_EntersWithoutError(t *testing.T) {
 		isolateSessionEnv(t)
 		exe, err := os.Executable()
 		require.NoError(t, err)
+		dataDir = t.TempDir()
 		child := exec.CommandContext(ctx, exe, "-test.run=^"+t.Name()+"$")
-		child.Env = append(os.Environ(), dataDirEnv+"="+t.TempDir(), "HOME="+t.TempDir())
+		child.Env = append(os.Environ(), dataDirEnv+"="+dataDir, "HOME="+t.TempDir())
+		if testing.CoverMode() != "" {
+			// NOTE: Go writes both temporary and runtime coverage files after entry.
+			child.Env = append(child.Env, "TMPDIR="+dataDir, "GOCOVERDIR="+dataDir)
+		}
 		out, err := child.CombinedOutput()
 		require.NoError(t, err, "%s", out)
 		return

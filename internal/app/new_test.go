@@ -31,6 +31,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/shell"
 	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/update"
@@ -160,15 +161,16 @@ func TestListCompletionFiles(t *testing.T) {
 	require.Len(t, files, 1)
 }
 
-func TestNew_WorkerLossDuringBind(t *testing.T) {
+func newWorkerStore(t *testing.T, switchable bool) *config.ConfigStore {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	t.Setenv("ANGELA_GLOBAL_CONFIG", filepath.Join(home, ".config", "angela"))
 	t.Setenv("ANGELA_DISABLE_PROVIDER_AUTO_UPDATE", "true")
 	t.Setenv("ANGELA_DISABLE_DEFAULT_PROVIDERS", "true")
-	t.Setenv("ANGELA_TEST_EXIT_ON_INSTALL", "1")
 
 	ctx := t.Context()
 	project, dataDir := t.TempDir(), t.TempDir()
@@ -176,11 +178,21 @@ func TestNew_WorkerLossDuringBind(t *testing.T) {
 	data, err := json.Marshal(config.Config{Providers: cfg.Providers, Slots: cfg.Slots})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), data, 0o600))
-	worker, err := shim.Start(ctx, shim.Options{Directory: project}, sandbox.Policy{})
+	worker, err := shim.Start(ctx, shim.Options{Directory: project, Switchable: switchable}, sandbox.Policy{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = worker.Close() })
 	store, err := config.LoadWorkspace(ctx, project, dataDir, false, worker)
 	require.NoError(t, err)
+
+	return store
+}
+
+func TestNew_WorkerLossDuringBind(t *testing.T) {
+	t.Setenv("ANGELA_TEST_EXIT_ON_INSTALL", "1")
+	ctx := t.Context()
+	store := newWorkerStore(t, false)
+	worker := store.Execution()
+	dataDir := store.Config().Options.DataDirectory
 
 	// NOTE: Close joins the loss callback even when Bind returns first.
 	before := lspStates.Copy()
@@ -195,6 +207,78 @@ func TestNew_WorkerLossDuringBind(t *testing.T) {
 	require.Empty(t, files, "worker loss must not expose the host's angela.json")
 	require.NoError(t, worker.Close())
 	require.NotContains(t, GetLSPStates(), t.Name())
+}
+
+func TestNew_WorkerReplacement(t *testing.T) {
+	stubUpdateDefault(t)
+	before := lspStates.Copy()
+	t.Cleanup(func() { lspStates.Reset(before) })
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	store := newWorkerStore(t, true)
+	root := t.TempDir()
+	mgr := skills.NewManager(nil, nil, nil, skills.WithResolvedPaths([]string{root}), skills.WithDiscoverySource(func() skills.DiscoveryConfig {
+		return skills.DiscoveryConfig{Worker: store.Execution(), WorkingDir: store.WorkingDir(), SkillsPaths: []string{root}}
+	}))
+	defer mgr.Shutdown()
+	app, err := New(ctx, mustConnectTestDB(t, store.Config().Options.DataDirectory), store, mgr)
+	require.NoError(t, err)
+	defer app.Shutdown()
+	require.NoError(t, app.MCPClients.WaitForInit(ctx))
+	generation := app.Worker.Generation()
+	release, err := app.Admit()
+	require.NoError(t, err)
+	err = app.ChangeSandbox(ctx, generation, sandbox.Policy{})
+	release()
+	require.ErrorIs(t, err, shim.ErrActiveOperations)
+	require.Equal(t, generation, app.Worker.Generation())
+
+	writeReloadSkill(t, root, "replacement")
+	require.NotContains(t, reloadActiveNames(app), "replacement")
+	// NOTE: Startup can still hold a lease after MCP reports ready.
+	for {
+		err = app.ChangeSandbox(ctx, generation, sandbox.Policy{})
+		if !errors.Is(err, shim.ErrActiveOperations) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	require.NoError(t, err)
+	require.Equal(t, generation+1, app.Worker.Generation())
+	require.Contains(t, reloadActiveNames(app), "replacement")
+	require.NoError(t, app.MCPClients.WaitForInit(ctx))
+	require.ErrorContains(t, app.ChangeSandbox(ctx, generation, sandbox.Policy{}), "review")
+
+	var progress bytes.Buffer
+	opts := shell.RunOptions{Command: "echo first; echo second >&2; exit 3"}
+	result, err := app.RunShell(ctx, opts, func(text string) { progress.WriteString(text) })
+	require.NoError(t, err)
+	require.Equal(t, 3, result.ExitCode)
+	require.Equal(t, "first\nsecond\n", result.Output)
+	require.Equal(t, result.Output, progress.String())
+	result, err = app.RunShell(ctx, shell.RunOptions{Command: "echo buffered"}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "buffered\n", result.Output)
+
+	path := filepath.Join(store.WorkingDir(), "document.pdf")
+	content := []byte("%PDF-1.7\n\x00\xff\n%%EOF")
+	require.NoError(t, os.WriteFile(path, content, 0o600))
+	files, err := app.ReadAttachments(ctx, []string{"document.pdf"})
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	require.Equal(t, content, files[0].Content)
+
+	require.NoError(t, app.Worker.Close())
+	_, err = app.ReadAttachments(ctx, []string{path})
+	require.ErrorIs(t, err, shim.ErrUnavailable)
+	_, err = app.RunShell(ctx, opts, nil)
+	require.ErrorIs(t, err, shim.ErrUnavailable)
+	_, err = app.Reload(ctx)
+	require.ErrorIs(t, err, shim.ErrUnavailable)
 }
 
 // TestNew_Unconfigured_WiresCoreServicesAndSkipsAgentInit drives New

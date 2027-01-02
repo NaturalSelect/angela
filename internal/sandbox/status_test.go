@@ -125,6 +125,47 @@ func TestCurrentStatus_LandlockABI(t *testing.T) {
 	require.GreaterOrEqual(t, CurrentStatus(true).LandlockABI, 0)
 }
 
+func TestVerifyWorkerStatusOff(t *testing.T) {
+	setSandboxStateForTest(t, false, false, nil)
+	st := CurrentStatus(true)
+	require.NoError(t, VerifyWorkerStatus(Policy{}, st, true))
+	st.FilesystemRestricted = true
+	require.ErrorContains(t, VerifyWorkerStatus(Policy{}, st, true), "unexpected confinement")
+	st.Backend = BackendDocker
+	require.ErrorContains(t, VerifyWorkerStatus(Policy{}, st, true), "expected")
+}
+
+func TestVerifyWorkerStatusRequiresRequestedPolicy(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{ReadWrite: []string{dir}, Deny: []string{t.TempDir()}, AllowNetwork: true}
+	policy := Policy{Enabled: true, Config: cfg}
+	rules := resolve(cfg).existing()
+	setSandboxStateForTest(t, true, false, &rules)
+	st := CurrentStatus(true)
+	if st.Backend == BackendNone || st.Backend == BackendLandlock && st.LandlockABI == 0 {
+		require.ErrorContains(t, VerifyWorkerStatus(policy, st, true), "native sandbox not active")
+		return
+	}
+	require.NoError(t, VerifyWorkerStatus(policy, st, true))
+
+	inactive := st
+	inactive.Active = false
+	require.ErrorContains(t, VerifyWorkerStatus(policy, inactive, true), "native sandbox not active")
+	missingDeny := st
+	missingDeny.Deny = nil
+	require.ErrorContains(t, VerifyWorkerStatus(policy, missingDeny, true), "denial or network rules")
+	wrongNetwork := st
+	wrongNetwork.BlocksChildNetwork = true
+	require.ErrorContains(t, VerifyWorkerStatus(policy, wrongNetwork, true), "denial or network rules")
+	if st.Backend == BackendPSEC {
+		st.FilesystemRestricted = false
+		require.ErrorContains(t, VerifyWorkerStatus(policy, st, true), "no PSEC file rules")
+	} else {
+		st.WriteDirs = []string{t.TempDir()}
+		require.ErrorContains(t, VerifyWorkerStatus(policy, st, true), "grants differ")
+	}
+}
+
 func TestWithoutPaths(t *testing.T) {
 	t.Parallel()
 

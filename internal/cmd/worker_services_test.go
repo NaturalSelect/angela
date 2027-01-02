@@ -30,6 +30,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/vscodemcp/vscodemcptest"
+	"github.com/NaturalSelect/angela/internal/workspace"
 )
 
 const workerFixtureURI = "fixture://access"
@@ -106,6 +107,26 @@ func serveWorkerLanguageFixture(t *testing.T, path string, diagnosticsOnly bool)
 	}
 }
 
+// NOTE: Services can report ready before their startup requests return.
+// Only retry a refusal that precedes the start of the switch.
+func changeSandboxWhenIdle(t *testing.T, ctx context.Context, ws *workspace.AppWorkspace, generation uint64, policy sandbox.Policy) shim.State {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	for {
+		next, err := ws.ChangeSandbox(ctx, generation, policy)
+		if !errors.Is(err, shim.ErrActiveOperations) {
+			require.NoError(t, err)
+			return next
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for worker generation %d to become idle: %v", generation, err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 func TestWorkerLanguageServerLogging(t *testing.T) {
 	if sandbox.CurrentStatus(true).Backend == sandbox.BackendNone {
 		t.Skip("platform has no execution worker")
@@ -132,8 +153,7 @@ func TestWorkerLanguageServerLogging(t *testing.T) {
 	defer slog.SetDefault(slog.Default())
 	slog.SetDefault(slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	// NOTE: A new worker picks up the parent's current log level.
-	_, err = ws.ChangeSandbox(t.Context(), ws.SandboxState().Generation, sandbox.Policy{})
-	require.NoError(t, err)
+	changeSandboxWhenIdle(t, t.Context(), ws, ws.SandboxState().Generation, sandbox.Policy{})
 	ws.LSPStart(t.Context(), filepath.Join(project, "file.fixture"))
 	data, err := os.ReadFile(logs.Name())
 	require.NoError(t, err)
@@ -176,8 +196,7 @@ func TestInteractiveWorkerInitialDiagnostics(t *testing.T) {
 	require.Equal(t, 3, ws.LSPGetStates()[name].DiagnosticCount)
 	require.Equal(t, lsp.DiagnosticCounts{Error: 1, Warning: 1}, ws.LSPGetDiagnosticCounts(name))
 	require.NoError(t, ws.MCPWaitForInit(t.Context()))
-	_, err = ws.ChangeSandbox(t.Context(), ws.SandboxState().Generation, sandbox.Policy{})
-	require.NoError(t, err)
+	changeSandboxWhenIdle(t, t.Context(), ws, ws.SandboxState().Generation, sandbox.Policy{})
 	require.Eventually(t, func() bool {
 		return ws.LSPGetStates()[name].State == lsp.StateReady && ws.LSPGetStates()[name].DiagnosticCount == 3
 	}, 5*time.Second, 10*time.Millisecond)
@@ -267,12 +286,10 @@ func TestInteractiveWorkerEditor(t *testing.T) {
 		limited := sandbox.Policy{Enabled: true, Config: sandbox.Config{
 			AllowNetwork: true, ReadWrite: []string{project, ws.Config().Options.DataDirectory, config.GlobalWorkspaceDir()},
 		}}
-		state, err = ws.ChangeSandbox(t.Context(), state.Generation, limited)
-		require.NoError(t, err)
+		state = changeSandboxWhenIdle(t, t.Context(), ws, state.Generation, limited)
 		check(false)
 		require.NoError(t, ws.MCPWaitForInit(t.Context()))
-		_, err = ws.ChangeSandbox(t.Context(), state.Generation, sandbox.Policy{})
-		require.NoError(t, err)
+		changeSandboxWhenIdle(t, t.Context(), ws, state.Generation, sandbox.Policy{})
 		check(true)
 	}
 	ws.App().Worker.RejectSettings(fmt.Errorf("lost worker"))
@@ -367,28 +384,10 @@ func TestInteractiveWorkerServices(t *testing.T) {
 		limited.Config.Deny = []string{key}
 		limited.Config.ReadWriteFiles = []string{key}
 	}
-	// NOTE: Services can report ready before their startup requests return.
-	// Only retry a refusal that precedes the start of the switch.
-	change := func(policy sandbox.Policy) {
-		t.Helper()
-		for {
-			next, err := ws.ChangeSandbox(ctx, state.Generation, policy)
-			if !errors.Is(err, shim.ErrActiveOperations) {
-				require.NoError(t, err)
-				state = next
-				return
-			}
-			select {
-			case <-ctx.Done():
-				t.Fatalf("waiting for worker generation %d to become idle: %v", state.Generation, err)
-			case <-time.After(10 * time.Millisecond):
-			}
-		}
-	}
-	change(limited)
+	state = changeSandboxWhenIdle(t, ctx, ws, state.Generation, limited)
 	check(false)
-	change(sandbox.Policy{})
+	state = changeSandboxWhenIdle(t, ctx, ws, state.Generation, sandbox.Policy{})
 	check(true)
-	change(limited)
+	changeSandboxWhenIdle(t, ctx, ws, state.Generation, limited)
 	check(false)
 }

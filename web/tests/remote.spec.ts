@@ -1,5 +1,7 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { promisify } from 'node:util'
 import { expect, test, type Page } from '@playwright/test'
 import { chatRows, summarizeSteps } from '../src/rows'
 import { parseLink, project, type HistoryPage, type Item, type Projection, type Screen } from '../src/protocol'
@@ -446,8 +448,18 @@ test('local preview exercises commands and sessions without pairing or retaining
   expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0])
 })
 
+let hostPath: string
+
+test.beforeAll(async ({}, info) => {
+  // NOTE: A cold native Go build can exceed the first pairing test's timeout.
+  info.setTimeout(180_000)
+  const suffix = process.platform === 'win32' ? '.exe' : ''
+  hostPath = join(info.project.outputDir, `host-${info.workerIndex}${suffix}`)
+  await promisify(execFile)('go', ['build', '-o', hostPath, './tests/testdata/host.go'])
+})
+
 function startHost() {
-  const host = spawn('go', ['run', './tests/testdata/host.go'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const host = spawn(hostPath, { stdio: ['pipe', 'pipe', 'inherit'] })
   const lines = createInterface({ input: host.stdout })[Symbol.asyncIterator]()
   const next = async () => JSON.parse((await lines.next()).value)
   let seq = 10
@@ -466,6 +478,7 @@ test('a failed pairing clears the link and allows a fresh secure connection', as
     await page.getByText('Scan QR').click()
     await page.getByLabel('Choose QR image').setInputFiles({ name: 'qr.png', mimeType: 'image/png', buffer: qr })
     const link = page.getByLabel('Pairing link')
+    await expect(page.locator('.host')).toContainText('127.0.0.1:')
     await link.evaluate((input: HTMLInputElement) => {
       const token = input.value.slice(-43)
       input.value = input.value.slice(0, -43) + (token[0] === 'A' ? 'B' : 'A') + token.slice(1)

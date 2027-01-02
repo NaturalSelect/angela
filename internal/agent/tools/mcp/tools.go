@@ -31,17 +31,22 @@ type ToolResult struct {
 
 // NOTE: A renewal can change the session without changing its identity.
 type ToolSource struct {
-	Name   string
-	config *config.MCPConfig
-	inputs *connectionInputs
+	Name     string
+	config   *config.MCPConfig
+	inputs   *connectionInputs
+	workerID string
 }
+
+// WorkerID identifies the advertised source across the shim. It survives a
+// same-input renewal, but never a change of worker or connection inputs.
+func (s ToolSource) WorkerID() string { return s.workerID }
 
 func (s ToolSource) current(cfg *config.ConfigStore) bool {
 	return s.config != nil && s.inputs != nil && s.inputs.current(cfg, s.Name, *s.config)
 }
 
 func (s ToolSource) matches(info ClientInfo) bool {
-	return info.inputs != nil && ConfigEqual(*s.config, info.Config) && s.inputs.same(info.inputs)
+	return s.workerID == info.sourceID && info.inputs != nil && ConfigEqual(*s.config, info.Config) && s.inputs.same(info.inputs)
 }
 
 // NOTE: Snapshot each list and its source in the same publication window.
@@ -54,7 +59,7 @@ func (clients *ClientSet) Tools() iter.Seq2[ToolSource, []*Tool] {
 			info, _ := clients.states.Get(name)
 			mu.Unlock()
 			m := info.Config
-			if ok && !yield(ToolSource{Name: name, config: &m, inputs: info.inputs}, tools) {
+			if ok && !yield(ToolSource{Name: name, config: &m, inputs: info.inputs, workerID: info.sourceID}, tools) {
 				return
 			}
 		}
@@ -71,6 +76,9 @@ func (clients *ClientSet) RunAdvertisedTool(ctx context.Context, cfg *config.Con
 }
 
 func (clients *ClientSet) runTool(ctx context.Context, cfg *config.ConfigStore, name, toolName, input string, source *ToolSource) (ToolResult, error) {
+	if clients.proxy != nil {
+		return ToolResult{}, errors.New("MCP tools must be executed by the sandbox worker")
+	}
 	var args map[string]any
 	if err := json.Unmarshal([]byte(input), &args); err != nil {
 		return ToolResult{}, fmt.Errorf("error parsing parameters: %s", err)
@@ -149,6 +157,10 @@ func (clients *ClientSet) runTool(ctx context.Context, cfg *config.ConfigStore, 
 
 // RefreshTools updates the tools advertised by a server.
 func (clients *ClientSet) RefreshTools(ctx context.Context, cfg *config.ConfigStore, name string) {
+	if clients.proxy != nil {
+		clients.updateWorker(ctx, "mcp.refreshTools", workerRequest{Name: name})
+		return
+	}
 	session, ok := clients.sessions.Get(name)
 	if !ok {
 		slog.Warn("Refresh tools: no session", "name", name)

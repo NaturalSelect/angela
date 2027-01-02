@@ -367,11 +367,11 @@ func TestHandles(t *testing.T) {
 		RootMarkers: []string{"go.mod"},
 	}
 
-	require.True(t, handles(server, filepath.Join(dir, "main.go"), dir))
-	require.False(t, handles(server, filepath.Join(dir, "main.py"), dir), "wrong file type")
+	require.True(t, handles("go", server, filepath.Join(dir, "main.go"), dir))
+	require.False(t, handles("go", server, filepath.Join(dir, "main.py"), dir), "wrong file type")
 
 	noMarkerDir := t.TempDir()
-	require.False(t, handles(server, filepath.Join(noMarkerDir, "main.go"), noMarkerDir), "missing root marker")
+	require.False(t, handles("go", server, filepath.Join(noMarkerDir, "main.go"), noMarkerDir), "missing root marker")
 }
 
 func TestStartServer_ExistingReadyClient(t *testing.T) {

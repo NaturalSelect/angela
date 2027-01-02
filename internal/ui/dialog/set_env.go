@@ -10,10 +10,11 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"github.com/NaturalSelect/angela/internal/env"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/list"
-	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // SetEnvID is the identifier for the set environment variable dialog.
@@ -76,6 +77,7 @@ type SetEnv struct {
 	inputs  [setEnvFieldCount]textinput.Model
 	focused int
 
+	loading   bool
 	status    string
 	statusErr bool
 
@@ -213,8 +215,21 @@ func (m *SetEnv) showList(selected string) {
 	m.selectName(selected)
 }
 
+type envChangedMsg struct {
+	name  string
+	unset bool
+	err   error
+}
+
 // HandleMsg implements [Dialog].
 func (m *SetEnv) HandleMsg(msg tea.Msg) Action {
+	if m.loading {
+		if result, ok := msg.(envChangedMsg); ok {
+			m.loading = false
+			m.finishChange(result)
+		}
+		return nil
+	}
 	if m.mode == setEnvModeForm {
 		return m.handleFormMsg(msg)
 	}
@@ -250,7 +265,7 @@ func (m *SetEnv) handleListMsg(msg tea.Msg) Action {
 			m.openForm(item.Name())
 		}
 	case key.Matches(press, m.keyMap.Unset):
-		m.unset()
+		return m.unset()
 	}
 	return nil
 }
@@ -262,7 +277,7 @@ func (m *SetEnv) handleFormMsg(msg tea.Msg) Action {
 		case key.Matches(msg, m.keyMap.Back):
 			m.showList(m.name())
 		case key.Matches(msg, m.keyMap.Submit):
-			m.submit()
+			return m.submit()
 		case key.Matches(msg, m.keyMap.Next):
 			m.focusInput(m.focused + 1)
 		case key.Matches(msg, m.keyMap.Previous):
@@ -302,55 +317,67 @@ func (m *SetEnv) succeed(status string) {
 
 // submit moves from the name to the value, then sets the variable once
 // both are filled in. A successful set returns to the list.
-func (m *SetEnv) submit() {
+func (m *SetEnv) submit() Action {
 	name := m.name()
 	if err := env.ValidateName(name); err != nil {
 		m.focusInput(setEnvFieldName)
 		m.fail(err)
-		return
+		return nil
 	}
 	if m.focused == setEnvFieldName {
 		m.status = ""
 		m.focusInput(setEnvFieldValue)
-		return
+		return nil
 	}
 
 	value := m.inputs[setEnvFieldValue].Value()
 	if value == "" {
 		m.fail(errors.New("value is empty"))
-		return
-	}
-	if err := m.env.SetEnv(name, value); err != nil {
-		m.fail(err)
-		return
+		return nil
 	}
 
-	m.showList(name)
-	m.succeed(fmt.Sprintf("Set %s.", name))
+	workspace := m.env
+	m.loading = true
+	return ActionCmd{credentialCommand(m, func() tea.Msg {
+		return envChangedMsg{name: name, err: workspace.SetEnv(name, value)}
+	})}
 }
 
 // unset puts the selected variable back to what it held before this dialog
 // first set it.
-func (m *SetEnv) unset() {
+func (m *SetEnv) unset() Action {
 	item := m.selectedItem()
 	if item == nil || item.IsNew() {
 		m.fail(errors.New("choose a variable to unset"))
-		return
+		return nil
 	}
 
-	name, index := item.Name(), m.list.Selected()
-	if err := m.env.UnsetEnv(name); err != nil {
-		if errors.Is(err, env.ErrNotOverridden) {
-			err = fmt.Errorf("%s was not set here", name)
+	workspace, name := m.env, item.Name()
+	m.loading = true
+	return ActionCmd{credentialCommand(m, func() tea.Msg {
+		return envChangedMsg{name: name, unset: true, err: workspace.UnsetEnv(name)}
+	})}
+}
+
+func (m *SetEnv) finishChange(msg envChangedMsg) {
+	if msg.err != nil {
+		if msg.unset && errors.Is(msg.err, env.ErrNotOverridden) {
+			msg.err = fmt.Errorf("%s was not set here", msg.name)
 		}
-		m.fail(err)
+		m.fail(msg.err)
+		return
+	}
+	if !msg.unset {
+		m.showList(msg.name)
+		m.succeed(fmt.Sprintf("Set %s.", msg.name))
 		return
 	}
 
+	index := m.list.Selected()
 	m.refreshList()
 	m.list.SetSelected(min(index, m.list.Len()-1))
 	m.list.ScrollToSelected()
-	m.succeed(fmt.Sprintf("Unset %s.", name))
+	m.succeed(fmt.Sprintf("Unset %s.", msg.name))
 }
 
 // Draw implements [Dialog].
@@ -417,6 +444,9 @@ func (m *SetEnv) drawForm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 // statusView renders the result of the last attempt, or "" when there is
 // nothing to report.
 func (m *SetEnv) statusView(width int) string {
+	if m.loading {
+		return m.com.Styles.Dialog.SecondaryText.Width(width).Render("Updating environment…")
+	}
 	if m.status == "" {
 		return ""
 	}
@@ -456,7 +486,7 @@ func (m *SetEnv) fieldHeight() int {
 // Cursor returns the cursor position relative to the dialog, or nil while
 // the list is showing, which has no input to type into.
 func (m *SetEnv) Cursor() *tea.Cursor {
-	if m.mode != setEnvModeForm {
+	if m.loading || m.mode != setEnvModeForm {
 		return nil
 	}
 	cur := m.inputs[m.focused].Cursor()
@@ -479,6 +509,9 @@ func (m *SetEnv) Cursor() *tea.Cursor {
 
 // ShortHelp implements [help.KeyMap].
 func (m *SetEnv) ShortHelp() []key.Binding {
+	if m.loading {
+		return nil
+	}
 	if m.mode == setEnvModeForm {
 		return []key.Binding{
 			m.keyMap.Submit,

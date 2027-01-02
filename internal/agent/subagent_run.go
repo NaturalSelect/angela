@@ -134,7 +134,7 @@ func (c *coordinator) prepareSubAgentSession(ctx context.Context, params subAgen
 // cost up to the parent. It owns the sub-session's scratch space, so it
 // must run exactly once per prepared session.
 func (c *coordinator) executeSubAgent(ctx context.Context, sess session.Session, params subAgentParams, background bool) subAgentOutcome {
-	defer removeWebFetchScratch(c.cfg.Config().Options.DataDirectory, sess.ID)
+	defer c.removeScratch(sess.ID)
 
 	model := params.Resolved.Model
 	maxTokens := params.Resolved.MaxTokens

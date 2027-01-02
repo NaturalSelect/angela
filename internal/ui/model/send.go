@@ -64,6 +64,32 @@ func (m *UI) promptContext() message.PromptContext {
 	return message.PromptContext(m.vscode.Notice())
 }
 
+const sandboxInputWarning = "Wait for the sandbox change to finish, then submit again."
+
+// NOTE: The worker cannot see pending preparation or dispatch. Track
+// these across session switches until their results reach Update.
+func (m *UI) beginPromptDispatch() uint64 {
+	if m.pendingDispatches == nil {
+		m.pendingDispatches = make(map[uint64]struct{})
+	}
+	m.nextDispatch++
+	m.pendingDispatches[m.nextDispatch] = struct{}{}
+	return m.nextDispatch
+}
+
+func (m *UI) preparePrompt(load func() (string, error)) tea.Cmd {
+	dispatch := m.beginPromptDispatch()
+	promptContext := m.promptContext()
+	return func() tea.Msg {
+		text, err := load()
+		return sendMessageMsg{
+			dispatch: dispatch,
+			prompt:   message.QueuedPrompt{Prompt: text, Generated: true, Context: promptContext},
+			err:      err,
+		}
+	}
+}
+
 func (m *UI) sendMessage(content string, attachments ...message.Attachment) tea.Cmd {
 	return m.submitMessage(message.QueuedPrompt{Prompt: content, Attachments: attachments, Context: m.promptContext()})
 }
@@ -72,10 +98,6 @@ func (m *UI) submitMessage(prompt message.QueuedPrompt) tea.Cmd {
 	if m.viewingSubAgent() {
 		return util.ReportWarn("This is a sub-agent's transcript. Press ctrl+up to go back and reply there.")
 	}
-	if err := m.com.Workspace.AgentReadyErr(); err != nil {
-		return tea.Batch(util.ReportError(err), m.prependPrompts([]message.QueuedPrompt{prompt}))
-	}
-
 	return m.submitInput(sessionInput{prompt: prompt})
 }
 
@@ -91,6 +113,14 @@ type sessionCreatedMsg struct {
 }
 
 func (m *UI) submitInput(input sessionInput) tea.Cmd {
+	if m.sandboxChange != nil {
+		return tea.Batch(util.ReportWarn(sandboxInputWarning), m.restoreInputs([]sessionInput{input}))
+	}
+	if input.command == "" {
+		if err := m.com.Workspace.AgentReadyErr(); err != nil {
+			return tea.Batch(util.ReportError(err), m.prependPrompts([]message.QueuedPrompt{input.prompt}))
+		}
+	}
 	if m.hasSession() {
 		return m.runInput(input, false)
 	}
@@ -108,7 +138,7 @@ func (m *UI) submitInput(input sessionInput) tea.Cmd {
 	}
 }
 
-func (m *UI) restoreLandingInputs(inputs []sessionInput) tea.Cmd {
+func (m *UI) restoreInputs(inputs []sessionInput) tea.Cmd {
 	if len(inputs) == 1 && inputs[0].command != "" && m.unsentEditorText() == (editorText{}) {
 		prevHeight := m.textarea.Height()
 		m.historyReset()
@@ -134,7 +164,7 @@ func (m *UI) handleSessionCreated(msg sessionCreatedMsg) []tea.Cmd {
 	inputs := m.pendingSessionInputs
 	m.pendingSessionInputs = nil
 	if msg.err != nil {
-		return []tea.Cmd{util.ReportError(msg.err), m.restoreLandingInputs(inputs)}
+		return []tea.Cmd{util.ReportError(msg.err), m.restoreInputs(inputs)}
 	}
 
 	// NOTE: Reloading an empty transcript could erase live shell output.
@@ -156,6 +186,7 @@ func (m *UI) runInput(input sessionInput, first bool) tea.Cmd {
 }
 
 type promptFailedMsg struct {
+	dispatch  uint64
 	sessionID string
 	err       error
 	prompts   []message.QueuedPrompt
@@ -191,6 +222,7 @@ func (m *UI) runPrompt(prompt message.QueuedPrompt) tea.Cmd {
 	m.sessionBusyCache.set(true)
 	m.busyFetchGen++
 	m.invalidatePromptQueue()
+	dispatch := m.beginPromptDispatch()
 	slot := m.promptDispatch.Reserve(sessionID)
 	cmds = append(cmds, func() tea.Msg {
 		runCtx := slot.Wait(ctx)
@@ -202,10 +234,10 @@ func (m *UI) runPrompt(prompt message.QueuedPrompt) tea.Cmd {
 				prompts = []message.QueuedPrompt{prompt}
 			}
 			if len(prompts) > 0 || !errors.Is(err, context.Canceled) {
-				return promptFailedMsg{sessionID: sessionID, err: err, prompts: prompts}
+				return promptFailedMsg{dispatch: dispatch, sessionID: sessionID, err: err, prompts: prompts}
 			}
 		}
-		return agentRunSubmittedMsg{}
+		return agentRunSubmittedMsg{dispatch: dispatch}
 	})
 	return tea.Batch(cmds...)
 }
@@ -262,7 +294,7 @@ func (m *UI) startShellCommand(sessionID string, q *shellQueue) tea.Cmd {
 	ws := m.com.Workspace
 	cmds = append(cmds, func() tea.Msg {
 		defer close(streamCh)
-		resp, err := ws.AgentRunShellCommand(ctx, sessionID, run.command, contentWidth, onProgress, run.first)
+		resp, err := ws.RunUserShellCommand(ctx, sessionID, run.command, contentWidth, onProgress, run.first)
 		// NOTE: The streaming runner may return nil error after cancellation.
 		switch {
 		case ctx.Err() != nil || errors.Is(err, context.Canceled):
@@ -300,35 +332,61 @@ func (m *UI) expireCancel(msg cancelGesture) {
 	}
 }
 
-// cancelAgent handles the cancel key press. The first press sets isCanceling to true
-// and starts a timer. The second press (before the timer expires) actually
-// cancels the agent.
+type cancelAction string
+
+const (
+	cancelStop    cancelAction = "stop"
+	cancelConfirm cancelAction = "confirm"
+	cancelRestore cancelAction = "restore"
+)
+
+func (q *shellQueue) pendingID() string {
+	if q == nil {
+		return ""
+	}
+	return q.pending.ID()
+}
+
+// NOTE: A delayed timer must not extend confirmation to a different turn.
+func (m *UI) cancelArmed() bool {
+	g := m.cancelGesture
+	if !m.isCanceling || g.gen == 0 {
+		return m.isCanceling
+	}
+	id := m.currentSessionID()
+	return g.sessionID == id && g.pendingID == m.bangQueues[id].pendingID() &&
+		g.agentBusy == m.sessionBusyCache.val && time.Now().Before(g.deadline)
+}
+
+// NOTE: Hints and key handling must agree without probing the workspace.
+func (m *UI) cancelAction() cancelAction {
+	if !m.hasSession() || !m.escapeCancels() {
+		return ""
+	}
+	dialogOpen := m.dialog != nil && m.dialog.HasDialogs()
+	if dialogOpen || m.focus == uiFocusEditor && m.activeInline != nil {
+		return ""
+	}
+	if !m.agentReady && m.bangQueues[m.session.ID] == nil {
+		return ""
+	}
+	if m.cancelArmed() {
+		return cancelConfirm
+	}
+	if m.promptQueue > 0 {
+		return cancelRestore
+	}
+	return cancelStop
+}
+
 func (m *UI) cancelAgent() tea.Cmd {
-	if !m.hasSession() {
+	action := m.cancelAction()
+	if action == "" {
 		return nil
 	}
-
-	// Gate on the memoized ready state: esc is a hot key and AgentIsReady
-	// may block.
+	m.isCanceling = false
 	q := m.bangQueues[m.session.ID]
-	if !m.agentReady && q == nil {
-		return nil
-	}
-
-	var pendingID string
-	if q != nil {
-		pendingID = q.pending.ID()
-	}
-	gesture := m.cancelGesture
-	if m.isCanceling && gesture.gen != 0 && (gesture.sessionID != m.session.ID ||
-		gesture.pendingID != pendingID || gesture.agentBusy != m.sessionBusyCache.val ||
-		!time.Now().Before(gesture.deadline)) {
-		m.isCanceling = false
-	}
-	if m.isCanceling {
-		// Second escape press — actually cancel.
-		m.isCanceling = false
-
+	if action == cancelConfirm {
 		if q != nil {
 			q.commands = q.commands[:1]
 			q.cancel()
@@ -344,20 +402,17 @@ func (m *UI) cancelAgent() tea.Cmd {
 		return m.takeQueuedPromptsToEditorCmd(m.session.ID, true)
 	}
 
-	// Queued prompts pending: esc pops them back into the editor instead
-	// of discarding them. Decide from the cached count (event-driven)
-	// instead of a synchronous workspace probe.
-	if m.promptQueue > 0 {
+	if action == cancelRestore {
 		return m.takeQueuedPromptsToEditorCmd(m.session.ID, false)
 	}
 
 	// First escape press - set canceling state and start timer.
 	m.isCanceling = true
-	gesture = cancelGesture{
+	gesture := cancelGesture{
 		sessionID: m.session.ID,
-		pendingID: pendingID,
+		pendingID: q.pendingID(),
 		agentBusy: m.sessionBusyCache.val,
-		gen:       gesture.gen + 1,
+		gen:       m.cancelGesture.gen + 1,
 		deadline:  time.Now().Add(cancelTimerDuration),
 	}
 	m.cancelGesture = gesture
@@ -370,6 +425,11 @@ func (m *UI) cancelAgent() tea.Cmd {
 func (m *UI) takeQueuedPromptsToEditorCmd(sessionID string, cancel bool) tea.Cmd {
 	ws := m.com.Workspace
 	localCopy := m.promptQueueItems
+	pending := "Restoring queued prompts"
+	if cancel {
+		pending = "Cancelling turn"
+	}
+	notice := m.startRemoteNotice(pending)
 	// NOTE: Take only after earlier submissions, before any later ones.
 	slot := m.promptDispatch.Reserve(sessionID)
 	return func() tea.Msg {
@@ -387,6 +447,7 @@ func (m *UI) takeQueuedPromptsToEditorCmd(sessionID string, cancel bool) tea.Cmd
 				ws.AgentClearQueue(sessionID)
 			}
 		}
+		msg.notice = notice
 		msg.prompts = prompts
 		if cancel {
 			ws.AgentCancel(sessionID)
@@ -457,13 +518,14 @@ func (m *UI) restoreQueueOnAgentError(sessionID string) tea.Cmd {
 }
 
 func (m *UI) takeQueuedPromptsCmd(sessionID string) tea.Cmd {
+	notice := m.startRemoteNotice("Checking queued prompts")
 	ws := m.com.Workspace
 	slot := m.promptDispatch.Reserve(sessionID)
 	return func() tea.Msg {
 		slot.Wait(context.Background())
 		defer slot.Release()
 		prompts, err := ws.AgentTakeQueuedPrompts(sessionID)
-		return queuedPromptsTakenMsg{sessionID: sessionID, prompts: prompts, err: err}
+		return queuedPromptsTakenMsg{sessionID: sessionID, prompts: prompts, err: err, notice: notice}
 	}
 }
 
@@ -483,14 +545,25 @@ func (m *UI) applyQueuedPromptsTaken(msg queuedPromptsTakenMsg) tea.Cmd {
 		// NOTE: The queue is still on the backend, so leave the mirror alone.
 		slog.Warn("Failed to take queued prompts after an agent error",
 			"session", msg.sessionID, "error", msg.err)
-		cmds = append(cmds, util.ReportWarn("Could not recover queued prompts; they are still queued."))
+		const warning = "Could not recover queued prompts; they are still queued."
+		cmds = append(cmds, util.ReportWarn(warning), m.finishRemoteNotice(msg.notice, "warning", warning))
 	case msg.sessionID != m.currentSessionID():
 		// NOTE: The prompts already left the backend queue, so hold them
 		// until that session is shown again.
 		m.stashRestoredPrompts(msg.sessionID, msg.prompts)
 	default:
-		if msg.usedLocalCopy && len(msg.prompts) > 0 {
-			cmds = append(cmds, util.ReportWarn("Could not take queued prompts; restored the local copy (attachments may be missing)."))
+		switch {
+		case msg.usedLocalCopy && len(msg.prompts) > 0:
+			const warning = "Could not take queued prompts; restored the local copy (attachments may be missing)."
+			cmds = append(cmds, util.ReportWarn(warning), m.finishRemoteNotice(msg.notice, "warning", warning))
+		case msg.usedLocalCopy:
+			cmds = append(cmds, m.finishRemoteNotice(msg.notice, "warning", "Could not recover queued prompts. Check the host."))
+		case len(msg.prompts) > 0:
+			cmds = append(cmds, m.finishRemoteNotice(msg.notice, "info", "Queued prompts restored to the editor."))
+		case msg.cancelled:
+			cmds = append(cmds, m.finishRemoteNotice(msg.notice, "info", "Cancellation requested."))
+		default:
+			m.finishRemoteNotice(msg.notice, "", "")
 		}
 		cmds = append(cmds, m.restoreQueuedPrompts(msg.prompts))
 	}

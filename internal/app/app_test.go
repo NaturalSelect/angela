@@ -24,6 +24,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/question"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/update"
 	"github.com/NaturalSelect/angela/internal/version"
@@ -911,6 +912,47 @@ func (m subscribeTestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m subscribeTestModel) View() tea.View { return tea.View{} }
+
+func TestWorkerLossSurvivesFullSubscriber(t *testing.T) {
+	// NOTE: Worker loss clears the package-wide LSP state.
+	before := lspStates.Copy()
+	t.Cleanup(func() { lspStates.Reset(before) })
+	app := NewForTest(t.Context())
+	defer app.ShutdownForTest()
+	events := app.Events(t.Context())
+	for range cap(events) {
+		app.SendEvent("progress")
+	}
+	lost := shim.State{Phase: shim.Unavailable, Generation: 2, Failure: "disconnected"}
+	app.workerLost(lost)
+	for range cap(events) {
+		require.Equal(t, "progress", (<-events).Payload)
+	}
+	select {
+	case event := <-events:
+		require.Equal(t, lost, event.Payload)
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing worker loss after draining subscriber")
+	}
+}
+
+func TestWorkerLossBeforeSubscription(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	app := NewForTest(ctx)
+	defer app.ShutdownForTest()
+	app.Worker = &shim.Supervisor{}
+	app.Worker.RejectSettings(errors.New("disconnected"))
+	delivered := make(chan any, 1)
+	go app.ForwardEvents(func(event any) { delivered <- event }, cancel)
+	select {
+	case state := <-delivered:
+		require.Equal(t, app.Worker.State(), state)
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker loss before subscription was not replayed")
+	}
+}
 
 // NOTE: The TUI reads the skill states when it is built and loads its
 // commands in Init, so an event at startup would load them a second time.

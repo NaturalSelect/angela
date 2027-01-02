@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"log/slog"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -155,6 +156,20 @@ func TestApplyGlobalOnly(t *testing.T) {
 				require.Equal(t, tt.wantEnv, cfg.Env)
 			}
 		})
+	}
+}
+
+func TestRemovedSandboxDeny(t *testing.T) {
+	project, workspace := isolateConfigStack(t)
+	for _, layer := range []string{GlobalConfig(), GlobalPrivateConfig()} {
+		require.NoError(t, os.WriteFile(layer, []byte(`{"Sandbox_Deny":["private"]}`), 0o600))
+		_, err := ReadSandboxStartup()
+		require.ErrorContains(t, err, "permissions.rules")
+		require.ErrorContains(t, err, layer)
+		_, err = Load(project, workspace, false)
+		require.ErrorContains(t, err, "permissions.rules")
+		require.ErrorContains(t, err, layer)
+		require.NoError(t, os.Remove(layer))
 	}
 }
 

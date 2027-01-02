@@ -209,15 +209,26 @@ func (k providerKeyChange) checkActive(c *Config) error {
 	return k.checkProvider(p)
 }
 
-func (s *ConfigStore) checkProviderSources(loaded configLayers) error {
-	stack := discoverConfigStack(s.workingDir, s.globalDataPath)
-	if !slices.Equal(stack.paths(), loaded.configPaths) {
+func (s *ConfigStore) checkProviderSources(ctx context.Context, loaded configLayers) error {
+	var latest configLayers
+	if s.execution != nil {
+		if _, err := latest.discoverProtected(ctx, s.execution, s.globalDataPath, loaded.stack.workspace); err != nil {
+			return err
+		}
+	} else {
+		latest.configPaths = discoverConfigStack(s.workingDir, s.globalDataPath).paths()
+	}
+	if !slices.Equal(latest.configPaths, loaded.configPaths) {
 		return fmt.Errorf("configuration layers changed during verification; %w", ErrProviderVerificationRequired)
 	}
 	for _, file := range loaded.edits {
-		current, err := readConfigSource(file.path)
-		if err != nil {
-			return err
+		current := latest.sources[file.path]
+		if s.execution == nil || latest.stack.trustedConfigLayer(file.path) {
+			var err error
+			current, err = readConfigSource(file.path)
+			if err != nil {
+				return err
+			}
 		}
 		if (current == nil) != (file.original == nil) || !bytes.Equal(current, file.original) {
 			return fmt.Errorf("configuration changed during verification in %s; %w", file.path, ErrProviderVerificationRequired)

@@ -45,7 +45,7 @@ func newBusyUIWithWorkspace(ws workspace.Workspace) *UI {
 		status: NewStatus(com, nil),
 		header: newHeader(com),
 		completionPopup: completionPopup{
-			completions: completions.New(t.Completions.Normal, t.Completions.Focused, t.Completions.Match, ws.MCPListResources),
+			completions: completions.New(t.Completions.Normal, t.Completions.Focused, t.Completions.Match, ws.ListCompletionFiles, ws.MCPListResources),
 		},
 		chat:     NewChat(com, config.ScrollbarDefault),
 		textarea: textarea.New(),

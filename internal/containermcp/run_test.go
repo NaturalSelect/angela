@@ -256,6 +256,7 @@ func TestStart_RequiresLocalImage(t *testing.T) {
 		eng.exists = false
 
 		_, err := start(t.Context(), eng, validGroup())
+		require.ErrorIs(t, err, ErrImageNotLocal)
 		require.ErrorContains(t, err, "image img:1 is not present locally")
 		require.Equal(t, []string{"exists", "close"}, eng.callList(), "nothing is created")
 	})
@@ -268,6 +269,7 @@ func TestStart_RequiresLocalImage(t *testing.T) {
 		g.Deps = []Service{{Name: "db", Image: "db:1"}}
 
 		_, err := start(t.Context(), eng, g)
+		require.ErrorIs(t, err, ErrImageNotLocal)
 		require.ErrorContains(t, err, "image db:1 is not present locally")
 		require.NotContains(t, eng.callList(), "create")
 	})

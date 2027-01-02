@@ -21,6 +21,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/env"
 	"github.com/NaturalSelect/angela/internal/history"
 	"github.com/NaturalSelect/angela/internal/images"
+	"github.com/NaturalSelect/angela/internal/localgit"
 	"github.com/NaturalSelect/angela/internal/lsp"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
@@ -29,6 +30,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/shell"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/undo"
 )
@@ -36,12 +38,12 @@ import (
 // AppWorkspace implements the Workspace interface by delegating
 // directly to an in-process [app.App] instance.
 type AppWorkspace struct {
+	localgit.Repository
+
 	app             *app.App
 	store           *config.ConfigStore
 	inDocker        bool
 	startupWarnings []string
-
-	envOverrides env.Overrides
 
 	// NOTE: Record the live ID before transcript readers see the row.
 	shellMu sync.RWMutex
@@ -53,12 +55,19 @@ type AppWorkspace struct {
 // NewAppWorkspace creates a new AppWorkspace wrapping the given app
 // and config store.
 func NewAppWorkspace(a *app.App, store *config.ConfigStore, startupWarnings ...string) *AppWorkspace {
-	return &AppWorkspace{
+	w := &AppWorkspace{
 		app:             a,
 		store:           store,
 		inDocker:        sandbox.InDocker(),
 		startupWarnings: startupWarnings,
 	}
+	if a != nil && a.Worker != nil {
+		store.Overrides().SessionEnv.BeforeChange = func(name, value string, present bool) error {
+			change := app.EnvChange{Name: name, Value: value, Remove: !present}
+			return a.Worker.Control(context.Background(), "app.env", change)
+		}
+	}
+	return w
 }
 
 func (w *AppWorkspace) StartupWarnings() []string {
@@ -235,27 +244,31 @@ func WithShellMessageID(ctx context.Context, record func(string)) context.Contex
 	return context.WithValue(ctx, shellMessageKey{}, record)
 }
 
-func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (ShellCommandResponse, error) {
+func (w *AppWorkspace) RunUserShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (ShellCommandResponse, error) {
+	overrides := w.store.Overrides()
 	opts := shell.RunOptions{
 		Command:   command,
 		Cwd:       w.store.WorkingDir(),
 		TermWidth: termWidth,
+		Env:       overrides.SessionEnv.Snapshot(overrides.Env),
 	}
 
 	var result shell.CaptureResult
 	var err error
-
-	if onProgress != nil {
-		result, err = shell.RunAndCaptureStream(ctx, opts, onProgress)
-	} else {
+	if onProgress == nil {
 		result, err = shell.RunAndCapturePTY(ctx, opts)
+	} else {
+		result, err = shell.RunAndCaptureStream(ctx, opts, onProgress)
+	}
+	response := ShellCommandResponse{Output: result.Output, ExitCode: result.ExitCode}
+	if err != nil {
+		return response, err
 	}
 
-	if err != nil && onProgress == nil {
-		return ShellCommandResponse{}, err
+	if err := ctx.Err(); err != nil {
+		return response, err
 	}
-
-	if sessionID != "" && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+	if sessionID != "" {
 		err := w.persistShellOutput(ctx, sessionID, command, result)
 		switch {
 		case errors.Is(err, session.ErrSessionNotFound):
@@ -267,10 +280,7 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 		}
 	}
 
-	return ShellCommandResponse{
-		Output:   result.Output,
-		ExitCode: result.ExitCode,
-	}, nil
+	return response, nil
 }
 
 func (w *AppWorkspace) persistShellOutput(ctx context.Context, sessionID, command string, result shell.CaptureResult) error {
@@ -566,10 +576,20 @@ func (w *AppWorkspace) ListSessionHistory(ctx context.Context, sessionID string)
 // -- Undo --
 
 func (w *AppWorkspace) PreviewUndo(ctx context.Context, sessionID string) (undo.Preview, error) {
+	release, err := w.app.Admit()
+	if err != nil {
+		return undo.Preview{}, err
+	}
+	defer release()
 	return w.app.Undo.Preview(ctx, sessionID)
 }
 
 func (w *AppWorkspace) Undo(ctx context.Context, sessionID, cutMessageID string) (undo.Result, error) {
+	release, err := w.app.Admit()
+	if err != nil {
+		return undo.Result{}, err
+	}
+	defer release()
 	return w.app.Undo.Undo(ctx, sessionID, cutMessageID)
 }
 
@@ -582,10 +602,18 @@ func (w *AppWorkspace) ImportReport(ctx context.Context, sessionID string, repor
 // -- LSP --
 
 func (w *AppWorkspace) LSPStart(ctx context.Context, path string) {
+	if worker := w.app.Worker; worker != nil {
+		_ = worker.Request(ctx, "lsp.start", path, nil)
+		return
+	}
 	w.app.LSPManager.Start(ctx, path)
 }
 
 func (w *AppWorkspace) LSPStopAll(ctx context.Context) {
+	if worker := w.app.Worker; worker != nil {
+		_ = worker.Request(ctx, "lsp.stop", nil, nil)
+		return
+	}
 	w.app.LSPManager.StopAll(ctx)
 }
 
@@ -605,6 +633,9 @@ func (w *AppWorkspace) LSPGetStates() map[string]LSPClientInfo {
 }
 
 func (w *AppWorkspace) LSPGetDiagnosticCounts(name string) lsp.DiagnosticCounts {
+	if w.app.Worker != nil {
+		return w.app.DiagnosticCounts(name)
+	}
 	state, ok := app.GetLSPState(name)
 	if !ok || state.Client == nil {
 		return lsp.DiagnosticCounts{}
@@ -702,11 +733,26 @@ func (w *AppWorkspace) RefreshOAuthToken(ctx context.Context, scope config.Scope
 
 // -- Project lifecycle --
 
+func (w *AppWorkspace) workspaceWorker() *shim.Supervisor {
+	if w.store == nil {
+		return nil
+	}
+	return w.store.Execution()
+}
+
 func (w *AppWorkspace) ProjectNeedsInitialization() (bool, error) {
+	if worker := w.workspaceWorker(); worker != nil {
+		var needsInit bool
+		err := worker.Request(context.Background(), "workspace.projectNeedsInitialization", nil, &needsInit)
+		return needsInit, err
+	}
 	return config.ProjectNeedsInitialization(w.store)
 }
 
 func (w *AppWorkspace) MarkProjectInitialized() error {
+	if worker := w.workspaceWorker(); worker != nil {
+		return worker.Request(context.Background(), "workspace.markProjectInitialized", nil, nil)
+	}
 	return config.MarkProjectInitialized(w.store)
 }
 
@@ -719,8 +765,15 @@ func (w *AppWorkspace) ListSkills(_ context.Context) ([]skills.CatalogEntry, err
 	return skills.Catalog(active, paths, workingDir), nil
 }
 
-func (w *AppWorkspace) ReadSkill(_ context.Context, skillID string) ([]byte, skills.SkillReadResult, error) {
+func (w *AppWorkspace) ReadSkill(ctx context.Context, skillID string) ([]byte, skills.SkillReadResult, error) {
 	active, paths, workingDir := w.app.Skills.Snapshot()
+	if worker := w.workspaceWorker(); worker != nil {
+		return skills.ReadContentWith(active, paths, workingDir, skillID, func(file skills.SkillFile) ([]byte, error) {
+			var content []byte
+			err := worker.Request(ctx, "workspace.readSkill", file, &content)
+			return content, err
+		})
+	}
 	return skills.ReadContent(active, paths, workingDir, skillID)
 }
 
@@ -818,15 +871,51 @@ func (w *AppWorkspace) MCPDisable(name string) error {
 // -- Sandbox --
 
 func (w *AppWorkspace) IsInSandbox() bool {
-	return w.app.Sandbox.IsInSandbox()
+	return w.app.IsInSandbox()
+}
+
+func (w *AppWorkspace) SandboxState() shim.State {
+	if w.app.Worker != nil {
+		return w.app.Worker.State()
+	}
+	return shim.State{Phase: shim.Ready, Status: sandbox.CurrentStatus(!w.inDocker), Switchable: w.CanEnterSandbox()}
+}
+
+func (w *AppWorkspace) ChangeSandbox(ctx context.Context, expected uint64, policy sandbox.Policy) (shim.State, error) {
+	if w.app.Worker == nil {
+		return w.SandboxState(), sandbox.ErrNotSupported
+	}
+	err := w.app.ChangeSandbox(ctx, expected, policy)
+	state := w.SandboxState()
+	if err == nil && state.Phase != shim.Ready {
+		err = shim.ErrUnavailable
+	}
+	return state, err
+}
+
+func (w *AppWorkspace) CanEnterSandbox() bool {
+	if w.app.Worker != nil {
+		return w.app.Worker.State().Switchable
+	}
+	return !w.IsInSandbox() && w.app.Sandbox.IsSupportMidProcess()
 }
 
 // NOTE: Container servers the new sandbox would cut off from the engine socket
 // are stopped first, so they can still remove their containers. They stay in
 // the error state until the sandbox grants the socket.
 func (w *AppWorkspace) EnterSandbox(ctx context.Context, cfg sandbox.Config) error {
+	if w.app.Worker != nil {
+		return sandbox.ErrNotSupported
+	}
+	if w.IsInSandbox() {
+		return nil
+	}
+	if !w.app.Sandbox.IsSupportMidProcess() {
+		return sandbox.ErrNotSupported
+	}
+
 	enter := func() error { return w.app.Sandbox.EnterSandbox(cfg) }
-	if w.store == nil || w.app.Sandbox.IsInSandbox() {
+	if w.store == nil {
 		return enter()
 	}
 	return sandboxEntry{
@@ -853,15 +942,19 @@ func (w *AppWorkspace) SandboxContainerGrants() sandbox.ContainerGrants {
 // -- Environment --
 
 func (w *AppWorkspace) SetEnv(name, value string) error {
-	return w.envOverrides.Set(name, value)
+	return w.store.UpdateEnvironment(func(session *env.Overrides) error {
+		return session.Set(name, value)
+	})
 }
 
 func (w *AppWorkspace) UnsetEnv(name string) error {
-	return w.envOverrides.Unset(name)
+	return w.store.UpdateEnvironment(func(session *env.Overrides) error {
+		return session.Unset(name)
+	})
 }
 
 func (w *AppWorkspace) SessionEnvNames() []string {
-	return w.envOverrides.Names()
+	return w.store.Overrides().SessionEnv.Names()
 }
 
 // -- Lifecycle --
@@ -880,6 +973,13 @@ func (w *AppWorkspace) Events(ctx context.Context) <-chan pubsub.Event[any] {
 func (w *AppWorkspace) AttachMCP(ctx context.Context, servers map[string]config.MCPConfig) (<-chan struct{}, error) {
 	w.attachMCPMu.Lock()
 	defer w.attachMCPMu.Unlock()
+	if worker := w.store.Execution(); worker != nil {
+		release, err := worker.Admit()
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
 
 	if w.editorMCP != nil && !maps.EqualFunc(w.editorMCP, servers, mcptools.ConfigEqual) {
 		return nil, fmt.Errorf("editor MCP servers differ from this workspace's session configuration; use a separate ACP connection")
@@ -905,8 +1005,17 @@ func (w *AppWorkspace) AttachMCP(ctx context.Context, servers map[string]config.
 	return done, nil
 }
 
-func (w *AppWorkspace) ListCustomCommands(context.Context) ([]commands.CustomCommand, error) {
+func (w *AppWorkspace) ListCustomCommands(ctx context.Context) ([]commands.CustomCommand, error) {
+	if worker := w.store.Execution(); worker != nil {
+		var list []commands.CustomCommand
+		err := worker.Request(ctx, "app.commands", nil, &list)
+		return list, err
+	}
 	return commands.LoadCustomCommands(w.store.Config())
+}
+
+func (w *AppWorkspace) ListCompletionFiles(ctx context.Context, depth, limit int) ([]string, error) {
+	return app.ListCompletionFiles(ctx, w.store, depth, limit)
 }
 
 func (w *AppWorkspace) Shutdown() {

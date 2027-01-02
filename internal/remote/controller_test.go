@@ -77,8 +77,7 @@ func TestShareLifecycle(t *testing.T) {
 	defer cancel()
 	c, u, key, messages := startShare(t)
 	addr := u.String()
-	first, err := remotetest.Handshake(ctx, dial(t, ctx, addr), key)
-	require.NoError(t, err)
+	first, capture := recordClient(t, ctx, addr, key)
 	a := next[Attach](t, messages)
 	require.True(t, a.First)
 	require.False(t, c.Accepts(Delivery{Generation: a.Generation, Epoch: 1}))
@@ -92,9 +91,7 @@ func TestShareLifecycle(t *testing.T) {
 	publish(9, "snapshot", false)
 	publish(10, "key", false)
 	send := func(client *remotetest.Client) Delivery {
-		wire, err := client.Send.Encrypt(nil, nil, []byte(`{"kind":"paste","payload":{"text":"draft"}}`))
-		require.NoError(t, err)
-		require.NoError(t, client.Write(ctx, websocket.MessageBinary, wire))
+		client.SendInput(t, ctx, []byte(`{"kind":"paste","payload":{"text":"draft"}}`))
 		d := next[Delivery](t, messages)
 		require.Equal(t, "draft", d.Input.Payload.Text)
 		require.True(t, c.Accepts(d))
@@ -108,14 +105,14 @@ func TestShareLifecycle(t *testing.T) {
 	old = send(first)
 	bad := append([]byte(nil), key...)
 	bad[0] ^= 1
-	_, err = remotetest.Handshake(ctx, dial(t, ctx, addr), bad)
+	_, err := remotetest.Handshake(ctx, dial(t, ctx, addr), bad)
 	require.Error(t, err)
 	require.True(t, c.Accepts(old))
 	replayed := dial(t, ctx, addr)
-	require.NoError(t, replayed.Write(ctx, websocket.MessageBinary, first.First))
+	require.NoError(t, replayed.Write(ctx, websocket.MessageBinary, capture.frames[0]))
 	_, _, err = replayed.Read(ctx)
 	require.NoError(t, err)
-	require.NoError(t, replayed.Write(ctx, websocket.MessageBinary, first.Last))
+	require.NoError(t, replayed.Write(ctx, websocket.MessageBinary, capture.frames[1]))
 	_, _, err = replayed.Read(ctx)
 	require.Error(t, err)
 	require.True(t, c.Accepts(old))
@@ -462,6 +459,60 @@ func TestHistoryWireAndQueueWeight(t *testing.T) {
 	before = e.weight()
 	item.ThinkingSeconds = 5
 	require.Greater(t, e.weight(), before)
+}
+
+func TestModelWireAndQueueWeight(t *testing.T) {
+	t.Parallel()
+	e := Event{Payload: Changes{Screen: &Screen{}, Panel: &Panel{Options: []Option{{}}}}}
+	base := e.weight()
+	data, err := json.Marshal(e)
+	require.NoError(t, err)
+	for _, field := range []string{"agent_name", "model_name", "model_provider", "model_variant", "model_locked", "model_notice", "unavailable_reason"} {
+		require.NotContains(t, string(data), field)
+	}
+	field := strings.Repeat("x", 256)
+	e.Payload.Screen = &Screen{AgentName: field, ModelName: field, ModelProvider: field, ModelVariant: field, ModelLocked: true, ModelNotice: field}
+	e.Payload.Panel.Options[0].UnavailableReason = field
+	require.Equal(t, 6*len(field), e.weight()-base)
+	data, err = json.Marshal(e)
+	require.NoError(t, err)
+	var got Event
+	require.NoError(t, json.Unmarshal(data, &got))
+	require.Equal(t, e, got)
+}
+
+func TestRemoteStatusWireAndQueueWeight(t *testing.T) {
+	t.Parallel()
+	e := Event{Kind: "result"}
+	data, err := json.Marshal(e.Payload)
+	require.NoError(t, err)
+	require.JSONEq(t, `{}`, string(data))
+	e.Payload = Changes{SessionTitle: new(""), Turn: &TurnStatus{}, Details: &SessionDetails{}, Notice: &Notice{}}
+	data, err = json.Marshal(e.Payload)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"session_title":"","turn":{},"details":{"open":false},"notice":{}}`, string(data))
+	base := e.weight()
+	label := strings.Repeat("会", 100)
+	e.Payload.SessionTitle = &label
+	e.Payload.Turn = &TurnStatus{Usage: label, Cost: label, Elapsed: label, Escape: label, Queued: 5, TodosDone: 1, TodosTotal: 2}
+	e.Payload.Notice = &Notice{Text: label, Level: label, Pending: true}
+	d := e.Payload.Details
+	d.Open, d.Project, d.Version = true, label, label
+	require.Equal(t, 9*len(label), e.weight()-base)
+	for range 2 {
+		before := e.weight()
+		d.Todos = append(d.Todos, Todo{Text: label, Status: label})
+		d.Files = append(d.Files, ChangedFile{Path: label})
+		d.LSP = append(d.LSP, LanguageServer{Name: label, State: label})
+		d.MCP = append(d.MCP, MCPServer{Name: label, State: label})
+		d.Skills = append(d.Skills, Skill{Name: label, State: label})
+		require.Greater(t, e.weight()-before, 9*len(label))
+	}
+	data, err = json.Marshal(e)
+	require.NoError(t, err)
+	var got Event
+	require.NoError(t, json.Unmarshal(data, &got))
+	require.Equal(t, e, got)
 }
 
 func TestActivityAndThinkingWire(t *testing.T) {

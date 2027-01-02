@@ -22,6 +22,8 @@ import (
 	"github.com/NaturalSelect/angela/internal/lock"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/shim"
 )
 
 // configLockDeadline bounds how long lockPath waits for the
@@ -109,11 +111,11 @@ type RuntimeOverrides struct {
 	// when the session is interactive, for front ends that cannot hand a
 	// conversation over to a sub-session.
 	NoBranchAgents bool
-	// Env, when set, is an environment snapshot as KEY=VALUE strings that
-	// checks like TERM_PROGRAM read instead of this process's own. It is
-	// nil in normal use, where os.Getenv already reflects the user's
-	// terminal.
+	// NOTE: The TUI snapshots the launch environment for the editor and
+	// user shell before loading project settings.
 	Env []string
+	// NOTE: User and worker shells share these overrides, not their bases.
+	SessionEnv env.Overrides `json:"-"`
 	// MCP holds servers a front end registered for this process only, such
 	// as the ones an ACP editor passes with a session request. They are
 	// merged into the config after every reload and never written to disk.
@@ -126,6 +128,8 @@ type RuntimeOverrides struct {
 // providers), and persistence to both global and workspace config files.
 // NOTE: Snapshot writers take writeMu before mu and sorted file locks.
 type ConfigStore struct {
+	execution          *shim.Supervisor
+	installExecution   func(context.Context, ExecutionSettings) error
 	config             *Config
 	workingDir         string
 	debug              bool // Debug flag passed to Load, reapplied on reload.
@@ -361,6 +365,14 @@ func (s *ConfigStore) LoadedPaths() []string {
 func (s *ConfigStore) lockPath(ctx context.Context, paths ...string) (func(), error) {
 	ordered := slices.Clone(paths)
 	for i, path := range ordered {
+		if s.execution != nil {
+			if err := sandbox.CheckStatePath(path); err != nil {
+				return nil, err
+			}
+			if err := sandbox.CheckStatePath(path + ".lock"); err != nil {
+				return nil, err
+			}
+		}
 		ordered[i] = filepath.Clean(path)
 	}
 	slices.Sort(ordered)
@@ -708,7 +720,8 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 
 // ReloadFromDisk re-runs the config load/merge flow and updates the in-memory
 // config atomically. It rebuilds the staleness snapshot after successful reload.
-// On failure, the store state is rolled back to its previous state.
+// Invalid config leaves the store unchanged. If the worker cannot confirm a
+// valid update, the store retains it and blocks execution until recovery.
 // Concurrent calls are serialised via writeMu.
 func (s *ConfigStore) ReloadFromDisk(ctx context.Context) error {
 	if s.workingDir == "" {
@@ -725,11 +738,18 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 }
 
 func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *providerKeyChange) error {
+	if s.execution != nil {
+		release, err := s.execution.Admit()
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	var dataDir string
 	if cur := s.Config(); cur != nil && cur.Options != nil {
 		dataDir = cur.Options.DataDirectory
 	}
-	loaded, err := loadConfigLayers(ctx, s.workingDir, dataDir, s.globalDataPath, s.debug, s.baseEnv, edits)
+	loaded, err := loadConfigLayers(ctx, s.workingDir, dataDir, s.globalDataPath, s.debug, s.baseEnv, edits, s.execution)
 	if err != nil {
 		return fmt.Errorf("failed to reload config: %w", err)
 	}
@@ -772,7 +792,7 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 		}
 	}
 	candidate, updates := cfg.stageEnv(s.baseEnv, s.appliedEnv, loaded.globalEnv)
-	if err := cfg.configureProviders(ctx, s, candidate, NewShellVariableResolver(candidate), providers, withDataTrust(dataTrust), withProviderKeyChange(key)); err != nil {
+	if err := cfg.configureProviders(ctx, s, candidate, NewShellVariableResolver(candidate, WithExpander(cfg.expander)), providers, withDataTrust(dataTrust), withProviderKeyChange(key)); err != nil {
 		return fmt.Errorf("failed to configure providers during reload: %w", err)
 	}
 
@@ -796,6 +816,11 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 	// regardless of whether any provider is configured.
 	prepareResolvedConfig(cfg)
 
+	// NOTE: Best-effort discovery can finish after cancellation. Stop
+	// before changing runtime overrides, files or the process environment.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.reapplyRuntimeMCP(cfg)
 	if key != nil {
 		if err := key.checkActive(cfg); err != nil {
@@ -809,7 +834,7 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 		if err != nil {
 			return err
 		}
-		if err := s.checkProviderSources(loaded); err != nil {
+		if err := s.checkProviderSources(ctx, loaded); err != nil {
 			unlock()
 			return err
 		}
@@ -822,10 +847,9 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 		defer unlock()
 	}
 	s.applyEnv(cfg, updates)
-	s.setConfig(cfg)
 	s.loadedPaths = loaded.loadedPaths
 	liveEnv := env.New()
-	s.resolver = NewShellVariableResolver(liveEnv)
+	s.resolver = NewShellVariableResolver(liveEnv, WithExpander(cfg.expander))
 	s.envOnlyResolver = NewEnvOnlyVariableResolver(liveEnv)
 	s.dataTrust = dataTrust
 	s.knownProviders = providers
@@ -838,5 +862,17 @@ func (s *ConfigStore) reloadLocked(ctx context.Context, edits scopeEdits, key *p
 	// is detected as a change on the next staleness check.
 	s.captureStalenessSnapshot(loaded.configPaths)
 
-	return nil
+	// NOTE: Preference writes can reload all layers. Install the same snapshot
+	// before publishing it, without implicitly starting new services.
+	var installErr error
+	if s.installExecution != nil {
+		// NOTE: Once committed locally, finish the worker update even if
+		// the reload's caller has gone away.
+		if err := s.installExecution(context.WithoutCancel(ctx), s.executionSettingsLocked(cfg)); err != nil {
+			s.execution.RejectSettings(err)
+			installErr = fmt.Errorf("execution blocked after configuration update: %w", err)
+		}
+	}
+	s.setConfig(cfg)
+	return installErr
 }

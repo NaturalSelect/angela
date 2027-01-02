@@ -103,6 +103,16 @@ func IsWrapped(text string) bool {
 	return strings.HasPrefix(text, "<"+Tag+">") && strings.HasSuffix(text, "</"+Tag+">")
 }
 
+func unwrap(text string) (string, bool) {
+	if !IsWrapped(text) {
+		return "", false
+	}
+	text = strings.TrimSpace(text)
+	text = strings.TrimPrefix(text, "<"+Tag+">")
+	text = strings.TrimSuffix(text, "</"+Tag+">")
+	return strings.TrimSpace(text), true
+}
+
 // tagPattern matches an opening or closing reminder tag in any case, and
 // with either separator. The underscore spelling is matched because
 // sessions recorded before the tag was renamed still hold it.

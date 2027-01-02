@@ -115,6 +115,31 @@ func TestFilesystemAllowPaths_SkipsFilesystemRoot(t *testing.T) {
 	require.Empty(t, readWriteFiles)
 }
 
+func TestSandboxDenyPath(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		rule Rule
+		want string
+	}{
+		{Rule{Action: RuleDeny, Tool: "read", Pattern: "private/key"}, "private/key"},
+		{Rule{Action: RuleDeny, Tool: "Edit", Pattern: "private/**"}, "private"},
+		{Rule{Action: RuleDeny, Tool: "list", Pattern: "link/../secret"}, "link/../secret"},
+		{Rule{Action: RuleDeny, Mode: PatternPath, Pattern: "private/**"}, "private"},
+		{Rule{Action: RuleDeny, Tool: "*", Mode: PatternPath, Pattern: "file"}, "file"},
+		{Rule{Action: RuleDeny, Tool: "read", Pattern: "private/*.pem"}, ""},
+		{Rule{Action: RuleDeny, Tool: "edit", Pattern: "**/.env"}, ""},
+		{Rule{Action: RuleDeny, Tool: "read", Pattern: "src/**/keys/**"}, ""},
+		{Rule{Action: RuleDeny, Tool: "read", Pattern: "*"}, ""},
+		{Rule{Action: RuleDeny, Tool: "Bash", Pattern: "private"}, ""},
+		{Rule{Action: RuleDeny, Tool: "read", Pattern: "private", Mode: PatternFree}, ""},
+		{Rule{Action: RuleDeny, Pattern: "git"}, ""},
+		{Rule{Action: RuleAsk, Tool: "read", Pattern: "private"}, ""},
+		{Rule{Action: RuleAllow, Tool: "edit", Pattern: "private"}, ""},
+	} {
+		require.Equal(t, filepath.FromSlash(tc.want), tc.rule.SandboxDenyPath(), "%+v", tc.rule)
+	}
+}
+
 func TestFilesystemAllowPaths_SkipsDenyAndAskRules(t *testing.T) {
 	t.Parallel()
 

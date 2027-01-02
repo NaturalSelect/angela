@@ -22,11 +22,13 @@ import (
 // only recover it by re-running the tool.
 type spillingTool struct {
 	inner fantasy.AgentTool
-	root  string
+	save  func(ctx context.Context, sessionID, content string) (string, error)
 }
 
 func newSpillingTool(inner fantasy.AgentTool, root string) *spillingTool {
-	return &spillingTool{inner: inner, root: root}
+	return &spillingTool{inner: inner, save: func(_ context.Context, sessionID, content string) (string, error) {
+		return spillToolOutput(root, sessionID, content)
+	}}
 }
 
 // ToolOutputRoot is where spilled tool output lives under the data
@@ -87,7 +89,7 @@ func (s *spillingTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.
 		return resp, err
 	}
 
-	path, spillErr := spillToolOutput(s.root, tools.GetSessionFromContext(ctx), resp.Content)
+	path, spillErr := s.save(ctx, tools.GetSessionFromContext(ctx), resp.Content)
 	if spillErr != nil {
 		slog.Warn("Failed to save oversized tool output", "tool", call.Name, "error", spillErr)
 	}

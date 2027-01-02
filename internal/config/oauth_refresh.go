@@ -17,6 +17,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/lock"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/oauth/copilot"
+	"github.com/NaturalSelect/angela/internal/sandbox"
 )
 
 // NOTE: Reusing a rotating refresh token can revoke the whole token family.
@@ -56,6 +57,7 @@ func (s *ConfigStore) refreshCopilotForDiscovery(ctx context.Context, candidate 
 	// NOTE: Share disk locks without publishing to the store being reloaded.
 	staged := ConfigStore{
 		config:         candidate,
+		execution:      s.execution,
 		globalDataPath: s.globalDataPath,
 		baseEnv:        s.baseEnv,
 		exchangeToken:  s.exchangeToken,
@@ -201,7 +203,11 @@ func (s *ConfigStore) refreshLockPath(providerID string) string {
 	if dir == "" {
 		return ""
 	}
-	return filepath.Join(dir, url.PathEscape(providerID)+".refresh.lock")
+	path := filepath.Join(dir, url.PathEscape(providerID)+".refresh.lock")
+	if s.execution != nil && sandbox.CheckStatePath(path) != nil {
+		return ""
+	}
+	return path
 }
 
 const lockDirName = "locks"
@@ -215,6 +221,12 @@ func (s *ConfigStore) LockDir() string {
 		return ""
 	}
 	dir := filepath.Join(filepath.Dir(s.globalDataPath), lockDirName)
+	if s.execution != nil {
+		if err := sandbox.EnsureStateDir(dir); err != nil {
+			return ""
+		}
+		return dir
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return ""
 	}

@@ -7,12 +7,15 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
 
+	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/event"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/question"
+	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	fimage "github.com/NaturalSelect/angela/internal/ui/image"
 	"github.com/NaturalSelect/angela/internal/ui/util"
@@ -112,16 +115,45 @@ func (m *UI) openQuitDialog() tea.Cmd {
 	return nil
 }
 
-// openSandboxDialog opens the sandbox configuration dialog.
+type sandboxLoadedMsg struct {
+	target *dialog.Sandbox
+	state  shim.State
+	grants sandbox.ContainerGrants
+}
+
+// NOTE: Session creation, dispatch and shell queues can outlive the
+// session currently on screen. Recheck at confirmation.
+func (m *UI) sandboxChangeBlocker() string {
+	if m.sandboxChange != nil {
+		return "Wait for the current sandbox change to finish."
+	}
+	if len(m.pendingSessionInputs) > 0 || len(m.pendingDispatches) > 0 || len(m.bangQueues) > 0 || m.promptQueue > 0 {
+		return "Wait for pending prompts and shell commands to finish before changing the sandbox."
+	}
+	return ""
+}
+
+// Open the private overlay immediately, before probing the worker and host
+// sockets off-thread. A late reply cannot populate a reopened dialog.
 func (m *UI) openSandboxDialog() tea.Cmd {
+	ws := m.com.Workspace
+	if m.control.applying != nil || !ws.CanEnterSandbox() {
+		return nil
+	}
 	if m.dialog.ContainsDialog(dialog.SandboxID) {
 		// Bring to front
 		m.dialog.BringToFront(dialog.SandboxID)
 		return nil
 	}
 
-	m.dialog.OpenDialog(dialog.NewSandbox(m.com, m.com.Workspace))
-	return nil
+	if reason := m.sandboxChangeBlocker(); reason != "" {
+		return util.ReportWarn(reason)
+	}
+	d := dialog.NewSandbox(m.com)
+	m.dialog.OpenDialog(d)
+	return func() tea.Msg {
+		return sandboxLoadedMsg{target: d, state: ws.SandboxState(), grants: ws.SandboxContainerGrants()}
+	}
 }
 
 // openSetEnvDialog opens the dialog for setting environment variables on
@@ -299,12 +331,13 @@ func (m *UI) openSessionsDialog() tea.Cmd {
 
 	ws := m.com.Workspace
 	titleRevision := m.com.SessionTitles.Revision()
+	notice := m.startRemoteNotice(sessionsListingInfo.Msg)
 	return tea.Batch(m.showPending(sessionsListingInfo), func() tea.Msg {
 		page, err := ws.ListSessionPage(context.Background(), session.PageCursor{}, dialog.SessionsPageSize)
 		if err != nil {
-			return util.ReportError(err)()
+			return notice.failed(err, "Could not list sessions. Check the host.")
 		}
-		return sessionsListedMsg{titleRevision: titleRevision, page: page}
+		return notice.result(sessionsListedMsg{titleRevision: titleRevision, page: page}, "", "")
 	})
 }
 
@@ -442,20 +475,18 @@ func (m *UI) shouldCollapseQuestion(qf *dialog.QuestionForm) bool {
 	return m.focus != uiFocusEditor && m.height > 0 && qf.Height(m.editorContentWidth()) > m.height*2/5
 }
 
+func (m *UI) openCommandArguments(title, description string, args []commands.Argument, action dialog.Action) {
+	m.dialog.CloseFrontDialog()
+	form := dialog.NewArguments(m.com, title, description, args, action)
+	form.ShareCommandArguments = m.control.applying != nil
+	m.dialog.OpenDialog(form)
+}
+
 // handleRunCustomCommand handles dialog.ActionRunCustomCommand.
 func (m *UI) handleRunCustomCommand(msg dialog.ActionRunCustomCommand) tea.Cmd {
-	var cmds []tea.Cmd
 	if len(msg.Arguments) > 0 && msg.Args == nil {
-		m.dialog.CloseFrontDialog()
-		argsDialog := dialog.NewArguments(
-			m.com,
-			"Custom Command Arguments",
-			"",
-			msg.Arguments,
-			msg, // Pass the action as the result
-		)
-		m.dialog.OpenDialog(argsDialog)
-		return tea.Batch(cmds...)
+		m.openCommandArguments("Custom Command Arguments", "", msg.Arguments, msg)
+		return nil
 	}
 	content := msg.Content
 	if msg.Args != nil {
@@ -465,9 +496,9 @@ func (m *UI) handleRunCustomCommand(msg dialog.ActionRunCustomCommand) tea.Cmd {
 	if msg.Skill != nil {
 		content = msg.Skill.FormatInvocation()
 	}
-	cmds = append(cmds, m.submitMessage(message.QueuedPrompt{Prompt: content, Generated: true, Context: m.promptContext()}))
+	cmd := m.submitMessage(message.QueuedPrompt{Prompt: content, Generated: true, Context: m.promptContext()})
 	m.dialog.CloseFrontDialog()
-	return tea.Batch(cmds...)
+	return cmd
 }
 
 // handlePermissionResponse handles dialog.ActionPermissionResponse.
@@ -488,22 +519,26 @@ func (m *UI) handlePermissionResponse(msg dialog.ActionPermissionResponse) tea.C
 	return tea.Batch(cmds...)
 }
 
+type notificationStyleSavedMsg struct{ text string }
+
 // handleSelectNotificationStyle handles dialog.ActionSelectNotificationStyle.
 func (m *UI) handleSelectNotificationStyle(msg dialog.ActionSelectNotificationStyle) tea.Cmd {
-	var cmds []tea.Cmd
-	cfg := m.com.Config()
-	if cfg != nil && cfg.Options != nil {
-		cfg.Options.Notifications = msg.Style
-		if err := m.com.Workspace.SetConfigField(config.ScopeGlobal, "options.notifications", msg.Style); err != nil {
-			cmds = append(cmds, util.ReportError(err))
-		} else {
-			cmds = append(cmds, util.CmdHandler(util.NewInfoMsg("Notifications set to: "+msg.Style)))
-		}
-		// Reinitialize notification backend with new style.
-		m.notifyBackend = selectNotificationBackend(m.caps, cfg)
-	}
 	m.dialog.CloseDialog(dialog.NotificationsID)
-	return tea.Batch(cmds...)
+	if cfg := m.com.Config(); cfg == nil || cfg.Options == nil {
+		return nil
+	}
+	var notice *remoteOperation
+	if m.control.applying != nil {
+		notice = m.startRemoteNotice("Saving notification style")
+	}
+	ws := m.com.Workspace
+	return func() tea.Msg {
+		if err := ws.SetConfigField(config.ScopeGlobal, "options.notifications", msg.Style); err != nil {
+			return notice.failed(err, "Could not save the notification style on the host.")
+		}
+		text := "Notifications set to: " + msg.Style
+		return notice.result(notificationStyleSavedMsg{text: text}, "success", text)
+	}
 }
 
 // handleClose handles dialog.ActionClose.

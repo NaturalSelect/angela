@@ -128,6 +128,17 @@ func TestTruncateOutputValidUTF8(t *testing.T) {
 	require.Contains(t, out, "lines truncated")
 }
 
+func TestTruncateOutputByteLimit(t *testing.T) {
+	t.Parallel()
+	padding := strings.Repeat("\n", maxOutputBytes/2-1)
+	content := padding + "界\x1b[0m" + padding
+	require.True(t, ExceedsOutputLimit(content))
+	first, last := outputEnds(content)
+	require.Equal(t, padding, first)
+	require.Equal(t, padding, last)
+	require.False(t, ExceedsOutputLimit(strings.Repeat("\n", maxOutputBytes)))
+}
+
 func TestTruncateOutputShortContent(t *testing.T) {
 	t.Parallel()
 	content := "short output"

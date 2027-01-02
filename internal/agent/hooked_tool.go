@@ -53,13 +53,24 @@ func (h *hookedTool) SetProviderOptions(opts fantasy.ProviderOptions) {
 }
 
 func (h *hookedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	result := runPreToolHooks(ctx, h.runner, call)
+	return runAfterHooks(ctx, h.inner, call, result)
+}
+
+func runPreToolHooks(ctx context.Context, runner *hooks.Runner, call fantasy.ToolCall) hooks.AggregateResult {
 	sessionID := tools.GetSessionFromContext(ctx)
-	result, err := h.runner.Run(ctx, hooks.EventPreToolUse, sessionID, call.Name, call.Input)
+	result, err := runner.Run(ctx, hooks.EventPreToolUse, sessionID, call.Name, call.Input)
 	if err != nil {
 		slog.Warn("Hook execution error, proceeding with tool call",
 			"tool", call.Name, "error", err)
 	}
 
+	return result
+}
+
+// A parent-owned tool uses the same hook decisions as a local tool, but
+// only the worker runs the hook commands.
+func runAfterHooks(ctx context.Context, inner fantasy.AgentTool, call fantasy.ToolCall, result hooks.AggregateResult) (fantasy.ToolResponse, error) {
 	if result.Decision == hooks.DecisionDeny || result.Halt {
 		reason := fmt.Sprintf("Tool call blocked by hook. Reason: %s", result.Reason)
 		if result.Halt {
@@ -75,6 +86,7 @@ func (h *hookedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 
 	if result.UpdatedInput != "" {
 		call.Input = result.UpdatedInput
+		ctx = tools.WithRewrittenInput(ctx)
 	}
 
 	// An explicit allow from a hook pre-approves the permission prompt for
@@ -84,7 +96,10 @@ func (h *hookedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 		ctx = permission.WithHookApproval(ctx, call.ID)
 	}
 
-	resp, err := h.inner.Run(ctx, call)
+	if result.HookCount > 0 && tools.RecordsFileChanges(call.Name) {
+		ctx = tools.ReserveFileChangeMetadata(ctx, len(hookMetadataJSON(result)))
+	}
+	resp, err := inner.Run(ctx, call)
 	if err != nil {
 		return resp, err
 	}
@@ -124,7 +139,8 @@ func hookMetadataJSON(result hooks.AggregateResult) string {
 
 // mergeHookMetadata injects hook metadata into existing tool metadata.
 func mergeHookMetadata(existing string, result hooks.AggregateResult) string {
-	if result.HookCount == 0 {
+	// NOTE: Undo must recognize the exact marker even when hooks ran.
+	if result.HookCount == 0 || existing == tools.MissingFileChangeMetadata {
 		return existing
 	}
 	meta := buildHookMetadata(result)

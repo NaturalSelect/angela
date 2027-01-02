@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"context"
 	"os"
 	"strings"
 
@@ -37,7 +38,7 @@ const (
 
 // SandboxPermissionState reports which sandbox and permission commands apply.
 type SandboxPermissionState interface {
-	IsInSandbox() bool
+	CanEnterSandbox() bool
 	PermissionYoloSkipMerge() bool
 }
 
@@ -99,6 +100,7 @@ type Commands struct {
 	customCommands []commands.CustomCommand
 	mcpPrompts     []commands.MCPPrompt
 
+	dockerMCPStore         *config.ConfigStore
 	dockerMCPAvailable     *bool
 	dockerMCPCheckInFlight bool
 }
@@ -191,8 +193,13 @@ func NewCommands(com *common.Common, sandboxState SandboxPermissionState, spec C
 	closeKey.SetHelp("esc", "cancel")
 	c.keyMap.Close = closeKey
 
-	if available, known := config.DockerMCPAvailabilityCached(); known {
-		c.dockerMCPAvailable = &available
+	if ws, ok := com.Workspace.(interface{ Store() *config.ConfigStore }); ok {
+		c.dockerMCPStore = ws.Store()
+	}
+	if c.dockerMCPStore != nil {
+		if available, known := c.dockerMCPStore.DockerMCPAvailabilityCached(); known {
+			c.dockerMCPAvailable = &available
+		}
 	}
 
 	// Set initial commands
@@ -279,9 +286,13 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
-func checkDockerMCPAvailabilityCmd() tea.Cmd {
+func checkDockerMCPAvailabilityCmd(store *config.ConfigStore) tea.Cmd {
 	return func() tea.Msg {
-		return dockerMCPAvailabilityCheckedMsg{available: config.RefreshDockerMCPAvailability()}
+		if store == nil {
+			return dockerMCPAvailabilityCheckedMsg{}
+		}
+		available, err := store.DockerMCPAvailable(context.Background(), true)
+		return dockerMCPAvailabilityCheckedMsg{available: err == nil && available}
 	}
 }
 
@@ -290,7 +301,7 @@ func (c *Commands) InitialCmd() tea.Cmd {
 		return nil
 	}
 	c.dockerMCPCheckInFlight = true
-	return checkDockerMCPAvailabilityCmd()
+	return checkDockerMCPAvailabilityCmd(c.dockerMCPStore)
 }
 
 // Cursor returns the cursor position relative to the dialog.
@@ -704,10 +715,9 @@ func (c *Commands) defaultCommands() []*CommandItem {
 		commands = append(commands, NewCommandItem(c.com.Styles, "reset_agent_models", "Reset Agent Models", "", ActionClearAgentModels{}))
 	}
 
-	// Sandbox restriction is irreversible for the life of the process, so
-	// once it is active there is nothing left for the command to do.
-	if !c.sandboxState.IsInSandbox() {
-		commands = append(commands, NewCommandItem(c.com.Styles, "sandbox", "Enter Sandbox", "", ActionOpenDialog{DialogID: SandboxID}))
+	if c.sandboxState.CanEnterSandbox() {
+		commands = append(commands, NewCommandItem(c.com.Styles, SandboxID, "Manage Sandbox", "", ActionOpenDialog{DialogID: SandboxID}).
+			WithAliases(enterSandboxLabel, leaveSandboxLabel))
 	}
 
 	// Environment variables set here reach the commands started after

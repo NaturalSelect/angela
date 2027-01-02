@@ -450,11 +450,6 @@ func TestToastNotices_ShownOnTriggerAndReplacedByTheOutcomeToast(t *testing.T) {
 		{name: "docker mcp start", info: dockerMCPStartingInfo, action: dialog.ActionEnableDockerMCP{}},
 		{name: "docker mcp stop", info: dockerMCPStoppingInfo, action: dialog.ActionDisableDockerMCP{}},
 		{
-			name:   "enter sandbox",
-			info:   sandboxEnteringInfo,
-			action: dialog.ActionEnterSandbox{},
-		},
-		{
 			name:   "export session",
 			info:   exportingSessionInfo,
 			action: dialog.ActionExportSession{SessionID: "s1"},

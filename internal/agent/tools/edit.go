@@ -41,6 +41,7 @@ func (p EditPermissionsParams) DiffPreview() (filePath, oldContent, newContent s
 }
 
 type EditResponseMetadata struct {
+	FilePath   string `json:"file_path,omitempty"`
 	Additions  int    `json:"additions"`
 	Removals   int    `json:"removals"`
 	OldContent string `json:"old_content,omitempty"`
@@ -180,11 +181,12 @@ func (t *editTool) planCreateNewFile(edit editContext, filePath, content string)
 		},
 		Refusal: metadata,
 		Apply: func(ctx context.Context) Result {
-			if err := edit.commit(ctx, sessionID, filePath, diskState{}, "", content); err != nil {
-				return Fail(err.Error())
-			}
-
-			return t.finish(ctx, filePath, "File created: "+filePath, metadata)
+			change := FileChange{Path: filePath, NewContent: content, Created: true}
+			committed := metadata
+			committed.FilePath = filePath
+			return edit.apply(ctx, sessionID, diskState{}, change, committed, func() string {
+				return editReport(ctx, t.lspManager, filePath, "File created: "+filePath)
+			})
 		},
 	}
 }
@@ -247,30 +249,18 @@ func (t *editTool) planRewrite(edit editContext, r rewrite) Plan {
 			Removals:   removals,
 		},
 		Apply: func(ctx context.Context) Result {
-			if err := edit.commit(ctx, sessionID, r.filePath, planned, oldContent, writeContent); err != nil {
-				return Fail(err.Error())
-			}
-			return t.finish(
-				ctx, r.filePath,
-				withWhitespaceNote(r.done+r.filePath, whitespaceCorrected),
-				EditResponseMetadata{
-					OldContent: oldContent,
-					NewContent: writeContent,
-					Additions:  additions,
-					Removals:   removals,
-				},
-			)
+			change := FileChange{Path: r.filePath, OldContent: oldContent, NewContent: writeContent}
+			metadata := EditResponseMetadata{FilePath: r.filePath, OldContent: oldContent, NewContent: writeContent, Additions: additions, Removals: removals}
+			return edit.apply(ctx, sessionID, planned, change, metadata, func() string {
+				return editReport(ctx, t.lspManager, r.filePath, withWhitespaceNote(r.done+r.filePath, whitespaceCorrected))
+			})
 		},
 	}
 }
 
-// finish tells the language servers what changed and folds the fresh
-// diagnostics into the answer the model reads.
-func (t *editTool) finish(ctx context.Context, filePath, message string, metadata EditResponseMetadata) Result {
-	notifyLSPs(ctx, t.lspManager, filePath)
-	text := fmt.Sprintf("<result>\n%s\n</result>\n", message)
-	text += getDiagnostics(filePath, t.lspManager)
-	return FromResponse(fantasy.WithResponseMetadata(fantasy.NewTextResponse(text), metadata)).MarkCommitted()
+func editReport(ctx context.Context, manager *lsp.Manager, filePath, message string) string {
+	notifyLSPs(ctx, manager, filePath)
+	return fmt.Sprintf("<result>\n%s\n</result>\n", message) + getDiagnostics(filePath, manager)
 }
 
 // findAndReplace performs a find-and-replace on content. When replaceAll is

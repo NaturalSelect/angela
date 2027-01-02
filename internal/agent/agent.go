@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -108,9 +109,10 @@ func (a *sessionAgent) mcpStates() map[string]mcp.ClientInfo {
 
 // withMCPInstructions appends the instructions every connected MCP
 // server advertises to a system prompt.
-func withMCPInstructions(systemPrompt string, clients *mcp.ClientSet) string {
+func withMCPInstructions(systemPrompt string, states map[string]mcp.ClientInfo) string {
 	var instructions strings.Builder
-	for _, server := range clientStates(clients) {
+	for _, name := range slices.Sorted(maps.Keys(states)) {
+		server := states[name]
 		if server.State != mcp.StateConnected {
 			continue
 		}
@@ -510,6 +512,8 @@ func NewSessionAgent(
 // completed the dispatch handoff in Run. Close is the only way to
 // release the reservation and is idempotent.
 type AcceptedRun struct {
+	release   func()
+	refused   error
 	state     *runState
 	sessionID string
 	// seq is the monotonic accept sequence stamped by BeginAccepted. A
@@ -531,7 +535,13 @@ func (r *AcceptedRun) Close() {
 	if !r.done.CompareAndSwap(false, true) {
 		return
 	}
+	if r.refused != nil {
+		return
+	}
 	r.state.endAccepted(r.sessionID)
+	if r.release != nil {
+		r.release()
+	}
 	if r.registered != nil {
 		close(r.registered)
 	}
@@ -958,6 +968,13 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 		promptNotices = append(promptNotices, reminder.Wrap(notice.Text))
 	}
 
+	var lastEnvironment reminder.TurnEnvironment
+	if call.Agent.readEnvironment != nil {
+		lastEnvironment = message.LastTurnEnvironment(msgs)
+		if len(wakeNotices) == 0 {
+			promptNotices, lastEnvironment = call.Agent.readEnvironment(genCtx).AppendTo(promptNotices, lastEnvironment)
+		}
+	}
 	lastContext := message.LastPromptContext(msgs)
 	if startsFromUser {
 		promptNotices, lastContext = call.PromptContext.AppendTo(promptNotices, lastContext)
@@ -1032,6 +1049,9 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 	var stepTTFT time.Duration
 	sanitizedToolCalls := make(map[string]bool)
 	var toolResultWriteErr, stepWriteErr error
+	// NOTE: JobOutput is serial. Its result callback runs before the next
+	// job can start, even when the model reuses a tool call ID.
+	var job tools.JobReceipt
 	maxRetries := streamMaxRetries
 	retryAttempt := 0
 	retryModel := &atomic.Pointer[fantasy.LanguageModel]{}
@@ -1075,13 +1095,16 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 			// RunComplete) via the recursive run path below.
 			fold, canceledRunIDs := a.drainQueueForStep(call.SessionID, &call.Agent)
 			a.publishCanceledQueueDrops(canceledRunIDs)
-			announce := true
-			for _, queued := range fold {
-				var notices []string
-				if announce {
-					notices = append(notices, reminder.Wrap(foldedPromptStatement))
+			var intro []string
+			nextEnvironment := lastEnvironment
+			if len(fold) > 0 {
+				intro = []string{reminder.Wrap(foldedPromptStatement)}
+				if call.Agent.readEnvironment != nil {
+					intro, nextEnvironment = call.Agent.readEnvironment(callContext).AppendTo(intro, lastEnvironment)
 				}
-				notices, nextContext := queued.PromptContext.AppendTo(notices, lastContext)
+			}
+			for _, queued := range fold {
+				notices, nextContext := queued.PromptContext.AppendTo(intro, lastContext)
 				stored, createErr := a.storePrompt(callContext, queued, notices)
 				if createErr != nil {
 					return callContext, prepared, createErr
@@ -1090,7 +1113,8 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 					continue
 				}
 				a.translateStoredInput(callContext, &queued, &stored.user)
-				announce = false
+				intro = nil
+				lastEnvironment = nextEnvironment
 				lastContext = nextContext
 				prepared.Messages = append(prepared.Messages, stored.intro...)
 				prepared.Messages = append(prepared.Messages, stored.user.ToAIMessage()...)
@@ -1130,6 +1154,7 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 			if err != nil {
 				return callContext, prepared, err
 			}
+			callContext = tools.WithJobReceipt(callContext, &job)
 			callContext = context.WithValue(callContext, tools.MessageIDContextKey, assistantMsg.ID)
 			callContext = context.WithValue(callContext, tools.SupportsImagesContextKey, runModel.CatwalkCfg.SupportsImages)
 			callContext = context.WithValue(callContext, tools.ModelNameContextKey, runModel.CatwalkCfg.Name)
@@ -1282,8 +1307,15 @@ func (a *sessionAgent) runActive(ctx context.Context, call SessionAgentCall, ac 
 				// NOTE: Fantasy ignores local result callback errors; stop before the next step.
 				toolResultWriteErr = fmt.Errorf("persisting tool result %q: %w", result.ToolCallID, createMsgErr)
 				cancel()
+				return toolResultWriteErr
 			}
-			return toolResultWriteErr
+			if result.ToolName == toolnames.JobOutput && job.Release != nil {
+				if !toolResult.IsError {
+					job.Release()
+				}
+				job = tools.JobReceipt{}
+			}
+			return nil
 		},
 		OnStreamFinish: func(usage fantasy.Usage, reason fantasy.FinishReason, metadata fantasy.ProviderMetadata) error {
 			pendingUsage.record(usage, metadata)

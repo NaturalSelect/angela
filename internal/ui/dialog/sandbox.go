@@ -3,8 +3,9 @@ package dialog
 import (
 	"fmt"
 	"image"
-	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -12,25 +13,30 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/NaturalSelect/angela/internal/config"
-	"github.com/NaturalSelect/angela/internal/permission"
-	"github.com/NaturalSelect/angela/internal/sandbox"
-	"github.com/NaturalSelect/angela/internal/ui/common"
-	"github.com/NaturalSelect/angela/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/shim"
+	"github.com/NaturalSelect/angela/internal/ui/common"
+	"github.com/NaturalSelect/angela/internal/ui/styles"
 )
 
 // SandboxID is the identifier for the sandbox configuration dialog.
 const SandboxID = "sandbox"
 
-// sandboxStage is the stage of the sandbox dialog: filling in the
-// filesystem/network form, or confirming before it is applied.
+const (
+	enterSandboxLabel = "Enter sandbox"
+	leaveSandboxLabel = "Leave sandbox"
+)
+
 type sandboxStage int
 
 const (
-	sandboxStageForm sandboxStage = iota
+	sandboxStageLoading sandboxStage = iota
+	sandboxStageForm
 	sandboxStageConfirm
+	sandboxStageSwitching
 )
 
 // sandboxFocusArea is which part of the form currently has focus.
@@ -42,10 +48,11 @@ const (
 	sandboxFocusNetwork
 	sandboxFocusSocket
 	sandboxFocusContinue
+	sandboxFocusExit
 )
 
 // sandboxCol is which column of a focused row is active: the path
-// input, the read-only/read-write toggle, or the remove button.
+// input, the access selector, or the remove button.
 type sandboxCol int
 
 const (
@@ -58,6 +65,8 @@ const (
 // flat focus-index sequence (see focusTarget).
 const sandboxColCount = 3
 
+const sandboxMaxWidth = 76
+
 // sandboxHeightRatio is the share of the screen height the form may
 // take before the path rows start to scroll.
 const sandboxHeightRatio = 0.8
@@ -68,11 +77,28 @@ const sandboxHeightRatio = 0.8
 // terminal, so it may use the whole screen.
 const sandboxConfirmHeightRatio = 1.0
 
-// sandboxPathRow is one filesystem-access entry: an editable path and
-// whether it is read-only (false means read-write).
+// A file grant must never become a grant to its parent directory on edit.
+type sandboxAccess int
+
+const (
+	sandboxDirRW sandboxAccess = iota
+	sandboxDirRO
+	sandboxDeny
+	sandboxFileRW
+	sandboxFileRO
+)
+
+var sandboxAccessLabels = [...]string{"Dir RW", "Dir RO", "Deny", "File RW", "File RO"}
+
 type sandboxPathRow struct {
-	input    textinput.Model
-	readOnly bool
+	input  textinput.Model
+	access sandboxAccess
+	// Preserve names containing characters the single-line editor replaces.
+	originalPath string
+}
+
+func (r *sandboxPathRow) cycleAccess() {
+	r.access = (r.access + 1) % sandboxAccess(len(sandboxAccessLabels))
 }
 
 // sandboxSocket is one detected daemon socket that is offered as an
@@ -92,25 +118,20 @@ type sandboxHitTarget struct {
 	col  sandboxCol // valid when area == sandboxFocusRow
 }
 
-// SandboxGrantSource supplies the working directory and container grants
-// used to prefill the sandbox form.
-type SandboxGrantSource interface {
-	WorkingDir() string
-	SandboxContainerGrants() sandbox.ContainerGrants
-}
-
-// Sandbox is the /sandbox command's dialog: a form for the filesystem
-// and network permissions a sandbox will be entered with, followed by
-// a confirmation step before the (irreversible, for the process
-// lifetime) restriction is applied.
+// Sandbox edits a worker policy. Only the local review step can submit it.
 type Sandbox struct {
-	com   *common.Common
-	stage sandboxStage
+	com     *common.Common
+	stage   sandboxStage
+	state   shim.State
+	grants  sandbox.ContainerGrants
+	review  ActionChangeSandbox
+	problem string
 
 	rows         []sandboxPathRow
 	sockets      []sandboxSocket // one focus stop each, between the network toggle and continue
 	focused      int             // flat index into the focus-stop sequence; see focusTarget
 	allowNetwork bool
+	hasRulePaths bool
 
 	// Scroll state of the rows block (the path rows plus the add
 	// button, one line each). rowsHeight is the viewport height the
@@ -157,36 +178,24 @@ type Sandbox struct {
 
 var _ Dialog = (*Sandbox)(nil)
 
-func NewSandbox(com *common.Common, source SandboxGrantSource) *Sandbox {
+// NewSandbox starts closed to input while the workspace snapshot loads.
+func NewSandbox(com *common.Common) *Sandbox {
 	t := com.Styles
-	cfg, grants := sandboxDefaultConfig(com, source)
-
-	m := &Sandbox{
-		com:          com,
-		allowNetwork: cfg.AllowNetwork,
-		sockets:      sandboxSockets(cfg.UnixSockets, grants),
-	}
-	m.frame = NewFrame(t, FrameSpec{MaxWidth: 64, HeightRatio: sandboxHeightRatio})
-	m.confirmFrame = NewFrame(t, FrameSpec{MaxWidth: 64, HeightRatio: sandboxConfirmHeightRatio})
-
-	for _, p := range cfg.ReadWrite {
-		m.rows = append(m.rows, newSandboxRow(t, p, false))
-	}
-	for _, p := range cfg.ReadOnly {
-		m.rows = append(m.rows, newSandboxRow(t, p, true))
-	}
-	m.syncFocus()
+	m := &Sandbox{com: com}
+	m.frame = NewFrame(t, FrameSpec{MaxWidth: sandboxMaxWidth, HeightRatio: sandboxHeightRatio})
+	m.confirmFrame = NewFrame(t, FrameSpec{MaxWidth: sandboxMaxWidth, HeightRatio: sandboxConfirmHeightRatio})
 
 	m.help = help.New()
 	m.help.Styles = t.DialogHelpStyles()
 
 	m.keyMap.Next = key.NewBinding(key.WithKeys("down", "tab"), key.WithHelp("↓/tab", "next"))
 	m.keyMap.Previous = key.NewBinding(key.WithKeys("up", "shift+tab"), key.WithHelp("↑/shift+tab", "previous"))
-	m.keyMap.Toggle = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "toggle/remove/add/continue"))
-	m.keyMap.LeftRight = key.NewBinding(key.WithKeys("left", "right"), key.WithHelp("←/→", "switch options"))
+	m.keyMap.Toggle = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "select"))
+	m.keyMap.LeftRight = key.NewBinding(key.WithKeys("left", "right", "tab", "shift+tab"), key.WithHelp("←/→", "choose"))
 	m.keyMap.EnterSpace = key.NewBinding(key.WithKeys("enter", " "), key.WithHelp("enter/space", "confirm"))
 	m.keyMap.Close = CloseKey
-	m.keyMap.ScrollUp = key.NewBinding(key.WithKeys("up"))
+	m.keyMap.Close.SetHelp("esc", "cancel")
+	m.keyMap.ScrollUp = key.NewBinding(key.WithKeys("up"), key.WithHelp("↑/↓", "scroll"))
 	m.keyMap.ScrollDown = key.NewBinding(key.WithKeys("down"))
 	m.keyMap.PageUp = key.NewBinding(key.WithKeys("pgup"))
 	m.keyMap.PageDown = key.NewBinding(key.WithKeys("pgdown"))
@@ -195,65 +204,86 @@ func NewSandbox(com *common.Common, source SandboxGrantSource) *Sandbox {
 }
 
 // newSandboxRow builds the text input backing one filesystem-access row.
-func newSandboxRow(t *styles.Styles, path string, readOnly bool) sandboxPathRow {
+func newSandboxRow(t *styles.Styles, path string, access sandboxAccess) sandboxPathRow {
 	input := textinput.New()
 	input.SetVirtualCursor(false)
 	input.SetStyles(t.TextInput)
 	input.Prompt = "> "
 	input.SetValue(path)
-	return sandboxPathRow{input: input, readOnly: readOnly}
+	row := sandboxPathRow{input: input, access: access}
+	if input.Value() != path {
+		row.originalPath = path
+		row.input.SetValue(strconv.Quote(path))
+	}
+	return row
 }
 
-// sandboxDefaultConfig builds the sandbox.Config NewSandbox pre-fills
-// the form with, sourced from the current workspace and config. Any
-// directory a filesystem allow rule in the config already covers (see
-// permission.FilesystemAllowPaths) is folded in too, so the form
-// starts pre-populated with what the user has already approved
-// without a prompt. A rule naming a single literal file is left out
-// of the pre-fill instead: every row this form produces feeds back
-// into ReadWrite/ReadOnly on submit (see (*Sandbox).config), which has
-// no per-file concept, so showing it as a row would silently turn the
-// exact-file grant back into a directory-wide one once the user
-// confirms.
-//
-// The second return value carries the detected container sockets that are
-// not granted yet; the form offers them as opt-in choices.
-func sandboxDefaultConfig(com *common.Common, source SandboxGrantSource) (sandbox.Config, sandbox.ContainerGrants) {
-	var dataDir string
-	var permissions *config.Permissions
-	if cfg := com.Config(); cfg != nil {
-		if cfg.Options != nil {
-			dataDir = cfg.Options.DataDirectory
+// NOTE: The loaded workspace can suggest paths for local review on entry.
+// Never merge them into an active policy or reapply them after edits.
+func (m *Sandbox) SetState(state shim.State, grants sandbox.ContainerGrants) {
+	m.state, m.grants = state, grants
+	m.stage, m.problem = sandboxStageForm, state.Failure
+	m.hasRulePaths = false
+	cfg := state.Policy.Config
+	if !state.Policy.Enabled {
+		cfg = m.entryDefaults(state.Defaults).WithContainerGrants(grants)
+	}
+	m.rows = nil
+	add := func(paths []string, access sandboxAccess) {
+		for _, p := range paths {
+			m.rows = append(m.rows, newSandboxRow(m.com.Styles, p, access))
 		}
-		permissions = cfg.Permissions
 	}
-
-	workingDir := source.WorkingDir()
-	grants := source.SandboxContainerGrants()
-	result := sandbox.DefaultConfig(workingDir, dataDir, filepath.Dir(config.GlobalConfig())).
-		WithContainerGrants(grants)
-	if permissions != nil {
-		readOnly, readWrite, _, _ := permission.FilesystemAllowPaths(permissions.Rules, workingDir)
-		result.ReadOnly = sandbox.DedupePaths(append(result.ReadOnly, readOnly...))
-		result.ReadWrite = sandbox.DedupePaths(append(result.ReadWrite, readWrite...))
+	add(cfg.ReadWrite, sandboxDirRW)
+	add(cfg.ReadOnly, sandboxDirRO)
+	add(cfg.ReadWriteFiles, sandboxFileRW)
+	add(cfg.ReadOnlyFiles, sandboxFileRO)
+	add(cfg.Deny, sandboxDeny)
+	m.allowNetwork = cfg.AllowNetwork
+	m.sockets = nil
+	// Offer removed sockets again, but never reselect one on re-edit.
+	paths := slices.Concat(cfg.UnixSockets, state.Defaults.UnixSockets, grants.UnixSockets, grants.OptionalSockets)
+	for _, p := range sandbox.DedupePaths(paths) {
+		allowed := slices.Contains(cfg.UnixSockets, p)
+		if !state.Policy.Enabled {
+			allowed = len(cfg.Deny) == 0 && (allowed || slices.Contains(grants.PreselectedSockets, p))
+		}
+		m.sockets = append(m.sockets, sandboxSocket{path: p, allowed: allowed})
 	}
-	return result, grants
+	m.hitTargets, m.buttonHit = nil, nil
+	m.setFocus(0)
 }
 
-// sandboxSockets builds the socket choices of the form: every socket
-// already granted starts allowed, and so does every optional one the
-// workspace preselected. The other optional sockets start blocked.
-func sandboxSockets(granted []string, grants sandbox.ContainerGrants) []sandboxSocket {
-	sockets := make([]sandboxSocket, 0, len(granted)+len(grants.OptionalSockets))
-	for _, p := range granted {
-		sockets = append(sockets, sandboxSocket{path: p, allowed: true})
+func (m *Sandbox) entryDefaults(cfg sandbox.Config) sandbox.Config {
+	loaded := m.com.Config()
+	if loaded == nil {
+		return cfg
 	}
-	for _, p := range grants.OptionalSockets {
-		if !slices.Contains(granted, p) {
-			sockets = append(sockets, sandboxSocket{path: p, allowed: slices.Contains(grants.PreselectedSockets, p)})
-		}
+	if loaded.Options != nil && loaded.Options.DataDirectory != "" {
+		cfg.ReadWrite = sandbox.DedupePaths(slices.Concat(cfg.ReadWrite, []string{loaded.Options.DataDirectory}))
 	}
-	return sockets
+	if loaded.Permissions != nil {
+		m.hasRulePaths = loaded.Permissions.AddSandboxPaths(&cfg, m.com.Workspace.WorkingDir())
+	}
+	return cfg
+}
+
+// NOTE: Keep edits, but never reuse a previous confirmation.
+func (m *Sandbox) ChangeBlocked(reason string) {
+	m.stage, m.problem = sandboxStageForm, reason
+}
+
+// ChangeFailed keeps correctable edits, but never moves a draft to a
+// different generation or retries a failed switch without another review.
+func (m *Sandbox) ChangeFailed(state shim.State, err error) {
+	if state.Generation != m.state.Generation || state.Phase != m.state.Phase {
+		m.SetState(state, m.grants)
+	}
+	m.state, m.stage = state, sandboxStageForm
+	m.problem = err.Error()
+	if state.Failure != "" && !strings.Contains(m.problem, state.Failure) {
+		m.problem = state.Failure + ": " + m.problem
+	}
 }
 
 // ID implements [Dialog].
@@ -264,8 +294,8 @@ func (m *Sandbox) ID() string {
 // focusTarget maps a flat focus index to the logical control it
 // refers to. Each row contributes sandboxColCount stops (input,
 // toggle, remove); the add button and the network toggle are one stop
-// each, followed by one stop per detected socket and the continue
-// button. col is only meaningful when area == sandboxFocusRow, and row
+// each, followed by one stop per socket, then apply and optionally exit.
+// col is only meaningful when area == sandboxFocusRow, and row
 // doubles as the socket index when area == sandboxFocusSocket; for the
 // other areas both are 0 or -1, so callers must check area before
 // comparing them.
@@ -280,14 +310,24 @@ func (m *Sandbox) focusTarget(i int) (area sandboxFocusArea, row int, col sandbo
 		return sandboxFocusNetwork, -1, 0
 	case i < n+2+len(m.sockets):
 		return sandboxFocusSocket, i - n - 2, 0
-	default:
+	case i == n+2+len(m.sockets):
 		return sandboxFocusContinue, -1, 0
+	default:
+		return sandboxFocusExit, -1, 0
 	}
 }
 
 // stopCount is the number of focus stops the form currently has.
 func (m *Sandbox) stopCount() int {
-	return len(m.rows)*sandboxColCount + 3 + len(m.sockets)
+	n := len(m.rows)*sandboxColCount + 3 + len(m.sockets)
+	if m.canExit() {
+		n++
+	}
+	return n
+}
+
+func (m *Sandbox) canExit() bool {
+	return m.state.Policy.Enabled || m.state.Phase == shim.Unavailable
 }
 
 // socketStop is the flat focus index of the idx-th socket choice.
@@ -339,7 +379,7 @@ func (m *Sandbox) syncFocus() {
 
 // addRow appends a blank, read-write row and focuses its input.
 func (m *Sandbox) addRow() {
-	m.rows = append(m.rows, newSandboxRow(m.com.Styles, "", false))
+	m.rows = append(m.rows, newSandboxRow(m.com.Styles, "", sandboxDirRW))
 	m.setFocus((len(m.rows) - 1) * sandboxColCount)
 }
 
@@ -353,7 +393,7 @@ func (m *Sandbox) removeRow(idx int) {
 }
 
 // activateFocused performs whatever action the currently focused
-// control represents: flipping a row's read-only/read-write state,
+// control represents: changing a row's access,
 // removing a row, adding one, flipping the network toggle, or
 // submitting the form.
 func (m *Sandbox) activateFocused() {
@@ -362,7 +402,7 @@ func (m *Sandbox) activateFocused() {
 	case sandboxFocusRow:
 		switch col {
 		case sandboxColToggle:
-			m.rows[row].readOnly = !m.rows[row].readOnly
+			m.rows[row].cycleAccess()
 		case sandboxColRemove:
 			m.removeRow(row)
 		}
@@ -374,15 +414,33 @@ func (m *Sandbox) activateFocused() {
 		m.sockets[row].allowed = !m.sockets[row].allowed
 	case sandboxFocusContinue:
 		m.submit()
+	case sandboxFocusExit:
+		m.reviewPolicy(sandbox.Policy{})
 	}
 }
 
-// submit advances the form to the confirmation stage, resetting any
-// stale "Cancel" selection left over from a previous visit there.
 func (m *Sandbox) submit() {
+	m.reviewPolicy(sandbox.Policy{Enabled: true, Config: m.config()})
+}
+
+// Freeze the request before displaying it. Repeated Enter must not approve.
+func (m *Sandbox) reviewPolicy(policy sandbox.Policy) {
+	m.review = ActionChangeSandbox{ExpectedGeneration: m.state.Generation, Policy: policy}
 	m.stage = sandboxStageConfirm
-	m.selectedNo = false
-	m.confirmOffset = 0
+	m.selectedNo = true
+	m.confirmOffset, m.confirmHeight = 0, 0
+	m.buttonHit = nil
+}
+
+func (m *Sandbox) confirm() Action {
+	if m.selectedNo {
+		return ActionClose{}
+	}
+	if m.confirmHeight == 0 {
+		return nil // No review was visible.
+	}
+	m.stage = sandboxStageSwitching
+	return m.review
 }
 
 // rowsLineCount is the number of lines in the scrollable rows block:
@@ -449,26 +507,19 @@ func (m *Sandbox) handleFormClick(x, y int) {
 	tgt := m.hitTargets[idx]
 	switch tgt.area {
 	case sandboxFocusRow:
-		switch tgt.col {
-		case sandboxColInput:
-			m.setFocus(tgt.row*sandboxColCount + int(sandboxColInput))
-		case sandboxColToggle:
-			m.rows[tgt.row].readOnly = !m.rows[tgt.row].readOnly
-			m.setFocus(tgt.row*sandboxColCount + int(sandboxColToggle))
-		case sandboxColRemove:
-			m.removeRow(tgt.row)
-		}
+		m.setFocus(tgt.row*sandboxColCount + int(tgt.col))
 	case sandboxFocusAdd:
-		m.addRow()
+		m.setFocus(len(m.rows) * sandboxColCount)
 	case sandboxFocusNetwork:
-		m.allowNetwork = !m.allowNetwork
 		m.setFocus(len(m.rows)*sandboxColCount + 1)
 	case sandboxFocusSocket:
-		m.sockets[tgt.row].allowed = !m.sockets[tgt.row].allowed
 		m.setFocus(m.socketStop(tgt.row))
 	case sandboxFocusContinue:
-		m.submit()
+		m.setFocus(len(m.rows)*sandboxColCount + 2 + len(m.sockets))
+	case sandboxFocusExit:
+		m.setFocus(m.stopCount() - 1)
 	}
+	m.activateFocused()
 }
 
 // config parses the form fields into a [sandbox.Config].
@@ -480,14 +531,24 @@ func (m *Sandbox) config() sandbox.Config {
 		}
 	}
 	for _, row := range m.rows {
-		p := strings.TrimSpace(row.input.Value())
-		if p == "" {
+		p := row.input.Value()
+		if row.originalPath != "" && p == strconv.Quote(row.originalPath) {
+			p = row.originalPath
+		}
+		if strings.TrimSpace(p) == "" {
 			continue
 		}
-		if row.readOnly {
-			cfg.ReadOnly = append(cfg.ReadOnly, p)
-		} else {
+		switch row.access {
+		case sandboxDirRW:
 			cfg.ReadWrite = append(cfg.ReadWrite, p)
+		case sandboxDirRO:
+			cfg.ReadOnly = append(cfg.ReadOnly, p)
+		case sandboxFileRW:
+			cfg.ReadWriteFiles = append(cfg.ReadWriteFiles, p)
+		case sandboxFileRO:
+			cfg.ReadOnlyFiles = append(cfg.ReadOnlyFiles, p)
+		case sandboxDeny:
+			cfg.Deny = append(cfg.Deny, p)
 		}
 	}
 	return cfg
@@ -495,6 +556,15 @@ func (m *Sandbox) config() sandbox.Config {
 
 // HandleMsg implements [Dialog].
 func (m *Sandbox) HandleMsg(msg tea.Msg) Action {
+	if m.stage == sandboxStageSwitching {
+		return nil
+	}
+	if m.stage == sandboxStageLoading || !m.state.Switchable || m.state.Phase == shim.Switching {
+		if k, ok := msg.(tea.KeyPressMsg); ok && key.Matches(k, m.keyMap.Close) {
+			return ActionClose{}
+		}
+		return nil
+	}
 	switch m.stage {
 	case sandboxStageConfirm:
 		return m.handleConfirmMsg(msg)
@@ -555,13 +625,10 @@ func (m *Sandbox) handleConfirmMsg(msg tea.Msg) Action {
 		switch {
 		case key.Matches(msg, m.keyMap.Close):
 			return ActionClose{}
-		case key.Matches(msg, m.keyMap.LeftRight):
+		case !msg.IsRepeat && key.Matches(msg, m.keyMap.LeftRight):
 			m.selectedNo = !m.selectedNo
-		case key.Matches(msg, m.keyMap.EnterSpace):
-			if !m.selectedNo {
-				return ActionEnterSandbox{Config: m.config()}
-			}
-			return ActionClose{}
+		case !msg.IsRepeat && key.Matches(msg, m.keyMap.EnterSpace):
+			return m.confirm()
 		case key.Matches(msg, m.keyMap.ScrollUp):
 			m.confirmOffset--
 		case key.Matches(msg, m.keyMap.ScrollDown):
@@ -575,10 +642,7 @@ func (m *Sandbox) handleConfirmMsg(msg tea.Msg) Action {
 		if msg.Button == uv.MouseLeft {
 			if idx := common.HitButtonIndex(m.buttonHit, msg.X, msg.Y); idx >= 0 {
 				m.selectedNo = idx == 1
-				if idx == 0 {
-					return ActionEnterSandbox{Config: m.config()}
-				}
-				return ActionClose{}
+				return m.confirm()
 			}
 		}
 	case tea.MouseMotionMsg:
@@ -591,26 +655,54 @@ func (m *Sandbox) handleConfirmMsg(msg tea.Msg) Action {
 
 // Draw implements [Dialog].
 func (m *Sandbox) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	if m.stage == sandboxStageConfirm {
+	switch {
+	case m.stage == sandboxStageLoading:
+		return m.drawNotice(scr, area, "Loading sandbox policy…")
+	case m.stage == sandboxStageSwitching:
+		return m.drawNotice(scr, area, "Changing sandbox policy…")
+	case m.state.Phase == shim.Switching:
+		return m.drawNotice(scr, area, "Worker is switching. Close and retry shortly.")
+	case !m.state.Switchable:
+		return m.drawNotice(scr, area, "Sandbox changes are unavailable. "+ansi.Strip(m.problem))
+	case m.stage == sandboxStageConfirm:
 		return m.drawConfirm(scr, area)
+	default:
+		return m.drawForm(scr, area)
 	}
-	return m.drawForm(scr, area)
+}
+
+func (m *Sandbox) drawNotice(scr uv.Screen, area uv.Rectangle, text string) *tea.Cursor {
+	metrics := m.frame.Measure(area)
+	m.frame.SetTitle("Sandbox", "")
+	return m.frame.Draw(scr, area, m.frame.Render(metrics, []string{text}, ""), nil)
+}
+
+func (m *Sandbox) policyTitle() string {
+	mode := "off"
+	if m.state.Policy.Enabled {
+		mode = "on"
+	}
+	if m.state.Phase == shim.Unavailable {
+		mode += " · worker unavailable"
+	} else if backend := m.state.Status.Backend; backend != "" {
+		mode += " · " + backend
+	}
+	return "Sandbox policy: " + mode
 }
 
 func (m *Sandbox) drawForm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	t := m.com.Styles
-
-	m.frame.SetTitle("Enter Sandbox", "")
 	m.metrics = m.frame.Measure(area)
-	innerWidth := m.metrics.ContentWidth - 2
+	t := m.com.Styles
+	m.frame.SetTitle(m.policyTitle(), m.generationInfo(m.state.Generation))
+	innerWidth := max(1, m.metrics.ContentWidth-2)
 
 	rowLeftPad := t.Dialog.InputPrompt.GetMarginLeft()
 	dialogStyle := t.Dialog.View.Width(m.metrics.Width)
 	helpView := m.frame.RenderHelp(&m.help, m, m.metrics.ContentWidth)
 
 	sectionWidth := innerWidth
-	section := func(title string) string {
-		return strings.Repeat(" ", rowLeftPad) + common.Section(t, title, sectionWidth)
+	section := func(title string, info ...string) string {
+		return strings.Repeat(" ", rowLeftPad) + common.Section(t, title, sectionWidth, info...)
 	}
 
 	// NOTE: The tail is everything between the rows block and the
@@ -635,17 +727,23 @@ func (m *Sandbox) drawForm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		return strings.Join(lines, "\n"), targets
 	}
 	tail, tailTargets := buildTail(-1)
-	continueBlock, continueTarget := m.continueView(rowLeftPad, false)
+	continueBlock, actionTargets := m.actionsView(rowLeftPad, -1)
 
-	head := m.headerView() + "\n" + section("Filesystem")
+	head := section("Filesystem", "Access")
+	if m.problem != "" {
+		problem := strings.Join(strings.Fields(ansi.Strip(m.problem)), " ")
+		warning := t.Dialog.WarningText.PaddingLeft(rowLeftPad).Width(m.metrics.ContentWidth)
+		head = warning.Render(ansi.Truncate(problem, 2*innerWidth, "…")) + "\n" + head
+	}
+	linesBeforeRows := titleContentHeight + t.Dialog.Title.GetVerticalFrameSize() + lipgloss.Height(head)
 
 	// Everything except the rows block is fixed height; the rows block
 	// gets whatever the frame has left and scrolls past that.
-	chromeHeight := lipgloss.Height(head) + lipgloss.Height(tail) + 1 + // +1 for the blank line above continue
+	chromeHeight := linesBeforeRows + lipgloss.Height(tail) + 1 + // +1 for the blank line above continue
 		lipgloss.Height(continueBlock) + lipgloss.Height(helpView)
 	m.layoutRowsViewport(min(m.rowsLineCount(), max(1, m.metrics.ContentHeight-chromeHeight)))
 
-	toggleWidth := lipgloss.Width(common.Button(t, common.ButtonOpts{Text: "RW", Padding: 1, UnderlineIndex: -1}))
+	toggleWidth := lipgloss.Width(common.Button(t, common.ButtonOpts{Text: "File RW", Padding: 1, UnderlineIndex: -1}))
 	removeWidth := lipgloss.Width(common.Button(t, common.ButtonOpts{Text: "-", Padding: 1, UnderlineIndex: -1}))
 	const rowGaps = 2   // one space between input/toggle and toggle/remove
 	const cursorPad = 1 // room for the cursor past the last character
@@ -659,16 +757,15 @@ func (m *Sandbox) drawForm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 
 	assemble := func(rowsBlock, tail, continueBlock string) string {
-		return strings.Join([]string{head, rowsBlock, tail, "", continueBlock, helpView}, "\n")
+		return m.frame.Render(m.metrics, []string{head, rowsBlock, tail, "\n" + continueBlock}, helpView)
 	}
 
 	rowsBlock, rowTargets := m.rowsView(rowLeftPad, -1)
-	view := dialogStyle.Render(assemble(rowsBlock, tail, continueBlock))
+	view := assemble(rowsBlock, tail, continueBlock)
 	vw, vh := lipgloss.Size(view)
 	center := common.CenterRect(area, min(vw, area.Dx()), min(vh, area.Dy()))
 	originX := center.Min.X + dialogStyle.GetBorderLeftSize() + dialogStyle.GetPaddingLeft() + dialogStyle.GetMarginLeft()
 	originY := center.Min.Y + dialogStyle.GetBorderTopSize() + dialogStyle.GetPaddingTop() + dialogStyle.GetMarginTop()
-	linesBeforeRows := lipgloss.Height(head)
 	linesBeforeTail := linesBeforeRows + lipgloss.Height(rowsBlock)
 	linesBeforeContinue := linesBeforeTail + lipgloss.Height(tail) + 1 // +1 for the blank line above continue
 
@@ -681,8 +778,10 @@ func (m *Sandbox) drawForm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		tgt.rect = tgt.rect.Add(image.Pt(originX, originY+linesBeforeTail))
 		m.hitTargets = append(m.hitTargets, tgt)
 	}
-	continueTarget.rect = continueTarget.rect.Add(image.Pt(originX, originY+linesBeforeContinue))
-	m.hitTargets = append(m.hitTargets, continueTarget)
+	for _, tgt := range actionTargets {
+		tgt.rect = tgt.rect.Add(image.Pt(originX, originY+linesBeforeContinue))
+		m.hitTargets = append(m.hitTargets, tgt)
+	}
 
 	// Re-render with hover styling if the mouse sits over a row, a
 	// toggle, or the continue button. Hover never changes a target's
@@ -690,13 +789,13 @@ func (m *Sandbox) drawForm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	switch hovered := m.hitTest(m.hoverX, m.hoverY); {
 	case hovered >= 0 && hovered < len(rowTargets):
 		hoveredRows, _ := m.rowsView(rowLeftPad, hovered)
-		view = dialogStyle.Render(assemble(hoveredRows, tail, continueBlock))
+		view = assemble(hoveredRows, tail, continueBlock)
 	case hovered >= len(rowTargets) && hovered < len(rowTargets)+len(tailTargets):
 		hoveredTail, _ := buildTail(hovered - len(rowTargets))
-		view = dialogStyle.Render(assemble(rowsBlock, hoveredTail, continueBlock))
-	case hovered == len(m.hitTargets)-1:
-		hoveredContinue, _ := m.continueView(rowLeftPad, true)
-		view = dialogStyle.Render(assemble(rowsBlock, tail, hoveredContinue))
+		view = assemble(rowsBlock, hoveredTail, continueBlock)
+	case hovered >= 0:
+		hoveredContinue, _ := m.actionsView(rowLeftPad, hovered-len(rowTargets)-len(tailTargets))
+		view = assemble(rowsBlock, tail, hoveredContinue)
 	}
 
 	var cur *tea.Cursor
@@ -715,8 +814,7 @@ func (m *Sandbox) drawForm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	}
 
-	DrawCenterCursor(scr, area, view, cur)
-	return cur
+	return m.frame.Draw(scr, area, view, cur)
 }
 
 // rowsView renders the visible window of the filesystem-access rows
@@ -741,10 +839,7 @@ func (m *Sandbox) rowsView(rowLeftPad, hoverIdx int) (string, []sandboxHitTarget
 		y := i - m.rowsOffset
 		inputView := row.input.View()
 
-		toggleText := "RW"
-		if row.readOnly {
-			toggleText = "RO"
-		}
+		toggleText := lipgloss.PlaceHorizontal(len("File RW"), lipgloss.Center, sandboxAccessLabels[row.access])
 		base := len(targets)
 		toggle := common.Button(t, common.ButtonOpts{
 			Text:           toggleText,
@@ -865,7 +960,7 @@ func (m *Sandbox) socketsView(rowLeftPad, width, hoverIdx int) (string, []sandbo
 		if s.allowed {
 			labelStyle, status = t.Dialog.WarningText, "Allowed"
 		}
-		line, target := m.toggleRow(rowLeftPad, width, s.path, labelStyle, common.ButtonOpts{
+		line, target := m.toggleRow(rowLeftPad, width, strconv.Quote(s.path), labelStyle, common.ButtonOpts{
 			Text:     status,
 			Selected: m.isFocused(sandboxFocusSocket, i, 0),
 			Hovered:  hoverIdx == i,
@@ -879,143 +974,150 @@ func (m *Sandbox) socketsView(rowLeftPad, width, hoverIdx int) (string, []sandbo
 	return strings.Join(lines, "\n"), targets
 }
 
-// continueView renders the button that submits the form and advances
-// to the confirmation stage, mirroring rowsView's add-path button so
-// submitting carries the same visual weight as any other form action.
-func (m *Sandbox) continueView(rowLeftPad int, hovered bool) (string, sandboxHitTarget) {
-	t := m.com.Styles
-	btn := common.Button(t, common.ButtonOpts{
-		Text:           "Continue",
-		UnderlineIndex: -1,
-		Selected:       m.isFocused(sandboxFocusContinue, -1, 0),
-		Hovered:        hovered,
-	})
-	line := strings.Repeat(" ", rowLeftPad) + btn
-	target := sandboxHitTarget{
-		rect: image.Rect(rowLeftPad, 0, rowLeftPad+lipgloss.Width(btn), 1),
-		area: sandboxFocusContinue,
+func (m *Sandbox) actionLabel(enabled bool) string {
+	if !enabled {
+		if !m.state.Policy.Enabled {
+			return "Start without sandbox"
+		}
+		return leaveSandboxLabel
 	}
-	return line, target
+	if m.state.Policy.Enabled {
+		return "Apply changes"
+	}
+	return enterSandboxLabel
 }
 
-func (m *Sandbox) headerView() string {
-	var (
-		t           = m.com.Styles
-		titleStyle  = t.Dialog.Title
-		dialogStyle = t.Dialog.View.Width(m.metrics.Width)
-		title       = m.frame.Spec().Title
-	)
-	headerOffset := titleStyle.GetHorizontalFrameSize() + dialogStyle.GetHorizontalFrameSize()
-	return common.DialogTitle(t, titleStyle.Render(title), m.metrics.Width-headerOffset, t.Dialog.TitleGradFromColor, t.Dialog.TitleGradToColor)
+func (m *Sandbox) actionsView(rowLeftPad, hovered int) (string, []sandboxHitTarget) {
+	line := strings.Repeat(" ", rowLeftPad)
+	var targets []sandboxHitTarget
+	add := func(area sandboxFocusArea) {
+		btn := common.Button(m.com.Styles, common.ButtonOpts{
+			Text:           m.actionLabel(area == sandboxFocusContinue),
+			UnderlineIndex: -1,
+			Selected:       m.isFocused(area, -1, 0),
+			Hovered:        hovered == len(targets),
+			Negative:       area == sandboxFocusExit,
+		})
+		x := lipgloss.Width(line)
+		targets = append(targets, sandboxHitTarget{area: area, rect: image.Rect(x, 0, x+lipgloss.Width(btn), 1)})
+		line += btn
+	}
+	add(sandboxFocusContinue)
+	if m.canExit() {
+		line += " "
+		add(sandboxFocusExit)
+	}
+	return line, targets
+}
+
+func (m *Sandbox) generationInfo(generation uint64) string {
+	return m.com.Styles.Dialog.SecondaryText.UnsetPadding().Render(fmt.Sprintf("generation %d", generation))
 }
 
 func (m *Sandbox) drawConfirm(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	var (
-		t         = m.com.Styles
-		baseStyle = t.Dialog.Quit.Content
-		hintStyle = t.Dialog.Quit.Hint
-		cfg       = m.config()
-	)
-
-	network := "Blocked"
-	if cfg.AllowNetwork {
-		network = "Allowed"
-	}
-
-	var lists []string
-	if len(cfg.ReadWrite) > 0 {
-		lists = append(lists, sandboxConfirmPaths("Read-write", cfg.ReadWrite))
-	}
-	if len(cfg.ReadOnly) > 0 {
-		lists = append(lists, sandboxConfirmPaths("Read-only", cfg.ReadOnly))
-	}
-	if len(cfg.UnixSockets) > 0 {
-		lists = append(lists, sandboxConfirmPaths("Unix sockets", cfg.UnixSockets))
-	}
-
+	metrics := m.confirmFrame.Measure(area)
+	t := m.com.Styles
+	policy := m.review.Policy
+	label := m.actionLabel(policy.Enabled)
 	buttonOpts := []common.ButtonOpts{
-		{Text: "Enter Sandbox", Selected: !m.selectedNo, Padding: 3},
-		{Text: "Cancel", Selected: m.selectedNo, Padding: 3},
+		{Text: label, Selected: !m.selectedNo, Negative: !policy.Enabled, UnderlineIndex: -1},
+		{Text: "Cancel", Selected: m.selectedNo, UnderlineIndex: -1},
 	}
 	if hovered := common.HitButtonIndex(m.buttonHit, m.hoverX, m.hoverY); hovered >= 0 {
 		buttonOpts[hovered].Hovered = true
 	}
 	buttons := common.ButtonGroup(t, buttonOpts, " ")
 
-	// NOTE: The width is capped at the form stage's, so a long hint or
-	// path wraps or clips instead of stretching the dialog.
-	frameStyle := t.Dialog.Quit.Frame
-	outerWidth := m.frame.Measure(area).Width
-	bodyWidth := outerWidth - frameStyle.GetHorizontalFrameSize() - baseStyle.GetHorizontalFrameSize()
-	if bodyWidth < lipgloss.Width(buttons) {
-		frameStyle = frameStyle.Padding(1, 0)
-		bodyWidth = outerWidth - frameStyle.GetHorizontalFrameSize() - baseStyle.GetHorizontalFrameSize()
+	width := metrics.ContentWidth
+	m.confirmFrame.SetTitle(label+"?", m.generationInfo(m.review.ExpectedGeneration))
+	header := t.Dialog.SecondaryText.Width(width).Render("The worker and its MCP and LSP servers will restart.")
+	warning := t.Dialog.WarningText.Padding(0, 1).Width(width)
+	if !policy.Enabled {
+		header += "\n" + warning.Render("The new worker will run without sandbox restrictions.")
+	} else if m.hasRulePaths {
+		header += "\n" + warning.Render("Check the paths added by workspace permission rules.")
 	}
-	bodyWidth = max(1, bodyWidth)
-
-	wrap := lipgloss.NewStyle().Width(bodyWidth)
-	question := wrap.Render("Enter the sandbox with these restrictions?")
-	networkLine := wrap.Render("Network: " + network)
-	hint := hintStyle.Width(bodyWidth).Render("Permissions switch to yolo mode once inside. This cannot be undone for this process.")
-
-	// NOTE: Only the path lists scroll; the rest is fixed height.
-	var pathLines []string
-	if len(lists) > 0 {
-		pathLines = strings.Split(strings.Join(lists, "\n\n"), "\n")
+	if runtime.GOOS == "darwin" {
+		header += "\n" + warning.Render("Detached services may retain privileges on macOS.")
 	}
-	const blankLines = 4
-	fixedHeight := frameStyle.GetVerticalFrameSize() + lipgloss.Height(question) +
-		lipgloss.Height(networkLine) + lipgloss.Height(buttons) + lipgloss.Height(hint) + blankLines
-	pathsHeight := min(len(pathLines), max(1, m.confirmFrame.Measure(area).Height-fixedHeight))
-	m.confirmHeight = pathsHeight
-	m.confirmOffset = min(max(0, m.confirmOffset), max(0, len(pathLines)-pathsHeight))
-
-	scrollbarWidth := 0
-	if len(pathLines) > pathsHeight {
-		scrollbarWidth = 1
-	}
-	pathWidth := max(1, bodyWidth-scrollbarWidth)
-	for i, line := range pathLines {
-		pathLines[i] = ansi.Truncate(line, pathWidth, "…")
+	titleHeight := titleContentHeight + t.Dialog.Title.GetVerticalFrameSize()
+	footerHeight := 1 + t.Dialog.HelpView.GetVerticalFrameSize()
+	fixedHeight := titleHeight + lipgloss.Height(header) + lipgloss.Height(buttons) + footerHeight
+	if width < lipgloss.Width(buttons) || metrics.ContentHeight <= fixedHeight {
+		m.buttonHit, m.confirmHeight = nil, 0
+		return m.drawNotice(scr, area, "Enlarge the terminal to review this change, or press Esc to cancel.")
 	}
 
-	parts := []string{question, ""}
-	if len(pathLines) > 0 {
-		visible := strings.Join(pathLines[m.confirmOffset:m.confirmOffset+pathsHeight], "\n")
-		pathsView := lipgloss.NewStyle().Width(pathWidth).Render(visible)
-		pathsView = joinScrollbar(t, pathsView, pathsHeight, len(pathLines), pathsHeight, m.confirmOffset)
-		parts = append(parts, pathsView, "")
+	var sections []string
+	if policy.Enabled {
+		sections = append(sections, m.policyView("New policy", policy.Config, width-2))
 	}
-	parts = append(parts, networkLine, "")
-	buttonsRow := lipgloss.Height(lipgloss.JoinVertical(lipgloss.Left, parts...))
-	parts = append(parts, lipgloss.PlaceHorizontal(bodyWidth, lipgloss.Center, buttons), "", hint)
+	if m.state.Policy.Enabled {
+		sections = append(sections, m.policyView("Current policy", m.state.Policy.Config, width-2))
+	}
+	lines := strings.Split(strings.Join(sections, "\n\n"), "\n")
+	available := metrics.ContentHeight - fixedHeight
+	if available >= len(lines)+2 {
+		header += "\n"
+		buttons = "\n" + buttons
+		available -= 2
+	}
+	m.confirmHeight = min(len(lines), available)
+	m.confirmOffset = min(max(0, m.confirmOffset), len(lines)-m.confirmHeight)
+	visible := lines[m.confirmOffset : m.confirmOffset+m.confirmHeight]
+	paths := lipgloss.NewStyle().Width(width - 1).Render(strings.Join(visible, "\n"))
+	paths = m.confirmFrame.JoinScrollbar(paths, m.confirmHeight, len(lines), m.confirmHeight, m.confirmOffset)
+	parts := []string{header, paths, lipgloss.PlaceHorizontal(width, lipgloss.Center, buttons)}
+	m.keyMap.ScrollUp.SetEnabled(len(lines) > m.confirmHeight)
+	footer := m.confirmFrame.RenderHelp(&m.help, m, width)
+	view := m.confirmFrame.Render(metrics, parts, footer)
 
-	content := baseStyle.Render(lipgloss.JoinVertical(lipgloss.Left, parts...))
-
-	view := frameStyle.Render(content)
-
-	// Locate the buttons' absolute screen position for mouse
-	// hit-testing, mirroring the permissions dialog: the dialog is
-	// centered, so its origin isn't known until the view is sized.
 	vw, vh := lipgloss.Size(view)
-	center := common.CenterRect(area, min(vw, area.Dx()), min(vh, area.Dy()))
-	buttonsOffsetX := max(0, (bodyWidth-lipgloss.Width(buttons))/2)
-	originX := center.Min.X + frameStyle.GetBorderLeftSize() + frameStyle.GetPaddingLeft() +
-		baseStyle.GetBorderLeftSize() + baseStyle.GetPaddingLeft() + buttonsOffsetX
-	originY := center.Min.Y + frameStyle.GetBorderTopSize() + frameStyle.GetPaddingTop() +
-		baseStyle.GetBorderTopSize() + baseStyle.GetPaddingTop() + buttonsRow
-	m.buttonHit = common.ButtonHitCompositor(t, buttonOpts, " ", originX, originY)
-
-	DrawCenter(scr, area, view)
-	return nil
+	center := common.CenterRect(area, vw, vh)
+	x := center.Min.X + t.Dialog.View.GetBorderLeftSize() + t.Dialog.View.GetPaddingLeft() + (width-lipgloss.Width(buttons))/2
+	y := center.Max.Y - t.Dialog.View.GetBorderBottomSize() - t.Dialog.View.GetPaddingBottom() - footerHeight - 1
+	m.buttonHit = common.ButtonHitCompositor(t, buttonOpts, " ", x, y)
+	return m.confirmFrame.Draw(scr, area, view, nil)
 }
 
-// NOTE: Lists every path because the stage scrolls; drawConfirm clips lines to the dialog width.
-func sandboxConfirmPaths(title string, paths []string) string {
-	lines := make([]string, 0, len(paths)+1)
-	lines = append(lines, fmt.Sprintf("%s (%d):", title, len(paths)))
-	for _, p := range paths {
-		lines = append(lines, "  "+p)
+func (m *Sandbox) policyView(title string, cfg sandbox.Config, width int) string {
+	t := m.com.Styles
+	network := "blocked"
+	if cfg.AllowNetwork {
+		network = "allowed"
+	}
+	note := "Network: " + network + " for worker shell commands"
+	lines := []string{
+		" " + common.Section(t, title, width),
+		t.Dialog.PrimaryText.Bold(false).Width(width + 1).Render(note),
+	}
+	warning := t.Dialog.WarningText.PaddingLeft(1).Width(width + 1)
+	if runtime.GOOS != "windows" && !cfg.HasGrants() {
+		lines = append(lines, warning.Render("No allowlist: paths outside Deny keep their existing access."))
+	}
+	add := func(label string, paths []string, style lipgloss.Style) {
+		if len(paths) == 0 {
+			return
+		}
+		count := t.Dialog.SecondaryText.UnsetPadding().Render(fmt.Sprintf(" (%d)", len(paths)))
+		lines = append(lines, " "+ansi.Hardwrap(style.Render(label)+count, width, true))
+		for _, path := range paths {
+			// NOTE: Keep escapes and boundary spaces unambiguous during review.
+			if quoted := strconv.Quote(path); quoted != `"`+path+`"` || strings.TrimSpace(path) != path {
+				path = quoted
+			}
+			wrapped := ansi.Hardwrap(path, width-3, true)
+			lines = append(lines, lipgloss.NewStyle().PaddingLeft(4).Render(wrapped))
+		}
+	}
+	add("Read-write directories", cfg.ReadWrite, t.Dialog.TitleText)
+	add("Read-only directories", cfg.ReadOnly, t.Dialog.TitleText)
+	add("Read-write files", cfg.ReadWriteFiles, t.Dialog.TitleText)
+	add("Read-only files", cfg.ReadOnlyFiles, t.Dialog.TitleText)
+	add("Deny", cfg.Deny, t.Dialog.TitleError)
+	add("Unix sockets", cfg.UnixSockets, t.Dialog.TitleText)
+	if len(cfg.UnixSockets) > 0 {
+		lines = append(lines, warning.Render("Container sockets can grant access to the entire host."))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1023,7 +1125,7 @@ func sandboxConfirmPaths(title string, paths []string) string {
 // ShortHelp implements [help.KeyMap].
 func (m *Sandbox) ShortHelp() []key.Binding {
 	if m.stage == sandboxStageConfirm {
-		return []key.Binding{m.keyMap.LeftRight, m.keyMap.EnterSpace, m.keyMap.Close}
+		return []key.Binding{m.keyMap.LeftRight, m.keyMap.EnterSpace, m.keyMap.ScrollUp, m.keyMap.Close}
 	}
 	return []key.Binding{m.keyMap.Next, m.keyMap.Toggle, m.keyMap.Close}
 }

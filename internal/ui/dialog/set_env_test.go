@@ -9,12 +9,13 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/NaturalSelect/angela/internal/env"
-	"github.com/NaturalSelect/angela/internal/ui/common"
-	"github.com/NaturalSelect/angela/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/env"
+	"github.com/NaturalSelect/angela/internal/ui/common"
+	"github.com/NaturalSelect/angela/internal/ui/styles"
 )
 
 // setEnvTestWorkspace keeps the variables in a map, so the dialog tests
@@ -68,6 +69,16 @@ func pressUp(d *SetEnv) Action    { return pressKey(d, tea.KeyUp, 0) }
 func pressDown(d *SetEnv) Action  { return pressKey(d, tea.KeyDown, 0) }
 func pressEsc(d *SetEnv) Action   { return pressKey(d, tea.KeyEscape, 0) }
 func pressUnset(d *SetEnv) Action { return pressKey(d, 'r', tea.ModCtrl) }
+
+func finishEnvEdit(t *testing.T, d *SetEnv, action Action) {
+	t.Helper()
+	require.IsType(t, ActionCmd{}, action)
+	require.True(t, d.loading)
+	result := action.(ActionCmd).Cmd()
+	require.True(t, d.loading, "the command must not update the dialog")
+	require.Nil(t, NewOverlay(d).Update(result))
+	require.False(t, d.loading)
+}
 
 // rowNames lists the list rows top to bottom, with "" for the row that adds
 // a variable.
@@ -155,7 +166,16 @@ func TestSetEnv_AddsANewVariable(t *testing.T) {
 	require.Equal(t, setEnvFieldValue, d.focused)
 
 	typeInto(d, "s3 cret=1")
-	require.Nil(t, pressEnter(d))
+	set := pressEnter(d)
+	require.Empty(t, ws.vars, "the edit must wait for the command")
+	require.Nil(t, pressEnter(d), "do not submit twice")
+	require.Nil(t, pressEsc(d))
+	d.HandleMsg(tea.PasteMsg{Content: "more"})
+	rows, cur := drawSetEnv(t, d)
+	require.Nil(t, cur)
+	require.Contains(t, strings.Join(rows, "\n"), "Updating environment")
+	require.NotContains(t, strings.Join(rows, "\n"), "s3 cret=1")
+	finishEnvEdit(t, d, set)
 
 	require.Equal(t, map[string]string{"API_TOKEN": "s3 cret=1"}, ws.vars)
 	require.Equal(t, setEnvModeList, d.mode, "a successful set returns to the list")
@@ -165,6 +185,24 @@ func TestSetEnv_AddsANewVariable(t *testing.T) {
 	require.Empty(t, d.inputs[setEnvFieldValue].Value(), "the secret must not stay in the form")
 	require.Equal(t, "Set API_TOKEN.", d.status)
 	require.False(t, d.statusErr)
+}
+
+func TestSetEnv_ResultBelongsToTheSubmittingDialog(t *testing.T) {
+	t.Parallel()
+
+	ws := &setEnvTestWorkspace{vars: map[string]string{"TOKEN": "old"}}
+	owner := newTestSetEnv(t, ws)
+	pressDown(owner)
+	unset := pressUnset(owner).(ActionCmd)
+	other := newTestSetEnv(t, ws)
+	stack := NewOverlay(owner, other)
+	require.Nil(t, stack.Update(unset.Cmd()))
+	require.Empty(t, other.status)
+	require.True(t, owner.loading)
+	stack.CloseFrontDialog()
+	require.Nil(t, stack.Update(stack.TakePending()))
+	require.False(t, owner.loading)
+	require.Equal(t, "Unset TOKEN.", owner.status)
 }
 
 func TestSetEnv_ReplacesTheValueOfAListedVariable(t *testing.T) {
@@ -183,7 +221,7 @@ func TestSetEnv_ReplacesTheValueOfAListedVariable(t *testing.T) {
 	require.Empty(t, d.inputs[setEnvFieldValue].Value(), "the old value is never shown")
 
 	typeInto(d, "new")
-	pressEnter(d)
+	finishEnvEdit(t, d, pressEnter(d))
 
 	require.Equal(t, map[string]string{"ALPHA": "new", "ZED": "z"}, ws.vars)
 	require.Equal(t, setEnvModeList, d.mode)
@@ -235,11 +273,15 @@ func TestSetEnv_ReportsWorkspaceError(t *testing.T) {
 	typeInto(d, "TOKEN")
 	pressEnter(d)
 	typeInto(d, "x")
-	pressEnter(d)
+	finishEnvEdit(t, d, pressEnter(d))
 
 	require.Equal(t, setEnvModeForm, d.mode, "a failed set stays on the form")
 	require.True(t, d.statusErr)
 	require.Equal(t, "x", d.inputs[setEnvFieldValue].Value(), "a failed set must keep what was typed")
+	ws.setErr = nil
+	finishEnvEdit(t, d, pressEnter(d))
+	require.Equal(t, "x", ws.vars["TOKEN"])
+	require.False(t, d.statusErr)
 }
 
 func TestSetEnv_UnsetsTheSelectedVariable(t *testing.T) {
@@ -258,7 +300,12 @@ func TestSetEnv_UnsetsTheSelectedVariable(t *testing.T) {
 			pressDown(d)
 			pressDown(d)
 			require.Equal(t, "B", selectedName(t, d))
-			press(d)
+			unset := press(d)
+			require.Equal(t, "2", ws.vars["B"], "unset must wait for the command")
+			require.Nil(t, press(d), "do not unset twice")
+			pressDown(d)
+			require.Equal(t, "B", selectedName(t, d))
+			finishEnvEdit(t, d, unset)
 
 			require.Equal(t, map[string]string{"A": "1", "C": "3"}, ws.vars)
 			require.Equal(t, []string{"", "A", "C"}, rowNames(d))
@@ -277,7 +324,7 @@ func TestSetEnv_UnsettingTheLastRowSelectsTheNewLastRow(t *testing.T) {
 
 	pressUp(d)
 	require.Equal(t, "B", selectedName(t, d))
-	pressUnset(d)
+	finishEnvEdit(t, d, pressUnset(d))
 
 	require.Equal(t, "A", selectedName(t, d))
 }
@@ -301,7 +348,7 @@ func TestSetEnv_UnsetReportsAVariableNoLongerSet(t *testing.T) {
 
 	pressDown(d)
 	delete(ws.vars, "TOKEN")
-	pressUnset(d)
+	finishEnvEdit(t, d, pressUnset(d))
 
 	require.True(t, d.statusErr)
 	require.Equal(t, "TOKEN was not set here", d.status)
@@ -328,7 +375,7 @@ func TestSetEnv_NavigationClearsTheLastResult(t *testing.T) {
 	d := newTestSetEnv(t, ws)
 
 	pressDown(d)
-	pressUnset(d)
+	finishEnvEdit(t, d, pressUnset(d))
 	require.NotEmpty(t, d.status)
 
 	pressDown(d)
@@ -384,7 +431,7 @@ func TestSetEnv_NeverDrawsTheValue(t *testing.T) {
 	require.NotContains(t, screen, "hunter2", "the value must be masked while typing")
 	require.Contains(t, screen, "*******")
 
-	pressEnter(d)
+	finishEnvEdit(t, d, pressEnter(d))
 	rows, _ = drawSetEnv(t, d)
 	screen = strings.Join(rows, "\n")
 	require.NotContains(t, screen, "hunter2")

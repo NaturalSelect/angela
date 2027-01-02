@@ -23,6 +23,7 @@ type Service interface {
 
 	// ListReadFiles returns the paths of all files read in a session.
 	ListReadFiles(ctx context.Context, sessionID string) ([]string, error)
+	InvalidateSessionReads(ctx context.Context, sessionID string) error
 }
 
 type service struct {
@@ -56,6 +57,10 @@ func (s *service) LastReadTime(ctx context.Context, sessionID, path string) time
 	}
 
 	return time.Unix(readFile.ReadAt, 0)
+}
+
+func (s *service) InvalidateSessionReads(ctx context.Context, sessionID string) error {
+	return s.q.InvalidateSessionReads(ctx, sessionID)
 }
 
 func relpath(path string) string {

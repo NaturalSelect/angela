@@ -94,6 +94,38 @@ func TestPrompt_BuildRendersContextFiles(t *testing.T) {
 	require.Contains(t, out, "AGENTS.md")
 }
 
+func TestPrompt_BuildPreservesContextOrder(t *testing.T) {
+	store := newContextTestStore(t, "project")
+	dir := store.WorkingDir()
+	write := func(name, content string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644))
+	}
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "docs"), 0o755))
+	write("docs/b.md", "b")
+	write("docs/a.md", "a")
+	write("z.md", "first")
+	write("Z.md", "first")
+	write("user.md", "user")
+
+	opts := store.Config().Options
+	opts.ContextPaths = []string{"z.md", "docs", "docs/a.md", "Z.md", "AGENTS.md"}
+	opts.GlobalContextPaths = []string{"user.md", "AGENTS.md"}
+	p, err := NewPrompt("x", `{{range .ContextFiles}}[{{.Content}}]{{end}}|{{range .GlobalContextFiles}}[{{.Content}}]{{end}}`)
+	require.NoError(t, err)
+
+	for range 10 {
+		out, err := p.Build(t.Context(), "", "", store)
+		require.NoError(t, err)
+		require.Equal(t, "[first][a][b][project]|[user][project]", out)
+	}
+
+	write("AGENTS.md", "edited")
+	out, err := p.Build(t.Context(), "", "", store)
+	require.NoError(t, err)
+	require.Equal(t, "[first][a][b][edited]|[user][edited]", out)
+}
+
 // TestPrompt_BuildOmitsContextSectionWhenEmpty keeps the sub-template
 // from injecting an empty section into every prompt that has no
 // context files to show.
@@ -124,12 +156,13 @@ func TestPrompt_ContextPathsDedupesSymlinkAlias(t *testing.T) {
 		filepath.Join(store.WorkingDir(), "CLAUDE.md"),
 	))
 
-	p, err := NewPrompt("x", "body", WithContextPaths([]string{"AGENTS.md", "CLAUDE.md"}))
+	p, err := NewPrompt("x", "body", WithContextPaths([]string{"CLAUDE.md", "AGENTS.md"}))
 	require.NoError(t, err)
 
 	data, err := p.promptData(context.Background(), "", "", store)
 	require.NoError(t, err)
 	require.Len(t, data.ContextFiles, 1, "symlink alias of an already-loaded file must be skipped")
+	require.Equal(t, filepath.Join(store.WorkingDir(), "CLAUDE.md"), data.ContextFiles[0].Path)
 }
 
 // TestProcessFile_NonexistentPathReturnsNil pins that a context path
@@ -160,6 +193,19 @@ func TestPrompt_ContextPathsWalksDirectory(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, data.ContextFiles, 1)
 	require.Equal(t, "remember the house style", data.ContextFiles[0].Content)
+}
+
+func TestPrompt_WithoutGitStatus(t *testing.T) {
+	store := newContextTestStore(t, "")
+	require.NoError(t, os.Mkdir(filepath.Join(store.WorkingDir(), ".git"), 0o755))
+	p, err := NewPrompt("x", "body", WithoutGitStatus())
+	require.NoError(t, err)
+
+	data, err := p.promptData(t.Context(), "", "", store)
+	require.NoError(t, err)
+	require.True(t, data.IsGitRepo)
+	require.NotEmpty(t, data.Date)
+	require.Empty(t, data.GitStatus)
 }
 
 // newContextTestStore builds a hermetic ConfigStore whose working dir

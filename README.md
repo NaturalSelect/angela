@@ -21,7 +21,7 @@ Key capabilities:
 - **MCP support** — extend with Model Context Protocol servers (`stdio`, `http`, `sse`)
 - **Image input** — paste images from clipboard or attach files for vision-capable models
 - **Hooks** — user-defined shell scripts that fire before tool execution for policy enforcement
-- **Permissions and sandboxing** — declarative allow/ask/deny rules, plus optional OS-level isolation (Landlock, Seatbelt)
+- **Permissions and sandboxing** — declarative allow/ask/deny rules, plus OS-level isolation by default (Landlock, Seatbelt, PSEC)
 - **Sessions** — resume, branch, list, and export conversations from the TUI or the command line
 - **Agent Skills** — reusable instruction packages ([Agent Skills](https://agentskills.io) standard), with built-in skills for configuring Angela itself
 - **Cross-platform** — macOS, Linux, Windows, Android, FreeBSD, OpenBSD, NetBSD
@@ -125,7 +125,7 @@ command:
 | `-c, --cwd <dir>`   | Run as if started in this directory (not accepted by `angela acp`) |
 | `-D, --data-dir <dir>` | Use a different data directory                        |
 | `-d, --debug`       | Turn on debug logging                                    |
-| `-y, --yolo`        | Accept every permission prompt (see [Permissions](#permissions)) |
+| `-y, --yolo`        | Skip ordinary permission prompts (see [Permissions](#permissions)) |
 | `--auto-accept-edits` | Accept file edits only (see [Permissions](#permissions)) |
 
 ### Running non-interactively
@@ -155,7 +155,9 @@ cancelled run exits with an error.
 
 Press **Ctrl+F** in the terminal UI to pick a file, paste its local path,
 or select it with `#` file completion.
-In `angela run`, repeat `--attach` for each file. Relative paths follow `--cwd`.
+In `angela run`, repeat `--attach` for each file. Angela reads these files
+on the host, relative to `--cwd`, and sends their contents to the model.
+Only attach files you intend to share, even if the sandbox excludes them.
 
 On a compatible model, you can also ask Angela to read a local file directly,
 for example, “Read demo.mp4 and describe where the login fails.” The Read
@@ -317,6 +319,12 @@ two reusable links.
 - Use **Copy 2** for the raw **WebSocket** link to pair manually or use another
   client. Both copy buttons copy the full URL even when it wraps.
 
+**Update the terminal and browser client together.** Reload any open client
+pages after upgrading. All connection modes require end-to-end hybrid TLS
+inside the authenticated pairing channel. A WSS proxy can see connection
+metadata but does not terminate this inner TLS connection. Older clients and
+hosts cannot pair. There is no fallback to the previous protocol.
+
 The pairing blocks stay local and out of session history and model context.
 Press Esc to hide them without stopping sharing. A new authenticated connection
 also hides them and takes over from the previous one. Reopen `/remote` locally
@@ -327,9 +335,13 @@ undo work already accepted by the TUI.
 
 **Treat the QR code and both links like a password for this process.** Anyone
 with one of them can see chats, drafts, model thinking text, tool targets and
-command history across sessions. They can also run commands, respond to
-approvals, change permission modes and enter the sandbox. Keep secrets out of
-shared drafts, chats and command lines.
+command history across sessions. They can run `!` commands on your host
+**outside Angela's sandbox**, respond to approvals and change permission
+modes. They can commit staged changes with your Git signing settings using
+`/commit` and compare revisions with `/describe`.
+Both use host Git, so share only in repositories whose Git configuration you
+trust. `/sandbox` is local. Keep secrets out of shared drafts, chats, command
+lines, session titles and todos.
 
 While the dialog or pairing blocks are visible, clients cannot observe the
 screen or send input. Credential entry, environment settings, onboarding and
@@ -392,21 +404,76 @@ details. Focus the input to send terminal keys, including `/` for commands,
 Shift+Tab to cycle permissions and Shift+Enter for a newline. Open **+** for
 extra terminal keys, PNG attachments and terminal browsing. In **Commands**,
 use Tab to change categories or type to filter. Choose a row, check the
-terminal's highlighted selection, then press Enter. This also applies to each
-path and access control in Sandbox.
+terminal's highlighted selection, then press Enter.
+
+The session link shows the current title. Choose **Session details** in
+**Actions** or press Ctrl+D to toggle the terminal's details view. It shows
+project, version, agent and model information, plus bounded lists of todos,
+changed files, language servers, MCP servers and skills. File entries show
+paths and change counts, not file contents. Server entries show states and
+counts, not diagnostics or sign-in links.
+
+In **Commands**, choose **Ask Side Question** to ask about the conversation
+without interrupting a turn or saving the exchange to session history. Choose
+**Generate Session Title** to give optional guidance or leave the prompt blank.
+For **Describe Branch Changes**, enter the base branch, then an optional head
+branch. Leave the head blank to use the checked-out commit. The result opens
+in a read-only browser panel, not the host's editor. None of these forms
+replace your draft.
+
+**Subagent Limits** changes the workspace's delegation depth and maximum
+concurrent children per parent until restart. **Data Masking** applies to the
+workspace from the next turn or task. **Notification Style** changes the
+host's global notification setting, not the browser's notifications.
+
+Open a custom command or MCP prompt in the browser to fill in its arguments.
+Use **Previous field** and **Next field**, or Shift+Tab and Tab, to move
+between fields. Enter advances or submits the form from the last field.
+Anyone connected can see these values, so do not enter secrets.
+Opening these argument forms from the terminal instead pauses sharing.
+**Private setup** rows require the terminal for pairing, sandbox policy,
+credentials or environment settings. **Not available in the browser** marks
+other unsupported workflows, such as the host file picker.
+
+Choose **Model** in the composer or **Models** in **Actions** to search the
+host's models. Highlight a model and press Enter to use it for the next turn.
+The composer shows the active model. **Actions** also shows its provider and
+variant. For models marked **Set up on host**, sign in or configure the model
+at the terminal. The browser never opens a sign-in screen.
+
+If a variant picker opens, Esc keeps the new session model. Choose a preset or
+open **Stack Variants** to combine presets. Use **Toggle** or Space to change
+membership and **Move up** or **Move down** to reorder with touch. On a
+keyboard, use Shift+Up or Shift+Down. Enter applies the stack. Esc returns to
+the variant picker without applying it.
+
+Use **Switch Agent Model** in **Commands** to set an agent's model for the
+session tree. This change takes effect only after you confirm the final step.
+A session override still takes precedence. Use **Reset Session Model** to
+remove it or **Reset Agent Models** to clear all agent picks for the tree.
 
 On connection, resume or session change, the browser requests the latest
 shareable messages. Scroll up or choose **Load earlier messages** to read
 older pages without moving the terminal. Choose **Browse terminal** to scroll
 the terminal with the arrows beside **Terminal**. **Follow latest** returns to
-the end. Older hosts share only their visible viewport, so scrolling past its
-edge also scrolls the terminal.
+the end. When only the visible viewport is shared, scrolling past its edge
+also scrolls the terminal.
 
 While Angela works, the chat shows the current activity and groups tool calls
 with any readable thinking text the model returns. These steps collapse when
 the reply starts or the turn ends. Select the summary to review them. Long
 messages prioritize the reply and keep only the end of the thinking text
 that fits alongside it.
+
+The composer shows usage, cost, elapsed time, todo progress and queued prompts
+when available. Its action follows the terminal's Esc key. **Restore queued
+prompts to editor** puts them before the current draft without cancelling the
+turn. **Stop** asks for confirmation. Choose **Press again to cancel** while
+the terminal offers it to confirm. Each press sends one Esc.
+
+The browser shows progress and short outcomes for session loads, side questions,
+title generation, queue recovery, commits, branch descriptions and reloads.
+Check the terminal for detailed errors, commit subjects and full reload reports.
 
 History uses the same filtered text, attachment names and tool statuses as
 the live view. Bash and shell entries show command lines, not their output.
@@ -432,7 +499,7 @@ go run -ldflags='-X github.com/NaturalSelect/angela/internal/remote.webOrigin=ht
 
 Open `http://127.0.0.1:5173` and pair with that process. To publish, set
 **Settings / Pages / Source** to **GitHub Actions**. The Remote client workflow
-builds the shared Go Noise code as WebAssembly, type-checks TypeScript, bundles
+builds the Go Noise and TLS client as WebAssembly, type-checks TypeScript, bundles
 with Vite and tests the static build in Chromium. Pull requests only build and
 test. Relevant pushes to `main` or a manual run on `main` publish `web/dist`
 without a deployment branch.
@@ -442,19 +509,31 @@ without a deployment branch.
 - Split `ws://host:port/ws#Token` or `wss://host/ws#Token` locally. Decode the
   fragment as an unpadded Base64URL 32-byte pre-shared key. Never send or log the
   fragment. Dial the URL **without** it. Use binary WebSocket messages only.
+- Treat the binary messages as a byte stream. Limit each WebSocket message to
+  65,537 bytes. Prefix every Noise handshake message and transport record with
+  its byte length as an unsigned 16-bit big-endian integer, excluding the prefix.
+  Noise messages can span WebSocket messages.
 - Use `Noise_XXpsk0_25519_AESGCM_SHA256` with the exact UTF-8 prologue
-  `angela-remote/v1 client-initiator tui-responder`. Generate fresh static and
-  ephemeral key pairs on both sides for every connection. The client writes,
-  reads, then writes three empty-payload handshake messages of 48, 96 and 64
-  bytes respectively within five seconds. The first split cipher sends client
-  input and the second sends TUI events. Use ordered Noise records with empty
-  associated data. Never reuse cipher state on reconnect.
-- Each subsequent binary message contains one UTF-8 JSON object encrypted in
-  consecutive Noise records. Split ciphertext at 65,535 bytes with no length
-  prefixes. The last record can be shorter. This applies in both directions.
-  Plaintext JSON is limited to 8 MiB per input and 4 MiB per event. A full queue
-  or protocol error disconnects the client. Reconnect for a new snapshot, never
-  replay inputs.
+  `angela-remote/v2 client-initiator tui-responder`. Generate fresh static and
+  ephemeral keys on both sides for every connection. The client sends a 48-byte
+  handshake message, reads the reply and sends a 64-byte final message. Both
+  client payloads are empty. The reply payload is a fresh, self-signed ML-DSA-87
+  server certificate in DER format, authenticated by the pairing key.
+- Carry the TLS byte stream in ordered Noise transport records with empty
+  associated data. The first split cipher sends client data and the second
+  sends terminal data. Each record holds 1 to 65,519 plaintext bytes plus a
+  16-byte authentication tag. Never reuse cipher state on reconnect.
+- Require TLS 1.3 with `SecP384r1MLKEM1024` only, combining P-384 and ML-KEM-1024.
+  Disable session tickets. Trust only the leaf received in the Noise handshake
+  and verify the server name `angela-remote.invalid`, not the WSS hostname.
+  The certificate is valid from one hour before to one hour after issuance.
+  The terminal allows five seconds for both handshakes together. Only a client
+  that completes both can take control or exchange application data.
+- Inside TLS, prefix each UTF-8 JSON object with its byte length as an unsigned
+  32-bit big-endian integer, excluding the prefix. Reject empty messages and
+  lengths over 8 MiB per input or 4 MiB per event. Do not rely on TLS record
+  boundaries. A full queue or protocol error disconnects the client. Reconnect
+  for a new snapshot, never replay inputs.
 - See `internal/remote/messages.go` for field types. The first event is
   `snapshot` with `seq` and `payload`. Each following event increments `seq`.
   Replace supplied screen, editor and panel sections. An empty panel ID closes
@@ -462,6 +541,17 @@ without a deployment branch.
   ID and discard items no longer visible. Never infer state by replaying keys.
   On `pause` or a paused snapshot, clear shared state and wait for a fresh
   snapshot. Drafts over 64 KiB also pause sharing.
+- `session_title`, `turn`, `details` and `notice` are optional independent
+  payload sections. Omission preserves a section. A supplied value replaces
+  the whole section. Clear the title with `""`, turn or notice with `{}`, and
+  details with `{"open":false}`. Hosts supporting details include that section
+  even when closed on a snapshot. Discard previous sections on snapshots,
+  session changes, pause and disconnect. A status update alone does not change
+  the screen, panel or input target.
+- `turn.escape` is `stop`, `confirm` or `restore` when an action is available.
+  Do not infer it from the busy flag or run a client-side confirmation timer.
+  Toggle details with Ctrl+D. `notice` carries public `text`, `level` and
+  `pending` rather than the terminal's raw status messages.
 - `payload.activity` is the current activity label, updated independently of
   the screen. Keep the previous label when omitted and clear it on an empty
   string. Assistant items may carry `thinking` alongside `text`, with
@@ -478,9 +568,8 @@ without a deployment branch.
   ends pagination. Match replies to the requested cursor and retry `error`
   only for that cursor. Discard history and outstanding requests on a new
   snapshot, screen cursor change, session change, pause or disconnect.
-- Sandbox options may include `control` and a zero-based `field_index`.
-  Group path, access and remove controls by field, but preserve the original
-  option indices and IDs for selection and confirmation.
+- The terminal pauses remote control during sandbox configuration. Only the
+  local operator can review paths or confirm policy changes.
 - Send inputs only after a non-paused snapshot. The limit is 120 messages per
   second, burst 60. Only the local terminal controls dimensions and focus reports.
   Keyboard and mouse payloads accept `ctrl`, `alt`, `shift`, `super`, `meta`,
@@ -491,6 +580,19 @@ without a deployment branch.
   `esc`, `space`, `pgup` or `f1` through `f63`. Prefix keypad names with `kp`,
   as in `kpenter` or `kp7`. Optional `base_code` and `shifted_code` are Unicode
   code points. Set `repeat` for auto-repeat.
+- Command rows with `unavailable_reason` still count for keyboard navigation
+  but cannot be activated. Confirm `notifications` and `data-masking` choices
+  with the current `request_id` and highlighted `option_id`. A row's `selected`
+  flag marks the current setting, not the highlight.
+- The `arguments` panel supports side questions, title prompts, branch comparisons,
+  subagent limits and browser-initiated custom commands and MCP prompts. It has
+  one focused field and `selected: -1`. Bind Enter to the current `request_id`
+  without an `option_id`. Changing fields changes the request ID. While `loading`
+  is true, the fields are hidden and the panel accepts no input.
+  Custom commands and MCP prompts accept up to 64 fields with plain, single-line
+  labels up to 512 bytes each. Each input must fit in 4096 bytes.
+- The read-only `viewer` panel carries the generated description in `text`.
+  Send Esc with its `request_id` to close.
 - For permission dialogs, include the current `request_id` and selected
   `option_id` on each `key` press. Omit `option_id` in the denial reason
   field. The terminal ignores these keys if the request or selection changed.
@@ -673,72 +775,139 @@ which picks by category:
 
 `prompt` decides what happens when no rule matches: `ask` (default) or `deny`.
 
-Use `--yolo` to skip all prompts (at your own risk). Use
+Use `--yolo` to skip ordinary prompts. Model-requested configuration reloads
+still require your approval every time. Unattended runs refuse them. Use
 `--auto-accept-edits` to auto-approve file edits while still being asked
 about everything else; it cannot be combined with `--yolo`. Even in yolo
 mode, merging a branch agent's result still asks first. Add `--yolo-merge`
 to auto-approve that too.
 
-Use `--sandbox` to restrict the process itself with OS-level isolation
-(Linux via Landlock, macOS via Seatbelt) instead of relying on approval
-prompts. By default it leaves the working directory, Angela's own data
-directories, and outbound network access writable/reachable, and makes
-the rest of the filesystem read-only:
+**Sandboxing is on by default and independent of tool approvals.** Yolo
+is off by default. Only system and global files can change these
+[startup defaults](docs/config/README.md#startup-defaults). Set `"sandbox": false`
+or `"yolo": true` at the top level of your global `angela.json` and restart.
+Use `--sandbox=false` or `--yolo=false` to turn either one off for a single
+launch. `--auto-accept-edits` also takes precedence over configured yolo.
 
-```bash
-angela --sandbox
-angela run --sandbox "..."
+The sandbox excludes `~/.ssh` and `~/.gnupg` when present at startup, plus
+`~/AppData/Roaming/gnupg` on Windows. These exclusions cover the entire
+directories, not just private keys. On Linux, exclusions require Bubblewrap
+at `/usr/bin/bwrap`. To protect another existing path, add it to your global
+config:
 
-# Add extra directories on top of the defaults (repeatable)
-angela run --sandbox --sandbox-rw /extra/writable --sandbox-ro /extra/readable "..."
-
-# Also block outbound network access for commands the agent runs
-# (Angela's own provider requests are unaffected; Linux only, refused on macOS)
-angela run --sandbox --sandbox-no-network "..."
+```json
+{"permissions":{"rules":[{"action":"deny","mode":"path","pattern":"~/.aws/**"}]}}
 ```
 
-The default set is also widened with any directory an unconditional
-filesystem allow rule under `permissions.rules` (see [Permissions](#permissions)
-above) already covers, so an edit or read the permission policy already
-approves without a prompt doesn't instead run into a confusing sandbox I/O
-error.
+Trusted filesystem `deny` rules for a literal path or a tree ending in `/**`
+add sandbox exclusions, as does each `--sandbox-deny` flag. Other globs stay
+tool rules. With the sandbox off, permission rules still govern tool calls.
+Use an existing file or directory, absolute, workspace-relative or under `~/`.
+Exclusions override broader grants but cannot cover the workspace itself,
+Angela's executable or required host state such as its config or database.
 
-If the `docker` or `podman` command line tool is installed, `--sandbox` and the
-`/sandbox` command detect the daemon sockets it talks to (for example
-`/var/run/docker.sock`), but they stay blocked by default. No image storage
-directory is ever opened: the storage that backs the overlay filesystem
-belongs to the daemon, which runs outside the sandbox, and a sandboxed
-command that could edit image layers would change what a later `podman run`
-outside the sandbox executes. Configuration and credential files such as
-`~/.docker/config.json` and `$XDG_RUNTIME_DIR/containers/auth.json` stay
-read-only like the rest of the filesystem.
+```bash
+angela                             # Sandbox enabled by default
+angela --sandbox-deny .env
+angela run --sandbox --sandbox-rw /extra/writable --sandbox-ro /extra/readable "..."
+angela run --sandbox --sandbox-no-network "..."  # Linux shell children only
+```
 
-A container daemon socket is a deliberate hole in the sandbox: anything that
-can reach it can start a container that mounts any host path. Pass
-`--sandbox-allow-docker-socket` to let `--sandbox` connect to the detected
-sockets, or tick them one by one in the `/sandbox` dialog, which lists every
-detected socket and leaves it off until you turn it on.
-Rootless `podman run` and `podman build` cannot work inside a sandbox either
-way, since Landlock forbids `mount(2)`; use `podman --remote` against a
-running `podman.socket` instead.
+**Interactive sessions** run the model's file, Bash and Git tools, hooks and
+automatic file discovery in a separate worker. The sandbox restricts that
+worker, not the parent running the UI, model and session database. When idle,
+open `/sandbox` locally to enter, apply changes or exit. Review and confirm
+each change (the default is **Cancel**). Angela replaces the worker and
+restarts configured MCP servers and language servers. The built-in VS Code
+integration stays connected in the main process. Exiting starts a worker
+without Angela's sandbox. Your session and approval mode stay the same.
+**Host writes persist.**
 
-MCP servers of `"type": "container"` need the same socket, because Angela
-itself connects to it to start the container. The flag covers the socket such a
-server uses even when no `docker` or `podman` command is installed. Without the
-flag (or the `/sandbox` dialog) the server fails to start with an error that
-says so.
+**Commands you submit with `!` run on the host**, whether you use the terminal
+or a paired browser. They use the launch environment plus explicit session
+overrides, not project environment settings. Only run scripts you trust.
+Angela saves the command and output in session history, where the model can
+see them. Approving a model tool call never turns it into a host command.
 
-Inside a Docker or other OCI container Angela treats the container as the
-sandbox and does not apply Landlock on top. Pass `--no-docker-sandbox` to
-apply it anyway.
+Busy sessions, pending approvals, jobs and failed checks before teardown
+leave the current worker in place. If cleanup or replacement fails after
+teardown starts, or the worker dies, worker operations become **unavailable**.
+Angela doesn't fall back to unsandboxed execution or replay interrupted
+operations. Inspect files and other effects before retrying.
 
-`--sandbox` is independent from `--yolo`, and the restriction is irreversible
-for the life of the process. Both Linux and macOS restrict the running
-process in place and return normally on success, so the interactive
-`/sandbox` command works the same way on both, not just at startup.
-`--sandbox-no-network` is Linux-only: an already-sandboxed macOS process
-can't apply a second, tighter profile to just the commands it spawns, so
-`--sandbox --sandbox-no-network` fails at startup on macOS instead of
+`angela run`, `angela agent create` and `angela acp` use a separate worker
+with a fixed policy when sandboxed. In `angela run`, the
+host reads `--attach` files and saves the successful final response to
+`--output`. Relative output paths start in the directory where you invoked
+Angela, not `--cwd`. Neither flag grants the model's tools extra access.
+
+**Windows x64** applies Windows Process Security Environments (PSEC) at
+process creation, including each new sandboxed worker. Angela automatically
+selects a PSEC 1.1 policy when Windows supports both that version and network
+ingress, or a networked 1.0 policy on other PSEC 1.x hosts. Both can grant
+access to files and directories. If Windows lacks filesystem deny support,
+Angela rejects requests with path exclusions rather than ignoring them.
+
+```powershell
+angela.exe run --sandbox --cwd C:\work\app --sandbox-ro C:\sdk --sandbox-rw C:\build "Run the tests"
+```
+
+- Workers can write to the workspace, authorized data directory and private
+  session temp. Reads also cover the global config directory, executable
+  and eligible installed tool directories. Angela does not
+  grant the whole drive, user profile, AppData or host temp by default.
+  Existing Windows AppContainer permissions can allow other reads.
+- Use existing local drive paths for grants. Windows checks writable trees
+  for reparse points such as junctions and files with multiple hard links.
+  If a package-manager tree fails this check, choose a smaller workspace.
+- Both policies allow connections to remote and localhost providers. With
+  the 1.0 policy, a browser on the host may not reach a development server
+  running inside the sandbox. This does not guarantee that incoming traffic
+  is blocked. Private network access is bidirectional and Windows Firewall
+  still applies.
+  Windows rejects `--sandbox-no-network` and `--sandbox-allow-docker-socket`.
+  Container MCP cannot use an engine named pipe or TCP endpoint in this
+  sandbox. This is not a general block on local services or IPC.
+
+**Sandboxed ACP** requires a backend that can enter after the editor supplies
+its workspace. Windows, unsupported platforms and the Docker/OCI shortcut
+reject a sandbox request, including a configured default. Use
+`angela acp --sandbox=false` to opt out or, in a Linux container, select
+Landlock with `--no-docker-sandbox`.
+
+**Linux and macOS** default to read access to `/` and write access to the
+workspace, Angela's data directory and system temp. If temp contains global
+config, Angela omits the temp grant. Set `TMPDIR` to a separate directory
+before launch if your tools need temporary files.
+
+On all platforms, sandboxed workers cannot write system or global config files.
+Angela rejects conflicting write grants, including a workspace containing
+these files. Use a narrower workspace or grant. Host settings remain editable.
+
+Only static filesystem rules from system and global `permissions.rules` change
+the startup grants and exclusions. Project rules and tool approvals don't
+widen the OS policy.
+
+**Linux** sandbox workers require Landlock ABI 3 or later, even in Docker/OCI.
+Landlock grants are additive: they cannot exclude a subtree. For exclusions,
+Angela requires trusted Bubblewrap at `/usr/bin/bwrap` and private user,
+mount, PID and IPC namespaces. It masks denied paths before applying
+Landlock. If that setup fails, Angela rejects the request.
+
+**Container sockets can bypass filesystem restrictions.** A Docker or
+Podman engine can mount host paths. `--sandbox-allow-docker-socket` grants
+all detected Unix sockets for these engines; `/sandbox` lets you select
+individual ones. Check for a preselected container MCP socket on entry.
+Angela rejects socket grants together with path exclusions. Landlock ABI
+below 9 cannot filter pathname Unix socket connections: even if Angela
+refuses a container MCP server, other commands may still reach the engine.
+
+`--sandbox-no-network` targets only sandboxed Linux shell child processes.
+It doesn't block `!` commands, model requests, MCP, LSP or the Git tool.
+
+**macOS** applies a fresh Seatbelt profile to each sandboxed worker.
+Unmanaged detached services can outlive a switch and retain their previous
+privileges. macOS rejects `--sandbox-no-network` for shell commands instead of
 silently leaving those commands' network access open. macOS enforcement
 goes through `sandbox_init(3)`, the same deprecated-but-still-present API
 `sandbox-exec(1)` itself is built on; if a future release removes it,
@@ -754,8 +923,9 @@ In the same setup Angela also tells the model which file is active in that
 VS Code window, which lines you have selected, and the last few files you
 looked at. The notice goes in front of your message, and only when it differs
 from the last one in the conversation. A selection is cut to 50 lines or
-2000 characters, and may come from a file outside the project. VS Code gives
-no list of open tabs, so the recent files are the ones you recently worked in.
+2000 characters. It can come from outside the project, even from a file the
+sandboxed worker cannot read. VS Code gives no list of open tabs, so the
+recent files are the ones you recently worked in.
 The TUI header shows the active file while the window is connected. Pass
 `--no-vscode-context` or set `options.vscode_context` to `false` to turn it
 off.

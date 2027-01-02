@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -58,7 +59,17 @@ func buildAngelaInfo(cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills
 	writeSkills(&b, allSkills, activeSkills, loaded, cfg)
 	writeHooks(&b, cfg)
 	writePermissions(&b, cfg)
-	writeSandbox(&b, sandbox.CurrentStatus(cfg.Overrides().NoDockerSandbox))
+	if worker := cfg.Execution(); worker != nil {
+		state := worker.State()
+		writeSandbox(&b, state.Status)
+		fmt.Fprintf(&b, "[execution]\nphase = %s\ngeneration = %d\n", state.Phase, state.Generation)
+		if !state.Policy.Enabled {
+			writeSandboxPaths(&b, "inactive_deny_defaults", state.Defaults.Deny)
+		}
+		b.WriteByte('\n')
+	} else {
+		writeSandbox(&b, sandbox.CurrentStatus(cfg.Overrides().NoDockerSandbox))
+	}
 	writeDisabledTools(&b, cfg)
 	writeOptions(&b, cfg)
 	writeAttribution(&b, cfg)
@@ -148,56 +159,40 @@ func writeProviders(b *strings.Builder, cfg *config.ConfigStore) {
 }
 
 func writeLSP(b *strings.Builder, lspManager *lsp.Manager, cfg *config.ConfigStore) {
-	// Write runtime LSP clients
-	if lspManager != nil && lspManager.Clients().Len() > 0 {
-		type entry struct {
-			name      string
-			state     lsp.ServerState
-			fileTypes []string
+	var running map[string]lsp.ServerSnapshot
+	if worker := cfg.Execution(); worker != nil {
+		if err := worker.Request(context.Background(), "lsp.status", nil, &running); err != nil {
+			b.WriteString("[lsp]\nstatus = unavailable\n\n")
+			return
 		}
-		var entries []entry
-		for name, client := range lspManager.Clients().Seq2() {
-			entries = append(entries, entry{
-				name:      name,
-				state:     client.GetServerState(),
-				fileTypes: client.FileTypes(),
-			})
-		}
-		if len(entries) > 0 {
-			slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.name, b.name) })
-			b.WriteString("[lsp]\n")
-			for _, e := range entries {
-				stateStr := lspStateString(e.state)
-				if len(e.fileTypes) > 0 {
-					sorted := slices.Clone(e.fileTypes)
-					slices.Sort(sorted)
-					fmt.Fprintf(b, "%s = %s (%s)\n", e.name, stateStr, strings.Join(sorted, ", "))
-				} else {
-					fmt.Fprintf(b, "%s = %s\n", e.name, stateStr)
-				}
+	} else if lspManager != nil {
+		running = lspManager.Snapshot()
+	}
+	if len(running) > 0 {
+		b.WriteString("[lsp]\n")
+		for _, name := range slices.Sorted(maps.Keys(running)) {
+			server := running[name]
+			fmt.Fprintf(b, "%s = %s", name, lspStateString(server.State))
+			if len(server.FileTypes) > 0 {
+				sorted := slices.Clone(server.FileTypes)
+				slices.Sort(sorted)
+				fmt.Fprintf(b, " (%s)", strings.Join(sorted, ", "))
 			}
 			b.WriteString("\n")
 		}
+		b.WriteString("\n")
 	}
 
 	// Write configured but not running LSP servers
 	c := cfg.Config()
 	if len(c.LSP) > 0 {
-		runtimeNames := make(map[string]bool)
-		if lspManager != nil {
-			for name := range lspManager.Clients().Seq2() {
-				runtimeNames[name] = true
-			}
-		}
-
 		type configuredEntry struct {
 			name   string
 			status string
 		}
 		var entries []configuredEntry
 		for name, lspCfg := range c.LSP {
-			// Skip if already in runtime
-			if runtimeNames[name] {
+			if _, ok := running[name]; ok {
 				continue
 			}
 			status := "not_started"
@@ -425,6 +420,10 @@ func writeSandbox(b *strings.Builder, st sandbox.Status) {
 		})
 		writeSandboxPaths(b, "read_only_files", readOnlyFiles)
 		writeSandboxPaths(b, "unix_sockets", st.UnixSockets)
+		writeSandboxPaths(b, "deny", st.Deny)
+		if st.Backend == sandbox.BackendLandlock && st.LandlockABI < 9 {
+			b.WriteString("socket_filter = unsupported on this Landlock ABI\n")
+		}
 	}
 	if st.BlocksChildNetwork {
 		b.WriteString("child_network = blocked\n")

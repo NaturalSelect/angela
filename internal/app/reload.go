@@ -55,6 +55,11 @@ func (app *App) Reload(ctx context.Context) (ReloadReport, error) {
 	app.reloadMu.Lock()
 	defer app.reloadMu.Unlock()
 
+	release, err := app.Admit()
+	if err != nil {
+		return ReloadReport{}, err
+	}
+	defer release()
 	if err := app.config.ReloadFromDisk(ctx); err != nil {
 		return ReloadReport{}, err
 	}
@@ -66,6 +71,11 @@ func (app *App) Reload(ctx context.Context) (ReloadReport, error) {
 func (app *App) ReconcileConfig() {
 	app.reloadMu.Lock()
 	defer app.reloadMu.Unlock()
+	release, err := app.Admit()
+	if err != nil {
+		return
+	}
+	defer release()
 	app.refreshServices(app.globalCtx)
 }
 
@@ -101,7 +111,10 @@ func (app *App) refreshServices(ctx context.Context) ReloadReport {
 
 	// NOTE: MCP sessions live as long as the context they are started with,
 	// so this must be the app context and not the caller's.
-	app.MCPClients.Reinitialize(app.globalCtx, app.config)
+	if err := app.MCPClients.Reinitialize(app.globalCtx, app.config); err != nil {
+		slog.Warn("Failed to reload MCP servers", "error", err)
+		report.Warnings = append(report.Warnings, fmt.Sprintf("MCP servers were not reloaded: %v", err))
+	}
 
 	return report
 }

@@ -34,6 +34,64 @@ func newConfigStack(primary, workspace string) ConfigStack {
 	return stack
 }
 
+// NOTE: Project discovery and substitutions must wait for confinement.
+func ReadSandboxStartup() (SandboxStartup, error) {
+	return ReadSandboxStartupAt("")
+}
+
+// NOTE: A fixed-policy launcher must resolve the same global files as
+// LoadWorkspace before it changes directories.
+func ReadSandboxStartupAt(workingDir string) (SandboxStartup, error) {
+	primary := globalConfigAt(workingDir)
+	stack := newConfigStack(primary, "")
+	startup := SandboxStartup{Enabled: DefaultSandboxEnabled, GlobalDirectory: filepath.Dir(primary)}
+	for _, path := range stack.paths() {
+		if !stack.trustedConfigLayer(path) {
+			continue
+		}
+		data, err := readConfigSource(path)
+		if err != nil {
+			return SandboxStartup{}, fmt.Errorf("sandbox startup %s: %w", path, err)
+		}
+		if len(data) == 0 {
+			continue
+		}
+		if err := startup.mergeLayer(data); err != nil {
+			return SandboxStartup{}, fmt.Errorf("decode sandbox settings in %s: %w", path, err)
+		}
+	}
+	return startup, nil
+}
+
+// NOTE: Protect both global names even before either file is created.
+func (s SandboxStartup) TrustedConfigFiles() []string {
+	primary := filepath.Join(s.GlobalDirectory, appName+".json")
+	paths := []string{primary, privateConfigPath(primary)}
+	if systemConfigPath != "" {
+		paths = append(paths, systemConfigPath)
+	}
+	return paths
+}
+
+// NOTE: A rejected startup must not evaluate project files or substitutions.
+func StartupWarnings() []string {
+	var loaded configLayers
+	stack := newConfigStack(GlobalConfig(), "")
+	for _, path := range stack.paths() {
+		if path == "" {
+			continue
+		}
+		if data, err := readConfigSource(path); err == nil && len(data) > 0 {
+			_, _ = loaded.prepareLayer(path, data)
+		}
+	}
+	store := ConfigStore{globalDataPath: GlobalConfig()}
+	if err := store.CheckOAuthProtection(); err != nil {
+		loaded.warnings = append(loaded.warnings, err.Error())
+	}
+	return loaded.warnings
+}
+
 func discoverConfigStack(cwd, primary string) ConfigStack {
 	stack := newConfigStack(primary, "")
 	// NOTE: Reversing also puts the private file last in each directory.

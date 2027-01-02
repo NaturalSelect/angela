@@ -1,7 +1,11 @@
 package agent
 
 import (
+	"bufio"
 	"context"
+	"io"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +14,47 @@ import (
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/stretchr/testify/require"
 )
+
+func TestAuthShellCancellationClosesInheritedPipe(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer reader.Close()
+
+	// NOTE: Start the pipe holder before signaling so cancellation cannot
+	// race its fork. Keep both shells alive with the child in their group.
+	wait, err := startAuthShell(ctx, t.TempDir(), `sh -c 'sleep 30 & echo ready; wait'; exit 1`, writer, os.Stderr)
+	writer.Close()
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { done <- wait() }()
+
+	output := bufio.NewReader(reader)
+	line, err := output.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "ready", strings.TrimSpace(line))
+	cancel()
+	deadline := time.After(10 * time.Second)
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-deadline:
+		t.Fatal("auth shell did not exit after cancellation")
+	}
+	closed := make(chan error, 1)
+	go func() {
+		_, err := output.ReadByte()
+		closed <- err
+	}()
+	select {
+	case err := <-closed:
+		require.ErrorIs(t, err, io.EOF)
+	case <-deadline:
+		t.Fatal("auth shell exited but a descendant still holds stdout open")
+	}
+}
 
 func TestExtractAWSSSOURL(t *testing.T) {
 	t.Parallel()

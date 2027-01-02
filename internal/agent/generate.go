@@ -16,6 +16,8 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/agent/prompt"
 	"github.com/NaturalSelect/angela/internal/config"
+	"github.com/NaturalSelect/angela/internal/filepathext"
+	"github.com/NaturalSelect/angela/internal/fsext"
 )
 
 // GeneratedAgent is the structured output schema for LLM-based agent
@@ -110,11 +112,28 @@ func (c *coordinator) writeGeneratedAgent(generated GeneratedAgent) (config.Agen
 		return config.Agent{}, "", fmt.Errorf("agent %q already exists", generated.Identifier)
 	}
 
-	agentDir := config.GeneratedAgentDir(c.cfg.WorkingDir())
+	if worker := c.cfg.Execution(); worker != nil {
+		var result generatedResult
+		err := worker.Request(context.Background(), "agent.generate", generated, &result)
+		return result.Agent, result.Path, err
+	}
+	return saveGeneratedAgent(c.cfg.WorkingDir(), generated)
+}
+
+type generatedResult struct {
+	Agent config.Agent
+	Path  string
+}
+
+func saveGeneratedAgent(dir string, generated GeneratedAgent) (config.Agent, string, error) {
+	if err := config.ValidateAgentID(generated.Identifier); err != nil {
+		return config.Agent{}, "", err
+	}
+	agentDir := config.GeneratedAgentDir(dir)
 	if err := os.MkdirAll(agentDir, 0o755); err != nil {
 		return config.Agent{}, "", fmt.Errorf("create agent directory: %w", err)
 	}
-	if err := requireInsideWorkspace(agentDir, c.cfg.WorkingDir()); err != nil {
+	if err := requireInsideWorkspace(agentDir, dir); err != nil {
 		return config.Agent{}, "", err
 	}
 
@@ -139,7 +158,7 @@ func (c *coordinator) writeGeneratedAgent(generated GeneratedAgent) (config.Agen
 	// A prompt that only fails when it is executed would leave a
 	// permanently broken agent on disk, so run it through the same
 	// loader a dispatch would.
-	if _, err := agentPrompt(parsed, prompt.WithWorkingDir(c.cfg.WorkingDir())); err != nil {
+	if _, err := agentPrompt(parsed, prompt.WithWorkingDir(dir)); err != nil {
 		return config.Agent{}, "", fmt.Errorf("generated system prompt is not a valid template: %w", err)
 	}
 
@@ -155,11 +174,11 @@ func (c *coordinator) writeGeneratedAgent(generated GeneratedAgent) (config.Agen
 // linked agent directory cannot be used to write generated prompts
 // somewhere the user never agreed to.
 func requireInsideWorkspace(dir, workingDir string) error {
-	realDir, err := filepath.EvalSymlinks(dir)
+	realDir, err := filepathext.ResolveExisting(dir)
 	if err != nil {
 		return fmt.Errorf("resolve agent directory: %w", err)
 	}
-	realRoot, err := filepath.EvalSymlinks(workingDir)
+	realRoot, err := filepathext.ResolveExisting(workingDir)
 	if err != nil {
 		return fmt.Errorf("resolve working directory: %w", err)
 	}
@@ -172,8 +191,7 @@ func requireInsideWorkspace(dir, workingDir string) error {
 
 // writeNewFileAtomic writes content to path via a temporary file in the
 // same directory, so a crash or a short write cannot leave a partially
-// written agent behind. os.Link supplies the "must not already exist"
-// guarantee that a plain rename would silently overwrite.
+// written agent behind. Publication must not replace an existing agent.
 func writeNewFileAtomic(path string, content []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".agent-*.md")
 	if err != nil {
@@ -188,7 +206,7 @@ func writeNewFileAtomic(path string, content []byte) error {
 	if err := os.Chmod(tmpName, 0o644); err != nil {
 		return fmt.Errorf("chmod agent file: %w", err)
 	}
-	if err := os.Link(tmpName, path); err != nil {
+	if err := fsext.PublishNewFile(tmpName, path); err != nil {
 		if os.IsExist(err) {
 			return fmt.Errorf("agent file already exists: %s", path)
 		}

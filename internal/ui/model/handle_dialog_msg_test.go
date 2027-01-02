@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
@@ -27,10 +28,12 @@ import (
 	"github.com/NaturalSelect/angela/internal/profiling"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
+	"github.com/NaturalSelect/angela/internal/ui/notification"
 	"github.com/NaturalSelect/angela/internal/ui/util"
 	"github.com/NaturalSelect/angela/internal/workspace"
 )
@@ -259,16 +262,26 @@ func TestHandleDialogMsg_ActionSelectNotificationStyle(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	cfg := &config.Config{Options: &config.Options{}}
-	ws.EXPECT().Config().Return(cfg).AnyTimes()
-	ws.EXPECT().SetConfigField(config.ScopeGlobal, "options.notifications", "desktop").Return(nil)
+	old := &config.Config{Options: &config.Options{Notifications: "osc"}}
+	current := old
+	ws.EXPECT().Config().DoAndReturn(func() *config.Config { return current }).AnyTimes()
 	m := newHandleDialogUI(t, ws)
 	m.dialog = dialog.NewOverlay(idOnlyDialog{id: dialog.NotificationsID})
+	m.updateNotificationBackend()
+	backend := m.notifyBackend
 
-	cmd := m.handleDialogMsg(dialog.ActionSelectNotificationStyle{Style: "desktop"})
+	cmd := m.handleDialogMsg(dialog.ActionSelectNotificationStyle{Style: "bell"})
 	require.NotNil(t, cmd)
-	require.Equal(t, "desktop", cfg.Options.Notifications)
 	require.False(t, m.dialog.ContainsDialog(dialog.NotificationsID))
+	ws.EXPECT().SetConfigField(config.ScopeGlobal, "options.notifications", "bell").Do(func(config.Scope, string, any) {
+		current = &config.Config{Options: &config.Options{Notifications: "bell"}}
+	}).Return(nil)
+	result := cmd()
+	require.Equal(t, "osc", old.Options.Notifications)
+	require.Same(t, backend, m.notifyBackend, "only Update may change the backend")
+	m.Update(result)
+	require.IsType(t, &notification.BellBackend{}, m.notifyBackend)
+	require.Contains(t, m.status.msg.Msg, "bell")
 }
 
 func TestHandleDialogMsg_ActionSelectNotificationStyle_ReportsSetError(t *testing.T) {
@@ -276,16 +289,19 @@ func TestHandleDialogMsg_ActionSelectNotificationStyle_ReportsSetError(t *testin
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	cfg := &config.Config{Options: &config.Options{}}
+	cfg := &config.Config{Options: &config.Options{Notifications: "osc"}}
 	ws.EXPECT().Config().Return(cfg).AnyTimes()
-	ws.EXPECT().SetConfigField(config.ScopeGlobal, "options.notifications", "desktop").
-		Return(errors.New("boom"))
+	ws.EXPECT().SetConfigField(config.ScopeGlobal, "options.notifications", "bell").Return(errors.New("boom"))
 	m := newHandleDialogUI(t, ws)
+	m.updateNotificationBackend()
+	backend := m.notifyBackend
 
-	cmd := m.handleDialogMsg(dialog.ActionSelectNotificationStyle{Style: "desktop"})
+	cmd := m.handleDialogMsg(dialog.ActionSelectNotificationStyle{Style: "bell"})
 	require.NotNil(t, cmd)
-	msg := cmd().(util.InfoMsg)
-	require.Equal(t, util.InfoTypeError, msg.Type)
+	m.Update(cmd())
+	require.Equal(t, util.InfoTypeError, m.status.msg.Type)
+	require.Equal(t, "osc", cfg.Options.Notifications)
+	require.Same(t, backend, m.notifyBackend)
 }
 
 func TestHandleDialogMsg_ActionNewSession_BusyIsRefusedAndDialogStays(t *testing.T) {
@@ -928,30 +944,65 @@ func TestHandleDialogMsg_ActionToggleMCPServer(t *testing.T) {
 	require.True(t, ok, "expected mcpStateChangedMsg, got %T", result)
 }
 
-// TestHandleDialogMsg_ActionEnterSandbox pins that confirming the
-// sandbox dialog closes it and applies the chosen configuration through
-// enterSandbox.
-func TestHandleDialogMsg_ActionEnterSandbox(t *testing.T) {
+func TestHandleDialogMsg_ChangeSandbox(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newMockBusyUI(t)
+	warmCaches(m, false)
+	cfg := sandbox.Config{ReadWrite: []string{"/tmp"}, Deny: []string{"/tmp/secret"}}
+	state := shim.State{Generation: 4, Phase: shim.Ready, Switchable: true, Defaults: cfg}
+	for _, op := range []string{"enter", "edit", "exit"} {
+		ws.EXPECT().CanEnterSandbox().Return(true)
+		ws.EXPECT().SandboxState().Return(state)
+		ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{})
+		m.Update(m.openSandboxDialog()())
+		want := sandbox.Policy{Enabled: true, Config: cfg}
+		steps := 1
+		switch op {
+		case "edit":
+			m.handleDialogMsg(charKeyMsg('x'))
+			want.Config.ReadWrite = []string{"/tmpx"}
+			steps = 2 // Skip Exit to select Apply changes.
+		case "exit":
+			want = sandbox.Policy{}
+		}
+		for range steps {
+			m.handleDialogMsg(tea.KeyPressMsg{Code: tea.KeyUp})
+		}
+		enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+		require.Nil(t, m.handleDialogMsg(enter))
+		buf := uv.NewScreenBuffer(100, 30)
+		m.dialog.Draw(&buf, buf.Bounds())
+		m.handleDialogMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
+		cmd := m.handleDialogMsg(enter)
+		require.NotNil(t, cmd)
+		require.Equal(t, sandboxChangingInfo, m.status.msg)
+		require.NotNil(t, m.status.msgAnim)
+		require.Nil(t, m.handleDialogMsg(enter), "no duplicate switch")
+		require.True(t, m.dialog.ContainsDialog(dialog.SandboxID), "stay private during the switch")
+
+		generation := state.Generation
+		state.Generation++
+		state.Policy = want
+		state.Status.Active = want.Enabled
+		ws.EXPECT().ChangeSandbox(gomock.Any(), generation, want).Return(state, nil)
+		_, refresh := m.Update(workMsg(t, cmd))
+		ws.EXPECT().ListCustomCommands(gomock.Any()).Return([]commands.CustomCommand{{ID: op}}, nil)
+		ws.EXPECT().ListSkills(gomock.Any()).Return(nil, nil)
+		for _, msg := range runCmds(m, refresh) {
+			m.Update(msg)
+		}
+		require.Equal(t, []commands.CustomCommand{{ID: op}}, m.customCommands)
+		require.False(t, m.dialog.HasDialogs())
+		require.Nil(t, m.status.msgAnim)
+		require.Equal(t, want.Enabled, m.sandboxActive)
+		require.Equal(t, permission.ModeManual, m.permissionModeCached())
+	}
+}
+
+func TestHandleDialogMsg_RejectsSandboxActionFromAnotherDialog(t *testing.T) {
 	t.Parallel()
-
-	ctrl := gomock.NewController(t)
-	ws := NewMockWorkspace(ctrl)
-	var gotCfg sandbox.Config
-	ws.EXPECT().EnterSandbox(gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, cfg sandbox.Config) error {
-			gotCfg = cfg
-			return nil
-		})
-	ws.EXPECT().PermissionSetMode(permission.ModeYolo)
-	m := newHandleDialogUI(t, ws)
-	m.dialog = dialog.NewOverlay(idOnlyDialog{id: dialog.SandboxID})
-
-	wantCfg := sandbox.Config{ReadWrite: []string{"/tmp"}}
-	cmd := m.handleDialogMsg(dialog.ActionEnterSandbox{Config: wantCfg})
-	require.False(t, m.dialog.ContainsDialog(dialog.SandboxID), "applying the sandbox config must close its dialog")
-	require.NotNil(t, cmd)
-	require.Equal(t, sandboxEnteredMsg{}, workMsg(t, cmd))
-	require.Equal(t, wantCfg, gotCfg)
+	m := newHandleDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
+	require.Nil(t, m.handleDialogMsg(dialog.ActionChangeSandbox{ExpectedGeneration: 4}))
 }
 
 func TestHandleDialogMsg_ActionAbortBranch(t *testing.T) {

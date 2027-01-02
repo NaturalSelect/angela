@@ -1,69 +1,116 @@
 package wire
 
 import (
+	"encoding/binary"
 	"errors"
+	"io"
+	"net"
 
 	"github.com/flynn/noise"
 )
 
 const (
-	MaxEventBytes = 4 << 20
-	MaxInputBytes = 8 << 20
-	chunkSize     = noise.MaxMsgLen - 16
+	MaxEventBytes    = 4 << 20
+	MaxInputBytes    = 8 << 20
+	frameHeaderBytes = 2
+	maxFrameBytes    = frameHeaderBytes + noise.MaxMsgLen
+	noiseTagBytes    = 16
 )
 
-func Suite() noise.CipherSuite {
-	return noise.NewCipherSuite(noise.DH25519, noise.CipherAESGCM, noise.HashSHA256)
+// NOTE: The TLS stream runs inside authenticated Noise records. WebSocket
+// message boundaries need not coincide with either protocol's records.
+type noiseStream struct {
+	net.Conn
+	send, receive *noise.CipherState
+	readBuf       [noise.MaxMsgLen]byte
+	writeBuf      [maxFrameBytes]byte
+	pending       []byte
 }
 
-func NewHandshake(key [32]byte, initiator bool) (*noise.HandshakeState, error) {
-	suite := Suite()
-	static, err := suite.GenerateKeypair(nil)
-	if err != nil {
+func (s *noiseStream) Read(p []byte) (int, error) {
+	if len(s.pending) == 0 {
+		record, err := readRecord(s.Conn, s.readBuf[:])
+		if err != nil {
+			return 0, err
+		}
+		if len(record) <= noiseTagBytes {
+			return 0, errors.New("empty Noise record")
+		}
+		s.pending, err = s.receive.Decrypt(record[:0], nil, record)
+		if err != nil {
+			return 0, err
+		}
+	}
+	n := copy(p, s.pending)
+	s.pending = s.pending[n:]
+	return n, nil
+}
+
+func (s *noiseStream) Write(p []byte) (int, error) {
+	written := 0
+	for len(p) > 0 {
+		n := min(len(p), noise.MaxMsgLen-noiseTagBytes)
+		frame, err := s.send.Encrypt(s.writeBuf[:frameHeaderBytes], nil, p[:n])
+		if err != nil {
+			return written, err
+		}
+		if err := writeFrame(s.Conn, frame); err != nil {
+			return written, err
+		}
+		written += n
+		p = p[n:]
+	}
+	return written, nil
+}
+
+func readRecord(r io.Reader, buf []byte) ([]byte, error) {
+	var header [frameHeaderBytes]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
 		return nil, err
 	}
-	return noise.NewHandshakeState(noise.Config{
-		CipherSuite: suite, Pattern: noise.HandshakeXX, Initiator: initiator,
-		Prologue:     []byte("angela-remote/v1 client-initiator tui-responder"),
-		PresharedKey: key[:], PresharedKeyPlacement: 0, StaticKeypair: static,
-	})
+	n := int(binary.BigEndian.Uint16(header[:]))
+	if n == 0 || n > len(buf) {
+		return nil, errors.New("invalid Noise record length")
+	}
+	if _, err := io.ReadFull(r, buf[:n]); err != nil {
+		return nil, err
+	}
+	return buf[:n], nil
 }
 
-func WireSize(n int) int {
-	return n + 16*((n+chunkSize-1)/chunkSize)
+// NOTE: Encrypt after the reserved header to avoid copying each record.
+func writeFrame(w io.Writer, frame []byte) error {
+	if len(frame) > maxFrameBytes {
+		return errors.New("oversized Noise record")
+	}
+	binary.BigEndian.PutUint16(frame, uint16(len(frame)-frameHeaderBytes))
+	_, err := w.Write(frame)
+	return err
 }
 
-func Decrypt(in *noise.CipherState, records []byte) ([]byte, error) {
-	if len(records) == 0 {
-		return nil, errors.New("expected a binary record")
+func ReadMessage(r io.Reader, limit int) ([]byte, error) {
+	var header [4]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return nil, err
 	}
-	plain := make([]byte, 0, len(records))
-	for len(records) > 0 {
-		n := min(len(records), noise.MaxMsgLen)
-		if n <= 16 {
-			return nil, errors.New("empty remote record")
-		}
-		var err error
-		plain, err = in.Decrypt(plain, nil, records[:n])
-		if err != nil {
-			return nil, err
-		}
-		records = records[n:]
+	n := binary.BigEndian.Uint32(header[:])
+	if n == 0 || n > uint32(limit) {
+		return nil, errors.New("invalid remote message length")
 	}
-	return plain, nil
+	data := make([]byte, n)
+	if _, err := io.ReadFull(r, data); err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
-func Encrypt(out *noise.CipherState, data []byte) ([]byte, error) {
-	// NOTE: A WebSocket message holds full Noise records and one final record.
-	records := make([]byte, 0, WireSize(len(data)))
-	for len(data) > 0 {
-		n := min(chunkSize, len(data))
-		var err error
-		records, err = out.Encrypt(records, nil, data[:n])
-		if err != nil {
-			return nil, err
-		}
-		data = data[n:]
+func WriteMessage(w io.Writer, data []byte, limit int) error {
+	if len(data) == 0 || len(data) > limit {
+		return errors.New("invalid remote message length")
 	}
-	return records, nil
+	frame := make([]byte, 4+len(data))
+	binary.BigEndian.PutUint32(frame, uint32(len(data)))
+	copy(frame[4:], data)
+	_, err := w.Write(frame)
+	return err
 }

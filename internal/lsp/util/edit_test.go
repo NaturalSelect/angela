@@ -431,7 +431,7 @@ func TestApplyTextEdits(t *testing.T) {
 		require.NoError(t, os.WriteFile(file, []byte("hello world\n"), 0o644))
 		uri := protocol.URIFromPath(file)
 
-		err := applyTextEdits(t.Context(), nil, uri, []protocol.TextEdit{
+		err := workspaceEditor{}.applyTextEdits(t.Context(), uri, []protocol.TextEdit{
 			{
 				Range:   protocol.Range{Start: protocol.Position{Line: 0, Character: 6}, End: protocol.Position{Line: 0, Character: 11}},
 				NewText: "there",
@@ -451,7 +451,7 @@ func TestApplyTextEdits(t *testing.T) {
 		require.NoError(t, os.WriteFile(file, []byte("line one\nline two\nline three\n"), 0o644))
 		uri := protocol.URIFromPath(file)
 
-		err := applyTextEdits(t.Context(), nil, uri, []protocol.TextEdit{
+		err := workspaceEditor{}.applyTextEdits(t.Context(), uri, []protocol.TextEdit{
 			{
 				Range:   protocol.Range{Start: protocol.Position{Line: 0, Character: 5}, End: protocol.Position{Line: 0, Character: 8}},
 				NewText: "1",
@@ -475,7 +475,7 @@ func TestApplyTextEdits(t *testing.T) {
 		require.NoError(t, os.WriteFile(file, []byte("hello world\n"), 0o644))
 		uri := protocol.URIFromPath(file)
 
-		err := applyTextEdits(t.Context(), nil, uri, []protocol.TextEdit{
+		err := workspaceEditor{}.applyTextEdits(t.Context(), uri, []protocol.TextEdit{
 			{Range: protocol.Range{Start: protocol.Position{Line: 0, Character: 0}, End: protocol.Position{Line: 0, Character: 8}}, NewText: "a"},
 			{Range: protocol.Range{Start: protocol.Position{Line: 0, Character: 5}, End: protocol.Position{Line: 0, Character: 11}}, NewText: "b"},
 		}, powernap.UTF16)
@@ -490,7 +490,7 @@ func TestApplyTextEdits(t *testing.T) {
 		require.NoError(t, os.WriteFile(file, []byte("hello\r\nworld\r\n"), 0o644))
 		uri := protocol.URIFromPath(file)
 
-		err := applyTextEdits(t.Context(), nil, uri, []protocol.TextEdit{
+		err := workspaceEditor{}.applyTextEdits(t.Context(), uri, []protocol.TextEdit{
 			{Range: protocol.Range{Start: protocol.Position{Line: 1, Character: 0}, End: protocol.Position{Line: 1, Character: 5}}, NewText: "there"},
 		}, powernap.UTF16)
 		require.NoError(t, err)
@@ -507,7 +507,7 @@ func TestApplyTextEdits(t *testing.T) {
 		require.NoError(t, os.WriteFile(file, []byte("hello world"), 0o644))
 		uri := protocol.URIFromPath(file)
 
-		err := applyTextEdits(t.Context(), nil, uri, []protocol.TextEdit{
+		err := workspaceEditor{}.applyTextEdits(t.Context(), uri, []protocol.TextEdit{
 			{Range: protocol.Range{Start: protocol.Position{Line: 0, Character: 6}, End: protocol.Position{Line: 0, Character: 11}}, NewText: "there"},
 		}, powernap.UTF16)
 		require.NoError(t, err)
@@ -524,7 +524,7 @@ func TestApplyTextEdits(t *testing.T) {
 		require.NoError(t, os.WriteFile(file, []byte("hello world\n"), 0o644))
 		uri := protocol.URIFromPath(file)
 
-		err := applyTextEdits(t.Context(), nil, uri, []protocol.TextEdit{
+		err := workspaceEditor{}.applyTextEdits(t.Context(), uri, []protocol.TextEdit{
 			{Range: protocol.Range{Start: protocol.Position{Line: 0, Character: 5}, End: protocol.Position{Line: 0, Character: 11}}, NewText: ""},
 		}, powernap.UTF16)
 		require.NoError(t, err)
@@ -546,7 +546,7 @@ func TestApplyTextEdits(t *testing.T) {
 		require.NoError(t, os.WriteFile(file, []byte("hello world\n"), 0o444))
 		uri := protocol.URIFromPath(file)
 
-		err := applyTextEdits(t.Context(), nil, uri, []protocol.TextEdit{
+		err := workspaceEditor{}.applyTextEdits(t.Context(), uri, []protocol.TextEdit{
 			{Range: protocol.Range{Start: protocol.Position{Line: 0, Character: 0}, End: protocol.Position{Line: 0, Character: 5}}, NewText: "bye"},
 		}, powernap.UTF16)
 		require.ErrorIs(t, err, os.ErrPermission)
@@ -562,7 +562,7 @@ func TestApplyTextEdits(t *testing.T) {
 		t.Parallel()
 		uri := protocol.URIFromPath(t.TempDir())
 
-		err := applyTextEdits(t.Context(), nil, uri, []protocol.TextEdit{
+		err := workspaceEditor{}.applyTextEdits(t.Context(), uri, []protocol.TextEdit{
 			{Range: protocol.Range{Start: protocol.Position{Line: 0, Character: 0}, End: protocol.Position{Line: 0, Character: 0}}, NewText: "x"},
 		}, powernap.UTF16)
 		require.Error(t, err)
@@ -572,7 +572,7 @@ func TestApplyTextEdits(t *testing.T) {
 	t.Run("missing file returns an error", func(t *testing.T) {
 		t.Parallel()
 		uri := protocol.URIFromPath(filepath.Join(t.TempDir(), "missing.txt"))
-		err := applyTextEdits(t.Context(), nil, uri, []protocol.TextEdit{
+		err := workspaceEditor{}.applyTextEdits(t.Context(), uri, []protocol.TextEdit{
 			{Range: protocol.Range{Start: protocol.Position{Line: 0, Character: 0}, End: protocol.Position{Line: 0, Character: 0}}, NewText: "x"},
 		}, powernap.UTF16)
 		require.Error(t, err)
@@ -580,7 +580,7 @@ func TestApplyTextEdits(t *testing.T) {
 
 	t.Run("invalid uri returns an error", func(t *testing.T) {
 		t.Parallel()
-		err := applyTextEdits(t.Context(), nil, protocol.DocumentURI("file://%zz"), []protocol.TextEdit{}, powernap.UTF16)
+		err := workspaceEditor{}.applyTextEdits(t.Context(), protocol.DocumentURI("file://%zz"), []protocol.TextEdit{}, powernap.UTF16)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "invalid URI")
 	})
@@ -599,7 +599,7 @@ func TestApplyDocumentChange_CreateFile(t *testing.T) {
 				URI:  protocol.URIFromPath(file),
 			},
 		}
-		require.NoError(t, applyDocumentChange(t.Context(), nil, change, powernap.UTF16))
+		require.NoError(t, workspaceEditor{}.applyDocumentChange(t.Context(), change, powernap.UTF16))
 		_, err := os.Stat(file)
 		require.NoError(t, err)
 	})
@@ -617,7 +617,7 @@ func TestApplyDocumentChange_CreateFile(t *testing.T) {
 				Options: &protocol.CreateFileOptions{IgnoreIfExists: true},
 			},
 		}
-		require.NoError(t, applyDocumentChange(t.Context(), nil, change, powernap.UTF16))
+		require.NoError(t, workspaceEditor{}.applyDocumentChange(t.Context(), change, powernap.UTF16))
 
 		content, err := os.ReadFile(file)
 		require.NoError(t, err)
@@ -637,7 +637,7 @@ func TestApplyDocumentChange_CreateFile(t *testing.T) {
 				Options: &protocol.CreateFileOptions{Overwrite: true},
 			},
 		}
-		require.NoError(t, applyDocumentChange(t.Context(), nil, change, powernap.UTF16))
+		require.NoError(t, workspaceEditor{}.applyDocumentChange(t.Context(), change, powernap.UTF16))
 
 		content, err := os.ReadFile(file)
 		require.NoError(t, err)
@@ -657,7 +657,7 @@ func TestApplyDocumentChange_DeleteFile(t *testing.T) {
 		change := protocol.DocumentChange{
 			DeleteFile: &protocol.DeleteFile{Kind: "delete", URI: protocol.URIFromPath(file)},
 		}
-		require.NoError(t, applyDocumentChange(t.Context(), nil, change, powernap.UTF16))
+		require.NoError(t, workspaceEditor{}.applyDocumentChange(t.Context(), change, powernap.UTF16))
 
 		_, err := os.Stat(file)
 		require.True(t, os.IsNotExist(err))
@@ -677,7 +677,7 @@ func TestApplyDocumentChange_DeleteFile(t *testing.T) {
 				Options: &protocol.DeleteFileOptions{Recursive: true},
 			},
 		}
-		require.NoError(t, applyDocumentChange(t.Context(), nil, change, powernap.UTF16))
+		require.NoError(t, workspaceEditor{}.applyDocumentChange(t.Context(), change, powernap.UTF16))
 
 		_, err := os.Stat(sub)
 		require.True(t, os.IsNotExist(err))
@@ -693,7 +693,7 @@ func TestApplyDocumentChange_DeleteFile(t *testing.T) {
 		change := protocol.DocumentChange{
 			DeleteFile: &protocol.DeleteFile{Kind: "delete", URI: protocol.URIFromPath(sub)},
 		}
-		err := applyDocumentChange(t.Context(), nil, change, powernap.UTF16)
+		err := workspaceEditor{}.applyDocumentChange(t.Context(), change, powernap.UTF16)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "failed to delete file")
 	})
@@ -716,7 +716,7 @@ func TestApplyDocumentChange_RenameFile(t *testing.T) {
 				NewURI: protocol.URIFromPath(newPath),
 			},
 		}
-		require.NoError(t, applyDocumentChange(t.Context(), nil, change, powernap.UTF16))
+		require.NoError(t, workspaceEditor{}.applyDocumentChange(t.Context(), change, powernap.UTF16))
 
 		_, err := os.Stat(oldPath)
 		require.True(t, os.IsNotExist(err))
@@ -741,7 +741,7 @@ func TestApplyDocumentChange_RenameFile(t *testing.T) {
 				Options: &protocol.RenameFileOptions{Overwrite: false},
 			},
 		}
-		err := applyDocumentChange(t.Context(), nil, change, powernap.UTF16)
+		err := workspaceEditor{}.applyDocumentChange(t.Context(), change, powernap.UTF16)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "already exists")
 
@@ -768,7 +768,7 @@ func TestApplyDocumentChange_RenameFile(t *testing.T) {
 				NewURI: protocol.URIFromPath(newPath),
 			},
 		}
-		require.NoError(t, applyDocumentChange(t.Context(), nil, change, powernap.UTF16))
+		require.NoError(t, workspaceEditor{}.applyDocumentChange(t.Context(), change, powernap.UTF16))
 
 		content, err := os.ReadFile(newPath)
 		require.NoError(t, err)
@@ -791,7 +791,7 @@ func TestApplyDocumentChange_RenameFile(t *testing.T) {
 				Options: &protocol.RenameFileOptions{Overwrite: true},
 			},
 		}
-		require.NoError(t, applyDocumentChange(t.Context(), nil, change, powernap.UTF16))
+		require.NoError(t, workspaceEditor{}.applyDocumentChange(t.Context(), change, powernap.UTF16))
 
 		content, err := os.ReadFile(newPath)
 		require.NoError(t, err)
@@ -821,7 +821,7 @@ func TestApplyDocumentChange_TextDocumentEdit(t *testing.T) {
 				},
 			},
 		}
-		require.NoError(t, applyDocumentChange(t.Context(), nil, change, powernap.UTF16))
+		require.NoError(t, workspaceEditor{}.applyDocumentChange(t.Context(), change, powernap.UTF16))
 
 		content, err := os.ReadFile(file)
 		require.NoError(t, err)
@@ -840,7 +840,7 @@ func TestApplyDocumentChange_TextDocumentEdit(t *testing.T) {
 				},
 			},
 		}
-		err := applyDocumentChange(t.Context(), nil, change, powernap.UTF16)
+		err := workspaceEditor{}.applyDocumentChange(t.Context(), change, powernap.UTF16)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "invalid edit type")
 	})
@@ -852,9 +852,145 @@ func TestApplyDocumentChange_InvalidURI(t *testing.T) {
 	change := protocol.DocumentChange{
 		CreateFile: &protocol.CreateFile{Kind: "create", URI: protocol.DocumentURI("file://%zz")},
 	}
-	err := applyDocumentChange(t.Context(), nil, change, powernap.UTF16)
+	err := workspaceEditor{}.applyDocumentChange(t.Context(), change, powernap.UTF16)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "invalid URI")
+}
+
+func TestPreviewWorkspaceEditUsesOrderedFileOperations(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first"), filepath.Join(dir, "second")
+	original := "a\r\n"
+	require.NoError(t, os.WriteFile(first, []byte(original), 0o600))
+	before := map[string]string{first: original}
+	a, b := protocol.URIFromPath(first), protocol.URIFromPath(second)
+	edit := protocol.WorkspaceEdit{
+		Changes: map[protocol.DocumentURI][]protocol.TextEdit{a: {{NewText: "changed "}}},
+		DocumentChanges: []protocol.DocumentChange{
+			{RenameFile: &protocol.RenameFile{OldURI: a, NewURI: b}},
+			{CreateFile: &protocol.CreateFile{URI: b, Options: &protocol.CreateFileOptions{IgnoreIfExists: true}}},
+			{CreateFile: &protocol.CreateFile{URI: a}},
+			{DeleteFile: &protocol.DeleteFile{URI: a}},
+		},
+	}
+	after, err := PreviewWorkspaceEdit(t.Context(), before, edit, powernap.UTF16)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{second: "changed a\r\n"}, after)
+	require.Equal(t, map[string]string{first: original}, before)
+	require.NoFileExists(t, second)
+	got, err := os.ReadFile(first)
+	require.NoError(t, err)
+	require.Equal(t, original, string(got))
+	require.NoError(t, ApplyWorkspaceEdit(t.Context(), nil, edit, powernap.UTF16))
+	require.NoFileExists(t, first)
+	got, err = os.ReadFile(second)
+	require.NoError(t, err)
+	require.Equal(t, after[second], string(got))
+}
+
+func TestApplyWorkspaceEditCheckedTracksOrderedWrites(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first"), filepath.Join(dir, "second")
+	a, b := protocol.URIFromPath(first), protocol.URIFromPath(second)
+	require.NoError(t, os.WriteFile(first, []byte("old\r\n"), 0o600))
+	before := map[string]string{first: "old\r\n"}
+	prepend := func(uri protocol.DocumentURI, text string) protocol.DocumentChange {
+		return protocol.DocumentChange{TextDocumentEdit: &protocol.TextDocumentEdit{
+			TextDocument: protocol.OptionalVersionedTextDocumentIdentifier{
+				TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: uri},
+			},
+			Edits: []protocol.Or_TextDocumentEdit_edits_Elem{{Value: protocol.TextEdit{NewText: text}}},
+		}}
+	}
+	edit := protocol.WorkspaceEdit{
+		Changes: map[protocol.DocumentURI][]protocol.TextEdit{a: {{NewText: "one "}}},
+		DocumentChanges: []protocol.DocumentChange{
+			prepend(a, "two "),
+			{RenameFile: &protocol.RenameFile{OldURI: a, NewURI: b}},
+			{CreateFile: &protocol.CreateFile{URI: b, Options: &protocol.CreateFileOptions{IgnoreIfExists: true}}},
+			prepend(b, "three "),
+			{CreateFile: &protocol.CreateFile{URI: a}},
+			prepend(a, "temporary"),
+			{DeleteFile: &protocol.DeleteFile{URI: a}},
+		},
+	}
+	preview, err := PreviewWorkspaceEdit(t.Context(), before, edit, powernap.UTF16)
+	require.NoError(t, err)
+	applied, err := ApplyWorkspaceEditChecked(t.Context(), nil, before, edit, powernap.UTF16)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{first: "old\r\n"}, before)
+	require.Equal(t, map[string]AppliedFile{
+		first:  {},
+		second: {Exists: true, Content: "three two one old\r\n"},
+	}, applied)
+	require.NoFileExists(t, first)
+	content, err := os.ReadFile(second)
+	require.NoError(t, err)
+	require.Equal(t, applied[second].Content, string(content))
+	require.Equal(t, map[string]string{second: string(content)}, preview)
+}
+
+func TestApplyWorkspaceEditCheckedRejectsStaleSnapshots(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		before   string
+		snapshot bool
+		onDisk   string
+	}{
+		{"changed", "old", true, "old and user edit"},
+		{"appeared empty", "", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "file")
+			require.NoError(t, os.WriteFile(path, []byte(tc.onDisk), 0o600))
+			before := make(map[string]string)
+			if tc.snapshot {
+				before[path] = tc.before
+			}
+			uri := protocol.URIFromPath(path)
+			edit := protocol.WorkspaceEdit{Changes: map[protocol.DocumentURI][]protocol.TextEdit{uri: {{NewText: "prefix "}}}}
+			applied, err := ApplyWorkspaceEditChecked(t.Context(), nil, before, edit, powernap.UTF16)
+			require.ErrorContains(t, err, "file changed")
+			require.Empty(t, applied)
+			content, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, tc.onDisk, string(content))
+
+			// NOTE: Ordinary server edits still use the current contents.
+			require.NoError(t, ApplyWorkspaceEdit(t.Context(), nil, edit, powernap.UTF16))
+			content, err = os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, "prefix "+tc.onDisk, string(content))
+		})
+	}
+}
+
+func TestApplyWorkspaceEditCheckedProtectsResourceTargets(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	source, target := filepath.Join(dir, "source"), filepath.Join(dir, "target")
+	require.NoError(t, os.WriteFile(source, []byte("source"), 0o600))
+	require.NoError(t, os.WriteFile(target, []byte("user edit"), 0o600))
+	before := map[string]string{source: "source", target: "old"}
+	uri := protocol.URIFromPath(target)
+	for _, change := range []protocol.DocumentChange{
+		{CreateFile: &protocol.CreateFile{URI: uri, Options: &protocol.CreateFileOptions{Overwrite: true}}},
+		{DeleteFile: &protocol.DeleteFile{URI: uri}},
+		{RenameFile: &protocol.RenameFile{OldURI: protocol.URIFromPath(source), NewURI: uri}},
+	} {
+		edit := protocol.WorkspaceEdit{DocumentChanges: []protocol.DocumentChange{change}}
+		applied, err := ApplyWorkspaceEditChecked(t.Context(), nil, before, edit, powernap.UTF16)
+		require.ErrorContains(t, err, "file changed")
+		require.Empty(t, applied)
+		require.FileExists(t, source)
+		content, err := os.ReadFile(target)
+		require.NoError(t, err)
+		require.Equal(t, "user edit", string(content))
+	}
 }
 
 func TestApplyWorkspaceEdit(t *testing.T) {

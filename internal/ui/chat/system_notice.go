@@ -23,6 +23,7 @@ type SystemNoticeItem struct {
 
 	id              string
 	text            message.BilingualText
+	remoteSummary   string
 	showTranslation bool
 	sty             *styles.Styles
 }
@@ -31,7 +32,13 @@ var _ MessageItem = (*SystemNoticeItem)(nil)
 
 // NewSystemNoticeItem creates a notice item from a System-role message.
 func NewSystemNoticeItem(sty *styles.Styles, msg *message.Message) MessageItem {
+	return NewSummarizedNotice(sty, msg, "")
+}
+
+// NOTE: Some local reports contain private diagnostics, even after reconnect.
+func NewSummarizedNotice(sty *styles.Styles, msg *message.Message, remoteSummary string) MessageItem {
 	return &SystemNoticeItem{
+		remoteSummary:     remoteSummary,
 		Versioned:         list.NewVersioned(),
 		cachedMessageItem: &cachedMessageItem{},
 		id:                fmt.Sprintf("%s:system-notice", msg.ID),

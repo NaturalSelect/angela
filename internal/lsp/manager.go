@@ -35,6 +35,19 @@ type Manager struct {
 	lookPath    func(string) (string, error)
 }
 
+type ServerSnapshot struct {
+	State     ServerState `json:"state"`
+	FileTypes []string    `json:"file_types"`
+}
+
+func (m *Manager) Snapshot() map[string]ServerSnapshot {
+	out := make(map[string]ServerSnapshot)
+	for name, client := range m.clients.Seq2() {
+		out[name] = ServerSnapshot{State: client.GetServerState(), FileTypes: client.FileTypes()}
+	}
+	return out
+}
+
 // NewManager creates a new LSP manager service.
 func NewManager(cfg *config.ConfigStore, fileLocks *fsext.FileLocks) *Manager {
 	manager := powernapconfig.NewManager()
@@ -97,6 +110,19 @@ func (s *Manager) TrackConfigured(ctx context.Context) {
 		wg.Go(func() {
 			s.callback(name, nil)
 		})
+	}
+	wg.Wait()
+}
+
+// NOTE: Recheck eligibility without starting unrelated servers.
+func (s *Manager) Resume(paths map[string]string) {
+	var wg sync.WaitGroup
+	for name, path := range paths {
+		server, ok := s.manager.GetServer(name)
+		if !ok || !fsext.HasPrefix(path, s.cfg.WorkingDir()) {
+			continue
+		}
+		wg.Go(func() { s.startServer(name, path, server) })
 	}
 	wg.Wait()
 }
@@ -174,7 +200,7 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 	}
 
 	if isUserConfigured {
-		if !handles(server, filepath, s.cfg.WorkingDir()) {
+		if !handles(name, server, filepath, s.cfg.WorkingDir()) {
 			return
 		}
 	} else if !s.canAutoStart(name, filepath, s.cfg.WorkingDir(), server) {
@@ -212,6 +238,7 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 			return
 		}
 	}
+	client.startPath = filepath
 	s.clients.Set(name, client)
 	defer func() {
 		s.callback(name, client)
@@ -262,7 +289,7 @@ func (s *Manager) canAutoStart(
 	// Filtering by file type is cheap and usually rejects a server before the
 	// root marker check. Do both before searching PATH, which can require a stat
 	// for every directory in PATH for every bundled server.
-	if !handles(server, filePath, workDir) {
+	if !handles(name, server, filePath, workDir) {
 		return false
 	}
 
@@ -369,8 +396,8 @@ func hasRootMarkers(dir string, markers []string) bool {
 	return false
 }
 
-func handles(server *powernapconfig.ServerConfig, filePath, workDir string) bool {
-	return handlesFiletype(server.Command, server.FileTypes, filePath) &&
+func handles(name string, server *powernapconfig.ServerConfig, filePath, workDir string) bool {
+	return handlesFiletype(name, server.FileTypes, filePath) &&
 		hasRootMarkers(workDir, server.RootMarkers)
 }
 
@@ -396,6 +423,12 @@ func (s *Manager) KillAll(context.Context) {
 
 // StopAll stops all running LSP clients and clears the client map.
 func (s *Manager) StopAll(ctx context.Context) {
+	_ = s.StopChecked(ctx)
+}
+
+func (s *Manager) StopChecked(ctx context.Context) error {
+	var mu sync.Mutex
+	var failures error
 	var wg sync.WaitGroup
 	for name, client := range s.clients.Seq2() {
 		wg.Go(func() {
@@ -406,6 +439,9 @@ func (s *Manager) StopAll(ctx context.Context) {
 				!errors.Is(err, jsonrpc2.ErrClosed) &&
 				err.Error() != "signal: killed" {
 				slog.Warn("Failed to stop LSP client", "name", name, "error", err)
+				mu.Lock()
+				failures = errors.Join(failures, err)
+				mu.Unlock()
 			}
 			client.cancelCtx()
 			client.SetServerState(StateStopped)
@@ -414,4 +450,5 @@ func (s *Manager) StopAll(ctx context.Context) {
 		})
 	}
 	wg.Wait()
+	return errors.Join(failures, ctx.Err())
 }

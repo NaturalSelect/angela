@@ -9,6 +9,12 @@ export type Screen = {
   sandbox: boolean
   busy: boolean
   supports_images: boolean
+  agent_name?: string
+  model_name?: string
+  model_provider?: string
+  model_variant?: string
+  model_locked?: boolean
+  model_notice?: string
 }
 
 type Editor = {
@@ -45,11 +51,41 @@ export function editingSession(panel: Panel) {
   )
 }
 
+export function isSettingsPicker(panel: Panel) {
+  return panel.id === 'notifications' || panel.id === 'data-masking'
+}
+
+const modelPanels = new Map([
+  ['models', 'catalog'],
+  ['variants', 'variant'],
+  ['stack-variants', 'stack'],
+  ['agent-model-agents', 'agent'],
+  ['agent-model-models', 'catalog'],
+  ['agent-model-variants', 'variant'],
+  ['agent-model-stack-variants', 'stack'],
+])
+
+export function modelPicker({ panel, screen }: View) {
+  const kind = modelPanels.get(panel.id)
+  if (!kind) return
+  const enabled = !!panel.request_id && (!screen.model_locked || panel.id.startsWith('agent-model-'))
+  const row = panel.options?.[panel.selected]
+  const canUseRow = enabled && !!row?.id && !row.disabled && !row.unavailable_reason
+  // NOTE: Enter applies the whole stack, even if the filter hides every row.
+  const canConfirm = canUseRow || (enabled && kind === 'stack' && !panel.options?.length)
+  return { kind, canUseRow, canConfirm }
+}
+
+export function modelDetails(screen: Screen) {
+  return [screen.model_name, screen.model_provider, screen.model_variant].filter(Boolean).join(' · ')
+}
+
 export type Panel = {
   id: string
   title?: string
   text?: string
   request_id?: string
+  loading?: boolean
   input?: string
   cursor: number
   selected: number
@@ -59,6 +95,7 @@ export type Panel = {
     description?: string
     selected?: boolean
     disabled?: boolean
+    unavailable_reason?: string
     control?: 'path' | 'access' | 'remove' | 'add' | 'network' | 'socket' | 'continue'
     field_index?: number
   }[]
@@ -75,7 +112,38 @@ type History = {
   next?: string
   status: 'loading' | 'ready' | 'error'
 }
-export type View = {
+export type Turn = {
+  usage?: string
+  cost?: string
+  elapsed?: string
+  queued?: number
+  todos_done?: number
+  todos_total?: number
+  escape?: 'stop' | 'confirm' | 'restore'
+}
+export type Details = {
+  open: boolean
+  project?: string
+  version?: string
+  todos?: { text: string; status: string }[]
+  todos_total?: number
+  files?: { path: string; added: number; removed: number }[]
+  files_total?: number
+  lsp?: { name: string; state: string; errors: number; warnings: number }[]
+  lsp_total?: number
+  mcp?: { name: string; state: string; tools: number; prompts: number; resources: number }[]
+  mcp_total?: number
+  skills?: { name: string; state: string }[]
+  skills_total?: number
+}
+type SessionStatus = {
+  session_title?: string
+  turn?: Turn
+  details?: Details
+  notice?: { level?: 'info' | 'success' | 'error' | 'warning'; text?: string; pending?: boolean }
+}
+export type DraftText = { text: string; cursor: number }
+export type View = SessionStatus & {
   screen: Screen
   activity: string
   editor: Editor
@@ -83,12 +151,13 @@ export type View = {
   viewport: Viewport
   history?: History
   inputSeq?: number
+  draftPreview?: DraftText
 }
 export type Projection = { seq: number; view: View | null }
 type RemoteEvent = {
   seq: number
   kind: string
-  payload: {
+  payload: SessionStatus & {
     paused?: boolean
     screen?: Screen
     activity?: string
@@ -225,7 +294,31 @@ export function project(previous: Projection | undefined, event: RemoteEvent): P
   // NOTE: A key at the scroll boundary can be acknowledged without a viewport delta.
   const inputSeq = kind === 'key' || kind === 'wheel' ? seq : session?.inputSeq
   const activity = payload.activity ?? session?.activity ?? ''
-  return { seq, view: { screen, activity, editor, panel, viewport, history, inputSeq } }
+  // NOTE: Each status section replaces its previous value, even when empty.
+  const session_title = payload.session_title ?? session?.session_title
+  const turn = payload.turn ?? session?.turn
+  const details = payload.details ?? session?.details
+  const notice = payload.notice ?? session?.notice
+  if (
+    session &&
+    screen === session.screen &&
+    editor === session.editor &&
+    panel === session.panel &&
+    viewport === session.viewport &&
+    history === session.history &&
+    activity === session.activity &&
+    session_title === session.session_title &&
+    turn === session.turn &&
+    details === session.details &&
+    notice === session.notice &&
+    inputSeq === session.inputSeq
+  ) {
+    return { seq, view: session }
+  }
+  return {
+    seq,
+    view: { screen, activity, editor, panel, viewport, history, inputSeq, session_title, turn, details, notice },
+  }
 }
 
 export type Modifiers = { ctrl?: boolean; alt?: boolean; shift?: boolean; super?: boolean }

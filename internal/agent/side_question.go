@@ -39,7 +39,11 @@ func (a *sessionAgent) SideQuestion(ctx context.Context, sessionID, question str
 	}
 	aiMsgs, _ := a.preparePrompt(msgs, resolved.Model.CatwalkCfg.SupportsImages)
 	a.skillIndex(resolved, opts).prepare(aiMsgs)
-	notices, _ := promptContext.AppendTo(nil, message.LastPromptContext(msgs))
+	var notices []string
+	if resolved.readEnvironment != nil {
+		notices, _ = resolved.readEnvironment(ctx).AppendTo(notices, message.LastTurnEnvironment(msgs))
+	}
+	notices, _ = promptContext.AppendTo(notices, message.LastPromptContext(msgs))
 	for _, notice := range notices {
 		aiMsgs = append(aiMsgs, fantasy.NewUserMessage(notice))
 	}

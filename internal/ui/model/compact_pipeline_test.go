@@ -32,7 +32,7 @@ func newCompactPaletteUI(t *testing.T, ws *MockWorkspace) *UI {
 	// nothing to do with the compact path; stub it so those unrelated
 	// reads do not themselves become unexpected calls.
 	ws.EXPECT().Config().Return(&config.Config{}).AnyTimes()
-	ws.EXPECT().IsInSandbox().Return(false).AnyTimes()
+	ws.EXPECT().CanEnterSandbox().Return(true).AnyTimes()
 	ws.EXPECT().PermissionYoloSkipMerge().Return(true).AnyTimes()
 
 	sess := session.Session{ID: "current"}

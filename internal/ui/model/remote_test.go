@@ -11,10 +11,12 @@ import (
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
@@ -24,6 +26,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/remote/remotetest"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
 	"github.com/NaturalSelect/angela/internal/ui/common"
@@ -48,7 +51,7 @@ func remoteUI(t *testing.T) (*UI, *MockWorkspace) {
 	ws := NewMockWorkspace(gomock.NewController(t))
 	ws.EXPECT().WorkingDir().Return("/work").AnyTimes()
 	ws.EXPECT().Config().Return(&config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}).AnyTimes()
-	ws.EXPECT().IsInSandbox().Return(false).AnyTimes()
+	ws.EXPECT().CanEnterSandbox().Return(true).AnyTimes()
 	ws.EXPECT().PermissionYoloSkipMerge().Return(true).AnyTimes()
 	ws.EXPECT().DataMaskingPolicy().Return(config.DataMaskingPolicy{}).AnyTimes()
 	m := newBusyUIWithWorkspace(ws)
@@ -172,6 +175,7 @@ func TestRemoteProgram(t *testing.T) {
 	m, ws := remoteUI(t)
 	ws.EXPECT().StartupWarnings().Return(nil)
 	ws.EXPECT().ListAllUserMessages(gomock.Any()).Return(nil, nil).AnyTimes()
+	ws.EXPECT().ListCustomCommands(gomock.Any()).Return(nil, nil).AnyTimes()
 	ws.EXPECT().ListSkills(gomock.Any()).Return(nil, nil).AnyTimes()
 	ws.EXPECT().LSPGetStates().Return(nil).AnyTimes()
 	ws.EXPECT().AgentIsReady().Return(false).AnyTimes()
@@ -564,6 +568,22 @@ func TestRemoteCompletions(t *testing.T) {
 	require.Equal(t, "ask @explore &jz", m.textarea.Value())
 }
 
+func TestRemoteBangCommandUsesUserShellWithSandboxActive(t *testing.T) {
+	pinTTLs(t)
+	m, ws := remoteUI(t)
+	m.state, m.session = uiChat, &session.Session{ID: "s1"}
+	m.sandboxActive = true
+	warmCaches(m, false)
+	r := startControl(t, m)
+	r.attach()
+	require.True(t, r.key("!").Editor.ShellMode)
+	const command = "git commit -m example"
+	r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: command}})
+	require.Equal(t, command, r.receive("paste").Editor.Draft)
+	ws.EXPECT().RunUserShellCommand(gomock.Any(), "s1", command, gomock.Any(), gomock.Not(nil), false)
+	runInputBatch(r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter"}}))
+}
+
 func TestRemoteShellFileCompletions(t *testing.T) {
 	t.Parallel()
 	m, _ := remoteUI(t)
@@ -624,8 +644,9 @@ func TestRemotePrivateAndRevocation(t *testing.T) {
 	m, _ := remoteUI(t)
 	r := startControl(t, m)
 	r.attach()
-	r.apply(panelKey(r.command("remote"), "enter"))
-	r.receive("key")
+	panel := r.command("remote")
+	require.Equal(t, "Private setup — use the host", panel.Options[panel.Selected].UnavailableReason)
+	require.Nil(t, r.filter.Filter(m, r.queue(panelKey(panel, "enter"))))
 	require.False(t, m.dialog.ContainsDialog(dialog.RemoteID))
 	input := remote.Input{Kind: "key", Payload: remote.Controls{Key: "x"}}
 	old := r.queue(input)
@@ -654,7 +675,338 @@ func TestRemotePrivateAndRevocation(t *testing.T) {
 	require.Empty(t, m.textarea.Value())
 }
 
-func TestRemotePermissionAndSandbox(t *testing.T) {
+func TestRemoteCommandShortcuts(t *testing.T) {
+	pinTTLs(t)
+	t.Setenv("EDITOR", "test-editor")
+	m, _ := remoteUI(t)
+	m.state, m.session = uiChat, &session.Session{ID: "s1"}
+	m.agentActive.CatwalkCfg.SupportsImages = true
+	warmCaches(m, false)
+	r := startControl(t, m)
+	r.attach()
+	for _, key := range []string{"f", "o"} {
+		require.Nil(t, r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Ctrl: true, Key: key}}))
+		require.Nil(t, r.receive("key").Panel)
+		require.False(t, m.dialog.HasDialogs())
+	}
+
+	// NOTE: Neither shortcut targets the available New Session row.
+	menu := r.key("/").Panel
+	require.Equal(t, "new_session", menu.Options[menu.Selected].ID)
+	require.Contains(t, menu.Options, remote.Option{
+		ID: "file_picker", Label: "Add Attachment", Description: "ctrl+f", UnavailableReason: "Not available in the browser",
+	})
+	require.Contains(t, menu.Options, remote.Option{
+		ID: "open_external_editor", Label: "Open External Editor", Description: "ctrl+o", UnavailableReason: "Not available in the browser",
+	})
+	for _, key := range []string{"f", "o"} {
+		shortcut := panelKey(menu, key)
+		shortcut.Payload.Ctrl = true
+		require.Nil(t, r.apply(shortcut))
+		require.Nil(t, r.receive("key").Panel)
+		require.Equal(t, dialog.CommandsID, m.dialog.DialogLast().ID())
+	}
+	r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Ctrl: true, Key: "d"}})
+	require.Empty(t, r.receive("key").Panel.ID)
+	require.True(t, m.detailsOpen)
+}
+
+func TestRemotePrivateArguments(t *testing.T) {
+	t.Parallel()
+	m, _ := remoteUI(t)
+	m.customCommands = []commands.CustomCommand{
+		{ID: "private/invalid", Name: "Invalid", Arguments: []commands.Argument{{ID: "INPUT", Title: "unsafe\u202e"}}},
+		{ID: "private/path", Name: "Ask Side Question", Arguments: []commands.Argument{{ID: "QUESTION", Required: true}}},
+	}
+	r := startControl(t, m)
+	r.attach()
+	r.key("/")
+	menu := r.key("tab").Panel
+	require.NotEmpty(t, menu.Options[menu.Selected].UnavailableReason)
+	require.Nil(t, r.filter.Filter(m, r.queue(panelKey(menu, "enter"))))
+	confirm := panelKey(menu, "y")
+	confirm.Payload.Ctrl = true
+	require.Nil(t, r.filter.Filter(m, r.queue(confirm)))
+	menu = r.key("down").Panel
+	row := menu.Options[menu.Selected]
+	require.Empty(t, row.UnavailableReason)
+	require.False(t, row.Disabled)
+
+	escape := r.queue(remote.Input{Kind: "key", Payload: remote.Controls{Key: "esc"}})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.Equal(t, dialog.ArgumentsID, m.dialog.DialogLast().ID())
+	require.Equal(t, remote.Changes{Paused: true}, r.receive("pause"))
+	m.Update(tea.PasteMsg{Content: "local-only"})
+	require.Nil(t, r.filter.Filter(m, escape))
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	snap := r.receive("snapshot")
+	require.Empty(t, snap.Panel.ID)
+	require.Empty(t, snap.Editor.Draft)
+	require.Equal(t, "x", r.key("x").Editor.Draft)
+}
+
+func (r *testControl) openSetting(label string) *remote.Panel {
+	r.t.Helper()
+	r.key("/")
+	r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: label}})
+	menu := r.receive("paste").Panel
+	row := menu.Options[menu.Selected]
+	require.Contains(r.t, row.Label, label)
+	require.Empty(r.t, row.UnavailableReason)
+	r.apply(panelKey(menu, "enter"))
+	return r.receive("key").Panel
+}
+
+func TestRemoteSettingsPickers(t *testing.T) {
+	pinTTLs(t)
+	m, ws := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	for _, tc := range []struct{ label, id, current, choice string }{
+		{"Notification Style", dialog.NotificationsID, "Auto", "Bell"},
+		{"Data Masking", dialog.DataMaskingID, "Inherit", "Force on"},
+	} {
+		p := r.openSetting(tc.label)
+		require.Equal(t, tc.id, p.ID)
+		require.Equal(t, tc.current, p.Options[p.Selected].Label)
+		require.True(t, p.Options[p.Selected].Selected)
+		stale := panelKey(p, "enter")
+		moved := r.key("down").Panel
+		require.True(t, moved.Options[p.Selected].Selected)
+		require.False(t, moved.Options[moved.Selected].Selected)
+		require.Nil(t, r.filter.Filter(m, r.queue(stale)))
+		r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: tc.choice}})
+		filtered := r.receive("paste").Panel
+		require.Equal(t, tc.choice, filtered.Input)
+		require.Equal(t, tc.choice, filtered.Options[filtered.Selected].Label)
+		require.Empty(t, filtered.Options[filtered.Selected].UnavailableReason)
+		r.key("esc")
+		p = r.openSetting(tc.label)
+		require.NotEqual(t, stale.Payload.RequestID, p.RequestID)
+		require.Nil(t, r.filter.Filter(m, r.queue(stale)))
+		r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: tc.choice}})
+		p = r.receive("paste").Panel
+		if tc.id == dialog.NotificationsID {
+			ws.EXPECT().SetConfigField(config.ScopeGlobal, "options.notifications", "bell").Return(nil)
+		} else {
+			ws.EXPECT().SetDataMaskingMode(config.MaskingOn)
+		}
+		cmd := r.apply(panelKey(p, "enter"))
+		result := r.receive("key")
+		require.Empty(t, result.Panel.ID)
+		if tc.id == dialog.NotificationsID {
+			require.True(t, result.Notice.Pending)
+			m.Update(workMsg(t, cmd))
+			result = r.receive("result")
+		}
+		require.Equal(t, "success", result.Notice.Level)
+	}
+}
+
+func TestRemoteNotificationSaveFailure(t *testing.T) {
+	pinTTLs(t)
+	m, ws := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	save := func() tea.Cmd {
+		p := r.openSetting("Notification Style")
+		ws.EXPECT().SetConfigField(config.ScopeGlobal, "options.notifications", "auto").Return(io.ErrUnexpectedEOF)
+		cmd := r.apply(panelKey(p, "enter"))
+		require.True(t, r.receive("key").Notice.Pending)
+		return cmd
+	}
+	m.Update(workMsg(t, save()))
+	n := r.receive("result").Notice
+	require.Equal(t, "error", n.Level)
+	require.NotContains(t, n.Text, io.ErrUnexpectedEOF.Error())
+	require.Contains(t, m.status.msg.Msg, io.ErrUnexpectedEOF.Error())
+
+	cmd := save()
+	m.startRemoteNotice("Another action")
+	m.Update(plainMsg{})
+	require.Equal(t, "Another action", r.receive("result").Notice.Text)
+	m.Update(workMsg(t, cmd))
+	require.Equal(t, r.seq, m.control.seq, "the late failure must not replace a newer notice")
+}
+
+func TestRemoteSubagentLimits(t *testing.T) {
+	t.Parallel()
+	m, ws := remoteUI(t)
+	ws.EXPECT().SubagentLimits().Return(config.SubagentLimits{Depth: 2, MaxConcurrent: 8})
+	r := startControl(t, m)
+	r.attach()
+	p := r.openSetting("Subagent Limits")
+	require.Equal(t, dialog.ArgumentsID, p.ID)
+	require.Equal(t, "2", p.Input)
+	require.Equal(t, "8", p.Fields[1].Value)
+	r.key("backspace")
+	r.key("x")
+	r.apply(panelKey(p, "enter"))
+	second := r.receive("key").Panel
+	require.NotEqual(t, p.RequestID, second.RequestID)
+	require.Nil(t, r.filter.Filter(m, r.queue(panelKey(p, "enter"))))
+	r.apply(panelKey(second, "enter"))
+	invalid := r.receive("key").Panel
+	require.Contains(t, invalid.Text, "whole number")
+	require.True(t, invalid.Fields[0].Focused)
+	r.key("backspace")
+	r.key("0")
+	r.apply(panelKey(invalid, "enter"))
+	second = r.receive("key").Panel
+	r.key("backspace")
+	r.key("0")
+	ws.EXPECT().SetSubagentLimits(config.SubagentLimits{}).Return(io.ErrUnexpectedEOF)
+	r.apply(panelKey(second, "enter"))
+	warning := r.receive("key").Notice
+	require.Equal(t, "warning", warning.Level)
+	require.NotContains(t, warning.Text, io.ErrUnexpectedEOF.Error())
+	r.key("backspace")
+	r.key("4")
+	ws.EXPECT().SetSubagentLimits(config.SubagentLimits{Depth: 0, MaxConcurrent: 4}).Return(nil)
+	r.apply(panelKey(second, "enter"))
+	result := r.receive("key")
+	require.Empty(t, result.Panel.ID)
+	require.Equal(t, "success", result.Notice.Level)
+}
+
+func TestRemoteCommandArguments(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"Custom Command", "MCP Prompt"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			m, ws := remoteUI(t)
+			args := []commands.Argument{
+				{ID: "TOPIC", Title: "Topic", Required: true, Description: "private"},
+				{ID: "STYLE", Title: "Style", Required: kind == "Custom Command"},
+			}
+			if kind == "Custom Command" {
+				m.customCommands = []commands.CustomCommand{{ID: "private", Name: "Review", Content: "private $TOPIC $STYLE", Arguments: args}}
+			} else {
+				m.mcpPrompts = []commands.MCPPrompt{{ID: "private", ClientID: "private", PromptID: "Review", Title: "private", Description: "private", Arguments: args}}
+			}
+			r := startControl(t, m)
+			r.attach()
+			r.key("/")
+			menu := r.key("tab").Panel
+			require.Empty(t, menu.Options[menu.Selected].UnavailableReason)
+			r.apply(panelKey(menu, "enter"))
+			p := r.receive("key").Panel
+			require.Equal(t, kind+" Arguments", p.Title)
+			require.Equal(t, "Topic (required)", p.Fields[0].Label)
+			data, err := json.Marshal(p)
+			require.NoError(t, err)
+			require.NotContains(t, string(data), "private")
+			r.apply(panelKey(p, "enter"))
+			second := r.receive("key").Panel
+			require.Nil(t, r.filter.Filter(m, r.queue(panelKey(p, "enter"))))
+			r.apply(panelKey(second, "enter"))
+			p = r.receive("key").Panel
+			require.Contains(t, p.Text, "required")
+			require.True(t, p.Fields[0].Focused)
+			r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: "测试"}})
+			p = r.receive("paste").Panel
+			require.Equal(t, "测试", p.Input)
+			r.apply(panelKey(p, "enter"))
+			second = r.receive("key").Panel
+			require.Equal(t, "测试", second.Fields[0].Value)
+			if kind == "Custom Command" {
+				r.key("a")
+				ws.EXPECT().AgentReadyErr().Return(nil)
+				r.apply(panelKey(second, "enter"))
+				require.Empty(t, r.receive("key").Panel.ID)
+				require.Len(t, m.pendingSessionInputs, 1)
+				require.Equal(t, "private 测试 a", m.pendingSessionInputs[0].prompt.Prompt)
+				return
+			}
+			require.Equal(t, "Style (optional)", second.Fields[1].Label)
+			ws.EXPECT().GetMCPPrompt("private", "Review", map[string]string{"TOPIC": "测试", "STYLE": ""}).Return("Ready", nil)
+			cmd := r.apply(panelKey(second, "enter"))
+			loading := r.receive("key").Panel
+			require.True(t, loading.Loading)
+			require.Empty(t, loading.RequestID)
+			require.Empty(t, loading.Fields)
+			require.Empty(t, loading.Input)
+			require.Nil(t, r.filter.Filter(m, r.queue(panelKey(second, "enter"))))
+			require.Nil(t, r.filter.Filter(m, r.queue(panelKey(loading, "enter"))))
+			ws.EXPECT().AgentReadyErr().Return(nil)
+			for _, result := range runCmds(m, cmd) {
+				m.Update(result)
+			}
+			require.False(t, m.dialog.HasDialogs())
+			require.Len(t, m.pendingSessionInputs, 1)
+			require.Equal(t, "Ready", m.pendingSessionInputs[0].prompt.Prompt)
+		})
+	}
+}
+
+func TestRemoteArgumentSubmission(t *testing.T) {
+	pinTTLs(t)
+	for _, tc := range []struct{ title, input string }{
+		{"Ask Side Question", "为什么?"},
+		{"Generate Session Title", "  迁移  "},
+		{"Generate Session Title", ""},
+	} {
+		t.Run(tc.title+"/"+tc.input, func(t *testing.T) {
+			m, ws := remoteUI(t)
+			m.state, m.session = uiChat, &session.Session{ID: "s1"}
+			m.textarea.SetValue("unsent")
+			warmCaches(m, false)
+			r := startControl(t, m)
+			r.attach()
+			open := func() *remote.Panel {
+				t.Helper()
+				r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Ctrl: true, Key: "p"}})
+				r.receive("key")
+				r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: tc.title}})
+				menu := r.receive("paste").Panel
+				require.Empty(t, menu.Options[menu.Selected].UnavailableReason)
+				r.apply(panelKey(menu, "enter"))
+				p := r.receive("key").Panel
+				require.Equal(t, dialog.ArgumentsID, p.ID)
+				require.Equal(t, tc.title, p.Title)
+				require.NotEmpty(t, p.RequestID)
+				require.Equal(t, -1, p.Selected)
+				return p
+			}
+			first := panelKey(open(), "enter")
+			stale := r.filter.Filter(m, r.queue(first))
+			require.NotNil(t, stale)
+			r.key("esc")
+			p := open()
+			require.NotEqual(t, first.Payload.RequestID, p.RequestID)
+			for _, forged := range []remote.Controls{
+				first.Payload, {Key: "enter"}, {Key: "enter", RequestID: p.RequestID, OptionID: "forged"},
+			} {
+				require.Nil(t, r.filter.Filter(m, r.queue(remote.Input{Kind: "key", Payload: forged})))
+			}
+			_, cmd := m.Update(stale)
+			require.Nil(t, cmd)
+			require.Equal(t, dialog.ArgumentsID, m.dialog.DialogLast().ID())
+
+			if tc.title == "Ask Side Question" {
+				r.apply(panelKey(p, "enter"))
+				require.Equal(t, "Question is required", r.receive("key").Panel.Text)
+				ws.EXPECT().AgentAskSideQuestion(gomock.Any(), "s1", tc.input, message.PromptContext(""))
+			} else {
+				ws.EXPECT().AgentRegenerateTitle(gomock.Any(), "s1", strings.TrimSpace(tc.input))
+			}
+			if tc.input != "" {
+				r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: tc.input}})
+				edited := r.receive("paste").Panel
+				require.Equal(t, tc.input, edited.Input)
+				require.Equal(t, p.Text, edited.Text)
+				require.Equal(t, p.RequestID, edited.RequestID)
+			}
+			submit := panelKey(p, "enter")
+			runInputBatch(r.apply(submit))
+			require.Empty(t, r.receive("key").Panel.ID)
+			require.Equal(t, "unsent", m.textarea.Value())
+			require.Nil(t, r.filter.Filter(m, r.queue(submit)))
+		})
+	}
+}
+
+func TestRemotePermission(t *testing.T) {
 	t.Parallel()
 	m, ws := remoteUI(t)
 	m.state, m.session = uiChat, &session.Session{ID: "s1"}
@@ -680,33 +1032,81 @@ func TestRemotePermissionAndSandbox(t *testing.T) {
 	ws.EXPECT().PermissionSetMode(permission.ModeManual.Next())
 	r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Key: "tab", Shift: true}})
 	require.Equal(t, permission.ModeManual.Next().String(), r.receive("key").Screen.PermissionMode)
+}
+
+func TestRemoteSandboxWaitsForPairedSubmission(t *testing.T) {
+	pinTTLs(t)
+	m, ws := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	r.key("a")
+	ws.EXPECT().AgentReadyErr().Return(nil)
+	ws.EXPECT().CreateSession(gomock.Any(), "New Session").Return(session.Session{}, context.Canceled)
+	create := r.apply(remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter"}})
+	r.receive("key")
+	require.Contains(t, infoText(t, m.openSandboxDialog()()), "pending prompts")
+	require.False(t, m.dialog.HasDialogs())
+	m.Update(create())
+	require.Equal(t, "a", r.receive("result").Editor.Draft)
+	require.Empty(t, m.sandboxChangeBlocker())
+}
+
+func TestRemoteSandboxIsHostOnly(t *testing.T) {
+	pinTTLs(t)
+	m, ws := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	// Even an Enter already accepted in the editor cannot approve a local
+	// confirmation that opens before the delivery reaches Update.
+	queued := r.filter.Filter(m, r.queue(remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter"}}))
+	require.NotNil(t, queued)
+	menu := r.command("sandbox")
+	require.Equal(t, "Private setup — use the host", menu.Options[menu.Selected].UnavailableReason)
+	for _, key := range []string{"enter", "kpenter"} {
+		require.Nil(t, r.filter.Filter(m, r.queue(panelKey(menu, key))))
+	}
+	require.False(t, m.dialog.ContainsDialog(dialog.SandboxID))
+
+	ws.EXPECT().SandboxState().Return(shim.State{
+		Generation: 5, Phase: shim.Ready, Switchable: true,
+		Defaults: sandbox.Config{ReadWrite: []string{"/secret"}},
+	})
 	ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{})
-	r.apply(panelKey(r.command("sandbox"), "enter"))
-	panel := r.receive("key").Panel
-	require.Equal(t, dialog.SandboxID, panel.ID)
-	for i := 0; i < len(panel.Options) && panel.Options[panel.Selected].Label != "Continue"; i++ {
-		panel = r.key("tab").Panel
-	}
-	proceed := panelKey(panel, "enter")
-	r.apply(proceed)
-	panel = r.receive("key").Panel
-	require.Contains(t, panel.Title, "Enter the sandbox")
-	require.NotEqual(t, proceed.Payload.RequestID, panel.RequestID)
-	require.Nil(t, r.filter.Filter(m, r.queue(proceed)))
-	require.Nil(t, r.filter.Filter(m, r.queue(remote.Input{Kind: "key", Payload: remote.Controls{Key: "enter"}})))
-	require.Nil(t, r.filter.Filter(m, r.queue(remote.Input{Kind: "click", Payload: remote.Controls{Button: "left"}})))
-	ws.EXPECT().EnterSandbox(gomock.Any(), gomock.Any()).Return(nil)
-	ws.EXPECT().PermissionSetMode(permission.ModeYolo)
-	cmd := r.apply(panelKey(panel, "enter"))
-	require.Empty(t, r.receive("key").Panel.ID)
-	for _, msg := range runCmds(m, cmd) {
-		if _, ok := msg.(sandboxEnteredMsg); ok {
-			m.Update(msg)
-		}
-	}
-	screen := r.receive("result").Screen
-	require.True(t, screen.Sandbox)
-	require.Equal(t, permission.ModeYolo.String(), screen.PermissionMode)
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	_, load := m.Update(enter)
+	require.Equal(t, remote.Changes{Paused: true}, r.receive("pause"))
+	m.Update(workMsg(t, load))
+	require.True(t, m.dialog.ContainsDialog(dialog.SandboxID))
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	m.Update(enter)
+	buf := uv.NewScreenBuffer(100, 30)
+	m.dialog.Draw(&buf, buf.Bounds())
+	require.Contains(t, ansi.Strip(buf.Render()), "/secret")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	_, cmd := m.Update(queued)
+	require.Nil(t, cmd)
+	require.Equal(t, remote.Changes{Paused: true}, r.attach())
+	require.True(t, m.dialog.ContainsDialog(dialog.SandboxID))
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	require.Empty(t, r.receive("snapshot").Panel.ID)
+}
+
+func TestRemoteHostPathsStayText(t *testing.T) {
+	pinTTLs(t)
+	m, _ := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	path := "/host/private.png"
+	require.Nil(t, r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: path}}))
+	require.Equal(t, path, r.receive("paste").Editor.Draft)
+	require.Empty(t, m.attachmentLoads)
+	m.textarea.Reset()
+	r.key("#")
+	m.Update(completions.CompletionItemsLoadedMsg{Generation: 1, Files: []completions.FileCompletionValue{{Path: path}}})
+	cmd := r.apply(completionInsert(r.receive("result").Panel))
+	require.Nil(t, cmd, "remote file completion must not schedule a host read")
+	require.Equal(t, path+" ", r.receive("key").Editor.Draft)
+	require.Empty(t, m.attachmentLoads)
 }
 
 func TestRemoteUndoConfirmation(t *testing.T) {

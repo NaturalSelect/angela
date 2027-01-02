@@ -73,6 +73,7 @@ type ModelItem struct {
 	model     config.ProviderModel
 	slot      config.SlotName
 	inherited bool
+	recent    bool
 
 	cache        map[int]string
 	t            *styles.Styles

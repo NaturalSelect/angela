@@ -17,7 +17,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
-	"github.com/NaturalSelect/angela/internal/browserhttp"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/datamasking"
@@ -201,6 +200,7 @@ type coordinator struct {
 	fileLocks   *fsext.FileLocks
 	lspManager  *lsp.Manager
 	mcpClients  *mcp.ClientSet
+	execution   *ExecutionClient
 	notify      pubsub.Publisher[notify.Notification]
 	runComplete pubsub.Publisher[notify.RunComplete]
 	interactive bool
@@ -307,9 +307,11 @@ type CoordinatorOptions struct {
 	FileTracker filetracker.Service
 	// FileLocks serializes file writes across processes sharing a data
 	// directory. Nil serializes only within the current process.
-	FileLocks    *fsext.FileLocks
-	LSPManager   *lsp.Manager
-	MCPClients   *mcp.ClientSet
+	FileLocks  *fsext.FileLocks
+	LSPManager *lsp.Manager
+	MCPClients *mcp.ClientSet
+	// Execution runs workspace tools in the sandbox. Nil runs them locally.
+	Execution    *ExecutionClient
 	Notify       pubsub.Publisher[notify.Notification]
 	RunComplete  pubsub.Publisher[notify.RunComplete]
 	Skills       *skills.Manager
@@ -350,6 +352,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		fileLocks:      opts.FileLocks,
 		lspManager:     opts.LSPManager,
 		mcpClients:     opts.MCPClients,
+		execution:      opts.Execution,
 		notify:         opts.Notify,
 		runComplete:    opts.RunComplete,
 		subagents:      newSubagentRegistry(),
@@ -427,6 +430,11 @@ func (c *coordinator) forgetDeletedSessions(ctx context.Context, events <-chan p
 
 // Run implements Coordinator.
 func (c *coordinator) Run(ctx context.Context, sessionID string, prompt message.QueuedPrompt) (*fantasy.AgentResult, error) {
+	release, err := c.admitExecution()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return c.run(ctx, SessionAgentCall{
 		SessionID:     sessionID,
 		RunID:         RunIDFromContext(ctx),
@@ -439,9 +447,22 @@ func (c *coordinator) Run(ctx context.Context, sessionID string, prompt message.
 
 func (c *coordinator) Submit(ctx context.Context, accept *AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) <-chan RunResult {
 	done := make(chan RunResult, 1)
+	if accept != nil && accept.refused != nil {
+		done <- RunResult{Err: accept.refused}
+		close(done)
+		return done
+	}
+	release, err := c.admitExecution()
+	if err != nil {
+		accept.Close()
+		done <- RunResult{Err: err}
+		close(done)
+		return done
+	}
 	var once sync.Once
 	finish := func(result RunResult) {
 		once.Do(func() {
+			release()
 			done <- result
 			close(done)
 		})
@@ -666,6 +687,7 @@ func (c *coordinator) reserveSubagent(parentID string, callerDepth int) (func(),
 
 // NOTE: Bash attributes commits to this turn's model, not the default.
 func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, modelName string, depth int) ([]fantasy.AgentTool, error) {
+	turn := c.bindExecution(agent.ID, depth, modelName)
 	var allTools []fantasy.AgentTool
 	isSubAgent := depth > 0
 	var manageBackgroundAgents bool
@@ -683,46 +705,10 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		}
 	}
 
-	logFile := filepath.Join(c.cfg.Config().Options.DataDirectory, "logs", "angela.log")
-
-	pageClient := browserhttp.NewClient(browserhttp.Options{})
-	fetchConfig := c.cfg.Config()
-	downloadClient := browserhttp.NewClient(browserhttp.Options{Timeout: tools.DownloadHTTPTimeout})
-
-	webSearchRouter, err := c.newWebSearchRouter(pageClient)
-	if err != nil {
-		return nil, fmt.Errorf("build web search router: %w", err)
-	}
-
-	lspEnabled := len(c.cfg.Config().LSP) > 0 || c.cfg.Config().Options.AutoLSPEnabled()
-	// NOTE: Without any LSP, read touches no shared state, so it may run in parallel.
-	readLSPManager := c.lspManager
-	if !lspEnabled {
-		readLSPManager = nil
-	}
-
 	allTools = append(
 		allTools,
-		tools.NewBashTool(c.cfg.WorkingDir(), c.cfg.Config().Options.Attribution, modelName),
-		tools.NewGitTool(c.cfg.WorkingDir()),
 		tools.NewAngelaInfoTool(c.cfg, c.lspManager, c.skills, c.skillTracker, c.mcpClients),
-		tools.NewAngelaLogsTool(logFile),
-		tools.NewJobOutputTool(),
-		tools.NewJobKillTool(),
-		tools.NewDownloadTool(c.cfg.WorkingDir(), downloadClient),
-		tools.NewEditTool(c.lspManager, c.history, c.filetracker, c.fileLocks, c.cfg.WorkingDir()),
-		tools.NewMultiEditTool(c.lspManager, c.history, c.filetracker, c.fileLocks, c.cfg.WorkingDir()),
-		tools.NewFetchTool(c.cfg.WorkingDir(), pageClient),
-		tools.NewWebFetchTool(filepath.Join(fetchConfig.Options.DataDirectory, scratch.WebFetchDir), pageClient, fetchConfig.Tools.WebFetch),
-		tools.NewWebSearchTool(webSearchRouter),
-		tools.NewMultiSearchTool(webSearchRouter),
-		tools.NewGlobTool(c.cfg.WorkingDir(), c.cfg.Config().Tools.Glob),
-		tools.NewGrepTool(c.cfg.WorkingDir(), c.cfg.Config().Tools.Grep),
-		tools.NewLsTool(c.cfg.WorkingDir(), c.cfg.Config().Tools.Ls),
-		tools.NewSourcegraphTool(pageClient),
 		tools.NewTodosTool(c.sessions, c.translateTodos),
-		tools.NewReadTool(readLSPManager, c.filetracker, c.skillTracker, c.cfg.WorkingDir(), c.cfg.Config().Tools.Read, c.cfg.Config().Options.SkillsPaths...),
-		tools.NewWriteTool(c.lspManager, c.history, c.filetracker, c.fileLocks, c.cfg.WorkingDir()),
 	)
 
 	if c.shouldEnableQuestionTool(agent, isSubAgent) {
@@ -733,29 +719,6 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		allTools = append(allTools, tools.NewAngelaReloadTool(c.reload))
 	}
 
-	// Add LSP tools only when an LSP is configured or auto_lsp is on.
-	if lspEnabled {
-		allTools = append(
-			allTools,
-			tools.NewDiagnosticsTool(c.lspManager),
-			tools.NewReferencesTool(c.lspManager),
-			tools.NewLSPRestartTool(c.lspManager),
-			tools.NewSymbolsTool(c.lspManager),
-			tools.NewDefinitionTool(c.lspManager),
-			tools.NewCallHierarchyTool(c.lspManager),
-			tools.NewRenameTool(c.lspManager, c.history, c.filetracker, c.fileLocks),
-			tools.NewReplaceSymbolTool(c.lspManager, c.history, c.filetracker, c.fileLocks),
-		)
-	}
-
-	if len(c.cfg.Config().MCP) > 0 {
-		allTools = append(
-			allTools,
-			tools.NewListMCPResourcesTool(c.cfg, c.mcpClients),
-			tools.NewReadMCPResourceTool(c.cfg, c.mcpClients),
-		)
-	}
-
 	// Appended here, before the AllowedTools/disabled_tools filtering
 	// below, so a restrictive allowed_tools list or a global
 	// disabled_tools entry excludes these two tools the same way it
@@ -764,7 +727,7 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		allTools = append(
 			allTools,
 			tools.NewImageGenerateTool(c.newImageClient(parent.AgentPicks), c.images),
-			tools.NewImageEditTool(c.newImageClient(parent.AgentPicks), c.images, c.cfg.WorkingDir()),
+			tools.NewImageEditToolWithReader(c.newImageClient(parent.AgentPicks), c.images, turn.imageReader(c.cfg.WorkingDir())),
 		)
 	} else {
 		slog.Debug("Image tools unavailable", "agent", agent.ID, "depth", depth, "reason", reason)
@@ -802,18 +765,42 @@ func (c *coordinator) buildTools(agent config.Agent, parent config.ActiveAgent, 
 		)
 	}
 
-	for _, tool := range tools.GetMCPTools(c.cfg, c.cfg.WorkingDir(), c.mcpClients) {
-		if agent.AllowedMCP.Allows(tool.MCP(), tool.MCPToolName()) {
-			filteredTools = append(filteredTools, tool)
+	settings, err := newBuiltinSettings(c.cfg.Config())
+	if err != nil {
+		return nil, err
+	}
+	executable, err := c.executionTools(modelName, settings)
+	if err != nil {
+		return nil, err
+	}
+	var allowed []fantasy.AgentTool
+	for _, tool := range executable {
+		if id, ok := tool.(tools.MCPIdentity); ok {
+			if !agent.AllowedMCP.Allows(id.MCP(), id.MCPToolName()) {
+				slog.Debug("MCP not allowed", "tool", tool.Info().Name, "agent", agent.Name)
+				continue
+			}
+		} else if !agent.AllowedTools.Allows(tool.Info().Name) {
 			continue
 		}
-		slog.Debug("MCP not allowed", "tool", tool.Name(), "agent", agent.Name)
+		allowed = append(allowed, tool)
 	}
+	if turn != nil {
+		filteredTools = turn.parentTools(filteredTools, agent.AllowYoloMerge)
+		allowed, err = turn.proxies(allowed, c.skillTracker, settings)
+		if err != nil {
+			return nil, err
+		}
+	}
+	filteredTools = append(filteredTools, allowed...)
 	slices.SortFunc(filteredTools, func(a, b fantasy.AgentTool) int {
 		return strings.Compare(a.Info().Name, b.Info().Name)
 	})
 
-	return c.wrapTools(filteredTools, c.toolHookRunner(agent.ID, depth), agent.AllowYoloMerge), nil
+	if turn != nil {
+		return filteredTools, nil
+	}
+	return c.wrapTools(filteredTools, c.turnHooks(agent.ID, depth).runner(c.cfg.WorkingDir()), agent.AllowYoloMerge), nil
 }
 
 func (c *coordinator) backgroundTools() []fantasy.AgentTool {
@@ -833,18 +820,34 @@ func (c *coordinator) restoreBackgroundTools(ctx context.Context, sessionID stri
 	if !c.backgroundAgentsAvailable(agent, depth) {
 		return
 	}
-	management := c.wrapTools(c.backgroundTools(), c.toolHookRunner(agent.ID, depth), agent.AllowYoloMerge)
+	management := c.backgroundTools()
+	if turn := c.bindExecution(agent.ID, depth, ""); turn != nil {
+		management = turn.parentTools(management, agent.AllowYoloMerge)
+	} else {
+		management = c.wrapTools(management, c.turnHooks(agent.ID, depth).runner(c.cfg.WorkingDir()), agent.AllowYoloMerge)
+	}
 	resolved.FormalTools = slices.Concat(resolved.FormalTools, management)
 	resolved.ActualTools = slices.Concat(resolved.ActualTools, management)
 }
 
-func (c *coordinator) toolHookRunner(agentID string, depth int) *hooks.Runner {
-	preToolHooks := c.cfg.Config().Hooks[hooks.EventPreToolUse]
-	if len(preToolHooks) == 0 {
+// NOTE: Reloads replace the config, not the hooks of an existing turn.
+type turnHooks struct {
+	Agent      hooks.AgentIdentity `json:"agent"`
+	PreToolUse []config.HookConfig `json:"pre_tool_use,omitempty"`
+}
+
+func (c *coordinator) turnHooks(agentID string, depth int) turnHooks {
+	return turnHooks{
+		Agent:      hooks.AgentIdentity{ID: agentID, Depth: depth},
+		PreToolUse: c.cfg.Config().Hooks[hooks.EventPreToolUse],
+	}
+}
+
+func (h turnHooks) runner(dir string) *hooks.Runner {
+	if len(h.PreToolUse) == 0 {
 		return nil
 	}
-	return hooks.NewRunner(preToolHooks, c.cfg.WorkingDir(), c.cfg.WorkingDir(),
-		hooks.AgentIdentity{ID: agentID, Depth: depth})
+	return hooks.NewRunner(h.PreToolUse, dir, dir, h.Agent)
 }
 
 func (c *coordinator) wrapTools(filteredTools []fantasy.AgentTool, hookRunner *hooks.Runner, allowYoloMerge *bool) []fantasy.AgentTool {
@@ -925,11 +928,22 @@ func removeWebFetchScratch(dataDirectory, sessionID string) {
 // A nil return means the session has no executor to run on at all, and
 // the run that follows reports why.
 func (c *coordinator) BeginAccepted(ctx context.Context, sessionID string) *AcceptedRun {
+	release, err := c.admitExecution()
+	if err != nil {
+		return &AcceptedRun{refused: err, sessionID: sessionID}
+	}
 	executor, ok := c.acceptExecutorFor(ctx, sessionID)
 	if !ok {
+		release()
 		return nil
 	}
-	return executor.BeginAccepted(sessionID)
+	accept := executor.BeginAccepted(sessionID)
+	if accept == nil {
+		release()
+		return nil
+	}
+	accept.release = release
+	return accept
 }
 
 // LockSession resolves sessionID the same way BeginAccepted does, then
@@ -1173,6 +1187,11 @@ func (c *coordinator) TakeQueuedPrompts(sessionID string) []message.QueuedPrompt
 }
 
 func (c *coordinator) Summarize(ctx context.Context, sessionID string) error {
+	release, err := c.admitExecution()
+	if err != nil {
+		return err
+	}
+	defer release()
 	// A child session's turns run on its own sub-agent executor, which
 	// owns the busy-check and per-session bookkeeping Summarize relies
 	// on. Resolving rootExecutor unconditionally here would let a

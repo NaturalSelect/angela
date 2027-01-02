@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"fmt"
 	"os"
 	"runtime"
 	"strings"
@@ -19,11 +20,16 @@ type DockerSandbox struct{}
 // detected at startup.
 func (DockerSandbox) IsInSandbox() bool { return true }
 
-// EnterSandbox is a no-op: the surrounding container is trusted to
-// already confine both the filesystem and cfg.AllowNetwork's intent
-// the way its operator wants, unlike LandlockSandbox which must
-// enforce them itself.
-func (DockerSandbox) EnterSandbox(Config) error { return nil }
+func (DockerSandbox) IsSupportMidProcess() bool { return false }
+
+// EnterSandbox trusts the surrounding container's existing restrictions,
+// but it cannot attest to additional path exclusions requested by Angela.
+func (DockerSandbox) EnterSandbox(cfg Config) error {
+	if len(cfg.Deny) > 0 {
+		return fmt.Errorf("enter sandbox: Docker cannot enforce deny rules without a sandbox worker: %w", ErrNotSupported)
+	}
+	return nil
+}
 
 // InDocker reports whether the current process is running inside a
 // Docker (or other OCI) container. The result is cached for the

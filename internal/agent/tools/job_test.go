@@ -343,6 +343,51 @@ func TestBackgroundShell_AutoBackground(t *testing.T) {
 	})
 }
 
+func TestJobOutputReleasesCompletedJob(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		wait    bool
+		command string
+		want    string
+	}{
+		{"poll", false, "printf done", "done"},
+		{"wait for failed job", true, "printf failed >&2; exit 42", "failed\nExit code 42"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			manager := shell.GetBackgroundShellManager()
+			owner := jobSession(t)
+			job, err := manager.Start(t.Context(), owner, t.TempDir(), nil, tc.command, "")
+			require.NoError(t, err)
+			t.Cleanup(func() { manager.Kill(job.ID, owner) })
+			if !tc.wait {
+				job.Wait()
+			}
+
+			ctx := context.WithValue(t.Context(), SessionIDContextKey, owner)
+			input, err := json.Marshal(JobOutputParams{ShellID: job.ID, Wait: tc.wait})
+			require.NoError(t, err)
+			call := fantasy.ToolCall{ID: "c1", Name: toolnames.JobOutput, Input: string(input)}
+			tool := NewJobOutputTool()
+
+			canceled, cancel := context.WithCancel(ctx)
+			cancel()
+			_, err = tool.Run(canceled, call)
+			require.ErrorIs(t, err, context.Canceled)
+
+			resp, err := tool.Run(ctx, call)
+			require.NoError(t, err)
+			require.False(t, resp.IsError)
+			require.Equal(t, "Status: completed\n\n"+tc.want, resp.Content)
+			_, tracked := manager.Get(job.ID, owner)
+			require.False(t, tracked, "reading the final output must free the job slot")
+		})
+	}
+}
+
 // TestJobToolsRefuseAnotherSessionsShell pins the tool-level half of job
 // ownership: job_output and job_kill must not act on an ID belonging to
 // another session, and must not reveal that the ID exists at all.
@@ -350,8 +395,12 @@ func TestJobToolsRefuseAnotherSessionsShell(t *testing.T) {
 	t.Parallel()
 
 	bgManager := shell.GetBackgroundShellManager()
-	victim, err := bgManager.Start(context.Background(), "victim-session",
-		t.TempDir(), nil, "sleep 30", "secret job")
+	hold := func([]string) bool {
+		<-t.Context().Done()
+		return true
+	}
+	victim, err := bgManager.Start(t.Context(), "victim-session",
+		t.TempDir(), []shell.BlockFunc{hold}, "hold", "secret job")
 	require.NoError(t, err)
 	t.Cleanup(func() { bgManager.Kill(victim.ID, "victim-session") })
 
@@ -398,5 +447,8 @@ func TestJobToolsRefuseAnotherSessionsShell(t *testing.T) {
 			fantasy.ToolCall{ID: "c2", Name: toolnames.JobOutput, Input: string(input)})
 		require.NoError(t, err)
 		require.False(t, resp.IsError)
+		require.Contains(t, resp.Content, "Status: running")
+		_, tracked := bgManager.Get(victim.ID, "victim-session")
+		require.True(t, tracked, "polling a running job must keep it available")
 	})
 }

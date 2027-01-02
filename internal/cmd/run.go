@@ -7,7 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/signal"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -57,12 +58,11 @@ angela run --quiet "Generate a README for this project"
 # Run in verbose mode (show logs)
 angela run --verbose "Generate a README for this project"
 
-# Run inside an OS-level sandbox instead of relying on prompts
+# Use the default OS sandbox even if disabled in the global config
 angela run --sandbox "Generate a README for this project"
 
-# Run in yolo mode (auto-accept all permissions; use with care). Without
-# it, a headless run has no one to answer a prompt and refuses anything
-# it cannot already settle on its own.
+# Skip ordinary prompts in yolo mode. A headless run still refuses
+# operations that require human approval, including configuration reloads.
 angela run --yolo "Refactor this package and run the tests"
 
 # Auto-accept file edits only; commands, network, etc. that need
@@ -87,13 +87,10 @@ angela run --continue "Follow up on your last response"
 			smallModel, _ = cmd.Flags().GetString("small-model")
 			sessionID, _  = cmd.Flags().GetString("session")
 			useLast, _    = cmd.Flags().GetBool("continue")
-			outputPath, _ = cmd.Flags().GetString("output")
-			paths, _      = cmd.Flags().GetStringArray("attach")
+			flags         = runFilesFromFlags(cmd)
 		)
 
-		// Cancel on SIGINT or SIGTERM.
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, os.Kill)
-		defer cancel()
+		ctx := cmd.Context()
 
 		prompt := strings.Join(args, " ")
 
@@ -103,22 +100,12 @@ angela run --continue "Follow up on your last response"
 			return err
 		}
 
-		if prompt == "" && len(input) == 0 && len(paths) == 0 {
+		if prompt == "" && len(input) == 0 && len(flags.paths) == 0 {
 			return fmt.Errorf("no prompt provided")
 		}
 
-		// NOTE: Opened before the run so an unwritable path fails fast
-		// instead of after a long run, and before --cwd takes effect so a
-		// relative path resolves like a shell redirect. It is not truncated
-		// here: the run may need to read the file it is about to replace.
-		var resultFile *os.File
-		if outputPath != "" {
-			resultFile, err = os.OpenFile(outputPath, os.O_WRONLY|os.O_CREATE, 0o644)
-			if err != nil {
-				return fmt.Errorf("failed to open output file: %w", err)
-			}
-			defer func() { retErr = errors.Join(retErr, resultFile.Close()) }()
-		}
+		files := filesForRun(cmd, flags)
+		defer func() { retErr = errors.Join(retErr, files.close()) }()
 
 		event.SetNonInteractive(true)
 
@@ -134,6 +121,9 @@ angela run --continue "Follow up on your last response"
 			return err
 		}
 		defer cleanup()
+		if err := files.openOutput(); err != nil {
+			return fmt.Errorf("failed to open output file: %w", err)
+		}
 
 		event.AppInitialized()
 
@@ -172,14 +162,37 @@ angela run --continue "Follow up on your last response"
 		if policy.Warning != "" && !slices.Contains(ws.StartupWarnings(), policy.Warning) {
 			fmt.Fprintln(cmd.ErrOrStderr(), "warning:", policy.Warning)
 		}
-		files, err := message.ReadAttachments(ctx, paths, cfg.RecordingByteLimit())
+		media, err := files.attachments(ctx, cfg.RecordingByteLimit())
 		if err != nil {
 			return fmt.Errorf("--attach: %w", err)
 		}
-		prompt, attachments := runPrompt(prompt, input, policy.Enabled, files...)
+		prompt, attachments := runPrompt(prompt, input, policy.Enabled, media...)
 		final, err := ws.App().RunNonInteractive(ctx, os.Stdout, prompt, largeModel, smallModel, newSpinner, sessionID, useLast, attachments...)
-		return saveRunResult(resultFile, final, err, cmd.ErrOrStderr())
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return files.save(final)
 	},
+}
+
+// NOTE: Anchor before --cwd without cleaning. Unix follows a symlink
+// before resolving a subsequent .. component.
+func runOutputPath(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	if runtime.GOOS == "windows" {
+		// NOTE: Windows also has drive-relative and rooted paths.
+		return filepath.Abs(path)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(cwd, "/") + "/" + path, nil
 }
 
 func runPrompt(prompt string, input []byte, translate bool, files ...message.Attachment) (string, []message.Attachment) {
@@ -197,10 +210,10 @@ func runPrompt(prompt string, input []byte, translate bool, files ...message.Att
 }
 
 func init() {
-	runCmd.Flags().StringArray("attach", nil, "Attach a local PDF (.pdf), audio (.wav, .mp3, .m4a, .ogg, .weba) or video (.mp4, .webm); repeat for multiple files")
+	runCmd.Flags().StringArray("attach", nil, "Send a host PDF (.pdf), audio (.wav, .mp3, .m4a, .ogg, .weba) or video (.mp4, .webm) to the model; relative to --cwd, repeatable")
 	runCmd.Flags().BoolP("quiet", "q", false, "Hide spinner")
 	runCmd.Flags().BoolP("verbose", "v", false, "Show logs on stderr; combine with --debug for debug level")
-	runCmd.Flags().StringP("output", "o", "", "Replace this file with the final response when the run succeeds; stdout still streams the whole conversation")
+	runCmd.Flags().StringP("output", "o", "", "Save the final response on success to a host file relative to the invocation directory; stdout still streams the conversation")
 	runCmd.Flags().StringP("model", "m", "", "Model to use. Accepts 'model' or 'provider/model' to disambiguate models with the same name across providers")
 	runCmd.Flags().String("small-model", "", "Small model to use. If not provided, uses the default small model for the provider")
 	runCmd.Flags().StringP("session", "s", "", "Continue a previous session by ID")
@@ -220,22 +233,17 @@ func saveRunResult(f *os.File, final string, runErr error, warn io.Writer) error
 	if runErr != nil || f == nil {
 		return runErr
 	}
-	// NOTE: Only a regular file can be truncated. A device such as
-	// /dev/stdout is a valid target and has nothing to clear.
-	if info, err := f.Stat(); err == nil && info.Mode().IsRegular() {
-		if err := f.Truncate(0); err != nil {
-			return fmt.Errorf("failed to clear output file: %w", err)
-		}
+	if err := app.WriteRunOutput(f, final); err != nil {
+		return err
 	}
-	final = strings.TrimSpace(final)
-	if final == "" {
-		fmt.Fprintf(warn, "Warning: the run produced no final response, so %s was left empty\n", f.Name())
-		return nil
-	}
-	if _, err := f.WriteString(final + "\n"); err != nil {
-		return fmt.Errorf("failed to write output file: %w", err)
-	}
+	warnEmptyResult(warn, f.Name(), final)
 	return nil
+}
+
+func warnEmptyResult(warn io.Writer, path, final string) {
+	if strings.TrimSpace(final) == "" {
+		fmt.Fprintf(warn, "Warning: the run produced no final response, so %s was left empty\n", path)
+	}
 }
 
 // logToStderr sends logs to stderr, where a headless run's stdout is

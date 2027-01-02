@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/chat"
@@ -133,14 +134,53 @@ func (m *UI) busyStatusFields() []string {
 	return fields
 }
 
+func (m *UI) remoteTurnMetrics() remote.TurnStatus {
+	if m.state != uiChat || !m.hasSession() {
+		return remote.TurnStatus{}
+	}
+	done, total, _ := todoProgress(m.session.Todos)
+	return remote.TurnStatus{
+		Usage:      chat.RemoteActivityText(m.tokenUsageField()),
+		Cost:       formatCost(m.session.Cost),
+		Queued:     m.promptQueue,
+		Escape:     string(m.cancelAction()),
+		TodosDone:  done,
+		TodosTotal: total,
+	}
+}
+
+// NOTE: Ticks reuse cached counters to avoid walking todos on every frame.
+func (m *UI) remoteTurnTick() *remote.TurnStatus {
+	turn := m.control.turn
+	if turn.Escape == string(cancelConfirm) {
+		turn.Escape = string(m.cancelAction())
+	}
+	return m.remoteTurn(turn, false)
+}
+
+func (m *UI) remoteTurn(turn remote.TurnStatus, force bool) *remote.TurnStatus {
+	if m.state == uiChat && m.hasSession() && m.isSessionBusy() {
+		turn.Elapsed = common.Elapsed()
+	}
+	if !force && turn == m.control.turn {
+		return nil
+	}
+	m.control.turn = turn
+	return &turn
+}
+
 // currentActivity names what the agent is doing right now.
 func (m *UI) currentActivity() string {
+	return m.activityLabel(true)
+}
+
+func (m *UI) activityLabel(showRetryReason bool) string {
 	if !m.isSessionBusy() {
 		if n := m.backgroundAgentsCache.val; n > 0 {
 			return backgroundActivity(n)
 		}
 	}
-	if label := m.retryActivity(); label != "" {
+	if label := m.retryActivity(showRetryReason); label != "" {
 		return label
 	}
 	tc, ok := m.chat.LastPendingTool()
@@ -183,7 +223,7 @@ type retryStatus struct {
 // retryActivity reports the in-progress provider retry for the session
 // in view, if any, so a slow-but-recovering connection doesn't read as
 // a hang.
-func (m *UI) retryActivity() string {
+func (m *UI) retryActivity(showReason bool) string {
 	rs := m.retryStatus
 	if rs == nil || rs.sessionID != m.currentSessionID() {
 		return ""
@@ -193,8 +233,11 @@ func (m *UI) retryActivity() string {
 		return ""
 	}
 	label := fmt.Sprintf("Retrying %d/%d", rs.attempt, rs.maxAttempt)
-	if rs.reason != "" {
+	if showReason && rs.reason != "" {
 		label += ": " + ansi.Truncate(rs.reason, maxActivityTargetWidth, "…")
+	} else if chat.RemoteActivityText(rs.reason) == "Rate limited" {
+		// NOTE: Only a fixed category is safe to share, never provider text.
+		label += ": Rate limited"
 	}
 	return label + " (" + common.FormatDuration(remaining) + ")"
 }
@@ -256,17 +299,16 @@ func (m *UI) toolSlowness(tc message.ToolCall) string {
 // renderTurnHint renders the right-hand escape hint. The three states mirror
 // the cancel binding shown in the help line.
 func (m *UI) renderTurnHint() string {
-	// NOTE: Esc interrupts the session's own turn and leaves background
-	// agents running, so with only them left it has nothing to stop.
-	if !m.isSessionBusy() {
-		return ""
-	}
-	desc := "stop"
-	switch {
-	case m.isCanceling:
+	var desc string
+	switch m.cancelAction() {
+	case cancelStop:
+		desc = "stop"
+	case cancelConfirm:
 		desc = "again to cancel"
-	case m.promptQueue > 0:
+	case cancelRestore:
 		desc = "pop queue"
+	default:
+		return ""
 	}
 	t := m.com.Styles
 	return t.TurnStatus.HintKey.Render("esc") + t.TurnStatus.HintDesc.Render(" "+desc)

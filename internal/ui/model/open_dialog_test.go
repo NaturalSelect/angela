@@ -15,6 +15,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
@@ -44,7 +45,7 @@ func (d idOnlyDialog) HandleMsg(msg tea.Msg) dialog.Action { return msg }
 func newDialogUI(t *testing.T, ws *MockWorkspace) *UI {
 	t.Helper()
 
-	ws.EXPECT().IsInSandbox().Return(false).AnyTimes()
+	ws.EXPECT().CanEnterSandbox().Return(true).AnyTimes()
 	ws.EXPECT().PermissionYoloSkipMerge().Return(true).AnyTimes()
 	ws.EXPECT().DataMaskingPolicy().Return(config.DataMaskingPolicy{}).AnyTimes()
 
@@ -98,7 +99,8 @@ func TestOpenDialog_RoutesEveryKnownID(t *testing.T) {
 	ws := NewMockWorkspace(ctrl)
 	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1"}}}, nil).AnyTimes()
 	ws.EXPECT().WorkingDir().Return("/tmp/work").AnyTimes()
-	ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{}).AnyTimes()
+	ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{})
+	ws.EXPECT().SandboxState().Return(shim.State{Generation: 1, Switchable: true, Phase: shim.Ready})
 	ws.EXPECT().MCPGetStates().Return(map[string]mcp.ClientInfo{}).AnyTimes()
 	ws.EXPECT().SessionEnvNames().Return(nil).AnyTimes()
 	m := newDialogUI(t, ws)
@@ -119,8 +121,8 @@ func TestOpenDialog_RoutesEveryKnownID(t *testing.T) {
 		dialog.MCPServersID,
 	} {
 		cmd := m.openDialog(id)
-		if id == dialog.SessionsID {
-			// The session list is read off the Update goroutine.
+		if id == dialog.SessionsID || id == dialog.SandboxID {
+			// Both snapshots are read off the Update goroutine.
 			require.NotNil(t, cmd)
 			m.Update(cmd())
 		}
@@ -128,10 +130,23 @@ func TestOpenDialog_RoutesEveryKnownID(t *testing.T) {
 	}
 }
 
+func TestOpenSandboxDialog_Unavailable(t *testing.T) {
+	t.Parallel()
+
+	ws := NewMockWorkspace(gomock.NewController(t))
+	ws.EXPECT().CanEnterSandbox().Return(false)
+	m := newTestUI()
+	m.com.Workspace = ws
+	m.dialog = dialog.NewOverlay()
+
+	require.Nil(t, m.openDialog(dialog.SandboxID))
+	require.False(t, m.dialog.HasDialogs())
+}
+
 func TestOpenSandboxDialog_BringsExistingToFront(t *testing.T) {
 	t.Parallel()
 
-	m := newTestUI()
+	m := newDialogUI(t, NewMockWorkspace(gomock.NewController(t)))
 	m.dialog = dialog.NewOverlay(idOnlyDialog{id: dialog.SandboxID}, idOnlyDialog{id: dialog.QuitID})
 
 	cmd := m.openSandboxDialog()
@@ -146,12 +161,14 @@ func TestOpenSandboxDialog_OpensNewDialogWhenNotPresent(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
 	ws.EXPECT().WorkingDir().Return("/tmp/work").AnyTimes()
-	ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{}).AnyTimes()
+	ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{})
+	ws.EXPECT().SandboxState().Return(shim.State{Generation: 1, Switchable: true, Phase: shim.Ready})
 	m := newDialogUI(t, ws)
 
 	cmd := m.openSandboxDialog()
-	require.Nil(t, cmd)
+	require.NotNil(t, cmd)
 	require.True(t, m.dialog.ContainsDialog(dialog.SandboxID))
+	m.Update(cmd())
 	require.IsType(t, &dialog.Sandbox{}, m.dialog.DialogLast(),
 		"a fresh open must construct the real Sandbox dialog")
 }
@@ -396,7 +413,7 @@ func TestOpenCommandsDialog_OpensWithoutSession(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
 	ws.EXPECT().Config().Return(&config.Config{}).AnyTimes()
-	ws.EXPECT().IsInSandbox().Return(false).AnyTimes()
+	ws.EXPECT().CanEnterSandbox().Return(true).AnyTimes()
 	ws.EXPECT().PermissionYoloSkipMerge().Return(true).AnyTimes()
 	ws.EXPECT().DataMaskingPolicy().Return(config.DataMaskingPolicy{}).AnyTimes()
 

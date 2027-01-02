@@ -87,8 +87,7 @@ type PromptTranslator interface {
 	TranslateReason(ctx context.Context, reason string) string
 }
 
-// Ticket carries an access the gate has already evaluated, from the
-// decision ladder to the prompt it ends at.
+// Ticket ties a pending prompt to the access and session that requested it.
 type Ticket struct {
 	sessionID  string
 	toolCallID string
@@ -98,7 +97,6 @@ type Ticket struct {
 	// access always needs approval, the command is dangerous or it could
 	// not be analysed.
 	forced bool
-	reason string
 }
 
 // GrantKey scopes a session grant. Deriving it from the access rather
@@ -130,8 +128,7 @@ const (
 	// ModeAutoAcceptEdits auto-approves ActionEdit accesses and asks
 	// about everything else, same as ModeManual would.
 	ModeAutoAcceptEdits
-	// ModeYolo skips every prompt. Only a deny rule, or the merge tool
-	// when YoloSkipMerge has been turned off, survives it.
+	// NOTE: YOLO respects denials, mandatory approvals and merge policy.
 	ModeYolo
 )
 
@@ -287,16 +284,18 @@ type Service interface {
 	// SetEditorReviewer attaches an external editor as a second,
 	// parallel channel for edit-shaped approval prompts: prompt asks
 	// it alongside the terminal dialog and takes whichever answers
-	// first. Nil disables it, which is also the default.
+	// first. Replacing it cancels any outstanding editor reviews, not
+	// the terminal prompts. Nil disables it, which is also the default.
 	SetEditorReviewer(editor EditorReviewer)
 	SubscribeNotifications(ctx context.Context) <-chan pubsub.Event[PermissionNotification]
 }
 
 type pendingPrompt struct {
-	ticket Ticket
-	ctx    context.Context
-	reply  chan Decision
-	settle context.CancelFunc
+	ticket       Ticket
+	ctx          context.Context
+	reply        chan Decision
+	settle       context.CancelFunc
+	cancelReview context.CancelFunc
 }
 
 type permissionService struct {
@@ -314,6 +313,8 @@ type permissionService struct {
 	// session. It is checked before any form of approval.
 	sessionDenials  *csync.Map[GrantKey, bool]
 	mu              sync.Mutex
+	revision        uint64
+	onRevision      func(uint64)
 	pendingRequests map[string]*pendingPrompt
 	// sessionParents maps a derived session (sub-agent, branch) to
 	// whichever session spawned it, so attendedness and grants can be
@@ -330,10 +331,8 @@ type permissionService struct {
 	// the merge tool. Defaults to true, matching the historical
 	// behavior of yolo mode approving everything.
 	yoloSkipMerge atomic.Bool
-	// editor is the optional external editor prompt races against the
-	// terminal dialog for edit-shaped requests. A nil pointer, which
-	// is also the zero value, means the channel is disabled.
-	editor atomic.Pointer[EditorReviewer]
+	// NOTE: The reviewer and its pending reviews change together under mu.
+	editor EditorReviewer
 }
 
 // NewPermissionService builds the service. A nil policy settles nothing
@@ -350,10 +349,16 @@ func NewPermissionService(workingDir string, initialMode PermissionMode, policy 
 			roots = append(roots, resolvePath(root, workingDir))
 		}
 	}
+	return newPermissionService(workingDir, initialMode, policy, roots)
+}
+
+// The roots have already been resolved in the filesystem used by the gate.
+func newPermissionService(workingDir string, initialMode PermissionMode, policy *Policy, roots []string) *permissionService {
 	svc := &permissionService{
 		Broker:             pubsub.NewBroker[PermissionRequest](),
 		notificationBroker: pubsub.NewBroker[PermissionNotification](),
 		workingDir:         workingDir,
+		revision:           1,
 		readRoots:          roots,
 		policy:             policy,
 		sessionPermissions: csync.NewMap[GrantKey, bool](),
@@ -368,29 +373,41 @@ func NewPermissionService(workingDir string, initialMode PermissionMode, policy 
 	return svc
 }
 
-// Gate walks the decision ladder. The order is load bearing: a deny
+func (s *permissionService) Gate(ctx context.Context, req GateRequest) Decision {
+	decision, need := s.evaluate(ctx, req)
+	if need == nil {
+		return decision
+	}
+	return s.prompt(ctx, req, need.grant, need.forced)
+}
+
+// A non-nil promptNeed means the ladder could not settle the request.
+// Only the process that presents the prompt will issue a ticket.
+type promptNeed struct {
+	grant  GrantKey
+	forced bool
+	reason string
+}
+
+// Evaluate walks the decision ladder. The order is load bearing: a deny
 // rule is the configuration's word and outranks even the user's own
 // yolo mode, while a dangerous or unanalysable command — and an ask
 // rule, which asks for exactly the same reason — outranks every form
 // of pre-approval below it.
-func (s *permissionService) Gate(ctx context.Context, req GateRequest) Decision {
+func (s *permissionService) evaluate(ctx context.Context, req GateRequest) (Decision, *promptNeed) {
 	access := req.Access
 
 	verdict := s.policy.Evaluate(access, s.workingDir)
 	if decision, denied := denialOf(verdict); denied {
-		return decision
+		return decision, nil
 	}
 
 	mode := s.Mode()
-	// A merge is the one moment a branch's result crosses back into
-	// the conversation that forked it, so YoloSkipMerge lets yolo mode
-	// keep asking about it while everything else sails through. The
-	// per-agent AllowYoloMerge further restricts: both the workspace
-	// flag and the agent flag must allow it.
+	// NOTE: Both workspace and agent policy must allow automatic merges.
 	agentAllowsYoloMerge := req.AllowYoloMerge == nil || *req.AllowYoloMerge
 	yoloSkips := access.Action != ActionMerge || (s.YoloSkipMerge() && agentAllowsYoloMerge)
-	if mode == ModeYolo && yoloSkips {
-		return Decision{Outcome: OutcomeAllow, Reason: "permission prompts are disabled"}
+	if mode == ModeYolo && !access.AlwaysAsk && yoloSkips {
+		return Decision{Outcome: OutcomeAllow, Reason: "permission prompts are disabled"}, nil
 	}
 
 	forced, forcedReason := s.forcedPrompt(access)
@@ -398,58 +415,41 @@ func (s *permissionService) Gate(ctx context.Context, req GateRequest) Decision 
 		forced, forcedReason = true, verdict.Reason
 	}
 
-	// Grants live at the session tree's root, so a sub-agent and the
-	// session that dispatched it share one approval rather than each
-	// asking on its own.
-	grant := GrantKey{
-		SessionID: s.rootOf(req.SessionID),
-		Action:    access.Action,
-		Dir:       s.grantDir(access),
-		Scope:     s.grantScope(access),
-		ViaURL:    access.ViaURL,
-	}
+	grant := s.grantKey(req.SessionID, access, s.grantDir(access))
 
 	// The user's own refusal outranks every automatic approval below,
 	// and unlike a grant it applies to a forced request too, since
 	// refusing is never the unsafe direction.
 	if s.deniedForSession(grant) {
-		return sessionDenial()
+		return sessionDenial(), nil
 	}
 
 	if !forced && hookApproved(ctx, req.ToolCallID) {
 		s.notify(req.SessionID, req.ToolCallID, "", true, false)
-		return Decision{Outcome: OutcomeAllow, Reason: "approved by a PreToolUse hook"}
+		return Decision{Outcome: OutcomeAllow, Reason: "approved by a PreToolUse hook"}, nil
 	}
 
 	if !forced {
 		if mode == ModeAutoAcceptEdits && access.Action == ActionEdit {
-			return Decision{Outcome: OutcomeAllow, Reason: "auto-accepting edits"}
+			return Decision{Outcome: OutcomeAllow, Reason: "auto-accepting edits"}, nil
 		}
 		if _, ok := s.sessionPermissions.Get(grant); ok {
 			s.notify(req.SessionID, req.ToolCallID, "", true, false)
-			return Decision{Outcome: OutcomeAllow, Reason: "granted earlier in this session"}
+			return Decision{Outcome: OutcomeAllow, Reason: "granted earlier in this session"}, nil
 		}
 		if verdict.Matched && verdict.Action == RuleAllow {
-			return Decision{Outcome: OutcomeAllow, Reason: verdict.Reason}
+			return Decision{Outcome: OutcomeAllow, Reason: verdict.Reason}, nil
 		}
 		if reason, ok := s.withinScope(access); ok {
-			return Decision{Outcome: OutcomeAllow, Reason: reason}
+			return Decision{Outcome: OutcomeAllow, Reason: reason}, nil
 		}
 	}
 
 	if decision, refused := s.promptRefusal(req.SessionID, forcedReason); refused {
-		return decision
+		return decision, nil
 	}
 
-	ticket := &Ticket{
-		sessionID:  req.SessionID,
-		toolCallID: req.ToolCallID,
-		access:     access,
-		grant:      grant,
-		forced:     forced,
-		reason:     forcedReason,
-	}
-	return s.prompt(ctx, ticket, req.Preview)
+	return Decision{}, &promptNeed{grant: grant, forced: forced, reason: forcedReason}
 }
 
 func (s *permissionService) deniedForSession(grant GrantKey) bool {
@@ -504,7 +504,14 @@ func (s *permissionService) promptRefusal(sessionID, forcedReason string) (Decis
 	}
 }
 
-func (s *permissionService) prompt(ctx context.Context, ticket *Ticket, preview Preview) Decision {
+func (s *permissionService) prompt(ctx context.Context, req GateRequest, grant GrantKey, forced bool) Decision {
+	ticket := Ticket{
+		sessionID:  req.SessionID,
+		toolCallID: req.ToolCallID,
+		access:     req.Access,
+		grant:      grant,
+		forced:     forced,
+	}
 	// Announce the request before queueing behind other prompts, so a
 	// waiting call shows as pending rather than silently stalling.
 	s.notify(ticket.sessionID, ticket.toolCallID, "", false, false)
@@ -516,6 +523,7 @@ func (s *permissionService) prompt(ctx context.Context, ticket *Ticket, preview 
 	}
 	defer release()
 
+	preview := req.Preview
 	description := preview.Description
 	if description == "" {
 		description = describe(ticket.access)
@@ -542,16 +550,10 @@ func (s *permissionService) prompt(ctx context.Context, ticket *Ticket, preview 
 		})
 	}
 
-	prompt := &pendingPrompt{ticket: *ticket, ctx: promptCtx, reply: make(chan Decision, 1), settle: settle}
-	if decision, settled := s.registerPrompt(request, prompt); settled {
+	prompt := &pendingPrompt{ticket: ticket, ctx: promptCtx, reply: make(chan Decision, 1), settle: settle}
+	if decision, settled := s.registerPrompt(request, prompt, preview); settled {
 		s.notify(ticket.sessionID, ticket.toolCallID, "", decision.Allowed(), !decision.Allowed())
 		return decision
-	}
-
-	if reviewer := s.editorReviewer(); reviewer != nil && reviewer.Available() {
-		if edReq, ok := editorRequest(preview); ok {
-			go s.editorReview(promptCtx, reviewer, request, edReq)
-		}
 	}
 
 	select {
@@ -574,7 +576,7 @@ func cancelledPrompt() Decision {
 	return Decision{Outcome: OutcomeCancelled, Reason: "cancelled while waiting for approval"}
 }
 
-func (s *permissionService) registerPrompt(request PermissionRequest, prompt *pendingPrompt) (Decision, bool) {
+func (s *permissionService) registerPrompt(request PermissionRequest, prompt *pendingPrompt, preview Preview) (Decision, bool) {
 	// NOTE: Register or reuse a sibling decision without a lost-wakeup gap.
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -592,6 +594,11 @@ func (s *permissionService) registerPrompt(request PermissionRequest, prompt *pe
 	}
 	s.pendingRequests[request.ID] = prompt
 	s.PublishReliable(prompt.ctx, pubsub.CreatedEvent, request)
+	if diff, ok := preview.Params.(diffPreview); ok && s.editor != nil {
+		ctx, cancel := context.WithCancel(prompt.ctx)
+		prompt.cancelReview = cancel
+		go s.editorReview(ctx, s.editor, request, diff, preview.Description)
+	}
 	return Decision{}, false
 }
 
@@ -606,46 +613,26 @@ type diffPreview interface {
 	DiffPreview() (filePath, oldContent, newContent string)
 }
 
-// editorRequest builds an editorapproval.Request from a Preview whose
-// Params describes a file diff. It reports false for anything else,
-// such as a bash command or an MCP call.
-func editorRequest(preview Preview) (editorapproval.Request, bool) {
-	dp, ok := preview.Params.(diffPreview)
-	if !ok {
-		return editorapproval.Request{}, false
+// NOTE: Asking the editor must not block a terminal answer.
+func (s *permissionService) editorReview(ctx context.Context, reviewer EditorReviewer, request PermissionRequest, diff diffPreview, description string) {
+	if ctx.Err() != nil || !reviewer.Available() {
+		return
 	}
-	filePath, oldContent, newContent := dp.DiffPreview()
-	return editorapproval.Request{
+	filePath, oldContent, newContent := diff.DiffPreview()
+	req := editorapproval.Request{
 		FilePath:    filePath,
 		OldContent:  oldContent,
 		NewContent:  newContent,
-		Description: preview.Description,
-	}, true
-}
-
-// editorReviewer loads the attached EditorReviewer, if any.
-func (s *permissionService) editorReviewer() EditorReviewer {
-	p := s.editor.Load()
-	if p == nil {
-		return nil
+		Description: description,
 	}
-	return *p
-}
-
-// editorReview asks an external editor to review req and feeds its
-// decision into the same resolution path a terminal answer takes.
-// resolve makes the first answer from either side win and turns the
-// other into a no-op, so this needs no coordination with prompt's own
-// select beyond the context it's passed.
-func (s *permissionService) editorReview(ctx context.Context, reviewer EditorReviewer, request PermissionRequest, req editorapproval.Request) {
 	if request.Translation != nil {
 		translated, err := request.Translation()
-		if ctx.Err() != nil {
-			return
-		}
 		if err == nil {
 			req.NewContent = translated
 		}
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	decision, err := reviewer.Review(ctx, req)
 	if err != nil {
@@ -654,12 +641,18 @@ func (s *permissionService) editorReview(ctx context.Context, reviewer EditorRev
 		}
 		return
 	}
+	// NOTE: A detached reviewer may return an answer after cancellation.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	switch decision.Outcome {
 	case editorapproval.OutcomeApprove:
-		s.Grant(request)
+		s.resolveLocked(request, true, false)
 	case editorapproval.OutcomeDeny:
 		request.DenyReason = decision.Reason
-		s.Deny(request)
+		s.resolveLocked(request, false, false)
 	}
 }
 
@@ -693,6 +686,18 @@ func (s *permissionService) forcedPrompt(access Access) (bool, string) {
 		}
 	}
 	return false, ""
+}
+
+// Grants live at the session tree's root. Only the directory must be
+// resolved where the command runs; deriving the rest requires no file IO.
+func (s *permissionService) grantKey(sessionID string, access Access, resolvedDir string) GrantKey {
+	return GrantKey{
+		SessionID: s.rootOf(sessionID),
+		Action:    access.Action,
+		Dir:       resolvedDir,
+		Scope:     s.grantScope(access),
+		ViaURL:    access.ViaURL,
+	}
 }
 
 // grantDir is the directory a grant is tied to. Only a command has
@@ -802,7 +807,12 @@ func (s *permissionService) RegisterChild(childID, parentID string) {
 	if childID == "" || parentID == "" || childID == parentID {
 		return
 	}
-	s.sessionParents.Set(childID, parentID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current, _ := s.sessionParents.Get(childID); current != parentID {
+		s.sessionParents.Set(childID, parentID)
+		s.advanceRevision()
+	}
 }
 
 // sessionChain lists sessionID and every ancestor RegisterChild
@@ -837,7 +847,12 @@ func (s *permissionService) rootOf(sessionID string) string {
 }
 
 func (s *permissionService) SetSessionUnattended(sessionID string, unattended bool) {
-	s.sessionUnattended.Set(sessionID, unattended)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current, ok := s.sessionUnattended.Get(sessionID); !ok || current != unattended {
+		s.sessionUnattended.Set(sessionID, unattended)
+		s.advanceRevision()
+	}
 }
 
 // SessionUnattended reports the nearest explicit mark on sessionID's
@@ -864,6 +879,10 @@ func (s *permissionService) notify(sessionID, toolCallID, requestID string, gran
 func (s *permissionService) resolve(request PermissionRequest, granted, persistent bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.resolveLocked(request, granted, persistent)
+}
+
+func (s *permissionService) resolveLocked(request PermissionRequest, granted, persistent bool) bool {
 	prompt := s.pendingRequests[request.ID]
 	if prompt == nil {
 		return false
@@ -886,6 +905,7 @@ func (s *permissionService) resolve(request PermissionRequest, granted, persiste
 	} else {
 		s.sessionDenials.Set(grant, true)
 	}
+	s.advanceRevision()
 	for id, sibling := range s.pendingRequests {
 		if sibling == prompt {
 			continue
@@ -942,7 +962,11 @@ func (s *permissionService) Mode() PermissionMode {
 }
 
 func (s *permissionService) SetMode(mode PermissionMode) {
-	s.mode.Store(uint32(mode))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mode.Swap(uint32(mode)) != uint32(mode) {
+		s.advanceRevision()
+	}
 }
 
 func (s *permissionService) YoloSkipMerge() bool {
@@ -950,16 +974,23 @@ func (s *permissionService) YoloSkipMerge() bool {
 }
 
 func (s *permissionService) SetYoloSkipMerge(enabled bool) {
-	s.yoloSkipMerge.Store(enabled)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.yoloSkipMerge.Swap(enabled) != enabled {
+		s.advanceRevision()
+	}
 }
 
 // SetEditorReviewer implements Service.
 func (s *permissionService) SetEditorReviewer(editor EditorReviewer) {
-	if editor == nil {
-		s.editor.Store(nil)
-		return
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, prompt := range s.pendingRequests {
+		if prompt.cancelReview != nil {
+			prompt.cancelReview()
+		}
 	}
-	s.editor.Store(&editor)
+	s.editor = editor
 }
 
 // withinScope reports the accesses that need no approval because they

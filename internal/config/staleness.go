@@ -1,6 +1,8 @@
 package config
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +14,7 @@ type fileSnapshot struct {
 	Exists  bool
 	Size    int64
 	ModTime int64 // UnixNano
+	Failure string
 }
 
 // StalenessResult contains the result of a staleness check.
@@ -46,19 +49,16 @@ func (s *ConfigStore) configStalenessLocked() StalenessResult {
 	var result StalenessResult
 	result.Errors = make(map[string]error)
 
+	current := s.snapshotPaths(s.trackedConfigPaths)
 	for _, path := range s.trackedConfigPaths {
 		snapshot, hadSnapshot := s.snapshots[path]
-
-		info, err := os.Stat(path)
-		exists := err == nil && !info.IsDir()
-
-		if err != nil && !os.IsNotExist(err) {
-			// Capture permission/IO errors separately from non-existence
-			result.Errors[path] = err
+		file := current[path]
+		if file.Failure != "" {
+			result.Errors[path] = errors.New(file.Failure)
 			result.Dirty = true
 		}
 
-		if !exists {
+		if !file.Exists {
 			if hadSnapshot && snapshot.Exists {
 				// File existed before but now missing
 				result.Missing = append(result.Missing, path)
@@ -76,7 +76,7 @@ func (s *ConfigStore) configStalenessLocked() StalenessResult {
 		}
 
 		// Check for content or metadata changes
-		if snapshot.Size != info.Size() || snapshot.ModTime != info.ModTime().UnixNano() {
+		if snapshot.Size != file.Size || snapshot.ModTime != file.ModTime {
 			result.Changed = append(result.Changed, path)
 			result.Dirty = true
 		}
@@ -101,6 +101,27 @@ func (s *ConfigStore) refreshSnapshots(paths []string) {
 		s.snapshots = make(map[string]fileSnapshot)
 	}
 
+	for path, snapshot := range s.snapshotPaths(paths) {
+		s.snapshots[path] = snapshot
+	}
+}
+
+func (s *ConfigStore) snapshotPaths(paths []string) map[string]fileSnapshot {
+	if s.execution == nil {
+		return snapshotFiles(paths)
+	}
+	var result map[string]fileSnapshot
+	if err := s.execution.Request(context.Background(), "config.snapshots", paths, &result); err != nil {
+		result = make(map[string]fileSnapshot, len(paths))
+		for _, path := range paths {
+			result[path] = fileSnapshot{Path: path, Failure: err.Error()}
+		}
+	}
+	return result
+}
+
+func snapshotFiles(paths []string) map[string]fileSnapshot {
+	result := make(map[string]fileSnapshot, len(paths))
 	for _, path := range paths {
 		if abs, err := filepath.Abs(path); err == nil {
 			path = abs
@@ -116,10 +137,12 @@ func (s *ConfigStore) refreshSnapshots(paths []string) {
 		if exists {
 			snapshot.Size = info.Size()
 			snapshot.ModTime = info.ModTime().UnixNano()
+		} else if err != nil && !os.IsNotExist(err) {
+			snapshot.Failure = err.Error()
 		}
-
-		s.snapshots[path] = snapshot
+		result[path] = snapshot
 	}
+	return result
 }
 
 // CaptureStalenessSnapshot captures snapshots for the given paths, building the

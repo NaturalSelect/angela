@@ -92,8 +92,9 @@ and `GOOGLE_VERTEX_BASE_URL`. The same restriction applies to
 since Vertex uses them to build the request URL. References in these
 settings also use only trusted environment values.
 
-Only the system and global configs can set [Web fetch](#web-fetch) options,
-[Web search](#web-search) base URLs and the [Funnel auth key](#funnel-authentication)
+Only the system and global configs can set [startup defaults](#startup-defaults),
+[Web fetch](#web-fetch) options, [Web search](#web-search) base URLs and the
+[Funnel auth key](#funnel-authentication)
 `options.remote.tailscale_auth_key`. None supports command substitution.
 
 Everywhere else — including MCP and LSP `command`, `args`, and `env` — a
@@ -242,7 +243,10 @@ Angela keeps application data in two kinds of data directory:
   set, otherwise `~/.local/share/angela` on Unix-like systems and
   `%LOCALAPPDATA%\angela` on Windows. It holds the provider catalog cache,
   unless `ANGELA_CACHE_DIR` is set. Then the cache is
-  `$ANGELA_CACHE_DIR/providers.json` instead.
+  `$ANGELA_CACHE_DIR/providers.json` instead. In the Windows sandbox, if
+  neither variable is set, the catalog uses private session temp because
+  redirected LocalAppData can deny atomic file replacement. This cache
+  disappears at exit. The session database does not.
 - The project data directory is `options.data_directory`, which `--data-dir`
   overrides. It defaults to the nearest `.angela` directory found by walking
   up from the working directory, otherwise `<working directory>/.angela`. It
@@ -252,6 +256,171 @@ Angela keeps application data in two kinds of data directory:
 
 `angela.json` and `.angela.json` use the same schema. See
 [`schema.json`](../../schema.json).
+
+### Startup defaults
+
+OS-level sandboxing is on by default. Yolo mode is off. These independent
+top-level settings in your global `angela.json` or `.angela.json` show the
+defaults:
+
+```json
+{
+  "yolo": false,
+  "sandbox": true
+}
+```
+
+Only system and global files can change these defaults. Angela ignores these
+booleans in project and workspace files.
+Restart to pick up changed defaults. Explicit flags override one launch:
+
+```bash
+angela --yolo=false               # Restore normal prompts if yolo was enabled
+angela run --sandbox=false "..."  # Skip sandboxing without changing approvals
+angela --sandbox                  # Override a configured opt-out
+```
+
+- `yolo` has the same effect as `--yolo`. Model-requested reloads always need
+  approval and unattended sessions refuse them. Deny rules still apply and branch
+  merges still need approval unless you pass `--yolo-merge`. Use
+  `--auto-accept-edits` instead of `--yolo` to override configured yolo with
+  edits-only approval.
+- `sandbox` has the same effect as `--sandbox`. `--sandbox-rw`, `--sandbox-ro`,
+  `--sandbox-deny` and `--sandbox-no-network` require it to be enabled by
+  config or flag. They are rejected with `--sandbox=false`.
+
+**Trusted configuration.** The sandboxed worker cannot write the system or
+shared and private global configuration files, even if they don't exist yet.
+Angela rejects overlapping write grants, including a workspace containing
+these files. Choose a narrower workspace or grant. The host can still save
+settings. Model tools cannot make a host save by requesting a reload.
+
+**Default path exclusions.** Angela denies access to the entire `~/.ssh` and
+`~/.gnupg` directories, plus `~/AppData/Roaming/gnupg` on Windows. It skips
+built-in paths that do not exist at startup. The sandbox adds these paths
+automatically without writing them to your configuration.
+
+**Custom exclusions.** Replace the removed `sandbox_deny` field with a
+`deny` rule per path in system or global `permissions.rules`. Use `mode: "path"`
+without a tool to cover all tools. For example:
+
+```json
+{
+  "permissions": {
+    "rules": [
+      { "action": "deny", "mode": "path", "pattern": "~/.aws/**" },
+      { "action": "deny", "mode": "path", "pattern": "private.key" }
+    ]
+  }
+}
+```
+
+At startup, static filesystem `deny` rules for literal paths and trees ending
+in `/**` add OS exclusions. A rule for a filesystem tool or category can use
+`auto` or `path` mode. Exclusions block **all** access by sandboxed processes,
+even when the rule names only one tool or action. More selective globs like
+`**/.env` and patterns with substitutions remain tool rules at startup. Tool
+rules still apply when sandboxing is off. For a single launch, use a literal
+path with `--sandbox-deny`:
+
+```bash
+angela --sandbox-deny .env
+```
+
+- Each explicit exclusion must name an **existing** regular file or directory.
+  Use an absolute local path, a path relative to the effective workspace
+  (`--cwd`), or `~/` for the trusted home. Missing targets, roots, `..` and
+  unsafe symlinks are errors. Flags don't accept globs or substitutions.
+- Exclusions override grants. Angela rejects conflicts with the workspace
+  itself, its executable, required host state (data and config directories,
+  database and sidecars, log and OAuth files), or any engine socket grant.
+- Only static, unconditional filesystem `allow` rules in trusted
+  `permissions.rules` add OS grants at startup. A literal grants one file;
+  a glob grants its literal directory prefix. `--data-dir` overrides a static
+  `options.data_directory`; relative paths use the workspace.
+- While sandboxing is off, `/sandbox` also pre-fills the resolved data directory,
+  grants and exclusions from loaded filesystem rules. Review the draft before
+  confirming: project rules and expanded patterns can add paths. Reloading
+  configuration or editing an active policy does not reapply defaults.
+
+**Interactive `angela`** uses a replaceable execution worker even with
+sandboxing enabled at launch. Use `/sandbox` locally while idle to review and
+confirm entry, changes or exit. First collect background job results with
+`JobOutput` or discard them with `JobKill`. Each change replaces the worker
+and restarts configured MCP servers and language servers. The main process
+keeps the UI, model, session database and approval mode. It also keeps the
+built-in VS Code connection for editor context and diff approvals. Selected
+text can reach the model even when the worker cannot read the file. Use
+`--no-vscode-context` to stop sharing it. Approving a diff does not grant the
+worker filesystem access.
+
+Failed checks before teardown leave the old worker in place. If cleanup
+or replacement fails, or the worker dies, worker operations become unavailable.
+Angela doesn't replay operations or undo writes. Check effects before retrying.
+
+**Built-in Git commands.** Whether you select `/commit` or `/describe` in the
+terminal or a paired browser, the main process runs Git outside the worker
+sandbox. Anyone with a pairing link can request a commit using your signing
+settings. Angela captures the Git executable and environment before loading
+project settings. Signing works without giving the worker access to your
+signing directory. Use these commands only in repositories whose Git
+configuration you trust. The commands send the staged diff or branch
+comparison to the configured model.
+
+**User shell.** Commands submitted with `!` in the terminal or a paired browser
+run in the main process, outside the worker sandbox. They use the launch
+environment plus explicit session overrides, not `.env` or project config.
+Only run scripts you trust. The command and output become part of session
+history and can reach the model. The first command can also generate a title.
+
+The model's Bash, Git and file tools stay in the worker, even after approval.
+So do hooks, custom command discovery and the search for `#` file suggestions.
+That search follows project symlinks and can reveal filenames before you
+choose a file. When you select a file to attach in the terminal, the main
+process reads it. Interactive exports also use the host filesystem.
+
+**Fixed policies.** `angela run`, `angela agent create` and `angela acp` cannot
+switch policies. In `angela run`, the host reads the `--attach` files you
+select relative to `--cwd`. The model receives their contents, even for
+files excluded from the sandbox. The host saves the successful final response
+to `--output` relative to the original invocation directory. Neither flag
+adds a sandbox grant for the selected path or its directory. Model tools,
+hooks and automatic discovery still run under the fixed policy.
+
+ACP gets its workspace from the editor and needs
+a backend with mid-process entry. Windows and Docker/OCI detection reject
+sandboxed ACP. Use `angela acp --sandbox=false` to opt out, or select Landlock
+in a Linux container with `--no-docker-sandbox`.
+
+**Linux and macOS.** Sandboxed workers can write the workspace, authorized
+data directory and system temp. If temp contains global config, Angela omits
+the temp grant. Set `TMPDIR` to a separate directory before launch if needed.
+Linux requires Landlock ABI 3 or newer even in Docker. Exclusions also need trusted
+`/usr/bin/bwrap` and user, mount, PID and IPC namespaces. On macOS,
+unmanaged detached services may retain their old Seatbelt privileges.
+
+**Windows x64.** Angela applies a Process Security Environment (PSEC) when
+starting a sandboxed process or replacing a worker. It selects a 1.1 policy
+when Windows supports both PSEC 1.1 and network ingress. Other PSEC 1.x
+hosts use a networked 1.0 policy. If only the version query is missing,
+Angela assumes 1.0. The feature query must still succeed. A failed query or
+launch does not trigger a retry with a weaker policy. Windows has no system
+config file.
+
+- Both policies require native filesystem deny support for all exclusions,
+  including the defaults. Without it, requests with exclusions fail before
+  launch.
+- Default worker writes cover the workspace, authorized data directory and
+  private session temp. Reads include global config, the executable and
+  eligible local tool directories. Use existing local paths.
+  Writable trees are scanned for reparse points
+  and multiply linked files and rejected if either is found.
+- Both policies allow outbound connections to remote and localhost providers.
+  With the 1.0 policy, a browser on the host may not reach a development
+  server inside the sandbox. Do not rely on this to block inbound traffic.
+  Private network access remains bidirectional and Windows Firewall still
+  applies. Windows rejects child-only network blocking and container socket
+  grants. See [Permissions](../../README.md#permissions) for limits.
 
 ### Providers
 
@@ -902,16 +1071,12 @@ working inside `--sandbox` once the socket is allowed (see below).
   ones.
 - **Sandbox.** A container server connects to the engine socket from the Angela
   process, so under `--sandbox` it fails to start unless the socket is allowed
-  with `--sandbox-allow-docker-socket` or the `/sandbox` dialog. While an
-  enabled container server is configured, the dialog starts with that server's
-  socket allowed, and you can turn it off. The socket is a
-  deliberate hole: whatever can reach it can start a container that mounts any
-  host path. Angela refuses bind mounts of a socket or of a directory that
-  holds an engine socket, but that is a safety net and not a boundary.
-  A server that is already running when you enter the sandbox from the dialog,
-  with the socket not granted, is stopped first and its containers and network
-  are removed. It then shows the error above. If the containers do not go
-  within 30 seconds, the sandbox is not entered and the servers start again.
+  with `--sandbox-allow-docker-socket` (detected Unix sockets) or `/sandbox`
+  (individual sockets). In the TUI, the worker makes this connection and
+  restarts MCP on policy changes. Review preselected sockets before entry.
+  **An engine can mount host paths**, so socket grants conflict with any
+  path exclusion. Below Landlock ABI 9, Angela's MCP check cannot prevent
+  other programs from connecting to an ungranted pathname socket.
 - **Expansion.** `args` and `env` expand `$VAR` and `$(cmd)` like a `stdio`
   server. Every other field expands only `$VAR`, in every config layer.
 - **Images.** Angela never pulls an image and does not read registry
@@ -1553,7 +1718,7 @@ Some settings can also come from the environment or the command line.
 | `-c, --cwd <dir>`                     | Run as if started in this directory                                      |
 | `-D, --data-dir <dir>`                | Overrides `options.data_directory`                                       |
 | `-d, --debug`                         | Turns on debug logging                                                   |
-| `-y, --yolo`                          | Accepts every permission prompt. Dangerous.                              |
+| `-y, --yolo[=false]`                  | Overrides `yolo` for this launch. Skips ordinary permission prompts. |
 | `--yolo-merge`                        | Lets yolo mode also approve the branch merge tool                        |
 | `--auto-accept-edits`                 | Accepts file edits and still asks about everything else                  |
 | `--data-masking[=false]`              | Force text masking on or off for all model requests                      |
@@ -1561,11 +1726,12 @@ Some settings can also come from the environment or the command line.
 | `--kitty-placeholders[=false]`        | Same as `options.tui.kitty_placeholders`                                 |
 | `--translate[=false]`                 | Override translation for this TUI or `angela run` invocation            |
 | `--show-summary[=false]`              | Same as `options.tui.show_summary`                                       |
-| `--sandbox`                           | Restricts Angela and its commands at the OS level                        |
-| `--sandbox-rw`, `--sandbox-ro`        | Extra read-write or read-only directories for `--sandbox`                |
-| `--sandbox-no-network`                | Blocks outbound network access for commands under `--sandbox`            |
-| `--no-docker-sandbox`                 | Applies Landlock even inside a detected container                        |
-| `--sandbox-allow-docker-socket`       | Lets the sandbox connect to detected Docker/Podman daemon sockets, which are blocked by default |
+| `--sandbox[=false]`                   | Override the startup sandbox setting, not the approval mode              |
+| `--sandbox-rw`, `--sandbox-ro`        | Add read-write or read-only directories (repeatable)                     |
+| `--sandbox-deny <path>`               | Exclude one existing literal file or directory tree (repeatable)         |
+| `--sandbox-no-network`                | Block network access for sandboxed Linux shell children, not `!`         |
+| `--no-docker-sandbox`                 | Skip Docker/OCI detection for in-place Landlock; workers don't need it   |
+| `--sandbox-allow-docker-socket`       | Grant detected Docker/Podman Unix sockets; not with exclusions or PSEC   |
 
 Run `angela dirs` to list system, global and project paths in merge order.
 `angela config validate` lists the files actually loaded (including workspace

@@ -69,6 +69,7 @@ func TestRunNonInteractiveTranslationAcrossReload(t *testing.T) {
 	fx := newReloadFixture(t)
 	stubUpdateDefault(t)
 	var translations atomic.Int32
+	var active atomic.Pointer[App]
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
@@ -83,7 +84,10 @@ func TestRunNonInteractiveTranslationAcrossReload(t *testing.T) {
 			translations.Add(1)
 			text = "<translation>答案</translation>"
 		case last.Get("role").String() == "tool":
-			assert.Contains(t, last.String(), "Reloaded from disk")
+			assert.Contains(t, last.String(), "nothing is attached to this session to approve it")
+			// NOTE: Only the host can reload during an unattended turn.
+			_, err := active.Load().Reload(r.Context())
+			assert.NoError(t, err)
 			text = "Answer"
 		case gjson.GetBytes(data, "tools.#").Int() > 0:
 			fmt.Fprint(w, `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_reload","type":"function","function":{"name":"AngelaReload","arguments":"{}"}}]}}]}`+"\n\n")
@@ -110,6 +114,7 @@ func TestRunNonInteractiveTranslationAcrossReload(t *testing.T) {
 	require.NoError(t, err)
 	defer app.Shutdown()
 	app.Permissions.SetMode(permission.ModeYolo)
+	active.Store(app)
 	for _, tc := range []struct {
 		enabled bool
 		want    string

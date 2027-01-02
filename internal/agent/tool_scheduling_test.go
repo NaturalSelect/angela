@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -14,13 +15,22 @@ import (
 	"github.com/NaturalSelect/angela/internal/agent/tools"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/shell"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
 
 func scheduledCalls(names ...string) fantasy.StreamResponse {
+	calls := make([]fantasy.ToolCall, len(names))
+	for i, name := range names {
+		calls[i] = fantasy.ToolCall{Name: name, Input: "{}"}
+	}
+	return executionCalls(calls...)
+}
+
+func executionCalls(calls ...fantasy.ToolCall) fantasy.StreamResponse {
 	return func(yield func(fantasy.StreamPart) bool) {
-		for i, name := range names {
-			if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: strconv.Itoa(i), ToolCallName: name, ToolCallInput: "{}"}) {
+		for i, call := range calls {
+			if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: strconv.Itoa(i), ToolCallName: call.Name, ToolCallInput: call.Input}) {
 				return
 			}
 		}
@@ -121,6 +131,67 @@ func TestToolResultWriteFailureStopsBeforeNextStep(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"0", "1"}, ids)
+}
+
+func TestJobOutputRequiresSavedResult(t *testing.T) {
+	t.Parallel()
+	c := newGateTestCoordinator(t, true)
+	connectExecution(t, c, c.cfg)
+	palette := executionPalette(t, c, c.cfg.Config().Agents[config.AgentCoder])
+	for _, tc := range []struct {
+		name string
+		tool fantasy.AgentTool
+	}{
+		{"direct", tools.NewJobOutputTool()},
+		{"worker", executionTool(t, palette, toolnames.JobOutput)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			env := testEnv(t)
+			sess, err := env.sessions.Create(ctx, "job output")
+			require.NoError(t, err)
+			manager := shell.GetBackgroundShellManager()
+			job, err := manager.Start(ctx, sess.ID, t.TempDir(), nil, "echo retained", "")
+			require.NoError(t, err)
+			t.Cleanup(func() { manager.Kill(job.ID, sess.ID) })
+			input, err := json.Marshal(tools.JobOutputParams{ShellID: job.ID, Wait: true})
+			require.NoError(t, err)
+			call := fantasy.ToolCall{Name: toolnames.JobOutput, Input: string(input)}
+			model := newMockLanguageModel(t)
+			agent, resolved := testSessionAgent(env, model, nil, "", tc.tool)
+			turn := SessionAgentCall{SessionID: sess.ID, Agent: resolved, Prompt: "get output"}
+			_, err = env.conn.ExecContext(ctx, `CREATE TRIGGER fail_output BEFORE INSERT ON messages
+				WHEN NEW.role = 'tool' AND instr(NEW.parts, 'retained') > 0
+				BEGIN SELECT RAISE(ABORT, 'rejected output'); END`)
+			require.NoError(t, err)
+			model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(executionCalls(call), nil)
+			_, err = agent.Run(ctx, turn)
+			require.ErrorContains(t, err, "rejected output")
+			_, pending := manager.Get(job.ID, sess.ID)
+			require.True(t, pending, "failed persistence must not consume the output")
+
+			_, err = env.conn.ExecContext(ctx, `DROP TRIGGER fail_output`)
+			require.NoError(t, err)
+			model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(executionCalls(call), nil)
+			model.EXPECT().Stream(gomock.Any(), gomock.Any()).Return(streamOf([]string{"done"}, fantasy.FinishReasonStop), nil)
+			_, err = agent.Run(ctx, turn)
+			require.NoError(t, err)
+			_, pending = manager.Get(job.ID, sess.ID)
+			require.False(t, pending)
+			msgs, err := env.messages.List(ctx, sess.ID)
+			require.NoError(t, err)
+			var saved []string
+			for _, msg := range msgs {
+				for _, result := range msg.ToolResults() {
+					if !result.IsError {
+						saved = append(saved, result.Content)
+					}
+				}
+			}
+			require.Equal(t, []string{"Status: completed\n\nretained\n"}, saved)
+		})
+	}
 }
 
 func TestCancellationPairsReusedCallID(t *testing.T) {

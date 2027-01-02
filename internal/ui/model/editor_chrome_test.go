@@ -304,7 +304,8 @@ func TestEditorPlaceholderHasNoPersonality(t *testing.T) {
 
 	m.width = 120
 	m.bangMode = true
-	require.Equal(t, "Run a shell command", m.editorPlaceholder())
+	require.Equal(t, "Run a command on the host", m.editorPlaceholder())
+	require.Contains(t, m.editorCaption(m.width), "host shell")
 
 	m.bangMode = false
 	m.permissionModeCache.set(permission.ModeYolo)

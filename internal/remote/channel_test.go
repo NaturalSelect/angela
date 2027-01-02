@@ -3,7 +3,11 @@ package remote
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -49,6 +53,105 @@ func TestNoiseVector(t *testing.T) {
 	require.Equal(t, decode("ab15274dff9f222379cd9feac0e4a82b7fb61fc0c79372dd9c07d283b1e765"), wire)
 }
 
+type recordingConn struct {
+	net.Conn
+	frames [][]byte
+	hold   bool
+}
+
+func (c *recordingConn) Write(data []byte) (int, error) {
+	if c.hold || len(c.frames) < 2 {
+		c.frames = append(c.frames, bytes.Clone(data))
+	}
+	if c.hold {
+		return len(data), nil
+	}
+	return c.Conn.Write(data)
+}
+
+func recordClient(t *testing.T, ctx context.Context, addr string, key []byte) (*remotetest.Client, *recordingConn) {
+	t.Helper()
+	conn := dial(t, ctx, addr)
+	capture := &recordingConn{Conn: wire.Transport(ctx, conn)}
+	stream, err := wire.Client(ctx, capture, [32]byte(key))
+	require.NoError(t, err)
+	require.Len(t, capture.frames, 2)
+	return &remotetest.Client{Conn: conn, Stream: stream}, capture
+}
+
+func (c *recordingConn) input(t *testing.T, client *remotetest.Client, data string) []byte {
+	t.Helper()
+	c.hold = true
+	c.frames = nil
+	require.NoError(t, wire.WriteMessage(client.Stream, []byte(data), wire.MaxInputBytes))
+	return bytes.Join(c.frames, nil)
+}
+
+type pairingOnlyConn struct {
+	net.Conn
+	writes int
+}
+
+func (c *pairingOnlyConn) Write(data []byte) (int, error) {
+	if c.writes == 2 {
+		return 0, io.ErrClosedPipe
+	}
+	c.writes++
+	return c.Conn.Write(data)
+}
+
+func TestShareRejectsLegacyClient(t *testing.T) {
+	t.Parallel()
+	_, u, key, messages := startShare(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*ioTimeout)
+	defer cancel()
+
+	legacy := dial(t, ctx, u.String())
+	static, err := wire.Suite().GenerateKeypair(nil)
+	require.NoError(t, err)
+	hs, err := noise.NewHandshakeState(noise.Config{
+		CipherSuite: wire.Suite(), Pattern: noise.HandshakeXX, Initiator: true,
+		Prologue:     []byte("angela-remote/v1 client-initiator tui-responder"),
+		PresharedKey: key, StaticKeypair: static,
+	})
+	require.NoError(t, err)
+	first, _, _, err := hs.WriteMessage(nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, legacy.Write(ctx, websocket.MessageBinary, first))
+	_, _, err = legacy.Read(ctx)
+	require.Error(t, err)
+	require.NoError(t, ctx.Err())
+
+	require.Empty(t, messages)
+}
+
+func TestShareHandshakeDeadline(t *testing.T) {
+	t.Parallel()
+	c, u, key, messages := startShare(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*ioTimeout)
+	defer cancel()
+	active, err := remotetest.Handshake(ctx, dial(t, ctx, u.String()), key)
+	require.NoError(t, err)
+	a := next[Attach](t, messages)
+
+	// NOTE: Both incomplete handshakes must expire, but the idle peer must not.
+	pending := dial(t, ctx, u.String())
+	socket := dial(t, ctx, u.String())
+	partial := &pairingOnlyConn{Conn: wire.Transport(ctx, socket)}
+	_, err = wire.Client(ctx, partial, [32]byte(key))
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	for _, conn := range []*websocket.Conn{pending, socket} {
+		_, _, err := conn.Read(ctx)
+		require.Error(t, err)
+		require.NoError(t, ctx.Err())
+	}
+	require.Empty(t, messages)
+	require.True(t, c.Publish(a.Generation, Event{Kind: "snapshot"}))
+	active.Receive(t, ctx)
+	active.SendInput(t, ctx, []byte(`{"kind":"key","payload":{"key":"a"}}`))
+	require.Equal(t, a.Generation, next[Delivery](t, messages).Generation)
+}
+
 func TestChannel(t *testing.T) {
 	t.Parallel()
 	key := [32]byte{12}
@@ -68,12 +171,12 @@ func TestChannel(t *testing.T) {
 			results <- err
 			return
 		}
-		if err = ch.write(ctx, payload); err != nil {
+		if err = ch.write(payload); err != nil {
 			results <- err
 			return
 		}
 		for range 2 {
-			_, err = ch.read(ctx)
+			_, err = ch.read()
 			results <- err
 			if err != nil {
 				break
@@ -81,31 +184,38 @@ func TestChannel(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	var previous []byte
+	var previous, previousCert []byte
 	for _, mode := range []string{"repeat", "old connection", "modified", "out of order"} {
-		conn, err := remotetest.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
-		require.NoError(t, err)
-		c, err := remotetest.Handshake(ctx, conn, key[:])
-		require.NoError(t, err)
+		c, capture := recordClient(t, ctx, "ws"+strings.TrimPrefix(server.URL, "http"), key[:])
+		state := c.Stream.ConnectionState()
+		require.Equal(t, uint16(tls.VersionTLS13), state.Version)
+		require.Equal(t, tls.SecP384r1MLKEM1024, state.CurveID)
+		require.False(t, state.DidResume)
+		require.Len(t, state.VerifiedChains, 1)
+		require.Len(t, state.VerifiedChains[0], 1)
+		cert := state.VerifiedChains[0][0]
+		require.Equal(t, x509.MLDSA87, cert.SignatureAlgorithm)
+		require.NoError(t, cert.VerifyHostname("angela-remote.invalid"))
+		require.NotEqual(t, previousCert, cert.Raw)
+		previousCert = cert.Raw
 		require.Equal(t, payload, c.Receive(t, ctx))
-		wire, err := c.Send.Encrypt(nil, nil, []byte("input"))
-		require.NoError(t, err)
+		frame := capture.input(t, c, "input")
 		switch mode {
 		case "repeat":
-			previous = wire
-			require.NoError(t, conn.Write(ctx, websocket.MessageBinary, wire))
+			previous = frame
+			require.NoError(t, c.Write(ctx, websocket.MessageBinary, frame))
 			require.NoError(t, <-results)
 		case "old connection":
-			require.NotEqual(t, previous, wire)
-			wire = previous
+			require.NotEqual(t, previous, frame)
+			frame = previous
 		case "modified":
-			wire[0] ^= 1
+			frame[len(frame)-1] ^= 1
 		case "out of order":
-			wire, err = c.Send.Encrypt(nil, nil, []byte("second"))
-			require.NoError(t, err)
+			frame = capture.input(t, c, "second")
 		}
-		require.NoError(t, conn.Write(ctx, websocket.MessageBinary, wire))
+		require.NoError(t, c.Write(ctx, websocket.MessageBinary, frame))
 		require.Error(t, <-results)
-		conn.CloseNow()
+		require.NoError(t, ctx.Err())
+		c.CloseNow()
 	}
 }

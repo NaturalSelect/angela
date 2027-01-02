@@ -68,14 +68,8 @@ func EditorNotice(editor EditorContext) string {
 }
 
 func PersistedPromptContext(persisted string) (string, bool) {
-	if !IsWrapped(persisted) {
-		return "", false
-	}
-	text := strings.TrimSpace(persisted)
-	text = strings.TrimPrefix(text, "<"+Tag+">")
-	text = strings.TrimSuffix(text, "</"+Tag+">")
-	text = strings.TrimSpace(text)
-	if !strings.HasPrefix(text, editorNoticeHeading) {
+	text, ok := unwrap(persisted)
+	if !ok || !strings.HasPrefix(text, editorNoticeHeading) {
 		return "", false
 	}
 	return text, true

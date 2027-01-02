@@ -673,7 +673,7 @@ func TestReconcile(t *testing.T) {
 				}
 			}
 			cfg := config.NewTestStore(&config.Config{MCP: tc.current})
-			got := reconcile(cfg, tc.current, running)
+			got := NewClientSet().reconcile(cfg, tc.current, running)
 			require.Equal(t, tc.want, got)
 		})
 	}
@@ -960,7 +960,7 @@ func TestStaleReconciliationCannotSupersedeSignIn(t *testing.T) {
 			// admission, with no change to the raw config.
 			current, running, gens := clients.reconcileSnapshot(cfg)
 			require.Equal(t, clients.currentGen(name), gens[name])
-			require.Equal(t, reinitStart, reconcile(cfg, current, running)[name])
+			require.Equal(t, reinitStart, clients.reconcile(cfg, current, running)[name])
 			finish, cancel, err := clients.BeginAuth(cfg, name)
 			require.NoError(t, err)
 			defer cancel()
@@ -2715,6 +2715,7 @@ func TestInitializeSingle_StdioExit(t *testing.T) {
 	var exit *exec.ExitError
 	require.ErrorAs(t, err, &exit)
 	require.Equal(t, 23, exit.ExitCode())
+	require.Contains(t, workerError(err, cfg.Config().MCP["stdio"]), "exit code 23")
 	info, ok := clients.GetState("stdio")
 	require.True(t, ok)
 	require.Equal(t, StateError, info.State)

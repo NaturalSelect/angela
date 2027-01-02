@@ -8,7 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
+
+	"github.com/NaturalSelect/angela/internal/localgit"
+	"github.com/NaturalSelect/angela/internal/stagedcommit"
 )
 
 func runGitForTest(t *testing.T, dir string, args ...string) string {
@@ -44,8 +48,10 @@ func TestStagedDiff_NothingStaged(t *testing.T) {
 	t.Parallel()
 	dir := newTestRepo(t)
 
-	_, err := stagedDiff(t.Context(), dir)
-	require.ErrorIs(t, err, errNothingStaged)
+	cmd := &cobra.Command{Use: "commit"}
+	cmd.SetContext(t.Context())
+	cmd.Flags().String("cwd", dir, "")
+	require.ErrorIs(t, commitCmd.RunE(cmd, nil), stagedcommit.ErrNothingStaged)
 }
 
 func TestStagedDiff_ReturnsStagedChangesOnly(t *testing.T) {
@@ -54,7 +60,7 @@ func TestStagedDiff_ReturnsStagedChangesOnly(t *testing.T) {
 	stageFileForTest(t, dir, "staged.txt", "staged\n")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "unstaged.txt"), []byte("unstaged\n"), 0o644))
 
-	diff, err := stagedDiff(t.Context(), dir)
+	diff, err := localgit.New(dir).StagedDiff(t.Context())
 	require.NoError(t, err)
 	require.Contains(t, diff, "staged.txt")
 	require.NotContains(t, diff, "unstaged.txt")
@@ -71,7 +77,7 @@ func TestStagedDiff_DiffFailure(t *testing.T) {
 	out, err := gitDiff.CombinedOutput()
 	require.Error(t, err)
 
-	_, err = stagedDiff(t.Context(), dir)
+	_, err = localgit.New(dir).StagedDiff(t.Context())
 	require.EqualError(t, err, "git diff failed: "+strings.TrimSpace(string(out)))
 }
 
@@ -81,10 +87,11 @@ func TestStagedDiff_OutsideRepository(t *testing.T) {
 		t.Skip("git is not installed")
 	}
 
-	_, err := stagedDiff(t.Context(), t.TempDir())
-	require.Error(t, err)
-	require.NotErrorIs(t, err, errNothingStaged)
-	require.Contains(t, err.Error(), "not inside a git repository")
+	dir := t.TempDir()
+	cmd := &cobra.Command{Use: "commit"}
+	cmd.SetContext(t.Context())
+	cmd.Flags().String("cwd", dir, "")
+	require.EqualError(t, commitCmd.RunE(cmd, nil), dir+" is not inside a git repository")
 }
 
 // TestCommitStaged_RecordsMessageLiterally pins that the generated message
@@ -97,7 +104,7 @@ func TestCommitStaged_RecordsMessageLiterally(t *testing.T) {
 
 	message := "fix: handle `$HOME` and \"quotes\"\n\nBody line with 'single' quotes."
 	var stdout, stderr bytes.Buffer
-	require.NoError(t, commitStaged(t.Context(), dir, message, &stdout, &stderr))
+	require.NoError(t, localgit.New(dir).CommitStagedTo(t.Context(), message, &stdout, &stderr))
 
 	got := runGitForTest(t, dir, "log", "-1", "--format=%B")
 	require.Contains(t, got, message)
@@ -114,7 +121,7 @@ func TestCommitStaged_SkipsHooks(t *testing.T) {
 	stageFileForTest(t, dir, "a.txt", "a\n")
 
 	var stdout, stderr bytes.Buffer
-	require.NoError(t, commitStaged(t.Context(), dir, "chore: add a", &stdout, &stderr))
+	require.NoError(t, localgit.New(dir).CommitStagedTo(t.Context(), "chore: add a", &stdout, &stderr))
 }
 
 func TestCommitStaged_NothingToCommit(t *testing.T) {
@@ -122,7 +129,7 @@ func TestCommitStaged_NothingToCommit(t *testing.T) {
 	dir := newTestRepo(t)
 
 	var stdout, stderr bytes.Buffer
-	err := commitStaged(t.Context(), dir, "chore: nothing", &stdout, &stderr)
+	err := localgit.New(dir).CommitStagedTo(t.Context(), "chore: nothing", &stdout, &stderr)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "git commit failed")
 }

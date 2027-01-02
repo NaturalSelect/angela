@@ -38,8 +38,8 @@ import (
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/NaturalSelect/angela/internal/question"
 	"github.com/NaturalSelect/angela/internal/remote"
-	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/ui/anim"
 	"github.com/NaturalSelect/angela/internal/ui/attachments"
@@ -142,8 +142,9 @@ type (
 	// userCommandsLoadedMsg is sent when user commands are loaded.
 
 	userCommandsLoadedMsg struct {
-		Commands []commands.CustomCommand
-		Skills   []skills.CatalogEntry
+		generation uint64
+		Commands   []commands.CustomCommand
+		Skills     []skills.CatalogEntry
 	}
 	// mcpPromptsLoadedMsg is sent when mcp prompts are loaded.
 	mcpPromptsLoadedMsg struct {
@@ -153,7 +154,11 @@ type (
 	mcpStateChangedMsg struct {
 		states map[string]mcp.ClientInfo
 	}
-	sendMessageMsg message.QueuedPrompt
+	sendMessageMsg struct {
+		dispatch uint64
+		prompt   message.QueuedPrompt
+		err      error
+	}
 
 	// closeDialogMsg is sent to close the current dialog.
 	closeDialogMsg struct{}
@@ -163,6 +168,7 @@ type (
 
 	// sessionFilesUpdatesMsg is sent when the files for this session have been updated
 	sessionFilesUpdatesMsg struct {
+		sessionID    string
 		sessionFiles []SessionFile
 	}
 )
@@ -178,6 +184,9 @@ type UI struct {
 	interruptedInputs    []sessionInput
 	sessionCreateGen     uint64
 	promptDispatch       agent.DispatchOrder
+	nextDispatch         uint64
+	pendingDispatches    map[uint64]struct{}
+	sandboxChange        *dialog.Sandbox
 
 	// sessionStack holds the levels drilled down from, root first. session
 	// is always the level in view, so everything reading it — the pubsub
@@ -323,8 +332,9 @@ type UI struct {
 	notifyBackend       notification.Backend
 	notifyWindowFocused bool
 	// custom commands & mcp commands
-	customCommands []commands.CustomCommand
-	mcpPrompts     []commands.MCPPrompt
+	customCommands    []commands.CustomCommand
+	customCommandsGen uint64
+	mcpPrompts        []commands.MCPPrompt
 	// skillEntries is the full skill catalog (regardless of
 	// UserInvocable), used to populate the "&" mention popup.
 	skillEntries []skills.CatalogEntry
@@ -387,6 +397,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		com.Styles.Completions.Normal,
 		com.Styles.Completions.Focused,
 		com.Styles.Completions.Match,
+		com.Workspace.ListCompletionFiles,
 		com.Workspace.MCPListResources,
 	)
 
@@ -441,8 +452,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	mode := com.Workspace.PermissionMode()
 	ui.permissionModeCache.set(mode)
 
-	// Seed the sandbox indicator the same way; see the sandboxActive
-	// field doc for why no refresh loop is needed afterwards.
+	// Refresh the sandbox indicator on subsequent worker snapshots.
 	ui.sandboxActive = com.Workspace.IsInSandbox()
 
 	// Seed the memoized agent ready/active state the same way so the
@@ -686,19 +696,38 @@ func (m *UI) setState(state uiState, focus uiFocusState) {
 
 // loadCustomCommands loads the custom commands asynchronously.
 func (m *UI) loadCustomCommands() tea.Cmd {
+	m.customCommandsGen++
+	generation := m.customCommandsGen
+	ws := m.com.Workspace
 	return func() tea.Msg {
-		customCommands, err := commands.LoadCustomCommands(m.com.Config())
+		customCommands, err := ws.ListCustomCommands(context.Background())
 		if err != nil {
 			slog.Error("Failed to load custom commands", "error", err)
+			customCommands = nil
 		}
 		// Append user-invocable skills as commands.
-		skillEntries, err := m.com.Workspace.ListSkills(context.Background())
+		skillEntries, err := ws.ListSkills(context.Background())
 		if err != nil {
 			slog.Error("Failed to load skill commands", "error", err)
 		}
 		customCommands = append(customCommands, commands.FromSkillCatalog(skillEntries)...)
-		return userCommandsLoadedMsg{Commands: customCommands, Skills: skillEntries}
+		return userCommandsLoadedMsg{generation: generation, Commands: customCommands, Skills: skillEntries}
 	}
+}
+
+func (m *UI) setUserCommands(custom []commands.CustomCommand, entries []skills.CatalogEntry) {
+	m.customCommands = custom
+	m.skillEntries = entries
+	if d, ok := m.dialog.Dialog(dialog.CommandsID).(*dialog.Commands); ok {
+		d.SetCustomCommands(custom)
+	}
+}
+
+func (m *UI) loadFileCompletions() tea.Cmd {
+	depth, limit := m.com.Config().Options.TUI.Completions.Limits()
+	cmd := m.completions.Open(depth, limit)
+	m.completions.Filter(m.completionsQuery)
+	return cmd
 }
 
 // loadMCPrompts loads the MCP prompts asynchronously.
@@ -743,6 +772,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		defer m.publishRemoteEvent(msg)
 	}
 	var cmds []tea.Cmd
+	if outcome, ok := msg.(remoteOutcome); ok {
+		cmds = append(cmds, m.finishRemoteNotice(outcome.target, outcome.level, outcome.text))
+		msg = outcome.local
+	}
 	// Update terminal capabilities
 	m.caps.Update(msg)
 	switch msg := msg.(type) {
@@ -769,12 +802,53 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.isSessionBusy() {
 			m.isCanceling = false
 		}
-	case sandboxEnteredMsg:
-		m.sandboxActive = true
-		m.permissionModeCache.set(permission.ModeYolo)
-		m.busyFetchGen++
-		m.setEditorPrompt(permission.ModeYolo)
-		cmds = append(cmds, util.CmdHandler(util.NewInfoMsg("Entered sandbox — permissions switched to yolo mode")))
+	case shim.State:
+		if msg.Phase != shim.Unavailable || m.com.Workspace.SandboxState().Generation != msg.Generation || !m.updateSandboxIndicator(msg) {
+			break
+		}
+		// NOTE: Only the change command's own reply may reopen admission.
+		m.clearPending(sandboxChangingInfo)
+		err := sandboxUnavailableError(msg)
+		if target, ok := m.dialog.Dialog(dialog.SandboxID).(*dialog.Sandbox); ok {
+			target.ChangeFailed(msg, err)
+		}
+		cmds = append(cmds, util.ReportError(err))
+	case sandboxLoadedMsg:
+		if m.dialog.Dialog(dialog.SandboxID) == msg.target && m.updateSandboxIndicator(msg.state) {
+			msg.target.SetState(msg.state, msg.grants)
+		}
+	case sandboxChangedMsg:
+		if m.sandboxChange != nil && m.sandboxChange != msg.target {
+			break
+		}
+		m.sandboxChange = nil
+		m.clearPending(sandboxChangingInfo)
+		if !m.updateSandboxIndicator(msg.state) {
+			break
+		}
+		if msg.err == nil && msg.state.Phase == shim.Unavailable {
+			msg.err = sandboxUnavailableError(msg.state)
+		}
+		if msg.err != nil {
+			if m.dialog.Dialog(dialog.SandboxID) == msg.target {
+				msg.target.ChangeFailed(msg.state, msg.err)
+			}
+			cmds = append(cmds, util.ReportError(msg.err))
+		} else {
+			if m.dialog.Dialog(dialog.SandboxID) == msg.target {
+				m.dialog.CloseDialog(dialog.SandboxID)
+			}
+			m.setUserCommands(nil, nil)
+			cmds = append(cmds, m.loadCustomCommands())
+			if m.completionsOpen && m.completionsTrigger == "#" {
+				cmds = append(cmds, m.loadFileCompletions())
+			}
+			text := "Worker sandbox disabled"
+			if msg.state.Policy.Enabled {
+				text = "Sandbox policy applied"
+			}
+			cmds = append(cmds, util.CmdHandler(util.NewInfoMsg(text)))
+		}
 	case branchAbortedMsg:
 		if d, ok := m.dialog.Dialog(dialog.SubSessionsID).(*dialog.SubSessions); ok {
 			d.MarkAborted(msg.sessionID)
@@ -906,6 +980,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.handleUndoResult(msg)...)
 	case sideQuestionAnsweredMsg:
 		cmds = append(cmds, m.handleSideQuestionAnswered(msg)...)
+	case notificationStyleSavedMsg:
+		m.updateNotificationBackend()
+		cmds = append(cmds, m.handleInfoMsg(util.NewInfoMsg(msg.text))...)
 	case transparentToggledMsg:
 		m.isTransparent = msg.on
 		status := "disabled"
@@ -928,6 +1005,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmds = append(cmds, util.ReportInfo("Summaries "+status))
 	case agentRunSubmittedMsg:
+		delete(m.pendingDispatches, msg.dispatch)
 		// A prompt was just accepted (run started or enqueued): fetch the
 		// authoritative busy/queue state to confirm the optimistic values
 		// sendMessage wrote.
@@ -940,6 +1018,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 	case promptFailedMsg:
+		delete(m.pendingDispatches, msg.dispatch)
 		if msg.err != nil && !errors.Is(msg.err, context.Canceled) {
 			cmds = append(cmds, util.ReportError(msg.err))
 		}
@@ -960,10 +1039,17 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case lastSessionFoundMsg:
 		cmds = append(cmds, m.loadSession(msg.id))
 	case loadSessionMsg:
+		showLoading := m.currentRemoteOperation(msg.notice)
 		cmds = append(cmds, m.activateSession(msg)...)
 		cmds = append(cmds, m.loadSessionMessagesCmd(msg.session.ID))
+		if showLoading {
+			m.loadingTranscript.notice = m.startRemoteNotice(sessionLoadingInfo.Msg)
+		}
 
 	case sessionFilesUpdatesMsg:
+		if msg.sessionID != m.currentSessionID() {
+			break
+		}
 		m.sessionFiles = msg.sessionFiles
 		var paths []string
 		for _, f := range msg.sessionFiles {
@@ -972,19 +1058,16 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.startLSPs(paths))
 
 	case sendMessageMsg:
-		cmds = append(cmds, m.submitMessage(message.QueuedPrompt(msg)))
-
-	case userCommandsLoadedMsg:
-		m.customCommands = msg.Commands
-		m.skillEntries = msg.Skills
-		dia := m.dialog.Dialog(dialog.CommandsID)
-		if dia == nil {
-			break
+		delete(m.pendingDispatches, msg.dispatch)
+		if msg.err != nil {
+			cmds = append(cmds, util.ReportError(msg.err))
+		} else if msg.prompt.Prompt != "" || len(msg.prompt.Attachments) > 0 {
+			cmds = append(cmds, m.submitMessage(msg.prompt))
 		}
 
-		commands, ok := dia.(*dialog.Commands)
-		if ok {
-			commands.SetCustomCommands(m.customCommands)
+	case userCommandsLoadedMsg:
+		if msg.generation == m.customCommandsGen {
+			m.setUserCommands(msg.Commands, msg.Skills)
 		}
 
 	case mcpStateChangedMsg:
@@ -1058,10 +1141,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.vscode = msg.Payload
 	case pubsub.Event[skills.Event]:
 		m.skillStates = msg.Payload.States
-		// NOTE: New reads the states itself and Init loads the commands, so
-		// a reload is the only way here, and the command and skill lists are
-		// stale after it.
-		cmds = append(cmds, m.loadCustomCommands())
+		// NOTE: Replacement workers publish skills before accepting requests.
+		if m.sandboxChange == nil && !m.sandboxUnavailable {
+			cmds = append(cmds, m.loadCustomCommands())
+		}
 	case pubsub.Event[mcp.Event]:
 		if cmd, handled := m.handleMCPEvent(msg); handled {
 			return m, cmd
@@ -1249,9 +1332,23 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, cmd)
 			}
 		}
+	case remoteNoticeExpired:
+		m.finishRemoteNotice(msg.target, "", "")
 	case util.InfoMsg:
+		m.control.modelNotice = ""
 		cmds = append(cmds, m.handleInfoMsg(msg)...)
+	case modelEditResultMsg:
+		if msg.sessionID != m.currentSessionID() {
+			break
+		}
+		cmds = append(cmds, m.handleInfoMsg(msg.toast)...)
+		if msg.generation == m.control.generation && !m.control.paused {
+			m.control.modelNotice = chat.RemoteActivityText(msg.notice)
+		}
 	case modelSwitchedMsg:
+		if msg.sessionID != m.currentSessionID() {
+			break
+		}
 		cmds = append(cmds, util.CmdHandler(msg.toast))
 		if len(msg.model.VariantNames()) > 0 {
 			variantsDialog, err := dialog.NewVariants(m.com, msg.model, msg.current)
@@ -1262,6 +1359,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.dialog.OpenDialog(variantsDialog)
 		}
 	case app.UpdateAvailableMsg:
+		m.control.modelNotice = ""
 		text := fmt.Sprintf("Angela update available: v%s → v%s.", msg.CurrentVersion, msg.LatestVersion)
 		if msg.IsDevelopment {
 			text = fmt.Sprintf("This is a development version of Angela. The latest version is v%s.", msg.LatestVersion)
@@ -1274,6 +1372,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		})
 		cmds = append(cmds, clearInfoMsgCmd(ttl))
 	case util.ClearStatusMsg:
+		m.control.modelNotice = ""
 		m.status.ClearInfoMsg()
 	case completions.CompletionItemsLoadedMsg:
 		if m.completionsOpen && m.completionsTrigger == "#" {
@@ -1414,10 +1513,18 @@ func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (cmd tea.Cmd) {
 }
 
 func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
+	if m.control.applying != nil && m.dialog.ContainsDialog(dialog.SandboxID) {
+		return nil
+	}
 	var cmds []tea.Cmd
+	_, fromCommands := m.dialog.DialogLast().(*dialog.Commands)
 	action := m.dialog.Update(msg)
 	if action == nil {
 		return tea.Batch(cmds...)
+	}
+	// NOTE: A shortcut can invoke a command other than the highlighted row.
+	if m.control.applying != nil && fromCommands && dialog.RemoteCommandUnavailableReason(action) != "" {
+		return nil
 	}
 
 	switch msg := action.(type) {
@@ -1459,7 +1566,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 
 	// Open dialog message.
 	case dialog.ActionOpenDialog:
-		if msg.DialogID == dialog.RemoteID && m.control.applying != nil {
+		if m.control.applying != nil && (msg.DialogID == dialog.RemoteID || msg.DialogID == dialog.SandboxID) {
 			return nil
 		}
 		m.dialog.CloseDialog(dialog.CommandsID)
@@ -1474,14 +1581,17 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 	case dialog.ActionSetSubagentLimits:
 		limits := config.SubagentLimits{Depth: msg.Depth, MaxConcurrent: msg.Max}
 		if err := m.com.Workspace.SetSubagentLimits(limits); err != nil {
-			return util.ReportWarn(err.Error())
+			notice := m.remoteSettingNotice("warning", "Use a depth of 0 or more and a maximum of at least 1.")
+			return tea.Batch(util.ReportWarn(err.Error()), notice)
 		}
 		m.dialog.CloseDialog(dialog.ArgumentsID)
-		return util.ReportInfo(fmt.Sprintf("Subagent limits: depth %d, up to %d concurrent children per parent", msg.Depth, msg.Max))
+		text := fmt.Sprintf("Subagent limits: depth %d, up to %d concurrent children per parent", msg.Depth, msg.Max)
+		return tea.Batch(util.ReportInfo(text), m.remoteSettingNotice("success", text))
 	case dialog.ActionSelectDataMasking:
 		m.com.Workspace.SetDataMaskingMode(msg.Mode)
 		m.dialog.CloseDialog(dialog.DataMaskingID)
-		cmds = append(cmds, util.ReportInfo("Data masking: "+msg.Mode.String()+" for this workspace from the next turn or task"))
+		text := "Data masking: " + msg.Mode.String() + " for this workspace from the next turn or task"
+		cmds = append(cmds, util.ReportInfo(text), m.remoteSettingNotice("success", text))
 	case dialog.ActionCyclePermissionMode:
 		m.cyclePermissionMode()
 		m.dialog.CloseDialog(dialog.CommandsID)
@@ -1489,7 +1599,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		return m.handleSelectNotificationStyle(msg)
 	case dialog.ActionNewSession:
 		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
+			cmds = append(cmds, m.reportBusy(newSessionBusyWarning))
 			break
 		}
 		if cmd := m.newSessionKeepingModels(); cmd != nil {
@@ -1598,7 +1708,7 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 	case dialog.ActionSuspend:
 		m.dialog.CloseDialog(dialog.CommandsID)
 		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait..."))
+			cmds = append(cmds, m.reportBusy("Agent is busy, please wait..."))
 			break
 		}
 		cmds = append(cmds, tea.Suspend)
@@ -1634,13 +1744,16 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		// Left open deliberately: toggling should not close the dialog,
 		// so the user can flip several servers in one visit.
 		cmds = append(cmds, m.toggleMCPServer(msg.Name))
-	case dialog.ActionEnterSandbox:
-		m.dialog.CloseDialog(dialog.SandboxID)
-		cfg := msg.Config
-		cmds = append(cmds, m.showPending(sandboxEnteringInfo), func() tea.Msg { return m.enterSandbox(cfg) })
+	case dialog.ActionChangeSandbox:
+		// Only the live local confirmation can authorize a worker change.
+		d, ok := m.dialog.DialogLast().(*dialog.Sandbox)
+		if !ok || m.control.applying != nil {
+			return nil
+		}
+		cmds = append(cmds, m.changeSandbox(d, msg))
 	case dialog.ActionInitializeProject:
 		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before summarizing session..."))
+			cmds = append(cmds, m.reportBusy("Agent is busy, please wait before summarizing session..."))
 			break
 		}
 		cmds = append(cmds, m.initializeProject())
@@ -1688,6 +1801,10 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 			cmds = append(cmds, cmd)
 		}
 	case dialog.ActionSelectAgentModelVariant:
+		// NOTE: A reload may have removed the model while staging variants.
+		if m.control.applying != nil && dialog.RemoteModelUnavailableReason(m.com.Config(), msg.AgentID, msg.Model) != "" {
+			return util.CmdHandler(m.modelEditTarget().failed(config.ErrAgentOverrideUnknownModel))
+		}
 		m.dialog.CloseDialog(dialog.AgentModelStackVariantsID)
 		m.dialog.CloseDialog(dialog.AgentModelVariantsID)
 		cmds = append(cmds, m.applyAgentModelCmd(msg.AgentID, msg.Model, msg.Variants))
@@ -1872,6 +1989,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 			switch {
 			case key.Matches(msg, m.keyMap.Editor.AddAttachment):
+				if m.control.applying != nil {
+					return nil
+				}
 				if cmd := m.openFilesDialog(); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
@@ -1897,6 +2017,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				value = strings.TrimSpace(value)
 				quit := value == "exit" || value == "quit"
 				shell := m.bangMode && value != ""
+				if !quit && m.sandboxChange != nil {
+					return util.ReportWarn(sandboxInputWarning)
+				}
 				if !quit && !shell {
 					if len(m.attachmentLoads) > 0 {
 						return util.ReportWarn("Wait for attachments to finish loading, then press Enter again.")
@@ -1940,7 +2063,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					break
 				}
 				if m.isAgentBusy() {
-					cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
+					cmds = append(cmds, m.reportBusy(newSessionBusyWarning))
 					break
 				}
 				if cmd := m.newSessionKeepingModels(); cmd != nil {
@@ -1954,6 +2077,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					m.chat.SetSelected(m.chat.Len() - 1)
 				}
 			case key.Matches(msg, m.keyMap.Editor.OpenEditor):
+				if m.control.applying != nil {
+					return nil
+				}
 				if m.isAgentBusy() {
 					cmds = append(cmds, util.ReportWarn("Agent is working, please wait..."))
 					break
@@ -2021,8 +2147,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 						}
 					case "#":
 						m.openCompletions("#", curIdx)
-						depth, limit := m.com.Config().Options.TUI.Completions.Limits()
-						cmds = append(cmds, m.completions.Open(depth, limit))
+						cmds = append(cmds, m.loadFileCompletions())
 						justOpened = true
 					case "&":
 						// Same empty-popup guard as "@": nothing to
@@ -2048,7 +2173,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					break
 				}
 				if m.isAgentBusy() {
-					cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
+					cmds = append(cmds, m.reportBusy(newSessionBusyWarning))
 					break
 				}
 				m.focus = uiFocusEditor
@@ -2252,7 +2377,7 @@ func (m *UI) newSession() tea.Cmd {
 			return nil
 		},
 		m.loadPromptHistory(),
-		m.restoreLandingInputs(inputs),
+		m.restoreInputs(inputs),
 		m.reportCurrentSession(""),
 	)
 }
@@ -2330,19 +2455,13 @@ func (m *UI) drawSessionDetails(scr uv.Screen, area uv.Rectangle) {
 }
 
 func (m *UI) runMCPPrompt(clientID, promptID string, arguments map[string]string) tea.Cmd {
-	promptContext := m.promptContext()
-	load := func() tea.Msg {
-		prompt, err := m.com.Workspace.GetMCPPrompt(clientID, promptID, arguments)
-		if err != nil {
-			// TODO: make this better
-			return util.ReportError(err)()
-		}
-
-		if prompt == "" {
-			return nil
-		}
-		return sendMessageMsg{Prompt: prompt, Generated: true, Context: promptContext}
+	if m.sandboxChange != nil {
+		return util.ReportWarn(sandboxInputWarning)
 	}
+	ws := m.com.Workspace
+	load := m.preparePrompt(func() (string, error) {
+		return ws.GetMCPPrompt(clientID, promptID, arguments)
+	})
 
 	var cmds []tea.Cmd
 	if cmd := m.dialog.StartLoading(); cmd != nil {
@@ -2392,24 +2511,52 @@ func (m *UI) disableDockerMCP() tea.Msg {
 	return util.NewInfoMsg("Docker MCP disabled. Other scopes may re-enable it on reload.")
 }
 
-// sandboxEnteredMsg reports that EnterSandbox succeeded and permissions
-// were switched to yolo mode. A dedicated message (rather than reusing
-// util.InfoMsg) is needed because, unlike a plain toast, this must also
-// write through the sandbox/permission-mode caches on the main Update
-// loop.
-type sandboxEnteredMsg struct{}
+type sandboxChangedMsg struct {
+	target *dialog.Sandbox
+	state  shim.State
+	err    error
+}
 
-// enterSandbox applies cfg's kernel-level restrictions to the workspace
-// process, then switches permissions to yolo: the sandbox already
-// enforces the boundaries yolo mode would otherwise skip past, so
-// approval prompts stop adding friction without adding safety.
-func (m *UI) enterSandbox(cfg sandbox.Config) tea.Msg {
-	ctx := context.Background()
-	if err := m.com.Workspace.EnterSandbox(ctx, cfg); err != nil {
-		return util.ReportError(err)()
+func (m *UI) changeSandbox(target *dialog.Sandbox, change dialog.ActionChangeSandbox) tea.Cmd {
+	if reason := m.sandboxChangeBlocker(); reason != "" {
+		target.ChangeBlocked(reason)
+		return util.ReportWarn(reason)
 	}
-	m.com.Workspace.PermissionSetMode(permission.ModeYolo)
-	return sandboxEnteredMsg{}
+	m.sandboxChange = target
+	ws := m.com.Workspace
+	return tea.Batch(m.showPending(sandboxChangingInfo), func() tea.Msg {
+		state, err := ws.ChangeSandbox(context.Background(), change.ExpectedGeneration, change.Policy)
+		return sandboxChangedMsg{target: target, state: state, err: err}
+	})
+}
+
+func sandboxUnavailableError(state shim.State) error {
+	if state.Failure != "" {
+		return errors.New(state.Failure)
+	}
+	return shim.ErrUnavailable
+}
+
+func (m *UI) updateSandboxIndicator(state shim.State) bool {
+	// NOTE: A delayed success must not revive an already lost worker.
+	if state.Generation < m.sandboxGeneration || state.Generation == m.sandboxGeneration && m.sandboxUnavailable && state.Phase == shim.Ready {
+		return false
+	}
+	m.sandboxGeneration = state.Generation
+	m.sandboxUnavailable = state.Phase == shim.Unavailable
+	if m.sandboxUnavailable {
+		m.customCommandsGen++
+		m.setUserCommands(nil, nil)
+		if m.completionsOpen && m.completionsTrigger == "#" {
+			m.closeCompletions()
+		}
+	}
+	active := state.Status.Active && state.Phase == shim.Ready
+	if m.sandboxActive != active {
+		m.sandboxActive = active
+		m.setEditorPrompt(m.permissionModeCached())
+	}
+	return true
 }
 
 // renderLogo renders the Angela letterform wall at the given width.

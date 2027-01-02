@@ -55,15 +55,16 @@ the list or whether another rule allows it. This means:
 
 `ask` rules always reach a real prompt, even under auto-accept edits, hook
 approvals, or stored session grants. Yolo mode is the exception: it approves
-them, so only `deny` rules survive yolo.
+them. `AngelaReload` requires human approval on every call, even in yolo
+mode. Unattended sessions refuse it.
 
 ## How a Call Is Decided
 
 Each tool call walks this ladder; the first step that settles it wins:
 
 1. A matching `deny` rule refuses the call — even in yolo mode.
-2. In `yolo` mode the call is approved (a `merge` still prompts unless
-   `--yolo-merge` is set).
+2. In `yolo` mode the call is approved except for `AngelaReload` and for
+   `merge` unless `--yolo-merge` is set.
 3. Forced prompt: a matching `ask` rule, a dangerous command, a command that
    can carry another command, a command the scanner cannot analyse, or an
    action that is marked to always ask (`AngelaReload`).
@@ -138,29 +139,28 @@ commands — those still refuse or prompt. A hook `deny` blocks the call, and
 permissions judge the input as rewritten by hooks. See the `angela-hooks`
 skill for authoring hooks.
 
-## Filesystem Allow Rules Also Widen the Sandbox
+## Filesystem Rules and the Sandbox
 
-An unconditional `allow` rule for a filesystem category (`read`, `list`,
-`edit`/`write`) or a matching built-in tool (`Read`, `Edit`, `Write`, `Glob`,
-`Grep`, `LS`, `MultiEdit`) is automatically folded into the OS-level sandbox's allowed
-paths (see the `angela-sandbox` skill) whenever `--sandbox` is active. This
-is why a rule permitting edits outside the sandbox's default set doesn't
-turn an approved edit into a confusing I/O error instead of the prompt it
-would otherwise skip.
+Only static filesystem rules in **system and global** `permissions.rules`
+add OS grants or exclusions at startup. When entering via `/sandbox`,
+the editable draft also includes loaded rules from the workspace and project.
+Review these paths before confirming. Reloads do not change an active policy.
+This covers `read`, `list`, `edit`/`write` and the matching built-in tools
+(`Read`, `Edit`, `Write`, `Glob`, `Grep`, `LS`, `MultiEdit`).
 
-- A pattern with a glob wildcard contributes its literal parent directory;
-  a pattern naming one literal file (no wildcard) contributes only that
-  file, not its whole directory.
-- Only unconditional allow rules under `permissions.rules` count (not
-  `allowed_tools`; `mode` is ignored). `deny`/`ask` rules and patterns
-  with no literal anchor (empty, `*`, a leading wildcard, a filesystem
-  root) contribute nothing.
+- An `allow` rule grants a glob's literal parent directory or a literal
+  file. It ignores `mode`. Neither `allowed_tools` nor `ask` adds paths.
+- A `deny` rule in `auto` or `path` mode excludes a literal file, directory
+  or tree ending in `/**` from **all** sandbox access. To cover all tools,
+  omit `tool` and set `mode` to `path`. Explicit targets must exist. Other
+  globs and patterns with substitutions don't add exclusions at startup.
 - `edit` wins over `read` for the same path — it ends up read-write only,
   not listed as both.
 
-This folding happens automatically for the CLI flags and the **Enter Sandbox**
-command-palette dialog; no separate configuration keeps the two in sync. The
-dialog folds in directories only and leaves out single-file grants.
+`/sandbox` keeps file and directory grants separate. The sandbox is on by
+default and excludes existing SSH and GPG key directories. Exclusions take
+precedence over grants, even for approved calls. Tool permission rules still
+apply outside the sandbox. See `angela-sandbox`.
 
 ## Runtime Permission Modes
 
@@ -170,20 +170,25 @@ Cycle through modes in the TUI with **Shift+Tab**:
 |---|---|
 | `manual` | Prompts for whatever the ladder above doesn't settle (default). In-workspace reads and read-only commands pass without a prompt. |
 | `auto_accept_edits` | File edits auto-approved; commands (including Bash writes), downloads and merges still prompt. |
-| `yolo` | All calls auto-approved except `deny` rules, and `merge` unless `--yolo-merge` is set. `ask` rules and dangerous commands do not prompt. |
+| `yolo` | Deny rules still block calls. `AngelaReload` still prompts, as does `merge` unless `--yolo-merge` is set. `ask` rules and dangerous commands do not prompt. |
 
 Start with a flag:
 ```sh
-angela --yolo                    # accept everything (short: -y)
+angela --yolo                    # skip ordinary prompts (short: -y)
 angela --yolo --yolo-merge       # yolo, and also auto-approve branch merges
 angela --auto-accept-edits       # auto-accept edits only
 ```
 
+To start in yolo mode by default, set top-level `"yolo": true` in your global
+`angela.json` or `.angela.json` and restart. Only system and global config can
+set this default. Use `--yolo=false` for normal prompts or `--auto-accept-edits`
+for edits-only approval on one launch. Neither changes the sandbox setting.
+
 `--yolo` and `--auto-accept-edits` are mutually exclusive. All three flags are
 persistent, so they also work on `angela run`. `--yolo-merge` defaults to off
 and only matters in yolo mode: by default a merge still prompts even in yolo.
-The TUI command palette can toggle it at runtime. Confirming the **Enter
-Sandbox** dialog also switches to yolo mode (see `angela-sandbox`).
+The TUI command palette can toggle it at runtime. Neither `--sandbox` nor
+entering, changing or exiting via `/sandbox` changes the approval mode.
 
 Per-agent override in `angela.json`:
 ```json

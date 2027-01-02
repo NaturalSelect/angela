@@ -372,6 +372,32 @@ func TestDefaultCommands_DockerMCPGating(t *testing.T) {
 	})
 }
 
+func TestSandboxCommandSearch(t *testing.T) {
+	t.Parallel()
+
+	for _, query := range []string{"sandbox", "Enter sandbox", "Leave sandbox"} {
+		s := styles.CharmtonePantera()
+		ws := &configWorkspace{cfg: &config.Config{}, canEnterSandbox: true}
+		c, err := NewCommands(&common.Common{Styles: &s, Workspace: ws}, ws, CommandsSpec{})
+		require.NoError(t, err)
+		for _, r := range query {
+			c.HandleMsg(tea.KeyPressMsg{Code: r, Text: string(r)})
+		}
+		require.Equal(t, ActionOpenDialog{DialogID: SandboxID}, c.HandleMsg(enterKey), query)
+	}
+}
+
+func TestDefaultCommands_SandboxGating(t *testing.T) {
+	t.Parallel()
+
+	c := newCommandsForDefaults(t, nil, false, nil, nil)
+	c.sandboxState = &configWorkspace{canEnterSandbox: false}
+	require.NotContains(t, commandIDs(c.defaultCommands()), SandboxID)
+
+	c.sandboxState = &configWorkspace{canEnterSandbox: true}
+	require.Contains(t, commandIDs(c.defaultCommands()), SandboxID)
+}
+
 // TestDefaultCommands_YoloSkipMergeGating verifies the enable/disable
 // yolo-skip-merge commands are mutually exclusive and named for the
 // action they perform, the opposite of the current setting.
@@ -943,8 +969,11 @@ func TestCommands_InitialCmd(t *testing.T) {
 		c := newTestCommands(t, nil, "", false, nil, nil, nil)
 		c.dockerMCPAvailable = nil
 		c.dockerMCPCheckInFlight = false
-		require.NotNil(t, c.InitialCmd())
+		cmd := c.InitialCmd()
+		require.NotNil(t, cmd)
 		require.True(t, c.dockerMCPCheckInFlight)
+		// A workspace without a store cannot probe Docker on the host.
+		require.Equal(t, dockerMCPAvailabilityCheckedMsg{available: false}, cmd())
 	})
 }
 

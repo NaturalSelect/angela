@@ -75,12 +75,11 @@ type workspaceProbes struct {
 	// counts them. It is probed with sessionBusyCache and scoped like it.
 	backgroundAgentsCache ttlCache[int]
 	busyFetchInFlight     bool
-	// sandboxActive reports whether the workspace process is currently
-	// confined by a sandbox. Landlock restriction is irreversible for the
-	// life of the process and a Docker sandbox starts (and stays) active,
-	// so this only ever flips false->true; it is seeded once at
-	// construction and updated write-through by enterSandbox.
-	sandboxActive bool
+	// Seeded at startup and refreshed from the actual worker status, even
+	// when a failed change rolled back or left the worker unavailable.
+	sandboxActive      bool
+	sandboxGeneration  uint64
+	sandboxUnavailable bool
 	// agentReady / agentActive memoize the coordinator readiness and the
 	// agent the session runs on (AgentIsReady/AgentActive may block, and
 	// modelInfo renders
@@ -185,12 +184,13 @@ type promptQueueMsg struct {
 // agentRunSubmittedMsg reports that AgentRun accepted a prompt (it either
 // started a run or was enqueued behind one), so busy and queue state should
 // be re-fetched.
-type agentRunSubmittedMsg struct{}
+type agentRunSubmittedMsg struct{ dispatch uint64 }
 
 // queuedPromptsTakenMsg carries the result of taking a session's queued
 // prompts off the Update goroutine, either after its turn failed or when
 // the user pressed esc.
 type queuedPromptsTakenMsg struct {
+	notice        *remoteOperation
 	sessionID     string
 	prompts       []message.QueuedPrompt
 	err           error
@@ -263,8 +263,7 @@ func (m *UI) dispatchBusyRefresh() tea.Cmd {
 				// Leaving activeKnown false renders as blank and keeps
 				// the model picker from mistaking an unprobed session
 				// for one whose pick belongs in the global config.
-				slog.Warn("Failed to probe the session's active agent",
-					"session", sessionID, "error", err)
+				slog.Warn("Failed to probe the session's active agent")
 			} else {
 				st.active, st.activeKnown = active, true
 			}

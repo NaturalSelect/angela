@@ -68,6 +68,15 @@ type ImageEditPermissionsParams struct {
 // and persists the full-size result; workingDir bounds file_paths
 // sources the same way it bounds the Read tool.
 func NewImageEditTool(f ImageClientFactory, store images.Service, workingDir string) fantasy.AgentTool {
+	return NewImageEditToolWithReader(f, store, LocalImageReader(workingDir))
+}
+
+// ImageFileReader loads a validated file source, not a stored image ID.
+type ImageFileReader func(context.Context, string) (imagegen.Source, error)
+
+// NewImageEditToolWithReader keeps the store and provider local even when
+// the source files are read in a separate sandbox.
+func NewImageEditToolWithReader(f ImageClientFactory, store images.Service, read ImageFileReader) fantasy.AgentTool {
 	return NewTool(
 		toolnames.ImageEdit,
 		imageEditDescription,
@@ -77,7 +86,7 @@ func NewImageEditTool(f ImageClientFactory, store images.Service, workingDir str
 				return Fail("prompt is required")
 			}
 
-			sources, resolvedIDs, err := resolveEditSources(ctx, store, workingDir, params.ImageIDs, params.FilePaths)
+			sources, resolvedIDs, err := resolveEditSources(ctx, store, read, params.ImageIDs, params.FilePaths)
 			if err != nil {
 				return Fail(err.Error())
 			}
@@ -127,7 +136,7 @@ func NewImageEditTool(f ImageClientFactory, store images.Service, workingDir str
 func resolveEditSources(
 	ctx context.Context,
 	store images.Service,
-	workingDir string,
+	read ImageFileReader,
 	imageIDs, filePaths []string,
 ) ([]imagegen.Source, []string, error) {
 	total := len(imageIDs) + len(filePaths)
@@ -162,22 +171,30 @@ func resolveEditSources(
 	}
 
 	for _, path := range filePaths {
-		data, name, err := readSourceImageFile(workingDir, path)
+		source, err := read(ctx, path)
 		if err != nil {
 			return nil, nil, err
 		}
-		mimeType, err := validateSourceImage(data, path)
-		if err != nil {
-			return nil, nil, err
-		}
-		sources = append(sources, imagegen.Source{
-			Name:     name,
-			MIMEType: mimeType,
-			Data:     data,
-		})
+		sources = append(sources, source)
 	}
 
 	return sources, resolvedIDs, nil
+}
+
+// LocalImageReader confines source paths to the workspace and enforces the
+// upload limits before any bytes cross the sandbox boundary.
+func LocalImageReader(workingDir string) ImageFileReader {
+	return func(_ context.Context, path string) (imagegen.Source, error) {
+		data, name, err := readSourceImageFile(workingDir, path)
+		if err != nil {
+			return imagegen.Source{}, err
+		}
+		mimeType, err := validateSourceImage(data, path)
+		if err != nil {
+			return imagegen.Source{}, err
+		}
+		return imagegen.Source{Name: name, MIMEType: mimeType, Data: data}, nil
+	}
 }
 
 // readSourceImageFile resolves path against workingDir the same way the

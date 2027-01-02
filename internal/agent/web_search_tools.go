@@ -21,12 +21,9 @@ var webSearchEnvKeyFallback = map[string]string{
 	"deepseek":  "DEEPSEEK_SEARCH_API_KEY",
 }
 
-// newWebSearchRouter builds the websearch.Router shared by the
-// WebSearch and MultiSearch tools. It performs no network requests
-// itself, so buildTools can call it on every invocation and pick up a
-// reloaded config for free.
-func (c *coordinator) newWebSearchRouter(httpClient *http.Client) (*websearch.Router, error) {
-	cfg := c.cfg.Config().Tools.WebSearch
+// NOTE: Resolving keys again on a cache miss could send a new key to an
+// old endpoint.
+func webSearchKeys(cfg config.ToolWebSearch) (map[string]string, error) {
 	e := env.New()
 	resolver := config.NewEnvOnlyVariableResolver(e)
 
@@ -55,9 +52,13 @@ func (c *coordinator) newWebSearchRouter(httpClient *http.Client) (*websearch.Ro
 		}
 	}
 
+	return apiKeys, nil
+}
+
+func newWebSearchRouter(httpClient *http.Client, cfg config.ToolWebSearch) (*websearch.Router, error) {
 	all := engines.Default(engines.Options{
 		HTTPClient:       httpClient,
-		APIKeys:          apiKeys,
+		APIKeys:          cfg.APIKeys,
 		BaseURLs:         cfg.ResolvedBaseURLs(),
 		BingMarket:       cfg.BingMarket,
 		SearxngInstances: cfg.SearxngInstances,

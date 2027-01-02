@@ -94,6 +94,11 @@ var builtinPromptTemplateFile = map[string]string{
 	config.AgentTranslate:     "translate.md.tpl",
 }
 
+func usesCoderPrompt(agentCfg config.Agent) bool {
+	return agentCfg.ID == config.AgentCoder &&
+		(agentCfg.Prompt.Content == "" || agentCfg.Prompt.Action != config.PromptReplace)
+}
+
 func agentPrompt(agentCfg config.Agent, opts ...prompt.Option) (*prompt.Prompt, error) {
 	opts = append(opts, prompt.WithContextPaths(agentCfg.ContextPaths))
 	// NOTE: The branch rules must survive even a full replacement.
@@ -101,9 +106,13 @@ func agentPrompt(agentCfg config.Agent, opts ...prompt.Option) (*prompt.Prompt, 
 		opts = append(opts, prompt.WithPreamble(string(branchPreambleTmpl)))
 	}
 
-	// NOTE: Custom translation templates can reference workspace data.
-	if agentCfg.ID == config.AgentTranslate && agentCfg.Prompt.Content == "" {
-		opts = append(opts, prompt.WithExtraOnly())
+	// NOTE: Appended custom templates can also reference Git status.
+	if agentCfg.Prompt.Content == "" {
+		if agentCfg.ID == config.AgentTranslate {
+			opts = append(opts, prompt.WithExtraOnly())
+		} else if agentCfg.ID != config.AgentTitle {
+			opts = append(opts, prompt.WithoutGitStatus())
+		}
 	}
 
 	base, ok := builtinPromptForAgent[agentCfg.ID]

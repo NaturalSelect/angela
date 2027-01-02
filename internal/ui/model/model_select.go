@@ -133,6 +133,37 @@ func agentDisplayName(cfg *config.Config, agentID string) string {
 	return cmp.Or(cfg.Agents[agentID].Name, agentID)
 }
 
+type modelEditTarget struct {
+	sessionID  string
+	generation uint64
+}
+
+type modelEditResultMsg struct {
+	modelEditTarget
+	toast  util.InfoMsg
+	notice string
+}
+
+func (m *UI) modelEditTarget() modelEditTarget {
+	target := modelEditTarget{sessionID: m.currentSessionID()}
+	if m.control.applying != nil {
+		target.generation = m.control.generation
+	}
+	return target
+}
+
+// NOTE: Host errors can include credentials. Share only explicit summaries.
+func (target modelEditTarget) result(toast util.InfoMsg, notice string) tea.Msg {
+	if target.generation == 0 {
+		return toast
+	}
+	return modelEditResultMsg{modelEditTarget: target, toast: toast, notice: notice}
+}
+
+func (target modelEditTarget) failed(err error) tea.Msg {
+	return target.result(util.NewErrorMsg(err), "Could not confirm the model change. Check the host.")
+}
+
 // handleSelectVariants points the active agent's model at a variant
 // stack: the session's instance, or — with no session yet — the landing
 // screen's draft, which the first message turns into the session's. Either way
@@ -149,13 +180,14 @@ func (m *UI) handleSelectVariants(variants config.VariantStack) tea.Cmd {
 		return util.ReportWarn("The agent is still starting up.")
 	}
 
-	sessionID := m.currentSessionID()
+	target := m.modelEditTarget()
+	ws := m.com.Workspace
 	return m.refreshActiveAgentCmd(func() tea.Msg {
 		edit := config.ActiveAgentEdit{Variant: &variants}
-		if _, err := m.com.Workspace.AgentEditActive(context.Background(), sessionID, edit); err != nil {
-			return util.ReportError(err)()
+		if _, err := ws.AgentEditActive(context.Background(), target.sessionID, edit); err != nil {
+			return target.failed(err)
 		}
-		return util.NewInfoMsg(variantSetMessage(variants))
+		return target.result(util.NewInfoMsg(variantSetMessage(variants)), "Model parameters saved for the next turn.")
 	})
 }
 
@@ -250,9 +282,10 @@ func (m *UI) openVariantsDialog() tea.Cmd {
 // by the edit's own arrival, since a real model move always drops
 // whatever preset was picked before it.
 type modelSwitchedMsg struct {
-	toast   tea.Msg
-	model   config.ProviderModel
-	current config.VariantStack
+	sessionID string
+	toast     tea.Msg
+	model     config.ProviderModel
+	current   config.VariantStack
 }
 
 // handleSelectModel performs the model selection after any provider
@@ -273,11 +306,13 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 		return util.ReportError(errors.New("configuration not found"))
 	}
 
-	_, isConfigured := cfg.Providers.Get(msg.Model.Provider)
 	isOnboarding := m.state == uiOnboarding
-
-	// NOTE: Successful Copilot import replays this action with fresh config.
-	if !isConfigured || msg.ReAuthenticate {
+	if m.control.applying != nil {
+		if msg.ReAuthenticate || dialog.RemoteModelUnavailableReason(cfg, "", msg.Model) != "" {
+			return nil
+		}
+	} else if _, configured := cfg.Providers.Get(msg.Model.Provider); !configured || msg.ReAuthenticate {
+		// NOTE: Successful Copilot import replays this action with fresh config.
 		m.dialog.CloseDialog(dialog.ModelsID)
 		if msg.ReAuthenticate && !isOnboarding {
 			return m.openAuthenticationDialog(msg.Provider, dialog.ActionReAuthenticated{})
@@ -300,31 +335,29 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 		return m.openOnboardingStep(onboardingStepModelConfig)
 	}
 
-	modelChangedMsg := func() tea.Msg {
-		var (
-			modelType = stringext.Capitalize(string(msg.ModelType))
-			modelName = msg.Model.Model
-		)
-		if catwalkModel := cfg.GetModel(msg.Model.Provider, msg.Model.Model); catwalkModel != nil && catwalkModel.Name != "" {
-			modelName = catwalkModel.Name
-		}
-		return util.NewInfoMsg(fmt.Sprintf("%s model changed to %s", modelType, modelName))
+	modelType := stringext.Capitalize(string(msg.ModelType))
+	modelName := msg.Model.Model
+	if catwalkModel := cfg.GetModel(msg.Model.Provider, msg.Model.Model); catwalkModel != nil && catwalkModel.Name != "" {
+		modelName = catwalkModel.Name
 	}
+	changed := util.NewInfoMsg(fmt.Sprintf("%s model changed to %s", modelType, modelName))
 
 	// NOTE: Only onboarding writes the global default.
 	if isOnboarding {
 		cmds = append(cmds, m.refreshActiveAgentCmd(
-			m.applyOnboardingPickCmd(msg.ModelType, msg.Model, modelChangedMsg),
+			m.applyOnboardingPickCmd(msg.ModelType, msg.Model, util.CmdHandler(changed)),
 		))
 	} else {
-		sessionID := m.currentSessionID()
+		target := m.modelEditTarget()
+		ws := m.com.Workspace
 		editCmd := func() tea.Msg {
 			edit := config.ActiveAgentEdit{Model: &msg.Model}
-			active, err := m.com.Workspace.AgentEditActive(context.Background(), sessionID, edit)
+			active, err := ws.AgentEditActive(context.Background(), target.sessionID, edit)
 			if err != nil {
-				return util.ReportError(err)()
+				return target.failed(err)
 			}
-			toast := modelChangedMsg()
+			toast := changed
+			notice := "Model selected for the next turn."
 			if !active.SessionModel.HasSource() &&
 				active.ModelCfg.Provider == msg.Model.Provider && active.ModelCfg.Model == msg.Model.Model {
 				source := "the agent's configuration"
@@ -334,11 +367,13 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 				}
 				name := cmp.Or(active.CatwalkCfg.Name, active.ModelCfg.Model)
 				toast = util.NewInfoMsg(fmt.Sprintf("Already using %s. This session still follows %s", name, source))
+				notice = "Already using this model. This session still follows " + source + "."
 			}
 			return modelSwitchedMsg{
-				toast:   toast,
-				model:   active.CatwalkCfg,
-				current: active.Variants,
+				sessionID: target.sessionID,
+				toast:     target.result(toast, notice),
+				model:     active.CatwalkCfg,
+				current:   active.Variants,
 			}
 		}
 		cmds = append(cmds, m.refreshActiveAgentCmd(tea.Sequence(
@@ -425,8 +460,9 @@ func (m *UI) applyOnboardingPickCmd(
 // dialog for every session: recording changes no session's resolution,
 // and omitting it would hide the model the user just picked.
 func (m *UI) recordRecentModelCmd(name config.SlotName, model config.SelectedModel) tea.Cmd {
+	ws := m.com.Workspace
 	return func() tea.Msg {
-		if err := m.com.Workspace.RecordRecentModel(config.ScopeGlobal, name, model); err != nil {
+		if err := ws.RecordRecentModel(config.ScopeGlobal, name, model); err != nil {
 			return util.ReportError(err)()
 		}
 		return nil
@@ -488,9 +524,11 @@ func (m *UI) handleSelectAgentModelTarget(msg dialog.ActionSelectAgentModelTarge
 // offers variants opens the variant dialog next; one that doesn't
 // applies the override immediately on the baseline.
 func (m *UI) handleSelectAgentModel(msg dialog.ActionSelectAgentModel) tea.Cmd {
-	m.dialog.CloseDialog(dialog.AgentModelModelsID)
-
 	cfg := m.com.Config()
+	if m.control.applying != nil && dialog.RemoteModelUnavailableReason(cfg, msg.AgentID, msg.Model) != "" {
+		return nil
+	}
+	m.dialog.CloseDialog(dialog.AgentModelModelsID)
 	if cfg == nil {
 		return util.ReportError(errors.New("configuration not found"))
 	}
@@ -540,26 +578,26 @@ func (m *UI) sessionAgentPicks() map[string]config.ModelSelection {
 const sessionModelOverrideHint = ". This session keeps its own model (Reset Session Model to follow it)"
 
 func (m *UI) selectInheritedModelCmd(agentID string) tea.Cmd {
-	sessionID := m.currentSessionID()
+	target := m.modelEditTarget()
 	ws := m.com.Workspace
 	return m.refreshActiveAgentCmd(func() tea.Msg {
 		edit := config.ActiveAgentEdit{ForAgent: agentID, Inherit: true}
-		after, err := ws.AgentEditActive(context.Background(), sessionID, edit)
+		after, err := ws.AgentEditActive(context.Background(), target.sessionID, edit)
 		if err != nil {
-			return util.ReportError(err)()
+			return target.failed(err)
 		}
 		if agentID == "" {
 			name := cmp.Or(after.CatwalkCfg.Name, after.ModelCfg.Model)
-			return util.NewInfoMsg(fmt.Sprintf("Session model set to inherited (%s)", name))
+			return target.result(util.NewInfoMsg(fmt.Sprintf("Session model set to inherited (%s)", name)), "Session model set to inherited.")
 		}
 		if agentID == config.AgentImage {
-			return util.NewInfoMsg("Image model set to the built-in OpenAI default for this session tree")
+			return target.result(util.NewInfoMsg("Image model set to the built-in OpenAI default for this session tree"), "Image model reset for this session tree.")
 		}
 		text := agentDisplayName(ws.Config(), agentID) + " now inherits its model in this session tree"
 		if after.AgentID == agentID && after.SessionModel.HasSource() && !after.SessionModel.Inherited {
 			text += sessionModelOverrideHint
 		}
-		return util.NewInfoMsg(text)
+		return target.result(util.NewInfoMsg(text), text)
 	})
 }
 
@@ -572,8 +610,8 @@ func (m *UI) selectInheritedModelCmd(agentID string) tea.Cmd {
 // the instance it started on. A session's own model, set by Switch
 // Model, still outranks it.
 func (m *UI) applyAgentModelCmd(agentID string, model config.SelectedModel, variants config.VariantStack) tea.Cmd {
-	sessionID := m.currentSessionID()
-
+	target := m.modelEditTarget()
+	ws := m.com.Workspace
 	cfg := m.com.Config()
 	agentName := agentDisplayName(cfg, agentID)
 	modelName := model.Model
@@ -589,18 +627,20 @@ func (m *UI) applyAgentModelCmd(agentID string, model config.SelectedModel, vari
 
 	applyCmd := func() tea.Msg {
 		edit := config.ActiveAgentEdit{ForAgent: agentID, Model: &model, Variant: &variants}
-		after, err := m.com.Workspace.AgentEditActive(context.Background(), sessionID, edit)
+		after, err := ws.AgentEditActive(context.Background(), target.sessionID, edit)
 		if err != nil {
-			return util.ReportError(err)()
+			return target.failed(err)
 		}
 		text := fmt.Sprintf("%s now runs %s%s in this session tree", agentName, modelName, variantSuffix)
+		notice := agentName + " model saved for this session tree."
 		// The session's own model sits above the tree's pick, so the
 		// agent this session runs would not move until that is reset.
 		if after.AgentID == agentID && after.SessionModel.HasSource() &&
 			(after.ModelCfg.Provider != model.Provider || after.ModelCfg.Model != model.Model) {
 			text += sessionModelOverrideHint
+			notice += " This session keeps its own model."
 		}
-		return util.NewInfoMsg(text)
+		return target.result(util.NewInfoMsg(text), notice)
 	}
 
 	return m.refreshActiveAgentCmd(tea.Sequence(
@@ -613,13 +653,14 @@ func (m *UI) applyAgentModelCmd(agentID string, model config.SelectedModel, vari
 // thinking pick. A turn already streaming keeps running on the model it
 // started with; the next one follows the layers below.
 func (m *UI) clearSessionModelCmd() tea.Cmd {
-	sessionID := m.currentSessionID()
+	target := m.modelEditTarget()
+	ws := m.com.Workspace
 	return m.refreshActiveAgentCmd(func() tea.Msg {
 		edit := config.ActiveAgentEdit{ClearSessionModel: true}
-		if _, err := m.com.Workspace.AgentEditActive(context.Background(), sessionID, edit); err != nil {
-			return util.ReportError(err)()
+		if _, err := ws.AgentEditActive(context.Background(), target.sessionID, edit); err != nil {
+			return target.failed(err)
 		}
-		return util.NewInfoMsg("Session model reset")
+		return target.result(util.NewInfoMsg("Session model reset"), "Session model reset.")
 	})
 }
 
@@ -628,13 +669,14 @@ func (m *UI) clearSessionModelCmd() tea.Cmd {
 // keeps running on the model it started with; only the next
 // instantiation of each agent reverts to its configured model.
 func (m *UI) clearAgentPicksCmd() tea.Cmd {
-	sessionID := m.currentSessionID()
+	target := m.modelEditTarget()
+	ws := m.com.Workspace
 	return m.refreshActiveAgentCmd(func() tea.Msg {
 		edit := config.ActiveAgentEdit{ClearAgentPicks: true}
-		if _, err := m.com.Workspace.AgentEditActive(context.Background(), sessionID, edit); err != nil {
-			return util.ReportError(err)()
+		if _, err := ws.AgentEditActive(context.Background(), target.sessionID, edit); err != nil {
+			return target.failed(err)
 		}
-		return util.NewInfoMsg("Agent model picks reset for this session tree")
+		return target.result(util.NewInfoMsg("Agent model picks reset for this session tree"), "Agent models reset for this session tree.")
 	})
 }
 

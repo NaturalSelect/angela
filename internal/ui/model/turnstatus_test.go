@@ -21,8 +21,7 @@ func busyStatusUI(t *testing.T) *UI {
 	t.Helper()
 	ws, _ := detailsMockWorkspace(t)
 	m := newBusyUIWithWorkspace(ws)
-	m.agentBusyCache.set(true)
-	m.sessionBusyCache.set(true)
+	warmCaches(m, true)
 	m.session = &session.Session{
 		ID:               "s1",
 		Title:            "t",
@@ -87,6 +86,9 @@ func TestTurnStatusHintTracksCancelState(t *testing.T) {
 
 	m.isCanceling = true
 	require.Contains(t, m.renderTurnStatus(200), "again to cancel")
+
+	m.agentReady = false
+	require.Empty(t, m.renderTurnHint())
 }
 
 // Token usage and context-window usage are two views of the same number;

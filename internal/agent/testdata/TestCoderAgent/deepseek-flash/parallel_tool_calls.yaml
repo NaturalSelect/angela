@@ -6,7 +6,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 58708
+    content_length: 58523
     host: ""
     body: '{"messages":[{"content":"You are Angela, an interactive agent that helps
       users with software engineering tasks. Use the instructions below and the tools
@@ -296,54 +296,52 @@ interactions:
       dependencies between them, make all independent tool calls in parallel. Maximize
       use of parallel tool calls where possible to increase efficiency. However, if
       some tool calls depend on previous calls to inform dependent values, do NOT
-      call these tools in parallel and instead call them sequentially.\n\nBreak down
-      and manage your work with the `Todos` tool. It is helpful for planning your
-      work and helping the user track your progress. Mark each task as completed as
-      soon as you are done with the task. Do not batch up multiple tasks before marking
-      them as completed.\n\nOnly use tools that are documented for you. `apply_patch`
-      and `apply_diff` do not exist — use `Edit` or `MultiEdit`. Prefer the `Fetch`
-      tool for HTTP requests; use `curl` through `Bash` only when `Fetch` cannot do
-      the job, such as a POST request or custom headers.\n\nDo not retry failing commands
-      in a sleep loop — diagnose the root cause.\n\n## Editing files\nRead the relevant
-      part of a file before you edit it. `Edit` and `MultiEdit` match text literally,
-      so copy the target text exactly as `Read` printed it, including indentation
-      and blank lines.\n\nPrefer the LSP tools when they fit — they locate symbol
-      boundaries semantically, so there is no whitespace to match:\n- Replacing, inserting
-      around, or deleting a whole function, method, or type → `LSPReplaceSymbol`.\n-
-      Renaming a symbol across files → `LSPRename` instead of a manual multi-file
-      `Edit`.\n- Getting a structured outline of a file before editing → `LSPSymbols`.\n-
-      Finding where something is defined → `LSPDefinition` instead of `Grep`.\n- Understanding
-      blast radius before refactoring → `LSPCallHierarchy`.\n\nFall back to `Edit`/`MultiEdit`
-      for non-symbol changes (comments, config, string literals), files without LSP
-      support, or surgical within-line edits.\n\n## Delegating to subagents\nUse the
-      `Agent` tool with specialized agents when the task at hand matches the agent''s
-      description. Subagents are valuable for parallelizing independent queries or
-      for protecting the main context window from excessive results, but they should
-      not be used excessively when not needed.\n\nSubagents multiply cost and time:
-      each one re-establishes context, re-explores, and reports back, and you then
-      re-read its report. Delegate only when the payoff clearly exceeds that overhead.
-      Before spawning, apply these tests:\n\n- Do the work inline when it is a small,
-      bounded sub-task — a few file reads, one search, a short edit, a single check.
-      Do not spawn a subagent for work you could finish yourself in a handful of tool
-      calls.\n- Do not fan out multiple subagents on a single small task. Parallel
-      subagents are for genuinely independent, sizeable tracks (unrelated modules,
-      a wide multi-file investigation), not for splitting one modest job into pieces.\n-
-      Do not spawn a subagent to review, re-verify, or double-check work you can verify
-      inline. Verification that fits in your own loop belongs in your own loop.\n-
-      If you delegate, commit to the delegation: do not redo the subagent''s work
-      while waiting, and do not re-derive its findings once it reports. If you find
-      yourself repeating what a subagent is doing, you should not have spawned it.\n-
-      Keep spawn counts low. One well-briefed subagent for a large independent chunk
-      is worth more than several loosely-briefed ones; brief it precisely the first
-      time rather than launching, waiting, and re-briefing.\n\nDelegate for work that
-      is genuinely independent, large enough to justify a fresh context, or naturally
-      parallel. Otherwise, do it yourself.\n\n### Writing the prompt\nAny agent other
-      than a branch agent starts with zero context. Brief the agent like a smart colleague
-      who just walked into the room — it hasn''t seen this conversation, doesn''t
-      know what you''ve tried, doesn''t understand why this task matters.\n- Explain
-      what you''re trying to accomplish and why.\n- Describe what you''ve already
-      learned or ruled out.\n- Give enough context about the surrounding problem that
-      the agent can make judgment calls rather than just following a narrow instruction.\n-
+      call these tools in parallel and instead call them sequentially.\n\nSkip `Todos`
+      for straightforward tasks. For larger work, use it to track meaningful milestones
+      and mark each complete as you finish it.\n\nOnly use tools that are documented
+      for you. `apply_patch` and `apply_diff` do not exist — use `Edit` or `MultiEdit`.
+      Prefer the `Fetch` tool for HTTP requests; use `curl` through `Bash` only when
+      `Fetch` cannot do the job, such as a POST request or custom headers.\n\nDo not
+      retry failing commands in a sleep loop — diagnose the root cause.\n\n## Editing
+      files\nRead the relevant part of a file before you edit it. `Edit` and `MultiEdit`
+      match text literally, so copy the target text exactly as `Read` printed it,
+      including indentation and blank lines.\n\nPrefer the LSP tools when they fit
+      — they locate symbol boundaries semantically, so there is no whitespace to match:\n-
+      Replacing, inserting around, or deleting a whole function, method, or type →
+      `LSPReplaceSymbol`.\n- Renaming a symbol across files → `LSPRename` instead
+      of a manual multi-file `Edit`.\n- Getting a structured outline of a file before
+      editing → `LSPSymbols`.\n- Finding where something is defined → `LSPDefinition`
+      instead of `Grep`.\n- Understanding blast radius before refactoring → `LSPCallHierarchy`.\n\nFall
+      back to `Edit`/`MultiEdit` for non-symbol changes (comments, config, string
+      literals), files without LSP support, or surgical within-line edits.\n\n## Delegating
+      to subagents\nUse the `Agent` tool with specialized agents when the task at
+      hand matches the agent''s description. Subagents are valuable for parallelizing
+      independent queries or for protecting the main context window from excessive
+      results, but they should not be used excessively when not needed.\n\nSubagents
+      multiply cost and time: each one re-establishes context, re-explores, and reports
+      back, and you then re-read its report. Delegate only when the payoff clearly
+      exceeds that overhead. Before spawning, apply these tests:\n\n- Do the work
+      inline when it is a small, bounded sub-task — a few file reads, one search,
+      a short edit, a single check. Do not spawn a subagent for work you could finish
+      yourself in a handful of tool calls.\n- Do not fan out multiple subagents on
+      a single small task. Parallel subagents are for genuinely independent, sizeable
+      tracks (unrelated modules, a wide multi-file investigation), not for splitting
+      one modest job into pieces.\n- Do not spawn a subagent to review, re-verify,
+      or double-check work you can verify inline. Verification that fits in your own
+      loop belongs in your own loop.\n- If you delegate, commit to the delegation:
+      do not redo the subagent''s work while waiting, and do not re-derive its findings
+      once it reports. If you find yourself repeating what a subagent is doing, you
+      should not have spawned it.\n- Keep spawn counts low. One well-briefed subagent
+      for a large independent chunk is worth more than several loosely-briefed ones;
+      brief it precisely the first time rather than launching, waiting, and re-briefing.\n\nDelegate
+      for work that is genuinely independent, large enough to justify a fresh context,
+      or naturally parallel. Otherwise, do it yourself.\n\n### Writing the prompt\nAny
+      agent other than a branch agent starts with zero context. Brief the agent like
+      a smart colleague who just walked into the room — it hasn''t seen this conversation,
+      doesn''t know what you''ve tried, doesn''t understand why this task matters.\n-
+      Explain what you''re trying to accomplish and why.\n- Describe what you''ve
+      already learned or ruled out.\n- Give enough context about the surrounding problem
+      that the agent can make judgment calls rather than just following a narrow instruction.\n-
       If you need a short response, say so (\"report in under 200 words\").\n- Lookups:
       hand over the exact command. Investigations: hand over the question — prescribed
       steps become dead weight when the premise is wrong.\n\nFor fresh agents, terse
@@ -358,8 +356,8 @@ interactions:
       specifically to change.\n\nTrust but verify: an agent''s summary describes what
       it intended to do, not necessarily what it did. When an agent writes or edits
       code, check the actual changes before reporting the work as done.\n\n<env>\nWorking
-      directory: /tmp/angela-test/TestCoderAgent/deepseek-flash/parallel_tool_calls\nIs
-      directory a git repo: no\nPlatform: linux\nToday''s date: 1/1/2025\n\n</env>\n\n\n\n<available_skills>\n  <skill>\n    <name>angela-agents</name>\n    <description>Use
+      directory: /tmp/angela-test/TestCoderAgent/deepseek-flash/parallel_tool_calls\nPlatform:
+      linux\n</env>\n\n\n\n<available_skills>\n  <skill>\n    <name>angela-agents</name>\n    <description>Use
       when the user wants to create, configure, override, or debug an agent — adding
       a custom sub-agent, branch agent, or compact agent via angela.json or a markdown
       file; adjusting a built-in agent&apos;s tools, model slot, or system prompt;
@@ -707,29 +705,29 @@ interactions:
     proto_minor: 0
     content_length: -1
     body: |+
-      data: {"id":"07846e1c29e794d1f2a6dd707117f475","object":"chat.completion.chunk","created":1798650653,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07872a6f5d25c87528c8e6d7ab008176","object":"chat.completion.chunk","created":1798829935,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"07846e1c29e794d1f2a6dd707117f475","object":"chat.completion.chunk","created":1798650653,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":"The"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07872a6f5d25c87528c8e6d7ab008176","object":"chat.completion.chunk","created":1798829935,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":"The"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"07846e1c29e794d1f2a6dd707117f475","object":"chat.completion.chunk","created":1798650653,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":" user wants me to run Glob and LS in parallel."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07872a6f5d25c87528c8e6d7ab008176","object":"chat.completion.chunk","created":1798829935,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":" user wants me to run both a Glob and an LS in parallel. Let me do that. The working directory is /tmp/angela-test/Test"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"07846e1c29e794d1f2a6dd707117f475","object":"chat.completion.chunk","created":1798650653,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":""},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07872a6f5d25c87528c8e6d7ab008176","object":"chat.completion.chunk","created":1798829935,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"reasoning_content":"CoderAgent/deepseek-flash/parallel_tool_calls."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"07846e1c29e794d1f2a6dd707117f475","object":"chat.completion.chunk","created":1798650653,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"I'll search for Go files and list the directory in parallel."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07872a6f5d25c87528c8e6d7ab008176","object":"chat.completion.chunk","created":1798829935,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":""},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"07846e1c29e794d1f2a6dd707117f475","object":"chat.completion.chunk","created":1798650653,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_function_h9hi8x52nipl_1","type":"function","function":{"name":"Glob","arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07872a6f5d25c87528c8e6d7ab008176","object":"chat.completion.chunk","created":1798829935,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"I'll run both calls in parallel."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"07846e1c29e794d1f2a6dd707117f475","object":"chat.completion.chunk","created":1798650653,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07872a6f5d25c87528c8e6d7ab008176","object":"chat.completion.chunk","created":1798829935,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_function_hl1n5qkbm72m_1","type":"function","function":{"name":"Glob","arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"07846e1c29e794d1f2a6dd707117f475","object":"chat.completion.chunk","created":1798650653,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_function_h9hi8x52nipl_2","type":"function","function":{"name":"LS","arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07872a6f5d25c87528c8e6d7ab008176","object":"chat.completion.chunk","created":1798829935,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"07846e1c29e794d1f2a6dd707117f475","object":"chat.completion.chunk","created":1798650653,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":1,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07872a6f5d25c87528c8e6d7ab008176","object":"chat.completion.chunk","created":1798829935,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_function_hl1n5qkbm72m_2","type":"function","function":{"name":"LS","arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"07846e1c29e794d1f2a6dd707117f475","object":"chat.completion.chunk","created":1798650653,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":1,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07872a6f5d25c87528c8e6d7ab008176","object":"chat.completion.chunk","created":1798829935,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":1,"type":"function","function":{"arguments":""}}]},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"07846e1c29e794d1f2a6dd707117f475","object":"chat.completion.chunk","created":1798650653,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"pattern\": \"**/*.go\"}"}},{"index":1,"function":{"arguments":"{\"path\": \"/tmp/angela-test/TestCoderAgent/deepseek-flash/parallel_tool_calls\"}"}}]},"logprobs":null,"finish_reason":"tool_calls","index":0}],"usage":null}
+      data: {"id":"07872a6f5d25c87528c8e6d7ab008176","object":"chat.completion.chunk","created":1798829935,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"pattern\": \"**/*.go\"}"}},{"index":1,"function":{"arguments":"{}"}}]},"logprobs":null,"finish_reason":"tool_calls","index":0}],"usage":null}
 
-      data: {"id":"07846e1c29e794d1f2a6dd707117f475","object":"chat.completion.chunk","created":1798650653,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":13430,"completion_tokens":113,"total_tokens":13543,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":5760,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":12},"input_tokens":13430,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
+      data: {"id":"07872a6f5d25c87528c8e6d7ab008176","object":"chat.completion.chunk","created":1798829935,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":13382,"completion_tokens":106,"total_tokens":13488,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":5760,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":47},"input_tokens":13382,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
 
       data: [DONE]
 
@@ -738,13 +736,13 @@ interactions:
       - text/event-stream
     status: 200 OK
     code: 200
-    duration: 1.696535625s
+    duration: 1.513695797s
 - id: 1
   request:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 59513
+    content_length: 59339
     host: ""
     body: '{"messages":[{"content":"You are Angela, an interactive agent that helps
       users with software engineering tasks. Use the instructions below and the tools
@@ -1034,54 +1032,52 @@ interactions:
       dependencies between them, make all independent tool calls in parallel. Maximize
       use of parallel tool calls where possible to increase efficiency. However, if
       some tool calls depend on previous calls to inform dependent values, do NOT
-      call these tools in parallel and instead call them sequentially.\n\nBreak down
-      and manage your work with the `Todos` tool. It is helpful for planning your
-      work and helping the user track your progress. Mark each task as completed as
-      soon as you are done with the task. Do not batch up multiple tasks before marking
-      them as completed.\n\nOnly use tools that are documented for you. `apply_patch`
-      and `apply_diff` do not exist — use `Edit` or `MultiEdit`. Prefer the `Fetch`
-      tool for HTTP requests; use `curl` through `Bash` only when `Fetch` cannot do
-      the job, such as a POST request or custom headers.\n\nDo not retry failing commands
-      in a sleep loop — diagnose the root cause.\n\n## Editing files\nRead the relevant
-      part of a file before you edit it. `Edit` and `MultiEdit` match text literally,
-      so copy the target text exactly as `Read` printed it, including indentation
-      and blank lines.\n\nPrefer the LSP tools when they fit — they locate symbol
-      boundaries semantically, so there is no whitespace to match:\n- Replacing, inserting
-      around, or deleting a whole function, method, or type → `LSPReplaceSymbol`.\n-
-      Renaming a symbol across files → `LSPRename` instead of a manual multi-file
-      `Edit`.\n- Getting a structured outline of a file before editing → `LSPSymbols`.\n-
-      Finding where something is defined → `LSPDefinition` instead of `Grep`.\n- Understanding
-      blast radius before refactoring → `LSPCallHierarchy`.\n\nFall back to `Edit`/`MultiEdit`
-      for non-symbol changes (comments, config, string literals), files without LSP
-      support, or surgical within-line edits.\n\n## Delegating to subagents\nUse the
-      `Agent` tool with specialized agents when the task at hand matches the agent''s
-      description. Subagents are valuable for parallelizing independent queries or
-      for protecting the main context window from excessive results, but they should
-      not be used excessively when not needed.\n\nSubagents multiply cost and time:
-      each one re-establishes context, re-explores, and reports back, and you then
-      re-read its report. Delegate only when the payoff clearly exceeds that overhead.
-      Before spawning, apply these tests:\n\n- Do the work inline when it is a small,
-      bounded sub-task — a few file reads, one search, a short edit, a single check.
-      Do not spawn a subagent for work you could finish yourself in a handful of tool
-      calls.\n- Do not fan out multiple subagents on a single small task. Parallel
-      subagents are for genuinely independent, sizeable tracks (unrelated modules,
-      a wide multi-file investigation), not for splitting one modest job into pieces.\n-
-      Do not spawn a subagent to review, re-verify, or double-check work you can verify
-      inline. Verification that fits in your own loop belongs in your own loop.\n-
-      If you delegate, commit to the delegation: do not redo the subagent''s work
-      while waiting, and do not re-derive its findings once it reports. If you find
-      yourself repeating what a subagent is doing, you should not have spawned it.\n-
-      Keep spawn counts low. One well-briefed subagent for a large independent chunk
-      is worth more than several loosely-briefed ones; brief it precisely the first
-      time rather than launching, waiting, and re-briefing.\n\nDelegate for work that
-      is genuinely independent, large enough to justify a fresh context, or naturally
-      parallel. Otherwise, do it yourself.\n\n### Writing the prompt\nAny agent other
-      than a branch agent starts with zero context. Brief the agent like a smart colleague
-      who just walked into the room — it hasn''t seen this conversation, doesn''t
-      know what you''ve tried, doesn''t understand why this task matters.\n- Explain
-      what you''re trying to accomplish and why.\n- Describe what you''ve already
-      learned or ruled out.\n- Give enough context about the surrounding problem that
-      the agent can make judgment calls rather than just following a narrow instruction.\n-
+      call these tools in parallel and instead call them sequentially.\n\nSkip `Todos`
+      for straightforward tasks. For larger work, use it to track meaningful milestones
+      and mark each complete as you finish it.\n\nOnly use tools that are documented
+      for you. `apply_patch` and `apply_diff` do not exist — use `Edit` or `MultiEdit`.
+      Prefer the `Fetch` tool for HTTP requests; use `curl` through `Bash` only when
+      `Fetch` cannot do the job, such as a POST request or custom headers.\n\nDo not
+      retry failing commands in a sleep loop — diagnose the root cause.\n\n## Editing
+      files\nRead the relevant part of a file before you edit it. `Edit` and `MultiEdit`
+      match text literally, so copy the target text exactly as `Read` printed it,
+      including indentation and blank lines.\n\nPrefer the LSP tools when they fit
+      — they locate symbol boundaries semantically, so there is no whitespace to match:\n-
+      Replacing, inserting around, or deleting a whole function, method, or type →
+      `LSPReplaceSymbol`.\n- Renaming a symbol across files → `LSPRename` instead
+      of a manual multi-file `Edit`.\n- Getting a structured outline of a file before
+      editing → `LSPSymbols`.\n- Finding where something is defined → `LSPDefinition`
+      instead of `Grep`.\n- Understanding blast radius before refactoring → `LSPCallHierarchy`.\n\nFall
+      back to `Edit`/`MultiEdit` for non-symbol changes (comments, config, string
+      literals), files without LSP support, or surgical within-line edits.\n\n## Delegating
+      to subagents\nUse the `Agent` tool with specialized agents when the task at
+      hand matches the agent''s description. Subagents are valuable for parallelizing
+      independent queries or for protecting the main context window from excessive
+      results, but they should not be used excessively when not needed.\n\nSubagents
+      multiply cost and time: each one re-establishes context, re-explores, and reports
+      back, and you then re-read its report. Delegate only when the payoff clearly
+      exceeds that overhead. Before spawning, apply these tests:\n\n- Do the work
+      inline when it is a small, bounded sub-task — a few file reads, one search,
+      a short edit, a single check. Do not spawn a subagent for work you could finish
+      yourself in a handful of tool calls.\n- Do not fan out multiple subagents on
+      a single small task. Parallel subagents are for genuinely independent, sizeable
+      tracks (unrelated modules, a wide multi-file investigation), not for splitting
+      one modest job into pieces.\n- Do not spawn a subagent to review, re-verify,
+      or double-check work you can verify inline. Verification that fits in your own
+      loop belongs in your own loop.\n- If you delegate, commit to the delegation:
+      do not redo the subagent''s work while waiting, and do not re-derive its findings
+      once it reports. If you find yourself repeating what a subagent is doing, you
+      should not have spawned it.\n- Keep spawn counts low. One well-briefed subagent
+      for a large independent chunk is worth more than several loosely-briefed ones;
+      brief it precisely the first time rather than launching, waiting, and re-briefing.\n\nDelegate
+      for work that is genuinely independent, large enough to justify a fresh context,
+      or naturally parallel. Otherwise, do it yourself.\n\n### Writing the prompt\nAny
+      agent other than a branch agent starts with zero context. Brief the agent like
+      a smart colleague who just walked into the room — it hasn''t seen this conversation,
+      doesn''t know what you''ve tried, doesn''t understand why this task matters.\n-
+      Explain what you''re trying to accomplish and why.\n- Describe what you''ve
+      already learned or ruled out.\n- Give enough context about the surrounding problem
+      that the agent can make judgment calls rather than just following a narrow instruction.\n-
       If you need a short response, say so (\"report in under 200 words\").\n- Lookups:
       hand over the exact command. Investigations: hand over the question — prescribed
       steps become dead weight when the premise is wrong.\n\nFor fresh agents, terse
@@ -1096,8 +1092,8 @@ interactions:
       specifically to change.\n\nTrust but verify: an agent''s summary describes what
       it intended to do, not necessarily what it did. When an agent writes or edits
       code, check the actual changes before reporting the work as done.\n\n<env>\nWorking
-      directory: /tmp/angela-test/TestCoderAgent/deepseek-flash/parallel_tool_calls\nIs
-      directory a git repo: no\nPlatform: linux\nToday''s date: 1/1/2025\n\n</env>\n\n\n\n<available_skills>\n  <skill>\n    <name>angela-agents</name>\n    <description>Use
+      directory: /tmp/angela-test/TestCoderAgent/deepseek-flash/parallel_tool_calls\nPlatform:
+      linux\n</env>\n\n\n\n<available_skills>\n  <skill>\n    <name>angela-agents</name>\n    <description>Use
       when the user wants to create, configure, override, or debug an agent — adding
       a custom sub-agent, branch agent, or compact agent via angela.json or a markdown
       file; adjusting a built-in agent&apos;s tools, model slot, or system prompt;
@@ -1164,12 +1160,12 @@ interactions:
       subdirectories within the skill''s folder).\n</skills_usage>\n\n\n\n\n","role":"system"},{"content":"use
       glob to find all .go files and use ls to list the current directory, it is very
       important that you run both tool calls in parallel","role":"user"},{"content":"I''ll
-      search for Go files and list the directory in parallel.","tool_calls":[{"id":"call_function_h9hi8x52nipl_1","function":{"arguments":"{\"pattern\":
-      \"**/*.go\"}","name":"Glob"},"type":"function"},{"id":"call_function_h9hi8x52nipl_2","function":{"arguments":"{\"path\":
-      \"/tmp/angela-test/TestCoderAgent/deepseek-flash/parallel_tool_calls\"}","name":"LS"},"type":"function"}],"role":"assistant","reasoning_content":"The
-      user wants me to run Glob and LS in parallel."},{"content":"/tmp/angela-test/TestCoderAgent/deepseek-flash/parallel_tool_calls/main.go","tool_call_id":"call_function_h9hi8x52nipl_1","role":"tool"},{"content":"\n-
+      run both calls in parallel.","tool_calls":[{"id":"call_function_hl1n5qkbm72m_1","function":{"arguments":"{\"pattern\":
+      \"**/*.go\"}","name":"Glob"},"type":"function"},{"id":"call_function_hl1n5qkbm72m_2","function":{"arguments":"{}","name":"LS"},"type":"function"}],"role":"assistant","reasoning_content":"The
+      user wants me to run both a Glob and an LS in parallel. Let me do that. The
+      working directory is /tmp/angela-test/TestCoderAgent/deepseek-flash/parallel_tool_calls."},{"content":"/tmp/angela-test/TestCoderAgent/deepseek-flash/parallel_tool_calls/main.go","tool_call_id":"call_function_hl1n5qkbm72m_1","role":"tool"},{"content":"\n-
       /tmp/angela-test/TestCoderAgent/deepseek-flash/parallel_tool_calls/\n  - go.mod\n  -
-      main.go\n","tool_call_id":"call_function_h9hi8x52nipl_2","role":"tool"}],"model":"deepseek-flash","max_tokens":10000,"stream_options":{"include_usage":true},"tool_choice":"auto","tools":[{"function":{"name":"Bash","strict":false,"description":"Executes
+      main.go\n","tool_call_id":"call_function_hl1n5qkbm72m_2","role":"tool"}],"model":"deepseek-flash","max_tokens":10000,"stream_options":{"include_usage":true},"tool_choice":"auto","tools":[{"function":{"name":"Bash","strict":false,"description":"Executes
       a given bash command and returns its output. Long-running commands automatically
       move to background and return a shell ID.\n\n<cross_platform>\nUses mvdan/sh
       interpreter (Bash-compatible on all platforms including Windows).\nUse forward
@@ -1451,17 +1447,19 @@ interactions:
     proto_minor: 0
     content_length: -1
     body: |+
-      data: {"id":"07846e1e888eee1721cf3e1b98b31831","object":"chat.completion.chunk","created":1798650655,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07872a710f20778683fa26353ebda949","object":"chat.completion.chunk","created":1798829938,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"","role":"assistant"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"07846e1e888eee1721cf3e1b98b31831","object":"chat.completion.chunk","created":1798650655,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":""},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07872a710f20778683fa26353ebda949","object":"chat.completion.chunk","created":1798829938,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":""},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"07846e1e888eee1721cf3e1b98b31831","object":"chat.completion.chunk","created":1798650655,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"Both ran"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07872a710f20778683fa26353ebda949","object":"chat.completion.chunk","created":1798829938,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"Both calls ran"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"07846e1e888eee1721cf3e1b98b31831","object":"chat.completion.chunk","created":1798650655,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":" in parallel. The directory contains `go.mod` and `main.go`, and `main.go` is the only Go file."},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
+      data: {"id":"07872a710f20778683fa26353ebda949","object":"chat.completion.chunk","created":1798829938,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":" in parallel and returned results.\n\n- **Glob** found one Go file: `main.go`\n- **LS"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"07846e1e888eee1721cf3e1b98b31831","object":"chat.completion.chunk","created":1798650655,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{},"logprobs":null,"finish_reason":"stop","index":0}],"usage":null}
+      data: {"id":"07872a710f20778683fa26353ebda949","object":"chat.completion.chunk","created":1798829938,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{"content":"** listed the directory: `go.mod` and `main.go`"},"logprobs":null,"finish_reason":null,"index":0}],"usage":null}
 
-      data: {"id":"07846e1e888eee1721cf3e1b98b31831","object":"chat.completion.chunk","created":1798650655,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":13608,"completion_tokens":29,"total_tokens":13637,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":13312,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":0},"input_tokens":13608,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
+      data: {"id":"07872a710f20778683fa26353ebda949","object":"chat.completion.chunk","created":1798829938,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[{"delta":{},"logprobs":null,"finish_reason":"stop","index":0}],"usage":null}
+
+      data: {"id":"07872a710f20778683fa26353ebda949","object":"chat.completion.chunk","created":1798829938,"model":"DeepSeek-Flash","system_fingerprint":null,"choices":[],"usage":{"prompt_tokens":13518,"completion_tokens":41,"total_tokens":13559,"usage_semantic":"openai","usage_source":"anthropic","prompt_tokens_details":{"cached_tokens":13312,"text_tokens":0,"audio_tokens":0,"image_tokens":0},"completion_tokens_details":{"text_tokens":0,"audio_tokens":0,"image_tokens":0,"reasoning_tokens":0},"input_tokens":13518,"output_tokens":0,"input_tokens_details":null,"claude_cache_creation_5_m_tokens":0,"claude_cache_creation_1_h_tokens":0}}
 
       data: [DONE]
 
@@ -1470,4 +1468,4 @@ interactions:
       - text/event-stream
     status: 200 OK
     code: 200
-    duration: 1.713597226s
+    duration: 2.012881092s

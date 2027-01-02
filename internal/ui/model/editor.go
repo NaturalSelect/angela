@@ -22,7 +22,7 @@ import (
 // mode. Narrow terminals get the bare prompt without the hint tail.
 func (m *UI) editorPlaceholder() string {
 	if m.bangMode {
-		return "Run a shell command"
+		return "Run a command on the host"
 	}
 	switch m.permissionModeCached() {
 	case permission.ModeYolo:
@@ -49,23 +49,13 @@ func (m *UI) editorCaption(width int) string {
 	if active := m.activeAgent(); active != nil {
 		modelName = active.CatwalkCfg.Name
 		agentName = active.AgentName
-		// A graduated effort scale is worth naming; a plain think
-		// on/off toggle already has nowhere near this much nuance and
-		// belongs to the sidebar's fuller model info instead.
-		if active.CatwalkCfg.CanReason && len(active.CatwalkCfg.ReasoningLevels) > 0 {
-			effort = common.FormatReasoningEffort(active.CatwalkCfg.DefaultReasoningEffort)
-		}
-		// A stack with more than reasoning levels says more than the
-		// resulting effort does, so the names stand in for it.
-		if stacked := variantStackCaption(active.CatwalkCfg, active.Variants); stacked != "" {
-			effort = stacked
-		}
+		effort = modelVariantCaption(active.CatwalkCfg, active.Variants)
 	}
 
 	var mode string
 	switch {
 	case m.bangMode:
-		mode = "shell"
+		mode = "host shell"
 	case m.permissionModeCached() == permission.ModeYolo:
 		mode = "yolo"
 	case m.permissionModeCached() == permission.ModeAutoAcceptEdits:
@@ -98,15 +88,17 @@ func (m *UI) editorCaption(width int) string {
 	return ansi.Truncate(caption, width, "…")
 }
 
-// variantStackCaption names a stack that holds a variant other than a
-// reasoning level, and is empty for any other stack.
-func variantStackCaption(model config.ProviderModel, stack config.VariantStack) string {
-	if !slices.ContainsFunc(stack, func(name string) bool {
-		return !slices.Contains(model.ReasoningLevels, name)
-	}) {
-		return ""
+func modelVariantCaption(model config.ProviderModel, stack config.VariantStack) string {
+	// NOTE: A mixed stack says more than the resulting effort does.
+	for _, name := range stack {
+		if !slices.Contains(model.ReasoningLevels, name) {
+			return strings.Join(stack, "+")
+		}
 	}
-	return strings.Join(stack, "+")
+	if model.CanReason && len(model.ReasoningLevels) > 0 {
+		return common.FormatReasoningEffort(model.DefaultReasoningEffort)
+	}
+	return ""
 }
 
 // editorBorderStyle is the box border color. It carries the input mode, which

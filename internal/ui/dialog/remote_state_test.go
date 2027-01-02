@@ -8,17 +8,22 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/catwalk/pkg/catwalk"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/commands"
+	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/question"
 	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/toolnames"
+	"github.com/NaturalSelect/angela/internal/ui/common"
 	"github.com/NaturalSelect/angela/internal/ui/list"
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 	"github.com/NaturalSelect/angela/internal/undo"
+	"github.com/NaturalSelect/angela/internal/workspace"
 )
 
 func TestRemotePanelPrivate(t *testing.T) {
@@ -157,6 +162,251 @@ func TestRemotePanelUnreviewable(t *testing.T) {
 	}
 }
 
+func TestRemotePanelArguments(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		arg          commands.Argument
+		action, want Action
+		title, label string
+	}{
+		{
+			arg: commands.Argument{ID: "QUESTION", Required: true}, title: "Ask Side Question", label: "Question",
+			action: ActionAskSideQuestion{}, want: ActionAskSideQuestion{Question: "你好?"},
+		},
+		{
+			arg: commands.Argument{ID: "PROMPT"}, title: "Generate Session Title", label: "Prompt",
+			action: ActionGenerateTitle{}, want: ActionGenerateTitle{Guidance: "你好?", Asked: true},
+		},
+	} {
+		t.Run(tc.title, func(t *testing.T) {
+			t.Parallel()
+			tc.arg.Title, tc.arg.Description = "private", "private"
+			d := NewArguments(&common.Common{Styles: testStyles()}, "private", "private", []commands.Argument{tc.arg}, tc.action)
+			overlay := NewOverlay(d)
+			p, ok := overlay.RemotePanel()
+			require.True(t, ok)
+			require.NotEmpty(t, p.RequestID)
+			require.NotEmpty(t, p.Text)
+			require.NotContains(t, p.Text, "editor")
+			require.NotContains(t, fmt.Sprint(p), "private")
+			require.Equal(t, remote.Panel{
+				ID: ArgumentsID, RequestID: p.RequestID, Title: tc.title, Text: p.Text, Selected: -1,
+				Fields: []remote.Field{{Label: tc.label, Focused: true}},
+			}, p)
+			if tc.arg.Required {
+				require.IsType(t, ActionCmd{}, overlay.Update(keyEnter))
+				invalid, ok := overlay.RemotePanel()
+				require.True(t, ok)
+				require.Equal(t, "Question is required", invalid.Text)
+			} else {
+				require.Equal(t, ActionGenerateTitle{Asked: true}, overlay.Update(keyEnter))
+			}
+			overlay.Update(tea.PasteMsg{Content: "你好?"})
+			overlay.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+			p.Input, p.Cursor = "你好?", 2
+			p.Fields[0].Value, p.Fields[0].Cursor = p.Input, p.Cursor
+			edited, ok := overlay.RemotePanel()
+			require.True(t, ok)
+			require.Equal(t, p, edited)
+			require.Equal(t, tc.want, overlay.Update(keyEnter))
+		})
+	}
+}
+
+func TestRemoteArgumentsFailClosed(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*Arguments){
+		"missing action":    func(d *Arguments) { d.resultAction = nil },
+		"pointer action":    func(d *Arguments) { d.resultAction = &ActionAskSideQuestion{} },
+		"custom command":    func(d *Arguments) { d.resultAction = ActionRunCustomCommand{} },
+		"MCP prompt":        func(d *Arguments) { d.resultAction = ActionRunMCPPrompt{} },
+		"wrong action":      func(d *Arguments) { d.resultAction = ActionGenerateTitle{} },
+		"required prompt":   func(d *Arguments) { d.resultAction = ActionGenerateTitle{}; d.arguments[0].ID = "PROMPT" },
+		"optional question": func(d *Arguments) { d.arguments[0].Required = false },
+		"wrong ID":          func(d *Arguments) { d.arguments[0].ID = "PASSWORD" },
+		"missing argument":  func(d *Arguments) { d.arguments = nil },
+		"extra argument":    func(d *Arguments) { d.arguments = append(d.arguments, commands.Argument{}) },
+		"missing input":     func(d *Arguments) { d.inputs = nil },
+		"extra input":       func(d *Arguments) { d.inputs = append(d.inputs, textinput.New()) },
+		"loading":           func(d *Arguments) { d.loading = true },
+		"wrong focus":       func(d *Arguments) { d.focused = 1 },
+		"blurred":           func(d *Arguments) { d.inputs[0].Blur() },
+		"masked":            func(d *Arguments) { d.inputs[0].EchoMode = textinput.EchoPassword },
+		"hidden":            func(d *Arguments) { d.inputs[0].EchoMode = textinput.EchoNone },
+		"bidi":              func(d *Arguments) { d.SetValue("QUESTION", "unsafe\u202e") },
+		"oversized":         func(d *Arguments) { d.SetValue("QUESTION", strings.Repeat("界", remoteTextLimit/3+1)) },
+	} {
+		d := NewSideQuestion(&common.Common{Styles: testStyles()}, ActionAskSideQuestion{})
+		d.SetValue("QUESTION", "private")
+		change(d)
+		p, ok := RemotePanel(d)
+		require.False(t, ok, name)
+		require.Empty(t, p, name)
+	}
+	form := NewSideQuestion(&common.Common{Styles: testStyles()}, ActionAskSideQuestion{})
+	p, ok := NewOverlay(&SetEnv{}, form).RemotePanel()
+	require.False(t, ok)
+	require.Empty(t, p)
+}
+
+func TestRemoteDescribeArguments(t *testing.T) {
+	t.Parallel()
+	com := &common.Common{Styles: testStyles()}
+	d := NewArguments(com, "private", "private", []commands.Argument{
+		{ID: "BASE", Title: "private", Required: true},
+		{ID: "HEAD", Description: "private"},
+	}, ActionDescribe{})
+	overlay := NewOverlay(d)
+	first, ok := overlay.RemotePanel()
+	require.True(t, ok)
+	require.NotContains(t, fmt.Sprint(first), "private")
+	require.True(t, first.Fields[0].Focused)
+	overlay.Update(keyEnter)
+	overlay.Update(keyEnter)
+	second, ok := overlay.RemotePanel()
+	require.True(t, ok)
+	require.NotEqual(t, first.RequestID, second.RequestID)
+	require.True(t, second.Fields[1].Focused)
+	require.Contains(t, second.Text, "Base branch is required")
+
+	d.inputs[0].EchoMode = textinput.EchoPassword
+	_, ok = overlay.RemotePanel()
+	require.False(t, ok, "an inactive masked field must stay private")
+	d.inputs[0].EchoMode = textinput.EchoNormal
+	d.arguments[1].ID = "PATH"
+	_, ok = overlay.RemotePanel()
+	require.False(t, ok)
+}
+
+func TestRemoteViewerPrivateByDefault(t *testing.T) {
+	t.Parallel()
+	viewer := newTestViewer(t, ViewerSpec{Title: "Describe", Content: "private report"})
+	p, ok := RemotePanel(viewer)
+	require.False(t, ok)
+	require.Empty(t, p)
+}
+
+func TestRemoteCommandAvailability(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{RemoteID, SandboxID, SetEnvID, APIKeyInputID, OAuthID, AWSSSOID, MCPAuthID, ProvidersID, CustomProviderID} {
+		require.Equal(t, "Private setup — use the host", RemoteCommandUnavailableReason(ActionOpenDialog{id}), id)
+	}
+	for _, action := range []Action{
+		nil,
+		struct{}{},
+		ActionOpenDialog{"unknown"},
+		ActionOpenDialog{FilePickerID},
+		ActionOpenDialog{MCPServersID},
+		ActionChangeSandbox{},
+		ActionExternalEditor{},
+		ActionExportSession{},
+		ActionExportProfile{},
+		ActionExportImage{},
+		ActionOpenImage{},
+		ActionExportReport{},
+		ActionOpenReport{},
+		ActionImportReport{},
+	} {
+		require.Equal(t, "Not available in the browser", RemoteCommandUnavailableReason(action), "%#v", action)
+	}
+	for _, action := range []Action{
+		ActionOpenDialog{SessionsID},
+		ActionOpenDialog{SubSessionsID},
+		ActionOpenDialog{ModelsID},
+		ActionOpenDialog{VariantsID},
+		ActionOpenDialog{AgentsID},
+		ActionOpenDialog{AgentModelAgentsID},
+		ActionOpenDialog{NotificationsID},
+		ActionOpenDialog{DataMaskingID},
+		ActionEditSubagentLimits{},
+		ActionToggleDetails{},
+		ActionCyclePermissionMode{},
+		ActionUndo{},
+		ActionAskSideQuestion{},
+		ActionGenerateTitle{},
+		ActionAttachSkill{},
+		ActionCommit{},
+		ActionDescribe{},
+		ActionReload{},
+		ActionEnableYoloSkipMerge{},
+		ActionDisableYoloSkipMerge{},
+		ActionSummarize{},
+		ActionQuit{},
+	} {
+		require.Empty(t, RemoteCommandUnavailableReason(action), "%#v", action)
+	}
+}
+
+func TestRemotePromptAvailability(t *testing.T) {
+	t.Parallel()
+	args := []commands.Argument{{ID: "PROMPT", Description: "private"}}
+	d := newTestCommands(t, nil, "", false, nil, []commands.CustomCommand{
+		{ID: "private/path", Name: "Generate Session Title", Arguments: args},
+		{ID: "private/plain", Name: "Remote Control"},
+	}, []commands.MCPPrompt{
+		{ID: "private/prompt", PromptID: "Generate Session Title", Arguments: args},
+		{ID: "private/plain", PromptID: "Remote Control"},
+	})
+	for _, kind := range []CommandType{UserCommands, MCPPrompts} {
+		d.setCommandItems(kind)
+		p, ok := RemotePanel(d)
+		require.True(t, ok)
+		require.Len(t, p.Options, 2)
+		require.Equal(t, 0, p.Selected)
+		require.Empty(t, p.Options[0].UnavailableReason)
+		require.Empty(t, p.Options[1].UnavailableReason)
+		require.NotContains(t, fmt.Sprint(p), "private")
+		for _, option := range p.Options {
+			require.False(t, option.Disabled)
+			require.True(t, strings.HasPrefix(option.ID, "command:"))
+		}
+		d.HandleMsg(keyDown)
+		moved, ok := RemotePanel(d)
+		require.True(t, ok)
+		require.Equal(t, 1, moved.Selected)
+		require.Equal(t, p.Options[1].ID, moved.Options[1].ID)
+	}
+}
+
+func TestRemoteCommandArgumentPrivacy(t *testing.T) {
+	t.Parallel()
+	many := make([]commands.Argument, remoteRows+1)
+	for i := range many {
+		many[i].ID = fmt.Sprintf("ARG%d", i)
+	}
+	require.Empty(t, RemoteCommandUnavailableReason(ActionRunMCPPrompt{Arguments: many[:remoteRows]}))
+	for _, args := range [][]commands.Argument{
+		{{Title: "unsafe\u202e"}},
+		{{Title: "two\nlines"}},
+		{{Title: strings.Repeat("x", remoteLabelLimit+1)}},
+		many,
+	} {
+		for _, action := range []Action{ActionRunCustomCommand{Arguments: args}, ActionRunMCPPrompt{Arguments: args}} {
+			require.NotEmpty(t, RemoteCommandUnavailableReason(action))
+		}
+	}
+	args := []commands.Argument{{ID: "INPUT"}, {ID: "OTHER"}}
+	for _, action := range []Action{ActionRunCustomCommand{Arguments: args}, ActionRunMCPPrompt{Arguments: args}} {
+		d := NewArguments(&common.Common{Styles: testStyles()}, "private", "private", args, action)
+		d.SetValue("INPUT", "private")
+		_, ok := RemotePanel(d)
+		require.False(t, ok)
+		d.ShareCommandArguments = true
+		d.inputs[1].EchoMode = textinput.EchoPassword
+		p, ok := RemotePanel(d)
+		require.False(t, ok)
+		require.Empty(t, p)
+		d.inputs[1].EchoMode = textinput.EchoNormal
+		d.SetValue("OTHER", strings.Repeat("x", remoteTextLimit+1))
+		_, ok = RemotePanel(d)
+		require.False(t, ok)
+	}
+	d := NewArguments(&common.Common{Styles: testStyles()}, "Import", "", []commands.Argument{{ID: "PATH"}}, ActionImportReport{})
+	d.ShareCommandArguments = true
+	_, ok := RemotePanel(d)
+	require.False(t, ok)
+}
+
 func TestRemotePanelCommands(t *testing.T) {
 	t.Parallel()
 	items := make([]list.FilterableItem, 128)
@@ -182,33 +432,166 @@ func TestRemotePanelCommands(t *testing.T) {
 	require.Equal(t, "Command 127", d.list.SelectedItem().(*CommandItem).title)
 }
 
-func TestRemotePanelPickers(t *testing.T) {
+func TestRemotePanelModels(t *testing.T) {
 	t.Parallel()
-	models := newTestModelsList(t)
-	models.SetSelectedItem("acme:b1")
-	p, ok := RemotePanel(&Models{list: models})
+	d := newModelsDialog(t, &configWorkspace{cfg: modelsConfig(t)}, nil)
+	catalog := catalogFor()
+	catalog[0].Models = append(catalog[0].Models, catwalk.Model{ID: "catalog-only"})
+	d.SetProviders(append(catalog, catwalk.Provider{ID: "other", Models: []catwalk.Model{{ID: "unnamed"}}}))
+	d.list.SetSelectedItem("acme:catalog-only")
+	p, ok := RemotePanel(d)
 	require.True(t, ok)
 	require.True(t, p.Options[0].Disabled)
-	require.Equal(t, "Model B1", p.Options[p.Selected].Label)
-	require.Equal(t, "Acme", p.Options[p.Selected].Description)
+	require.Contains(t, p.Options, remote.Option{
+		ID: "acme:global-model", Label: "Global Model", Description: "Acme", Selected: true,
+	})
+	require.Equal(t, remote.Option{
+		ID: "acme:catalog-only", Label: "catalog-only", Description: "Acme", UnavailableReason: "Set up on host",
+	}, p.Options[p.Selected])
+	require.Contains(t, p.Options, remote.Option{
+		ID: "other:unnamed", Label: "unnamed", Description: "other", UnavailableReason: "Set up on host",
+	})
+	require.Contains(t, p.Options, remote.Option{ID: "inherited", Label: "inherited"})
+}
 
-	p, ok = RemotePanel(newTestVariants(t, "high"))
+func TestRemotePanelModelWindow(t *testing.T) {
+	t.Parallel()
+	d := newModelsDialog(t, &configWorkspace{cfg: modelsConfig(t)}, &workspace.ActiveAgent{
+		ModelCfg:     config.SelectedModel{Provider: testProviderID, Model: globalModelID},
+		SessionModel: config.ModelSelection{Inherited: true},
+	})
+	catalog := catalogFor()
+	for i := range 128 {
+		catalog[0].Models = append(catalog[0].Models, catwalk.Model{ID: fmt.Sprintf("extra-%d", i)})
+	}
+	d.SetProviders(catalog)
+	d.HandleMsg(keyUp)
+	p, ok := RemotePanel(d)
 	require.True(t, ok)
-	require.Equal(t, "high", p.Options[p.Selected].Label)
+	require.LessOrEqual(t, len(p.Options), 64)
+	require.Equal(t, "acme:extra-127", p.Options[p.Selected].ID)
+	require.False(t, p.Options[p.Selected].Selected)
+	require.Contains(t, p.Options, remote.Option{ID: "inherited", Label: "inherited", Selected: true})
+}
 
-	stack := newTestStackVariants(t, "high", "fast")
-	stack.list.SetSelected(0)
+func TestRemotePanelRecentModel(t *testing.T) {
+	t.Parallel()
+	model := config.SelectedModel{Provider: testProviderID, Model: sessionModelID}
+	ws := &configWorkspace{cfg: modelsConfig(t, model)}
+	d := newModelsDialog(t, ws, &workspace.ActiveAgent{ModelCfg: model})
+	// NOTE: A literal "recent:" prefix could alias this catalog row.
+	id := modelKey(model.Provider, model.Model)
+	d.SetProviders(append(catalogFor(), catwalk.Provider{ID: "recent", Models: []catwalk.Model{{ID: id}}}))
+	p, ok := RemotePanel(d)
+	require.True(t, ok)
+	recent := p.Options[p.Selected]
+	require.Equal(t, id, d.list.SelectedItem().(*ModelItem).ID())
+	require.NotEqual(t, id, recent.ID)
+	require.True(t, recent.Selected)
+	require.Empty(t, recent.UnavailableReason)
+	require.Contains(t, p.Options, remote.Option{
+		ID: id, Label: "Session Model", Description: "Acme", Selected: true,
+	})
+	seen := make(map[string]bool)
+	for _, option := range p.Options {
+		require.NotEmpty(t, option.ID)
+		require.False(t, seen[option.ID], "duplicate remote ID %q", option.ID)
+		seen[option.ID] = true
+	}
+
+	d.HandleMsg(tea.PasteMsg{Content: "session"})
+	filtered, ok := RemotePanel(d)
+	require.True(t, ok)
+	require.Equal(t, recent, filtered.Options[filtered.Selected])
+}
+
+func TestRemotePanelImageModelInheritance(t *testing.T) {
+	t.Parallel()
+	ws := &configWorkspace{cfg: modelsConfig(t)}
+	provider, _ := ws.cfg.Providers.Get(testProviderID)
+	provider.Type, provider.APIKey = "anthropic", "private-key"
+	ws.cfg.Providers.Set(testProviderID, provider)
+	model, _ := ws.cfg.ModelForSlot(config.SlotMain)
+	d := NewModelsForAgent(common.DefaultCommon(ws), ws, AgentModelTarget{
+		AgentID: config.AgentImage, Model: model, Inherited: true,
+	})
+	d.SetProviders(catalogFor())
+	d.list.SetSelectedItem(modelKey(model.Provider, model.Model))
+	p, ok := RemotePanel(d)
+	require.True(t, ok)
+	require.Equal(t, AgentModelModelsID, p.ID)
+	require.Contains(t, p.Options, remote.Option{
+		ID: "inherited", Label: "OpenAI image default (inherited)", Selected: true,
+	})
+	require.Equal(t, remote.Option{
+		ID: "acme:global-model", Label: "Global Model", Description: "Acme", UnavailableReason: "Set up on host",
+	}, p.Options[p.Selected])
+	require.NotContains(t, fmt.Sprint(p), provider.APIKey)
+	require.Empty(t, RemoteModelUnavailableReason(ws.cfg, "", model))
+	require.Empty(t, RemoteModelUnavailableReason(ws.cfg, "reviewer", model))
+
+	provider.Type = "openai"
+	ws.cfg.Providers.Set(testProviderID, provider)
+	p, ok = RemotePanel(d)
+	require.True(t, ok)
+	require.Empty(t, p.Options[p.Selected].UnavailableReason)
+	require.NotContains(t, fmt.Sprint(p), provider.APIKey)
+	provider.APIKey = ""
+	ws.cfg.Providers.Set(testProviderID, provider)
+	require.Equal(t, "Set up on host", RemoteModelUnavailableReason(ws.cfg, config.AgentImage, model))
+	provider.Disable = true
+	ws.cfg.Providers.Set(testProviderID, provider)
+	require.Equal(t, "Set up on host", RemoteModelUnavailableReason(ws.cfg, "", model))
+}
+
+func TestRemotePanelVariants(t *testing.T) {
+	t.Parallel()
+	v := newTestVariants(t, "high")
+	v.ForAgentModel("reviewer", config.SelectedModel{Provider: testProviderID, Model: sessionModelID})
+	focusPickerRow(t, v, stackVariantsTitle)
+	p, ok := RemotePanel(v)
+	require.True(t, ok)
+	require.Equal(t, AgentModelVariantsID, p.ID)
+	require.Contains(t, p.Title, "reviewer")
+	require.Equal(t, stackVariantsTitle, p.Options[p.Selected].ID)
+	for _, option := range p.Options {
+		require.Equal(t, option.ID == "high", option.Selected)
+	}
+
+	stack := v.HandleMsg(keyEnter).(ActionOpenStackVariants).Dialog
+	focusRow(t, stack, "deep")
+	stack.HandleMsg(keySpace)
+	stack.HandleMsg(keyShiftUp)
+	focusRow(t, stack, "")
 	p, ok = RemotePanel(stack)
 	require.True(t, ok)
+	require.Equal(t, AgentModelStackVariantsID, p.ID)
+	require.Contains(t, p.Title, "reviewer")
 	require.Equal(t, 0, p.Selected)
 	require.False(t, p.Options[0].Selected)
-	require.True(t, p.Options[1].Selected)
-	require.True(t, p.Options[2].Selected)
+	require.Equal(t, remote.Option{
+		ID: "deep", Label: "deep", Selected: true, Description: "Stack position 1",
+	}, p.Options[1])
+	require.Equal(t, remote.Option{
+		ID: "high", Label: "high", Selected: true, Description: "Stack position 2",
+	}, p.Options[2])
+	require.NotContains(t, fmt.Sprint(p), "32000")
+	require.NotContains(t, fmt.Sprint(p), "mcp-client")
 
+	stack.HandleMsg(keySpace)
+	stack.HandleMsg(keyDown)
+	p, ok = RemotePanel(stack)
+	require.True(t, ok)
+	require.True(t, p.Options[0].Selected)
+	require.False(t, p.Options[p.Selected].Selected)
+}
+
+func TestRemotePanelRenameSession(t *testing.T) {
+	t.Parallel()
 	d, _ := newTestSessions(t, []session.Session{{ID: "s", Title: "Old title"}}, "s")
 	d.HandleMsg(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
 	d.HandleMsg(tea.PasteMsg{Content: "New title"})
-	p, ok = RemotePanel(d)
+	p, ok := RemotePanel(d)
 	require.True(t, ok)
 	require.Equal(t, "New title", p.Input)
 	require.Equal(t, "Old title", p.Options[p.Selected].Label)
@@ -305,37 +688,15 @@ func TestRemoteSessionRenamePaste(t *testing.T) {
 
 func TestRemotePanelSandbox(t *testing.T) {
 	t.Parallel()
-	sty := styles.CharmtonePantera()
-	d := &Sandbox{
-		rows:    []sandboxPathRow{newSandboxRow(&sty, "/work", false), newSandboxRow(&sty, "/logs", true)},
-		sockets: []sandboxSocket{{path: "/socket", allowed: true}},
-		focused: sandboxColCount,
+	d := newSandboxWithOptionalSockets(t)
+	for _, stage := range []sandboxStage{sandboxStageLoading, sandboxStageForm, sandboxStageConfirm, sandboxStageSwitching} {
+		d.stage = stage
+		p, ok := RemotePanel(d)
+		require.False(t, ok)
+		require.Empty(t, p)
+		_, ok = NewOverlay(d, NewQuit(nil)).RemotePanel()
+		require.False(t, ok, "even a covered sandbox must keep the remote paused")
 	}
-	p, ok := RemotePanel(d)
-	require.True(t, ok)
-	require.Equal(t, "/logs", p.Input)
-	require.True(t, p.Fields[1].Focused)
-	require.True(t, p.Options[p.Selected].Selected)
-	controls := []string{"path", "access", "remove", "path", "access", "remove", "add", "network", "socket", "continue"}
-	require.Len(t, p.Options, len(controls))
-	for i, opt := range p.Options {
-		require.Equal(t, controls[i], opt.Control)
-		require.Equal(t, fmt.Sprint(i), opt.ID)
-		if i < len(d.rows)*sandboxColCount {
-			require.NotNil(t, opt.FieldIndex)
-			require.Equal(t, i/sandboxColCount, *opt.FieldIndex)
-		} else {
-			require.Nil(t, opt.FieldIndex)
-		}
-	}
-	d.stage, d.selectedNo = sandboxStageConfirm, true
-	p, ok = RemotePanel(d)
-	require.True(t, ok)
-	require.Equal(t, "Cancel", p.Options[p.Selected].Label)
-	require.Contains(t, p.Text, "cannot be undone")
-	require.Contains(t, p.Fields, remote.Field{Label: "Read-only", Value: "/logs"})
-	require.Contains(t, p.Fields, remote.Field{Label: "Network", Value: "Blocked"})
-	require.Contains(t, p.Fields, remote.Field{Label: "Unix socket: /socket", Value: "Allowed"})
 }
 
 func TestRemotePanelConfirmations(t *testing.T) {

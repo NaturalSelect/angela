@@ -127,6 +127,8 @@ func (n *Notifications) ID() string {
 // HandleMsg implements [Dialog].
 func (n *Notifications) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
+	case tea.PasteMsg:
+		return ActionCmd{updatePickerFilter(&n.input, n.list, msg)}
 	case tea.KeyPressMsg:
 		switch {
 		case key.Matches(msg, n.keyMap.Close):
@@ -160,13 +162,7 @@ func (n *Notifications) HandleMsg(msg tea.Msg) Action {
 			}
 			return ActionSelectNotificationStyle{Style: notifItem.style.ID}
 		default:
-			var cmd tea.Cmd
-			n.input, cmd = n.input.Update(msg)
-			value := n.input.Value()
-			n.list.SetFilter(value)
-			n.list.ScrollToTop()
-			n.list.SetSelected(0)
-			return ActionCmd{cmd}
+			return ActionCmd{updatePickerFilter(&n.input, n.list, msg)}
 		}
 	}
 	return nil

@@ -33,6 +33,14 @@ func (m *UI) acceptRemote(d remote.Delivery) bool {
 		h := &m.control.history
 		return m.historyAvailable() && h.sessionID == m.currentSessionID() && h.accepts(d.Input.Payload.HistoryCursor)
 	}
+	if panel.Loading {
+		return false
+	}
+	if panel.ID == dialog.ViewerID {
+		// NOTE: The viewer's copy shortcut writes to the host clipboard.
+		k, ok := m.remoteInput(d.Input).(tea.KeyPressMsg)
+		return ok && key.Matches(k, dialog.CloseKey) && matchesPanel(panel, d.Input.Payload)
+	}
 	if d.Input.Kind != "key" {
 		// NOTE: Clicks cannot carry a binding for a button or choice.
 		buttons := m.dialog.HasDialogs() || panel.ID == "question" && len(panel.Options) > 0
@@ -73,7 +81,7 @@ func matchesPanel(panel remote.Panel, p remote.Controls) bool {
 		return false
 	}
 	option := panel.Options[panel.Selected]
-	return !option.Disabled && option.ID == p.OptionID
+	return !option.Disabled && option.UnavailableReason == "" && option.ID == p.OptionID
 }
 
 func panelConfirmation(panel remote.Panel, k tea.KeyPressMsg) bool {
@@ -84,10 +92,10 @@ func panelConfirmation(panel remote.Panel, k tea.KeyPressMsg) bool {
 	space := stroke == "space" || stroke == " "
 	yesNo := stroke == "y" || stroke == "Y" || stroke == "n" || stroke == "N"
 	switch panel.ID {
-	case dialog.UndoID, dialog.StackVariantsID, dialog.AgentModelStackVariantsID:
+	case dialog.UndoID:
 		return space
-	case dialog.SandboxID:
-		return space && len(panel.Options) == 2
+	case dialog.StackVariantsID, dialog.AgentModelStackVariantsID:
+		return space || stroke == "shift+up" || stroke == "shift+down"
 	case dialog.QuitID:
 		return space || yesNo || stroke == "ctrl+c"
 	case dialog.SessionsID:

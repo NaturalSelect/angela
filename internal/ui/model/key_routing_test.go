@@ -47,7 +47,7 @@ func newKeyRoutingUI(t *testing.T) (*UI, *MockWorkspace) {
 	}).AnyTimes()
 	ws.EXPECT().WorkingDir().Return("").AnyTimes()
 	ws.EXPECT().ListSessionPage(gomock.Any(), session.PageCursor{}, dialog.SessionsPageSize).Return(session.Page{Sessions: []session.Session{{ID: "s1"}}}, nil).AnyTimes()
-	ws.EXPECT().IsInSandbox().Return(false).AnyTimes()
+	ws.EXPECT().CanEnterSandbox().Return(true).AnyTimes()
 	ws.EXPECT().PermissionYoloSkipMerge().Return(true).AnyTimes()
 	ws.EXPECT().DataMaskingPolicy().Return(config.DataMaskingPolicy{}).AnyTimes()
 
@@ -632,6 +632,8 @@ func TestLandingInputStartsSession(t *testing.T) {
 		first := message.QueuedPrompt{Prompt: "first", Context: message.PromptContext(m.vscode.Notice())}
 		require.NotEmpty(t, first.Context)
 		create := m.sendMessage("first")
+		require.Contains(t, infoText(t, m.openSandboxDialog()()), "pending prompts")
+		require.False(t, m.dialog.ContainsDialog(dialog.SandboxID))
 		m.vscode.Selection.Text = "changed"
 		m.vscode.RecentFiles[0] = "new.go"
 		require.Nil(t, m.sendMessage("second", att))
@@ -639,6 +641,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		m.vscode = editorcontext.Snapshot{}
 		require.Nil(t, m.sendMessage("third"))
 		_, pending := m.Update(create())
+		require.NotEmpty(t, m.sandboxChangeBlocker(), "session creation must hand off directly to dispatch")
 		m.vscode = editorcontext.Snapshot{Connected: true, ActiveFile: "b.go"}
 		last := m.sendMessage("fourth")
 		fourth := message.QueuedPrompt{Prompt: "fourth", Context: message.PromptContext(m.vscode.Notice())}
@@ -651,16 +654,26 @@ func TestLandingInputStartsSession(t *testing.T) {
 		)
 		msgs := runInputBatch(tea.Batch(last, pending))
 		// NOTE: The error arrives after the next submission has registered.
-		rejected := promptFailedMsg{
-			sessionID: "new", err: failed,
-			prompts: []message.QueuedPrompt{second},
+		var rejected promptFailedMsg
+		for _, msg := range msgs {
+			switch msg := msg.(type) {
+			case agentRunSubmittedMsg:
+				m.Update(msg)
+			case promptFailedMsg:
+				rejected = msg
+			}
 		}
-		require.Contains(t, msgs, rejected)
+		require.Equal(t, "new", rejected.sessionID)
+		require.ErrorIs(t, rejected.err, failed)
+		require.Equal(t, []message.QueuedPrompt{second}, rejected.prompts)
+		require.NotEmpty(t, m.sandboxChangeBlocker(), "the failed prompt has not yet been restored")
 		m.promptQueue = 2
 		m.promptQueueItems = []message.QueuedPrompt{{Prompt: "third"}, {Prompt: "fourth"}}
 		m.textarea.SetValue("draft")
 		_, cmd := m.Update(rejected)
 		runCmds(m, cmd)
+		require.Empty(t, m.pendingDispatches)
+		require.NotEmpty(t, m.sandboxChangeBlocker(), "accepted prompts are still queued")
 		require.Equal(t, "second\n\ndraft", m.textarea.Value())
 		require.Equal(t, []message.Attachment{att}, m.attachments.List())
 		require.Equal(t, 2, m.promptQueue)
@@ -676,7 +689,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		ws.EXPECT().ListUserMessages(gomock.Any(), "new").Return(nil, nil)
 
 		for i, command := range []string{"pwd", "echo next"} {
-			ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", command, gomock.Any(), gomock.Not(nil), i == 0).
+			ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", command, gomock.Any(), gomock.Not(nil), i == 0).
 				Return(workspace.ShellCommandResponse{Output: "done"}, nil)
 			m.handleKeyPressMsg(keyMsg("!"))
 			m.textarea.SetValue(command)
@@ -738,7 +751,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		m, ws, cmd := queuedShells(t)
 		require.Nil(t, m.submitInput(sessionInput{command: "third"}))
 		for i, command := range []string{"first", "second", "third"} {
-			ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", command, gomock.Any(), gomock.Not(nil), i == 0).
+			ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", command, gomock.Any(), gomock.Not(nil), i == 0).
 				DoAndReturn(func(ctx context.Context, _, _ string, _ int, progress func(string), _ bool) (workspace.ShellCommandResponse, error) {
 					progress("streaming")
 					return workspace.ShellCommandResponse{Output: "done"}, ctx.Err()
@@ -749,6 +762,8 @@ func TestLandingInputStartsSession(t *testing.T) {
 			result := oneResult(t, msgs)
 			require.Equal(t, command, result.Command)
 			require.Zero(t, result.ExitCode)
+			require.Contains(t, infoText(t, m.openSandboxDialog()()), "shell commands")
+			require.False(t, m.dialog.ContainsDialog(dialog.SandboxID))
 			for _, msg := range msgs {
 				if chunk, ok := msg.(shellStreamMsg); ok {
 					m.Update(chunk)
@@ -761,13 +776,14 @@ func TestLandingInputStartsSession(t *testing.T) {
 		}
 		require.False(t, m.isAgentBusy())
 		require.False(t, m.isSessionBusy())
+		require.Empty(t, m.sandboxChangeBlocker())
 	})
 
 	t.Run("cancel stops the batch and waits for the running shell to finish", func(t *testing.T) {
 		t.Parallel()
 		m, ws, cmd := queuedShells(t)
 		m.agentReady = false
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
 			Return(workspace.ShellCommandResponse{}, nil)
 		m.handleKeyPressMsg(keyMsg("esc"))
 		m.handleKeyPressMsg(keyMsg("esc"))
@@ -778,7 +794,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		require.NoError(t, result.Err)
 		_, cmd = m.Update(result)
 		require.Contains(t, m.chat.MessageItem(result.PendingID).Render(80), "exit 130")
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "after cancel", gomock.Any(), gomock.Not(nil), false).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "after cancel", gomock.Any(), gomock.Not(nil), false).
 			Return(workspace.ShellCommandResponse{}, nil)
 		m.Update(oneResult(t, runInputBatch(cmd)))
 		require.False(t, m.isSessionBusy())
@@ -787,9 +803,9 @@ func TestLandingInputStartsSession(t *testing.T) {
 	t.Run("shell failure completes the item and advances the queue", func(t *testing.T) {
 		t.Parallel()
 		m, ws, cmd := queuedShells(t)
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
 			Return(workspace.ShellCommandResponse{}, errors.New("spawn failed"))
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "second", gomock.Any(), gomock.Not(nil), false).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "second", gomock.Any(), gomock.Not(nil), false).
 			Return(workspace.ShellCommandResponse{}, nil)
 		failed := oneResult(t, runInputBatch(cmd))
 		_, cmd = m.Update(failed)
@@ -805,15 +821,15 @@ func TestLandingInputStartsSession(t *testing.T) {
 		t.Parallel()
 		m, ws, firstCmd := queuedShells(t)
 		ws.EXPECT().ListUserMessages(gomock.Any(), "other").Return(nil, nil).AnyTimes()
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
 			Return(workspace.ShellCommandResponse{Output: "old output"}, nil)
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "second", gomock.Any(), gomock.Not(nil), false).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "second", gomock.Any(), gomock.Not(nil), false).
 			DoAndReturn(func(ctx context.Context, _, _ string, _ int, progress func(string), _ bool) (workspace.ShellCommandResponse, error) {
 				progress("offscreen chunk")
 				return workspace.ShellCommandResponse{Output: "second output"}, ctx.Err()
 			})
 		for _, command := range []string{"other first", "other second"} {
-			ws.EXPECT().AgentRunShellCommand(gomock.Any(), "other", command, gomock.Any(), gomock.Not(nil), false).
+			ws.EXPECT().RunUserShellCommand(gomock.Any(), "other", command, gomock.Any(), gomock.Not(nil), false).
 				Return(workspace.ShellCommandResponse{Output: command}, nil)
 		}
 
@@ -847,6 +863,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		require.Equal(t, 2, m.chat.Len())
 		require.False(t, m.isSessionBusy())
 		require.True(t, m.isAgentBusy(), "the first session still has a running shell")
+		require.NotEmpty(t, m.sandboxChangeBlocker(), "the offscreen shell still owns its queue")
 
 		m.Update(loadSessionMsg{session: &session.Session{ID: "new"}})
 		items, _ := m.buildSessionItems("new", []message.Message{{
@@ -868,11 +885,11 @@ func TestLandingInputStartsSession(t *testing.T) {
 		t.Parallel()
 		m, ws, firstCmd := queuedShells(t)
 		m.agentReady = false
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
 			Return(workspace.ShellCommandResponse{}, nil)
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "second", gomock.Any(), gomock.Not(nil), false).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "second", gomock.Any(), gomock.Not(nil), false).
 			Return(workspace.ShellCommandResponse{}, nil)
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "other", "cancel me", gomock.Any(), gomock.Not(nil), false).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "other", "cancel me", gomock.Any(), gomock.Not(nil), false).
 			Return(workspace.ShellCommandResponse{}, nil)
 
 		m.handleKeyPressMsg(keyMsg("esc"))
@@ -905,7 +922,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 	t.Run("deleting an offscreen session stops its queue and ignores its late result", func(t *testing.T) {
 		t.Parallel()
 		m, ws, cmd := queuedShells(t)
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "first", gomock.Any(), gomock.Not(nil), true).
 			Return(workspace.ShellCommandResponse{Output: "discard me"}, nil)
 		m.Update(loadSessionMsg{session: &session.Session{ID: "other"}})
 		m.Update(pubsub.Event[session.Session]{Type: pubsub.DeletedEvent, Payload: session.Session{ID: "new"}})
@@ -932,6 +949,7 @@ func TestLandingInputStartsSession(t *testing.T) {
 		require.Empty(t, m.pendingSessionInputs)
 		require.Zero(t, m.chat.Len())
 		require.Equal(t, editorText{text: "pwd", shell: true}, m.currentEditorText())
+		require.Empty(t, m.sandboxChangeBlocker(), "a recovered draft is no longer pending")
 	})
 
 	t.Run("failed creation restores the batch ahead of the new draft", func(t *testing.T) {
@@ -963,7 +981,8 @@ func TestLandingInputStartsSession(t *testing.T) {
 		m, ws := landing(t)
 		att := message.Attachment{FileName: "first.txt", Content: []byte("first")}
 		ws.EXPECT().CreateSession(gomock.Any(), "New Session").Return(session.Session{ID: "old"}, nil)
-		create := m.submitInput(sessionInput{prompt: message.QueuedPrompt{Prompt: "!literal", Attachments: []message.Attachment{att}}})
+		ws.EXPECT().AgentReadyErr().Return(nil)
+		create := m.sendMessage("!literal", att)
 		m.Update(loadSessionMsg{session: &session.Session{ID: "other"}, draftAfter: &editorDraft{}})
 		require.Empty(t, m.textarea.Value())
 		require.Empty(t, m.attachments.List())
@@ -988,13 +1007,13 @@ func TestLandingInputStartsSession(t *testing.T) {
 		ws.EXPECT().SetCurrentSession(gomock.Any(), "new").Return(nil)
 		ws.EXPECT().ListUserMessages(gomock.Any(), "new").Return(nil, nil)
 		ws.EXPECT().AgentRun(gomock.Any(), "new", message.QueuedPrompt{Prompt: "read this", Attachments: []message.Attachment{att}}).Return(nil)
-		ws.EXPECT().AgentRunShellCommand(gomock.Any(), "new", "pwd", gomock.Any(), gomock.Not(nil), false).
+		ws.EXPECT().RunUserShellCommand(gomock.Any(), "new", "pwd", gomock.Any(), gomock.Not(nil), false).
 			Return(workspace.ShellCommandResponse{}, nil)
 		cmd := m.sendMessage("read this", att)
 		require.Nil(t, m.submitInput(sessionInput{command: "pwd"}))
 		_, cmd = m.Update(cmd())
 		msgs := runInputBatch(cmd)
-		require.Contains(t, msgs, agentRunSubmittedMsg{})
+		require.Contains(t, msgs, agentRunSubmittedMsg{dispatch: m.nextDispatch})
 		m.Update(oneResult(t, msgs))
 		require.Equal(t, "new", m.currentSessionID())
 	})
@@ -1017,7 +1036,8 @@ func TestFailedLiteralPromptRetriesAsPrompt(t *testing.T) {
 	}
 	require.Equal(t, editorText{text: "!pwd"}, m.currentEditorText())
 	ws.EXPECT().AgentRun(gomock.Any(), "s1", message.QueuedPrompt{Prompt: "!pwd"}).Return(nil)
-	require.Contains(t, runInputBatch(m.handleKeyPressMsg(keyMsg("enter"))), agentRunSubmittedMsg{})
+	msgs := runInputBatch(m.handleKeyPressMsg(keyMsg("enter")))
+	require.Contains(t, msgs, agentRunSubmittedMsg{dispatch: m.nextDispatch})
 	require.Empty(t, m.bangQueues)
 }
 

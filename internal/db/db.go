@@ -129,6 +129,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.insertSessionMaskingStmt, err = db.PrepareContext(ctx, insertSessionMasking); err != nil {
 		return nil, fmt.Errorf("error preparing query InsertSessionMasking: %w", err)
 	}
+	if q.invalidateSessionReadsStmt, err = db.PrepareContext(ctx, invalidateSessionReads); err != nil {
+		return nil, fmt.Errorf("error preparing query InvalidateSessionReads: %w", err)
+	}
 	if q.listAllUserMessagesStmt, err = db.PrepareContext(ctx, listAllUserMessages); err != nil {
 		return nil, fmt.Errorf("error preparing query ListAllUserMessages: %w", err)
 	}
@@ -420,6 +423,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing insertSessionMaskingStmt: %w", cerr)
 		}
 	}
+	if q.invalidateSessionReadsStmt != nil {
+		if cerr := q.invalidateSessionReadsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing invalidateSessionReadsStmt: %w", cerr)
+		}
+	}
 	if q.listAllUserMessagesStmt != nil {
 		if cerr := q.listAllUserMessagesStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listAllUserMessagesStmt: %w", cerr)
@@ -679,6 +687,7 @@ type Queries struct {
 	getUsageByHourStmt                   *sql.Stmt
 	getUsageByModelStmt                  *sql.Stmt
 	insertSessionMaskingStmt             *sql.Stmt
+	invalidateSessionReadsStmt           *sql.Stmt
 	listAllUserMessagesStmt              *sql.Stmt
 	listChildSessionsStmt                *sql.Stmt
 	listFilesByPathStmt                  *sql.Stmt
@@ -757,6 +766,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getUsageByHourStmt:                   q.getUsageByHourStmt,
 		getUsageByModelStmt:                  q.getUsageByModelStmt,
 		insertSessionMaskingStmt:             q.insertSessionMaskingStmt,
+		invalidateSessionReadsStmt:           q.invalidateSessionReadsStmt,
 		listAllUserMessagesStmt:              q.listAllUserMessagesStmt,
 		listChildSessionsStmt:                q.listChildSessionsStmt,
 		listFilesByPathStmt:                  q.listFilesByPathStmt,

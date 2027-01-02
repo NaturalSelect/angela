@@ -11,6 +11,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+var (
+	errContainerConfig   = errors.New("invalid container mcp config")
+	errContainerEndpoint = errors.New("cannot resolve container engine endpoint")
+	errContainerStart    = errors.New("start container mcp")
+)
+
 type containerSession interface {
 	Transport() mcp.Transport
 	ExitErr() error
@@ -45,12 +51,12 @@ func (clients *ClientSet) createContainerTransport(ctx context.Context, cfg *con
 
 	g, err := containermcp.FromConfig(ctx, name, m, workDir, fieldRes, resolver)
 	if err != nil {
-		return nil, fmt.Errorf("invalid container mcp config: %w", err)
+		return nil, fmt.Errorf("%w: %w", errContainerConfig, err)
 	}
 	g.LockDir = lockDir
 	ep, err := containermcp.ResolveEndpoint()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errContainerEndpoint, err)
 	}
 	if err := containermcp.CheckSandbox(name, ep); err != nil {
 		return nil, err
@@ -58,7 +64,7 @@ func (clients *ClientSet) createContainerTransport(ctx context.Context, cfg *con
 
 	session, err := clients.openContainer(ctx, ep, g)
 	if err != nil {
-		return nil, fmt.Errorf("start container mcp %q: %w", name, err)
+		return nil, fmt.Errorf("%w %q: %w", errContainerStart, name, err)
 	}
 	// NOTE: Cancelling ctx is how a failed connect, a timeout and a teardown all end the server, so it also ends the container.
 	context.AfterFunc(ctx, func() { _ = session.Close() })

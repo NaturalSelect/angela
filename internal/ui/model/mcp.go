@@ -15,18 +15,30 @@ import (
 	"github.com/NaturalSelect/angela/internal/ui/styles"
 )
 
-// mcpInfo renders the MCP status section showing active MCP clients and their
-// tool/prompt counts.
-func (m *UI) mcpInfo(width, maxItems int, isSection bool) string {
+// NOTE: A cached state can outlive the server's configuration after reload.
+func (m *UI) configuredMCPs() []mcp.ClientInfo {
+	if len(m.mcpStates) == 0 {
+		return nil
+	}
 	var mcps []mcp.ClientInfo
-	t := m.com.Styles
-
-	for _, mcp := range m.com.Config().MCP.Sorted() {
-		if state, ok := m.mcpStates[mcp.Name]; ok {
+	for _, server := range m.com.Config().MCP.Sorted() {
+		if state, ok := m.mcpStates[server.Name]; ok {
 			mcps = append(mcps, state)
 		}
 	}
+	return mcps
+}
 
+func mcpDisplayName(name string) string {
+	if name == config.DockerMCPName {
+		return "Docker MCP"
+	}
+	return name
+}
+
+func (m *UI) mcpInfo(width, maxItems int, isSection bool) string {
+	mcps := m.configuredMCPs()
+	t := m.com.Styles
 	title := t.Resource.Heading.Render("MCPs")
 	if isSection {
 		title = common.Section(t, title, width)
@@ -64,12 +76,7 @@ func mcpList(t *styles.Styles, mcps []mcp.ClientInfo, width, maxItems int) strin
 
 	for _, m := range mcps {
 		var icon string
-		title := m.Name
-		// Show "Docker MCP" instead of the config name for Docker MCP.
-		if m.Name == config.DockerMCPName {
-			title = "Docker MCP"
-		}
-		title = t.Resource.Name.Render(title)
+		title := t.Resource.Name.Render(mcpDisplayName(m.Name))
 		var description string
 		var extraContent string
 
@@ -115,22 +122,12 @@ func mcpList(t *styles.Styles, mcps []mcp.ClientInfo, width, maxItems int) strin
 
 // handleRunMCPPrompt handles dialog.ActionRunMCPPrompt.
 func (m *UI) handleRunMCPPrompt(msg dialog.ActionRunMCPPrompt) tea.Cmd {
-	var cmds []tea.Cmd
 	if len(msg.Arguments) > 0 && msg.Args == nil {
-		m.dialog.CloseFrontDialog()
 		title := cmp.Or(msg.Title, "MCP Prompt Arguments")
-		argsDialog := dialog.NewArguments(
-			m.com,
-			title,
-			msg.Description,
-			msg.Arguments,
-			msg, // Pass the action as the result
-		)
-		m.dialog.OpenDialog(argsDialog)
-		return tea.Batch(cmds...)
+		m.openCommandArguments(title, msg.Description, msg.Arguments, msg)
+		return nil
 	}
-	cmds = append(cmds, m.runMCPPrompt(msg.ClientID, msg.PromptID, msg.Args))
-	return tea.Batch(cmds...)
+	return m.runMCPPrompt(msg.ClientID, msg.PromptID, msg.Args)
 }
 
 // handleMCPEvent handles pubsub.Event[mcp.Event]. handled reports that

@@ -27,6 +27,27 @@ type JobOutputResponseMetadata struct {
 	WorkingDirectory string `json:"working_directory"`
 }
 
+type jobReceiptKey struct{}
+
+// NOTE: Only the ID crosses the worker boundary. The owner supplies the
+// release operation after hooks and session checks have selected the job.
+type JobReceipt struct {
+	ShellID string
+	Release func()
+}
+
+func WithJobReceipt(ctx context.Context, receipt *JobReceipt) context.Context {
+	return context.WithValue(ctx, jobReceiptKey{}, receipt)
+}
+
+func (r JobReceipt) DeferRelease(ctx context.Context) bool {
+	dst, ok := ctx.Value(jobReceiptKey{}).(*JobReceipt)
+	if ok {
+		*dst = r
+	}
+	return ok
+}
+
 func NewJobOutputTool() fantasy.AgentTool {
 	return NewTool(
 		toolnames.JobOutput,
@@ -46,8 +67,8 @@ func NewJobOutputTool() fantasy.AgentTool {
 				return Failf("background shell not found: %s", params.ShellID)
 			}
 
-			if params.Wait {
-				bgShell.WaitContext(ctx)
+			if params.Wait && !bgShell.WaitContext(ctx) {
+				return Fail("cancelled")
 			}
 
 			stdout, stderr, done, err := bgShell.GetOutput()
@@ -85,8 +106,22 @@ func NewJobOutputTool() fantasy.AgentTool {
 				output = BashNoOutput
 			}
 
-			result := fmt.Sprintf("Status: %s\n\n%s", status, output)
-			return Ok(result).WithMetadata(metadata)
+			result := Ok(fmt.Sprintf("Status: %s\n\n%s", status, output)).WithMetadata(metadata)
+			if !done || ctx.Err() != nil {
+				return result
+			}
+
+			receipt := JobReceipt{
+				ShellID: bgShell.ID,
+				Release: func() { _ = bgManager.Remove(bgShell.ID, sessionID) },
+			}
+			if receipt.DeferRelease(ctx) {
+				return result
+			}
+
+			// NOTE: Standalone calls deliver the result directly to the caller.
+			receipt.Release()
+			return result.MarkCommitted()
 		},
 	)
 }

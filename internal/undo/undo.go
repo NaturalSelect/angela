@@ -21,6 +21,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/history"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
 
@@ -171,6 +172,7 @@ type service struct {
 	busy        BusyChecker
 	workingDir  string
 	fileLocks   *fsext.FileLocks
+	worker      *shim.Supervisor
 }
 
 // NewService builds the undo service. workingDir must match the value
@@ -185,8 +187,9 @@ func NewService(
 	busy BusyChecker,
 	workingDir string,
 	fileLocks *fsext.FileLocks,
+	workers ...*shim.Supervisor,
 ) Service {
-	return &service{
+	s := &service{
 		messages:    messages,
 		history:     history,
 		sessions:    sessions,
@@ -195,6 +198,10 @@ func NewService(
 		workingDir:  workingDir,
 		fileLocks:   fileLocks,
 	}
+	if len(workers) > 0 {
+		s.worker = workers[0]
+	}
+	return s
 }
 
 // checkBusy refuses to compute or apply a plan touching the session
@@ -269,7 +276,10 @@ func (s *service) Undo(ctx context.Context, sessionID, cutMessageID string) (Res
 	if err != nil {
 		return Result{}, err
 	}
-	resolved := s.resolveFiles(ctx, p.files)
+	resolved, err := s.resolveFiles(ctx, p.files)
+	if err != nil {
+		return Result{}, err
+	}
 	if p.cutMessageID != cutMessageID {
 		return Result{}, ErrStale
 	}
@@ -281,20 +291,22 @@ func (s *service) Undo(ctx context.Context, sessionID, cutMessageID string) (Res
 	// their files back and can retry. The reverse order would risk
 	// losing the conversation for nothing.
 	for _, rf := range resolved {
+		if rf.skip == "" {
+			if s.worker != nil {
+				rf.skip, err = s.workerFile(ctx, rf, true)
+				if err != nil {
+					return result, fmt.Errorf("undo interrupted; inspect %q before retrying, history retained: %w", rf.path, err)
+				}
+			} else {
+				rf.skip = s.revertFile(ctx, rf)
+			}
+		}
 		switch {
 		case rf.skip != "":
 			result.Skipped = append(result.Skipped, SkippedFile{Path: rf.path, Reason: rf.skip})
 		case rf.created:
-			if err := os.Remove(rf.path); err != nil && !os.IsNotExist(err) {
-				result.Skipped = append(result.Skipped, SkippedFile{Path: rf.path, Reason: fmt.Sprintf("could not delete: %v", err)})
-				continue
-			}
 			result.Deleted = append(result.Deleted, rf.path)
 		default:
-			if reason := s.revertFile(ctx, rf); reason != "" {
-				result.Skipped = append(result.Skipped, SkippedFile{Path: rf.path, Reason: reason})
-				continue
-			}
 			result.Reverted = append(result.Reverted, rf.path)
 			// The file on disk is now exactly what the agent saw
 			// before this turn, and that read is still further back
@@ -361,7 +373,8 @@ func (s *service) resolve(ctx context.Context, sessionID string) (turnPlan, []re
 	if err != nil {
 		return turnPlan{}, nil, err
 	}
-	return p, s.resolveFiles(ctx, p.files), nil
+	files, err := s.resolveFiles(ctx, p.files)
+	return p, files, err
 }
 
 // turnPlan is the fully resolved shape of a session's last turn: the
@@ -557,6 +570,9 @@ func (s *service) walkMessages(ctx context.Context, ownerSessionID string, msgs 
 		msg := msgs[i]
 
 		for _, tr := range msg.ToolResults() {
+			if tr.Metadata == tools.MissingFileChangeMetadata && tools.RecordsFileChanges(tr.Name) {
+				return fmt.Errorf("cannot undo: %s may have committed file changes but its result was lost; inspect the files manually", tr.Name)
+			}
 			for _, touch := range s.decodeToolResult(tr, toolCalls[tr.ToolCallID]) {
 				a, seen := out.actions[touch.path]
 				if !seen {
@@ -612,7 +628,9 @@ type fileTouch struct {
 // decodeToolResult resolves a tool's recorded paths for undo.
 func (s *service) decodeToolResult(tr message.ToolResult, call message.ToolCall) []fileTouch {
 	input := call.Input
-	if call.ID == "" {
+	// NOTE: Errors can carry a refused preview. Only a committed target in
+	// the result itself can establish a change in that case.
+	if call.ID == "" || tr.IsError {
 		input = ""
 	}
 	var touches []fileTouch
@@ -661,12 +679,25 @@ func (rf resolvedFile) driftReason(disk []byte, exists bool) string {
 // file's lock: another Angela process sharing the data directory may write
 // between resolveFile and here, and that edit must not be overwritten.
 func (s *service) revertFile(ctx context.Context, rf resolvedFile) string {
+	if rf.created {
+		var reason string
+		err := s.fileLocks.RemoveFile(ctx, rf.path, func(current []byte) error {
+			if reason = rf.driftReason(current, true); reason != "" {
+				return errFileDrifted
+			}
+			return ctx.Err()
+		})
+		if err != nil && reason == "" {
+			return fmt.Sprintf("could not delete: %v", err)
+		}
+		return reason
+	}
 	var drift string
 	err := s.fileLocks.UpdateFile(ctx, rf.path, 0o644, func(current []byte, exists bool) ([]byte, error) {
 		if drift = rf.driftReason(current, exists); drift != "" {
 			return nil, errFileDrifted
 		}
-		return []byte(rf.target), nil
+		return []byte(rf.target), ctx.Err()
 	})
 	switch {
 	case drift != "":
@@ -677,7 +708,7 @@ func (s *service) revertFile(ctx context.Context, rf resolvedFile) string {
 	return ""
 }
 
-func (s *service) resolveFiles(ctx context.Context, files map[string]fileAction) []resolvedFile {
+func (s *service) resolveFiles(ctx context.Context, files map[string]fileAction) ([]resolvedFile, error) {
 	paths := make([]string, 0, len(files))
 	for p := range files {
 		paths = append(paths, p)
@@ -686,30 +717,83 @@ func (s *service) resolveFiles(ctx context.Context, files map[string]fileAction)
 
 	resolved := make([]resolvedFile, 0, len(paths))
 	for _, path := range paths {
-		resolved = append(resolved, s.resolveFile(ctx, path, files[path]))
+		rf, err := s.resolveFile(ctx, path, files[path])
+		if err != nil {
+			return nil, err
+		}
+		resolved = append(resolved, rf)
 	}
-	return resolved
+	return resolved, nil
 }
 
 // resolveFile checks one file's action against disk. A file undo
 // last saw the agent leave in state X is safe to touch only if it is
 // still in state X: anything else means something outside the
 // session changed it since, and undoing would clobber that change.
-func (s *service) resolveFile(ctx context.Context, path string, action fileAction) resolvedFile {
+func (s *service) resolveFile(ctx context.Context, path string, action fileAction) (resolvedFile, error) {
 	rf := resolvedFile{path: path, target: action.target, created: action.created}
 
 	expected, err := s.history.GetByPathAndSession(ctx, path, action.latestSessionID)
 	if err != nil {
 		rf.skip = "no recorded pre-turn content"
-		return rf
+		return rf, nil
 	}
 	rf.expected, _ = fsext.ToUnixLineEndings(expected.Content)
 
-	disk, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		rf.skip = fmt.Sprintf("could not read file: %v", err)
-		return rf
+	if s.worker != nil {
+		rf.skip, err = s.workerFile(ctx, rf, false)
+	} else {
+		rf.skip = rf.inspect()
 	}
-	rf.skip = rf.driftReason(disk, err == nil)
-	return rf
+	return rf, err
+}
+
+type fileRequest struct {
+	Path    string `json:"path"`
+	Created bool   `json:"created"`
+	Apply   bool   `json:"apply"`
+}
+
+// NOTE: Preview needs only the drift baseline, but must reject an oversized
+// restore before any file in the turn is changed.
+func (rf resolvedFile) pack(apply bool) ([]byte, error) {
+	req := fileRequest{Path: rf.path, Created: rf.created, Apply: true}
+	if !apply {
+		if err := shim.CheckPayload(req, rf.target, rf.expected); err != nil {
+			return nil, err
+		}
+		req.Apply = false
+		return shim.Pack(req, nil, []byte(rf.expected))
+	}
+	return shim.Pack(req, []byte(rf.target), []byte(rf.expected))
+}
+
+func (s *service) workerFile(ctx context.Context, rf resolvedFile, apply bool) (string, error) {
+	data, err := rf.pack(apply)
+	if err != nil {
+		return "", fmt.Errorf("packing undo for %q: %w", rf.path, err)
+	}
+	reason, err := s.worker.Call(ctx, "undo.file", data)
+	return string(reason), err
+}
+
+func WorkerFile(ctx context.Context, locks *fsext.FileLocks, data []byte) ([]byte, error) {
+	var in fileRequest
+	var target, expected []byte
+	if err := shim.Unpack(data, &in, &target, &expected); err != nil {
+		return nil, err
+	}
+	rf := resolvedFile{path: in.Path, target: string(target), expected: string(expected), created: in.Created}
+	if !in.Apply {
+		return []byte(rf.inspect()), nil
+	}
+	return []byte((&service{fileLocks: locks}).revertFile(ctx, rf)), nil
+}
+
+func (rf resolvedFile) inspect() string {
+	disk, err := os.ReadFile(rf.path)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Sprintf("could not read file: %v", err)
+	}
+	return rf.driftReason(disk, err == nil)
 }

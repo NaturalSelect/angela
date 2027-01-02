@@ -89,6 +89,20 @@ func TestSpillingTool_LongOutputIsSavedInFull(t *testing.T) {
 	require.Less(t, len(got.Content), len(full))
 }
 
+func TestSpillingTool_ZeroWidthOutput(t *testing.T) {
+	t.Parallel()
+	full := "first" + strings.Repeat("\n", 5*tools.MaxOutputLength) + "last"
+	got := runSpilling(t, t.TempDir(), "session", fantasy.NewTextResponse(full))
+	match := spilledPathPattern.FindStringSubmatch(got.Content)
+	require.Len(t, match, 2)
+	require.Less(t, len(got.Content), len(full))
+	require.True(t, strings.HasPrefix(got.Content, "first"))
+	require.Contains(t, got.Content, "last")
+	saved, err := os.ReadFile(match[1])
+	require.NoError(t, err)
+	require.Equal(t, full, string(saved))
+}
+
 func TestSpillingTool_KeepsErrorFlag(t *testing.T) {
 	t.Parallel()
 

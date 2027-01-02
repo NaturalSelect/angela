@@ -3,15 +3,92 @@ package agent
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/NaturalSelect/angela/internal/agent/prompt"
 	"github.com/NaturalSelect/angela/internal/config"
-	"github.com/stretchr/testify/require"
 )
+
+func TestUsesCoderPrompt(t *testing.T) {
+	t.Parallel()
+
+	coder := config.Agent{ID: config.AgentCoder}
+	require.True(t, usesCoderPrompt(coder))
+	coder.Prompt = config.AgentPrompt{Action: config.PromptReplace}
+	require.True(t, usesCoderPrompt(coder), "an empty replacement restores the built-in")
+	coder.Prompt.Content = "replacement"
+	require.False(t, usesCoderPrompt(coder))
+	coder.Prompt.Action = config.PromptAppend
+	require.True(t, usesCoderPrompt(coder))
+	require.False(t, usesCoderPrompt(config.Agent{ID: config.AgentGeneral}))
+	require.False(t, usesCoderPrompt(config.Agent{ID: "reviewer", Prompt: coder.Prompt}))
+}
+
+func TestAgentPrompt_CoderStableAcrossDateAndGitChanges(t *testing.T) {
+	store := newAgentPromptTestStore(t)
+	dir := store.WorkingDir()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	p, err := agentPrompt(config.Agent{ID: config.AgentCoder},
+		prompt.WithTimeFunc(func() time.Time { return now }), prompt.WithPlatform("test-os"))
+	require.NoError(t, err)
+	build := func() string {
+		t.Helper()
+		out, err := p.Build(t.Context(), "", "", store)
+		require.NoError(t, err)
+		return out
+	}
+
+	base := build()
+	require.Contains(t, strings.ReplaceAll(base, "\r\n", "\n"), "<env>\nWorking directory: "+filepath.ToSlash(dir)+"\nPlatform: test-os\n</env>")
+	now = now.AddDate(0, 0, 1)
+	require.Equal(t, base, build())
+	git := initEnvironmentRepo(t, dir)
+	git("commit", "--allow-empty", "-m", "new commit")
+	trace := filepath.Join(t.TempDir(), "git-trace")
+	t.Setenv("GIT_TRACE", trace)
+	require.Equal(t, base, build())
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "dirty.go"), nil, 0o644))
+	require.Equal(t, base, build())
+	require.NoFileExists(t, trace, "the built-in coder should not run Git commands")
+}
+
+func TestAgentPrompt_CustomTemplatesKeepDynamicData(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	store := newAgentPromptTestStore(t)
+	dir := store.WorkingDir()
+	require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", dir, "init", "-b", "prompt-test").Run())
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "dirty.go"), nil, 0o644))
+	clock := prompt.WithTimeFunc(func() time.Time { return time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC) })
+	for _, id := range []string{config.AgentCoder, config.AgentTranslate, "reviewer"} {
+		for _, action := range []config.PromptAction{config.PromptAppend, config.PromptReplace} {
+			t.Run(id+"/"+string(action), func(t *testing.T) {
+				p, err := agentPrompt(config.Agent{
+					ID:     id,
+					Prompt: config.AgentPrompt{Action: action, Content: `date={{.Date}} repo={{.IsGitRepo}} git={{.GitStatus}}`},
+				}, clock)
+				require.NoError(t, err)
+				out, err := p.Build(t.Context(), "", "", store)
+				require.NoError(t, err)
+				base, status, ok := strings.Cut(out, "date=1/2/2026 repo=true git=")
+				require.True(t, ok)
+				if action == config.PromptAppend {
+					require.NotEmpty(t, base)
+				} else {
+					require.Empty(t, base)
+				}
+				require.Contains(t, status, "Current branch: prompt-test")
+				require.Contains(t, status, "?? dirty.go")
+			})
+		}
+	}
+}
 
 func TestAgentPrompt_EngineeringRules(t *testing.T) {
 	t.Parallel()
@@ -505,7 +582,8 @@ func TestCoDesignPrompt_LeavesDetailsToThePlans(t *testing.T) {
 	require.NotContains(t, tpl, "// detail:")
 }
 
-func TestCommitPrompt_Builds(t *testing.T) {
+func newAgentPromptTestStore(t *testing.T) *config.ConfigStore {
+	t.Helper()
 	dir := t.TempDir()
 	globalDir := t.TempDir()
 	t.Setenv("ANGELA_GLOBAL_CONFIG", globalDir)
@@ -521,6 +599,11 @@ func TestCommitPrompt_Builds(t *testing.T) {
 	store, err := config.Init(dir, "", false)
 	require.NoError(t, err)
 
+	return store
+}
+
+func TestCommitPrompt_Builds(t *testing.T) {
+	store := newAgentPromptTestStore(t)
 	p, err := agentPrompt(config.Agent{ID: config.AgentCommit})
 	require.NoError(t, err)
 

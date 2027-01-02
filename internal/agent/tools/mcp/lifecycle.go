@@ -39,9 +39,9 @@ const (
 //     and disabled servers carry no config, and retrying a failed server on
 //     each config write is the desired recovery path.
 //
-// Servers gone from config are removed entirely; enabled-in-config servers
-// marked disabled are disabled.
-func reconcile(cfg *config.ConfigStore, current config.MCPs, running map[string]ClientInfo) map[string]reinitAction {
+// Servers gone from config are removed entirely. In a worker, an explicit
+// session choice takes precedence over the same definition's default.
+func (clients *ClientSet) reconcile(cfg *config.ConfigStore, current config.MCPs, running map[string]ClientInfo) map[string]reinitAction {
 	actions := map[string]reinitAction{}
 
 	// Servers no longer in config are removed entirely.
@@ -53,7 +53,7 @@ func reconcile(cfg *config.ConfigStore, current config.MCPs, running map[string]
 
 	for name, m := range current {
 		info, exists := running[name]
-		if m.Disabled {
+		if clients.disabled(name, m) {
 			if exists && info.State != StateDisabled {
 				actions[name] = reinitDisable
 			}
@@ -91,12 +91,15 @@ func reconcile(cfg *config.ConfigStore, current config.MCPs, running map[string]
 // pick up the newer state. This coalesces a burst of rapid writes into at
 // most two reconciles instead of queueing a redundant no-op pass per write,
 // while still guaranteeing the final state reflects the latest config.
-func (clients *ClientSet) Reinitialize(ctx context.Context, cfg *config.ConfigStore) {
+func (clients *ClientSet) Reinitialize(ctx context.Context, cfg *config.ConfigStore) error {
+	if clients.proxy != nil {
+		return clients.proxy.reinitialize(ctx, clients, cfg)
+	}
 	clients.reinitMu.Lock()
 	if clients.reinitRunning {
 		clients.reinitDirty = true
 		clients.reinitMu.Unlock()
-		return
+		return nil
 	}
 	clients.reinitRunning = true
 	clients.reinitMu.Unlock()
@@ -108,7 +111,7 @@ func (clients *ClientSet) Reinitialize(ctx context.Context, cfg *config.ConfigSt
 		if !clients.reinitDirty {
 			clients.reinitRunning = false
 			clients.reinitMu.Unlock()
-			return
+			return nil
 		}
 		clients.reinitDirty = false
 		clients.reinitMu.Unlock()
@@ -156,6 +159,9 @@ func (clients *ClientSet) currentSession(cfg *config.ConfigStore, name string, m
 // that is slow or stuck cannot hold up a request. ctx is the lifetime of the
 // sessions it starts, so it must outlive the request that asked for them.
 func (clients *ClientSet) Attach(ctx context.Context, cfg *config.ConfigStore, names []string) <-chan struct{} {
+	if clients.proxy != nil {
+		return clients.attachWorker(ctx, cfg, names)
+	}
 	clients.attachMu.Lock()
 	current, running, gens := clients.reconcileSnapshot(cfg)
 	wanted := make(config.MCPs, len(names))
@@ -169,7 +175,7 @@ func (clients *ClientSet) Attach(ctx context.Context, cfg *config.ConfigStore, n
 		}
 	}
 
-	for name, action := range reconcile(cfg, wanted, runningWanted) {
+	for name, action := range clients.reconcile(cfg, wanted, runningWanted) {
 		switch action {
 		case reinitDisable:
 			clients.stopServer(name, cfg, reinitDisable)
@@ -214,7 +220,7 @@ func (clients *ClientSet) reconcileSnapshot(cfg *config.ConfigStore) (config.MCP
 // reconcileOnce applies one reconciliation pass against the current config.
 func (clients *ClientSet) reconcileOnce(ctx context.Context, cfg *config.ConfigStore) {
 	current, running, gens := clients.reconcileSnapshot(cfg)
-	actions := reconcile(cfg, current, running)
+	actions := clients.reconcile(cfg, current, running)
 	for name, action := range actions {
 		switch action {
 		case reinitRemove:

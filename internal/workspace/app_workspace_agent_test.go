@@ -452,12 +452,12 @@ func TestAppWorkspace_UpdateAgentModel(t *testing.T) {
 }
 
 // NOTE: Subtests share a config store that uses t.Setenv.
-func TestAppWorkspace_AgentRunShellCommand(t *testing.T) {
+func TestAppWorkspace_RunUserShellCommand(t *testing.T) {
 	fx := newAWFixture(t)
 	fx.ws.store = newTestConfigStore(t)
 
 	t.Run("captures output without persisting when sessionID is empty", func(t *testing.T) {
-		resp, err := fx.ws.AgentRunShellCommand(t.Context(), "", "echo hello", 80, nil, true)
+		resp, err := fx.ws.RunUserShellCommand(t.Context(), "", "echo hello", 80, nil, true)
 		require.NoError(t, err)
 		require.Contains(t, resp.Output, "hello")
 		require.Equal(t, 0, resp.ExitCode)
@@ -475,7 +475,7 @@ func TestAppWorkspace_AgentRunShellCommand(t *testing.T) {
 			})
 		fx.coord.EXPECT().GenerateTitle(gomock.Any(), "sess-1", "$ echo persisted")
 
-		resp, err := fx.ws.AgentRunShellCommand(t.Context(), "sess-1", "echo persisted", 80, nil, true)
+		resp, err := fx.ws.RunUserShellCommand(t.Context(), "sess-1", "echo persisted", 80, nil, true)
 		require.NoError(t, err)
 		require.Contains(t, resp.Output, "persisted")
 	})
@@ -502,7 +502,7 @@ func TestAppWorkspace_AgentRunShellCommand(t *testing.T) {
 		var err error
 		go func() {
 			defer close(returned)
-			resp, err = local.ws.AgentRunShellCommand(ctx, "blocked", "echo ready", 80, func(string) {}, true)
+			resp, err = local.ws.RunUserShellCommand(ctx, "blocked", "echo ready", 80, func(string) {}, true)
 		}()
 		var titleCtx context.Context
 		select {
@@ -528,7 +528,7 @@ func TestAppWorkspace_AgentRunShellCommand(t *testing.T) {
 		fx.messages.EXPECT().Create(gomock.Any(), "sess-2", gomock.Any()).Return(message.Message{}, nil)
 
 		var chunks []string
-		resp, err := fx.ws.AgentRunShellCommand(t.Context(), "sess-2", "echo streamed", 80, func(s string) {
+		resp, err := fx.ws.RunUserShellCommand(t.Context(), "sess-2", "echo streamed", 80, func(s string) {
 			chunks = append(chunks, s)
 		}, false)
 		require.NoError(t, err)
@@ -538,14 +538,14 @@ func TestAppWorkspace_AgentRunShellCommand(t *testing.T) {
 
 	t.Run("storage errors do not discard the command result", func(t *testing.T) {
 		fx.messages.EXPECT().Create(gomock.Any(), "sess-3", gomock.Any()).Return(message.Message{}, errors.New("disk full"))
-		resp, err := fx.ws.AgentRunShellCommand(t.Context(), "sess-3", "exit 7", 80, nil, true)
+		resp, err := fx.ws.RunUserShellCommand(t.Context(), "sess-3", "exit 7", 80, nil, true)
 		require.NoError(t, err)
 		require.Equal(t, 7, resp.ExitCode)
 	})
 
 	t.Run("deleted session does not get titled", func(t *testing.T) {
 		fx.messages.EXPECT().Create(gomock.Any(), "gone", gomock.Any()).Return(message.Message{}, session.ErrSessionNotFound)
-		resp, err := fx.ws.AgentRunShellCommand(t.Context(), "gone", "echo gone", 80, nil, true)
+		resp, err := fx.ws.RunUserShellCommand(t.Context(), "gone", "echo gone", 80, nil, true)
 		require.NoError(t, err)
 		require.Contains(t, resp.Output, "gone")
 	})
@@ -553,11 +553,11 @@ func TestAppWorkspace_AgentRunShellCommand(t *testing.T) {
 	t.Run("cancelled stream never schedules an unsaved title", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		_, _ = fx.ws.AgentRunShellCommand(ctx, "cancelled", "echo cancelled", 80, func(string) {}, true)
+		_, _ = fx.ws.RunUserShellCommand(ctx, "cancelled", "echo cancelled", 80, func(string) {}, true)
 	})
 
 	t.Run("malformed command surfaces as a non-zero exit code, not a Go error", func(t *testing.T) {
-		resp, err := fx.ws.AgentRunShellCommand(t.Context(), "", "echo 'unterminated", 80, nil, false)
+		resp, err := fx.ws.RunUserShellCommand(t.Context(), "", "echo 'unterminated", 80, nil, false)
 		require.NoError(t, err)
 		require.NotZero(t, resp.ExitCode)
 	})

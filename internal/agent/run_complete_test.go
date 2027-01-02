@@ -446,6 +446,12 @@ func TestQueuedPromptTakeDuringWrite(t *testing.T) {
 				return streamOf([]string{"done"}, fantasy.FinishReasonStop), nil
 			})
 			resolved.Model.Model = model
+			date := "12/31/2026"
+			resolved.readEnvironment = func(context.Context) reminder.TurnEnvironment {
+				snapshot := reminder.TurnEnvironment{Date: date}
+				date = "1/1/2027"
+				return snapshot
+			}
 			var path string
 			require.NoError(t, env.conn.QueryRowContext(t.Context(), "SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&path))
 			reader, err := db.ConnectReadOnly(t.Context(), path)
@@ -484,7 +490,7 @@ func TestQueuedPromptTakeDuringWrite(t *testing.T) {
 			visible, err := message.NewService(db.New(reader)).List(t.Context(), sess.ID)
 			require.NoError(t, err)
 			before, _ := sa.preparePrompt(visible, true)
-			wantTexts := []string{reminder.Wrap("context A"), "A"}
+			wantTexts := []string{reminder.Wrap("Today's date: 12/31/2026"), reminder.Wrap("context A"), "A"}
 			require.Equal(t, wantTexts, userTexts(before))
 			taken := sa.TakeQueuedPrompts(sess.ID)
 			require.NoError(t, <-done)
@@ -492,7 +498,7 @@ func TestQueuedPromptTakeDuringWrite(t *testing.T) {
 			stored := []string{"A"}
 			if committed {
 				wantTexts = append(wantTexts, reminder.Wrap(foldedPromptStatement),
-					reminder.Wrap("context B"),
+					reminder.Wrap("Today's date: 1/1/2027"), reminder.Wrap("context B"),
 					message.PromptWithTextAttachments("B", want[0].Attachments))
 				want = want[1:]
 				stored = append(stored, "B")

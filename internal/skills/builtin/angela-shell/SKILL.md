@@ -78,15 +78,20 @@ auto_background_after: 30
 
 The shell ID is returned in the "Background shell started" message. A job
 belongs to the session that started it; other sessions cannot see or kill it.
-At most 50 background jobs can exist at once (starting another fails until
-some are killed or removed), finished jobs are forgotten 8 hours after they
-complete, and every job is killed when Angela exits.
+You can poll a running job repeatedly. When `JobOutput` reports `completed`,
+it frees the job slot and invalidates the ID, even for a nonzero exit.
+Use `JobKill` to stop a running job or discard unread output.
+
+Running jobs and completed jobs with unread output share a limit of 50.
+Collect or discard unread results before changing the sandbox. Angela drops
+results older than 8 hours when starting a shell or checking for pending
+jobs before a sandbox change. It kills remaining jobs on exit.
 
 ## Oversized Tool Output
 
-A text result longer than 30000 terminal-display cells is not simply cut
-off. The model gets the first and last 15000 cells plus a notice, and the
-full text is saved to `<data_dir>/tool-output/<session>/output-*.txt` so it
+For text results over 30000 terminal-display cells or 120000 bytes, the
+model gets a preview of the beginning and end plus a notice. The full
+text is saved to `<data_dir>/tool-output/<session>/output-*.txt` so it
 can be paged through with Read or Grep (the permission system treats that
 directory as readable). This applies to Bash and to every other tool except
 Read, Agent, LoadReport, ProposalRead, and Merge. If the file can't be

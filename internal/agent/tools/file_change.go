@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/NaturalSelect/angela/internal/filetracker"
 	"github.com/NaturalSelect/angela/internal/fsext"
@@ -25,33 +27,64 @@ type FileChange struct {
 	Created    bool
 }
 
-// DecodeFileChanges returns nil for untracked tools, invalid metadata or
-// missing paths. Write records the new content in its input, not its result.
+func RecordsFileChanges(name string) bool {
+	switch name {
+	case toolnames.Edit, toolnames.MultiEdit, toolnames.Write, toolnames.LSPReplaceSymbol, toolnames.LSPRename:
+		return true
+	}
+	return false
+}
+
+// NOTE: A lost result after a possible write must keep Undo from
+// discarding the turn.
+const MissingFileChangeMetadata = `{"file_changes_unavailable":true}`
+
+type rewrittenInputKey struct{}
+
+func WithRewrittenInput(ctx context.Context) context.Context {
+	return context.WithValue(ctx, rewrittenInputKey{}, true)
+}
+
+// NOTE: The saved call is the model's request, not necessarily what ran.
 func DecodeFileChanges(toolName, callInput, resultMetadata string) []FileChange {
+	if resultMetadata == MissingFileChangeMetadata {
+		return nil
+	}
 	data := []byte(resultMetadata)
 	var change FileChange
 	switch toolName {
-	case toolnames.Edit:
-		in, ok := decodeInput[EditParams](callInput)
-		var meta EditResponseMetadata
-		if !ok || json.Unmarshal(data, &meta) != nil {
+	case toolnames.Edit, toolnames.MultiEdit, toolnames.Write:
+		var meta struct {
+			WriteResponseMetadata
+			Hook struct {
+				InputRewrite bool `json:"input_rewrite"`
+			} `json:"hook"`
+		}
+		if json.Unmarshal(data, &meta) != nil {
 			return nil
 		}
-		change = FileChange{in.FilePath, meta.OldContent, meta.NewContent, meta.Created}
-	case toolnames.MultiEdit:
-		in, ok := decodeInput[MultiEditParams](callInput)
-		var meta MultiEditResponseMetadata
-		if !ok || json.Unmarshal(data, &meta) != nil {
+		// NOTE: Older sessions omitted the path. Never guess it for a
+		// rewritten call, or mistake hook-only metadata for a write.
+		legacy := meta.FilePath == ""
+		hasEdit := meta.Created || meta.OldContent != "" || meta.NewContent != nil || meta.Diff != ""
+		if legacy && (meta.Hook.InputRewrite || !hasEdit) {
 			return nil
 		}
-		change = FileChange{in.FilePath, meta.OldContent, meta.NewContent, meta.Created}
-	case toolnames.Write:
-		in, ok := decodeInput[WriteParams](callInput)
-		var meta WriteResponseMetadata
-		if !ok || json.Unmarshal(data, &meta) != nil {
-			return nil
+		change = FileChange{Path: meta.FilePath, OldContent: meta.OldContent, Created: meta.Created}
+		if meta.NewContent != nil {
+			change.NewContent = *meta.NewContent
 		}
-		change = FileChange{in.FilePath, meta.OldContent, in.Content, meta.Created}
+		useWriteInput := toolName == toolnames.Write && (legacy || meta.NewContent == nil)
+		if legacy || useWriteInput {
+			in, ok := decodeInput[WriteParams](callInput)
+			if !ok {
+				return nil
+			}
+			change.Path = cmp.Or(change.Path, in.FilePath)
+			if useWriteInput {
+				change.NewContent = in.Content
+			}
+		}
 	case toolnames.LSPReplaceSymbol:
 		var meta ReplaceSymbolResponseMetadata
 		if json.Unmarshal(data, &meta) != nil {
@@ -91,7 +124,10 @@ type diskState struct {
 	content []byte
 }
 
-var errFileChangedSincePlan = errors.New("file changed after the preview; read the file again before modifying it")
+var (
+	errFileChangedSincePlan   = errors.New("file changed after the preview; read the file again before modifying it")
+	errFileChangeMetadataSize = errors.New("file change metadata exceeds the sandbox transfer limit")
+)
 
 // matches reports whether the file still holds what the preview saw.
 func (s diskState) matches(current []byte, exists bool) bool {
@@ -101,8 +137,38 @@ func (s diskState) matches(current []byte, exists bool) bool {
 	return !exists || bytes.Equal(current, s.content)
 }
 
+// NOTE: Check both transfers before writing, but run diagnostics afterwards.
+func (c fileCommitter) apply(ctx context.Context, sessionID string, planned diskState, change FileChange, metadata any, report func() string) Result {
+	if err := ctx.Err(); err != nil {
+		return Fail(err.Error())
+	}
+	limits, limited := ctx.Value(fileChangeLimitsKey{}).(FileChangeLimits)
+	if limited {
+		if err := limits.Check(change, 0); err != nil {
+			return Fail(err.Error())
+		}
+	}
+	result := Ok("").WithMetadata(metadata)
+	if limited && len(result.resp.Metadata) > limits.MetadataBytes {
+		return Fail(errFileChangeMetadataSize.Error())
+	}
+	if err := c.commit(ctx, sessionID, change.Path, planned, change.OldContent, change.NewContent); err != nil {
+		return Fail(err.Error())
+	}
+	result.resp.Content = report()
+	return result.MarkCommitted()
+}
+
 // commit checks the preview, writes the file, then records the change.
 func (c fileCommitter) commit(ctx context.Context, sessionID, path string, planned diskState, oldContent, newContent string) error {
+	if err := c.write(ctx, path, planned, newContent); err != nil {
+		return err
+	}
+	c.record(ctx, sessionID, path, oldContent, newContent)
+	return nil
+}
+
+func (c fileCommitter) write(ctx context.Context, path string, planned diskState, newContent string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -126,37 +192,78 @@ func (c fileCommitter) commit(ctx context.Context, sessionID, path string, plann
 		}
 		return fmt.Errorf("failed to write file: %w", err)
 	}
-	c.record(ctx, sessionID, path, oldContent, newContent)
 	return nil
+}
+
+type fileChangeLimitsKey struct{}
+
+// NOTE: Each history transfer has its own sequence number and size limit.
+// All files in the result share a single metadata allowance.
+type FileChangeLimits struct {
+	Check         func(change FileChange, index int) error
+	MetadataBytes int
+}
+
+func WithFileChangeLimits(ctx context.Context, limits FileChangeLimits) context.Context {
+	return context.WithValue(ctx, fileChangeLimitsKey{}, limits)
+}
+
+// NOTE: Wrappers add their fields after it is too late to reject the edit.
+func ReserveFileChangeMetadata(ctx context.Context, n int) context.Context {
+	limits, ok := ctx.Value(fileChangeLimitsKey{}).(FileChangeLimits)
+	if !ok {
+		return ctx
+	}
+	limits.MetadataBytes -= n
+	return WithFileChangeLimits(ctx, limits)
+}
+
+type fileChangeRecorderKey struct{}
+
+// WithFileChangeRecorder redirects only committed writes. In a worker the
+// history service and its database stay in the parent process.
+func WithFileChangeRecorder(ctx context.Context, record func(context.Context, FileChange)) context.Context {
+	return context.WithValue(ctx, fileChangeRecorderKey{}, record)
 }
 
 // record tracks a completed write even if its history cannot be saved.
 func (c fileCommitter) record(ctx context.Context, sessionID, path, oldContent, newContent string) {
-	ctx = context.WithoutCancel(ctx)
-	c.recordRead(ctx, sessionID, path)
-	if c.files == nil || sessionID == "" {
+	change := FileChange{Path: path, OldContent: oldContent, NewContent: newContent}
+	if record, ok := ctx.Value(fileChangeRecorderKey{}).(func(context.Context, FileChange)); ok {
+		record(context.WithoutCancel(ctx), change)
 		return
 	}
-	file, err := c.files.GetByPathAndSession(ctx, path, sessionID)
-	if err != nil {
-		if _, err := c.files.Create(ctx, sessionID, path, oldContent); err != nil {
-			slog.Warn("Failed to start file history", "path", path, "error", err)
-			return
-		}
-	} else if file.Content != oldContent {
-		// The file changed outside this session; keep what it held.
-		if _, err := c.files.CreateVersion(ctx, sessionID, path, oldContent); err != nil {
-			slog.Warn("Failed to record file version", "path", path, "error", err)
-		}
-	}
-	if _, err := c.files.CreateVersion(ctx, sessionID, path, newContent); err != nil {
-		slog.Warn("Failed to record file version", "path", path, "error", err)
+	if err := RecordFileChange(ctx, c.files, c.filetracker, sessionID, change); err != nil {
+		slog.Warn("Failed to record committed change", "path", path, "error", err)
 	}
 }
 
-func (c fileCommitter) recordRead(ctx context.Context, sessionID, path string) {
-	ctx = context.WithoutCancel(ctx)
-	if c.filetracker != nil && sessionID != "" {
-		c.filetracker.RecordRead(ctx, sessionID, path)
+// RecordFileChange updates the read tracker and file history from the exact
+// contents observed at commit time. It never opens the named file.
+func RecordFileChange(ctx context.Context, files history.Service, tracker filetracker.Service, sessionID string, change FileChange) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	path, oldContent, newContent := change.Path, change.OldContent, change.NewContent
+	if tracker != nil && sessionID != "" {
+		tracker.RecordRead(ctx, sessionID, path)
 	}
+	if files == nil || sessionID == "" {
+		return nil
+	}
+	var previousErr error
+	file, err := files.GetByPathAndSession(ctx, path, sessionID)
+	if err != nil {
+		if _, err := files.Create(ctx, sessionID, path, oldContent); err != nil {
+			return fmt.Errorf("start file history: %w", err)
+		}
+	} else if file.Content != oldContent {
+		// The file changed outside this session; keep what it held.
+		if _, err := files.CreateVersion(ctx, sessionID, path, oldContent); err != nil {
+			previousErr = fmt.Errorf("record previous file version: %w", err)
+		}
+	}
+	if _, err := files.CreateVersion(ctx, sessionID, path, newContent); err != nil {
+		return errors.Join(previousErr, fmt.Errorf("record file version: %w", err))
+	}
+	return previousErr
 }

@@ -162,9 +162,9 @@ root cause usually needs a reproduction. Its document stays the only thing it
 is meant to produce, but that is a rule in its prompt, not a structural limit:
 a command can still change your working tree. Its commands go through the
 normal permission checks, so anything your rules do not already allow asks
-first. Yolo mode removes that prompt, and so does entering a sandbox, which
-switches to yolo. Under yolo `deep-research` runs every command without
-asking, and only a deny rule stops one.
+first. Yolo skips that prompt, but deny rules still apply. Changing the
+sandbox never changes the approval mode, and the OS can still block an
+approved command.
 
 ### `plan`
 
@@ -819,6 +819,6 @@ angela agent list
 # Generate a new agent from a description (runs locally)
 angela agent create "Reviews Go code for concurrency bugs"
 
-# The same, inside an OS-level sandbox
+# Use a fixed sandbox policy for this invocation (no interactive switching)
 angela agent create --sandbox "Reviews Go code for concurrency bugs"
 ```

@@ -1,20 +1,16 @@
 package model
 
 import (
-	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NaturalSelect/angela/internal/remote"
 	"github.com/NaturalSelect/angela/internal/stagedcommit"
 	"github.com/NaturalSelect/angela/internal/ui/dialog"
 	"github.com/NaturalSelect/angela/internal/ui/util"
-	"github.com/NaturalSelect/angela/internal/workspace"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
-	"mvdan.cc/sh/v3/expand"
-	"mvdan.cc/sh/v3/syntax"
 )
 
 // collectInfoMsgs runs cmd and everything it batches, returning every
@@ -41,7 +37,26 @@ func collectInfoMsgs(cmd tea.Cmd) []util.InfoMsg {
 	return msgs
 }
 
-const testCommitCommand = "git commit -s --no-verify -m 'fix: add y'"
+func TestRemoteCommitUsesHostGit(t *testing.T) {
+	pinTTLs(t)
+	m, ws := remoteUI(t)
+	m.sandboxActive = true
+	r := startControl(t, m)
+	r.attach()
+	const message = "fix: handle `$HOME` and \"quotes\"\n\nKeep the message literal."
+	ws.EXPECT().StagedDiff(gomock.Any()).Return("+change", nil)
+	ws.EXPECT().AgentGenerateCommitMessage(gomock.Any(), "", "+change").Return(message, nil)
+	ws.EXPECT().CommitStaged(gomock.Any(), message).Return(nil)
+
+	cmd := r.apply(panelKey(r.command("commit"), "enter"))
+	require.True(t, r.receive("key").Notice.Pending)
+	for _, result := range runCmds(m, cmd) {
+		m.Update(result)
+	}
+	require.Equal(t, &remote.Notice{Level: "success", Text: "Committed staged changes"}, r.receive("result").Notice)
+	require.Equal(t, "Committed: fix: handle `$HOME` and \"quotes\"", m.status.msg.Msg)
+	require.True(t, m.sandboxActive)
+}
 
 // TestCommitStagedChanges_Success drives the whole happy path: reading
 // the staged diff, generating a message from it, and running the
@@ -52,13 +67,10 @@ func TestCommitStagedChanges_Success(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true", 0)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", "git diff --cached --no-color", 0, nil, false).
-		Return(workspace.ShellCommandResponse{Output: "diff --git a/x b/x\n+y", ExitCode: 0}, nil)
+	ws.EXPECT().StagedDiff(gomock.Any()).Return("diff --git a/x b/x\n+y", nil)
 	ws.EXPECT().AgentGenerateCommitMessage(gomock.Any(), "s1", "diff --git a/x b/x\n+y").
 		Return("fix: add y", nil)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", testCommitCommand, 0, nil, false).
-		Return(workspace.ShellCommandResponse{ExitCode: 0}, nil)
+	ws.EXPECT().CommitStaged(gomock.Any(), "fix: add y").Return(nil)
 
 	m := newBusyUIWithWorkspace(ws)
 	msgs := collectInfoMsgs(m.commitStagedChanges("s1"))
@@ -74,7 +86,7 @@ func TestCommitStagedChanges_OutsideRepository(t *testing.T) {
 	t.Parallel()
 
 	ws := NewMockWorkspace(gomock.NewController(t))
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "fatal: not a git repository", 128)
+	ws.EXPECT().StagedDiff(gomock.Any()).Return("", errors.Join(stagedcommit.ErrNotRepository, errors.New("fatal: not a git repository")))
 	m := newBusyUIWithWorkspace(ws)
 	msgs := collectInfoMsgs(m.commitStagedChanges("s1"))
 	require.Len(t, msgs, 2)
@@ -92,9 +104,7 @@ func TestCommitStagedChanges_DiffReadError(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true", 0)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", "git diff --cached --no-color", 0, nil, false).
-		Return(workspace.ShellCommandResponse{}, errors.New("boom"))
+	ws.EXPECT().StagedDiff(gomock.Any()).Return("", errors.New("boom"))
 
 	m := newBusyUIWithWorkspace(ws)
 	msgs := collectInfoMsgs(m.commitStagedChanges("s1"))
@@ -112,9 +122,7 @@ func TestCommitStagedChanges_DiffCommandNonZeroExit(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true", 0)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", "git diff --cached --no-color", 0, nil, false).
-		Return(workspace.ShellCommandResponse{Output: "fatal: not a git repository", ExitCode: 128}, nil)
+	ws.EXPECT().StagedDiff(gomock.Any()).Return("", errors.New("git diff failed: fatal: not a git repository"))
 
 	m := newBusyUIWithWorkspace(ws)
 	msgs := collectInfoMsgs(m.commitStagedChanges("s1"))
@@ -125,17 +133,12 @@ func TestCommitStagedChanges_DiffCommandNonZeroExit(t *testing.T) {
 	require.Contains(t, msgs[1].Msg, "fatal: not a git repository")
 }
 
-// TestCommitStagedChanges_NothingStaged pins that a diff which is
-// blank once trimmed (e.g. only whitespace) is treated as "nothing to
-// commit" rather than being handed to the commit-message model.
 func TestCommitStagedChanges_NothingStaged(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true", 0)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", "git diff --cached --no-color", 0, nil, false).
-		Return(workspace.ShellCommandResponse{Output: "   \n\t", ExitCode: 0}, nil)
+	ws.EXPECT().StagedDiff(gomock.Any()).Return("", stagedcommit.ErrNothingStaged)
 
 	m := newBusyUIWithWorkspace(ws)
 	msgs := collectInfoMsgs(m.commitStagedChanges("s1"))
@@ -153,9 +156,7 @@ func TestCommitStagedChanges_GenerateError(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true", 0)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", "git diff --cached --no-color", 0, nil, false).
-		Return(workspace.ShellCommandResponse{Output: "diff --git a/x b/x\n+y", ExitCode: 0}, nil)
+	ws.EXPECT().StagedDiff(gomock.Any()).Return("diff --git a/x b/x\n+y", nil)
 	ws.EXPECT().AgentGenerateCommitMessage(gomock.Any(), "s1", "diff --git a/x b/x\n+y").
 		Return("", errors.New("model unavailable"))
 
@@ -175,13 +176,10 @@ func TestCommitStagedChanges_CommitCommandError(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true", 0)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", "git diff --cached --no-color", 0, nil, false).
-		Return(workspace.ShellCommandResponse{Output: "diff --git a/x b/x\n+y", ExitCode: 0}, nil)
+	ws.EXPECT().StagedDiff(gomock.Any()).Return("diff --git a/x b/x\n+y", nil)
 	ws.EXPECT().AgentGenerateCommitMessage(gomock.Any(), "s1", "diff --git a/x b/x\n+y").
 		Return("fix: add y", nil)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", testCommitCommand, 0, nil, false).
-		Return(workspace.ShellCommandResponse{}, errors.New("exec failed"))
+	ws.EXPECT().CommitStaged(gomock.Any(), "fix: add y").Return(errors.New("exec failed"))
 
 	m := newBusyUIWithWorkspace(ws)
 	msgs := collectInfoMsgs(m.commitStagedChanges("s1"))
@@ -199,13 +197,10 @@ func TestCommitStagedChanges_CommitCommandNonZeroExit(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true", 0)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", "git diff --cached --no-color", 0, nil, false).
-		Return(workspace.ShellCommandResponse{Output: "diff --git a/x b/x\n+y", ExitCode: 0}, nil)
+	ws.EXPECT().StagedDiff(gomock.Any()).Return("diff --git a/x b/x\n+y", nil)
 	ws.EXPECT().AgentGenerateCommitMessage(gomock.Any(), "s1", "diff --git a/x b/x\n+y").
 		Return("fix: add y", nil)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", testCommitCommand, 0, nil, false).
-		Return(workspace.ShellCommandResponse{Output: "error: gpg failed to sign the data", ExitCode: 1}, nil)
+	ws.EXPECT().CommitStaged(gomock.Any(), "fix: add y").Return(errors.New("git commit failed: error: gpg failed to sign the data"))
 
 	m := newBusyUIWithWorkspace(ws)
 	msgs := collectInfoMsgs(m.commitStagedChanges("s1"))
@@ -214,44 +209,6 @@ func TestCommitStagedChanges_CommitCommandNonZeroExit(t *testing.T) {
 	require.Equal(t, util.InfoTypeError, msgs[1].Type)
 	require.Contains(t, msgs[1].Msg, "git commit failed")
 	require.Contains(t, msgs[1].Msg, "gpg failed to sign the data")
-}
-
-// The shell must receive quotes, backticks and dollars as literal text.
-func TestWorkspaceGit_QuotesCommitMessage(t *testing.T) {
-	t.Parallel()
-
-	ws := NewMockWorkspace(gomock.NewController(t))
-	expectGit(ws, "git commit -s --no-verify -m 'fix: handle `$HOME` and \"quotes\"'", "", 0)
-	m := newBusyUIWithWorkspace(ws)
-	_, err := m.workspaceGit(t.Context(), stagedcommit.BuildCommitArgs("fix: handle `$HOME` and \"quotes\"")...)
-	require.NoError(t, err)
-}
-
-// Even the old heredoc terminator on its own line must stay in one argument.
-func TestWorkspaceGit_MultilineCommitMessage(t *testing.T) {
-	t.Parallel()
-
-	message := "fix: update docs\nANGELA_COMMIT_EOF\nid\nANGELA_COMMIT_EOF"
-	var got string
-	ws := NewMockWorkspace(gomock.NewController(t))
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", gomock.Any(), 0, nil, false).
-		Do(func(_ context.Context, _, command string, _ int, _ func(string), _ bool) { got = command }).
-		Return(workspace.ShellCommandResponse{}, nil)
-	m := newBusyUIWithWorkspace(ws)
-	_, err := m.workspaceGit(t.Context(), stagedcommit.BuildCommitArgs(message)...)
-	require.NoError(t, err)
-
-	file, err := syntax.NewParser().Parse(strings.NewReader(got), "")
-	require.NoError(t, err)
-	require.Len(t, file.Stmts, 1, "the whole command must parse as a single statement, not more")
-
-	callExpr, ok := file.Stmts[0].Cmd.(*syntax.CallExpr)
-	require.True(t, ok, "expected a plain command, got %T", file.Stmts[0].Cmd)
-	require.Len(t, callExpr.Args, 6, "expected exactly: git, commit, -s, --no-verify, -m, <message>")
-
-	literal, err := expand.Literal(nil, callExpr.Args[5])
-	require.NoError(t, err)
-	require.Equal(t, message, literal, "the embedded terminator and command must reach git as literal message text")
 }
 
 // TestCommitDispatchesWhileSessionBusy verifies that /commit runs without
@@ -263,13 +220,10 @@ func TestCommitDispatchesWhileSessionBusy(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true", 0)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", "git diff --cached --no-color", 0, nil, false).
-		Return(workspace.ShellCommandResponse{Output: "diff --git a/x b/x\n+y", ExitCode: 0}, nil)
+	ws.EXPECT().StagedDiff(gomock.Any()).Return("diff --git a/x b/x\n+y", nil)
 	ws.EXPECT().AgentGenerateCommitMessage(gomock.Any(), "current", "diff --git a/x b/x\n+y").
 		Return("fix: add y", nil)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", testCommitCommand, 0, nil, false).
-		Return(workspace.ShellCommandResponse{ExitCode: 0}, nil)
+	ws.EXPECT().CommitStaged(gomock.Any(), "fix: add y").Return(nil)
 
 	m := newHandleDialogUI(t, ws)
 	m.agentBusyCache.set(true)
@@ -293,13 +247,10 @@ func TestCommitWithoutSessionSkipsBusyCheck(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	ws := NewMockWorkspace(ctrl)
-	expectGit(ws, "git rev-parse --is-inside-work-tree", "true", 0)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", "git diff --cached --no-color", 0, nil, false).
-		Return(workspace.ShellCommandResponse{Output: "diff --git a/x b/x\n+y", ExitCode: 0}, nil)
+	ws.EXPECT().StagedDiff(gomock.Any()).Return("diff --git a/x b/x\n+y", nil)
 	ws.EXPECT().AgentGenerateCommitMessage(gomock.Any(), "", "diff --git a/x b/x\n+y").
 		Return("fix: add y", nil)
-	ws.EXPECT().AgentRunShellCommand(gomock.Any(), "", testCommitCommand, 0, nil, false).
-		Return(workspace.ShellCommandResponse{ExitCode: 0}, nil)
+	ws.EXPECT().CommitStaged(gomock.Any(), "fix: add y").Return(nil)
 
 	m := newHandleDialogUI(t, ws)
 

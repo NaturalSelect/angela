@@ -363,10 +363,7 @@ func AccessOf(toolName, rawInput, workingDir string) (permission.Access, bool) {
 		access.Action = permission.ActionRead
 
 	case toolnames.AngelaReload:
-		// Reloading can start MCP server processes and activate hook
-		// commands named in the config, so it counts as execution. It is
-		// marked to always ask: no grant, hook or allow rule skips the
-		// prompt, and only yolo mode does.
+		// NOTE: Reload can activate new hook commands and start MCP servers.
 		access.Action = permission.ActionExecute
 		access.AlwaysAsk = true
 

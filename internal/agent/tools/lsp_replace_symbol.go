@@ -298,11 +298,7 @@ func (t *replaceSymbolTool) apply(
 ) Result {
 	oldContent := string(planned.content)
 	c := fileCommitter{t.files, t.filetracker, t.locks}
-	if err := c.commit(ctx, sessionID, params.FilePath, planned, oldContent, newContent); err != nil {
-		return Fail(err.Error())
-	}
-
-	notifyLSPs(ctx, t.lspManager, params.FilePath)
+	change := FileChange{Path: params.FilePath, OldContent: oldContent, NewContent: newContent}
 
 	var summary string
 	switch action {
@@ -317,14 +313,18 @@ func (t *replaceSymbolTool) apply(
 	}
 
 	_, additions, removals := diff.GenerateDiff(oldContent, newContent, params.FilePath)
-	return Ok(summary + "\n" + getDiagnostics(params.FilePath, t.lspManager)).WithMetadata(ReplaceSymbolResponseMetadata{
+	metadata := ReplaceSymbolResponseMetadata{
 		FilePath:   params.FilePath,
 		OldContent: oldContent,
 		NewContent: newContent,
 		Action:     action,
 		Additions:  additions,
 		Removals:   removals,
-	}).MarkCommitted()
+	}
+	return c.apply(ctx, sessionID, planned, change, metadata, func() string {
+		notifyLSPs(ctx, t.lspManager, params.FilePath)
+		return summary + "\n" + getDiagnostics(params.FilePath, t.lspManager)
+	})
 }
 
 // findSymbolByName searches for a symbol by name in the document symbol tree.

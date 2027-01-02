@@ -133,6 +133,18 @@ func TestApp_Reload_ReportsOnlyCurrentConfigWarnings(t *testing.T) {
 	require.Empty(t, report.Warnings)
 }
 
+func TestApp_Reload_ReportsFailedMCPHandshake(t *testing.T) {
+	fx := newReloadFixture(t)
+	fx.app.MCPClients.UseWorker(nil)
+	fx.app.MCPClients.Initialize(t.Context(), fx.store)
+	require.Error(t, fx.app.MCPClients.WaitForInit(t.Context()))
+
+	report, err := fx.app.Reload(t.Context())
+	require.NoError(t, err)
+	require.True(t, report.SkillsReloaded)
+	require.Contains(t, report.String(), "Warning: MCP servers were not reloaded: MCP sandbox worker unavailable")
+}
+
 func TestApp_Reload_InvalidConfigChangesNothing(t *testing.T) {
 	fx := newReloadFixture(t)
 	before := reloadActiveNames(fx.app)

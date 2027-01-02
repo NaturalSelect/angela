@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/tidwall/gjson"
+
+	"github.com/NaturalSelect/angela/internal/home"
+	"github.com/NaturalSelect/angela/internal/permission"
 )
 
 var globalOnlyEnvKeys = []string{
@@ -47,8 +51,122 @@ func isGlobalOnlyEnv(name string) bool {
 	return isFunnelEnv(name) || isCloudEndpointEnv(name) || slices.ContainsFunc(globalOnlyEnvKeys, func(key string) bool { return strings.EqualFold(key, name) })
 }
 
+const DefaultSandboxEnabled = true
+
+// NOTE: Permissions contains only static file rules, not the policy used
+// to authorize tool calls. Relative data paths use the future workspace.
+type SandboxStartup struct {
+	Enabled         bool
+	GlobalDirectory string
+	DataDirectory   string
+	Permissions     *Permissions
+}
+
+// NOTE: Match the full loader's case-insensitive layer precedence.
+func (s *SandboxStartup) mergeLayer(data []byte) error {
+	if err := rejectLegacySandboxDeny(data); err != nil {
+		return err
+	}
+	var layer struct {
+		Sandbox *bool `json:"sandbox"`
+		Options struct {
+			DataDirectory *string `json:"data_directory"`
+		} `json:"options"`
+		Permissions *struct {
+			Rules []permission.Rule `json:"rules"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal(data, &layer); err != nil {
+		return err
+	}
+	if layer.Sandbox != nil {
+		s.Enabled = *layer.Sandbox
+	}
+	if layer.Options.DataDirectory != nil {
+		s.DataDirectory = *layer.Options.DataDirectory
+	}
+	if layer.Permissions == nil {
+		return nil
+	}
+	if s.Permissions == nil {
+		s.Permissions = &Permissions{}
+	}
+	for _, rule := range layer.Permissions.Rules {
+		rule.Pattern = staticSandboxPattern(rule.Pattern)
+		if rule.Pattern == "" {
+			continue
+		}
+		// NOTE: Resolve relative patterns only once the workspace is known.
+		ro, rw, roFiles, rwFiles := permission.FilesystemAllowPaths([]permission.Rule{rule}, "")
+		if len(ro)+len(rw)+len(roFiles)+len(rwFiles) > 0 || rule.SandboxDenyPath() != "" {
+			s.Permissions.Rules = append(s.Permissions.Rules, rule)
+		}
+	}
+	return nil
+}
+
+// NOTE: Even the literal prefix of a dynamic pattern could widen a grant.
+func staticSandboxPattern(pattern string) string {
+	if strings.ContainsAny(pattern, "$`") || strings.Count(pattern, "%") >= 2 {
+		return ""
+	}
+	if !strings.HasPrefix(pattern, "~") {
+		return pattern
+	}
+	if pattern != "~" && !strings.HasPrefix(filepath.ToSlash(pattern), "~/") {
+		return ""
+	}
+	// NOTE: A glob in the home path could grant a parent directory.
+	if !filepath.IsAbs(home.Dir()) || strings.ContainsAny(filepath.ToSlash(home.Dir()), "*?[{\\") {
+		return ""
+	}
+	return home.Long(pattern)
+}
+
+type startupFlags struct {
+	Yolo    *bool `json:"yolo"`
+	Sandbox *bool `json:"sandbox"`
+}
+
+// NOTE: A higher-priority project alias wins the ordinary merge, but must
+// neither supply nor suppress the trusted startup flags.
+func (l *configLayers) applyStartupFlags(cfg *Config) error {
+	cfg.Yolo, cfg.Sandbox = false, DefaultSandboxEnabled
+	for _, path := range slices.Concat([]string{systemConfigPath}, l.stack.global) {
+		if path == "" {
+			continue
+		}
+		var data []byte
+		if i := slices.Index(l.loadedPaths, path); i >= 0 {
+			data = l.layers[i]
+		} else if !slices.Contains(l.configPaths, path) {
+			// NOTE: Read the deduplicated path directly, never via its alias.
+			var err error
+			data, err = l.readLayer(path)
+			if err != nil {
+				return fmt.Errorf("read startup flags in %s: %w", path, err)
+			}
+		}
+		if len(data) == 0 {
+			continue
+		}
+		var flags startupFlags
+		if err := json.Unmarshal(data, &flags); err != nil {
+			return fmt.Errorf("decode startup flags in %s: %w", path, err)
+		}
+		if flags.Yolo != nil {
+			cfg.Yolo = *flags.Yolo
+		}
+		if flags.Sandbox != nil {
+			cfg.Sandbox = *flags.Sandbox
+		}
+	}
+	return nil
+}
+
 // NOTE: Match the loader's case-insensitive JSON field names.
 type globalOnlyProbe struct {
+	startupFlags
 	Env       map[string]string `json:"env"`
 	Providers map[string]struct {
 		BaseURL      *string         `json:"base_url"`
@@ -116,6 +234,13 @@ func (stack ConfigStack) applyGlobalOnly(cfg *Config, paths []string, layers [][
 			} else if isGlobalOnlyEnv(name) {
 				slog.Warn("Ignoring env var outside the system and global config", "key", name, "path", path)
 			}
+		}
+
+		if !trusted && probe.Yolo != nil {
+			slog.Warn("Ignoring startup setting outside the system and global config", "field", "yolo", "path", path)
+		}
+		if !trusted && probe.Sandbox != nil {
+			slog.Warn("Ignoring startup setting outside the system and global config", "field", "sandbox", "path", path)
 		}
 
 		if key := probe.Options.Remote.TailscaleAuthKey; key != nil {

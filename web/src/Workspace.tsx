@@ -9,6 +9,7 @@ import {
   Folder,
   Globe,
   History,
+  Info,
   Plus,
   Trash2,
   Unplug,
@@ -19,6 +20,10 @@ import { Composer } from './Composer'
 import { Menu } from './Menu'
 import {
   editingSession,
+  isSettingsPicker,
+  modelDetails,
+  modelPicker,
+  type Details,
   type Input,
   type Panel,
   type Press,
@@ -29,8 +34,9 @@ import {
 
 const moveRetryMs = 1000
 
-function usePanelMovement({ panel, screen }: View, send: Send) {
+function usePanelMovement({ panel, screen }: View, send: Send, resetOnFilter: boolean) {
   const { options = [], selected } = panel
+  const filter = resetOnFilter ? panel.input : undefined
   const rows = options.map((option) => option.id || option.label)
   const horizontal = options.length === 2 && options[0].id === 'yes' && options[1].id === 'no'
   const moving = useRef<{ destination: string; latest: string; started: number; from?: string } | null>(null)
@@ -41,7 +47,7 @@ function usePanelMovement({ panel, screen }: View, send: Send) {
     setPending(false)
   }
 
-  useLayoutEffect(stop, [screen.session_id, screen.focus, panel.id, panel.request_id])
+  useLayoutEffect(stop, [screen.session_id, screen.focus, panel.id, panel.request_id, filter])
 
   // NOTE: A timeout permits a new choice, never an unacknowledged Enter.
   function inFlight() {
@@ -90,13 +96,19 @@ function usePanelMovement({ panel, screen }: View, send: Send) {
   useLayoutEffect(() => {
     const move = moving.current
     if (!move) return
-    if (panel.id === 'completions' && !rows.includes(move.destination)) return stop()
+    const destination = rows.indexOf(move.destination)
+    if (panel.id === 'completions' && destination < 0) return stop()
     // NOTE: One arrow can wrap to a row outside the previous window.
-    const wrapped = move.from && rows[selected] !== move.from && !rows.includes(move.destination)
+    const wrapped = move.from && rows[selected] && rows[selected] !== move.from && destination < 0
+    // NOTE: A catalog refresh can remove the target without changing the request.
+    if (resetOnFilter && !wrapped && (destination < 0 || options[destination].disabled)) return stop()
     if (!rows[selected] || (!wrapped && rows[selected] !== move.destination)) return
     if (move.latest === move.destination) return stop()
     const next = rows.indexOf(move.latest)
-    if (next < 0 || options[next].disabled) return
+    if (next < 0 || options[next].disabled) {
+      if (resetOnFilter) stop()
+      return
+    }
     moving.current = null
     choose(next)
   }, [panel])
@@ -106,7 +118,9 @@ function usePanelMovement({ panel, screen }: View, send: Send) {
 
 function usePanelKeys(view: View, send: Send) {
   const { panel, screen } = view
-  const movement = usePanelMovement(view, send)
+  const model = modelPicker(view)
+  const settings = isSettingsPicker(panel)
+  const movement = usePanelMovement(view, send, !!model || settings)
   const [target, setTarget] = useState<{ request: string; index: number } | null>(null)
   const { selected, options = [] } = panel
   const completing = panel.id === 'completions'
@@ -145,7 +159,13 @@ function usePanelKeys(view: View, send: Send) {
   const sendKey: Send = (input) => {
     if (input.kind !== 'key' && input.kind !== 'key_release') return send(input)
     const { key, ctrl, alt, shift, super: meta } = input.payload
+    if (!panel.id || screen.focus === 'chat') {
+      if (screen.model_locked && ctrl && (key === 'l' || key === 'm') && !alt && !shift && !meta) return
+      return send(input)
+    }
     const enter = key === 'enter' || key === 'kpenter'
+    const accept = enter || (ctrl && key === 'y')
+    if (accept && (panel.id === 'commands' || settings) && (!option?.id || option.unavailable_reason)) return
     const insert = !alt && !shift && !meta && (ctrl ? key === 'y' : enter || key === 'tab')
     if (completing) {
       if (movement.moving.current && insert) return
@@ -160,7 +180,7 @@ function usePanelKeys(view: View, send: Send) {
       })
     }
     if (request) {
-      if (pending && (enter || (ctrl && key === 'y'))) return
+      if (pending && accept) return
       if (input.kind === 'key_release') return send(input)
       if (option && !ctrl && !alt && !shift && !meta) {
         if (key === 'left' || key === 'h' || key === 'right' || key === 'l' || key === 'tab') {
@@ -179,18 +199,26 @@ function usePanelKeys(view: View, send: Send) {
     const arrow = key.replace(/^kp/, '')
     const sideways = arrow === 'left' || arrow === 'right'
     const space = key === 'space' || key === ' '
+    const reorder = shift && !ctrl && !alt && !meta && (arrow === 'up' || arrow === 'down')
+    const stackAction = model?.kind === 'stack' && (space || reorder)
+    if (model) {
+      if (model.kind === 'catalog' && ctrl && key === 'e') return
+      if (accept && !model.canConfirm) return
+      if (stackAction && !model.canUseRow) return
+    }
     const confirm =
-      enter ||
+      accept ||
       (question && (shortcut === '[' || shortcut === ']' || (ctrl && sideways))) ||
-      (ctrl && ['y', 'x', 'r', 'c', 'e'].includes(key)) ||
-      (session && key === 'tab') ||
+      (ctrl && ['x', 'r', 'c', 'e'].includes(key)) ||
+      ((session || panel.id === 'arguments') && key === 'tab') ||
       ((session || panel.id === 'quit' || (question && movement.horizontal && !editing)) &&
         (shortcut === 'y' || shortcut === 'n')) ||
       (question && !editing && /^[1-9]$/.test(shortcut)) ||
-      (space && (movement.horizontal || panel.id.endsWith('stack-variants') || (question && !editing)))
+      stackAction ||
+      (space && (movement.horizontal || (question && !editing)))
     if (movement.moving.current && (confirm || space)) return
     if (input.kind === 'key_release') return send(input)
-    if (confirm || (question && key === 'esc')) {
+    if (confirm || ((question || panel.id === 'viewer') && key === 'esc')) {
       if (!panel.request_id || option?.disabled || (enter && input.payload.repeat)) return
       if (question && enter && !alt && !shift && !ctrl && !meta) {
         const now = performance.now()
@@ -226,7 +254,7 @@ function usePanelKeys(view: View, send: Send) {
   return {
     pending: movement.pending || (completing ? inserting : pending),
     choose: request ? choose : movement.choose,
-    send: panel.id && screen.focus !== 'chat' ? sendKey : send,
+    send: sendKey,
   }
 }
 
@@ -242,7 +270,12 @@ function TerminalPanel({
   const current = useRef<HTMLButtonElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const { selected, options = [] } = panel
+  const viewer = panel.id === 'viewer'
   useLayoutEffect(() => {
+    if (viewer) {
+      body.current!.focus()
+      return
+    }
     const reveal = () => current.current?.scrollIntoView({ block: 'nearest' })
     reveal()
     const observer = new ResizeObserver(reveal)
@@ -251,10 +284,11 @@ function TerminalPanel({
   }, [panel])
 
   const form = panel.id === 'sandbox' && options.some((o) => o.control)
+  const argument = panel.id === 'arguments'
   const warning = panel.id === 'permissions' || panel.id === 'undo'
   const locked = editingSession(panel)
   function row(option: (typeof options)[number], i: number) {
-    const { control, label, description, field_index } = option
+    const { control, label, description, unavailable_reason, field_index } = option
     const field = field_index === undefined ? undefined : panel.fields?.[field_index]
     return (
       <button
@@ -288,7 +322,13 @@ function TerminalPanel({
           <>
             <span className="option-text">
               <span>{label}</span>
-              {description && <small>{description}</small>}
+              {(description || unavailable_reason) && (
+                <small>
+                  {description}
+                  {description && unavailable_reason && ' · '}
+                  {unavailable_reason && <strong>{unavailable_reason}</strong>}
+                </small>
+              )}
             </span>
             {control === 'continue' && <ChevronRight />}
             {!control && option.selected && <Check aria-label="Selected" />}
@@ -313,14 +353,26 @@ function TerminalPanel({
       <div className="panel-title row">
         <h2>{panel.title}</h2>
         {!locked && options.length > 0 && !panel.text && <small>· {options.length}</small>}
-        <button aria-label="Close panel" onClick={() => press('esc')}>
-          <X />
-        </button>
+        {!panel.loading && (
+          <button aria-label="Close panel" onClick={() => press('esc')}>
+            <X />
+          </button>
+        )}
       </div>
       {panel.id === 'sandbox' && panel.text && <p className="warning">{panel.text}</p>}
-      <div className="panel-body" data-panel={panel.id} ref={body}>
+      <div
+        className="panel-body"
+        data-panel={panel.id}
+        ref={body}
+        tabIndex={viewer ? 0 : undefined}
+        onKeyDown={(e) => {
+          if (viewer && e.key === 'Escape') press('esc')
+        }}
+      >
         {panel.id !== 'sandbox' && panel.text && (
-          <p className={warning ? 'plain warning' : 'plain'}>{panel.text}</p>
+          <p className={warning ? 'plain warning' : 'plain'} aria-live={argument ? 'polite' : undefined}>
+            {panel.text}
+          </p>
         )}
         {form ? (
           <>
@@ -332,19 +384,95 @@ function TerminalPanel({
             ))}
           </>
         ) : (
-          panel.fields?.map((field, i) => (
-            <div key={i} className="field" aria-current={field.focused}>
-              <span>{field.label}</span>
-              <strong>{field.value}</strong>
-            </div>
-          ))
+          panel.fields?.map((field, i) => {
+            if (argument && field.focused) return null
+            return (
+              <div key={i} className="field" aria-current={field.focused}>
+                <span>{field.label}</span>
+                <strong>{field.value}</strong>
+              </div>
+            )
+          })
         )}
         {actions}
-        {!options.length && !panel.fields?.length && !panel.text && (
+        {!argument && !options.length && !panel.fields?.length && (!panel.text || isSettingsPicker(panel)) && (
           <p className="empty">{panel.title?.endsWith('(loading)') ? 'Loading…' : 'No matches'}</p>
         )}
       </div>
     </>
+  )
+}
+
+function Inventory({ title, total, children = [] }: { title: string; total?: number; children?: ReactNode[] }) {
+  if (!children.length && total === undefined) return null
+  const count = total ?? children.length
+  return (
+    <section>
+      <h3>
+        {title} ({count})
+      </h3>
+      <ul>{children}</ul>
+      {count > children.length && <small>Showing {children.length} of {count}</small>}
+    </section>
+  )
+}
+
+function SessionDetails({ details, screen, press }: { details: Details; screen: Screen; press: Press }) {
+  const model = modelDetails(screen)
+  return (
+    <aside className="session-details" aria-label="Session details">
+      <div className="panel-title row">
+        <h2>Session details</h2>
+        <button
+          aria-label="Close session details"
+          title="Close session details · Ctrl D"
+          onClick={() => press('d', { ctrl: true })}
+        >
+          <X />
+        </button>
+      </div>
+      {details.project && <div>Project: {details.project}</div>}
+      {details.version && <div>Version: {details.version}</div>}
+      {screen.agent_name && <div>Agent: {screen.agent_name}</div>}
+      {model && <div>Model: {model}</div>}
+      <Inventory title="Todos" total={details.todos_total}>
+        {details.todos?.map(({ text, status }, i) => (
+          <li key={i}>
+            {text} <small>{status}</small>
+          </li>
+        ))}
+      </Inventory>
+      <Inventory title="Files" total={details.files_total}>
+        {details.files?.map(({ path, added, removed }, i) => (
+          <li key={i}>
+            {path} <small>+{added} -{removed}</small>
+          </li>
+        ))}
+      </Inventory>
+      <Inventory title="LSP" total={details.lsp_total}>
+        {details.lsp?.map(({ name, state, errors, warnings }, i) => (
+          <li key={i}>
+            {name} · {state}
+            <small>Errors: {errors} · Warnings: {warnings}</small>
+          </li>
+        ))}
+      </Inventory>
+      <Inventory title="MCP" total={details.mcp_total}>
+        {details.mcp?.map(({ name, state, tools, prompts, resources }, i) => (
+          <li key={i}>
+            {name} · {state}
+            <small>Tools: {tools} · Prompts: {prompts} · Resources: {resources}</small>
+          </li>
+        ))}
+      </Inventory>
+      <Inventory title="Skills" total={details.skills_total}>
+        {details.skills?.map(({ name, state }, i) => (
+          <li key={i}>
+            {name} <small>{state}</small>
+          </li>
+        ))}
+      </Inventory>
+    </aside>
   )
 }
 
@@ -357,15 +485,18 @@ const actions = [
 
 function Actions({
   screen,
+  details,
   host,
   modal,
   press,
 }: {
   screen: Screen
+  details?: Details
   host: string
   modal: boolean
   press: Press
 }) {
+  const model = modelDetails(screen)
   return (
     <Menu
       label="Actions"
@@ -378,6 +509,8 @@ function Actions({
       footer={
         <div className="details">
           <strong>{host}</strong>
+          {screen.agent_name && <small>Agent: {screen.agent_name}</small>}
+          {model && <small>Model: {model}</small>}
           <small>
             {screen.width} × {screen.height} · Focus: {screen.focus} · Sandbox {screen.sandbox ? 'on' : 'off'}
           </small>
@@ -385,10 +518,19 @@ function Actions({
       }
     >
       {actions.map(({ label, key, icon: Icon }) => (
-        <button key={key} onClick={() => press(key, { ctrl: true })}>
+        <button
+          key={key}
+          disabled={key === 'l' && screen.model_locked}
+          onClick={() => press(key, { ctrl: true })}
+        >
           <Icon /> {label} <kbd>Ctrl {key.toUpperCase()}</kbd>
         </button>
       ))}
+      {details && (
+        <button aria-pressed={details.open} onClick={() => press('d', { ctrl: true })}>
+          <Info /> Session details <kbd>Ctrl D</kbd>
+        </button>
+      )}
     </Menu>
   )
 }
@@ -415,7 +557,7 @@ function useKeyboardViewport() {
   return workspace
 }
 
-const pickers = ['commands', 'completions', 'session', 'models', 'agents']
+const pickers = ['commands', 'completions', 'session', 'agents', 'arguments']
 
 export function Workspace({
   host,
@@ -433,10 +575,12 @@ export function Workspace({
   const workspace = useKeyboardViewport()
   const { screen, panel } = view
   const modal = !!panel.id && screen.focus !== 'chat'
-  const picker = modal && pickers.includes(panel.id)
+  const picker = modal && (pickers.includes(panel.id) || isSettingsPicker(panel) || !!modelPicker(view))
   const history = view.history
   const first = history?.pages[0]?.values().next().value ?? history?.tail?.[0]
   const subject = !history?.next && first?.role === 'user' ? first.text?.slice(0, 120) : undefined
+  const title = preview?.title || view.session_title || subject
+  const details = screen.session_id ? view.details : undefined
   const navigation = useChatNavigation(view, send)
   const keys = usePanelKeys(view, navigation.send)
   const press = useCallback<Press>(
@@ -456,7 +600,7 @@ export function Workspace({
         {preview ? (
           <strong>Angela</strong>
         ) : (
-          <Actions host={host} screen={screen} modal={modal} press={press} />
+          <Actions host={host} screen={screen} details={details} modal={modal} press={press} />
         )}
         <span className="machine" title={host}>
           {host}
@@ -473,12 +617,14 @@ export function Workspace({
           <button
             className="session-link"
             aria-label="/sessions"
+            aria-description={title}
             title="Sessions · Ctrl S"
             onClick={() => press('s', { ctrl: true })}
           >
-            <span aria-hidden="true">›</span> <span>{preview?.title || subject || 'Sessions'}</span>
+            <span aria-hidden="true">›</span> <span title={title}>{title || 'Sessions'}</span>
           </button>
         )}
+        {!modal && details?.open && <SessionDetails details={details} screen={screen} press={press} />}
         <Chat
           key={`${screen.session_id}:${screen.history_cursor ?? ''}`}
           view={view}
@@ -498,14 +644,16 @@ export function Workspace({
               choose={preview?.choose ?? keys.choose}
             />
           )}
-          <Composer
-            view={view}
-            send={keys.send}
-            press={press}
-            preview={preview}
-            selectionPending={keys.pending}
-            browseTerminal={() => navigation.wheel('up')}
-          />
+          {panel.id !== 'viewer' && !panel.loading && (
+            <Composer
+              view={view}
+              send={keys.send}
+              press={press}
+              preview={preview}
+              selectionPending={keys.pending}
+              browseTerminal={() => navigation.wheel('up')}
+            />
+          )}
         </section>
       </div>
     </main>

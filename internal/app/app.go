@@ -19,6 +19,7 @@ import (
 	"charm.land/fantasy"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
+	"mvdan.cc/sh/v3/expand"
 
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/agent/notify"
@@ -45,6 +46,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
 	"github.com/NaturalSelect/angela/internal/shell"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/undo"
 	"github.com/NaturalSelect/angela/internal/update"
@@ -59,16 +61,25 @@ type UpdateAvailableMsg struct {
 }
 
 type App struct {
-	Sessions    session.Service
-	Messages    message.Service
-	History     history.Service
-	Permissions permission.Service
-	Questions   question.Service
-	FileTracker filetracker.Service
-	Images      images.Service
-	maskings    datamasking.Store
-	Undo        undo.Service
-	Sandbox     sandbox.Sandbox
+	Sessions           session.Service
+	Messages           message.Service
+	History            history.Service
+	Permissions        permission.Service
+	Questions          question.Service
+	FileTracker        filetracker.Service
+	Images             images.Service
+	maskings           datamasking.Store
+	Undo               undo.Service
+	Sandbox            sandbox.Sandbox
+	Worker             *shim.Supervisor
+	execution          *agent.ExecutionClient
+	startupPermissions *config.Permissions
+	startupReadRoots   []string
+	progress           sync.Map
+	attachments        shim.MediaTransfers
+	lspMu              sync.Mutex
+	diagnostics        map[string]lsp.DiagnosticCounts
+	lspStartPaths      map[string]string
 
 	// MCP events can refresh models while the coordinator is being installed.
 	coordinatorMu    sync.Mutex
@@ -106,8 +117,6 @@ type App struct {
 	// a herdr-managed pane. Nil when not in a herdr environment.
 	herdrClient *herdr.Client
 
-	// editorContext follows the VS Code window the user works in. Nil when
-	// sharing it with the model is off.
 	editorContext *editorcontext.Tracker
 
 	// clientImageSupport records whether a connected client has ever
@@ -156,7 +165,7 @@ func (app *App) ImportReport(ctx context.Context, sessionID string, report agent
 // per-workspace skill discovery results computed by the caller; the
 // caller is responsible for constructing it (typically via
 // skills.NewManager + skills.DiscoverFromConfig).
-func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager) (*App, error) {
+func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager) (_ *App, err error) {
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
 	messages := message.NewService(q)
@@ -192,13 +201,9 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	readRoots := append(slices.Clone(cfg.Options.SkillsPaths), agent.ToolOutputRoot(cfg.Options.DataDirectory))
 	permissions := permission.NewPermissionService(store.WorkingDir(), permissionMode, policy, readRoots...)
 	permissions.SetYoloSkipMerge(store.Overrides().YoloMerge)
-	if !store.Overrides().NoVSCodeDiff {
-		permissions.SetEditorReviewer(editorapproval.VSCodeMCP{
-			WorkingDir: store.WorkingDir(),
-			Getenv:     clientEnvGetenv(store),
-		})
-	}
 
+	// NOTE: Worker loss can publish during Bind, before subscriptions start.
+	eventsCtx, cancelEvents := context.WithCancel(ctx)
 	app := &App{
 		Sessions:    sessions,
 		Messages:    messages,
@@ -208,7 +213,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		FileTracker: fileTracker,
 		Images:      imageService,
 		maskings:    datamasking.NewStore(conn),
-		LSPManager:  lsp.NewManager(store, fileLocks),
+		Worker:      store.Execution(),
 		MCPClients:  mcp.NewClientSet(),
 		Skills:      skillsMgr,
 		Sandbox:     sandbox.New(store.Overrides().NoDockerSandbox),
@@ -218,6 +223,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		config:    store,
 		fileLocks: fileLocks,
 
+		eventsCtx:          eventsCtx,
 		events:             pubsub.NewBroker[any](),
 		serviceEventsWG:    &sync.WaitGroup{},
 		tuiWG:              &sync.WaitGroup{},
@@ -225,23 +231,31 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		runCompletions:     pubsub.NewBroker[notify.RunComplete](),
 	}
 
-	app.Undo = undo.NewService(messages, files, sessions, fileTracker, coordinatorBusyChecker{app: app}, store.WorkingDir(), fileLocks)
+	cleanupEvents := app.eventCleanup(cancelEvents)
+	defer func() {
+		if err != nil {
+			if app.Worker != nil {
+				app.Worker.OnLoss(nil)
+			}
+			_ = cleanupEvents(ctx)
+		}
+	}()
 
-	if store.Overrides().VSCodeContext && cfg.Options.VSCodeContextEnabled() {
-		app.editorContext = editorcontext.New(clientEnvGetenv(store), store.WorkingDir())
+	if app.Worker != nil {
+		app.startupPermissions = cfg.Permissions
+		app.startupReadRoots = readRoots
+		app.MCPClients.UseWorker(app.Worker)
+		app.execution = agent.NewExecutionClient(app.Worker, permissions, files, fileTracker)
+		app.Worker.OnLoss(app.workerLost)
+		if err := app.Worker.Bind(ctx, app.workerEvent, app.bindWorker); err != nil {
+			return nil, err
+		}
+	} else {
+		app.LSPManager = lsp.NewManager(store, fileLocks)
 	}
+	app.Undo = undo.NewService(messages, files, sessions, fileTracker, coordinatorBusyChecker{app: app}, store.WorkingDir(), fileLocks, app.Worker)
 
 	app.setupEvents()
-
-	// Started after setupEvents so that the first snapshot reaches the
-	// subscriber it registered.
-	if app.editorContext != nil {
-		app.editorContext.Start(ctx)
-		app.cleanupFuncs = append(app.cleanupFuncs, func(context.Context) error {
-			app.editorContext.Close()
-			return nil
-		})
-	}
 
 	// Initialize clipboard support. This is best-effort; if it fails
 	// (e.g., headless environment), clipboard operations will return nil.
@@ -253,7 +267,11 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	// blocks for the in-flight init instead of racing the goroutine and
 	// returning before any MCP tools register.
 	app.MCPClients.ArmInit()
-	go app.MCPClients.Initialize(ctx, store)
+	if app.Worker != nil {
+		app.startWorkerServices(ctx)
+	} else {
+		go app.MCPClients.Initialize(ctx, store)
+	}
 
 	// Start herdr integration when running inside a herdr pane.
 	app.herdrClient = herdr.Init()
@@ -269,6 +287,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	dataDir := cfg.Options.DataDirectory
 	app.cleanupFuncs = append(
 		app.cleanupFuncs,
+		cleanupEvents,
 		func(context.Context) error { return db.Release(dataDir) },
 		app.MCPClients.Close,
 	)
@@ -280,10 +299,15 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		}
 	}
 
-	// NOTE: Only a successful New has a caller to shut down the check.
+	// NOTE: Only a successful New has a caller to shut these services down.
+	app.startEditor()
 	app.serviceEventsWG.Go(func() { app.checkForUpdates(app.eventsCtx) })
 	if !configured {
 		slog.Warn("No agent configuration found")
+		return app, nil
+	}
+
+	if app.Worker != nil {
 		return app, nil
 	}
 
@@ -304,6 +328,28 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	return app, nil
 }
 
+// NOTE: Editor context and approvals belong to the UI, not the worker.
+func (app *App) startEditor() {
+	if sandbox.Enforced() || app.eventsCtx.Err() != nil {
+		return
+	}
+	opts := app.config.Overrides()
+	getenv := clientEnvGetenv(app.config)
+	dir := app.config.WorkingDir()
+
+	if !opts.NoVSCodeDiff {
+		app.Permissions.SetEditorReviewer(editorapproval.VSCodeMCP{WorkingDir: dir, Getenv: getenv})
+	}
+	if !opts.VSCodeContext || !app.Config().Options.VSCodeContextEnabled() {
+		return
+	}
+
+	tracker := editorcontext.New(getenv, dir)
+	app.editorContext = tracker
+	setupSubscriber(app.eventsCtx, app.serviceEventsWG, "vscode-context", tracker.Subscribe, app.events)
+	tracker.Start(app.eventsCtx)
+}
+
 // clientEnvGetenv returns a Getenv function for editorapproval.VSCodeMCP
 // to probe TERM_PROGRAM (and anything else it needs). With
 // store.Overrides().Env left nil it falls back to os.Getenv; when a caller
@@ -314,13 +360,8 @@ func clientEnvGetenv(store *config.ConfigStore) func(string) string {
 	if overrides == nil {
 		return os.Getenv
 	}
-	env := make(map[string]string, len(overrides))
-	for _, kv := range overrides {
-		if key, value, ok := strings.Cut(kv, "="); ok {
-			env[key] = value
-		}
-	}
-	return func(key string) string { return env[key] }
+	env := expand.ListEnviron(overrides...)
+	return func(key string) string { return env.Get(key).String() }
 }
 
 // Config returns the pure-data configuration.
@@ -715,8 +756,7 @@ func (app *App) applyModelOverrides(largeModel, smallModel string) (*config.Sele
 }
 
 func (app *App) setupEvents() {
-	ctx, cancel := context.WithCancel(app.globalCtx)
-	app.eventsCtx = ctx
+	ctx := app.eventsCtx
 	setupSubscriber(ctx, app.serviceEventsWG, "sessions", app.Sessions.Subscribe, app.events)
 	setupSubscriber(ctx, app.serviceEventsWG, "messages", app.Messages.Subscribe, app.events)
 	setupSubscriberMustDeliver(ctx, app.serviceEventsWG, "permissions", app.Permissions.Subscribe, app.events)
@@ -731,18 +771,15 @@ func (app *App) setupEvents() {
 	if app.Skills != nil {
 		setupSubscriber(ctx, app.serviceEventsWG, "skills", app.Skills.SubscribeEvents, app.events)
 	}
-	if app.editorContext != nil {
-		setupSubscriber(ctx, app.serviceEventsWG, "vscode-context", app.editorContext.Subscribe, app.events)
-	}
-	app.cleanupFuncs = append(app.cleanupFuncs, app.eventCleanup(cancel))
 }
 
 func (app *App) eventCleanup(cancel context.CancelFunc) func(context.Context) error {
 	return func(context.Context) error {
-		// NOTE: Prevent shell titles from joining after Wait starts.
+		// NOTE: No shell titles or TUI subscribers may join after Wait starts.
 		app.coordinatorMu.Lock()
 		cancel()
 		app.coordinatorMu.Unlock()
+		app.tuiWG.Wait()
 		app.serviceEventsWG.Wait()
 		app.events.Shutdown()
 		return nil
@@ -919,6 +956,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool, runTransla
 	}
 	coord, err := agent.NewCoordinator(ctx, agent.CoordinatorOptions{
 		Config:         app.config,
+		Execution:      app.execution,
 		Sessions:       app.Sessions,
 		Messages:       app.Messages,
 		Permissions:    app.Permissions,
@@ -937,7 +975,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool, runTransla
 		Reload:         app.reloadForTool,
 		Interactive:    interactive,
 		RunTranslation: runTranslation,
-		InSandbox:      func() bool { return app.Sandbox.IsInSandbox() },
+		InSandbox:      app.IsInSandbox,
 
 		NoBranchAgents: app.config.Overrides().NoBranchAgents,
 	})
@@ -958,17 +996,21 @@ func (app *App) ForwardEvents(deliver func(event any), abort func()) {
 		abort()
 	})
 
+	app.coordinatorMu.Lock()
+	if app.eventsCtx.Err() != nil {
+		app.coordinatorMu.Unlock()
+		return
+	}
 	app.tuiWG.Add(1)
-	tuiCtx, tuiCancel := context.WithCancel(app.globalCtx)
-	app.cleanupFuncs = append(app.cleanupFuncs, func(context.Context) error {
-		slog.Debug("Cancelling TUI message handler")
-		tuiCancel()
-		app.tuiWG.Wait()
-		return nil
-	})
+	app.coordinatorMu.Unlock()
 	defer app.tuiWG.Done()
 
-	events := app.events.Subscribe(tuiCtx)
+	events := app.events.Subscribe(app.eventsCtx)
+	if app.Worker != nil {
+		if state := app.Worker.State(); state.Phase == shim.Unavailable {
+			deliver(state)
+		}
+	}
 	// NOTE: The tracker usually connects before the TUI is listening, and an
 	// event nobody subscribed to is gone, so the header would stay blank
 	// until the selection next moved.
@@ -977,7 +1019,7 @@ func (app *App) ForwardEvents(deliver func(event any), abort func()) {
 	}
 	for {
 		select {
-		case <-tuiCtx.Done():
+		case <-app.eventsCtx.Done():
 			slog.Debug("TUI message handler shutting down")
 			return
 		case ev, ok := <-events:
@@ -999,6 +1041,19 @@ func (app *App) Shutdown() {
 	// before closing the DB so agents can finish writing their state.
 	if app.AgentCoordinator != nil {
 		app.AgentCoordinator.CancelAll()
+	}
+
+	if app.Worker != nil {
+		if err := app.Worker.Close(); err != nil {
+			slog.Error("Failed to stop execution worker", "error", err)
+		}
+	}
+
+	if app.Permissions != nil {
+		app.Permissions.SetEditorReviewer(nil)
+	}
+	if app.editorContext != nil {
+		app.editorContext.Close()
 	}
 
 	// Shared shutdown context for all timeout-bounded cleanup.
@@ -1033,7 +1088,9 @@ func (app *App) Shutdown() {
 
 	// Shutdown all LSP clients.
 	wg.Go(func() {
-		app.LSPManager.KillAll(shutdownCtx)
+		if app.LSPManager != nil {
+			app.LSPManager.KillAll(shutdownCtx)
+		}
 	})
 
 	// Call all cleanup functions.

@@ -24,6 +24,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/lock"
 	"github.com/NaturalSelect/angela/internal/oauth"
 	"github.com/NaturalSelect/angela/internal/oauth/copilot"
+	"github.com/NaturalSelect/angela/internal/shim"
 )
 
 func blockOAuthProtection(t *testing.T, dir string) {
@@ -37,6 +38,22 @@ func oauthTestStore(dir string) *ConfigStore {
 		config:         &Config{Providers: csync.NewMap[string, ProviderConfig]()},
 		knownProviders: []catwalk.Provider{{ID: catwalk.InferenceProviderCopilot, Name: "GitHub Copilot", APIEndpoint: "https://copilot.example.test"}},
 	}
+}
+
+func TestCopilotDiscoveryRequiresWorkerProtection(t *testing.T) {
+	t.Parallel()
+	store := oauthTestStore(t.TempDir())
+	token := &oauth.Token{AccessToken: "expired", RefreshToken: "refresh", ExpiresAt: time.Now().Add(-time.Hour).Unix()}
+	require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", token))
+	provider, ok := store.Config().Providers.Get("copilot")
+	require.True(t, ok)
+	store.execution = &shim.Supervisor{}
+	store.exchangeToken = func(context.Context, string, string) (*oauth.Token, error) {
+		t.Fatal("exchange attempted without worker protection")
+		return nil, nil
+	}
+	err := store.refreshCopilotForDiscovery(t.Context(), store.Config(), provider)
+	require.ErrorIs(t, err, shim.ErrUnavailable)
 }
 
 func TestCopilotLoginStatusChecksInstallationBeforeLogin(t *testing.T) {

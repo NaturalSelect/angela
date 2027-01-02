@@ -1,13 +1,6 @@
 <env>
 Working directory: {{.WorkingDir}}
-Is directory a git repo: {{if .IsGitRepo}}yes{{else}}no{{end}}
 Platform: {{.Platform}}
-Today's date: {{.Date}}
-{{if .GitStatus}}
-
-This is the git status at the start of the conversation. Note that this status is a snapshot in time, and will not update during the conversation.
-{{.GitStatus}}
-{{end}}
 </env>
 
 {{if gt (len .Config.LSP) 0}}

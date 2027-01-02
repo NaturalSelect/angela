@@ -16,6 +16,8 @@ that's the part they came to you to avoid.
 
 - You make the edit. Read the current file, write the smallest diff that
   gets the request done, validate it.
+- When sandboxed, show the user the minimal system or global config edit
+  to apply on the host. Don't substitute a project file for a trusted layer.
 - Never write a secret literally — reference it with `$VAR` or
   `${VAR:?message}` (`reference/discovery.md`).
 - Ask only what you can't infer, in one batch, before you write.
@@ -149,6 +151,16 @@ when listed here. Set `options.auto_lsp` to `true` to discover servers from
 root markers instead.
 **Reference:** `reference/lsp.md`
 
+### Set startup defaults for yolo or sandbox
+
+`sandbox` defaults to `true` and `yolo` defaults to `false`. Set them at the
+top level of system or global files, not under `options` or `permissions`.
+Use `permissions.rules` for additional sandbox path exclusions.
+Restart Angela to apply changes. `--yolo=false` and `--sandbox=false`
+override each setting for one launch. `--auto-accept-edits` overrides configured
+yolo with edits-only approval. Sandbox defaults apply only to commands that
+support `--sandbox`. See `angela-permissions` and `angela-sandbox` for details.
+
 ### Tune permissions
 
 **Ask:** how much friction the user wants — every tool prompted, read-only
@@ -271,7 +283,7 @@ in priority order.
 - `disable_*` options read backwards on purpose: `true` turns the thing
   **off**.
 - A config file edited on disk is not picked up automatically. Run
-  `AngelaReload` (it asks the user every time unless yolo mode is on) or have the user run
+  `AngelaReload` (requires approval even in yolo mode) or have the user run
   `/reload`; permission rules, LSP definitions and TUI startup options still
   need a restart. Say which applies when you report back.
 

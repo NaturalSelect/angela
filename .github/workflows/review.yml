@@ -668,6 +668,7 @@ jobs:
           REVIEW_MODEL: ${{ secrets.ANGELA_REVIEW_MODEL }}
         run: |
           "${RUNNER_TEMP}/bin/angela" run \
+            --sandbox=false \
             --yolo \
             --quiet \
             --verbose \

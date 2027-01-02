@@ -1,6 +1,10 @@
 package completions
 
 import (
+	"context"
+	"errors"
+	"iter"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -10,6 +14,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/ui/list"
 	"github.com/stretchr/testify/require"
 )
@@ -342,18 +347,22 @@ func TestNamePriorityTier_EmptyQueryIsFallback(t *testing.T) {
 	require.Equal(t, tierFallback, namePriorityTier("internal/ui/chat/user.go", ""))
 }
 
-// TestLoadFiles is not parallel: it calls t.Chdir, which Go forbids in a
-// parallel test.
-func TestLoadFiles(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("b"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o644))
-	t.Chdir(dir)
+func TestOpen_FileErrorKeepsMCPWithoutHostFallback(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("host-only.txt", nil, 0o600))
+	c := newTestCompletions()
+	c.listFiles = func(context.Context, int, int) ([]string, error) {
+		return []string{"partial.txt"}, errors.New("worker unavailable")
+	}
+	c.listResources = func() iter.Seq2[string, []*mcp.Resource] {
+		return maps.All(map[string][]*mcp.Resource{"docs": {{Name: "guide", URI: "file:///guide"}}})
+	}
 
-	files := loadFiles(1, 10)
-	require.Len(t, files, 2)
-	require.Equal(t, "a.txt", files[0].Path)
-	require.Equal(t, "b.txt", files[1].Path)
+	loaded := c.Open(1, 10)().(CompletionItemsLoadedMsg)
+	require.Empty(t, loaded.Files)
+	c.SetLoadedItems(loaded)
+	require.Len(t, c.RemotePanel().Options, 1)
+	require.Equal(t, "docs/guide", c.RemotePanel().Options[0].Label)
 }
 
 func TestLoadMCPResourcesEmpty(t *testing.T) {
@@ -362,27 +371,29 @@ func TestLoadMCPResourcesEmpty(t *testing.T) {
 	require.Empty(t, loadMCPResources(emptyResources()))
 }
 
-// TestOpen is not parallel: it calls t.Chdir, which Go forbids in a
-// parallel test.
 func TestOpen(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "f.txt"), []byte("x"), 0o644))
-	t.Chdir(dir)
+	t.Parallel()
 
 	c := newTestCompletions()
-	cmd := c.Open(1, 10)
-	require.NotNil(t, cmd)
-
-	msg := cmd()
-	loaded, ok := msg.(CompletionItemsLoadedMsg)
-	require.True(t, ok, "expected CompletionItemsLoadedMsg, got %T", msg)
-	require.Len(t, loaded.Files, 1)
-	require.Equal(t, "f.txt", loaded.Files[0].Path)
+	var depth, limit int
+	c.listFiles = func(_ context.Context, d, n int) ([]string, error) {
+		depth, limit = d, n
+		return []string{filepath.FromSlash("./src/b.txt"), filepath.FromSlash("./src/"), filepath.FromSlash("./a.txt")}, nil
+	}
+	cmd := c.Open(2, 10)
+	require.Zero(t, limit)
+	loaded := cmd().(CompletionItemsLoadedMsg)
+	require.Equal(t, 2, depth)
+	require.Equal(t, 10, limit)
+	require.Equal(t, []FileCompletionValue{
+		{Path: "a.txt"}, {Path: filepath.FromSlash("src/")}, {Path: filepath.Join("src", "b.txt")},
+	}, loaded.Files)
 	require.Empty(t, loaded.Resources)
 }
 
 func TestSetLoadedItemsRejectsPreviousPopup(t *testing.T) {
-	t.Chdir(t.TempDir())
+	t.Parallel()
+
 	c := newTestCompletions()
 	old := c.Open(1, 10)
 	c.Close()

@@ -48,6 +48,10 @@ type Arguments struct {
 	description         string
 	preferredInputWidth int
 	resultAction        Action
+	validationMessage   string
+
+	// NOTE: A locally opened command form may contain private arguments.
+	ShareCommandArguments bool
 
 	help   help.Model
 	keyMap struct {
@@ -131,9 +135,10 @@ func NewSideQuestion(com *common.Common, action ActionAskSideQuestion) *Argument
 	return a
 }
 
+const subagentLimitsDescription = "Depth 0 disables delegation. Each parent counts only its direct children, including branches. Changes apply to this workspace until restart."
+
 func NewSubagentLimits(com *common.Common, limits config.SubagentLimits) *Arguments {
-	a := NewArguments(com, "Subagent Limits",
-		"Depth 0 disables delegation. Each parent counts only its direct children, including branches. Changes apply to this workspace until restart.",
+	a := NewArguments(com, "Subagent Limits", subagentLimitsDescription,
 		[]commands.Argument{
 			{ID: "DEPTH", Title: "Subagent Depth", Description: "Maximum nesting levels, starting at 0", Required: true},
 			{ID: "MAX", Title: "Maximum Concurrent Subagents", Description: "Enter a maximum of 1 or more per parent", Required: true},
@@ -159,6 +164,7 @@ func (a *Arguments) SetValue(argID, value string) {
 		}
 		a.inputs[i].SetValue(value)
 		a.inputs[i].CursorEnd()
+		a.validationMessage = ""
 		return
 	}
 }
@@ -252,16 +258,15 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 			// If we're on the last input or there's only one input, submit.
 			if a.focused == len(a.inputs)-1 || len(a.inputs) == 1 {
 				args := make(map[string]string)
-				var warning tea.Cmd
 				for i, arg := range a.arguments {
 					args[arg.ID] = a.inputs[i].Value()
-					if arg.Required && strings.TrimSpace(a.inputs[i].Value()) == "" {
-						warning = util.ReportWarn("Required argument '" + arg.Title + "' is missing.")
-						break
+					if arg.Required && strings.TrimSpace(args[arg.ID]) == "" {
+						a.validationMessage = "Fill in all required fields."
+						if a.ShareCommandArguments {
+							a.focusInput(i)
+						}
+						return ActionCmd{Cmd: util.ReportWarn("Required argument '" + arg.Title + "' is missing.")}
 					}
-				}
-				if warning != nil {
-					return ActionCmd{Cmd: warning}
 				}
 
 				switch action := a.resultAction.(type) {
@@ -275,11 +280,13 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 					depth, err := strconv.Atoi(strings.TrimSpace(args["DEPTH"]))
 					if err != nil {
 						a.focusInput(0)
-						return ActionCmd{Cmd: util.ReportWarn("Subagent depth must be a whole number.")}
+						a.validationMessage = "Subagent depth must be a whole number."
+						return ActionCmd{Cmd: util.ReportWarn(a.validationMessage)}
 					}
 					count, err := strconv.Atoi(strings.TrimSpace(args["MAX"]))
 					if err != nil {
-						return ActionCmd{Cmd: util.ReportWarn("Maximum concurrent subagents must be a whole number.")}
+						a.validationMessage = "Maximum concurrent subagents must be a whole number."
+						return ActionCmd{Cmd: util.ReportWarn(a.validationMessage)}
 					}
 					return ActionSetSubagentLimits{Depth: depth, Max: count}
 				case ActionAskSideQuestion:
@@ -332,9 +339,7 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, a.keyMap.Previous):
 			a.focusInput(a.focused - 1)
 		default:
-			var cmd tea.Cmd
-			a.inputs[a.focused], cmd = a.inputs[a.focused].Update(msg)
-			return ActionCmd{Cmd: cmd}
+			return a.updateInput(msg)
 		}
 	case common.CoalescedWheelMsg:
 		a.viewport, _ = a.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
@@ -343,11 +348,23 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 			a.focusInput(a.findVisibleFieldByOffset(msg.DeltaY > 0))
 		}
 	case tea.PasteMsg:
-		var cmd tea.Cmd
-		a.inputs[a.focused], cmd = a.inputs[a.focused].Update(msg)
-		return ActionCmd{Cmd: cmd}
+		return a.updateInput(msg)
 	}
 	return nil
+}
+
+func (a *Arguments) updateInput(msg tea.Msg) Action {
+	input := &a.inputs[a.focused]
+	var before string
+	if a.validationMessage != "" {
+		before = input.Value()
+	}
+	var cmd tea.Cmd
+	*input, cmd = input.Update(msg)
+	if a.validationMessage != "" && input.Value() != before {
+		a.validationMessage = ""
+	}
+	return ActionCmd{Cmd: cmd}
 }
 
 // windowInput returns a copy of input i holding only the part of its value

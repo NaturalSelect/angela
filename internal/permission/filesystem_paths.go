@@ -64,14 +64,31 @@ func FilesystemAllowPaths(rules []Rule, cwd string) (readOnlyDirs, readWriteDirs
 			}
 		}
 	}
-	readOnlyDirs = excludeWritable(readOnlyDirs, readWriteDirs)
-	readOnlyFiles = excludeWritable(readOnlyFiles, readWriteFiles)
+	readOnlyDirs = ExcludeWritable(readOnlyDirs, readWriteDirs)
+	readOnlyFiles = ExcludeWritable(readOnlyFiles, readWriteFiles)
 	return readOnlyDirs, readWriteDirs, readOnlyFiles, readWriteFiles
 }
 
-// excludeWritable returns readOnly with every entry that also appears
+func (r Rule) SandboxDenyPath() string {
+	if r.Action != RuleDeny || (r.Mode != PatternAuto && r.Mode != PatternPath) {
+		return ""
+	}
+	allToolsPath := r.Mode == PatternPath && (r.Tool == "" || r.Tool == "*")
+	if _, ok := filesystemRuleTool(r.Tool); !ok && !allToolsPath {
+		return ""
+	}
+	// NOTE: Only a trailing /** covers the whole subtree. Using any other
+	// glob's prefix would deny unrelated files. Leave .. for validation.
+	path := strings.TrimSuffix(filepath.ToSlash(r.Pattern), "/**")
+	if path == "" || hasGlobMeta(path) {
+		return ""
+	}
+	return filepath.FromSlash(path)
+}
+
+// ExcludeWritable returns readOnly with every entry that also appears
 // in readWrite dropped, preserving readOnly's order.
-func excludeWritable(readOnly, readWrite []string) []string {
+func ExcludeWritable(readOnly, readWrite []string) []string {
 	if len(readOnly) == 0 || len(readWrite) == 0 {
 		return readOnly
 	}

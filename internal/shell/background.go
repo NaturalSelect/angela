@@ -3,6 +3,7 @@ package shell
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"slices"
 	"sync"
@@ -62,7 +63,8 @@ type BackgroundShell struct {
 
 // BackgroundShellManager manages background shell instances.
 type BackgroundShellManager struct {
-	shells *csync.Map[string, *BackgroundShell]
+	shells   *csync.Map[string, *BackgroundShell]
+	workerID string
 }
 
 var (
@@ -86,16 +88,28 @@ func GetBackgroundShellManager() *BackgroundShellManager {
 	return backgroundManager
 }
 
+func (m *BackgroundShellManager) SetGeneration(generation uint64) {
+	m.workerID = fmt.Sprintf("%X-%s", generation, rand.Text())
+}
+
+func (m *BackgroundShellManager) HasPendingJobs() bool {
+	m.Cleanup()
+	return m.shells.Len() != 0
+}
+
 // Start creates and starts a new background shell with the given command.
 // The shell belongs to sessionID: only that session can later look it up,
 // read its output, or kill it.
 func (m *BackgroundShellManager) Start(ctx context.Context, sessionID string, workingDir string, blockFuncs []BlockFunc, command string, description string) (*BackgroundShell, error) {
 	// Check job limit
 	if m.shells.Len() >= MaxBackgroundJobs {
-		return nil, fmt.Errorf("maximum number of background jobs (%d) reached. Please terminate or wait for some jobs to complete", MaxBackgroundJobs)
+		return nil, fmt.Errorf("maximum number of background jobs (%d) reached. Collect output from a completed job or stop a running job", MaxBackgroundJobs)
 	}
 
 	id := fmt.Sprintf("%03X", idCounter.Add(1))
+	if m.workerID != "" {
+		id = m.workerID + "-" + id
+	}
 
 	shell := NewShell(&Options{
 		WorkingDir: workingDir,
@@ -144,11 +158,14 @@ func (m *BackgroundShellManager) Get(id, sessionID string) (*BackgroundShell, bo
 	return shell, true
 }
 
-// Remove removes a background shell from the manager without terminating it.
-// This is useful when a shell has already completed and you just want to clean up tracking.
+// NOTE: A receipt must never detach a running process from its worker.
 func (m *BackgroundShellManager) Remove(id, sessionID string) error {
-	if _, ok := m.Get(id, sessionID); !ok {
+	job, ok := m.Get(id, sessionID)
+	if !ok {
 		return fmt.Errorf("background shell not found: %s", id)
+	}
+	if !job.IsDone() {
+		return fmt.Errorf("background shell still running: %s", id)
 	}
 	m.shells.Del(id)
 	return nil

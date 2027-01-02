@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -35,15 +36,41 @@ func ValidateName(name string) error {
 // can be put back. Nothing is persisted: the changes last as long as the
 // process does. The zero value is ready to use.
 type Overrides struct {
+	// NOTE: A failed worker update must leave the local override intact.
+	BeforeChange func(name, value string, present bool) error
+
 	mu    sync.Mutex
-	saved map[string]previous
+	saved map[string]override
 }
 
-// previous is what a variable held before the first override, so Unset
-// can restore it.
-type previous struct {
-	value string
-	set   bool
+type override struct {
+	value    string
+	previous string
+	wasSet   bool
+}
+
+func (o *Overrides) savedName(name string) string {
+	if runtime.GOOS == "windows" {
+		for saved := range o.saved {
+			if strings.EqualFold(saved, name) {
+				return saved
+			}
+		}
+	}
+	return name
+}
+
+// NOTE: A config reload can overwrite process values after the user sets them.
+func (o *Overrides) Snapshot(base []string) []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	env := make([]string, len(base), len(base)+len(o.saved))
+	copy(env, base)
+	for name, entry := range o.saved {
+		env = append(env, name+"="+entry.value)
+	}
+	return env
 }
 
 // Set sets name to value in the process environment. Overriding a name
@@ -59,16 +86,19 @@ func (o *Overrides) Set(name, value string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	prev, had := os.LookupEnv(name)
-	if err := os.Setenv(name, value); err != nil {
+	name = o.savedName(name)
+	entry, ok := o.saved[name]
+	if !ok {
+		entry.previous, entry.wasSet = os.LookupEnv(name)
+	}
+	if err := o.apply(name, value, true); err != nil {
 		return err
 	}
-	if _, ok := o.saved[name]; !ok {
-		if o.saved == nil {
-			o.saved = make(map[string]previous)
-		}
-		o.saved[name] = previous{value: prev, set: had}
+	if o.saved == nil {
+		o.saved = make(map[string]override)
 	}
+	entry.value = value
+	o.saved[name] = entry
 	return nil
 }
 
@@ -79,21 +109,28 @@ func (o *Overrides) Unset(name string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	prev, ok := o.saved[name]
+	name = o.savedName(name)
+	entry, ok := o.saved[name]
 	if !ok {
 		return fmt.Errorf("%s: %w", name, ErrNotOverridden)
 	}
-	var err error
-	if prev.set {
-		err = os.Setenv(name, prev.value)
-	} else {
-		err = os.Unsetenv(name)
-	}
-	if err != nil {
+	if err := o.apply(name, entry.previous, entry.wasSet); err != nil {
 		return err
 	}
 	delete(o.saved, name)
 	return nil
+}
+
+func (o *Overrides) apply(name, value string, present bool) error {
+	if o.BeforeChange != nil {
+		if err := o.BeforeChange(name, value, present); err != nil {
+			return err
+		}
+	}
+	if !present {
+		return os.Unsetenv(name)
+	}
+	return os.Setenv(name, value)
 }
 
 // Names returns the overridden variable names in alphabetical order.

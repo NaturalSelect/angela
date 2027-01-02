@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,10 +20,18 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/csync"
 	"github.com/NaturalSelect/angela/internal/env"
+	"github.com/NaturalSelect/angela/internal/shim"
 )
 
 func TestMain(m *testing.M) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if shim.IsWorker(os.Args) {
+		if err := shim.Serve(os.Args, func(context.Context, shim.Client) shim.Runtime { return testConfigWorker{} }); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	exitVal := m.Run()
 	os.Exit(exitVal)

@@ -9,8 +9,10 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -28,9 +30,10 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/app"
 	"github.com/NaturalSelect/angela/internal/config"
-	"github.com/NaturalSelect/angela/internal/containermcp"
 	"github.com/NaturalSelect/angela/internal/db"
 	"github.com/NaturalSelect/angela/internal/event"
+	"github.com/NaturalSelect/angela/internal/home"
+	"github.com/NaturalSelect/angela/internal/localgit"
 	angelalog "github.com/NaturalSelect/angela/internal/log"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/projects"
@@ -56,7 +59,7 @@ func init() {
 	// the permission ladder now has no other way to skip a prompt a
 	// headless run cannot answer, so --yolo must reach every command
 	// that can end up gating a permission request.
-	rootCmd.PersistentFlags().BoolP("yolo", "y", false, "Automatically accept all permissions (dangerous mode)")
+	rootCmd.PersistentFlags().BoolP("yolo", "y", false, "Skip ordinary permission prompts, but still require approval for reloads; use =false to override configured yolo")
 	rootCmd.PersistentFlags().Bool("yolo-merge", false, "Auto-approve the merge tool in yolo mode (by default, merge still requires approval)")
 	rootCmd.PersistentFlags().Bool("auto-accept-edits", false, "Automatically accept file edits but still ask about everything else (same as cycling Shift+Tab once)")
 	rootCmd.MarkFlagsMutuallyExclusive("yolo", "auto-accept-edits")
@@ -153,7 +156,7 @@ cat README.md | angela run "make this more glamorous" > GLAMOROUS_README.md
 # Run with debug logging in a specific directory
 angela --debug --cwd /path/to/project
 
-# Run in yolo mode (auto-accept all permissions; use with care)
+# Skip ordinary prompts in yolo mode. Reload still requires approval.
 angela --yolo
 
 # Run in yolo mode and also auto-approve branch merges
@@ -174,7 +177,7 @@ angela --kitty-placeholders
 # Use the image tools in a terminal without inline image support
 angela --enable-image-tools
 
-# Run inside an OS-level sandbox instead of relying on prompts
+# Use the default OS sandbox even if disabled in the global config
 angela --sandbox
 
 # Run the sandbox even when already inside a Docker/OCI container
@@ -315,7 +318,20 @@ func randomExitMessage() string {
 	return messages[rand.IntN(len(messages))]
 }
 
+func startDebugServer() {
+	if os.Getenv("ANGELA_PROFILE") != "" {
+		go func() {
+			slog.Info("Serving pprof at localhost:6060")
+			if httpErr := http.ListenAndServe("localhost:6060", nil); httpErr != nil {
+				slog.Error("Failed to pprof listen", "error", httpErr)
+			}
+		}()
+	}
+}
+
 func Execute() {
+	configureStartup()
+
 	// FIXME: config.Load uses slog internally during provider resolution,
 	// but the file-based logger isn't set up until after config is loaded
 	// (because the log path depends on the data directory from config).
@@ -384,25 +400,11 @@ func setupWorkspaceWithProgressBar(cmd *cobra.Command) (*workspace.AppWorkspace,
 	return ws, cleanup, err
 }
 
-// permissionModeFromFlags maps --yolo / --auto-accept-edits to the
-// startup PermissionMode. cobra rejects the two flags being set
-// together (see the MarkFlagsMutuallyExclusive call in init), so the
-// order checked here only documents that yolo is the wider of the two.
-func permissionModeFromFlags(cmd *cobra.Command) permission.PermissionMode {
-	if yolo, _ := cmd.Flags().GetBool("yolo"); yolo {
-		return permission.ModeYolo
-	}
-	if autoAcceptEdits, _ := cmd.Flags().GetBool("auto-accept-edits"); autoAcceptEdits {
-		return permission.ModeAutoAcceptEdits
-	}
-	return permission.ModeManual
-}
-
 // sandboxResolver builds the sandbox config once the workspace's data
 // directory and permission rules are known. It reports false when no
 // sandbox was requested. grants is the detected container tooling
 // access.
-type sandboxResolver func(workingDir, dataDir string, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error)
+type sandboxResolver func(workingDir, dataDir string, startup config.SandboxStartup, grants sandbox.ContainerGrants) (sandbox.Config, bool, error)
 
 // localWorkspaceOptions is everything openLocalWorkspace needs, so callers
 // other than the cobra commands can build a workspace too.
@@ -410,9 +412,13 @@ type localWorkspaceOptions struct {
 	WarningWriter    io.Writer
 	TUI              bool
 	Cwd              string
+	Dotenv           string
 	DataDir          string
+	globalDir        string
+	StateRoots       []string
 	Debug            bool
-	PermissionMode   permission.PermissionMode
+	Yolo             *bool
+	AutoAcceptEdits  bool
 	YoloMerge        bool
 	NoVSCodeDiff     bool
 	VSCodeContext    bool
@@ -438,22 +444,41 @@ type localWorkspaceOptions struct {
 	RequireProvider bool
 }
 
+func (o localWorkspaceOptions) permissionMode(yolo bool) permission.PermissionMode {
+	if o.AutoAcceptEdits {
+		return permission.ModeAutoAcceptEdits
+	}
+	if o.Yolo != nil {
+		yolo = *o.Yolo
+	}
+	if yolo {
+		return permission.ModeYolo
+	}
+	return permission.ModeManual
+}
+
 func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspaceOptions {
 	debug, _ := cmd.Flags().GetBool("debug")
+	autoAcceptEdits, _ := cmd.Flags().GetBool("auto-accept-edits")
 	yoloMerge, _ := cmd.Flags().GetBool("yolo-merge")
 	noVSCodeDiff, _ := cmd.Flags().GetBool("no-vscode-diff")
 	channels, _ := cmd.Flags().GetStringSlice("channels")
 	dataDir, _ := cmd.Flags().GetString("data-dir")
+	stateRoots, _ := cmd.Flags().GetStringSlice("sandbox-rw")
 	noDockerSandbox, _ := cmd.Flags().GetBool("no-docker-sandbox")
 	allowDockerSocket, _ := cmd.Flags().GetBool("sandbox-allow-docker-socket")
 
+	dotenv, _ := filepath.Abs(".env")
 	return localWorkspaceOptions{
+		Dotenv:                   dotenv,
 		WarningWriter:            cmd.ErrOrStderr(),
 		TUI:                      cmd.Name() == rootCommandName,
 		Cwd:                      cwd,
 		DataDir:                  dataDir,
+		StateRoots:               stateRoots,
 		Debug:                    debug,
-		PermissionMode:           permissionModeFromFlags(cmd),
+		Yolo:                     optionalBoolFlag(cmd, "yolo"),
+		AutoAcceptEdits:          autoAcceptEdits,
 		YoloMerge:                yoloMerge,
 		NoVSCodeDiff:             noVSCodeDiff,
 		VSCodeContext:            vscodeContextFromFlags(cmd),
@@ -464,8 +489,18 @@ func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspa
 		NoDockerSandbox:          noDockerSandbox,
 		SandboxAllowDockerSocket: allowDockerSocket,
 		Channels:                 channels,
-		Sandbox: func(workingDir, dataDir string, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
-			return sandboxConfigFromFlags(cmd, workingDir, dataDir, permissions, grants)
+		Sandbox: func(workingDir, dataDir string, startup config.SandboxStartup, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
+			if runtime.GOOS == "windows" && cmd.Name() == rootCommandName {
+				enabled, err := sandboxEnabledFromFlags(cmd, startup.Enabled)
+				if err != nil || !enabled {
+					return sandbox.Config{}, false, err
+				}
+				if allowDockerSocket {
+					return sandbox.Config{}, false, errors.New("PSEC cannot grant container sockets")
+				}
+				return applySandboxFlags(windowsGrants(workingDir, dataDir, startup.GlobalDirectory), cmd, workingDir, startup.Permissions), true, nil
+			}
+			return sandboxConfigFromFlags(cmd, workingDir, dataDir, startup, grants)
 		},
 	}
 }
@@ -473,11 +508,13 @@ func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspa
 // setupLocalWorkspace creates an in-process app.App and wraps it in an
 // AppWorkspace.
 func setupLocalWorkspace(cmd *cobra.Command) (*workspace.AppWorkspace, func(), error) {
+	o := localWorkspaceOptionsFromFlags(cmd, "")
 	cwd, err := ResolveCwd(cmd)
 	if err != nil {
 		return nil, nil, err
 	}
-	ws, cleanup, err := openLocalWorkspace(cmd.Context(), localWorkspaceOptionsFromFlags(cmd, cwd))
+	o.Cwd = cwd
+	ws, cleanup, err := openLocalWorkspace(cmd.Context(), o)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -487,7 +524,37 @@ func setupLocalWorkspace(cmd *cobra.Command) (*workspace.AppWorkspace, func(), e
 // openLocalWorkspace builds an AppWorkspace for o.Cwd. The returned cleanup
 // shuts the app down, which AppWorkspace.Shutdown does as well.
 func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *workspace.AppWorkspace, cleanup func(), err error) {
-	store, err := config.Init(o.Cwd, o.DataDir, o.Debug)
+	worker, err := o.startExecution(ctx)
+	if err != nil {
+		if o.WarningWriter != nil {
+			printWarnings(o.WarningWriter, config.StartupWarnings())
+		}
+		return nil, nil, err
+	}
+	if worker != nil {
+		defer func() {
+			if ws == nil {
+				_ = worker.Close()
+			}
+		}()
+	}
+	var repository localgit.Repository
+	var launchEnv []string
+	if o.TUI {
+		repository = localgit.New(o.Cwd)
+		// NOTE: Project settings must not choose host executables or the editor.
+		launchEnv = os.Environ()
+		// NOTE: Otherwise the interpreter looks up the process home at run time.
+		if _, ok := os.LookupEnv("HOME"); !ok {
+			launchEnv = append(launchEnv, "HOME="+home.Dir())
+		}
+	}
+	if o.Dotenv != "" {
+		if err := config.LoadWorkspaceEnv(ctx, worker, o.Dotenv); err != nil {
+			return nil, nil, err
+		}
+	}
+	store, err := config.LoadWorkspace(ctx, o.Cwd, o.DataDir, o.Debug, worker)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -501,12 +568,30 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 	}()
 
 	cfg := store.Config()
+	if sandbox.Enforced() {
+		status := sandbox.CurrentStatus(o.NoDockerSandbox)
+		if status.Backend == sandbox.BackendPSEC {
+			if !status.AllowsWriteDirectory(cfg.Options.DataDirectory) {
+				return nil, nil, fmt.Errorf("data directory %q is outside the Windows sandbox; use --data-dir or --sandbox-rw", cfg.Options.DataDirectory)
+			}
+			// NOTE: Project rules must never rebuild the startup policy.
+			o.Sandbox = nil
+		}
+	}
 
 	// NOTE: This must stay ahead of everything that starts something, so a
 	// workspace that is built only to be dropped never opens the database or
 	// starts MCP servers.
 	if o.RequireProvider && !cfg.IsConfigured() {
 		return nil, nil, workspace.ErrAgentNotInitialized
+	}
+
+	if worker != nil && o.RequireProvider {
+		// NOTE: ACP can retry an unconfigured project. Only enter the
+		// irreversible parent sandbox once the provider check has passed.
+		if err := enterFixedHost(worker.State().Policy.Config, o.globalDir); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	if o.Translate != nil {
@@ -516,7 +601,7 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 	}
 
 	overrides := store.Overrides()
-	overrides.PermissionMode = o.PermissionMode
+	overrides.PermissionMode = o.permissionMode(cfg.Yolo)
 	overrides.EnabledChannels = o.Channels
 	overrides.NoDockerSandbox = o.NoDockerSandbox
 	overrides.YoloMerge = o.YoloMerge
@@ -529,48 +614,31 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 	overrides.NonInteractive = o.NonInteractive
 	overrides.NoBranchAgents = o.NoBranchAgents
 	if o.TUI {
+		overrides.Env = launchEnv
 		overrides.MaxConcurrentSubagents = config.DefaultMaxConcurrentSubagents
 	}
 
+	if worker != nil {
+		if err := checkStatePaths(statePaths(cfg.Options.DataDirectory, o.globalDir)); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := os.MkdirAll(cfg.Options.DataDirectory, 0o700); err != nil {
 		return nil, nil, fmt.Errorf("failed to create data directory: %q %w", cfg.Options.DataDirectory, err)
 	}
 
-	// NOTE: The global directory must exist before sandbox path discovery.
 	if err := store.EnsureOAuthProtection(); err != nil {
 		warnings = append(warnings, err.Error())
 	}
 
-	// Entered before the database connection and any other child
-	// process (LSP, MCP, bash tool) starts, so the path restriction
-	// covers all of them. Network restriction is narrower: only
-	// commands the shell tool spawns afterward are affected (see
-	// sandbox.ShouldRestrictChildNetwork); this process itself and
-	// any LSP/MCP servers keep whatever network access they'd
-	// otherwise have. It must come after MkdirAll above: Landlock's
-	// IgnoreIfMissing mode, and the equivalent existing-path check
-	// on macOS, both silently drop rules for paths that don't exist
-	// yet, so entering any earlier would leave the still-missing
-	// data directory unprotected. Both backends restrict the running
-	// process in place and return normally on success.
-	if o.Sandbox != nil {
-		grants := containermcp.SandboxGrants(store, o.SandboxAllowDockerSocket)
-		sandboxCfg, sandboxEnabled, err := o.Sandbox(o.Cwd, cfg.Options.DataDirectory, cfg.Permissions, grants)
-		if err != nil {
-			return nil, nil, err
-		}
-		if sandboxEnabled {
-			if err := sandbox.New(o.NoDockerSandbox).EnterSandbox(sandboxCfg); err != nil {
-				return nil, nil, fmt.Errorf("failed to enter sandbox: %w", err)
-			}
-		}
-	}
-
 	gitIgnorePath := filepath.Join(cfg.Options.DataDirectory, ".gitignore")
-	if _, err := os.Stat(gitIgnorePath); os.IsNotExist(err) {
-		if err := os.WriteFile(gitIgnorePath, []byte("*\n"), 0o644); err != nil {
-			return nil, nil, fmt.Errorf("failed to create .gitignore file: %q %w", gitIgnorePath, err)
-		}
+	ignore, err := os.OpenFile(gitIgnorePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err == nil {
+		_, writeErr := ignore.WriteString("*\n")
+		err = errors.Join(writeErr, ignore.Close())
+	}
+	if err != nil && !os.IsExist(err) {
+		return nil, nil, fmt.Errorf("failed to create .gitignore file: %q %w", gitIgnorePath, err)
 	}
 
 	if err := projects.Register(o.Cwd, cfg.Options.DataDirectory); err != nil {
@@ -587,7 +655,11 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 
 	// Discover the workspace's initial skills before app.New.
 	discoveryCfg := localSkillsDiscoveryConfig(store)
-	allSkills, activeSkills, skillStates := skills.DiscoverFromConfig(discoveryCfg)
+	allSkills, activeSkills, skillStates, err := discoveryCfg.Discover(ctx)
+	if err != nil {
+		_ = db.Release(cfg.Options.DataDirectory)
+		return nil, nil, err
+	}
 	skillsMgr := skills.NewManager(
 		allSkills, activeSkills, skillStates,
 		skills.WithResolvedPaths(discoveryCfg.ResolvePaths()),
@@ -611,6 +683,7 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 	}
 
 	ws = workspace.NewAppWorkspace(appInstance, store, warnings...)
+	ws.Repository = repository
 	cleanup = func() { appInstance.Shutdown() }
 	return ws, cleanup, nil
 }
@@ -629,6 +702,7 @@ func localSkillsDiscoveryConfig(store *config.ConfigStore) skills.DiscoveryConfi
 		resolver = r.ResolveValue
 	}
 	return skills.DiscoveryConfig{
+		Worker:         store.Execution(),
 		SkillsPaths:    paths,
 		DisabledSkills: disabled,
 		WorkingDir:     store.WorkingDir(),

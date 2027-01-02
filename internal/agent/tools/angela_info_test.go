@@ -593,6 +593,7 @@ func TestWriteSandbox_RestrictedFilesystem(t *testing.T) {
 		WriteDirs:            []string{"/work", "/tmp"},
 		ReadFiles:            []string{"/etc/hosts", "/work/out.log"},
 		WriteFiles:           []string{"/work/out.log"},
+		Deny:                 []string{"/work/fixture"},
 		BlocksChildNetwork:   true,
 	})
 
@@ -605,8 +606,27 @@ func TestWriteSandbox_RestrictedFilesystem(t *testing.T) {
 		"read_only = /\n" +
 		"read_write_files = /work/out.log\n" +
 		"read_only_files = /etc/hosts\n" +
+		"deny = /work/fixture\n" +
+		"socket_filter = unsupported on this Landlock ABI\n" +
 		"child_network = blocked\n\n"
 	require.Equal(t, want, b.String())
+}
+
+func TestWriteSandbox_PSEC(t *testing.T) {
+	t.Parallel()
+
+	var b strings.Builder
+	writeSandbox(&b, sandbox.Status{
+		Backend: sandbox.BackendPSEC, Active: true, FilesystemRestricted: true,
+		ReadDirs: []string{`C:\work`, `C:\private-temp`}, WriteDirs: []string{`C:\work`, `C:\private-temp`},
+		ReadFiles: []string{`C:\input.pdf`},
+	})
+	out := b.String()
+	require.Contains(t, out, "backend = psec\nactive = true\nfilesystem = restricted")
+	require.Contains(t, out, `read_write = C:\work, C:\private-temp`)
+	require.Contains(t, out, `read_only_files = C:\input.pdf`)
+	require.Contains(t, out, "child_network = allowed")
+	require.NotContains(t, out, "unix_sockets")
 }
 
 func TestWriteSandbox_UnrestrictedFilesystem(t *testing.T) {

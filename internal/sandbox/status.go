@@ -8,11 +8,14 @@ import (
 	"sync/atomic"
 
 	llsyscall "github.com/landlock-lsm/go-landlock/landlock/syscall"
+
+	"github.com/NaturalSelect/angela/internal/filepathext"
 )
 
 const (
 	BackendLandlock = "landlock"
 	BackendSeatbelt = "seatbelt"
+	BackendPSEC     = "psec"
 	BackendDocker   = "docker"
 	BackendNone     = "none"
 )
@@ -39,6 +42,8 @@ type Status struct {
 	WriteFiles []string
 	// UnixSockets are the pathname unix sockets that may be connected to.
 	UnixSockets []string
+	// Deny lists files and directory trees excluded even within grants.
+	Deny []string
 	// BlocksChildNetwork reports whether commands the shell tool spawns
 	// lose outbound network access.
 	BlocksChildNetwork bool
@@ -73,7 +78,15 @@ func (c Config) AllowsUnixSocket(path string) bool {
 }
 
 func (rs *ruleSet) allowsUnixSocket(path string) bool {
-	if rs == nil || rs.empty() {
+	if rs == nil {
+		return true
+	}
+	// NOTE: An engine socket can expose any denied path, even when there
+	// is no positive filesystem allowlist.
+	if len(rs.deny) != 0 {
+		return false
+	}
+	if !rs.hasGrants() {
 		return true
 	}
 	path = filepath.Clean(path)
@@ -108,6 +121,35 @@ var landlockABI = sync.OnceValue(func() int {
 	return v
 })
 
+// NOTE: With no grants, only explicit exclusions restrict writes.
+func (c Config) AllowsWriteDirectory(path string) bool {
+	return !c.Denies(path) && (!c.HasGrants() || coveredByDirectory(filterExisting(c.ReadWrite), path))
+}
+
+// NOTE: Preflight cannot trust a project-selected data directory. The
+// confined child must check it against the fixed startup grants.
+func (s Status) AllowsWriteDirectory(path string) bool {
+	if deniesPath(s.Deny, path) {
+		return false
+	}
+	// A deny-only policy has no allowlist to check.
+	if len(s.Deny) > 0 && len(s.ReadDirs)+len(s.WriteDirs)+len(s.ReadFiles)+len(s.WriteFiles)+len(s.UnixSockets) == 0 {
+		return true
+	}
+	return s.coversWriteDirectory(path)
+}
+
+func coveredByDirectory(dirs []string, path string) bool {
+	return slices.ContainsFunc(dirs, func(dir string) bool {
+		return withinDirectory(dir, path)
+	})
+}
+
+func withinDirectory(dir, path string) bool {
+	rel, err := filepath.Rel(filepathext.ExpandSystemAlias(dir), filepathext.ExpandSystemAlias(path))
+	return err == nil && filepath.IsLocal(rel)
+}
+
 // CurrentStatus reports the sandbox New(noDockerSandbox) would return and
 // whether it is active.
 func CurrentStatus(noDockerSandbox bool) Status {
@@ -123,6 +165,8 @@ func CurrentStatus(noDockerSandbox bool) Status {
 		st.LandlockABI = landlockABI()
 	case SeatbeltSandbox:
 		st.Backend = BackendSeatbelt
+	case PSECSandbox:
+		st.Backend = BackendPSEC
 	default:
 		st.Backend = BackendNone
 		return st
@@ -139,6 +183,7 @@ func CurrentStatus(noDockerSandbox bool) Status {
 		st.ReadFiles = withoutPaths(rs.readFiles, safeDevReadFiles)
 		st.WriteFiles = withoutPaths(rs.writeFiles, safeDevWriteFiles)
 		st.UnixSockets = slices.Clone(rs.unixSockets)
+		st.Deny = slices.Clone(rs.deny)
 	}
 	return st
 }

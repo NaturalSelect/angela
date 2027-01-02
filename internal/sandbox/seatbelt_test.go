@@ -3,6 +3,7 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -98,10 +99,54 @@ func TestSeatbeltProfile_WithFileRules(t *testing.T) {
 	require.NotContains(t, profile, `(subpath "/data")`)
 }
 
+func TestSeatbeltProtectsMissingConfigNames(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "angela.json")
+	cfg := Config{ReadOnly: []string{"/"}, ProtectedFiles: []string{path}}
+	profile, err := seatbeltProfile(resolve(cfg).existing())
+	require.NoError(t, err)
+	require.Contains(t, profile, `(deny file-write* file-link (literal "`+filepath.ToSlash(path)+`")`)
+}
+
+func TestSeatbeltProfile_DenyLast(t *testing.T) {
+	t.Parallel()
+
+	work := t.TempDir()
+	key := filepath.Join(work, "key")
+	private := filepath.Join(work, "private")
+	require.NoError(t, os.WriteFile(key, nil, 0o600))
+	require.NoError(t, os.Mkdir(private, 0o700))
+	cfg := Config{Deny: []string{key, private}}
+	profile, err := seatbeltProfile(resolve(cfg))
+	require.NoError(t, err)
+	require.NotContains(t, profile, "(deny file-read* file-write*)\n")
+	require.NotContains(t, profile, "/dev/null")
+	require.Contains(t, profile, "(deny file-write-unlink")
+	require.Contains(t, profile, `(literal "`+filepath.ToSlash(work)+`")`)
+	const denial = `(deny file-read* file-write* file-link file-clone process-exec file-map-executable`
+	require.Contains(t, profile, denial+` (literal `)
+	require.Contains(t, profile, denial+` (subpath `)
+	for _, path := range seatbeltPathForms(key) {
+		require.Contains(t, profile, `(literal "`+path+`")`)
+		require.NotContains(t, profile, `(subpath "`+path+`")`)
+	}
+	for _, path := range seatbeltPathForms(private) {
+		require.Contains(t, profile, `(subpath "`+path+`")`)
+	}
+
+	cfg.ReadWrite = []string{work}
+	cfg.ReadOnly = []string{"/"}
+	profile, err = seatbeltProfile(resolve(cfg))
+	require.NoError(t, err)
+	require.Greater(t, strings.Index(profile, denial), strings.LastIndex(profile, "(allow "))
+}
+
 func TestSeatbeltProfile_RejectsControlCharacters(t *testing.T) {
 	t.Parallel()
 
 	_, err := seatbeltProfile(resolve(Config{ReadWrite: []string{"/tmp/has\nnewline"}}))
+	require.Error(t, err)
+	_, err = seatbeltProfile(resolve(Config{Deny: []string{"/tmp/has\nnewline"}}))
 	require.Error(t, err)
 }
 

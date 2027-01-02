@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/question"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/NaturalSelect/angela/internal/ui/anim"
@@ -316,7 +318,7 @@ func TestUpdate_SessionFilesUpdatesMsg_StartsLSPs(t *testing.T) {
 	m, _ := newMockBusyUI(t)
 	files := []SessionFile{{LatestVersion: history.File{Path: "main.go"}}}
 
-	_, cmd := m.Update(sessionFilesUpdatesMsg{sessionFiles: files})
+	_, cmd := m.Update(sessionFilesUpdatesMsg{sessionID: m.currentSessionID(), sessionFiles: files})
 
 	require.Equal(t, files, m.sessionFiles)
 	require.NotNil(t, cmd)
@@ -333,7 +335,7 @@ func TestUpdate_SendMessageMsg_RoutesToSendMessage(t *testing.T) {
 	m := newBusyUIWithWorkspace(ws)
 	warmCaches(m, false)
 
-	_, cmd := m.Update(sendMessageMsg{Prompt: "hello"})
+	_, cmd := m.Update(sendMessageMsg{prompt: message.QueuedPrompt{Prompt: "hello"}})
 
 	require.NotNil(t, cmd)
 	found := false
@@ -363,7 +365,7 @@ func TestUpdate_UserCommandsLoadedMsg(t *testing.T) {
 		ws := NewMockWorkspace(ctrl)
 		ws.EXPECT().Config().Return(&config.Config{}).AnyTimes()
 		ws.EXPECT().WorkingDir().Return("").AnyTimes()
-		ws.EXPECT().IsInSandbox().Return(false).AnyTimes()
+		ws.EXPECT().CanEnterSandbox().Return(true).AnyTimes()
 		ws.EXPECT().PermissionYoloSkipMerge().Return(true).AnyTimes()
 		ws.EXPECT().DataMaskingPolicy().Return(config.DataMaskingPolicy{})
 		m := newBusyUIWithWorkspace(ws)
@@ -411,7 +413,7 @@ func TestUpdate_MCPPromptsLoadedMsg(t *testing.T) {
 		ws := NewMockWorkspace(ctrl)
 		ws.EXPECT().Config().Return(&config.Config{}).AnyTimes()
 		ws.EXPECT().WorkingDir().Return("").AnyTimes()
-		ws.EXPECT().IsInSandbox().Return(false).AnyTimes()
+		ws.EXPECT().CanEnterSandbox().Return(true).AnyTimes()
 		ws.EXPECT().PermissionYoloSkipMerge().Return(true).AnyTimes()
 		ws.EXPECT().DataMaskingPolicy().Return(config.DataMaskingPolicy{})
 		m := newBusyUIWithWorkspace(ws)
@@ -1641,32 +1643,157 @@ func TestUpdate_DefaultCase_RoutesUnknownMsgToDialog(t *testing.T) {
 	})
 }
 
-// TestUpdate_SandboxEnteredMsg_UpdatesStateAndCaches pins the side
-// effects of confirming the sandbox dialog: the yolo mode it applies
-// must be reflected everywhere the cache is read from (not just
-// PermissionSetMode on the workspace), and in-flight busy probes
-// started before the transition must be invalidated so a late result
-// cannot clobber it.
-func TestUpdate_SandboxEnteredMsg_UpdatesStateAndCaches(t *testing.T) {
+func TestUpdate_SandboxUnavailableChangeIsNotSuccess(t *testing.T) {
 	pinTTLs(t)
+	for _, failure := range []string{"worker disconnected", ""} {
+		m, ws := newMockBusyUI(t)
+		warmCaches(m, false)
+		d := dialog.NewSandbox(m.com)
+		m.dialog.OpenDialog(d)
+		lost := shim.State{Generation: 9, Phase: shim.Unavailable, Switchable: true, Failure: failure}
+		ws.EXPECT().ChangeSandbox(gomock.Any(), uint64(8), sandbox.Policy{}).Return(lost, nil)
+		change := m.changeSandbox(d, dialog.ActionChangeSandbox{ExpectedGeneration: 8})
+		if failure != "" {
+			ws.EXPECT().SandboxState().Return(lost)
+			m.Update(lost)
+			require.NotEmpty(t, m.sandboxChangeBlocker(), "the change reply is still outstanding")
+		} else {
+			failure = shim.ErrUnavailable.Error()
+		}
+		_, cmd := m.Update(workMsg(t, change))
+		info := workMsg(t, cmd).(util.InfoMsg)
+		require.Equal(t, util.InfoTypeError, info.Type)
+		require.Contains(t, info.Msg, failure)
+		require.True(t, m.sandboxUnavailable)
+		require.False(t, m.sandboxActive)
+		require.Same(t, d, m.dialog.Dialog(dialog.SandboxID))
+		require.Empty(t, m.sandboxChangeBlocker(), "the recovery dialog must be usable")
+		require.IsType(t, dialog.ActionClose{}, d.HandleMsg(keyMsg("esc")))
+	}
+}
 
-	m, _ := newMockBusyUI(t)
+func TestUpdate_SandboxLossWinsOverLateSuccess(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newMockBusyUI(t)
 	warmCaches(m, false)
-	gen := m.busyFetchGen
-
-	_, cmd := m.Update(sandboxEnteredMsg{})
-
+	stale := userCommandsLoadedMsg{Commands: []commands.CustomCommand{{ID: "stale"}}}
+	m.Update(stale)
+	m.openCompletions("#", 0)
+	m.completions.SetItems([]completions.FileCompletionValue{{Path: "stale.go"}}, nil)
+	ready := shim.State{Generation: 7, Phase: shim.Ready, Status: sandbox.Status{Active: true}}
+	lost := shim.State{Generation: 7, Phase: shim.Unavailable, Failure: "worker disconnected"}
+	ws.EXPECT().SandboxState().Return(lost)
+	m.Update(lost)
+	m.Update(stale)
+	require.Empty(t, m.customCommands)
+	require.False(t, m.completionsOpen)
+	m.Update(sandboxChangedMsg{state: ready})
+	require.False(t, m.sandboxActive)
+	ready.Generation++
+	m.Update(sandboxChangedMsg{state: ready})
 	require.True(t, m.sandboxActive)
-	require.Equal(t, permission.ModeYolo, m.permissionModeCached())
-	require.Greater(t, m.busyFetchGen, gen, "entering the sandbox must invalidate in-flight busy probes")
+	ws.EXPECT().SandboxState().Return(ready)
+	m.Update(lost)
+	require.True(t, m.sandboxActive)
+}
 
-	found := false
-	for _, msg := range runCmds(m, cmd) {
-		if info, ok := msg.(util.InfoMsg); ok && info.Msg == "Entered sandbox — permissions switched to yolo mode" {
-			found = true
+func TestUpdate_SandboxReplacementRefreshesDiscoveryWhenReady(t *testing.T) {
+	pinTTLs(t)
+	limits := config.Completions{MaxDepth: ptrTo(3), MaxItems: ptrTo(17)}
+	m := newRealUIWithTUI(t, true, config.TUIOptions{Completions: limits}, nil)
+	ws := m.com.Workspace.(*MockWorkspace)
+	warmCaches(m, false)
+	ws.EXPECT().ListCustomCommands(gomock.Any()).Return([]commands.CustomCommand{{ID: "old"}}, nil)
+	ws.EXPECT().ListSkills(gomock.Any()).Return([]skills.CatalogEntry{{Name: "old"}}, nil)
+	ws.EXPECT().ListCompletionFiles(gomock.Any(), 3, 17).Return([]string{"old.go"}, nil)
+	ws.EXPECT().MCPListResources().Return(maps.All(map[string][]*mcp.Resource(nil))).Times(2)
+	oldCommands := m.loadCustomCommands()()
+	m.Update(oldCommands)
+	m.openCompletions("#", 0)
+	oldFiles := m.loadFileCompletions()()
+	m.Update(oldFiles)
+	m.completionsQuery = "go"
+	m.completions.Filter(m.completionsQuery)
+	require.True(t, m.completions.HasItems())
+
+	d := dialog.NewSandbox(m.com)
+	m.dialog.OpenDialog(d)
+	change := m.changeSandbox(d, dialog.ActionChangeSandbox{ExpectedGeneration: 4})
+	_, early := m.Update(pubsub.Event[skills.Event]{})
+	require.Nil(t, early, "skill discovery can precede worker admission")
+	ready := shim.State{Generation: 5, Phase: shim.Ready, Status: sandbox.Status{Active: true}}
+	ws.EXPECT().ChangeSandbox(gomock.Any(), uint64(4), sandbox.Policy{}).Return(ready, nil)
+	_, refresh := m.Update(workMsg(t, change))
+	require.Empty(t, m.customCommands)
+	require.Empty(t, m.skillEntries)
+	require.False(t, m.completions.HasItems())
+	m.Update(oldFiles)
+	require.False(t, m.completions.HasItems())
+
+	fresh := []commands.CustomCommand{{ID: "new"}}
+	ws.EXPECT().ListCustomCommands(gomock.Any()).Return(fresh, nil)
+	ws.EXPECT().ListSkills(gomock.Any()).Return(nil, nil)
+	ws.EXPECT().ListCompletionFiles(gomock.Any(), 3, 17).Return([]string{"new.go", "other.txt"}, nil)
+	for _, msg := range runCmds(m, refresh) {
+		m.Update(msg)
+	}
+	m.Update(oldCommands)
+	require.Equal(t, fresh, m.customCommands)
+	require.Empty(t, m.skillEntries)
+	require.Equal(t, "go", m.completions.Query())
+	options := m.completions.RemotePanel().Options
+	require.Len(t, options, 1)
+	require.Equal(t, "new.go", options[0].Label)
+}
+
+func TestUpdate_SandboxLossDuringSwitch(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newMockBusyUI(t)
+	warmCaches(m, false)
+	d := dialog.NewSandbox(m.com)
+	m.dialog.OpenDialog(d)
+	state := shim.State{Generation: 7, Phase: shim.Ready, Switchable: true}
+	d.SetState(state, sandbox.ContainerGrants{})
+	d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyUp})
+	d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
+	buf := uv.NewScreenBuffer(100, 30)
+	m.dialog.Draw(&buf, buf.Bounds())
+	d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
+	require.IsType(t, dialog.ActionChangeSandbox{}, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
+	require.Nil(t, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEscape}))
+
+	state.Generation++
+	lost := shim.State{Generation: state.Generation, Phase: shim.Unavailable, Switchable: true, Failure: "worker disconnected"}
+	ws.EXPECT().SandboxState().Return(lost)
+	m.Update(lost)
+	m.Update(sandboxChangedMsg{target: d, state: state})
+	require.Same(t, d, m.dialog.Dialog(dialog.SandboxID))
+	buf = uv.NewScreenBuffer(100, 30)
+	m.dialog.Draw(&buf, buf.Bounds())
+	require.Contains(t, ansi.Strip(buf.Render()), lost.Failure)
+	require.IsType(t, dialog.ActionClose{}, d.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEscape}))
+}
+
+func TestUpdate_SandboxChangePreservesPermissionMode(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newMockBusyUI(t)
+	ws.EXPECT().ListCustomCommands(gomock.Any()).Return(nil, nil).AnyTimes()
+	ws.EXPECT().ListSkills(gomock.Any()).Return(nil, nil).AnyTimes()
+	warmCaches(m, false)
+	for _, mode := range []permission.PermissionMode{permission.ModeManual, permission.ModeAutoAcceptEdits, permission.ModeYolo} {
+		m.permissionModeCache.set(mode)
+		cache, gen := m.permissionModeCache, m.busyFetchGen
+		for _, enabled := range []bool{true, false} {
+			state := shim.State{Phase: shim.Ready, Status: sandbox.Status{Active: enabled}, Policy: sandbox.Policy{Enabled: enabled}}
+			_, cmd := m.Update(sandboxChangedMsg{state: state})
+			require.Equal(t, enabled, m.sandboxActive)
+			require.Equal(t, cache, m.permissionModeCache)
+			require.Equal(t, gen, m.busyFetchGen)
+			infos := infoMsgsIn(runCmds(m, cmd))
+			require.Len(t, infos, 1)
+			require.NotContains(t, infos[0].Msg, "yolo")
 		}
 	}
-	require.True(t, found, "expected an info message announcing the sandbox entry")
 }
 
 // TestUpdate_MCPStateChangedMsg_RefreshesOpenDialog pins the branch
@@ -1701,38 +1828,123 @@ func TestUpdate_MCPStateChangedMsg_RefreshesOpenDialog(t *testing.T) {
 	require.NotContains(t, rendered, "alpha", "the stale server must be gone once SetStates rebuilds the list")
 }
 
-// TestEnterSandbox_Success pins that a successful EnterSandbox call
-// both switches permissions to yolo on the workspace and reports
-// sandboxEnteredMsg, the message Update relies on to keep its own
-// caches in sync (see TestUpdate_SandboxEnteredMsg_UpdatesStateAndCaches).
-func TestEnterSandbox_Success(t *testing.T) {
-	t.Parallel()
+func TestChangeSandbox_RechecksPendingInputsAtConfirmation(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newKeyRoutingUI(t)
+	warmCaches(m, false)
+	state := shim.State{Generation: 7, Phase: shim.Ready, Switchable: true}
+	ws.EXPECT().SandboxState().Return(state)
+	ws.EXPECT().SandboxContainerGrants().Return(sandbox.ContainerGrants{})
+	m.Update(m.openSandboxDialog()())
+	m.handleDialogMsg(keyMsg("up"))
+	m.handleDialogMsg(keyMsg("enter"))
+	buf := uv.NewScreenBuffer(100, 30)
+	m.dialog.Draw(&buf, buf.Bounds())
+	m.handleDialogMsg(tea.KeyPressMsg{Code: tea.KeyLeft})
 
-	m, ws := newMockBusyUI(t)
-	cfg := sandbox.Config{ReadWrite: []string{"/work"}}
-	ws.EXPECT().EnterSandbox(gomock.Any(), cfg).Return(nil)
-	ws.EXPECT().PermissionSetMode(permission.ModeYolo)
+	// NOTE: A prompt arrives after review, before either command can run.
+	ws.EXPECT().AgentReadyErr().Return(nil)
+	run := m.sendMessage("pending")
+	warmCaches(m, false)
+	warn := m.handleDialogMsg(keyMsg("enter"))
+	require.Contains(t, infoText(t, workMsg(t, warn)), "pending prompts")
+	require.Nil(t, m.sandboxChange)
+	require.Nil(t, m.status.msgAnim)
+	require.True(t, m.dialog.ContainsDialog(dialog.SandboxID))
 
-	msg := m.enterSandbox(cfg)
-
-	require.Equal(t, sandboxEnteredMsg{}, msg)
+	// NOTE: An unrelated summary error must not free this submission's slot.
+	m.Update(promptFailedMsg{sessionID: "s1", err: errors.New("summary failed")})
+	require.NotEmpty(t, m.sandboxChangeBlocker())
+	ws.EXPECT().AgentRun(gomock.Any(), "s1", message.QueuedPrompt{Prompt: "pending"}).Return(nil)
+	m.Update(workMsg(t, run))
+	require.Empty(t, m.sandboxChangeBlocker())
+	require.Nil(t, m.handleDialogMsg(keyMsg("enter")), "the old confirmation cannot be reused")
+	m.handleDialogMsg(keyMsg("esc"))
+	require.False(t, m.dialog.HasDialogs(), "the dialog must not be stuck switching")
 }
 
-// TestEnterSandbox_Error pins that a failed EnterSandbox call reports
-// the error instead of silently switching to yolo mode — a sandbox
-// that never actually engaged must not also drop every approval
-// prompt.
-func TestEnterSandbox_Error(t *testing.T) {
-	t.Parallel()
+func TestChangeSandbox_PreservesInputDuringSwitch(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newKeyRoutingUI(t)
+	warmCaches(m, false)
+	d := dialog.NewSandbox(m.com)
+	m.dialog.OpenDialog(d)
+	state := shim.State{Generation: 7, Phase: shim.Ready, Switchable: true}
+	ws.EXPECT().ChangeSandbox(gomock.Any(), uint64(7), sandbox.Policy{}).Return(state, errors.New("busy"))
+	change := m.changeSandbox(d, dialog.ActionChangeSandbox{ExpectedGeneration: 7})
+	// NOTE: Losing the overlay or status notice cannot reopen admission.
+	m.dialog.CloseDialog(dialog.SandboxID)
+	m.status.ClearInfoMsg()
+	m.Update(sandboxChangedMsg{target: dialog.NewSandbox(m.com), state: state})
+	att := message.Attachment{FileName: "note.txt", Content: []byte("draft")}
+	m.attachments.Update(att)
+	for _, shell := range []bool{false, true} {
+		draft := editorText{text: "  keep this  ", shell: shell}
+		m.setEditorText(draft)
+		warn := m.handleKeyPressMsg(keyMsg("enter"))
+		require.Equal(t, sandboxInputWarning, infoText(t, workMsg(t, warn)))
+		require.Equal(t, draft, m.currentEditorText())
+		require.Equal(t, []message.Attachment{att}, m.attachments.List())
+	}
+	_, safe := m.remotePanel()
+	require.False(t, safe, "a paired editor must remain paused during the switch")
+	m.sendMessage("delayed")
+	require.Equal(t, editorText{text: "delayed\n\n!  keep this  "}, m.currentEditorText())
+	require.Empty(t, m.pendingSessionInputs)
+	require.Empty(t, m.pendingDispatches)
+	require.Empty(t, m.bangQueues)
+	m.Update(workMsg(t, change))
+	require.Empty(t, m.sandboxChangeBlocker())
+}
 
+func TestChangeSandbox_WaitsForGeneratedPrompts(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newKeyRoutingUI(t)
+	warmCaches(m, false)
+	for _, err := range []error{errors.New("prompt unavailable"), nil} {
+		load := m.preparePrompt(func() (string, error) { return "", err })
+		require.NotEmpty(t, m.sandboxChangeBlocker())
+		m.Update(load())
+		require.Empty(t, m.sandboxChangeBlocker())
+	}
+	load := m.preparePrompt(func() (string, error) { return "generated", nil })
+	ws.EXPECT().AgentReadyErr().Return(nil)
+	_, run := m.Update(load())
+	require.NotEmpty(t, m.sandboxChangeBlocker())
+	ws.EXPECT().AgentRun(gomock.Any(), "s1", message.QueuedPrompt{Prompt: "generated", Generated: true}).Return(nil)
+	m.Update(workMsg(t, run))
+	require.Empty(t, m.sandboxChangeBlocker())
+}
+
+func TestChangeSandbox_BlockedThenUnavailable(t *testing.T) {
+	pinTTLs(t)
 	m, ws := newMockBusyUI(t)
-	cfg := sandbox.Config{ReadWrite: []string{"/work"}}
-	wantErr := errors.New("enter sandbox boom")
-	ws.EXPECT().EnterSandbox(gomock.Any(), cfg).Return(wantErr)
-
-	msg := m.enterSandbox(cfg)
-
-	require.Contains(t, infoText(t, msg), wantErr.Error())
+	warmCaches(m, false)
+	d := dialog.NewSandbox(m.com)
+	m.dialog.OpenDialog(d)
+	state := shim.State{
+		Generation: 7, Phase: shim.Ready, Switchable: true,
+		Policy: sandbox.Policy{Enabled: true}, Status: sandbox.Status{Active: true},
+	}
+	d.SetState(state, sandbox.ContainerGrants{})
+	change := dialog.ActionChangeSandbox{ExpectedGeneration: 7}
+	for _, reason := range []string{"running jobs", "worker unavailable"} {
+		if reason == "worker unavailable" {
+			state.Generation++
+			state.Phase, state.Failure = shim.Unavailable, reason
+			state.Status = sandbox.Status{}
+		}
+		ws.EXPECT().ChangeSandbox(gomock.Any(), uint64(7), sandbox.Policy{}).Return(state, errors.New(reason))
+		_, cmd := m.Update(workMsg(t, m.changeSandbox(d, change)))
+		require.Contains(t, infoText(t, workMsg(t, cmd)), reason)
+		require.Equal(t, state.Status.Active, m.sandboxActive)
+		require.Equal(t, permission.ModeManual, m.permissionModeCached())
+		buf := uv.NewScreenBuffer(100, 30)
+		m.dialog.Draw(&buf, buf.Bounds())
+		form := ansi.Strip(buf.Render())
+		require.Contains(t, form, reason)
+		require.Contains(t, form, "Leave sandbox")
+	}
 }
 
 // TestLoadCustomCommands_ReturnsSkillDerivedCommands pins that the
@@ -1746,6 +1958,8 @@ func TestLoadCustomCommands_ReturnsSkillDerivedCommands(t *testing.T) {
 	ws := NewMockWorkspace(ctrl)
 	ws.EXPECT().Config().Return(&config.Config{Options: &config.Options{}}).AnyTimes()
 	ws.EXPECT().WorkingDir().Return("").AnyTimes()
+	custom := commands.CustomCommand{ID: "project:review", Content: "Review this"}
+	ws.EXPECT().ListCustomCommands(gomock.Any()).Return([]commands.CustomCommand{custom}, nil)
 	entries := []skills.CatalogEntry{{Name: "jq", UserInvocable: true, Label: "user:jq"}}
 	ws.EXPECT().ListSkills(gomock.Any()).Return(entries, nil)
 	m := newBusyUIWithWorkspace(ws)
@@ -1756,11 +1970,23 @@ func TestLoadCustomCommands_ReturnsSkillDerivedCommands(t *testing.T) {
 	require.True(t, ok, "loadCustomCommands must report userCommandsLoadedMsg")
 	require.Equal(t, entries, loaded.Skills)
 
-	found := false
-	for _, c := range loaded.Commands {
-		if c.ID == "user:jq" {
-			found = true
-		}
-	}
-	require.True(t, found, "skill-derived commands must be appended to the loaded set")
+	require.Len(t, loaded.Commands, 2)
+	require.Equal(t, custom, loaded.Commands[0])
+	require.Equal(t, "user:jq", loaded.Commands[1].ID)
+}
+
+func TestUpdate_CommandReloadFailureKeepsSkillsOnly(t *testing.T) {
+	pinTTLs(t)
+	m, ws := newMockBusyUI(t)
+	warmCaches(m, false)
+	m.customCommands = []commands.CustomCommand{{ID: "stale"}}
+	ws.EXPECT().ListCustomCommands(gomock.Any()).Return([]commands.CustomCommand{{ID: "partial"}}, shim.ErrUnavailable)
+	entries := []skills.CatalogEntry{{Name: "jq", UserInvocable: true, Label: "user:jq"}}
+	ws.EXPECT().ListSkills(gomock.Any()).Return(entries, nil)
+
+	_, reload := m.Update(pubsub.Event[skills.Event]{})
+	m.Update(workMsg(t, reload))
+	require.Equal(t, entries, m.skillEntries)
+	require.Len(t, m.customCommands, 1)
+	require.Equal(t, "user:jq", m.customCommands[0].ID)
 }

@@ -75,7 +75,19 @@ func (c inlineCredential) strip(data []byte) ([]byte, error) {
 	return sjson.DeleteBytes(data, c.path+"."+c.field)
 }
 
+func rejectLegacySandboxDeny(data []byte) error {
+	for name := range jsonObjectFields(gjson.ParseBytes(data)) {
+		if strings.EqualFold(name, "sandbox_deny") {
+			return fmt.Errorf("sandbox_deny was removed; move each path to a permissions.rules entry with action \"deny\", mode \"path\" and the path as its pattern")
+		}
+	}
+	return nil
+}
+
 func (l *configLayers) prepareLayer(path string, data []byte) ([]byte, error) {
+	if err := rejectLegacySandboxDeny(data); err != nil {
+		return nil, fmt.Errorf("config file %s: %w", path, err)
+	}
 	data, err := normalizeDataFields(data)
 	if err != nil {
 		return nil, fmt.Errorf("config file %s: %w", path, err)

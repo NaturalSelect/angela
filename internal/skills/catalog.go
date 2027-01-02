@@ -74,7 +74,25 @@ func FindEffective(active []*Skill, skillID string) (*Skill, error) {
 // ReadContent reads the contents of a visible skill by ID and returns
 // the raw bytes along with metadata about the skill.
 func ReadContent(active []*Skill, skillPaths []string, workingDir string, skillID string) ([]byte, SkillReadResult, error) {
+	return ReadContentWith(active, skillPaths, workingDir, skillID, SkillFile.Read)
+}
+
+// SkillFile identifies the content to read without copying the instructions
+// or the rest of the catalog to the execution worker.
+type SkillFile struct {
+	Path    string `json:"path"`
+	Builtin bool   `json:"builtin"`
+}
+
+// ReadContentWith resolves the ID against the active catalog before handing
+// the file to the workspace's reader.
+func ReadContentWith(active []*Skill, skillPaths []string, workingDir, skillID string, read func(SkillFile) ([]byte, error)) ([]byte, SkillReadResult, error) {
 	skill, err := FindEffective(active, skillID)
+	if err != nil {
+		return nil, SkillReadResult{}, err
+	}
+
+	content, err := read(SkillFile{Path: skill.SkillFilePath, Builtin: skill.Builtin})
 	if err != nil {
 		return nil, SkillReadResult{}, err
 	}
@@ -87,20 +105,25 @@ func ReadContent(active []*Skill, skillPaths []string, workingDir string, skillI
 		Builtin:     skill.Builtin,
 	}
 
-	if skill.Builtin {
-		embeddedPath := "builtin/" + strings.TrimPrefix(skill.SkillFilePath, BuiltinPrefix)
+	return content, result, nil
+}
+
+// Read loads the original file, including its front matter.
+func (f SkillFile) Read() ([]byte, error) {
+	if f.Builtin {
+		embeddedPath := "builtin/" + strings.TrimPrefix(f.Path, BuiltinPrefix)
 		content, err := BuiltinFS().ReadFile(embeddedPath)
 		if err != nil {
-			return nil, SkillReadResult{}, fmt.Errorf("read builtin skill %q: %w", skillID, err)
+			return nil, fmt.Errorf("read builtin skill %q: %w", f.Path, err)
 		}
-		return content, result, nil
+		return content, nil
 	}
 
-	content, err := os.ReadFile(skill.SkillFilePath)
+	content, err := os.ReadFile(f.Path)
 	if err != nil {
-		return nil, SkillReadResult{}, fmt.Errorf("read skill %q: %w", skillID, err)
+		return nil, fmt.Errorf("read skill %q: %w", f.Path, err)
 	}
-	return content, result, nil
+	return content, nil
 }
 
 func skillLabel(skillPaths []string, workingDir string, skill *Skill) (string, SourceType) {

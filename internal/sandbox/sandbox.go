@@ -7,8 +7,11 @@ package sandbox
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync/atomic"
+
+	"github.com/NaturalSelect/angela/internal/home"
 )
 
 // ErrNotSupported indicates the running platform has no supported
@@ -21,8 +24,7 @@ type Config struct {
 	// write to.
 	ReadWrite []string
 	// ReadOnly lists directories the process may only read from.
-	// Paths outside both ReadWrite and ReadOnly become inaccessible
-	// once EnterSandbox succeeds.
+	// NOTE: Existing Windows AppContainer permissions can also allow reads.
 	ReadOnly []string
 	// ReadWriteFiles lists individual files the process may read
 	// from and write to, without granting access to any other file
@@ -40,35 +42,52 @@ type Config struct {
 	// connecting to a pathname socket is denied unless it is listed
 	// here; the other path fields never grant it.
 	UnixSockets []string
+	// Deny excludes individual files and directory trees even within a
+	// broader grant. PreparePolicy validates and canonicalizes these paths.
+	Deny []string
+	// NOTE: These host-owned files must not be writable through any grant.
+	ProtectedFiles []string
 	// AllowNetwork leaves outbound network access unrestricted for
 	// commands the shell tool spawns when true. When false, those
 	// commands have their outbound network syscalls blocked (see
 	// ShouldRestrictChildNetwork). It never affects the sandboxed
 	// process's own network access, which Angela needs for its own
-	// provider calls. Not supported on macOS: SeatbeltSandbox fails
-	// EnterSandbox instead of restricting anything, since an
-	// already-sandboxed process cannot apply a second, tighter
-	// profile to just its own children the way Landlock's
-	// restrictChildNetwork side channel does.
+	// provider calls. Both macOS and Windows reject false because
+	// their profiles cannot restrict only the shell's children.
 	AllowNetwork bool
 }
 
-// DefaultConfig returns the "workspace" profile: workingDir and
-// dataDir (Angela's own state directory, skipped when empty) stay
-// writable along with globalConfigDir and the system temp directory,
-// the rest of the disk stays read-only, and outbound network is
-// allowed.
+// NOTE: An automatic temp grant must not make global config writable.
 func DefaultConfig(workingDir, dataDir, globalConfigDir string) Config {
-	paths := []string{workingDir}
-	if dataDir != "" {
-		paths = append(paths, dataDir)
+	paths := []string{workingDir, dataDir}
+	if temp := os.TempDir(); !withinDirectory(temp, globalConfigDir) {
+		paths = append(paths, temp)
 	}
-	paths = append(paths, globalConfigDir, os.TempDir())
 	return Config{
 		ReadWrite:    DedupePaths(paths),
 		ReadOnly:     []string{"/"},
+		Deny:         DefaultDenyPaths(),
 		AllowNetwork: true,
 	}
+}
+
+func DefaultDenyPaths() []string {
+	paths := []string{"~/.ssh", "~/.gnupg"}
+	if runtime.GOOS == "windows" {
+		paths = append(paths, "~/AppData/Roaming/gnupg")
+	}
+	if !filepath.IsAbs(home.Dir()) {
+		return paths
+	}
+	var deny []string
+	for _, path := range paths {
+		// NOTE: Keep dangling links and inaccessible targets for validation.
+		path = filepath.FromSlash(home.Long(path))
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			deny = append(deny, path)
+		}
+	}
+	return deny
 }
 
 // DedupePaths drops empty and repeated entries while preserving order,
@@ -93,14 +112,16 @@ func DedupePaths(paths []string) []string {
 type Sandbox interface {
 	// IsInSandbox reports whether the current process is already
 	// confined by an external sandbox (e.g. a Docker/OCI container)
-	// or by an earlier call to EnterSandbox.
+	// or by an earlier call to EnterSandbox or verified PSEC startup.
 	IsInSandbox() bool
 
-	// EnterSandbox restricts the process according to cfg, in place:
-	// unlike a re-exec-based sandbox, it returns normally on success
-	// and can be called at any point in the process's life, not just
-	// at startup. Filesystem restrictions cover every goroutine in
-	// this process and are inherited by every child process spawned
+	// NOTE: Only backends that can confine the running process without a
+	// relaunch can be entered after startup.
+	IsSupportMidProcess() bool
+
+	// NOTE: EnterSandbox applies cfg at startup or, if IsSupportMidProcess
+	// returns true, during a session. Filesystem restrictions cover every
+	// goroutine and are inherited by every child process spawned
 	// afterwards. Network restriction is narrower and never applies
 	// to this process itself, which may still need outbound access
 	// (e.g. for its own provider calls): it only marks commands the
@@ -111,8 +132,8 @@ type Sandbox interface {
 	// without a supported enforcement mechanism, it fails with
 	// ErrNotSupported instead of restricting anything. If Landlock is
 	// merely unavailable on the running (Linux) kernel, it degrades to
-	// a safe no-op instead of failing. On macOS, cfg.AllowNetwork
-	// false also fails with ErrNotSupported; see Config.AllowNetwork.
+	// a no-op instead of failing. PSEC requires a launch-time policy
+	// and rejects in-place entry. See Config.AllowNetwork for limits.
 	EnterSandbox(cfg Config) error
 }
 
@@ -123,7 +144,7 @@ type Sandbox interface {
 // and SeatbeltSandbox on macOS. noDockerSandbox disables the
 // Docker/OCI shortcut so a container is treated like any other Linux
 // host, still getting Landlock enforcement on top of it; it has no
-// effect outside Linux.
+// effect outside Linux. Windows x64 uses PSEC at startup only.
 func New(noDockerSandbox bool) Sandbox {
 	switch runtime.GOOS {
 	case "linux":
@@ -133,9 +154,28 @@ func New(noDockerSandbox bool) Sandbox {
 		return LandlockSandbox{}
 	case "darwin":
 		return SeatbeltSandbox{}
+	case "windows":
+		if runtime.GOARCH == "amd64" {
+			return PSECSandbox{}
+		}
+		return NoneSandbox{}
 	default:
 		return NoneSandbox{}
 	}
+}
+
+// NOTE: Only the verified startup handoff can mark a PSEC child as entered.
+type PSECSandbox struct{}
+
+func (PSECSandbox) IsInSandbox() bool { return entered.Load() }
+
+func (PSECSandbox) IsSupportMidProcess() bool { return false }
+
+func (s PSECSandbox) EnterSandbox(Config) error {
+	if s.IsInSandbox() {
+		return nil
+	}
+	return ErrNotSupported
 }
 
 // NoneSandbox represents a platform with no supported sandboxing
@@ -145,6 +185,8 @@ type NoneSandbox struct{}
 // IsInSandbox always reports false: this platform has no mechanism
 // to confine the process.
 func (NoneSandbox) IsInSandbox() bool { return false }
+
+func (NoneSandbox) IsSupportMidProcess() bool { return false }
 
 // EnterSandbox always fails with ErrNotSupported: this platform has
 // no mechanism to confine the process.

@@ -32,6 +32,33 @@ func requireStalePlan(t *testing.T, ctx context.Context, plan Plan, path, change
 	require.Equal(t, changed, string(content))
 }
 
+func TestFileChangeLimitsRejectBeforeCreatingFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nested", "file")
+	plan, ctx := editPlan(t, dir, nil, nil, EditParams{FilePath: path, NewString: "<>&"})
+	require.NotNil(t, plan.Apply)
+	for _, checkErr := range []error{errors.New("history too large"), nil} {
+		limited := WithFileChangeLimits(ctx, FileChangeLimits{
+			Check: func(change FileChange, index int) error {
+				require.Zero(t, index)
+				require.Equal(t, FileChange{Path: path, NewContent: "<>&", Created: true}, change)
+				return checkErr
+			},
+			MetadataBytes: 8,
+		})
+		resp := plan.Apply(limited).Response()
+		require.True(t, resp.IsError)
+		if checkErr != nil {
+			require.Contains(t, resp.Content, checkErr.Error())
+		} else {
+			require.Contains(t, resp.Content, "metadata")
+		}
+		require.Empty(t, resp.Metadata)
+		require.NoDirExists(t, filepath.Dir(path))
+	}
+}
+
 func TestFileCommitterStartsHistoryWithoutDuplicate(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "file")
@@ -222,6 +249,16 @@ func TestDecodeFileChanges(t *testing.T) {
 		{"write", toolnames.Write, input, meta, []FileChange{{"dir/file", "old", "from input", true}}},
 		{"replace symbol", toolnames.LSPReplaceSymbol, "", `{"file_path":"src","old_content":"a","new_content":"b"}`, []FileChange{{"src", "a", "b", false}}},
 		{"rename", toolnames.LSPRename, "", `{"files":[{"path":"a","old_content":"x","new_content":"y"},{},{"path":"b","old_content":"u","new_content":"v"}]}`, []FileChange{{"a", "x", "y", false}, {"b", "u", "v", false}}},
+		{"hook denial", toolnames.Write, input, `{"hook":{"decision":"deny"}}`, nil},
+		{"hook failure", toolnames.Edit, input, `{"hook":{"hook_count":1}}`, nil},
+		{"all edits failed", toolnames.MultiEdit, input, `{"edits_applied":0,"edits_failed":[{}]}`, nil},
+		{"empty object", toolnames.Write, input, `{}`, nil},
+		{"null", toolnames.MultiEdit, input, `null`, nil},
+		{"unknown rewritten target", toolnames.Write, input, `{"created":true,"hook":{"input_rewrite":true}}`, nil},
+		{"rewritten edit", toolnames.Edit, input, `{"file_path":"other","old_content":"a","new_content":"b"}`, []FileChange{{"other", "a", "b", false}}},
+		{"rewritten batch", toolnames.MultiEdit, input, `{"file_path":"other","created":true}`, []FileChange{{"other", "", "", true}}},
+		{"committed write", toolnames.Write, input, `{"file_path":"other","new_content":"actual","created":true}`, []FileChange{{"other", "", "actual", true}}},
+		{"rewritten empty write", toolnames.Write, input, `{"file_path":"other","new_content":"","hook":{"input_rewrite":true}}`, []FileChange{{"other", "", "", false}}},
 		{"invalid metadata", toolnames.Edit, input, "{", nil},
 		{"missing metadata", toolnames.Write, input, "", nil},
 		{"missing input", toolnames.Write, "", meta, nil},

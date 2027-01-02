@@ -1,6 +1,5 @@
 // Package branchdiff gathers what a description of one branch against another
-// is written from. It runs git through a caller-supplied function, so the CLI
-// can use a plain subprocess and the TUI can use the workspace's shell.
+// is written from.
 package branchdiff
 
 import (

@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/NaturalSelect/angela/internal/branchdiff"
 	"github.com/NaturalSelect/angela/internal/commands"
@@ -28,6 +26,7 @@ const describeViewerFile = "describe.md"
 type describeReadyMsg struct {
 	base, head  string
 	description string
+	notice      *remoteOperation
 	openErr     error
 }
 
@@ -56,16 +55,16 @@ func (m *UI) handleDescribe(msg dialog.ActionDescribe) tea.Cmd {
 	return tea.Batch(m.showPending(describingInfo), m.describeBranchCmd(msg.SessionID, msg.Base, head))
 }
 
-// describeBranchCmd gathers the changes of head against base, has the model
-// describe them, and delivers the text: to the editor when the TUI runs in
-// VS Code's terminal, else, or when the editor fails, back to Update as a
-// describeReadyMsg.
-//
-// NOTE: The git commands are fixed here and run with an empty session ID, so
-// none of them is persisted into the chat history. Only the description text
-// comes from the model.
 func (m *UI) describeBranchCmd(sessionID, base, head string) tea.Cmd {
-	inVSCode := m.inVSCode()
+	// NOTE: A browser request needs the result in the shared viewer, not
+	// a file opened in the host's editor.
+	remoteRequest := m.control.applying != nil
+	var notice *remoteOperation
+	if remoteRequest {
+		notice = m.startRemoteNotice(describingInfo.Msg)
+		m.control.description = notice
+	}
+	inVSCode := !remoteRequest && m.inVSCode()
 	open := m.openInVSCode
 	if open == nil {
 		open = (&vscodemcp.Client{}).Open
@@ -79,22 +78,24 @@ func (m *UI) describeBranchCmd(sessionID, base, head string) tea.Cmd {
 	return func() tea.Msg {
 		ctx := context.Background()
 
-		changes, err := branchdiff.Changes(ctx, m.workspaceGit, base, head)
+		const failed = "Could not describe branch changes. Check the host."
+		changes, err := m.com.Workspace.BranchChanges(ctx, base, head)
 		switch {
 		case errors.Is(err, branchdiff.ErrNotRepository):
-			return util.ReportWarn("The workspace is not inside a git repository")()
+			const text = "The workspace is not inside a git repository"
+			return notice.result(util.NewWarnMsg(text), "warning", text)
 		case errors.Is(err, branchdiff.ErrNoChanges):
-			return util.ReportWarn(err.Error())()
+			return notice.result(util.NewWarnMsg(err.Error()), "warning", "No changes between the selected revisions")
 		case err != nil:
-			return util.ReportError(err)()
+			return notice.failed(err, failed)
 		}
 
 		description, err := m.com.Workspace.AgentGenerateChangeDescription(ctx, sessionID, base, head, changes)
 		if err != nil {
-			return util.ReportError(fmt.Errorf("failed to generate change description: %w", err))()
+			return notice.failed(fmt.Errorf("failed to generate change description: %w", err), failed)
 		}
 
-		ready := describeReadyMsg{base: base, head: head, description: description}
+		ready := describeReadyMsg{base: base, head: head, description: description, notice: notice}
 		if !inVSCode {
 			return ready
 		}
@@ -130,37 +131,22 @@ func openDescriptionInVSCode(ctx context.Context, dir, description string, open 
 
 // openDescriptionViewer shows a generated description in a Viewer dialog.
 func (m *UI) openDescriptionViewer(msg describeReadyMsg) {
+	if msg.notice != nil {
+		// NOTE: A newer notice need not supersede the description.
+		if msg.notice != m.control.description || msg.notice.sessionID != m.currentSessionID() ||
+			!m.com.Remote.Connected(msg.notice.generation) {
+			return
+		}
+		m.control.description = nil
+		m.finishRemoteNotice(msg.notice, "", "")
+	}
 	// NOTE: Closing first keeps a second run from stacking a second viewer.
 	m.dialog.CloseDialog(dialog.ViewerID)
 	m.dialog.OpenDialog(dialog.NewViewer(m.com, dialog.ViewerSpec{
-		Title:     "Describe",
-		TitleInfo: msg.base + "..." + msg.head,
-		Content:   msg.description,
-		Markdown:  true,
+		Title:         "Describe",
+		TitleInfo:     msg.base + "..." + msg.head,
+		Content:       msg.description,
+		Markdown:      true,
+		ShareRemotely: msg.notice != nil,
 	}))
-}
-
-// workspaceGit runs git in the workspace's directory through its shell and
-// returns the trimmed output. Every argument is quoted as one inert shell
-// word, so a branch name typed by the user cannot add commands or options.
-func (m *UI) workspaceGit(ctx context.Context, args ...string) (string, error) {
-	words := make([]string, 0, len(args)+1)
-	words = append(words, "git")
-	for _, arg := range args {
-		quoted, err := syntax.Quote(arg, syntax.LangBash)
-		if err != nil {
-			return "", fmt.Errorf("cannot quote %q for shell: %w", arg, err)
-		}
-		words = append(words, quoted)
-	}
-
-	resp, err := m.com.Workspace.AgentRunShellCommand(ctx, "", strings.Join(words, " "), 0, nil, false)
-	if err != nil {
-		return "", err
-	}
-	output := strings.TrimSpace(resp.Output)
-	if resp.ExitCode != 0 {
-		return "", fmt.Errorf("git %s failed: %s", args[0], output)
-	}
-	return output, nil
 }

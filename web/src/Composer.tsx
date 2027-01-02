@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   ArrowDown,
   ArrowLeft,
@@ -8,13 +8,24 @@ import {
   CornerDownLeft,
   ImagePlus,
   Keyboard,
+  LoaderCircle,
   Plus,
   SquareTerminal,
   Terminal,
 } from 'lucide-react'
+import { cursorOffset, draftText } from './draft'
 import { committedText, editingDraft, keyboardInput } from './keyboard'
 import { Menu } from './Menu'
-import { sessionTitles, type Press, type Send, type View } from './protocol'
+import {
+  isSettingsPicker,
+  modelDetails,
+  modelPicker,
+  sessionTitles,
+  type Press,
+  type Send,
+  type Turn,
+  type View,
+} from './protocol'
 
 const maxPaste = 5 * 1024 * 1024
 const sentinel = '\u200b'
@@ -33,37 +44,60 @@ function readPNG(reader: FileReader, file: File) {
   })
 }
 
-function activeText({ screen, editor, panel }: View) {
+function activeText({ screen, editor, panel, draftPreview }: View) {
   if (screen.focus === 'chat')
     return { text: '', cursor: 0, hint: 'Browsing chat · Tab to return to the editor' }
   if (panel.id && panel.id !== 'completions') {
     if (panel.id === 'session' && panel.title === sessionTitles.delete)
       return { text: '', cursor: 0, choice: true, hint: 'Confirm deletion or press Esc to cancel' }
-    if (panel.id === 'commands')
-      return { text: panel.input ?? '', cursor: panel.cursor, hint: 'Filter commands' }
+    const text = panel.input ?? ''
+    const cursor = cursorOffset(text, 0, panel.cursor)
+    if (panel.id === 'commands') return { text, cursor, hint: 'Filter commands' }
     const field = panel.fields?.find((f) => f.focused)
+    if (panel.id === 'arguments') return { text, cursor, hint: field?.label || 'Enter text' }
     const choice =
       !field &&
       !panel.input &&
       (['sandbox', 'permissions', 'question'].includes(panel.id) || panel.options?.[0]?.id === 'yes')
     return {
-      text: panel.input ?? '',
-      cursor: panel.cursor,
+      text,
+      cursor,
       choice,
       hint:
         field?.label ??
         (choice ? 'Choose an option, then press Enter' : 'Type to filter or use the arrow keys'),
     }
   }
-  const lines = editor.draft.split('\n')
-  const cursor = lines.slice(0, editor.line).reduce((n, line) => n + [...line].length + 1, editor.column)
   const hint =
     panel.id === 'completions'
       ? 'Type to filter or press Esc to dismiss'
       : editor.shell_mode
-        ? 'Enter a shell command'
+        ? 'Run a command on the host'
         : 'Message Angela or type /'
-  return { text: editor.draft, cursor, hint }
+  return { ...(draftPreview ?? draftText(editor)), hint }
+}
+
+const escapeLabels = {
+  stop: 'Stop',
+  confirm: 'Press again to cancel',
+  restore: 'Restore queued prompts to editor',
+}
+
+function TurnStatus({ turn, press }: { turn: Turn; press: Press }) {
+  const metrics = [
+    turn.usage,
+    turn.cost,
+    turn.elapsed,
+    turn.queued !== undefined && `${turn.queued} queued`,
+    turn.todos_total !== undefined && `${turn.todos_done ?? 0}/${turn.todos_total} todos`,
+  ].filter(Boolean)
+  if (!metrics.length && !turn.escape) return null
+  return (
+    <div className="turn-status" role="group" aria-label="Turn status">
+      {metrics.length > 0 && <small>{metrics.join(' · ')}</small>}
+      {turn.escape && <button onClick={() => press('esc')}>{escapeLabels[turn.escape]}</button>}
+    </div>
+  )
 }
 
 export function Composer({
@@ -81,7 +115,7 @@ export function Composer({
   browseTerminal: () => void
   preview?: { agent: string; model: string }
 }) {
-  const { panel, screen } = view
+  const { panel, screen, notice, turn } = view
   const field = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const caret = useRef<HTMLSpanElement>(null)
@@ -94,8 +128,10 @@ export function Composer({
   const [composition, setComposition] = useState('')
   const [keys, setKeys] = useState(false)
   const [error, setError] = useState('')
-  const { text, cursor, hint, choice } = activeText(view)
-  const chars = [...text]
+  const { text, cursor, hint, choice } = useMemo(
+    () => activeText(view),
+    [screen.focus, panel, view.editor, view.draftPreview],
+  )
   const editor = screen.focus === 'editor'
   const browsing = screen.focus === 'chat'
   const completing = panel.id === 'completions' && !browsing
@@ -138,7 +174,8 @@ export function Composer({
     setKeys(screen.focus === 'chat')
   }, [panel.id, screen.focus])
   useLayoutEffect(() => {
-    caret.current?.scrollIntoView({ block: 'nearest' })
+    const frame = requestAnimationFrame(() => caret.current?.scrollIntoView({ block: 'nearest' }))
+    return () => cancelAnimationFrame(frame)
   }, [text, cursor, composition])
   useLayoutEffect(() => {
     if (matchMedia('(pointer: fine)').matches) field.current?.focus({ preventScroll: true })
@@ -252,6 +289,14 @@ export function Composer({
   }, [screen.session_id, panel, view.inputSeq])
   const modal = !!panel.id && !browsing
   const sending = editor && !shell && !modal
+  const model = modal ? modelPicker(view) : undefined
+  const stack = model?.kind === 'stack'
+  const agentName = preview?.agent || screen.agent_name
+  const modelName = preview?.model || screen.model_name
+  const details = preview?.model || modelDetails(screen)
+  const lockHint = screen.model_locked ? 'Use Switch Agent Model in Commands.' : ''
+  const argument = modal && panel.id === 'arguments'
+  const settings = modal && isSettingsPicker(panel)
   const sessions = modal && panel.id === 'session'
   const deleting = sessions && panel.title === sessionTitles.delete
   const pickingSession = sessions && panel.title === sessionTitles.session
@@ -260,14 +305,28 @@ export function Composer({
     (modal &&
       (!panel.request_id ||
         selected?.disabled ||
+        (model && !model.canConfirm) ||
         (completing && !selected?.id) ||
-        ((panel.id === 'commands' || sessions) && !selected)))
+        ((panel.id === 'commands' || settings) && (!selected?.id || !!selected.unavailable_reason)) ||
+        (sessions && !selected)))
+  const stackDisabled = disabled || !model?.canUseRow
   const submit = completing ? 'Insert' : shell ? 'Run' : sending ? 'Send' : 'Enter'
   return (
     <div className="composer">
+      {!modal && turn && <TurnStatus turn={turn} press={press} />}
+      {(notice?.text || notice?.pending) && (
+        <p
+          className="notice plain"
+          data-level={notice.level}
+          role={notice.level === 'error' || notice.level === 'warning' ? 'alert' : 'status'}
+        >
+          {notice.pending && notice.text && <LoaderCircle className="spin" role="img" aria-label="Pending" />}
+          {notice.text || 'Pending…'}
+        </p>
+      )}
       {shell && (
         <small className="shell-mode">
-          <Terminal /> Shell command
+          <Terminal /> Host shell
         </small>
       )}
       {editor && !shell && count > 0 && (
@@ -276,9 +335,18 @@ export function Composer({
           {count > attachments.length && '…'}
         </small>
       )}
+      {(!panel.id || model) && screen.model_notice && <p role="status">{screen.model_notice}</p>}
+      {!modal && !browsing && lockHint && <small>{lockHint}</small>}
+      {!preview && model?.kind === 'catalog' && <small>Manage credentials locally on the host.</small>}
+      {stack && <small>Enter applies · Esc cancels</small>}
       {reading && <p role="status">Reading PNG…</p>}
       {error && <p role="alert">{error}</p>}
       {selectionPending && !completing && <p role="status">Waiting for selection. Choose again to retry.</p>}
+      {argument && (
+        <label className="argument-label" htmlFor="terminal-input">
+          {hint}
+        </label>
+      )}
       <div className="prompt-line">
         <button className="prompt-mark" aria-label="Focus input" onClick={() => field.current?.focus()}>
           <ChevronRight />
@@ -286,16 +354,17 @@ export function Composer({
         {modal && panel.id === 'commands' && <span className="prefix">/</span>}
         <div className="capture" data-choice={choice}>
           <div className="draft">
-            {chars.slice(0, cursor).join('')}
+            {text.slice(0, cursor)}
             <span className="composing">{composition}</span>
             <span className="caret" ref={caret} />
-            {chars.slice(cursor).join('')}
-            {!text && !composition && <span className="hint">{hint}</span>}
+            {text.slice(cursor)}
+            {!argument && !text && !composition && <span className="hint">{hint}</span>}
           </div>
           <textarea
             ref={field}
-            aria-label="Terminal input"
-            aria-description={shell ? `Shell command: ${text || hint}` : text || hint}
+            id="terminal-input"
+            aria-label={argument ? `${hint} · Terminal input` : 'Terminal input'}
+            aria-description={shell ? `Host shell: ${text || hint}` : text || (argument ? panel.text : hint)}
             defaultValue={sentinel}
             autoCapitalize="off"
             autoCorrect="off"
@@ -429,23 +498,24 @@ export function Composer({
               </button>
               <button
                 aria-label="Agent"
-                aria-description={preview?.agent}
-                title="Find agent commands"
+                aria-description={agentName}
+                title={agentName ? `${agentName} · Find agent commands` : 'Find agent commands'}
                 onClick={() => {
                   agentFilter.current = screen.session_id
                   press('p', { ctrl: true })
                 }}
               >
-                <span>{preview?.agent || 'Agent'}</span>
+                <span>{agentName || 'Agent'}</span>
               </button>
               <span aria-hidden="true">·</span>
               <button
                 aria-label="Model"
-                aria-description={preview?.model}
-                title="Switch model · Ctrl L"
+                aria-description={[details, lockHint].filter(Boolean).join(' · ') || undefined}
+                title={[details, lockHint || 'Switch model · Ctrl L'].filter(Boolean).join(' · ')}
+                disabled={screen.model_locked}
                 onClick={() => press('l', { ctrl: true })}
               >
-                <span>{preview?.model || 'Model'}</span>
+                <span>{modelName || 'Model'}</span>
               </button>
             </>
           )}
@@ -460,6 +530,43 @@ export function Composer({
             >
               <span>{screen.permission_mode}</span>
             </button>
+          )}
+          {stack && (
+            <div className="stack-actions">
+              <button
+                title="Space"
+                aria-pressed={!!selected?.selected}
+                disabled={stackDisabled}
+                onClick={() => press('space')}
+              >
+                Toggle
+              </button>
+              <button title="Shift + Up" disabled={stackDisabled} onClick={() => press('up', { shift: true })}>
+                Move up
+              </button>
+              <button title="Shift + Down" disabled={stackDisabled} onClick={() => press('down', { shift: true })}>
+                Move down
+              </button>
+            </div>
+          )}
+          {argument && panel.fields && panel.fields.length > 1 && (
+            <>
+              <button
+                disabled={focusedField === 0}
+                onMouseDown={finishComposition}
+                onClick={() => press('tab', { shift: true })}
+              >
+                Previous field
+              </button>
+              <small>{focusedField + 1} / {panel.fields.length}</small>
+              <button
+                disabled={focusedField === panel.fields.length - 1}
+                onMouseDown={finishComposition}
+                onClick={() => press('tab')}
+              >
+                Next field
+              </button>
+            </>
           )}
           {pickingSession && (
             <div className="session-actions">
@@ -483,7 +590,7 @@ export function Composer({
             </>
           )}
           {browsing && <button onClick={() => press('esc')}>Esc</button>}
-          {!preview && !sessions && (modal || browsing) && (
+          {!preview && !sessions && !settings && !argument && !stack && (modal || browsing) && (
             <button disabled={completing && disabled} onClick={() => press('tab')}>
               {panel.id === 'commands' ? 'Tab to switch' : 'Tab'}
             </button>
@@ -514,7 +621,7 @@ export function Composer({
             <button aria-label="Right" onClick={() => press('right')}>
               <ArrowRight />
             </button>
-            <button onClick={() => press('space')}>Space</button>
+            <button disabled={stack && stackDisabled} onClick={() => press('space')}>Space</button>
             {keys &&
               ['backspace', 'pgup', 'pgdown', 'home', 'end'].map((key) => (
                 <button key={key} onClick={() => press(key)}>

@@ -179,22 +179,22 @@ func (m *UI) updateInitializeView(msg tea.KeyPressMsg) (cmds []tea.Cmd) {
 
 // initializeProject starts project initialization and transitions to the landing view.
 func (m *UI) initializeProject() tea.Cmd {
+	if m.sandboxChange != nil {
+		return util.ReportWarn(sandboxInputWarning)
+	}
 	// clear the session
 	var cmds []tea.Cmd
 	if cmd := m.newSession(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
-	promptContext := m.promptContext()
-	initialize := func() tea.Msg {
-		initPrompt, err := m.com.Workspace.InitializePrompt()
+	ws := m.com.Workspace
+	initialize := m.preparePrompt(func() (string, error) {
+		prompt, err := ws.InitializePrompt()
 		if err != nil {
-			return util.InfoMsg{
-				Type: util.InfoTypeError,
-				Msg:  fmt.Sprintf("Failed to initialize project: %v", err),
-			}
+			return "", fmt.Errorf("failed to initialize project: %w", err)
 		}
-		return sendMessageMsg{Prompt: initPrompt, Generated: true, Context: promptContext}
-	}
+		return prompt, nil
+	})
 	// Mark the project as initialized
 	cmds = append(cmds, initialize, m.markProjectInitializedCmd())
 

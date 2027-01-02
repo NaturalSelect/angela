@@ -114,10 +114,14 @@ func RemainingRecordingBytes(limit int64, attachments []Attachment) (int64, erro
 }
 
 func ReadAttachments(ctx context.Context, paths []string, recordingLimit int64) ([]Attachment, error) {
+	return ReadAttachmentsWith(ctx, paths, recordingLimit, ReadAttachment)
+}
+
+func ReadAttachmentsWith(ctx context.Context, paths []string, recordingLimit int64, read func(context.Context, string, int64) (Attachment, error)) ([]Attachment, error) {
 	var files []Attachment
 	remaining := recordingLimit
 	for _, path := range paths {
-		file, err := ReadAttachment(ctx, path, remaining)
+		file, err := read(ctx, path, remaining)
 		if err != nil {
 			return nil, err
 		}
@@ -130,42 +134,57 @@ func ReadAttachments(ctx context.Context, paths []string, recordingLimit int64) 
 }
 
 func ReadAttachment(ctx context.Context, path string, remainingRecordingBytes int64) (Attachment, error) {
-	if IsPDFPath(path) {
-		return ReadPDF(ctx, path)
-	}
-	mime := recordingMIME(path)
-	if mime == "" {
-		return Attachment{}, fmt.Errorf("unsupported attachment %q: choose a .pdf, .wav, .mp3, .m4a, .ogg, .weba, .mp4 or .webm file", path)
-	}
-	file, err := readAttachmentFile(ctx, path, mime, remainingRecordingBytes)
+	file, err := OpenAttachment(ctx, path)
 	if err != nil {
 		return Attachment{}, err
 	}
-	if len(file.Content) == 0 {
-		return Attachment{}, fmt.Errorf("recording %q is empty", path)
+	defer file.Close()
+	return ReadOpenAttachment(ctx, file, path, remainingRecordingBytes)
+}
+
+func OpenAttachment(ctx context.Context, path string) (*os.File, error) {
+	if !IsPDFOrRecordingPath(path) {
+		return nil, fmt.Errorf("unsupported attachment %q: choose a .pdf, .wav, .mp3, .m4a, .ogg, .weba, .mp4 or .webm file", path)
 	}
-	if !matchesRecordingHeader(file.Content, mime) {
-		return Attachment{}, fmt.Errorf("recording %q has an invalid %s header", path, mime)
+	return openRegularFile(ctx, path)
+}
+
+func openRegularFile(ctx context.Context, path string) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return file, nil
+	// NOTE: Don't block opening a FIFO before we can check the handle.
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%q is not a regular file", path)
+	}
+	return os.Open(path)
+}
+
+func ReadOpenAttachment(ctx context.Context, file *os.File, path string, remainingRecordingBytes int64) (Attachment, error) {
+	if IsPDFPath(path) {
+		return readAttachmentFile(ctx, file, path, MIMEPDF, MaxPDFSize)
+	}
+	return readAttachmentFile(ctx, file, path, recordingMIME(path), remainingRecordingBytes)
 }
 
 func ReadPDF(ctx context.Context, path string) (Attachment, error) {
-	file, err := readAttachmentFile(ctx, path, MIMEPDF, MaxPDFSize)
+	file, err := openRegularFile(ctx, path)
 	if err != nil {
 		return Attachment{}, err
 	}
-	if http.DetectContentType(file.Content) != MIMEPDF {
-		return Attachment{}, fmt.Errorf("file %q has an invalid PDF header", path)
-	}
-	return file, nil
+	defer file.Close()
+	return readAttachmentFile(ctx, file, path, MIMEPDF, MaxPDFSize)
 }
 
-func readAttachmentFile(ctx context.Context, path, mime string, limit int64) (Attachment, error) {
+func readAttachmentFile(ctx context.Context, file *os.File, path, mime string, limit int64) (Attachment, error) {
 	if err := ctx.Err(); err != nil {
 		return Attachment{}, err
 	}
-	info, err := os.Stat(path)
+	info, err := file.Stat()
 	if err != nil {
 		return Attachment{}, err
 	}
@@ -181,11 +200,6 @@ func readAttachmentFile(ctx context.Context, path, mime string, limit int64) (At
 	if info.Size() > limit {
 		return Attachment{}, tooLarge()
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		return Attachment{}, err
-	}
-	defer file.Close()
 
 	// NOTE: Read one extra byte to catch growth after Stat without overflowing.
 	data, err := io.ReadAll(io.LimitReader(file, min(limit, math.MaxInt64-1)+1))
@@ -197,6 +211,16 @@ func readAttachmentFile(ctx context.Context, path, mime string, limit int64) (At
 	}
 	if int64(len(data)) > limit {
 		return Attachment{}, tooLarge()
+	}
+	switch {
+	case mime == MIMEPDF:
+		if http.DetectContentType(data) != MIMEPDF {
+			return Attachment{}, fmt.Errorf("file %q has an invalid PDF header", path)
+		}
+	case len(data) == 0:
+		return Attachment{}, fmt.Errorf("recording %q is empty", path)
+	case !matchesRecordingHeader(data, mime):
+		return Attachment{}, fmt.Errorf("recording %q has an invalid %s header", path, mime)
 	}
 	return Attachment{FilePath: path, FileName: filepath.Base(path), MimeType: mime, Content: data}, nil
 }

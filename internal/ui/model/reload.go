@@ -24,17 +24,19 @@ const reloadWarningPrefix = "Warning: "
 // reloadDoneMsg carries the multi-line report of a finished reload.
 type reloadDoneMsg struct {
 	summary string
+	notice  *remoteOperation
 }
 
 // reloadCmd re-reads config, skills and MCP servers off the Update
 // goroutine and reports back through reloadDoneMsg.
 func (m *UI) reloadCmd() tea.Cmd {
+	notice := m.startRemoteNotice(reloadingInfo.Msg)
 	return func() tea.Msg {
 		summary, err := m.com.Workspace.Reload(context.Background())
 		if err != nil {
-			return util.ReportError(err)()
+			return notice.failed(err, "Could not reload configuration. Check the host.")
 		}
-		return reloadDoneMsg{summary: summary}
+		return reloadDoneMsg{summary: summary, notice: notice}
 	}
 }
 
@@ -59,9 +61,16 @@ func (m *UI) handleReloadDone(msg reloadDoneMsg) []tea.Cmd {
 		info = util.NewWarnMsg("Reloaded with warnings: " + strings.Join(warnings, "; "))
 	}
 
+	level, summary := "success", "Reloaded config, skills and MCP servers."
+	if len(warnings) > 0 {
+		level, summary = "warning", "Reloaded with warnings. Check the host."
+	}
 	cmds := []tea.Cmd{util.CmdHandler(info)}
+	if expire := m.finishRemoteNotice(msg.notice, level, summary); expire != nil {
+		cmds = append(cmds, expire)
+	}
 	if showNotice {
-		if cmd := m.appendReloadNotice(msg.summary); cmd != nil {
+		if cmd := m.appendReloadNotice(msg.summary, summary); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	}
@@ -71,14 +80,14 @@ func (m *UI) handleReloadDone(msg reloadDoneMsg) []tea.Cmd {
 // appendReloadNotice appends summary to the chat as an in-memory notice,
 // mirroring appendTPSNotice: it is never written to the session's message
 // history.
-func (m *UI) appendReloadNotice(summary string) tea.Cmd {
-	item := chat.NewSystemNoticeItem(m.com.Styles, &message.Message{
+func (m *UI) appendReloadNotice(summary, remoteSummary string) tea.Cmd {
+	item := chat.NewSummarizedNotice(m.com.Styles, &message.Message{
 		ID:   fmt.Sprintf("reload-notice-%d", reloadNoticeSeq.Add(1)),
 		Role: message.System,
 		Parts: []message.ContentPart{
 			message.TextContent{Text: summary},
 		},
-	})
+	}, remoteSummary)
 	m.chat.AppendMessages(item)
 	return m.chat.ScrollToBottomAndAnimate()
 }

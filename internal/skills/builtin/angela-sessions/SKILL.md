@@ -74,7 +74,9 @@ angela run --attach narration.mp3 --attach demo.webm "Compare the audio and vide
 Repeat `--attach` for local PDFs, audio or video. Use `.wav`, `.mp3`,
 `.m4a`, `.ogg` or `.weba` for audio and `.mp4` or `.webm` for video.
 Ogg and WebM audio require audio support on Google or a Responses endpoint.
-Paths follow `--cwd`. Text is optional. PDFs are sent whole, up to 5 MiB
+The host reads attachments relative to `--cwd`, even outside the sandbox.
+The model receives the contents, not extra access to the source path.
+Text is optional. PDFs are sent whole, up to 5 MiB
 each. Recordings have a separate default limit of 12 MiB combined per
 prompt (`options.max_recording_bytes`). Use a compatible Gemini model
 for video. An unsupported attachment fails the run rather than sending only
@@ -87,9 +89,10 @@ The prompt can be given as arguments or piped on stdin. Other flags: `-q,
 --quiet` (hide the spinner), `-v, --verbose` (logs on stderr; add `--debug`
 for debug level), `-m, --model` (`model` or `provider/model`), `--small-model`.
 
-`--output` replaces the file with only the final response (plain text) once
-the run succeeds; stdout still streams the whole conversation. A failed or
-cancelled run leaves the file untouched.
+`--output` names a host file relative to the invocation directory, not
+`--cwd`. Only the final response replaces its contents on success. Stdout
+still streams the conversation. Failure or cancellation preserves existing
+contents, but a newly created file may remain empty.
 
 Key differences from interactive mode:
 

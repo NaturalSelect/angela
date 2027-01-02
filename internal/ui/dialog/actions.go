@@ -377,12 +377,11 @@ type (
 	}
 )
 
-// ActionEnterSandbox is emitted once the user confirms the sandbox
-// configuration dialog. The UI applies cfg's restrictions and then
-// switches permissions to yolo mode, since the sandbox already enforces
-// the boundaries yolo mode would otherwise skip past.
-type ActionEnterSandbox struct {
-	Config sandbox.Config
+// ActionChangeSandbox carries the exact policy reviewed locally, tied to
+// the worker generation the user saw. A disabled policy requests exit.
+type ActionChangeSandbox struct {
+	ExpectedGeneration uint64
+	Policy             sandbox.Policy
 }
 
 // Messages for MCP OAuth authentication dialog.

@@ -167,9 +167,9 @@ type ProviderConfig struct {
 	// The provider's name, used for display purposes.
 	Name       string `json:"name,omitempty" jsonschema:"description=Human-readable name for the provider,example=OpenAI"`
 	catalogURL string
-	// NOTE: Keep the local template and its trust policy in the same snapshot.
-	localBaseURL      string
-	localBaseURLShell bool
+	// NOTE: Keep the local template, trust policy and worker in one snapshot.
+	localBaseURL         string
+	localBaseURLResolver VariableResolver
 	// The provider's API endpoint.
 	BaseURL string `json:"base_url,omitempty" jsonschema:"description=Base URL for the provider's API,format=uri,example=https://api.openai.com/v1"`
 	// The provider type, e.g. "openai", "anthropic", etc. if empty it defaults to openai-compat.
@@ -583,7 +583,7 @@ const (
 
 type Permissions struct {
 	AllowedTools []string          `json:"allowed_tools,omitempty" jsonschema:"description=List of tools that don't require permission prompts,example=bash,example=read"`
-	Rules        []permission.Rule `json:"rules,omitempty" jsonschema:"description=Declarative permission rules evaluated in deny > ask > allow order"`
+	Rules        []permission.Rule `json:"rules,omitempty" jsonschema:"description=Declarative permission rules evaluated in deny > ask > allow order. Trusted static filesystem rules also supply sandbox grants and exclusions."`
 	Prompt       string            `json:"prompt,omitempty" jsonschema:"description=What to do when no rule settles a request,enum=ask,enum=deny"`
 }
 
@@ -1068,8 +1068,8 @@ type Agent struct {
 	// whitelist with every deny list already applied.
 	AllowedTools *AllowedToolSet `json:"allowed_tools,omitempty" jsonschema:"description=Tools available to this agent: an array of names\\, \"all\"\\, or \"inherited\""`
 
-	// DisabledTools removes tools from the resolved whitelist.
-	DisabledTools []string `json:"disabled_tools,omitempty" jsonschema:"description=Tools to remove from the allowed set"`
+	// NOTE: A nil slice inherits the lower layer's list. An empty one clears it.
+	DisabledTools []string `json:"disabled_tools,omitzero" jsonschema:"description=Tools to remove from the allowed set"`
 
 	// AllowedMCP controls which MCP servers and tools are available,
 	// with the same tri-state semantics as AllowedTools. nil means
@@ -1300,6 +1300,8 @@ type Config struct {
 	copilotOAuthBaseURL string
 	providerSetup       map[string]ProviderSetup
 	providerEnv         env.Env
+	expander            Expander
+	agentFiles          map[string]Agent
 
 	// The providers that are configured
 	Providers *csync.Map[string, ProviderConfig] `json:"providers,omitempty" jsonschema:"description=AI provider configurations"`
@@ -1311,6 +1313,9 @@ type Config struct {
 	Options *Options `json:"options,omitempty" jsonschema:"description=General application options"`
 
 	Permissions *Permissions `json:"permissions,omitempty" jsonschema:"description=Permission settings for tool usage"`
+
+	Yolo    bool `json:"yolo,omitempty" jsonschema:"description=Start in yolo mode and skip permission prompts (system and global config only). Override with --yolo=false."`
+	Sandbox bool `json:"sandbox,omitempty" jsonschema:"description=Enable OS-level sandboxing at startup on commands that support --sandbox (system and global config only). Existing SSH and GPG key directories are excluded by default. Override with --sandbox=false.,default=true"`
 
 	Tools Tools `json:"tools,omitzero" jsonschema:"description=Tool configurations"`
 
@@ -1691,7 +1696,7 @@ func builtinAgents(base []string, contextPaths []string) map[string]Agent {
 		AgentPlan: {
 			ID:          AgentPlan,
 			Name:        "Plan",
-			Description: "Forks this conversation into a branch where the user settles an implementation approach with you, then hands back a step-by-step plan to execute. Use it proactively, without waiting to be asked, before non-trivial work: a new feature, a refactor, a change with several viable designs, or a request whose scope has to be pinned down first — getting sign-off before code changes prevents wasted effort. It never edits files and has no shell; it can read git history through a read-only git tool.",
+			Description: "Forks this conversation into a branch where the user settles an implementation approach with you, then hands back a step-by-step plan to execute. Use it when the user explicitly asks for an implementation plan or when substantial design tradeoffs need discussion with the user before coding. Otherwise, skip planning for routine fixes, even if they need investigation. If a single clarification would settle the scope, use `Question` instead. It never edits files and has no shell; it can read git history through a read-only git tool.",
 			Mode:        AgentModeBranch,
 			Model:       ModelSelection{Slot: SlotMain},
 			// The proposal is only worth as much as the conventions it
@@ -1923,7 +1928,10 @@ func (c *Config) ResolveAgents() map[string]Agent {
 	agents := builtinAgents(base, c.Options.ContextPaths)
 
 	// Layer 2: markdown agent files.
-	mdAgents := DiscoverAgentFiles(c.Options.AgentPaths)
+	mdAgents := c.agentFiles
+	if mdAgents == nil {
+		mdAgents = DiscoverAgentFiles(c.Options.AgentPaths)
+	}
 	for key, override := range mdAgents {
 		if replacement, retired := retiredAgentIDs[key]; retired {
 			warnRetiredAgent(key, replacement)

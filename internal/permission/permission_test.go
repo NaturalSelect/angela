@@ -1544,9 +1544,6 @@ func TestAskRuleIsForced(t *testing.T) {
 	})
 }
 
-// TestAlwaysAskAccessIsForced pins that an access marked AlwaysAsk, which is
-// what AngelaReload sends, is asked about every time. No stored grant or
-// hook approval may stand in for the user. Only Yolo skips it.
 func TestAlwaysAskAccessIsForced(t *testing.T) {
 	t.Parallel()
 
@@ -1568,14 +1565,15 @@ func TestAlwaysAskAccessIsForced(t *testing.T) {
 		require.True(t, wait().Allowed())
 	})
 
-	t.Run("GrantPersistent does not mint a grant", func(t *testing.T) {
+	t.Run("yolo still requires approval on every call", func(t *testing.T) {
 		t.Parallel()
-		service := NewPermissionService("/work", ModeManual, nil)
+		service := NewPermissionService("/work", ModeYolo, nil)
 		events := service.Subscribe(t.Context())
 
 		wait := gateAsync(t.Context(), service, "s1", "call-1", access)
 		select {
 		case ev := <-events:
+			require.True(t, ev.Payload.Forced)
 			service.GrantPersistent(ev.Payload)
 		case <-time.After(2 * time.Second):
 			t.Fatal("the first call must reach the prompt")
@@ -1617,10 +1615,13 @@ func TestAlwaysAskAccessIsForced(t *testing.T) {
 		assert.Equal(t, OutcomePolicyDeny, decision.Outcome)
 	})
 
-	t.Run("yolo still skips it", func(t *testing.T) {
+	t.Run("unattended yolo refuses even with hook approval", func(t *testing.T) {
 		t.Parallel()
 		service := NewPermissionService("/work", ModeYolo, nil)
-		assert.True(t, gate(t.Context(), service, "s1", "call-1", access).Allowed())
+		service.SetSessionUnattended("s1", true)
+		ctx := WithHookApproval(t.Context(), "call-1")
+		decision := gate(ctx, service, "s1", "call-1", access)
+		require.Equal(t, OutcomePolicyDeny, decision.Outcome)
 	})
 }
 
@@ -2047,9 +2048,7 @@ type fakeEditor struct {
 	available bool
 	// reviewed, if set, receives every request Review is called with.
 	reviewed chan editorapproval.Request
-	// hold makes Review block until ctx is cancelled instead of
-	// returning immediately, standing in for a diff tab the user
-	// hasn't answered yet.
+	// NOTE: Hold the reply until cancellation to simulate a late answer.
 	hold bool
 	// cancelled, if set, is closed once a held Review observes ctx
 	// cancellation.
@@ -2069,7 +2068,6 @@ func (f *fakeEditor) Review(ctx context.Context, req editorapproval.Request) (ed
 		if f.cancelled != nil {
 			close(f.cancelled)
 		}
-		return editorapproval.Decision{}, ctx.Err()
 	}
 	return f.decision, f.err
 }
@@ -2110,7 +2108,7 @@ func mergeRequest(translator PromptTranslator) GateRequest {
 	preview.Translator = translator
 	return GateRequest{
 		SessionID: "branch",
-		Access:    Access{Tool: toolnames.Merge, Action: ActionMerge, AlwaysAsk: true},
+		Access:    Access{Tool: toolnames.Merge, Action: ActionMerge},
 		Preview:   preview,
 	}
 }
@@ -2297,6 +2295,32 @@ func TestPermissionService_EditorReviewer_TerminalAnswerCancelsEditor(t *testing
 	case <-time.After(2 * time.Second):
 		t.Fatal("prompt returning must cancel the editor review still in flight")
 	}
+}
+
+func TestPermissionService_EditorReviewer_DetachCancelsOnlyEditor(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		service := NewPermissionService("/work", ModeManual, nil)
+		reviewed := make(chan editorapproval.Request, 1)
+		cancelled := make(chan struct{})
+		service.SetEditorReviewer(&fakeEditor{
+			available: true, hold: true, reviewed: reviewed, cancelled: cancelled,
+			decision: editorapproval.Decision{Outcome: editorapproval.OutcomeDeny},
+		})
+		events := service.Subscribe(t.Context())
+		wait := gateWithPreviewAsync(t.Context(), service, GateRequest{
+			SessionID: "review", ToolCallID: "edit",
+			Access: editAccess("/work/main.go"), Preview: diffPreviewOf("/work/main.go", "old", "new"),
+		})
+		request := (<-events).Payload
+		<-reviewed
+		service.SetEditorReviewer(nil)
+		<-cancelled
+		synctest.Wait()
+		require.False(t, request.Resolved())
+		require.True(t, service.Grant(request))
+		require.True(t, wait().Allowed())
+	})
 }
 
 // TestPermissionService_EditorReviewer_ErrorLeavesTerminalPrompting

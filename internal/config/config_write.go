@@ -158,6 +158,9 @@ func (s *ConfigStore) withScopeFilesLocked(scope Scope, write func(scopeEdits) (
 
 func (l *configLayers) readLayer(path string) ([]byte, error) {
 	if l.edits == nil {
+		if l.sources != nil && !l.stack.trustedConfigLayer(path) {
+			return l.sources[path], nil
+		}
 		return os.ReadFile(path)
 	}
 	for _, file := range l.edits {
@@ -166,7 +169,13 @@ func (l *configLayers) readLayer(path string) ([]byte, error) {
 		}
 	}
 	// NOTE: Keep unmodified layers too, including absent workspace files.
-	data, err := readConfigSource(path)
+	var data []byte
+	var err error
+	if l.sources != nil && !l.stack.trustedConfigLayer(path) {
+		data = l.sources[path]
+	} else {
+		data, err = readConfigSource(path)
+	}
 	if err == nil {
 		l.edits = append(l.edits, configFileEdit{path: path, original: data, updated: data})
 	}

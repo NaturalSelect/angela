@@ -20,6 +20,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/session"
+	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,6 +29,13 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if shim.IsWorker(os.Args) {
+		if err := shim.Serve(os.Args, newExecutionTestRuntime); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	slog.SetLogLoggerLevel(slog.LevelError)
 
 	if err := redirectRecordingTraffic(); err != nil {
@@ -323,7 +331,7 @@ func TestCoderAgent(t *testing.T) {
 
 				res, err := agent.Run(t.Context(), SessionAgentCall{
 					Agent:           resolved,
-					Prompt:          "download the file from https://example-files.online-convert.com/document/txt/example.txt and save it as example.txt",
+					Prompt:          "use only the Download tool to save https://example-files.online-convert.com/document/txt/example.txt as example.txt",
 					SessionID:       session.ID,
 					MaxOutputTokens: 10000,
 				})
@@ -367,7 +375,7 @@ func TestCoderAgent(t *testing.T) {
 
 				res, err := agent.Run(t.Context(), SessionAgentCall{
 					Agent:           resolved,
-					Prompt:          "fetch the content from https://example-files.online-convert.com/website/html/example.html and tell me if it contains the word 'John Doe'",
+					Prompt:          "use only the Fetch tool to check whether https://example-files.online-convert.com/website/html/example.html contains 'John Doe'",
 					SessionID:       session.ID,
 					MaxOutputTokens: 10000,
 				})

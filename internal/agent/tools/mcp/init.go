@@ -1225,7 +1225,15 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 	m := cfg.Config().MCP[name]
 	timeout := mcpTimeout(ctx, m)
 
-	// NOTE: Only renewable failures return both a session and an error.
+	// NOTE: A concurrent renewal can win between lookup and either
+	// validation. Recheck its replacement under the renewal lock, just
+	// as for a failed ping. Removal or stale inputs alone are terminal.
+	stale := func(sess *ClientSession) (*ClientSession, error) {
+		if current, ok := clients.sessions.Get(name); ok && current != sess {
+			return sess, context.Canceled
+		}
+		return nil, context.Canceled
+	}
 	ping := func() (*ClientSession, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1235,7 +1243,7 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 			return nil, fmt.Errorf("mcp '%s' not available", name)
 		}
 		if !clients.currentSession(cfg, name, m, sess) {
-			return nil, context.Canceled
+			return stale(sess)
 		}
 		err := pingSession(ctx, sess, timeout)
 		// NOTE: Caller cancellation says nothing about shared session health.
@@ -1246,7 +1254,7 @@ func (clients *ClientSet) getOrRenewClient(ctx context.Context, cfg *config.Conf
 			return nil, err
 		}
 		if err == nil && !clients.currentSession(cfg, name, m, sess) {
-			return nil, context.Canceled
+			return stale(sess)
 		}
 		return sess, err
 	}

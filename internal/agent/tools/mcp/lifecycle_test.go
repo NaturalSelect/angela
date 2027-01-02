@@ -287,6 +287,56 @@ func TestGetOrRenewClient_SerializesConcurrentRenewals(t *testing.T) {
 	}
 }
 
+func TestGetOrRenewClient_RenewedDuringPing(t *testing.T) {
+	t.Parallel()
+	const name = "renew-during-ping"
+	clients := NewClientSet()
+	clients.cleanupServer(t, name)
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
+
+	// NOTE: Hold the first successful reply while another caller detects
+	// the broken connection and replaces it.
+	pinged := make(chan error, 1)
+	resume := make(chan struct{})
+	var pingSeen atomic.Bool
+	old := liveSessionIntercept(t, "old", "prompt", "res://test", nil, func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method != "ping" {
+				return next(ctx, method, req)
+			}
+			if pingSeen.Swap(true) {
+				return nil, errors.New("connection lost")
+			}
+			result, err := next(ctx, method, req)
+			pinged <- err
+			select {
+			case <-resume:
+				return result, err
+			case <-t.Context().Done():
+				return nil, t.Context().Err()
+			}
+		}
+	})
+	clients.sessions.Set(name, old)
+	replacement, _ := liveSession(t, "new")
+	clients.stubNewSession(t, func() (*ClientSession, error) { return replacement, nil })
+
+	var got *ClientSession
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		got, err = clients.getOrRenewClient(t.Context(), cfg, name)
+		done <- err
+	}()
+	require.NoError(t, awaitResult(t, pinged))
+	renewed, err := clients.getOrRenewClient(t.Context(), cfg, name)
+	close(resume)
+	require.NoError(t, err)
+	require.Same(t, replacement, renewed)
+	require.NoError(t, awaitResult(t, done))
+	require.Same(t, replacement, got)
+}
+
 // registerTools lists a live session's tools and publishes them, the same two
 // steps connectAndRegister and getOrRenewClient perform once their generation
 // check passes.

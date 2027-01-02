@@ -406,6 +406,7 @@ jobs:
           DOCS_MODEL: ${{ secrets.ANGELA_DOCS_MODEL }}
         run: |
           "${RUNNER_TEMP}/bin/angela" run \
+            --sandbox=false \
             --yolo \
             --quiet \
             --verbose \

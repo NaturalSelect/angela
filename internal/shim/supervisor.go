@@ -69,6 +69,9 @@ func Start(ctx context.Context, opts Options, policy sandbox.Policy) (*Superviso
 	}
 	opts.Required = append(slices.Clone(opts.Required), opts.Directory, image)
 	opts.Defaults = cloneConfig(opts.Defaults)
+	if len(policy.Config.ProtectedFiles) > 0 {
+		opts.Defaults.ProtectedFiles = sandbox.DedupePaths(slices.Concat(opts.Defaults.ProtectedFiles, policy.Config.ProtectedFiles))
+	}
 	s := &Supervisor{options: opts, image: image, identity: info, bootstrap: bootstrapEnv(), platform: capturePlatformLaunch(), state: State{Phase: Switching, Switchable: opts.Switchable, Defaults: opts.Defaults}}
 	prepared, err := s.prepare(policy)
 	if err != nil {
@@ -140,6 +143,8 @@ func (s *Supervisor) prepare(policy sandbox.Policy) (sandbox.Policy, error) {
 	if !policy.Enabled {
 		return sandbox.Policy{}, nil
 	}
+	// NOTE: Replacing the worker cannot change which files the host trusts.
+	policy.Config.ProtectedFiles = s.options.Defaults.ProtectedFiles
 	policy.Config = cloneConfig(policy.Config)
 	prepared, err := sandbox.PreparePolicy(s.options.Directory, s.options.Home, policy, s.options.Required...)
 	if err != nil {
@@ -181,6 +186,7 @@ func cloneConfig(c sandbox.Config) sandbox.Config {
 	c.ReadWriteFiles = slices.Clone(c.ReadWriteFiles)
 	c.UnixSockets = slices.Clone(c.UnixSockets)
 	c.Deny = slices.Clone(c.Deny)
+	c.ProtectedFiles = slices.Clone(c.ProtectedFiles)
 	return c
 }
 

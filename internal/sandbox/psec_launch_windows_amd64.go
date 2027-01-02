@@ -32,14 +32,14 @@ func psecForLaunch() (*psecAPI, error) {
 }
 
 func LaunchPSEC(ctx context.Context, cwd string, cfg Config) (int, error) {
-	wait, err := StartPSEC(ctx, cwd, cfg, [2]*os.File{})
+	wait, err := StartPSEC(ctx, cwd, cfg, [2]*os.File{}, nil)
 	if err != nil {
 		return 0, err
 	}
 	return wait()
 }
 
-func StartPSEC(ctx context.Context, cwd string, cfg Config, runStreams [2]*os.File) (func() (int, error), error) {
+func StartPSEC(ctx context.Context, cwd string, cfg Config, runStreams [2]*os.File, execution *PSECExecution) (func() (int, error), error) {
 	api, err := psecForLaunch()
 	if err != nil {
 		return nil, err
@@ -63,7 +63,7 @@ func StartPSEC(ctx context.Context, cwd string, cfg Config, runStreams [2]*os.Fi
 		environ:    os.Environ(),
 		hostTemp:   hostTemp,
 		streams:    [3]*os.File{os.Stdin, os.Stdout, os.Stderr},
-		startup:    PSECStartup{OriginalDir: original, WorkingDir: policy.workingDir},
+		startup:    PSECStartup{OriginalDir: original, WorkingDir: policy.workingDir, Execution: execution},
 		grants:     policy.grants,
 	}
 	child, err := launch.spawn(ctx, api, policy.wire)
@@ -239,6 +239,14 @@ func (launch psecLaunch) sendStartup(process windows.ProcessInformation, writer 
 		message.RunStreams[i], err = duplicatePSECStream(stream, process.Process, false)
 		if err != nil {
 			return fmt.Errorf("transfer PSEC run pipe: %w", err)
+		}
+	}
+	if execution := launch.startup.Execution; execution != nil {
+		for i, stream := range execution.Pipes {
+			message.ExecutionStreams[i], err = duplicatePSECStream(stream, process.Process, false)
+			if err != nil {
+				return fmt.Errorf("transfer PSEC execution pipe: %w", err)
+			}
 		}
 	}
 	if err := message.send(writer); err != nil {

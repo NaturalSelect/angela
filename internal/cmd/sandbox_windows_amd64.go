@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/sandbox"
+	"github.com/NaturalSelect/angela/internal/shim"
 )
 
 func acceptWindowsSandbox(cmd *cobra.Command) (bool, error) {
@@ -20,6 +23,17 @@ func acceptWindowsSandbox(cmd *cobra.Command) (bool, error) {
 	if err := cmd.Flags().Set("cwd", startup.WorkingDir); err != nil {
 		return false, err
 	}
+	if startup.Execution == nil {
+		return false, errors.New("missing PSEC execution handoff")
+	}
+	fixed := fixedWorker{
+		dataDir:   startup.Execution.DataDir,
+		globalDir: config.GlobalWorkspaceDir(),
+		connect: func(ctx context.Context) (*shim.Supervisor, error) {
+			return shim.AttachFixedWorker(ctx, startup.Execution)
+		},
+	}
+	cmd.SetContext(context.WithValue(cmd.Context(), fixedWorkerKey{}, fixed))
 	needsFiles := cmd == runCmd && !runFilesFromFlags(cmd).empty()
 	if needsFiles != (startup.RunPipes[0] != nil) {
 		return false, fmt.Errorf("inconsistent PSEC run file handoff")
@@ -78,6 +92,7 @@ func launchWindowsSandbox(cmd *cobra.Command, startup config.SandboxStartup) (in
 		}
 	}
 	cfg := windowsGrants(cwd, data, global)
+	cfg.ProtectedFiles = startup.TrustedConfigFiles()
 	cfg = applySandboxFlags(cfg, cmd, cwd, startup.Permissions)
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -87,10 +102,30 @@ func launchWindowsSandbox(cmd *cobra.Command, startup config.SandboxStartup) (in
 	if err != nil {
 		return 0, err
 	}
-	if cmd == runCmd && !runFilesFromFlags(cmd).empty() {
-		return launchWithRunFiles(cmd, cwd, func(in, out *os.File) (waitRun, error) {
-			return sandbox.StartPSEC(cmd.Context(), cwd, policy.Config, [2]*os.File{in, out})
-		})
+	start := func(in, out *os.File) (waitRun, error) {
+		worker, reap, err := shim.StartFixedWorker(cwd, data, policy.Config)
+		if err != nil {
+			return nil, err
+		}
+		host := fixedHostConfig(policy.Config, global)
+		wait, err := sandbox.StartPSEC(cmd.Context(), cwd, host, [2]*os.File{in, out}, worker)
+		for _, pipe := range worker.Pipes {
+			pipe.Close()
+		}
+		if err != nil {
+			return nil, errors.Join(err, reap())
+		}
+		return func() (int, error) {
+			code, err := wait()
+			return code, errors.Join(err, reap())
+		}, nil
 	}
-	return sandbox.LaunchPSEC(cmd.Context(), cwd, policy.Config)
+	if cmd == runCmd && !runFilesFromFlags(cmd).empty() {
+		return launchWithRunFiles(cmd, cwd, start)
+	}
+	wait, err := start(nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	return wait()
 }

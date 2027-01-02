@@ -59,7 +59,7 @@ func init() {
 	// the permission ladder now has no other way to skip a prompt a
 	// headless run cannot answer, so --yolo must reach every command
 	// that can end up gating a permission request.
-	rootCmd.PersistentFlags().BoolP("yolo", "y", false, "Automatically accept permissions (dangerous); use =false to override yolo in the system or global config")
+	rootCmd.PersistentFlags().BoolP("yolo", "y", false, "Skip ordinary permission prompts, but still require approval for reloads; use =false to override configured yolo")
 	rootCmd.PersistentFlags().Bool("yolo-merge", false, "Auto-approve the merge tool in yolo mode (by default, merge still requires approval)")
 	rootCmd.PersistentFlags().Bool("auto-accept-edits", false, "Automatically accept file edits but still ask about everything else (same as cycling Shift+Tab once)")
 	rootCmd.MarkFlagsMutuallyExclusive("yolo", "auto-accept-edits")
@@ -156,7 +156,7 @@ cat README.md | angela run "make this more glamorous" > GLAMOROUS_README.md
 # Run with debug logging in a specific directory
 angela --debug --cwd /path/to/project
 
-# Run in yolo mode (auto-accept all permissions; use with care)
+# Skip ordinary prompts in yolo mode. Reload still requires approval.
 angela --yolo
 
 # Run in yolo mode and also auto-approve branch merges
@@ -404,7 +404,7 @@ func setupWorkspaceWithProgressBar(cmd *cobra.Command) (*workspace.AppWorkspace,
 // directory and permission rules are known. It reports false when no
 // sandbox was requested. grants is the detected container tooling
 // access.
-type sandboxResolver func(workingDir, dataDir string, enabled bool, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error)
+type sandboxResolver func(workingDir, dataDir string, startup config.SandboxStartup, grants sandbox.ContainerGrants) (sandbox.Config, bool, error)
 
 // localWorkspaceOptions is everything openLocalWorkspace needs, so callers
 // other than the cobra commands can build a workspace too.
@@ -414,6 +414,7 @@ type localWorkspaceOptions struct {
 	Cwd              string
 	Dotenv           string
 	DataDir          string
+	globalDir        string
 	StateRoots       []string
 	Debug            bool
 	Yolo             *bool
@@ -488,18 +489,18 @@ func localWorkspaceOptionsFromFlags(cmd *cobra.Command, cwd string) localWorkspa
 		NoDockerSandbox:          noDockerSandbox,
 		SandboxAllowDockerSocket: allowDockerSocket,
 		Channels:                 channels,
-		Sandbox: func(workingDir, dataDir string, enabled bool, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
+		Sandbox: func(workingDir, dataDir string, startup config.SandboxStartup, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
 			if runtime.GOOS == "windows" && cmd.Name() == rootCommandName {
-				enabled, err := sandboxEnabledFromFlags(cmd, enabled)
+				enabled, err := sandboxEnabledFromFlags(cmd, startup.Enabled)
 				if err != nil || !enabled {
 					return sandbox.Config{}, false, err
 				}
 				if allowDockerSocket {
 					return sandbox.Config{}, false, errors.New("PSEC cannot grant container sockets")
 				}
-				return applySandboxFlags(windowsGrants(workingDir, dataDir, config.GlobalWorkspaceDir()), cmd, workingDir, permissions), true, nil
+				return applySandboxFlags(windowsGrants(workingDir, dataDir, startup.GlobalDirectory), cmd, workingDir, startup.Permissions), true, nil
 			}
-			return sandboxConfigFromFlags(cmd, workingDir, dataDir, enabled, permissions, grants)
+			return sandboxConfigFromFlags(cmd, workingDir, dataDir, startup, grants)
 		},
 	}
 }
@@ -585,15 +586,11 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 		return nil, nil, workspace.ErrAgentNotInitialized
 	}
 
-	if worker != nil && !o.TUI {
+	if worker != nil && o.RequireProvider {
 		// NOTE: ACP can retry an unconfigured project. Only enter the
 		// irreversible parent sandbox once the provider check has passed.
-		fixed := worker.State().Policy.Config
-		if runtime.GOOS == "linux" {
-			fixed.Deny = nil
-		}
-		if err := sandbox.New(true).EnterSandbox(fixed); err != nil {
-			return nil, nil, fmt.Errorf("failed to enter sandbox: %w", err)
+		if err := enterFixedHost(worker.State().Policy.Config, o.globalDir); err != nil {
+			return nil, nil, err
 		}
 	}
 
@@ -622,7 +619,7 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 	}
 
 	if worker != nil {
-		if err := checkStatePaths(statePaths(cfg.Options.DataDirectory, config.GlobalWorkspaceDir())); err != nil {
+		if err := checkStatePaths(statePaths(cfg.Options.DataDirectory, o.globalDir)); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -630,7 +627,6 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 		return nil, nil, fmt.Errorf("failed to create data directory: %q %w", cfg.Options.DataDirectory, err)
 	}
 
-	// NOTE: The global directory must exist before sandbox path discovery.
 	if err := store.EnsureOAuthProtection(); err != nil {
 		warnings = append(warnings, err.Error())
 	}

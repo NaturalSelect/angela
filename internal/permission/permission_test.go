@@ -1544,9 +1544,6 @@ func TestAskRuleIsForced(t *testing.T) {
 	})
 }
 
-// TestAlwaysAskAccessIsForced pins that an access marked AlwaysAsk, which is
-// what AngelaReload sends, is asked about every time. No stored grant or
-// hook approval may stand in for the user. Only Yolo skips it.
 func TestAlwaysAskAccessIsForced(t *testing.T) {
 	t.Parallel()
 
@@ -1568,14 +1565,15 @@ func TestAlwaysAskAccessIsForced(t *testing.T) {
 		require.True(t, wait().Allowed())
 	})
 
-	t.Run("GrantPersistent does not mint a grant", func(t *testing.T) {
+	t.Run("yolo still requires approval on every call", func(t *testing.T) {
 		t.Parallel()
-		service := NewPermissionService("/work", ModeManual, nil)
+		service := NewPermissionService("/work", ModeYolo, nil)
 		events := service.Subscribe(t.Context())
 
 		wait := gateAsync(t.Context(), service, "s1", "call-1", access)
 		select {
 		case ev := <-events:
+			require.True(t, ev.Payload.Forced)
 			service.GrantPersistent(ev.Payload)
 		case <-time.After(2 * time.Second):
 			t.Fatal("the first call must reach the prompt")
@@ -1617,10 +1615,13 @@ func TestAlwaysAskAccessIsForced(t *testing.T) {
 		assert.Equal(t, OutcomePolicyDeny, decision.Outcome)
 	})
 
-	t.Run("yolo still skips it", func(t *testing.T) {
+	t.Run("unattended yolo refuses even with hook approval", func(t *testing.T) {
 		t.Parallel()
 		service := NewPermissionService("/work", ModeYolo, nil)
-		assert.True(t, gate(t.Context(), service, "s1", "call-1", access).Allowed())
+		service.SetSessionUnattended("s1", true)
+		ctx := WithHookApproval(t.Context(), "call-1")
+		decision := gate(ctx, service, "s1", "call-1", access)
+		require.Equal(t, OutcomePolicyDeny, decision.Outcome)
 	})
 }
 

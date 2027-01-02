@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/NaturalSelect/angela/internal/fsext"
 )
 
 // Policy keeps the decision to enter a sandbox separate from its rules.
@@ -31,7 +33,79 @@ func PreparePolicy(cwd, home string, policy Policy, required ...string) (Policy,
 			return Policy{}, fmt.Errorf("sandbox deny %q: expected a literal path without substitutions or globs", raw)
 		}
 	}
-	return resolvePolicy(cwd, home, policy, required...)
+	prepared, err := resolvePolicy(cwd, home, policy, required...)
+	if err != nil {
+		return Policy{}, err
+	}
+	if err := prepared.Config.checkProtectedFiles(cwd); err != nil {
+		return Policy{}, err
+	}
+	return prepared, nil
+}
+
+// NOTE: Read grants cannot narrow a writable ancestor. Check the names of
+// absent files too, and compare existing objects to catch aliased grants.
+func (c Config) checkProtectedFiles(cwd string) error {
+	if len(c.ProtectedFiles) == 0 {
+		return nil
+	}
+	if !c.HasGrants() {
+		return fmt.Errorf("sandbox needs a filesystem allowlist to protect trusted configuration")
+	}
+	writes := slices.Concat(c.ReadWrite, c.ReadWriteFiles)
+	if runtime.GOOS == "darwin" {
+		// NOTE: Seatbelt grants literal writes for Unix socket connections.
+		writes = append(writes, c.UnixSockets...)
+	}
+	var targets []os.FileInfo
+	for i, grant := range writes {
+		path := workspacePath(cwd, grant)
+		writes[i] = path
+		info, err := os.Stat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("check sandbox write grant %q: %w", path, err)
+		}
+		targets = append(targets, info)
+	}
+	for _, path := range c.ProtectedFiles {
+		if err := checkProtectedFile(path, writes, targets); err != nil {
+			return fmt.Errorf("protect trusted configuration %q: %w", path, err)
+		}
+	}
+	return nil
+}
+
+func checkProtectedFile(path string, writes []string, targets []os.FileInfo) error {
+	if err := CheckStatePath(path); err != nil {
+		return err
+	}
+	for _, grant := range writes {
+		if withinDirectory(grant, path) {
+			return fmt.Errorf("conflicting sandbox write grant %q", grant)
+		}
+	}
+	for cur := path; ; cur = filepath.Dir(cur) {
+		info, err := os.Stat(cur)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err == nil {
+			if cur == path && fsext.HasOtherHardLinks(info) {
+				return fmt.Errorf("file has multiple hard links")
+			}
+			for _, target := range targets {
+				if os.SameFile(info, target) {
+					return fmt.Errorf("sandbox grants write access to %q", cur)
+				}
+			}
+		}
+		if cur == filepath.Dir(cur) {
+			return nil
+		}
+	}
 }
 
 // NOTE: Reapplying a prepared exclusion must not parse literal characters

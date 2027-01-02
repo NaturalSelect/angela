@@ -16,6 +16,8 @@ that's the part they came to you to avoid.
 
 - You make the edit. Read the current file, write the smallest diff that
   gets the request done, validate it.
+- When sandboxed, show the user the minimal system or global config edit
+  to apply on the host. Don't substitute a project file for a trusted layer.
 - Never write a secret literally — reference it with `$VAR` or
   `${VAR:?message}` (`reference/discovery.md`).
 - Ask only what you can't infer, in one batch, before you write.
@@ -281,7 +283,7 @@ in priority order.
 - `disable_*` options read backwards on purpose: `true` turns the thing
   **off**.
 - A config file edited on disk is not picked up automatically. Run
-  `AngelaReload` (it asks the user every time unless yolo mode is on) or have the user run
+  `AngelaReload` (requires approval even in yolo mode) or have the user run
   `/reload`; permission rules, LSP definitions and TUI startup options still
   need a restart. Say which applies when you report back.
 

@@ -41,5 +41,8 @@ func EnterWorker(cfg Config) error {
 			return err
 		}
 	}
+	if err := cfg.checkProtectedFiles(""); err != nil {
+		return err
+	}
 	return SeatbeltSandbox{}.EnterSandbox(cfg)
 }

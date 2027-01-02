@@ -35,8 +35,8 @@ func TestMain(m *testing.M) {
 }
 
 func TestInteractiveWorker(t *testing.T) {
-	if runtime.GOOS != "linux" || sandbox.CurrentStatus(true).LandlockABI == 0 {
-		t.Skip("requires Landlock")
+	if runtime.GOOS != "linux" || sandbox.CurrentStatus(true).LandlockABI < 3 {
+		t.Skip("requires Landlock ABI 3")
 	}
 	isolateSessionEnv(t)
 	project := t.TempDir()
@@ -104,7 +104,7 @@ func TestInteractiveWorker(t *testing.T) {
 		require.Equal(t, sess.ID, got.ID)
 	}
 	check(true)
-	limited := sandbox.Policy{Enabled: true, Config: sandbox.Config{AllowNetwork: true, ReadWrite: []string{project, ws.Config().Options.DataDirectory, config.GlobalWorkspaceDir()}}}
+	limited := sandbox.Policy{Enabled: true, Config: sandbox.Config{AllowNetwork: true, ReadWrite: []string{project, ws.Config().Options.DataDirectory}, ReadOnly: []string{config.GlobalWorkspaceDir()}}}
 	state = changeSandboxWhenIdle(t, ctx, ws, state.Generation, limited)
 	check(false)
 	state = changeSandboxWhenIdle(t, ctx, ws, state.Generation, sandbox.Policy{})
@@ -114,9 +114,65 @@ func TestInteractiveWorker(t *testing.T) {
 	require.ErrorContains(t, err, "review")
 }
 
+func TestSandboxedWorkerCannotWriteTrustedConfig(t *testing.T) {
+	if runtime.GOOS != "darwin" && sandbox.CurrentStatus(true).LandlockABI < 3 {
+		t.Skip("requires Seatbelt or Landlock ABI 3")
+	}
+	isolateSessionEnv(t)
+	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	cmd.Use = rootCommandName
+	cmd.SetContext(t.Context())
+	project := t.TempDir()
+	require.NoError(t, cmd.Flags().Set("cwd", project))
+	require.NoError(t, cmd.Flags().Set("yolo", "true"))
+	global := config.GlobalWorkspaceDir()
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(`{}`), 0o600))
+	require.NoError(t, os.Symlink(global, filepath.Join(project, "settings")))
+	ws, closeWorkspace, err := setupLocalWorkspace(cmd)
+	require.NoError(t, err)
+	defer closeWorkspace()
+	ctx := t.Context()
+	check := func() {
+		t.Helper()
+		require.NoError(t, ws.MCPWaitForInit(ctx))
+		require.False(t, ws.SandboxState().Status.AllowsWriteDirectory(global))
+		before, err := os.ReadFile(config.GlobalConfig())
+		require.NoError(t, err)
+		for _, command := range []string{`printf changed > settings/angela.json`, `printf changed > settings/.angela.json`} {
+			result, err := ws.App().RunShell(ctx, shell.RunOptions{Command: command}, nil)
+			require.NoError(t, err)
+			require.NotZero(t, result.ExitCode)
+		}
+		after, err := os.ReadFile(config.GlobalConfig())
+		require.NoError(t, err)
+		require.Equal(t, before, after)
+		require.NoFileExists(t, config.GlobalPrivateConfig())
+	}
+	check()
+	require.NoError(t, ws.Store().CheckOAuthProtection())
+	require.NoError(t, ws.SetCompactMode(config.ScopeGlobal, true))
+	before := ws.SandboxState()
+	conflict := before.Policy
+	conflict.Config.ProtectedFiles = nil
+	conflict.Config.ReadWrite = append(conflict.Config.ReadWrite, global)
+	require.Eventually(t, func() bool {
+		_, err := ws.ChangeSandbox(ctx, before.Generation, conflict)
+		return err != nil && strings.Contains(err.Error(), "trusted configuration")
+	}, 5*time.Second, 10*time.Millisecond)
+	require.Equal(t, before, ws.SandboxState())
+	limited := sandbox.Policy{Enabled: true, Config: sandbox.Config{
+		ReadWrite: []string{project, ws.Config().Options.DataDirectory}, ReadOnly: []string{global}, AllowNetwork: true,
+	}}
+	changeSandboxWhenIdle(t, ctx, ws, before.Generation, limited)
+	check()
+	contents, err := os.ReadFile(config.GlobalConfig())
+	require.NoError(t, err)
+	require.JSONEq(t, `{"options":{"tui":{"compact_mode":true}}}`, string(contents))
+}
+
 func TestLocalGitWithConfinedWorker(t *testing.T) {
-	if runtime.GOOS != "linux" || sandbox.CurrentStatus(true).LandlockABI == 0 {
-		t.Skip("requires Landlock")
+	if runtime.GOOS != "linux" || sandbox.CurrentStatus(true).LandlockABI < 3 {
+		t.Skip("requires Landlock ABI 3")
 	}
 	for _, name := range []string{"gpg", "gpgconf"} {
 		if _, err := exec.LookPath(name); err != nil {
@@ -151,7 +207,8 @@ func TestLocalGitWithConfinedWorker(t *testing.T) {
 	defer cleanup()
 	require.NoError(t, ws.MCPWaitForInit(ctx))
 	limited := sandbox.Policy{Enabled: true, Config: sandbox.Config{
-		ReadWrite:    []string{project, ws.Config().Options.DataDirectory, config.GlobalWorkspaceDir()},
+		ReadWrite:    []string{project, ws.Config().Options.DataDirectory},
+		ReadOnly:     []string{config.GlobalWorkspaceDir()},
 		AllowNetwork: true,
 	}}
 	state := changeSandboxWhenIdle(t, ctx, ws, ws.SandboxState().Generation, limited)
@@ -446,8 +503,8 @@ func TestInteractiveWorkerRejectsUnconfirmedReload(t *testing.T) {
 }
 
 func TestInteractiveWorkerProtectsAttachmentsAndReload(t *testing.T) {
-	if runtime.GOOS != "linux" || sandbox.CurrentStatus(true).LandlockABI == 0 {
-		t.Skip("requires Landlock")
+	if runtime.GOOS != "linux" || sandbox.CurrentStatus(true).LandlockABI < 3 {
+		t.Skip("requires Landlock ABI 3")
 	}
 	isolateSessionEnv(t)
 	project, outside := t.TempDir(), t.TempDir()
@@ -486,7 +543,7 @@ func TestInteractiveWorkerProtectsAttachmentsAndReload(t *testing.T) {
 	require.Len(t, files, 1)
 	require.Len(t, files[0].Content, 9<<20)
 	require.Equal(t, header, files[0].Content[:len(header)])
-	limited := sandbox.Policy{Enabled: true, Config: sandbox.Config{AllowNetwork: true, ReadWrite: []string{project, ws.Config().Options.DataDirectory, config.GlobalWorkspaceDir()}}}
+	limited := sandbox.Policy{Enabled: true, Config: sandbox.Config{AllowNetwork: true, ReadWrite: []string{project, ws.Config().Options.DataDirectory}, ReadOnly: []string{config.GlobalWorkspaceDir()}}}
 	state, err = ws.ChangeSandbox(ctx, state.Generation, limited)
 	require.NoError(t, err)
 	_, err = ws.App().ReadAttachments(ctx, []string{pdf})

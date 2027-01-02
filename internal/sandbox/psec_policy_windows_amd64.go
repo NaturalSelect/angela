@@ -45,6 +45,10 @@ func preparePSECPolicy(cwd string, cfg Config, tools []psecToolDirectory, suppor
 	if err != nil {
 		return psecPolicy{}, err
 	}
+	grants.ProtectedFiles = cfg.ProtectedFiles
+	if err := grants.checkProtectedFiles(cwd); err != nil {
+		return psecPolicy{}, err
+	}
 	if !grants.hasPSECWorkspace(cwd) {
 		return psecPolicy{}, fmt.Errorf("PSEC requires a read-write directory grant for the workspace %q", cwd)
 	}

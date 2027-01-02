@@ -38,6 +38,32 @@ func TestPreparePolicyWorkspaceDirectoryGrants(t *testing.T) {
 	require.False(t, got.Config.AllowsWriteDirectory(state+"-other"))
 }
 
+func TestProtectedFilesRequireReadOnlyGrants(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cwd, global := filepath.Join(root, "project"), filepath.Join(root, "global")
+	mkdirs(t, cwd, global)
+	shared := filepath.Join(global, "angela.json")
+	private := filepath.Join(global, ".angela.json")
+	require.NoError(t, os.WriteFile(shared, []byte(`{}`), 0o600))
+	prepare := func(cfg Config) error {
+		cfg.ProtectedFiles = []string{shared, private}
+		_, err := PreparePolicy(cwd, root, Policy{Enabled: true, Config: cfg})
+		return err
+	}
+	require.NoError(t, prepare(Config{ReadWrite: []string{cwd}, ReadOnly: []string{global}}))
+	for _, cfg := range []Config{
+		{},
+		{ReadWrite: []string{root}},
+		{ReadWrite: []string{"../global"}},
+		{ReadWriteFiles: []string{shared}},
+		{ReadWriteFiles: []string{private}},
+	} {
+		require.ErrorContains(t, prepare(cfg), "trusted configuration")
+	}
+	require.NoFileExists(t, private)
+}
+
 func TestPreparePolicyDenyPrecedence(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.EvalSymlinks(t.TempDir())

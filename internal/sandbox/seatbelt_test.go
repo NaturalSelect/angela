@@ -99,6 +99,15 @@ func TestSeatbeltProfile_WithFileRules(t *testing.T) {
 	require.NotContains(t, profile, `(subpath "/data")`)
 }
 
+func TestSeatbeltProtectsMissingConfigNames(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "angela.json")
+	cfg := Config{ReadOnly: []string{"/"}, ProtectedFiles: []string{path}}
+	profile, err := seatbeltProfile(resolve(cfg).existing())
+	require.NoError(t, err)
+	require.Contains(t, profile, `(deny file-write* file-link (literal "`+filepath.ToSlash(path)+`")`)
+}
+
 func TestSeatbeltProfile_DenyLast(t *testing.T) {
 	t.Parallel()
 

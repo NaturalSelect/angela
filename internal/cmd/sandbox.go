@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/spf13/cobra"
@@ -46,14 +45,14 @@ func sandboxEnabledFromFlags(cmd *cobra.Command, enabled bool) (bool, error) {
 	return enabled, nil
 }
 
-func sandboxConfigFromFlags(cmd *cobra.Command, workingDir, dataDir string, enabled bool, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
-	enabled, err := sandboxEnabledFromFlags(cmd, enabled)
+func sandboxConfigFromFlags(cmd *cobra.Command, workingDir, dataDir string, startup config.SandboxStartup, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
+	enabled, err := sandboxEnabledFromFlags(cmd, startup.Enabled)
 	if err != nil || !enabled {
 		return sandbox.Config{}, false, err
 	}
 
-	cfg := sandbox.DefaultConfig(workingDir, dataDir, filepath.Dir(config.GlobalConfig())).WithContainerGrants(grants)
-	return applySandboxFlags(cfg, cmd, workingDir, permissions), true, nil
+	cfg := sandbox.DefaultConfig(workingDir, dataDir, startup.GlobalDirectory).WithContainerGrants(grants)
+	return applySandboxFlags(cfg, cmd, workingDir, startup.Permissions), true, nil
 }
 
 // NOTE: Literal files must stay separate from directory grants.

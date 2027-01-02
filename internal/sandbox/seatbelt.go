@@ -99,6 +99,11 @@ func seatbeltProfile(rs ruleSet) (string, error) {
 		}
 	}
 
+	// NOTE: A hard link in a writable tree would give the file a new name.
+	if err := writePathRule(&b, "deny file-write* file-link", "literal", rs.protectedFiles); err != nil {
+		return "", err
+	}
+
 	// Seatbelt matches paths, not inodes. Prevent renaming an enclosing
 	// directory to move a secret out from under the final deny rule.
 	var parents, files, dirs []string

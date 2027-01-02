@@ -237,7 +237,7 @@ func TestInteractiveWorkerEditor(t *testing.T) {
 	cmd.SetContext(t.Context())
 	cmd.Flags().Bool("no-vscode-context", false, "")
 	require.NoError(t, cmd.Flags().Set("cwd", project))
-	landlock := runtime.GOOS == "linux" && sandbox.CurrentStatus(true).LandlockABI > 0
+	landlock := runtime.GOOS == "linux" && sandbox.CurrentStatus(true).LandlockABI >= 3
 	if !landlock {
 		require.NoError(t, cmd.Flags().Set("sandbox", "false"))
 	}
@@ -284,7 +284,7 @@ func TestInteractiveWorkerEditor(t *testing.T) {
 		require.Contains(t, initial.Notice(), "selected")
 		require.NoError(t, ws.MCPWaitForInit(t.Context()))
 		limited := sandbox.Policy{Enabled: true, Config: sandbox.Config{
-			AllowNetwork: true, ReadWrite: []string{project, ws.Config().Options.DataDirectory, config.GlobalWorkspaceDir()},
+			AllowNetwork: true, ReadWrite: []string{project, ws.Config().Options.DataDirectory}, ReadOnly: []string{config.GlobalWorkspaceDir()},
 		}}
 		changeSandboxWhenIdle(t, t.Context(), ws, state.Generation, limited)
 		require.Contains(t, initial.Notice(), "selected")
@@ -325,8 +325,8 @@ func TestInteractiveWorkerEditor(t *testing.T) {
 
 func TestInteractiveWorkerServices(t *testing.T) {
 	explicit := os.Getenv("ANGELA_TEST_SANDBOX_DENY") == "1" || runtime.GOOS == "windows" && os.Getenv("ANGELA_TEST_PSEC") == "1"
-	if !explicit && (runtime.GOOS != "linux" || sandbox.CurrentStatus(true).LandlockABI == 0) {
-		t.Skip("requires Landlock or a native denial test host")
+	if !explicit && (runtime.GOOS != "linux" || sandbox.CurrentStatus(true).LandlockABI < 3) {
+		t.Skip("requires Landlock ABI 3 or a native denial test host")
 	}
 	isolateSessionEnv(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
@@ -403,8 +403,8 @@ func TestInteractiveWorkerServices(t *testing.T) {
 	ws.LSPStart(ctx, sibling)
 	check(!explicit)
 	limited := sandbox.Policy{Enabled: true, Config: sandbox.Config{
-		AllowNetwork: true, ReadWrite: []string{project, data, config.GlobalWorkspaceDir()},
-		ReadOnly: []string{"/usr", "/lib", "/lib64", "/etc"}, ReadOnlyFiles: []string{exe},
+		AllowNetwork: true, ReadWrite: []string{project, data},
+		ReadOnly: []string{"/usr", "/lib", "/lib64", "/etc", config.GlobalWorkspaceDir()}, ReadOnlyFiles: []string{exe},
 	}}
 	if explicit {
 		limited = state.Policy

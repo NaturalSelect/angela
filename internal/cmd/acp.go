@@ -172,8 +172,8 @@ func openACPWorkspace(ctx context.Context, base localWorkspaceOptions, cwd strin
 
 	// NOTE: The full loader may observe a different default than preflight.
 	if base.Sandbox != nil && !sandbox.New(o.NoDockerSandbox).IsSupportMidProcess() {
-		o.Sandbox = func(cwd, dataDir string, enabled bool, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
-			cfg, requested, err := base.Sandbox(cwd, dataDir, enabled, permissions, grants)
+		o.Sandbox = func(cwd, dataDir string, startup config.SandboxStartup, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
+			cfg, requested, err := base.Sandbox(cwd, dataDir, startup, grants)
 			if err == nil && requested {
 				return sandbox.Config{}, false, errACPSandbox
 			}

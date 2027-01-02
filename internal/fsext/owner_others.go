@@ -23,7 +23,7 @@ func Owner(path string) (int, error) {
 	return uid, nil
 }
 
-func hasOtherHardLinks(info os.FileInfo) bool {
+func HasOtherHardLinks(info os.FileInfo) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	return ok && stat.Nlink > 1
 }

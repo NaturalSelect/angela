@@ -125,7 +125,7 @@ command:
 | `-c, --cwd <dir>`   | Run as if started in this directory (not accepted by `angela acp`) |
 | `-D, --data-dir <dir>` | Use a different data directory                        |
 | `-d, --debug`       | Turn on debug logging                                    |
-| `-y, --yolo`        | Accept every permission prompt (see [Permissions](#permissions)) |
+| `-y, --yolo`        | Skip ordinary permission prompts (see [Permissions](#permissions)) |
 | `--auto-accept-edits` | Accept file edits only (see [Permissions](#permissions)) |
 
 ### Running non-interactively
@@ -775,7 +775,8 @@ which picks by category:
 
 `prompt` decides what happens when no rule matches: `ask` (default) or `deny`.
 
-Use `--yolo` to skip all prompts (at your own risk). Use
+Use `--yolo` to skip ordinary prompts. Model-requested configuration reloads
+still require your approval every time. Unattended runs refuse them. Use
 `--auto-accept-edits` to auto-approve file edits while still being asked
 about everything else; it cannot be combined with `--yolo`. Even in yolo
 mode, merging a branch agent's result still asks first. Add `--yolo-merge`
@@ -834,8 +835,8 @@ teardown starts, or the worker dies, worker operations become **unavailable**.
 Angela doesn't fall back to unsandboxed execution or replay interrupted
 operations. Inspect files and other effects before retrying.
 
-`angela run`, `angela agent create` and `angela acp` use a fixed policy,
-even when Linux needs a worker for path exclusions. In `angela run`, the
+`angela run`, `angela agent create` and `angela acp` use a separate worker
+with a fixed policy when sandboxed. In `angela run`, the
 host reads `--attach` files and saves the successful final response to
 `--output`. Relative output paths start in the directory where you invoked
 Angela, not `--cwd`. Neither flag grants the model's tools extra access.
@@ -851,8 +852,8 @@ Angela rejects requests with path exclusions rather than ignoring them.
 angela.exe run --sandbox --cwd C:\work\app --sandbox-ro C:\sdk --sandbox-rw C:\build "Run the tests"
 ```
 
-- The workspace, global Angela config directory, authorized data directory
-  and private session temp are writable. Reads also cover the executable
+- Workers can write to the workspace, authorized data directory and private
+  session temp. Reads also cover the global config directory, executable
   and eligible installed tool directories. Angela does not
   grant the whole drive, user profile, AppData or host temp by default.
   Existing Windows AppContainer permissions can allow other reads.
@@ -875,20 +876,23 @@ reject a sandbox request, including a configured default. Use
 Landlock with `--no-docker-sandbox`.
 
 **Linux and macOS** default to read access to `/` and write access to the
-workspace, Angela's data and global config directories, and system temp.
-On all platforms, only static filesystem rules from system and global
-`permissions.rules` change the startup grants and exclusions. Project rules
-and tool approvals don't widen the OS policy.
+workspace, Angela's data directory and system temp. If temp contains global
+config, Angela omits the temp grant. Set `TMPDIR` to a separate directory
+before launch if your tools need temporary files.
 
-**Linux** sandbox workers require Landlock, even inside Docker/OCI. Plain
+On all platforms, sandboxed workers cannot write system or global config files.
+Angela rejects conflicting write grants, including a workspace containing
+these files. Use a narrower workspace or grant. Host settings remain editable.
+
+Only static filesystem rules from system and global `permissions.rules` change
+the startup grants and exclusions. Project rules and tool approvals don't
+widen the OS policy.
+
+**Linux** sandbox workers require Landlock ABI 3 or later, even in Docker/OCI.
 Landlock grants are additive: they cannot exclude a subtree. For exclusions,
 Angela requires trusted Bubblewrap at `/usr/bin/bwrap` and private user,
 mount, PID and IPC namespaces. It masks denied paths before applying
 Landlock. If that setup fails, Angela rejects the request.
-
-Without exclusions, noninteractive runs use best-effort Landlock, which may
-enforce nothing on older kernels. In a detected container, this mode skips
-Angela's filesystem and network rules unless you pass `--no-docker-sandbox`.
 
 **Container sockets can bypass filesystem restrictions.** A Docker or
 Podman engine can mount host paths. `--sandbox-allow-docker-socket` grants

@@ -280,13 +280,20 @@ angela run --sandbox=false "..."  # Skip sandboxing without changing approvals
 angela --sandbox                  # Override a configured opt-out
 ```
 
-- `yolo` has the same effect as `--yolo`. Deny rules still apply and branch
+- `yolo` has the same effect as `--yolo`. Model-requested reloads always need
+  approval and unattended sessions refuse them. Deny rules still apply and branch
   merges still need approval unless you pass `--yolo-merge`. Use
   `--auto-accept-edits` instead of `--yolo` to override configured yolo with
   edits-only approval.
 - `sandbox` has the same effect as `--sandbox`. `--sandbox-rw`, `--sandbox-ro`,
   `--sandbox-deny` and `--sandbox-no-network` require it to be enabled by
   config or flag. They are rejected with `--sandbox=false`.
+
+**Trusted configuration.** The sandboxed worker cannot write the system or
+shared and private global configuration files, even if they don't exist yet.
+Angela rejects overlapping write grants, including a workspace containing
+these files. Choose a narrower workspace or grant. The host can still save
+settings. Model tools cannot make a host save by requesting a reload.
 
 **Default path exclusions.** Angela denies access to the entire `~/.ssh` and
 `~/.gnupg` directories, plus `~/AppData/Roaming/gnupg` on Windows. It skips
@@ -385,10 +392,11 @@ a backend with mid-process entry. Windows and Docker/OCI detection reject
 sandboxed ACP. Use `angela acp --sandbox=false` to opt out, or select Landlock
 in a Linux container with `--no-docker-sandbox`.
 
-**Linux and macOS.** Sandboxed Linux workers require Landlock even in Docker.
-Exclusions also need trusted `/usr/bin/bwrap` and user, mount, PID and IPC
-namespaces to mask paths before Landlock. Without exclusions, fixed Linux
-runs use best-effort Landlock or trust a detected container. On macOS,
+**Linux and macOS.** Sandboxed workers can write the workspace, authorized
+data directory and system temp. If temp contains global config, Angela omits
+the temp grant. Set `TMPDIR` to a separate directory before launch if needed.
+Linux requires Landlock ABI 3 or newer even in Docker. Exclusions also need trusted
+`/usr/bin/bwrap` and user, mount, PID and IPC namespaces. On macOS,
 unmanaged detached services may retain their old Seatbelt privileges.
 
 **Windows x64.** Angela applies a Process Security Environment (PSEC) when
@@ -402,10 +410,10 @@ config file.
 - Both policies require native filesystem deny support for all exclusions,
   including the defaults. Without it, requests with exclusions fail before
   launch.
-- Default writes cover the workspace, global config, authorized data directory
-  and private session temp. Reads include the executable and eligible local
-  tool directories.
-  Use existing local paths. Writable trees are scanned for reparse points
+- Default worker writes cover the workspace, authorized data directory and
+  private session temp. Reads include global config, the executable and
+  eligible local tool directories. Use existing local paths.
+  Writable trees are scanned for reparse points
   and multiply linked files and rejected if either is found.
 - Both policies allow outbound connections to remote and localhost providers.
   With the 1.0 policy, a browser on the host may not reach a development
@@ -1710,7 +1718,7 @@ Some settings can also come from the environment or the command line.
 | `-c, --cwd <dir>`                     | Run as if started in this directory                                      |
 | `-D, --data-dir <dir>`                | Overrides `options.data_directory`                                       |
 | `-d, --debug`                         | Turns on debug logging                                                   |
-| `-y, --yolo[=false]`                  | Overrides `yolo` for this launch. Skips permission prompts when enabled. |
+| `-y, --yolo[=false]`                  | Overrides `yolo` for this launch. Skips ordinary permission prompts. |
 | `--yolo-merge`                        | Lets yolo mode also approve the branch merge tool                        |
 | `--auto-accept-edits`                 | Accepts file edits and still asks about everything else                  |
 | `--data-masking[=false]`              | Force text masking on or off for all model requests                      |

@@ -155,8 +155,8 @@ func TestOpenLocalWorkspace_StartupDefaults(t *testing.T) {
 			// NOTE: Resolve the real profile without confining the test process.
 			resolve := opts.Sandbox
 			var gotSandbox bool
-			opts.Sandbox = func(cwd, dataDir string, enabled bool, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
-				_, got, err := resolve(cwd, dataDir, enabled, permissions, grants)
+			opts.Sandbox = func(cwd, dataDir string, startup config.SandboxStartup, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
+				_, got, err := resolve(cwd, dataDir, startup, grants)
 				gotSandbox = got
 				return sandbox.Config{}, false, err
 			}

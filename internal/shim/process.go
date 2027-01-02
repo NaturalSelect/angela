@@ -17,15 +17,16 @@ import (
 type process struct {
 	peer    *Peer
 	kill    func() error
-	done    chan struct{}
+	done    <-chan struct{}
 	waitErr error
 }
 
 func newProcess(wait func() error, kill func() error) *process {
-	p := &process{kill: kill, done: make(chan struct{})}
+	done := make(chan struct{})
+	p := &process{kill: kill, done: done}
 	go func() {
 		p.waitErr = wait()
-		close(p.done)
+		close(done)
 	}()
 	return p
 }
@@ -87,21 +88,7 @@ func (s *Supervisor) launch(ctx context.Context, generation uint64, policy sandb
 	}()
 	p.peer = NewPeer(parent[1], parent[0], s.callback(generation))
 	go func() { <-p.done; _ = p.peer.Close(); _ = parent[2].Close() }()
-	var ack verified
-	err = p.control(ctx, "worker.hello", h, &ack)
-	if err == nil && (ack.Version != h.Version || ack.Generation != h.Generation || ack.Nonce != h.Nonce) {
-		err = errors.New("execution worker handshake mismatch")
-	}
-	if err == nil {
-		err = sandbox.VerifyWorkerStatus(policy, ack.Status, s.options.NoDockerSandbox)
-	}
-	if err == nil {
-		var ready uint64
-		err = p.control(ctx, "worker.configure", os.Environ(), &ready)
-		if err == nil && ready != generation {
-			err = errors.New("execution worker readiness mismatch")
-		}
-	}
+	status, err := p.handshake(ctx, h)
 	if err != nil {
 		_ = p.peer.Close()
 		err = errors.Join(err, s.checkCleanup(p.reap()))
@@ -112,7 +99,28 @@ func (s *Supervisor) launch(ctx context.Context, generation uint64, policy sandb
 		}
 		return nil, empty, fmt.Errorf("verify execution worker: %w", err)
 	}
-	return p, ack.Status, nil
+	return p, status, nil
+}
+
+func (p *process) handshake(ctx context.Context, h hello) (sandbox.Status, error) {
+	var ack verified
+	if err := p.control(ctx, "worker.hello", h, &ack); err != nil {
+		return sandbox.Status{}, err
+	}
+	if ack.Version != h.Version || ack.Generation != h.Generation || ack.Nonce != h.Nonce {
+		return sandbox.Status{}, errors.New("execution worker handshake mismatch")
+	}
+	if err := sandbox.VerifyWorkerStatus(h.Policy, ack.Status, h.NoDockerSandbox); err != nil {
+		return sandbox.Status{}, err
+	}
+	var ready uint64
+	if err := p.control(ctx, "worker.configure", os.Environ(), &ready); err != nil {
+		return sandbox.Status{}, err
+	}
+	if ready != h.Generation {
+		return sandbox.Status{}, errors.New("execution worker readiness mismatch")
+	}
+	return ack.Status, nil
 }
 
 func (p *process) stop() error {

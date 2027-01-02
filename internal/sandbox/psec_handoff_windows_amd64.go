@@ -19,21 +19,31 @@ const (
 	maxStartupSize = 256 << 10
 )
 
+// NOTE: A fixed command and its worker run in separate AppContainers.
+type PSECExecution struct {
+	Nonce   string      `json:"nonce"`
+	Config  Config      `json:"config"`
+	DataDir string      `json:"data_dir"`
+	Pipes   [2]*os.File `json:"-"`
+}
+
 type PSECStartup struct {
-	OriginalDir string      `json:"original_dir"`
-	WorkingDir  string      `json:"working_dir"`
-	RunPipes    [2]*os.File `json:"-"`
+	OriginalDir string         `json:"original_dir"`
+	WorkingDir  string         `json:"working_dir"`
+	RunPipes    [2]*os.File    `json:"-"`
+	Execution   *PSECExecution `json:"execution,omitempty"`
 }
 
 type psecHandoff struct {
 	PSECStartup
-	Version    int               `json:"version"`
-	Parent     int               `json:"parent"`
-	Child      int               `json:"child"`
-	Input      windows.Handle    `json:"input"`
-	RunStreams [2]windows.Handle `json:"run_streams,omitzero"`
-	HostTemp   string            `json:"host_temp"`
-	Grants     Config            `json:"grants"`
+	Version          int               `json:"version"`
+	Parent           int               `json:"parent"`
+	Child            int               `json:"child"`
+	Input            windows.Handle    `json:"input"`
+	RunStreams       [2]windows.Handle `json:"run_streams,omitzero"`
+	ExecutionStreams [2]windows.Handle `json:"execution_streams,omitzero"`
+	HostTemp         string            `json:"host_temp"`
+	Grants           Config            `json:"grants"`
 	// Workers also receive the original request, before normalization and
 	// automatic tool grants, to compare with their first IPC message.
 	WorkerConfig *Config `json:"worker_config,omitempty"`
@@ -177,17 +187,29 @@ func acceptPSECStartup(worker *Config) (PSECStartup, bool, error) {
 	if message.Input == 0 || message.Input == windows.InvalidHandle || uintptr(message.Input) == pipe.Fd() {
 		return PSECStartup{}, false, errors.New("invalid PSEC stdin")
 	}
-	if message.RunStreams != [2]windows.Handle{} {
-		if worker != nil || message.RunStreams[0] == message.RunStreams[1] {
-			return PSECStartup{}, false, errors.New("unexpected PSEC run pipes")
-		}
-		for i, handle := range message.RunStreams {
+	seen := map[windows.Handle]bool{message.Input: true, windows.Handle(pipe.Fd()): true}
+	acceptPipes := func(streams [2]windows.Handle, pipes *[2]*os.File) error {
+		for i, handle := range streams {
 			kind, err := windows.GetFileType(handle)
-			if err != nil || kind != windows.FILE_TYPE_PIPE || handle == message.Input || uintptr(handle) == pipe.Fd() {
-				return PSECStartup{}, false, errors.New("invalid PSEC run pipe")
+			if worker != nil || err != nil || kind != windows.FILE_TYPE_PIPE || seen[handle] {
+				return errors.New("invalid PSEC command pipe")
 			}
-			message.RunPipes[i] = os.NewFile(uintptr(handle), "psec-run")
+			seen[handle] = true
+			pipes[i] = os.NewFile(uintptr(handle), "psec-command")
 		}
+		return nil
+	}
+	if message.RunStreams != [2]windows.Handle{} {
+		if err := acceptPipes(message.RunStreams, &message.RunPipes); err != nil {
+			return PSECStartup{}, false, err
+		}
+	}
+	if message.Execution != nil {
+		if err := acceptPipes(message.ExecutionStreams, &message.Execution.Pipes); err != nil {
+			return PSECStartup{}, false, err
+		}
+	} else if message.ExecutionStreams != [2]windows.Handle{} {
+		return PSECStartup{}, false, errors.New("unexpected PSEC execution pipes")
 	}
 	if err := windows.SetStdHandle(windows.STD_INPUT_HANDLE, message.Input); err != nil {
 		return PSECStartup{}, false, fmt.Errorf("restore PSEC stdin: %w", err)

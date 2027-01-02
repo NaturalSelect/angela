@@ -346,8 +346,8 @@ func TestRunACP_RejectsARelativeDirectory(t *testing.T) {
 // provider must stop before it builds anything. The data directory is the
 // visible trace: it is created right before the database is opened.
 func TestOpenACPWorkspace_SandboxRetryBeforeParentEntry(t *testing.T) {
-	if sandbox.CurrentStatus(true).LandlockABI == 0 {
-		t.Skip("requires Landlock")
+	if sandbox.CurrentStatus(true).LandlockABI < 3 {
+		t.Skip("requires Landlock ABI 3")
 	}
 	isolateSessionEnv(t)
 	project, err := os.Getwd()

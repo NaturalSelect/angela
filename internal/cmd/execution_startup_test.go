@@ -68,8 +68,8 @@ func TestExecutionWorktreeDataDirectory(t *testing.T) {
 		{name: "grant does not bypass state checks", sandboxed: true, grant: true, link: true, wantErr: "angela.db"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.sandboxed && sandbox.CurrentStatus(true).LandlockABI == 0 {
-				t.Skip("requires Landlock")
+			if tc.sandboxed && sandbox.CurrentStatus(true).LandlockABI < 3 {
+				t.Skip("requires Landlock ABI 3")
 			}
 			isolateSessionEnv(t)
 			parent, err := filepath.EvalSymlinks(t.TempDir())
@@ -135,8 +135,8 @@ func TestExecutionWorktreeDataDirectory(t *testing.T) {
 }
 
 func TestExecutionSwitchRequiresWritableState(t *testing.T) {
-	if sandbox.CurrentStatus(true).LandlockABI == 0 {
-		t.Skip("requires Landlock")
+	if sandbox.CurrentStatus(true).LandlockABI < 3 {
+		t.Skip("requires Landlock ABI 3")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("requires git")
@@ -183,7 +183,7 @@ func TestExecutionSwitchRequiresWritableState(t *testing.T) {
 			require.Equal(t, before, ws.SandboxState())
 			require.NoError(t, ws.MarkProjectInitialized())
 
-			// NOTE: A deny-only policy must leave worker state writable.
+			// NOTE: Required paths cannot be excluded even without grants.
 			for _, subpath := range []string{config.InitFlagFilename, scratch.ToolOutputDir, "locks"} {
 				denied := filepath.Join(data, subpath)
 				if subpath != config.InitFlagFilename {
@@ -280,9 +280,9 @@ func TestExecutionContainerSocketWithoutCLI(t *testing.T) {
 				// NOTE: Entering the sandbox would confine the test process.
 				resolve := opts.Sandbox
 				var cfg sandbox.Config
-				opts.Sandbox = func(cwd, data string, enabled bool, permissions *config.Permissions, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
+				opts.Sandbox = func(cwd, data string, startup config.SandboxStartup, grants sandbox.ContainerGrants) (sandbox.Config, bool, error) {
 					var err error
-					cfg, _, err = resolve(cwd, data, enabled, permissions, grants)
+					cfg, _, err = resolve(cwd, data, startup, grants)
 					return sandbox.Config{}, false, err
 				}
 				_, err := opts.startExecution(t.Context())

@@ -61,9 +61,8 @@ angela run --verbose "Generate a README for this project"
 # Use the default OS sandbox even if disabled in the global config
 angela run --sandbox "Generate a README for this project"
 
-# Run in yolo mode (auto-accept all permissions; use with care). Without
-# it, a headless run has no one to answer a prompt and refuses anything
-# it cannot already settle on its own.
+# Skip ordinary prompts in yolo mode. A headless run still refuses
+# operations that require human approval, including configuration reloads.
 angela run --yolo "Refactor this package and run the tests"
 
 # Auto-accept file edits only; commands, network, etc. that need

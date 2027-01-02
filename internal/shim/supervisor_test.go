@@ -90,6 +90,22 @@ func TestSupervisorReplacement(t *testing.T) {
 	require.ErrorIs(t, s.Request(ctx, "pid", nil, &next), ErrUnavailable)
 }
 
+func TestSupervisorPinsInitialProtectedFiles(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	path := filepath.Join(cwd, "angela.json")
+	policy := sandbox.Policy{Config: sandbox.Config{ProtectedFiles: []string{path}}}
+	s, err := Start(t.Context(), Options{Directory: cwd, Switchable: true}, policy)
+	require.NoError(t, err)
+	defer s.Close()
+	policy.Config.ProtectedFiles[0] = ""
+	before := s.State()
+	proposed := sandbox.Policy{Enabled: true, Config: sandbox.Config{ReadWrite: []string{cwd}}}
+	err = s.Change(t.Context(), before.Generation, proposed, func() error { return nil })
+	require.ErrorContains(t, err, "trusted configuration")
+	require.Equal(t, before, s.State())
+}
+
 func TestSupervisorRejectsReplacedImage(t *testing.T) {
 	s := newSupervisor(t)
 	before := s.State()

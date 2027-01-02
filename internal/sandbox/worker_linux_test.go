@@ -23,6 +23,13 @@ func TestWorkerRequiresLandlock(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotSupported)
 	require.ErrorIs(t, EnterWorker(cfg), ErrNotSupported)
 	require.False(t, entered.Load())
+
+	landlockABI = func() int { return 2 }
+	cfg.ProtectedFiles = []string{filepath.Join(t.TempDir(), "angela.json")}
+	cmd, err = WorkerCommand(t.Context(), os.Args[0], nil, t.TempDir(), cfg)
+	require.Nil(t, cmd)
+	require.ErrorIs(t, err, ErrNotSupported)
+	require.ErrorContains(t, err, "Landlock ABI 3")
 }
 
 func TestWorkerRequiresVerifiedMasks(t *testing.T) {

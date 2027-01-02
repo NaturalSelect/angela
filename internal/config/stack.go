@@ -63,6 +63,16 @@ func ReadSandboxStartupAt(workingDir string) (SandboxStartup, error) {
 	return startup, nil
 }
 
+// NOTE: Protect both global names even before either file is created.
+func (s SandboxStartup) TrustedConfigFiles() []string {
+	primary := filepath.Join(s.GlobalDirectory, appName+".json")
+	paths := []string{primary, privateConfigPath(primary)}
+	if systemConfigPath != "" {
+		paths = append(paths, systemConfigPath)
+	}
+	return paths
+}
+
 // NOTE: A rejected startup must not evaluate project files or substitutions.
 func StartupWarnings() []string {
 	var loaded configLayers

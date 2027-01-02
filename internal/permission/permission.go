@@ -128,8 +128,7 @@ const (
 	// ModeAutoAcceptEdits auto-approves ActionEdit accesses and asks
 	// about everything else, same as ModeManual would.
 	ModeAutoAcceptEdits
-	// ModeYolo skips every prompt. Only a deny rule, or the merge tool
-	// when YoloSkipMerge has been turned off, survives it.
+	// NOTE: YOLO respects denials, mandatory approvals and merge policy.
 	ModeYolo
 )
 
@@ -404,14 +403,10 @@ func (s *permissionService) evaluate(ctx context.Context, req GateRequest) (Deci
 	}
 
 	mode := s.Mode()
-	// A merge is the one moment a branch's result crosses back into
-	// the conversation that forked it, so YoloSkipMerge lets yolo mode
-	// keep asking about it while everything else sails through. The
-	// per-agent AllowYoloMerge further restricts: both the workspace
-	// flag and the agent flag must allow it.
+	// NOTE: Both workspace and agent policy must allow automatic merges.
 	agentAllowsYoloMerge := req.AllowYoloMerge == nil || *req.AllowYoloMerge
 	yoloSkips := access.Action != ActionMerge || (s.YoloSkipMerge() && agentAllowsYoloMerge)
-	if mode == ModeYolo && yoloSkips {
+	if mode == ModeYolo && !access.AlwaysAsk && yoloSkips {
 		return Decision{Outcome: OutcomeAllow, Reason: "permission prompts are disabled"}, nil
 	}
 

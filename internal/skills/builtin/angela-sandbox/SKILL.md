@@ -24,6 +24,10 @@ The last trusted `sandbox` boolean wins. Only static filesystem rules from
 these files affect startup. Replace `sandbox_deny` with `permissions.rules`
 as above. Turning sandboxing off does not disable tool permissions.
 
+Sandboxed workers cannot write the system or global configuration files.
+Overlapping write grants, including a workspace containing these files,
+are rejected. The user can still edit global settings on the host.
+
 ```bash
 angela --sandbox-deny .env
 angela run --sandbox --sandbox-rw /var/build-output "run the build"
@@ -85,8 +89,8 @@ Selecting an attachment in the terminal reads that file on the host.
    data directory and paths from loaded filesystem `allow` and `deny` rules.
    Check project-supplied paths, shell networking and sockets before
    confirming. When on, the form shows the current policy without reapplying
-   defaults. On Unix, removing all grants does
-   **not** deny everything: exclusions alone leave unrelated paths unrestricted.
+   defaults. Keep a filesystem allowlist: exclusions alone would not
+   protect trusted configuration.
 3. Choose **Enter sandbox**, **Apply changes** or **Leave sandbox**. Review the
    proposed policy and explicitly confirm (default **Cancel**), even to leave.
    Leaving starts a worker without Angela's sandbox. These edits don't rewrite
@@ -117,20 +121,17 @@ running without Angela's sandbox is acceptable.
 ## Platform limits
 
 **Linux and macOS** default to reading `/` and writing the workspace, Angela's
-data and global config directories, and system temp. Create paths before
-granting access: Unix backends can drop missing grants, unlike exclusions.
+data directory and system temp unless it contains global config. If so, set
+`TMPDIR` to a separate directory before launch. Create paths before granting
+access: Unix backends can drop missing grants, unlike exclusions.
 
-- **Linux:** Sandboxed workers require Landlock, even in a container. Plain
+- **Linux:** Workers require Landlock ABI 3 or newer, even in a container. Plain
   Landlock grants are additive. Exclusions also require trusted Bubblewrap at
   `/usr/bin/bwrap`. The executable and its parents must be root-owned, not
   symlinks or writable by group or others. Bubblewrap uses private user,
   mount, PID and IPC namespaces to mask denied paths before the worker applies
   Landlock. If the host or container disallows that setup, the request fails.
   `/dev`, `/proc` and `/sys` cannot be masked this way.
-- **Fixed Linux runs without exclusions:** In-place Landlock is best-effort
-  and may enforce nothing on old kernels. Docker/OCI detection trusts the
-  container instead, skipping Angela's own filesystem and child network rules
-  unless `--no-docker-sandbox` is set. Neither shortcut implements exclusions.
 - **Linux networking:** `--sandbox-no-network` uses seccomp to block network
   calls from shell children, including loopback and Unix socket connections.
   It doesn't cover `!` commands, the worker itself, provider requests, MCP
@@ -142,8 +143,8 @@ granting access: Unix backends can drop missing grants, unlike exclusions.
   replacement. It selects a 1.1 policy when the host supports both PSEC 1.1
   and network ingress, or a networked 1.0 policy on other PSEC 1.x hosts.
   Both policies reject exclusions without native filesystem deny support.
-  Default writes cover the workspace, global config, authorized data and
-  private temp. Reads also include Angela and eligible tool directories.
+  Default worker writes cover the workspace, authorized data and private
+  temp. Reads also include global config, Angela and eligible tool directories.
   AppContainer permissions may allow other reads. Use existing
   local drive paths; writable trees with reparse points or multiply linked
   files are rejected. PSEC rejects socket grants and container MCP cannot use

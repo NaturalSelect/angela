@@ -35,7 +35,8 @@ type ruleSet struct {
 	// unixSockets is cfg.UnixSockets.
 	unixSockets []string
 	// deny holds files and directory trees excluded from every grant.
-	deny []string
+	deny           []string
+	protectedFiles []string
 	// restrictChildNetwork mirrors !cfg.AllowNetwork.
 	restrictChildNetwork bool
 }
@@ -75,6 +76,7 @@ func (cfg Config) pathRules() ruleSet {
 		writeFiles:           DedupePaths(append([]string{}, cfg.ReadWriteFiles...)),
 		unixSockets:          DedupePaths(append([]string{}, cfg.UnixSockets...)),
 		deny:                 slices.Clone(cfg.Deny),
+		protectedFiles:       slices.Clone(cfg.ProtectedFiles),
 		restrictChildNetwork: !cfg.AllowNetwork,
 	}
 }
@@ -99,6 +101,7 @@ func (rs ruleSet) existing() ruleSet {
 		writeFiles:           filterExisting(rs.writeFiles),
 		unixSockets:          filterExisting(rs.unixSockets),
 		deny:                 slices.Clone(rs.deny),
+		protectedFiles:       slices.Clone(rs.protectedFiles),
 		restrictChildNetwork: rs.restrictChildNetwork,
 	}
 }

@@ -21,7 +21,8 @@ func workspaceDefaults(cwd, data string, startup config.SandboxStartup) sandbox.
 	if runtime.GOOS == "windows" {
 		profile = windowsGrants
 	}
-	cfg := profile(cwd, data, config.GlobalWorkspaceDir())
+	cfg := profile(cwd, data, startup.GlobalDirectory)
+	cfg.ProtectedFiles = startup.TrustedConfigFiles()
 	if startup.Permissions != nil {
 		startup.Permissions.AddSandboxPaths(&cfg, cwd)
 	}
@@ -30,17 +31,48 @@ func workspaceDefaults(cwd, data string, startup config.SandboxStartup) sandbox.
 
 func windowsGrants(cwd, data, global string) sandbox.Config {
 	return sandbox.Config{
-		ReadWrite:    sandbox.DedupePaths([]string{cwd, global, data}),
+		ReadWrite:    sandbox.DedupePaths([]string{cwd, data}),
+		ReadOnly:     sandbox.DedupePaths([]string{global}),
 		Deny:         sandbox.DefaultDenyPaths(),
 		AllowNetwork: true,
 	}
 }
 
+type fixedWorkerKey struct{}
+
+type fixedWorker struct {
+	dataDir   string
+	globalDir string
+	connect   func(context.Context) (*shim.Supervisor, error)
+}
+
+func fixedHostConfig(cfg sandbox.Config, global string) sandbox.Config {
+	// NOTE: Only the confined parent persists global settings and tokens.
+	cfg.ProtectedFiles = nil
+	cfg.ReadWrite = append(cfg.ReadWrite, global)
+	if runtime.GOOS == "linux" {
+		cfg.Deny = nil
+	}
+	return cfg
+}
+
 func (o *localWorkspaceOptions) startExecution(ctx context.Context) (*shim.Supervisor, error) {
-	if o.Sandbox == nil || sandbox.Enforced() && runtime.GOOS == "windows" {
+	if sandbox.Enforced() && runtime.GOOS == "windows" {
+		fixed, ok := ctx.Value(fixedWorkerKey{}).(fixedWorker)
+		if !ok {
+			return nil, errors.New("missing fixed Windows execution worker")
+		}
+		worker, err := fixed.connect(ctx)
+		if err != nil {
+			return nil, err
+		}
+		o.globalDir = fixed.globalDir
+		return o.bindWorkerState(ctx, worker, fixed.dataDir)
+	}
+	if o.Sandbox == nil {
 		return nil, nil
 	}
-	startup, err := config.ReadSandboxStartup()
+	startup, err := config.ReadSandboxStartupAt(o.Cwd)
 	if err != nil {
 		return nil, err
 	}
@@ -53,9 +85,9 @@ func (o *localWorkspaceOptions) startExecution(ctx context.Context) (*shim.Super
 	if data != "" && !filepath.IsAbs(data) {
 		data = filepath.Join(o.Cwd, data)
 	}
-	global := config.GlobalWorkspaceDir()
+	o.globalDir = startup.GlobalDirectory
 	grants := containermcp.StartupGrants(o.SandboxAllowDockerSocket)
-	cfg, enabled, err := o.Sandbox(o.Cwd, data, startup.Enabled, startup.Permissions, grants)
+	cfg, enabled, err := o.Sandbox(o.Cwd, data, startup, grants)
 	if err != nil {
 		return nil, err
 	}
@@ -79,13 +111,14 @@ func (o *localWorkspaceOptions) startExecution(ctx context.Context) (*shim.Super
 			}
 		}
 		o.DataDir = data
-		return nil, checkStatePaths(statePaths(data, global))
+		return nil, checkStatePaths(statePaths(data, o.globalDir))
 	}
 	options := shim.Options{
 		Directory: o.Cwd, Home: home.Dir(), Switchable: o.TUI,
 		Defaults: workspaceDefaults(o.Cwd, data, startup), NoDockerSandbox: o.NoDockerSandbox,
-		Required: statePaths(data, global),
+		Required: statePaths(data, o.globalDir),
 	}
+	policy.Config.ProtectedFiles = options.Defaults.ProtectedFiles
 	policy, err = sandbox.PreparePolicy(o.Cwd, options.Home, policy, options.Required...)
 	if err != nil {
 		return nil, err
@@ -93,7 +126,7 @@ func (o *localWorkspaceOptions) startExecution(ctx context.Context) (*shim.Super
 	if err := checkStatePaths(options.Required); err != nil {
 		return nil, err
 	}
-	for _, path := range []string{global, data} {
+	for _, path := range []string{o.globalDir, data} {
 		if path == "" {
 			continue
 		}
@@ -104,28 +137,35 @@ func (o *localWorkspaceOptions) startExecution(ctx context.Context) (*shim.Super
 	if enabled && runtime.GOOS != "windows" {
 		warnMissingSandboxPaths(policy.Config)
 	}
-	var worker *shim.Supervisor
-	if o.TUI || o.RequireProvider || runtime.GOOS == "linux" && len(policy.Config.Deny) > 0 {
-		worker, err = shim.Start(ctx, options, policy)
-		if err != nil {
-			return nil, err
+	// NOTE: Even fixed commands need separate write grants for host state.
+	worker, err := shim.Start(ctx, options, policy)
+	if err != nil {
+		return nil, err
+	}
+	if !o.TUI && !o.RequireProvider {
+		if err := enterFixedHost(policy.Config, o.globalDir); err != nil {
+			return nil, errors.Join(err, worker.Close())
 		}
 	}
-	if !o.TUI && enabled && worker == nil {
-		if err := sandbox.New(o.NoDockerSandbox).EnterSandbox(policy.Config); err != nil {
-			return nil, fmt.Errorf("failed to enter sandbox: %w", err)
-		}
+	return o.bindWorkerState(ctx, worker, data)
+}
+
+func enterFixedHost(cfg sandbox.Config, global string) error {
+	if err := sandbox.New(true).EnterSandbox(fixedHostConfig(cfg, global)); err != nil {
+		return fmt.Errorf("failed to enter sandbox: %w", err)
 	}
+	return nil
+}
+
+func (o *localWorkspaceOptions) bindWorkerState(ctx context.Context, worker *shim.Supervisor, data string) (*shim.Supervisor, error) {
+	var err error
 	if o.DataDir == "" {
-		data, err = o.selectStateDirectory(ctx, worker, policy, data)
-	} else if worker != nil {
+		data, err = o.selectStateDirectory(ctx, worker, worker.State().Policy, data)
+	} else {
 		err = worker.RequirePaths(nil, data)
 	}
 	if err != nil {
-		if worker != nil {
-			err = errors.Join(err, worker.Close())
-		}
-		return nil, err
+		return nil, errors.Join(err, worker.Close())
 	}
 	o.DataDir = data
 	return worker, nil
@@ -172,7 +212,7 @@ func (o localWorkspaceOptions) authorizedStateDirectory(ctx context.Context, wor
 		path = filepath.Join(o.Cwd, path)
 	}
 	path = filepath.Clean(path)
-	// NOTE: Automatic temp and global grants are not authority for a project
+	// NOTE: Automatic temp grants are not authority for a project
 	// to place the parent's database or logs outside the workspace.
 	explicit, err := sandbox.ResolveDirectoryGrants(o.Cwd, o.StateRoots)
 	if err != nil {
@@ -195,11 +235,7 @@ func (o localWorkspaceOptions) selectStateDirectory(ctx context.Context, worker 
 	if err := checkStatePaths(paths); err != nil {
 		return "", err
 	}
-	if worker != nil {
-		if err := worker.RequirePaths(paths, path); err != nil {
-			return "", err
-		}
-	} else if _, err := sandbox.PreparePolicy(o.Cwd, home.Dir(), policy, paths...); err != nil {
+	if err := worker.RequirePaths(paths, path); err != nil {
 		return "", err
 	}
 	if err := sandbox.EnsureStateDir(path); err != nil {

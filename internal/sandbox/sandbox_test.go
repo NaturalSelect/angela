@@ -15,9 +15,18 @@ func TestDefaultConfig(t *testing.T) {
 	t.Parallel()
 
 	cfg := DefaultConfig("/work", "/data", "/global")
-	require.Equal(t, []string{"/work", "/data", "/global", os.TempDir()}, cfg.ReadWrite)
+	require.Equal(t, []string{"/work", "/data", os.TempDir()}, cfg.ReadWrite)
 	require.Equal(t, []string{"/"}, cfg.ReadOnly)
 	require.True(t, cfg.AllowNetwork)
+}
+
+func TestDefaultConfigGlobalUnderTemp(t *testing.T) {
+	t.Parallel()
+	global := t.TempDir()
+	project := t.TempDir()
+	cfg := DefaultConfig(project, "", global)
+	require.False(t, cfg.AllowsWriteDirectory(global))
+	require.True(t, cfg.AllowsWriteDirectory(project))
 }
 
 func TestDefaultConfigKeyDirectories(t *testing.T) {
@@ -66,7 +75,7 @@ func TestDefaultConfig_SkipsEmptyDataDir(t *testing.T) {
 	t.Parallel()
 
 	cfg := DefaultConfig("/work", "", "/global")
-	require.Equal(t, []string{"/work", "/global", os.TempDir()}, cfg.ReadWrite)
+	require.Equal(t, []string{"/work", os.TempDir()}, cfg.ReadWrite)
 }
 
 func TestDefaultConfig_DedupesRepeatedPaths(t *testing.T) {

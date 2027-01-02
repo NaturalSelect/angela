@@ -195,7 +195,7 @@ func replaceFile(target string, perm os.FileMode, change func(current []byte, ex
 func rewriteFile(target string, data []byte, existing os.FileInfo) error {
 	mode := existing.Mode().Perm()
 	// NOTE: A rename gives the file a new inode, which would split it from its other names.
-	if hasOtherHardLinks(existing) {
+	if HasOtherHardLinks(existing) {
 		return os.WriteFile(target, data, mode)
 	}
 

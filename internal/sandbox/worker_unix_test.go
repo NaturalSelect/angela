@@ -49,6 +49,25 @@ func TestWorkerRechecksDenyTargets(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestProtectedFileAliases(t *testing.T) {
+	t.Parallel()
+	global, project := t.TempDir(), t.TempDir()
+	path := filepath.Join(global, "angela.json")
+	cfg := Config{ReadWrite: []string{project}, ProtectedFiles: []string{path}}
+	require.NoError(t, cfg.checkProtectedFiles(project))
+	alias := filepath.Join(project, "settings")
+	require.NoError(t, os.Symlink(global, alias))
+	cfg.ReadWrite = []string{alias}
+	require.ErrorContains(t, cfg.checkProtectedFiles(project), "trusted configuration")
+	require.NoError(t, os.WriteFile(path, []byte(`{}`), 0o600))
+	cfg.ReadWrite = []string{project}
+	cfg.ReadWriteFiles = []string{filepath.Join(alias, "angela.json")}
+	require.ErrorContains(t, cfg.checkProtectedFiles(project), "trusted configuration")
+	cfg.ReadWriteFiles = nil
+	require.NoError(t, os.Link(path, filepath.Join(project, "copy")))
+	require.ErrorContains(t, cfg.checkProtectedFiles(project), "hard links")
+}
+
 func TestWorkerCommandCanceled(t *testing.T) {
 	t.Parallel()
 

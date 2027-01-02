@@ -21,11 +21,6 @@ import (
 	"github.com/NaturalSelect/angela/internal/shim"
 )
 
-type protectionRequest struct {
-	Global string
-	Create bool
-}
-
 type expansion struct {
 	Template string
 	Env      []string
@@ -140,9 +135,9 @@ func WorkspaceDataDirectory(ctx context.Context, worker *shim.Supervisor, cwd, f
 func WorkerRequest(ctx context.Context, method string, data []byte) ([]byte, error) {
 	switch method {
 	case "config.oauthProtection":
-		return shim.Handle(func(_ context.Context, in protectionRequest) (struct{}, error) {
-			store := ConfigStore{globalDataPath: in.Global}
-			return struct{}{}, store.oauthProtection(in.Create)
+		return shim.Handle(func(_ context.Context, global string) (struct{}, error) {
+			store := ConfigStore{globalDataPath: global}
+			return struct{}{}, store.CheckOAuthProtection()
 		})(ctx, data)
 	case "config.snapshots":
 		return shim.Handle(func(_ context.Context, paths []string) (map[string]fileSnapshot, error) {

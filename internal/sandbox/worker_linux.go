@@ -6,18 +6,31 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"github.com/landlock-lsm/go-landlock/landlock"
 	"golang.org/x/sys/unix"
 )
 
+func checkWorkerABI(cfg Config) error {
+	abi := landlockABI()
+	if abi < 1 {
+		return fmt.Errorf("sandbox worker requires Linux Landlock: %w", ErrNotSupported)
+	}
+	// NOTE: Earlier ABIs do not restrict truncation of read-only files.
+	if len(cfg.ProtectedFiles) > 0 && abi < 3 {
+		return fmt.Errorf("protecting trusted configuration requires Landlock ABI 3: %w", ErrNotSupported)
+	}
+	return nil
+}
+
 // WorkerCommand builds a fresh Landlock worker. Exclusions also need a
 // private mount namespace, set up before the worker enters Landlock. The
 // caller owns cmd.ExtraFiles and must close them after Start, even on error.
 func WorkerCommand(ctx context.Context, executable string, args []string, cwd string, cfg Config) (*exec.Cmd, error) {
-	if landlockABI() < 1 {
-		return nil, fmt.Errorf("sandbox worker requires Linux Landlock: %w", ErrNotSupported)
+	if err := checkWorkerABI(cfg); err != nil {
+		return nil, err
 	}
 	if len(cfg.Deny) == 0 {
 		cmd := exec.CommandContext(ctx, executable, args...)
@@ -105,9 +118,8 @@ func EnterWorker(cfg Config) error {
 	if entered.Load() {
 		return fmt.Errorf("sandbox worker must enter in a fresh process")
 	}
-	abi := landlockABI()
-	if abi < 1 {
-		return fmt.Errorf("sandbox worker requires Linux Landlock: %w", ErrNotSupported)
+	if err := checkWorkerABI(cfg); err != nil {
+		return err
 	}
 	if len(cfg.Deny) > 0 {
 		for _, path := range cfg.Deny {
@@ -118,6 +130,13 @@ func EnterWorker(cfg Config) error {
 		if err := verifyWorkerPrivileges(); err != nil {
 			return fmt.Errorf("sandbox deny: verify bubblewrap privileges: %w", err)
 		}
+		// NOTE: A verified mask can make the system config inaccessible.
+		cfg.ProtectedFiles = slices.DeleteFunc(slices.Clone(cfg.ProtectedFiles), func(path string) bool {
+			return coveredByDirectory(cfg.Deny, path)
+		})
+	}
+	if err := cfg.checkProtectedFiles(""); err != nil {
+		return err
 	}
 	// Unlike in-place best-effort entry, worker startup must fail rather
 	// than silently downgrade to a no-op if the kernel refuses Landlock.
@@ -125,7 +144,7 @@ func EnterWorker(cfg Config) error {
 		landlock.V1, landlock.V2, landlock.V3, landlock.V4, landlock.V5,
 		landlock.V6, landlock.V7, landlock.V8, landlock.V9, landlock.V10,
 	}
-	return applyLandlock(resolve(cfg).existing(), versions[min(abi, len(versions))-1])
+	return applyLandlock(resolve(cfg).existing(), versions[min(landlockABI(), len(versions))-1])
 }
 
 func verifyWorkerPrivileges() error {

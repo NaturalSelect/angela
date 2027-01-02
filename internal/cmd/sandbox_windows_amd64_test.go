@@ -22,6 +22,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/sandbox"
 	"github.com/NaturalSelect/angela/internal/shell"
+	"github.com/NaturalSelect/angela/internal/workspace"
 )
 
 func TestWindowsSandboxRelativeGlobalConfig(t *testing.T) {
@@ -144,6 +145,9 @@ func TestPSECCommand(t *testing.T) {
 		args = append(args, "--cwd", project, "--sandbox-ro", "nested")
 		stdout, _ := run(t, 0, append([]string{"inspect"}, args...)...)
 		require.Equal(t, "workspace ready\n", stdout)
+		saved, err := os.ReadFile(config.GlobalConfig())
+		require.NoError(t, err)
+		require.Contains(t, string(saved), `"compact_mode": true`)
 		require.NoFileExists(t, "startup-count")
 		count, err := os.ReadFile(filepath.Join(project, "startup-count"))
 		require.NoError(t, err)
@@ -254,6 +258,9 @@ func inspectPSECWorkspace(cmd *cobra.Command, _ []string) error {
 	if err := checkPSECStatus(status, ws.WorkingDir()); err != nil {
 		return err
 	}
+	if err := checkPSECConfigAccess(cmd, ws); err != nil {
+		return err
+	}
 	if slices.ContainsFunc(status.ReadFiles, func(path string) bool { return strings.EqualFold(filepath.Base(path), "outside.pdf") }) {
 		return fmt.Errorf("unexpected PSEC attachment grant")
 	}
@@ -310,6 +317,10 @@ func inspectPSECWorker(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("expected manual approvals, got %v", mode)
 	}
 	if err := checkPSECStatus(state.Status, ws.WorkingDir()); err != nil {
+		return err
+	}
+
+	if err := checkPSECConfigAccess(cmd, ws); err != nil {
 		return err
 	}
 
@@ -371,6 +382,22 @@ func inspectPSECWorker(cmd *cobra.Command, _ []string) error {
 	}
 	fmt.Println("workspace ready")
 	return nil
+}
+
+func checkPSECConfigAccess(cmd *cobra.Command, ws *workspace.AppWorkspace) error {
+	global := config.GlobalWorkspaceDir()
+	if ws.App().Worker == nil || ws.SandboxState().Status.AllowsWriteDirectory(global) {
+		return errors.New("expected a separate worker without global write access")
+	}
+	path := filepath.Join(global, "test-worker-write")
+	result, err := ws.App().RunShell(cmd.Context(), shell.RunOptions{Command: `printf test > "` + filepath.ToSlash(path) + `"`}, nil)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); result.ExitCode == 0 || !os.IsNotExist(err) {
+		return errors.New("worker wrote to the global config directory")
+	}
+	return ws.SetCompactMode(config.ScopeGlobal, true)
 }
 
 func checkPSECStatus(status sandbox.Status, cwd string) error {

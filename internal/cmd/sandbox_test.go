@@ -60,7 +60,7 @@ func TestSandboxDefaultExclusions(t *testing.T) {
 
 	require.NoError(t, cmd.ParseFlags([]string{"--sandbox-deny=missing"}))
 	opts := localWorkspaceOptionsFromFlags(cmd, cwd)
-	cfg, enabled, err := opts.Sandbox(cwd, "", startup.Enabled, startup.Permissions, sandbox.ContainerGrants{})
+	cfg, enabled, err := opts.Sandbox(cwd, "", startup, sandbox.ContainerGrants{})
 	require.NoError(t, err)
 	require.True(t, enabled)
 	require.ElementsMatch(t, []string{ssh, gpg, "private", "missing"}, cfg.Deny)
@@ -72,7 +72,7 @@ func TestSandboxDenyFlags(t *testing.T) {
 	t.Cleanup(home.SetDirForTest(t.TempDir()))
 	cmd := newSandboxTestCmd(t)
 	require.NoError(t, cmd.ParseFlags([]string{"--sandbox-deny=literal,comma", "--sandbox-deny", "~/private", "--sandbox-deny="}))
-	cfg, enabled, err := sandboxConfigFromFlags(cmd, t.TempDir(), "", true, nil, sandbox.ContainerGrants{})
+	cfg, enabled, err := sandboxConfigFromFlags(cmd, t.TempDir(), "", config.SandboxStartup{Enabled: true}, sandbox.ContainerGrants{})
 	require.NoError(t, err)
 	require.True(t, enabled)
 	require.Equal(t, []string{"literal,comma", "~/private", ""}, cfg.Deny)
@@ -82,7 +82,7 @@ func TestSandboxDenyFlags(t *testing.T) {
 	require.Equal(t, []string{"base", "literal,comma", "~/private", ""}, got.Deny)
 
 	require.NoError(t, cmd.ParseFlags([]string{"--sandbox=false"}))
-	_, _, err = sandboxConfigFromFlags(cmd, "", "", true, nil, sandbox.ContainerGrants{})
+	_, _, err = sandboxConfigFromFlags(cmd, "", "", config.SandboxStartup{Enabled: true}, sandbox.ContainerGrants{})
 	require.ErrorContains(t, err, "--sandbox-deny requires --sandbox")
 
 	empty := newSandboxTestCmd(t)
@@ -95,7 +95,7 @@ func TestSandboxConfigFromFlags_Disabled(t *testing.T) {
 
 	cmd := newSandboxTestCmd(t)
 
-	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", false, nil, sandbox.ContainerGrants{})
+	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", config.SandboxStartup{}, sandbox.ContainerGrants{})
 	require.NoError(t, err)
 	require.False(t, enabled)
 	require.Zero(t, cfg)
@@ -106,13 +106,13 @@ func TestSandboxConfigFromFlags_ConfiguredDefault(t *testing.T) {
 
 	cmd := newSandboxTestCmd(t)
 	require.NoError(t, cmd.ParseFlags([]string{"--sandbox-rw", "/extra"}))
-	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", true, nil, sandbox.ContainerGrants{})
+	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", config.SandboxStartup{Enabled: true}, sandbox.ContainerGrants{})
 	require.NoError(t, err)
 	require.True(t, enabled)
 	require.Contains(t, cfg.ReadWrite, "/extra")
 
 	require.NoError(t, cmd.ParseFlags([]string{"--sandbox=false"}))
-	_, _, err = sandboxConfigFromFlags(cmd, "/work", "/data", true, nil, sandbox.ContainerGrants{})
+	_, _, err = sandboxConfigFromFlags(cmd, "/work", "/data", config.SandboxStartup{Enabled: true}, sandbox.ContainerGrants{})
 	require.ErrorContains(t, err, "--sandbox-rw requires --sandbox")
 }
 
@@ -120,7 +120,7 @@ func TestSandboxConfigFromFlags_UnsupportedCommand(t *testing.T) {
 	t.Parallel()
 
 	cmd := &cobra.Command{}
-	_, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", true, nil, sandbox.ContainerGrants{})
+	_, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", config.SandboxStartup{Enabled: true}, sandbox.ContainerGrants{})
 	require.NoError(t, err)
 	require.False(t, enabled)
 }
@@ -131,7 +131,7 @@ func TestSandboxConfigFromFlags_DefaultsOnly(t *testing.T) {
 	cmd := newSandboxTestCmd(t)
 	require.NoError(t, cmd.Flags().Set("sandbox", "true"))
 
-	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", false, nil, sandbox.ContainerGrants{})
+	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", config.SandboxStartup{}, sandbox.ContainerGrants{})
 	require.NoError(t, err)
 	require.True(t, enabled)
 	require.Contains(t, cfg.ReadWrite, "/work")
@@ -152,7 +152,7 @@ func TestSandboxConfigFromFlags_AppendsExtraPaths(t *testing.T) {
 	require.NoError(t, cmd.Flags().Set("sandbox-rw", "/extra-rw"))
 	require.NoError(t, cmd.Flags().Set("sandbox-ro", "/extra-ro"))
 
-	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", false, nil, sandbox.ContainerGrants{})
+	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", config.SandboxStartup{}, sandbox.ContainerGrants{})
 	require.NoError(t, err)
 	require.True(t, enabled)
 	require.Contains(t, cfg.ReadWrite, "/work")
@@ -169,7 +169,7 @@ func TestSandboxConfigFromFlags_NoNetwork(t *testing.T) {
 	require.NoError(t, cmd.Flags().Set("sandbox", "true"))
 	require.NoError(t, cmd.Flags().Set("sandbox-no-network", "true"))
 
-	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", false, nil, sandbox.ContainerGrants{})
+	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", config.SandboxStartup{}, sandbox.ContainerGrants{})
 	require.NoError(t, err)
 	require.True(t, enabled)
 	require.False(t, cfg.AllowNetwork)
@@ -188,7 +188,7 @@ func TestSandboxConfigFromFlags_NoDockerSandboxDoesNotRequireSandbox(t *testing.
 	cmd := newSandboxTestCmd(t)
 	require.NoError(t, cmd.Flags().Set("no-docker-sandbox", "true"))
 
-	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", false, nil, sandbox.ContainerGrants{})
+	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", config.SandboxStartup{}, sandbox.ContainerGrants{})
 	require.NoError(t, err)
 	require.False(t, enabled)
 	require.Zero(t, cfg)
@@ -211,7 +211,7 @@ func TestSandboxConfigFromFlags_RequiresSandboxFlag(t *testing.T) {
 			}
 			require.NoError(t, cmd.Flags().Set(name, value))
 
-			cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", false, nil, sandbox.ContainerGrants{})
+			cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", config.SandboxStartup{}, sandbox.ContainerGrants{})
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "--sandbox")
 			require.False(t, enabled)
@@ -241,7 +241,7 @@ func TestSandboxConfigFromFlags_PermissionRulesAddPaths(t *testing.T) {
 		},
 	}
 
-	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", false, permissions, sandbox.ContainerGrants{})
+	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", config.SandboxStartup{Permissions: permissions}, sandbox.ContainerGrants{})
 	require.NoError(t, err)
 	require.True(t, enabled)
 	require.Contains(t, cfg.ReadWrite, filepath.Join("/work", "external"))
@@ -266,7 +266,7 @@ func TestSandboxConfigFromFlags_LiteralFilePermissionRuleGrantsExactFile(t *test
 		},
 	}
 
-	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", false, permissions, sandbox.ContainerGrants{})
+	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", config.SandboxStartup{Permissions: permissions}, sandbox.ContainerGrants{})
 	require.NoError(t, err)
 	require.True(t, enabled)
 	require.Contains(t, cfg.ReadWriteFiles, filepath.Join("/work", "secrets", "key.txt"))
@@ -285,7 +285,7 @@ func TestSandboxConfigFromFlags_ContainerGrantsAreAdded(t *testing.T) {
 	require.NoError(t, cmd.Flags().Set("sandbox-rw", "/extra-rw"))
 
 	grants := sandbox.ContainerGrants{UnixSockets: []string{"/var/run/docker.sock"}}
-	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", false, nil, grants)
+	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", config.SandboxStartup{}, grants)
 	require.NoError(t, err)
 	require.True(t, enabled)
 	require.Contains(t, cfg.ReadWrite, "/extra-rw")
@@ -293,7 +293,7 @@ func TestSandboxConfigFromFlags_ContainerGrantsAreAdded(t *testing.T) {
 
 	plain := newSandboxTestCmd(t)
 	require.NoError(t, plain.Flags().Set("sandbox", "true"))
-	cfg, _, err = sandboxConfigFromFlags(plain, "/work", "/data", false, nil, sandbox.ContainerGrants{})
+	cfg, _, err = sandboxConfigFromFlags(plain, "/work", "/data", config.SandboxStartup{}, sandbox.ContainerGrants{})
 	require.NoError(t, err)
 	require.Empty(t, cfg.UnixSockets)
 }
@@ -309,7 +309,7 @@ func TestSandboxConfigFromFlags_AllowDockerSocketDoesNotRequireSandbox(t *testin
 	cmd := newSandboxTestCmd(t)
 	require.NoError(t, cmd.Flags().Set("sandbox-allow-docker-socket", "true"))
 
-	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", false, nil, sandbox.ContainerGrants{})
+	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", config.SandboxStartup{}, sandbox.ContainerGrants{})
 	require.NoError(t, err)
 	require.False(t, enabled)
 	require.Zero(t, cfg)
@@ -325,7 +325,7 @@ func TestSandboxConfigFromFlags_OptionalSocketsAreNotGranted(t *testing.T) {
 	require.NoError(t, cmd.Flags().Set("sandbox", "true"))
 
 	grants := sandbox.ContainerGrants{OptionalSockets: []string{"/var/run/docker.sock"}}
-	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", false, nil, grants)
+	cfg, enabled, err := sandboxConfigFromFlags(cmd, "/work", "/data", config.SandboxStartup{}, grants)
 	require.NoError(t, err)
 	require.True(t, enabled)
 	require.Empty(t, cfg.UnixSockets)

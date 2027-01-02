@@ -45,6 +45,8 @@ type Config struct {
 	// Deny excludes individual files and directory trees even within a
 	// broader grant. PreparePolicy validates and canonicalizes these paths.
 	Deny []string
+	// NOTE: These host-owned files must not be writable through any grant.
+	ProtectedFiles []string
 	// AllowNetwork leaves outbound network access unrestricted for
 	// commands the shell tool spawns when true. When false, those
 	// commands have their outbound network syscalls blocked (see
@@ -55,17 +57,12 @@ type Config struct {
 	AllowNetwork bool
 }
 
-// NOTE: DefaultConfig is the Unix workspace profile. workingDir and
-// dataDir (Angela's own state directory, skipped when empty) stay
-// writable along with globalConfigDir and the system temp directory,
-// the rest of the disk outside exclusions stays read-only, and outbound
-// network is allowed.
+// NOTE: An automatic temp grant must not make global config writable.
 func DefaultConfig(workingDir, dataDir, globalConfigDir string) Config {
-	paths := []string{workingDir}
-	if dataDir != "" {
-		paths = append(paths, dataDir)
+	paths := []string{workingDir, dataDir}
+	if temp := os.TempDir(); !withinDirectory(temp, globalConfigDir) {
+		paths = append(paths, temp)
 	}
-	paths = append(paths, globalConfigDir, os.TempDir())
 	return Config{
 		ReadWrite:    DedupePaths(paths),
 		ReadOnly:     []string{"/"},

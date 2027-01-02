@@ -85,7 +85,7 @@ func TestRunAttach(t *testing.T) {
 			require.Equal(t, "previous\n", string(got))
 		})
 	}
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+	if runtime.GOOS != "darwin" && sandbox.CurrentStatus(true).LandlockABI < 3 {
 		return
 	}
 	t.Setenv("HOME", t.TempDir())
@@ -341,6 +341,9 @@ func TestRunOutputRedirectedStdout(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("requires /dev/stdout")
 	}
+	if runtime.GOOS == "linux" && sandbox.CurrentStatus(true).LandlockABI < 3 {
+		t.Skip("requires Landlock ABI 3")
+	}
 	isolateSessionEnv(t)
 	t.Setenv("ANGELA_TEST_RUN_ATTACH", "1")
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
@@ -416,9 +419,6 @@ func TestRunOutputRedirectedStdout(t *testing.T) {
 	require.Contains(t, string(out), "final answer\nfinal answer\n")
 
 	t.Run("only the caller can write outside the workspace", func(t *testing.T) {
-		if runtime.GOOS == "linux" && sandbox.CurrentStatus(true).LandlockABI == 0 {
-			t.Skip("requires Landlock")
-		}
 		cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestRunAttach$", "--", "run", "--quiet", "--yolo", "--sandbox", "--no-docker-sandbox", "--cwd", project, "--output", "answer")
 		cmd.Stdin = strings.NewReader("check sibling write")
 		out, err := cmd.CombinedOutput()

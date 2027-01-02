@@ -16,6 +16,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 
 	"github.com/NaturalSelect/angela/internal/fsext"
+	"github.com/NaturalSelect/angela/internal/sandbox"
 )
 
 const maxGlobalGitignoreSize = 1 << 20
@@ -31,17 +32,33 @@ var globalGitignoreRules = []string{
 
 // NOTE: Existing rules belong to the user, even when the file is empty.
 func (s *ConfigStore) EnsureOAuthProtection() error {
-	return s.oauthProtection(true)
-}
-
-// NOTE: CheckOAuthProtection never creates the directory or even a lock file.
-func (s *ConfigStore) CheckOAuthProtection() error {
-	return s.oauthProtection(false)
-}
-
-func (s *ConfigStore) oauthProtection(create bool) error {
+	dir := filepath.Dir(s.globalDataPath)
 	if s.execution != nil {
-		return s.execution.Request(context.Background(), "config.oauthProtection", protectionRequest{Global: s.globalDataPath, Create: create}, nil)
+		release, err := s.execution.Admit()
+		if err != nil {
+			return err
+		}
+		defer release()
+		if err := sandbox.CheckStatePath(dir); err != nil {
+			return err
+		}
+	}
+	// NOTE: The host only publishes fixed rules. Git checks stay confined.
+	if dir == "." {
+		return fmt.Errorf("cannot protect OAuth credentials: set a global configuration directory")
+	}
+	path := filepath.Join(dir, ".gitignore")
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		if err := createGlobalGitignore(path); err != nil && !os.IsExist(err) {
+			return fmt.Errorf("cannot protect OAuth credentials: create %s: %w", path, err)
+		}
+	}
+	return s.CheckOAuthProtection()
+}
+
+func (s *ConfigStore) CheckOAuthProtection() error {
+	if s.execution != nil {
+		return s.execution.Request(context.Background(), "config.oauthProtection", s.globalDataPath, nil)
 	}
 	dir := filepath.Dir(s.globalDataPath)
 	if dir == "." {
@@ -50,13 +67,7 @@ func (s *ConfigStore) oauthProtection(create bool) error {
 	path := filepath.Join(dir, ".gitignore")
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
-		if !create {
-			return checkOAuthGitignore(path, "")
-		}
-		if err := createGlobalGitignore(path); err != nil && !os.IsExist(err) {
-			return fmt.Errorf("cannot protect OAuth credentials: create %s: %w", path, err)
-		}
-		info, err = os.Lstat(path)
+		return checkOAuthGitignore(path, "")
 	}
 	if err != nil {
 		return fmt.Errorf("cannot protect OAuth credentials: check access to %s: %w", path, err)

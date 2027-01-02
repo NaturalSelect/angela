@@ -55,15 +55,16 @@ the list or whether another rule allows it. This means:
 
 `ask` rules always reach a real prompt, even under auto-accept edits, hook
 approvals, or stored session grants. Yolo mode is the exception: it approves
-them, so only `deny` rules survive yolo.
+them. `AngelaReload` requires human approval on every call, even in yolo
+mode. Unattended sessions refuse it.
 
 ## How a Call Is Decided
 
 Each tool call walks this ladder; the first step that settles it wins:
 
 1. A matching `deny` rule refuses the call — even in yolo mode.
-2. In `yolo` mode the call is approved (a `merge` still prompts unless
-   `--yolo-merge` is set).
+2. In `yolo` mode the call is approved except for `AngelaReload` and for
+   `merge` unless `--yolo-merge` is set.
 3. Forced prompt: a matching `ask` rule, a dangerous command, a command that
    can carry another command, a command the scanner cannot analyse, or an
    action that is marked to always ask (`AngelaReload`).
@@ -169,11 +170,11 @@ Cycle through modes in the TUI with **Shift+Tab**:
 |---|---|
 | `manual` | Prompts for whatever the ladder above doesn't settle (default). In-workspace reads and read-only commands pass without a prompt. |
 | `auto_accept_edits` | File edits auto-approved; commands (including Bash writes), downloads and merges still prompt. |
-| `yolo` | All calls auto-approved except `deny` rules, and `merge` unless `--yolo-merge` is set. `ask` rules and dangerous commands do not prompt. |
+| `yolo` | Deny rules still block calls. `AngelaReload` still prompts, as does `merge` unless `--yolo-merge` is set. `ask` rules and dangerous commands do not prompt. |
 
 Start with a flag:
 ```sh
-angela --yolo                    # accept everything (short: -y)
+angela --yolo                    # skip ordinary prompts (short: -y)
 angela --yolo --yolo-merge       # yolo, and also auto-approve branch merges
 angela --auto-accept-edits       # auto-accept edits only
 ```

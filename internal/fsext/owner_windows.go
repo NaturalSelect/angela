@@ -14,6 +14,6 @@ func Owner(path string) (int, error) {
 	return -1, nil
 }
 
-func hasOtherHardLinks(os.FileInfo) bool { return false }
+func HasOtherHardLinks(os.FileInfo) bool { return false }
 
 func inheritOwner(*os.File, os.FileInfo) error { return nil }

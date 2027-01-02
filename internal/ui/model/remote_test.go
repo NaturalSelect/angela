@@ -714,21 +714,23 @@ func TestRemoteCommandShortcuts(t *testing.T) {
 func TestRemotePrivateArguments(t *testing.T) {
 	t.Parallel()
 	m, _ := remoteUI(t)
-	m.customCommands = []commands.CustomCommand{{
-		ID: "private/path", Name: "Ask Side Question", Arguments: []commands.Argument{{ID: "QUESTION", Required: true}},
-	}}
+	m.customCommands = []commands.CustomCommand{
+		{ID: "private/invalid", Name: "Invalid", Arguments: []commands.Argument{{ID: "INPUT", Title: "unsafe\u202e"}}},
+		{ID: "private/path", Name: "Ask Side Question", Arguments: []commands.Argument{{ID: "QUESTION", Required: true}}},
+	}
 	r := startControl(t, m)
 	r.attach()
 	r.key("/")
 	menu := r.key("tab").Panel
-	row := menu.Options[menu.Selected]
-	require.Equal(t, "Not available in the browser", row.UnavailableReason)
-	require.False(t, row.Disabled)
+	require.NotEmpty(t, menu.Options[menu.Selected].UnavailableReason)
 	require.Nil(t, r.filter.Filter(m, r.queue(panelKey(menu, "enter"))))
 	confirm := panelKey(menu, "y")
 	confirm.Payload.Ctrl = true
 	require.Nil(t, r.filter.Filter(m, r.queue(confirm)))
-	require.Equal(t, dialog.CommandsID, m.dialog.DialogLast().ID())
+	menu = r.key("down").Panel
+	row := menu.Options[menu.Selected]
+	require.Empty(t, row.UnavailableReason)
+	require.False(t, row.Disabled)
 
 	escape := r.queue(remote.Input{Kind: "key", Payload: remote.Controls{Key: "esc"}})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -741,6 +743,169 @@ func TestRemotePrivateArguments(t *testing.T) {
 	require.Empty(t, snap.Panel.ID)
 	require.Empty(t, snap.Editor.Draft)
 	require.Equal(t, "x", r.key("x").Editor.Draft)
+}
+
+func (r *testControl) openSetting(label string) *remote.Panel {
+	r.t.Helper()
+	r.key("/")
+	r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: label}})
+	menu := r.receive("paste").Panel
+	row := menu.Options[menu.Selected]
+	require.Contains(r.t, row.Label, label)
+	require.Empty(r.t, row.UnavailableReason)
+	r.apply(panelKey(menu, "enter"))
+	return r.receive("key").Panel
+}
+
+func TestRemoteSettingsPickers(t *testing.T) {
+	t.Parallel()
+	m, ws := remoteUI(t)
+	r := startControl(t, m)
+	r.attach()
+	for _, tc := range []struct{ label, id, current, choice string }{
+		{"Notification Style", dialog.NotificationsID, "Auto", "Bell"},
+		{"Data Masking", dialog.DataMaskingID, "Inherit", "Force on"},
+	} {
+		p := r.openSetting(tc.label)
+		require.Equal(t, tc.id, p.ID)
+		require.Equal(t, tc.current, p.Options[p.Selected].Label)
+		require.True(t, p.Options[p.Selected].Selected)
+		stale := panelKey(p, "enter")
+		moved := r.key("down").Panel
+		require.True(t, moved.Options[p.Selected].Selected)
+		require.False(t, moved.Options[moved.Selected].Selected)
+		require.Nil(t, r.filter.Filter(m, r.queue(stale)))
+		r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: tc.choice}})
+		filtered := r.receive("paste").Panel
+		require.Equal(t, tc.choice, filtered.Input)
+		require.Equal(t, tc.choice, filtered.Options[filtered.Selected].Label)
+		require.Empty(t, filtered.Options[filtered.Selected].UnavailableReason)
+		r.key("esc")
+		p = r.openSetting(tc.label)
+		require.NotEqual(t, stale.Payload.RequestID, p.RequestID)
+		require.Nil(t, r.filter.Filter(m, r.queue(stale)))
+		r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: tc.choice}})
+		p = r.receive("paste").Panel
+		if tc.id == dialog.NotificationsID {
+			ws.EXPECT().SetConfigField(config.ScopeGlobal, "options.notifications", "bell").Return(nil)
+		} else {
+			ws.EXPECT().SetDataMaskingMode(config.MaskingOn)
+		}
+		r.apply(panelKey(p, "enter"))
+		result := r.receive("key")
+		require.Empty(t, result.Panel.ID)
+		require.Equal(t, "success", result.Notice.Level)
+	}
+}
+
+func TestRemoteSubagentLimits(t *testing.T) {
+	t.Parallel()
+	m, ws := remoteUI(t)
+	ws.EXPECT().SubagentLimits().Return(config.SubagentLimits{Depth: 2, MaxConcurrent: 8})
+	r := startControl(t, m)
+	r.attach()
+	p := r.openSetting("Subagent Limits")
+	require.Equal(t, dialog.ArgumentsID, p.ID)
+	require.Equal(t, "2", p.Input)
+	require.Equal(t, "8", p.Fields[1].Value)
+	r.key("backspace")
+	r.key("x")
+	r.apply(panelKey(p, "enter"))
+	second := r.receive("key").Panel
+	require.NotEqual(t, p.RequestID, second.RequestID)
+	require.Nil(t, r.filter.Filter(m, r.queue(panelKey(p, "enter"))))
+	r.apply(panelKey(second, "enter"))
+	invalid := r.receive("key").Panel
+	require.Contains(t, invalid.Text, "whole number")
+	require.True(t, invalid.Fields[0].Focused)
+	r.key("backspace")
+	r.key("0")
+	r.apply(panelKey(invalid, "enter"))
+	second = r.receive("key").Panel
+	r.key("backspace")
+	r.key("0")
+	ws.EXPECT().SetSubagentLimits(config.SubagentLimits{}).Return(io.ErrUnexpectedEOF)
+	r.apply(panelKey(second, "enter"))
+	warning := r.receive("key").Notice
+	require.Equal(t, "warning", warning.Level)
+	require.NotContains(t, warning.Text, io.ErrUnexpectedEOF.Error())
+	r.key("backspace")
+	r.key("4")
+	ws.EXPECT().SetSubagentLimits(config.SubagentLimits{Depth: 0, MaxConcurrent: 4}).Return(nil)
+	r.apply(panelKey(second, "enter"))
+	result := r.receive("key")
+	require.Empty(t, result.Panel.ID)
+	require.Equal(t, "success", result.Notice.Level)
+}
+
+func TestRemoteCommandArguments(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"Custom Command", "MCP Prompt"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			m, ws := remoteUI(t)
+			args := []commands.Argument{
+				{ID: "TOPIC", Title: "Topic", Required: true, Description: "private"},
+				{ID: "STYLE", Title: "Style", Required: kind == "Custom Command"},
+			}
+			if kind == "Custom Command" {
+				m.customCommands = []commands.CustomCommand{{ID: "private", Name: "Review", Content: "private $TOPIC $STYLE", Arguments: args}}
+			} else {
+				m.mcpPrompts = []commands.MCPPrompt{{ID: "private", ClientID: "private", PromptID: "Review", Title: "private", Description: "private", Arguments: args}}
+			}
+			r := startControl(t, m)
+			r.attach()
+			r.key("/")
+			menu := r.key("tab").Panel
+			require.Empty(t, menu.Options[menu.Selected].UnavailableReason)
+			r.apply(panelKey(menu, "enter"))
+			p := r.receive("key").Panel
+			require.Equal(t, kind+" Arguments", p.Title)
+			require.Equal(t, "Topic (required)", p.Fields[0].Label)
+			data, err := json.Marshal(p)
+			require.NoError(t, err)
+			require.NotContains(t, string(data), "private")
+			r.apply(panelKey(p, "enter"))
+			second := r.receive("key").Panel
+			require.Nil(t, r.filter.Filter(m, r.queue(panelKey(p, "enter"))))
+			r.apply(panelKey(second, "enter"))
+			p = r.receive("key").Panel
+			require.Contains(t, p.Text, "required")
+			require.True(t, p.Fields[0].Focused)
+			r.apply(remote.Input{Kind: "paste", Payload: remote.Controls{Text: "测试"}})
+			p = r.receive("paste").Panel
+			require.Equal(t, "测试", p.Input)
+			r.apply(panelKey(p, "enter"))
+			second = r.receive("key").Panel
+			require.Equal(t, "测试", second.Fields[0].Value)
+			if kind == "Custom Command" {
+				r.key("a")
+				ws.EXPECT().AgentReadyErr().Return(nil)
+				r.apply(panelKey(second, "enter"))
+				require.Empty(t, r.receive("key").Panel.ID)
+				require.Len(t, m.pendingSessionInputs, 1)
+				require.Equal(t, "private 测试 a", m.pendingSessionInputs[0].prompt.Prompt)
+				return
+			}
+			require.Equal(t, "Style (optional)", second.Fields[1].Label)
+			ws.EXPECT().GetMCPPrompt("private", "Review", map[string]string{"TOPIC": "测试", "STYLE": ""}).Return("Ready", nil)
+			cmd := r.apply(panelKey(second, "enter"))
+			loading := r.receive("key").Panel
+			require.True(t, loading.Loading)
+			require.Empty(t, loading.RequestID)
+			require.Empty(t, loading.Fields)
+			require.Empty(t, loading.Input)
+			require.Nil(t, r.filter.Filter(m, r.queue(panelKey(second, "enter"))))
+			require.Nil(t, r.filter.Filter(m, r.queue(panelKey(loading, "enter"))))
+			ws.EXPECT().AgentReadyErr().Return(nil)
+			for _, result := range runCmds(m, cmd) {
+				m.Update(result)
+			}
+			require.False(t, m.dialog.HasDialogs())
+			require.Len(t, m.pendingSessionInputs, 1)
+			require.Equal(t, "Ready", m.pendingSessionInputs[0].prompt.Prompt)
+		})
+	}
 }
 
 func TestRemoteArgumentSubmission(t *testing.T) {

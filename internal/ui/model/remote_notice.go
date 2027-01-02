@@ -84,6 +84,14 @@ func (m *UI) projectRemoteNotice(delta *remote.Changes, full, switchSession bool
 	}
 }
 
+func (m *UI) remoteSettingNotice(level, text string) tea.Cmd {
+	if m.control.applying == nil {
+		return nil
+	}
+	target := m.startRemoteNotice("")
+	return m.finishRemoteNotice(target, level, text)
+}
+
 func (m *UI) reportBusy(local string) tea.Cmd {
 	target := m.startRemoteNotice("")
 	expire := m.finishRemoteNotice(target, "warning", "Agent is busy. Try again when the turn ends.")

@@ -16,6 +16,7 @@ import (
 
 	"github.com/NaturalSelect/angela/internal/agent"
 	"github.com/NaturalSelect/angela/internal/agent/tools"
+	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/permission"
 	"github.com/NaturalSelect/angela/internal/question"
@@ -47,7 +48,7 @@ func (d *Overlay) RemotePanel() (remote.Panel, bool) {
 			return remote.Panel{}, false
 		}
 	}
-	if front.ID == "" || front.ID == PermissionsID {
+	if front.ID == "" || front.ID == PermissionsID || front.Loading {
 		return front, true
 	}
 	front.RequestID = d.remoteRequest
@@ -64,7 +65,7 @@ func (d *Overlay) RemotePanel() (remote.Panel, bool) {
 	case *Commands:
 		front.RequestID += fmt.Sprintf(":%d", panel.selected)
 	case *Arguments:
-		// NOTE: Enter advances the first field but submits the last one.
+		// NOTE: Enter advances between fields but submits the last one.
 		if len(panel.inputs) > 1 {
 			front.RequestID += fmt.Sprintf(":%d", panel.focused)
 		}
@@ -96,6 +97,18 @@ func RemotePanel(d Dialog) (remote.Panel, bool) {
 			title += " (loading)"
 		}
 		return remotePicker(d, title, d.list.List, &d.input)
+	case *Notifications:
+		p, ok := remotePicker(d, d.frame.Spec().Title, d.list.List, &d.input)
+		if ok {
+			p.Text = "Changes the host’s global notification setting, not browser notifications."
+		}
+		return p, ok
+	case *DataMasking:
+		p, ok := remotePicker(d, d.frame.Spec().Title, d.list.List, &d.input)
+		if ok {
+			p.Text = "Applies to this workspace starting with the next turn or task."
+		}
+		return p, ok
 	case *Session:
 		if d.sessionsMode == sessionsModeNormal {
 			return remotePicker(d, "Sessions", d.list.List, &d.input)
@@ -203,9 +216,22 @@ func remoteInput(input textinput.Model) (string, bool) {
 	return value, remotePlainLine(value)
 }
 
+func remoteCommandArgumentsAllowed(args []commands.Argument) bool {
+	if len(args) > remoteRows {
+		return false
+	}
+	for _, arg := range args {
+		label := cmp.Or(arg.Title, arg.ID)
+		if len(label) > remoteLabelLimit || !remotePlainLine(label) || strings.TrimSpace(label) == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // NOTE: Other forms and their metadata may contain private host values.
 func remoteArguments(d *Arguments) (remote.Panel, bool) {
-	if d.loading || len(d.arguments) != len(d.inputs) || d.focused < 0 || d.focused >= len(d.inputs) {
+	if len(d.arguments) != len(d.inputs) || d.focused < 0 || d.focused >= len(d.inputs) {
 		return remote.Panel{}, false
 	}
 	args := d.arguments
@@ -218,7 +244,7 @@ func remoteArguments(d *Arguments) (remote.Panel, bool) {
 		}
 		p.Title, labels = "Ask Side Question", []string{"Question"}
 		p.Text = "Ask about this conversation without using tools or saving the exchange in session history."
-		if d.missingRequired {
+		if d.validationMessage != "" {
 			p.Text = "Question is required"
 		}
 	case ActionGenerateTitle:
@@ -233,10 +259,41 @@ func remoteArguments(d *Arguments) (remote.Panel, bool) {
 		}
 		p.Title, labels = "Describe Branch Changes", []string{"Base Branch", "Head Branch"}
 		p.Text = "Enter the base branch or commit, then the head branch. Leave the head blank to use the checked-out commit."
-		if d.missingRequired {
+		if d.validationMessage != "" {
 			p.Text = "Base branch is required."
 		}
+	case ActionSetSubagentLimits:
+		if len(args) != 2 || args[0].ID != "DEPTH" || !args[0].Required || args[1].ID != "MAX" || !args[1].Required {
+			return remote.Panel{}, false
+		}
+		p.Title, labels = "Subagent Limits", []string{"Subagent Depth", "Maximum Concurrent Subagents"}
+		p.Text = cmp.Or(d.validationMessage, subagentLimitsDescription)
+	case ActionRunCustomCommand, ActionRunMCPPrompt:
+		if !d.ShareCommandArguments || !remoteCommandArgumentsAllowed(args) {
+			return remote.Panel{}, false
+		}
+		p.Title = "Custom Command Arguments"
+		if _, ok := d.resultAction.(ActionRunMCPPrompt); ok {
+			p.Title = "MCP Prompt Arguments"
+			if d.loading {
+				p.Loading, p.Text = true, "Generating prompt…"
+				return p, true
+			}
+		}
+		p.Text = cmp.Or(d.validationMessage, "Enter advances to the next field or submits the last one. Do not enter secrets.")
+		for _, arg := range args {
+			label := cmp.Or(arg.Title, arg.ID)
+			if arg.Required {
+				label += " (required)"
+			} else {
+				label += " (optional)"
+			}
+			labels = append(labels, label)
+		}
 	default:
+		return remote.Panel{}, false
+	}
+	if d.loading {
 		return remote.Panel{}, false
 	}
 	for i, input := range d.inputs {
@@ -268,21 +325,22 @@ func RemoteCommandUnavailableReason(action Action) string {
 		switch a.DialogID {
 		case RemoteID, SandboxID, SetEnvID, ProvidersID, CustomProviderID, APIKeyInputID, OAuthID, AWSSSOID, MCPAuthID:
 			return private
-		case CommandsID, SessionsID, SubSessionsID, ModelsID, VariantsID, AgentsID, AgentModelAgentsID, QuitID:
+		case CommandsID, SessionsID, SubSessionsID, ModelsID, VariantsID, AgentsID, AgentModelAgentsID, QuitID,
+			NotificationsID, DataMaskingID:
 			return ""
 		}
 	case RemoteChanged, ActionSelectProvider, ActionAddCustomProvider, ActionChangeCustomProviderState,
 		ActionChangeAPIKeyState, ActionInitiateOAuth, *ActionMCPAuthStarted:
 		return private
 	case ActionRunCustomCommand:
-		if len(a.Arguments) == 0 {
+		if remoteCommandArgumentsAllowed(a.Arguments) {
 			return ""
 		}
 	case ActionRunMCPPrompt:
-		if len(a.Arguments) == 0 {
+		if remoteCommandArgumentsAllowed(a.Arguments) {
 			return ""
 		}
-	case ActionCmd, ActionClose, ActionNewSession, ActionToggleDetails, ActionAskSideQuestion,
+	case ActionCmd, ActionClose, ActionNewSession, ActionToggleDetails, ActionAskSideQuestion, ActionEditSubagentLimits,
 		ActionGenerateTitle, ActionSummarize, ActionUndo, ActionCommit, ActionDescribe, ActionReload, ActionAttachSkill,
 		ActionShowTodos, ActionShowTPS, ActionShowCache, ActionShowTreeUsage, ActionShowTTFT,
 		ActionScrollToTop, ActionScrollToBottom, ActionScrollToLatestUser, ActionGoToParent, ActionAbortBranch,
@@ -339,7 +397,14 @@ func remotePickerAt(d Dialog, title string, rows *list.List, input *textinput.Mo
 	for i := start; i < end; i++ {
 		o := remote.Option{Selected: i == selected}
 		switch item := rows.ItemAt(i).(type) {
+		case *NotificationItem:
+			o.ID, o.Label, o.Description = item.ID(), item.style.Title, item.style.Description
+			o.Selected = item.isCurrent
 		case *CommandItem:
+			if picker, ok := d.(*DataMasking); ok {
+				o.ID, o.Label, o.Selected = item.ID(), item.title, item == picker.current
+				break
+			}
 			o.Label, o.Description = item.title, cmp.Or(item.description, item.shortcut)
 			o.UnavailableReason = RemoteCommandUnavailableReason(item.Action())
 			o.ID = item.id

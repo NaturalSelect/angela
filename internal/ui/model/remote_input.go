@@ -33,6 +33,9 @@ func (m *UI) acceptRemote(d remote.Delivery) bool {
 		h := &m.control.history
 		return m.historyAvailable() && h.sessionID == m.currentSessionID() && h.accepts(d.Input.Payload.HistoryCursor)
 	}
+	if panel.Loading {
+		return false
+	}
 	if panel.ID == dialog.ViewerID {
 		// NOTE: The viewer's copy shortcut writes to the host clipboard.
 		k, ok := m.remoteInput(d.Input).(tea.KeyPressMsg)

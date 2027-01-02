@@ -48,7 +48,10 @@ type Arguments struct {
 	description         string
 	preferredInputWidth int
 	resultAction        Action
-	missingRequired     bool
+	validationMessage   string
+
+	// NOTE: A locally opened command form may contain private arguments.
+	ShareCommandArguments bool
 
 	help   help.Model
 	keyMap struct {
@@ -132,9 +135,10 @@ func NewSideQuestion(com *common.Common, action ActionAskSideQuestion) *Argument
 	return a
 }
 
+const subagentLimitsDescription = "Depth 0 disables delegation. Each parent counts only its direct children, including branches. Changes apply to this workspace until restart."
+
 func NewSubagentLimits(com *common.Common, limits config.SubagentLimits) *Arguments {
-	a := NewArguments(com, "Subagent Limits",
-		"Depth 0 disables delegation. Each parent counts only its direct children, including branches. Changes apply to this workspace until restart.",
+	a := NewArguments(com, "Subagent Limits", subagentLimitsDescription,
 		[]commands.Argument{
 			{ID: "DEPTH", Title: "Subagent Depth", Description: "Maximum nesting levels, starting at 0", Required: true},
 			{ID: "MAX", Title: "Maximum Concurrent Subagents", Description: "Enter a maximum of 1 or more per parent", Required: true},
@@ -160,7 +164,7 @@ func (a *Arguments) SetValue(argID, value string) {
 		}
 		a.inputs[i].SetValue(value)
 		a.inputs[i].CursorEnd()
-		a.missingRequired = false
+		a.validationMessage = ""
 		return
 	}
 }
@@ -257,7 +261,10 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 				for i, arg := range a.arguments {
 					args[arg.ID] = a.inputs[i].Value()
 					if arg.Required && strings.TrimSpace(args[arg.ID]) == "" {
-						a.missingRequired = true
+						a.validationMessage = "Fill in all required fields."
+						if a.ShareCommandArguments {
+							a.focusInput(i)
+						}
 						return ActionCmd{Cmd: util.ReportWarn("Required argument '" + arg.Title + "' is missing.")}
 					}
 				}
@@ -273,11 +280,13 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 					depth, err := strconv.Atoi(strings.TrimSpace(args["DEPTH"]))
 					if err != nil {
 						a.focusInput(0)
-						return ActionCmd{Cmd: util.ReportWarn("Subagent depth must be a whole number.")}
+						a.validationMessage = "Subagent depth must be a whole number."
+						return ActionCmd{Cmd: util.ReportWarn(a.validationMessage)}
 					}
 					count, err := strconv.Atoi(strings.TrimSpace(args["MAX"]))
 					if err != nil {
-						return ActionCmd{Cmd: util.ReportWarn("Maximum concurrent subagents must be a whole number.")}
+						a.validationMessage = "Maximum concurrent subagents must be a whole number."
+						return ActionCmd{Cmd: util.ReportWarn(a.validationMessage)}
 					}
 					return ActionSetSubagentLimits{Depth: depth, Max: count}
 				case ActionAskSideQuestion:
@@ -347,13 +356,13 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 func (a *Arguments) updateInput(msg tea.Msg) Action {
 	input := &a.inputs[a.focused]
 	var before string
-	if a.missingRequired {
+	if a.validationMessage != "" {
 		before = input.Value()
 	}
 	var cmd tea.Cmd
 	*input, cmd = input.Update(msg)
-	if a.missingRequired && input.Value() != before {
-		a.missingRequired = false
+	if a.validationMessage != "" && input.Value() != before {
+		a.validationMessage = ""
 	}
 	return ActionCmd{Cmd: cmd}
 }

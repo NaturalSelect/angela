@@ -17,6 +17,7 @@ import { cursorOffset, draftText } from './draft'
 import { committedText, editingDraft, keyboardInput } from './keyboard'
 import { Menu } from './Menu'
 import {
+  isSettingsPicker,
   modelDetails,
   modelPicker,
   sessionTitles,
@@ -295,6 +296,7 @@ export function Composer({
   const details = preview?.model || modelDetails(screen)
   const lockHint = screen.model_locked ? 'Use Switch Agent Model in Commands.' : ''
   const argument = modal && panel.id === 'arguments'
+  const settings = modal && isSettingsPicker(panel)
   const sessions = modal && panel.id === 'session'
   const deleting = sessions && panel.title === sessionTitles.delete
   const pickingSession = sessions && panel.title === sessionTitles.session
@@ -305,7 +307,7 @@ export function Composer({
         selected?.disabled ||
         (model && !model.canConfirm) ||
         (completing && !selected?.id) ||
-        (panel.id === 'commands' && (!selected || !!selected.unavailable_reason)) ||
+        ((panel.id === 'commands' || settings) && (!selected?.id || !!selected.unavailable_reason)) ||
         (sessions && !selected)))
   const stackDisabled = disabled || !model?.canUseRow
   const submit = completing ? 'Insert' : shell ? 'Run' : sending ? 'Send' : 'Enter'
@@ -547,6 +549,25 @@ export function Composer({
               </button>
             </div>
           )}
+          {argument && panel.fields && panel.fields.length > 1 && (
+            <>
+              <button
+                disabled={focusedField === 0}
+                onMouseDown={finishComposition}
+                onClick={() => press('tab', { shift: true })}
+              >
+                Previous field
+              </button>
+              <small>{focusedField + 1} / {panel.fields.length}</small>
+              <button
+                disabled={focusedField === panel.fields.length - 1}
+                onMouseDown={finishComposition}
+                onClick={() => press('tab')}
+              >
+                Next field
+              </button>
+            </>
+          )}
           {pickingSession && (
             <div className="session-actions">
               <button disabled={disabled} onClick={() => pressEnter()}>
@@ -569,7 +590,7 @@ export function Composer({
             </>
           )}
           {browsing && <button onClick={() => press('esc')}>Esc</button>}
-          {!preview && !sessions && !argument && !stack && (modal || browsing) && (
+          {!preview && !sessions && !settings && !argument && !stack && (modal || browsing) && (
             <button disabled={completing && disabled} onClick={() => press('tab')}>
               {panel.id === 'commands' ? 'Tab to switch' : 'Tab'}
             </button>

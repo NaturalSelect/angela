@@ -1578,14 +1578,17 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 	case dialog.ActionSetSubagentLimits:
 		limits := config.SubagentLimits{Depth: msg.Depth, MaxConcurrent: msg.Max}
 		if err := m.com.Workspace.SetSubagentLimits(limits); err != nil {
-			return util.ReportWarn(err.Error())
+			notice := m.remoteSettingNotice("warning", "Use a depth of 0 or more and a maximum of at least 1.")
+			return tea.Batch(util.ReportWarn(err.Error()), notice)
 		}
 		m.dialog.CloseDialog(dialog.ArgumentsID)
-		return util.ReportInfo(fmt.Sprintf("Subagent limits: depth %d, up to %d concurrent children per parent", msg.Depth, msg.Max))
+		text := fmt.Sprintf("Subagent limits: depth %d, up to %d concurrent children per parent", msg.Depth, msg.Max)
+		return tea.Batch(util.ReportInfo(text), m.remoteSettingNotice("success", text))
 	case dialog.ActionSelectDataMasking:
 		m.com.Workspace.SetDataMaskingMode(msg.Mode)
 		m.dialog.CloseDialog(dialog.DataMaskingID)
-		cmds = append(cmds, util.ReportInfo("Data masking: "+msg.Mode.String()+" for this workspace from the next turn or task"))
+		text := "Data masking: " + msg.Mode.String() + " for this workspace from the next turn or task"
+		cmds = append(cmds, util.ReportInfo(text), m.remoteSettingNotice("success", text))
 	case dialog.ActionCyclePermissionMode:
 		m.cyclePermissionMode()
 		m.dialog.CloseDialog(dialog.CommandsID)

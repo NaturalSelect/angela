@@ -51,6 +51,10 @@ export function editingSession(panel: Panel) {
   )
 }
 
+export function isSettingsPicker(panel: Panel) {
+  return panel.id === 'notifications' || panel.id === 'data-masking'
+}
+
 const modelPanels = new Map([
   ['models', 'catalog'],
   ['variants', 'variant'],
@@ -81,6 +85,7 @@ export type Panel = {
   title?: string
   text?: string
   request_id?: string
+  loading?: boolean
   input?: string
   cursor: number
   selected: number

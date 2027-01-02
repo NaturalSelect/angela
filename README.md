@@ -416,10 +416,21 @@ without interrupting a turn or saving the exchange to session history. Choose
 For **Describe Branch Changes**, enter the base branch, then an optional head
 branch. Leave the head blank to use the checked-out commit. The result opens
 in a read-only browser panel, not the host's editor. None of these forms
-replace your draft. **Private setup** rows require the terminal for pairing,
-sandbox policy, credentials or environment settings. **Not available in the
-browser** marks other unsupported workflows, such as the host file picker
-and commands that need a general argument form.
+replace your draft.
+
+**Subagent Limits** changes the workspace's delegation depth and maximum
+concurrent children per parent until restart. **Data Masking** applies to the
+workspace from the next turn or task. **Notification Style** changes the
+host's global notification setting, not the browser's notifications.
+
+Open a custom command or MCP prompt in the browser to fill in its arguments.
+Use **Previous field** and **Next field**, or Shift+Tab and Tab, to move
+between fields. Enter advances or submits the form from the last field.
+Anyone connected can see these values, so do not enter secrets.
+Opening these argument forms from the terminal instead pauses sharing.
+**Private setup** rows require the terminal for pairing, sandbox policy,
+credentials or environment settings. **Not available in the browser** marks
+other unsupported workflows, such as the host file picker.
 
 Choose **Model** in the composer or **Models** in **Actions** to search the
 host's models. Highlight a model and press Enter to use it for the next turn.
@@ -567,11 +578,18 @@ without a deployment branch.
   as in `kpenter` or `kp7`. Optional `base_code` and `shifted_code` are Unicode
   code points. Set `repeat` for auto-repeat.
 - Command rows with `unavailable_reason` still count for keyboard navigation
-  but cannot be activated. The `arguments` panel supports the side question,
-  title prompt and branch comparison. It has one focused field and `selected: -1`.
-  Bind Enter to the current `request_id` without an `option_id`. Advancing from
-  base to head changes the request ID. The read-only `viewer` panel carries
-  the generated description in `text`. Send Esc with its `request_id` to close.
+  but cannot be activated. Confirm `notifications` and `data-masking` choices
+  with the current `request_id` and highlighted `option_id`. A row's `selected`
+  flag marks the current setting, not the highlight.
+- The `arguments` panel supports side questions, title prompts, branch comparisons,
+  subagent limits and browser-initiated custom commands and MCP prompts. It has
+  one focused field and `selected: -1`. Bind Enter to the current `request_id`
+  without an `option_id`. Changing fields changes the request ID. While `loading`
+  is true, the fields are hidden and the panel accepts no input.
+  Custom commands and MCP prompts accept up to 64 fields with plain, single-line
+  labels up to 512 bytes each. Each input must fit in 4096 bytes.
+- The read-only `viewer` panel carries the generated description in `text`.
+  Send Esc with its `request_id` to close.
 - For permission dialogs, include the current `request_id` and selected
   `option_id` on each `key` press. Omit `option_id` in the denial reason
   field. The terminal ignores these keys if the request or selection changed.

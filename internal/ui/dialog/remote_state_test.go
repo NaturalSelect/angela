@@ -297,10 +297,7 @@ func TestRemoteCommandAvailability(t *testing.T) {
 		ActionOpenDialog{"unknown"},
 		ActionOpenDialog{FilePickerID},
 		ActionOpenDialog{MCPServersID},
-		ActionOpenDialog{NotificationsID},
-		ActionOpenDialog{DataMaskingID},
 		ActionChangeSandbox{},
-		ActionEditSubagentLimits{},
 		ActionExternalEditor{},
 		ActionExportSession{},
 		ActionExportProfile{},
@@ -319,6 +316,9 @@ func TestRemoteCommandAvailability(t *testing.T) {
 		ActionOpenDialog{VariantsID},
 		ActionOpenDialog{AgentsID},
 		ActionOpenDialog{AgentModelAgentsID},
+		ActionOpenDialog{NotificationsID},
+		ActionOpenDialog{DataMaskingID},
+		ActionEditSubagentLimits{},
 		ActionToggleDetails{},
 		ActionCyclePermissionMode{},
 		ActionUndo{},
@@ -353,7 +353,7 @@ func TestRemotePromptAvailability(t *testing.T) {
 		require.True(t, ok)
 		require.Len(t, p.Options, 2)
 		require.Equal(t, 0, p.Selected)
-		require.Equal(t, "Not available in the browser", p.Options[0].UnavailableReason)
+		require.Empty(t, p.Options[0].UnavailableReason)
 		require.Empty(t, p.Options[1].UnavailableReason)
 		require.NotContains(t, fmt.Sprint(p), "private")
 		for _, option := range p.Options {
@@ -366,6 +366,45 @@ func TestRemotePromptAvailability(t *testing.T) {
 		require.Equal(t, 1, moved.Selected)
 		require.Equal(t, p.Options[1].ID, moved.Options[1].ID)
 	}
+}
+
+func TestRemoteCommandArgumentPrivacy(t *testing.T) {
+	t.Parallel()
+	many := make([]commands.Argument, remoteRows+1)
+	for i := range many {
+		many[i].ID = fmt.Sprintf("ARG%d", i)
+	}
+	require.Empty(t, RemoteCommandUnavailableReason(ActionRunMCPPrompt{Arguments: many[:remoteRows]}))
+	for _, args := range [][]commands.Argument{
+		{{Title: "unsafe\u202e"}},
+		{{Title: "two\nlines"}},
+		{{Title: strings.Repeat("x", remoteLabelLimit+1)}},
+		many,
+	} {
+		for _, action := range []Action{ActionRunCustomCommand{Arguments: args}, ActionRunMCPPrompt{Arguments: args}} {
+			require.NotEmpty(t, RemoteCommandUnavailableReason(action))
+		}
+	}
+	args := []commands.Argument{{ID: "INPUT"}, {ID: "OTHER"}}
+	for _, action := range []Action{ActionRunCustomCommand{Arguments: args}, ActionRunMCPPrompt{Arguments: args}} {
+		d := NewArguments(&common.Common{Styles: testStyles()}, "private", "private", args, action)
+		d.SetValue("INPUT", "private")
+		_, ok := RemotePanel(d)
+		require.False(t, ok)
+		d.ShareCommandArguments = true
+		d.inputs[1].EchoMode = textinput.EchoPassword
+		p, ok := RemotePanel(d)
+		require.False(t, ok)
+		require.Empty(t, p)
+		d.inputs[1].EchoMode = textinput.EchoNormal
+		d.SetValue("OTHER", strings.Repeat("x", remoteTextLimit+1))
+		_, ok = RemotePanel(d)
+		require.False(t, ok)
+	}
+	d := NewArguments(&common.Common{Styles: testStyles()}, "Import", "", []commands.Argument{{ID: "PATH"}}, ActionImportReport{})
+	d.ShareCommandArguments = true
+	_, ok := RemotePanel(d)
+	require.False(t, ok)
 }
 
 func TestRemotePanelCommands(t *testing.T) {

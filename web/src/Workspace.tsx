@@ -20,6 +20,7 @@ import { Composer } from './Composer'
 import { Menu } from './Menu'
 import {
   editingSession,
+  isSettingsPicker,
   modelDetails,
   modelPicker,
   type Details,
@@ -33,9 +34,9 @@ import {
 
 const moveRetryMs = 1000
 
-function usePanelMovement({ panel, screen }: View, send: Send, isModelPicker: boolean) {
+function usePanelMovement({ panel, screen }: View, send: Send, resetOnFilter: boolean) {
   const { options = [], selected } = panel
-  const filter = isModelPicker ? panel.input : undefined
+  const filter = resetOnFilter ? panel.input : undefined
   const rows = options.map((option) => option.id || option.label)
   const horizontal = options.length === 2 && options[0].id === 'yes' && options[1].id === 'no'
   const moving = useRef<{ destination: string; latest: string; started: number; from?: string } | null>(null)
@@ -100,12 +101,12 @@ function usePanelMovement({ panel, screen }: View, send: Send, isModelPicker: bo
     // NOTE: One arrow can wrap to a row outside the previous window.
     const wrapped = move.from && rows[selected] && rows[selected] !== move.from && destination < 0
     // NOTE: A catalog refresh can remove the target without changing the request.
-    if (isModelPicker && !wrapped && (destination < 0 || options[destination].disabled)) return stop()
+    if (resetOnFilter && !wrapped && (destination < 0 || options[destination].disabled)) return stop()
     if (!rows[selected] || (!wrapped && rows[selected] !== move.destination)) return
     if (move.latest === move.destination) return stop()
     const next = rows.indexOf(move.latest)
     if (next < 0 || options[next].disabled) {
-      if (isModelPicker) stop()
+      if (resetOnFilter) stop()
       return
     }
     moving.current = null
@@ -118,7 +119,8 @@ function usePanelMovement({ panel, screen }: View, send: Send, isModelPicker: bo
 function usePanelKeys(view: View, send: Send) {
   const { panel, screen } = view
   const model = modelPicker(view)
-  const movement = usePanelMovement(view, send, !!model)
+  const settings = isSettingsPicker(panel)
+  const movement = usePanelMovement(view, send, !!model || settings)
   const [target, setTarget] = useState<{ request: string; index: number } | null>(null)
   const { selected, options = [] } = panel
   const completing = panel.id === 'completions'
@@ -163,7 +165,7 @@ function usePanelKeys(view: View, send: Send) {
     }
     const enter = key === 'enter' || key === 'kpenter'
     const accept = enter || (ctrl && key === 'y')
-    if (panel.id === 'commands' && option?.unavailable_reason && accept) return
+    if (accept && (panel.id === 'commands' || settings) && (!option?.id || option.unavailable_reason)) return
     const insert = !alt && !shift && !meta && (ctrl ? key === 'y' : enter || key === 'tab')
     if (completing) {
       if (movement.moving.current && insert) return
@@ -208,7 +210,7 @@ function usePanelKeys(view: View, send: Send) {
       accept ||
       (question && (shortcut === '[' || shortcut === ']' || (ctrl && sideways))) ||
       (ctrl && ['x', 'r', 'c', 'e'].includes(key)) ||
-      (session && key === 'tab') ||
+      ((session || panel.id === 'arguments') && key === 'tab') ||
       ((session || panel.id === 'quit' || (question && movement.horizontal && !editing)) &&
         (shortcut === 'y' || shortcut === 'n')) ||
       (question && !editing && /^[1-9]$/.test(shortcut)) ||
@@ -351,9 +353,11 @@ function TerminalPanel({
       <div className="panel-title row">
         <h2>{panel.title}</h2>
         {!locked && options.length > 0 && !panel.text && <small>· {options.length}</small>}
-        <button aria-label="Close panel" onClick={() => press('esc')}>
-          <X />
-        </button>
+        {!panel.loading && (
+          <button aria-label="Close panel" onClick={() => press('esc')}>
+            <X />
+          </button>
+        )}
       </div>
       {panel.id === 'sandbox' && panel.text && <p className="warning">{panel.text}</p>}
       <div
@@ -391,7 +395,7 @@ function TerminalPanel({
           })
         )}
         {actions}
-        {!argument && !options.length && !panel.fields?.length && !panel.text && (
+        {!argument && !options.length && !panel.fields?.length && (!panel.text || isSettingsPicker(panel)) && (
           <p className="empty">{panel.title?.endsWith('(loading)') ? 'Loading…' : 'No matches'}</p>
         )}
       </div>
@@ -571,7 +575,7 @@ export function Workspace({
   const workspace = useKeyboardViewport()
   const { screen, panel } = view
   const modal = !!panel.id && screen.focus !== 'chat'
-  const picker = modal && (pickers.includes(panel.id) || !!modelPicker(view))
+  const picker = modal && (pickers.includes(panel.id) || isSettingsPicker(panel) || !!modelPicker(view))
   const history = view.history
   const first = history?.pages[0]?.values().next().value ?? history?.tail?.[0]
   const subject = !history?.next && first?.role === 'user' ? first.text?.slice(0, 120) : undefined
@@ -640,7 +644,7 @@ export function Workspace({
               choose={preview?.choose ?? keys.choose}
             />
           )}
-          {panel.id !== 'viewer' && (
+          {panel.id !== 'viewer' && !panel.loading && (
             <Composer
               view={view}
               send={keys.send}

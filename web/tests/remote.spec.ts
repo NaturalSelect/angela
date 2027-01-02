@@ -1402,6 +1402,88 @@ test.describe('mobile keyboard', () => {
     }
   })
 
+  test('settings confirm the highlighted row, not the current setting', async ({ page, context }) => {
+    await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+    await openClient(page)
+    const { next, publish, stop } = startHost()
+    const dialog = page.getByRole('dialog')
+    const enter = dialog.getByRole('button', { name: 'Enter', exact: true })
+    try {
+      await pair(page, Buffer.from(await next(), 'base64'), next)
+      for (const [id, title, current, choice] of [
+        ['notifications', 'Notification Style', 'Auto', 'Bell'],
+        ['data-masking', 'Select Data Masking Mode', 'Inherit', 'Force on'],
+      ]) {
+        const panel = {
+          id, title, selected: 0, cursor: 0, request_id: `panel:${id}`, text: 'Setting on the host',
+          options: [{ id: 'current', label: current, selected: true }, { id: 'other', label: choice }],
+        }
+        publish('snapshot', { ...snapshot, screen: { ...screen, focus: 'dialog' }, panel })
+        await expect(dialog).toHaveAccessibleName(title)
+        const row = dialog.getByRole('button', { name: choice })
+        await row.tap()
+        expect(await next()).toEqual({ kind: 'key', payload: { key: 'down' } })
+        await expect(enter).toBeDisabled()
+        publish('key', { panel: { ...panel, selected: 1 } })
+        await expect(row).toHaveAttribute('aria-current', 'true')
+        await expect(dialog.getByRole('button', { name: new RegExp(current) }).getByLabel('Selected')).toBeVisible()
+        await enter.tap()
+        expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter', request_id: panel.request_id, option_id: 'other' } })
+        publish('key', { panel: { ...panel, input: 'x', selected: -1, options: [] } })
+        await expect(dialog.getByText('No matches')).toBeVisible()
+        await expect(enter).toBeDisabled()
+      }
+    } finally {
+      stop()
+    }
+  })
+
+  test('multi-field commands navigate without submitting and lock during prompt generation', async ({ page, context }) => {
+    await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
+    await openClient(page)
+    const { next, publish, stop } = startHost()
+    const dialog = page.getByRole('dialog')
+    const button = (name: string) => dialog.getByRole('button', { name, exact: true })
+    try {
+      await pair(page, Buffer.from(await next(), 'base64'), next)
+      for (const [title, first, second] of [
+        ['Subagent Limits', 'Subagent Depth', 'Maximum Concurrent Subagents'],
+        ['Custom Command Arguments', 'TOPIC (required)', 'LANGUAGE (required)'],
+        ['MCP Prompt Arguments', 'Topic (required)', 'Style (optional)'],
+      ]) {
+        const panel = {
+          id: 'arguments', title, selected: -1, cursor: 1, input: '2', request_id: 'panel:1:0',
+          fields: [{ label: first, value: '2', focused: true, cursor: 1 }, { label: second, value: '', focused: false, cursor: 0 }],
+        }
+        publish('snapshot', { ...snapshot, screen: { ...screen, focus: 'dialog' }, panel })
+        await expect(dialog).toHaveAccessibleName(title)
+        await expect(dialog.getByRole('textbox')).toHaveAccessibleName(`${first} · Terminal input`)
+        await expect(button('Previous field')).toBeDisabled()
+        await button('Next field').tap()
+        expect(await next()).toEqual({ kind: 'key', payload: { key: 'tab', request_id: 'panel:1:0' } })
+        publish('key', { panel: {
+          ...panel, request_id: 'panel:1:1', input: '', cursor: 0,
+          fields: panel.fields.map((field) => ({ ...field, focused: !field.focused })),
+        } })
+        await expect(dialog.getByRole('textbox')).toHaveAccessibleName(`${second} · Terminal input`)
+        await expect(button('Next field')).toBeDisabled()
+        await button('Previous field').tap()
+        expect(await next()).toEqual({ kind: 'key', payload: { key: 'tab', shift: true, request_id: 'panel:1:1' } })
+      }
+      publish('key', { panel: {
+        id: 'arguments', title: 'MCP Prompt Arguments', loading: true, selected: -1, cursor: 0, text: 'Generating prompt…',
+      } })
+      await expect(dialog.getByText('Generating prompt…')).toBeVisible()
+      await expect(dialog.getByRole('textbox')).toHaveCount(0)
+      await expect(dialog.getByRole('button')).toHaveCount(0)
+      publish('result', snapshot)
+      await expect(dialog).toHaveCount(0)
+      await expect(page.getByLabel('Terminal input')).toBeVisible()
+    } finally {
+      stop()
+    }
+  })
+
   test('Describe advances to the head branch and opens a read-only result', async ({ page, context }) => {
     await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
     await openClient(page)

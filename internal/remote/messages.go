@@ -400,6 +400,7 @@ type Panel struct {
 	Selected  int      `json:"selected"`
 	Options   []Option `json:"options,omitempty"`
 	Fields    []Field  `json:"fields,omitempty"`
+	Loading   bool     `json:"loading,omitempty"`
 }
 
 type ChatItem struct {

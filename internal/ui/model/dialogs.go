@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/pkg/catwalk"
 
+	"github.com/NaturalSelect/angela/internal/commands"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/event"
 	"github.com/NaturalSelect/angela/internal/message"
@@ -474,20 +475,18 @@ func (m *UI) shouldCollapseQuestion(qf *dialog.QuestionForm) bool {
 	return m.focus != uiFocusEditor && m.height > 0 && qf.Height(m.editorContentWidth()) > m.height*2/5
 }
 
+func (m *UI) openCommandArguments(title, description string, args []commands.Argument, action dialog.Action) {
+	m.dialog.CloseFrontDialog()
+	form := dialog.NewArguments(m.com, title, description, args, action)
+	form.ShareCommandArguments = m.control.applying != nil
+	m.dialog.OpenDialog(form)
+}
+
 // handleRunCustomCommand handles dialog.ActionRunCustomCommand.
 func (m *UI) handleRunCustomCommand(msg dialog.ActionRunCustomCommand) tea.Cmd {
-	var cmds []tea.Cmd
 	if len(msg.Arguments) > 0 && msg.Args == nil {
-		m.dialog.CloseFrontDialog()
-		argsDialog := dialog.NewArguments(
-			m.com,
-			"Custom Command Arguments",
-			"",
-			msg.Arguments,
-			msg, // Pass the action as the result
-		)
-		m.dialog.OpenDialog(argsDialog)
-		return tea.Batch(cmds...)
+		m.openCommandArguments("Custom Command Arguments", "", msg.Arguments, msg)
+		return nil
 	}
 	content := msg.Content
 	if msg.Args != nil {
@@ -497,9 +496,9 @@ func (m *UI) handleRunCustomCommand(msg dialog.ActionRunCustomCommand) tea.Cmd {
 	if msg.Skill != nil {
 		content = msg.Skill.FormatInvocation()
 	}
-	cmds = append(cmds, m.submitMessage(message.QueuedPrompt{Prompt: content, Generated: true, Context: m.promptContext()}))
+	cmd := m.submitMessage(message.QueuedPrompt{Prompt: content, Generated: true, Context: m.promptContext()})
 	m.dialog.CloseFrontDialog()
-	return tea.Batch(cmds...)
+	return cmd
 }
 
 // handlePermissionResponse handles dialog.ActionPermissionResponse.
@@ -527,9 +526,11 @@ func (m *UI) handleSelectNotificationStyle(msg dialog.ActionSelectNotificationSt
 	if cfg != nil && cfg.Options != nil {
 		cfg.Options.Notifications = msg.Style
 		if err := m.com.Workspace.SetConfigField(config.ScopeGlobal, "options.notifications", msg.Style); err != nil {
-			cmds = append(cmds, util.ReportError(err))
+			notice := m.remoteSettingNotice("error", "Could not save the notification style on the host.")
+			cmds = append(cmds, util.ReportError(err), notice)
 		} else {
-			cmds = append(cmds, util.CmdHandler(util.NewInfoMsg("Notifications set to: "+msg.Style)))
+			text := "Notifications set to: " + msg.Style
+			cmds = append(cmds, util.ReportInfo(text), m.remoteSettingNotice("success", text))
 		}
 		// Reinitialize notification backend with new style.
 		m.notifyBackend = selectNotificationBackend(m.caps, cfg)

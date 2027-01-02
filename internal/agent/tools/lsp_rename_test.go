@@ -272,17 +272,26 @@ func TestRenameRecordsNothingWithoutSession(t *testing.T) {
 
 func TestRenameRejectsResourceOperationsBeforeWriting(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	source := filepath.Join(dir, "old.go")
-	target := filepath.Join(dir, "new.go")
-	oldURI, newURI := protocol.URIFromPath(source), protocol.URIFromPath(target)
-	for name, change := range map[string]protocol.DocumentChange{
-		"rename": {RenameFile: &protocol.RenameFile{OldURI: oldURI, NewURI: newURI}},
-		"create": {CreateFile: &protocol.CreateFile{URI: newURI}},
-		"delete": {DeleteFile: &protocol.DeleteFile{URI: oldURI}},
-	} {
+
+	for _, name := range []string{"rename", "create", "delete"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			source := filepath.Join(dir, "old.go")
+			target := filepath.Join(dir, "new.go")
 			require.NoError(t, os.WriteFile(source, []byte("old\n"), 0o600))
+
+			oldURI, newURI := protocol.URIFromPath(source), protocol.URIFromPath(target)
+			var change protocol.DocumentChange
+			switch name {
+			case "rename":
+				change.RenameFile = &protocol.RenameFile{OldURI: oldURI, NewURI: newURI}
+			case "create":
+				change.CreateFile = &protocol.CreateFile{URI: newURI}
+			case "delete":
+				change.DeleteFile = &protocol.DeleteFile{URI: oldURI}
+			}
 			edit := protocol.WorkspaceEdit{DocumentChanges: []protocol.DocumentChange{
 				renameTextChange(source, 3, "new"), change,
 			}}

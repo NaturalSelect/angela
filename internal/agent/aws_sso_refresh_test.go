@@ -23,9 +23,9 @@ func TestAuthShellCancellationClosesInheritedPipe(t *testing.T) {
 	require.NoError(t, err)
 	defer reader.Close()
 
-	// NOTE: Only the nested shell can signal readiness. Keep the outer
-	// shell alive so killing it alone would leave the pipe open.
-	wait, err := startAuthShell(ctx, t.TempDir(), `sh -c 'echo ready; sleep 30'; exit 1`, writer, os.Stderr)
+	// NOTE: Start the pipe holder before signaling so cancellation cannot
+	// race its fork. Keep both shells alive with the child in their group.
+	wait, err := startAuthShell(ctx, t.TempDir(), `sh -c 'sleep 30 & echo ready; wait'; exit 1`, writer, os.Stderr)
 	writer.Close()
 	require.NoError(t, err)
 	done := make(chan error, 1)
@@ -36,13 +36,24 @@ func TestAuthShellCancellationClosesInheritedPipe(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "ready", strings.TrimSpace(line))
 	cancel()
-	require.Error(t, awaitScheduling(t, done))
+	deadline := time.After(10 * time.Second)
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-deadline:
+		t.Fatal("auth shell did not exit after cancellation")
+	}
 	closed := make(chan error, 1)
 	go func() {
 		_, err := output.ReadByte()
 		closed <- err
 	}()
-	require.ErrorIs(t, awaitScheduling(t, closed), io.EOF)
+	select {
+	case err := <-closed:
+		require.ErrorIs(t, err, io.EOF)
+	case <-deadline:
+		t.Fatal("auth shell exited but a descendant still holds stdout open")
+	}
 }
 
 func TestExtractAWSSSOURL(t *testing.T) {

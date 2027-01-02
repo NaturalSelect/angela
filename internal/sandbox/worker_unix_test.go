@@ -99,6 +99,8 @@ func TestWorkerFilesystem(t *testing.T) {
 		probeWorkerFilesystem(t, role)
 		return
 	}
+	// NOTE: Keep the test and its subtests sequential. A concurrent fork
+	// can inherit a writable executable descriptor and cause ETXTBSY.
 	requireNative := os.Getenv("ANGELA_TEST_SANDBOX_DENY") == "1"
 	for _, mode := range []string{"grants", "grants-and-deny", "deny-only"} {
 		t.Run(mode, func(t *testing.T) {
@@ -108,10 +110,6 @@ func TestWorkerFilesystem(t *testing.T) {
 			exe, err := os.Executable()
 			require.NoError(t, err)
 			installWorkerPrograms(t, cwd, exe)
-
-			// NOTE: A concurrent fork can inherit a writable executable
-			// descriptor and cause ETXTBSY. Finish all copies before forking.
-			t.Parallel()
 			for _, name := range []string{"private/inner", "key", "key-sibling"} {
 				require.NoError(t, os.WriteFile(filepath.Join(cwd, name), []byte(name), 0o600))
 			}

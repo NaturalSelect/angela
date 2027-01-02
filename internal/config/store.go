@@ -111,10 +111,8 @@ type RuntimeOverrides struct {
 	// when the session is interactive, for front ends that cannot hand a
 	// conversation over to a sub-session.
 	NoBranchAgents bool
-	// Env, when set, is an environment snapshot as KEY=VALUE strings that
-	// checks like TERM_PROGRAM read instead of this process's own. It is
-	// nil in normal use, where os.Getenv already reflects the user's
-	// terminal.
+	// NOTE: The TUI captures the editor environment before project config
+	// can change it. A nil snapshot uses the process environment.
 	Env []string
 	// MCP holds servers a front end registered for this process only, such
 	// as the ones an ACP editor passes with a session request. They are

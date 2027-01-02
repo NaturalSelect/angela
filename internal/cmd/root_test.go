@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -285,29 +286,27 @@ func TestSetupLocalWorkspace_SandboxFlagErrorPropagates(t *testing.T) {
 	require.Contains(t, err.Error(), "--sandbox-ro")
 }
 
-// TestSetupLocalWorkspace_SandboxEnabled_EntersWithoutError exercises
-// the --sandbox branch of setupLocalWorkspace for real: sandbox.New()
-// resolves to a real LandlockSandbox or SeatbeltSandbox on this
-// platform, so EnterSandbox actually runs. The extra --sandbox-rw "/"
-// flag makes the resulting rule fully permissive (verified in
-// isolation: granting read-write on "/" leaves the process able to
-// read, write, and dial out normally afterward), so this cannot
-// regress any other test in this shared binary the way the feature's
-// narrower default sandbox config could. A bounded context keeps the
-// call from hanging if it reaches further setup (DB, LSP/MCP
-// discovery) below the sandbox block.
 func TestSetupLocalWorkspace_SandboxEnabled_EntersWithoutError(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("in-place sandbox entry requires Linux or macOS")
 	}
 
-	t.Chdir(t.TempDir())
-	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
-	require.NoError(t, cmd.Flags().Set("sandbox", "true"))
-	require.NoError(t, cmd.Flags().Set("sandbox-rw", "/"))
-
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
+	// NOTE: In-place sandbox entry cannot be undone for later tests.
+	if os.Getenv("ANGELA_TEST_IN_PLACE_SANDBOX") != "1" {
+		exe, err := os.Executable()
+		require.NoError(t, err)
+		child := exec.CommandContext(ctx, exe, "-test.run=^"+t.Name()+"$")
+		child.Env = append(os.Environ(), "ANGELA_TEST_IN_PLACE_SANDBOX=1")
+		out, err := child.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return
+	}
+
+	isolateSessionEnv(t)
+	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
+	require.NoError(t, cmd.Flags().Set("sandbox", "true"))
 	cmd.SetContext(ctx)
 
 	_, cleanup, err := setupLocalWorkspace(cmd)

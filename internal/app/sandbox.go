@@ -16,21 +16,7 @@ func (a *App) ChangeSandbox(ctx context.Context, expected uint64, policy sandbox
 		return errors.New("wait for configuration reload to finish")
 	}
 	defer a.reloadMu.Unlock()
-	// NOTE: Revoke editor access while admission is closed. A failed
-	// preflight may leave the unrestricted worker in place.
-	paused := false
-	err := a.Worker.Change(ctx, expected, policy, func() error {
-		if err := a.checkExecutionIdle(); err != nil {
-			return err
-		}
-		a.stopEditor()
-		paused = true
-		return nil
-	})
-	if paused {
-		a.startEditor()
-	}
-	if err != nil {
+	if err := a.Worker.Change(ctx, expected, policy, a.checkExecutionIdle); err != nil {
 		if a.Worker.State().Phase == shim.Unavailable {
 			a.resetWorkerServices()
 		}
@@ -59,7 +45,6 @@ func (a *App) resetWorkerServices() {
 }
 
 func (a *App) workerLost(state shim.State) {
-	a.stopEditor()
 	a.resetWorkerServices()
 	a.events.PublishReliable(a.eventsCtx, pubsub.UpdatedEvent, state)
 }

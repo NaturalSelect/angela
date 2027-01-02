@@ -339,8 +339,13 @@ angela --sandbox-deny .env
 **Interactive `angela`** uses a replaceable execution worker even with
 sandboxing enabled at launch. Use `/sandbox` locally while idle to review and
 confirm entry, changes or exit. Each change replaces the worker and restarts
-MCP and LSP. The parent keeps the UI, model, session database and approval
-mode. Failed checks before teardown leave the old worker in place. If cleanup
+configured MCP servers and language servers. The main process keeps the UI,
+model, session database and approval mode. It also keeps the built-in VS Code
+connection for editor context and diff approvals. Selected text can reach the
+model even when the worker cannot read the file. Use `--no-vscode-context` to
+stop sharing it. Approving a diff does not grant the worker filesystem access.
+
+Failed checks before teardown leave the old worker in place. If cleanup
 or replacement fails, or the worker dies, execution becomes unavailable.
 Angela doesn't replay operations or undo writes. Check effects before retrying.
 

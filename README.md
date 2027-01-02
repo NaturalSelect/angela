@@ -814,8 +814,10 @@ worker. `--sandbox` or a configured default restricts the first worker, not
 the parent that keeps the UI, model and session database running. When idle,
 open `/sandbox` locally to enter, apply changes or exit. Review and confirm
 each change (the default is **Cancel**). Angela replaces the worker and
-restarts MCP and LSP. Exiting starts a worker without Angela's sandbox.
-Your session and approval mode stay the same. **Host writes persist.**
+restarts configured MCP servers and language servers. The built-in VS Code
+integration stays connected in the main process. Exiting starts a worker
+without Angela's sandbox. Your session and approval mode stay the same.
+**Host writes persist.**
 
 Busy sessions, pending approvals, jobs and failed checks before teardown
 leave the current worker in place. If cleanup or replacement fails after
@@ -905,8 +907,9 @@ In the same setup Angela also tells the model which file is active in that
 VS Code window, which lines you have selected, and the last few files you
 looked at. The notice goes in front of your message, and only when it differs
 from the last one in the conversation. A selection is cut to 50 lines or
-2000 characters, and may come from a file outside the project. VS Code gives
-no list of open tabs, so the recent files are the ones you recently worked in.
+2000 characters. It can come from outside the project, even from a file the
+sandboxed worker cannot read. VS Code gives no list of open tabs, so the
+recent files are the ones you recently worked in.
 The TUI header shows the active file while the window is connected. Pass
 `--no-vscode-context` or set `options.vscode_context` to `false` to turn it
 off.

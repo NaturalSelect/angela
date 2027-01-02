@@ -230,70 +230,97 @@ func TestInteractiveWorkerEditor(t *testing.T) {
 	home, project := server.Install(t)
 	t.Setenv("TERM_PROGRAM", "vscode")
 	t.Setenv("COPILOT_HOME", home)
+	projectConfig := `{"env":{"TERM_PROGRAM":"other","COPILOT_HOME":"other"}}`
+	require.NoError(t, os.WriteFile(filepath.Join(project, "angela.json"), []byte(projectConfig), 0o600))
 	cmd := newSetupWorkspaceTestCmd(t, t.TempDir())
 	cmd.Use = rootCommandName
 	cmd.SetContext(t.Context())
 	cmd.Flags().Bool("no-vscode-context", false, "")
 	require.NoError(t, cmd.Flags().Set("cwd", project))
-	require.NoError(t, cmd.Flags().Set("sandbox", "false"))
+	landlock := runtime.GOOS == "linux" && sandbox.CurrentStatus(true).LandlockABI > 0
+	if !landlock {
+		require.NoError(t, cmd.Flags().Set("sandbox", "false"))
+	}
 	ws, cleanup, err := setupLocalWorkspace(cmd)
 	require.NoError(t, err)
 	defer cleanup()
 	require.NotNil(t, ws.App().Worker)
+	require.Equal(t, "other", os.Getenv("COPILOT_HOME"))
 
 	snapshots := make(chan editorcontext.Snapshot, 16)
+	lost := make(chan struct{}, 1)
 	go ws.ForwardEvents(func(event any) {
-		if update, ok := event.(pubsub.Event[editorcontext.Snapshot]); ok {
+		switch update := event.(type) {
+		case pubsub.Event[editorcontext.Snapshot]:
 			snapshots <- update.Payload
+		case shim.State:
+			if update.Phase == shim.Unavailable {
+				lost <- struct{}{}
+			}
 		}
 	}, func() { t.Error("unexpected abort") })
-	check := func(enabled bool) {
+	waitSelection := func(text string) editorcontext.Snapshot {
 		t.Helper()
-		require.Eventually(t, func() bool {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		for {
 			select {
 			case snap := <-snapshots:
-				if enabled {
-					return snap.Connected && snap.Selection != nil && snap.Selection.Text == "selected"
+				if snap.Connected && snap.Selection != nil && snap.Selection.Text == text {
+					return snap
 				}
-				return !snap.Connected && snap.ActiveFile == "" && snap.Selection == nil && len(snap.RecentFiles) == 0
-			default:
-				return false
+			case <-ctx.Done():
+				t.Fatalf("missing editor selection %q", text)
 			}
-		}, 5*time.Second, 10*time.Millisecond, "editor enabled: %t", enabled)
-
-		timeout, want := 5*time.Second, permission.OutcomeAllow
-		if !enabled {
-			// NOTE: Only the terminal can answer while the editor is detached.
-			timeout, want = 200*time.Millisecond, permission.OutcomeCancelled
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), timeout)
-		defer cancel()
-		path := filepath.Join(project, "file.go")
-		params, err := json.Marshal(tools.EditPermissionsParams{FilePath: path, NewContent: "new"})
-		require.NoError(t, err)
-		decision, err := permission.ResolveWorkerPrompt(ctx, ws.App().Permissions, permission.WorkerPrompt{
-			SessionID: "editor", ToolCallID: "edit", ToolName: toolnames.Edit,
-			Access: permission.Access{Tool: toolnames.Edit, Action: permission.ActionEdit, Path: path},
-			Params: params,
-		})
-		require.NoError(t, err)
-		require.Equal(t, want, decision.Outcome)
 	}
-	check(true)
-	if runtime.GOOS == "linux" && sandbox.CurrentStatus(true).LandlockABI > 0 {
+	state := ws.SandboxState()
+	require.Equal(t, landlock, state.Policy.Enabled)
+	initial := waitSelection("selected")
+	require.Equal(t, fmt.Sprint(os.Getpid()), (<-server.SessionHeaders).Get("X-Copilot-Pid"))
+	if landlock {
 		require.NoError(t, ws.MCPWaitForInit(t.Context()))
-		state := ws.SandboxState()
+		state = changeSandboxWhenIdle(t, t.Context(), ws, state.Generation, sandbox.Policy{})
+		require.Contains(t, initial.Notice(), "selected")
+		require.NoError(t, ws.MCPWaitForInit(t.Context()))
 		limited := sandbox.Policy{Enabled: true, Config: sandbox.Config{
 			AllowNetwork: true, ReadWrite: []string{project, ws.Config().Options.DataDirectory, config.GlobalWorkspaceDir()},
 		}}
-		state = changeSandboxWhenIdle(t, t.Context(), ws, state.Generation, limited)
-		check(false)
-		require.NoError(t, ws.MCPWaitForInit(t.Context()))
-		changeSandboxWhenIdle(t, t.Context(), ws, state.Generation, sandbox.Policy{})
-		check(true)
+		changeSandboxWhenIdle(t, t.Context(), ws, state.Generation, limited)
+		require.Contains(t, initial.Notice(), "selected")
 	}
+
+	require.Eventually(t, func() bool {
+		return server.Notify("selection_changed", map[string]string{
+			"filePath": "next.go", "fileUrl": "file:///next.go", "text": "updated",
+		}) == nil
+	}, 5*time.Second, 10*time.Millisecond)
+	updated := waitSelection("updated")
+	require.Equal(t, []string{"next.go", "file.go"}, updated.RecentFiles)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	path := filepath.Join(project, "file.go")
+	params, err := json.Marshal(tools.EditPermissionsParams{FilePath: path, NewContent: "new"})
+	require.NoError(t, err)
+	decision, err := permission.ResolveWorkerPrompt(ctx, ws.App().Permissions, permission.WorkerPrompt{
+		SessionID: "editor", ToolCallID: "edit", ToolName: toolnames.Edit,
+		Access: permission.Access{Tool: toolnames.Edit, Action: permission.ActionEdit, Path: path},
+		Params: params,
+	})
+	require.NoError(t, err)
+	require.Equal(t, permission.OutcomeAllow, decision.Outcome)
+	require.NoFileExists(t, path)
+
 	ws.App().Worker.RejectSettings(fmt.Errorf("lost worker"))
-	check(false)
+	select {
+	case <-lost:
+		require.Contains(t, updated.Notice(), "updated")
+		_, err := ws.App().Admit()
+		require.ErrorIs(t, err, shim.ErrUnavailable)
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing worker loss event")
+	}
 }
 
 func TestInteractiveWorkerServices(t *testing.T) {

@@ -537,8 +537,14 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 		}()
 	}
 	var repository localgit.Repository
+	var editorEnv []string
 	if o.TUI {
 		repository = localgit.New(o.Cwd)
+		// NOTE: Project settings must not choose the editor that approves edits.
+		editorEnv = []string{
+			"TERM_PROGRAM=" + os.Getenv("TERM_PROGRAM"),
+			"COPILOT_HOME=" + os.Getenv("COPILOT_HOME"),
+		}
 	}
 	if o.Dotenv != "" {
 		if err := config.LoadWorkspaceEnv(ctx, worker, o.Dotenv); err != nil {
@@ -609,6 +615,7 @@ func openLocalWorkspace(ctx context.Context, o localWorkspaceOptions) (ws *works
 	overrides.NonInteractive = o.NonInteractive
 	overrides.NoBranchAgents = o.NoBranchAgents
 	if o.TUI {
+		overrides.Env = editorEnv
 		overrides.MaxConcurrentSubagents = config.DefaultMaxConcurrentSubagents
 	}
 

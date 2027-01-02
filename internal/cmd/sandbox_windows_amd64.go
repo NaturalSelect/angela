@@ -20,14 +20,12 @@ func acceptWindowsSandbox(cmd *cobra.Command) (bool, error) {
 	if err := cmd.Flags().Set("cwd", startup.WorkingDir); err != nil {
 		return false, err
 	}
-	// NOTE: run --output is relative to the invocation, not --cwd.
-	if output, _ := cmd.Flags().GetString("output"); output != "" && !filepath.IsAbs(output) {
-		if filepath.VolumeName(output) != "" || strings.HasPrefix(filepath.ToSlash(output), "/") {
-			return false, fmt.Errorf("ambiguous --output path %q", output)
-		}
-		if err := cmd.Flags().Set("output", filepath.Join(startup.OriginalDir, output)); err != nil {
-			return false, err
-		}
+	needsFiles := cmd == runCmd && !runFilesFromFlags(cmd).empty()
+	if needsFiles != (startup.RunPipes[0] != nil) {
+		return false, fmt.Errorf("inconsistent PSEC run file handoff")
+	}
+	if needsFiles {
+		connectRunFiles(cmd, startup.RunPipes[0], startup.RunPipes[1])
 	}
 	return true, nil
 }
@@ -80,7 +78,6 @@ func launchWindowsSandbox(cmd *cobra.Command, startup config.SandboxStartup) (in
 		}
 	}
 	cfg := windowsGrants(cwd, data, global)
-	cfg.ReadOnlyFiles, _ = cmd.Flags().GetStringArray("attach")
 	cfg = applySandboxFlags(cfg, cmd, cwd, startup.Permissions)
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -89,6 +86,11 @@ func launchWindowsSandbox(cmd *cobra.Command, startup config.SandboxStartup) (in
 	policy, err := sandbox.PreparePolicy(cwd, home, sandbox.Policy{Enabled: true, Config: cfg}, statePaths(data, global)...)
 	if err != nil {
 		return 0, err
+	}
+	if cmd == runCmd && !runFilesFromFlags(cmd).empty() {
+		return launchWithRunFiles(cmd, cwd, func(in, out *os.File) (waitRun, error) {
+			return sandbox.StartPSEC(cmd.Context(), cwd, policy.Config, [2]*os.File{in, out})
+		})
 	}
 	return sandbox.LaunchPSEC(cmd.Context(), cwd, policy.Config)
 }

@@ -155,7 +155,9 @@ cancelled run exits with an error.
 
 Press **Ctrl+F** in the terminal UI to pick a file, paste its local path,
 or select it with `#` file completion.
-In `angela run`, repeat `--attach` for each file. Relative paths follow `--cwd`.
+In `angela run`, repeat `--attach` for each file. Angela reads these files
+on the host, relative to `--cwd`, and sends their contents to the model.
+Only attach files you intend to share, even if the sandbox excludes them.
 
 On a compatible model, you can also ask Angela to read a local file directly,
 for example, “Read demo.mp4 and describe where the login fails.” The Read
@@ -833,7 +835,10 @@ Angela doesn't fall back to unsandboxed execution or replay interrupted
 operations. Inspect files and other effects before retrying.
 
 `angela run`, `angela agent create` and `angela acp` use a fixed policy,
-even when Linux needs a worker for path exclusions.
+even when Linux needs a worker for path exclusions. In `angela run`, the
+host reads `--attach` files and saves the successful final response to
+`--output`. Relative output paths start in the directory where you invoked
+Angela, not `--cwd`. Neither flag grants the model's tools extra access.
 
 **Windows x64** applies Windows Process Security Environments (PSEC) at
 process creation, including each new sandboxed worker. Angela automatically
@@ -847,8 +852,8 @@ angela.exe run --sandbox --cwd C:\work\app --sandbox-ro C:\sdk --sandbox-rw C:\b
 ```
 
 - The workspace, global Angela config directory, authorized data directory
-  and private session temp are writable. Reads also cover the executable,
-  exact attachments and eligible installed tool directories. Angela does not
+  and private session temp are writable. Reads also cover the executable
+  and eligible installed tool directories. Angela does not
   grant the whole drive, user profile, AppData or host temp by default.
   Existing Windows AppContainer permissions can allow other reads.
 - Use existing local drive paths for grants. Windows checks writable trees

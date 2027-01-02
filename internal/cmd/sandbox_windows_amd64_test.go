@@ -117,6 +117,7 @@ func TestPSECCommand(t *testing.T) {
 	inspect := func(t *testing.T, args ...string) {
 		t.Helper()
 		setupProject(t)
+		write(t, "outside.pdf", "%PDF-1.7\n%%EOF")
 		write(t, config.GlobalPrivateConfig(), `{"sandbox":true,"permissions":{"rules":[{"action":"allow","tool":"edit","pattern":"$(echo entry >> startup-count; echo -n ../denied.txt)"}]}}`)
 		require.NoError(t, os.Mkdir(filepath.Join(project, "nested"), 0o700))
 		args = append(args, "--cwd", project, "--sandbox-ro", "nested")
@@ -130,7 +131,7 @@ func TestPSECCommand(t *testing.T) {
 	t.Run("fixed run", func(t *testing.T) {
 		t.Setenv("XDG_DATA_HOME", "")
 		t.Setenv("ANGELA_CACHE_DIR", "")
-		inspect(t, "run", "--sandbox")
+		inspect(t, "run", "--sandbox", "--attach", "../outside.pdf")
 	})
 	t.Run("interactive worker", func(t *testing.T) {
 		inspect(t)
@@ -140,10 +141,10 @@ func TestPSECCommand(t *testing.T) {
 		require.Contains(t, strings.ToLower(stderr), "session not found")
 	})
 	t.Run("run", func(t *testing.T) {
-		_, stderr := run(t, 1, "execute", "run", "--cwd", project, "--continue", "--output", "forbidden")
-		require.Contains(t, strings.ToLower(stderr), "failed to open output file")
-		require.NoFileExists(t, "forbidden")
-		require.NoFileExists(t, filepath.Join(project, "forbidden"))
+		_, stderr := run(t, 1, "execute", "run", "--cwd", project, "--continue", "--output", "caller-output")
+		require.Contains(t, stderr, "no sessions found to continue")
+		require.FileExists(t, "caller-output")
+		require.NoFileExists(t, filepath.Join(project, "caller-output"))
 		_, stderr = run(t, 1, "execute", "run", "--sandbox", "--cwd", project, "--continue", "--attach", "../outside.pdf", "--output", filepath.Join(project, "answer"))
 		require.Equal(t, 1, strings.Count(stderr, "no sessions found to continue"), stderr)
 		require.FileExists(t, filepath.Join(project, "answer"))
@@ -152,12 +153,15 @@ func TestPSECCommand(t *testing.T) {
 		private := filepath.Join(project, "private")
 		require.NoError(t, os.Mkdir(private, 0o700))
 		output := filepath.Join(private, "answer")
-		stdout, stderr := run(t, 1, "execute", "run", "--sandbox", "--cwd", project, "--sandbox-deny", "private", "--continue", "--output", output)
+		write(t, filepath.Join(private, "report.pdf"), "%PDF-1.7\n%%EOF")
+		stdout, stderr := run(t, 1, "execute", "run", "--sandbox", "--cwd", project, "--sandbox-deny", "private", "--continue", "--output", output, "--attach", "private/report.pdf")
 		require.Empty(t, stdout)
-		require.NoFileExists(t, output)
-		if !strings.Contains(stderr, "cannot enforce filesystem exclusions") {
-			require.Contains(t, strings.ToLower(stderr), "failed to open output file")
+		if strings.Contains(stderr, "cannot enforce filesystem exclusions") {
+			require.NoFileExists(t, output)
+			return
 		}
+		require.Contains(t, stderr, "no sessions found to continue")
+		require.FileExists(t, output)
 	})
 	t.Run("external data", func(t *testing.T) {
 		write(t, projectConfig, `{"options":{"data_directory":"../outside","disable_default_providers":true}}`)
@@ -200,11 +204,12 @@ func TestPSECCommand(t *testing.T) {
 		require.Contains(t, stdout, `Created agent "local-review"`)
 		require.FileExists(t, filepath.Join(config.GlobalWorkspaceDir(), ".gitignore"))
 		require.FileExists(t, filepath.Join(config.GeneratedAgentDir(project), "local-review.md"))
-		answer := filepath.Join(project, "response")
+		answer := "response"
 		run(t, 0, "execute", "run", "--quiet", "--cwd", project, "--output", answer)
 		data, err := os.ReadFile(answer)
 		require.NoError(t, err)
-		require.Equal(t, "sandbox response", strings.TrimSpace(string(data)))
+		require.Equal(t, "sandbox response\n", string(data))
+		require.NoFileExists(t, filepath.Join(project, answer))
 	})
 }
 
@@ -227,6 +232,18 @@ func inspectPSECWorkspace(cmd *cobra.Command, _ []string) error {
 	status := sandbox.CurrentStatus(false)
 	if err := checkPSECStatus(status, ws.WorkingDir()); err != nil {
 		return err
+	}
+	if slices.ContainsFunc(status.ReadFiles, func(path string) bool { return strings.EqualFold(filepath.Base(path), "outside.pdf") }) {
+		return fmt.Errorf("unexpected PSEC attachment grant")
+	}
+	files := filesForRun(cmd, runFilesFromFlags(cmd))
+	defer files.close()
+	if err := files.openOutput(); err != nil {
+		return err
+	}
+	media, err := files.attachments(cmd.Context(), ws.Config().RecordingByteLimit())
+	if err != nil || len(media) != 1 || string(media[0].Content) != "%PDF-1.7\n%%EOF" {
+		return fmt.Errorf("unexpected PSEC attachment: %v", err)
 	}
 	if !status.AllowsWriteDirectory(os.TempDir()) {
 		return fmt.Errorf("private temp not writable: %+v", status)

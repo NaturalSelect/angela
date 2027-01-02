@@ -32,32 +32,45 @@ func psecForLaunch() (*psecAPI, error) {
 }
 
 func LaunchPSEC(ctx context.Context, cwd string, cfg Config) (int, error) {
-	api, err := psecForLaunch()
+	wait, err := StartPSEC(ctx, cwd, cfg, [2]*os.File{})
 	if err != nil {
 		return 0, err
+	}
+	return wait()
+}
+
+func StartPSEC(ctx context.Context, cwd string, cfg Config, runStreams [2]*os.File) (func() (int, error), error) {
+	api, err := psecForLaunch()
+	if err != nil {
+		return nil, err
 	}
 	original, err := os.Getwd()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	hostTemp := os.TempDir()
 	policy, err := preparePSECPolicy(cwd, cfg, psecToolDirectories(hostTemp), api.support)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	launch := psecLaunch{
-		args:     append([]string{exe}, os.Args[1:]...),
-		environ:  os.Environ(),
-		hostTemp: hostTemp,
-		streams:  [3]*os.File{os.Stdin, os.Stdout, os.Stderr},
-		startup:  PSECStartup{OriginalDir: original, WorkingDir: policy.workingDir},
-		grants:   policy.grants,
+		runStreams: runStreams,
+		args:       append([]string{exe}, os.Args[1:]...),
+		environ:    os.Environ(),
+		hostTemp:   hostTemp,
+		streams:    [3]*os.File{os.Stdin, os.Stdout, os.Stderr},
+		startup:    PSECStartup{OriginalDir: original, WorkingDir: policy.workingDir},
+		grants:     policy.grants,
 	}
-	return launch.run(ctx, api, policy.wire)
+	child, err := launch.spawn(ctx, api, policy.wire)
+	if err != nil {
+		return nil, err
+	}
+	return func() (int, error) { return child.wait(ctx) }, nil
 }
 
 type psecLaunch struct {
@@ -65,6 +78,7 @@ type psecLaunch struct {
 	environ      []string
 	hostTemp     string
 	streams      [3]*os.File
+	runStreams   [2]*os.File
 	startup      PSECStartup
 	grants       Config
 	workerConfig *Config
@@ -217,6 +231,15 @@ func (launch psecLaunch) sendStartup(process windows.ProcessInformation, writer 
 		Child:        int(process.ProcessId),
 		Grants:       launch.grants,
 		WorkerConfig: launch.workerConfig,
+	}
+	for i, stream := range launch.runStreams {
+		if stream == nil {
+			continue
+		}
+		message.RunStreams[i], err = duplicatePSECStream(stream, process.Process, false)
+		if err != nil {
+			return fmt.Errorf("transfer PSEC run pipe: %w", err)
+		}
 	}
 	if err := message.send(writer); err != nil {
 		return fmt.Errorf("send PSEC startup: %w", err)

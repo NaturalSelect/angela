@@ -104,6 +104,11 @@ backend, grants, `deny`, `unix_sockets`, `landlock_abi` and `child_network`.
 `inactive_deny_defaults` are not active exclusions.
 
 `angela run`, `angela agent create` and `angela acp` have fixed policies.
+For `angela run`, the host reads `--attach` paths relative to `--cwd` and
+saves successful `--output` results relative to the invocation directory.
+The model receives attached content even if the sandbox excludes the file.
+Neither flag grants the model's tools additional filesystem access.
+
 ACP learns the workspace from the editor and requires mid-process entry.
 Windows, unsupported backends and the Docker shortcut reject sandboxed ACP.
 Use `--no-docker-sandbox` in a Linux container, or `--sandbox=false` only if
@@ -138,8 +143,8 @@ granting access: Unix backends can drop missing grants, unlike exclusions.
   and network ingress, or a networked 1.0 policy on other PSEC 1.x hosts.
   Both policies reject exclusions without native filesystem deny support.
   Default writes cover the workspace, global config, authorized data and
-  private temp. Reads also include Angela, eligible tool directories and exact
-  `--attach` files. AppContainer permissions may allow other reads. Use existing
+  private temp. Reads also include Angela and eligible tool directories.
+  AppContainer permissions may allow other reads. Use existing
   local drive paths; writable trees with reparse points or multiply linked
   files are rejected. PSEC rejects socket grants and container MCP cannot use
   a named pipe or TCP endpoint.

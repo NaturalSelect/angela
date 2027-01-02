@@ -366,13 +366,19 @@ history and can reach the model. The first command can also generate a title.
 
 The model's Bash, Git and file tools stay in the worker, even after approval.
 So do hooks, custom command discovery and the search for `#` file suggestions.
-That search can follow project symlinks before you choose a file. When you
-select a file to attach in the terminal, the main process reads it. Interactive
-exports also use the host filesystem.
+That search follows project symlinks and can reveal filenames before you
+choose a file. When you select a file to attach in the terminal, the main
+process reads it. Interactive exports also use the host filesystem.
 
 **Fixed policies.** `angela run`, `angela agent create` and `angela acp` cannot
-switch policies. File access for `angela run --attach` and `--output` remains
-subject to the fixed policy. ACP gets its workspace from the editor and needs
+switch policies. In `angela run`, the host reads the `--attach` files you
+select relative to `--cwd`. The model receives their contents, even for
+files excluded from the sandbox. The host saves the successful final response
+to `--output` relative to the original invocation directory. Neither flag
+adds a sandbox grant for the selected path or its directory. Model tools,
+hooks and automatic discovery still run under the fixed policy.
+
+ACP gets its workspace from the editor and needs
 a backend with mid-process entry. Windows and Docker/OCI detection reject
 sandboxed ACP. Use `angela acp --sandbox=false` to opt out, or select Landlock
 in a Linux container with `--no-docker-sandbox`.
@@ -395,9 +401,8 @@ config file.
   including the defaults. Without it, requests with exclusions fail before
   launch.
 - Default writes cover the workspace, global config, authorized data directory
-  and private session temp. Reads include the executable, exact `--attach`
-  files and eligible local tool directories. Relative `--output` paths use
-  the original invocation directory and grant no extra access.
+  and private session temp. Reads include the executable and eligible local
+  tool directories.
   Use existing local paths. Writable trees are scanned for reparse points
   and multiply linked files and rejected if either is found.
 - Both policies allow outbound connections to remote and localhost providers.

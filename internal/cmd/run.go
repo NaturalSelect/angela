@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -89,13 +88,10 @@ angela run --continue "Follow up on your last response"
 			smallModel, _ = cmd.Flags().GetString("small-model")
 			sessionID, _  = cmd.Flags().GetString("session")
 			useLast, _    = cmd.Flags().GetBool("continue")
-			outputPath, _ = cmd.Flags().GetString("output")
-			paths, _      = cmd.Flags().GetStringArray("attach")
+			flags         = runFilesFromFlags(cmd)
 		)
 
-		// Cancel on SIGINT or SIGTERM.
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, os.Kill)
-		defer cancel()
+		ctx := cmd.Context()
 
 		prompt := strings.Join(args, " ")
 
@@ -105,17 +101,12 @@ angela run --continue "Follow up on your last response"
 			return err
 		}
 
-		if prompt == "" && len(input) == 0 && len(paths) == 0 {
+		if prompt == "" && len(input) == 0 && len(flags.paths) == 0 {
 			return fmt.Errorf("no prompt provided")
 		}
 
-		// NOTE: Resolve before --cwd, but open only under the verified policy.
-		if outputPath != "" {
-			outputPath, err = runOutputPath(outputPath)
-			if err != nil {
-				return err
-			}
-		}
+		files := filesForRun(cmd, flags)
+		defer func() { retErr = errors.Join(retErr, files.close()) }()
 
 		event.SetNonInteractive(true)
 
@@ -131,12 +122,8 @@ angela run --continue "Follow up on your last response"
 			return err
 		}
 		defer cleanup()
-		resultFile, workerOutput, err := openRunOutput(ctx, ws.App(), outputPath)
-		if err != nil {
+		if err := files.openOutput(); err != nil {
 			return fmt.Errorf("failed to open output file: %w", err)
-		}
-		if resultFile != nil && resultFile != os.Stdout {
-			defer func() { retErr = errors.Join(retErr, resultFile.Close()) }()
 		}
 
 		event.AppInitialized()
@@ -176,37 +163,20 @@ angela run --continue "Follow up on your last response"
 		if policy.Warning != "" && !slices.Contains(ws.StartupWarnings(), policy.Warning) {
 			fmt.Fprintln(cmd.ErrOrStderr(), "warning:", policy.Warning)
 		}
-		files, err := ws.App().ReadAttachments(ctx, paths)
+		media, err := files.attachments(ctx, cfg.RecordingByteLimit())
 		if err != nil {
 			return fmt.Errorf("--attach: %w", err)
 		}
-		prompt, attachments := runPrompt(prompt, input, policy.Enabled, files...)
+		prompt, attachments := runPrompt(prompt, input, policy.Enabled, media...)
 		final, err := ws.App().RunNonInteractive(ctx, os.Stdout, prompt, largeModel, smallModel, newSpinner, sessionID, useLast, attachments...)
-		if workerOutput && err == nil {
-			_, err = ws.App().Worker.Call(context.WithoutCancel(ctx), "app.saveOutput", []byte(final))
-			if err == nil {
-				warnEmptyResult(cmd.ErrOrStderr(), outputPath, final)
-			}
+		if err != nil {
 			return err
 		}
-		return saveRunResult(resultFile, final, err, cmd.ErrOrStderr())
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return files.save(final)
 	},
-}
-
-func openRunOutput(ctx context.Context, a *app.App, path string) (file *os.File, inWorker bool, err error) {
-	if path == "" {
-		return nil, false, nil
-	}
-	// NOTE: Only the caller owns stdout. The worker's stdout is private.
-	if runtime.GOOS != "windows" && path == "/dev/stdout" {
-		return os.Stdout, false, nil
-	}
-	if worker := a.Worker; worker != nil {
-		_, err := worker.Call(ctx, "app.openOutput", []byte(path))
-		return nil, true, err
-	}
-	file, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o644)
-	return file, false, err
 }
 
 // NOTE: Anchor before --cwd without cleaning. Unix follows a symlink
@@ -241,10 +211,10 @@ func runPrompt(prompt string, input []byte, translate bool, files ...message.Att
 }
 
 func init() {
-	runCmd.Flags().StringArray("attach", nil, "Attach a local PDF (.pdf), audio (.wav, .mp3, .m4a, .ogg, .weba) or video (.mp4, .webm); repeat for multiple files")
+	runCmd.Flags().StringArray("attach", nil, "Send a host PDF (.pdf), audio (.wav, .mp3, .m4a, .ogg, .weba) or video (.mp4, .webm) to the model; relative to --cwd, repeatable")
 	runCmd.Flags().BoolP("quiet", "q", false, "Hide spinner")
 	runCmd.Flags().BoolP("verbose", "v", false, "Show logs on stderr; combine with --debug for debug level")
-	runCmd.Flags().StringP("output", "o", "", "Replace this file with the final response when the run succeeds; stdout still streams the whole conversation")
+	runCmd.Flags().StringP("output", "o", "", "Save the final response on success to a host file relative to the invocation directory; stdout still streams the conversation")
 	runCmd.Flags().StringP("model", "m", "", "Model to use. Accepts 'model' or 'provider/model' to disambiguate models with the same name across providers")
 	runCmd.Flags().String("small-model", "", "Small model to use. If not provided, uses the default small model for the provider")
 	runCmd.Flags().StringP("session", "s", "", "Continue a previous session by ID")

@@ -346,7 +346,7 @@ func (clients *ClientSet) dispatchWorker(ctx context.Context, method string, req
 			clients.Initialize(ctx, cfg)
 		} else {
 			clients.installRuntime(req)
-			clients.Reinitialize(w.ctx, cfg)
+			err = clients.Reinitialize(w.ctx, cfg)
 		}
 		// Generations outlive removal, so include tombstones for deletions.
 		names = slices.Collect(maps.Keys(clients.gens.Copy()))

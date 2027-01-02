@@ -104,7 +104,27 @@ func (p *workerProxy) initialize(ctx context.Context, clients *ClientSet, cfg *c
 	}
 	g.cfg = cfg
 	p.mu.Unlock()
+	_ = p.initializeGeneration(ctx, clients, g)
+}
 
+func (p *workerProxy) reinitialize(ctx context.Context, clients *ClientSet, cfg *config.ConfigStore) error {
+	p.mu.Lock()
+	g := p.active
+	if g != nil && g.err != nil {
+		// NOTE: A failed handshake cancels the MCP generation, not the worker.
+		p.armLocked(clients)
+		g = p.active
+		g.cfg = cfg
+		p.mu.Unlock()
+		return p.initializeGeneration(ctx, clients, g)
+	}
+	p.mu.Unlock()
+	_, err := clients.callWorker(ctx, g, "mcp.reinitialize", p.runtimeRequest(cfg))
+	return err
+}
+
+func (p *workerProxy) initializeGeneration(ctx context.Context, clients *ClientSet, g *workerGeneration) error {
+	cfg := g.cfg
 	// Bind requests to the actual worker, not just to a local counter. A
 	// delayed request reaching a replacement process will be rejected there.
 	var id string
@@ -122,7 +142,7 @@ func (p *workerProxy) initialize(ctx context.Context, clients *ClientSet, cfg *c
 	p.mu.Lock()
 	if g != p.active {
 		p.mu.Unlock()
-		return
+		return context.Canceled
 	}
 	clients.PruneSessionChoices(cfg.Config().MCP)
 	choices := clients.choices.Copy()
@@ -137,7 +157,7 @@ func (p *workerProxy) initialize(ctx context.Context, clients *ClientSet, cfg *c
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.active != g {
-		return
+		return context.Canceled
 	}
 	g.err = err
 	close(g.done)
@@ -145,6 +165,7 @@ func (p *workerProxy) initialize(ctx context.Context, clients *ClientSet, cfg *c
 		slog.Error("Failed to initialize MCP sandbox worker")
 		p.clearLocked(clients)
 	}
+	return err
 }
 
 func (p *workerProxy) current() *workerGeneration {

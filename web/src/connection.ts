@@ -37,6 +37,19 @@ function isPNG(input: Input) {
   return input.kind === 'paste' && 'png' in input.payload
 }
 
+function argumentForm({ screen, panel }: View) {
+  if (screen.focus !== 'dialog' || panel.id !== 'arguments' || panel.loading) return
+  // NOTE: Only multi-field argument forms append the focus index to the dialog ID.
+  return panel.request_id?.match(/^(panel:\d+):\d+$/)?.[1]
+}
+
+function isArgumentText(input: Input) {
+  if (input.kind === 'paste') return 'text' in input.payload
+  if (input.kind !== 'key') return false
+  const { text, ctrl, alt, super: meta, request_id, option_id } = input.payload
+  return !!text && !ctrl && !alt && !meta && !request_id && !option_id
+}
+
 export function connect(
   pairing: NonNullable<ReturnType<typeof parseLink>>,
   update: (view: View | null) => void,
@@ -139,9 +152,12 @@ export function connect(
         echo.clear()
         // NOTE: Only literal draft input can follow a completion popup, never Enter or Tab.
         const draft = editingDraft(previous) && editingDraft(current)
+        const form = argumentForm(previous)
+        const sameForm = !!form && form === argumentForm(current)
         pending = pending.filter(
           (input) =>
             input.kind === 'history' ||
+            (sameForm && isArgumentText(input)) ||
             (draft && (isPNG(input) || (input.kind === 'key' && input.payload.key === 'extended'))),
         )
       } else if (current.editor !== previous.editor) {

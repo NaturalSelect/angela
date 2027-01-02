@@ -21,6 +21,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/agent/tools/mcp"
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/filetracker"
+	"github.com/NaturalSelect/angela/internal/history"
 	"github.com/NaturalSelect/angela/internal/hooks"
 	"github.com/NaturalSelect/angela/internal/lsp"
 	"github.com/NaturalSelect/angela/internal/message"
@@ -392,6 +393,34 @@ func TestExecutionProxyDisconnectBeforeDispatch(t *testing.T) {
 	require.True(t, resp.IsError)
 	require.Empty(t, resp.Metadata, "an unsent request must not block Undo")
 	require.NoFileExists(t, filepath.Join(c.cfg.WorkingDir(), "fixture"))
+}
+
+type failedWriteHistory struct {
+	history.Service
+}
+
+func (failedWriteHistory) Create(context.Context, string, string, string) (history.File, error) {
+	return history.File{}, io.ErrUnexpectedEOF
+}
+
+func TestExecutionProxyUnrecordedWriteBlocksUndo(t *testing.T) {
+	c := newGateTestCoordinator(t, true)
+	sess, err := c.sessions.Create(t.Context(), "unrecorded write")
+	require.NoError(t, err)
+	ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, sess.ID)
+	connectExecution(t, c, c.cfg)
+	c.execution.history = failedWriteHistory{c.history}
+	write := executionTool(t, executionPalette(t, c, c.cfg.Config().Agents[config.AgentCoder]), toolnames.Write)
+	resp := runExecutionTool(t, ctx, write, `{"file_path":"fixture","content":"new"}`)
+
+	path := filepath.Join(c.cfg.WorkingDir(), "fixture")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "new", string(data))
+	require.True(t, resp.StopTurn, resp.Content)
+	require.Contains(t, resp.Content, "history was not confirmed for: "+path)
+	require.Equal(t, tools.MissingFileChangeMetadata, resp.Metadata)
+	require.Zero(t, c.filetracker.LastReadTime(ctx, sess.ID, path))
 }
 
 func TestExecutionProxyDisconnectBeforeCommitAck(t *testing.T) {

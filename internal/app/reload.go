@@ -111,7 +111,10 @@ func (app *App) refreshServices(ctx context.Context) ReloadReport {
 
 	// NOTE: MCP sessions live as long as the context they are started with,
 	// so this must be the app context and not the caller's.
-	app.MCPClients.Reinitialize(app.globalCtx, app.config)
+	if err := app.MCPClients.Reinitialize(app.globalCtx, app.config); err != nil {
+		slog.Warn("Failed to reload MCP servers", "error", err)
+		report.Warnings = append(report.Warnings, fmt.Sprintf("MCP servers were not reloaded: %v", err))
+	}
 
 	return report
 }

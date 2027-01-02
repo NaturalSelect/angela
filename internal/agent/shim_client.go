@@ -328,9 +328,10 @@ func (p *executionProxy) Run(ctx context.Context, call fantasy.ToolCall) (fantas
 	live.closed = true
 	commits, gateReached := live.commits, live.gateReached
 	live.mu.Unlock()
-	if p.binding.transfersEditMetadata() && (len(result.Unrecorded) > 0 || result.Stats.Commits != commits || uncertain(err)) {
+	historyUnconfirmed := len(result.Unrecorded) > 0 || result.Stats.Commits != commits
+	if p.binding.transfersEditMetadata() && (historyUnconfirmed || uncertain(err)) {
 		response := owner.interruptedWrite(ctx, values.SessionID, result, err)
-		if response.Metadata == "" && (gateReached || commits > 0 || result.Stats.Commits > 0) {
+		if historyUnconfirmed || (response.Metadata == "" && (gateReached || commits > 0)) {
 			response.Metadata = tools.MissingFileChangeMetadata
 		}
 		return response, nil

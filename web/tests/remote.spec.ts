@@ -1498,9 +1498,23 @@ test.describe('mobile keyboard', () => {
     }
   })
 
-  test('Describe advances to the head branch and opens a read-only result', async ({ page, context }) => {
+  test('Describe keeps queued head text but drops stale field actions before showing the result', async ({ page, context }) => {
     await context.grantPermissions(['local-network-access'], { origin: new URL(site).origin })
     await openClient(page)
+    // NOTE: Hold the send callback until the host has advanced to the next field.
+    await page.evaluate(() => {
+      const resume = new Promise<void>((resolve) => {
+        window.addEventListener('resume-input', () => resolve(), { once: true })
+      })
+      Object.defineProperty(window, 'startAngelaRemote', {
+        configurable: true,
+        set(start: typeof startAngelaRemote) {
+          const delayed: typeof startAngelaRemote = (address, key, receive, sent, disconnected) =>
+            start(address, key, receive, () => void resume.then(sent), disconnected)
+          Object.defineProperty(window, 'startAngelaRemote', { value: delayed })
+        },
+      })
+    })
     const { next, publish, stop } = startHost()
     const dialog = page.getByRole('dialog')
     const enter = dialog.getByRole('button', { name: 'Enter', exact: true })
@@ -1516,13 +1530,22 @@ test.describe('mobile keyboard', () => {
       await expect(dialog.getByRole('textbox')).toHaveAccessibleName(/Base Branch/)
       await enter.tap()
       expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter', request_id: 'panel:1:0' } })
+      const field = dialog.getByRole('textbox')
+      await field.press('d')
+      await page.keyboard.insertText('ev')
+      await enter.tap()
+      await dialog.getByRole('button', { name: 'Next field' }).tap()
+      await field.press('Control+ArrowLeft')
       publish('key', { panel: {
         ...form, request_id: 'panel:1:1', input: '', cursor: 0,
         fields: [{ ...base, focused: false }, { ...head, focused: true }],
       } })
       await expect(dialog.getByRole('textbox')).toHaveAccessibleName(/Head Branch/)
       await expect(dialog.getByText('main', { exact: true })).toBeVisible()
+      await page.evaluate(() => window.dispatchEvent(new Event('resume-input')))
       await enter.tap()
+      expect(await next()).toMatchObject({ kind: 'key', payload: { key: 'd', text: 'd' } })
+      expect(await next()).toEqual({ kind: 'key', payload: { key: 'extended', text: 'ev' } })
       expect(await next()).toEqual({ kind: 'key', payload: { key: 'enter', request_id: 'panel:1:1' } })
       const viewer = { id: 'viewer', title: 'Describe', request_id: 'panel:2', selected: -1, cursor: 0, text: '## Summary\nAdds x.' }
       publish('result', { panel: viewer })

@@ -91,16 +91,15 @@ func (clients *ClientSet) reconcile(cfg *config.ConfigStore, current config.MCPs
 // pick up the newer state. This coalesces a burst of rapid writes into at
 // most two reconciles instead of queueing a redundant no-op pass per write,
 // while still guaranteeing the final state reflects the latest config.
-func (clients *ClientSet) Reinitialize(ctx context.Context, cfg *config.ConfigStore) {
+func (clients *ClientSet) Reinitialize(ctx context.Context, cfg *config.ConfigStore) error {
 	if clients.proxy != nil {
-		clients.updateWorker(ctx, "mcp.reinitialize", clients.proxy.runtimeRequest(cfg))
-		return
+		return clients.proxy.reinitialize(ctx, clients, cfg)
 	}
 	clients.reinitMu.Lock()
 	if clients.reinitRunning {
 		clients.reinitDirty = true
 		clients.reinitMu.Unlock()
-		return
+		return nil
 	}
 	clients.reinitRunning = true
 	clients.reinitMu.Unlock()
@@ -112,7 +111,7 @@ func (clients *ClientSet) Reinitialize(ctx context.Context, cfg *config.ConfigSt
 		if !clients.reinitDirty {
 			clients.reinitRunning = false
 			clients.reinitMu.Unlock()
-			return
+			return nil
 		}
 		clients.reinitDirty = false
 		clients.reinitMu.Unlock()

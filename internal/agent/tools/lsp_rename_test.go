@@ -237,7 +237,7 @@ func TestRenameKeepsUndoOnLaterConflict(t *testing.T) {
 	require.Equal(t, map[string]string{first: "new\n", second: "old\nuser edit\n", third: "old\n"}, tool.readAll(paths))
 }
 
-func TestRenameChecksIntermediateTransferOnFailure(t *testing.T) {
+func TestRenameWritesOnlyFinalVersionsOnPartialFailure(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	first, second := filepath.Join(dir, "a.go"), filepath.Join(dir, "b.go")
@@ -245,7 +245,9 @@ func TestRenameChecksIntermediateTransferOnFailure(t *testing.T) {
 	for _, path := range paths {
 		require.NoError(t, os.WriteFile(path, []byte("old"), 0o600))
 	}
-	tool := NewRenameTool(nil, nil, nil, nil).(*renameTool)
+	files, recorded := newRecordingHistoryService(t, "", true)
+	tracker, reads := newRecordingFileTracker(t, time.Time{})
+	tool := NewRenameTool(nil, files, tracker, nil).(*renameTool)
 	edit := protocol.WorkspaceEdit{DocumentChanges: []protocol.DocumentChange{
 		renameTextChange(first, 3, "intermediate"),
 		renameTextChange(second, 3, "new"),
@@ -268,10 +270,14 @@ func TestRenameChecksIntermediateTransferOnFailure(t *testing.T) {
 	require.True(t, result.committed)
 	resp := result.Response()
 	require.True(t, resp.IsError)
-	require.True(t, resp.StopTurn)
-	require.Contains(t, resp.Content, "intermediate version too large")
-	require.Equal(t, MissingFileChangeMetadata, resp.Metadata)
-	require.Equal(t, map[string]string{first: "intermediate", second: "user edit"}, tool.readAll(paths))
+	require.False(t, resp.StopTurn)
+	require.Contains(t, resp.Content, "partially applied")
+	require.Contains(t, resp.Content, second)
+	require.Equal(t, []FileChange{{Path: first, OldContent: "old", NewContent: "new"}},
+		DecodeFileChanges(toolnames.LSPRename, "", resp.Metadata))
+	require.Equal(t, []string{"old", "new"}, *recorded)
+	require.Equal(t, []string{first}, *reads)
+	require.Equal(t, map[string]string{first: "new", second: "user edit"}, tool.readAll(paths))
 }
 
 // TestRenameRecordsNothingWithoutSession pins that a rename outside a
@@ -336,10 +342,7 @@ func TestRenameRejectsResourceOperationsBeforeWriting(t *testing.T) {
 	}
 }
 
-// TestRenameSkipsUnreadableFiles pins that a file the tool could not
-// snapshot is left out of history rather than recorded with an empty
-// previous version, which would look like the rename created it.
-func TestRenameSkipsUnreadableFiles(t *testing.T) {
+func TestRenameRejectsMissingSnapshotBeforeWriting(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -360,10 +363,11 @@ func TestRenameSkipsUnreadableFiles(t *testing.T) {
 	}}
 	resp := tool.planEdit(RenameParams{}, &edit, powernap.UTF16).Apply(ctx).Response()
 	require.True(t, resp.IsError)
-	require.Contains(t, resp.Content, "partially applied")
+	require.Contains(t, resp.Content, absent)
+	require.Empty(t, resp.Metadata)
 	require.NoFileExists(t, absent)
-
-	require.Equal(t, []string{"old\n", "new\n"}, *recorded)
+	require.Equal(t, before, tool.readAll([]string{present}))
+	require.Empty(t, *recorded)
 }
 
 // TestRenamePlanRejectsBadInput pins that the arguments are checked

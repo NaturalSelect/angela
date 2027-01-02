@@ -319,6 +319,37 @@ func TestMCPWorkerGenerationAndGate(t *testing.T) {
 	require.Empty(t, p.GetStates())
 }
 
+func TestMCPWorkerReloadAfterHandshakeTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{"docs": {Type: config.MCPStdio}}})
+	b := newMCPBridge(t)
+	p, w := b.parent, b.serve(t, cfg)
+	session, _ := liveSession(t, "search")
+	w.stubNewSession(t, func() (*ClientSession, error) { return session, nil })
+	client := p.proxy.client
+	failHandshake := true
+	p.proxy.client = loopback(func(ctx context.Context, method string, data []byte) ([]byte, error) {
+		if method == "mcp.generation" && failHandshake {
+			failHandshake = false
+			return nil, context.DeadlineExceeded
+		}
+		return client.Call(ctx, method, data)
+	})
+	p.Initialize(ctx, cfg)
+	require.ErrorIs(t, p.WaitForInit(ctx), context.DeadlineExceeded)
+	var id string
+	require.NoError(t, p.proxy.client.Request(ctx, "mcp.generation", nil, &id))
+	require.Equal(t, w.worker.generation, id)
+	require.NoError(t, p.Reinitialize(ctx, cfg))
+	require.NoError(t, p.WaitForInit(ctx))
+	require.Equal(t, StateConnected, p.GetStates()["docs"].State)
+	require.Equal(t, bridgeSource(t, w, "docs").WorkerID(), bridgeSource(t, p, "docs").WorkerID())
+
+	b.worker.Store(nil)
+	require.ErrorIs(t, p.Reinitialize(ctx, cfg), errNoWorker)
+}
+
 func TestMCPWorkerSessionChoices(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

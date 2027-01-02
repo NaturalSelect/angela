@@ -161,6 +161,14 @@ func (c fileCommitter) apply(ctx context.Context, sessionID string, planned disk
 
 // commit checks the preview, writes the file, then records the change.
 func (c fileCommitter) commit(ctx context.Context, sessionID, path string, planned diskState, oldContent, newContent string) error {
+	if err := c.write(ctx, path, planned, newContent); err != nil {
+		return err
+	}
+	c.record(ctx, sessionID, path, oldContent, newContent)
+	return nil
+}
+
+func (c fileCommitter) write(ctx context.Context, path string, planned diskState, newContent string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -184,7 +192,6 @@ func (c fileCommitter) commit(ctx context.Context, sessionID, path string, plann
 		}
 		return fmt.Errorf("failed to write file: %w", err)
 	}
-	c.record(ctx, sessionID, path, oldContent, newContent)
 	return nil
 }
 

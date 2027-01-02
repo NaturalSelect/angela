@@ -81,7 +81,7 @@ func readRecord(r io.Reader, buf []byte) ([]byte, error) {
 // NOTE: Encrypt after the reserved header to avoid copying each record.
 func writeFrame(w io.Writer, frame []byte) error {
 	if len(frame) > maxFrameBytes {
-		return errors.New("Noise record too large")
+		return errors.New("oversized Noise record")
 	}
 	binary.BigEndian.PutUint16(frame, uint16(len(frame)-frameHeaderBytes))
 	_, err := w.Write(frame)

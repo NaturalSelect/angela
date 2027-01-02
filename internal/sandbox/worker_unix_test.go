@@ -95,7 +95,6 @@ const (
 // calls EnterWorker. Both must see the same policy. All files, including
 // those we expect the worker to be unable to change, are disposable.
 func TestWorkerFilesystem(t *testing.T) {
-	t.Parallel()
 	if role := os.Getenv(workerRoleEnv); role == "worker" || role == "child" {
 		probeWorkerFilesystem(t, role)
 		return
@@ -103,13 +102,16 @@ func TestWorkerFilesystem(t *testing.T) {
 	requireNative := os.Getenv("ANGELA_TEST_SANDBOX_DENY") == "1"
 	for _, mode := range []string{"grants", "grants-and-deny", "deny-only"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
 			root, err := filepath.EvalSymlinks(t.TempDir())
 			require.NoError(t, err)
 			cwd := filepath.Join(root, "workspace")
 			exe, err := os.Executable()
 			require.NoError(t, err)
 			installWorkerPrograms(t, cwd, exe)
+
+			// NOTE: A concurrent fork can inherit a writable executable
+			// descriptor and cause ETXTBSY. Finish all copies before forking.
+			t.Parallel()
 			for _, name := range []string{"private/inner", "key", "key-sibling"} {
 				require.NoError(t, os.WriteFile(filepath.Join(cwd, name), []byte(name), 0o600))
 			}

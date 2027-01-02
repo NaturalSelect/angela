@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -194,33 +195,27 @@ func TestNew_Linux_InDocker_NoDockerSandboxOverride(t *testing.T) {
 	require.IsType(t, LandlockSandbox{}, New(true))
 }
 
-// TestLandlockSandbox_IsInSandbox_PreEntry pins the natural pre-entry
-// state. Not parallel, and declared before
-// TestLandlockSandbox_EnterSandbox_Real: entered is process-global
-// and irreversible once set, so this must run first.
 func TestLandlockSandbox_IsInSandbox_PreEntry(t *testing.T) {
+	t.Parallel()
 	var s Sandbox = LandlockSandbox{}
 	require.False(t, s.IsInSandbox())
 }
 
-// TestLandlockSandbox_EnterSandbox_Real is the one real, in-process
-// EnterSandbox call in this shared test binary: entered is
-// process-global and one-shot across both LandlockSandbox and
-// SeatbeltSandbox (see sandbox.go), so every other test that needs to
-// observe real filesystem enforcement runs a disposable subprocess
-// instead (see sandbox_linux_test.go). It grants ReadWrite on "/",
-// which was verified in isolation to leave the process able to read,
-// write, and dial out normally afterward, so unlike a narrower
-// config it cannot regress any test that runs later in this shared
-// binary. resolve's own field-building logic (which paths land in
-// which ruleSet field) is covered exhaustively in profile_test.go;
-// this only needs to prove EnterSandbox itself wires a resolved
-// ruleSet into real landlock.Rule values and into
-// ShouldRestrictChildNetwork without error. Not parallel, and
-// declared after TestLandlockSandbox_IsInSandbox_PreEntry.
 func TestLandlockSandbox_EnterSandbox_Real(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("Skipping test on non-Linux")
+	}
+
+	// NOTE: Even a writable root leaves cross-directory links blocked
+	// for the rest of the process after Landlock entry.
+	const helperEnv = "ANGELA_TEST_LANDLOCK_ENTRY"
+	if os.Getenv(helperEnv) != "1" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), helperEnv+"=1")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return
 	}
 
 	err := (LandlockSandbox{}).EnterSandbox(Config{

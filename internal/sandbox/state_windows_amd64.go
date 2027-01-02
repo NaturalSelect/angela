@@ -25,6 +25,16 @@ func (s Status) coversWriteDirectory(path string) bool {
 	return err == nil && !deniesPath(s.Deny, canonical) && coveredByDirectory(s.WriteDirs, canonical)
 }
 
+func IsStateAncestor(dir, path string) bool {
+	if withinDirectory(dir, path) {
+		return true
+	}
+	// NOTE: Git reports long names even when the workspace uses DOS aliases.
+	// Only walk the known path, never a proposed ancestor from the worker.
+	canonical, _, err := resolvePSECPath("", path, psecExisting)
+	return err == nil && withinDirectory(dir, canonical)
+}
+
 func CheckStatePath(path string) error {
 	_, err := PSECPath(filepath.Dir(path), path)
 	return err

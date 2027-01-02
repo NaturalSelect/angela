@@ -96,12 +96,7 @@ func (d DataDirectorySelection) IsWorktreeDefault(cwd string) bool {
 	if d.WorktreeRoot == "" || d.Path != filepath.Join(parent, defaultDataDirectory) {
 		return false
 	}
-	rel, err := filepath.Rel(d.WorktreeRoot, parent)
-	if err != nil || !filepath.IsLocal(rel) {
-		return false
-	}
-	rel, err = filepath.Rel(parent, cwd)
-	return err == nil && filepath.IsLocal(rel)
+	return sandbox.IsStateAncestor(parent, cwd) && sandbox.IsStateAncestor(d.WorktreeRoot, parent)
 }
 
 // NOTE: Discover state only inside the execution boundary. The parent

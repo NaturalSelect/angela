@@ -57,6 +57,10 @@ func (s Status) coversWriteDirectory(path string) bool {
 	return coveredByDirectory(s.WriteDirs, path)
 }
 
+func IsStateAncestor(dir, path string) bool {
+	return withinDirectory(dir, path)
+}
+
 // NOTE: Windows x64 uses the stricter PSEC path walk instead.
 func CheckStatePath(path string) error {
 	if !filepath.IsAbs(path) {

@@ -1,7 +1,11 @@
 package agent
 
 import (
+	"bufio"
 	"context"
+	"io"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +14,36 @@ import (
 	"github.com/NaturalSelect/angela/internal/pubsub"
 	"github.com/stretchr/testify/require"
 )
+
+func TestAuthShellCancellationClosesInheritedPipe(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer reader.Close()
+
+	// NOTE: Only the nested shell can signal readiness. Keep the outer
+	// shell alive so killing it alone would leave the pipe open.
+	wait, err := startAuthShell(ctx, t.TempDir(), `sh -c 'echo ready; sleep 30'; exit 1`, writer, os.Stderr)
+	writer.Close()
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { done <- wait() }()
+
+	output := bufio.NewReader(reader)
+	line, err := output.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "ready", strings.TrimSpace(line))
+	cancel()
+	require.Error(t, awaitScheduling(t, done))
+	closed := make(chan error, 1)
+	go func() {
+		_, err := output.ReadByte()
+		closed <- err
+	}()
+	require.ErrorIs(t, awaitScheduling(t, closed), io.EOF)
+}
 
 func TestExtractAWSSSOURL(t *testing.T) {
 	t.Parallel()

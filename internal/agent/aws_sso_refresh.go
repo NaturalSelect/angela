@@ -7,14 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os/exec"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
 
 	"github.com/NaturalSelect/angela/internal/agent/notify"
 	"github.com/NaturalSelect/angela/internal/config"
-	"github.com/NaturalSelect/angela/internal/executil"
 	"github.com/NaturalSelect/angela/internal/pubsub"
 )
 
@@ -95,19 +94,22 @@ func (c *coordinator) runAWSAuthRefresh(ctx context.Context, providerCfg config.
 }
 
 func runAuthCommand(ctx context.Context, dir, command string, publish func(string)) error {
-	cmd := exec.CommandContext(ctx, "sh", "-c", command)
-	cmd.Dir = dir
-	executil.CancelProcessGroup(cmd)
+	stdout, stdoutWriter, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer stdout.Close()
+	stderrPipe, stderrWriter, err := os.Pipe()
+	if err != nil {
+		stdoutWriter.Close()
+		return err
+	}
+	defer stderrPipe.Close()
 
-	stdout, err := cmd.StdoutPipe()
+	wait, err := startAuthShell(ctx, dir, command, stdoutWriter, stderrWriter)
+	stdoutWriter.Close()
+	stderrWriter.Close()
 	if err != nil {
-		return err
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
 		return err
 	}
 
@@ -151,7 +153,7 @@ func runAuthCommand(ctx context.Context, dir, command string, publish func(strin
 	go scan(io.TeeReader(stderrPipe, &stderrBuf))
 	wg.Wait()
 
-	if err := cmd.Wait(); err != nil {
+	if err := wait(); err != nil {
 		if stderr := strings.TrimSpace(stderrBuf.String()); stderr != "" {
 			return fmt.Errorf("%w: %s", err, stderr)
 		}

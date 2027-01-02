@@ -78,9 +78,13 @@ auto_background_after: 30
 
 The shell ID is returned in the "Background shell started" message. A job
 belongs to the session that started it; other sessions cannot see or kill it.
-At most 50 background jobs can exist at once (starting another fails until
-some are killed or removed), finished jobs are forgotten 8 hours after they
-complete, and every job is killed when Angela exits.
+You can poll a running job repeatedly. When `JobOutput` reports `completed`,
+it frees the job slot and invalidates the ID, even for a nonzero exit.
+Use `JobKill` to stop a running job or discard unread output.
+
+Running jobs and completed jobs with unread output share a limit of 50.
+Angela cleans up unread jobs older than 8 hours when starting a shell and
+kills remaining jobs on exit.
 
 ## Oversized Tool Output
 

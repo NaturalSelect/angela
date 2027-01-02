@@ -46,8 +46,8 @@ func NewJobOutputTool() fantasy.AgentTool {
 				return Failf("background shell not found: %s", params.ShellID)
 			}
 
-			if params.Wait {
-				bgShell.WaitContext(ctx)
+			if params.Wait && !bgShell.WaitContext(ctx) {
+				return Fail("cancelled")
 			}
 
 			stdout, stderr, done, err := bgShell.GetOutput()
@@ -85,8 +85,14 @@ func NewJobOutputTool() fantasy.AgentTool {
 				output = BashNoOutput
 			}
 
-			result := fmt.Sprintf("Status: %s\n\n%s", status, output)
-			return Ok(result).WithMetadata(metadata)
+			result := Ok(fmt.Sprintf("Status: %s\n\n%s", status, output)).WithMetadata(metadata)
+			if !done || ctx.Err() != nil {
+				return result
+			}
+
+			// NOTE: Once the job is gone, a late cancellation must not hide its output.
+			_ = bgManager.Remove(bgShell.ID, sessionID)
+			return result.MarkCommitted()
 		},
 	)
 }

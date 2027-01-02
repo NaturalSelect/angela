@@ -107,7 +107,7 @@ func (m *BackgroundShellManager) Running() bool {
 func (m *BackgroundShellManager) Start(ctx context.Context, sessionID string, workingDir string, blockFuncs []BlockFunc, command string, description string) (*BackgroundShell, error) {
 	// Check job limit
 	if m.shells.Len() >= MaxBackgroundJobs {
-		return nil, fmt.Errorf("maximum number of background jobs (%d) reached. Please terminate or wait for some jobs to complete", MaxBackgroundJobs)
+		return nil, fmt.Errorf("maximum number of background jobs (%d) reached. Collect output from a completed job or stop a running job", MaxBackgroundJobs)
 	}
 
 	id := fmt.Sprintf("%03X", idCounter.Add(1))

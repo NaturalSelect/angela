@@ -1,1 +1,1 @@
-Get stdout/stderr from a background shell by ID; set wait=true to block until completion.
+Get stdout/stderr from a background shell by ID. Set wait=true to block until completion. You can poll a running job repeatedly. A completed result releases the job and invalidates its ID. No JobKill call is needed.

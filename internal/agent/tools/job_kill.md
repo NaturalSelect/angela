@@ -7,7 +7,7 @@ Terminate a background shell process.
 
 <features>
 - Stop long-running background processes
-- Clean up completed background shells
+- Discard a completed job without reading its output
 - Immediately terminates the process
 </features>
 

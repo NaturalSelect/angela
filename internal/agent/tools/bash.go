@@ -11,6 +11,7 @@ import (
 	"strings"
 	"text/template"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -50,6 +51,7 @@ type BashResponseMetadata struct {
 const (
 	DefaultAutoBackgroundAfter = 60 // Commands taking longer automatically become background jobs
 	MaxOutputLength            = 30000
+	maxOutputBytes             = MaxOutputLength * utf8.UTFMax
 	BashNoOutput               = "no output"
 )
 
@@ -392,7 +394,7 @@ func formatOutput(stdout, stderr string, execErr error) string {
 
 // ExceedsOutputLimit reports whether TruncateOutput would cut content.
 func ExceedsOutputLimit(content string) bool {
-	return ansi.StringWidth(content) > MaxOutputLength
+	return len(content) > maxOutputBytes || ansi.StringWidth(content) > MaxOutputLength
 }
 
 func TruncateOutput(content string) string {
@@ -400,12 +402,31 @@ func TruncateOutput(content string) string {
 		return content
 	}
 
+	first, last := content, content
+	if len(content) > maxOutputBytes {
+		first, last = outputEnds(content)
+	}
 	halfLength := MaxOutputLength / 2
-	start := ansi.Truncate(content, halfLength, "")
-	end := ansi.TruncateLeft(content, ansi.StringWidth(content)-halfLength, "")
+	start := ansi.Truncate(first, halfLength, "")
+	end := ansi.TruncateLeft(last, ansi.StringWidth(last)-halfLength, "")
 
 	truncatedLinesCount := max(strings.Count(content, "\n")-strings.Count(start, "\n")-strings.Count(end, "\n"), 0)
 	return fmt.Sprintf("%s\n\n... [%d lines truncated] ...\n\n%s", start, truncatedLinesCount, end)
+}
+
+// NOTE: Newlines and escape sequences take bytes but no display cells.
+// Cut only between complete sequences, before applying the width limit.
+func outputEnds(content string) (string, string) {
+	const half = maxOutputBytes / 2
+	start, end := 0, 0
+	for end < len(content)-half {
+		_, _, size, _ := ansi.DecodeSequence(content[end:], ansi.NormalState, nil)
+		end += size
+		if end <= half {
+			start = end
+		}
+	}
+	return content[:start], content[end:]
 }
 
 func normalizeWorkingDir(path string) string {

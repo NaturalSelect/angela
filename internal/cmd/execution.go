@@ -45,11 +45,10 @@ func (o *localWorkspaceOptions) startExecution(ctx context.Context) (*shim.Super
 		return nil, err
 	}
 	data := o.DataDir
+	var dynamicDataDir bool
 	if data == "" {
 		data = startup.DataDirectory
-		if strings.ContainsAny(data, "$`") || strings.Count(data, "%") >= 2 {
-			return nil, fmt.Errorf("sandbox requires a static data directory; use --data-dir")
-		}
+		dynamicDataDir = strings.ContainsAny(data, "$`") || strings.Count(data, "%") >= 2
 	}
 	if data != "" && !filepath.IsAbs(data) {
 		data = filepath.Join(o.Cwd, data)
@@ -63,6 +62,9 @@ func (o *localWorkspaceOptions) startExecution(ctx context.Context) (*shim.Super
 	o.Sandbox = nil
 	if !o.TUI && !enabled {
 		return nil, nil
+	}
+	if dynamicDataDir {
+		return nil, fmt.Errorf("sandbox requires a static data directory; use --data-dir")
 	}
 	policy := sandbox.Policy{Enabled: enabled, Config: cfg}
 	// NOTE: Only unsupported platforms may run an unrestricted TUI in process.

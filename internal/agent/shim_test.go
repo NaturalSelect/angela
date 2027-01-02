@@ -25,6 +25,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/lsp"
 	"github.com/NaturalSelect/angela/internal/message"
 	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/shell"
 	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 	"github.com/NaturalSelect/angela/internal/toolnames"
@@ -538,6 +539,47 @@ func TestExecutionHooksStayWithTurn(t *testing.T) {
 		require.True(t, got.StopTurn, got.Content)
 		require.Contains(t, got.Content, "new-hook")
 	}
+}
+
+type dropJobReply struct {
+	*executionTestPeer
+}
+
+func (p dropJobReply) Call(ctx context.Context, method string, body []byte) ([]byte, error) {
+	reply, err := p.executionTestPeer.Call(ctx, method, body)
+	if method == "tool.run" && err == nil {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return reply, err
+}
+
+func TestExecutionProxyJobOutput(t *testing.T) {
+	c := newGateTestCoordinator(t, true)
+	parent, _ := connectExecution(t, c, c.cfg)
+	palette := executionPalette(t, c, c.cfg.Config().Agents[config.AgentCoder])
+	tool := executionTool(t, palette, toolnames.JobOutput)
+	ctx := sessionCtx(t.Context())
+	manager := shell.GetBackgroundShellManager()
+	owner := tools.GetSessionFromContext(ctx)
+	job, err := manager.Start(t.Context(), owner, t.TempDir(), nil, "echo done", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { manager.Kill(job.ID, owner) })
+	input, err := json.Marshal(tools.JobOutputParams{ShellID: job.ID, Wait: true})
+	require.NoError(t, err)
+
+	c.execution.client = dropJobReply{parent}
+	lost := runExecutionTool(t, ctx, tool, string(input))
+	require.True(t, lost.IsError)
+	require.Contains(t, lost.Content, io.ErrUnexpectedEOF.Error())
+	_, pending := manager.Get(job.ID, owner)
+	require.True(t, pending, "failed delivery must not consume a job")
+
+	c.execution.client = parent
+	got := runExecutionTool(t, ctx, tool, string(input))
+	require.False(t, got.IsError, got.Content)
+	require.Equal(t, "Status: completed\n\ndone\n", got.Content)
+	_, pending = manager.Get(job.ID, owner)
+	require.False(t, pending, "successful delivery must release the job")
 }
 
 func TestExecutionProxyParentHooksAndSpill(t *testing.T) {

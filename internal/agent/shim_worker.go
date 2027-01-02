@@ -20,6 +20,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/imagegen"
 	"github.com/NaturalSelect/angela/internal/lsp"
 	"github.com/NaturalSelect/angela/internal/permission"
+	"github.com/NaturalSelect/angela/internal/shell"
 	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/toolnames"
 )
@@ -124,6 +125,15 @@ func (w *ExecutionWorker) Handle(ctx context.Context, method string, data []byte
 			return shim.PackMedia(ctx, w.client, "tool.media", req.ID, result, []byte(response.Metadata), []byte(response.Content), response.Data)
 		}
 		return shim.Pack(result, []byte(response.Content), []byte(response.Metadata), response.Data)
+	case "tool.jobRead":
+		var receipt jobReceipt
+		if err := json.Unmarshal(data, &receipt); err != nil {
+			return nil, err
+		}
+		if w.stale(receipt.Generation) {
+			return nil, errStaleTool
+		}
+		return nil, shell.GetBackgroundShellManager().Remove(receipt.ShellID, receipt.SessionID)
 	case "tool.hooks":
 		return shim.Handle(w.preHooks)(ctx, data)
 	case "tool.spill":
@@ -170,6 +180,9 @@ func (w *ExecutionWorker) run(ctx context.Context, req executionRequest) (execut
 	ctx = context.WithValue(ctx, workerTracker{}, call)
 	ctx = req.Context.WithValues(ctx)
 	ctx = tools.WithFileChangeRecorder(ctx, call.record)
+	if req.Binding.Name == toolnames.JobOutput && req.Binding.Server == "" {
+		ctx = tools.WithJobReceipt(ctx, &call.result.CompletedJob)
+	}
 	if req.Binding.transfersEditMetadata() {
 		ctx = tools.WithFileChangeLimits(ctx, tools.FileChangeLimits{Check: call.checkCommit, MetadataBytes: maxEditMetadataBytes})
 	}

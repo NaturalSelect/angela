@@ -17,6 +17,7 @@ import (
 	"github.com/NaturalSelect/angela/internal/config"
 	"github.com/NaturalSelect/angela/internal/lsp"
 	"github.com/NaturalSelect/angela/internal/message"
+	"github.com/NaturalSelect/angela/internal/shell"
 	"github.com/NaturalSelect/angela/internal/shim"
 	"github.com/NaturalSelect/angela/internal/skills"
 )
@@ -84,6 +85,23 @@ func TestWorkerInstallAndEnvironment(t *testing.T) {
 	settings.Environment = map[string]string{name: "reloaded"}
 	require.NoError(t, client.Request(ctx, "app.install", settings, nil))
 	require.Equal(t, "reloaded", os.Getenv(name))
+}
+
+func TestWorkerIdleRequiresCollectingJobOutput(t *testing.T) {
+	manager := shell.GetBackgroundShellManager()
+	job, err := manager.Start(t.Context(), t.Name(), t.TempDir(), nil, "echo done", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { manager.Kill(job.ID, t.Name()) })
+	job.Wait()
+
+	var w worker
+	require.ErrorContains(t, w.Idle(), "background jobs")
+	stdout, _, done, err := job.GetOutput()
+	require.NoError(t, err)
+	require.True(t, done)
+	require.Equal(t, "done\n", stdout)
+	require.NoError(t, manager.Remove(job.ID, t.Name()))
+	require.NoError(t, w.Idle())
 }
 
 func TestWorkerRunOutput(t *testing.T) {

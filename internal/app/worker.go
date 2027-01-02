@@ -230,8 +230,8 @@ func WriteRunOutput(file *os.File, final string) error {
 }
 
 func (w *worker) Idle() error {
-	if shell.GetBackgroundShellManager().Running() {
-		return errors.New("stop running background jobs before changing sandbox")
+	if shell.GetBackgroundShellManager().HasPendingJobs() {
+		return errors.New("collect output or stop background jobs before changing sandbox")
 	}
 	if w.clients != nil && w.clients.AuthInProgress() {
 		return errors.New("finish pending MCP authorization before changing sandbox")

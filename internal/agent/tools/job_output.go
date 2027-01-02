@@ -27,6 +27,14 @@ type JobOutputResponseMetadata struct {
 	WorkingDirectory string `json:"working_directory"`
 }
 
+type jobReceiptKey struct{}
+
+// NOTE: The worker cannot release a job until the parent receives its
+// output. Capture the ID after hooks and session checks, not from the call.
+func WithJobReceipt(ctx context.Context, completedID *string) context.Context {
+	return context.WithValue(ctx, jobReceiptKey{}, completedID)
+}
+
 func NewJobOutputTool() fantasy.AgentTool {
 	return NewTool(
 		toolnames.JobOutput,
@@ -87,6 +95,11 @@ func NewJobOutputTool() fantasy.AgentTool {
 
 			result := Ok(fmt.Sprintf("Status: %s\n\n%s", status, output)).WithMetadata(metadata)
 			if !done || ctx.Err() != nil {
+				return result
+			}
+
+			if completedID, ok := ctx.Value(jobReceiptKey{}).(*string); ok {
+				*completedID = bgShell.ID
 				return result
 			}
 

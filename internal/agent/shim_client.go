@@ -187,12 +187,19 @@ type executionRequest struct {
 // Its metadata stream belongs to the same invocation as its history.
 const maxEditMetadataBytes = 128 << 20
 
+type jobReceipt struct {
+	Generation uint64 `json:"generation"`
+	SessionID  string `json:"session_id"`
+	ShellID    string `json:"shell_id"`
+}
+
 type executionResult struct {
-	Unrecorded []string             `json:"unrecorded,omitempty"`
-	Response   fantasy.ToolResponse `json:"response"`
-	Reads      []string             `json:"reads,omitempty"`
-	Skill      *tools.SkillRead     `json:"skill,omitempty"`
-	Stats      executionStats       `json:"stats"`
+	CompletedJob string               `json:"completed_job,omitempty"`
+	Unrecorded   []string             `json:"unrecorded,omitempty"`
+	Response     fantasy.ToolResponse `json:"response"`
+	Reads        []string             `json:"reads,omitempty"`
+	Skill        *tools.SkillRead     `json:"skill,omitempty"`
+	Stats        executionStats       `json:"stats"`
 }
 
 type executionStats struct {
@@ -240,6 +247,13 @@ func (t *executionTurn) invoke(ctx context.Context, req executionRequest) (execu
 	}
 	if err != nil {
 		return result, err
+	}
+	if result.CompletedJob != "" {
+		// NOTE: A failed receipt must not replace output already received.
+		receipt := jobReceipt{Generation: t.generation, SessionID: req.Context.SessionID, ShellID: result.CompletedJob}
+		if err := t.request(context.WithoutCancel(ctx), "tool.jobRead", receipt, nil); err != nil {
+			slog.Warn("Failed to release completed job", "error", err)
+		}
 	}
 	result.Response.Content, result.Response.Metadata = string(content), string(metadata)
 	if len(media) > 0 {

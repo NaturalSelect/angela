@@ -35,24 +35,25 @@ type runFiles interface {
 }
 
 type hostRunFiles struct {
-	flags     runFileFlags
+	paths     []string
 	warn      io.Writer
 	sources   []*os.File
 	sourceErr error
 	output    *os.File
 	parent    *os.Root
+	basename  string
 	outputErr error
 }
 
 // NOTE: Pin the caller's selections before any project code can retarget a
 // link. The recording budget and permission to create output arrive later.
 func (f runFileFlags) pin(ctx context.Context, cwd string, warn io.Writer) *hostRunFiles {
-	host := &hostRunFiles{flags: f, warn: warn}
+	host := &hostRunFiles{paths: f.paths, warn: warn}
 	if f.output != "" {
 		host.outputErr = host.pinOutput(f.output)
 	}
 	for _, path := range f.paths {
-		file, err := message.OpenAttachment(ctx, runAttachmentPath(cwd, path))
+		file, err := message.OpenAttachment(ctx, runFilePath(cwd, path))
 		if err != nil {
 			host.sourceErr = err
 			break
@@ -62,7 +63,7 @@ func (f runFileFlags) pin(ctx context.Context, cwd string, warn io.Writer) *host
 	return host
 }
 
-func runAttachmentPath(cwd, path string) string {
+func runFilePath(cwd, path string) string {
 	if cwd == "" || filepath.IsAbs(path) {
 		return path
 	}
@@ -94,23 +95,36 @@ func (h *hostRunFiles) pinOutput(path string) error {
 	if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	// NOTE: Split, not Dir, preserves symlink/.. traversal on Unix.
-	dir, _ := filepath.Split(path)
-	h.parent, err = os.OpenRoot(dir)
-	return err
+	// NOTE: A dangling link selects its target, not the link itself. Split
+	// preserves symlink/.. traversal when the target is relative.
+	const maxSymlinkHops = 40
+	for hops := 0; hops <= maxSymlinkHops; hops++ {
+		dir, name := filepath.Split(path)
+		target, err := os.Readlink(path)
+		if errors.Is(err, os.ErrNotExist) {
+			h.basename = name
+			h.parent, err = os.OpenRoot(dir)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		path = runFilePath(dir, target)
+	}
+	return errors.New("too many symbolic links resolving output file")
 }
 
 func (h *hostRunFiles) openOutput() error {
 	if h.parent != nil {
 		// NOTE: Never follow a link planted while the workspace was loading.
-		h.output, h.outputErr = h.parent.OpenFile(filepath.Base(h.flags.output), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		h.output, h.outputErr = h.parent.OpenFile(h.basename, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	}
 	return h.outputErr
 }
 
 func (h *hostRunFiles) attachments(ctx context.Context, limit int64) ([]message.Attachment, error) {
 	index := 0
-	return message.ReadAttachmentsWith(ctx, h.flags.paths, limit, func(ctx context.Context, path string, remaining int64) (message.Attachment, error) {
+	return message.ReadAttachmentsWith(ctx, h.paths, limit, func(ctx context.Context, path string, remaining int64) (message.Attachment, error) {
 		if index == len(h.sources) {
 			return message.Attachment{}, h.sourceErr
 		}

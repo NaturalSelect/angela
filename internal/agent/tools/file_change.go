@@ -260,10 +260,3 @@ func RecordFileChange(ctx context.Context, files history.Service, tracker filetr
 	}
 	return previousErr
 }
-
-func (c fileCommitter) recordRead(ctx context.Context, sessionID, path string) {
-	ctx = context.WithoutCancel(ctx)
-	if c.filetracker != nil && sessionID != "" {
-		c.filetracker.RecordRead(ctx, sessionID, path)
-	}
-}

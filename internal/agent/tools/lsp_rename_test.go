@@ -270,6 +270,36 @@ func TestRenameRecordsNothingWithoutSession(t *testing.T) {
 	require.Empty(t, *reads)
 }
 
+func TestRenameRejectsResourceOperationsBeforeWriting(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "old.go")
+	target := filepath.Join(dir, "new.go")
+	oldURI, newURI := protocol.URIFromPath(source), protocol.URIFromPath(target)
+	for name, change := range map[string]protocol.DocumentChange{
+		"rename": {RenameFile: &protocol.RenameFile{OldURI: oldURI, NewURI: newURI}},
+		"create": {CreateFile: &protocol.CreateFile{URI: newURI}},
+		"delete": {DeleteFile: &protocol.DeleteFile{URI: oldURI}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(source, []byte("old\n"), 0o600))
+			edit := protocol.WorkspaceEdit{DocumentChanges: []protocol.DocumentChange{
+				renameTextChange(source, 3, "new"), change,
+			}}
+			tool := NewRenameTool(nil, nil, nil, nil).(*renameTool)
+			ctx := context.WithValue(t.Context(), SessionIDContextKey, t.Name())
+			result := tool.applyRename(ctx, collectAffectedFiles(&edit), edit, powernap.UTF16)
+			require.True(t, result.Response().IsError)
+			require.Contains(t, result.Response().Content, "text edits")
+			require.False(t, result.committed)
+			got, err := os.ReadFile(source)
+			require.NoError(t, err)
+			require.Equal(t, "old\n", string(got))
+			require.NoFileExists(t, target)
+		})
+	}
+}
+
 // TestRenameSkipsUnreadableFiles pins that a file the tool could not
 // snapshot is left out of history rather than recorded with an empty
 // previous version, which would look like the rename created it.
@@ -290,11 +320,12 @@ func TestRenameSkipsUnreadableFiles(t *testing.T) {
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
 	edit := protocol.WorkspaceEdit{DocumentChanges: []protocol.DocumentChange{
 		renameTextChange(present, 3, "new"),
-		{CreateFile: &protocol.CreateFile{URI: protocol.URIFromPath(absent)}},
-		renameTextChange(absent, 0, "created"),
+		renameTextChange(absent, 0, "new"),
 	}}
 	resp := tool.applyRename(ctx, []string{present, absent}, edit, powernap.UTF16).Response()
-	require.False(t, resp.IsError, resp.Content)
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "partially applied")
+	require.NoFileExists(t, absent)
 
 	require.Equal(t, []string{"old\n", "new\n"}, *recorded)
 }

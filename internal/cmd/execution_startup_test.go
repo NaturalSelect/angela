@@ -16,6 +16,32 @@ import (
 	"github.com/NaturalSelect/angela/internal/scratch"
 )
 
+func TestHeadlessLiteralDataDirectory(t *testing.T) {
+	isolateSessionEnv(t)
+	cmd := newUnsandboxedWorkspaceTestCmd(t, "")
+	cmd.Use = "run"
+	cmd.SetContext(t.Context())
+	cwd := t.TempDir()
+	require.NoError(t, cmd.Flags().Set("cwd", cwd))
+	require.NoError(t, os.WriteFile(config.GlobalConfig(), []byte(`{"sandbox":true,"options":{"data_directory":".angela$archive"}}`), 0o600))
+	ws, cleanup, err := setupLocalWorkspace(cmd)
+	require.NoError(t, err)
+	defer cleanup()
+	require.Nil(t, ws.App().Worker)
+	require.FileExists(t, filepath.Join(cwd, ".angela$archive", "angela.db"))
+
+	cmd.Use = rootCommandName
+	opts := localWorkspaceOptionsFromFlags(cmd, cwd)
+	_, err = opts.startExecution(t.Context())
+	require.ErrorContains(t, err, "requires a static data directory")
+
+	cmd.Use = "run"
+	require.NoError(t, cmd.Flags().Set("sandbox-no-network", "true"))
+	opts = localWorkspaceOptionsFromFlags(cmd, cwd)
+	_, err = opts.startExecution(t.Context())
+	require.ErrorContains(t, err, "--sandbox-no-network requires --sandbox")
+}
+
 func TestExecutionWorktreeDataDirectory(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("requires git")

@@ -239,6 +239,33 @@ func TestRunFileSelectionsStayPinned(t *testing.T) {
 	require.NoFileExists(t, "second/new")
 }
 
+func TestRunOutputPinsDanglingLinkTarget(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix symlink traversal")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "reports", "today.txt")
+	latest := filepath.Join(dir, "latest.txt")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "reports", "daily"), 0o700))
+	require.NoError(t, os.Symlink("reports/daily", filepath.Join(dir, "link")))
+	require.NoError(t, os.Symlink("link/../today.txt", filepath.Join(dir, "current")))
+	require.NoError(t, os.Symlink(filepath.Join(dir, "current"), latest))
+
+	files := runFileFlags{output: latest}.pin(t.Context(), "", io.Discard)
+	defer files.close()
+	require.NoFileExists(t, target)
+	require.NoError(t, os.Remove(latest))
+	require.NoError(t, os.Symlink("other.txt", latest))
+	require.NoError(t, files.openOutput())
+	require.NoError(t, files.save("done"))
+	got, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Equal(t, "done\n", string(got))
+	require.NoFileExists(t, filepath.Join(dir, "today.txt"))
+	require.NoFileExists(t, filepath.Join(dir, "other.txt"))
+}
+
 func TestRunOutputPathPreservesTraversal(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows resolves .. before traversing symlinks")

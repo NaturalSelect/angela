@@ -427,6 +427,7 @@ func TestBackgroundShellManager_Cleanup_RemovesExpiredCompletedJobs(t *testing.T
 	bgShell.completedAt.Store(old)
 
 	require.Equal(t, 1, manager.Cleanup())
+	require.False(t, manager.HasPendingJobs())
 
 	_, ok := manager.Get(bgShell.ID, testSession)
 	require.False(t, ok, "expected expired job to be removed after Cleanup")
@@ -446,6 +447,8 @@ func TestBackgroundShellManager_Cleanup_KeepsRecentAndRunningJobs(t *testing.T) 
 	t.Cleanup(func() { manager.Kill(running.ID, testSession) })
 
 	require.Zero(t, manager.Cleanup())
+	require.True(t, manager.HasPendingJobs())
+	require.ErrorContains(t, manager.Remove(running.ID, testSession), "still running")
 
 	_, ok := manager.Get(recent.ID, testSession)
 	require.True(t, ok, "recent completed job should survive Cleanup")

@@ -157,6 +157,12 @@ func (t *renameTool) applyRename(ctx context.Context, paths []string, edit proto
 	if err := ctx.Err(); err != nil {
 		return FailErr("rename canceled", err)
 	}
+	// NOTE: Undo can restore text, but not a change in file existence.
+	for _, change := range edit.DocumentChanges {
+		if change.TextDocumentEdit == nil {
+			return Fail("symbol rename supports only text edits; the language server requested a file creation, deletion or move")
+		}
+	}
 	before := t.readAll(paths)
 	limits, limited := ctx.Value(fileChangeLimitsKey{}).(FileChangeLimits)
 	if limited {
@@ -267,11 +273,7 @@ func (t *renameTool) recordRename(ctx context.Context, sessionID string, paths [
 		if !written {
 			continue
 		}
-		oldContent, existed := before[path]
-		if !existed || !file.Exists {
-			c.recordRead(ctx, sessionID, path)
-			continue
-		}
+		oldContent := before[path]
 		c.record(ctx, sessionID, path, oldContent, file.Content)
 		renamed = append(renamed, RenamedFile{Path: path, OldContent: oldContent, NewContent: file.Content})
 	}

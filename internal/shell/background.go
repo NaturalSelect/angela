@@ -92,13 +92,9 @@ func (m *BackgroundShellManager) SetGeneration(generation uint64) {
 	m.workerID = fmt.Sprintf("%X-%s", generation, rand.Text())
 }
 
-func (m *BackgroundShellManager) Running() bool {
-	for job := range m.shells.Seq() {
-		if !job.IsDone() {
-			return true
-		}
-	}
-	return false
+func (m *BackgroundShellManager) HasPendingJobs() bool {
+	m.Cleanup()
+	return m.shells.Len() != 0
 }
 
 // Start creates and starts a new background shell with the given command.
@@ -162,11 +158,14 @@ func (m *BackgroundShellManager) Get(id, sessionID string) (*BackgroundShell, bo
 	return shell, true
 }
 
-// Remove removes a background shell from the manager without terminating it.
-// This is useful when a shell has already completed and you just want to clean up tracking.
+// NOTE: A receipt must never detach a running process from its worker.
 func (m *BackgroundShellManager) Remove(id, sessionID string) error {
-	if _, ok := m.Get(id, sessionID); !ok {
+	job, ok := m.Get(id, sessionID)
+	if !ok {
 		return fmt.Errorf("background shell not found: %s", id)
+	}
+	if !job.IsDone() {
+		return fmt.Errorf("background shell still running: %s", id)
 	}
 	m.shells.Del(id)
 	return nil
